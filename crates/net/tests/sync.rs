@@ -889,8 +889,7 @@ mod sync {
     #[tokio::test(start_paused = true)]
     async fn a_second_above_every_size_is_passed_over() {
         let key = &fixtures::keys()[0];
-        let at =
-            |t: u64, n: usize| fixtures::signed(key, t, Kind(1), Vec::new(), format!("{t} {n}"));
+        let at = |t: u64, n: u64| fixtures::signed(key, t, Kind(1), Vec::new(), format!("{t} {n}"));
         let second = T0 + 12 * HOUR;
         let w = Window {
             t_from: T0,
@@ -898,9 +897,8 @@ mod sync {
         };
         for flood in [600, 1_800] {
             for (newest, answers) in [(500, 500), (500, 50), (500, 0), (300, 500), (300, 50)] {
-                let mut events: Vec<Event> =
-                    (0..250).map(|n| at(second + 1 + 9 * n as u64, n)).collect();
-                events.extend((0..250).map(|n| at(second - 1 - 9 * n as u64, n)));
+                let mut events: Vec<Event> = (0..250).map(|n| at(second + 1 + 9 * n, n)).collect();
+                events.extend((0..250).map(|n| at(second - 1 - 9 * n, n)));
                 let beside = ids_of(&events);
                 events.extend((0..flood).map(|n| at(second, n)));
                 let play = Play {
@@ -952,15 +950,15 @@ mod sync {
         run.actor
             .history(w, Class::Nip77, SESSION, Some(stage.local()));
         let need = loop {
-            match run.reports.recv().await.unwrap() {
-                Report::Need {
-                    window,
-                    ids,
-                    most,
-                    reply,
-                    ..
-                } => break (window, ids, most, reply),
-                _ => {}
+            if let Report::Need {
+                window,
+                ids,
+                most,
+                reply,
+                ..
+            } = run.reports.recv().await.unwrap()
+            {
+                break (window, ids, most, reply);
             }
         };
         net.publish(0, late.clone());
