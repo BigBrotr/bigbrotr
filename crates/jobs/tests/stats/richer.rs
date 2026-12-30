@@ -51,6 +51,7 @@ async fn tables_follow_the_tags_of_a_refetch() {
     ];
     const KINDS: [u16; 7] = [1, 3, 5, 7, 62, 9735, 10_002];
     let (event, author) = (hex32(8, 1), hex32(9, 1));
+    let request = format!(r#"{{"kind":9734,"pubkey":"","tags":[["p","{author}"]]}}"#);
     let tags = |kind: u16| -> Vec<Vec<&str>> {
         match kind {
             1 => vec![vec!["t", "bitcoin"]],
@@ -58,7 +59,11 @@ async fn tables_follow_the_tags_of_a_refetch() {
             5 => vec![vec!["e", &event]],
             7 => vec![vec!["e", &event], vec!["p", &author]],
             62 => vec![vec!["relay", "ALL_RELAYS"]],
-            9735 => vec![vec!["p", &author], vec!["bolt11", "lnbc10n1pvjluez"]],
+            9735 => vec![
+                vec!["p", &author],
+                vec!["bolt11", "lnbc10n1pvjluez"],
+                vec!["description", &request],
+            ],
             _ => vec![vec!["r", A]],
         }
     };
