@@ -32,6 +32,7 @@ use bigbrotr_store::coordination::Coordination;
 use bigbrotr_store::discover::{Arrived, Cut, Entered, Events, candidate};
 use bigbrotr_store::testkit::{Manual, TempDb};
 use clock::{STILL, Virtual};
+use futures_util::{StreamExt, stream};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
 use tokio::sync::{mpsc, oneshot};
@@ -875,8 +876,9 @@ async fn each_event_is_in_one_read() {
                 let at = format!("seed {seed}, round {round}, {arrived:?}, {source:?}, {most}");
                 let cuts = store.arrived_of(&[source], arrived, most).await.unwrap();
                 let (mut events, mut found) = (0, Vec::new());
-                for cut in &cuts {
-                    let part = store.mentions(cut).await.unwrap();
+                let reads = cuts.iter().map(|cut| store.mentions(cut));
+                for part in stream::iter(reads).buffered(4).collect::<Vec<_>>().await {
+                    let part = part.unwrap();
                     assert!(part.events <= most, "{at}: {} events", part.events);
                     events += part.events;
                     found.extend(part.texts.into_iter().map(|m| m.text));
@@ -1029,7 +1031,7 @@ async fn a_closed_day_goes_on_where_it_stopped() {
     );
     pg.batch_execute(&old).await.unwrap();
     let report = in_reads(&store, T0 + 2 * MIN, 9).await.unwrap();
-    assert_eq!((report.read[3].events, report.known), (40, 40));
+    assert_eq!((report.read[3].events, report.known), (39, 39));
     assert_eq!(position(&db, "discover:links").await, Some(done));
 }
 
@@ -1063,8 +1065,8 @@ async fn one_author_with_more_than_a_read_holds() {
 // Property: what the engine refuses to read holds nothing that comes after it, and it alone is tried again. A read over its
 // memory is cut again, and only an event that does not fit alone is left; the others of its day and of the next day are
 // read in the same pass, and so are the sources beside a list that is left. After three refusals with no read between
-// them the rest of the day waits as one range. The next pass tries these ranges and nothing else, and the first one with
-// the memory for them reads them. Source of truth: docs/spec/census.md (read-cut); the events written here, 4 MB of tags
+// them the rest of the day waits as a range of its own, so the next pass goes on after them. A pass tries what is left and
+// nothing else, and the first one with the memory for it reads it. Source of truth: docs/spec/census.md (read-cut); the events written here, 4 MB of tags
 // each, some 60 MB, for a statement of 40 MB; the statements in `system.query_log`.
 #[tokio::test]
 async fn what_does_not_fit_holds_nothing() {
@@ -1078,7 +1080,11 @@ async fn what_does_not_fit_holds_nothing() {
     event(&db, 1, 10_002, TODAY - 2, "[]", "").await;
     in_reads(&store, T0 - DAY, 8).await.unwrap();
 
-    let text = |mb: u32| format!("repeat(toString(1000000000 + number), {mb}00000)");
+    let text = |mb: u32| {
+        format!(
+            "arrayStringConcat(arrayMap(i -> repeat(toString(1000000000 + number), 400000), range({mb} / 4)))"
+        )
+    };
     for n in [0..21, 22..40, 100..110] {
         let day = if n.start < 100 { TODAY - 2 } else { TODAY - 1 };
         one_author(&db, day, n.start, n.end - n.start, &text(4)).await;
@@ -1101,6 +1107,13 @@ async fn what_does_not_fit_holds_nothing() {
             "SELECT coalesce(jsonb_array_length(checkpoint->'left'), 0) FROM job WHERE name = $1";
         db.postgres().query_one(sql, &[&job]).await.unwrap().get(0)
     };
+    let failure = async || -> serde_json::Value {
+        let sql = "SELECT (checkpoint->'pass')::text FROM job WHERE name = 'failed:discovery'";
+        let text: Option<String> = db.postgres().query_one(sql, &[]).await.unwrap().get(0);
+        text.map_or(serde_json::Value::Null, |text| {
+            serde_json::from_str(&text).unwrap()
+        })
+    };
     let of = |range: std::ops::Range<u32>| urls(range.map(|n| format!("wss://n{n}.example.com")));
     let mut want = of(0..21);
     want.extend(of(22..40));
@@ -1115,7 +1128,21 @@ async fn what_does_not_fit_holds_nothing() {
         assert_eq!(candidates(&db, "%").await, want, "{pass}");
         assert_eq!(
             (left("discover:event").await, left("discover:links").await),
-            (1, 2)
+            (1, 3)
+        );
+        let failed = failure().await;
+        assert_eq!(failed["why"], "memory");
+        let ms = |key: &str| failed[key].as_i64().unwrap();
+        let at = T0 + pass * MIN;
+        assert_eq!(
+            (ms("since_ms"), ms("tries"), ms("tried_ms")),
+            (T0, pass + 1, at)
+        );
+        assert_eq!(ms("next_ms"), at + 60 * MIN);
+        assert_eq!(
+            failed["reason"],
+            "there was not enough memory for it; relays named in events that arrived from 2026-12-07 to 2026-12-09 can \
+             be missing"
         );
         let reads: Vec<bool> = db
             .query_log(
@@ -1139,6 +1166,7 @@ async fn what_does_not_fit_holds_nothing() {
         (left("discover:event").await, left("discover:links").await),
         (0, 0)
     );
+    assert_eq!(failure().await, serde_json::Value::Null);
 }
 
 // Property: no read of a pass is open while the pass writes, however long a write takes: a write that waits holds no

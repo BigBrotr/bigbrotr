@@ -8,9 +8,10 @@
 
 mod cut;
 
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use bigbrotr_core::doc::{DISCOVERY, FailedWhy};
 use bigbrotr_core::url::RelayUrl;
 use bigbrotr_core::{EventId, RelayId};
 use serde::{Deserialize, Serialize};
@@ -22,6 +23,7 @@ use crate::ops::doctor::Day;
 use crate::pg::Again;
 use crate::pg::lock::{JobLock, Key};
 use crate::pg::rows::candidate::Candidate;
+use crate::pg::rows::job::Failure;
 use crate::pg::rows::marked_day::Locator;
 use crate::pg::rows::{batch, get, job, open_epoch, registry as rows};
 use crate::writer::COLLECT_METHOD;
@@ -557,6 +559,9 @@ impl Store {
     }
 }
 
+/// The key of a failure of discovery in its position, as each statistics table has one for each of its pieces.
+const PIECE: &str = "pass";
+
 /// The kind of the bulk ids of discovery: a read of a whole insert day ends when a `migrate` is announced.
 const KIND: &str = "discover";
 
@@ -627,6 +632,34 @@ impl Queue {
     ) -> Result<(), Error> {
         let checkpoint = serde_json::to_value(position).unwrap_or_default();
         job::set_position(&self.lock.pg, name, &checkpoint, at).await
+    }
+
+    /// Writes how the pass that ends at `now_ms` went, where every role reads what failed (docs/spec/statistics.md#failed):
+    /// why it did not read some events, and when the next pass tries them; `None`: it left nothing, and after such a pass
+    /// this writes nothing.
+    pub async fn outcome(
+        &self,
+        failed: Option<(FailedWhy, String)>,
+        now_ms: i64,
+        next_ms: i64,
+    ) -> Result<(), Error> {
+        let name = format!("{}{DISCOVERY}", job::FAILED);
+        let last = job::position(&self.lock.pg, &name).await?;
+        let last: BTreeMap<String, Failure> = last
+            .and_then(|last| serde_json::from_value(last).ok())
+            .unwrap_or_default();
+        if failed.is_none() && last.is_empty() {
+            return Ok(());
+        }
+        let after = |why| Failure {
+            next_ms: Some(next_ms),
+            ..Failure::after(last.get(PIECE), now_ms, why)
+        };
+        let now = failed.map(|why| (PIECE, after(why)));
+        let now: BTreeMap<&str, Failure> = now.into_iter().collect();
+        let now = serde_json::to_value(now).unwrap_or_default();
+        let at = UNIX_EPOCH + Duration::from_millis(u64::try_from(now_ms).unwrap_or(0));
+        job::set_position(&self.lock.pg, &name, &now, at).await
     }
 
     /// Ends the pass: the next one can start at once.

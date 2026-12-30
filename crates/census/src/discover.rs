@@ -34,7 +34,7 @@ use bigbrotr_store::discover::{
     READ_EVENTS, READ_URLS, UpTo, candidate,
 };
 use bigbrotr_store::ops::doctor::{Day, last_closed};
-use bigbrotr_store::{Store, chain};
+use bigbrotr_store::{Store, calendar, chain};
 use futures_util::stream::FuturesUnordered;
 use futures_util::{SinkExt, StreamExt};
 use serde_json::Value;
@@ -59,8 +59,8 @@ const PART: usize = 1_000;
 /// A read that does not fit in its memory is cut in parts of this share of its size, and these again, down to one event
 /// (start value, docs/spec/census.md#read-cut).
 const SMALLER: u64 = 4;
-/// After so many refused reads with none between them that passed, the pass leaves the rest of what it was reading, for
-/// then the cause is in the engine and not in the rows (start value).
+/// After so many refused reads of a source with none between them that passed, the pass leaves the rest of what it was
+/// reading of it, for then the cause is most often not in the rows (start value).
 const IN_VAIN: u32 = 3;
 const DAY_MS: i64 = 86_400_000;
 
@@ -160,6 +160,14 @@ impl Report {
         });
         &mut self.read[at]
     }
+
+    /// The pass reads the insert days `from` to `to`.
+    fn took(&mut self, (from, to): (Day, Day)) {
+        self.days = Some(match self.days {
+            Some((first, last)) => (first.min(from), last.max(to)),
+            None => (from, to),
+        });
+    }
 }
 
 /// The sources that a pass reads by arrival, with one position for the three kinds, so that one read tells what arrived
@@ -195,7 +203,13 @@ pub async fn pass_in_reads(
 ) -> Result<Report, Error> {
     let mut sorter = Sorter::new(store, queue, own, at_ms).await?;
     sorter.size = size;
-    stored(&mut sorter, since, at_ms).await?;
+    let read = stored(&mut sorter, since, at_ms).await;
+    if since.is_none() {
+        let said = sorter.outcome(&read, at_ms, EVERY_MS).await;
+        read.and(said)?;
+    } else {
+        read?;
+    }
     match sorter.refused {
         // What the engine gave is written, and what it refused stands in the position.
         Some(refused) => Err(Error::Store(refused)),
@@ -268,6 +282,7 @@ async fn by_closed_day(sorter: &mut Sorter<'_>, today: Day) -> Result<(), Error>
         }
     };
     while next <= closed {
+        sorter.report.took((next, next));
         let rest = Cut {
             after: after.take(),
             ..Cut::all(Events::Links, whole(next))
@@ -278,6 +293,11 @@ async fn by_closed_day(sorter: &mut Sorter<'_>, today: Day) -> Result<(), Error>
         next += 1;
     }
     Ok(())
+}
+
+/// `day` as `YYYY-MM-DD`.
+fn date(day: Day) -> String {
+    calendar::date(u64::try_from(day).unwrap_or(0))
 }
 
 /// The insert day of `at_ms`.
@@ -309,8 +329,9 @@ struct Sorter<'a> {
     size: u64,
     /// What the stream has not read, since the engine refused each read of it: `Position::left`.
     left: Vec<Cut>,
-    /// The first refusal of the pass.
+    /// The first refusal of the pass, and the first and the last insert day of what it leaves.
     refused: Option<bigbrotr_store::Error>,
+    missing: Option<(Day, Day)>,
     report: Report,
 }
 
@@ -343,6 +364,7 @@ impl<'a> Sorter<'a> {
             size: READ_EVENTS,
             left: Vec::new(),
             refused: None,
+            missing: None,
             report: Report::default(),
         })
     }
@@ -373,6 +395,7 @@ impl<'a> Sorter<'a> {
 
     /// Reads what `arrived` for `sources`.
     async fn arrived(&mut self, sources: &[Events], arrived: Arrived) -> Result<(), Error> {
+        self.report.took(arrived.days);
         let all: Vec<Cut> = sources.iter().map(|&s| Cut::all(s, arrived)).collect();
         self.read(&all, None).await
     }
@@ -382,13 +405,6 @@ impl<'a> Sorter<'a> {
     /// `left`, and the reads after it go on. With `closed`, the insert day of `all`, the position of the links is written
     /// after each read, so a pass that stops goes on there.
     async fn read(&mut self, all: &[Cut], closed: Option<Day>) -> Result<(), Error> {
-        for cut in all {
-            let (from, to) = cut.arrived.days;
-            self.report.days = Some(match self.report.days {
-                Some((first, last)) => (first.min(from), last.max(to)),
-                None => (from, to),
-            });
-        }
         let cuts = match self.store.in_parts(all, self.size).await {
             Ok(cuts) => cuts,
             Err(e) => {
@@ -420,15 +436,24 @@ impl<'a> Sorter<'a> {
                 }
             }
             if in_vain == IN_VAIN {
-                break;
-            }
-            if let (Some(day), Some(place)) = (closed, cut.to) {
+                // The next pass tries the rest on its own, so it reads what comes after them if anything can be read.
+                let is_rest = |(next, _): &(Cut, u64)| next.source == cut.source;
+                let rest = cuts.iter().rev().take_while(|next| is_rest(next)).count();
+                if let Some((last, _)) = cuts.drain(cuts.len() - rest..).next() {
+                    self.waits(cut.arrived);
+                    self.left.push(Cut {
+                        after: cut.to,
+                        to: last.to,
+                        ..cut
+                    });
+                }
+                in_vain = 0;
+            } else if let (Some(day), Some(place)) = (closed, cut.to) {
                 let before = UpTo::Ins(day - 1);
                 self.done(LINKS_JOB, before, Some(place), &self.left)
                     .await?;
             }
         }
-        cuts.iter().rev().for_each(|(cut, _)| self.leave(*cut));
         Ok(())
     }
 
@@ -455,8 +480,16 @@ impl<'a> Sorter<'a> {
         Ok(())
     }
 
-    /// `cut` waits for the next pass.
+    /// Something of what `arrived` waits for the next pass.
+    fn waits(&mut self, arrived: Arrived) {
+        let day = arrived.days.1;
+        let (first, last) = self.missing.unwrap_or((day, day));
+        self.missing = Some((first.min(day), last.max(day)));
+    }
+
+    /// `cut`, which the engine refused, waits for the next pass, as one range with the one before it.
     fn leave(&mut self, cut: Cut) {
+        self.waits(cut.arrived);
         if let Some(last) = self.left.last_mut()
             && (last.source, last.arrived) == (cut.source, cut.arrived)
             && last.to.is_some()
@@ -466,6 +499,41 @@ impl<'a> Sorter<'a> {
         } else {
             self.left.push(cut);
         }
+    }
+
+    /// Writes how the pass went that ended at `now_ms` with `read`, for the status: what it could not read, or that it left
+    /// nothing. The next one is `wait_ms` later.
+    async fn outcome(
+        &self,
+        read: &Result<(), Error>,
+        now_ms: i64,
+        wait_ms: i64,
+    ) -> Result<(), Error> {
+        let Some(queue) = self.queue.as_deref() else {
+            return Ok(());
+        };
+        let error = match read {
+            Err(Error::Store(e)) => Some(e),
+            _ => self.refused.as_ref(),
+        };
+        let failed = error.map(|e| {
+            let (why, reason) = e.why_failed();
+            let missing = match self.missing.filter(|_| read.is_ok()) {
+                Some((first, last)) if first == last => {
+                    format!("events that arrived on {}", date(first))
+                }
+                Some((first, last)) => {
+                    format!("events that arrived from {} to {}", date(first), date(last))
+                }
+                None => "new events".to_owned(),
+            };
+            (
+                why,
+                format!("{reason}; relays named in {missing} can be missing"),
+            )
+        });
+        let written = queue.outcome(failed, now_ms, now_ms + wait_ms).await;
+        written.map_err(Error::Store)
     }
 
     /// The answer of one read of `source`.
@@ -716,7 +784,7 @@ impl<R: Resolve + Sync> Discoverer<'_, R> {
             let mut ticks = ticks.clone();
             let mut wait = FIRST_MS;
             loop {
-                if let Err(e) = self.pass(&heard, &mut counted).await {
+                if let Err(e) = self.pass(&heard, &mut counted, wait).await {
                     tracing::warn!(error = %e, "a discovery pass ended early: the next one goes on from its position");
                 }
                 self.wait(&mut ticks, wait).await;
@@ -741,7 +809,13 @@ impl<R: Resolve + Sync> Discoverer<'_, R> {
     }
 
     /// One pass of the run: the stored events, what the subscription heard, then the directories that are due.
-    async fn pass(&self, heard: &Mutex<Heard>, counted: &mut Counted) -> Result<(), Error> {
+    /// The next one is `wait_ms` later.
+    async fn pass(
+        &self,
+        heard: &Mutex<Heard>,
+        counted: &mut Counted,
+        wait_ms: i64,
+    ) -> Result<(), Error> {
         let Some(mut queue) = self.store.discovery().await.map_err(Error::Store)? else {
             tracing::info!("another discovery pass runs: this one waits for the next time");
             return Ok(());
@@ -758,7 +832,16 @@ impl<R: Resolve + Sync> Discoverer<'_, R> {
         // What a cut pass counted holds: its parts are written.
         let report = &sorter.report;
         counted.count(self.metrics, day(at_ms), &report.capped, &sorter.over);
-        let left = read?;
+        let (read, left) = match read {
+            Ok(left) => (Ok(()), left),
+            Err(e) => (Err(e), LeftOut::default()),
+        };
+        let ended = self.clock.now_ms();
+        let said = sorter.outcome(&read, ended, wait_ms).await;
+        read.and(said)?;
+        if let Some(error) = &sorter.refused {
+            tracing::warn!(error = %error, "ClickHouse refused reads of a discovery pass: the next one tries them again");
+        }
         tracing::info!(
             accepted = report.accepted,
             rejected = report.rejected.values().sum::<u64>(),
