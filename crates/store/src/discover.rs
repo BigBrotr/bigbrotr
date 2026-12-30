@@ -540,14 +540,15 @@ impl Store {
         mark: fn(&str) -> u64,
     ) -> Result<HashMap<u64, u32>, Error> {
         let step = "count the URLs discovered today by host";
-        // The host of a canonical URL: a name, an IPv4 address, or an IPv6 address in its brackets.
+        // The host of a canonical URL: a name, an IPv4 address, or an IPv6 address in its brackets. A row of another form
+        // counts for no host.
         let host = r"substring(url from '^wss?://(\[[^]]*\]|[^:/]+)')";
         let sources = "discovered_at >= $1 AND (discovered_source IN ('event', 'nip66') \
                        OR discovered_source LIKE 'directory:%')";
         let sql = format!(
             "SELECT host, count(*) FROM (SELECT {host} AS host FROM candidate WHERE {sources} \
                UNION ALL SELECT {host} FROM relay WHERE {sources}) AS entered \
-             GROUP BY host ORDER BY count(*) DESC LIMIT {most}"
+             WHERE host IS NOT NULL GROUP BY host ORDER BY count(*) DESC LIMIT {most}"
         );
         let sql = sql.as_str();
         self.discovery_read(queue, |pg| async move {

@@ -443,6 +443,14 @@ async fn the_cap_of_a_host_over_random_days() {
                 rows.iter().map(|(url, at, source)| (url.as_str(), *at, *source)).collect();
             db.postgres().execute(sql, &[&of.0, &of.1, &of.2]).await.unwrap();
         }
+        // A row that no rule of today would write counts for no host, and stops nothing.
+        let odd = "INSERT INTO candidate (url, network, discovered_at, discovered_source, last_mentioned_at, status) \
+                   VALUES ($1, 'clearnet', $2, 'event', $2, 'expired')";
+        let url_of_none = format!("mailto:{world}");
+        db.postgres()
+            .execute(odd, &[&url_of_none, &at(midnight)])
+            .await
+            .unwrap();
         mentioned.shuffle(&mut rng);
         for named in mentioned.chunks(80) {
             // Each event names the own URL too, and some URLs of another one.

@@ -42,7 +42,8 @@ pub(crate) struct DiscoverDoc {
     pub(crate) capped_events: u64,
     /// The URLs dropped over the 50 new candidates of a host in a UTC day.
     pub(crate) capped_urls: u64,
-    /// The hosts of these URLs, the most first, at most 100.
+    /// The hosts of these URLs, the most first, at most 100; of a pass that met more than 10,000 of them, among the first
+    /// 10,000.
     pub(crate) capped_hosts: Vec<CappedHost>,
     /// The URLs that are a relay or a candidate already.
     pub(crate) known: u64,
