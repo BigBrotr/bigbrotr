@@ -458,9 +458,8 @@ pub struct PruneDoc {
     pub bytes: u64,
     /// The backup that still holds what goes; `null` with no complete backup: it is gone for good.
     pub held: Option<HeldDoc>,
-    /// The statistics tables that never count some of what goes now, when the plan removes whole months: they are not
-    /// built, as before their first rebuild and after a restore, or lack an insert day that has ended. Empty for another
-    /// form.
+    /// The statistics tables that are not built, as before their first rebuild and after a restore, when the plan removes
+    /// whole months: they never count what goes now. Empty for another form.
     pub not_counted_by: Vec<String>,
     /// The `prune_log` id of this action; `null` in a dry run, with nothing to do, with no `created_at` month to
     /// drop (a drop of `samples` alone needs no marker), and for `--kinds`, where each kind has an id of its own.
@@ -664,7 +663,7 @@ async fn act(
     Ok(action.doc(plans, held, not_counted_by, false, finished, free))
 }
 
-/// The statistics tables that never count some of what `plans` remove.
+/// The statistics tables that lose what `plans` remove, because they are not built.
 async fn not_counted_by(store: &Store, plans: &[Plan]) -> Result<Vec<String>, Error> {
     let of: Vec<_> = plans
         .iter()
@@ -673,13 +672,13 @@ async fn not_counted_by(store: &Store, plans: &[Plan]) -> Result<Vec<String>, Er
     if of.is_empty() {
         return Ok(Vec::new());
     }
-    let mut lacking = statistics::lacking(store, SystemTime::now()).await?;
-    lacking.retain(|name| {
+    let mut waiting = statistics::not_whole(store).await?;
+    waiting.retain(|name| {
         statistics::TABLES
             .iter()
             .any(|t| t.table == *name && of.contains(&t.of))
     });
-    Ok(lacking.into_iter().map(str::to_owned).collect())
+    Ok(waiting.into_iter().map(str::to_owned).collect())
 }
 
 /// What `keep` removed.
