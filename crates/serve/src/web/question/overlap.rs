@@ -238,15 +238,23 @@ fn items(doc: &OverlapDoc) -> &[OverlapPair] {
     doc.items.as_deref().unwrap_or_default()
 }
 
+/// A relay by its name and its events of the month: two relays of one host whose paths are hidden have one name
+/// (docs/spec/api.md#access), and the number tells them apart.
+type Relay<'a> = (&'a str, u64);
+
+/// The two relays of a pair.
+fn both(pair: &OverlapPair) -> [Relay<'_>; 2] {
+    [
+        (&pair.relay_a, pair.events_a),
+        (&pair.relay_b, pair.events_b),
+    ]
+}
+
 /// The relays of `doc` with their events, the one with the most first.
-fn relays(doc: &OverlapDoc) -> Vec<(&str, u64)> {
-    let mut of: BTreeMap<&str, u64> = BTreeMap::new();
-    for pair in items(doc) {
-        of.insert(&pair.relay_a, pair.events_a);
-        of.insert(&pair.relay_b, pair.events_b);
-    }
-    let mut of: Vec<(&str, u64)> = of.into_iter().collect();
-    of.sort_by_key(|(url, events)| (std::cmp::Reverse(*events), *url));
+fn relays(doc: &OverlapDoc) -> Vec<Relay<'_>> {
+    let mut of: Vec<Relay<'_>> = items(doc).iter().flat_map(both).collect();
+    of.sort_unstable_by_key(|(url, events)| (std::cmp::Reverse(*events), *url));
+    of.dedup();
     of
 }
 
@@ -309,22 +317,24 @@ fn matrix(month: &str, doc: &OverlapDoc) -> Option<chart::Chart> {
     if relays.is_empty() {
         return None;
     }
-    let mut shares: BTreeMap<(&str, &str), f64> = BTreeMap::new();
+    let mut shares: BTreeMap<[Relay<'_>; 2], f64> = BTreeMap::new();
     for pair in items(doc) {
-        shares.insert((&pair.relay_a, &pair.relay_b), pair.a_in_b);
-        shares.insert((&pair.relay_b, &pair.relay_a), pair.b_in_a);
+        let [a, b] = both(pair);
+        shares.insert([a, b], pair.a_in_b);
+        shares.insert([b, a], pair.b_in_a);
     }
     let lines: Vec<chart::Line> = relays
         .iter()
-        .map(|(row, events)| {
+        .map(|row| {
             // a pair that shares no event has no item
-            let share = |column: &str| shares.get(&(*row, column)).copied().unwrap_or_default();
+            let share =
+                |column: Relay<'_>| shares.get(&[*row, column]).copied().unwrap_or_default();
             let shares = relays
                 .iter()
-                .map(|(column, _)| (column != row).then(|| share(column)));
+                .map(|column| (column != row).then(|| share(*column)));
             chart::Line {
-                name: short(row).to_owned(),
-                value: *events,
+                name: short(row.0).to_owned(),
+                value: row.1,
                 shares: shares.collect(),
             }
         })
@@ -737,4 +747,52 @@ fn so(doc: &OverlapDoc, pair: &OverlapPair) -> &'static str {
 #[template(source = r#"<p class="denom">{{ fmt::said(text) }}</p>"#, ext = "html")]
 struct Under<'a> {
     text: &'a str,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::web::html;
+
+    // Property: two relays of one host whose paths a visitor does not see have one name and a row each, with their own events
+    // and shares; a relay of two pairs has one row. Source of truth: the pairs written here.
+    #[test]
+    fn two_relays_with_one_name_have_two_rows() {
+        let doc = include_str!("../../../../core/tests/golden/stats.overlap-1.json");
+        let mut doc: OverlapDoc = serde_json::from_str(doc).unwrap();
+        let one = items(&doc)[0].clone();
+        let pair = |events_a: u32, shared: u32| {
+            let share = |of: u32| f64::from(shared) / f64::from(of);
+            OverlapPair {
+                relay_a: "wss://hidden.example/…".to_owned(),
+                relay_b: "wss://nos.lol".to_owned(),
+                events_a: u64::from(events_a),
+                events_b: 50,
+                shared: u64::from(shared),
+                a_in_b: share(events_a),
+                b_in_a: share(50),
+                ..one.clone()
+            }
+        };
+        doc.items = Some(vec![pair(100, 10), pair(80, 40)]);
+        let chart = matrix("2026-11", &doc).unwrap();
+        let rows = chart.numbers.as_str().split("<tr>").skip(2);
+        let rows: Vec<String> = rows
+            .map(|row| {
+                let cells = row
+                    .split("</td>")
+                    .map(|cell| html::read(&format!("{cell}</td>")));
+                cells.collect::<Vec<_>>().join("|")
+            })
+            .collect();
+        let starts = [
+            "1 hidden.example/…|100||0|10|",
+            "2 hidden.example/…|80|0||50|",
+            "3 nos.lol|50|20|80||",
+        ];
+        assert_eq!(rows.len(), starts.len(), "{rows:?}");
+        for (row, start) in rows.iter().zip(starts) {
+            assert!(row.starts_with(start), "{row}");
+        }
+    }
 }

@@ -130,6 +130,8 @@ const RETRY_FIRST_RUN_S: u32 = 300;
 const RETRY_NEXT_CUT_S: u32 = 3_600;
 /// How long a client waits while the text index is built: a build takes minutes to hours (docs/spec/api.md#search).
 const RETRY_BUILDING_S: u32 = 60;
+/// The wait that a read of an engine that does not answer gets (start value): a normal restart of the engine ends before it.
+const RETRY_ENGINE_S: u32 = 60;
 
 /// What a caller without a token reads of an id with no event for it (docs/spec/api.md#without-a-token).
 pub const NOT_SHOWN: &str = "not stored here, or of a kind that is shown only with a token";
@@ -524,12 +526,36 @@ impl ReadError {
                 "the ClickHouse user of the read lacks a grant that a migration gives".to_owned(),
                 vec!["bigbrotr migrate".to_owned()],
             ),
-            ReadError::Row { .. } | ReadError::Store(_) => ProblemDoc::new(
-                ProblemType::StoreUnavailable,
-                "The store did not answer".to_owned(),
-                "ClickHouse or PostgreSQL did not answer the read".to_owned(),
-                vec!["see bigbrotr status".to_owned()],
-            ),
+            ReadError::Row { .. } | ReadError::Store(_) => {
+                let engine = match self {
+                    ReadError::Store(e) => e.problem().engine,
+                    _ => None,
+                };
+                let (title, detail) = match engine.as_deref() {
+                    Some(name) if name == Service::Clickhouse.name() => (
+                        "ClickHouse does not answer",
+                        "ClickHouse, the database of the events and of the statistics, did not answer the read",
+                    ),
+                    Some(_) => (
+                        "PostgreSQL does not answer",
+                        "PostgreSQL, the database of the relays and of the status, did not answer the read",
+                    ),
+                    None => (
+                        "The store did not answer",
+                        "ClickHouse or PostgreSQL did not answer the read",
+                    ),
+                };
+                ProblemDoc {
+                    engine,
+                    retry_after_s: Some(RETRY_ENGINE_S),
+                    ..ProblemDoc::new(
+                        ProblemType::StoreUnavailable,
+                        title.to_owned(),
+                        detail.to_owned(),
+                        vec!["see bigbrotr status".to_owned()],
+                    )
+                }
+            }
         }
     }
 

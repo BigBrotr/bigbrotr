@@ -1,17 +1,19 @@
 //! The page of a problem (docs/spec/api.md#errors, docs/spec/web.md#states): what happened, why, what to do, and the
-//! same answer as JSON.
+//! same answer as JSON. It reads the status alone, which is in PostgreSQL, so it is there when ClickHouse is not.
 
 use askama::Template;
 use axum::http::Uri;
-use bigbrotr_core::doc::{ProblemDoc, Sought};
+use bigbrotr_core::doc::{ProblemDoc, Sought, StatusDoc};
+use bigbrotr_core::service::Service;
+use bigbrotr_query::status::roles::ENGINE_DOWN;
 
 use super::address::Address;
 use super::blocks::{Title, refused};
-use super::fmt;
+use super::fmt::{self, To};
 use super::head::Context;
 use super::html::Html;
 use super::page::Page;
-use crate::http::params;
+use crate::http::{App, params};
 
 #[derive(Template)]
 #[template(path = "error.html")]
@@ -23,6 +25,10 @@ struct ErrorPage<'a> {
     doc: &'a ProblemDoc,
     /// The values of the address that cannot be read; `None` for another problem.
     refused: Option<Html>,
+    /// ClickHouse is the engine that does not answer, so what PostgreSQL has does.
+    is_record_away: bool,
+    /// A time before which it had stopped answering.
+    before: Option<Html>,
     json: String,
 }
 
@@ -35,8 +41,27 @@ impl ErrorPage<'_> {
     }
 }
 
+/// The time at which maintain said that ClickHouse does not answer. The rule fires when that has held for 60 s
+/// (docs/spec/flow.md#alerts), so the engine had stopped before it; while maintain does not run nobody knows whether it has
+/// answered since.
+fn known_away(status: &StatusDoc) -> Option<i64> {
+    let runs = status.roles.maintain.as_ref()?.state.runs();
+    let mut firing = status.alerts.iter().flatten().filter(|_| runs);
+    Some(firing.find(|alert| alert.name == ENGINE_DOWN)?.since_ms)
+}
+
 /// The page of `doc` for the address `uri`, in `context`. Input that the problem echoes is text here as in the JSON.
-pub(crate) fn page(doc: &ProblemDoc, uri: &Uri, context: Context) -> Html {
+pub(crate) async fn page(app: &App, doc: &ProblemDoc, uri: &Uri, mut context: Context) -> Html {
+    let is_record_away = doc.engine.as_deref() == Some(Service::Clickhouse.name());
+    let status = match is_record_away || context.reader.is_ops() {
+        true => app.installation.status().await.ok(),
+        false => None,
+    };
+    let before = status.as_ref().filter(|_| is_record_away);
+    let before = before.and_then(known_away);
+    context.verdict = status
+        .filter(|_| context.reader.is_ops())
+        .map(|status| status.verdict);
     let kind = doc
         .kind
         .rsplit_once('#')
@@ -61,6 +86,8 @@ pub(crate) fn page(doc: &ProblemDoc, uri: &Uri, context: Context) -> Html {
         kind,
         doc,
         refused,
+        is_record_away,
+        before: before.map(|ms| fmt::instant(ms, To::Minute)),
         json: fmt::visible_json(&json),
     })
 }

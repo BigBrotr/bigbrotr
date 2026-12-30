@@ -6,10 +6,12 @@ use std::net::SocketAddr;
 use std::sync::Arc;
 
 use bigbrotr_core::doc::{Source, StatusDoc};
+use bigbrotr_core::nip19::{Input, encode};
 use bigbrotr_core::policy::{KindPolicy, Selector};
 use bigbrotr_core::url::Network;
-use bigbrotr_core::{Kind, Level, unix_ms};
-use bigbrotr_query::status::ScreenLine;
+use bigbrotr_core::{Kind, Level, PubKey, unix_ms};
+use bigbrotr_query::status::roles::ENGINE_DOWN;
+use bigbrotr_query::status::{Rule, ScreenLine, Severity};
 use bigbrotr_query::{Collect, Query, Relays, Shown};
 use bigbrotr_serve::web::{Context, Reader, status};
 use bigbrotr_serve::{http, web};
@@ -19,8 +21,8 @@ use bigbrotr_store::testkit::TempDb;
 use serde_json::{Value, json};
 
 use crate::common::{
-    Answer, OPS, app, asked, get, keep_page, private, public, query, query_of, query_storing, send,
-    shown, start, tick, with_proxy,
+    Answer, OPS, app, asked, get, keep_page, private, public, public_over, query, query_of,
+    query_over, query_storing, send, shown, start, tick, visitor, with_proxy,
 };
 use crate::markup::{said, tags};
 use crate::questions::a_year;
@@ -653,6 +655,112 @@ async fn the_about_page() {
     pages.shows("/about", &away).await;
     pages.lacking.extend(lacking);
     pages.end();
+}
+
+// Property: with ClickHouse away every page that reads it is one page, 503 with `Retry-After`, which names the engine and
+// what still answers, for a visitor and for the operator; the pages that read PostgreSQL and the file answer. It says when
+// the engine had stopped only while maintain says so. Source of truth: "ClickHouse down" of docs/spec/web.md#states, and the
+// pages that the catalogue links.
+#[tokio::test]
+async fn the_pages_without_clickhouse() {
+    let db = world_with(&crate::home::numbers()).await;
+    roles(&db).await;
+    let (proxy, mut clickhouse) = with_proxy(&db).await;
+    let mut queries = Vec::new();
+    for user in [db.reader().await, visitor(&db).await] {
+        let store = db.store_through(&user, proxy).await;
+        queries.push(query_over(&db, store).await);
+    }
+    let anonymous = queries.pop().unwrap();
+    let app = public_over(&db, queries.pop().unwrap(), anonymous).await;
+    let mut next = shown();
+    next.limits.rules = Box::leak(Box::new([Rule {
+        name: ENGINE_DOWN,
+        severity: Severity::Critical,
+        fix: Vec::new(),
+        doc: String::new(),
+    }]));
+    app.installation.show(next);
+    let addr = Pages::of(Arc::new(app)).await.addr;
+    let catalogue = asked(addr, "/stats", OPS).await;
+    let mut reads: Vec<String> = tags(catalogue.text())
+        .iter()
+        .filter_map(|tag| tag.get("href"))
+        .filter(|href| href.starts_with("/stats/"))
+        .map(str::to_owned)
+        .collect();
+    assert!(reads.len() > 10, "{reads:?}");
+    let author = encode(&Input::Author(PubKey([0x11; 32])));
+    reads.extend([
+        "/".to_owned(),
+        "/kinds".to_owned(),
+        "/kinds/1".to_owned(),
+        "/coverage".to_owned(),
+        "/events".to_owned(),
+        format!("/events/{}", id(1)),
+        format!("/authors/{author}"),
+        "/relays".to_owned(),
+        "/relays/wss/r1.example".to_owned(),
+        "/map".to_owned(),
+        "/stats".to_owned(),
+    ]);
+    clickhouse.shutdown().await;
+
+    let mut wrong = Vec::new();
+    for target in &reads {
+        let answer = asked(addr, target, OPS).await;
+        let lacks = lacks(
+            target,
+            answer.text(),
+            &[
+                "ClickHouse does not answer",
+                "the database of the events and of the statistics, did not answer the read. Try again in 60",
+                "unknown now , not zero",
+                "About still answers, and so do Status and Configuration",
+            ],
+        );
+        if answer.status != 503 || answer.header("retry-after") != Some("60") || !lacks.is_empty() {
+            wrong.push((answer.status, lacks));
+        }
+        assert!(!answer.text().contains("stopped answering"), "{target}");
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+    for target in ["/about", "/status", "/config", "/docs/methods"] {
+        assert_eq!(asked(addr, target, OPS).await.status, 200, "{target}");
+    }
+
+    // maintain has said that it is away, 60 s after the last answer
+    pg(
+        &db,
+        "INSERT INTO alert_state (alert, severity, state, since, value) \
+         VALUES ('EngineDown', 'critical', 'firing', '2026-12-09 10:36:41+00', 'no answer')",
+    )
+    .await;
+    for target in ["/", "/events"] {
+        let answer = get(addr, target).await;
+        assert_eq!(answer.status, 503, "{target}");
+        let page = said(&tags(answer.text()));
+        assert!(
+            page.contains("It had stopped answering before 2026-12-09 10:36 UTC"),
+            "{page}"
+        );
+        // a visitor gets no way to a page that asks for a token
+        assert!(
+            page.contains("About still answers.") && !page.contains("Status and"),
+            "{page}"
+        );
+    }
+    pg(
+        &db,
+        "UPDATE role_status SET at = now() - interval '1 day' WHERE role = 'maintain'",
+    )
+    .await;
+    let page = get(addr, "/").await;
+    assert!(
+        !page.text().contains("stopped answering"),
+        "{}",
+        page.text()
+    );
 }
 
 // Property: each value that the file sets stands with what it does, and what `serve` cannot know is said so. Source of
