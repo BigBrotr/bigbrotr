@@ -1,4 +1,5 @@
-//! Two rules of the model hold on real rows: `src` in the key of `sightings`, and the relay map at read time.
+//! Two rules of the model hold on real rows: `src` in the key of `sightings`, and the relay map at read time. And each
+//! table has a word in the specification.
 
 use std::collections::BTreeSet;
 
@@ -132,4 +133,36 @@ async fn canon_map_equals_merged() {
         .unwrap();
     assert_eq!(from_merged, u64::try_from(merged.len()).unwrap());
     assert_eq!(through_map, from_merged);
+}
+
+// Property: each table, dictionary and sequence that the two files make is named in docs/spec/data.md or
+// docs/spec/statistics.md. Source of truth: the names after CREATE in the files.
+#[test]
+fn each_table_has_a_text() {
+    let root = concat!(env!("CARGO_MANIFEST_DIR"), "/../../");
+    let read = |path: &str| std::fs::read_to_string(format!("{root}{path}")).unwrap();
+    let texts = read("docs/spec/data.md") + &read("docs/spec/statistics.md");
+    let words: BTreeSet<&str> = texts
+        .split(|c: char| !c.is_ascii_alphanumeric() && c != '_')
+        .collect();
+    let mut found = 0;
+    for engine in ["clickhouse", "postgres"] {
+        for line in read(&format!("migrations/{engine}/0001_record.sql")).lines() {
+            let Some(made) = line.strip_prefix("CREATE ") else {
+                continue;
+            };
+            let made = made.trim_start_matches("UNLOGGED ");
+            let Some(name) = ["TABLE ", "DICTIONARY ", "SEQUENCE "]
+                .iter()
+                .find_map(|kind| made.strip_prefix(kind))
+            else {
+                continue;
+            };
+            let name = name.trim_start_matches("IF NOT EXISTS ");
+            let name = name.split([' ', '(', ';']).next().unwrap();
+            assert!(words.contains(name), "{name}: no word in the specification");
+            found += 1;
+        }
+    }
+    assert!(found > 100, "{found} objects read");
 }

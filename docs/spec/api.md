@@ -12,14 +12,14 @@ Response bodies in this file are examples: the field names and the shape are the
 |---|---|---|---|
 | Read commands of the CLI | everyone | `event`, `relay show`, `relay list`, `status`: the `bb.*` lookup views and the registry (v0.3); `author`, `coverage`, `stats`, `query`: yes (v0.4) | v0.3, v0.4 |
 | Read-only SQL (`bigbrotr sql`, any ClickHouse client) | researchers, notebooks, BI tools, agents | no: the `bb.*` views | v0.3 base views; v0.4 statistics views and the reference "question → view" |
-| HTTP API `/v1` | scripts, services, the web interface | yes | v0.6; settled at the tag `0.1.0`; frozen at v1.0 |
+| HTTP API `/v1` | scripts, services, the web interface | yes | v0.6; frozen at `1.0.0` |
 | Web interface | people who watch | yes | v0.6 ([web.md](web.md)) |
 | Export files (Parquet, JSONL) | offline analysis, moving data | no: the same views in DuckDB form | v0.4 |
 | Agents (MCP) | agents | no: the official ClickHouse MCP server as `reader` ([MCP](#mcp)) | documented from v0.4; own tools are a later row |
 | Archive relay (NIP-01, NIP-11, NIP-45, NIP-77) | Nostr clients, strfry, other installations | yes | v0.9 |
 | NIP-50 text search | API, relay, web | yes | v0.9 |
 
-The first stage that installs (v0.3) is read with the CLI and SQL. The HTTP API and the web pages arrive together at v0.6, with `public` mode, so they are built once on a complete query core, are settled at the tag `0.1.0` and freeze at v1.0.
+The first stage that installs (v0.3) is read with the CLI and SQL. The HTTP API and the web pages arrive together at v0.6, with `public` mode, so they are built once on a complete query core, and freeze at `1.0.0`.
 
 Every surface reads the user's own installation.
 
@@ -223,6 +223,8 @@ Rules:
 - The web pages use the same form (`/relays/wss/example.com/checks`); their sub-views are query parameters, not path segments ([web.md#pages](web.md#pages)).
 
 Test `relay_path_vs_subresource`: six relays `wss://example.com`, `wss://example.com/checks`, `wss://example.com/-/checks`, `wss://example.com/%2D`, `wss://example.com/%5B` and `ws://[2606:4700:4700::1111]:7777/nostr` (a public IPv6 literal: URL rule R10 refuses the documentation block) are registered; every one of them and each of their sub-resources resolves to its own document, and the links in each document lead back to it.
+
+From `1.0.0` the path form is fixed, so a bookmarked page keeps its URL.
 
 <a id="presence"></a>
 ### Presence
@@ -1887,8 +1889,7 @@ A test runs every example of the documentation against a real instance and valid
 <a id="versioning"></a>
 ## Versioning
 
-- Until the tag `0.1.0`, `/v1` and the `--json` documents may change; every change is in the "upgrade" section of the release notes.
-- From the tag `0.1.0` they are settled: `/v1`, the `--json` documents, the `bb.*` views and the export format change only by adding fields, parameters, columns and resources, or by a plan pull request that updates every consumer.
+- Until `1.0.0`, `/v1`, the `--json` documents, the `bb.*` views and the export format may change; every change is in the "upgrade" section of the release notes ([Documents](#documents)).
 - From v1.0 they are frozen: a breaking change makes the next major version of the path prefix and of the document names, which lives next to the one before for at least two releases.
 - Before v1.0 the path prefix stays `/v1` and every document name stays `/1`: a change edits version 1 ([README.md#no-trail](README.md#no-trail)).
 - A client must ignore unknown fields, and accept an unknown value of a list that its schema marks `open`.
@@ -2064,7 +2065,7 @@ Rules:
 - The comments of the views and columns and the list `bb.help` are the only schema text. `bigbrotr schema docs` renders them into the reference and `SCHEMA.md`; a test checks that the file is fresh.
 - **A view has the names and the types of the documents.** A column is named as the field of the JSON item that holds the same value (`relay`, `insert_day`, `events`, `relays`, `received_bytes`, `first_seen`), never as the storage key of the table behind it (`ins`, `src`, `n`, `k`, `b`). A day is a `Date`; a month is the `Date` of its first day, so it compares with a date and stands on a chart axis; a share is 0 to 1. Where a document has `null`, the view has `NULL`, never an empty string, a zero or the year 1970. So a reader who learned a name from a document writes it in SQL, and a query written on the instance runs on an export ([data.md#views](data.md#views), [#names](#names)).
 - **The views describe themselves.** `bb.help` has one row per view: `view`, `family` (`lookup`, `statistics`, `scan`), `parameters`, `answers` (the question in one sentence), `cost` and `example` (a query that runs). `schema docs` prints the same row in the section of the view. A lookup view takes parameters and so shows no column in `system.columns`: `SELECT * FROM bb.help` is the first query of a notebook and of an agent.
-- The views are a public interface from v0.3, settled at the tag `0.1.0` and frozen at v1.0 ([Versioning](#versioning)). The raw tables are not: they change with migrations.
+- The views are a public interface from v0.3, frozen at `1.0.0` ([Versioning](#versioning)). The raw tables are not: they change with migrations.
 - Every view has a test on real engines, and for each view that a folder has ([data.md#views](data.md#views), "Not in a folder") the same test runs on its DuckDB form over an export ([Export files](#export)).
 - A view that only names and types the columns of its table costs a few milliseconds more than the raw-table query. A view that adds to them costs also what it adds: `bb.event` its marks, when the query names one, and `bb.replication`, `bb.replication_month`, `bb.replication_summary`, `bb.seen_on_no_other` and `bb.holder_month` always their denominators; these five stay under 1 s ([Question → view](#sql-questions)). The times are measured (ClickHouse 26.8, 2 M events) and no test holds them: a bound on time comes with the hardening.
 
@@ -2399,7 +2400,7 @@ Memory. The index needs memory in each insert, merge and build that writes it, a
 | v0.4 | the query core with budgets, cursors and `sort=arrived_ms` from an instant; one time grammar; `event_relays`; the names of the vocabulary on every document and view ([#names](#names)); `cut-not-kept`; `sql --dry-run`; `bb.help`; an export folder as a dataset, with `--public`, `README.md` and `stats/`; the documents `events`, `count`, `author`, `coverage` and the statistics questions of the first set (all but `delay`) with their cut, `as_of` and denominators; the statistics and current-state views; the page "question → view"; deletion, vanish and expiry marks; export files; the MCP documentation page; on the CLI and in the query core: the statistics index and `stats summary`, the kind registry, authors per kind, NIP and family (`author-volume`), `by` on the events question, `with=relays`, `--format csv`, `compare`, `retry_after_s` and `fits` in a problem |
 | v0.5 | `absent` from transitions, `gone` with its removal causes; removals by cause with their denominator and `sort=unexplained_share`; `stats delay` and the arrival delay of copies in `stats relay`; every check in the `checks` document; every census field, with `health_days` and the place and AS of `latency.vantage` in the relay document |
 | v0.6 | the HTTP API for every document, the index `GET /v1`, `GET /v1/stats` with its summary, `GET /v1/kinds` and `GET /v1/resolve`, `links.self` in every document, `relay=` on the relay list, `/docs/methods`, OpenAPI with a `title` and a `description` on every field, ETags, `vary` and the cache rules, `HEAD`, compression, the statuses of the problems, the access modes `private` and `public`, tokens with the scopes `read` and `ops`, other origins in `public` mode, `format=csv`, `compare`, `with=relays`, the signed cookie, `reader_public`, the queues and the global anonymous cap, the `proxy` profile |
-| v0.7 | the checks of the forms of `/v1`, the `--json` documents, the `bb.*` views and the export format; the forms are settled at the tag `0.1.0` and freeze at v1.0 |
+| v0.7 | the checks of the forms of `/v1`, the `--json` documents, the `bb.*` views and the export format; the forms freeze at `1.0.0` |
 | v0.8 | `/v1/stats/arrival-spread`, `spot-checks`, `deletion-compliance`, `no-holder-left`, `selective-absence` and their documents ([statistics.md#v08](statistics.md#v08)) |
 | v0.9 | archive relay, NIP-50 search with analyzer v1, with `matching_at_most`, `searched_from`, `search_kinds`, `search_progress` and `search_from`; the relay conformance test |
 | v0.10 | `/v1/stats/relay-reach`, `/v1/stats/zaps`, `/v1/rank`, `/v1/rank?from=`, `rank`, `counts` and `follows_change` in the author document and `reach` in the relay statistics, `reach` and `sort=reachable_share` in the relay list ([statistics.md#v010](statistics.md#v010)); the NIP-85 assertions as own events ([nip85.md](nip85.md)) |

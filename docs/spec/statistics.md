@@ -484,7 +484,7 @@ Measured with one alias of a small relay on 6 M events, 18 M sightings and the l
 <a id="roll-up"></a>
 ## Roll-up
 
-A table keyed by `(…, ins)` grows with the insert days times the cells each day touches, not with events: `replication` had 1.68 M rows after 16 wide days (measured), about 190 M after 1,800 insert days (estimate), and every read sums them all.
+Not built yet: #2120. A table keyed by `(…, ins)` grows with the insert days times the cells each day touches, not with events: `replication` had 1.68 M rows after 16 wide days (measured), about 190 M after 1,800 insert days (estimate), and every read sums them all.
 
 Once a month `maintain` rolls each per-period table up. It rolls only whole insert months that ended before today − 90 days: the rows with `ins` in such a month become one row per key and insert month, with `ins` = the last day of that month, and `rolled` in the table's `derived` row is the last day of the newest rolled month. It builds `<table>_next` with the rolled rows and the newer rows unchanged, swaps it in with `EXCHANGE TABLES` (drop settings of [data.md#drop-limits](data.md#drop-limits)), and holds the job lock of the table's day step and `rebuild:<table>` from the build to the swap, so no day is attached to the old table between the two.
 

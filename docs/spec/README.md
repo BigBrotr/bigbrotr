@@ -30,7 +30,7 @@ The plan (releases, issues, decisions) is in `ROADMAP.md` and `DECISIONS.md` at 
 <a id="cite"></a>
 ## How to cite
 
-Cite a section by file and anchor: `docs/spec/collect.md#dedupe-map`. Every section has a stable anchor, written on the line before its heading as `<a id="dedupe-map"></a>` (GitHub keeps the `id` of an empty `a` element; it drops other heading attributes). An anchor does not change when the title changes; a new section gets a new id in lower case with hyphens. A section names no stage: what is not built says so with its issue.
+Cite a section by file and anchor: `docs/spec/collect.md#dedupe-map`. Every section has a stable anchor, written on the line before its heading as `<a id="dedupe-map"></a>` (GitHub keeps the `id` of an empty `a` element; it drops other heading attributes). An anchor does not change when the title changes; a new section gets a new id in lower case with hyphens. A part that is not built says so with its issue.
 
 Every number carries its status: `(measured)` with where it was measured (the test corpus, the development disk), `(estimate)`, or `(start value)` for a threshold set after a real run. A line `Open:` marks a point that waits for a test or for the owner; nothing else is tentative.
 
@@ -43,7 +43,7 @@ Every number carries its status: `(measured)` with where it was measured (the te
 
 Words that assert intent or value ("censorship", "mirror", "quality", "cannot be replaced", "dead", "on purpose", "loses data") are not used for a measurement.
 
-The stages v0.1 to v1.0 are groups of work, no versions; they stand in [ROADMAP.md](../../ROADMAP.md) alone.
+The stages v0.1 to v1.0 are groups of work, no versions: [ROADMAP.md](../../ROADMAP.md).
 
 <a id="no-trail"></a>
 ## Nothing built on the way leaves a trail
