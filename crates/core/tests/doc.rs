@@ -23,13 +23,13 @@ use bigbrotr_core::doc::{
     ClaimedAbsentAnswers, CollectRelays, Complete, CountBy, CountDoc, CountError, Counted,
     CoverageDoc, Cut, DOCUMENTS, Delay, DelayBounds, DelayBucket, DeletionComplianceDoc,
     DeletionsDoc, Denominator, EventDoc, EventRelay, EventRelaysDoc, EventsDoc, GoneByCause,
-    HistoryReach, HistoryState, IndexDoc, KBand, KindItem, KindsDoc, Late, MetaDoc, MissingWord,
-    MonthRelayCounts, MonthRelays, Network, Nip11VersionDoc, Nip11VersionsDoc, Nip85Surface,
-    NoHolderLeftDoc, NoLiveRelays, NoParams, OneGroupDoc, OverlapDoc, Page, Phases, Presence,
-    PresenceCounts, ProblemDoc, ProblemField, ProblemType, Proof, QUESTIONS, Question, RankDoc,
-    RankEstimateDoc, RankState, RankSurface, RelayCensusDoc, RelayCensusParams, RelayCountsDoc,
-    RelayDoc, RelayReach, RelayReachDoc, RelayReachParams, RelaysDoc, RemovalCause, Removals,
-    ReplicationDoc, ReplicationNumbers, ResolveDoc, SearchSurface, SelectiveAbsenceDoc,
+    HistoryReach, HistoryState, IndexDoc, KBand, KindItem, KindsDoc, Late, LimitedAnswer, MetaDoc,
+    MissingWord, MonthRelayCounts, MonthRelays, Network, Nip11VersionDoc, Nip11VersionsDoc,
+    Nip85Surface, NoHolderLeftDoc, NoLiveRelays, NoParams, OneGroupDoc, OverlapDoc, Page, Phases,
+    Presence, PresenceCounts, ProblemDoc, ProblemField, ProblemType, Proof, QUESTIONS, Question,
+    RankDoc, RankEstimateDoc, RankState, RankSurface, RelayCensusDoc, RelayCensusParams,
+    RelayCountsDoc, RelayDoc, RelayReach, RelayReachDoc, RelayReachParams, RelaysDoc, RemovalCause,
+    Removals, ReplicationDoc, ReplicationNumbers, ResolveDoc, SearchSurface, SelectiveAbsenceDoc,
     SelectiveAbsenceParams, SessionsDoc, Source, SpotChecksDoc, SpotChecksParams, SpreadBucket,
     StatedLimit, StatsDelayDoc, StatsEventsDoc, StatsIndexDoc, StatsPage, StatsRelayDoc,
     StatsSummaryDoc, StatusDoc, StatusHoursDoc, Theme, UnknownByReason, WriteRelayCounts,
@@ -2102,44 +2102,27 @@ fn a_down_relay_that_collect_reads_has_a_pace() {
 #[test]
 fn hostile_limited_answers() {
     let hostile = "\u{1b}[2J\u{1b}]0;owned\u{7}\u{202e}gpj.exe\n\tx";
-    for (answer, good) in [
-        (
-            json!({ "reason": "http", "http_status": 429, "retry_after": hostile }),
-            true,
-        ),
-        (
-            json!({ "reason": "rate-limited", "http_status": null, "retry_after": null }),
-            true,
-        ),
-        (
-            json!({ "reason": hostile, "http_status": null, "retry_after": null }),
-            false,
-        ),
-        (
-            json!({ "reason": "HTTP", "http_status": 503, "retry_after": null }),
-            false,
-        ),
-        (
-            json!({ "reason": "blocked-address", "http_status": null, "retry_after": null }),
-            false,
-        ),
-        (
-            json!({ "reason": "timeout", "http_status": 503, "retry_after": null }),
-            false,
-        ),
-        (
-            json!({ "reason": "http", "http_status": null, "retry_after": null }),
-            false,
-        ),
-        (
-            json!({ "reason": "timeout", "http_status": null, "retry_after": "600" }),
-            false,
-        ),
-    ] {
+    for word in [hostile, "HTTP"] {
         let read = relay_with(|d| {
+            let answer = json!({ "reason": word, "http_status": null, "retry_after": null });
             d["limited"] = json!({ "last": "24h", "count": 1, "answer": answer });
         });
-        assert_eq!(read.is_ok(), good, "{answer}: {:?}", read.err());
+        assert!(read.is_err(), "{word:?}");
+    }
+    for (reason, http_status, retry_after, good) in [
+        (CheckReason::Http, Some(429), Some(hostile), true),
+        (CheckReason::RateLimited, None, None, true),
+        (CheckReason::BlockedAddress, None, None, false),
+        (CheckReason::Timeout, Some(503), None, false),
+        (CheckReason::Http, None, None, false),
+        (CheckReason::Timeout, None, Some("600"), false),
+    ] {
+        let answer = LimitedAnswer::new(reason, http_status, retry_after.map(str::to_owned));
+        assert_eq!(
+            answer.is_ok(),
+            good,
+            "{reason:?} {http_status:?}: {answer:?}"
+        );
     }
     let doc = relay_with(|d| {
         d["limited"] = json!({ "last": "24h", "count": 1,

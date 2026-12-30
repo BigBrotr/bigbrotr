@@ -77,8 +77,7 @@ async fn read(r: Reads<'_>) -> Result<StatsIndexDoc, ReadError> {
         } else if q.skips(kinds) || !q.collect.runs && wait.is_none() {
             Some(MissingWord::NotCollected)
         } else {
-            let can_lack = source.tables.origin == Origin::Sightings && !source.names_the_month;
-            let lacks = can_lack && !written.is_empty();
+            let lacks = source.tables.origin == Origin::Sightings && !written.is_empty();
             lacks.then_some(MissingWord::NotRecorded).or(wait)
         }
     };
@@ -207,8 +206,6 @@ struct Source {
     item: &'static str,
     /// The kinds that it counts; empty for every kind.
     kinds: &'static [u16],
-    /// A month that is not recorded is an item of its document, so the list is always known.
-    names_the_month: bool,
 }
 
 impl Source {
@@ -218,11 +215,6 @@ impl Source {
             tables,
             item,
             kinds: &[],
-            names_the_month: false,
-        };
-        let by_month = |tables, item| Source {
-            names_the_month: true,
-            ..of(tables, item)
         };
         Some(match question {
             Question::Events => of(&events::TABLES, "bigbrotr.kind_day WHERE n > 0"),
@@ -254,9 +246,9 @@ impl Source {
                  WHERE r1 != r2 AND n > 0",
             ),
             Question::Relay => of(&relay::TABLES, "bigbrotr.relay_span"),
-            Question::ArrivalSpread => by_month(
+            Question::ArrivalSpread => of(
                 &arrival_spread::TABLES,
-                "bigbrotr.arrival_spread WHERE n > 0",
+                "bigbrotr.arrival_spread WHERE n > 0 AND month NOT IN ({off})",
             ),
             Question::SpotChecks => of(
                 &spot_checks::TABLES,
@@ -264,17 +256,24 @@ impl Source {
             ),
             Question::DeletionCompliance => Source {
                 kinds: &deletions::KINDS,
-                ..by_month(&deletion_compliance::TABLES, "bigbrotr.deletion_compliance")
+                ..of(
+                    &deletion_compliance::TABLES,
+                    "bigbrotr.deletion_compliance WHERE month NOT IN ({off})",
+                )
             },
-            Question::NoHolderLeft => by_month(&no_holder_left::TABLES, "bigbrotr.no_holder_left"),
-            Question::SelectiveAbsence => {
-                by_month(&selective_absence::TABLES, "bigbrotr.selective_absence")
-            }
+            Question::NoHolderLeft => of(
+                &no_holder_left::TABLES,
+                "bigbrotr.no_holder_left WHERE month NOT IN ({off})",
+            ),
+            Question::SelectiveAbsence => of(
+                &selective_absence::TABLES,
+                "bigbrotr.selective_absence WHERE month NOT IN ({off})",
+            ),
             Question::RelayReach => of(&relay_reach::TABLES, "bigbrotr.relay_reach"),
             Question::RelayCensus => of(&relay_census::TABLES, "bigbrotr.relay_census_day"),
-            Question::OneGroup => by_month(
+            Question::OneGroup => of(
                 &one_group::TABLES,
-                "bigbrotr.holder_month WHERE dim = 'cover'",
+                "bigbrotr.holder_month WHERE dim = 'cover' AND toYYYYMM(month) NOT IN ({off})",
             ),
             Question::Zaps => Source {
                 kinds: Reference::Zap.kinds(),

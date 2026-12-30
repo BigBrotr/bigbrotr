@@ -536,6 +536,33 @@ pub struct LimitedAnswer {
     pub retry_after: Option<String>,
 }
 
+impl LimitedAnswer {
+    /// The answer of a row of `checks`; an error for one that no `limited` round has.
+    pub fn new(
+        reason: CheckReason,
+        http_status: Option<u16>,
+        retry_after: Option<String>,
+    ) -> Result<LimitedAnswer, RuleError> {
+        // docs/spec/census.md#health-evidence: the dial guard wins
+        if reason == CheckReason::BlockedAddress {
+            return Err(RuleError("limited: blocked-address is never limited"));
+        }
+        if http_status.is_some() != (reason == CheckReason::Http) {
+            return Err(RuleError(
+                "limited: an HTTP status comes with the reason http",
+            ));
+        }
+        if retry_after.is_some() && http_status.is_none() {
+            return Err(RuleError("limited: Retry-After comes with an HTTP answer"));
+        }
+        Ok(LimitedAnswer {
+            reason,
+            http_status,
+            retry_after,
+        })
+    }
+}
+
 // docs/spec/census.md#pace.
 /// The interval of the check of this relay and the facts of its host that set it.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]

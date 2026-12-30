@@ -686,11 +686,8 @@ fn answer(inside: &[Connection<'_>], round: &Round) -> Result<LimitedAnswer, Loo
     let http_status = row
         .http_status
         .filter(|_| http && reason == CheckReason::Http);
-    Ok(LimitedAnswer {
-        reason,
-        http_status,
-        retry_after: row.retry_after.clone().filter(|_| http_status.is_some()),
-    })
+    let retry_after = row.retry_after.clone().filter(|_| http_status.is_some());
+    LimitedAnswer::new(reason, http_status, retry_after).map_err(|e| bad(e.to_string()))
 }
 
 fn bad(detail: String) -> LookupError {

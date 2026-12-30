@@ -487,6 +487,7 @@ async fn available_with_no_month_recorded() {
     let off = "not_recorded";
     assert_eq!(
         as_the_documents(&db, &q, &index).await,
-        json!({"replication": off, "delay": off, "overlap": off})
+        json!({"replication": off, "delay": off, "overlap": off, "arrival-spread": off, "deletion-compliance": off,
+               "no-holder-left": off, "selective-absence": off, "one-group": off})
     );
 }
