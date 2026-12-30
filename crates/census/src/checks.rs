@@ -1533,8 +1533,9 @@ impl<'n, R: Resolve + Sync> Checks<'n, R> {
         if refused.is_some_and(|u| u > at) || self.net.table.paused(url).is_some() {
             return Ok(Err(Held::Paused));
         }
-        self.net.parts.count(url.host(), Share::Unit, at_ms);
+        let count = || self.net.parts.count(url.host(), Share::Unit, at_ms);
         let Some((row, host)) = found else {
+            count();
             return Ok(Ok(unit));
         };
         let kept = self.kept(&row.url);
@@ -1548,6 +1549,7 @@ impl<'n, R: Resolve + Sync> Checks<'n, R> {
         {
             return Ok(Err(Held::Late));
         }
+        count();
         Ok(coordination.count_url(url, at).await.map(|_| unit).map_err(|e| {
             tracing::warn!(relay_id = r.id.0, error = %e, "a connection is not counted: the check waits");
             Held::Late

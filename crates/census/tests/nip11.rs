@@ -1196,6 +1196,43 @@ mod nip11 {
         }
     }
 
+    // Property: a redirect that finds no room at the relay that it leads to makes no connection and takes none of the
+    // census there: after 12 of them, where the census has 10 connections of a host in an hour, another relay of the
+    // host has its check in the same hour. Source of truth: docs/spec/census.md#host-part; the connections that the
+    // server counted.
+    #[tokio::test]
+    async fn a_redirect_with_no_room_takes_no_part() {
+        let mut w = World::new().await;
+        let net = dialer(&w.db, &w.time, w.hosts.clone()).await;
+        w.net = net.in_role(true);
+        let (addr, opened) = site(|_| answer(OK, "{}"), false).await;
+        let full = w.relay("full", addr, "dormant", "down").await;
+        w.beside(full, "/beside", "dormant", "down").await;
+        let url = format!("http://full.test:{}/", addr.port());
+        for i in 0..12 {
+            let from = fixed(to("302 Found", &url)).await;
+            w.relay(&format!("from{i}"), from, "active", "unknown")
+                .await;
+        }
+        let others = Coordination::connect(&w.db.postgres_url()).await.unwrap();
+        let now = UNIX_EPOCH + Duration::from_millis(T0.unsigned_abs());
+        others.count_connection(full, now).await.unwrap();
+        let sql = format!(
+            "UPDATE relay_status SET conns_full = to_timestamp({0} + 7200) WHERE relay = {1}; \
+             UPDATE relay SET recheck_at = to_timestamp({0} + 86400) WHERE id = {1}; \
+             UPDATE relay SET recheck_at = to_timestamp({0} + 1800) WHERE url LIKE '%/beside'",
+            T0 / 1_000,
+            full.0
+        );
+        w.db.postgres().batch_execute(&sql).await.unwrap();
+
+        let mut checks = w.checks();
+        w.round(&mut checks, T0).await;
+        assert!(opened.lock().unwrap().is_empty());
+        w.round(&mut checks, T0 + HALF).await;
+        assert_eq!(opened.lock().unwrap().clone(), ["upgrade"]);
+    }
+
     // Property: a redirect to the URL of a relay that is `blocked` or an alias makes no connection, on another host, in
     // a pause of that host and on the host of the check: the row of the check is `fail` `http` with the status of the
     // redirect, and the check was made, so the next one has no `GET`. The URL of an `expired` candidate is followed.
