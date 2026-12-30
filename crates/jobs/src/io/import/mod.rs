@@ -535,7 +535,7 @@ async fn earlier(pg: &Client, key: &Key) -> Result<Option<Earlier>, Error> {
     // gets no second one.
     let (Some(run), Some(progress)) = (run.and_then(|run| number(run.into())), progress) else {
         let run = run.unwrap_or_default();
-        let prune = format!("bigbrotr prune --import {run} takes out what it wrote");
+        let prune = format!("bigbrotr prune --import {run}");
         return Err(match done {
             true => Error::Refused {
                 reason: format!(
@@ -543,8 +543,8 @@ async fn earlier(pg: &Client, key: &Key) -> Result<Option<Earlier>, Error> {
                      imports/{run}.json"
                 ),
                 fix: format!(
-                    "nothing to do: the record has its events. To read the source once more: {prune}, then the import \
-                     starts from the beginning"
+                    "nothing to do: the record has its events. To read the source once more: {prune} takes out what it \
+                     wrote, then the import starts from the beginning"
                 ),
             },
             false => Error::Refused {
@@ -552,7 +552,9 @@ async fn earlier(pg: &Client, key: &Key) -> Result<Option<Earlier>, Error> {
                     "import {run} read a part of this source, and another version of bigbrotr wrote how far it came: \
                      this one cannot read that"
                 ),
-                fix: format!("{prune}; then the import starts from the beginning"),
+                fix: format!(
+                    "{prune} takes out what it wrote, then the import starts from the beginning"
+                ),
             },
         });
     };

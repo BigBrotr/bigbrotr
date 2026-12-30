@@ -290,8 +290,9 @@ impl Source {
         let columns: Vec<&str> = self.table.columns(form).1.iter().map(|c| c.name).collect();
         let mut range = file.map_or_else(|| "0".to_owned(), |f| self.range(&f.first, &f.last));
         if let Some(f) = file.filter(|_| self.is_full_only(form)) {
+            // By the name of the key: the table of the requests has no other.
             range.push_str(&format!(
-                " AND created_at BETWEEN {} AND {}",
+                " AND k3 BETWEEN {} AND {}",
                 f.created_from, f.created_to
             ));
         }

@@ -698,6 +698,16 @@
           "meaning": "Event id, lower-case hex."
         },
         {
+          "name": "created_at",
+          "type": "UBIGINT",
+          "meaning": "The time the author wrote, Unix seconds, as signed: any value up to 2^64 - 1."
+        },
+        {
+          "name": "kind",
+          "type": "USMALLINT",
+          "meaning": "Event kind."
+        },
+        {
           "name": "url",
           "type": "VARCHAR",
           "meaning": "The registry URL that produced the row."
@@ -1140,10 +1150,10 @@
     },
     {
       "path": "SCHEMA.md",
-      "bytes": 19397,
+      "bytes": 19541,
       "rows": null,
       "created_at": null,
-      "sha256": "a27c37c82dc1022a4669e61ecfae7a5204b8e29171bf2409e22fffab9ae80454"
+      "sha256": "3cbadfe11663d6b4664a85089db04cdccb693a8ba2b2cec878598ca6dc64e707"
     },
     {
       "path": "checks/part-0000.parquet",
@@ -1199,13 +1209,13 @@
     },
     {
       "path": "sightings/month=2026-11/part-0000.jsonl.zst",
-      "bytes": 882,
+      "bytes": 945,
       "rows": 26,
       "created_at": [
         1793500000,
         1793500041
       ],
-      "sha256": "455809c338ff27b7d6d75b708f9b4c2d0a0b394ac6410e69dd913c2fe919486f"
+      "sha256": "b11861beb35358d824fbaa31274c05215957bcaceffba6251c96439fe373e1ca"
     },
     {
       "path": "stats/delay_first/part-0000.parquet",
@@ -1279,10 +1289,10 @@
     },
     {
       "path": "views.sql",
-      "bytes": 12830,
+      "bytes": 12690,
       "rows": null,
       "created_at": null,
-      "sha256": "91eefa26f8ca51dc2e733bc0c700f00f2e35535fe66c33fafaae58b0119cb5e4"
+      "sha256": "d7df100bb33ff501acd62ec141a303cf83aff65a528504d57e4f967acc38fd90"
     }
   ]
 }

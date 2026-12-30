@@ -1166,7 +1166,7 @@ async fn cut_block_reads_the_tags_of_its_own_bodies() {
     let relay = relays(&db, 1).await[0];
     let role = db.store_as("collect").await;
     let events = small_events();
-    let run = import(&db, &role).await;
+    let mut run = import(&db, &role).await;
     refuse(&db, "tags").await;
     let cut = run
         .block(block(&events, relay), |_| Checkpoint::new())
@@ -1471,7 +1471,7 @@ async fn a_block_whose_locator_lacks_a_row_keeps_its_number() {
     let db = TempDb::without_fsync().await;
     let relay = relays(&db, 1).await[0];
     let role = db.store_as("collect").await;
-    let run = import(&db, &role).await;
+    let mut run = import(&db, &role).await;
     refuse(&db, "by_time").await;
     let cut = run
         .block(block(&synthetic(4), relay), |_| Checkpoint::new())
@@ -1508,7 +1508,7 @@ async fn a_block_with_no_stored_body_is_released() {
     let relay = relays(&db, 1).await[0];
     let events = synthetic(4);
     let role = db.store_as("collect").await;
-    let run = import(&db, &role).await;
+    let mut run = import(&db, &role).await;
     let first = run
         .block(block(&events[..1], relay), |_| Checkpoint::new())
         .await
