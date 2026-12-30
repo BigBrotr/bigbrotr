@@ -281,9 +281,9 @@ pub(super) async fn days(
             .await;
             cells = match ran {
                 Ok(cells) => cells,
-                // None of these tables gets its day.
+                // The run ends here, so none of these tables gets its day.
                 Err(error) => {
-                    for table in tables.of_pass(first) {
+                    for table in tables.stopped() {
                         failed::note(session, table, Piece::Day, &error).await;
                     }
                     return Err(error);
@@ -527,11 +527,11 @@ impl Tables {
             .collect()
     }
 
-    /// The tables that get the day `first` in this run and read the working tables.
-    fn of_pass(&self, first: Day) -> Vec<&'static str> {
+    /// The tables that get no day in this run when its pass fails: also one that waits for a later day than the pass has,
+    /// as each does after a rebuild, when the checks alone lack the first one.
+    fn stopped(&self) -> Vec<&'static str> {
         self.by_day()
-            .filter(|(step, at)| at.next() == Some(first) && self.reaches(step.table, first))
-            .filter(|(step, _)| !step.pass.is_empty())
+            .filter(|(step, at)| at.next().is_some_and(|day| self.reaches(step.table, day)))
             .map(|(step, _)| step.table)
             .collect()
     }

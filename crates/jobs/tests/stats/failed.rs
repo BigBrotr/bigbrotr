@@ -6,8 +6,10 @@ use bigbrotr_jobs::stats::failed;
 use bigbrotr_jobs::stats::monthly;
 use bigbrotr_jobs::stats::run::Session;
 use bigbrotr_store::coordination::Coordination;
+use bigbrotr_store::testkit::TempDb;
 
 use crate::overlap::{self, MONTH, START, monthly_rows, table};
+use crate::rebuild::trigger;
 use crate::rig::{self, D, Ev, ONE, Rig, after};
 use crate::run::limited;
 
@@ -219,5 +221,89 @@ async fn a_failed_check_is_said() {
 
     rig.ch("RENAME TABLE away TO prune_kept").await;
     rig.run(D).await;
+    assert_eq!(standing(&rig).await, [""; 0]);
+}
+
+// Property: a rebuild makes the tables of the first day of an installation, and the checks of that day are alone in their
+// pass: when they fail, each table that waits for the next day has the failure, for it gets none before them. The pass
+// that ends well takes it away. Source of truth: docs/spec/statistics.md#failed ("each table that waited for it").
+#[tokio::test]
+async fn a_failed_check_of_a_first_day_is_said() {
+    let rig = Rig::over(TempDb::new().await).await;
+    let relay = rig::A;
+    rig.ch(&format!(
+        "INSERT INTO relays (id, url, network, host) VALUES (1, '{relay}', 'clearnet', 1)"
+    ))
+    .await;
+    rig.pg("UPDATE collect_stop SET clean = true").await;
+    let ev = |n, day| {
+        Ev::new(
+            1,
+            &rig::hex32(b'p', 1),
+            START + 5,
+            &rig::hex32(b'e', n),
+            day,
+        )
+    };
+    rig.write(&[ev(1, D).seen(1, "live", rig::T, D), ev(2, D).unseen()])
+        .await;
+    rig.ch("RENAME TABLE prune_kept TO away").await;
+    let made = trigger(&rig, D).await.unwrap();
+    assert!(made.failed.is_empty(), "{:?}", made.failed);
+    let fails = async |day| {
+        let run = Box::pin(day::run(rig.job(), after(day), ONE));
+        assert!(rig.beside_collect(run).await.is_err());
+        standing(&rig).await
+    };
+    // no table waits for a day
+    assert_eq!(fails(D).await, [""; 0]);
+    rig.write(&[ev(3, D + 1).seen(1, "live", rig::T, D + 1)])
+        .await;
+    let failed = fails(D + 1).await;
+    let gone = "statistics kind_day - [] 1: a table of the record is missing in ClickHouse (UNKNOWN_TABLE, code 60)";
+    assert!(failed.contains(&gone.to_owned()), "{failed:?}");
+
+    rig.ch("RENAME TABLE away TO prune_kept").await;
+    rig.run(D + 1).await;
+    assert_eq!(standing(&rig).await, [""; 0]);
+}
+
+// Property: a table that lags behind the others has its day first, so when the read of that pass fails, the others get no
+// later day either and have the failure too. Source of truth: docs/spec/statistics.md#failed ("each table that waited for
+// it").
+#[tokio::test]
+async fn a_failed_pass_of_one_table_is_said_of_all() {
+    let rig = Rig::new().await;
+    let ev = |n, day| {
+        Ev::new(
+            1,
+            &rig::hex32(b'p', 1),
+            START + 5,
+            &rig::hex32(b'e', n),
+            day,
+        )
+    };
+    rig.ch("ALTER TABLE kind_day ADD CONSTRAINT none CHECK kind = 0")
+        .await;
+    for (n, day) in [(2, D), (3, D + 1)] {
+        rig.write(&[ev(n, day).seen(1, "live", rig::T, day)]).await;
+        assert!(!rig.run_k(day, ONE).await.failed.is_empty());
+    }
+    let lags = standing(&rig).await;
+    assert!(lags[0].starts_with("statistics kind_day - "), "{lags:?}");
+    let is_relay_day = |line: &String| line.starts_with("statistics relay_day - [] 1: ");
+    assert!(!lags.iter().any(is_relay_day), "{lags:?}");
+
+    rig.ch("ALTER TABLE kind_day DROP CONSTRAINT none").await;
+    rig.write(&[ev(1, D + 2).seen(1, "live", rig::T, D + 2)])
+        .await;
+    rig.ch("RENAME TABLE events TO away").await;
+    let run = Box::pin(day::run(rig.job(), after(D + 2), ONE));
+    assert!(rig.beside_collect(run).await.is_err());
+    let failed = standing(&rig).await;
+    assert!(failed.iter().any(is_relay_day), "{failed:?}");
+
+    rig.ch("RENAME TABLE away TO events").await;
+    rig.run(D + 2).await;
     assert_eq!(standing(&rig).await, [""; 0]);
 }
