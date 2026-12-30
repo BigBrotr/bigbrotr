@@ -50,7 +50,7 @@ use bigbrotr_core::unix_ms;
 use bigbrotr_core::url::{RelayUrl, escape};
 use bigbrotr_net::site;
 use bigbrotr_query::ReadError;
-use bigbrotr_query::missing::{Part, Reason};
+use bigbrotr_query::missing::{self, Part};
 
 use super::address::Address;
 use super::blocks::{
@@ -253,9 +253,9 @@ impl Question {
 }
 
 /// In the place of numbers, as `state::block`: when they are counted for the first time.
-fn not_yet(things: Option<&str>, first: &doc::FirstCount) -> Html {
-    let (text, fix) = (first.when(), None);
-    state::block(things, first.word(), &Reason { text, fix })
+fn not_yet(context: &Context, things: Option<&str>, first: &doc::FirstCount) -> Html {
+    let why = context.for_reader(missing::first(first));
+    state::block(things, first.word(), &why)
 }
 
 /// Why a number of a document that gave none is not there: it is still to be counted, or the read failed.
@@ -267,9 +267,9 @@ fn unread(e: &ReadError) -> MissingWord {
 }
 
 /// The same in the place of the numbers of a whole document: `things`.
-fn no_document(things: &str, e: &ReadError) -> Html {
+fn no_document(context: &Context, things: &str, e: &ReadError) -> Html {
     match e {
-        ReadError::NoStatistics(first) => not_yet(Some(things), first),
+        ReadError::NoStatistics(first) => not_yet(context, Some(things), first),
         e => failed(Some(things), e),
     }
 }
@@ -437,7 +437,7 @@ async fn answer<Q: Asks>(
             let page = page::<Q>(&visit, base, &own, question, None, None);
             return Ok(super::answer(StatusCode::NOT_FOUND, page));
         }
-        Err(ReadError::NoStatistics(first)) => not_yet(Some(Q::NUMBERS), &first),
+        Err(ReadError::NoStatistics(first)) => not_yet(visit.context(), Some(Q::NUMBERS), &first),
         Err(e) => return Err(e.into()),
     };
     let question = Question {
@@ -726,19 +726,36 @@ fn unfinished(
         .failed
         .as_ref()
         .map(|of| failure(context, of, &complete.complete_to));
-    let in_doubt = in_doubt(missing, &complete.complete_to);
+    let in_doubt = in_doubt(context, missing, &complete.complete_to);
     failed.or(rebuilt).into_iter().chain(in_doubt)
 }
 
-/// The state of the counts cannot be read (`Query::failed`), so nobody can say whether the last one failed.
-pub(in crate::web) fn in_doubt(missing: &Missing, complete_to: &str) -> Option<Html> {
-    state::word("failed", missing)?;
+/// Nobody can say whether the last count failed, with the one cause: maintain, which counts, does not run, or its word
+/// is not there.
+pub(in crate::web) fn in_doubt(
+    context: &Context,
+    missing: &Missing,
+    complete_to: &str,
+) -> Option<Html> {
+    let word = state::word("failed", missing)?;
+    let is_off = word == MissingWord::NotMeasured;
+    let start = is_off && context.reader.is_ops();
     let notice = Notice {
-        lead: "It is not known now whether the last count of these numbers failed".to_owned(),
+        lead: match is_off {
+            true => "Nothing is counted now".to_owned(),
+            false => {
+                "It is not known now whether the last count of these numbers failed".to_owned()
+            }
+        },
         lines: vec![fmt::said(&format!(
-            "PostgreSQL does not answer, or maintain has not read the state of its jobs yet. The numbers here are right, and complete to {}.",
+            "{} The numbers here are right, and complete to {}.",
+            fmt::sentence(doc::unknown_failure(word)),
             said(complete_to)
         ))],
+        ways: start
+            .then(|| missing::START_MAINTAIN.to_owned())
+            .into_iter()
+            .collect(),
         ..Notice::default()
     };
     Some(notice.into())

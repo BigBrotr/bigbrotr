@@ -149,7 +149,7 @@ pub(super) async fn coverage(
 pub(super) fn not_counted(context: &Context, doc: &CoverageDoc) -> Option<Html> {
     let to = doc.complete_to.as_deref()?;
     let failed = doc.failed.as_ref().map(|of| failure(context, of, to));
-    failed.or_else(|| in_doubt(&doc.missing, to))
+    failed.or_else(|| in_doubt(context, &doc.missing, to))
 }
 
 /// The two lists of the page, each `None` on a page of the other one.

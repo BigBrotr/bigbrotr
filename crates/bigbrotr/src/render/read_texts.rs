@@ -1465,7 +1465,7 @@ fn a_failed_coverage_is_said() {
     let added: Vec<&str> = said.lines().filter(|line| !whole.contains(line)).collect();
     assert_eq!(
         added,
-        ["missing a count that failed: unknown: PostgreSQL did not give it"]
+        ["missing a count that failed: unknown: PostgreSQL does not answer"]
     );
 }
 
@@ -2196,14 +2196,21 @@ fn an_answer_names_its_periods() {
     assert!(text.contains("covered 11 of 1,482 in 2026-11"), "{text}");
 }
 
-// Property: an answer whose `failed` was not read says so on its line `missing`, with the engine that has it. Source of
-// truth: docs/spec/statistics.md#failed.
+// Property: an answer of which nobody knows whether a run failed says so on its line `missing`, with the one cause: a role
+// that does not run is named, and no database. Source of truth: docs/spec/statistics.md#failed.
 #[test]
-fn a_failure_that_was_not_read() {
-    let ranked: RankDoc = changed("rank", |doc| {
-        doc["missing"] = json!({ "failed": "not_read" });
-    });
-    let line = "missing    a count that failed: unknown: PostgreSQL did not give it\n";
-    let text = of_rank(&ranked, &TTY);
-    assert!(text.contains(line), "{text}");
+fn a_failure_that_nobody_knows() {
+    for (word, cause) in [
+        ("not_measured", "maintain does not run"),
+        ("not_yet", "maintain has not read the state of its jobs yet"),
+        ("not_read", "PostgreSQL does not answer"),
+    ] {
+        let ranked: RankDoc = changed("rank", |doc| {
+            doc["missing"] = json!({ "failed": word });
+        });
+        let text = of_rank(&ranked, &TTY);
+        let words = text.split_whitespace().collect::<Vec<_>>().join(" ");
+        let line = format!("missing a count that failed: unknown: {cause} ");
+        assert!(words.contains(&line), "{text}");
+    }
 }

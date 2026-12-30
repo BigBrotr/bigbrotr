@@ -498,4 +498,25 @@ async fn a_visitor_gets_no_command() {
     let command = "docker compose";
     assert!(operator.contains(command), "{operator}");
     assert!(!visitor.contains(command), "{visitor}");
+
+    // a walk by arrival from before the weeks that are kept
+    let older = "INSERT INTO by_arrival SELECT * REPLACE (epoch - 40 * 86400000 AS epoch) FROM by_arrival LIMIT 1";
+    crate::world::ch(&db, older).await;
+    let now = std::time::SystemTime::now();
+    let gone = bigbrotr_store::ops::rebuild::trim_arrivals(db.store(), 7, now);
+    assert!(gone.await.unwrap() > 0);
+    let target = "/events?sort=arrived_ms&arrived_since=2020-01-01";
+    let both = [get(addr, target).await, asked(addr, target, OPS).await];
+    let [visitor, operator] = both.map(|answer| words(&tags(answer.text())));
+    let says = "The walk by arrival no longer goes back so far";
+    assert!(
+        visitor.contains(says) && operator.contains(says),
+        "{visitor}"
+    );
+    let command = "bigbrotr export";
+    assert!(operator.contains(command), "{operator}");
+    assert!(
+        !visitor.contains(command) && !visitor.contains("MANIFEST"),
+        "{visitor}"
+    );
 }

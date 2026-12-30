@@ -179,7 +179,9 @@ impl OfRelay {
 /// What stands in the place of numbers that are not there.
 fn no_numbers(of: &Of<'_>, e: &ReadError) -> Html {
     match e {
-        ReadError::NoStatistics(first) if first.failed.is_some() => super::not_yet(None, first),
+        ReadError::NoStatistics(first) if first.failed.is_some() || first.is_in_doubt() => {
+            super::not_yet(of.visit.context(), None, first)
+        }
         ReadError::NoStatistics(_) => {
             state::block(None, MissingWord::NotYet, &of.why(MissingWord::NotYet))
         }

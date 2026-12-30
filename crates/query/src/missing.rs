@@ -1,7 +1,7 @@
 //! Why this installation has no value where a reader looks for one (docs/spec/web.md#states). The word goes into the
 //! `missing` of a document; the reason is for a person, on every surface the same. Unknown is not zero.
 
-use bigbrotr_core::doc::{CollectionOf, CollectionRole, CollectionScope, MissingWord};
+use bigbrotr_core::doc::{CollectionOf, CollectionRole, CollectionScope, FirstCount, MissingWord};
 use bigbrotr_core::{Kind, Level};
 
 use crate::Query;
@@ -24,6 +24,18 @@ pub struct Reason {
 
 /// When a number of the daily job is there: it runs half an hour after midnight UTC.
 pub const FIRST_COUNT: &str = "a day is counted after midnight UTC, by 00:30";
+
+/// Why nothing is counted here yet; with a maintain that does not run, the command that starts it.
+pub fn first(first: &FirstCount) -> Reason {
+    let is_off = |(_, word): &(String, MissingWord)| *word == MissingWord::NotMeasured;
+    Reason {
+        text: first.when(),
+        fix: first.missing.0.iter().any(is_off).then_some(START_MAINTAIN),
+    }
+}
+
+/// The command that starts maintain again.
+pub const START_MAINTAIN: &str = "docker compose up -d --no-recreate maintain";
 
 /// The command that starts the census again.
 pub const START_CENSUS: &str = "docker compose up -d --no-recreate census";

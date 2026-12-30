@@ -115,7 +115,7 @@ pub(super) async fn kinds(
             let why = Reason { text, fix: None };
             Err(state::block(Some(NUMBERS), MissingWord::NotYet, &why))
         }
-        Err(ReadError::NoStatistics(first)) => Err(not_yet(Some(NUMBERS), &first)),
+        Err(ReadError::NoStatistics(first)) => Err(not_yet(visit.context(), Some(NUMBERS), &first)),
         Err(e) => return Err(e.into()),
     };
     let read = match not_yet {
@@ -386,7 +386,8 @@ fn shown(
             ("The months before", of.before.as_ref().err()),
             ("The keys of the kinds", of.keys.as_ref().err()),
         ] {
-            page.notices.extend(e.map(|e| no_document(what, e)));
+            page.notices
+                .extend(e.map(|e| no_document(context, what, e)));
         }
         let lines = lines(&read, of, &periods);
         page.page.numbers.push(lines.numbers.clone());

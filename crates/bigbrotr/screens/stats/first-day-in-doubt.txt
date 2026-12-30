@@ -1,6 +1,6 @@
 $ bigbrotr stats
 The days that ended are not counted yet, and it is not known now whether their
-  count failed.
+  count failed: PostgreSQL does not answer.
 now        bigbrotr query '{}' --count --by kind
 
 events         How many events were published?

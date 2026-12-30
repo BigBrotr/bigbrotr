@@ -1020,14 +1020,13 @@ fn notice(known: &Known, now_ms: i64) -> Option<Html> {
             ))],
         ));
     }
-    let next = match first.and_then(|first| first.at_ms) {
-        Some(at) => format!(
+    let at = first.and_then(|first| first.at_ms);
+    let next = match first.filter(|first| first.is_in_doubt()) {
+        Some(first) => fmt::sentence(&first.when()),
+        None if let Some(at) = at => format!(
             "A day is counted after midnight UTC: come back at {} UTC.",
             fmt::moment(at, To::Minute)
         ),
-        None if let Some(first) = first.filter(|first| first.is_in_doubt()) => {
-            format!("{}.", first.when())
-        }
         None => {
             "The days that ended are being counted now: the numbers come here one after the other."
                 .to_owned()

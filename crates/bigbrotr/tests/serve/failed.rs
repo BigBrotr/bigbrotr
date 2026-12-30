@@ -86,7 +86,8 @@ fn texts(surfaces: &Surfaces) -> [(&'static str, String); 3] {
 /// try, and none of them says that the statistic is being counted. When the memory is there and one table fails on
 /// another error, that one alone is named, by the name of the error and never by the row that the engine quotes; a table
 /// that reads it waits for it, and its answer has its other numbers; the other statistics say nothing. When that one is
-/// made nothing says anything any more. A visitor with no token gets the same reason and no number of the host. Source of
+/// made nothing says anything any more, and once maintain is stopped an answer keeps its numbers and names that role, and
+/// no database that answers. A visitor with no token gets the same reason and no number of the host. Source of
 /// truth: docs/spec/statistics.md#failed; the limit, and the constraint that no row meets, which this test sets.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_failed_statistic_is_said_everywhere() {
@@ -267,6 +268,23 @@ async fn a_failed_statistic_is_said_everywhere() {
     }
     is_whole("/v1/stats/overlap").await;
     is_whole(groups).await;
+
+    let stopped = "UPDATE role_status SET state = 'stopped' WHERE role = 'maintain'";
+    record::pg(&db, stopped).await;
+    wait_until("the answer names the role", &surfaces.role, || async {
+        let doc: Value = serde_json::from_str(&surfaces.served("/v1/stats/overlap")).unwrap();
+        doc["missing"]["failed"] == "not_measured" && doc["items"].is_array()
+    })
+    .await;
+    let shown = words(&surfaces.served("/stats/overlap"));
+    let (exit, out, err) = surfaces.run(&["stats", "overlap"]);
+    assert_eq!(exit, Some(0), "{out}{err}");
+    for (surface, text) in [("the page", shown), ("the command", format!("{out}{err}"))] {
+        assert!(
+            text.contains("aintain does not run") && !text.contains("PostgreSQL"),
+            "{surface}: {text}"
+        );
+    }
 }
 
 /// Property: when a pass of the discovery cannot read an event, `status`, `doctor`, `/status` and `/v1/status` say so

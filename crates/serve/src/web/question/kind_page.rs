@@ -146,7 +146,9 @@ pub(super) async fn kind(
                 }
                 None => read = Some(found),
             },
-            Err(ReadError::NoStatistics(first)) => notices.push(not_yet(Some(NUMBERS), &first)),
+            Err(ReadError::NoStatistics(first)) => {
+                notices.push(not_yet(visit.context(), Some(NUMBERS), &first))
+            }
             Err(e) => return Err(e.into()),
         }
     }
@@ -394,7 +396,7 @@ fn shown(
             month.delay.as_ref().and_then(|delay| delay.as_ref().err()),
         ),
     ] {
-        notices.extend(e.map(|e| no_document(what, e)));
+        notices.extend(e.map(|e| no_document(context, what, e)));
     }
     page.notices = notices;
     page.has_numbers = true;

@@ -437,9 +437,10 @@ async fn a_run_that_failed_is_said() {
 }
 
 // Property (`web::an_unknown_failure_is_said`): a page with numbers of the statistics, of a question, of a kind, of all kinds
-// or of the ranking, says that nobody knows now whether their last count failed while maintain has not read the state of its
-// jobs, and while PostgreSQL is gone, each with the numbers that it had; once maintain says that none failed it does not.
-// Source of truth: the page of before, docs/spec/web.md#states.
+// or of the ranking, says that nobody knows now whether their last count failed, each with the numbers that it had and the
+// one cause: maintain was stopped, or gives no sign, or has not read the state of its jobs, or PostgreSQL is gone. A role
+// that does not run is never a database that does not answer. Once maintain says that none failed it says nothing. Source of
+// truth: the page of before, and what the test does to each of the two.
 #[tokio::test]
 async fn an_unknown_failure_is_said() {
     let db = world_with(&[]).await;
@@ -449,7 +450,11 @@ async fn an_unknown_failure_is_said() {
                     ON CONFLICT (role) DO UPDATE SET fields = role_status.fields || excluded.fields";
     db.postgres().batch_execute(maintain).await.unwrap();
     let addr = serve(&db, WIDE, |_| {}).await;
-    let says = "It is not known now whether the last count of these numbers failed";
+    let causes = [
+        "Maintain does not run. The numbers here are right",
+        "Maintain has not read the state of its jobs yet. The numbers here are right",
+        "PostgreSQL does not answer. The numbers here are right",
+    ];
     // the last two pages need PostgreSQL for more than this
     let targets = [
         "/stats/events",
@@ -458,22 +463,31 @@ async fn an_unknown_failure_is_said() {
         "/stats/overlap",
         "/rank",
     ];
-    let read = async |targets: &[&str], doubts: usize| {
+    let read = async |targets: &[&str], cause: Option<usize>| {
         let mut numbers = Vec::new();
         for target in targets {
             let page = page(addr, target).await;
             let text = main(&page);
-            assert_eq!(text.matches(says).count(), doubts, "{target}: {text}");
+            for (i, says) in causes.iter().enumerate() {
+                let times = usize::from(cause == Some(i));
+                assert_eq!(text.matches(says).count(), times, "{target}: {text}");
+            }
             let of_page = rows(&page, "main");
             assert!(!of_page.is_empty(), "{target}: {text}");
             numbers.push(of_page);
         }
         numbers
     };
-    let known = read(&targets, 0).await;
-    let not_said = "UPDATE role_status SET fields = fields - 'failed' WHERE role = 'maintain'";
-    db.postgres().batch_execute(not_said).await.unwrap();
-    assert_eq!(read(&targets, 1).await, known);
+    let known = read(&targets, None).await;
+    for (now, cause) in [
+        ("state = 'stopped'", 0),
+        ("state = 'running', at = now() - interval '11 min'", 0),
+        ("at = now(), fields = fields - 'failed'", 1),
+    ] {
+        let sql = format!("UPDATE role_status SET {now} WHERE role = 'maintain'");
+        db.postgres().batch_execute(&sql).await.unwrap();
+        assert_eq!(read(&targets, Some(cause)).await, known, "{now}");
+    }
     without_postgres(&db).await;
-    assert_eq!(read(&targets[..3], 1).await, known[..3]);
+    assert_eq!(read(&targets[..3], Some(2)).await, known[..3]);
 }

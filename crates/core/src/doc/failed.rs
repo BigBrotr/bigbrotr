@@ -5,6 +5,7 @@
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
+use super::MissingWord;
 use super::status::every_key_required;
 use crate::time::{age, at_second};
 
@@ -64,6 +65,16 @@ pub struct FailedTable {
     pub tried_ms: i64,
     /// When it is tried again; null while the job that makes it runs.
     pub next_ms: Option<i64>,
+}
+
+/// Why nobody can say now whether a count failed, by the word of `failed` in `missing`: the state of the jobs is what
+/// maintain last said, in PostgreSQL. A role that does not run is named, and no engine that answers.
+pub fn unknown_failure(word: MissingWord) -> &'static str {
+    match word {
+        MissingWord::NotMeasured => "maintain does not run",
+        MissingWord::NotYet => "maintain has not read the state of its jobs yet",
+        _ => "PostgreSQL does not answer",
+    }
 }
 
 impl FailedTable {

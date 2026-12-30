@@ -11,6 +11,7 @@ use bigbrotr_core::doc::{
     Missing, MissingWord, MonthCoverage, Moved, NotStored, Now, OverlapDoc, OverlapPair, Period,
     RelaysBucket, Removals, Replication, ReplicationDoc, SeenOnNoOther, StatsDelayDoc,
     StatsEventsDoc, StatsIndexDoc, StatsRelayDoc, StatsSummaryDoc, SummaryItem, Unit,
+    unknown_failure,
 };
 use bigbrotr_core::time::DayOrMonth;
 use serde::Serialize;
@@ -329,16 +330,15 @@ pub(super) fn missing(missing: &Missing) -> Vec<Fact> {
     let mut facts: Vec<Fact> = Vec::new();
     for (path, word) in &missing.0 {
         let (part, label) = match path.as_str() {
-            // the one part of these documents that is in the other engine
             "failed" => (
                 "a count that failed".to_owned(),
-                "unknown: PostgreSQL did not give it",
+                format!("unknown: {}", unknown_failure(*word)),
             ),
-            path => (inert_line(&path.replace('_', " ")), word.label()),
+            path => (inert_line(&path.replace('_', " ")), word.label().to_owned()),
         };
-        match facts.iter_mut().find(|(l, _)| l == label) {
+        match facts.iter_mut().find(|(l, _)| *l == label) {
             Some((_, parts)) => parts.push(part),
-            None => facts.push((label.into(), vec![part])),
+            None => facts.push((label, vec![part])),
         }
     }
     // The longest words are longer than the column of the labels.

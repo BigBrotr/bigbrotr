@@ -8,7 +8,7 @@ use serde::{Deserialize, Serialize};
 
 use super::problem::Instead;
 use super::stats::Period;
-use super::{FailedTable, Missing, MissingWord};
+use super::{FailedTable, Missing, MissingWord, unknown_failure};
 use crate::time::{age, at_second};
 
 /// What a statistics answer was computed from: with the same cut, the same request gives the same number.
@@ -366,8 +366,9 @@ pub struct FirstCount {
     /// The command that counts what is stored now.
     pub meanwhile: String,
     /// The table whose count failed: then `at_ms` is the next try, null while it is due or runs, and the first numbers
-    /// are there when a try ends well. Null while nothing failed; null with `not_read` in `missing` while the state of
-    /// the job cannot be read.
+    /// are there when a try ends well. Null while nothing failed; null with a word in `missing` while nobody can say
+    /// it: `not_measured` maintain does not run, `not_yet` it has not read the state of its jobs, `not_read` PostgreSQL
+    /// does not answer.
     pub failed: Option<Box<FailedTable>>,
     pub missing: Missing,
 }
@@ -390,9 +391,15 @@ impl FirstCount {
         }
     }
 
-    /// Its time has passed, and nobody can say whether its count goes on or failed.
+    /// The word for why nobody can say that its count comes: maintain, which counts, does not run, or the time has passed
+    /// and it is not known whether the count failed.
+    fn doubt(&self) -> Option<MissingWord> {
+        let (_, word) = self.missing.0.first()?;
+        (self.at_ms.is_none() || *word == MissingWord::NotMeasured).then_some(*word)
+    }
+
     pub fn is_in_doubt(&self) -> bool {
-        self.at_ms.is_none() && !self.missing.0.is_empty()
+        self.doubt().is_some()
     }
 
     /// The clause that every surface says.
@@ -401,23 +408,28 @@ impl FirstCount {
             let now_ms = (self.at_ms).map_or(i64::MAX, |at| at - i64::from(self.in_s) * 1000);
             return failed.clause(now_ms);
         }
+        let ended = match self.period {
+            Period::Month => "months",
+            _ => "days",
+        };
+        match self.doubt() {
+            Some(word @ MissingWord::NotMeasured) => {
+                return format!("{}, so nothing is counted now", unknown_failure(word));
+            }
+            Some(word) => {
+                return format!(
+                    "the {ended} that ended are not counted yet, and it is not known now whether their count failed: {}",
+                    unknown_failure(word)
+                );
+            }
+            None => {}
+        }
         match (self.period, self.at()) {
             (Period::Month, Some(at)) => {
                 format!("a month is counted after its end, at the earliest at {at}")
             }
-            (period, None) if self.is_in_doubt() => {
-                let ended = if period == Period::Month {
-                    "months"
-                } else {
-                    "days"
-                };
-                format!(
-                    "the {ended} that ended are not counted yet, and it is not known now whether their count failed"
-                )
-            }
-            (Period::Month, None) => "the months that ended are being counted now".to_owned(),
             (_, Some(at)) => format!("the first full day is counted at {at}"),
-            (_, None) => "the days that ended are being counted now".to_owned(),
+            (_, None) => format!("the {ended} that ended are being counted now"),
         }
     }
 }
@@ -445,7 +457,7 @@ pub struct Complete {
     pub rebuilding: Option<Rebuilding>,
     /// Null unless the last run of a table of the answer failed, or waits for one that did; then the answer has the
     /// numbers of the runs before, which are right, and lacks what the failed one was to add. Null with
-    /// `not_read` in `missing` while PostgreSQL, which has the state of the job, does not say it.
+    /// the word of why nobody can say it in `missing`, as in `first_count`.
     pub failed: Option<FailedTable>,
 }
 

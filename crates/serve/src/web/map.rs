@@ -9,7 +9,7 @@ use bigbrotr_core::doc::{
     CensusFact, CollectionRole, CollectionScope, MissingWord, Network, RelayCensus, RelayCensusDoc,
     RelayCount, RelayCountsDoc, RelayScope, RelaysBy, ScopeCounts,
 };
-use bigbrotr_query::missing::{Part, Reason};
+use bigbrotr_query::missing::{self, Part};
 use bigbrotr_query::stats::{self, RelayCensusAsk};
 use bigbrotr_query::{ReadError, RelayFilter};
 
@@ -130,8 +130,7 @@ impl PerDay {
                 (word, context.why(word, Part::Census, here))
             }
             Err(ReadError::NoStatistics(first)) => {
-                let (text, fix) = (first.when(), None);
-                (first.word(), Reason { text, fix })
+                (first.word(), context.for_reader(missing::first(&first)))
             }
             Err(e) => return PerDay::missing(failed(None, &e)),
         };

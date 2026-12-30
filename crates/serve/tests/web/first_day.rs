@@ -466,51 +466,68 @@ async fn from_the_first_minute() {
 }
 
 // Property (`web::a_first_count_in_doubt_is_said`): the days that ended have no number yet. Each document and each page says
-// that they are being counted when maintain says that no count failed, and that nobody knows it, with the word `not_read`,
-// while maintain has not read the state of its jobs, and while PostgreSQL is gone. Source of truth:
-// docs/spec/api.md#first-count.
+// that they are being counted when maintain says that no count failed; that nothing is counted when it does not run; and that
+// nobody knows it, with the cause, while maintain has not read the state of its jobs and while PostgreSQL is gone. Source of
+// truth: docs/spec/api.md#first-count, and what the test does to each of the two.
 #[tokio::test]
 async fn a_first_count_in_doubt_is_said() {
     let db = first_hour().await;
     collecting(&db).await;
     let addr = serve(&db).await;
-    let (counted, doubt) = (
-        "being counted now",
-        "are not counted yet, and it is not known now whether their count failed",
-    );
-    let says = async |of: &str, documents: &[&str], pages: &[&str]| {
-        let is_doubt = of == doubt;
+    const DOUBT: &str = "are not counted yet, and it is not known now whether their count failed";
+    let every = [
+        (None, "being counted now".to_owned()),
+        (
+            Some("not_measured"),
+            "aintain does not run, so nothing is counted now".to_owned(),
+        ),
+        (
+            Some("not_yet"),
+            format!("{DOUBT}: maintain has not read the state of its jobs yet"),
+        ),
+        (
+            Some("not_read"),
+            format!("{DOUBT}: PostgreSQL does not answer"),
+        ),
+    ];
+    let says = async |word: Option<&str>, documents: &[&str], pages: &[&str]| {
+        let (_, own) = every.iter().find(|(of, _)| *of == word).unwrap();
         for target in documents {
             let doc: Value = serde_json::from_str(asked(addr, target, OPS).await.text()).unwrap();
             let first = &doc["first_count"];
             assert!(first.is_object(), "{target}: {doc}");
             assert_eq!(first["at_ms"], Value::Null, "{target}: {first}");
             assert_eq!(first["failed"], Value::Null, "{target}: {first}");
-            let word = first["missing"].get("failed").and_then(Value::as_str);
-            assert_eq!(word, is_doubt.then_some("not_read"), "{target}: {first}");
+            let said = first["missing"].get("failed").and_then(Value::as_str);
+            assert_eq!(said, word, "{target}: {first}");
             if let Some(detail) = doc["detail"].as_str() {
-                assert!(detail.contains(of), "{target}: {detail}");
+                assert!(detail.contains(own), "{target}: {detail}");
             }
         }
         for target in pages {
             let page = tags(asked(addr, target, OPS).await.text());
             let text = words(within(&page, "main"));
-            assert_eq!(text.contains(doubt), is_doubt, "{target}: {text}");
-            assert_eq!(text.contains(counted), !is_doubt, "{target}: {text}");
+            for (_, of) in &every {
+                assert_eq!(text.contains(of), of == own, "{target}: {of}: {text}");
+            }
         }
     };
     let (documents, pages) = (
         ["/v1/stats/events", "/v1/stats", "/v1/coverage"],
         ["/stats/events", "/stats", "/"],
     );
-    says(doubt, &documents, &pages).await;
-    let none =
-        "UPDATE role_status SET fields = fields || '{\"failed\": []}' WHERE role = 'maintain'";
-    db.postgres().batch_execute(none).await.unwrap();
-    says(counted, &documents, &pages).await;
+    says(Some("not_yet"), &documents, &pages).await;
+    for (now, word) in [
+        ("fields = fields || '{\"failed\": []}'", None),
+        ("state = 'stopped'", Some("not_measured")),
+    ] {
+        let sql = format!("UPDATE role_status SET {now} WHERE role = 'maintain'");
+        db.postgres().batch_execute(&sql).await.unwrap();
+        says(word, &documents, &pages).await;
+    }
     // the others need PostgreSQL for more than this
     without_postgres(&db).await;
-    says(doubt, &documents[..1], &pages[..1]).await;
+    says(Some("not_read"), &documents[..1], &pages[..1]).await;
 }
 
 // Property (`web::a_shared_reason_is_said_once`): before the first count the catalogue says once when that is, and once that

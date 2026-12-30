@@ -859,8 +859,13 @@ fn page(
             .failed
             .as_ref()
             .map_or("", |_| ". The others come here one after the other");
-        let (text, fix) = (format!("{}{others}", first.when()), None);
-        state::block(Some("The statistics"), first.word(), &Reason { text, fix })
+        let why = context.for_reader(missing::first(first));
+        let text = format!("{}{others}", why.text);
+        state::block(
+            Some("The statistics"),
+            first.word(),
+            &Reason { text, ..why },
+        )
     });
     let facts = complete_to.map(|day| fmt::said(&format!("complete to {}", said(day))));
     Html::of(&Index {

@@ -54,9 +54,13 @@ impl Context {
         }
     }
 
-    /// Why `part` has the `word` here (`missing::reason`); the command that changes it is for an operator alone.
+    /// Why `part` has the `word` here (`missing::reason`).
     pub fn why(&self, word: MissingWord, part: Part, here: &CollectionScope) -> Reason {
-        let why = missing::reason(word, part, here);
+        self.for_reader(missing::reason(word, part, here))
+    }
+
+    /// `why` for the reader of this page: a command is for an operator alone.
+    pub fn for_reader(&self, why: Reason) -> Reason {
         Reason {
             fix: why.fix.filter(|_| self.reader.is_ops()),
             ..why
