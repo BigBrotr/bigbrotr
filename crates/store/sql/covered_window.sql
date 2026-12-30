@@ -13,6 +13,10 @@
 --         these too: fewer relays covered, never more
 -- {relay}: the one canonical relay that is asked for, 0 for all.
 WITH (SELECT max(done_ins) FROM derived_state FINAL WHERE tbl = 'coverage_span') AS closed, 18446744073709551615 AS none,
+     -- the last removal of months up to that day: its step wrote each row again without them, but for a relay that was left
+     -- out (docs/spec/statistics.md#left-out), whose row still has them and says nothing until it is made
+     (SELECT max(toUInt16(toDate(at, 'UTC'))) FROM prune_log FINAL
+      WHERE what IN ('months', 'provenance', 'keep') AND toDate(at, 'UTC') <= toDate(closed)) AS last_removal,
      t_from < t_to AND t_from < {to:UInt64} AND t_to > {from:UInt64} AS is_asked
 SELECT part, dictGetOrDefault('canon', 'canonical', toUInt64(relay), relay) AS canonical, access, method, skipped,
        -- of the sorted starts `a` and the sorted ends `b`: a window ends where no other one is open
@@ -26,7 +30,7 @@ SELECT part, dictGetOrDefault('canon', 'canonical', toUInt64(relay), relay) AS c
 FROM (
   SELECT 'span' AS part, relay, toUInt8(access) AS access, toUInt8(method) AS method, s.3 AS skipped,
          s.1 AS t_from, s.2 AS t_to, none AS n, CAST(NULL, 'Nullable(UInt16)') AS kind
-  FROM coverage_span FINAL ARRAY JOIN spans AS s WHERE closed > 0
+  FROM coverage_span FINAL ARRAY JOIN spans AS s WHERE closed > 0 AND as_of >= last_removal
   UNION ALL
   SELECT 'span', relay, toUInt8(access), toUInt8(method), s.3, s.1, s.2, if(s.4 = 1, s.1, none), NULL
   FROM session_span ARRAY JOIN spans AS s WHERE day > closed

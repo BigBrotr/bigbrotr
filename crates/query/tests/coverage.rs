@@ -790,3 +790,37 @@ async fn day_closes_beside_the_page() {
         assert_eq!(item.covered_of_asked, Some(1.0));
     }
 }
+
+// Property: a list says that the last count of its own table failed, also for one relay alone, which then has no item: an
+// empty list of it does not read as a relay that nobody asked. The other list does not say it. Source of truth: the
+// failure written here; docs/spec/api.md#res-coverage, docs/spec/statistics.md#left-out.
+#[tokio::test]
+async fn a_failed_count_is_said() {
+    let db = database().await;
+    relays(&db, 1).await;
+    config(&db, OCTOBER * DAY).await;
+    close(&db).await;
+    let q = query(&db).await;
+    let every = CoverageFilter::default();
+    for (table, by_relay, by_month) in [
+        ("coverage_span", true, false),
+        ("coverage_month", false, true),
+        ("zap_month", false, false),
+    ] {
+        let failed = serde_json::json!([{ "table": table, "waits_for": null, "why": "memory", "months": [],
+            "reason": "there was not enough memory for relay 1 alone: it keeps its numbers of an earlier day, and the others go on",
+            "since_ms": 1_796_785_200_000_i64, "tries": 1, "tried_ms": 1_796_785_200_000_i64, "next_ms": null }]);
+        let sql = format!(
+            "INSERT INTO role_status (role, at, state, since, fields) VALUES \
+             ('maintain', now(), 'running', now(), jsonb_build_object('failed', '{failed}'::jsonb)) \
+             ON CONFLICT (role) DO UPDATE SET fields = EXCLUDED.fields"
+        );
+        db.postgres().batch_execute(&sql).await.unwrap();
+        for (by, is_said) in [(By::Relay, by_relay), (By::Month, by_month)] {
+            let doc = page(&q, by, &every, 5, None).await;
+            assert!(doc.complete_to.is_some());
+            let said = doc.failed.map(|failed| failed.table);
+            assert_eq!(said.as_deref(), is_said.then_some(table), "{by:?}");
+        }
+    }
+}

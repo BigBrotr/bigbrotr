@@ -8,8 +8,8 @@ use bigbrotr_core::doc::{
 };
 
 use super::form::{
-    Columns, DASH, Listing, count, day, or_dash, percent, percent_whole, ratio, rounded, secs_ms,
-    word,
+    Columns, DASH, DOT, Listing, count, day, or_dash, percent, percent_whole, ratio, rounded,
+    secs_ms, word,
 };
 use super::inert::{inert, inert_line};
 use super::screen::{WIDTH, words};
@@ -108,6 +108,10 @@ pub(crate) fn coverage(doc: &CoverageDoc, style: &Style, listing: &mut Listing) 
         None => {
             let to = or_dash(doc.complete_to.as_deref(), inert_line);
             let _ = writeln!(s, "complete to {to}");
+            if let Some(failed) = &doc.failed {
+                let tried = [failed.tried(), failed.next_at()].join(DOT);
+                let _ = writeln!(s, "{}\n{tried}", inert_line(&failed.says()));
+            }
         }
     }
     listing.next(&mut s, style, doc.page.next.as_ref());

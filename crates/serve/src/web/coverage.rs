@@ -26,6 +26,7 @@ use super::fmt;
 use super::head::{Context, Share, Visit};
 use super::html::Html;
 use super::page::{Page, Place};
+use super::question::failure;
 use super::relay;
 use super::relay_cells as cells;
 use super::state::{self, Lens};
@@ -554,6 +555,8 @@ struct CoveragePage {
     all_times: String,
     answer: Option<Html>,
     failed: Option<Html>,
+    /// The tables of the lists whose last count failed, also for one relay alone.
+    not_counted: Vec<Html>,
     /// The chart of the months; empty for none.
     months: Option<Html>,
     /// The months with low coverage, in words.
@@ -663,6 +666,9 @@ impl CoveragePage {
             all_times: address.to(PATH, &["cursor", "month", "since", "until"], &[]),
             answer: months.and_then(|items| answer(items, day)),
             failed: lists.failed.clone(),
+            not_counted: (lists.months.iter().chain(&lists.relays))
+                .filter_map(|doc| Some(failure(doc.failed.as_ref()?, doc.complete_to.as_deref()?)))
+                .collect(),
             low: low.join(", "),
             months: months.map(|_| chart.map(|chart| chart.figure).unwrap_or_default()),
             earlier: earlier
