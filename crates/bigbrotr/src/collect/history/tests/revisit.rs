@@ -9,6 +9,7 @@ use bigbrotr_replay::fixtures::{self, synthetic_at};
 
 use super::super::newest_set;
 use super::asks::{live_gap, recoveries, rows, steps_on, walk_reqs, write_class};
+use super::relays::{discovered, live_sessions, set_state};
 use super::*;
 
 const HOUR_S: u64 = 3_600;
@@ -348,12 +349,13 @@ fn lists_of(kinds: &[u16]) -> Arc<LiveLists> {
     Arc::new(LiveLists::of(&policy, record).unwrap())
 }
 
-/// A paged relay with `corpus` and a live socket that asks `lists`, on the clock of the plan.
+/// A paged relay that holds `corpus`, cuts its answers at 500 events and has a live socket that asks `lists`, on the clock
+/// of the plan.
 async fn live_by_list(
     db: &TempDb,
     corpus: Vec<Event>,
     lists: &watch::Sender<Arc<LiveLists>>,
-) -> (bigbrotr_replay::Handle, RelayId, Role) {
+) -> (bigbrotr_replay::Handle, Vec<(RelayId, RelayUrl)>, Role) {
     let net = bigbrotr_replay::Server::spawn(Config {
         corpus,
         relays: 1,
@@ -364,11 +366,21 @@ async fn live_by_list(
     })
     .await
     .unwrap();
-    let relays = relays(db, &net).await;
+    let port = front(net.addr(0), |text| Up::Pass(lower_limit(text, 500))).await;
+    let url = canonical(&format!("ws://r0.replay.test:{port}")).unwrap();
+    let relays = vec![(db.store().relay_id(&url, "operator").await.unwrap(), url)];
     write_class(db, relays[0].0, Class::Paged).await;
+    let first = lists.borrow().clone();
+    log(db, &first).await;
     let mut role = Role::start_with(db, &relays, START_S - DAY_S, by_list(lists, 0)).await;
     each_has(&mut role, db, &relays, 1).await;
-    (net, relays[0].0, role)
+    (net, relays, role)
+}
+
+/// The rows of `lists`, which collect writes before a subscription names one.
+async fn log(db: &TempDb, lists: &LiveLists) {
+    let both = [&lists.known, &lists.public];
+    db.store().log_kind_lists(&both).await.unwrap();
 }
 
 fn by_list(lists: &watch::Sender<Arc<LiveLists>>, first_step: u64) -> Wiring {
@@ -378,7 +390,7 @@ fn by_list(lists: &watch::Sender<Arc<LiveLists>>, first_step: u64) -> Wiring {
         policy: KindPolicy::new(&[], Level::Full).unwrap(),
         lists: Some(lists.subscribe()),
         first_step,
-        ..Wiring::default()
+        ..discovered(1)
     }
 }
 
@@ -400,7 +412,7 @@ async fn a_kind_out_of_the_list_is_asked_each_day() {
     let (lists, _) = watch::channel(lists_of(&[]));
     assert!(!lists.borrow().known.kinds().contains(&Kind(UNLISTED)));
     let corpus = synthetic_at(20, START_S - 3_000);
-    let (net, relay, mut role) = live_by_list(&db, corpus, &lists).await;
+    let (net, relays, mut role) = live_by_list(&db, corpus, &lists).await;
     let mut want = BTreeSet::new();
     for day in 0..2 {
         let at = role.plan_s(role.steps());
@@ -408,7 +420,7 @@ async fn a_kind_out_of_the_list_is_asked_each_day() {
         want.extend(hex_ids(std::slice::from_ref(&event)));
         net.publish(0, event);
         clock_at(&mut role, at + DAY_S + 6 * HOUR_S).await;
-        let got = sighted(&db, relay).await;
+        let got = sighted(&db, relays[0].0).await;
         assert!(got.is_superset(&want), "day {day}: not asked");
     }
     role.stop().await;
@@ -423,7 +435,8 @@ async fn a_kind_that_joins_the_list_is_asked_from_the_start() {
     let db = TempDb::new().await;
     let (lists, _) = watch::channel(lists_of(&[]));
     let corpus = synthetic_at(20, START_S - 3_000);
-    let (net, relay, mut role) = live_by_list(&db, corpus, &lists).await;
+    let (net, relays, mut role) = live_by_list(&db, corpus, &lists).await;
+    let relay = relays[0].0;
     let at = role.plan_s(role.steps());
     let event = of_kind(UNLISTED, at);
     let want = hex_ids(std::slice::from_ref(&event));
@@ -434,8 +447,19 @@ async fn a_kind_that_joins_the_list_is_asked_from_the_start() {
     clock_at(&mut role, at + DAY_S + 6 * HOUR_S).await;
     let before = sighted(&db, relay).await.is_superset(&want);
     assert!(!before, "the daily walk reads that far");
-    lists.send_replace(lists_of(&[UNLISTED]));
-    // The live subscription is renewed within 24 h and has the new list.
+    let list = lists_of(&[UNLISTED]);
+    log(&db, &list).await;
+    lists.send_replace(list);
+    // Its next live session has the new list.
+    set_state(&db, relay, "dormant").await;
+    role.until("the end of its live session", || async {
+        live_sessions(&db, relay)
+            .await
+            .iter()
+            .all(|(status, ..)| status != "open")
+    })
+    .await;
+    set_state(&db, relay, "active").await;
     clock_at(&mut role, at + 3 * DAY_S).await;
     let first_step = role.steps();
     role.stop().await;
@@ -454,7 +478,6 @@ async fn a_kind_that_joins_the_list_is_asked_from_the_start() {
         "{walks:?}"
     );
 
-    let relays = relays(&db, &net).await;
     let mut role =
         Role::start_with(&db, &relays, START_S - DAY_S, by_list(&lists, first_step)).await;
     steps_on(&mut role, 2 * 24).await;

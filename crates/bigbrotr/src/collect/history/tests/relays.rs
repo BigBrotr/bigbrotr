@@ -13,7 +13,7 @@ use crate::collect::flow::{Sample, Shares};
 use crate::collect::share::Share;
 
 /// `relays = "discovered"` with a live budget of `live` and the history floor.
-fn discovered(live: usize) -> Wiring {
+pub(super) fn discovered(live: usize) -> Wiring {
     Wiring {
         follow: Sockets { live, history: 20 }.follow(),
         runner_starts: true,
