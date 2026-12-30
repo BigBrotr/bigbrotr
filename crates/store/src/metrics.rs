@@ -62,7 +62,6 @@ pub struct StoreMetrics {
     pub inserts_delayed_total: Counter,
     pub inserts_rejected_total: Counter,
     pub wanted_ids: Gauge,
-    pub days_marked: Gauge,
     pub cold_bytes: Gauge,
     pub disk_free_ratio: Gauge<f64, AtomicU64>,
     pub disk_free_min_bytes: Gauge,
@@ -86,7 +85,6 @@ impl Default for StoreMetrics {
             inserts_delayed_total: Counter::default(),
             inserts_rejected_total: Counter::default(),
             wanted_ids: Gauge::default(),
-            days_marked: Gauge::default(),
             cold_bytes: Gauge::default(),
             disk_free_ratio: Gauge::default(),
             disk_free_min_bytes: Gauge::default(),
@@ -153,11 +151,6 @@ pub fn register(r: &mut Registry) -> StoreMetrics {
         "wanted_ids",
         "The ids that wait for a body, in the memory of collect and in the table refetch",
         m.wanted_ids.clone(),
-    );
-    r.register(
-        "days_marked",
-        "The insert days marked for a locator rebuild, at the last governor tick",
-        m.days_marked.clone(),
     );
     r.register(
         "cold_bytes",

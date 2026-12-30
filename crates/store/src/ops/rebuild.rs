@@ -1,22 +1,26 @@
 //! `rebuild <locator>`: a locator built again from `events`, one `created_at` month at a time, while the chain
 //! keeps writing it (docs/spec/statistics.md#rebuild, "Locators"; docs/spec/cli.md#rebuild). Also the one SQL that
-//! builds the rows of a locator from rows of `events`, which the repair of a marked insert day runs too (`repair`).
+//! builds the rows of a locator, for the bodies of a writer that ended after them too (`of_bodies`).
 
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+use bigbrotr_core::unix_ms;
 use serde::Serialize;
 use tokio_postgres::{Client, GenericClient};
 
 use super::bulk::{self, Ids};
 use super::{Hooks, PER_PARTITION, REBUILT, open_postgres};
 use crate::client::{self, Query};
+use crate::dedupe::fallback::{self, Key};
 use crate::disk::DiskFreeMin;
 use crate::governor::{self, Bulk, Turns};
+use crate::locator::Locator;
 use crate::pg::Again;
 use crate::pg::rows::derived::{self, Derived, State};
-use crate::pg::rows::marked_day::{self, Locator};
 use crate::pg::rows::open_epoch;
 use crate::pg::rows::{batch, job};
+use crate::writer::CopyDoor;
+use crate::writer::doubt::in_one_go;
 use crate::{Error, Store, ch_error, pg_error};
 
 /// How often a rebuild that waits for the go-ahead asks for it again. While collect runs an ask reads one PostgreSQL row,
@@ -29,7 +33,7 @@ pub(super) const NO_DROP_LIMIT: &str =
     "SETTINGS max_partition_size_to_drop = 0, max_table_size_to_drop = 0";
 
 /// The rows of a locator that `events` gives (docs/spec/data.md#locators).
-pub(super) struct Rows {
+pub(crate) struct Rows {
     tbl: Locator,
     /// The epoch of a row of `by_arrival` as an expression over `ins`; empty for the other locators, which have none.
     epoch: String,
@@ -37,18 +41,44 @@ pub(super) struct Rows {
     gone: i32,
 }
 
+/// The key of a locator that has one row for each body, and the same of a row of `events`.
+const ID_INDEX: (&str, &str) = (
+    "id8, created_at, kind, pk4",
+    "toFixedString(substring(id, 1, 8), 8), created_at, kind, toFixedString(substring(pubkey, 1, 4), 4)",
+);
+const BY_TIME: (&str, &str) = (
+    "kind, created_at, id8, pk4",
+    "kind, created_at, toFixedString(substring(id, 1, 8), 8), toFixedString(substring(pubkey, 1, 4), 4)",
+);
+const BY_AUTHOR: (&str, &str) = (
+    "pk8, created_at, kind, id8",
+    "toFixedString(substring(pubkey, 1, 8), 8), created_at, kind, toFixedString(substring(id, 1, 8), 8)",
+);
+
 impl Rows {
-    pub(super) async fn of(pg: &impl GenericClient, tbl: Locator) -> Result<Rows, Error> {
-        let (epoch, gone) = match tbl {
+    async fn of(pg: &impl GenericClient, tbl: Locator) -> Result<Rows, Error> {
+        Ok(match tbl {
             Locator::ByArrival => {
                 let row = derived::get(pg, tbl.as_str()).await?;
-                (last_epochs(pg).await?, row.map_or(0, |row| row.rolled))
+                Rows {
+                    tbl,
+                    epoch: last_epochs(pg).await?,
+                    gone: row.map_or(0, |row| row.rolled),
+                }
             }
             Locator::IdIndex | Locator::Tags | Locator::ByTime | Locator::ByAuthor => {
-                (String::new(), 0)
+                Rows::of_chain(tbl)
             }
-        };
-        Ok(Rows { tbl, epoch, gone })
+        })
+    }
+
+    /// Of one of the locators that hold no epoch (`LOCATORS`).
+    pub(crate) fn of_chain(tbl: Locator) -> Rows {
+        Rows {
+            tbl,
+            epoch: String::new(),
+            gone: 0,
+        }
     }
 
     /// The statement that inserts the rows of the rows of `events` that `filter` keeps: those that the chain writes for
@@ -56,38 +86,31 @@ impl Rows {
     /// NIP-01's `[A-Za-z]`, that the row keeps at its level: of the row that wins (`FINAL`), as a lowered row beside
     /// its old one has fewer tags (docs/spec/data.md#marked-gone). The prefixes are the first bytes of the id and the
     /// pubkey. A row already there has the same key, and the two merge (`ReplacingMergeTree`).
-    pub(super) fn insert(&self, filter: &str) -> String {
+    pub(crate) fn insert(&self, filter: &str) -> String {
+        self.insert_from("events", &format!("WHERE ({filter})"))
+    }
+
+    /// `insert` of the rows of `table` that `filter` keeps, a text with its own `WHERE`. A table with the columns of the
+    /// key of `events` is enough for a locator but `tags`.
+    fn insert_from(&self, table: &str, filter: &str) -> String {
         let arrival = format!(
             "{}, substring(id, 1, 8), kind, created_at, substring(pubkey, 1, 4)",
             self.epoch
         );
         let tbl = self.tbl;
-        let (columns, select, from) = match tbl {
-            Locator::IdIndex => (
-                "id8, created_at, kind, pk4",
-                "substring(id, 1, 8), created_at, kind, substring(pubkey, 1, 4)",
-                "events",
-            ),
+        let (columns, select) = match tbl {
+            Locator::IdIndex => ID_INDEX,
             Locator::Tags => (
                 "name, value, created_at, kind, pk4, id4",
                 "tag[1], tag[2], created_at, kind, substring(pubkey, 1, 4), substring(id, 1, 4)",
-                "events FINAL ARRAY JOIN tags AS tag",
             ),
-            Locator::ByTime => (
-                "kind, created_at, id8, pk4",
-                "kind, created_at, substring(id, 1, 8), substring(pubkey, 1, 4)",
-                "events",
-            ),
-            Locator::ByAuthor => (
-                "pk8, created_at, kind, id8",
-                "substring(pubkey, 1, 8), created_at, kind, substring(id, 1, 8)",
-                "events",
-            ),
-            Locator::ByArrival => (
-                "epoch, id8, kind, created_at, pk4",
-                arrival.as_str(),
-                "events",
-            ),
+            Locator::ByTime => BY_TIME,
+            Locator::ByAuthor => BY_AUTHOR,
+            Locator::ByArrival => ("epoch, id8, kind, created_at, pk4", arrival.as_str()),
+        };
+        let joined = match tbl {
+            Locator::Tags => " FINAL ARRAY JOIN tags AS tag",
+            _ => "",
         };
         let own = match tbl {
             Locator::Tags => {
@@ -103,10 +126,59 @@ impl Rows {
             Locator::IdIndex | Locator::ByTime | Locator::ByAuthor => String::new(),
         };
         format!(
-            "INSERT INTO {} ({columns}) SELECT {select} FROM {from} WHERE ({filter}){own}",
+            "INSERT INTO {} ({columns}) SELECT {select} FROM {table}{joined} {filter}{own}",
             tbl.as_str()
         )
     }
+}
+
+/// The rows of the four locators of `LOCATORS` for the bodies of `keys`, which `events` holds, for a writer that ended
+/// after its bodies: those that the chain writes for them. The key of a body gives them but its tags, which are read by
+/// key. `LocatorRows` when one of the three with a row for each body lacks some afterwards: the caller then closes
+/// nothing.
+pub(crate) async fn of_bodies(door: &CopyDoor, keys: &[Key]) -> Result<(), Error> {
+    let ch = door.ch();
+    let send = async |tbl: Locator, table: &str, filter: &str, fields: &[String]| {
+        let insert = Rows::of_chain(tbl).insert_from(table, filter);
+        let query = in_one_go(fallback::with_fields(ch.query(&insert), fields));
+        let at = format!("write the {} rows of stored bodies", tbl.as_str());
+        door.send(&at, query).await
+    };
+    for batch in keys.chunks(fallback::BATCH) {
+        let (table, fields) = fallback::as_table(batch);
+        for tbl in [Locator::IdIndex, Locator::ByTime, Locator::ByAuthor] {
+            send(tbl, &table, "", &fields).await?;
+        }
+    }
+    let mut months = fallback::by_month(keys);
+    while let Some(of) = months.pop() {
+        let (filter, fields) = of.filter();
+        if let Err(e) = send(Locator::Tags, "events", &filter, &fields).await {
+            fallback::in_halves(&mut months, of, e)?;
+        }
+    }
+    for batch in keys.chunks(fallback::BATCH) {
+        let (table, fields) = fallback::as_table(batch);
+        for (tbl, (columns, select)) in [
+            (Locator::IdIndex, ID_INDEX),
+            (Locator::ByTime, BY_TIME),
+            (Locator::ByAuthor, BY_AUTHOR),
+        ] {
+            let name = tbl.as_str();
+            let sql = format!(
+                "SELECT count() FROM {table} WHERE ({select}) NOT IN \
+                 (SELECT {columns} FROM {name} WHERE ({columns}) IN (SELECT {select} FROM {table}))"
+            );
+            let lacks: u64 = fallback::with_fields(ch.query(&sql), &fields)
+                .fetch_one()
+                .await
+                .map_err(ch_error(format!("count the {name} rows of stored bodies")))?;
+            if lacks > 0 {
+                return Err(Error::LocatorRows { table: name, lacks });
+            }
+        }
+    }
+    Ok(())
 }
 
 /// The blocks of a statement that reads the tags of whole events: one granule of them can be 25 MB and more, and with the
@@ -166,7 +238,7 @@ async fn last_epochs(pg: &impl GenericClient) -> Result<String, Error> {
 }
 
 /// Waits until no epoch with an open number at the call can store a body any more. A writer writes the rows of
-/// `by_arrival` beside the bodies, so a `TRUNCATE` can take a row whose body is not in `events` yet. Once the number is
+/// `by_arrival` before the bodies, so a `TRUNCATE` can take a row whose body is not in `events` yet. Once the number is
 /// acknowledged, or its writer has stopped (docs/spec/data.md#writer-stopped), the body is there or never comes.
 async fn bodies_landed(
     store: &Store,
@@ -282,7 +354,7 @@ async fn steps(
     // holds the lock. A row queued later stays queued: it asks for a rebuild that reads the record after its cause.
     let jobs = job::take(&lock.0, &name, SystemTime::now()).await?;
     // The row of a run that stopped has the progress of that one.
-    lock.built(&jobs, 0).await?;
+    lock.built(&jobs, 0, None).await?;
     let mut doc = RebuildDoc {
         table: tbl.as_str().to_owned(),
         months: Vec::new(),
@@ -298,6 +370,8 @@ async fn steps(
         .execute()
         .await
         .map_err(ch_error(format!("empty {} for its rebuild", tbl.as_str())))?;
+    let emptied = Some(unix_ms(SystemTime::now()));
+    lock.built(&jobs, 0, emptied).await?;
     if hooks.halted(|s| *s == Step::Truncated).await {
         return Ok(Rebuild::Done(doc));
     }
@@ -306,8 +380,8 @@ async fn steps(
     }
     let rows = Rows::of(&lock.0, tbl).await?;
     // Step 3: the months that hold rows now. A row of `events` that lands later is in the table by the chain: a locator
-    // is written after `events`, so after this `TRUNCATE`, and a skipped insert marks its day (`repair`); `by_arrival`
-    // is written before, by an epoch that took its number after it (`bodies_landed`).
+    // is written after `events`, so after this `TRUNCATE`; `by_arrival` is written before, by an epoch that took its number
+    // after it (`bodies_landed`).
     let months: Vec<String> = ch
         .query(
             "SELECT partition_id FROM system.parts WHERE database = currentDatabase() AND table = 'events' \
@@ -351,7 +425,8 @@ async fn steps(
         };
         progress(&done);
         doc.months.push(done);
-        lock.built(&jobs, share(i + 1, months.len())).await?;
+        lock.built(&jobs, share(i + 1, months.len()), emptied)
+            .await?;
     }
     // Step 7.
     store.disk().sync(since).await?;
@@ -427,32 +502,30 @@ pub(crate) async fn progress(pg: &impl GenericClient, tbl: Locator) -> Result<u8
     Ok(built.and_then(|p| u8::try_from(p).ok()).unwrap_or(0))
 }
 
+/// The time, Unix ms, up to which `by_arrival` lost rows of epochs that were not acknowledged then: the `TRUNCATE` of the
+/// rebuild that runs, and `i64::MAX` before it. With no rebuild that runs, the last change of its state: the end of one, a
+/// part that the engine set aside, a restore.
+pub(crate) async fn emptied(pg: &impl GenericClient) -> Result<i64, Error> {
+    let name = job_name(Locator::ByArrival);
+    let (row, run) = tokio::try_join!(
+        derived::get(pg, Locator::ByArrival.as_str()),
+        job::running_position(pg, &name)
+    )?;
+    Ok(match run {
+        Some(at) => at["emptied"].as_i64().unwrap_or(i64::MAX),
+        None => row.map_or(0, |row| unix_ms(row.updated)),
+    })
+}
+
 /// The job lock and the `job` rows of the rebuild of `tbl`.
 pub(crate) fn job_name(tbl: Locator) -> String {
     format!("rebuild:{}", tbl.as_str())
 }
 
-/// What the locators lack: the work of two jobs of maintain (docs/spec/code.md#maintain-jobs).
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct Lacking {
-    /// The locators that need a whole rebuild (`run`), in the order of `REBUILT`.
-    pub whole: Vec<Locator>,
-    /// Whether an insert day of another locator is marked (`repair::rebuild_marked_with`).
-    pub days: bool,
-}
-
-/// What the locators lack now. A `running` row of a live rebuild counts too: `run` then answers `Busy`.
-pub async fn lacking(store: &Store) -> Result<Lacking, Error> {
-    store
-        .postgres_run(Again::Always, |pg| async move {
-            let whole = whole(pg).await?;
-            let marks = marked_day::list(pg).await?;
-            Ok(Lacking {
-                days: marks.iter().any(|m| !whole.contains(&m.tbl)),
-                whole,
-            })
-        })
-        .await
+/// The locators that need a whole rebuild (`run`) now, in the order of `REBUILT`: the work of a job of maintain
+/// (docs/spec/code.md#maintain-jobs). A `running` row of a live rebuild counts too: `run` then answers `Busy`.
+pub async fn lacking(store: &Store) -> Result<Vec<Locator>, Error> {
+    store.postgres_run(Again::Always, whole).await
 }
 
 /// The locators that need a whole rebuild, in the order of `REBUILT`: the state of each is not `ok`, or its rebuild is
@@ -674,9 +747,10 @@ impl Lock {
         Ok(())
     }
 
-    /// `progress` percent of the table is written, in the rows `jobs` of the run, for a reader that waits (`progress`).
-    async fn built(&self, jobs: &[i64], progress: u8) -> Result<(), Error> {
-        let checkpoint = serde_json::json!({ "progress": progress });
+    /// `progress` percent of the table is written, and it was empty at `emptied`, `None` before that: in the rows `jobs` of
+    /// the run, for a reader that waits (`progress`) and one that asks for what is being stored (`emptied`).
+    async fn built(&self, jobs: &[i64], progress: u8, emptied: Option<i64>) -> Result<(), Error> {
+        let checkpoint = serde_json::json!({ "progress": progress, "emptied": emptied });
         for id in jobs {
             job::save(&self.0, *id, &checkpoint).await?;
         }
@@ -684,12 +758,8 @@ impl Lock {
     }
 
     /// `state` of the `derived` row of `tbl`: first to `derived_state` in ClickHouse, then to PostgreSQL, the
-    /// authority (docs/spec/statistics.md#checkpoint), there with the end of the job rows `done`.
-    ///
-    /// The state `rebuilding` takes the place of the marked days of `tbl`: the run reads every row of `events` after
-    /// it. The marks go in its transaction, not at the end of the run: while a day is marked, a later skip of that day
-    /// writes no mark (`marked_day::mark`), and its bodies can land in a month that the run has read. A skip after this
-    /// writes a mark, which outlives the run.
+    /// authority (docs/spec/statistics.md#checkpoint), there with the end of the job rows `done`. A table whose next
+    /// rebuild is queued by now stays `rebuilding`: the engine lost a part of it beside this one.
     async fn state(
         &mut self,
         store: &Store,
@@ -697,18 +767,25 @@ impl Lock {
         state: State,
         done: &[i64],
     ) -> Result<(), Error> {
-        let row = with_state(&self.0, tbl, state).await?;
+        let mut row = with_state(&self.0, tbl, state).await?;
         self.prove().await?;
         copy_state(store, &row).await?;
         let at = || pg_error(format!("write the state of {}", tbl.as_str()));
         let tx = self.0.transaction().await.map_err(at())?;
-        if state == State::Rebuilding {
-            tx.execute("DELETE FROM marked_day WHERE tbl = $1", &[&tbl.as_str()])
-                .await
-                .map_err(at())?;
+        // The repair after a start queues a rebuild and writes the state in one transaction: from here it waits for this one.
+        let lock = "SELECT FROM derived WHERE tbl = $1 FOR UPDATE";
+        tx.query_opt(lock, &[&tbl.as_str()]).await.map_err(at())?;
+        let newest = job::states(&tx, &[job_name(tbl)]).await?;
+        let is_asked = matches!(newest[..], [(_, job::State::Queued)]);
+        if is_asked {
+            row = with_state(&tx, tbl, State::Rebuilding).await?;
         }
         derived::put_with(&tx, &row, done).await?;
-        tx.commit().await.map_err(at())
+        tx.commit().await.map_err(at())?;
+        if is_asked {
+            copy_state(store, &row).await?;
+        }
+        Ok(())
     }
 
     /// Frees the lock before the session ends, so the next run of this process takes it at once. An error when this

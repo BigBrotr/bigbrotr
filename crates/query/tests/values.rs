@@ -9,7 +9,7 @@ mod common;
 use bigbrotr_core::doc::thousands;
 use bigbrotr_query::Newest;
 use bigbrotr_query::plan::Table;
-use bigbrotr_store::pg::rows::marked_day::Locator;
+use bigbrotr_store::locator::Locator;
 use bigbrotr_store::testkit::TempDb;
 use common::{
     ALL, Reads, bodies, budget, database, direct, estimated, filter, ids_of, now, path_of, query,

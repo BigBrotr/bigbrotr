@@ -1,9 +1,11 @@
 //! The events that a relay was expected to hold and does not: `selective_absence` and `selective_absence_author`
 //! (docs/spec/statistics.md#selective-absence).
 
+use std::collections::BTreeSet;
+
 use crate::deletions::{Audit, Below, Given, Gone, Horizon, relays, say};
 use crate::overlap::{MONTH, START, monthly_rows, run};
-use crate::rig::{D, DAY, Ev, ONE, Rig, T, hex32};
+use crate::rig::{D, DAY, Ev, Numbers, ONE, Rig, T, hex32};
 
 /// The first sighting of each event.
 const SEEN: u64 = T;
@@ -34,7 +36,7 @@ WITH
   deleted AS (SELECT e.id AS id FROM ev AS e INNER JOIN requests AS q ON q.pubkey = e.pubkey
               WHERE q.kind = 5 AND has(q.tags, ['e', e.name])),
   vanished AS (SELECT e.id AS id, r.id AS r FROM ev AS e INNER JOIN requests AS q ON q.pubkey = e.pubkey CROSS JOIN relays AS r
-               WHERE q.kind = 62 AND e.created_at <= q.created_at AND has(q.tags, ['relay', r.url])),
+               WHERE q.kind = 62 AND e.created_at <= q.created_at AND hasAny(q.tags, [['relay', r.url], ['relay', 'ALL_RELAYS']])),
   asks AS (
     SELECT p.id AS id, p.r AS r, max(s.method = 'neg' AND s.compared > 0) AS audited
     FROM (SELECT id, r FROM declares UNION DISTINCT SELECT id, r FROM gives) AS p
@@ -297,4 +299,118 @@ async fn selective_absence_equals_direct() {
         assert_eq!(rig.read(AUTHORS).await, of_authors, "slices of {k}");
     }
     assert_eq!(rig.read("SELECT count() FROM absence_pairs").await, ["0"]);
+}
+
+// Property: of each event, the list that was in force when it was made says which relays lack it, and a request to vanish
+// of its author takes the relays that it names, or every one, from the events up to its time: with up to three lists of an
+// author in one slice, lists without tags, names that are no relay here, two requests of one author, and whatever the
+// slices. Source of truth: the direct query, over random authors.
+#[tokio::test]
+async fn the_list_in_force_and_the_requests_equal_direct() {
+    let rig = Rig::new().await;
+    monthly_rows(&rig).await;
+    rig.checkpoint("relay_day", D + 9, "ok").await;
+    relays(&rig, 60).await;
+    let mut random = Numbers(2_794);
+    let (mut events, mut spans, mut requests) = (Vec::new(), Vec::new(), Vec::new());
+    for n in 0..12_u64 {
+        let author = hex32(0xa0, n);
+        let mut starts = vec![0];
+        starts.extend((0..n % 3).map(|_| START + random.below(30 * DAY)));
+        starts.sort_unstable();
+        let ends = starts[1..].iter().copied().chain([u64::MAX]);
+        let mut lists: Vec<(u64, Vec<u64>)> = Vec::new();
+        for (nth, (&from, to)) in starts.iter().zip(ends).enumerate() {
+            let known = !(n == 5 && nth == 1);
+            let list = random.id();
+            let mut on: Vec<u64> = (20..32).filter(|_| random.below(2) == 0).collect();
+            on.retain(|_| known);
+            let named = on.iter().map(|relay| format!("wss://r{relay}.example"));
+            // of no relay here
+            for url in named.chain([String::new(), "wss://nobody.example".to_owned()]) {
+                spans.push(format!(
+                    "(unhex('{author}'), '{url}', '', {from}, unhex('{list}'), {to}, {})",
+                    u8::from(known)
+                ));
+            }
+            lists.push((from, on));
+        }
+        for _ in 0..40 {
+            let at = START + random.below(30 * DAY);
+            let ev = Ev::new(1, &author, at, &random.id(), D).unseen();
+            let other = 32 + random.below(4);
+            let list = lists.iter().rfind(|(from, _)| *from <= at).unwrap();
+            let gave = list.1.iter().filter(|_| random.below(10) != 0);
+            let gave: BTreeSet<u64> = gave.copied().chain([21, 22, 23, other]).collect();
+            events.push(gave.iter().fold(ev, |ev, &relay| {
+                ev.seen(u32::try_from(relay).unwrap(), "live", SEEN, D)
+            }));
+        }
+        let half = |random: &mut Numbers| START + 10 * DAY + random.below(10 * DAY);
+        let some = |random: &mut Numbers| -> Vec<String> {
+            let on = (20..36).filter(|_| random.below(3) == 0);
+            on.map(|relay| format!("wss://r{relay}.example")).collect()
+        };
+        let scopes: Vec<Vec<String>> = match n {
+            1 | 7 => vec![some(&mut random)],
+            2 => vec![some(&mut random), some(&mut random)],
+            3 => vec![vec!["ALL_RELAYS".to_owned()]],
+            4 => vec![vec!["ALL_RELAYS".to_owned()], some(&mut random)],
+            6 => vec![vec!["wss://nobody.example".to_owned()]],
+            _ => Vec::new(),
+        };
+        for scope in scopes {
+            let at = half(&mut random);
+            let tags = scope.iter().map(|url| vec!["relay", url.as_str()]);
+            let request = Ev::new(62, &author, at, &random.id(), D);
+            events.push(tags.fold(request, |ev, tag| ev.tag(&tag)));
+            let scope = if scope == ["ALL_RELAYS"] {
+                String::new()
+            } else {
+                scope.join(" ")
+            };
+            requests.push(format!(
+                "('v', unhex('{author}'), unhex('{author}'), '{scope}', {at})"
+            ));
+        }
+    }
+    rig.write(&events).await;
+    for (table, rows) in [
+        (
+            "write_relay_span (pubkey, url, marker, t_from, list, t_to, tags_known)",
+            spans,
+        ),
+        ("deletion (tk, target, author, scope, del_ca)", requests),
+    ] {
+        rig.ch(&format!("INSERT INTO {table} VALUES {}", rows.join(", ")))
+            .await;
+    }
+    for relay in 20..36 {
+        say(&rig, relay, &events[0], Audit("", AUDIT)).await;
+    }
+
+    let kinds = format!(
+        "SELECT r, kind, count(), sum(never), sum(removed), sum(audited) FROM ({PAIRS}) GROUP BY r, kind ORDER BY r, kind"
+    );
+    let authors = format!(
+        "SELECT r, lower(hex(author)) AS who, kind, count() AS n, uniqExact(toDate(toDateTime(created_at))) AS days, \
+                sum(never), sum(removed), sum(audited) FROM ({PAIRS}) GROUP BY r, who, kind HAVING n >= 20 AND days >= 5 \
+         ORDER BY r, who, kind"
+    );
+    let (direct, of_authors) = (rig.read(&kinds).await, rig.read(&authors).await);
+    assert!(
+        direct.len() > 12 && of_authors.len() > 20,
+        "{direct:?} {of_authors:?}"
+    );
+    let missing = |row: &String| row.split(' ').nth(3).unwrap() != "0";
+    assert!(
+        direct.iter().filter(|row| missing(row)).count() > 5,
+        "{direct:?}"
+    );
+    // Then some ten events at a time, so most slices have one list of an author.
+    for k in [ONE, 400] {
+        run(&rig, "selective_absence", MONTH, k).await.unwrap();
+        assert_eq!(rig.read(ROWS).await, direct, "slices of {k}");
+        assert_eq!(rig.read(AUTHORS).await, of_authors, "slices of {k}");
+    }
 }

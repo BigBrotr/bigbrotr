@@ -16,7 +16,7 @@
 //!
 //! The filter of a read is one set of keys, and the engine looks for the whole set in each part of each month that one of
 //! them has. So one old event among those of now makes all of them be looked for in the parts of its month too, and who
-//! publishes chooses `created_at`. The keys of a read therefore go in groups by month (`by_month`), each with a set of
+//! publishes chooses `created_at`. The keys of a read therefore go in groups by month (`in_groups`), each with a set of
 //! its own.
 
 use std::collections::BTreeMap;
@@ -37,7 +37,7 @@ const GROUPS: usize = 4;
 /// The hex characters of one parameter: the default `http_max_field_value_size` of ClickHouse.
 const FIELD: usize = 128 * 1024;
 /// The bytes of a key: `kind` (2, little-endian), `pubkey` (32), `created_at` (8, little-endian), `id` (32).
-const KEY_BYTES: usize = 2 + 32 + 8 + 32;
+pub(crate) const KEY_BYTES: usize = 2 + 32 + 8 + 32;
 
 /// The key of `events`: `ORDER BY (kind, pubkey, created_at, id)`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -74,6 +74,17 @@ struct Row {
     created_at: u64,
     id: [u8; 32],
     ins: u16,
+}
+
+impl Row {
+    fn key(&self) -> Key {
+        Key {
+            kind: Kind(self.kind),
+            pubkey: PubKey(self.pubkey),
+            created_at: self.created_at,
+            id: EventId(self.id),
+        }
+    }
 }
 
 /// What `events` holds of an id: its richest level, as `events.level`, its first insert day, and whether one of its
@@ -120,12 +131,7 @@ pub(crate) async fn read(ch: &Client, keys: &[Key]) -> Result<Vec<Found>, Error>
     Ok(rows
         .into_iter()
         .map(|r| Found {
-            key: Key {
-                kind: Kind(r.kind),
-                pubkey: PubKey(r.pubkey),
-                created_at: r.created_at,
-                id: EventId(r.id),
-            },
+            key: r.key(),
             ins: r.ins,
         })
         .collect())
@@ -139,9 +145,20 @@ pub async fn resolve_levels(store: &Store, keys: &[Key]) -> Result<Vec<Stored>, 
 /// `read` with the stored level of each key: an import and a refetch write a body again only at a richer level
 /// (docs/spec/data.md#import).
 pub(crate) async fn stored(ch: &Client, keys: &[Key]) -> Result<Vec<Stored>, Error> {
-    let columns = "id, max(level) AS level, min(ins) AS ins, max(lowered) AS lowered";
-    rows(ch, keys, columns).await
+    rows(ch, keys, STORED).await
 }
+
+/// `stored` with a statement for each month, for what a stop left: its cost follows the keys, also in a large record.
+pub(crate) async fn stored_by_month(ch: &Client, keys: &[Key]) -> Result<Vec<Stored>, Error> {
+    let mut found = Vec::new();
+    for of in by_month(keys) {
+        let (filter, fields) = of.filter();
+        found.extend(fetched::<Stored>(ch, &of_filter(STORED, &filter), &fields).await?);
+    }
+    Ok(found)
+}
+
+const STORED: &str = "id, max(level) AS level, min(ins) AS ins, max(lowered) AS lowered";
 
 /// `columns` of each key of `keys` that `events` holds, one row a key.
 async fn rows<R>(ch: &Client, keys: &[Key], columns: &str) -> Result<Vec<R>, Error>
@@ -151,31 +168,37 @@ where
     let mut found = Vec::new();
     for batch in keys.chunks(BATCH) {
         let (mut selects, mut fields) = (Vec::new(), Vec::new());
-        for keys in by_month(batch) {
-            let (rows, more) = of_keys(&keys, fields.len());
-            selects.push(format!(
-                "SELECT {columns} {rows} GROUP BY kind, pubkey, created_at, id"
-            ));
+        for keys in in_groups(batch) {
+            let (filter, more) = matching(&keys, fields.len());
+            selects.push(of_filter(columns, &filter));
             fields.extend(more);
         }
-        // One statement: a lane of the writer has few places in the engine (docs/spec/deploy.md#places). The setting is
-        // for all of it.
-        let sql = format!(
-            "{} SETTINGS local_filesystem_read_method = 'pread'",
-            selects.join(" UNION ALL ")
-        );
-        let rows: Vec<R> = with_fields(ch.query(&sql), &fields)
-            .fetch_all()
-            .await
-            .map_err(ch_error("read of the events key"))?;
-        found.extend(rows);
+        // One statement: a lane of the writer has few places in the engine (docs/spec/deploy.md#places).
+        found.extend(fetched::<R>(ch, &selects.join(" UNION ALL "), &fields).await?);
     }
     Ok(found)
 }
 
+/// `columns` of each key that `filter` keeps (`matching`), one row a key.
+fn of_filter(columns: &str, filter: &str) -> String {
+    format!("SELECT {columns} FROM events {filter} GROUP BY kind, pubkey, created_at, id")
+}
+
+/// The rows of `selects`. The setting is for all of the statement.
+async fn fetched<R>(ch: &Client, selects: &str, fields: &[String]) -> Result<Vec<R>, Error>
+where
+    R: clickhouse::RowOwned + clickhouse::RowRead,
+{
+    let sql = format!("{selects} SETTINGS local_filesystem_read_method = 'pread'");
+    with_fields(ch.query(&sql), fields)
+        .fetch_all()
+        .await
+        .map_err(ch_error("read of the events key"))
+}
+
 /// `keys` in at most `GROUPS` groups, none for no key: the month with the most keys alone, the others in time order, as
 /// many months in each group.
-fn by_month(keys: &[Key]) -> Vec<Vec<Key>> {
+fn in_groups(keys: &[Key]) -> Vec<Vec<Key>> {
     let mut months: BTreeMap<u32, Vec<Key>> = BTreeMap::new();
     for key in keys {
         let month = months.entry(calendar::partition(key.created_at));
@@ -192,8 +215,89 @@ fn by_month(keys: &[Key]) -> Vec<Vec<Key>> {
     groups
 }
 
-/// `FROM events` with the filter of `keys`, at most `BATCH`, and the parameters that it reads, numbered from `first`.
-pub(crate) fn of_keys(keys: &[Key], first: usize) -> (String, Vec<String>) {
+/// `keys` by the month of `events` that can hold them, at most `BATCH` in one. A read by key opens a granule for each key in
+/// each part that it asks, so one statement for keys of many months reads the ids of nearly the whole table.
+pub(crate) fn by_month(keys: &[Key]) -> Vec<OfMonth> {
+    let mut months: BTreeMap<u32, Vec<Key>> = BTreeMap::new();
+    for key in keys {
+        let month = calendar::partition(key.created_at);
+        months.entry(month).or_default().push(*key);
+    }
+    let batches = |(month, keys): (u32, Vec<Key>)| {
+        let batches: Vec<_> = keys.chunks(BATCH).map(<[Key]>::to_vec).collect();
+        batches.into_iter().map(move |keys| OfMonth { month, keys })
+    };
+    months.into_iter().flat_map(batches).collect()
+}
+
+/// Keys of one month partition of `events`.
+pub(crate) struct OfMonth {
+    pub(crate) month: u32,
+    pub(crate) keys: Vec<Key>,
+}
+
+impl OfMonth {
+    /// `matching` in this month.
+    pub(crate) fn filter(&self) -> (String, Vec<String>) {
+        let (filter, fields) = matching(&self.keys, 0);
+        (
+            format!("{filter} AND _partition_id = '{}'", self.month),
+            fields,
+        )
+    }
+}
+
+/// Puts `of`, whose statement ended with `e`, back into `months` in two halves when it found too little memory; any other
+/// error, or one key alone, is the end. The tags of a body have no bound but its size, so a number of keys is none.
+pub(crate) fn in_halves(months: &mut Vec<OfMonth>, mut of: OfMonth, e: Error) -> Result<(), Error> {
+    if !e.is_over_memory() || of.keys.len() < 2 {
+        return Err(e);
+    }
+    let keys = of.keys.split_off(of.keys.len() / 2);
+    months.extend([
+        OfMonth {
+            month: of.month,
+            keys,
+        },
+        of,
+    ]);
+    Ok(())
+}
+
+/// The filter of `keys`, at most `BATCH`, for a read of `events`, and the parameters that it reads, numbered from
+/// `first`.
+fn matching(keys: &[Key], first: usize) -> (String, Vec<String>) {
+    let (bytes, fields) = bytes_of(&packed(keys), first);
+    // The offsets are those of `KEY_BYTES`, from 1.
+    let filter = format!(
+        "PREWHERE id IN ({bytes} \
+         SELECT toFixedString(substring(bytes, n * {KEY_BYTES} + 43, 32), 32) \
+         FROM (SELECT arrayJoin(range(intDiv(length(bytes), {KEY_BYTES}))) AS n)) \
+         WHERE (kind, pubkey, created_at, id) IN ({})",
+        rows_in(&bytes)
+    );
+    (filter, fields)
+}
+
+/// `keys`, at most `BATCH`, as a table with the columns of the key, and the parameters that it reads.
+pub(crate) fn as_table(keys: &[Key]) -> (String, Vec<String>) {
+    let (bytes, fields) = bytes_of(&packed(keys), 0);
+    (format!("({})", rows_in(&bytes)), fields)
+}
+
+/// The keys that `bytes` joins, one row each.
+fn rows_in(bytes: &str) -> String {
+    format!(
+        "{bytes} \
+         SELECT reinterpretAsUInt16(substring(k, 1, 2)) AS kind, toFixedString(substring(k, 3, 32), 32) AS pubkey, \
+         reinterpretAsUInt64(substring(k, 35, 8)) AS created_at, toFixedString(substring(k, 43, 32), 32) AS id \
+         FROM (SELECT arrayJoin(arrayMap(n -> substring(bytes, n * {KEY_BYTES} + 1, {KEY_BYTES}), \
+         range(intDiv(length(bytes), {KEY_BYTES})))) AS k)"
+    )
+}
+
+/// `keys` one after the other, `KEY_BYTES` each.
+pub(crate) fn packed(keys: &[Key]) -> Vec<u8> {
     let mut data = Vec::with_capacity(keys.len() * KEY_BYTES);
     for k in keys {
         data.extend_from_slice(&k.kind.0.to_le_bytes());
@@ -201,20 +305,28 @@ pub(crate) fn of_keys(keys: &[Key], first: usize) -> (String, Vec<String>) {
         data.extend_from_slice(&k.created_at.to_le_bytes());
         data.extend_from_slice(&k.id.0);
     }
-    let (bytes, fields) = bytes_of(&data, first);
-    // The offsets are those of `KEY_BYTES`, from 1.
-    let rows = format!(
-        "FROM events \
-         PREWHERE id IN ({bytes} \
-         SELECT toFixedString(substring(bytes, n * {KEY_BYTES} + 43, 32), 32) \
-         FROM (SELECT arrayJoin(range(intDiv(length(bytes), {KEY_BYTES}))) AS n)) \
-         WHERE (kind, pubkey, created_at, id) IN ({bytes} \
-         SELECT reinterpretAsUInt16(substring(k, 1, 2)), toFixedString(substring(k, 3, 32), 32), \
-         reinterpretAsUInt64(substring(k, 35, 8)), toFixedString(substring(k, 43, 32), 32) \
-         FROM (SELECT arrayJoin(arrayMap(n -> substring(bytes, n * {KEY_BYTES} + 1, {KEY_BYTES}), \
-         range(intDiv(length(bytes), {KEY_BYTES})))) AS k))"
-    );
-    (rows, fields)
+    data
+}
+
+/// The keys that `packed` made `bytes` of.
+pub(crate) fn unpacked(bytes: &[u8]) -> Vec<Key> {
+    let of = |key: &[u8; KEY_BYTES]| {
+        let mut rest = &key[..];
+        Key {
+            kind: Kind(u16::from_le_bytes(taken(&mut rest))),
+            pubkey: PubKey(taken(&mut rest)),
+            created_at: u64::from_le_bytes(taken(&mut rest)),
+            id: EventId(taken(&mut rest)),
+        }
+    };
+    bytes.as_chunks().0.iter().map(of).collect()
+}
+
+/// The next `N` bytes of `rest`, zeros when it is over.
+fn taken<const N: usize>(rest: &mut &[u8]) -> [u8; N] {
+    rest.split_off(..N)
+        .and_then(|bytes| bytes.try_into().ok())
+        .unwrap_or([0; N])
 }
 
 /// The first 8 bytes of ids as a subquery, and the parameters that it reads.
@@ -286,7 +398,7 @@ mod tests {
             )
         ) {
             let mut keys: Vec<Key> = keys.into_iter().map(|(at, n)| key(at, n)).collect();
-            let groups = by_month(&keys);
+            let groups = in_groups(&keys);
             prop_assert!(groups.len() <= GROUPS && groups.iter().all(|g| !g.is_empty()));
             let mut all = groups.concat();
             all.sort();
@@ -313,10 +425,10 @@ mod tests {
     fn a_thousand_months_are_four_groups() {
         const MONTH: u64 = 2_629_800;
         let keys: Vec<Key> = (0..1_000).map(|n| key(n * MONTH + MONTH / 2, 1)).collect();
-        let groups = by_month(&keys);
+        let groups = in_groups(&keys);
         let months: Vec<usize> = groups.iter().map(|g| months(g).len()).collect();
         assert_eq!(months, [1, 81, 81, 79]);
         assert_eq!(groups.iter().map(Vec::len).sum::<usize>(), 1_000);
-        assert!(by_month(&[]).is_empty());
+        assert!(in_groups(&[]).is_empty());
     }
 }

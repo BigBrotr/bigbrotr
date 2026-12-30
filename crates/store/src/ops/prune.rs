@@ -4,8 +4,8 @@
 //! from `samples` (this module), but for the newest versions that say how a person stands now (`present`);
 //! `--provenance --before` drops the months of `sightings` and `transitions` only
 //! (`provenance`); `--kinds`, `--author` and `--id` delete the events that they find by their keys, with their
-//! sightings and transitions (`keys`); `--import` deletes the sightings of one import run and the events that only it
-//! brought (`import`); `--kinds --to lean|meta` writes the rows of each kind again at a poorer level
+//! sightings, transitions and samples (`keys`); `--import` deletes the sightings of one import run and the events that
+//! only it brought, with the same (`import`); `--kinds --to lean|meta` writes the rows of each kind again at a poorer level
 //! (`level`), and `--marked --to` a lowered row for each event that is deleted, expired or vanished (`marked`). A list
 //! of kinds is one action per kind, in the order typed, under one plan and one question. `keep` drops one whole month
 //! by the same steps, for the key `keep` of the file (docs/spec/config.md#keep). The `prune_log` row is written first,
@@ -47,12 +47,12 @@ use super::{APPLY, Hooks, LOCATORS, bulk};
 use crate::calendar::{BEFORE_2020, FROM_2040, date, partition_name};
 use crate::disk_sync::Since;
 use crate::locator::Incomplete;
+use crate::locator::Locator;
 use crate::pg::Again;
 use crate::pg::lock::{self, JobLock, Key};
-use crate::pg::rows::marked_day::Locator;
 use crate::pg::rows::part_snapshot;
 use crate::pg::rows::repeats::{self, Table};
-use crate::pg::rows::{job, live_journal};
+use crate::pg::rows::{epoch_journal, job};
 use crate::writer::doubt::{self, DOUBT};
 use crate::writer::{Lowering, RemovalDoor, Rewrite, Runs};
 use crate::{Error, Store, ch_error, pg_error, postgres_client};
@@ -167,8 +167,8 @@ pub struct Args {
     /// With --before: drop only the sightings and transitions of those months; the events stay
     #[arg(long, requires = "before", conflicts_with_all = ["kinds", "author", "id"])]
     pub provenance: bool,
-    /// Remove the stored rows of these kinds, with their sightings and transitions: numbers and closed ranges,
-    /// 4,1059,30000-30099
+    /// Remove the stored rows of these kinds, with their sightings, transitions and spot checks: numbers and closed
+    /// ranges, 4,1059,30000-30099
     #[arg(long, value_name = "LIST", value_parser = KindList::parse, conflicts_with_all = ["author", "id"])]
     pub kinds: Option<KindList>,
     /// Lower for good the events that are deleted, expired or vanished up to the last closed day: --to says how far
@@ -177,10 +177,11 @@ pub struct Args {
     /// With --kinds or --marked: keep their rows at this poorer level in place of removing them
     #[arg(long, value_name = "LEVEL", value_enum, requires = "lowered")]
     pub to: Option<Poorer>,
-    /// Remove every stored event of one author, with their sightings and transitions: hex, npub1… or nprofile1…
+    /// Remove every stored event of one author, with their sightings, transitions and spot checks: hex, npub1… or
+    /// nprofile1…
     #[arg(long, value_name = "PUBKEY", conflicts_with_all = ["before", "id"])]
     pub author: Option<String>,
-    /// Remove one stored event, with its sightings and transitions: hex, note1… or nevent1…
+    /// Remove one stored event, with its sightings, transitions and spot checks: hex, note1… or nevent1…
     #[arg(long, value_name = "REF", conflicts_with = "before")]
     pub id: Option<String>,
     /// Print the plan and change nothing
@@ -525,8 +526,8 @@ pub struct KindDoc {
     pub months: Vec<u32>,
     /// The events that it removes or rewrites, each id once.
     pub events: u64,
-    /// The rows of these events, of their sightings and of their transitions that it removes, each key once; with
-    /// `--to` the richer rows.
+    /// The rows of these events, of their sightings, transitions and samples that it removes, each key once; with `--to`
+    /// the richer rows.
     pub rows: u64,
     /// The bytes that the compaction of its partitions frees, an estimate.
     pub bytes: u64,
@@ -547,8 +548,11 @@ const POINTERS: [(Table, &str); 2] = [
     (Table::Sightings, "created_at, id, relay, method, src"),
     (Table::Transitions, "created_at, id, relay, at"),
 ];
-/// The tables that `--before` drops from, in the order of the steps: the rows that point to an event (step 2), then the
-/// events (step 3).
+/// `samples` points to an event by the same columns, and its partitions are the months of the checks. So a form by
+/// partition drops its months (`TABLES`), and a form by key deletes the rows of its events (`keys::samples`).
+const SAMPLES: (Table, &str) = (Table::Samples, "relay, session, id");
+/// The tables that a form which removes events takes rows from, in the order of the steps: the rows that point to an
+/// event (step 2), then the events (step 3).
 const TABLES: [&str; 4] = ["sightings", "transitions", "samples", "events"];
 /// Every statement that removes a partition passes the engine's drop limits (docs/spec/data.md#drop-limits).
 const NO_DROP_LIMIT: &str = "SETTINGS max_partition_size_to_drop = 0, max_table_size_to_drop = 0";
@@ -900,9 +904,13 @@ impl Stopped {
             Stopped::NoRoom(stopped) => stopped.error(action),
             Stopped::IndexIncomplete(run, lacks) => Error::PruneIndexIncomplete {
                 detail: format!(
-                    "prune {} waits for id_index: the index is being rebuilt and hides the event. Nothing is removed, \
-                     and the event is still stored; its prune_log row {} stays running at step {} of 3",
+                    "prune {} waits: {}. Nothing is removed, and the event is still stored; its prune_log row {} stays \
+                     running at step {} of 3",
                     run.form.describe(),
+                    match lacks.progress {
+                        Some(_) => "id_index is being rebuilt and hides the event",
+                        None => "the event is being stored now",
+                    },
                     run.id,
                     run.step
                 ),
@@ -911,7 +919,6 @@ impl Stopped {
                      stopped: bigbrotr prune {}",
                     action.flags()
                 ),
-                days: lacks.days.clone(),
                 progress: lacks.progress,
             },
         }
@@ -1683,8 +1690,8 @@ struct Pause(JobLock);
 
 impl Pause {
     /// The pause for the steps of `form`: `None` for a form that removes no event. `bound` in place of `STOP_WAIT`. A
-    /// `--to` is refused as a form with a pause while a collect that was killed left epochs: they hold their events at the
-    /// level of their time.
+    /// `--to` is refused as a form with a pause while a collect that was killed left epochs with bodies: they hold their
+    /// events at the level of their time.
     async fn of(
         store: &Store,
         form: &Form,
@@ -1693,30 +1700,26 @@ impl Pause {
         if !form.removes_events() {
             let lowers = matches!(form, Form::Level(_));
             if lowers && store.collect_writer_runs().await? != Runs::Lock {
-                no_epoch_comes_back(store).await?;
+                no_epoch_comes_back(store, form).await?;
             }
             return Ok(None);
         }
-        Pause::take(store, bound.unwrap_or(STOP_WAIT), form.import())
+        Pause::take(store, bound.unwrap_or(STOP_WAIT), form)
             .await
             .map(Some)
     }
 
     /// Takes `prune_pause`, replaces the token of the collect fence, then waits until collect and the imports have stopped.
     /// At `bound`, or at an error after the take, it frees the lock and returns the error: no step has run. The caller holds
-    /// the job lock of the import run `held`.
-    async fn take(
-        store: &Store,
-        bound: Duration,
-        held: Option<NonZeroU16>,
-    ) -> Result<Pause, Error> {
+    /// the job lock of the import run of `form`.
+    async fn take(store: &Store, bound: Duration, form: &Form) -> Result<Pause, Error> {
         let pause = Pause(JobLock::take(store, Key::PRUNE_PAUSE).await?);
         // The token before the first read of the collect lock: a writer that takes its lock after that read finds
         // the new token, and one that took it before is the holder that the wait sees (docs/spec/collect.md#collect-fence).
         let stopped = async {
             store.fence_collect().await?;
-            writers_stopped(store, bound, held).await?;
-            no_epoch_comes_back(store).await
+            writers_stopped(store, bound, form.import()).await?;
+            no_epoch_comes_back(store, form).await
         };
         match stopped.await {
             Ok(()) => Ok(pause),
@@ -1757,17 +1760,16 @@ async fn free(pause: Option<Pause>) {
     }
 }
 
-/// `Err(CollectNotStopped)` while `live_journal` holds epochs of a collect that did not end its chain: its next start
-/// writes them again, also the events that this prune removes or lowers.
-async fn no_epoch_comes_back(store: &Store) -> Result<(), Error> {
-    let held = live_journal::list(store.postgres()).await?;
-    if held.is_empty() {
+/// `Err(CollectNotStopped)` while the journals hold epochs of a collect that did not end its chain, which its next start
+/// writes again with what `form` takes: bodies, and for a form that removes events their samples too.
+async fn no_epoch_comes_back(store: &Store, form: &Form) -> Result<(), Error> {
+    let epochs = epoch_journal::come_again(store.postgres(), form.removes_events()).await?;
+    if epochs == 0 {
         return Ok(());
     }
     Err(Error::CollectNotStopped {
         detail: format!(
-            "collect stopped in the middle of its work, and its next start writes its last {} epochs again",
-            held.len()
+            "collect stopped in the middle of its work, and its next start writes its last {epochs} epochs again"
         ),
         fix: format!("{}, then run the prune again", Service::Collect.start()),
     })
@@ -1933,11 +1935,9 @@ impl Form {
 
     /// The tables whose rows the steps remove or write.
     fn tables(&self) -> Vec<&'static str> {
-        let pointers = POINTERS.map(|(table, _)| table.as_str());
         match self {
-            Form::Months(_) | Form::Keep(_) => TABLES.to_vec(),
-            Form::Provenance(_) => pointers.to_vec(),
-            Form::Keys(_) | Form::Import(_) => [&pointers[..], &["events"]].concat(),
+            Form::Months(_) | Form::Keep(_) | Form::Keys(_) | Form::Import(_) => TABLES.to_vec(),
+            Form::Provenance(_) => POINTERS.map(|(table, _)| table.as_str()).to_vec(),
             Form::Level(_) | Form::Marked(_) => vec!["events"],
         }
     }

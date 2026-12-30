@@ -6,18 +6,22 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use bigbrotr_core::nip19::Input;
-use bigbrotr_core::{Access, Event, Kind, Level, Method, RelayId};
+use bigbrotr_core::{Access, Event, EventId, Kind, Level, Method, PubKey, RelayId};
 use bigbrotr_replay::fixtures::{keys, signed, synthetic};
 use bigbrotr_store::dedupe::Seen;
-use bigbrotr_store::lookup::{self, LookupError};
+use bigbrotr_store::dedupe::fallback::Key;
+use bigbrotr_store::disk::DiskFreeMin;
+use bigbrotr_store::locator::Locator;
+use bigbrotr_store::lookup::{self};
 use bigbrotr_store::ops::doctor::{Day, closed_days};
 use bigbrotr_store::ops::prune::{self, Action, History, KindList, Month, Poorer};
-use bigbrotr_store::ops::{Hooks, LOCATORS, repair};
+use bigbrotr_store::ops::{Hooks, LOCATORS, rebuild};
 use bigbrotr_store::pg::rows::open_epoch::{self, BodyWriter};
 use bigbrotr_store::testkit::{self, Manual, TempDb};
 use bigbrotr_store::writer::{Block, Checkpoint, Epoch, ImportSighting, ImportWriter, Lane};
 use bigbrotr_store::{Error, Store};
 use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
 use tokio_postgres::Client;
 
 use crate::chain_common::*;
@@ -47,14 +51,9 @@ async fn import_from(db: &TempDb, store: &Store, first: &Checkpoint) -> ImportWr
 
 /// An epoch of collect sealed at `sealed` under a number that it takes, with a copy of each event at its level.
 async fn collected(db: &TempDb, copies: &[(&Event, Level)], relay: RelayId, sealed: i64) -> Epoch {
-    let number = open_epoch::take(
-        &session(db).await,
-        BodyWriter::Collect(Lane::Live),
-        sealed,
-        &[],
-    )
-    .await
-    .unwrap();
+    let number = open_epoch::take(&session(db).await, BodyWriter::Collect(Lane::Live), sealed)
+        .await
+        .unwrap();
     let mut epoch = testkit::epoch(number);
     for &(e, level) in copies {
         epoch.push(known_copy_at(e, relay, 1, level), Seen::New);
@@ -1151,24 +1150,35 @@ async fn failed_release_hides_no_other() {
     assert_eq!(open_rows(&db).await, [(12, "import:4".to_owned())]);
 }
 
-/// Every row of the locators that a mark can name, as TSV.
-async fn locators(db: &TempDb) -> [Vec<u8>; 4] {
-    let mut out = LOCATORS.map(|_| Vec::new());
-    for (rows, locator) in out.iter_mut().zip(LOCATORS) {
-        let sql = format!("SELECT * FROM {} FINAL ORDER BY ALL", locator.as_str());
-        let mut bytes = db.clickhouse().query(&sql).fetch_bytes("TSV").unwrap();
-        *rows = bytes.collect().await.unwrap().to_vec();
-    }
-    out
+// Property: what the release of a cut block reads of the tags follows what the block held, not what others stored on its
+// day: with 20 events of more than 1 MB between the keys of its bodies, the statement that writes its `tags` rows reads less
+// than one of them. Source of truth: docs/spec/data.md#import, the events written here, `system.query_log`.
+#[tokio::test]
+async fn cut_block_reads_the_tags_of_its_own_bodies() {
+    let db = TempDb::without_fsync().await;
+    let relay = relays(&db, 1).await[0];
+    let role = db.store_as("collect").await;
+    let events = small_events();
+    let run = import(&db, &role).await;
+    refuse(&db, "tags").await;
+    let cut = run
+        .block(block(&events, relay), |_| Checkpoint::new())
+        .await;
+    assert!(matches!(cut, Err(Error::ClickHouse { .. })), "{cut:?}");
+    large_neighbours(&db, &events[0]).await;
+    import(&db, db.store()).await;
+    assert_eq!(ch_count(&db, "SELECT count() FROM tags").await, 4);
+    let read = read_for_tags(&db).await;
+    assert!(read < 1_000_000, "{read} bytes");
 }
 
-// Property (fault injection, #2604): a block whose locator inserts are refused ends after its bodies: a new one, and the
+// Property (fault injection, #2604): a block whose locator inserts, all or one, are refused ends after its bodies: a new one, and the
 // full body of an event stored at `meta` the day before, which keeps that insert day. The release of its number, by the
-// run that goes on or by maintain before it, marks both days for each locator: a lookup of the new event says that the
-// index is incomplete. The same block again finds both bodies known. Once the marked days are rebuilt each locator has
-// the rows of a run whose block was not refused. Source of truth: that run in a second database, `marked_day` by SQL.
+// run that goes on or by maintain before it, writes the rows of both in each locator first, so each locator has the rows
+// of a run whose block was not refused, and a lookup finds the new event. The same block again finds both bodies known.
+// Source of truth: that run in a second database.
 #[tokio::test]
-async fn cut_block_marks_its_days() {
+async fn cut_block_gets_its_locators() {
     let tagged = |n: u64, value: &str| {
         let tags = vec![vec!["t".to_owned(), value.to_owned()]];
         signed(
@@ -1201,10 +1211,14 @@ async fn cut_block_marks_its_days() {
     let whole = locators(&db).await;
 
     let new = Input::Hex(events[1].id);
-    for tick_before in [false, true] {
+    let cuts = [&LOCATORS[..], &LOCATORS[..]].into_iter();
+    let cuts = cuts.chain(LOCATORS.each_ref().map(std::slice::from_ref));
+    for (n, refused) in cuts.enumerate() {
+        let tick_before = n % 2 == 1;
         let (db, role, relay) = start().await;
+        canon_loader(&db).await;
         let run = import(&db, &role).await;
-        for locator in LOCATORS {
+        for locator in refused {
             refuse(&db, locator.as_str()).await;
         }
         let cut = run
@@ -1230,20 +1244,9 @@ async fn cut_block_marks_its_days() {
         // Another user goes on: the role never gets its right back, so a late insert of the cut block is refused too.
         let run = import(&db, db.store()).await;
         assert_eq!(open_rows(&db).await, []);
-        let days = [SEAL_DAY - 1, SEAL_DAY].map(i32::from);
-        let marks = db
-            .postgres()
-            .query("SELECT tbl, ins FROM marked_day ORDER BY tbl, ins", &[])
-            .await
-            .unwrap();
-        let marks: BTreeSet<(String, i32)> = marks.iter().map(|r| (r.get(0), r.get(1))).collect();
-        let want = LOCATORS.map(|l| days.map(|d| (l.as_str().to_owned(), d)));
-        assert_eq!(marks, want.into_iter().flatten().collect());
-        let missed = lookup::event(db.store(), &new, None, SEAL_MS).await;
-        assert!(
-            matches!(missed, Err(LookupError::IndexIncomplete(_))),
-            "{missed:?}"
-        );
+        assert_eq!(locators(&db).await, whole);
+        let found = lookup::event(db.store(), &new, None, SEAL_MS).await;
+        assert!(found.is_ok(), "{:?}", found.err());
 
         let again = run
             .block(block(&events, relay), |_| Checkpoint::new())
@@ -1251,13 +1254,414 @@ async fn cut_block_marks_its_days() {
         let again = again.unwrap();
         assert_eq!((again.new, again.richer, again.known), (0, 0, 2));
         run.finish().await.unwrap();
-        assert_ne!(locators(&db).await, whole);
-        let rebuilt = repair::rebuild_marked_with(db.store(), None, Hooks::default()).await;
-        assert_eq!(rebuilt.unwrap().len(), 8);
         assert_eq!(locators(&db).await, whole);
-        let marked = "SELECT count(*) FROM marked_day";
-        assert_eq!(pg_count(&db, marked).await, 0);
         assert_eq!(broken(&db).await, []);
+    }
+}
+
+// Property: `maintain` releases a cut block by the keys of its bodies, in slices: no statement opens more of `events` than
+// one month has, a tick that leaves slices releases nothing, and then each body has its rows in each locator and no other
+// row is there. Boundaries: more bodies than a tick writes, of one author in one second, and some in months of their own.
+// Source of truth: `events`, the granules in `system.query_log` and `system.parts`, the locators by SQL.
+#[tokio::test]
+async fn a_cut_block_is_released_in_slices_of_its_keys() {
+    const SECOND: u64 = 1_790_000_000;
+    let db = TempDb::without_fsync().await;
+    // The granules of a month then count each copy of a body that a release writes again.
+    let stop = "SYSTEM STOP MERGES events";
+    db.clickhouse().query(stop).execute().await.unwrap();
+    a_year_of_others(&db).await;
+    let before = "SELECT count() FROM events WHERE ins = 1";
+    assert_eq!(ch_count(&db, before).await, 240_000);
+    let at = |n: u64| SECOND - 2_678_400 * n.saturating_sub(50_049);
+    let own = format!(
+        "INSERT INTO events (kind, pubkey, created_at, id, sig, tags, content, content_len, level, ins) \
+         SELECT 1, unhex(repeat('ab', 32)), {SECOND} - 2678400 * greatest(toInt64(number) - 50049, 0), \
+           SHA256(toString(number)), toFixedString('', 64), [['t', concat('cut ', toString(number % 7))]], '', 0, 'full', 2 \
+         FROM numbers(50056)"
+    );
+    db.clickhouse().query(&own).execute().await.unwrap();
+    let mut keys: Vec<Key> = (0..50_056)
+        .map(|n: u64| Key {
+            kind: Kind(1),
+            pubkey: PubKey([0xab; 32]),
+            created_at: at(n),
+            id: EventId(Sha256::digest(n.to_string()).into()),
+        })
+        .collect();
+    // By month, as an import writes them.
+    keys.sort_unstable_by_key(|key| key.created_at);
+    cut_block(&db, &keys).await;
+
+    let now = UNIX_EPOCH + Duration::from_millis(u64::try_from(SEAL_MS).unwrap());
+    let from = clock_us(&db).await;
+    let rows = "SELECT count() FROM by_time FINAL";
+    let mut seen = Vec::new();
+    let freed = loop {
+        let freed = db.store().free_stopped_writers(now).await.unwrap();
+        seen.push(ch_count(&db, rows).await);
+        if !freed.is_empty() {
+            break freed;
+        }
+        assert_eq!(open_rows(&db).await.len(), 1);
+    };
+    assert!(matches!(freed[..], [(_, Ok(1))]), "{freed:?}");
+    assert!(seen.iter().any(|n| (1..50_056).contains(n)), "{seen:?}");
+    let (most, month, all) = marks_of_events(&db, from).await;
+    assert!(most <= month && month < all / 2, "{most} {month} {all}");
+
+    // The bodies of the others came by SQL and have no locator row.
+    for (locator, key, of) in [
+        (
+            "id_index",
+            "id8, created_at, kind, pk4",
+            "substring(id, 1, 8), created_at, kind, substring(pubkey, 1, 4)",
+        ),
+        (
+            "by_time",
+            "kind, created_at, id8, pk4",
+            "kind, created_at, substring(id, 1, 8), substring(pubkey, 1, 4)",
+        ),
+        (
+            "by_author",
+            "pk8, created_at, kind, id8",
+            "substring(pubkey, 1, 8), created_at, kind, substring(id, 1, 8)",
+        ),
+        (
+            "tags",
+            "name, value, created_at, kind, pk4, id4",
+            "'t', tags[1][2], created_at, kind, substring(pubkey, 1, 4), substring(id, 1, 4)",
+        ),
+    ] {
+        let all = format!("SELECT count() FROM {locator} FINAL");
+        let lacks = format!(
+            "SELECT count() FROM events FINAL WHERE ins != 1 AND ({of}) NOT IN (SELECT {key} FROM {locator})"
+        );
+        assert_eq!(
+            (ch_count(&db, &all).await, ch_count(&db, &lacks).await),
+            (50_056, 0),
+            "{locator}"
+        );
+    }
+}
+
+// Property: whatever the parts of `events` are, the release of a cut block writes the locator rows of each body that the
+// block stored and of no other, and frees the number. The parts end anywhere, also with one row or with one author, some
+// authors begin alike, many bodies share a second, the block names some that nobody stored, and `by_arrival` holds no row
+// of it. Source of truth: the list of this test.
+#[tokio::test]
+async fn a_cut_block_is_whole_whatever_the_parts() {
+    // splitmix64
+    let mut state = 3_037_u64;
+    let mut next = move |below: usize| {
+        state = state.wrapping_add(0x9e37_79b9_7f4a_7c15);
+        let mut z = state;
+        z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+        usize::try_from((z ^ (z >> 31)) % u64::try_from(below).unwrap()).unwrap()
+    };
+    let author = |n: usize| {
+        format!(
+            "{}{:056x}",
+            ["00000000", "abcdef01", "ffffffff"][n % 3],
+            n / 3
+        )
+    };
+    let db = TempDb::without_fsync().await;
+    let run = async |sql: String| db.clickhouse().query(&sql).execute().await.unwrap();
+    run("SYSTEM STOP MERGES events".to_owned()).await;
+    let key = |kind: u16, pubkey: &str, created_at: usize, id: &str| Key {
+        kind: Kind(kind),
+        pubkey: PubKey(hex::decode(pubkey).unwrap().try_into().unwrap()),
+        created_at: u64::try_from(created_at).unwrap(),
+        id: EventId(hex::decode(id).unwrap().try_into().unwrap()),
+    };
+    let (mut named, mut wanted) = (Vec::new(), BTreeSet::new());
+    for part in 0..90 {
+        let rows = [1, 1, 1, 2, 3, 40, 255, 256, 257][next(9)];
+        // A part of the bodies of one author, or of any; of one month, as a part of the table is.
+        let (only, month) = ((next(3) == 0).then(|| next(15)), next(3));
+        let mut bodies = Vec::new();
+        for n in 0..rows {
+            let of = only.unwrap_or_else(|| next(15));
+            let at = 1_785_000_000 + 2_678_400 * month + next(4);
+            let id = hex::encode(Sha256::digest(format!("{part} {n}")));
+            let (kind, pubkey) = ([1, 7][next(2)], author(of));
+            bodies.push(format!(
+                "({kind}, unhex('{pubkey}'), {at}, unhex('{id}'), toFixedString('', 64), [['t', 'x']], '', 0, 'full', 1)"
+            ));
+            // The last author has events of others alone.
+            if of < 14 && next(4) > 0 {
+                named.push(key(kind, &pubkey, at, &id));
+                wanted.insert(id[..16].to_uppercase());
+            }
+        }
+        run(format!(
+            "INSERT INTO events (kind, pubkey, created_at, id, sig, tags, content, content_len, level, ins) VALUES {}",
+            bodies.join(", ")
+        ))
+        .await;
+    }
+    for n in 0..50 {
+        let id = hex::encode(Sha256::digest(format!("never stored {n}")));
+        named.push(key(1, &author(next(14)), 1_785_000_000 + next(4), &id));
+    }
+    let stored = "SELECT count() FROM system.parts WHERE database = currentDatabase() AND table = 'events' AND active";
+    assert_eq!(ch_count(&db, stored).await, 90);
+
+    cut_block(&db, &named).await;
+    let now = UNIX_EPOCH + Duration::from_millis(u64::try_from(SEAL_MS).unwrap());
+    let freed = db.store().free_stopped_writers(now).await.unwrap();
+    assert!(matches!(freed[..], [(_, Ok(1))]), "{freed:?}");
+    for (locator, id, long) in [
+        ("by_arrival", "id8", 16),
+        ("id_index", "id8", 16),
+        ("by_time", "id8", 16),
+        ("by_author", "id8", 16),
+        ("tags", "id4", 8),
+    ] {
+        let found: Vec<String> = db
+            .clickhouse()
+            .query(&format!("SELECT DISTINCT hex({id}) FROM {locator}"))
+            .fetch_all()
+            .await
+            .unwrap();
+        let found: BTreeSet<String> = found.into_iter().collect();
+        let wanted: BTreeSet<String> = wanted.iter().map(|id| id[..long].to_owned()).collect();
+        assert!(
+            found == wanted,
+            "{locator}: {} of {}",
+            found.len(),
+            wanted.len()
+        );
+    }
+}
+
+/// The open number of a block of the import that names the bodies of `keys`, whose process ended.
+async fn cut_block(db: &TempDb, keys: &[Key]) -> u64 {
+    let mut pg = session(db).await;
+    open_epoch::take_block(&mut pg, RUN, SEAL_MS, keys)
+        .await
+        .unwrap()
+}
+
+/// What the first release that finds the import stopped gives: the session of a run that was dropped ends a moment later.
+async fn released(db: &TempDb) -> Result<u64, Error> {
+    let now = UNIX_EPOCH + Duration::from_millis(u64::try_from(SEAL_MS).unwrap());
+    loop {
+        if let Some((_, freed)) = db.store().free_stopped_writers(now).await.unwrap().pop() {
+            return freed;
+        }
+        tokio::task::yield_now().await;
+    }
+}
+
+// Property (fault injection): the number of a cut block stays open while a locator lacks a row of one of its stored
+// bodies, also when ClickHouse took the insert: each release says which locator, and the first one that finds the rows
+// frees it. Source of truth: a table that keeps no row, `open_epoch` and the locator by SQL.
+#[tokio::test]
+async fn a_block_whose_locator_lacks_a_row_keeps_its_number() {
+    let db = TempDb::without_fsync().await;
+    let relay = relays(&db, 1).await[0];
+    let role = db.store_as("collect").await;
+    let run = import(&db, &role).await;
+    refuse(&db, "by_time").await;
+    let cut = run
+        .block(block(&synthetic(4), relay), |_| Checkpoint::new())
+        .await;
+    assert!(matches!(cut, Err(Error::ClickHouse { .. })), "{cut:?}");
+    drop(run);
+
+    swallow(&db, "by_time").await;
+    for _ in 0..2 {
+        let freed = released(&db).await;
+        assert!(
+            matches!(
+                freed,
+                Err(Error::LocatorRows {
+                    table: "by_time",
+                    lacks: 4
+                })
+            ),
+            "{freed:?}"
+        );
+        assert_eq!(open_rows(&db).await.len(), 1);
+    }
+    keep(&db, "by_time").await;
+    assert_eq!(released(&db).await.unwrap(), 1);
+    assert_eq!(open_rows(&db).await, []);
+    assert_eq!(ch_count(&db, "SELECT count() FROM by_time").await, 4);
+}
+
+// Property: a block that was cut before its bodies names them and none is stored: `maintain` frees its number all the same, writes no locator row, and the walk goes on. Source of truth: the right on `events` that the test
+// revokes, `open_epoch` and the tables by SQL.
+#[tokio::test]
+async fn a_block_with_no_stored_body_is_released() {
+    let db = TempDb::without_fsync().await;
+    let relay = relays(&db, 1).await[0];
+    let events = synthetic(4);
+    let role = db.store_as("collect").await;
+    let run = import(&db, &role).await;
+    let first = run
+        .block(block(&events[..1], relay), |_| Checkpoint::new())
+        .await
+        .unwrap();
+    refuse(&db, "events").await;
+    let cut = run
+        .block(block(&events[1..], relay), |_| Checkpoint::new())
+        .await;
+    assert!(matches!(cut, Err(Error::ClickHouse { .. })), "{cut:?}");
+    drop(run);
+    assert_eq!(open_rows(&db).await.len(), 1);
+
+    assert_eq!(released(&db).await.unwrap(), 1);
+    assert_eq!(open_rows(&db).await, []);
+    let named = "SELECT count() FROM by_arrival FINAL";
+    assert_eq!(ch_count(&db, named).await, 4);
+    for table in ["events", "id_index", "by_time", "by_author"] {
+        let rows = format!("SELECT count() FROM {table}");
+        assert_eq!(ch_count(&db, &rows).await, 1, "{table}");
+    }
+    let end = open_epoch::end_of_walk(db.postgres()).await.unwrap();
+    assert_eq!(end, Some(first.epoch));
+}
+
+// Property: a slice whose tags do not fit the memory of a job is cut, for the bodies that are written again and for the
+// rows of `tags`, and gets the same rows. Source of truth: the rows of the release with no such limit, and the codes in
+// `system.query_log`.
+#[tokio::test]
+async fn a_slice_of_tags_that_does_not_fit_is_cut() {
+    let db = TempDb::without_fsync().await;
+    let run = async |sql: &str| db.clickhouse().query(sql).execute().await.unwrap();
+    run("INSERT INTO events (kind, pubkey, created_at, id, sig, tags, content, content_len, level, ins) \
+         SELECT 1, unhex(repeat('ab', 32)), 1785000000 + number, SHA256(toString(number)), toFixedString('', 64), \
+                arrayMap(i -> ['p', lower(hex(sipHash128(number, i, 2)))], range(100)), '', 0, 'full', 1 \
+         FROM numbers(8000)")
+    .await;
+    let keys: Vec<Key> = (0..8_000_u64)
+        .map(|n| Key {
+            kind: Kind(1),
+            pubkey: PubKey([0xab; 32]),
+            created_at: 1_785_000_000 + n,
+            id: EventId(Sha256::digest(n.to_string()).into()),
+        })
+        .collect();
+    let release = async |store: &Store| -> (u64, u64) {
+        run("TRUNCATE TABLE tags").await;
+        cut_block(&db, &keys).await;
+        let now = UNIX_EPOCH + Duration::from_millis(u64::try_from(SEAL_MS).unwrap());
+        let freed = store.free_stopped_writers(now).await.unwrap();
+        assert!(matches!(freed[..], [(_, Ok(1))]), "{freed:?}");
+        let rows = "SELECT count(), sum(cityHash64(*)) FROM tags FINAL";
+        db.clickhouse().query(rows).fetch_one().await.unwrap()
+    };
+    let whole = release(db.store()).await;
+    assert_eq!(whole.0, 800_000);
+    let small = "max_threads = 2, max_untracked_memory = 0, max_memory_usage = 100000000";
+    let small = db.store_limited(small).await;
+    assert_eq!(release(&small).await, whole);
+    for table in ["events", "tags"] {
+        let refused = format!(
+            "SELECT exception_code FROM system.query_log WHERE type != 'QueryStart' AND current_database = ? \
+             AND exception_code IN (241, 734) AND startsWith(query, 'INSERT INTO {table} ')"
+        );
+        let codes = db.query_log::<i32>(&refused, 1).await;
+        assert!(!codes.is_empty(), "{table}");
+    }
+}
+
+// Property: a cut block whose keys are not whole is not released: each tick says so, and the number stays open, so a lookup
+// of a body with no locator row never answers "not found". A block that writes no body has no key, and its number goes.
+// Source of truth: the rows of `open_body` that this test takes away, `open_epoch` by SQL.
+#[tokio::test]
+async fn a_block_whose_keys_are_not_whole_keeps_its_number_open() {
+    let key = |n: u64| Key {
+        kind: Kind(1),
+        pubkey: PubKey([0xab; 32]),
+        created_at: 1_785_000_000 + n,
+        id: EventId(Sha256::digest(n.to_string()).into()),
+    };
+    let keys: Vec<Key> = (0..20_001).map(key).collect();
+    for lost in [
+        "DELETE FROM open_body WHERE part = 0",
+        "DELETE FROM open_body WHERE part = 1",
+        "DELETE FROM open_body WHERE part = 2",
+        "DELETE FROM open_body",
+        "UPDATE open_body SET keys = substring(keys from 75) WHERE part = 1",
+    ] {
+        let db = TempDb::without_fsync().await;
+        cut_block(&db, &keys).await;
+        db.postgres().batch_execute(lost).await.unwrap();
+        for _ in 0..2 {
+            let freed = released(&db).await;
+            assert!(
+                matches!(freed, Err(Error::Import { run: RUN, .. })),
+                "{lost}: {freed:?}"
+            );
+            assert_eq!(open_rows(&db).await.len(), 1);
+        }
+    }
+    let db = TempDb::without_fsync().await;
+    cut_block(&db, &[]).await;
+    assert_eq!(released(&db).await.unwrap(), 1);
+    assert_eq!(open_rows(&db).await, []);
+}
+
+// Property: the release of a cut block finds its bodies also when `by_arrival` has lost the rows of its number, and each
+// body has its row in every locator afterwards: a rebuild made while the number was open gives the bodies other
+// numbers, the window takes the week of the number, and a power cut in the first call of the block can keep the bodies
+// and not their `by_arrival` rows. By `maintain` and by the run that goes on. Source of truth: the events of this test,
+// the locators by SQL.
+#[tokio::test]
+async fn a_cut_block_is_whole_after_its_arrivals_are_lost() {
+    for lost in ["rebuild", "window", "power cut"] {
+        for by_maintain in [true, false] {
+            let db = TempDb::without_fsync().await;
+            let tagged = |n: u64| {
+                let tags = vec![vec!["t".to_owned(), n.to_string()]];
+                signed(&keys()[0], 1_790_000_000 + n, Kind(1), tags, n.to_string())
+            };
+            let events: Vec<Event> = (0..4).map(tagged).collect();
+            cut_after_its_bodies(&db, &events).await;
+            let number = open_rows(&db).await[0].0;
+            match lost {
+                "rebuild" => {
+                    let room = DiskFreeMin::Bytes(1);
+                    rebuild::run(db.store(), Locator::ByArrival, room, &mut |_| {})
+                        .await
+                        .unwrap();
+                }
+                "window" => {
+                    let later = SEAL_MS + 60 * 86_400_000;
+                    let newest = format!(
+                        "INSERT INTO by_arrival (epoch, id8, kind, created_at, pk4) VALUES ({later}, 'abcdefgh', 1, 1, 'abcd')"
+                    );
+                    db.clickhouse().query(&newest).execute().await.unwrap();
+                    let now = UNIX_EPOCH + Duration::from_millis(u64::try_from(later).unwrap());
+                    let weeks = rebuild::trim_arrivals(db.store(), 35, now).await.unwrap();
+                    assert_eq!(weeks, 1);
+                }
+                _ => {
+                    let empty = "TRUNCATE TABLE by_arrival";
+                    db.clickhouse().query(empty).execute().await.unwrap();
+                }
+            }
+            let of_number = format!("SELECT count() FROM by_arrival FINAL WHERE epoch = {number}");
+            assert_eq!(ch_count(&db, &of_number).await, 0, "{lost}");
+
+            if by_maintain {
+                assert_eq!(released(&db).await.unwrap(), 1);
+            } else {
+                import(&db, db.store()).await;
+            }
+            assert_eq!(open_rows(&db).await, []);
+            assert_eq!(ch_count(&db, &of_number).await, 4, "{lost}");
+            for locator in LOCATORS {
+                let rows = format!("SELECT count() FROM {} FINAL", locator.as_str());
+                let rows = ch_count(&db, &rows).await;
+                assert_eq!(rows, 4, "{lost}, {}", locator.as_str());
+            }
+        }
     }
 }
 

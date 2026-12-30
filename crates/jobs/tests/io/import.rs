@@ -27,9 +27,9 @@ use bigbrotr_jobs::stats::rebuild::{self, Removed};
 use bigbrotr_jobs::stats::run::Job;
 use bigbrotr_store::disk::DiskFreeMin;
 use bigbrotr_store::interrupt;
-use bigbrotr_store::lookup::{self, LookupError};
+use bigbrotr_store::lookup::{self};
+use bigbrotr_store::ops::LOCATORS;
 use bigbrotr_store::ops::stop::Stop;
-use bigbrotr_store::ops::{Hooks, LOCATORS, repair};
 use bigbrotr_store::pg::rows::governor::Bulk;
 use bigbrotr_store::pg::rows::registry::{self as rows, Discovery};
 use bigbrotr_store::pg::rows::seen;
@@ -3311,8 +3311,8 @@ async fn locators(here: &Here) -> [Vec<String>; 4] {
 
 // Property (fault injection, #2604): a second Ctrl-C while ClickHouse writes the bodies of a block leaves them with no
 // locator row, and the same command finds them known. The number of that block is released by that command, or by a tick
-// of maintain before it: from then on a lookup by id says that the index is incomplete, not that the event is not there,
-// and once maintain has rebuilt the marked days each locator has the rows of a run with no stop. Source of truth:
+// of maintain before it: from then on a lookup by id finds each event, and each locator has the rows of a run with no
+// stop. Source of truth:
 // docs/spec/data.md#import, a second installation that read the same file at once, and SQL.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn second_ctrl_c_keeps_the_locators() {
@@ -3374,14 +3374,6 @@ async fn second_ctrl_c_keeps_the_locators() {
         }
         let (report, _) = here.import(&dump, Some("x")).await.unwrap();
         assert_eq!((report.events.new, report.events.known), (0, 3));
-        let missed = lookup::event(store, &id, None, NOON).await;
-        assert!(
-            matches!(missed, Err(LookupError::IndexIncomplete(_))),
-            "{missed:?}"
-        );
-
-        let rebuilt = repair::rebuild_marked_with(store, None, Hooks::default()).await;
-        assert_eq!(rebuilt.unwrap().len(), LOCATORS.len());
         assert_eq!(locators(&here).await, whole);
         assert!(lookup::event(store, &id, None, NOON).await.is_ok());
         here.db.known_by_the_rule().await;
