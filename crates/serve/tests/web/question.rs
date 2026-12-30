@@ -435,7 +435,7 @@ async fn a_month_whose_count_failed_is_marked() {
         }
         assert_eq!(text.contains("kind_day failed"), is_operator, "{text}");
         let table = rows(&page, "nums-over-time");
-        let is_marked = |row: &&Vec<String>| row[2].contains("its last count failed");
+        let is_marked = |row: &&Vec<String>| row.last().unwrap().contains("its last count failed");
         let marked: Vec<&str> = table.iter().filter(is_marked).map(|row| &*row[0]).collect();
         assert_eq!(marked, ["2026-10"], "{table:?}");
         let chart = words(within(&page, "over-time"));

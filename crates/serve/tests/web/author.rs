@@ -11,7 +11,7 @@ use serde_json::Value;
 
 use crate::common::{HOUR, OPS, app, asked, get, limited, seeded, start};
 use crate::markup::{Tag, said, tags, within};
-use crate::recorded::{AUTHOR, D, located};
+use crate::recorded::{AUTHOR, D};
 use crate::story::{ASKED, LIST, MADE, SECRET, id, story};
 use crate::world::ch;
 
@@ -321,7 +321,6 @@ async fn author_rank_blocks_equal_document() {
 #[tokio::test]
 async fn the_latest_events_fail_alone() {
     let db = story("mara", "a text").await;
-    located(&db).await;
     listed(&db).await;
     let small = Limits {
         anonymous_budget: Budget {
