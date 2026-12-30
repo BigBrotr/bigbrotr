@@ -12,7 +12,7 @@ use bigbrotr_query::stats::{self, Zapped, ZapsAsk, insert_day};
 
 use super::over_time::{Line, MOST_DAYS, NEWEST, OverTime, csv_of, newest};
 use super::own::Own;
-use super::periods::{Periods, State};
+use super::periods::Periods;
 use super::table::{Cell, Head, Table};
 use super::{Asks, Block, Body, Counted, Lines, Question};
 use crate::http::api::stats::range;
