@@ -18,6 +18,8 @@ Between the steps come `0.1.1`, `0.2.0` and on, as often as there is something w
 
 ## The parts of the rewrite
 
+First the shape of the whole, on paper (#2640); it may cut the parts in another way. Then the part with the most to win first: the number is a name, not an order.
+
 | Part | Issue | Holds |
 |---|---|---|
 | 1 | #2655 | A session, from its order to its row; the live subscription as one state |

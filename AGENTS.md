@@ -59,9 +59,14 @@ What the product promises, before any detail:
 
 ## Tests
 
-- A test names its property and an independent source of truth; a sentence of our own specification is none. One property has one test, at the cheapest level that fails for the defect.
-- In proportion: deep where data can be lost or falsified, a stranger can send something, or a stop can cut the work in half; one plain test for the rest. None for what the compiler or another test holds, or for the words of a text.
-- One kit of events, relays and engines for all. Real engines of `compose.yaml`, never a mock; one database `t_UNIXSECONDS_RANDOM` per test; no sleep and no verdict by the wall clock.
+Few and good: together they cover all that the product does, and each one would be missed.
+
+- **Through the product first.** A test runs what a user runs: it feeds events through relays to the real roles and engines, and reads the answer from the command, the page or the document. It holds the promise and not the form of the code, so it stays when the code is written again.
+- **Deep where it is dangerous**: what can lose or falsify data, what a stranger can send, what a stop can cut in half, what is counted. There every edge has its case: empty, one, the largest, twice, late, out of order, cut, refused, the turn of a day, a month and a year.
+- **A test of one function alone** only where the function is hard by itself (a parser, a cut, a count) and the cases are too many to go through the product.
+- None for what the compiler or another test holds, for a constant, or for the words of a text.
+- A test names its property and an independent source of truth; a sentence of our own specification is none. One property has one test.
+- One kit of events, relays and engines for all, one form for every file. Real engines of `compose.yaml`, never a mock; one database `t_UNIXSECONDS_RANDOM` per test; no sleep and no verdict by the wall clock.
 
 ## Where a find goes
 
