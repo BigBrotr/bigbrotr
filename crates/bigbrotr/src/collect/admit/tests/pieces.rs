@@ -37,7 +37,7 @@ fn day(n: u64) -> Window {
 /// The end that the stage gives the runner.
 fn to_runner(toward: &mut mpsc::UnboundedReceiver<Toward>) -> (SessionEnd, bool) {
     match toward.try_recv() {
-        Ok(Toward::End { end, unserved }) => (end, unserved),
+        Ok(Toward::End { end, unserved }) => (*end, unserved),
         other => panic!("want the end of a session, got {other:?}"),
     }
 }
@@ -66,7 +66,10 @@ async fn sightings_wait_for_the_samples() {
         known(&map, &events[1..2]);
         let next = bodies(&mut s, 7, None, false).await;
         assert_eq!(asked(next), [events[2].id]);
-        assert_eq!(bodies(&mut s, 7, Some(&[]), false).await, Next::Done);
+        assert!(matches!(
+            bodies(&mut s, 7, Some(&[]), false).await,
+            Next::Done(_)
+        ));
         if samples {
             assert_eq!(samples_of(&mut s, 7).await, ids(&events[..2]));
         }
@@ -96,7 +99,10 @@ async fn each_sighting_tells_the_months() {
         known(&map, &events[..2]);
         neg_session(&mut s, &hub, 7, A, false).await;
         assert!(need_of(&mut s, 7, ALL, &ids(&events[..1])).await.taken);
-        assert_eq!(bodies(&mut s, 7, None, false).await, Next::Done);
+        assert!(matches!(
+            bodies(&mut s, 7, None, false).await,
+            Next::Done(_)
+        ));
         samples_of(&mut s, 7).await;
         let end = Report::SessionEnd(neg_end(7, A, Status::Ok));
         hands_over(&mut s, end).await;
@@ -168,7 +174,10 @@ async fn an_id_is_asked_by_one_session_first() {
     let copy = copy(&events[0], B, 8, Method::Req, now_ms());
     assert!(s.take(copy).await.is_ok());
     assert_eq!(s.metrics.repeated_bytes.get(), 1);
-    assert_eq!(bodies(&mut s, 8, Some(&[]), false).await, Next::Done);
+    assert!(matches!(
+        bodies(&mut s, 8, Some(&[]), false).await,
+        Next::Done(_)
+    ));
     // Nobody asks an id for a session that is over.
     assert_eq!(s.flies.len(), 2);
     let end = Report::SessionEnd(neg_end(7, A, Status::Interrupted));
@@ -230,7 +239,10 @@ async fn an_open_piece_outlives_a_pause() {
     assert!(s.flies.is_empty());
     neg_session(&mut s, &hub, 9, A, true).await;
     assert_eq!(asked(bodies(&mut s, 9, None, false).await), all[1..]);
-    assert_eq!(bodies(&mut s, 9, Some(&[]), false).await, Next::Done);
+    assert!(matches!(
+        bodies(&mut s, 9, Some(&[]), false).await,
+        Next::Done(_)
+    ));
     assert_eq!(samples_of(&mut s, 9).await, [events[0].id]);
     let end = Report::SessionEnd(neg_end(9, A, Status::Ok));
     hands_over(&mut s, end).await;
@@ -525,7 +537,7 @@ async fn expired_ids_say_nothing() {
     let took = need_of(s, 1, ALL, &now).await;
     assert_eq!((took.taken, took.wanted), (true, 1));
     assert_eq!(asked(bodies(s, 1, None, true).await), [events[0].id]);
-    assert_eq!(bodies(s, 1, Some(&[]), true).await, Next::Done);
+    assert!(matches!(bodies(s, 1, Some(&[]), true).await, Next::Done(_)));
     samples_of(s, 1).await;
     let end = Report::SessionEnd(neg_end(1, A, Status::Ok));
     hands_over(s, end).await;
@@ -646,7 +658,7 @@ async fn a_session_ends_with_a_quarter_of_the_part() {
             let took = need_of(&mut s, n, window, &ids[piece]).await;
             assert_eq!((took.taken, took.full), (true, full), "{relay:?}");
             let next = bodies(&mut s, n, None, true).await;
-            assert!(matches!(next, Next::Done), "{next:?}");
+            assert!(matches!(next, Next::Done(_)), "{next:?}");
         }
     }
     // One second is not cut for them.
@@ -680,7 +692,7 @@ async fn a_final_row_waits_for_the_last_part() {
     let mut s = Stage::new(items, admission);
     neg_session(&mut s, &hub, 7, A, false).await;
     assert!(need_of(&mut s, 7, ALL, &ids).await.taken);
-    assert_eq!(bodies(&mut s, 7, None, true).await, Next::Done);
+    assert!(matches!(bodies(&mut s, 7, None, true).await, Next::Done(_)));
     samples_of(&mut s, 7).await;
     let end = Report::SessionEnd(neg_end(7, A, Status::Ok));
     assert!(s.take(end).await.is_ok());
@@ -732,7 +744,7 @@ async fn a_read_after_an_audit_waits_for_every_part() {
     let mut s = Stage::new(items, admission);
     neg_session(&mut s, &hub, 7, A, false).await;
     assert!(need_of(&mut s, 7, ALL, &ids).await.taken);
-    assert_eq!(bodies(&mut s, 7, None, true).await, Next::Done);
+    assert!(matches!(bodies(&mut s, 7, None, true).await, Next::Done(_)));
     samples_of(&mut s, 7).await;
     let end = neg_end(7, A, Status::Ok);
     let ended = end.ended_ms;
@@ -779,7 +791,10 @@ async fn a_known_id_of_two_pieces_counts_once() {
         assert!(s.take(need).await.is_ok());
         lists(&mut s).await;
         assert!(took.await.unwrap().taken);
-        assert_eq!(bodies(&mut s, 7, None, false).await, Next::Done);
+        assert!(matches!(
+            bodies(&mut s, 7, None, false).await,
+            Next::Done(_)
+        ));
     }
     assert_eq!(samples_of(&mut s, 7).await, ids(&events));
     let end = Report::SessionEnd(neg_end(7, A, Status::Ok));
@@ -824,7 +839,10 @@ async fn a_row_waits_for_the_copies_of_the_stopped_session() {
     assert!(s.take(Report::SessionEnd(first)).await.is_ok());
 
     neg_session(&mut s, &hub, 8, A, true).await;
-    assert_eq!(bodies(&mut s, 8, None, false).await, Next::Done);
+    assert!(matches!(
+        bodies(&mut s, 8, None, false).await,
+        Next::Done(_)
+    ));
     samples_of(&mut s, 8).await;
     let end = Report::SessionEnd(neg_end(8, A, Status::Ok));
     hands_over(&mut s, end).await;
@@ -911,7 +929,7 @@ async fn an_unserved_id_is_not_back() {
     while let Next::Ask(_) = next {
         next = bodies(&mut s, 2, Some(&[events[2].id]), false).await;
     }
-    assert_eq!(next, Next::Done);
+    assert!(matches!(next, Next::Done(_)), "{next:?}");
     samples_of(&mut s, 2).await;
     let end = Report::SessionEnd(neg_end(2, A, Status::Ok));
     hands_over(&mut s, end).await;
@@ -972,7 +990,7 @@ async fn an_audit_shares_no_piece() {
             lists(&mut s).await;
             assert_eq!(took.await.unwrap().taken, taken);
             if listed.len() == events.len() {
-                assert_eq!(bodies(&mut s, n, None, true).await, Next::Done);
+                assert!(matches!(bodies(&mut s, n, None, true).await, Next::Done(_)));
             } else if taken {
                 let first = asked(bodies(&mut s, n, None, false).await);
                 assert_eq!(first.len(), listed.len());

@@ -110,8 +110,8 @@ async fn map_stays_in_its_bytes() {
         })
         .await;
         // The young half and the one before it.
-        assert!((5 * ids / 2 + 1..3 * ids).all(|n| map.skipped(&skipped(n).id)));
-        assert!((0..2 * ids - 1).all(|n| !map.skipped(&skipped(n).id)));
+        assert!((5 * ids / 2 + 1..3 * ids).all(|n| map.skipped(&skipped(n).id).is_some()));
+        assert!((0..2 * ids - 1).all(|n| map.skipped(&skipped(n).id).is_none()));
         eprintln!("peak={peak}");
         return;
     }
@@ -140,7 +140,7 @@ async fn coverage_read_holds_no_old_session() {
         let at = UNIX_EPOCH + Duration::from_secs(FROM + 365 * 86_400);
         let (coverage, peak) = peak(db.store().coverage(at)).await;
         let of = coverage.unwrap().of(RelayId(1), []);
-        assert_eq!(of.covered(None).len(), 1);
+        assert_eq!(of.covered(None, false).len(), 1);
         eprintln!("peak={peak}");
         return;
     }

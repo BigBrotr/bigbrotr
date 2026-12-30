@@ -2202,7 +2202,7 @@ mod one_sync {
         let keys: Vec<Key> = events.iter().map(Key::of).collect();
         let known = known::stored(db.store(), Provenance::All, &keys).await;
         let coverage = db.store().coverage(std::time::SystemTime::now()).await;
-        let covered = coverage.unwrap().of(relay, []).covered(None).len();
+        let covered = coverage.unwrap().of(relay, []).covered(None, false).len();
         (known.unwrap().len(), covered)
     }
 

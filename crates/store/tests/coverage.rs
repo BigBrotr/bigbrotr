@@ -153,8 +153,8 @@ impl From<History> for Said {
         Said {
             refused: h.refused.iter().map(of).collect(),
             top: h.top(),
-            covered: h.covered(None),
-            present: h.present(None),
+            covered: h.covered(None, false),
+            present: h.present(None, false),
             recovered: h.recovered,
             revisited: h.revisited,
         }
@@ -521,7 +521,7 @@ async fn reads_while_sessions_close() {
         let mut seen = Vec::new();
         loop {
             let mut got = coverage(&collect).await;
-            let n = got.of(RelayId(3), []).covered(None).len();
+            let n = got.of(RelayId(3), []).covered(None, false).len();
             let mut rows = opens.clone();
             rows.extend_from_slice(&finals[..n]);
             agrees(&mut got, &rows, AT);
@@ -2016,6 +2016,8 @@ async fn history_received() {
         found: 54,
         missing: 0,
         bytes: 1_044,
+        unclaimed: None,
+        cut: None,
     };
     read.add(&again);
     assert_eq!(sums(&read), want, "it came twice");
@@ -2146,7 +2148,7 @@ async fn revisits_apart() {
         let history = coverage.of(RelayId(relay), []);
         let tops: Vec<u64> = history.refused.iter().map(|r| r.top).collect();
         assert_eq!(tops, refused, "relay {relay}");
-        assert_eq!(history.covered(None), covered, "relay {relay}");
+        assert_eq!(history.covered(None, false), covered, "relay {relay}");
         assert_eq!(history.revisited, revisited, "relay {relay}");
         assert_eq!(history.top(), top, "relay {relay}");
     }
@@ -3493,13 +3495,86 @@ async fn lacking_window_is_asked_after_the_next_probe() {
     let history = history.of(RelayId(7), []);
     let w = |t_from, t_to| Window { t_from, t_to };
     let all = [w(100, 300), w(400, 500), w(600, 700)];
-    assert_eq!(history.covered(None), all);
-    assert_eq!(history.covered(Some(rows[0].started_ms)), all);
+    assert_eq!(history.covered(None, false), all);
+    assert_eq!(history.covered(Some(rows[0].started_ms), false), all);
     assert_eq!(
-        history.covered(Some(probe)),
+        history.covered(Some(probe), false),
         [w(100, 120), w(200, 300), w(400, 500), w(600, 700)]
     );
-    assert_eq!(history.covered(Some(AT)), [w(100, 120), w(200, 300)]);
+    assert_eq!(history.covered(Some(AT), false), [w(100, 120), w(200, 300)]);
+}
+
+// Property: a window that a session read and does not claim (`"unclaimed":[a,b]` of its `filter`) counts as asked until the
+// next probe of the relay, and for good while the relay refuses broad filters, whatever the session covers above it; a
+// session that covers a part of it covers it for good. The piece that a session could not show whole
+// (`"cut":[a,b]`) is a refused size with its top, and so is the older form, a session that ended `refused_size`; a range of
+// several months is none, and a note of another form says nothing. Restricted: read as the ClickHouse user `collect`. Source
+// of truth: the rows, and docs/spec/collect.md#set-proof and #req-walk, rule 13, by hand.
+#[tokio::test]
+async fn unclaimed_and_cut_windows() {
+    let db = TempDb::without_fsync().await;
+    let probe = AT - DAY;
+    let row = |id, filter: &str, t_from, t_to, ended_ms, status| Row {
+        method: "neg",
+        filter: filter.into(),
+        ..req(id, 7, t_from, t_to, ended_ms, status)
+    };
+    let old = AT - 2 * DAY;
+    for r in [
+        row(
+            1,
+            r#"{"since":100,"unclaimed":[100,200]}"#,
+            200,
+            200,
+            old,
+            "refused_size",
+        ),
+        // A walk: what it read above the place is covered.
+        row(
+            2,
+            r#"{"since":300,"unclaimed":[320,350]}"#,
+            350,
+            400,
+            old,
+            "interrupted",
+        ),
+        row(3, "", 330, 340, old, "ok"),
+        row(
+            4,
+            r#"{"since":500,"unclaimed":[500,600]}"#,
+            600,
+            600,
+            AT,
+            "refused_size",
+        ),
+        row(5, r#"{"since":700,"cut":[720,800]}"#, 800, 900, old, "ok"),
+        row(
+            6,
+            r#"{"since":1000,"unclaimed":[5],"cut":"x"}"#,
+            1_100,
+            1_200,
+            old,
+            "ok",
+        ),
+        row(7, r#"{"since":1300}"#, 1_400, 1_400, old, "refused_size"),
+    ] {
+        insert(db.clickhouse(), &r).await;
+    }
+    let history = coverage(&db.store_as("collect").await).await;
+    let history = history.of(RelayId(7), []);
+    let w = |t_from, t_to| Window { t_from, t_to };
+    let covered = [w(330, 340), w(350, 400), w(800, 900), w(1_100, 1_200)];
+    let (now, read) = (w(500, 600), [w(100, 200), w(320, 400)]);
+    let every = [&read[..], &[now], &covered[2..]].concat();
+    assert_eq!(history.covered(None, false), every);
+    assert_eq!(history.covered(Some(probe), true), every);
+    let since = [&covered[..2], &[now], &covered[2..]].concat();
+    assert_eq!(history.covered(Some(probe), false), since);
+    assert_eq!(history.covered(Some(AT), false), covered);
+    let mut refused: Vec<_> = history.refused.iter().map(|r| (r.top, r.status)).collect();
+    refused.sort_unstable_by_key(|(top, _)| *top);
+    let size = Status::RefusedSize;
+    assert_eq!(refused, [(800, size), (1_400, size)]);
 }
 
 // Property: what a relay sends live in a day is the mean of its closed live sessions of the 7 days before its last end. A

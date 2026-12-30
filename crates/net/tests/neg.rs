@@ -386,6 +386,38 @@ fn hostile_payload(r: u32, ids: u32, top: u64) -> Vec<u8> {
     out
 }
 
+// Property: a frame that is cut inside a range ends no comparison: it is an error, at each byte. A frame that ends where a
+// range ends is whole, as what lies above its last bound is equal. Source of truth: the layout of a message in the
+// negentropy protocol V1 (bound, mode, payload of each range), written by hand; the first two are frames of a relay that
+// cut its answer after the bound and after the mode.
+#[test]
+fn a_frame_cut_inside_a_range_is_no_end() {
+    let step = |payload: &[u8]| small_client(0..1_000).on_msg(&relay_frame("neg-0-1000", payload));
+    for cut in [&[0x61, 0x00][..], &[0x61, 0x00, 0x00, 0x02]] {
+        assert!(
+            matches!(step(cut), Step::Error(NegError::Protocol(_))),
+            "{cut:02x?}"
+        );
+    }
+    // Up to second 299 with an id prefix of 1 byte: equal. Up to second 499: the list of 2 ids.
+    let mut frame = vec![0x61, 0x82, 0x2c, 0x01, 0xbb, 0x00];
+    let mut ends = vec![1, frame.len()];
+    frame.extend([0x81, 0x49, 0x00, 0x02, 0x02]);
+    frame.extend([0xcc; 32]);
+    frame.extend([0xdd; 32]);
+    ends.push(frame.len());
+    for n in 0..=frame.len() {
+        match step(&frame[..n]) {
+            Step::Done { need, .. } => {
+                assert!(ends.contains(&n), "{n} bytes end the comparison");
+                assert_eq!(need.len(), if n == frame.len() { 2 } else { 0 });
+            }
+            Step::Error(NegError::Protocol(_)) => assert!(!ends.contains(&n), "{n} bytes"),
+            other => panic!("{n} bytes: {other:?}"),
+        }
+    }
+}
+
 /// A relay that names a new bound each round makes a new client frame each round, so the repeat check never fires.
 /// With 20,000 ids kept at most and 1,000 new ids each round, the session ends when `need` passes them, in round 21;
 /// without ids, when the rounds pass 64 + (64 local ids + 20,000) / 16 = 1,318, the bound of `Client`. The same 1,000
@@ -2810,7 +2842,7 @@ async fn stop_mid_halving() {
     }
     // No body of it is asked. With the clock held, the `COUNT` of the next quarter goes out and gets no answer.
     match run.reports.recv().await.unwrap() {
-        Report::Bodies { reply, .. } => reply.send(Next::Done).unwrap(),
+        Report::Bodies { reply, .. } => reply.send(Next::Listed).unwrap(),
         other => panic!("want the question for the bodies, got {other:?}"),
     }
     for _ in 0..1_000 {

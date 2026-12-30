@@ -20,7 +20,7 @@ use std::net::{IpAddr, Ipv4Addr};
 use bigbrotr_core::refusal::Closed;
 use bigbrotr_core::{EventId, Kind, Window};
 use bigbrotr_net::dial::{Dns, Resolve};
-use bigbrotr_net::walk::{CheckResult, Fate, Filter, Outcome, Step, Walk};
+use bigbrotr_net::walk::{CheckResult, Fate, Filter, Outcome, Rejects, Step, Walk};
 pub(crate) use bigbrotr_replay::tap;
 use proptest::collection;
 use proptest::prelude::*;
@@ -136,6 +136,13 @@ pub(crate) struct Run {
     pub(crate) checks: Vec<(Window, CheckResult)>,
 }
 
+/// Events that fail admission, with the times that they state.
+pub(crate) fn rejects(stated: &[Option<u64>]) -> Rejects {
+    let mut rejects = Rejects::default();
+    stated.iter().for_each(|at| rejects.add(*at));
+    rejects
+}
+
 /// Runs `walk` against `relay` to its end. A spot check asks every known id of its stretch, of an asked kind, outside
 /// its saturated seconds, that the walk did not return; it fails when the relay serves one by id. `stop` ends the
 /// session at that step. Panics past `MAX_REQUESTS`.
@@ -167,9 +174,7 @@ pub(crate) fn drive(
                         matches!(walk.next(), Step::Request(_)),
                         "no request at {at}"
                     );
-                    for _ in 0..n {
-                        walk.on_rejected();
-                    }
+                    walk.on_rejected(rejects(&vec![None; n]));
                     walk.on_page(&[], true);
                 }
             }

@@ -248,7 +248,7 @@ impl<'a> Harness<'a> {
     /// The written windows of the closed history sessions of `relay`, as the role reads them.
     pub(super) async fn covered(&self, relay: RelayId) -> Vec<bigbrotr_core::Window> {
         let coverage = self.store.coverage(SystemTime::now()).await.unwrap();
-        coverage.of(relay, []).covered(None)
+        coverage.of(relay, []).covered(None, false)
     }
 
     /// One NIP-77 session of `relay` on `window` with the bodies of its pieces, to its final row. Returns its status and

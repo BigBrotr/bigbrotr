@@ -135,7 +135,7 @@ pub(super) enum Toward {
     },
     /// The actor ended the session: the runner writes its final row (`Hub::end`).
     End {
-        end: SessionEnd,
+        end: Box<SessionEnd>,
         /// The relay did not serve too many of the ids that it listed, and had not done so since its last session
         /// without: this one ends `interrupted`, and the relay is asked again after a while
         /// (docs/spec/collect.md#nip77, "Unserved ids").
@@ -718,13 +718,14 @@ impl Hub {
                 s.sessions.insert(next);
                 s.queued.insert(next);
             }
-            match self.tx.send(Toward::End { end: e, unserved }) {
+            let end = Box::new(e);
+            match self.tx.send(Toward::End { end, unserved }) {
                 Ok(()) => return None,
                 Err(back) => {
                     let Toward::End { end, .. } = back.0 else {
                         return None;
                     };
-                    e = end;
+                    e = *end;
                 }
             }
         }
@@ -1387,7 +1388,7 @@ impl Stage {
                 if let Some(open) = self.sessions.get_mut(&session)
                     && let Some(claims) = open.claims.as_mut()
                 {
-                    let (sampled, have, named) = claims.samples();
+                    let (sampled, have, named) = claims.samples(window);
                     let check = SpotCheck {
                         session,
                         relay: open.relay,
@@ -1675,15 +1676,17 @@ impl Stage {
             claims.not_asked(&mut ids);
         }
         let twice = count(named - ids.len());
-        let (mut known, mut wait) = (Vec::new(), Vec::new());
+        let (mut known, mut wait, mut skipped) = (Vec::new(), Vec::new(), Vec::new());
         {
             let map = read_map(&self.map);
             let found: HashMap<EventId, KnownId> = found.into_iter().map(|k| (k.id(), k)).collect();
             for id in ids {
                 match map.known_id(&id).or_else(|| found.get(&id).copied()) {
                     Some(k) => known.push(k),
-                    None if map.skipped(&id) => {}
-                    None => wait.push(id),
+                    None => match map.skipped(&id) {
+                        Some(created_at) => skipped.push(created_at),
+                        None => wait.push(id),
+                    },
                 }
             }
         }
@@ -1704,6 +1707,11 @@ impl Stage {
                 self.shares
                     .copy(open.relay, &k.id(), Method::Neg, None, now);
             }
+            let here: Vec<u64> = known
+                .iter()
+                .map(KnownId::created_at)
+                .chain(skipped)
+                .collect();
             claims.need(known, outside > 0);
             // The set of the relay in the piece counts each id once: not a known id outside the piece of its
             // `created_at`.
@@ -1712,9 +1720,11 @@ impl Stage {
                 .saturating_sub(twice)
                 .saturating_sub(outside);
             claims.tally.remote(remote);
-            claims.piece = Some(Piece::new(window, remote, wait, now));
+            let mut piece = Piece::new(window, remote, wait, now);
+            here.into_iter().for_each(|at| piece.here(at));
+            claims.piece = Some(piece);
             if let Some(audited) = &mut claims.audited {
-                audited.compared = audited.compared.saturating_add(local);
+                audited.compares(window.t_from, local);
                 shared.into_iter().for_each(|at| audited.holds(at));
             }
         }
@@ -1733,7 +1743,7 @@ impl Stage {
         let list = self.lists.pop_front()?;
         let left = {
             let map = read_map(&self.map);
-            let told = |id: &EventId| map.known_id(id).is_some() || map.skipped(id);
+            let told = |id: &EventId| map.known_id(id).is_some() || map.skipped(id).is_some();
             list.ids.iter().filter(|id| !told(id)).copied().collect()
         };
         self.listing = Some(self.tag());
@@ -1768,8 +1778,9 @@ impl Stage {
             return;
         };
         let Some(piece) = claims.piece.as_mut() else {
-            // It is done: the actor lost the answer that said so.
-            let _ = reply.send(Next::Done);
+            // It is done: the actor lost the answer that said so. With no word of its oldest id the question for the proof
+            // goes up to the top of the piece, which can cost its pages.
+            let _ = reply.send(Next::Done(None));
             return;
         };
         if let Some(Missed { missed, unsent }) = asked {
@@ -1793,11 +1804,11 @@ impl Stage {
             let map = read_map(&self.map);
             let flies = &self.flies;
             piece.next(
-                |id| match () {
-                    () if map.skipped(id) => Knows::Skipped,
-                    () if map.known_id(id).is_some() => Knows::Body,
-                    () if flies.contains_key(id) => Knows::Flies,
-                    () => Knows::Nothing,
+                |id| match map.skipped(id) {
+                    Some(created_at) => Knows::Skipped(created_at),
+                    None if map.known_id(id).is_some() => Knows::Body,
+                    None if flies.contains_key(id) => Knows::Flies,
+                    None => Knows::Nothing,
                 },
                 |id| {
                     if let Some(k) = map.known_id(&id) {
@@ -1807,14 +1818,15 @@ impl Stage {
                 },
             )
         };
+        known.iter().for_each(|k| piece.here(k.created_at()));
         let next = if !ids.is_empty() {
             Next::Ask(ids.clone())
         } else if !compared && piece.suspect() {
             Next::Again
         } else {
-            Next::Done
+            Next::Done(piece.oldest())
         };
-        let done = next == Next::Done;
+        let done = matches!(next, Next::Done(_));
         if reply.send(next).is_err() {
             piece.back();
         } else if done {
@@ -2072,7 +2084,7 @@ impl Stage {
         e.remote_ids = end.remote_ids;
         e.missing = end.missing;
         e.unserved = end.unserved;
-        let mut first = false;
+        let (mut first, mut passed) = (false, false);
         if e.status == Status::Ok {
             if end.too_many {
                 first = self.warned.insert((e.relay, open.asked.note));
@@ -2081,10 +2093,14 @@ impl Stage {
                     false => Status::Violation,
                 };
             } else {
+                passed = true;
                 if !e.window.is_empty() {
                     self.warned.remove(&(e.relay, open.asked.note));
                 }
-                if e.window.t_from > e.asked_from {
+                if e.window.is_empty() && e.unclaimed.is_some() {
+                    // It covers nothing, and the relay refuses what would show more; what it served and listed stays.
+                    e.status = Status::RefusedSize;
+                } else if e.window.t_from > e.asked_from {
                     e.status = Status::NoCredit;
                 }
             }
@@ -2092,11 +2108,7 @@ impl Stage {
         if !matches!(e.status, Status::Ok | Status::NoCredit) {
             e.window.t_from = e.window.t_to;
         }
-        let proved = match e.window.is_empty() {
-            false => Status::Ok,
-            true => e.status,
-        };
-        let (ids, audited) = claims.ends(proved);
+        let (ids, audited) = claims.ends(passed.then_some(e.window));
         if !ids.is_empty() {
             open.handing = Some(Handing {
                 ids,

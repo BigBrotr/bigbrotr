@@ -444,7 +444,7 @@ SETTINGS index_granularity = 1024, fsync_after_insert = 1, fsync_part_directory 
 | `interrupted` | Socket dropped, crash, generic `CLOSED`; a live recovery, also at its `EOSE` ([collect.md#live](collect.md#live)) | up to the point reached; a live recovery: no |
 | `saturated` | More events in one second than the page limit, even split by kind | all except that second |
 | `refused_auth` | `CLOSED` with `auth-required` or `restricted` | no |
-| `refused_size` | Too many results for NIP-77 even at the smallest window | no |
+| `refused_size` | Too many results for NIP-77 even at the smallest window, or a set of it that is not shown to be whole | no |
 | `refused_age` | NIP-77 refused for the age of the window | no |
 | `refused` | The host pause began (`CLOSED rate-limited:`, or a refusal that stopped the next request, [collect.md#backoff](collect.md#backoff)) | up to the point reached |
 | `violation` | Events outside the filter above 1% of a page, more than 1% bad ids or signatures, or unserved ids above 1% of the relay's set and at least 10 in a second `neg` session ([collect.md#nip77](collect.md#nip77)) | no |

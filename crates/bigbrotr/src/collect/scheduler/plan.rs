@@ -10,6 +10,7 @@ use std::collections::HashSet;
 
 use bigbrotr_core::doc::HistoryState;
 use bigbrotr_core::session::Status;
+use bigbrotr_core::time::Partition;
 use bigbrotr_core::{Class, RelayId, Window};
 use bigbrotr_store::alias::Registry;
 use bigbrotr_store::coverage::Refused;
@@ -104,7 +105,8 @@ pub(crate) struct Start {
 /// visit, then to the others, each in order of bytes served in 24 h, fewest first (rule 3), to a relay that a session can
 /// start on now (`Ways::fits`); each relay gets the newest part of that window, or of what `left` gives it, as long as its
 /// `Range`. No relay waits for the range of another. A NIP-77 relay without the broad-filters flag gets a window whose
-/// top is the top of a `refused_size` window by paged `REQ`, one month of it (docs/spec/collect.md#history-asks).
+/// top lies in the month of a `refused_size` window, at its top or below, by paged `REQ`, down to the start of that month
+/// (docs/spec/collect.md#history-asks): so a walk that stopped half way goes on by pages, also after a restart.
 pub(crate) fn next(inputs: &Inputs) -> Vec<Start> {
     if inputs.credit == 0 {
         return Vec::new();
@@ -133,7 +135,7 @@ pub(crate) fn next(inputs: &Inputs) -> Vec<Start> {
             && relay
                 .refused
                 .iter()
-                .any(|r| r.status == Status::RefusedSize && r.top == gap.t_to);
+                .any(|r| r.status == Status::RefusedSize && of_month(r.top, gap.t_to));
         let (window, class) = if by_req {
             (Range::default().of(gap), Class::Paged)
         } else {
@@ -152,6 +154,12 @@ pub(crate) fn next(inputs: &Inputs) -> Vec<Start> {
         ways.to_mut().take(relay.id);
     }
     starts
+}
+
+/// Whether the second below `t` lies below `top`, in the same month.
+fn of_month(top: u64, t: u64) -> bool {
+    let month = |t: u64| Partition::of(t.saturating_sub(1));
+    t <= top && month(t) == month(top)
 }
 
 impl Inputs {
@@ -611,10 +619,10 @@ mod tests {
             assert!(inputs.credit > 0, "a session at credit 0");
             let r = by_id[relay];
             assert!(r.walks_history, "history for {relay:?}, which walks none");
-            let size_top = r
-                .refused
-                .iter()
-                .any(|f| f.status == Status::RefusedSize && f.top == window.t_to);
+            let size_top = r.refused.iter().any(|f| {
+                let month = plan_month(f.top - 1) == plan_month(window.t_to - 1);
+                f.status == Status::RefusedSize && window.t_to <= f.top && month
+            });
             let by_req = r.class == Class::Nip77 && !r.broad_filters && size_top;
             if by_req {
                 assert_eq!(*class, Class::Paged, "a refused_size window by NIP-77");

@@ -784,7 +784,7 @@ impl Run {
                 Report::Asked { session } => self.asked.push(session),
                 // No body of a piece is asked: the test plays a collect that got each one from another relay.
                 Report::Bodies { reply, .. } => {
-                    let _ = reply.send(actor::Next::Done);
+                    let _ = reply.send(actor::Next::Listed);
                 }
                 other => break other,
             }

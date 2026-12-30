@@ -33,7 +33,7 @@ use super::form::Listing;
 use super::prune::prune as prune_text;
 use super::refetch::refetch;
 use super::relay::relay;
-use super::screens::{PIPE, Reference, TTY};
+use super::screens::{DETAIL, PIPE, Reference, TTY};
 use super::status::{backup_part, relays_part, tests as of_status};
 use super::{plan, prune_plan, prune_result};
 use crate::cli::Style;
@@ -1514,6 +1514,53 @@ fn a_relay_that_refuses_live_waits_for_its_probe() {
             let line = format!("socket {socket} (the relay {what})");
             assert!(text.contains(&line), "{word} {socket}: {text}");
         }
+    }
+}
+
+/// Property: `relay show` says why a relay whose socket is open has no live session: its probe has not run, or found no
+/// event. A relay with no event is no fault: its state is that of any relay that is up, and a relay whose probe got an
+/// event has none of the two texts. Source of truth: docs/spec/collect.md#live-proof.
+#[test]
+fn a_relay_with_no_event_waits_for_its_proof() {
+    let mut shown = limited_relay();
+    let live = shown.relay.live.as_mut().unwrap();
+    "connected".clone_into(&mut live.socket);
+    (live.no_live, live.session, live.since_ms) = (None, None, None);
+    let text = |shown: &RelayShown| {
+        let text = relay(shown, &TTY);
+        text.split_whitespace().collect::<Vec<_>>().join(" ")
+    };
+    let empty = "no live session: its probe found no event, so it is not known to answer";
+    let before = "no live session: its probe has not run yet";
+    for (class, refuses, says) in [
+        (None, None, Some(before)),
+        (Some(bigbrotr_core::Class::Paged), None, Some(empty)),
+        (Some(bigbrotr_core::Class::Paged), Some(false), None),
+    ] {
+        shown.relay.class = class;
+        shown.now.as_mut().unwrap().broad_filters_refused = refuses;
+        let text = text(&shown);
+        for words in [before, empty] {
+            assert_eq!(
+                text.contains(words),
+                says == Some(words),
+                "{class:?}: {text}"
+            );
+        }
+        assert!(text.contains("no live session"), "{text}");
+    }
+    // docs/spec/collect.md#set-proof
+    let sets = "read by its sets, never shown whole: it refuses broad filters";
+    for (class, refuses, says) in [
+        (bigbrotr_core::Class::Nip77, true, true),
+        (bigbrotr_core::Class::Nip77, false, false),
+        (bigbrotr_core::Class::Paged, true, false),
+    ] {
+        shown.relay.class = Some(class);
+        shown.now.as_mut().unwrap().broad_filters_refused = Some(refuses);
+        let text = relay(&shown, &DETAIL);
+        let text = text.split_whitespace().collect::<Vec<_>>().join(" ");
+        assert_eq!(text.contains(sets), says, "{class:?} {refuses}: {text}");
     }
 }
 

@@ -2013,34 +2013,6 @@ mod actor {
         assert_eq!(net.counters(0).upgrades.len(), 1);
     }
 
-    /// Property: a message above the limit in the answer to a history `REQ` ends the walk with the message-limit gap,
-    /// and the walk claims no window. Source of truth: the stored event of the replay relay, in the window asked.
-    #[tokio::test(start_paused = true)]
-    async fn history_message_over_limit_is_a_gap() {
-        let at = fixtures::SYNTHETIC_BASE;
-        let net = replay(config(vec![huge_event(at)], 1, Vec::new())).await;
-        let mut run = spawn(Some((&net, 0)), None);
-        assert_eq!(run.open().await.method, Method::Live);
-        let w = Window {
-            t_from: at,
-            t_to: at + 1,
-        };
-        run.actor.history(w, Class::Paged, SessionId(101), None);
-        let open = run.open().await;
-        assert_eq!(open.session, SessionId(101));
-        let end = run.end().await;
-        assert_eq!(
-            (end.session, end.status),
-            (open.session, Status::Interrupted)
-        );
-        assert!(
-            end.filter.ends_with(r#","gap":"message_limit"}"#),
-            "{}",
-            end.filter
-        );
-        assert_eq!(end.window.t_from, end.window.t_to);
-    }
-
     /// How a live session ends, one case per status of the issue.
     #[derive(Clone, Copy, Debug)]
     enum Ending {

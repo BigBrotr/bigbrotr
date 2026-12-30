@@ -184,7 +184,7 @@ async fn a_large_set_goes_in_parts() {
         reply,
     };
     history.send(bodies).await.unwrap();
-    assert!(matches!(next.await.unwrap(), Next::Done));
+    assert!(matches!(next.await.unwrap(), Next::Done(_)));
     let (reply, given) = oneshot::channel();
     let samples = Report::Samples {
         session,
@@ -201,7 +201,7 @@ async fn a_large_set_goes_in_parts() {
         panic!("no end");
     };
     hub.end(session);
-    history.send(Report::SessionEnd(end)).await.unwrap();
+    history.send(Report::SessionEnd(*end)).await.unwrap();
 
     // Nothing takes the rows of history. A live report that goes to its chain says that the stage went on.
     for id in 100..200 {

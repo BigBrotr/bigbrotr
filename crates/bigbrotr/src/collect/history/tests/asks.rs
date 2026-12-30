@@ -176,6 +176,101 @@ async fn refused_window_asked_once() {
     );
 }
 
+/// The closed sessions of the history of `relay`, no revisit, in order of id: method, status, whether its set was cut, and
+/// the asked and the covered window.
+type Asked = (String, String, bool, (u64, u64), (u64, u64));
+
+async fn of_history(db: &TempDb, relay: RelayId) -> Vec<Asked> {
+    let rows: Vec<(String, String, bool, u64, u64, u64, u64)> = db
+        .clickhouse()
+        .query(
+            "SELECT toString(method), toString(status), JSONHas(filter, 'cut'), asked_from, asked_to + 1, t_from, t_to \
+             FROM sessions FINAL WHERE relay = ? AND method IN ('req', 'neg') AND status != 'open' \
+               AND NOT JSONExtractBool(filter, 'revisit') ORDER BY id",
+        )
+        .bind(relay.0)
+        .fetch_all()
+        .await
+        .unwrap();
+    let row = |(method, status, cut, since, until, from, to)| {
+        (method, status, cut, (since, until), (from, to))
+    };
+    rows.into_iter().map(row).collect()
+}
+
+// Property: a relay whose NIP-77 sets hold the newest events of a window alone, with no word of it, gives each month that has
+// events by pages: whole, after one set that was cut, and never again; the same when collect stops between the two months,
+// and when it starts once more after both. Every event of the relay has a sighting. Source of truth: the 30 events of
+// December and the 30 of October that the relay holds, of which a set has 5; `sessions FINAL` and `sightings`, read with SQL
+// of this test.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_month_of_cut_sets_is_read_by_pages_once() {
+    let db = TempDb::new().await;
+    let events: Vec<Event> = synthetic_at(30, START_S - 660)
+        .into_iter()
+        .chain(synthetic_at(30, OCT_15))
+        .collect();
+    let net = bigbrotr_replay::Server::spawn(Config {
+        corpus: events.clone(),
+        relays: 1,
+        rate: Rate::off(),
+        hostile: Vec::new(),
+        classes: vec![ReplayClass::Nip77(Nip77 {
+            newest: 5,
+            ..Nip77::default()
+        })],
+        served_log: None,
+    })
+    .await
+    .unwrap();
+    let relays = relays(&db, &net).await;
+    let relay = relays[0].0;
+    write_class(&db, relay, Class::Nip77).await;
+    let on = |first_step| Wiring {
+        plan_net: true,
+        first_step,
+        ..Wiring::default()
+    };
+    let mut first_step = 0;
+    for month in [DEC_1, OCT_1] {
+        let mut role = Role::start_with(&db, &relays, OCT_1, on(first_step)).await;
+        role.until("the month covered by pages", || async {
+            let rows = of_history(&db, relay).await;
+            rows.iter().any(|(m, s, .., (from, to))| {
+                m == "req" && s == "ok" && *from <= month && month < *to
+            })
+        })
+        .await;
+        first_step = role.steps();
+        role.stop().await;
+    }
+    let rows = of_history(&db, relay).await;
+    for month in [DEC_1, OCT_1] {
+        let cut = rows
+            .iter()
+            .filter(|(.., is_cut, (from, to), _)| *is_cut && *from <= month && month < *to);
+        assert_eq!(cut.count(), 1, "{rows:?}");
+    }
+    let ok = rows.iter().filter(|(_, status, ..)| status == "ok");
+    let covered: Vec<(u64, u64)> = ok.map(|(.., covered)| *covered).collect();
+    assert!(holds(&covered, OCT_1, START_S - 660), "{rows:?}");
+    let sighted: BTreeSet<String> = db
+        .clickhouse()
+        .query("SELECT DISTINCT lower(hex(id)) FROM sightings WHERE relay = ?")
+        .bind(relay.0)
+        .fetch_all::<String>()
+        .await
+        .unwrap()
+        .into_iter()
+        .collect();
+    assert_eq!(sighted, hex_ids(&events));
+
+    let mut role = Role::start_with(&db, &relays, OCT_1, on(first_step)).await;
+    steps_on(&mut role, 20).await;
+    role.stop().await;
+    assert_eq!(of_history(&db, relay).await, rows);
+}
+
 // scheduler::refused_size_window_goes_to_req. Property: on a relay without the broad-filters flag, a window that
 // NIP-77 refused even at 1 h is asked by paged `REQ`, which covers it, and history goes on below it by NIP-77. A
 // NIP-77 replay relay with `max_sync` 0 refuses every set that is not empty; it holds 10 events near the top of
@@ -1120,7 +1215,7 @@ pub(super) async fn next_report(reports: &mut mpsc::Receiver<Report>) -> Report 
 /// The end of a session, as the stage gives it to the runner.
 fn to_runner(end: SessionEnd) -> Toward {
     Toward::End {
-        end,
+        end: Box::new(end),
         unserved: false,
     }
 }

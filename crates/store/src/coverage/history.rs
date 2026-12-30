@@ -41,6 +41,10 @@ pub struct Closed {
     pub since: Option<u64>,
     /// The written window: exactly what the session covers.
     pub window: Window,
+    /// `unclaimed` of its `filter`: what it read below `window` and does not claim.
+    pub unclaimed: Option<Window>,
+    /// `cut` of its `filter`: a NIP-77 piece that is not shown whole, which pages ask.
+    pub cut: Option<Window>,
     pub started_ms: i64,
     pub ended_ms: i64,
     /// The events that it received.
@@ -71,6 +75,7 @@ impl Closed {
     /// connection, found no credit or met a pause of the host says nothing.
     fn tells(&self) -> bool {
         !self.window.is_empty()
+            || self.unclaimed.is_some()
             || matches!(
                 self.status,
                 Status::RefusedAge
@@ -93,7 +98,8 @@ impl Closed {
     }
 }
 
-/// The history sessions of a relay that ended `refused_age`, `refused_auth` or `refused_size` at one top.
+/// The history sessions of a relay that ended `refused_age`, `refused_auth` or `refused_size` at one top, or have a `cut`
+/// there, which is a refused size too: pages ask it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Refused {
     pub status: Status,
@@ -108,17 +114,27 @@ pub struct Refused {
 struct Windows {
     /// Of those that lack no id, sorted, each run that overlaps or touches as one.
     whole: Vec<Window>,
-    /// Of the others, sorted, each with the start of its last session, Unix milliseconds.
-    lacking: Vec<(Window, i64)>,
+    /// Of the others and of the unclaimed ones, sorted.
+    lacking: Vec<Lacking>,
+}
+
+/// A window that history asks once more after each probe.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Lacking {
+    window: Window,
+    /// The start of its last session, Unix milliseconds.
+    started_ms: i64,
+    /// No session claims it; else its relay did not serve every id that it listed there.
+    unclaimed: bool,
 }
 
 impl Windows {
     /// What history does not ask again (`History::covered`).
-    fn covered(&self, probed_at: Option<i64>) -> Vec<Window> {
+    fn covered(&self, probed_at: Option<i64>, refuses: bool) -> Vec<Window> {
         let mut covered = self.whole.clone();
-        for (w, started_ms) in &self.lacking {
-            if probed_at.is_none_or(|p| *started_ms >= p) {
-                cover(&mut covered, *w);
+        for l in &self.lacking {
+            if (refuses && l.unclaimed) || probed_at.is_none_or(|p| l.started_ms >= p) {
+                cover(&mut covered, l.window);
             }
         }
         covered
@@ -127,21 +143,29 @@ impl Windows {
     /// The written window of `s`: whole, or lacking the ids that its relay did not serve. A lacking window that a whole
     /// one holds, or a later lacking one, says nothing more.
     fn cover(&mut self, s: &Closed) {
-        if s.missing == 0 {
+        let written = (s.missing > 0).then_some((s.window, false));
+        if written.is_none() {
             cover(&mut self.whole, s.window);
-        } else if !s.window.is_empty() {
-            let new = (s.window, s.started_ms);
-            let says = |a: &(Window, i64), b: &(Window, i64)| {
-                a.0.t_from <= b.0.t_from && b.0.t_to <= a.0.t_to && a.1 >= b.1
+        }
+        let unclaimed = s.unclaimed.map(|w| (w, true));
+        for (window, unclaimed) in written.into_iter().chain(unclaimed) {
+            let new = Lacking {
+                window,
+                started_ms: s.started_ms,
+                unclaimed,
             };
-            if !self.lacking.iter().any(|old| says(old, &new)) {
+            let says = |a: &Lacking, b: &Lacking| {
+                let holds = a.window.t_from <= b.window.t_from && b.window.t_to <= a.window.t_to;
+                holds && a.started_ms >= b.started_ms
+            };
+            if !window.is_empty() && !self.lacking.iter().any(|old| says(old, &new)) {
                 self.lacking.retain(|old| !says(&new, old));
-                let at = self.lacking.partition_point(|(w, _)| key(w) < key(&new.0));
+                let at = (self.lacking).partition_point(|l| key(&l.window) < key(&window));
                 self.lacking.insert(at, new);
             }
         }
         let whole = &self.whole;
-        self.lacking.retain(|(w, _)| !holds(whole, w));
+        self.lacking.retain(|l| !holds(whole, &l.window));
     }
 }
 
@@ -173,15 +197,16 @@ impl History {
 
     /// The windows that history does not ask again, when the last probe of the relay was at `probed_at`, Unix
     /// milliseconds: the written ones, but for that of a session before the probe whose relay did not serve every id
-    /// that it listed there. It is asked once more, as a window that the relay refused
-    /// (docs/spec/collect.md#history-asks).
-    pub fn covered(&self, probed_at: Option<i64>) -> Vec<Window> {
-        self.every.covered(probed_at)
+    /// that it listed there, or that does not claim what it read. It is asked once more, as a window that the relay refused
+    /// (docs/spec/collect.md#history-asks); but for the unclaimed ones of a relay that `refuses` broad filters still, as
+    /// nothing else would come of it.
+    pub fn covered(&self, probed_at: Option<i64>, refuses: bool) -> Vec<Window> {
+        self.every.covered(probed_at, refuses)
     }
 
     /// As `covered`, the windows in which the sessions of the present state asked its kinds.
-    pub fn present(&self, probed_at: Option<i64>) -> Vec<Window> {
-        self.present.covered(probed_at)
+    pub fn present(&self, probed_at: Option<i64>, refuses: bool) -> Vec<Window> {
+        self.present.covered(probed_at, refuses)
     }
 
     /// Takes one session more. The order of the sessions changes nothing, and neither does a session that comes twice.
@@ -221,17 +246,22 @@ impl History {
             t_from: s.since.unwrap_or(s.window.t_from),
             t_to: s.window.t_to,
         };
+        let (status, asked) = match s.cut {
+            Some(cut) => (Status::RefusedSize, cut),
+            None => (s.status, asked),
+        };
         if !matches!(
-            s.status,
+            status,
             Status::RefusedAge | Status::RefusedAuth | Status::RefusedSize
         ) || s.retry
+            || s.unclaimed.is_some()
             || asked.spans_months()
         {
             return;
         }
         let refused = Refused {
-            status: s.status,
-            top: s.window.t_to,
+            status,
+            top: asked.t_to,
             started_ms: s.started_ms,
         };
         let of = |r: &Refused| (u8::from(r.status), r.top);
@@ -432,6 +462,8 @@ pub(crate) struct Row {
     pub(crate) sync: bool,
     pub(crate) retry: bool,
     pub(crate) since: Option<u64>,
+    pub(crate) unclaimed: Vec<u64>,
+    pub(crate) cut: Vec<u64>,
     pub(crate) t_from: u64,
     pub(crate) t_to: u64,
     pub(crate) started_ms: i64,
@@ -455,6 +487,16 @@ pub(crate) struct Note {
     pub(crate) sync: bool,
     #[serde(default)]
     pub(crate) retry: bool,
+    #[serde(default)]
+    pub(crate) unclaimed: Vec<u64>,
+    #[serde(default)]
+    pub(crate) cut: Vec<u64>,
+}
+
+/// The window `[t_from, t_to]` of a note; none of another form.
+fn noted(note: &[u64]) -> Option<Window> {
+    let &[t_from, t_to] = note else { return None };
+    Some(Window { t_from, t_to }).filter(|w| !w.is_empty())
 }
 
 impl Row {
@@ -482,6 +524,8 @@ impl Row {
                 t_from: self.t_from,
                 t_to: self.t_to,
             },
+            unclaimed: noted(&self.unclaimed),
+            cut: noted(&self.cut),
             started_ms: self.started_ms,
             ended_ms: self.ended_ms,
             found: self.found,
@@ -505,7 +549,8 @@ impl Store {
                    {SYNC} AS sync, {RETRY} AS retry, \
                    if(JSONType(filter, 'since') IN ('Int64', 'UInt64'), \
                      JSONExtract(filter, 'since', 'Nullable(UInt64)'), NULL) AS since, \
-                   t_from, t_to, toUnixTimestamp64Milli(started) AS started_ms, \
+                   JSONExtract(filter, 'unclaimed', 'Array(UInt64)') AS unclaimed, \
+                   JSONExtract(filter, 'cut', 'Array(UInt64)') AS cut, t_from, t_to, toUnixTimestamp64Milli(started) AS started_ms, \
                    toUnixTimestamp64Milli(ended) AS ended_ms, found, bytes, missing \
                  FROM sessions FINAL WHERE status != 'open' AND (method != 'live' OR ended_ms >= ?)"
             ))

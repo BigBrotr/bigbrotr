@@ -75,6 +75,8 @@ impl Holds {
 pub(super) struct Audited {
     /// The size of its local set.
     pub(super) compared: u64,
+    /// The start of the piece that it compared last, and the local ids there.
+    last: (u64, u64),
     /// The ids of the local set that the relay no longer lists.
     pub(super) have: Vec<(u64, EventId)>,
     pub(super) held: Holds,
@@ -90,6 +92,22 @@ impl Audited {
             charge,
             kinds,
             ..Audited::default()
+        }
+    }
+
+    /// It compared the piece from `t_from` on, with `local` ids of its set.
+    pub(super) fn compares(&mut self, t_from: u64, local: u64) {
+        self.compared = self.compared.saturating_add(local);
+        self.last = (t_from, local);
+    }
+
+    /// It covers `claimed` alone. The piece below, its last one, is not shown whole (docs/spec/collect.md#set-proof): what
+    /// its set lacks there proves nothing, and was not compared.
+    pub(super) fn covers(&mut self, claimed: Window) {
+        self.have.retain(|(at, _)| claimed.contains(*at));
+        let (t_from, local) = self.last;
+        if t_from < claimed.t_from {
+            self.compared = self.compared.saturating_sub(local);
         }
     }
 

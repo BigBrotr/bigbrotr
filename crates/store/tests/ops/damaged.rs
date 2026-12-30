@@ -267,7 +267,7 @@ async fn one_bad_partition() {
         assert_eq!(relays.len(), 2);
         for relay in relays {
             let of = coverage.of(RelayId(relay), []);
-            let covered = of.covered(None);
+            let covered = of.covered(None, false);
             assert!(
                 covered.iter().all(|w| w.t_to <= NOV || w.t_from >= DEC),
                 "{relay}"

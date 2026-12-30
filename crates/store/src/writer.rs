@@ -2624,6 +2624,8 @@ impl SessionRecord {
             sync: note.sync,
             retry: note.retry,
             since: note.since,
+            unclaimed: note.unclaimed,
+            cut: note.cut,
             t_from: self.t_from,
             t_to: self.t_to,
             started_ms: self.started,

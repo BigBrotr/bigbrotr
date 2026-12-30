@@ -41,10 +41,16 @@ use crate::dial::{DialError, Resolve, Socket};
 use crate::limit::Mark;
 use crate::msg::{ClientMsg, Filter, RelayMsg};
 use crate::refused;
-use crate::walk::{CheckResult, EVENT_BYTES_START, Fate, PAGE_START, Seam, Step, Walk};
+use crate::walk::{
+    CheckResult, EVENT_BYTES_START, Fate, LOOK, PAGE_START, Rejects, Seam, Step, Walk,
+};
 
 /// The history socket closes after this long without work (docs/spec/collect.md#limits).
 const IDLE: Duration = Duration::from_secs(600);
+/// The most time that a relay takes for one answer, without our own waits (start value): each event of it starts the 30 s
+/// of silence again, so one that sends live events and no `EOSE` would hold a place of history for as long as it likes
+/// (docs/spec/collect.md#req-walk, rule 8).
+const ANSWER_TIME: Duration = Duration::from_secs(600);
 /// The frame limit of a relay until the probe measures it (#583): the strfry frame, the largest the spec allows.
 const FRAME_START: usize = 500_000;
 
@@ -128,8 +134,10 @@ pub(super) struct History<R> {
     /// The events of the page that credit 0 cut last, with the one that did not fit, until a page comes whole: the next walk
     /// starts with a page of so many (docs/spec/collect.md#page).
     came: Option<usize>,
-    /// Where the credit stopped the last walk of history, and the last revisit, with its access (`Walk::goes_on`).
+    /// Where the last walk of history stopped, and the last revisit, with its access (`Walk::goes_on`).
     seams: [Option<(Access, Seam)>; 2],
+    /// The time that the relay took for the answer that is read now, without our own waits (`read`).
+    waited: Duration,
 }
 
 /// One request of the history socket (`History::send`).
@@ -155,6 +163,8 @@ struct Sub {
 struct Bodies {
     r: Running,
     sub: Sub,
+    /// The `created_at` of each id that came of the last call of `History::bodies`, those of a kind at `skip` too.
+    came: Vec<u64>,
 }
 
 /// How a call of `History::bodies` ended.
@@ -253,6 +263,10 @@ fn past(s: &mut Running, mark: Option<&Mark>) -> Option<Cost> {
     match mark? {
         Mark::Head { bytes, .. } => {
             s.past = s.past.checked_sub(1)?;
+            if let Some(lost) = &mut s.lost {
+                lost.add(None);
+                s.message_limit = true;
+            }
             Some(Cost::dropped(1, *bytes))
         }
         // Its first mark ended no request, so this one ends none.
@@ -340,6 +354,7 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
             event_bytes: EVENT_BYTES_START,
             came: None,
             seams: [None, None],
+            waited: Duration::ZERO,
         }
     }
 
@@ -652,7 +667,8 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
                     let looks = walk.looks();
                     if looks {
                         // On the socket that is open, and with a permit that comes at once: no walk is held open for it.
-                        let bytes = filter.limit.saturating_mul(EVENT_BYTES_START);
+                        let events = filter.limit.min(LOOK);
+                        let bytes = events.saturating_mul(EVENT_BYTES_START);
                         if self.socket.is_none() || !self.past_credit(bytes, &mut reserve) {
                             walk.on_no_credit();
                             continue;
@@ -684,6 +700,7 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
                         }
                     }
                     let (before, mut events) = (s.cost.bytes, 0);
+                    (s.past, s.lost) = (filter.limit, Some(Rejects::default()));
                     let answer = self
                         .ask(
                             |sub| ClientMsg::ReqPage { sub, filter },
@@ -702,14 +719,14 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
                                     Err(Reject::Skipped { id, created_at }) => {
                                         walk.on_skipped(id, created_at)
                                     }
-                                    Err(_) => {
-                                        walk.on_rejected();
-                                        Fate::Out
-                                    }
+                                    // `Running::lost` has it.
+                                    Err(_) => Fate::Out,
                                 }
                             },
                         )
                         .await;
+                    s.past = 0;
+                    walk.on_rejected(s.lost.take().unwrap_or_default());
                     let bytes = s.cost.bytes.saturating_sub(before);
                     match answer {
                         Answer::Eose => {
@@ -783,7 +800,7 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
             self.seams[revisit] = Some((s.access, seam));
         }
         if claims {
-            s.window = outcome.window;
+            (s.window, s.unclaimed) = (outcome.window, outcome.unclaimed);
         }
         if outcome.whole {
             s.fit = Fit::Whole;
@@ -1106,7 +1123,11 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
             .running(session, Access::Anon, Method::Req, Filter::default(), at);
         r.bad = Some(HashMap::new());
         r.asked = asked;
-        Bodies { r, sub: self.sub() }
+        Bodies {
+            r,
+            sub: self.sub(),
+            came: Vec::new(),
+        }
     }
 
     /// Asks `ids`, each once in it, by id (docs/spec/collect.md#class, "Limits from measurement"). An answer with some of the
@@ -1115,6 +1136,7 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
     async fn bodies(&mut self, ids: Vec<EventId>, b: &mut Bodies) -> Asked {
         let mut of = Missed::default();
         let mut end = None;
+        b.came.clear();
         // The requests that did not go out yet.
         let mut requests: VecDeque<Vec<EventId>> = ids
             .chunks(self.ctx.ids_per_request())
@@ -1147,6 +1169,7 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
             b.r.past = chunk.len();
             // The ids that nothing came for, and those that came as a kind at `skip`: collect says whether they came.
             let (mut left, mut skipped) = (chunk.clone(), Vec::new());
+            let came = &mut b.came;
             let answer = self
                 .ask(
                     |sub| ClientMsg::ReqIds { sub, ids },
@@ -1156,11 +1179,13 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
                     // An id not asked, or a body that fails verification, answers nothing.
                     |copy| match copy {
                         Ok(copy) if chunk.contains(&copy.event().id) => {
+                            came.push(copy.event().created_at);
                             left.retain(|id| *id != copy.event().id);
                             skipped.retain(|id| *id != copy.event().id);
                             Fate::New
                         }
-                        Err(Reject::Skipped { id, .. }) if chunk.contains(&id) => {
+                        Err(Reject::Skipped { id, created_at }) if chunk.contains(&id) => {
+                            came.push(created_at);
                             skipped.extend(left.extract_if(.., |asked| *asked == id));
                             Fate::New
                         }
@@ -1349,6 +1374,7 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
         };
         let clock = self.ctx.shared.clock.clone();
         let mut deadline = self.deadline();
+        self.waited = Duration::ZERO;
         // A frame of `sub` came: a `NOTICE` after it is no refusal of this request.
         let mut answered = false;
         let over = |s: &Running| s.until().is_some_and(|end| clock.now() >= end);
@@ -1380,6 +1406,10 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
                         return Answer::Eose;
                     }
                     answered = true;
+                    if self.waited > ANSWER_TIME {
+                        self.ctx.silence();
+                        return Answer::Lost;
+                    }
                     let r = Received {
                         relay: self.ctx.relay,
                         session: s.id,
@@ -1617,24 +1647,31 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
         let (text, at) = loop {
             let wait = deadline.saturating_sub(clock.now());
             let starved = socket.ws.get_ref().starved();
+            let from = clock.now();
             let frame = tokio::select! {
                 biased;
                 () = stop_signal(&mut self.stopped) => return Read::Stopped,
                 f = socket.ws.next() => Some(f),
                 () = clock.sleep(wait) => None,
             };
+            let ours = starving(socket, starved);
+            if !ours {
+                self.waited += clock.now().saturating_sub(from);
+            }
             // A wait for the budget is not silence: the silence clock starts again after it.
-            if frame.is_none() && starving(socket, starved) {
+            if frame.is_none() && ours {
                 *deadline = clock.now() + silent;
                 continue;
             }
             let Some(frame) = frame else {
+                self.unended(socket, s);
                 return Read::Silent;
             };
             match self.frame(socket, s.as_deref_mut(), frame, deadline).await {
                 Ok(Some(text)) => break text,
                 Ok(None) => {}
                 Err(Read::Closed) => {
+                    self.unended(socket, s.as_deref_mut());
                     if let Some(read) = self.again(socket, s.as_deref_mut(), reserve).await {
                         return read;
                     }
@@ -1726,6 +1763,13 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
             Some(Ok(Message::Ping(_) | Message::Frame(_))) => Ok(None),
             None | Some(Ok(Message::Close(_)) | Err(_)) => Err(Read::Closed),
         }
+    }
+
+    /// The answer ends inside a message above the limit that it reads past: what came of it counts too.
+    fn unended(&mut self, socket: &Socket, s: Option<&mut Running>) {
+        let read = socket.ws.get_ref().unmarked();
+        self.ctx.served(read);
+        self.received(s, Cost::dropped(0, read));
     }
 
     /// `cost` counts in `s`; with no session, in the next one.

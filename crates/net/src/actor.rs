@@ -57,7 +57,7 @@ use crate::neg::{self, ListPermit, ListRoom};
 use crate::probe::Probed;
 use crate::refused::{self, Answer};
 use crate::verify::Verify;
-use crate::walk::{Gap, PAGE_MAX, PAGE_START, page_max};
+use crate::walk::{Gap, PAGE_MAX, PAGE_START, Rejects, page_max};
 pub use asks::HistoryAsks;
 use asks::HistoryFilter;
 use history::{Check, History, Work};
@@ -218,6 +218,12 @@ pub struct SessionEnd {
     /// The written window: `[t_from, t_to)` covered on `created_at`, never the asked one. Empty for `live`, and
     /// empty for a `req` session that ran no spot check (docs/spec/collect.md#sessions, "Partial coverage, one rule").
     pub window: Window,
+    /// What the session read below `window` and does not claim: a page with nothing but events that fail admission
+    /// (docs/spec/collect.md#req-walk, rule 13), or sets of a relay that refuses the question that shows whether they are
+    /// whole (docs/spec/collect.md#set-proof). History asks it again after the next probe.
+    pub unclaimed: Option<Window>,
+    /// `neg`: the last piece, whose set is not shown to be whole (docs/spec/collect.md#set-proof): pages ask it.
+    pub cut: Option<Window>,
     /// When the session ran; for `live`, `[started_ms, ended_ms)` is exactly the time the actor read the socket.
     pub started_ms: i64,
     pub ended_ms: i64,
@@ -500,8 +506,11 @@ pub enum Next {
     /// The relay did not serve too many of them: the piece is compared again, and an id that the relay lists no more says
     /// nothing against it (docs/spec/collect.md#nip77, "Unserved ids").
     Again,
-    /// Each id of the piece has its body or was asked three times: the piece is finished.
-    Done,
+    /// Each id of the piece has its body or was asked three times: the piece is finished. With the `created_at` of its
+    /// oldest id that was here already.
+    Done(Option<u64>),
+    /// The caller wants the lists alone: the piece is finished, and nothing asks whether its set is whole.
+    Listed,
 }
 
 /// The verdict of collect on the need sample of a NIP-77 session (docs/spec/collect.md#nip77, "Unserved ids").
@@ -1109,6 +1118,9 @@ pub struct Stored {
     /// What the relay refuses of what live asks, by its last probe or its last actor of this run: the actor opens no live
     /// socket until a probe takes it back (docs/spec/collect.md#no-live).
     pub no_live: Option<NoLive>,
+    /// Nobody knows whether the relay answers a broad filter: no probe measured it. Its live session claims no time before a
+    /// probe or an event of its live subscription says so (docs/spec/collect.md#live-proof).
+    pub unproven: bool,
     /// `relay_status.history_filter`: the filter that the relay took at its last probe.
     pub history_filter: Option<ReqFilter>,
     pub ladder: Ladder,
@@ -1199,6 +1211,7 @@ fn start<R: Resolve + Send + Sync + 'static>(
         pool,
         sink,
         no_live: Arc::new(watch::channel(stored.no_live).0),
+        proven: Arc::new(AtomicBool::new(!stored.unproven)),
         limit_zero_ignored: Arc::clone(&limit_zero_ignored),
         probed: Arc::new(AtomicBool::new(false)),
         page: Arc::new(AtomicUsize::new(page)),
@@ -1259,6 +1272,9 @@ struct Ctx<R> {
     /// What the relay refuses of what live asks (docs/spec/collect.md#no-live): the live part keeps no socket while it
     /// holds. The live part sets it at a fixed refusal of its `REQ`, a probe sets and clears it (`refuses`).
     no_live: Arc<watch::Sender<Option<NoLive>>>,
+    /// The relay is known to answer a broad filter (`Stored::unproven`): the live part sets it at an event of its live
+    /// subscription, a probe that measured it too.
+    proven: Arc<AtomicBool>,
     /// The relay answered `{"limit":0}` with a page of its store (`live::Stored`): each live `REQ` to it asks from now
     /// (docs/spec/collect.md#live). The live part sets it from the answer to its `REQ`; a probe sets or clears it.
     limit_zero_ignored: Arc<AtomicBool>,
@@ -1290,6 +1306,7 @@ impl<R> Clone for Ctx<R> {
             pool: self.pool.clone(),
             sink: self.sink.clone(),
             no_live: Arc::clone(&self.no_live),
+            proven: Arc::clone(&self.proven),
             limit_zero_ignored: Arc::clone(&self.limit_zero_ignored),
             probed: Arc::clone(&self.probed),
             page: Arc::clone(&self.page),
@@ -1354,6 +1371,9 @@ struct Running {
     cause: Option<String>,
     /// The saturated seconds of a walk inside its written window (docs/spec/collect.md#req-walk).
     saturated: Vec<Gap>,
+    /// `SessionEnd::unclaimed`, `SessionEnd::cut`.
+    unclaimed: Option<Window>,
+    cut: Option<Window>,
     started_ms: i64,
     window: Window,
     fit: Fit,
@@ -1380,9 +1400,11 @@ struct Running {
     /// A history request that got an event ends as answered this long after its send: step 1 of the probe, whose
     /// answer has no end on a relay that sends live events and no `EOSE` (docs/spec/collect.md#class).
     within: Option<Duration>,
-    /// A body fetch: how many messages above the message limit its request reads past, one for each id asked. Such a
-    /// message holds an event that the record does not keep, and the other ids of the request come after it.
+    /// How many messages above the message limit the request reads past, one for each event that it asks: a body fetch and
+    /// a page. Such a message holds an event that the record does not keep, and the others of the answer come after it.
     past: usize,
+    /// A page of a walk: the events of its answer that the record does not keep. `None` outside a page.
+    lost: Option<Rejects>,
     /// A history session: it had its `Report::Asked`. `None` in every other session.
     asked: Option<bool>,
     span: Span,
@@ -1450,6 +1472,9 @@ impl Running {
                 .collect();
             members.push(format!(r#""saturated":[{}]"#, gaps.join(",")));
         }
+        for (key, w) in [("unclaimed", self.unclaimed), ("cut", self.cut)] {
+            members.extend(w.map(|w| format!(r#""{key}":[{},{}]"#, w.t_from, w.t_to)));
+        }
         members.retain(|m| !m.is_empty());
         format!("{{{}}}", members.join(","))
     }
@@ -1472,6 +1497,7 @@ impl Running {
         let (policy, fingerprints) = (Arc::clone(&self.policy), Arc::clone(&shared.fingerprints));
         let max_event_size = limits.max_event_size;
         let (skips, fetch) = (self.skips_stored, self.bad.is_some());
+        let states = fetch || self.lost.is_some();
         let (r, verdict, event) = shared
             .verify
             .run(move || {
@@ -1484,7 +1510,7 @@ impl Running {
                         .map(|p| p.event)
                         .filter(|e| fetch || e.kind.class() != Some(KindClass::Ephemeral)),
                     Err(Reject::Skipped { .. }) | Ok(_) => None,
-                    Err(_) if fetch => parse(&r.raw).ok().map(|p| p.event),
+                    Err(_) if states => parse(&r.raw).ok().map(|p| p.event),
                     Err(_) => None,
                 };
                 (r, verdict, event)
@@ -1506,6 +1532,9 @@ impl Running {
             }
             Err(reject) => reject,
         };
+        if let Some(lost) = &mut self.lost {
+            lost.add(event.as_ref().map(|e| e.created_at));
+        }
         if let (Some(event), Some(bad)) = (event, &mut self.bad)
             && bad
                 .insert(event.id, self.cost.pages)
@@ -1614,6 +1643,8 @@ impl<R> Ctx<R> {
             message_limit: false,
             cause: None,
             saturated: Vec::new(),
+            unclaimed: None,
+            cut: None,
             started_ms: at,
             window: Window::EMPTY,
             fit: Fit::Cut,
@@ -1627,6 +1658,7 @@ impl<R> Ctx<R> {
             skip: None,
             bad: None,
             past: 0,
+            lost: None,
             sent: None,
             sent_ms: 0,
             within: None,
@@ -1681,6 +1713,8 @@ impl<R> Ctx<R> {
             asked_from: s.filter.since.unwrap_or(0),
             fit: s.fit,
             window: s.window,
+            unclaimed: s.unclaimed,
+            cut: s.cut,
             started_ms: s.started_ms,
             // A session that got no frame ends at its start when the socket ends at an earlier last frame: it ran
             // for no time, never backwards.

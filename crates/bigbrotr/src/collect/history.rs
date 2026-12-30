@@ -641,7 +641,7 @@ impl Runner {
                     .parts
                     .stage
                     .history
-                    .send(Report::SessionEnd(end))
+                    .send(Report::SessionEnd(*end))
                     .await
                     .is_err()
             {
@@ -1188,6 +1188,7 @@ impl Runner {
             let mut stored = Stored {
                 gap_from_ms: None,
                 no_live: self.refused_by(relay),
+                unproven: probed.is_none_or(|p| p.probe.broad_filters_refused.is_none()),
                 history_filter: probed
                     .and_then(|p| p.probe.history_filter)
                     .map(probe::filter_of),
@@ -1746,6 +1747,7 @@ impl Runner {
                 .map(|c| c.of(relay, sent))
                 .unwrap_or_default();
             let probed_at = p.probe.probed_at.map(unix_ms);
+            let broad_filters = p.probe.broad_filters_refused == Some(true);
             // The record alone knows of a session before the start of collect.
             let mut logins = of.refused.iter().filter(|r| {
                 r.status == Status::RefusedAuth && probed_at.is_none_or(|at| r.started_ms >= at)
@@ -1766,10 +1768,10 @@ impl Runner {
                 top: of.top(),
                 served: self.served.get(&relay).copied().unwrap_or(0),
                 depth_limit: p.depth_limit.and_then(|d| u64::try_from(d).ok()),
-                covered: of.covered(probed_at),
-                present: of.present(probed_at),
+                covered: of.covered(probed_at, broad_filters),
+                present: of.present(probed_at, broad_filters),
                 revisited: of.revisited,
-                broad_filters: p.probe.broad_filters_refused == Some(true),
+                broad_filters,
                 probed_at,
                 refused: of.refused,
                 recovered: of.recovered,
@@ -2106,7 +2108,7 @@ impl Runner {
             })
             .collect();
         let mut audits = self.audits.take();
-        let mut due: Vec<(&plan::Relay, Window, Again)> = may
+        let mut due: Vec<(&plan::Relay, (Class, Window), Again)> = may
             .into_iter()
             .filter_map(|r| {
                 let revisited = self.revisited.as_ref().and_then(|all| all.get(&r.id));
@@ -2124,31 +2126,33 @@ impl Runner {
                 };
                 let live = self.live_brings(r.id, r.class);
                 let (by_list, joined) = self.beside_the_list(r.id, r.class);
-                if let Some(window) = revisit::due(r.class, live && !by_list, last, clock) {
+                if let Some(recent) = revisit::due(r.class, live && !by_list, last, clock) {
                     let what = if live && by_list {
                         Again::Newest
                     } else {
                         Again::Recent
                     };
-                    return Some((r, window, what));
+                    return Some((r, recent, what));
                 }
                 if let Some((since, what)) = joined {
                     let window = Window {
                         t_from: since,
                         t_to: clock,
                     };
-                    return (!window.is_empty()).then_some((r, window, what));
+                    return (!window.is_empty()).then_some((r, (Class::Paged, window), what));
                 }
                 // The window of the operator comes before an audit. Where the pass goes on depends on whether the rows of the
                 // last audit are read.
                 if r.sync.is_some() || self.closing.values().any(|c| c.end.relay == r.id) {
                     return None;
                 }
-                let plan = audits.as_mut().filter(|_| r.class == Class::Nip77)?;
+                // Of a relay that refuses broad filters no set is shown whole (docs/spec/collect.md#set-proof).
+                let compares = r.class == Class::Nip77 && !r.broad_filters;
+                let plan = audits.as_mut().filter(|_| compares)?;
                 let is_pruned = |month: Partition| plan.pruned.contains(&month.value());
                 let audits = plan.of_relay.entry(r.id).or_default();
                 let window = audits.due(r, inputs.since, is_pruned, of_history, clock)?;
-                Some((r, window, Again::Audit))
+                Some((r, (r.class, window), Again::Audit))
             })
             .collect();
         self.audits = audits;
@@ -2164,12 +2168,12 @@ impl Runner {
                 .max(1)
                 .saturating_sub(self.auditing())
         };
-        for (r, window, what) in due {
+        for (r, (class, window), what) in due {
             let audit = what == Again::Audit;
             if audit && free == 0 {
                 break;
             }
-            let host = (r.class != Class::Nip77 || matches!(what, Again::Joined(..)))
+            let host = (class != Class::Nip77)
                 .then(|| self.parts.board.url(r.id))
                 .flatten()
                 .map(|url| url.host().to_owned());
@@ -2529,7 +2533,7 @@ impl Runner {
                 let ended = self.refetch.came(relay, &missed, &unsent);
                 self.end_refetch(&ended).await;
             }
-            Toward::End { end, unserved } => self.ended(end, unserved).await,
+            Toward::End { end, unserved } => self.ended(*end, unserved).await,
         }
     }
 
@@ -2539,7 +2543,8 @@ impl Runner {
         let Some(run) = self.runs.get_mut(&e.session) else {
             return;
         };
-        let closed = e.status == Status::Interrupted && !unserved;
+        // At a place that no request gets past the relay did not close anything.
+        let closed = e.status == Status::Interrupted && !unserved && e.unclaimed.is_none();
         run.own_close = closed && !run.stopped && !own_fault;
         if unserved {
             let wait = u64::try_from(UNSERVED_WAIT.as_millis()).unwrap_or(u64::MAX);
@@ -2561,6 +2566,14 @@ impl Runner {
         let unproved = self.parts.hub.cut_unproved(&mut e);
         let audited = self.parts.hub.take_audited(session);
         let covered = !e.window.is_empty();
+        // The relay answered down to here: what the session covers, and what it read below that and does not claim.
+        let through = Window {
+            t_from: (e.unclaimed)
+                .filter(|w| w.t_to >= e.window.t_from)
+                .map_or(e.window.t_from, |w| w.t_from),
+            t_to: e.window.t_to,
+        };
+        let answered = !through.is_empty() || e.cut.is_some();
         let history = run.revisit.is_none();
         // The stage writes no row of a session that asked nothing and covers nothing.
         if e.asked || covered {
@@ -2579,6 +2592,8 @@ impl Runner {
                 retry: e.retry.is_some(),
                 since: Some(e.asked_from),
                 window: e.window,
+                unclaimed: e.unclaimed,
+                cut: e.cut,
                 started_ms: e.started_ms,
                 ended_ms: e.ended_ms,
                 found: e.found,
@@ -2645,7 +2660,7 @@ impl Runner {
         };
         let of_length = history
             && asked
-            && !covered
+            && !answered
             && status != Status::Violation
             && retry.is_none()
             && in_the_end.spans_months();
@@ -2659,14 +2674,15 @@ impl Runner {
         {
             let probe = self.probes.get(&run.relay).map(|p| &p.probe);
             // The plan asks this window by pages (docs/spec/collect.md#history-asks).
-            let by_pages = status == Status::RefusedSize
-                && run.class == Class::Nip77
-                && probe.is_some_and(|p| p.broad_filters_refused != Some(true));
+            let by_pages = e.cut.is_some()
+                || status == Status::RefusedSize
+                    && run.class == Class::Nip77
+                    && probe.is_some_and(|p| p.broad_filters_refused != Some(true));
             let ours = run.stopped || by_us || unproved || !asked;
             let came = Came {
                 status,
-                covered: written,
-                again: ours || of_length || by_pages || login,
+                covered: through,
+                again: ours || of_length || by_pages || login || e.unclaimed.is_some(),
                 at: unix_s(self.now),
             };
             self.syncs.came(id, came);
@@ -2693,9 +2709,9 @@ impl Runner {
                 range::End {
                     range: run.range,
                     asked: in_the_end,
-                    status,
+                    status: e.unclaimed.map_or(status, |_| Status::Ok),
                     fit: e.fit,
-                    covered: written,
+                    covered: through,
                     holes: self.parts.hub.take_holes(session),
                     own_close: run.own_close,
                 },
@@ -2722,6 +2738,7 @@ impl Runner {
             let errors = self.neg_errors.entry(run.relay).or_default();
             match status {
                 Status::Ok => *errors = 0,
+                _ if answered => *errors = 0,
                 Status::Interrupted if run.own_close && asked && !of_length => *errors += 1,
                 _ => {}
             }
@@ -2732,7 +2749,7 @@ impl Runner {
             } else {
                 ladder::Of::Revisit(written)
             };
-            self.ladder_end(run.relay, status, of, (covered, run.own_close));
+            self.ladder_end(run.relay, status, of, (answered, run.own_close));
         }
         if unproved {
             self.rest(run.relay);

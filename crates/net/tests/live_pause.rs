@@ -44,7 +44,7 @@ mod live {
             recv_ms: i64,
         },
         Open(SessionOpen),
-        End(SessionEnd),
+        End(Box<SessionEnd>),
         Other,
     }
 
@@ -57,7 +57,7 @@ mod live {
                 recv_ms: copy.recv_ms(),
             },
             Report::SessionOpen(o) => Seen::Open(o),
-            Report::SessionEnd(e) => Seen::End(e),
+            Report::SessionEnd(e) => Seen::End(Box::new(e)),
             _ => Seen::Other,
         }
     }
@@ -84,7 +84,7 @@ mod live {
     fn ends(seen: &[Seen], method: Method) -> Vec<&SessionEnd> {
         seen.iter()
             .filter_map(|s| match s {
-                Seen::End(e) if e.method == method => Some(e),
+                Seen::End(e) if e.method == method => Some(&**e),
                 _ => None,
             })
             .collect()

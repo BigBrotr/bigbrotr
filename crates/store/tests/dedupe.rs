@@ -1611,7 +1611,7 @@ fn skip_copy(map: &mut Recent, e: &Event, relay: RelayId, recv_ms: i64) -> bool 
 /// What the NIP-77 need split sees of `id`: (present, so not fetched; citable by a `neg` sighting).
 fn need(map: &Recent, id: &EventId) -> (bool, bool) {
     let known = map.known_id(id).is_some();
-    (known || map.skipped(id), known)
+    (known || map.skipped(id).is_some(), known)
 }
 
 // Property: an id entered as skipped is present for the NIP-77 need split and is no `KnownId`, and its next copy at a

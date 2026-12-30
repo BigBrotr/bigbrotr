@@ -32,7 +32,9 @@ use common::actor::{
     spawn_in, spawn_kept, spawn_with, turn,
 };
 use common::tap::{Frame, Play, Tap, Up, lower_limit};
-use common::{Ev, FakeRelay, Stop, asked, config, drive, kinds, page, relay_content, window};
+use common::{
+    Ev, FakeRelay, Stop, asked, config, drive, kinds, page, rejects, relay_content, window,
+};
 use proptest::collection;
 use proptest::prelude::*;
 
@@ -1081,7 +1083,7 @@ fn refused_ends_at_point_reached() {
         ),
         // No `:`: no NIP-01 prefix.
         (Stop::Closed("auth-required"), Status::Interrupted, true),
-        // A page of only rejected events: not an empty page, and it moves no `until`.
+        // A page of only rejected events: not an empty page, and it is not covered.
         (Stop::Rejected(5), Status::Interrupted, true),
         (Stop::Rejected(1), Status::Interrupted, true),
         (
@@ -1092,8 +1094,9 @@ fn refused_ends_at_point_reached() {
         (Stop::Closed("restricted:"), Status::RefusedAuth, false),
     ];
     for (stop, status, covers) in cases {
-        // Before the first checkpoint nothing is checked; after it the checked stretch is written.
-        for (at, from) in [(50, 1_000), (150, stretch.t_from)] {
+        // What the pages read since the last checkpoint gets its check before the end, so every whole page is written: the
+        // request that the stop met asked the second above which everything was read. One step of the 150 is a check.
+        for (at, asked) in [(50, 50), (150, 149)] {
             let run = drive(
                 Walk::new(w, None, 5),
                 &relay,
@@ -1101,7 +1104,8 @@ fn refused_ends_at_point_reached() {
                 &events,
                 Some((at, stop)),
             );
-            let from = if covers { from } else { 1_000 };
+            let read = full.requests[asked].until + 1;
+            let from = if covers { read } else { 1_000 };
             assert_eq!(
                 (run.outcome.status, run.outcome.window),
                 (
@@ -1260,7 +1264,7 @@ fn rejected_event_fills_the_page() {
     let mut walk = Walk::new(w, None, 500);
     let events: Vec<Ev> = (0..499).map(|n| ev(n, 1_000, 1)).collect();
     walk.on_page(&page_of(&events), false);
-    walk.on_rejected();
+    walk.on_rejected(rejects(&[None]));
     walk.on_page(&[], true);
     assert_eq!(
         request(&walk),
@@ -1279,55 +1283,155 @@ fn rejected_event_fills_the_page() {
     assert_eq!(request(&walk).kinds, None);
 }
 
-/// A page of only rejected events is not an empty page (rule 3) and moves no `until`: the walk stops `interrupted`
-/// at the point reached, never `ok` over the window (`refused_ends_at_point_reached` checks it after a checkpoint).
-/// Source of truth: the status table of collect.md#sessions, `interrupted` covers the stretch walked and checked.
+/// Rule 13: a page of only rejected events is not an empty page, and the same request gets it again, so it stands in the way
+/// of everything below it. The walk ends `interrupted`, covers what it read above it, and names the place that no one
+/// covers: down to the least second that these events state inside the window, and the rest of the window when one states
+/// none. One accepted event beside them moves the page as ever. Source of truth: the pages, by hand.
 #[test]
-fn rejected_page_moves_nothing() {
+fn rejected_page_names_its_place() {
     let w = Window {
-        t_from: 0,
+        t_from: 100,
         t_to: 2_000,
     };
-    let interrupted = |walk: &Walk| {
-        let Step::Done(out) = walk.next() else {
-            panic!(
-                "the walk goes on after a page of rejected events: {:?}",
-                walk.next()
-            )
-        };
-        assert_eq!(
-            (out.status, out.window),
-            (
-                Status::Interrupted,
-                Window {
-                    t_from: 2_000,
-                    t_to: 2_000
-                }
-            )
-        );
-    };
-    // The first page: 500 at a relay of page 500, 300 at a relay that cuts at 300.
-    for count in [500, 300] {
-        let mut walk = Walk::new(w, None, 500);
-        for _ in 0..count {
-            walk.on_rejected();
-        }
+    let span = |t_from, t_to| Window { t_from, t_to };
+    let rejected = |walk: &mut Walk, stated: &[Option<u64>]| {
+        walk.on_rejected(rejects(stated));
         walk.on_page(&[], true);
-        interrupted(&walk);
+    };
+    for (stated, down_to) in [
+        // A relay of page 500, and one that cuts at 300: the least second, wherever it comes.
+        ((0..500).map(|n| Some(1_900 - n % 7)).collect(), 1_894),
+        ((0..300).map(|n| Some(1_200 + n)).collect(), 1_200),
+        // One without a time, or with one below the window, can be of any second.
+        (vec![Some(1_900), None, Some(1_800)], 100),
+        (vec![Some(1_900), Some(99)], 100),
+        (vec![Some(2_000)], 100),
+        // One above it says nothing of the others.
+        (vec![Some(2_000), Some(1_900)], 1_900),
+        (vec![None], 100),
+        (vec![Some(100)], 100),
+    ] {
+        for above in [false, true] {
+            let mut walk = Walk::new(w, None, 500);
+            let mut top = 2_000;
+            if above {
+                let page: Vec<Ev> = (0..500).map(|n| ev(n, 1_950 + n % 50, 1)).collect();
+                walk.on_page(&page_of(&page), true);
+                assert_eq!(request(&walk).until, 1_950);
+                top = 1_951;
+            }
+            rejected(&mut walk, &stated);
+            if above {
+                let Step::Check { stretch, .. } = walk.next() else {
+                    panic!("no check of what is read: {:?}", walk.next())
+                };
+                assert_eq!(stretch, span(top, 2_000));
+                walk.on_check(CheckResult::Passed);
+            }
+            let Step::Done(out) = walk.next() else {
+                panic!("the walk goes on after {stated:?}: {:?}", walk.next())
+            };
+            assert_eq!(
+                (out.status, out.window, out.unclaimed),
+                (
+                    Status::Interrupted,
+                    span(top, 2_000),
+                    Some(span(down_to, top))
+                ),
+                "{stated:?} {above}"
+            );
+        }
     }
+    let mut walk = Walk::new(w, None, 500);
+    walk.on_rejected(rejects(&[Some(300)]));
+    walk.on_page(&page_of(&[ev(0, 1_500, 1)]), true);
+    assert_eq!(request(&walk).until, 1_500);
 
-    // In a saturated second, asked by kind: a full page of rejected events, asked again, would come again for ever.
-    let mut walk = Walk::new(w, Some(vec![Kind(1), Kind(2), Kind(3)]), 500);
+    // In a saturated second, asked by kind: the second stays a gap, and the walk goes below it.
+    let kinds = vec![Kind(1), Kind(2), Kind(3)];
+    let mut walk = Walk::new(w, Some(kinds.clone()), 500);
     let full: Vec<Ev> = (0..500).map(|n| ev(n, 1_500, 1)).collect();
     walk.on_page(&page_of(&full), true);
     assert_eq!(request(&walk).kinds, Some(vec![Kind(1)]));
     walk.on_page(&page_of(&full), true);
     assert_eq!(request(&walk).kinds, Some(vec![Kind(2), Kind(3)]));
-    for _ in 0..500 {
-        walk.on_rejected();
-    }
+    rejected(&mut walk, &[Some(1_500); 500]);
+    let next = request(&walk);
+    assert_eq!((next.until, next.kinds.as_ref()), (1_499, Some(&kinds)));
     walk.on_page(&[], true);
-    interrupted(&walk);
+    walk.on_check(CheckResult::Passed);
+    let Step::Done(out) = walk.next() else {
+        panic!("the walk goes on after its last check: {:?}", walk.next())
+    };
+    assert_eq!((out.status, out.window), (Status::Saturated, w));
+    let second = Gap {
+        second: 1_500,
+        kinds,
+    };
+    assert_eq!((out.saturated, out.unclaimed), (vec![second], None));
+}
+
+/// Rules 6 to 8: whatever stops a walk between two checks, what its pages read gets its check first: passed, the session
+/// covers it; not answered, the session covers only what was checked before; an id that comes shows a relay that left events
+/// out, and the session covers nothing. The end of the row is the first cause, or that of the check; the credit is no word of
+/// the relay, so it takes the place of none. Source of truth: the pages, by hand.
+#[test]
+fn a_stop_keeps_what_the_pages_read() {
+    let w = Window {
+        t_from: 0,
+        t_to: 2_000,
+    };
+    type Ends = (fn(&mut Walk), Status);
+    let ends: [Ends; 6] = [
+        (Walk::on_silence, Status::Interrupted),
+        (Walk::on_unsent, Status::Interrupted),
+        (Walk::on_refused, Status::Refused),
+        (Walk::on_notice, Status::Refused),
+        (Walk::on_no_credit, Status::NoCredit),
+        (
+            |walk| walk.on_closed(Closed::parse("rate-limited: slow down")),
+            Status::Refused,
+        ),
+    ];
+    for (stop, status) in ends {
+        let stopped = || {
+            let mut walk = Walk::new(w, None, 500);
+            let page: Vec<Ev> = (0..500).map(|n| ev(n, 1_500 + n, 1)).collect();
+            walk.on_page(&page_of(&page), true);
+            assert_eq!(request(&walk).until, 1_500);
+            stop(&mut walk);
+            let Step::Check { stretch, .. } = walk.next() else {
+                panic!("{status:?}: no check of what is read: {:?}", walk.next())
+            };
+            assert_eq!((stretch.t_from, stretch.t_to), (1_501, 2_000));
+            walk
+        };
+        let end = |walk: &Walk| {
+            let Step::Done(out) = walk.next() else {
+                panic!("the walk goes on: {:?}", walk.next())
+            };
+            (out.status, out.window.t_from)
+        };
+        let mut walk = stopped();
+        walk.on_check(CheckResult::Passed);
+        assert_eq!(end(&walk), (status, 1_501));
+        let mut walk = stopped();
+        walk.on_check(CheckResult::Served);
+        assert_eq!(end(&walk), (Status::Inconsistent, 2_000));
+        let unanswered: [Ends; 3] = [
+            (Walk::on_silence, Status::Interrupted),
+            (Walk::on_refused, Status::Refused),
+            (Walk::on_spent, status),
+        ];
+        for (again, status) in unanswered {
+            let mut walk = stopped();
+            again(&mut walk);
+            assert_eq!(end(&walk), (status, 2_000));
+        }
+        let mut walk = stopped();
+        walk.on_violation();
+        assert_eq!(end(&walk), (Status::Violation, 2_000));
+    }
 }
 
 /// A page of only copies of a kind at `skip`, below the last kept event of the window, moves `until` below them, and
@@ -1441,7 +1545,7 @@ fn skipped_copy_shares_its_second() {
 /// Hostile: a skipped copy outside the window of the request, above `until` or below `since`, moves no boundary and is
 /// no event out of the filter: it is counted `skipped` (rule 9 reads the copies). Beside a kept event the walk goes on
 /// below that one, never back above `until`; a page of only such copies moves nothing, so the walk stops `interrupted`
-/// where it got to, as at a page of rejected events. Source of truth: rules 2 and 9 of docs/spec/collect.md#req-walk
+/// and covers what it read, after the check of a walk that stops (rule 7). Source of truth: rules 2 and 9 of docs/spec/collect.md#req-walk
 /// by hand.
 #[test]
 fn skipped_copy_outside_the_request() {
@@ -1464,6 +1568,7 @@ fn skipped_copy_outside_the_request() {
     assert_eq!(request(&walk).until, 1_502);
     assert_eq!(walk.on_skipped(above.id, above.created_at), Fate::Out);
     walk.on_page(&[], true);
+    walk.on_check(CheckResult::Passed);
     let Step::Done(out) = walk.next() else {
         panic!(
             "the walk goes on after a page of skipped copies above `until`: {:?}",
@@ -1475,7 +1580,7 @@ fn skipped_copy_outside_the_request() {
         (
             Status::Interrupted,
             Window {
-                t_from: 2_000,
+                t_from: 1_503,
                 t_to: 2_000
             },
             0
@@ -1605,7 +1710,7 @@ fn skipped_page_in_a_split_second() {
 }
 
 /// Race: a `CLOSED` or the end of the socket comes on the page of only skipped copies, before its `EOSE`. The page
-/// moves nothing, and the walk ends at its last passed check, here none: `interrupted`, covering nothing. A next walk
+/// moves nothing, and the walk ends `interrupted` with the page above it, once that page has its check. A next walk
 /// of the window reads it whole (`skipped_page_moves_until`). Source of truth: the status table of
 /// docs/spec/collect.md#sessions.
 #[test]
@@ -1628,6 +1733,7 @@ fn closed_on_a_skipped_page() {
         } else {
             walk.on_silence();
         }
+        walk.on_check(CheckResult::Passed);
         let Step::Done(out) = walk.next() else {
             panic!("the walk goes on after its page ended: {:?}", walk.next())
         };
@@ -1636,7 +1742,7 @@ fn closed_on_a_skipped_page() {
             (
                 Status::Interrupted,
                 Window {
-                    t_from: 2_000,
+                    t_from: 1_501,
                     t_to: 2_000
                 }
             )
@@ -1697,10 +1803,14 @@ fn covers_nothing_after_a_passed_check() {
             &events,
             Some((150, stop)),
         );
-        let [(stretch, CheckResult::Passed)] = run.checks[..] else {
-            panic!("one passed check before step 150: {:?}", run.checks)
+        // The one of the 100th page, and that of the pages after it for an end that covers something.
+        assert!(run.checks.iter().all(|c| c.1 == CheckResult::Passed));
+        assert_eq!(run.checks.len(), 1 + usize::from(covers), "{stop:?}");
+        let window = Window {
+            t_from: run.checks.last().unwrap().0.t_from,
+            t_to: w.t_to,
         };
-        let window = if covers { stretch } else { nothing };
+        let window = if covers { window } else { nothing };
         assert_eq!((run.outcome.status, run.outcome.window), (status, window));
     }
     // The relay hides an event below the first stretch and serves it by id: the last check finds it.
@@ -1960,6 +2070,117 @@ async fn against_replay() {
         limits.iter().skip(2).all(|l| l.starts_with("300")),
         "{limits:?}"
     );
+}
+
+/// Rule 13 on the wire. A message above the size limit does not end its page: the walk reads past it, covers the window, and
+/// the row names the gap. A window whose only event is not kept, for its size or its signature, ends `interrupted`, and the
+/// row names the place down to which history goes on below it: the second that the event states, and the whole window for a
+/// message that nobody reads. Source of truth: the events that the relay holds.
+#[tokio::test(start_paused = true)]
+async fn an_event_that_is_not_kept_stands_in_no_way() {
+    let mut huge = fixtures::synthetic(1).remove(0);
+    huge.id = EventId([0xee; 32]);
+    huge.created_at = SYNTHETIC_BASE + 700;
+    huge.content = "x".repeat(limits().message_max);
+    let mut forged = huge.clone();
+    forged.content = String::new();
+    let corpus = fixtures::synthetic(1_200);
+    let w = Window {
+        t_from: SYNTHETIC_BASE,
+        t_to: SYNTHETIC_BASE + 1_200,
+    };
+    let beside: Vec<_> = corpus.iter().cloned().chain([huge.clone()]).collect();
+    for (events, covers, unclaimed, gap) in [
+        (beside, true, None, true),
+        (vec![huge], false, Some(w), true),
+        (
+            vec![forged],
+            false,
+            Some(Window {
+                t_from: SYNTHETIC_BASE + 700,
+                ..w
+            }),
+            false,
+        ),
+    ] {
+        let net = replay(config_replay(events, Vec::new())).await;
+        let mut run = spawn_at(Some(net.addr(0)), None);
+        assert_eq!(run.open().await.method, Method::Live);
+        run.actor.history(w, Class::Paged, SessionId(101), None);
+        let (reports, _, end) = walk_to_end(&mut run, SessionId(101), &[]).await;
+        let copies = reports
+            .iter()
+            .filter(|r| matches!(r, Report::Copy { .. }))
+            .count();
+        assert_eq!(copies, if covers { corpus.len() } else { 0 });
+        let status = if covers {
+            Status::Ok
+        } else {
+            Status::Interrupted
+        };
+        assert_eq!((end.status, end.unclaimed), (status, unclaimed));
+        assert_eq!(end.window == w, covers, "{:?}", end.window);
+        assert_eq!(end.window.is_empty(), !covers);
+        let gapped = end.filter.contains(r#""gap":"message_limit""#);
+        assert_eq!(gapped, gap, "{}", end.filter);
+        let named = unclaimed.map(|w| format!(r#""unclaimed":[{},{}]"#, w.t_from, w.t_to));
+        assert_eq!(
+            named.is_some_and(|n| end.filter.contains(&n)),
+            unclaimed.is_some(),
+            "{}",
+            end.filter
+        );
+    }
+}
+
+/// Rule 8: a relay that sends an event every 20 s and never an `EOSE` is never silent for 30 s, and its answer ends all the
+/// same, ten minutes after the request; the page before it, which came whole, is covered once its check passes. Source of
+/// truth: the frames that the tap sends in place of the relay, and docs/spec/collect.md#req-walk, rule 8.
+#[tokio::test(start_paused = true)]
+async fn an_answer_without_end_ends() {
+    let corpus = fixtures::synthetic(3_000);
+    let net = replay(config_replay(corpus.clone(), Vec::new())).await;
+    let one = String::from_utf8(corpus[0].to_json()).unwrap();
+    let pages = AtomicUsize::new(0);
+    let play = Play {
+        up: Box::new(move |text| {
+            let page = text.starts_with(r#"["REQ""#) && text.contains(r#""until":"#);
+            if !page || pages.fetch_add(1, Ordering::SeqCst) != 1 {
+                return Up::Pass(text.to_owned());
+            }
+            let sub = text.split('"').nth(3).unwrap();
+            let event = format!(r#"["EVENT","{sub}",{one}]"#);
+            let at = (1..=180).map(|n| Duration::from_secs(20 * n));
+            Up::Later(at.map(|at| (at, event.clone())).collect())
+        }),
+        ..Play::pass()
+    };
+    let tap = Tap::play(net.addr(0), play).await;
+    let mut run = spawn_at(Some(tap.addr), None);
+    assert_eq!(run.open().await.method, Method::Live);
+    let w = Window {
+        t_from: SYNTHETIC_BASE,
+        t_to: SYNTHETIC_BASE + 3_000,
+    };
+    run.actor.history(w, Class::Paged, SessionId(101), None);
+    let unknown = EventId([0xee; 32]);
+    let (_, checks, end) = walk_to_end(&mut run, SessionId(101), &[unknown]).await;
+    let history = tap.history();
+    let asked = history.iter().filter(|f| f.out && f.head().0 == "REQ");
+    let mut second = asked
+        .map(|f| f.text.as_str())
+        .filter(|t| t.contains(r#""until":"#));
+    let second = second.next_back().unwrap();
+    let until = second.split(r#""until":"#).nth(1).unwrap();
+    let until: u64 = until.split(',').next().unwrap().parse().unwrap();
+    let read = Window {
+        t_from: until + 1,
+        t_to: w.t_to,
+    };
+    assert_eq!((end.status, end.window), (Status::Interrupted, read));
+    assert_eq!(checks, [read]);
+    let took = end.ended_ms - end.started_ms;
+    assert!((600_000..630_000).contains(&took), "{took} ms");
 }
 
 /// While the walk waits at its spot check, a fetch and a second window wait in the queue: the tap never sees two
@@ -3707,8 +3928,57 @@ fn answered_by(
     }
 }
 
+/// Rule 3: a relay that reads its `limit` of events first and then leaves some of them out gives an empty answer to a small
+/// page while it shows an event below. A walk with a first page of 2 (`Walk::starts_at`), and one that looks below a second in
+/// doubt when the credit stops it, get that event before they cover its second. Source of truth: the events that the relay
+/// shows, by hand.
+#[test]
+fn small_empty_answer_ends_no_window() {
+    let w = Window {
+        t_from: 0,
+        t_to: 2_000,
+    };
+    let shown = ev(1, 100, 1);
+    // At 1,500 the walk sees `top` events; the relay leaves out the `hidden` ones below them.
+    for (top, hidden, first) in [(0, 2, 2), (3, 498, PAGE_START)] {
+        let of_top = (0..top).map(|n| ev(10 + n, 1_500, 1));
+        let below = (0..hidden).map(|n| ev(1_000 + n, 1_400 - n, 1));
+        let relay = FakeRelay::new(&of_top.chain(below).chain([shown]).collect::<Vec<_>>(), 500);
+        let answer = |f: &Filter| {
+            let mut got = relay.answer(f);
+            got.retain(|(_, at, _)| *at == 1_500 || *at == shown.created_at);
+            got
+        };
+        let mut walk = Walk::new(w, None, PAGE_START)
+            .up_to(PAGE_MAX)
+            .starts_at(first);
+        let (mut came, mut pages) = (HashSet::new(), 0);
+        let end = loop {
+            match walk.next() {
+                Step::Request(f) => {
+                    if top > 0 && pages == 2 && !walk.looks() {
+                        walk.on_no_credit();
+                        continue;
+                    }
+                    let got = answer(&f);
+                    came.extend(got.iter().map(|e| e.0));
+                    walk.on_page(&got, true);
+                    pages += 1;
+                }
+                Step::Check { .. } => walk.on_check(CheckResult::Passed),
+                Step::Done(end) => break end,
+            }
+        };
+        assert!(
+            came.contains(&shown.id) || end.window.t_from > shown.created_at,
+            "{first}: {end:?} covers an event that did not come"
+        );
+        assert!(top > 0 || end.status == Status::Ok, "{end:?}");
+    }
+}
+
 /// Rules 2 and 7: the credit stops a walk right after a second came twice, with 10 events and no larger answer before. The
-/// walk looks below it with one small page first. A relay that cuts at 10 has more below, so the walk does not cover that
+/// walk looks below it with one small page first, and an empty answer to that with the usual page. A relay that cuts at 10 has more below, so the walk does not cover that
 /// second; one that has no more is read to the end of the window. With no answer to that page, or none allowed, the second
 /// is not covered. What is read above it is covered, whatever ends the small page, as its check goes before that page.
 /// Source of truth: the two relays, by hand.
@@ -3755,6 +4025,11 @@ fn stop_after_a_second_of_few_events() {
         let mut walk = in_doubt(relay);
         let small = look(&mut walk);
         walk.on_page(&relay.answer(&small), true);
+        if walk.looks() {
+            let usual = request(&walk);
+            assert_eq!((usual.until, usual.limit), (s - 1, PAGE_START));
+            walk.on_page(&relay.answer(&usual), true);
+        }
         if matches!(walk.next(), Step::Request(_)) {
             walk.on_no_credit();
         }
@@ -4312,8 +4587,9 @@ async fn event_larger_than_a_part_of_the_quota() {
 
 /// Restricted: a relay with 3 events, all of one second, and a credit that falls to 0 with the first copy of each walk,
 /// before the actor reads it: with credit at the end of its first page a walk rightly asks the next one. The first walk
-/// has one page. The second gets the same 3, and nothing larger ever came, so it looks below them with one page
-/// of 20 events and a permit past the credit: it reads the relay to the end of the window, and gives the permit back.
+/// has one page. The second gets the same 3, and nothing larger ever came, so it looks below them with a page of 20 events
+/// and a permit past the credit, then with the usual page and the same permit, as an empty answer to a small page proves
+/// nothing: it reads the relay to the end of the window, and gives the permit back.
 /// Source of truth: the corpus, and the requests that the relay counted.
 #[tokio::test(start_paused = true)]
 async fn look_below_a_second_goes_out_at_credit_0() {
@@ -4370,7 +4646,8 @@ async fn look_below_a_second_goes_out_at_credit_0() {
     let of = |until: u64, limit: usize| (Some(until), Some(limit));
     let first = of(SYNTHETIC_BASE + 99, PAGE_START);
     let again = of(second, PAGE_START);
-    assert_eq!(pages, [first, again, of(second - 1, 20)]);
+    let looks = [of(second - 1, 20), of(second - 1, PAGE_START)];
+    assert_eq!(pages, [first, again, looks[0], looks[1]]);
 }
 
 /// Hostile: the relay is known to cut at 20 events, so a page reserves 50 kB, and below the one or three small events of its
