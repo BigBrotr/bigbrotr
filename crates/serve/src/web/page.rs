@@ -295,10 +295,16 @@ impl Page {
             .then_some("no event is stored yet")
     }
 
-    /// Whether the footer leads to the login.
-    pub fn login(&self) -> bool {
-        matches!(self.context.reader, Reader::Stranger | Reader::Visitor)
-            && self.context.leads(login::PATH)
+    /// The way to the reference of the API, in the footer.
+    pub fn reference(&self) -> Option<Html> {
+        let is_there = self.context.leads(Place::Api.path());
+        is_there.then(|| Place::Api.link())
+    }
+
+    /// The way to the login, for a reader with no session.
+    pub fn login(&self) -> Option<Html> {
+        let is_out = matches!(self.context.reader, Reader::Stranger | Reader::Visitor);
+        (is_out && self.context.leads(login::PATH)).then(|| Place::Login.link())
     }
 
     pub fn mode(&self) -> &'static str {

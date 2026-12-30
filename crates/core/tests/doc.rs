@@ -905,9 +905,9 @@ fn no_value_absent_zero() {
         (
             "stats",
             &[
-                "/items/4/now",
-                "/items/4/links/now",
-                "/items/1/now/series/0",
+                "/items/1/now",
+                "/items/1/links/now",
+                "/items/5/now/series/0",
             ][..],
         ),
         (

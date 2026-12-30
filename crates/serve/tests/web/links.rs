@@ -280,29 +280,29 @@ fn name_of(path: &str) -> Option<&'static str> {
         .or_else(|| Some(question()?.asks))
 }
 
-/// The links of a page that lead to another whole page and have other words than its name, or its name, a colon and what
-/// it answers. A link with a filter or an anchor leads to a view and says what that has; a tab stands under its name.
-fn other_names(tags: &[Tag]) -> Vec<String> {
+/// The links of the page `target` that lead to another page as a whole and have other words than its name, or its name, a
+/// colon and what it answers. One with a filter or an anchor leads to a view and says what that has, and one to the page
+/// itself is a choice of it. A tab stands under its name, the verdict says the state, and the label of a number the number.
+fn other_names(target: &str, tags: &[Tag]) -> Vec<String> {
+    let own = target.split('?').next();
     let mut other = Vec::new();
-    let mut in_tabs = false;
+    let mut within = "";
     for (at, tag) in tags.iter().enumerate() {
         match tag.name.as_str() {
-            "nav" => in_tabs = tag.is("tabs"),
-            "/nav" => in_tabs = false,
+            "nav" | "p" if tag.is("tabs") || tag.is("fig-label") => within = &tag.name,
+            name if name.strip_prefix('/') == Some(within) => within = "",
             _ => {}
         }
-        let Some(name) = tag
+        let path = tag
             .get("href")
-            .and_then(name_of)
-            .filter(|_| tag.name == "a" && !in_tabs)
-        else {
+            .filter(|_| tag.name == "a" && within.is_empty() && !tag.is("verdict"));
+        let Some(name) = path.filter(|path| Some(*path) != own).and_then(name_of) else {
             continue;
         };
         let words = tags[at..].iter().take_while(|tag| tag.name != "/a");
         let words: String = words.map(|tag| tag.text.as_str()).collect();
         let words = words.replace('\u{a0}', " ");
-        let words = words.trim();
-        let rest = words.strip_prefix(name);
+        let rest = words.trim().strip_prefix(name);
         if !rest.is_some_and(|rest| rest.is_empty() || rest.starts_with(": ")) {
             other.push(format!("{words:?} for {name:?}"));
         }
@@ -355,7 +355,7 @@ async fn links(addr: SocketAddr, target: &str, from: &str, is_operator: bool) ->
             });
             assert!(kinds.is_empty(), "{target}: {kinds:?}");
         }
-        let other = other_names(&found);
+        let other = other_names(target, &found);
         assert!(other.is_empty(), "{target}: {other:?}");
         let wrong = out_of_place(&found);
         assert!(wrong.is_none(), "{target}: {wrong:?} is out of place");

@@ -206,13 +206,11 @@ pub(super) fn of_which(own: &Own) -> Option<String> {
             .flat_map(|v| v.split(','))
             .collect()
     };
-    let families: Vec<&str> = of("family")
-        .into_iter()
-        .map(|word| {
-            let of = Family::ALL.into_iter().find(|of| of.as_str() == word);
-            of.map_or(word, Family::name)
-        })
-        .collect();
+    let name = |word| {
+        let of = Family::ALL.into_iter().find(|of| of.as_str() == word);
+        of.map_or(word, |of| of.name())
+    };
+    let families: Vec<&str> = of("family").into_iter().map(name).collect();
     // the name of a family can have a comma of its own
     let (one, many, words, between) = if families.is_empty() {
         let mut kinds = of("kinds");
