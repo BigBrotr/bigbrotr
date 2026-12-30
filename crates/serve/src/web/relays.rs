@@ -1,18 +1,19 @@
-//! The list of relays (docs/spec/web.md#relay-list), in two views of one document: `directory`, for a person who chooses
-//! a relay, and `collection`, what this installation has from each. The parameters are those of `/v1/relays`.
+//! The list of relays (docs/spec/web.md#relay-list), in two views of one document: `directory`, what each relay offers to
+//! a person who chooses one, and `collection`, what this installation has from each. The parameters are those of
+//! `/v1/relays`.
 
 use askama::Template;
 use axum::extract::RawQuery;
 use bigbrotr_core::doc::{
-    CollectionOf, CollectionRole, CollectionScope, DmWithoutAuth, Health, MissingWord, RelayItem,
-    RelayScope, RelayState, RelaysDoc,
+    CollectionOf, CollectionRole, CollectionScope, DmWithoutAuth, Health, MissingWord,
+    RelayCountsDoc, RelayItem, RelayScope, RelayState, RelaysBy, RelaysDoc,
 };
 use bigbrotr_core::{relay_state, shell_word};
-use bigbrotr_query::{RelayFilter, Sort, missing};
+use bigbrotr_query::{ReadError, RelayFilter, Sort, missing};
 use serde::Deserialize;
 
 use super::address::Address;
-use super::blocks::{Answer, Notice, Source, Title};
+use super::blocks::{Answer, Choice, Choices, Notice, Source, Title, failed};
 use super::filters::Filters;
 use super::fmt;
 use super::head::{Context, Share, Visit};
@@ -95,15 +96,30 @@ pub(super) async fn relays(
         SIZES[0]
     };
     let read = async |filter: &RelayFilter| q.relays(filter, limit, asked.after(), budget).await;
-    let by_reach = view == View::Directory && sort.is_none() && asked.after().is_none();
-    filter.sort = sort.or(by_reach.then_some(Sort::ReachableShare));
-    let mut doc = read(&filter).await?;
-    // the relays with a reach come first: with none here, no relay has one
-    if by_reach && doc.items.first().is_some_and(|item| item.reach.is_none()) {
-        filter.sort = None;
-        doc = read(&filter).await?;
-    }
-    let filter = q.started(&filter);
+    // the count of the whole scope, which the home has too
+    let scope = RelayFilter {
+        scope: filter.scope,
+        ..RelayFilter::default()
+    };
+    let list = async {
+        let by_reach = view == View::Directory && sort.is_none() && asked.after().is_none();
+        filter.sort = sort.or(by_reach.then_some(Sort::ReachableShare));
+        let mut doc = read(&filter).await?;
+        // the relays with a reach come first: with none here, no relay has one
+        if by_reach && doc.items.first().is_some_and(|item| item.reach.is_none()) {
+            filter.sort = None;
+            doc = read(&filter).await?;
+        }
+        Ok::<_, ReadError>((doc, q.started(&filter)))
+    };
+    let health = async {
+        match here.roles.contains(&CollectionRole::Census) {
+            true => Some(q.relay_counts(&scope, RelaysBy::Health, budget).await),
+            false => None,
+        }
+    };
+    let (list, health) = visit.both(list, health).await;
+    let (doc, filter) = list?;
     let asked = Asked {
         view,
         limit,
@@ -115,6 +131,7 @@ pub(super) async fn relays(
         visit.at(Place::Relays),
         &asked,
         &doc,
+        health,
         now_ms(),
     )))
 }
@@ -139,6 +156,20 @@ impl Asked {
             "known"
         } else {
             "collected"
+        }
+    }
+
+    /// The name of a view, which is that of its table.
+    fn name(&self, view: View) -> &'static str {
+        match view {
+            View::Directory => "What each relay offers",
+            View::Collection if self.runs(CollectionRole::Collect) => {
+                "What this installation has from each relay"
+            }
+            View::Collection if self.runs(CollectionRole::Census) => {
+                "The relays that the census checks"
+            }
+            View::Collection => "The relays that the record names",
         }
     }
 
@@ -609,12 +640,12 @@ struct ListPage {
     page: Page,
     title: Html,
     answer: Html,
-    /// The other totals of the registry, each a link where its relays are a list.
-    totals: Vec<(Html, Option<String>)>,
     /// Why this list has no column that a reader may look for.
     notices: Vec<Html>,
+    /// The two views of the list.
+    views: Html,
     presets: Vec<(&'static str, String)>,
-    /// The filters in force, in words.
+    /// The scope and the filters in force, in words.
     in_force: String,
     filters: Html,
     head: &'static str,
@@ -635,8 +666,24 @@ struct ListPage {
 }
 
 impl ListPage {
-    fn new(base: Page, asked: &Asked, doc: &RelaysDoc, now_ms: i64) -> ListPage {
+    /// `health`: the relays of the scope by health; `None` where no census runs.
+    fn new(
+        base: Page,
+        asked: &Asked,
+        doc: &RelaysDoc,
+        health: Option<Result<RelayCountsDoc, ReadError>>,
+        now_ms: i64,
+    ) -> ListPage {
         let context = &base.context;
+        let mut notices = notices(asked);
+        let health = match health {
+            Some(Err(e)) => {
+                notices.push(failed("Relays up", &e));
+                None
+            }
+            Some(Ok(doc)) => Some(doc),
+            None => None,
+        };
         let is_directory = asked.view == View::Directory;
         let Columns {
             all: columns,
@@ -662,20 +709,13 @@ impl ListPage {
         let is_first = !asked.address.has("cursor");
         ListPage {
             title: Title::at(Place::Relays).into(),
-            answer: answer(doc, asked),
-            totals: totals(doc),
-            notices: notices(asked),
+            answer: answer(doc, asked, health.as_ref()),
+            notices,
+            views: views(asked),
             presets: presets(asked),
             in_force: in_force(asked),
             filters: filters(asked, doc),
-            head: match (is_directory, asked.runs(CollectionRole::Collect)) {
-                (true, _) => "What each relay offers",
-                (false, true) => "What this installation has from each relay",
-                (false, false) if asked.runs(CollectionRole::Census) => {
-                    "The relays that the census checks"
-                }
-                (false, false) => "The relays that the record names",
-            },
+            head: asked.name(asked.view),
             order: match asked.filter.sort.unwrap_or_default() {
                 Sort::Events30d => "events seen, 30 d",
                 Sort::Events => "events seen",
@@ -699,6 +739,7 @@ impl ListPage {
             next,
             page: Page {
                 as_of_ms: Some(doc.as_of_ms),
+                numbers: vec![Html::of(&Registry::new(doc, asked))],
                 method: columns.iter().map(|c| fmt::said(c.method)).collect(),
                 sources: vec![source],
                 // the command has no filter on one relay
@@ -770,74 +811,114 @@ fn row(context: &Context, item: &RelayItem, is_directory: bool) -> Row {
     }
 }
 
-/// How many relays are collected and how many are known, each with its addresses beside it.
-fn answer(doc: &RelaysDoc, asked: &Asked) -> Html {
-    let c = &doc.counts;
-    let on = |addresses: Option<u64>, cdn: Option<u64>| {
-        let addresses = addresses.zip(cdn);
-        addresses.map_or(
-            match asked.runs(CollectionRole::Census) {
-                true => "on addresses that are not checked yet".to_owned(),
-                false => format!("on addresses {}", MissingWord::NotMeasured.label()),
-            },
-            |(n, cdn)| {
-                format!(
-                    "on {} {} and {} CDN {}",
+/// How many relays the scope has, and how many of them are up.
+fn answer(doc: &RelaysDoc, asked: &Asked, health: Option<&RelayCountsDoc>) -> Html {
+    let n = match asked.is_known() {
+        true => doc.counts.known,
+        false => doc.counts.collected,
+    };
+    // where nothing is collected, the known relays are all that this installation has
+    let by_census =
+        !asked.runs(CollectionRole::Collect) && asked.runs(CollectionRole::Census) && n > 0;
+    let words = format!(
+        "{} {}{}",
+        if n == 1 { "relay is" } else { "relays are" },
+        asked.scope(),
+        if by_census {
+            ", checked by the census"
+        } else {
+            ""
+        }
+    );
+    let also = match health.map(cells::by_health) {
+        None | Some([0, 0, 0]) => Vec::new(),
+        Some([0, 0, unknown]) => vec![(fmt::number(unknown), cells::NOT_JUDGED.to_owned())],
+        Some([up, down, unknown]) => vec![
+            (fmt::number(up), "up".to_owned()),
+            (
+                fmt::number(down),
+                format!("down{}", cells::and_not_judged(unknown)),
+            ),
+        ],
+    };
+    Answer {
+        value: fmt::number(n),
+        words: Html::text(&words),
+        change: None,
+        also,
+    }
+    .into()
+}
+
+/// The two views, each under the name of its table.
+fn views(asked: &Asked) -> Html {
+    let view = |view: View| Choice {
+        text: asked.name(view).to_owned(),
+        // each view has an order of its own
+        href: (asked.address).to(PATH, &["cursor", "sort"], &[("view", view.word())]),
+        is_here: view == asked.view,
+    };
+    let views = vec![view(View::Directory), view(View::Collection)];
+    Html::of(&Choices {
+        groups: vec![("View", views)],
+    })
+}
+
+/// What the registry has beside the relays of the list, for the closed part "The numbers".
+#[derive(Template)]
+#[template(path = "relays-registry.html")]
+struct Registry {
+    collected: String,
+    known: String,
+    aliases: String,
+    /// The list of the aliases, where there are some.
+    aliases_at: Option<String>,
+    candidates: String,
+    paused: String,
+    refusing: String,
+}
+
+impl Registry {
+    fn new(doc: &RelaysDoc, asked: &Asked) -> Registry {
+        let c = &doc.counts;
+        let on = |relays: u64, addresses: Option<u64>, cdn: Option<u64>| {
+            let relays = fmt::counted(relays, "relay");
+            match addresses.zip(cdn) {
+                Some((n, cdn)) => format!(
+                    "{relays} on {} {} and {} CDN {}",
                     fmt::count(n),
                     if n == 1 { "address" } else { "addresses" },
                     fmt::count(cdn),
                     if cdn == 1 { "address" } else { "addresses" }
-                )
-            },
-        )
-    };
-    let collected = on(c.addresses.collected, c.addresses.collected_cdn);
-    let known = on(c.addresses.known, c.addresses.known_cdn);
-    let answer = if asked.runs(CollectionRole::Collect) {
-        Answer {
-            value: fmt::number(c.collected),
-            words: fmt::said(&format!("collected, {collected}")),
-            change: None,
-            also: vec![(fmt::number(c.known), format!("known, {known}"))],
-        }
-    } else {
-        let checked = if asked.runs(CollectionRole::Census) {
-            ", checked by the census"
-        } else {
-            ""
+                ),
+                None if asked.runs(CollectionRole::Census) => {
+                    format!("{relays}, on addresses that are not checked yet")
+                }
+                None => format!(
+                    "{relays}, on addresses {}",
+                    MissingWord::NotMeasured.label()
+                ),
+            }
         };
-        Answer {
-            value: fmt::number(c.known),
-            words: fmt::said(&format!("known, {known}{checked}")),
-            ..Answer::default()
+        let aliases = Address(vec![
+            ("view".to_owned(), "collection".to_owned()),
+            ("scope".to_owned(), "known".to_owned()),
+            ("state".to_owned(), "alias".to_owned()),
+        ]);
+        Registry {
+            collected: on(
+                c.collected,
+                c.addresses.collected,
+                c.addresses.collected_cdn,
+            ),
+            known: on(c.known, c.addresses.known, c.addresses.known_cdn),
+            aliases: fmt::count(c.aliases),
+            aliases_at: (c.aliases > 0).then(|| aliases.to(PATH, &[], &[])),
+            candidates: fmt::count(c.candidates),
+            paused: fmt::counted(c.paused, "relay"),
+            refusing: fmt::counted(c.refusing, "relay"),
         }
-    };
-    answer.into()
-}
-
-fn totals(doc: &RelaysDoc) -> Vec<(Html, Option<String>)> {
-    let c = &doc.counts;
-    let aliases = Address(vec![
-        ("view".to_owned(), "collection".to_owned()),
-        ("scope".to_owned(), "known".to_owned()),
-        ("state".to_owned(), "alias".to_owned()),
-    ]);
-    let aliases = (c.aliases > 0).then(|| aliases.to(PATH, &[], &[]));
-    let total = |n: u64, one: &str, many: &str| {
-        fmt::said(&format!(
-            "{} {}",
-            fmt::count(n),
-            if n == 1 { one } else { many }
-        ))
-    };
-    let waits = "waiting (rate limit)";
-    let refuse = "refuse this installation";
-    vec![
-        (total(c.candidates, "candidate", "candidates"), None),
-        (total(c.aliases, "alias", "aliases"), aliases),
-        (total(c.paused, waits, waits), None),
-        (total(c.refusing, "refuses this installation", refuse), None),
-    ]
+    }
 }
 
 /// What this installation does not do, with the way to change it.
@@ -893,9 +974,9 @@ fn presets(asked: &Asked) -> Vec<(&'static str, String)> {
         .collect()
 }
 
-/// The view, the scope and the filters of the request, for a phone, where the filters stand after the list.
+/// The scope and the filters of the request, for a phone, where the filters stand after the list.
 fn in_force(asked: &Asked) -> String {
-    let mut words = vec![asked.view.word().to_owned(), asked.scope().to_owned()];
+    let mut words = vec![asked.scope().to_owned()];
     for name in [
         "network", "health", "socket", "state", "requires", "writes", "software", "nip", "country",
         "q",
@@ -915,18 +996,23 @@ fn in_force(asked: &Asked) -> String {
 
 fn filters(asked: &Asked, doc: &RelaysDoc) -> Html {
     let mut f = Filters::new(&asked.address, PATH, &["cursor"]).two();
-    // each view has an order of its own
-    let views = [
-        ("directory", "Directory", None),
-        ("collection", "Collection", None),
-    ];
-    f.choice_without("view", &["sort"], asked.view.word(), &views);
     let c = &doc.counts;
     let scopes = [
         ("collected", "collected", Some(c.collected)),
         ("known", "known", Some(c.known)),
     ];
     f.choice("scope", asked.scope(), &scopes);
+    if asked.runs(CollectionRole::Collect) {
+        f.note(match asked.runs(CollectionRole::Census) {
+            true => {
+                "Collected: this installation reads its events. Known: these, and those that it only checks."
+            }
+            false => {
+                "Collected: this installation reads its events. Known: these, and those that it has only the \
+                 address of."
+            }
+        });
+    }
     if let Some(url) = &asked.filter.url {
         f.only("relay", &url.shown(), url.as_str());
     }

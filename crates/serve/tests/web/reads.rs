@@ -42,8 +42,9 @@ async fn no_chart_reads_raw_events() {
         ("/", 17),
         ("/coverage", 15),
         ("/map", 6),
-        ("/relays?view=collection", 12),
-        ("/relays?view=directory", 12),
+        // one of them is the health of all the relays, which the home has too
+        ("/relays?view=collection", 13),
+        ("/relays?view=directory", 13),
         ("/relays/wss/r1.example", 34),
         ("/relays/wss/r1.example?view=checks", 20),
         ("/relays/wss/r1.example?view=collection", 69),
