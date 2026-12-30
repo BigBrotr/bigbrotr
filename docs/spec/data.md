@@ -2684,7 +2684,7 @@ A run on a database that has another `views.sql`, after the files of both engine
 4. It drops the views that the open row names and the file does not. A view that a person made is in no row, so it stays.
 5. It writes the closed row.
 
-On a new database step 2 and step 4 have nothing to do. The hash is of the bytes, so also another comment in `views.sql` runs it again: a run takes {TIME}, and one rule fewer can be wrong. A role compares the hash at its start, as it does the ledger: with another one, older or newer, it waits for `migrate`; `status` says `SchemaBehind` and `doctor` has the finding `schema.views`, both with the fix `bigbrotr migrate`. No backup is asked for before such a run, and a manifest names the files of the tables only, so a backup of a build with another `views.sql` is restored.
+On a new database step 2 and step 4 have nothing to do. The hash is of the bytes, so also another comment in `views.sql` runs it again: a run takes about 1 s, and one rule fewer can be wrong. A role compares the hash at its start, as it does the ledger: with another one, older or newer, it waits for `migrate`; `status` says `SchemaBehind` and `doctor` has the finding `schema.views`, both with the fix `bigbrotr migrate`. No backup is asked for before such a run, and a manifest names the files of the tables only, so a backup of a build with another `views.sql` is restored.
 
 Tests: `views_file::another_file_keeps_every_row` (every row stays, a view and a right go, the view of a person stays, and the build before goes back the same way), `views_file::a_stop_in_the_middle_says_migrate`, `views_file::a_role_holds_the_views_off`, `status::views_of_another_build_say_migrate`, and `migrate::stopped_file_finishes`, which stops this file too.
 

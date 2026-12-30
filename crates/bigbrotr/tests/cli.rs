@@ -122,7 +122,7 @@ fn urls(db: &TempDb) -> (String, String) {
     )
 }
 
-/// The migrations of this checkout, read from the folders: (engine, version, name).
+/// The numbered files of this checkout, read from the folders: (engine, version, name).
 fn files() -> Vec<(String, u64, String)> {
     let mut out = Vec::new();
     for engine in ["clickhouse", "postgres"] {
@@ -130,7 +130,7 @@ fn files() -> Vec<(String, u64, String)> {
         let mut names: Vec<String> = std::fs::read_dir(dir)
             .unwrap()
             .map(|e| e.unwrap().file_name().into_string().unwrap())
-            .filter(|n| n.ends_with(".sql"))
+            .filter(|n| n.ends_with(".sql") && n != "views.sql")
             .collect();
         names.sort();
         for n in names {
@@ -253,6 +253,7 @@ async fn migrate_dry_run_applies_nothing() {
             format!(
                 "schema  clickhouse 0000 → 0001 · postgres 0001\n\
                  \x20 ch 0001_record  online  < 1 s\n\
+                 \x20 ch views        online  no row changes\n\
                  {config}\
                  backup  pre-{} not checked: no backup target is set\n\
                  at start: online migrations\n",

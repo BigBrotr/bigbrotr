@@ -200,7 +200,7 @@ pub struct SchemaState {
     /// The last migration that this binary knows.
     pub expected: u32,
     // docs/spec/data.md#migrations.
-    /// Every ledger row names a file of this binary with its SHA-256. A ledger that differs is exit 2 before any
+    /// Every ledger row names a file of this binary with its fingerprint. A ledger that differs is exit 2 before any
     /// document, as in every command.
     pub hashes_match: bool,
 }

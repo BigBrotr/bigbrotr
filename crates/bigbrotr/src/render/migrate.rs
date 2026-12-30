@@ -475,6 +475,7 @@ pub(super) mod tests {
         assert_eq!(
             terminal,
             "✓ clickhouse 0014_tags_codec applied\n\
+             ✓ clickhouse views applied\n\
              backup  pre-0.5.0 of 2027-05-18T0911Z\\u{202e}\\u{001b}[2J ✓\n\
              rewrite 0014_tags_codec waiting\n\
              \x20 bigbrotr migrate --confirm=0014_tags_codec\n\
@@ -487,6 +488,7 @@ pub(super) mod tests {
         assert_eq!(
             migrate(&run, &PIPE),
             "ok clickhouse 0014_tags_codec applied\n\
+             ok clickhouse views applied\n\
              backup  pre-0.5.0 of 2027-05-18T0911Z\\u{202e}\\u{001b}[2J ok\n\
              rewrite 0014_tags_codec waiting\n\
              \x20 bigbrotr migrate --confirm=0014_tags_codec\n\
@@ -496,10 +498,10 @@ pub(super) mod tests {
              rewrite 0014_tags_codec failed\n\
              ok applied · schema clickhouse 0014 · postgres 0009\n"
         );
-        // `-q` leaves out the lines of the migrations applied.
+        // `-q` leaves out the lines of what was applied.
         assert_eq!(
             migrate(&run, &quiet(TERMINAL)),
-            terminal.split_once('\n').unwrap().1
+            terminal.split_once("views applied\n").unwrap().1
         );
 
         for (result, line) in [

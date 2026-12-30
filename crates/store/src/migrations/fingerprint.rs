@@ -73,7 +73,7 @@ pub(super) fn quoted(sql: &[u8]) -> Option<usize> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::migrations::{CLICKHOUSE, VIEWS, statements};
+    use crate::migrations::{CLICKHOUSE, Target, VIEWS, statements};
     use crate::testkit::TempDb;
 
     fn line(sql: &str) -> String {
@@ -157,11 +157,13 @@ mod tests {
             let form: Result<String, _> = form.fetch_one().await;
             line(&form.unwrap_or_else(|e| panic!("{e}: {sql}")))
         };
+        let target = Target::of(db.store().clickhouse()).await.unwrap();
         let all = [CLICKHOUSE[0].sql, VIEWS].map(statements).concat();
         assert!(all.len() > 250, "{}", all.len());
         for statement in all {
+            let statement = &target.statement(statement);
             let left = without_the_rest(statement);
-            assert!(!left.contains('\n') && !left.contains("COMMENT"), "{left}");
+            assert_eq!(line(&left), line(statement));
             assert_eq!(form(statement).await, form(&left).await);
         }
     }
