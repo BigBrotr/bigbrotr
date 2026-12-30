@@ -791,7 +791,7 @@ async fn a_crowded_second_costs_the_others_nothing() {
 /// how many. `n` reads must have run.
 async fn list_reads(db: &TempDb, n: usize) -> Vec<(bool, u64)> {
     db.query_log(
-        "SELECT query LIKE '%PREWHERE created_at >= %', read_rows FROM system.query_log WHERE current_database = ? \
+        "SELECT query LIKE '%created_at >= %', read_rows FROM system.query_log WHERE current_database = ? \
          AND type = 'QueryFinish' AND query_kind = 'Select' \
          AND startsWith(query, 'SELECT created_at, id, any(kind) AS kind FROM sightings') \
          ORDER BY event_time_microseconds",
