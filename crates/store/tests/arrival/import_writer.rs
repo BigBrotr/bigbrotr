@@ -1477,6 +1477,64 @@ async fn a_cut_block_waits_for_a_prune() {
     assert_eq!(open_rows(&db).await, []);
 }
 
+/// `prune --kinds 1,6,7,1111 --to lean`.
+fn to_lean() -> Action {
+    let list = KindList::parse("1,6,7,1111").unwrap();
+    Action::Kinds {
+        stores: vec![Level::Lean; list.kinds().len()],
+        list,
+        to: Some(Poorer::Lean),
+        before: None,
+    }
+}
+
+// Property (race): a `prune --to` takes no pause, and the insert of a release that began before its delete lands the
+// richer rows after it. The prune says at its bound that the insert runs, and its row stays; once the insert has ended the
+// same prune goes on, and no event is richer than the target. Source of truth: `events` by SQL, and the insert that this
+// test holds.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn no_richer_row_comes_back_with_a_cut_block() {
+    let db = Arc::new(TempDb::without_fsync().await);
+    cut_after_its_bodies(&db, &synthetic(4)).await;
+    let hold = hold_landing(&db, "events", "kind").await;
+    let release = held_release(&db).await;
+    // The insert that waits keeps the constraint that it began with; those of the prune have none.
+    let free = "ALTER TABLE events DROP CONSTRAINT held";
+    db.clickhouse().query(free).execute().await.unwrap();
+    let hooks = Hooks::bounded(Duration::ZERO);
+    let beside = prune::apply_with(db.store(), to_lean(), hooks).await;
+    drop(hold);
+    release.await.unwrap();
+    assert_eq!(
+        beside.map(|doc| doc.rows).unwrap_err().to_string(),
+        "the inserts of an import or of collect, which can bring the richer rows back, did not end in 0 s: 1 still \
+         run in ClickHouse; the prune removed nothing more"
+    );
+    let again = prune::apply_with(db.store(), to_lean(), Hooks::default());
+    assert_eq!(again.await.unwrap().finished, [1]);
+    let richer = "SELECT count() FROM events WHERE level = 'full'";
+    assert_eq!(ch_count(&db, richer).await, 0);
+    assert_eq!(ch_count(&db, "SELECT count() FROM events FINAL").await, 4);
+}
+
+// Property (race): a merge between the two steps of a `prune --to` keeps the richer row and not its poorer copy. The run
+// writes the copy again, so no event is richer than the target after it. Source of truth: `events` by SQL.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_merge_between_the_steps_keeps_no_richer_row() {
+    let db = Arc::new(TempDb::without_fsync().await);
+    cut_after_its_bodies(&db, &synthetic(4)).await;
+    let merge = async {
+        let sql = "OPTIMIZE TABLE events FINAL";
+        db.clickhouse().query(sql).execute().await.unwrap();
+    };
+    let hooks = Hooks::awaiting(2, merge);
+    prune::apply_with(db.store(), to_lean(), hooks)
+        .await
+        .unwrap();
+    let richer = "SELECT count() FROM events WHERE level = 'full'";
+    assert_eq!(ch_count(&db, richer).await, 0);
+}
+
 // Property: a power cut in the middle of the call of a block takes its bodies and not its sightings, as the kernel writes
 // the files in its own order. Until the import goes on, and after `maintain` has freed its number, no id of the block is
 // known, so a copy of a relay is stored. Source of truth: the known read, the one that collect itself asks.

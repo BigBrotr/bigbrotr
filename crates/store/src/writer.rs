@@ -42,7 +42,7 @@ pub use census::{
     HostCopy, IpInfoRow, Refused, RelayCopy, Round, RoundRow, StateLogRow, Tcp, Verify,
 };
 use census::{CheckRecord, HostRecord};
-pub(crate) use chain_id::{ChainIds, Form, ImportIds};
+pub(crate) use chain_id::{ChainIds, Form, ImportIds, bodies_end};
 pub use cold::{Cold, ColdBytes, Hot};
 pub use import::{Block, BlockAck, Checkpoint, ImportSighting, ImportWriter, Turn};
 pub(crate) use lane::Bodies;

@@ -4,14 +4,17 @@
 //! that builds them, stops the inserts that carry one, and counts those that run. The token is the PostgreSQL row
 //! `chain_token`, which no ClickHouse user can read, so no other user can hold an id and stop a writer.
 
+use std::collections::BTreeSet;
 use std::num::NonZeroU16;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::time::Duration;
 
 use super::Lane;
 use crate::client::Client;
+use crate::pg::Again;
 use crate::pg::rows::open_epoch::BodyWriter;
-use crate::{Error, ch_error, pg_error};
+use crate::{Error, Store, ch_error, pg_error};
 
 /// The writer whose inserts carry the ids, and so the first word of each id.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -69,6 +72,10 @@ const STOP_WAIT_MS: u64 = 60_000;
 /// The pause between two reads of `unlisted`: the server drops an answered query from its list within milliseconds
 /// (listed 9 ms after its start under load, #1518).
 const UNLISTED_POLL: std::time::Duration = std::time::Duration::from_millis(2);
+/// The least wait for an insert to end: the server lists one for a moment after its answer.
+const LISTED: Duration = Duration::from_secs(1);
+/// The time between two reads of `bodies_end`.
+const BODIES_POLL: Duration = Duration::from_millis(100);
 
 /// The ClickHouse error name of code 216: a query with this id runs, of this user or of another one.
 const HELD: &str = "(QUERY_WITH_SAME_ID_IS_ALREADY_RUNNING)";
@@ -113,6 +120,23 @@ impl Installation {
         .map_err(ch_error("read the inserts that run"))
     }
 
+    /// The ids of the inserts that run now and can write a body: those of every import run, and those into `events` of
+    /// collect.
+    async fn of_bodies(&self, ch: &Client) -> Result<BTreeSet<String>, Error> {
+        let ids: Vec<String> = ch
+            .query(
+                "SELECT query_id FROM system.processes \
+                 WHERE (startsWith(query_id, ?) OR startsWith(query_id, ?)) AND endsWith(query_id, ?)",
+            )
+            .bind(format!("import:{}:", self.database))
+            .bind(format!("chain:{}:events:", self.database))
+            .bind(self.end())
+            .fetch_all()
+            .await
+            .map_err(ch_error("read the inserts of bodies that run"))?;
+        Ok(ids.into_iter().collect())
+    }
+
     /// The error `e` of a request with an id, at the step `at`, with the token replaced in the text of the engine: no
     /// error carries it into a log.
     fn error(&self, at: &str, e: clickhouse::error::Error) -> Error {
@@ -125,6 +149,23 @@ impl Installation {
             e => ch_error(at)(e),
         }
     }
+}
+
+/// Waits until every insert that runs now and can write a body has ended, at most `bound` or `LISTED`; returns how many
+/// still run.
+pub(crate) async fn bodies_end(store: &Store, bound: Duration) -> Result<usize, Error> {
+    let ch = store.clickhouse();
+    let installation = store
+        .postgres_run(Again::Always, |pg| Installation::read(ch, pg))
+        .await?;
+    let called = tokio::time::Instant::now();
+    let mut left = installation.of_bodies(ch).await?;
+    while !left.is_empty() && called.elapsed() < bound.max(LISTED) {
+        tokio::time::sleep(BODIES_POLL).await;
+        let run = installation.of_bodies(ch).await?;
+        left.retain(|id| run.contains(id));
+    }
+    Ok(left.len())
 }
 
 /// The ids of the inserts of one import run. No `Debug`: the token enters no log (docs/spec/security.md#logs).

@@ -2266,7 +2266,7 @@ async fn remove(
         if step == 1 && !run.form.has_keys() {
             continue;
         }
-        run.rows += work(store, lock, run, step).await?;
+        run.rows += work(store, lock, run, step, hooks.bound).await?;
         run.step = step;
         run.log(store, lock, "running").await?;
         if hooks.halted(|&s| run.step >= s).await {
@@ -2276,8 +2276,14 @@ async fn remove(
     end(store, lock, run).await.map(Some)
 }
 
-/// Step `step` of `run`: the rows it removed.
-async fn work(store: &Store, lock: &Lock, run: &mut Run, step: u8) -> Result<u64, Stop> {
+/// Step `step` of `run`: the rows it removed. `bound` in place of `STOP_WAIT`.
+async fn work(
+    store: &Store,
+    lock: &Lock,
+    run: &mut Run,
+    step: u8,
+    bound: Option<Duration>,
+) -> Result<u64, Stop> {
     Ok(match (&run.form, step) {
         (Form::Months(_) | Form::Keep(_), 1) => {
             present::write(store, lock, run.id, &run.form).await?;
@@ -2332,7 +2338,9 @@ async fn work(store: &Store, lock: &Lock, run: &mut Run, step: u8) -> Result<u64
         (Form::Provenance(_) | Form::Marked(_), _) => 0,
         (Form::Keys(_), _) => keys::events(store, lock, run.id).await?,
         (Form::Import(_), _) => import::events(store, lock, run.id).await?,
-        (Form::Level(rewrite), _) => level::delete(store, lock, *rewrite).await?,
+        (Form::Level(rewrite), _) => {
+            level::delete(store, lock, *rewrite, bound.unwrap_or(STOP_WAIT)).await?
+        }
     })
 }
 
