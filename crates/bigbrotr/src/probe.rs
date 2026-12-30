@@ -80,8 +80,8 @@ pub(crate) const AGAIN: Duration = Duration::from_secs(7 * 86_400);
 const BEFORE_S: u64 = 3_600;
 /// The ids of `Popular` (start value): five samples, so that a relay cannot know the ones that it is asked.
 const POPULAR: usize = 100;
-/// The time that the first read of them holds (start value).
-const POPULAR_FIRST: Duration = Duration::from_secs(60);
+/// The time that the first read of them that found some holds, and each one before it (start value).
+const POPULAR_FIRST: Duration = Duration::from_secs(5);
 /// The longest one (start value).
 const POPULAR_KEPT: Duration = Duration::from_secs(3_600);
 
@@ -653,8 +653,9 @@ struct PopularRead {
 }
 
 impl Popular {
-    /// At most `SAMPLE` of the ids for one relay, drawn by `seed`. The first read holds for `POPULAR_FIRST` and each later one
-    /// for twice as long, up to `POPULAR_KEPT`: a young record has an id from few relays, and from many minutes later.
+    /// At most `SAMPLE` of the ids for one relay, drawn by `seed`. The first read with ids holds for `POPULAR_FIRST` and each
+    /// later one for twice as long, up to `POPULAR_KEPT`: a young record has an id from few relays, and from many minutes
+    /// later. A relay that is asked none keeps its class for `AGAIN`, so an empty read holds for `POPULAR_FIRST` alone.
     async fn sample(
         &self,
         store: &Store,
@@ -665,7 +666,8 @@ impl Popular {
         // A clock that was set back makes it old too.
         let holds = |r: &&PopularRead| r.until > now && r.until <= now + POPULAR_KEPT;
         if read.as_ref().filter(holds).is_none() {
-            let kept = read.as_ref().map_or(POPULAR_FIRST, |r| r.kept * 2);
+            let found = read.as_ref().filter(|r| !r.ids.is_empty());
+            let kept = found.map_or(POPULAR_FIRST, |r| r.kept * 2);
             let kept = kept.min(POPULAR_KEPT);
             let window = samples::probe_window(unix_s(now).saturating_sub(BEFORE_S));
             let held = store.most_held(window, (POPULAR, u64::MAX), seed).await?;
@@ -2028,10 +2030,10 @@ pub(crate) mod tests {
     }
 
     // Property: the relays that gave nothing here are asked 20 of the 100 most replicated ids of the last day, others for each
-    // relay, from one read. A read holds for 1 min, the next for 2, then 4, up to an hour, so a record that fills is not asked
+    // relay, from one read. A read holds for 5 s, the next for 10, then 20, up to an hour, so a record that fills is not asked
     // for its first ids alone; one from a later time than now, by a clock that was set back, is made again. Boundary: the
-    // empty record of a first start, the second at which a read is over. Source of truth: docs/spec/collect.md#class
-    // (step 4), and the copies written here.
+    // empty record of a first start, whose reads hold for 5 s however many they are, and the second at which a read is over.
+    // Source of truth: docs/spec/collect.md#class (step 4), and the copies written here.
     #[tokio::test]
     async fn new_relays_share_one_read() {
         let db = TempDb::new().await;
@@ -2049,7 +2051,9 @@ pub(crate) mod tests {
                 .await
                 .unwrap()
         };
-        assert_eq!(ask(0, 1).await, []);
+        for s in [0, 5, 10] {
+            assert_eq!(ask(s, 1).await, []);
+        }
 
         // 100 ids of two relays, and 50 of one
         let first = unix_s(start) - 7_200;
@@ -2062,11 +2066,11 @@ pub(crate) mod tests {
         let copies: Vec<(&Event, RelayId)> =
             events.iter().map(|e| (e, of[0])).chain(twice).collect();
         sightings_by_writer(&db, &copies).await;
-        assert_eq!(ask(59, 1).await, [], "the first read holds");
+        assert_eq!(ask(14, 1).await, [], "an empty read holds");
         let most: BTreeSet<EventId> = events[..POPULAR].iter().map(|e| e.id).collect();
         let mut samples = BTreeSet::new();
         for seed in 1..=5 {
-            let ids: BTreeSet<EventId> = ask(60, seed).await.into_iter().collect();
+            let ids: BTreeSet<EventId> = ask(15, seed).await.into_iter().collect();
             assert!(ids.len() == 20 && ids.is_subset(&most), "{ids:?}");
             samples.insert(ids);
         }
@@ -2077,19 +2081,25 @@ pub(crate) mod tests {
                        AND query LIKE '%groupArraySorted(100)%' AND query NOT LIKE '%query_log%'";
             db.query_log::<String>(sql, n).await.len()
         };
-        assert_eq!(reads(2).await, 2);
-        // The second read holds for 2 min, the third for 4; then an hour is the most.
-        let mut n = 2;
+        assert_eq!(reads(4).await, 4);
+        // The first read with ids holds for 5 s, the next for 10; then an hour is the most.
+        let mut n = 4;
         for (s, is_read) in [
-            (179, false),
-            (180, true),
-            (419, false),
-            (420, true),
-            (420 + 480, true),
-            (900 + 960, true),
-            (1_860 + 1_920, true),
-            (3_780 + 3_599, false),
-            (3_780 + 3_600, true),
+            (19, false),
+            (20, true),
+            (29, false),
+            (30, true),
+            (50, true),
+            (90, true),
+            (170, true),
+            (330, true),
+            (650, true),
+            (1_290, true),
+            (2_570, true),
+            (2_570 + 2_559, false),
+            (2_570 + 2_560, true),
+            (5_130 + 3_599, false),
+            (5_130 + 3_600, true),
             (0, true),
         ] {
             ask(s, 1).await;
