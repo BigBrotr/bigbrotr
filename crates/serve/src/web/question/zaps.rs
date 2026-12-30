@@ -461,7 +461,7 @@ impl Amounts {
             most_days: MOST_DAYS,
             lines,
             is_one_whole: false,
-            is_compared: false,
+            against: None,
             heads: vec!["receipts that count".to_owned(), "median, sats".to_owned()],
         }
     }

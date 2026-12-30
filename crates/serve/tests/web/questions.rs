@@ -142,6 +142,8 @@ pub(crate) fn rows(page: &[Tag], id: &str) -> Vec<Vec<String>> {
                 rows.push(Vec::new());
                 is_cell = false;
             }
+            // a drawing repeats a number of its row
+            "td" if tag.is("barc") => is_cell = false,
             "td" => {
                 rows.last_mut().unwrap().push(tag.text.clone());
                 is_cell = true;

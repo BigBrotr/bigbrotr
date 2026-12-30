@@ -10,7 +10,7 @@ use bigbrotr_query::ReadError;
 use bigbrotr_query::stats::{self, Range, SummaryAsk, insert_day};
 
 use super::index::{number, with_unit};
-use super::over_time::{Earlier, NEWEST};
+use super::over_time::{Before, Earlier, NEWEST};
 use super::own::Own;
 use super::{Asks, Block, Body, Counted, Question, Words};
 use crate::http::api::stats::range;
@@ -195,10 +195,12 @@ impl Asks for Summary {
             .as_ref()
             .and_then(|(first, _)| fmt::first_of(first))
             .filter(|first| doc.items.iter().filter_map(month_of).any(|of| of == *first));
-        let earlier = earlier.map(|first| Earlier {
-            most: format!("{NEWEST} months"),
-            first: None,
-            until: super::own::month_of(first - 1),
+        let earlier = earlier.map(|first| {
+            Before::Earlier(Earlier {
+                most: format!("{NEWEST} months"),
+                first: None,
+                until: super::own::month_of(first - 1),
+            })
         });
         let is_empty = doc.items.is_empty();
         // one word for the page only where each of its numbers has it, and it is of no month that will come
@@ -227,7 +229,7 @@ impl Asks for Summary {
                 body: Body::Html(table),
                 is_wide: true,
             }],
-            earlier,
+            before: earlier,
             sources: vec![
                 Source::new(&["bb.headline_log"], counted.as_of_ms())
                     .of_list(context.json(document)),

@@ -15,6 +15,8 @@ use crate::web::person::Person;
 pub(super) enum Head {
     Words(&'static str),
     Number(&'static str),
+    /// Over a drawing of the numbers of its row, which a key over the table explains.
+    Drawing,
 }
 
 pub(super) struct Cell {
@@ -69,7 +71,7 @@ impl Cell {
 
 #[derive(Template)]
 #[template(
-    source = r#"<div class="scroll-x" tabindex="0" role="region" aria-label="{{ what }}"><table class="tbl dense"><thead><tr>{% for head in heads %}{% match head %}{% when Head::Words(words) %}<th>{{ words }}</th>{% when Head::Number(words) %}<th class="num">{{ words }}</th>{% endmatch %}{% endfor %}</tr></thead><tbody>{% for row in rows %}<tr>{% for cell in row %}<td{% if self.is_number(loop.index0) %} class="num"{% else %} class="w wrap"{% endif %}>{% if let Some(href) = cell.href %}<a href="{{ href }}">{{ cell.of }}</a>{% else %}{{ cell.of }}{% endif %}</td>{% endfor %}</tr>{% endfor %}</tbody></table></div>"#,
+    source = r#"<div class="scroll-x" tabindex="0" role="region" aria-label="{{ what }}"><table class="tbl dense"><thead><tr>{% for head in heads %}{% match head %}{% when Head::Words(words) %}<th>{{ words }}</th>{% when Head::Number(words) %}<th class="num">{{ words }}</th>{% when Head::Drawing %}<th class="barc"></th>{% endmatch %}{% endfor %}</tr></thead><tbody>{% for row in rows %}<tr>{% for cell in row %}<td class="{{ self.class(loop.index0) }}">{% if let Some(href) = cell.href %}<a href="{{ href }}">{{ cell.of }}</a>{% else %}{{ cell.of }}{% endif %}</td>{% endfor %}</tr>{% endfor %}</tbody></table></div>"#,
     ext = "html"
 )]
 pub(super) struct Table<'a> {
@@ -80,8 +82,12 @@ pub(super) struct Table<'a> {
 }
 
 impl Table<'_> {
-    fn is_number(&self, column: &usize) -> bool {
-        matches!(self.heads.get(*column), Some(Head::Number(_)))
+    fn class(&self, column: &usize) -> &'static str {
+        match self.heads.get(*column) {
+            Some(Head::Number(_)) => "num",
+            Some(Head::Drawing) => "barc",
+            Some(Head::Words(_)) | None => "w wrap",
+        }
     }
 }
 

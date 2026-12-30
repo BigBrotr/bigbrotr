@@ -111,12 +111,52 @@ impl Said<'_> {
 
 /// The heads of the two columns of a request with `compare`.
 pub(super) fn heads(compare: Option<Compare>) -> Vec<String> {
-    let of = match compare {
-        None => return Vec::new(),
-        Some(Compare::Previous) => "the period before",
-        Some(Compare::Year) => "a year before",
+    let of = compare.map(then_name);
+    of.map_or_else(Vec::new, |of| vec![of.to_owned(), "change".to_owned()])
+}
+
+/// The name of the other period of a request with `compare`.
+pub(super) fn then_name(compare: Compare) -> &'static str {
+    match compare {
+        Compare::Previous => "the period before",
+        Compare::Year => "a year before",
+    }
+}
+
+/// The number of the other period, for the chart.
+pub(super) fn then_drawn<C>(of: Option<&Against<C>>, value: impl Fn(&C) -> f64) -> Option<f64> {
+    of?.compared.as_ref().map(value)
+}
+
+/// The same for a share, where a change would read as points.
+pub(super) fn heads_of_share(compare: Option<Compare>) -> Vec<String> {
+    let mut heads = heads(compare);
+    if let Some(change) = heads.last_mut() {
+        "relative change".clone_into(change);
+    }
+    heads
+}
+
+/// The share of the other month under the answer: "October: 21.4 %". `of`: its month and its share.
+pub(super) fn share_then<C>(
+    against: Option<&Against<C>>,
+    compare: Option<Compare>,
+    of: impl Fn(&C) -> (String, f64),
+) -> Option<Html> {
+    let against = against?;
+    let (month, share) = against.compared.as_ref().map(of)?;
+    let month = then_said(&format!("{month}-01"), compare);
+    let why = if against.coverage_changed {
+        ", read from other relays"
+    } else {
+        ""
     };
-    vec![of.to_owned(), "change".to_owned()]
+    Some(fmt::said(&format!("{month}: {}{why}", percent(share))))
+}
+
+/// `21.4 %`, as the numbers of a chart print a share; nothing for one that is no number.
+pub(super) fn percent(share: f64) -> String {
+    fmt::percent(share).map_or_else(String::new, |share| format!("{share} %"))
 }
 
 /// Their cells: the number of the other period, and the change on it, which is that of the document.

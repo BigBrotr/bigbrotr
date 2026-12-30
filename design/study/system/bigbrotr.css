@@ -753,7 +753,7 @@ details.fold > :not(summary) { margin: 0 0 var(--s-3) calc(1ch + var(--s-2)); }
 .chart-nums td:first-child, .chart-nums td:is(.t, .w, .wrap, .hatch) { text-align: left; }
 
 /* ---------- the SVG: the plot is the content box; labels live in its padding ---------- */
-.ch { display: block; overflow: visible; font-family: var(--font-mono); font-size: var(--text-xs);
+.ch { display: block; max-width: 100%; overflow: visible; font-family: var(--font-mono); font-size: var(--text-xs);
   font-variant-ligatures: none; font-feature-settings: "liga" 0, "calt" 0; }
 /* The padding is a class, in steps of 4 px (charts.py, up4()): a page holds no style attribute. Left up to 320 px,
    right up to 240 px; charts.py fails on a padding that has no class here. */
@@ -1857,7 +1857,7 @@ dd ul.seeds { margin-top: var(--s-1); list-style: none; padding: 0; }
 }
 /* the ranked list: the position before the name, a bar of the share; the bar leaves in the list form */
 .tbl.ranked .pos { display: inline-block; min-width: 2ch; margin-right: var(--s-2); color: var(--muted); text-align: right; }
-.tbl.ranked td.barc { width: 30%; min-width: 72px; vertical-align: middle; }
+.tbl td.barc { width: 30%; min-width: 72px; vertical-align: middle; }
 .ch-rankbar { display: block; }
 /* the fact sheet: groups of facts; the name of a group is the key, its lines are the value (dl.facts) */
 dl.facts.sheet { --facts-label: 96px; }

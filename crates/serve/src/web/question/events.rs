@@ -8,7 +8,8 @@ use bigbrotr_query::ReadError;
 use bigbrotr_query::stats::{self, EventsAsk, GroupsAsk, Sort, insert_day};
 
 use super::count::{
-    AnswerMonth, Denominator, Said, Then, against, heads, kind_said, of_which, reading, then_said,
+    AnswerMonth, Denominator, Said, Then, against, heads, kind_said, of_which, reading, then_drawn,
+    then_name, then_said,
 };
 use super::over_time::{Line, MOST_DAYS, OverTime, is_long, most_days};
 use super::own::{Own, word};
@@ -343,6 +344,11 @@ impl Events {
             let cells = against(item.against.as_ref(), events);
             Some((Date::parse_day(&item.start)?.days(), cells))
         };
+        let then = |item: &EventsPerPeriod| {
+            let events = |then: &EventsThen| fmt::float(then.numbers.events);
+            let then = then_drawn(item.against.as_ref(), events)?;
+            Some((Date::parse_day(&item.start)?.days(), then))
+        };
         let mut over_time = OverTime {
             periods,
             what: "Events seen",
@@ -351,7 +357,7 @@ impl Events {
             most_days: self.days,
             lines: Vec::new(),
             is_one_whole: false,
-            is_compared: self.ask.compare.is_some(),
+            against: self.ask.compare.map(then_name),
             heads: heads(self.ask.compare),
         };
         if !self.is_side_by_side() {
@@ -363,6 +369,7 @@ impl Events {
                 },
                 values: points.iter().map(Point::drawn).collect(),
                 beside: items().filter_map(cells).collect(),
+                then: items().filter_map(then).collect(),
             }];
             let next = next.map(|next| self.own.to(&[], &[("cursor", next)]));
             return (over_time, next);
@@ -377,6 +384,7 @@ impl Events {
                 kind: Some(*kind),
                 values: points.map(|point| point.drawn()).collect(),
                 beside: own().filter_map(cells).collect(),
+                then: own().filter_map(then).collect(),
             }
         };
         over_time.lines = self.ask.groups.kinds.iter().map(of_kind).collect();

@@ -84,12 +84,9 @@ fn draw(plot: &Plot<'_>, parts: &[Column], all: &Column, n: usize, narrow: bool)
     let whole = std::slice::from_ref(all);
     let known = known(wholes);
     let top = top(whole, n, narrow || !plot.x.marks().is_empty());
-    let scale = Scale::over(
-        known.iter().map(|(_, v)| *v),
-        3.0,
-        top,
-        if narrow { 132.0 } else { 168.0 },
-    );
+    let height = if narrow { 132.0 } else { 168.0 };
+    let largest = known.iter().map(|(_, v)| *v);
+    let scale = Scale::over(plot.unit, largest, 3.0, (top, height));
     let last = last(plot, wholes, n);
     // in a wide box the last column has its parts and its whole beside it, each with its name
     let mut beside: Vec<Vec<Part>> = Vec::new();
@@ -112,6 +109,7 @@ fn draw(plot: &Plot<'_>, parts: &[Column], all: &Column, n: usize, narrow: bool)
     };
     let class = if narrow { "ch-stack n" } else { "ch-stack" };
     let mut drawing = Drawing::new(narrow, class, scale.room().max(44.0), right);
+    drawing.keep_to_columns(n, BAR);
     drawing.scale = scale.words();
     scale.grid(&mut drawing);
 

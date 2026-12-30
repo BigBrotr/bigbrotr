@@ -61,6 +61,19 @@ pub fn ranked(frame: &Frame<'_>, ranking: &Ranking<'_>, rows: &[Rank<'_>]) -> Ch
     ranked_over(frame, ranking, rows, &Under::default())
 }
 
+/// A share as a bar on a ground of 100 %, for the cell of a table that has its number beside it.
+pub fn share_bar(share: f64) -> Html {
+    #[derive(Template)]
+    #[template(
+        source = r#"<svg class="ch ch-rankbar" width="100%" height="8" aria-hidden="true"><rect width="100%" height="8" class="track-r"/><rect width="{{ share }}" height="8" class="bar"/></svg>"#,
+        ext = "html"
+    )]
+    struct Bar {
+        share: Pc,
+    }
+    Html::of(&Bar { share: Pc(share) })
+}
+
 /// The numbers under a list, with the rows that it folds into the others: a name and one count for each head.
 #[derive(Clone, Debug, Default)]
 pub struct Under<'a> {
@@ -93,8 +106,7 @@ pub fn ranked_over(
         counted: Option<&'a str>,
         value: String,
         share: Html,
-        /// Its part of the largest share.
-        bar: Pc,
+        bar: Html,
         compared: Html,
     }
     if rows.is_empty() {
@@ -109,8 +121,6 @@ pub fn ranked_over(
         Whole::Parts(whole) => (whole.max(sum), whole.saturating_sub(sum)),
         Whole::Overlap(whole) => (whole, 0),
     };
-    let values = shown.iter().map(|row| row.value);
-    let most = values.chain([others]).max().unwrap_or(0);
     let row = |value: u64| Row {
         at: None,
         name: "others".to_owned(),
@@ -118,7 +128,7 @@ pub fn ranked_over(
         counted: None,
         value: fmt::count(value),
         share: fmt::share(fmt::ratio(value, whole)),
-        bar: Pc(fmt::ratio(value, most)),
+        bar: share_bar(fmt::ratio(value, whole)),
         compared: Html::default(),
     };
     let named = shown.iter().zip(1..).map(|(rank, at)| Row {

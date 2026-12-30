@@ -13,6 +13,9 @@
 {%- if let Some((earlier, href)) = earlier %}
 <p class="more">The {{ what }} goes back {{ earlier.most }} at most. <a href="{{ href }}">Earlier ones{% if let Some(first) = earlier.first %}, from {{ first }} on{% endif %}</a></p>
 {%- endif %}
+{%- if let Some(words) = nothing_before %}
+<p class="denom">{{ words }}</p>
+{%- endif %}
 {%- if let Some(next) = next %}
 <p class="more">The {{ what }} ends where its page does. <a href="{{ next }}">{% if what == "chart" %}The periods after it{% else %}The rest of it{% endif %}</a></p>
 {%- endif %}

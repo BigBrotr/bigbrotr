@@ -249,6 +249,7 @@ impl NoneLeft {
                 kind: Some(kind),
                 values,
                 beside: own().filter_map(cells).collect(),
+                ..Line::default()
             }
         };
         OverTime {
@@ -259,7 +260,7 @@ impl NoneLeft {
             most_days: MOST_DAYS,
             lines: self.kinds.shown().into_iter().map(line).collect(),
             is_one_whole: false,
-            is_compared: false,
+            against: None,
             heads: ["events", "cause stated", not_audited()]
                 .map(str::to_owned)
                 .into(),

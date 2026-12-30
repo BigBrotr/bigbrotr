@@ -594,7 +594,7 @@ impl Pairs {
                 line("B also on A", &|pair| pair.b_in_a),
             ],
             is_one_whole: true,
-            is_compared: false,
+            against: None,
             heads: Vec::new(),
         };
         let next = doc.page.next.as_deref();

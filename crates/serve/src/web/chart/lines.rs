@@ -62,12 +62,9 @@ pub(super) fn draw(
     const TOP: f64 = 24.0;
     let many = lines.len() > 1;
     let values = lines.iter().flat_map(|(_, values)| values);
-    let scale = Scale::over(
-        values.filter_map(Value::number),
-        if narrow { 2.0 } else { 5.0 },
-        TOP,
-        if narrow { 130.0 } else { 150.0 },
-    );
+    let (steps, height) = if narrow { (2.0, 130.0) } else { (5.0, 150.0) };
+    let values = values.filter_map(Value::number);
+    let scale = Scale::over(plot.unit, values, steps, (TOP, height));
     let points: Vec<Vec<Point>> = lines
         .iter()
         .map(|(_, values)| {
@@ -159,6 +156,16 @@ pub(super) fn draw(
             class: colour(*i, many),
             is_ring: words.is_some(),
         });
+        if many && !narrow && last.k + 1 < n {
+            // from the point to its label
+            let from = centre(last.k, n);
+            drawing.marks.push(Mark::Rect {
+                x: Across::Share(Pc(from), Pc(1.0 - from)),
+                y: Px(y - 0.5),
+                height: Px(1.0),
+                class: "lead-r",
+            });
+        }
         if many || !narrow {
             drawing.write(Text {
                 x: Pc(1.0),
@@ -186,6 +193,12 @@ pub(super) fn draw(
         let said = said.map(|(_, last, ..)| last.v);
         extremes(&mut drawing, &scale, &points, (i, said), n);
     }
+    if many && narrow {
+        // beside the plot there is room for the numbers alone
+        for (i, (name, _)) in lines.iter().enumerate() {
+            name_beside(&mut drawing, &scale, &points, (i, name), n);
+        }
+    }
     plot.x.draw(&mut drawing, n, scale.floor());
     // a rule at the period: the pointer may be far from every line
     let rule = |k: usize| {
@@ -196,6 +209,45 @@ pub(super) fn draw(
     };
     draw_hits(&mut drawing, plot, (lines, n), (TOP, scale.floor()), rule);
     drawing
+}
+
+/// The name of line `i` over or under it, at the point nearest to its middle where it covers no line and no words; with no
+/// such place the key alone has it.
+fn name_beside(
+    drawing: &mut Drawing,
+    scale: &Scale,
+    lines: &[Vec<Point>],
+    (i, name): (usize, &str),
+    n: usize,
+) {
+    let Some(own) = lines.get(i) else { return };
+    let label = vec![("meth", cut(name, 20))];
+    let plot = drawing.plot();
+    let at = |k: usize| centre(k, n) * plot;
+    // a line runs on to the next point
+    let near = width(&label) / 2.0 + plot / index(n);
+    let covers = |x: f64, y: f64| {
+        let points = lines.iter().flatten();
+        let mut points = points.filter(|p| (at(p.k) - x).abs() <= near);
+        points.any(|p| (y - 13.0..y + 5.0).contains(&scale.y(p.v)))
+    };
+    let mut places: Vec<&Point> = own.iter().collect();
+    places.sort_by_key(|p| (2 * p.k).abs_diff(n));
+    for point in places {
+        for y in [scale.y(point.v) - 9.0, scale.y(point.v) + 18.0] {
+            let text = Text {
+                x: Pc(centre(point.k, n)),
+                dx: Px(0.0),
+                y: Px(y),
+                anchor: Anchor::Middle,
+                class: "halo",
+                parts: label.clone(),
+            };
+            if y < scale.floor() - 2.0 && !covers(at(point.k), y) && drawing.write_if_free(text) {
+                return;
+            }
+        }
+    }
 }
 
 /// The colour of a line: ink for one, else the data colours of the design system in their order. The label of the line

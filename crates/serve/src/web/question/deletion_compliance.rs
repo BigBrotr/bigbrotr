@@ -17,6 +17,7 @@ use super::{Asks, Block, Body, Counted, Question};
 use crate::http::api::stats::deletion_compliance_of;
 use crate::http::params::Params;
 use crate::web::blocks::{Answer, Choices, Source};
+use crate::web::chart::{self, Part, Share};
 use crate::web::fmt;
 use crate::web::head::{Context, Visit};
 use crate::web::home::{all, month_said};
@@ -33,8 +34,9 @@ const HOW: [&str; 4] = [
      its numbers move.",
 ];
 
-const WHAT: [Head; 5] = [
+const WHAT: [Head; 6] = [
     Head::Number("Told"),
+    Head::Drawing,
     Head::Number("Still served"),
     Head::Number("Still announced"),
     Head::Number("Removed"),
@@ -169,7 +171,7 @@ impl Asks for Targets {
             question.parts.push(Block {
                 id: "relays",
                 head: format!("Each relay, {}", month_said(month)),
-                body: Body::Html(table.into()),
+                body: Body::Html(with_key(table.into())),
                 is_wide: true,
             });
         }
@@ -202,7 +204,33 @@ fn is_unknown(item: &DeletionCompliance) -> bool {
     item.unknown == item.told
 }
 
-fn what(item: &DeletionCompliance) -> [Cell; 5] {
+/// What a relay did with the events that it was told of, as the parts of a line: the forms of the page of an event.
+const PARTS: [(Share, &str); 4] = [
+    (Share::Yes, "still served"),
+    (Share::Partly, "still announced"),
+    (Share::No, "removed"),
+    (Share::Unknown, "not known"),
+];
+
+fn parts(item: &DeletionCompliance) -> Html {
+    let counts = [
+        item.still_served.unwrap_or_default(),
+        item.still_announced,
+        item.removed,
+        item.unknown,
+    ];
+    let of = |((share, name), count)| Part { share, name, count };
+    let parts = PARTS.into_iter().zip(counts).map(of).collect::<Vec<_>>();
+    chart::meter_bar("What the relay did", &parts)
+}
+
+/// `table` under the key of its lines.
+fn with_key(table: Html) -> Html {
+    let lines = vec![chart::meter_key(&PARTS), table];
+    Html::of(&super::Lines { lines })
+}
+
+fn what(item: &DeletionCompliance) -> [Cell; 6] {
     let known = |n: u64| match is_unknown(item) {
         true => state::unknown(MissingWord::NotAudited.label()),
         false => fmt::number(n),
@@ -212,6 +240,7 @@ fn what(item: &DeletionCompliance) -> [Cell; 5] {
     let served = served.unwrap_or_else(|| state::unknown("not measured"));
     [
         fmt::number(item.told).into(),
+        parts(item).into(),
         served.into(),
         known(item.still_announced).into(),
         known(item.removed).into(),
@@ -245,7 +274,7 @@ pub(super) fn months<'a>(
     };
     let rows: Vec<(String, Vec<Cell>)> = items.map(row).collect();
     let name = "What the relay did, month by month";
-    (!rows.is_empty()).then(|| by_month(name, &heads, rows, csv))
+    (!rows.is_empty()).then(|| with_key(by_month(name, &heads, rows, csv)))
 }
 
 impl Targets {

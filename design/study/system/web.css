@@ -898,7 +898,7 @@ dd ul.seeds { margin-top: var(--s-1); list-style: none; padding: 0; }
 }
 /* the ranked list: the position before the name, a bar of the share; the bar leaves in the list form */
 .tbl.ranked .pos { display: inline-block; min-width: 2ch; margin-right: var(--s-2); color: var(--muted); text-align: right; }
-.tbl.ranked td.barc { width: 30%; min-width: 72px; vertical-align: middle; }
+.tbl td.barc { width: 30%; min-width: 72px; vertical-align: middle; }
 .ch-rankbar { display: block; }
 /* the fact sheet: groups of facts; the name of a group is the key, its lines are the value (dl.facts) */
 dl.facts.sheet { --facts-label: 96px; }

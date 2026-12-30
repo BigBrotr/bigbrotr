@@ -302,11 +302,10 @@ def tiles(items, label="The headline numbers"):
 def ranked(head, rows, rest=None, size=""):
     """A ranked list: the position and the name, the value, the share with a bar, the change or the position before.
     head: (name, value, change) column heads. rows: (name, value, share, change); rest: the same for the last row,
-    "others", which has no position. The bar of the largest share fills its cell."""
-    top = max(r[2] for r in rows)
+    "others", which has no position. The room of a bar is 100 %."""
     def bar(share):
         return (f'<svg class="ch ch-rankbar" width="100%" height="8" aria-hidden="true">'
-                f'<rect x="0" y="0" width="{share / top * 100:.2f}%" height="8" class="bar"/></svg>')
+                f'<rect width="100%" height="8" class="track-r"/><rect width="{share * 100:.2f}%" height="8" class="bar"/></svg>')
     body = [[f'<span class="pos d">{i}</span> {nm}', v, pct(sh), bar(sh), ch or ""] for i, (nm, v, sh, ch) in enumerate(rows, 1)]
     if rest:
         nm, v, sh, ch = rest

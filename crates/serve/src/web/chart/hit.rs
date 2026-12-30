@@ -54,7 +54,8 @@ pub(super) struct Line {
 
 /// Whether each of the `n` periods has a target: a finger can choose it.
 pub(super) fn has_targets(drawing: &Drawing, n: usize) -> bool {
-    let plot_of_phone = drawing.plot() + (PHONE - drawing.smallest).max(0.0);
+    let phone = drawing.widest.map_or(PHONE, |widest| widest.0.min(PHONE));
+    let plot_of_phone = drawing.plot() + (phone - drawing.smallest).max(0.0);
     plot_of_phone >= LEAST * index(n)
 }
 

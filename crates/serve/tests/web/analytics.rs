@@ -287,7 +287,8 @@ async fn analytics_pages_from_documents() {
         .iter()
         .filter(|item| item["month"] == "2026-11")
         .collect();
-    let bands = rows(&spread, "relays");
+    // the chart has a row for each number of relays, with the same times as its numbers
+    let bands = rows(&spread, "nums-spread");
     assert_eq!(bands.len(), 6);
     assert_eq!(
         bands.iter().map(|row| &*row[0]).collect::<Vec<_>>(),
@@ -297,7 +298,7 @@ async fn analytics_pages_from_documents() {
             "5 to 9 relays",
             "10 to 19 relays",
             "20 to 49 relays",
-            "50 relays or more"
+            "50 or more relays"
         ]
     );
     for (row, item) in bands.iter().zip(&last) {

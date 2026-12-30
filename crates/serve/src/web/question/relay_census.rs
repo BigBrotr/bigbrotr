@@ -20,7 +20,7 @@ use super::{Asks, Block, Body, Counted, Question, said};
 use crate::http::api::stats::relay_census_of;
 use crate::http::params::Params;
 use crate::web::blocks::{Answer, Choice, Choices, Source, failed};
-use crate::web::chart::Value;
+use crate::web::chart::{Value, share_bar};
 use crate::web::fmt;
 use crate::web::head::{Context, Visit};
 use crate::web::home::all;
@@ -404,7 +404,7 @@ impl Census {
             most_days: MOST_DAYS,
             lines,
             is_one_whole: true,
-            is_compared: false,
+            against: None,
             heads: heads.iter().map(|head| (*head).to_owned()).collect(),
         }
     }
@@ -484,11 +484,12 @@ impl Census {
 
     /// Each value on the last day, and its relays on the first day of the request.
     fn each_value(&self, context: &Context, read: &Read) -> Option<Block> {
-        const HEADS: [Head; 7] = [
+        const HEADS: [Head; 8] = [
             Head::Words("Value"),
             Head::Number("Relays"),
             Head::Number("Of"),
             Head::Number("Share"),
+            Head::Drawing,
             Head::Number("Addresses"),
             Head::Number("Behind a CDN"),
             Head::Number("Relays at the start"),
@@ -513,6 +514,7 @@ impl Census {
                 fmt::number(item.relays),
                 fmt::number(item.counted),
                 share.unwrap_or_else(|| state::unknown("–")),
+                item.share.map(share_bar).unwrap_or_default(),
                 fmt::number(item.addresses),
                 fmt::number(item.addresses_cdn),
             ];
@@ -526,7 +528,7 @@ impl Census {
         let heads = if first.is_some() {
             &HEADS[..]
         } else {
-            &HEADS[..6]
+            &HEADS[..7]
         };
         let first_rows = table::first(self.values(read).map(row).collect(), ROWS);
         let table = Table {

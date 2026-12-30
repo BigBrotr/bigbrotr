@@ -19,6 +19,7 @@ mod meter;
 mod multiples;
 mod ranked;
 mod spark;
+mod spread;
 mod stacked;
 mod strips;
 mod timeline;
@@ -32,19 +33,20 @@ use super::html::Html;
 use super::state;
 use crate::http::{Problem, params};
 use axis::index;
-use draw::{Drawing, Form, HATCH};
+use draw::{DOT, Drawing, Form, HATCH, RING, THEN};
 
 pub use axis::Axis;
 pub use bands::{Band, Bands, Period, band_lines, bands};
-pub use columns::columns;
+pub use columns::{columns, columns_against};
 pub use cumulative::{Cover, Curve, cumulative};
 pub use health::{Day, Health, health_strip};
 pub use lines::series;
 pub use matrix::{Line, matrix};
-pub use meter::{Part, Share, meter, meter_bar};
-pub use multiples::{multiples, small};
-pub use ranked::{Compared, Rank, Ranking, Under, Whole, ranked, ranked_over};
+pub use meter::{Part, Share, meter, meter_bar, meter_key};
+pub use multiples::{multiples, multiples_against, small};
+pub use ranked::{Compared, Rank, Ranking, Under, Whole, ranked, ranked_over, share_bar};
 pub use spark::{Sparklines, sparklines};
+pub use spread::{Spread, spread};
 pub use stacked::stacked;
 pub use timeline::{Arrival, Rest, timeline};
 
@@ -189,6 +191,24 @@ impl Plot<'_> {
 pub struct Series<'a> {
     pub name: &'a str,
     pub values: Vec<Value>,
+}
+
+/// The numbers of another period that those of a chart stand against, each a thin mark over its column.
+#[derive(Clone, Debug)]
+pub struct Then<'a> {
+    /// "the period before".
+    pub name: &'a str,
+    /// For each series, its number for each period of the chart.
+    pub values: Vec<Vec<Option<f64>>>,
+}
+
+impl Then<'_> {
+    /// The numbers of the series `i`, as one more series.
+    fn column(&self, i: usize) -> Option<Column> {
+        let value = |v: &Option<f64>| v.map_or(Value::None(NO_NUMBER), Value::Whole);
+        let values = self.values.get(i)?.iter().map(value);
+        Some((self.name.to_owned(), values.collect()))
+    }
 }
 
 /// A series as a chart draws it and as its numbers print it: its name, and one value for each period.
