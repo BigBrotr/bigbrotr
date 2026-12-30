@@ -17,7 +17,7 @@ use crate::pg::rows::marked_day::Locator;
 use crate::pg::rows::repeats::Table;
 use crate::{Error, Store, ch_error};
 
-/// The most keys of a run in one set of a read of `samples`: 175 MB (measured).
+/// The most keys of a run in one set of a read of `samples`.
 const SET: u64 = 1_000_000;
 
 /// Which events a form by key removes.
@@ -367,34 +367,24 @@ pub(super) async fn samples(store: &Store, filters: Vec<String>) -> Result<Rows,
     })
 }
 
-/// The keys of the run `id` as filters of `samples`: each one is a read of the whole table, so they are as few as sets
-/// of `SET` keys can be. A month of events goes into one set, at any size, as in `keys`.
+/// The keys of the run `id` as filters of `samples`, in sets of `SET` at most, however many one month, author or kind has:
+/// each filter is a read of the whole table. `FINAL`, as a run that goes on writes its keys again: a merge of the two
+/// copies between two sets would move the keys of the second one.
 async fn sets(store: &Store, id: u64) -> Result<Vec<String>, Error> {
-    let of_months: Vec<(u32, u64)> = bulk::limited(store.clickhouse())
-        .query(&format!(
-            "SELECT {PARTITION} AS p, count() FROM prune_keys WHERE run = {id} GROUP BY p ORDER BY p"
-        ))
-        .fetch_all()
+    let keys: u64 = bulk::limited(store.clickhouse())
+        .query("SELECT count() FROM prune_keys FINAL WHERE run = ?")
+        .bind(id)
+        .fetch_one()
         .await
         .map_err(ch_error("count the keys of the prune"))?;
-    let mut sets: Vec<(Vec<String>, u64)> = Vec::new();
-    for (p, n) in of_months {
-        match sets.last_mut() {
-            Some((months, held)) if *held + n <= SET => {
-                months.push(p.to_string());
-                *held += n;
-            }
-            _ => sets.push((vec![p.to_string()], n)),
-        }
-    }
-    let filter = |(months, _): (Vec<String>, u64)| {
+    let filter = |set: u64| {
         format!(
-            "(created_at, id) IN (SELECT created_at, id FROM prune_keys \
-             WHERE run = {id} AND {PARTITION} IN ({}))",
-            months.join(", ")
+            "(created_at, id) IN (SELECT created_at, id FROM prune_keys FINAL WHERE run = {id} \
+             ORDER BY created_at, id LIMIT {SET} OFFSET {})",
+            set * SET
         )
     };
-    Ok(sets.into_iter().map(filter).collect())
+    Ok((0..keys.div_ceil(SET)).map(filter).collect())
 }
 
 /// The rows of the keys that point to an event.
@@ -499,8 +489,46 @@ pub(super) async fn forget(store: &Store, lock: &Lock, id: u64) -> Result<(), Er
 
 #[cfg(test)]
 mod tests {
-    use super::Select;
+    use super::{SET, Select, sets};
     use crate::calendar::Month;
+    use crate::testkit::TempDb;
+
+    // Property: the keys of a run are cut by their number and by nothing that a stranger chooses: 2.4 M events of one
+    // second, written twice as by a run that goes on, make sets of 1 M, 1 M and 0.4 M keys, each key in one set and none
+    // of another run. Source of truth: the keys written here.
+    #[tokio::test]
+    async fn no_set_is_as_large_as_a_month() {
+        let db = TempDb::new().await;
+        for (run, keys) in [(1, 2_400_000), (1, 2_400_000), (2, 10)] {
+            let sql = format!(
+                "INSERT INTO prune_keys (run, created_at, id) \
+                 SELECT {run}, 1733011200, SHA256(toString(number)) FROM numbers({keys})"
+            );
+            db.clickhouse().query(&sql).execute().await.unwrap();
+        }
+        let filters = sets(db.store(), 1).await.unwrap();
+        // Each filter is `(created_at, id) IN (<the keys of the set>)`.
+        let of_sets: Vec<&str> = filters
+            .iter()
+            .map(|filter| filter.split_once(" IN ").unwrap().1)
+            .collect();
+        let mut found = Vec::new();
+        for set in &of_sets {
+            let sql = format!("SELECT count() FROM {set}");
+            found.push(
+                db.clickhouse()
+                    .query(&sql)
+                    .fetch_one::<u64>()
+                    .await
+                    .unwrap(),
+            );
+        }
+        assert_eq!(found, [SET, SET, 400_000]);
+        let all = of_sets.join(" UNION ALL ");
+        let sql = format!("SELECT uniqExact(id) FROM ({all})");
+        let keys: u64 = db.clickhouse().query(&sql).fetch_one().await.unwrap();
+        assert_eq!(keys, 2_400_000);
+    }
 
     // Property: the selection of a kind N of `--kinds` with `--before M` keeps the rows of N whose created_at is before
     // the first second of M. Source of truth: docs/spec/config.md#prune (the kind form with --before);

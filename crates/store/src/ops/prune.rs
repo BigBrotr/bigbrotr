@@ -4,8 +4,8 @@
 //! from `samples` (this module), but for the newest versions that say how a person stands now (`present`);
 //! `--provenance --before` drops the months of `sightings` and `transitions` only
 //! (`provenance`); `--kinds`, `--author` and `--id` delete the events that they find by their keys, with their
-//! sightings and transitions (`keys`); `--import` deletes the sightings of one import run and the events that only it
-//! brought (`import`); `--kinds --to lean|meta` writes the rows of each kind again at a poorer level
+//! sightings, transitions and samples (`keys`); `--import` deletes the sightings of one import run and the events that
+//! only it brought, with the same (`import`); `--kinds --to lean|meta` writes the rows of each kind again at a poorer level
 //! (`level`), and `--marked --to` a lowered row for each event that is deleted, expired or vanished (`marked`). A list
 //! of kinds is one action per kind, in the order typed, under one plan and one question. `keep` drops one whole month
 //! by the same steps, for the key `keep` of the file (docs/spec/config.md#keep). The `prune_log` row is written first,
@@ -525,8 +525,8 @@ pub struct KindDoc {
     pub months: Vec<u32>,
     /// The events that it removes or rewrites, each id once.
     pub events: u64,
-    /// The rows of these events, of their sightings and of their transitions that it removes, each key once; with
-    /// `--to` the richer rows.
+    /// The rows of these events, of their sightings, transitions and samples that it removes, each key once; with `--to`
+    /// the richer rows.
     pub rows: u64,
     /// The bytes that the compaction of its partitions frees, an estimate.
     pub bytes: u64,
@@ -1686,8 +1686,8 @@ struct Pause(JobLock);
 
 impl Pause {
     /// The pause for the steps of `form`: `None` for a form that removes no event. `bound` in place of `STOP_WAIT`. A
-    /// `--to` is refused as a form with a pause while a collect that was killed left epochs: they hold their events at the
-    /// level of their time.
+    /// `--to` is refused as a form with a pause while a collect that was killed left epochs with bodies: they hold their
+    /// events at the level of their time.
     async fn of(
         store: &Store,
         form: &Form,
@@ -1696,30 +1696,26 @@ impl Pause {
         if !form.removes_events() {
             let lowers = matches!(form, Form::Level(_));
             if lowers && store.collect_writer_runs().await? != Runs::Lock {
-                no_epoch_comes_back(store).await?;
+                no_epoch_comes_back(store, form).await?;
             }
             return Ok(None);
         }
-        Pause::take(store, bound.unwrap_or(STOP_WAIT), form.import())
+        Pause::take(store, bound.unwrap_or(STOP_WAIT), form)
             .await
             .map(Some)
     }
 
     /// Takes `prune_pause`, replaces the token of the collect fence, then waits until collect and the imports have stopped.
     /// At `bound`, or at an error after the take, it frees the lock and returns the error: no step has run. The caller holds
-    /// the job lock of the import run `held`.
-    async fn take(
-        store: &Store,
-        bound: Duration,
-        held: Option<NonZeroU16>,
-    ) -> Result<Pause, Error> {
+    /// the job lock of the import run of `form`.
+    async fn take(store: &Store, bound: Duration, form: &Form) -> Result<Pause, Error> {
         let pause = Pause(JobLock::take(store, Key::PRUNE_PAUSE).await?);
         // The token before the first read of the collect lock: a writer that takes its lock after that read finds
         // the new token, and one that took it before is the holder that the wait sees (docs/spec/collect.md#collect-fence).
         let stopped = async {
             store.fence_collect().await?;
-            writers_stopped(store, bound, held).await?;
-            no_epoch_comes_back(store).await
+            writers_stopped(store, bound, form.import()).await?;
+            no_epoch_comes_back(store, form).await
         };
         match stopped.await {
             Ok(()) => Ok(pause),
@@ -1760,10 +1756,10 @@ async fn free(pause: Option<Pause>) {
     }
 }
 
-/// `Err(CollectNotStopped)` while the journals hold epochs of a collect that did not end its chain: its next start writes
-/// them again, also what they say of the events that this prune removes or lowers.
-async fn no_epoch_comes_back(store: &Store) -> Result<(), Error> {
-    let epochs = epoch_journal::come_again(store.postgres()).await?;
+/// `Err(CollectNotStopped)` while the journals hold epochs of a collect that did not end its chain, which its next start
+/// writes again with what `form` takes: bodies, and for a form that removes events their samples too.
+async fn no_epoch_comes_back(store: &Store, form: &Form) -> Result<(), Error> {
+    let epochs = epoch_journal::come_again(store.postgres(), form.removes_events()).await?;
     if epochs == 0 {
         return Ok(());
     }

@@ -466,14 +466,14 @@ pub async fn absent(c: &impl GenericClient, epoch: u64) -> Result<bool, Error> {
 }
 
 /// The number of the epochs that the next start of collect writes again with what they say of an event, stored or not:
-/// those of live with its bodies, and the others with the samples of their sessions. A sighting comes back only with a
-/// stored body.
-pub(crate) async fn come_again(c: &impl GenericClient) -> Result<i64, Error> {
+/// those of live, with its bodies, and `with_samples` those of history that hold samples. A sighting of these comes back
+/// only with a stored body.
+pub(crate) async fn come_again(c: &impl GenericClient, with_samples: bool) -> Result<i64, Error> {
     let at = "count the epochs that collect writes again";
     let sql = "SELECT count(*) FROM (SELECT epoch FROM live_journal \
-               UNION SELECT epoch FROM epoch_journal WHERE m > 0) AS again";
-    let row = c.query_one(sql, &[]).await.map_err(pg_error(at))?;
-    get(&row, 0, at)
+               UNION SELECT epoch FROM epoch_journal WHERE $1 AND m > 0) AS again";
+    let row = c.query_one(sql, &[&with_samples]).await;
+    get(&row.map_err(pg_error(at))?, 0, at)
 }
 
 fn key(epoch: u64) -> i64 {

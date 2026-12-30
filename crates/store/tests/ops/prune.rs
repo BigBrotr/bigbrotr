@@ -3816,14 +3816,8 @@ async fn no_table_names_a_removed_event() {
     doctor_clean(&db).await;
 }
 
-// Property: a prune that removes events removes nothing while the journal holds the samples of a cut epoch, which the
-// next start of collect writes, also of an event that went in between; after that start it runs, and nothing names the
-// event.
-// Source of truth: `naming` of the event, and docs/spec/collect.md#prune-pause (step 3).
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_prune_waits_for_the_samples_that_come_again() {
-    let (db, events) = form_setup().await;
-    let e = &events[0];
+/// An epoch of history with one check of `e`, which a killed collect cut before its samples.
+async fn cut_before_its_samples(db: &TempDb, e: &Event) {
     let mut writer = db.writer().await;
     let (relay, id) = (RelayId(1), writer.session_ids().next().await.unwrap());
     let mut epoch = testkit::epoch(3);
@@ -3843,9 +3837,19 @@ async fn a_prune_waits_for_the_samples_that_come_again() {
     let hold = "ALTER TABLE samples ADD CONSTRAINT held CHECK relay = 0";
     db.clickhouse().query(hold).execute().await.unwrap();
     writer.commit(&epoch).await.unwrap_err();
-    drop(writer);
     let release = "ALTER TABLE samples DROP CONSTRAINT held";
     db.clickhouse().query(release).execute().await.unwrap();
+}
+
+// Property: a prune that removes events removes nothing while the journal holds the samples of a cut epoch, which the
+// next start of collect writes, also of an event that went in between; after that start it runs, and nothing names the
+// event.
+// Source of truth: `naming` of the event, and docs/spec/collect.md#prune-pause (step 3).
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_prune_waits_for_the_samples_that_come_again() {
+    let (db, events) = form_setup().await;
+    let e = &events[0];
+    cut_before_its_samples(&db, e).await;
 
     let before = record_rows(&db).await;
     let action = || Action::Id(e.id);
@@ -3868,6 +3872,22 @@ async fn a_prune_waits_for_the_samples_that_come_again() {
     assert!(stands.contains(&"samples.id".to_owned()), "{stands:?}");
     confirmed(db.store(), action()).await;
     assert_eq!(naming(&db, &[e.id.0]).await, Vec::<String>::new());
+}
+
+// Property: a `prune --to` waits for no epoch that holds samples alone, as such an epoch has no body and no level: while
+// the killed collect that cut it stays down, the start of maintain ends an action that had stopped, and a new one runs.
+// Source of truth: the levels of `events` by SQL; docs/spec/data.md#prune-restart (what `--to` waits for).
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_prune_to_a_level_waits_for_no_samples() {
+    let (db, events) = form_setup().await;
+    let lean = |kind| kinds(kind, Some(Poorer::Lean), None, Level::Lean);
+    let stopped = prune::apply_with(db.store(), lean("4"), Hooks::killed(0)).await;
+    stopped.unwrap();
+    cut_before_its_samples(&db, &events[0]).await;
+    assert_eq!(prune::finish_running(db.store()).await.unwrap(), [1]);
+    confirmed(db.store(), lean("1")).await;
+    let richer = ids_in(&db, "events", "level != 'lean'").await;
+    assert_eq!(richer, BTreeSet::new());
 }
 
 // Property: `--id` of a stored event, a dry run too, exits 1 and changes nothing after a rebuild of `id_index` that
