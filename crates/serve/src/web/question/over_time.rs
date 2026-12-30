@@ -84,42 +84,18 @@ pub(super) struct OverTime<'a> {
     pub heads: Vec<String>,
 }
 
-/// Under a table that has the newest of its periods alone.
-#[derive(Template)]
-#[template(
-    source = r#"<p class="denom">The newest <span class="d">{{ newest }}</span> of the <span class="d">{{ all }}</span> {{ periods }}{{ of }}: {% if let Some(csv) = csv %}<a href="{{ csv }}">the CSV has them all</a>{% else %}the CSV has them all{% endif %}.</p>"#,
-    ext = "html"
-)]
-struct Newest<'a> {
-    newest: usize,
-    all: usize,
-    periods: &'a str,
-    of: &'a str,
-    csv: Option<&'a str>,
-}
-
-/// `table` with the `shown` newest of the `all` periods, and under it where the others are: in the file `csv`.
-pub(super) fn newest(
-    table: Html,
-    (shown, all, periods, of): (usize, usize, &str, &str),
-    csv: Option<&str>,
-) -> Html {
-    let under = Html::of(&Newest {
-        newest: shown,
-        all,
-        periods,
-        of,
-        csv,
-    });
+/// `table`, which has the newest rows alone, and under it how many `more` there are (`more_in`).
+pub(super) fn newest(table: Html, more: usize, things: &[&str; 2], json: Option<&str>) -> Html {
+    let under = more_in(more, false, things, json);
     Html::of(&super::Lines {
         lines: vec![table, under],
     })
 }
 
-/// The file of the document of a page. The address of a long request stands under "Cite, download, query" alone.
-pub(super) fn csv_of(sources: &[Source]) -> Option<&str> {
-    let csv = sources.first()?.csv.as_deref();
-    csv.filter(|csv| csv.len() <= LONG)
+/// The document of the chart of a page. The address of a long request stands under "Cite, download, query" alone.
+pub(super) fn json_of(sources: &[Source]) -> Option<&str> {
+    let json = sources.first()?.json.as_deref();
+    json.filter(|json| json.len() <= LONG)
 }
 
 /// The periods that have no room on the page.
@@ -189,9 +165,9 @@ impl OverTime<'_> {
         self,
         cut: i64,
         goes_on: bool,
-        csv: Option<&str>,
+        json: Option<&str>,
     ) -> (Chart, Option<Earlier>) {
-        self.draw_as("over-time", cut, goes_on, csv)
+        self.draw_as("over-time", cut, goes_on, json)
     }
 
     /// The same with an `id` of its own, for a page with more than one.
@@ -200,7 +176,7 @@ impl OverTime<'_> {
         id: &str,
         cut: i64,
         goes_on: bool,
-        csv: Option<&str>,
+        json: Option<&str>,
     ) -> (Chart, Option<Earlier>) {
         let (from, to) = self.span;
         let last = self.lines.iter().filter_map(|line| line.values.last());
@@ -278,8 +254,9 @@ impl OverTime<'_> {
             chart.numbers =
                 chart::numbers_beside(&frame, &self.plot(from), &series, (&self.heads, &cells));
             if is_cut {
-                let periods = format!("{}s", own::word(self.periods.period));
-                chart.numbers = newest(chart.numbers, (NEWEST, n, &periods, " of the chart"), csv);
+                let one = own::word(self.periods.period);
+                let things = [one, &format!("{one}s")];
+                chart.numbers = newest(chart.numbers, n - NEWEST, &things, json);
             }
         }
         (chart, self.earlier(&early, most))

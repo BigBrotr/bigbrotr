@@ -11,7 +11,7 @@ use super::author_volume::rest;
 use super::count::kind_said;
 use super::kinds::Kinds;
 use super::newest::{Newest, Room, newest};
-use super::over_time::{Earlier, csv_of};
+use super::over_time::{Earlier, json_of};
 use super::own::Own;
 use super::periods::{Periods, months_failed};
 use super::table::{Cell, Head, Table, by_month};
@@ -198,10 +198,10 @@ impl Asks for Delays {
             ))
         }));
         if question.silent.is_none() {
-            let csv = csv_of(&question.sources).map(str::to_owned);
+            let json = json_of(&question.sources).map(str::to_owned);
             question
                 .parts
-                .extend(self.months(&periods, doc, csv.as_deref()));
+                .extend(self.months(&periods, doc, json.as_deref()));
         }
         if let Some((month, kinds)) = &read.month {
             question.parts.extend(self.each_kind(context, month, kinds));
@@ -390,7 +390,7 @@ impl Delays {
         &self,
         periods: &Periods<'_>,
         doc: &StatsDelayDoc,
-        csv: Option<&str>,
+        json: Option<&str>,
     ) -> Option<Block> {
         // one kind stands in the row over the chart
         let is_one = self.ask.kinds.len() == 1;
@@ -438,7 +438,7 @@ impl Delays {
         let rows = rows
             .into_iter()
             .map(|(month, _, cells)| (month.to_owned(), cells));
-        let table = by_month("The delay of each month", &heads, rows.collect(), csv);
+        let table = by_month("The delay of each month", &heads, rows.collect(), json);
         Some(Block {
             id: "months",
             head: "Month by month".to_owned(),

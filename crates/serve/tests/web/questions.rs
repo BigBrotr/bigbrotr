@@ -1363,7 +1363,7 @@ pub(crate) async fn ten_years() -> TempDb {
 // Property (`web::the_largest_address_has_its_budget`): no address of a question page is over 100 KB, on ten years with one
 // to six kinds, each month beside that of a year before: fewer kinds are not always fewer bytes, because a figure with
 // fewer periods has the words of each one under the pointer. A table that has no room for every period has the newest 24,
-// and names the file that has them all; and the answer is that of the last closed month also where the document of the
+// and links the document that has them all; and the answer is that of the last closed month also where the document of the
 // chart does not go so far. Source of truth: docs/spec/web.md#speed, and the documents over the same socket.
 #[tokio::test]
 async fn the_largest_address_has_its_budget() {
@@ -1445,19 +1445,19 @@ async fn the_largest_address_has_its_budget() {
             let shown = rows(&page, "nums-over-time");
             assert_eq!(
                 shown.len(),
-                if text.contains("The newest 24 of the") {
+                if text.contains("more days in the JSON") {
                     24
                 } else {
                     30
                 },
                 "{target}"
             );
-            let csv = links(table)
+            let json = links(table)
                 .into_iter()
-                .find(|href| href.contains("format=csv"));
-            if let Some(csv) = csv {
-                let file = asked(addr, csv, OPS).await;
-                assert!(file.text().lines().count() > 24, "{target}: {csv}");
+                .find(|href| href.starts_with("/v1/"));
+            if let Some(json) = json {
+                let doc = asked(addr, json, OPS).await.ok();
+                assert!(items(&doc).len() > 24, "{target}: {json}");
             } else {
                 assert_eq!(shown.len(), 30, "{target}");
             }

@@ -185,8 +185,8 @@ impl Periods<'_> {
             }
             (Some(kind), why) if why == MissingWord::NotCollected.label() => {
                 return (
-                    format!("Kind {kind} is not collected by this installation"),
-                    "Its level is skip.".to_owned(),
+                    format!("Kind {kind} is not collected by this installation (level skip)"),
+                    "It asks no relay for it.".to_owned(),
                 );
             }
             _ if since > cut => format!("The numbers end on {}.", fmt::day_said(cut)),

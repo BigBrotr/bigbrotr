@@ -102,7 +102,7 @@ pub(super) fn by_month(
     what: &str,
     heads: &[Head],
     mut rows: Vec<(String, Vec<Cell>)>,
-    csv: Option<&str>,
+    json: Option<&str>,
 ) -> Html {
     let mut months: Vec<String> = rows.iter().map(|(month, _)| month.clone()).collect();
     months.dedup();
@@ -116,10 +116,8 @@ pub(super) fn by_month(
         heads,
         rows: rows.into_iter().map(|(_, cells)| cells).collect(),
     };
-    match all > shown {
-        true => newest(table.into(), (shown, all, "months", " of this page"), csv),
-        false => table.into(),
-    }
+    let more = all.saturating_sub(shown);
+    newest(table.into(), more, &["month", "months"], json)
 }
 
 impl From<Table<'_>> for Html {

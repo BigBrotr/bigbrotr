@@ -6,7 +6,7 @@ use bigbrotr_query::ReadError;
 use bigbrotr_query::stats::{self, SpotCheckSort, SpotChecksAsk};
 
 use super::one_month::{Found, RELAYS, found, months_of};
-use super::over_time::csv_of;
+use super::over_time::json_of;
 use super::own::Own;
 use super::periods::{Periods, months_failed};
 use super::table::{Cell, Head, Table, by_month};
@@ -132,9 +132,9 @@ impl Asks for Answers {
             let mut newest = newest.flat_map(|items| items.iter());
             let of_month = newest.find(|item| Some(&*item.month) == month);
             question.answer = of_month.map(|item| answer(&periods, item, least));
-            let csv = csv_of(&question.sources).map(str::to_owned);
+            let json = json_of(&question.sources).map(str::to_owned);
             let to = |month: &str| self.own.month_cell(month, periods.state_of(month));
-            let table = months(items(), least, to, csv.as_deref());
+            let table = months(items(), least, to, json.as_deref());
             question.parts.extend(table.map(|table| Block {
                 id: "months",
                 head: "Month by month".to_owned(),
@@ -218,7 +218,7 @@ pub(super) fn months<'a>(
     items: impl Iterator<Item = &'a SpotChecks>,
     least: u64,
     to: impl Fn(&str) -> Cell,
-    csv: Option<&str>,
+    json: Option<&str>,
 ) -> Option<Html> {
     let heads: Vec<Head> = [Head::Words("Month")].into_iter().chain(SHARES).collect();
     let mut rows: Vec<(String, Vec<Cell>)> = items
@@ -228,7 +228,7 @@ pub(super) fn months<'a>(
         })
         .collect();
     rows.sort_by(|(a, _), (b, _)| a.cmp(b));
-    (!rows.is_empty()).then(|| by_month("The answers of each month", &heads, rows, csv))
+    (!rows.is_empty()).then(|| by_month("The answers of each month", &heads, rows, json))
 }
 
 fn answer(periods: &Periods<'_>, item: &SpotChecks, least: u64) -> Answered {

@@ -227,7 +227,7 @@ impl Question {
         let (chart, earlier) = over_time.draw(
             counted.last_day(),
             next.is_some(),
-            over_time::csv_of(&self.sources),
+            over_time::json_of(&self.sources),
         );
         self.chart = Some(chart);
         // the document begins later than the request does, and the chart can begin later still

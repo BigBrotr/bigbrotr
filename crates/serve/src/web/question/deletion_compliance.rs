@@ -9,7 +9,7 @@ use bigbrotr_query::stats::{self, DeletionComplianceAsk, Sort};
 
 use super::kinds::Kinds;
 use super::one_month::{ByMonth, Found, RELAYS, found, months_of, not_recorded};
-use super::over_time::csv_of;
+use super::over_time::json_of;
 use super::own::Own;
 use super::periods::{Periods, months_failed};
 use super::table::{Cell, Head, Table, by_month};
@@ -139,10 +139,10 @@ impl Asks for Targets {
             question.next = self.own.next_of(None, doc.page.next.as_deref());
             question.what = Some("list of the months");
             question.answer = self.answer(items(read.of_answer()), month);
-            let csv = csv_of(&question.sources).map(str::to_owned);
+            let json = json_of(&question.sources).map(str::to_owned);
             let to = |month: &str| self.own.month_cell(month, periods(doc).state_of(month));
             let every = doc.items.iter().flat_map(|items| items.iter());
-            let table = months(every, has_kinds.then_some(context), to, csv.as_deref());
+            let table = months(every, has_kinds.then_some(context), to, json.as_deref());
             question.parts.extend(table.map(|table| Block {
                 id: "months",
                 head: "Month by month".to_owned(),
@@ -231,7 +231,7 @@ pub(super) fn months<'a>(
     items: impl Iterator<Item = &'a DeletionComplianceItem>,
     kinds: Option<&Context>,
     to: impl Fn(&str) -> Cell,
-    csv: Option<&str>,
+    json: Option<&str>,
 ) -> Option<Html> {
     let kind = kinds.map(|_| Head::Words("Kind"));
     let heads: Vec<Head> = [Head::Words("Month")]
@@ -251,7 +251,7 @@ pub(super) fn months<'a>(
     };
     let rows: Vec<(String, Vec<Cell>)> = items.map(row).collect();
     let name = "What the relay did, month by month";
-    (!rows.is_empty()).then(|| by_month(name, &heads, rows, csv))
+    (!rows.is_empty()).then(|| by_month(name, &heads, rows, json))
 }
 
 impl Targets {

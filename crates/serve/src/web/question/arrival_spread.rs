@@ -16,7 +16,7 @@ use super::delay::from_to;
 use super::kinds::Kinds;
 use super::newest::{Newest, Room, newest};
 use super::one_month::{ByMonth, not_recorded};
-use super::over_time::{Earlier, csv_of};
+use super::over_time::{Earlier, json_of};
 use super::own::Own;
 use super::periods::{Periods, months_failed};
 use super::table::{Cell, Head, Table, by_month};
@@ -190,10 +190,10 @@ impl Asks for Spread {
         }
         question.parts.extend(by_relays(&periods, &bands));
         if question.silent.is_none() {
-            let csv = csv_of(&question.sources).map(str::to_owned);
+            let json = json_of(&question.sources).map(str::to_owned);
             question
                 .parts
-                .extend(self.months(&periods, doc, csv.as_deref()));
+                .extend(self.months(&periods, doc, json.as_deref()));
         }
         if let Some((month, kinds)) = &read.month {
             question.parts.extend(self.each_kind(context, month, kinds));
@@ -405,7 +405,7 @@ impl Spread {
         &self,
         periods: &Periods<'_>,
         doc: &ArrivalSpreadDoc,
-        csv: Option<&str>,
+        json: Option<&str>,
     ) -> Option<Block> {
         let columns = KBand::ALL.len() + 1;
         let heads: Vec<Head> = [Head::Words("Month")]
@@ -448,7 +448,7 @@ impl Spread {
         Some(Block {
             id: "months",
             head: "Month by month: half within, by the number of relays".to_owned(),
-            body: Body::Html(by_month(name, &heads, rows, csv)),
+            body: Body::Html(by_month(name, &heads, rows, json)),
             is_wide: true,
         })
     }

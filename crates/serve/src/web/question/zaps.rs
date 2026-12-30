@@ -10,7 +10,7 @@ use bigbrotr_core::time::Date;
 use bigbrotr_query::ReadError;
 use bigbrotr_query::stats::{self, Zapped, ZapsAsk, insert_day};
 
-use super::over_time::{Line, MOST_DAYS, NEWEST, OverTime, csv_of, newest};
+use super::over_time::{Line, MOST_DAYS, NEWEST, OverTime, json_of, newest};
 use super::own::Own;
 use super::periods::{Periods, months_failed};
 use super::table::{Cell, Head, Table};
@@ -196,7 +196,7 @@ impl Asks for Amounts {
         question.parts.extend(self.list(read));
         question
             .parts
-            .extend(self.months(&periods, doc, last, csv_of(&question.sources)));
+            .extend(self.months(&periods, doc, last, json_of(&question.sources)));
         (question, counted)
     }
 }
@@ -473,12 +473,15 @@ impl Amounts {
         periods: &Periods<'_>,
         doc: &ZapsDoc,
         last: Option<&str>,
-        csv: Option<&str>,
+        json: Option<&str>,
     ) -> Option<Block> {
         let has_types = self.ask.target.is_some();
         let own: Vec<&Zaps> = items(doc)
             .filter(|item| Some(&*item.month) != last)
             .collect();
+        if own.is_empty() {
+            return None;
+        }
         let row = |item: &&Zaps| {
             let state = match periods.state_of_month(&item.month) {
                 state if state.is_running() => state.words(),
@@ -496,11 +499,8 @@ impl Amounts {
             heads: &heads("Month"),
             rows: shown,
         });
-        let table = match own.len() {
-            0 => return None,
-            n if n > NEWEST => newest(table, (NEWEST, n, "rows", ""), csv),
-            _ => table,
-        };
+        let more = own.len().saturating_sub(NEWEST);
+        let table = newest(table, more, &["row", "rows"], json);
         Some(Block {
             id: "months",
             head: "Each month: what counts, and what stands apart".to_owned(),
