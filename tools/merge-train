@@ -64,7 +64,7 @@ critical issue), "since" (its last review comment or commit, else its creation: 
    origin/dev, then the squash of each ready PR. A PR that does not apply is dropped: status failure, "conflict in
    the train", and a PR comment.
 2. Run the gate once on the train. The gate of a commit is a run of hosted CI: the commit is pushed as a branch
-   train/<time>-<pid>-<n> (MERGE_TRAIN=1: tools/hooks/pre-push passes it with no fast gate), ci.yml starts on it by
+   train/<time>-<pid>-<n>, ci.yml starts on it by
    workflow_dispatch, and the conclusion of the run is the verdict: success is green, failure is red. Such a run has
    the test shares and checks: every test and check of tools/gate full. It has release-build only when the train
    changes a file of the list in ci.yml (job changed); after the merge the newest push run of dev that no later push
@@ -624,8 +624,8 @@ def gate_command():
     return os.environ["GATE"] if os.environ.get("GATE") and SELF_TEST else "tools/gate full --no-status"
 
 def push(repo, *refs):
-    """Push branches of hosted gates. MERGE_TRAIN=1: tools/hooks/pre-push passes a branch train/* with no fast gate."""
-    return run("git", "push", "--quiet", "--force", "origin", *refs, cwd=repo, check=False, env=dict(os.environ, MERGE_TRAIN="1"))
+    """Push branches of hosted gates."""
+    return run("git", "push", "--quiet", "--force", "origin", *refs, cwd=repo, check=False)
 
 def shorten(text, room):
     """A log in at most room characters: its first line (of a hosted run: the run and its failed jobs) and its end."""
@@ -1816,11 +1816,11 @@ def self_test():
         assert runs(made) == 8, "the train, then dev alone and the train without each of six groups\n%s" % made
         code, text, made = far("t2", "t3")
         assert code == 0 and "merged: t2;" in text and "dropped t3: gate red in the train" in text and runs(made) == 4, text
-        print("--- 20. the hook passes a branch train/* only from the train; the squash of a car names no PR; the branches of dead trains go")
+        print("--- 20. the hook passes a branch and refuses main; the squash of a car names no PR; the branches of dead trains go")
         sha = git("rev-parse", "origin/dev", cwd=work)
         git("config", "core.hooksPath", os.path.join(os.path.dirname(SELF), "hooks"), cwd=work)
-        assert push(work, sha + ":refs/heads/train/dead").returncode == 0, "MERGE_TRAIN=1 passes the hook"
-        assert run("git", "push", "--quiet", "origin", sha + ":refs/heads/train/other", cwd=work, check=False).returncode, "no MERGE_TRAIN: the fast gate, which this clone has not"
+        assert push(work, sha + ":refs/heads/train/dead").returncode == 0, "a branch passes the hook"
+        assert run("git", "push", "--quiet", "origin", sha + ":refs/heads/main", cwd=work, check=False).returncode, "main moves by tools/promote alone"
         git("config", "--unset", "core.hooksPath", cwd=work)
         branches(("n1", "n1.txt"))
         git("worktree", "add", "--quiet", "--detach", os.path.join(tmp, "wt-add"), "origin/dev", cwd=work)

@@ -26,6 +26,8 @@ mod chain {
 
     use bigbrotr_store::chain::{COLD_QUOTA_MAX, Item};
     use bigbrotr_store::dedupe::{self, Recent};
+    use bigbrotr_store::locator::Locator;
+    use bigbrotr_store::ops::LOCATORS;
     use bigbrotr_store::writer::{ColdBytes, Hot, Most};
     use proptest::prelude::*;
     use proptest::test_runner::{Config, RngSeed, TestRunner};
@@ -887,17 +889,13 @@ mod chain {
         }
     }
 
-    // Property: a locator insert into a table with more than 300 parts in a partition, or past its 2 s deadline
-    // under a ClickHouse that delays it, is skipped: the epoch is acknowledged with its other rows, and its
-    // PostgreSQL transaction marks (that table, the insert day of the epoch) in `marked_day`, since the seal. A
-    // transaction that fails after the skip marks nothing; its retry marks the day once. The writer runs as the user
-    // `collect`, with its grants. Source of truth: the parts the test made (one per insert block while merges stop),
-    // the table settings of ClickHouse that delay an insert, and the rows read by SQL.
+    // Property: a locator insert is a step of its epoch as `events` is: one that the engine refuses keeps the epoch open,
+    // and a retry sends it again; one into a partition of more than 300 parts, which the engine delays, is
+    // waited for. The acknowledged epoch has a row in each locator for each of its bodies. The writer runs as the user
+    // `collect`, with its grants. Source of truth: the parts the test made (one per insert block while merges stop), the
+    // table settings that delay an insert, and the rows read by SQL.
     #[tokio::test]
-    async fn locator_skip_marks_day() {
-        use bigbrotr_store::pg::rows::marked_day::{self, Locator, Mark};
-        let sealed = std::time::UNIX_EPOCH + Duration::from_millis(u64::try_from(SEAL_MS).unwrap());
-        // 301 parts in `tags`, one per insert block.
+    async fn an_epoch_waits_for_each_locator() {
         let db = TempDb::without_fsync().await;
         let ch = db.clickhouse();
         ch.query("SYSTEM STOP MERGES tags").execute().await.unwrap();
@@ -910,112 +908,45 @@ mod chain {
         .execute()
         .await
         .unwrap();
-        assert_eq!(
-            ch_count(
-                &db,
-                "SELECT count() FROM system.parts WHERE database = currentDatabase() AND table = 'tags' AND active"
-            )
-            .await,
-            301
-        );
-        let relay = relays(&db, 1).await;
-        let epoch = walk(1, &synthetic(30), &relay, 1_000);
-        let mut w = db.writer().await;
-        db.refuse_insert_postgres("batch").await;
-        assert!(w.commit(&epoch).await.is_err());
-        assert!(marked_day::list(db.postgres()).await.unwrap().is_empty());
-        db.allow_insert_postgres("batch").await;
-        w.commit(&epoch).await.unwrap();
-        assert_eq!(pg_count(&db, "SELECT count(*) FROM batch").await, 1);
-        assert_eq!(
-            ch_count(&db, "SELECT count() FROM tags WHERE name = 't'").await,
-            0
-        );
-        assert_eq!(ch_count(&db, "SELECT count() FROM id_index").await, 30);
-        assert_eq!(ch_count(&db, "SELECT count() FROM events").await, 30);
-        assert_eq!(
-            marked_day::list(db.postgres()).await.unwrap(),
-            [Mark {
-                tbl: Locator::Tags,
-                ins: i32::from(SEAL_DAY),
-                since: sealed
-            }]
-        );
-
-        // A slow ClickHouse: each insert into `tags` waits 6 s, past the deadline.
-        let db = TempDb::without_fsync().await;
-        let ch = db.clickhouse();
-        ch.query("SYSTEM STOP MERGES tags").execute().await.unwrap();
-        for i in 0..2 {
-            ch.query(&format!(
-                "INSERT INTO tags (name, value, created_at, kind, pk4, id4) VALUES ('p', '{i}', 1, 1, 'abcd', 'abcd')"
-            ))
-            .execute()
-            .await
-            .unwrap();
-        }
         ch.query(
             "ALTER TABLE tags MODIFY SETTING parts_to_delay_insert = 1, parts_to_throw_insert = 1000000, \
-             max_delay_to_insert = 6, min_delay_to_insert_ms = 6000",
+             max_delay_to_insert = 3, min_delay_to_insert_ms = 3000",
         )
         .execute()
         .await
         .unwrap();
         let relay = relays(&db, 1).await;
         let epoch = walk(1, &synthetic(30), &relay, 1_000);
-        let ack = db.writer().await.commit(&epoch).await.unwrap();
-        assert_eq!(ack.epoch, 1);
-        assert_eq!(ch_count(&db, "SELECT count() FROM id_index").await, 30);
-        assert_eq!(
-            marked_day::list(db.postgres()).await.unwrap(),
-            [Mark {
-                tbl: Locator::Tags,
-                ins: i32::from(SEAL_DAY),
-                since: sealed
-            }]
-        );
+        let mut w = db.writer().await;
+        let rows = async || {
+            let mut rows = Vec::new();
+            for table in LOCATORS {
+                let sql = match table {
+                    Locator::Tags => "SELECT countIf(name = 't') FROM tags".to_owned(),
+                    other => format!("SELECT count() FROM {}", other.as_str()),
+                };
+                rows.push(ch_count(&db, &sql).await);
+            }
+            rows
+        };
+        // `tags` comes last: a commit that it alone refuses is no acknowledgement either, and the last one waits for it.
+        let refused = ["id_index", "by_time", "by_author", "tags"];
+        for table in refused {
+            db.revoke_insert(table).await;
+        }
+        for table in refused {
+            assert!(w.commit(&epoch).await.is_err());
+            assert_eq!(pg_count(&db, "SELECT count(*) FROM batch").await, 0);
+            db.grant_insert(table).await;
+        }
+        let ack = w.commit(&epoch).await.unwrap();
+        assert!(ack.locators_ms >= 3_000, "{ack:?}");
+        assert_eq!(rows().await, [30, 10, 30, 30]);
+        assert_eq!(ch_count(&db, "SELECT count() FROM events").await, 30);
     }
 
-    // Property: the 2 s of a locator insert are the time of ClickHouse, never a wait for the places of its own lane: with
-    // each insert at 1.2 s, an epoch with a row for every table that its lane writes skips no locator. Source of truth: the
-    // table settings of ClickHouse that delay an insert, and `marked_day`.
-    #[tokio::test]
-    async fn a_locator_waits_for_no_place_of_its_lane() {
-        use bigbrotr_store::pg::rows::marked_day;
-        let db = TempDb::without_fsync().await;
-        let ch = db.clickhouse();
-        let relay = relays(&db, 1).await;
-        let writers = db.writers().await;
-        let slow = ["sightings", "id_index", "tags", "by_time", "by_author"];
-        for table in slow {
-            let sql = format!("SYSTEM STOP MERGES {table}");
-            ch.query(&sql).execute().await.unwrap();
-        }
-        let (mut live, mut bulk) = (writers.live, writers.bulk);
-        for n in 1..=2 {
-            let epoch = walk(n, &synthetic(30), &relay, 1_000 * n);
-            live.commit(&epoch).await.unwrap();
-        }
-        for table in slow {
-            let sql = format!(
-                "ALTER TABLE {table} MODIFY SETTING parts_to_delay_insert = 1, parts_to_throw_insert = 1000000, \
-                 max_delay_to_insert = 2, min_delay_to_insert_ms = 1200"
-            );
-            ch.query(&sql).execute().await.unwrap();
-        }
-        let events = synthetic(30);
-        live.commit(&walk(3, &events, &relay, 3_000)).await.unwrap();
-        assert!(marked_day::list(db.postgres()).await.unwrap().is_empty());
-
-        let epoch = walk(4, &events, &relay, 4_000);
-        bulk.commit(&epoch).await.unwrap();
-        let marks = marked_day::list(db.postgres()).await.unwrap();
-        assert!(marks.is_empty(), "{marks:?}");
-    }
-
-    // Property: the limit of 300 parts, as the threshold of the governor, is of a partition: with 160 parts of open and
-    // 160 of restricted events in `tags` and in `id_index` the next epoch writes its rows of both and marks no day, and the
-    // governor reads 160.
+    // Property: the threshold of the governor is of a partition: with 160 parts of open and 160 of restricted events in
+    // `tags` and in `id_index` it reads 160.
     // Source of truth: docs/spec/data.md#restricted-partition, and the parts that the test made.
     #[tokio::test]
     async fn locator_parts_are_of_a_partition() {
@@ -1048,17 +979,6 @@ mod chain {
             let sizes: Vec<_> = sizes.map(|p| (p.partition.as_str(), p.parts)).collect();
             assert_eq!(sizes, [("0", 160), ("1", 160)], "{table}");
         }
-        let relay = relays(&db, 1).await;
-        let epoch = walk(1, &synthetic(30), &relay, 1_000);
-        db.writer().await.commit(&epoch).await.unwrap();
-        let written = ch_count(&db, "SELECT count() FROM tags WHERE name = 't'").await;
-        assert_eq!(written, 10);
-        assert_eq!(
-            ch_count(&db, "SELECT count() FROM id_index").await,
-            320 + 30
-        );
-        let marked = bigbrotr_store::pg::rows::marked_day::list(db.postgres()).await;
-        assert!(marked.unwrap().is_empty());
     }
 
     // Property: one relay that serves events of 242 months (the two overflow partitions included) fills cold

@@ -4,6 +4,7 @@
 //! each replay relay.
 
 use super::*;
+use crate::collect::admit::one_sink;
 
 /// The class of `relay`, probed at the plan's first instant with no flag, so the role does not probe it.
 pub(super) async fn write_class(db: &TempDb, relay: RelayId, class: Class) {
@@ -757,7 +758,7 @@ pub(super) async fn runner_over(
         let (shared, pool, sink) = (shared.clone(), pool.clone(), sink.clone());
         Box::new(move |id, url, stored, live| {
             let (shared, pool, sink) = (shared.clone(), pool.clone(), sink.clone());
-            super::acting(id, url, stored, live, shared, pool, sink)
+            super::acting(id, url, stored, live, shared, pool, one_sink(sink))
         })
     };
     let actors: Actors = Arc::new(RwLock::new(
@@ -777,7 +778,7 @@ pub(super) async fn runner_over(
             bottom: None,
             hub,
             toward,
-            stage: mpsc::channel(512).0,
+            stage: one_sink(mpsc::channel(512).0),
             actors,
             board,
             spawn,
@@ -964,7 +965,7 @@ async fn bodies_at_credit_0_are_no_credit() {
         Arc::new(move || UNIX_EPOCH + Duration::from_secs(clock.load(Ordering::SeqCst)))
     };
     let (stage, mut finals) = mpsc::channel(16);
-    runner.parts.stage = stage;
+    runner.parts.stage.history = stage;
     // The pool of `runner_alone` starts at credit 0, where the plan starts no session.
     runner.parts.credit.set(64 << 20);
     whole_step(&mut runner).await;
@@ -1214,7 +1215,7 @@ async fn bodies_of_a_violation_end_the_session() {
     let db = TempDb::new().await;
     let (mut runner, mut reports, relay, corpus, _net) = forging_relay(&db, NOV_1).await;
     let (stage, mut finals) = mpsc::channel(16);
-    runner.parts.stage = stage;
+    runner.parts.stage.history = stage;
     whole_step(&mut runner).await;
     let mut named = Vec::new();
     let end = loop {

@@ -3,10 +3,10 @@
 use bigbrotr_core::PubKey;
 use bigbrotr_core::doc::{
     ArrivalSpreadDoc, AuthorDoc, AuthorVolumeDoc, AuthorsDoc, CitedDoc, CoverageDoc,
-    DeletionComplianceDoc, DeletionsDoc, EventsDoc, FirstCount, KindRange, KindsDoc,
-    NoHolderLeftDoc, OneGroupDoc, OverlapDoc, Period, RankDoc, RankEstimateDoc, RelayCensusDoc,
-    RelayReachDoc, ReplicationDoc, SelectiveAbsenceDoc, SpotChecksDoc, StatsDelayDoc,
-    StatsEventsDoc, StatsIndexDoc, StatsRelayDoc, StatsSummaryDoc, Zaps, ZapsDoc,
+    DeletionComplianceDoc, DeletionsDoc, EventsDoc, FirstCount, KindRange, KindsDoc, Missing,
+    MissingWord, NoHolderLeftDoc, OneGroupDoc, OverlapDoc, Period, RankDoc, RankEstimateDoc,
+    RelayCensusDoc, RelayReachDoc, ReplicationDoc, SelectiveAbsenceDoc, SpotChecksDoc,
+    StatsDelayDoc, StatsEventsDoc, StatsIndexDoc, StatsRelayDoc, StatsSummaryDoc, Zaps, ZapsDoc,
 };
 use bigbrotr_core::nip19::{Input, encode};
 use bigbrotr_query::ReadError;
@@ -496,6 +496,7 @@ pub(crate) fn references() -> Vec<Reference> {
         in_s: 40_800,
         meanwhile: "bigbrotr query '{}' --count --by kind".into(),
         failed: None,
+        missing: Missing::default(),
     };
     let no_rank = ReadError::RankUnavailable {
         last: None,
@@ -627,6 +628,16 @@ pub(crate) fn references() -> Vec<Reference> {
     };
     let none_failed = StatsIndexDoc {
         first_count: Some(none_failed),
+        ..none.clone()
+    };
+    let in_doubt = FirstCount {
+        missing: Missing(vec![("failed".to_owned(), MissingWord::NotRead)]),
+        at_ms: None,
+        in_s: 300,
+        ..count.clone()
+    };
+    let in_doubt = StatsIndexDoc {
+        first_count: Some(in_doubt),
         ..none.clone()
     };
     let of_month: StatsEventsDoc = changed("stats.events", |doc| {
@@ -884,6 +895,12 @@ pub(crate) fn references() -> Vec<Reference> {
             "stats/first-day-failed",
             "bigbrotr stats",
             &none_failed,
+            stats::index,
+        ),
+        Reference::new(
+            "stats/first-day-in-doubt",
+            "bigbrotr stats",
+            &in_doubt,
             stats::index,
         ),
         Reference::fixed(
@@ -1422,6 +1439,31 @@ fn author_counts_say_their_time() {
     assert!(
         cut.contains(of_newest) && !cut.contains("61 in 90 d"),
         "{cut}"
+    );
+}
+
+// Property (docs/spec/api.md#res-coverage): the list says after its last insert day that a table of its items failed, why and
+// for which relay, and when it is tried again; that nobody knows it, when it was not read; and no such line when none
+// failed. Source of truth: the failure written here.
+#[test]
+fn a_failed_coverage_is_said() {
+    let failed = |doc: &mut Value| {
+        doc["failed"] = json!({ "table": "coverage_month", "waits_for": null, "why": "memory", "months": [],
+            "reason": "there was not enough memory for relay 1 alone", "since_ms": 1_796_785_200_000_i64, "tries": 2,
+            "tried_ms": 1_796_785_200_000_i64, "next_ms": null });
+    };
+    let whole = of_coverage(&changed("coverage", |_| ()), &TTY);
+    let said = of_coverage(&changed("coverage", failed), &TTY);
+    let added: Vec<&str> = said.lines().filter(|line| !whole.contains(line)).collect();
+    assert_eq!(added.len(), 2, "{said}");
+    assert!(added[0].starts_with("coverage_month failed"), "{said}");
+    assert!(added[0].contains("relay 1 alone"), "{said}");
+    let in_doubt = |doc: &mut Value| doc["missing"] = json!({ "failed": "not_read" });
+    let said = of_coverage(&changed("coverage", in_doubt), &TTY);
+    let added: Vec<&str> = said.lines().filter(|line| !whole.contains(line)).collect();
+    assert_eq!(
+        added,
+        ["missing a count that failed: unknown: PostgreSQL did not give it"]
     );
 }
 

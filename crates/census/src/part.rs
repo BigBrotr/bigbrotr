@@ -183,6 +183,19 @@ impl Parts {
         })
     }
 
+    /// The unit of the next connection of an attempt, to `host`: `open`, that of the connection before, on the same host,
+    /// where another use can wait by now, else a new one.
+    pub(crate) fn goes_on(
+        &self,
+        open: Option<Unit>,
+        host: &str,
+        what: Use,
+        at_ms: i64,
+    ) -> Option<Unit> {
+        open.filter(|u| u.host == host)
+            .or_else(|| self.unit(host, what, at_ms))
+    }
+
     /// The hosts that have no room for a unit in the hour of `at_ms`.
     pub(crate) fn full(&self, at_ms: i64) -> Vec<String> {
         let hour = at_ms.div_euclid(HOUR_MS);
@@ -242,6 +255,29 @@ mod tests {
             assert!(parts.count("free", Share::Unit, T + i));
         }
         assert!(parts.unit("free", Use::Validation, T + 10).is_none());
+    }
+
+    // Property: an attempt with a redirect goes on in its unit on the same host, also when another use began to wait
+    // there meanwhile; on another host it takes its turn, and leaves the first one free. Source of truth:
+    // docs/spec/census.md#host-part ("with all its connections", "by turns when more than one of them waits").
+    #[test]
+    fn a_redirect_goes_on_in_its_unit() {
+        let parts = Parts::new(10);
+        let first = parts.unit("h", Use::Discovery, T);
+        assert!(
+            parts.unit("h", Use::Validation, T).is_none(),
+            "one at a time"
+        );
+        let second = parts.goes_on(first, "h", Use::Discovery, T);
+        assert!(second.is_some());
+        let away = parts.goes_on(second, "other", Use::Discovery, T);
+        assert!(away.is_some());
+        assert!(
+            parts.unit("h", Use::Discovery, T).is_none(),
+            "validation waits"
+        );
+        assert!(parts.unit("h", Use::Validation, T).is_some());
+        assert!(parts.unit("other", Use::Validation, T).is_none());
     }
 
     // Property: on a host of the user the planned connections have no bound and leave the units the whole part, which

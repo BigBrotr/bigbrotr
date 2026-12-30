@@ -7,9 +7,9 @@ use bigbrotr_core::doc::{
 use bigbrotr_core::nip19::{self, Coordinate, Input};
 use bigbrotr_core::url::{RelayUrl, UrlError, escape, names_relay, reference, relay_path};
 use bigbrotr_core::{EventId, PubKey, kinds};
+use bigbrotr_store::locator::Locator;
 use bigbrotr_store::lookup::LookupError;
 use bigbrotr_store::migrations::view;
-use bigbrotr_store::pg::rows::marked_day::Locator;
 
 use crate::doors::{Rest, USE_SQL, refused};
 use crate::filter::invalid;
@@ -352,7 +352,10 @@ impl Known for Record<'_> {
             .map_err(|e| self.refused(e, Sought::Event))?
             .is_empty();
         if !is_found {
-            self.q.missed(&before).await?;
+            let of = format!("id8 = unhex('{}')", hex::encode(&id.0[..8]));
+            let lacks = self.q.lacks(&before, &of, self.rest);
+            let lacks = self.rest.within(lacks).await;
+            lacks.map_err(|e| self.refused(e, Sought::Event))?;
         }
         Ok(is_found)
     }
@@ -397,8 +400,7 @@ mod tests {
             match *id {
                 UNSURE => Err(ReadError::IndexIncomplete(Incomplete {
                     locator,
-                    days: vec![],
-                    progress: 0,
+                    progress: Some(0),
                 })),
                 id => Ok(id == own || id == BOTH),
             }

@@ -31,12 +31,12 @@ use serde::Serialize;
 use self::backup::target::Target;
 use self::stop::Stop;
 use crate::disk::DiskFreeMin;
+use crate::locator::Locator;
 use crate::migrations::{self, Mode};
 use crate::pg::Again;
-use crate::pg::rows::marked_day::Locator;
 use crate::{Error, Store, applied, interrupt, pg_error};
 
-pub use crate::pg::rows::marked_day::LOCATORS;
+pub use crate::locator::LOCATORS;
 
 /// The locators that a whole rebuild makes from `events`, the first one first when several need it: `LOCATORS`, then
 /// `by_arrival`.

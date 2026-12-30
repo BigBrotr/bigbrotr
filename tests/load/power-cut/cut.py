@@ -455,7 +455,7 @@ def missing(server, form, acked, wide):
         queries[table] = not_in("(created_at, substring(id, 1, 8))", table, "created_at, id8")
     for table in ("collect_span", "session_span"):
         queries[table] = f"SELECT {acked} - uniqExact(relay) FROM {table} WHERE relay <= {acked}"
-    if form == "each":  # a new boot of the host marks the last days of the others (docs/spec/data.md#unclean-stop)
+    if form == "each":  # maintain computes the others again after a start of the host (docs/spec/data.md#unclean-stop)
         synced = [name for name, ddl in schema() if SYNCED in ddl]
         queries = {table: query for table, query in queries.items() if table in synced}
     queries = queries if acked else {}

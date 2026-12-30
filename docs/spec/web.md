@@ -5,8 +5,6 @@ The web interface is a set of pages that the `serve` role renders on the same po
 
 Every page arrives at v0.6, together with the HTTP API and `public` mode. Before v0.6 an installation is read with the CLI and SQL ([api.md#surfaces](api.md#surfaces)).
 
-Release: v0.6; analytics pages v0.8; graph pages v0.10.
-
 <a id="technology"></a>
 ## Technology
 
@@ -41,8 +39,6 @@ Why server HTML: the interface can never be a different version than the API, an
 
 The marks of a chart are not focus stops: thirty stops before each table cost a keyboard reader more than they give, and the table has the values.
 
-Release: v0.6.
-
 <a id="data-source"></a>
 ## Where the pages read
 
@@ -51,8 +47,6 @@ Release: v0.6.
 - Rule: a page shows only data that a CLI command with `--json` also shows. The CLI and the page read the same core function and the same document ([api.md#documents](api.md#documents)). A page whose document has no CLI twin (the table of [api.md#documents](api.md#documents) says which) links its JSON only.
 - <a id="context"></a>The context line under the bar says whose page this is and of when. For an anonymous reader in `public` mode it reads `Example Observatory · a BigBrotr installation · data as of 2027-06-02 10:41 UTC · About`: the name is `[identity] name` of `/v1/meta` (with no name: `A BigBrotr installation · data as of …`), and "About" links to [#about](#about). For a token holder it shows the version and "data as of" (`as_of_ms`), and with the scope `ops` also the configuration hash that `serve` loaded and the verdict. It compares no two roles: each role has a file of its own, so their hashes always differ, and the page `/config` lists the hash that each role loaded. Whether the file is applied to a role is for `status` in a shell, because `serve` does not see the install folder ([config.md#reload](config.md#reload)). Before collect has written an event it says `nothing collected yet` in place of "data as of". The footer of every page holds the version, "read-only" and the access mode. Why the name stands in this line: most visits start on the page of one event, author or relay, from a link, and the first question of such a reader is what this site is; one line in one place answers it for every block of the page ([#context-rule](#context-rule)).
 - A command that a page prints is written `bigbrotr <command>`, the form of every surface ([cli.md#grammar](cli.md#grammar)).
-
-Release: v0.6.
 
 <a id="access"></a>
 ## Read-only, and the operator view
@@ -64,8 +58,6 @@ Release: v0.6.
 - Login: `bigbrotr open` prints a link `http://127.0.0.1:7070/login?token=…`; the browser opens it once, gets a signed session cookie that survives a restart of `serve`, and lands on `/` with the token gone from the address bar. A form on `/login` takes a token too. A link "operator login" is in the footer. `/logout` clears the cookie and lands on `/`. The rate of tries is in [api.md#access](api.md#access).
 
 Why read-only: a panel that writes is a second product, with strong login, permissions and a second path that changes state. The file plus the CLI is one path that can be versioned and reviewed.
-
-Release: v0.6.
 
 <a id="pages"></a>
 ## Map of the pages
@@ -102,8 +94,6 @@ Every route of the table arrives at v0.6, except `/rank` (v0.10) and the statist
 **Links.** A thing is a link wherever a page names it: a relay URL to its relay page, an npub or a name to its author page, a short id to its event page, `kind 1` to its kind page. The link is there only while this `serve` has the page. A kind that says what the whole page is of (its title, its answer, the row of choices, a chart) is text. A count links to its rows when a bounded read exists: "reactions 31" on an event page to `/events?%23e=<id>&kinds=7`, "Events seen, 30 days" on a relay page to `/events?relay=…&since=…`, the events of a kind on an author page to `/events?authors=…&kinds=K`. In a list of kinds of a statistics question the number leads to the same question for this kind alone, and the name to the kind page. A count with no bounded read (a bucket of the replication histogram, the gone events of a relay) names its SQL view or recipe in place of a link.
 
 **Breadcrumb and pages.** A statistics page says where it is in one line, `Statistics › Spread and dependence`; a sub-view of an event says `Event 9d2d…f06b › absent relays`; the sub-views of a relay are tabs. A list pages by the cursor of the API: "Next page", and on every page after the first "First page"; the three page sizes are links (`50 · 100 · 500 rows`).
-
-Release: v0.6; the analytics pages v0.8; zaps and the ranking page v0.10.
 
 <a id="home"></a>
 ### Home: the universal box and the headline numbers
@@ -179,8 +169,6 @@ The box takes what people paste. A relay, a kind or an author named in a sentenc
 
 The request log holds the route template, never the query string, so nothing typed into the box is in it. ClickHouse writes each statement into `query_log`, with the words of a search in it, and keeps it for 14 days ([deploy.md](deploy.md)): the page of the box says so.
 
-Release: v0.6.
-
 <a id="status"></a>
 ### Status (operator)
 
@@ -218,8 +206,6 @@ First start. In the first hours of a new installation the first screen is open a
 A figure that the status document does not hold is not on the page, and neither is a threshold that it does not hold: a part draws the fields of its object and no others.
 
 A place of the bar whose data does not exist yet (Events on the home, before the first stored event) is shown disabled with the reason in its title.
-
-Release: v0.6.
 
 <a id="relay-list"></a>
 ### Relay list
@@ -292,8 +278,6 @@ The line of totals is `counts` of the document, each relay count with its distin
 - The health is the one word of [census.md#health-word](census.md#health-word), as on every surface: when the census gives no sign of life, or no check of the relay is current, it reads `unknown`, beside the time of the relay's last check (`last_check_ms`). A stale `up` never shows as current. With the census off there is no health word at all: "not measured by this installation" ([#states](#states)).
 - On a phone each relay is a block: its name and health, then the facts of the view with their labels, then its box.
 
-Release: v0.6.
-
 <a id="relay"></a>
 ### Relay page
 
@@ -355,8 +339,6 @@ The page of an alias shows "alias of <relay>" with the link and "decided on" wit
 
 A known relay that is not collected (`collected: false`: it is not `active`, `[collect] relays` is a list that does not name it, or collect is off) shows the census parts (title and facts, the Reach, Access and Software groups, health, the Checks and Documents tabs) and says "not collected" on every block of the record (the Holds and Keeps groups, events seen, the Collection and Sessions tabs). A relay that no census round checks (outside a `[collect] relays` list) says "not measured by this installation" on the census parts too.
 
-Release: v0.6; the blocks of v0.8 with their data; reach v0.10.
-
 <a id="compare"></a>
 ### Comparing relays
 
@@ -369,8 +351,6 @@ Release: v0.6; the blocks of v0.8 with their data; reach v0.10.
 - A relay that is not in the registry has its column with "not known here" and the URL rules that applied. An alias is compared as its relay, the one at the end when its target is an alias too. With fewer than two relays, or more than four, the page says how many it takes, with the list link and four fields to write the addresses in.
 - The page reads, per relay, `/v1/relays/{relay}` and `/v1/stats/relays/{relay}`: the documents of `bigbrotr relay show` and `bigbrotr stats relay`. It has no document of its own.
 - On a phone the table scrolls sideways with its first column fixed; two relays fit.
-
-Release: v0.6.
 
 <a id="event"></a>
 ### Event page
@@ -421,8 +401,6 @@ How it is counted · Cite, download, query
 - **An encrypted kind.** The content block reads "Encrypted kind. The ciphertext is not kept (level lean). Kept: id, pubkey, kind, created_at, tags, sig, content length 412 B. BigBrotr never decrypts." For a restricted kind one line stands under the presence line: "Relays serve this kind only to the keys it names, so its absence cannot be shown."
 - "Cite, download, query" gives the URL of the page at this instant, `/events/<id>?at=<instant>`, beside the JSON link.
 
-Release: v0.6 ("not returned when asked again" needs `presence.gone`, v0.5).
-
 <a id="coverage"></a>
 ### Coverage
 
@@ -431,8 +409,6 @@ How much of the past this installation really has, and where the holes are. The 
 The month that still runs is an outline with "so far". Then one row for each relay, from `by=relay`: a small coverage band on the `created_at` axis, how far back the relay is and whether that goes on ([api.md#history](api.md#history)), with the share of the asked time that its sessions covered when a part of it is missing, and the interrupted and refused windows, 20 relays on a page at most, also with a higher `limit`, because each has a drawing: the next page has the others, and the document as many as `limit` says. A time that one method covered is covered, whatever the other one gave; the methods stand apart on [the page of the relay](#relay), and with the filter `method` a row is what that method alone gave. The bands stay bands: they show where the holes are. Under a pointer a window has its result and its days: the widest windows of each band first, as many as the page has room for ([#speed](#speed)), and on the page of one relay each window that a finger can meet. A band never draws a second as a month: times under a pixel of the narrowest band are joined, and the piece has the look that holds the most of its time. What is too short to see is in words: the title of a band has the time of each look ("covered up to a point: 11 seconds"), and beside the months of the stopped windows stands their time in all, where it is under a month. So the list and the page of a relay say the same of it. A time that no session asked for is a hatched hole, and a hole is a warning: one under 2 px, or one that no piece shows, breaks the band by 2 px, the longest ones first and 12 px apart, so that many of them do not look like one long hole. The rest of the last closed day after the last session is no hole, as long as it is under these 2 px. A row that takes more bytes leaves the bands less room: the words under a pointer go first, and then times under 2 px are joined. They are never joined further, because covered months would then be drawn as never asked: a page with very long addresses is longer than its budget. Filters: network, state, method, status.
 
 The lists are counted once a day. Before the first time the page has none of them and no filter, but how far the history is, from the status document: "The past: 134 of 698 relays done, 223 begun. This installation asks the others in turn.", and when the lists come. It never says that nobody was asked while somebody was. An installation that reads no relay says that there is nothing to count, and promises no day.
-
-Release: v0.6.
 
 <a id="events"></a>
 ### Event list
@@ -447,8 +423,6 @@ A form with the filter fields (words, ids, coordinates, authors, kinds, tags, si
 - A column that would hold one value on every row is not drawn: Author with one author in the filter, Kind with one kind, the level while all rows have the same. The filter line prints `since` and `until` as dates ("created from 2026-11-01 00:00 UTC"), with the seconds in the title.
 - A kind of the filter at level `skip` gets the line "kind 20001 is not collected by this installation (level `skip`)", from `skipped_kinds`; when every kind of the filter is at `skip` the list is not drawn (`items` is `null` and `missing` says "not collected"), never an empty list ([api.md#res-events](api.md#res-events)). A kind of `untagged_kinds` gets a line too. The list stands under "There can be more events with this tag: stored events of kind 7 can be without their tags, so a filter by a tag can miss them"; with nothing found it is not drawn, and the line begins "Not measured by this installation" ([statistics.md#untagged](statistics.md#untagged)).
 - For a reader without a token a line under the list names the kinds that it leaves out, from `restricted_kinds`: "The kinds 4, 78, 1059, 30078 (private messages and the data of applications) are left out, stored or not: this installation shows them only with a token." A line "Shown only with a token" has the asked coordinates of `restricted`. Where there is no list, because every kind of the filter is such a kind or the others can have lost its tag, a notice names them. The author page says under its kinds that these are in none of its numbers ([api.md#without-a-token](api.md#without-a-token)).
-
-Release: v0.6.
 
 <a id="author"></a>
 ### Author page
@@ -504,8 +478,6 @@ The operator of this installation: Example Observatory, ops@example.org
 - A kind stored `lean` says "counts are exact, content is not kept"; the level and these words are columns only for an author with such a kind. A one-time key (`one_time_key`) says "every event of this key is of a kind that a fresh key signs each time: it is in no author statistic".
 - An author with no stored kind 10002: "No relay list of this key is stored here. So this page cannot say whether the relays that the author names have the events."
 
-Release: v0.6; the deletion block v0.8; rank, counts and follows v0.10.
-
 <a id="kinds"></a>
 ### Kinds
 
@@ -515,8 +487,6 @@ Release: v0.6; the deletion block v0.8; rank, counts and follows v0.10.
 - `/kinds/{kind}`: the title "Kind 30023"; the facts of `/v1/kinds?kinds=30023`: name, NIP, family, class, level here ("full", "lean: content not kept", "meta: content and most tags not kept", "skip: not collected"). Four figures, each a link to its question for this kind alone: events of the month with the change; keys that signed one, with the change and the share of the ten most active; the median relays seen holding one (`relays_p50`), with the share on one relay only; the p50 bucket of the first live arrival. Blocks: events by month; keys by month; where it is held; the latest events, as a link to `/events?kinds=K`. "Where it is held" is one line that names the SQL view `bb.relay_kind_month`, with the statement under "Cite, download, query": a list of the relays of a kind reads about the whole of its table, which is the budget of one anonymous request ([api.md#res-kinds](api.md#res-kinds)), and a count with no bounded read names its view ([#pages](#pages)).
 - Reads of the page of one kind: `/v1/kinds`, `/v1/stats/events`, `/v1/stats/author-volume`, `/v1/stats/replication` and `/v1/stats/delay`, each with `kinds=K`. A figure whose document has no number for the kind has the word of its case in its place ([#state-of-a-period](#state-of-a-period)): a gift wrap has no keys, no relays and no delay, "left out of this question", and in the first month the keys are "not yet: after the next count", with the time of that count. Each figure has the state of its own document: the coverage of the relays is that of the kind.
 - A kind at level `skip`: "kind 20001 is not collected by this installation (level `skip`)", and no chart. A number with no name in the registry: the counts, with "no name in the kind registry of this release" in the place of name, NIP and family. A kind with no event in the last 12 months: "No event of kind 9735 seen", with the time that was counted. Before the first counted month `/kinds` lists the 35 largest kinds so far, with the numbers of the home and what each kind is, and both pages say when the first count is. A number over 65535, or one that is not written as the kind is (`01`), is no page: `404`.
-
-Release: v0.6.
 
 <a id="stats"></a>
 ### Statistics
@@ -620,14 +590,10 @@ Rules of every chart: counts start at zero; nothing is smoothed and no line cros
 
 <a id="one-point"></a>**A chart begins with its second point.** One column or one point in half of a page says less than its number. So a chart over time with one value is that value with its period, "620 MB 2026-12-29 05:00 UTC", and with one period and no value it is the reason. What the other periods lack stands behind it ("the rest: not recorded"), and "The numbers" has all of them. A chart on buckets is drawn with one too: its names are what it shows.
 
-Release: v0.6; v0.8; v0.10.
-
 <a id="map"></a>
 ### Relays by country and network
 
 The second tab of Relays, at `/map`; every way to it has this title, because the page has no map of the world. Relays by country and by network, from the `geo` check, read through `GET /v1/relays/count` with `by=country` (of the relays with `network=clearnet`: an overlay relay has no address to place) and `by=network` ([api.md#res-relays](api.md#res-relays)), each count with its distinct addresses. The page is a table and an SVG chart: ranked bars of the ten countries with the most relays, then the other countries as one row. The answer is the number of countries and the first one of them, with its share. Before the first check of a relay has ended, the answer is the number of the relays with "not checked yet" in place of their addresses and of the CDN, and the table has a dash: `addresses` is `null` then. It draws no map of the world: a map gives the most ink to the largest land, the relays sit in a few countries, and the relays behind a CDN have no place. A second chart has one line for each network, over the last 30 ended days: the relays that answered a check on the day, from the relay census (`/v1/stats/relay-census` with `by=network`), whatever the choice between the collected and the known relays. A day with no census is a gap; before the first ended day, and with the census off, the block says why it has no chart. Relays on addresses in the shipped CDN ranges are one group outside the map, "behind a CDN: N relays on M addresses", never in the country of the CDN edge ([census.md#geo](census.md#geo)). "How it is counted" says that every place is the place of the address the relay answered on, seen from this installation. Without a geo database given by the user the page says "location not measured: no geo database in [census]" and shows only the network split and the CDN group.
-
-Release: v0.6.
 
 <a id="config"></a>
 ### Configuration (operator)
@@ -635,8 +601,6 @@ Release: v0.6.
 The page begins with the file as the last `bigbrotr config env` read it ([config.md#serve-shows](config.md#serve-shows)): each key with its value. Then what follows from it on this machine (memory shares, connections, socket reserve, permit pool, disk guards, kinds stored, history start), how to change it, what an anonymous reader can open, and the hash that each role loaded (`config_loaded` of its status row). The page does not change anything. Secrets come from secret files and are never shown. The page does not say `not applied`: serve sees the copy of the last `config env`, and neither `bigbrotr.toml` nor `.env` as they are now, so `config_applied` is `null` on `/v1/status` ([api.md#res-status](api.md#res-status)); `bigbrotr status` and `bigbrotr config check` say it. To change it: edit the file, then the one way of [config.md#reload](config.md#reload) (`bigbrotr config check`, then `bigbrotr config env && docker compose up -d`).
 
 One block answers the operator who opens the installation to others: "What an anonymous reader can open". It holds the access mode, the public pages and resources, the budget of one anonymous request and the quota per address ([api.md#budget](api.md#budget), [api.md#access](api.md#access)), that events marked deleted, vanished or expired are served as they are stored, with their marks ([config.md#marked](config.md#marked)), whether the relay interface is on, and whether a contact is set. In `private` mode it says "Nothing. Every page needs a token."
-
-Release: v0.6.
 
 <a id="about"></a>
 ### About this installation
@@ -650,8 +614,6 @@ The fixed place for what the other pages do not repeat: who runs the installatio
 5. **How to cite and reuse.** The cite line of a statistic, the API reference, the SQL views, the export; the licence of the software.
 6. **Surfaces and state.** The surfaces enabled, census and geo on or off, the text index state, statistics complete to, the request budget.
 
-Release: v0.6.
-
 <a id="rank"></a>
 ### Ranking
 
@@ -664,10 +626,6 @@ One page for the ranking of [statistics.md#rank](statistics.md#rank). It is publ
 5. Two fields. "Find a key" (`pubkey`) gives the place of one key. "From another key" (`from`) gives the estimate of `/v1/rank?from=` in the place of the run and its keys, with "estimate by 1,000,000 walks", the run of its graph, and how large its error is.
 
 A key that is not in the graph gets "not in the graph of run N" over the run and its keys. In place of all of it one notice says why there is no ranking, with status 200 and never an empty table: with no seeds the setup line of `status`; over the memory bound the counts, the need and the bound; with seeds and no converged run, "no converged run yet" with the last run (its insert day, its passes, that it did not converge); after a run that failed, "The count of the ranking failed" with the reason, the tries since when and the next one ([statistics.md#failed](statistics.md#failed)). With a ranking in force that failure is a notice above its run, and the keys stay. A run that does not converge leaves the newest converged run in force ([statistics.md#rank](statistics.md#rank)). A third estimate at once gets the notice of [#states](#states) with the seconds to wait. No graph drawing: the edges are in the export. No page ranks persons by mutes or reports.
-
-Tests: `web::rank_page`, `web::rank_from_field`.
-
-Release: v0.10.
 
 <a id="search"></a>
 ### Search
@@ -693,17 +651,18 @@ One rule: unknown is not zero. Each block knows why it has no number and says th
 | Provenance off for the period | provenance periods in `/v1/meta` (also in the export manifest) | "Which relays had it: not recorded in this install"; turning it on records sightings from then on | "0 relays" or "1 relay" |
 | Kind stored `lean` or `meta` | `level` on the row | the stored fields, "content not kept for kind 7" or, for a marked event below the level of its kind, "content not kept: the author asked to delete this event" (its mark), "this event cannot be served as a valid Nostr event" | an empty content as if it were real |
 | An event or a key that is not here | `404 not-found`, the index complete | the not-found page, and for a reader who followed a link one line: "An event that none of the relays this installation collects from served is not here." | "deleted", "does not exist" |
-| Lookup table rebuilt, for an insert day or whole | `503 index-incomplete` | "No whole answer yet: an index is being rebuilt", with the index and the days on which its events were stored here: "an answer now could miss events that the record holds"; for a whole table how much of it is there, and that a large record takes hours | "not found", "in a few minutes" |
+| Lookup table rebuilt | `503 index-incomplete` | "No whole answer yet: an index is being rebuilt", with the index, how much of it is there, and that a large record takes hours: "an answer now could miss events that the record holds". For an id or an author that is being stored: "No answer yet: it is being stored", and that it is found in a moment | "not found", "in a few minutes" |
 | Census dead or behind | the row of the census is stale, or the newest evidence of the relay is older than 3 × its longest interval ([api.md#conventions](api.md#conventions)) | "health unknown · last check at T" (T: `last_check_ms`), grey | `down` in red |
 | Relay refuses this installation | `refused` on the relay | the refusal line of [census.md#reading](census.md#reading), unchanged: "waiting (rate limit) until T2 (…)" before 7 days, "refuses this installation since T (…; host paused until T2)" after; health unchanged | `down`, or a word that claims what the operator wants |
 | New connections fail while a socket answers | `open_success.limited` | "limited: N rounds in 24 h, new connections fail while the sockets of this installation get answers"; health unchanged | a failure |
-| ClickHouse down | `503 store-unavailable` | every page that reads ClickHouse answers `503 store-unavailable` with the problem text; `/status`, `/config` and `/about` answer from PostgreSQL and the file; the home shows the last numbers that `serve` read, under the line "ClickHouse does not answer. These are the last numbers read, at T." (not built yet: #2124; it answers `503 store-unavailable` as the other pages, and so it will after a restart of `serve`) | numbers at zero |
+| ClickHouse down | `503 store-unavailable` | every page that reads ClickHouse answers `503 store-unavailable` with the problem text; `/status`, `/config` and `/about` answer from PostgreSQL and the file; the home shows the last numbers that `serve` read, under the line "ClickHouse does not answer. These are the last numbers read, at T." (not built yet: #3082; it answers `503 store-unavailable` as the other pages, and so it will after a restart of `serve`) | numbers at zero |
 | Quota used, or the queue full | `429 rate-limited`, `503 busy`, each with `Retry-After` | the page of the problem: what happened, "try again in N s", what still answers | an empty page, a partial list that looks complete |
 | Window never asked | no `ok` session covers it | "unknown, not zero: no history session has covered this window yet" | empty bars as absence |
 | Low coverage | `low_coverage` in the document | the number, with "low coverage" and the denominator | the number alone, or no number |
 | Statistics behind | `complete_to` older than yesterday, from 06:00 UTC on (a start value: the statistics of a day need their time) | on the home and on each question page "Statistics are 3 days behind: complete to 5 December 2026" | a recent drop that is only missing data |
 | Statistics table being rebuilt | `rebuilding` in the document ([api.md#res-stats](api.md#res-stats)) | the last good numbers with "rebuilding since T; numbers as of D" | an error page, or numbers of a half-built table |
 | Statistic that failed | `failed` in the document, or in `first_count` of the problem ([api.md#first-count](api.md#first-count)) | the numbers that are there, under "The last count of these numbers failed": the table, the reason, the tries since when, the next one, and the day to which the numbers are complete. With no number yet, "failed: the count is tried again" with the same sentence, and on the home "One of the first counts failed" | "being counted now", "not yet", or numbers with no word of it |
+| Failure that nobody knows | `missing` of the document, or of `first_count` of the problem, names `failed` as `not_read`: PostgreSQL does not answer, or maintain has not read the state of its jobs yet | the numbers that are there, under "It is not known now whether the last count of these numbers failed", with the day to which they are complete. With no number yet, "the days that ended are not counted yet, and it is not known now whether their count failed" | "being counted now", or numbers with no word of it |
 | A part not kept per insert day | `missing` of the document names it `not kept per insert day`: an answer with an `as_of` before the current cut (`seen_on_no_other`, `overlap` and `reach` of the statistics of a relay, [api.md#cut](api.md#cut)) | the parts from per-period tables at that insert day; in place of the part, "not kept per insert day: only its last state is kept", with a link to the same page without `as_of` | a zero, an empty block, or the last state as the number of that day |
 | Stale role | heartbeat older than 3 ticks | the role as "no sign of life since T" | the last values as current |
 | Deleted, vanished or expired | marks | the stored fields and the mark, the same for every reader | the event with no mark |
@@ -732,8 +691,6 @@ Unknown, not zero. No history session has covered 2020-01 → 2023-12 on this re
 ```
 
 The words are those of the closed list of [api.md#conventions](api.md#conventions), on every surface, each printed as its label ([#words](#words)). The thirteen: "not recorded" (provenance was off), "not collected" (this installation did not ask: a role, a kind, a relay or a period outside its scope), "not audited" (no `ok` audit covers it), "not tested" (the write probe is off, or it has not come to the relay yet), "not measured by this installation" (the census or a job that would measure it is off, or an input kind is stored at `meta`, which does not keep the tags it needs), "failed: the count is tried again" (`failed`: the job tried to count it and failed, [statistics.md#failed](statistics.md#failed); the page of the statistic names the table, the reason, since when and the next try), "not yet: after the next count" (`not_yet`: the daily or the monthly job counts it, and has not come to it, as a mark of an event that arrived after the last closed day, or a month that has not ended; a page adds "counted once a day, after midnight UTC: the numbers of a day are there at 00:30 UTC"), "not kept per insert day" (an `as_of` before the current cut asks for a part whose table keeps only its last state), "over budget" (a count that does not fit the budget of one request), "unknown: ClickHouse did not give it" (`not_read`: the count of sightings of `/status`, which answers all the same), "unknown: no login for ClickHouse here" (`no_login`: `status` where no password of a ClickHouse user is there, so no page has it), "restricted kind" (every kind of the filter needs a token here, [api.md#without-a-token](api.md#without-a-token)), "not read: a scan gives the event only" (`not_scanned`: `event --scan` reads the body alone, so no page has it). The API and the CLI use the same words for the same cases. All three surfaces read the case of the installation from `/v1/meta` ([api.md#res-meta](api.md#res-meta), [cli.md#stats](cli.md#stats)) and the case of one answer from its `missing` field. The matrix test `web_states_matrix` renders each page on each installation shape of `crates/serve/src/web/shapes.toml` and checks the words ([code.md#integration](code.md#integration)).
-
-Release: v0.6
 
 <a id="conventions"></a>
 ## Conventions
@@ -833,8 +790,6 @@ The words that only a page prints, with no field:
 | now counts 56.0 M, 1.2 % more than a week ago | the same period at a later cut | "revised", "corrected" |
 | operator login · log out | the token session | "sign in": no account exists |
 
-Release: v0.6.
-
 <a id="share"></a>
 ## What a page gives to share
 
@@ -855,8 +810,6 @@ Every public page carries a title, a description, `og:title`, `og:description`, 
 - A relay with `secret_path` is written with `/…` in place of its path in a title, in `og:url` and in the canonical link, as on every page that an anonymous reader gets ([api.md#access](api.md#access)).
 - `og:url` and `og:image` are absolute. The origin is the one of the request, under the trusted-proxy rule ([api.md#access](api.md#access)).
 
-Release: v0.6.
-
 <a id="crawlers"></a>
 ## Crawlers
 
@@ -866,8 +819,6 @@ Release: v0.6.
 | `public` | allows `/`, `/relays`, `/map`, `/kinds`, `/stats`, `/coverage`, `/about`; disallows `/events`, `/authors`, `/go`, `/rank`, `/v1/` and every URL with a query string (`/*?`): a filter, a sort or a comparison is not a page to walk | the pages of the allowed routes may be indexed; the event, event list, author, ranking and resolver pages carry `noindex` |
 
 Why the pages of events and keys are not indexed: a crawler would walk one page per event against the anonymous budget ([api.md#budget](api.md#budget)); a search engine keeps its copy of a page after the author asked to delete the event; and the page of a key is not a profile that its holder made. The ranking is a list of keys, so it is public and not indexed, by the same reason. A reader who has the id still opens the page. `/sitemap.xml` (public mode) lists the pages of the allowed routes and one relay page per collected relay with no `secret_path`, so that an operator finds their relay by its host name. A page that this version of `serve` does not have is not in it. The pages of events and keys use both rules, and the first that a crawler meets decides: one that obeys `robots.txt` never fetches them, which keeps the anonymous budget, the first aim; one that fetches them anyway reads `noindex`.
-
-Release: v0.6.
 
 <a id="speed"></a>
 ## Speed and caching
@@ -895,8 +846,6 @@ The stylesheet of the design system gives the two faces fallback faces with matc
 | any page with a session; `/status`, `/config` | `cache-control: no-store` |
 | the stylesheet, the fonts, the icon | a path that holds the version; `cache-control: public, max-age=31536000, immutable` |
 
-Release: v0.6.
-
 <a id="accessibility"></a>
 ## Accessibility
 
@@ -912,8 +861,6 @@ The target is WCAG 2.2 AA. The design system measures the contrast of every pair
 - Motion: none beyond a change of colour. The status page is the one page that updates by itself, and it can be paused ([#status](#status)).
 
 <a id="page-checkers"></a>**Two named checkers judge the pages** of a running installation, each page kind as an anonymous reader of `public` mode gets it, in `tests/acceptance/v0.6-docs.sh` ([../EXIT.md#v0.6](../EXIT.md#v0.6) row 8) and again at each later release: the Nu HTML Checker (`vnu-jar`, the W3C validator engine, MIT, run offline with a pinned version) must report 0 errors, and `axe-core` (through `@axe-core/cli` in headless Chromium, MPL-2.0, pinned version) must report 0 violations of the WCAG 2.2 A and AA rules. Both are test tools of the development host, never part of the image.
-
-Release: v0.6.
 
 <a id="releases"></a>
 ## What arrives when
@@ -941,5 +888,3 @@ Release: v0.6.
 The sum is about 5,450 lines; about 4,700 at v0.6 (estimate).
 
 Out of the interface by choice: configuration editing, user management, admin actions, user-configurable charts (SQL and any BI tool connected as `reader` cover them).
-
-Release: v0.6 to v0.10, as in the table.

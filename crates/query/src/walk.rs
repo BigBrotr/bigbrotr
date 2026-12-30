@@ -35,9 +35,8 @@ use bigbrotr_core::policy::KindClass;
 use bigbrotr_core::time::Partition;
 use bigbrotr_core::url::RelayUrl;
 use bigbrotr_core::{EventId, Kind};
-use bigbrotr_store::locator::Look;
+use bigbrotr_store::locator::{Locator, Look};
 use bigbrotr_store::lookup::Limit;
-use bigbrotr_store::pg::rows::marked_day::Locator;
 use serde::Deserialize;
 
 use self::estimate::{Cost, of_keys};
@@ -1058,7 +1057,7 @@ impl<'q> Reads<'q> {
         let items = items.map(|(body, beside)| body.item(beside, None));
         let items: Vec<EventItem> = items.collect::<Result<_, _>>()?;
         let plan = self.first.unwrap_or(self.plan);
-        let not_found = self.not_found(absent, &items).await?;
+        let not_found = self.not_found(Some(f), absent, &items).await?;
         Ok(Read {
             not_found,
             items,
@@ -1141,9 +1140,11 @@ impl<'q> Reads<'q> {
     }
 
     /// The `not_found` of a page: `absent` without the ids that the page has. `503 index-incomplete` when `id_index` did
-    /// not hold every stored event: an id is then missed, not absent.
+    /// not hold every stored event: an id is then missed, not absent. So is one that is being stored, but in a walk by
+    /// arrival, whose `f` is `None`: its next page has it.
     async fn not_found(
         &self,
+        f: Option<&Filter>,
         absent: Option<Absent>,
         items: &[EventItem],
     ) -> Result<Option<Vec<String>>, ReadError> {
@@ -1155,7 +1156,11 @@ impl<'q> Reads<'q> {
             .map(|id| hex::encode(id.0))
             .collect();
         if let (Some(before), false) = (&absent.before, ids.is_empty()) {
-            self.q.missed(before).await?;
+            let ids: Vec<String> = ids.iter().map(|id| id.chars().take(16).collect()).collect();
+            match f {
+                Some(f) => self.lacks(before, &ids, f).await?,
+                None => self.q.missed(before).await?,
+            }
         }
         Ok(Some([ids, absent.coordinates].concat()))
     }
@@ -1542,7 +1547,7 @@ impl<'q> Reads<'q> {
                 let words = self.words(f, way.path.main == Table::Text);
                 let relay = self.relay.clone();
                 let has_open_relay = way.path.has_open_relay;
-                let seen = |n: usize| has_open_relay.then(|| sightings(&relay, &groups[..n]));
+                let seen = |n, run| has_open_relay.then(|| sightings(&relay, &groups[..n], run));
                 let of_seen = if has_open_relay { OF_SEEN } else { 0 };
                 let bodies = |locs: &[Loc], run: usize| {
                     body_reads::<T>(f, after, &words, (locs, run), &member, room)
@@ -1553,11 +1558,16 @@ impl<'q> Reads<'q> {
                         f,
                         groups,
                         (RUN, of_keys(groups.len(), OF_BODY + of_seen)),
-                        |n, run| bodies(&locs[..n], run).into_iter().chain(seen(n)).collect(),
+                        |n, run| {
+                            bodies(&locs[..n], run)
+                                .into_iter()
+                                .chain(seen(n, run))
+                                .collect()
+                        },
                     )
                     .await?;
                 // the relay can have few of the events of another field: it is asked before their bodies
-                let seen: Option<HashSet<String>> = match seen(n) {
+                let seen: Option<HashSet<String>> = match seen(n, run) {
                     Some(sql) => Some(self.read::<String>(&sql, f).await?.into_iter().collect()),
                     None => None,
                 };
@@ -1620,8 +1630,8 @@ impl<'q> Reads<'q> {
     /// neighbours; `TERMS`: one for a month) that fit what is left of the budget together, and the length of their
     /// runs. They read by keys, which take `rows` rows of one part for all of `groups`: so a few need no estimate
     /// (`is_small`), and all count when they are made (`read`). A granule is read once for each run that has a row
-    /// there: where the runs do not fit, the rows of a month are one run. While that does not fit, the first half of
-    /// the rows, up to the end of a group; then `422`.
+    /// there: where the runs do not fit, the rows of a month are one run, and the sightings are read by the ids of the
+    /// rows (`sightings`). While that does not fit, the first half of the rows, up to the end of a group; then `422`.
     async fn fitting(
         &mut self,
         f: &Filter,
@@ -1651,9 +1661,9 @@ impl<'q> Reads<'q> {
             if sum.is_some_and(|sum| self.has_room(sum)) {
                 return Ok((n, run));
             }
-            if run < n.min(TERMS.into()) {
+            if run < TERMS.into() {
                 run = TERMS.into();
-                // no month with more rows than a run: the same text has the same estimate
+                // the same text has the same estimate: no month with more rows than a run, and no sightings
                 if reads(n, run) != sent {
                     continue;
                 }
@@ -1707,14 +1717,22 @@ impl<'q> Reads<'q> {
         let before = self.q.look(Locator::IdIndex).await?;
         let locs = self.locs(f).await?;
         let found: HashSet<&str> = locs.iter().map(|l| l.idp.as_str()).collect();
-        let missed = f
-            .ids
-            .iter()
-            .any(|i| !found.contains(hex::encode(&i.0[..8]).as_str()));
-        if missed {
-            self.q.missed(&before).await?;
+        let ids = f.ids.iter().map(|i| hex::encode(&i.0[..8]));
+        let missed: Vec<String> = ids.filter(|id| !found.contains(id.as_str())).collect();
+        if !missed.is_empty() {
+            self.lacks(&before, &missed, f).await?;
         }
         Ok(locs)
+    }
+
+    /// `503 index-incomplete` unless the record has no event of `ids`, the first 8 bytes of each in hex, which the reads
+    /// since the look `before` missed.
+    async fn lacks(&self, before: &Look, ids: &[String], f: &Filter) -> Result<(), ReadError> {
+        let ids: Vec<String> = ids.iter().map(|id| format!("unhex('{id}')")).collect();
+        let sql = before.unfinished(&format!("id8 IN ({})", ids.join(", ")));
+        let found = self.fetch::<bool>(&sql, f).await?.contains(&true);
+        let later = self.q.look_again(before.locator).await?;
+        Ok(before.proves_absence(&later, found)?)
     }
 
     /// Those that the part `f` of a relay's filter can give. The others are not found, as an id that no event has: no body
@@ -1933,7 +1951,7 @@ impl<'q> Reads<'q> {
     /// Lets the read of `seen_on_relay` for `rows` through.
     async fn expect_seen<T: Item>(&mut self, f: &Filter, rows: &[T]) -> Result<(), ReadError> {
         if self.relay_is_condition(f) && !rows.is_empty() {
-            let sql = [sightings(&self.relay, &keys(rows))];
+            let sql = [sightings(&self.relay, &keys(rows), RUN)];
             self.expect(&sql, f, of_keys(rows.len(), OF_SEEN)).await?;
         }
         Ok(())
@@ -1949,7 +1967,7 @@ impl<'q> Reads<'q> {
         if !self.relay_is_condition(f) || rows.is_empty() {
             return Ok(rows);
         }
-        let sql = sightings(&self.relay, &keys(&rows));
+        let sql = sightings(&self.relay, &keys(&rows), RUN);
         let seen: HashSet<String> = self.read::<String>(&sql, f).await?.into_iter().collect();
         Ok(rows.into_iter().filter(|r| seen.contains(r.id())).collect())
     }
@@ -2332,10 +2350,30 @@ fn keys<T: Item>(rows: &[T]) -> Vec<Group> {
 }
 
 /// The read of the ids among `keys`, whole ones or prefixes of one length, that a relay of `relays` gave. The key of
-/// `sightings` starts with (`created_at`, `id`): of a prefix the seconds alone find the granules. A range for each prefix
-/// would find no fewer, and with 300 of them the engine takes 20 times the CPU to compare them with its index.
-fn sightings(relays: &[u32], keys: &[Group]) -> String {
+/// `sightings` starts with (`created_at`, `id`): of a prefix the seconds alone find the granules, on an ordinary second as few
+/// as its own range does. The engine compares each range with its index: 300 of them take 5 times the CPU (measured). But
+/// anyone can write a million events into a second, so with a `run` of `TERMS`, where the first form does not fit
+/// (`Reads::fitting`), each prefix has its range, in runs by month.
+fn sightings(relays: &[u32], keys: &[Group], run: usize) -> String {
+    let relays = join(relays);
     let bytes = keys.first().map_or(32, |(_, id)| id.len() / 2);
+    if bytes < 32 && run == usize::from(TERMS) {
+        let mut keys: Vec<&Group> = keys.iter().collect();
+        keys.sort_unstable();
+        let range =
+            |(at, id): &&Group| format!("created_at = {at} AND startsWith(id, unhex('{id}'))");
+        let read = |run: &[&Group]| {
+            let ranges: Vec<String> = run.iter().map(range).collect();
+            let ranges = ranges.join(" OR ");
+            format!("SELECT id FROM bigbrotr.sightings WHERE ({ranges}) AND relay IN ({relays})")
+        };
+        let runs = by_month(&keys, RUN, |(at, _)| *at).into_iter().map(read);
+        let runs: Vec<String> = runs.collect();
+        return format!(
+            "SELECT DISTINCT lower(hex(id)) FROM ({})",
+            runs.join(" UNION ALL ")
+        );
+    }
     let pairs = join(keys.iter().map(|(at, id)| format!("({at}, unhex('{id}'))")));
     let range = if bytes == 32 {
         format!("(created_at, id) IN ({pairs})")
@@ -2346,8 +2384,7 @@ fn sightings(relays: &[u32], keys: &[Group]) -> String {
         )
     };
     format!(
-        "SELECT DISTINCT lower(hex(id)) FROM bigbrotr.sightings WHERE {range} AND relay IN ({})",
-        join(relays)
+        "SELECT DISTINCT lower(hex(id)) FROM bigbrotr.sightings WHERE {range} AND relay IN ({relays})"
     )
 }
 

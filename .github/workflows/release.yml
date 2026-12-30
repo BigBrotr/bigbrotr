@@ -92,7 +92,7 @@ jobs:
       - name: The runtime image
         timeout-minutes: 30
         run: |
-          docker compose pull --quiet clickhouse postgres & engines=$!     # of the next step, beside the build
+          crates/bigbrotr/tests/deploy/pull-engines & engines=$!     # for the next step, beside the build
           docker build --build-arg BIGBROTR_RELEASE=yes --label org.opencontainers.image.revision="$GITHUB_SHA" -t "$IMAGE" .
           [ "$(docker run --rm "$IMAGE" --version)" = "bigbrotr $VERSION · $(uname -m)-linux-musl" ]
           wait "$engines"

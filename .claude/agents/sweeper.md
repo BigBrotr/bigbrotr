@@ -21,10 +21,8 @@ strike one that is no longer true. Look for new findings after that.
 
 Build phase (`phase` of `tools/project.json` is `build`): `ci` and
 the sweeps `simplify` (the target `code`) and `tests` run. Two findings are
-no box of your comment: a case of the move-out list (`AGENTS.md`) is one box
-in a comment on "Hardening v1.0: <lane>", never in its body; a defect in
-normal use is a `correctness` issue with the `Lane:` line of its lane (one
-cause, one issue). `drift`, `rules`, `report` and "mutants" are work of the
+no box of your comment, but go where `AGENTS.md`, "Where a find goes", says: a
+case of the move-out list and a defect in normal use. `drift`, `rules`, `report` and "mutants" are work of the
 harden phase: asked for one, end and say so. "Since the last pass" below:
 since the last comment with your word on the issue (none: 7 days).
 
@@ -87,9 +85,10 @@ build sha, the numbers and the command that shows them. Only
 closed ones: a new issue that names the newest (a regression). The
 comment: `Soak: none` or `Soak: <n> defects: #a, #b`.
 
-Run `tools/gate fast` and the tests of what you changed: `cargo nextest run -p
-<package> --test <file> --locked --test-threads "$RUST_TEST_THREADS"`, never a
-whole crate (the train does) and never a plain `cargo test`.
+Run the two checks of step 3 of `AGENTS.md` and the modules of what
+you changed: `cargo nextest run -p <package> --test <file> --locked
+--test-threads "$RUST_TEST_THREADS" -E 'test(/^<module>::/)'`, never a whole
+crate (the train does) and never a plain `cargo test`.
 Push once.
 End. Report in at most 8 lines: what changed (lines, tests, measured
 seconds), what you left, turns used.

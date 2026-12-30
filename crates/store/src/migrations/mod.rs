@@ -44,6 +44,7 @@ pub use self::views::{VIEWS, view};
 use crate::chain::{Clock, Wall};
 use crate::client::Client;
 use crate::coordination::Coordination;
+use crate::disk_sync::set_form;
 use crate::ops::backup::target::Target as BackupTarget;
 use crate::pg::Again;
 use crate::pg::rows::collect_stop;
@@ -328,9 +329,9 @@ struct Done<'a> {
 }
 
 /// Under the lock of `migrate`: the ledgers, the backup check, then with a migration pending the announcement, the
-/// schema lock, the files, and the end of the announcement; then the clean-stop mark of a database where collect never
-/// ran, the kinds of this build, the `done` row of each rewrite with nothing to rewrite, and the rewrite that `--confirm`
-/// names.
+/// schema lock, the files, and the end of the announcement; then how the inserts are synced, the clean-stop mark of a
+/// database where collect never ran, the kinds of this build, the `done` row of each rewrite with nothing to rewrite, and
+/// the rewrite that `--confirm` names.
 async fn run_locked<'a>(store: &Store, o: &Options<'a>) -> Result<Done<'a>, Error> {
     let pg = store.postgres();
     pg.execute("SELECT pg_advisory_lock($1)", &[&LOCK])
@@ -368,6 +369,7 @@ async fn locked<'a>(store: &Store, o: &Options<'a>) -> Result<Done<'a>, Error> {
         applied?;
         ended?;
     }
+    set_form(store).await?;
     collect_stop::set_if_never_ran(store.postgres()).await?;
     // The first ClickHouse file makes the table.
     if !o.files.clickhouse.is_empty() {

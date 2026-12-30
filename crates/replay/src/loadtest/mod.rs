@@ -2930,13 +2930,8 @@ mod tests {
     }
 
     /// A folder with `events/a.parquet` of the corpus columns: per row the last hex digit of its id, its
-    /// `created_at` and its relays. DuckDB writes it; `None` when DuckDB is missing on hosted CI, which has none.
-    fn corpus(name: &str, rows: &[(u8, i64, &[&str])]) -> Option<PathBuf> {
-        if Command::new("duckdb").arg("--version").output().is_err() {
-            assert!(std::env::var_os("CI").is_some(), "duckdb is missing");
-            eprintln!("duckdb is missing on hosted CI: the export is not tested here");
-            return None;
-        }
+    /// `created_at` and its relays. DuckDB writes it.
+    fn corpus(name: &str, rows: &[(u8, i64, &[&str])]) -> PathBuf {
         let dir = std::env::temp_dir().join(format!(
             "loadtest-{name}-{}-{}",
             std::process::id(),
@@ -2971,7 +2966,7 @@ TO '{}' (FORMAT parquet)",
             .status()
             .unwrap();
         assert!(status.success());
-        Some(dir)
+        dir
     }
 
     /// The lines of an export as `(relay indexes, last hex digit of the id)`, sorted: DuckDB keeps no order.
@@ -3012,9 +3007,7 @@ TO '{}' (FORMAT parquet)",
             (5, DAY, &["wss://d/"]),
             (6, -5, &["wss://a/"]),
         ];
-        let Some(dir) = corpus("export", &rows) else {
-            return;
-        };
+        let dir = corpus("export", &rows);
         let pair = |rs: &str, id: char| (rs.to_owned(), id);
         // Events 1 to 3: b has 2 sightings (0), then a and c 1 each (a by name: 1); event 3 has no top relay.
         let newest = vec![pair("0", '2'), pair("0,1", '1')];
@@ -3044,9 +3037,7 @@ TO '{}' (FORMAT parquet)",
     // as the whole. Source of truth: a second corpus file whose tags are not JSON, which `json` refuses in the COPY.
     #[test]
     fn a_failed_export_leaves_no_corpus_file() {
-        let Some(dir) = corpus("export-failed", &[(1, 10, &["wss://a/"])]) else {
-            return;
-        };
+        let dir = corpus("export-failed", &[(1, 10, &["wss://a/"])]);
         let (a, b) = (dir.join("events/a.parquet"), dir.join("events/b.parquet"));
         let sql = format!(
             "COPY (SELECT * REPLACE ('[\"t\"' AS tags) FROM '{}') TO '{}' (FORMAT parquet)",

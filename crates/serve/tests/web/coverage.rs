@@ -7,7 +7,7 @@ use crate::chart::{marks, seen_at};
 use crate::common::{OPS, app, asked, start};
 use crate::markup::{Tag, said, tags, within};
 use crate::recorded::world;
-use crate::world::{R, ch, registry};
+use crate::world::{R, ch, pg, registry};
 
 /// The words of the cells of each row of the table in `block`.
 fn rows(page: &[Tag], block: &str) -> Vec<Vec<String>> {
@@ -163,6 +163,47 @@ async fn one_row_per_relay() {
     let methods = rows(&tags(own.text()), "history");
     let methods: Vec<&str> = methods.iter().map(|row| row[0].as_str()).collect();
     assert_eq!(methods, ["neg", "req"]);
+}
+
+// Property (docs/spec/web.md, "Statistic that failed"): the page and the relay page say that the last count of the windows
+// failed, also for one relay alone, with the reason and how far the numbers go; once that nobody knows it, while maintain has
+// not read the state of its jobs; and nothing when no count failed. Source of truth: the failure written here.
+#[tokio::test]
+async fn a_failed_count_is_said() {
+    const IN_DOUBT: &str = "It is not known now whether the last count of these numbers failed";
+    let db = world().await;
+    let reason = "there was not enough memory for relay 1 alone";
+    let failed = serde_json::json!([{ "table": "coverage_span", "waits_for": null, "why": "memory", "months": [],
+        "reason": reason, "since_ms": 1_796_785_200_000_i64, "tries": 1, "tried_ms": 1_796_785_200_000_i64, "next_ms": null }]);
+    for (failed, is_said) in [(serde_json::json!([]), false), (failed, true)] {
+        let state = format!(
+            "INSERT INTO role_status (role, at, state, since, fields) VALUES \
+             ('maintain', now(), 'running', now(), jsonb_build_object('failed', '{failed}'::jsonb)) \
+             ON CONFLICT (role) DO UPDATE SET fields = EXCLUDED.fields"
+        );
+        pg(&db, &state).await;
+        let addr = start(app(&db).await, http::api(), web::pages()).await;
+        for path in ["/coverage", "/relays/wss/r1.example?view=collection"] {
+            let page = asked(addr, path, OPS).await;
+            assert_eq!(page.status, 200, "{path}");
+            let words = said(&tags(page.text()));
+            for wanted in ["The last count of these numbers failed", reason] {
+                assert_eq!(words.contains(wanted), is_said, "{path}, {wanted}: {words}");
+            }
+            assert!(!words.contains(IN_DOUBT), "{path}: {words}");
+        }
+    }
+    pg(
+        &db,
+        "UPDATE role_status SET fields = fields - 'failed' WHERE role = 'maintain'",
+    )
+    .await;
+    let addr = start(app(&db).await, http::api(), web::pages()).await;
+    for path in ["/coverage", "/relays/wss/r1.example?view=collection"] {
+        let page = asked(addr, path, OPS).await;
+        let words = said(&tags(page.text()));
+        assert_eq!(words.matches(IN_DOUBT).count(), 1, "{path}: {words}");
+    }
 }
 
 // Property: a page of twelve months and of 20 relays with long addresses keeps its budget, with 13 windows and 6 gaps for

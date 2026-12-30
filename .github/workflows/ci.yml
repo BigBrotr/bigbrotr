@@ -6,7 +6,7 @@
 #   the tree of the train, so its push run would repeat them (job "changed"). Never on a pull request: a merge needs
 #   the commit status "gate/full", which tools/merge-train writes after the gate of its train. No other
 #   workflow runs tests. A branch that wants every test before its train is pushed as train/try-<PR> and started by
-#   the owner: gh workflow run ci.yml --ref train/try-<PR>. It gets the jobs of a train. It
+#   the service of the owner: gh workflow run ci.yml --ref train/try-<PR>. It gets the jobs of a train. It
 #   merges nothing by itself; the train of that one PR takes it as its gate when it has the same tree.
 # - The gate of a merge train: tools/merge-train pushes the train (dev plus the squash of each ready PR) as a branch
 #   train/<id> and starts this workflow on it (workflow_dispatch); the conclusion of the run is the verdict
@@ -151,7 +151,7 @@ jobs:
     needs: changed
     if: needs.changed.outputs.tests != 'false'
     runs-on: ubuntu-latest
-    timeout-minutes: 57
+    timeout-minutes: 60
     strategy:
       fail-fast: false
       matrix:
@@ -196,6 +196,17 @@ jobs:
       - uses: taiki-e/install-action@v2
         with:
           tool: cargo-nextest@0.9.154
+      # The tests of the export read its files with DuckDB, as a reader does (the version of the development host), and
+      # the tests of a full disk make a small one in a namespace of their own, which Ubuntu refuses to a plain user.
+      # No test passes for want of either.
+      - name: DuckDB, and namespaces for the tests of a full disk
+        timeout-minutes: 3
+        run: |
+          curl -fsSL --retry 3 -o /tmp/duckdb.tar.gz https://github.com/duckdb/duckdb/releases/download/v2.0.1/duckdb-cli-linux-amd64.tar.gz
+          echo "b676268be4d39e4e41a904442c9796c9914e645cc085c7505f048f2c992b5eca  /tmp/duckdb.tar.gz" | sha256sum -c -
+          sudo tar -xzf /tmp/duckdb.tar.gz -C /usr/local/bin duckdb
+          duckdb --version
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
       - name: Share ${{ matrix.part }}/${{ strategy.job-total }} of the test binaries, on engines of its own, with no status
         timeout-minutes: 40
         env:
@@ -397,7 +408,7 @@ jobs:
       - name: Beside the image build, the test binary of the release tests and the engines of the loopback check
         timeout-minutes: 30
         run: |
-          docker compose up -d --wait clickhouse postgres > "$RUNNER_TEMP/engines.log" 2>&1 &
+          { crates/bigbrotr/tests/deploy/pull-engines && docker compose up -d --wait clickhouse postgres; } > "$RUNNER_TEMP/engines.log" 2>&1 &
           engines=$!
           cargo test --locked --workspace --test deploy --no-run --message-format=json-render-diagnostics > "$RUNNER_TEMP/built.json"
           mkdir deploy-tests
@@ -474,7 +485,7 @@ jobs:
       - name: The image and its binary; beside the build the images of the engines
         timeout-minutes: 30
         run: |
-          docker compose pull --quiet clickhouse postgres & engines=$!
+          crates/bigbrotr/tests/deploy/pull-engines & engines=$!
           build() { docker build --build-arg BIGBROTR_BUILD_COMMIT=${{ github.sha }} "$@" .; }
           build --label org.opencontainers.image.revision=${{ github.sha }} -t "$IMAGE-runtime"
           build --target binary --output type=local,dest=release
@@ -588,7 +599,7 @@ jobs:
       - name: The image with the feature test-dial
         timeout-minutes: 30
         run: |
-          docker compose pull --quiet clickhouse postgres & engines=$!     # of the next step, beside the build
+          crates/bigbrotr/tests/deploy/pull-engines & engines=$!     # for the next step, beside the build
           docker build --label org.opencontainers.image.revision=${{ github.sha }} --build-arg BIGBROTR_BUILD_COMMIT=${{ github.sha }} \
             --build-arg FEATURES=bigbrotr-net/test-dial -t "$IMAGE-runtime" .
           wait "$engines"

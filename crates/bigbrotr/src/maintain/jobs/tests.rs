@@ -19,15 +19,15 @@ use bigbrotr_jobs::stats::rebuild::{self, Removed};
 use bigbrotr_replay::fixtures::{keys, received, signed, synthetic_at};
 use bigbrotr_store::coordination::Coordination;
 use bigbrotr_store::disk::DiskFreeMin;
+use bigbrotr_store::locator::Locator;
 use bigbrotr_store::lookup::{self, LookupError};
 use bigbrotr_store::migrations::{self, CLICKHOUSE, Files, Migration, Options};
 use bigbrotr_store::ops::backup::read_by_backup;
 use bigbrotr_store::ops::backup::target::Target;
 use bigbrotr_store::ops::prune::{self, Action, Poorer, PruneDoc};
-use bigbrotr_store::ops::restore;
+use bigbrotr_store::ops::{Hooks, restore};
 use bigbrotr_store::pg::rows::alert_state;
 use bigbrotr_store::pg::rows::governor as row;
-use bigbrotr_store::pg::rows::marked_day::{self, Locator};
 use bigbrotr_store::pg::rows::role_status::{self, Role, RoleStatus, State};
 use bigbrotr_store::testkit::{Manual, TempDb};
 use bigbrotr_store::writer::{Block, Checkpoint, ImportSighting};
@@ -398,20 +398,6 @@ async fn unfound(db: &TempDb) -> u64 {
     db.clickhouse().query(sql).fetch_one().await.unwrap()
 }
 
-/// Marks the insert day `TODAY` of `tbl`, as the chain does when it skips an insert.
-async fn mark(db: &TempDb, tbl: Locator) {
-    let ins = i32::try_from(TODAY).unwrap();
-    marked_day::mark(db.postgres(), tbl, ins, at(NOW))
-        .await
-        .unwrap();
-}
-
-/// The locators with a marked day.
-async fn marked(db: &TempDb) -> Vec<Locator> {
-    let marks = marked_day::list(db.postgres()).await.unwrap();
-    marks.into_iter().map(|m| m.tbl).collect()
-}
-
 /// The answer to an id on `db`: `found`, `incomplete` or `not found`.
 async fn answer(db: &TempDb, id: EventId) -> &'static str {
     match lookup::event(db.store(), &Input::Event(id), None, NOW).await {
@@ -489,8 +475,8 @@ async fn clean_stop(db: &TempDb) {
 /// How often `logged` ran in this process, so each of its marks is another statement.
 static MARKS: AtomicU64 = AtomicU64::new(0);
 
-// maintain::no_heavy_step_without_go_ahead. Property: with a backup, its verify, the rebuild of a locator and of a marked
-// day of another one, the statistics tables of a closed day and of the month end, a compaction and a scrub due, no heavy
+// maintain::no_heavy_step_without_go_ahead. Property: with a backup, its verify, the rebuild of a locator, the
+// statistics tables of a closed day and of the month end, a compaction and a scrub due, no heavy
 // statement of maintain reaches the engine while a collect runs and its `governor` row is missing, is 31 s old, or
 // gives `pause` or `stop`; the relay map and the part snapshot, which need no go-ahead, are written. With a fresh
 // go-ahead each due job runs once, one after the other, but the compaction, whose second run finds no other partition, and
@@ -508,7 +494,6 @@ async fn no_heavy_step_without_go_ahead() {
     events(&db, JANUARY, 200).await;
     repeats(&db).await;
     queue(&db, Locator::Tags).await;
-    mark(&db, Locator::ByTime).await;
     let _lock = db.store().collect_lock().await.unwrap();
     let epoch = "INSERT INTO batch (epoch, writer, w, ins, rows, chain_ms) \
                  VALUES ($1, 'live', now(), $2, 0, 1), ($1 + 1, 'bulk', now(), $2, 0, 1)";
@@ -547,7 +532,6 @@ async fn no_heavy_step_without_go_ahead() {
             "statistics",
             "backup",
             "backup_verify",
-            "marked_days",
             "locators",
             "rebuilds",
             "monthly",
@@ -598,7 +582,7 @@ async fn jobs_go_between_two_partitions() {
     const JOBS: [Job; 2] = [
         Job {
             every: Every::Needed,
-            ..daily("marked_days", Work::MarkedDays)
+            ..daily("locators", Work::Locators)
         },
         Job {
             go_ahead: false,
@@ -621,8 +605,8 @@ async fn jobs_go_between_two_partitions() {
     Box::pin(with_go_ahead(&db, async {
         assert_eq!(step(&mut m, NOW).await, Some("compaction"));
         assert_eq!(left().await, 1);
-        mark(&db, Locator::ByTime).await;
-        assert_eq!(step(&mut m, NOW + TICK_MS).await, Some("marked_days"));
+        queue(&db, Locator::ByTime).await;
+        assert_eq!(step(&mut m, NOW + TICK_MS).await, Some("locators"));
         assert_eq!(left().await, 1);
         // The replaced parts of the first one can be on disk still: the job then comes again a minute after the tick that
         // took its end, so some ticks start nothing.
@@ -630,63 +614,12 @@ async fn jobs_go_between_two_partitions() {
         let second = within("the second partition is rewritten", async {
             while left().await > 0 {
                 now += MINUTE_MS;
-                assert_ne!(step(&mut m, now).await, Some("marked_days"));
+                assert_ne!(step(&mut m, now).await, Some("locators"));
             }
         });
         second.await;
     }))
     .await;
-}
-
-// Property: a marked day does not wait behind a job that waits for a late live: its rebuild goes between two steps of the
-// statistics of the day, which stand still, and the locator has its rows again. Source of truth: docs/spec/flow.md#jobs-wait,
-// the `governor` row written here, the rows of `marked_day`, and a count of `events` against `id_index`.
-#[tokio::test]
-async fn a_marked_day_goes_beside_a_job_that_waits() {
-    const DAY: &[Job] = &[
-        Job {
-            every: Every::Checks,
-            turns: true,
-            ..daily("statistics", Work::Statistics)
-        },
-        Job {
-            every: Every::Needed,
-            ..daily("marked_days", Work::MarkedDays)
-        },
-    ];
-    let db = TempDb::new().await;
-    admin(&db, 0).await;
-    let relay = relay(&db, "a").await;
-    let of_day = [seen(&synthetic_at(5, JANUARY), relay)];
-    Box::pin(import_at(&db, NOW - DAY_MS, of_day)).await;
-    events(&db, JANUARY, 5).await;
-    let _lock = db.store().collect_lock().await.unwrap();
-    clean_stop(&db).await;
-    let mut m = with_table(&db, &no_target(), DAY, 1).await;
-    let with = Arc::clone(&m.jobs.with);
-    // The statistics wait for their first block until live is late.
-    let turn = with.turns.take().await;
-    live_is_late(&db, false).await;
-    m.tick(at(NOW)).await;
-    assert_eq!(running(&m), ["statistics"]);
-    lose_id_index(&db).await;
-    mark(&db, Locator::IdIndex).await;
-    let beside = Box::pin(beside_live(&db, true, async {
-        drop(turn);
-        m.tick(at(NOW + TICK_MS)).await;
-        assert_eq!(running(&m), ["statistics", "marked_days"]);
-        within("the marked day is rebuilt", async {
-            while !marked(&db).await.is_empty() {
-                tokio::task::yield_now().await;
-            }
-        })
-        .await;
-        // The five of the insert day before, which has no mark.
-        assert_eq!(unfound(&db).await, 5);
-        assert!(!m.jobs.running[0].task.is_finished());
-    }));
-    beside.await;
-    m.stop(at(NOW + TICK_MS)).await;
 }
 
 // Property: a compaction that finds a late live is due again a minute after its end, and one that a pause of the engine
@@ -1429,10 +1362,9 @@ async fn on_a_new_host(a: &TempDb, kept: &S3) -> TempDb {
 // maintain::locators_after_a_restore. Property: a restore into new engines leaves the five locators open: an event of an
 // insert day before the backup, and an id that no event has, answer "index incomplete". The ticks of a maintain with a
 // go-ahead rebuild them with no command, `id_index` first: the event is then found and the unknown id is "not found",
-// while the four others wait. A backup that is due goes between two of them. At the end each is `ok` and no day is
-// marked, those that the restore and the backup marked included. Source of truth: docs/spec/deploy.md#restore (step 8),
-// docs/spec/code.md#maintain-jobs (the order of the table), the events written here, the rows of `derived` and
-// `marked_day`.
+// while the four others wait. A backup that is due goes between two of them. At the end each is `ok`.
+// Source of truth: docs/spec/deploy.md#restore (step 8), docs/spec/code.md#maintain-jobs (the order of the table), the
+// events written here, the rows of `derived`.
 #[tokio::test]
 async fn locators_after_a_restore() {
     let a = TempDb::new().await;
@@ -1441,11 +1373,9 @@ async fn locators_after_a_restore() {
     // 2026-12-10, before the insert day on which the backup starts.
     let old_day = 20_797 * DAY_MS;
     Box::pin(import_at(&a, old_day, [block(&old)])).await;
-    // An event of a day after that start, for which the restore marks the day of each locator.
+    // An event of a day after that start.
     events(&a, FEBRUARY, 1).await;
-    mark(&a, Locator::Tags).await;
     let b = on_a_new_host(&a, &kept).await;
-    assert!(marked(&b).await.contains(&Locator::Tags));
     let unknown = EventId([0xab; 32]);
     assert_eq!(answer(&b, old[0].id).await, "incomplete");
     assert_eq!(answer(&b, unknown).await, "incomplete");
@@ -1500,7 +1430,6 @@ async fn locators_after_a_restore() {
         ]
     );
     assert_eq!(open().await, Vec::<String>::new());
-    assert_eq!(marked(&b).await, []);
     assert_eq!(next(&b).await.iter().find(|(j, _)| j == "locators"), None);
     // The setting of a user holds for every database of the server: maintain changed that of the pair, no shared one.
     let sql = "SELECT DISTINCT extract(query, '^ALTER USER `([^`]+)` MODIFY SETTINGS') AS altered \
@@ -1672,9 +1601,8 @@ async fn queued_locator_is_rebuilt() {
 }
 
 // Property: a locator whose rebuild fails each time (its table is not there) does not hold back the next one, which the
-// same run rebuilds, nor the marked day of a third one, which `marked_days` closes; its own mark stays. It is tried
-// again an hour later, not before, also when another process holds the lock of the next one, as `bigbrotr rebuild tags`
-// does. Source of truth: docs/spec/code.md#maintain-jobs, the rows of `job` and `marked_day` read here.
+// same run rebuilds. It is tried again an hour later, not before, also when another process holds the lock of the next one, as `bigbrotr rebuild tags`
+// does. Source of truth: docs/spec/code.md#maintain-jobs, the rows of `job` read here.
 #[tokio::test]
 async fn a_failing_locator_stops_no_other() {
     let db = TempDb::new().await;
@@ -1704,18 +1632,12 @@ async fn a_failing_locator_stops_no_other() {
     let started = with_go_ahead(&db, step(&mut m, again)).await;
     assert_eq!(started, Some("locators"));
     assert_eq!(rebuilds(&db, Locator::Tags).await, ["done", "queued"]);
-    let both = [Locator::ByTime, Locator::IdIndex];
-    for tbl in both {
-        mark(&db, tbl).await;
-    }
     let (started, _) = with_go_ahead(&db, until_idle(&mut m, again + TICK_MS)).await;
-    assert!(started.contains(&"marked_days"), "{started:?}");
     // Many times the minute after a lock that is taken, and before the hour after a failure.
     let (later, _) = with_go_ahead(&db, until_idle(&mut m, again + HOUR_MS / 2)).await;
     for names in [started, later] {
         assert!(!names.contains(&"locators"), "{names:?}");
     }
-    assert_eq!(marked(&db).await, [Locator::IdIndex]);
 
     person.unlock("rebuild:tags").await.unwrap();
     rename("RENAME TABLE id_index_away TO id_index").await;
@@ -1723,7 +1645,6 @@ async fn a_failing_locator_stops_no_other() {
     let whole = started.iter().filter(|n| **n == "locators").count();
     assert_eq!(whole, 2, "{started:?}");
     assert_eq!(unfound(&db).await, 0);
-    assert_eq!(marked(&db).await, []);
 }
 
 // Property: a rebuild that failed waits an hour, but not once a damaged part has left its table: then it goes at the next
@@ -1764,69 +1685,6 @@ async fn a_rebuild_goes_on_once_a_damaged_part_is_out() {
     let (started, _) = with_go_ahead(&db, until_idle(&mut m, now + TICK_MS)).await;
     assert!(started.contains(&"locators"), "{started:?}");
     assert_eq!(unfound(&db).await, 0);
-}
-
-// maintain::marked_days_close. Property: the mark of an insert day stays while bulk work has no go-ahead; then one run
-// gives the locator the rows of the day and removes the mark, before the whole rebuild of another locator starts. When
-// the chain marks the day again and again, the compaction and the scrub of a week later still run. A live that is late
-// holds the whole rebuild, not that of the day. Source of truth: docs/spec/code.md#maintain-jobs,
-// docs/spec/flow.md#jobs-wait, docs/spec/data.md#locators, the rows of `marked_day`, and a count of `events` against
-// `id_index`.
-#[tokio::test]
-async fn marked_days_close() {
-    let db = TempDb::new().await;
-    admin(&db, 0).await;
-    events(&db, JANUARY, 5).await;
-    let _lock = db.store().collect_lock().await.unwrap();
-    let mut m = working(&db, no_target()).await;
-    let (_, now) = with_go_ahead(&db, until_idle(&mut m, NOW)).await;
-
-    lose_id_index(&db).await;
-    let both = [Locator::IdIndex, Locator::Tags];
-    for tbl in both {
-        mark(&db, tbl).await;
-    }
-    collect(&db, 0, Bulk::Pause, NOW).await;
-    let (started, now) = until_idle(&mut m, now).await;
-    assert!(started.is_empty(), "{started:?}");
-    assert_eq!(marked(&db).await, both);
-    queue(&db, Locator::ByTime).await;
-    let (started, now) = with_go_ahead(&db, until_idle(&mut m, now)).await;
-    assert_eq!(started, ["marked_days", "locators"]);
-    assert_eq!(marked(&db).await, []);
-    assert_eq!(unfound(&db).await, 0);
-
-    lose_id_index(&db).await;
-    mark(&db, Locator::IdIndex).await;
-    queue(&db, Locator::ByTime).await;
-    let now = now + MINUTE_MS;
-    let (started, now) = beside_live(&db, true, until_idle(&mut m, now)).await;
-    assert_eq!(started, ["marked_days"]);
-    assert_eq!(unfound(&db).await, 0);
-    let (started, _) = with_go_ahead(&db, until_idle(&mut m, now)).await;
-    assert_eq!(started, ["locators"]);
-
-    let mut now = (TODAY + 7) * DAY_MS + QUIET_MS;
-    let started = with_go_ahead(&db, async {
-        let mut names = Vec::new();
-        while names.last() != Some(&"scrub") {
-            mark(&db, Locator::ByTime).await;
-            names.push(step(&mut m, now).await.unwrap());
-            now += TICK_MS;
-        }
-        names
-    });
-    assert_eq!(
-        started.await,
-        [
-            "relay_map",
-            "keep",
-            "marked_days",
-            "monthly",
-            "compaction",
-            "scrub"
-        ]
-    );
 }
 
 // maintain::daily_jobs. Property: a maintain that starts at 08:54 UTC runs each daily job and the weekly scrub at once:

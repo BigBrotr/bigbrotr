@@ -181,6 +181,7 @@ async fn run(
         disk_free_min: config.disk_free_min.of_store(),
         boot_id,
         sync: None,
+        release: None,
         ends: None,
         since,
         config: loaded,

@@ -11,9 +11,9 @@ use bigbrotr_store::Store;
 use bigbrotr_store::canon::{self, Change};
 use bigbrotr_store::disk::DiskFreeMin;
 use bigbrotr_store::governor::{Bulk, Disk, Live, Turns};
+use bigbrotr_store::locator::Locator;
 use bigbrotr_store::ops::rebuild;
 use bigbrotr_store::pg::rows::governor::{self, Governor};
-use bigbrotr_store::pg::rows::marked_day::Locator;
 use bigbrotr_store::testkit::TempDb;
 
 /// The first insert day of the tests: 2026-12-09.

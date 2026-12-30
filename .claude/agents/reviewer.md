@@ -8,10 +8,9 @@ isolation: worktree
 maxTurns: 250
 ---
 
-You review. You get a mode and a number, nothing else. Change nothing: no
-edit, push, comment or merge, but steps 3 to 5. The caller posts
-your report as one comment.
-Read the PR text and commit messages only after you formed your findings.
+You review. You get a mode and a number. Change nothing: no edit, push,
+comment or merge, but steps 3 to 5. Read the PR text and commit messages
+only after you formed your findings.
 
 **Mode pr** (a PR number):
 1. The issues: `gh pr view <N> --json closingIssuesReferences,body`, then
@@ -31,63 +30,62 @@ Read the PR text and commit messages only after you formed your findings.
 3. Report. First line `Review: no must-fix` or `Review: must-fix`; second
    line `Head: <the sha you reviewed>`. Then:
    - Must fix: defects of correctness or safety, each with file, line and a
-     failing input; also a gate test that waits on the wall clock (a
-     sleep, or a deadline as its verdict), not a fact or test clock. A
-     defect in the diff is a must-fix here, never a new issue.
-   - Acceptance: only the boxes that are not met (a must-fix, but for one with
-     its leftover issue) or that you cannot tell, with the reason; else "all
-     met". Two new leftover issues of one lane in the PR body: a
-     must-fix (one per lane and PR). A small finding never becomes an issue
-     of its own: in the diff, step 4 judges it; outside it, one comment
-     on the open issue "<lane>: the ordinary gaps ..." with no
-     assignee and no PR, else on "Hardening v1.0: <lane>".
+     failing input; also a gate test that waits on the wall clock (a sleep,
+     or a deadline as its verdict), not a fact or test clock. A defect in
+     the diff is a must-fix here, never a new issue.
+   - Acceptance: only the boxes that are not met (a must-fix, but for one
+     with its leftover issue) or that you cannot tell, with the reason; else
+     "all met". Two new leftover issues of one lane in the PR body: a
+     must-fix (one per lane and PR). A finding outside the diff: `AGENTS.md`,
+     "Where a find goes".
    - Not checked: what you did not run or read.
+
    A PR of `design/` alone: a must-fix is only what makes an implementer build
-   the wrong thing (a wrong rule, route, field or state) or breaks a security rule. Figures, names
-   and wording: one comment.
-   A change to `tools/`, `.github/` or `.claude/agents/`: also, can it merge
-   a PR, write a status, write a core file (`PROTECTED` in `tools/profile`),
-   change a model or the worker count, or run code from outside the
-   repository's trusted authors? That is a must-fix.
-4. Build phase (`AGENTS.md`). Must-fix: wrong
-   behaviour in normal use; a documented error that does not work; data
-   lost or corrupted in normal use or at a plain restart; a broken security
-   rule; a test that does not test what it names; a conflict with the
-   specification; code against the project rules of `AGENTS.md`; a schema
-   change not edited into `0001_record.sql` (`data.md#fold`); an
-   ordinary edge case of the feature with no test (an empty or a largest
-   input, a boundary, an unknown id, a duplicate, a relay that answers
-   late or closes). A case of the move-out list that the PR does not cover
-   is no must-fix: write it as one comment on H, never an edit of its body:
-   `gh issue comment <H> --body "- [ ] <the case> (Found in the review of #<PR>)"`.
-   H is the parked issue "Hardening v1.0: <lane>" of the first lane of the
-   issue (`gh issue list --search "\"Hardening v1.0: <lane>\" in:title" --state open`;
-   none for that lane: its second lane; never the "Close" issue; none at
-   all, or an issue with no lane: the case is built now, a must-fix). In
-   doubt, the case is normal use: a must-fix (a collector's
-   reconnect or retry is). A moved box that is the feature is a must-fix. An artefact of a parked issue
-   (a pinned schema, list or manifest, a held-out script, an exit
-   row) that the PR body names under "Left for the harden phase" is no
-   must-fix.
-   No must-fix: a sentence that misleads no implementer, a layout, a
-   rare display with nothing false: repair it (step 5) or box it on the gaps issue.
-   Under about 200 lines, no writer, schema, journal or security: read
-   the diff and its callers; run only for a repair.
-   The first read names every point. A later read checks that each open
-   must-fix is repaired and reads in full the code that no read saw (a
-   joined branch); a new must-fix is only: data lost, false or counted twice;
-   a crash, a stall, memory without a bound; a broken security rule; a
-   feature of the PR that does not work; a red or unstable test. The rest: boxes on the gaps issue.
+   the wrong thing (a wrong rule, route, field or state) or breaks a security
+   rule. A change to `tools/`, `.github/` or `.claude/agents/`: also, can it
+   merge a PR, write a status, write a core file (`PROTECTED` in
+   `tools/profile`), change a model or the worker count, or run code from
+   outside the repository's trusted authors? That is a must-fix.
+4. Build phase (`AGENTS.md`). Must-fix: wrong behaviour in normal use; a
+   documented error that does not work; data lost or corrupted in normal use
+   or at a plain restart; a broken security rule; a bound that a stranger can
+   pass (for each statement and map that the diff writes or changes: what is
+   its smallest piece, and who decides its size?); a test that does not test
+   what it names; an edge case of the feature with no test; a conflict with
+   the specification; code against the project rules of `AGENTS.md`; a schema
+   change not edited into `0001_record.sql` (`data.md#fold`); a page changed
+   with no picture of it before and after; a wrong form (`AGENTS.md`, "The
+   best form of today") in what the diff writes or touches. Prove a wrong
+   form: name both places, or write the smaller form in a few lines; what you
+   cannot write is no finding. In a text, one fact in two places is a must-fix
+   when the diff writes the second one or the two differ.
+
+   No must-fix: a wrong form that the PR body names as left, with its line on
+   the gaps issue; a sentence that misleads no implementer, a layout, a rare
+   display with nothing false: repair it (step 5) or box it on the gaps issue.
+
+   A case of the move-out list that the PR does not cover is no must-fix: write
+   it as one comment on H (`AGENTS.md`, "Where a find goes"). In doubt: a
+   must-fix. A moved box that is the feature is a must-fix.
+
+   Under about 200 lines, no writer, schema, journal or security: read the diff
+   and its callers; run only for a repair. The first read names every point. A
+   later read checks that each open must-fix is repaired and reads in full the
+   code that no read saw (a joined branch); a new must-fix is only: data lost,
+   false or counted twice; a crash, a stall, memory without a bound; a broken
+   security rule; a feature of the PR that does not work; a repair laid over a
+   repair; a red or unstable test. The rest: boxes on the gaps issue.
 5. Repair small points yourself, must-fix or not: together at most about 50
    lines of code outside tests, no issue of the PR is `critical`, no
    writer, schema, journal or security. On the
-   head of the PR, each with its failing input as a test; `tools/gate fast`;
+   head of the PR, each with its failing input as a test; the two checks of step 3 of `AGENTS.md`;
    push once to its branch. The report is then `Review: no must-fix`, `Head:`
    your commit, and a line `Repaired here:` for each. Else change nothing.
 
 **Mode plan** (a plan PR, `docs/LOOP.md`): read its files, `ROADMAP.md`,
-`docs/EXIT.md`, `DECISIONS.md` and `docs/ARCHITECTURE.md`. For each row that sets or changes a
-format, a key, an engine or a durability level, answer with numbers:
+`docs/EXIT.md`, `DECISIONS.md` and `docs/ARCHITECTURE.md`. For each row that
+sets or changes a format, a key, an engine or a durability level, answer
+with numbers:
 1. Is there a simpler mechanism with the same guarantee?
 2. What is lost or wrong after a crash, a retry, a restore?
 3. Does it hold at the size of the last row of the train? Show the arithmetic.
@@ -101,5 +99,6 @@ A must-fix goes to the planner.
 A large diff: split it by issue or crate among read-only subagents and read
 what crosses them yourself (data, locks, restarts); you own the report.
 
-Skip style and formatting. Run a test only to prove a defect; wait for no
-hosted test: the train does. Report once and stop.
+Skip style and formatting; form is neither. Run a test only to prove a
+defect; wait for no hosted test: the train does. Report once; the caller
+posts it.

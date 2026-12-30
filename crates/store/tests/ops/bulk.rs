@@ -6,16 +6,16 @@
 //! `system.backups` read as the admin user of the tests, the job and proof rows, and the target's own listing.
 
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::{Duration, SystemTime};
+use std::time::Duration;
 
 use bigbrotr_replay::fixtures::synthetic;
 use bigbrotr_store::Store;
 use bigbrotr_store::discover::{Arrived, Cut, Events};
+use bigbrotr_store::locator::Locator;
 use bigbrotr_store::ops::backup::run;
 use bigbrotr_store::ops::backup::target::Target;
 use bigbrotr_store::ops::backup::verify::{self, SAMPLE, Scope, Verify};
-use bigbrotr_store::ops::{Hooks, bulk, rebuild, repair, scrub};
-use bigbrotr_store::pg::rows::marked_day::{self, Locator};
+use bigbrotr_store::ops::{bulk, rebuild, scrub};
 use bigbrotr_store::testkit::TempDb;
 use clickhouse::insert_formatted::InsertFormatted;
 
@@ -437,11 +437,7 @@ fn kind_of(query: &str) -> Option<&'static str> {
     } else if query.starts_with("RESTORE TABLE") || query.starts_with("CHECK TABLE") {
         Some("verify")
     } else if query.starts_with("INSERT INTO") && query.contains("FROM events") {
-        Some(if query.contains("_partition_id = ") {
-            "rebuild"
-        } else {
-            "repair"
-        })
+        Some("rebuild")
     } else if query.contains("FROM events FINAL") || query.contains("lower(hex(sig)) AS sig_hex") {
         Some("scrub")
     } else {
@@ -449,7 +445,7 @@ fn kind_of(query: &str) -> Option<&'static str> {
     }
 }
 
-// Property: each bulk statement of a backup, a verify step, a rebuild, the repair of a marked day and a scrub sample
+// Property: each bulk statement of a backup, a verify step, a rebuild, and a scrub sample
 // carries a bulk id `bulk:<database>:<kind>.<16 hex digits>` of the record database, so `bulk::cancel` finds it; no such
 // statement runs without one. Each one that reads rows runs in the workload `jobs`, and a `BACKUP` and a `RESTORE` keep
 // the settings of `admin` (docs/spec/flow.md#jobs-limits). Source of truth: `system.query_log` as the admin user, each
@@ -473,22 +469,6 @@ async fn every_bulk_statement_has_an_id() {
             .unwrap();
     })
     .await;
-    let ins: i32 = db
-        .clickhouse()
-        .query("SELECT toInt32(max(ins)) FROM events")
-        .fetch_one()
-        .await
-        .unwrap();
-    marked_day::mark(db.postgres(), Locator::IdIndex, ins, SystemTime::now())
-        .await
-        .unwrap();
-    assert_eq!(
-        repair::rebuild_marked_with(db.store(), None, Hooks::default())
-            .await
-            .unwrap()
-            .len(),
-        1
-    );
     let doc = scrub::sample(db.store(), std::num::NonZeroU64::new(5).unwrap())
         .await
         .unwrap();
@@ -534,7 +514,7 @@ async fn every_bulk_statement_has_an_id() {
     }
     assert_eq!(
         kinds.into_iter().collect::<Vec<_>>(),
-        ["backup", "rebuild", "repair", "scrub", "verify"]
+        ["backup", "rebuild", "scrub", "verify"]
     );
 }
 

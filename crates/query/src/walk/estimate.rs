@@ -25,6 +25,10 @@ pub(super) const PARTS: u64 = 16;
 /// The part of the rows of a request that the number of the matches of a search can read beside its page (start value).
 const MATCHING_ROWS: u64 = 16;
 
+/// The most rows that a refused count reads to see that the range which it names holds an event (start value). A range
+/// with more is taken to hold one: the rows are those of a value that the filter asks for.
+const LOOKED: u64 = 1_000_000;
+
 /// The settings of a count from the text index alone. The profile `bb_public` has them for the user who may set none
 /// (`Query::settings`).
 const FROM_INDEX: &str = "SETTINGS use_skip_indexes = 1, use_query_condition_cache = 0";
@@ -231,24 +235,58 @@ impl Reads<'_> {
         Ok(rows)
     }
 
-    /// The oldest `since` with which the estimate of the count is at most `most` rows, as the estimates of the halves of
-    /// `slice` say it.
+    /// An old `since` with which the estimate of the count of `whole`, which does not fit, is at most `most` rows, and that
+    /// count is not 0, as it is for the time after the last import: a halving of `whole` finds a range that fits, and while
+    /// it holds no event one between it and the last that did not fit. Each is estimated whole, up to the end of `whole`, as
+    /// the count reads it: two ranges beside each other share a granule in each part, so their sum says too much. `None`: no
+    /// range that fits holds one.
     pub(super) async fn since_of(
         &self,
         source: &Source,
         f: &Filter,
         slicer: &Slicer,
-        mut slice: Slice,
+        whole: Slice,
         most: u64,
     ) -> Result<Option<u64>, ReadError> {
-        while let Some(half) = slicer.halved(&slice) {
-            let rows = self.rows_of(source, f, &half).await?;
-            if sum(&rows).is_some_and(|rows| rows <= most) {
-                return Ok(Some(half.from));
+        let room = self.budget.max_rows_to_read.saturating_sub(self.spent);
+        let mut left = LOOKED.min(room);
+        // the shortest range that does not fit, and the longest that is known to hold no event, with its rows
+        let (mut over, mut empty) = (whole, None::<(Slice, u64)>);
+        while let Some(slice) = match &empty {
+            None => slicer.halved(&over),
+            Some((empty, _)) => slicer.between(&over, empty),
+        } {
+            let rows = sum(&self.rows_of(source, f, &slice).await?);
+            let Some(rows) = rows.filter(|rows| *rows <= most) else {
+                over = slice;
+                continue;
+            };
+            let more = empty.map_or(rows, |(_, known)| rows.saturating_sub(known));
+            let part = empty.map_or(slice, |(empty, _)| slicer.older(&slice, &empty));
+            // with an estimate of 0 no granule can hold a row
+            if more > left || rows > 0 && self.has_event(source, f, &part).await? {
+                return Ok(Some(slice.from));
             }
-            slice = half;
+            left -= more;
+            empty = Some((slice, rows));
         }
         Ok(None)
+    }
+
+    /// Whether a row of `slice` is one of the count of `f`.
+    async fn has_event(
+        &self,
+        source: &Source,
+        f: &Filter,
+        slice: &Slice,
+    ) -> Result<bool, ReadError> {
+        let words = self.question.iter().flat_map(|q| q.conditions(true));
+        let words: String = words.map(|c| format!(" AND {c}")).collect();
+        let rows = source.rows(slice, &Start::at(slice.to));
+        let found: Vec<u8> = self
+            .fetch(&format!("SELECT 1 {rows}{words} LIMIT 1"), f)
+            .await?;
+        Ok(!found.is_empty())
     }
 
     /// The one of `paths` that counts `f` for the fewest rows. The estimates of its tables read nothing, so they take only time of

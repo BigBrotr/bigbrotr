@@ -5,7 +5,7 @@ Lock: `plan`. One page: what freezes at `1.0.0`, the data model, the size budget
 <a id="what-freezes"></a>
 ## What freezes
 
-Until `1.0.0` nothing is frozen and no data is kept: a change of a table edits the one file of its engine ([spec/data.md#fold](spec/data.md#fold)), and a database with other tables is made new; a view, a right or a limit changes with every row kept ([spec/data.md#views-file](spec/data.md#views-file)). At `1.0.0` the logical model (what a row means) and the physical layout (how rows lie on disk) of the record freeze together: from then on a change needs a migration that keeps data, and an upgrade is supported from the release before only ([spec/deploy.md#upgrade](spec/deploy.md#upgrade)). The gate test `schema::tables_match_data_md` holds the schema files to the DDL of the specification. The long proofs that the layout holds at size run before that ([EXIT.md](EXIT.md)); a result that changes an item changes it while a change costs only the work.
+Until `1.0.0` nothing is frozen and no data is kept: a change of a table edits the one file of its engine ([spec/data.md#fold](spec/data.md#fold)), and a database with other tables is made new; a view, a right or a limit changes with every row kept ([spec/data.md#views-file](spec/data.md#views-file)). At `1.0.0` the logical model (what a row means) and the physical layout (how rows lie on disk) of the record freeze together: from then on a change needs a migration that keeps data, and an upgrade is supported from the release before only ([spec/deploy.md#upgrade](spec/deploy.md#upgrade)). The long proofs that the layout holds at size run before that ([EXIT.md](EXIT.md)); a result that changes an item changes it while a change costs only the work.
 
 Why each item is costly to change later; its checks and proofs are in [spec/data.md#freeze](spec/data.md#freeze):
 
@@ -35,7 +35,7 @@ flowchart LR
   subgraph REC[ClickHouse record]
     events[(events)] --> sightings[(sightings)]
     sightings --- sessions[(sessions)] --- samples[(samples)]
-    sessions --- removal[(transitions / retention: no writer yet)]
+    sessions --- removal[(transitions / retention)]
     checks[(rounds / checks / docs / certs / ip_info / alias_tests)]
     relays[(relays / hosts / relay_state_log / relay_canon)]
   end
@@ -71,7 +71,7 @@ Rules that hold the model together:
 - **The record names addresses; reads name relays.** A sighting keeps the address that produced it, imports included; the canonical relay comes from the versioned relay map, applied by the day pass, the rebuilds and the views ([spec/data.md#canonical](spec/data.md#canonical)).
 - **Statistics per insert day, and they keep what they observed.** One job per closed insert day fills every statistics table; a re-run writes the same rows. `prune` and `keep` never remove counts ([spec/statistics.md#day-job](spec/statistics.md#day-job)).
 
-Full DDL: [spec/data.md](spec/data.md) and [spec/statistics.md](spec/statistics.md).
+The tables, for the reader: [spec/data.md](spec/data.md) and [spec/statistics.md](spec/statistics.md).
 
 ## Size budget
 
@@ -89,7 +89,7 @@ Measured on the whole test corpus (167.4 M events, 1.62 G pairs of an event and 
 
 The test corpus has short bodies: on staging, with real relays of 2026-12, `events` alone takes about 510 B an event ([spec/deploy.md#sizing](spec/deploy.md#sizing)), so an installation lies between the base and the heavy case.
 
-Planning size: 10 G events at about 10 M new events per day (estimate). The statistics grow with the events only once the monthly roll-up of old days runs, which is not built yet: #2120. Arithmetic in [spec/data.md#projection](spec/data.md#projection):
+Planning size: 10 G events at about 10 M new events per day (estimate). The statistics grow with the events only once the monthly roll-up of old days runs, which is not built yet: #3082. Arithmetic in [spec/data.md#projection](spec/data.md#projection):
 
 | Case | Per event | At 10 G events | Record only |
 |---|---|---|---|

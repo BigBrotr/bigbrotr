@@ -10,9 +10,9 @@ use bigbrotr_core::{KindPolicy, Level};
 use bigbrotr_query::{Budget, Collect, Filter, Newest, Query, Relays};
 use bigbrotr_store::coordination::Coordination;
 use bigbrotr_store::disk::DiskFreeMin;
+use bigbrotr_store::locator::Locator;
 use bigbrotr_store::ops::prune::{self, Action, History, KindList, Month, Poorer};
 use bigbrotr_store::ops::rebuild;
-use bigbrotr_store::pg::rows::marked_day::Locator;
 use tokio::sync::oneshot;
 
 use crate::fixture::{CUT, Dir, NOV, OCT, Stored, exec, stored};
