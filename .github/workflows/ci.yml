@@ -397,7 +397,7 @@ jobs:
       - name: Beside the image build, the test binary of the release tests and the engines of the loopback check
         timeout-minutes: 30
         run: |
-          docker compose up -d --wait clickhouse postgres > "$RUNNER_TEMP/engines.log" 2>&1 &
+          { crates/bigbrotr/tests/deploy/pull-engines && docker compose up -d --wait clickhouse postgres; } > "$RUNNER_TEMP/engines.log" 2>&1 &
           engines=$!
           cargo test --locked --workspace --test deploy --no-run --message-format=json-render-diagnostics > "$RUNNER_TEMP/built.json"
           mkdir deploy-tests
@@ -474,7 +474,7 @@ jobs:
       - name: The image and its binary; beside the build the images of the engines
         timeout-minutes: 30
         run: |
-          docker compose pull --quiet clickhouse postgres & engines=$!
+          crates/bigbrotr/tests/deploy/pull-engines & engines=$!
           build() { docker build --build-arg BIGBROTR_BUILD_COMMIT=${{ github.sha }} "$@" .; }
           build --label org.opencontainers.image.revision=${{ github.sha }} -t "$IMAGE-runtime"
           build --target binary --output type=local,dest=release
@@ -588,7 +588,7 @@ jobs:
       - name: The image with the feature test-dial
         timeout-minutes: 30
         run: |
-          docker compose pull --quiet clickhouse postgres & engines=$!     # of the next step, beside the build
+          crates/bigbrotr/tests/deploy/pull-engines & engines=$!     # for the next step, beside the build
           docker build --label org.opencontainers.image.revision=${{ github.sha }} --build-arg BIGBROTR_BUILD_COMMIT=${{ github.sha }} \
             --build-arg FEATURES=bigbrotr-net/test-dial -t "$IMAGE-runtime" .
           wait "$engines"
