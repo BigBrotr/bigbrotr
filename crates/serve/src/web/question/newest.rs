@@ -11,7 +11,7 @@ use super::over_time::{Earlier, MOST_DAYS, MOST_MONTHS};
 use super::own::{Own, start_of, word};
 use crate::web::fmt;
 
-/// The reads of the newest periods, each of half as many as the one before.
+/// The reads of the newest periods, each of half as many as the one before, or of those that its page had.
 const TRIES: usize = 3;
 
 /// What the document of a chart has room for.
@@ -86,13 +86,16 @@ pub(super) async fn newest<D: ByMonth, F: Future<Output = Result<D, ReadError>>>
             // an archive that ends long ago: its first page says more than a chart with no column
             break;
         }
-        // a page of authors can end before its rows do
+        // a page can end before its rows do: one of the pairs of two relays has a year at most
         let is_whole = !late.goes_on() || most == 1;
+        let mut held: Vec<&str> = late.months().collect();
+        held.dedup();
+        let next = most.div_ceil(2).min(held.len());
         found = Some((late, start, most));
         if is_whole {
             break;
         }
-        most = most.div_ceil(2);
+        most = next;
     }
     let Some((late, start, most)) = found else {
         return Ok(Newest { doc, earlier: None });

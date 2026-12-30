@@ -943,6 +943,8 @@ mod tests {
             .next()
             .filter(|_| id.is_some())
             .unwrap_or(&html);
+        // a place where a long word can break is no space
+        let html = html.replace("<wbr>", "");
         let text: Vec<&str> = html
             .split('<')
             .map(|part| part.split_once('>').map_or("", |(_, text)| text))
