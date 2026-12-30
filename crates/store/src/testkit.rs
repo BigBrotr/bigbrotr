@@ -123,7 +123,7 @@ enum Holds {
 impl TempDb {
     /// A pair with every migration of this binary applied.
     pub async fn new() -> TempDb {
-        TempDb::unmigrated().await.migrate().await
+        TempDb::on_the_shared_pair().await.migrate().await
     }
 
     /// A pair with every migration of this binary applied, whose PostgreSQL database is on the server of `pg_url`, an
@@ -242,8 +242,22 @@ impl TempDb {
         }
     }
 
-    /// An empty pair, for the tests of `migrate` itself.
+    /// An empty pair, for the tests of `migrate` itself and of a restore, which loads the relay map: `canon_loader` is the
+    /// user that the dictionary logs in as, which an installation has in `deploy/clickhouse/users.d`.
     pub async fn unmigrated() -> TempDb {
+        // Boxed: this future is part of the future of each such test.
+        let db = Box::pin(TempDb::on_the_shared_pair()).await;
+        for sql in [
+            "CREATE USER IF NOT EXISTS canon_loader IDENTIFIED WITH no_password HOST IP '127.0.0.1', IP '::1'".to_owned(),
+            format!("GRANT SELECT ON {}.relay_canon TO canon_loader", db.name),
+        ] {
+            let made = db.clickhouse().query_raw(&sql).execute().await;
+            made.unwrap_or_else(|e| panic!("{sql}: {e}"));
+        }
+        db
+    }
+
+    async fn on_the_shared_pair() -> TempDb {
         let mut db = TempDb::unmigrated_on(clickhouse_admin(), postgres_url()).await;
         db.shares = Shares::Both;
         db

@@ -124,7 +124,7 @@ async fn damaged_month_is_asked_again() {
         .unwrap();
     target.delete(&file).await.unwrap();
 
-    let b = TempDb::new().await;
+    let b = TempDb::unmigrated().await;
     let out = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(format!("{}.restored", b.name()));
     let r = Restore {
         id: &id,

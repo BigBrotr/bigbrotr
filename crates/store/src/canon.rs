@@ -364,7 +364,6 @@ pub async fn reload(
     if changes.is_empty() {
         return Ok(v);
     }
-    let ch = store.clickhouse();
     let at = "write a version of the relay map";
     let row = |c: &Change| CanonRow {
         relay: c.relay,
@@ -374,19 +373,12 @@ pub async fn reload(
         reason: reason.to_owned(),
     };
     let rows: Vec<CanonRow> = changes.iter().map(row).collect();
-    ch.insert::<CanonRow>("relay_canon", &rows.iter().collect::<Vec<_>>(), &[])
+    store
+        .clickhouse()
+        .insert::<CanonRow>("relay_canon", &rows.iter().collect::<Vec<_>>(), &[])
         .await
         .map_err(ch_error(at))?;
-    // The database of the store: a dictionary name without one is looked up in the database of the session.
-    let database: String = ch
-        .query("SELECT currentDatabase()")
-        .fetch_one()
-        .await
-        .map_err(ch_error("read the database"))?;
-    ch.query(&format!("SYSTEM RELOAD DICTIONARY `{database}`.canon"))
-        .execute()
-        .await
-        .map_err(ch_error("reload the relay map"))?;
+    load(store).await?;
     set_checkpoint(
         store,
         Checkpoint {
@@ -396,6 +388,51 @@ pub async fn reload(
     )
     .await?;
     Ok(v + 1)
+}
+
+/// Loads the rows of `relay_canon` into the dictionary `canon`.
+pub(crate) async fn load(store: &Store) -> Result<(), Error> {
+    let ch = store.clickhouse();
+    // The database of the store: a dictionary name without one is looked up in the database of the session.
+    let database: String = ch
+        .query("SELECT currentDatabase()")
+        .fetch_one()
+        .await
+        .map_err(ch_error("read the database"))?;
+    ch.query(&format!("SYSTEM RELOAD DICTIONARY `{database}`.canon"))
+        .execute()
+        .await
+        .map_err(ch_error("reload the relay map"))
+}
+
+/// Loads the dictionary `canon` when it is not loaded: ClickHouse loads it at its start and never tries again, so one whose
+/// table could not be read then stays failed (docs/spec/data.md#map-load). Returns whether it was loaded.
+pub async fn load_again(store: &Store) -> Result<bool, Error> {
+    let lacks =
+        matches!(load_state(store).await?, Some((s, _)) if s == "NOT_LOADED" || s == "FAILED");
+    if lacks {
+        load(store).await?;
+    }
+    Ok(lacks)
+}
+
+/// The error code of ClickHouse with which the dictionary `canon` failed to load; `None` when it did not fail.
+pub(crate) async fn failure(store: &Store) -> Result<Option<String>, Error> {
+    Ok(load_state(store)
+        .await?
+        .and_then(|(s, code)| (s == "FAILED").then_some(code)))
+}
+
+/// The state of the dictionary `canon`, as ClickHouse names it, and the code of its last error.
+async fn load_state(store: &Store) -> Result<Option<(String, String)>, Error> {
+    let sql = "SELECT toString(status), extract(last_exception, 'Code: ([0-9]+)') FROM system.dictionaries \
+               WHERE database = currentDatabase() AND name = 'canon'";
+    store
+        .clickhouse()
+        .query(sql)
+        .fetch_optional()
+        .await
+        .map_err(ch_error("read the state of the relay map"))
 }
 
 /// The daily step of `maintain` at the hour for heavy jobs. It first writes the checkpoint when it finds the dictionary

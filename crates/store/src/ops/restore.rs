@@ -41,6 +41,7 @@ use super::{
     Begin, Facts, LOCATORS, OFF_DAYS, OpsReport, PER_PARTITION, Plan, REBUILT, doctor, gigabytes,
     gigabytes_up, sighted, thousands,
 };
+use crate::canon;
 use crate::disk::{self, DiskFreeMin, PartitionSize, Volume};
 use crate::disk_sync;
 use crate::migrations::users::{UserError, set_users};
@@ -642,6 +643,8 @@ async fn restore(
     mark(lock.pg(), &m.id).await?;
     let first = async {
         record.whole().await?;
+        // The migrations made the dictionary, and loaded it, before its rows were back.
+        canon::load(store).await?;
         load_postgres(store, lock.pg(), target, of, r.from).await
     };
     let loaded = match first.await {
