@@ -68,7 +68,7 @@ pub(super) async fn fill(
             params: &[("every", is_rebuild.into()), ("since", since.into())],
         },
         k,
-        left: Left::new(),
+        parts: Parts::default(),
     };
     let mut position = position(session, table).await?;
     for (&relay, &day) in &position.table {
@@ -78,7 +78,7 @@ pub(super) async fn fill(
         }
     }
     filling.days((d1, d2), (0, u32::MAX)).await?;
-    position.next = filling.left;
+    position.next = filling.parts.left;
     put(session, table, &position).await
 }
 
@@ -104,54 +104,66 @@ struct Filling<'a> {
     table: &'static str,
     statement: Statement<'a>,
     k: u64,
-    left: Left,
+    parts: Parts,
 }
 
 impl Filling<'_> {
     /// The rows of the canonical relays `lo` to `hi` for these insert days, but of those that were left out before.
     async fn days(&mut self, days: (u16, u16), (lo, hi): (u32, u32)) -> Result<(), Error> {
         for days in session_days(self.job, days, self.k).await? {
-            for (lo, hi) in around(&self.left, (lo, hi)) {
+            for (lo, hi) in around(&self.parts.left, (lo, hi)) {
                 self.relays(Relays { days, lo, hi }).await?;
             }
         }
         Ok(())
     }
 
-    /// The rows of `whole`. Each of its relays has each of its days in one statement, or is left out from a day on and stands
-    /// in `left`, or this fails (docs/spec/statistics.md#left-out).
+    /// The rows of `whole`, but of the relays that `parts` leaves out.
     async fn relays(&mut self, whole: Relays) -> Result<(), Error> {
-        let Filling {
-            job,
-            session,
-            statement,
-            ..
-        } = *self;
-        // the next part is the last, so the parts of a part go in its place
-        let mut parts = vec![whole];
-        while let Some(part) = parts.pop() {
-            let is_one = part.lo == part.hi;
-            // the rows of its later days are made from those of the days that it lacks
-            if is_one && self.left.contains_key(&part.lo) {
-                continue;
-            }
-            let Err(error) = in_one(job, session, statement, &part.bounds()).await else {
-                continue;
-            };
+        self.parts.waiting.push(whole);
+        while let Some(part) = self.parts.next() {
+            let made = in_one(self.job, self.session, self.statement, &part.bounds()).await;
+            let Err(error) = made else { continue };
             if !is_over_memory(&error) {
                 return Err(error);
             }
-            let seen = seen(job, self.table, part).await?;
-            let smaller = smaller(part, seen);
-            if smaller.is_empty() {
-                if !is_one || seen.last == 0 || self.left.len() == MOST {
-                    return Err(error);
-                }
-                self.left.insert(part.lo, part.days.0);
+            let seen = seen(self.job, self.table, part).await?;
+            if !self.parts.cut(part, seen) {
+                return Err(error);
             }
-            parts.extend(smaller.into_iter().rev());
         }
         Ok(())
+    }
+}
+
+/// The parts of a step (docs/spec/statistics.md#left-out): each relay has each of its days in one of them, which is made, or is
+/// left out from a day on, or the step fails.
+#[derive(Debug, Default)]
+struct Parts {
+    /// Not made yet. The next one is the last, so the parts of a part go in its place.
+    waiting: Vec<Relays>,
+    left: Left,
+}
+
+impl Parts {
+    fn next(&mut self) -> Option<Relays> {
+        // the rows of the later days of a relay are made from those of the days that it lacks
+        let is_left = |part: &Relays| part.lo == part.hi && self.left.contains_key(&part.lo);
+        while self.waiting.pop_if(|part| is_left(part)).is_some() {}
+        self.waiting.pop()
+    }
+
+    /// `part` does not fit: it is cut, or its one relay is left out. Whether the step goes on.
+    fn cut(&mut self, part: Relays, seen: Seen) -> bool {
+        let smaller = smaller(part, seen);
+        if smaller.is_empty() {
+            if part.lo != part.hi || seen.last == 0 || self.left.len() == MOST {
+                return false;
+            }
+            self.left.insert(part.lo, part.days.0);
+        }
+        self.waiting.extend(smaller.into_iter().rev());
+        true
     }
 }
 
@@ -336,31 +348,19 @@ mod tests {
             }
         }
 
-        /// The parts that were made and the relays that were left out, each from a day on, in the order of
-        /// `Filling::relays`; `None`: the step fails whole.
+        /// The parts that were made and the relays that were left out, each from a day on; `None`: the step fails whole.
         fn step(&self, whole: Relays) -> Option<(Vec<Relays>, Left)> {
-            let (mut made, mut left) = (Vec::new(), Left::new());
-            let mut parts = vec![whole];
-            while let Some(part) = parts.pop() {
-                let is_one = part.lo == part.hi;
-                if is_one && left.contains_key(&part.lo) {
-                    continue;
-                }
+            let mut made = Vec::new();
+            let mut parts = Parts::default();
+            parts.waiting.push(whole);
+            while let Some(part) = parts.next() {
                 if self.fits(part) {
                     made.push(part);
-                    continue;
+                } else if !parts.cut(part, self.seen(part)) {
+                    return None;
                 }
-                let seen = self.seen(part);
-                let smaller = smaller(part, seen);
-                if smaller.is_empty() {
-                    if !is_one || seen.last == 0 {
-                        return None;
-                    }
-                    left.insert(part.lo, part.days.0);
-                }
-                parts.extend(smaller.into_iter().rev());
             }
-            Some((made, left))
+            Some((made, parts.left))
         }
     }
 
@@ -416,6 +416,28 @@ mod tests {
             }
         }
         assert!(failed > 100 && left_out > 100, "{failed} {left_out}");
+    }
+
+    // Property: 16 relays that do not fit are left out, and with one more the step fails whole. Source of truth: the number of
+    // docs/spec/statistics.md#left-out.
+    #[test]
+    fn more_than_sixteen_stop_the_step() {
+        let of = |n: u32| {
+            let world = World {
+                size: (1..=n).map(|relay| ((relay, 10), 2)).collect(),
+                rows: (1..=n).collect(),
+                sessions: BTreeSet::new(),
+                limit: 1,
+            };
+            let whole = Relays {
+                days: (10, 10),
+                lo: 0,
+                hi: u32::MAX,
+            };
+            world.step(whole).map(|(_, left)| left.len())
+        };
+        assert_eq!(of(16), Some(16));
+        assert_eq!(of(17), None);
     }
 
     // Property: the ends of the ids and of the days are cut as any other, and nothing is cut that has one relay with a

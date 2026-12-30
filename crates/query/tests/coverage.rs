@@ -808,7 +808,7 @@ async fn a_failed_count_is_said() {
         ("zap_month", false, false),
     ] {
         let failed = serde_json::json!([{ "table": table, "waits_for": null, "why": "memory", "months": [],
-            "reason": "there was not enough memory for relay 1 alone: it keeps its numbers of an earlier day, and the others go on",
+            "reason": "there was not enough memory for relay 1 alone: it has its numbers up to an earlier day, or none, and the others go on",
             "since_ms": 1_796_785_200_000_i64, "tries": 1, "tried_ms": 1_796_785_200_000_i64, "next_ms": null }]);
         let sql = format!(
             "INSERT INTO role_status (role, at, state, since, fields) VALUES \

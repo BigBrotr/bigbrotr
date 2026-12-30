@@ -1425,10 +1425,9 @@ fn author_counts_say_their_time() {
     );
 }
 
-// Property: no line of a text is wider than 80 columns, with a relay URL of 200 characters, an author with 30 write
-// relays, counts of 13 digits, and a month of 49,995 relays and 99.99 billion events. Source of truth:
 // Property (docs/spec/api.md#res-coverage): the list says after its last insert day that a table of its items failed, why and
-// for which relay, and when it is tried again; that nobody knows it, when it was not read; and no such line when none failed. Source of truth: the failure written here.
+// for which relay, and when it is tried again; that nobody knows it, when it was not read; and no such line when none
+// failed. Source of truth: the failure written here.
 #[test]
 fn a_failed_coverage_is_said() {
     let failed = |doc: &mut Value| {
@@ -1451,6 +1450,8 @@ fn a_failed_coverage_is_said() {
     );
 }
 
+// Property: no line of a text is wider than 80 columns, with a relay URL of 200 characters, an author with 30 write
+// relays, counts of 13 digits, and a month of 49,995 relays and 99.99 billion events. Source of truth:
 // docs/spec/cli.md#first-screen, rule 1.
 #[test]
 fn first_screen_fits() {

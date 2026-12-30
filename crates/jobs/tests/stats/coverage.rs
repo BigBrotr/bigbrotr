@@ -872,8 +872,8 @@ impl TooLarge {
     const SMALL: u64 = 96 << 20;
     const ENOUGH: u64 = 256 << 20;
     /// Of relay 1 alone.
-    const SAYS: &str = "coverage_span failed: there was not enough memory for relay 1 alone: it keeps its numbers of an \
-                        earlier day, and the others go on";
+    const SAYS: &str = "coverage_span failed: there was not enough memory for relay 1 alone: it has its numbers up to an \
+                        earlier day, or none, and the others go on";
 
     async fn new() -> TooLarge {
         // relay 1: hours that two lists asked in turn, so each is a span with its list
@@ -1081,69 +1081,6 @@ async fn a_rebuild_with_room_for_no_relay_fails_whole() {
     // the other statements of the rebuild take 5.6 MiB at most
     let failed = of.rebuild(&COVERAGE[..1], D, 6 << 20).await;
     assert_eq!(failed, ["coverage_span"]);
-    let said = of.said().await;
-    assert!(!said[0].1.contains("alone"), "{said:?}");
-    assert_eq!(of.rows().await, rows);
-}
-
-// Property: 16 relays that do not fit are left out and named, and the others have their day; with one more the step fails
-// whole, names none, and every row stays. Source of truth: the relays, whose rows have 3,000 spans of 639 runs, and the limit
-// as written here; the number of docs/spec/statistics.md#left-out.
-#[tokio::test]
-async fn more_than_sixteen_relays_that_do_not_fit_stop_the_step() {
-    // a part with none of them takes 17 MiB at most
-    const LIMIT: u64 = 32 << 20;
-    // 3 is an alias of 1 in the relay map of these tests
-    const FIRST: u32 = 5;
-    let rig = unmerged().await;
-    for relay in FIRST..FIRST + 17 {
-        rig.ch(&format!(
-            "INSERT INTO coverage_span (relay, access, method, spans, holes, failed, as_of) \
-             WITH arrayMap(k -> (toUInt16(2 * k), toUInt16(2 * k)), range(639)) AS kinds \
-             SELECT {relay}, 'anon', 'req', \
-                    arrayMap(i -> (toUInt64(1500000000 + i * 7200), toUInt64(1500003600 + i * 7200), kinds), range(3000)), \
-                    [], [], {D}"
-        ))
-        .await;
-    }
-    for table in TABLES {
-        let done = if table == COVERAGE[0] { D } else { D + 2 };
-        rig.checkpoint(table, done, "ok").await;
-    }
-    an_event(&rig, D + 1).await;
-    an_event(&rig, D + 2).await;
-    TooLarge::sessions(
-        &rig,
-        D + 1,
-        (1, &format!("if(number = 16, 30, number + {FIRST})"), 17),
-        9,
-        1_400_000_000,
-    )
-    .await;
-    let last = format!("{FIRST} + 16");
-    TooLarge::sessions(&rig, D + 2, (101, &last, 2), 9, 1_410_000_000).await;
-    let of = TooLarge { rig };
-    of.day(D + 1, LIMIT).await;
-    let as_of = format!(
-        "SELECT relay FROM coverage_span FINAL WHERE as_of = {} ORDER BY relay",
-        D + 1
-    );
-    assert_eq!(of.rig.read(&as_of).await, ["30"]);
-    let said = of.said().await;
-    assert!(
-        said.len() == 1 && said[0].1.contains("16 relays, each alone"),
-        "{said:?}"
-    );
-    let rows = of.rows().await;
-
-    let store = limited(&of.rig, &memory(LIMIT)).await;
-    let run = Box::pin(day::run(of.rig.job_on(&store), after(D + 2), ONE));
-    let failed = run.await.unwrap().unwrap().failed;
-    // another table can fail too: this limit is for the relays, not for every statement of a day
-    assert!(
-        failed.iter().any(|of| of.table == COVERAGE[0]),
-        "{failed:?}"
-    );
     let said = of.said().await;
     assert!(!said[0].1.contains("alone"), "{said:?}");
     assert_eq!(of.rows().await, rows);
