@@ -1,7 +1,7 @@
 <a id="spec"></a>
 # BigBrotr specification
 
-This folder is the specification of BigBrotr: the decided design, one version only. Issues, pull requests and agents cite it. Where code and this specification differ, one of them is a bug: fix the code, or change the section that the issue cites in the same pull request with a `Spec change:` line. A `DECISIONS.md` row is never changed this way: the pull request stays a draft with a `Spec conflict: <anchor>: <reason>` line, and the planner decides ([../../AGENTS.md](../../AGENTS.md)).
+This folder is the specification of BigBrotr: the decided design, one version only. Issues, pull requests and agents cite it. Where code and this specification differ, one of them is a bug: fix the code, or change every section that is wrong or that the change makes untrue, in the same pull request. A wrong row of `DECISIONS.md`: [../../AGENTS.md](../../AGENTS.md).
 
 <a id="files"></a>
 ## Files
@@ -430,7 +430,7 @@ They have no field. [web.md](web.md) owns their use; they are here so that one s
 | Cite, download, query | the block with the cite line, the permalink, JSON, CSV, SQL and the command | "Cite this" (one use of six), "Export", "Share" |
 | The numbers | the table twin of a chart | "Data", "Table" |
 | context line | the line of a page that says whose view this is and the time of the data | "banner", "header" |
-| operator login · log out | the token session | "sign in" (no account exists) |
+| Operator login · log out | the token session | "sign in" (no account exists) |
 
 <a id="closed-lists"></a>**The closed lists.** A value that is not in its list is a bug. A list has one spelling. "Open" means: a release may add a value, and a
 client accepts a value that it does not know.

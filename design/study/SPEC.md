@@ -168,7 +168,7 @@ The pages are real HTML documents in `product/`. The page `web.html` shows them 
 - **Sizes.** The product stylesheet is about 180 KB (about 41 KB compressed): tokens, base, signs, charts, web and documents in one file, and a product page links nothing else. Every rule for the document pages is under the class `docs`. The six font files are 111 KB.
 - **Frames.** `web.html` and `docs.html` show the pages in frames. A frame is at scale 1 from a 1420 px window; a smaller frame says its scale in its label. A frame is exactly as tall as its page. In a window narrower than 440 px the frame of a phone page is the window: full width, scale 1, as tall as the page at 320 px. On paper a frame is its label and its address. The README is drawn with the values of GitHub in both themes, beside its source.
 - **The API index** lists full paths, and the entry that the URL names is marked.
-- **One footer** on every page under the product bar: the version, "read-only", the access mode, the API reference and "operator login" for an anonymous reader; the specimen sentence.
+- **One footer** on every page under the product bar: the version, "read-only", the access mode, the HTTP API and "Operator login" for an anonymous reader; the specimen sentence.
 - **A product page says once that it is a specimen**, in its footer: "every number on this page is a mockup". Its blocks carry no tag. A specimen page mixes measured and designed numbers, so each block there says which it is.
 - **Every route is drawn.** Each route of `docs/spec/web.md` has its files in `product/`, made by one module of `tools/routes/`. `web.html` lists them in a catalogue that `build.py` generates, with the state that each file shows. Print has rules; no page was printed.
 

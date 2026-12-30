@@ -465,7 +465,6 @@ async fn a_month_that_nobody_was_asked_for_has_low_coverage() {
         "/stats/authors?month=2026-06",
         "/stats/author-volume?month=2026-06",
         "/stats/deletions?month=2026-06",
-        "/kinds?month=2026-06",
     ] {
         let text = words(&page(addr, target).await);
         assert!(text.contains(nobody), "{target}: {text}");

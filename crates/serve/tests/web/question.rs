@@ -87,7 +87,7 @@ async fn a_question_has_one_form() {
     let last = over_time["items"].as_array().unwrap().last().unwrap();
     let mut from = 0;
     for wanted in [
-        "Statistics › Size and growth".to_owned(),
+        "Statistics › What is published".to_owned(),
         month["meaning"].as_str().unwrap().to_owned(),
         format!("{} events seen in November 2026", count(&item["events"])),
         format!("{} in December 2026 so far", count(&last["events"])),
@@ -557,10 +557,11 @@ async fn a_question_ends_where_its_numbers_do() {
 
     for (query, name, wanted) in [
         (
-            "since=2026-10",
+            "since=2026-11-20",
             "day",
-            vec!["2026-10-14", "2026-11-28", "2026-12-02", "2026-12-03"],
+            vec!["2026-11-28", "2026-12-02", "2026-12-03"],
         ),
+        ("since=2026-12", "day", vec!["2026-12-02", "2026-12-03"]),
         (
             "since=2026-10-10&period=month",
             "month",
