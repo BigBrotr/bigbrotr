@@ -12,7 +12,9 @@ pub(crate) mod rules_file;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::LazyLock;
 
-use bigbrotr_core::doc::{FailedTable, RoleState, TextIndex, TextIndexStop, failed_first};
+use bigbrotr_core::doc::{
+    DISCOVERY, FailedTable, RoleState, TextIndex, TextIndexStop, failed_first,
+};
 use bigbrotr_core::num::whole;
 use bigbrotr_core::sign::may_sign;
 use bigbrotr_core::url::canonical;
@@ -74,8 +76,8 @@ const DERIVED_MS: i64 = DAY_MS;
 /// `DerivedLag`: maintain was killed so many times in a row in one job (start value). Each new run goes on from the last
 /// table that ended, so one kill, as at a restart of the host, holds nothing back.
 const KILLS: i64 = 2;
-/// `StatisticFailed`: a try that fails is made again in an hour at most, so by now two of them have most often failed, and
-/// what another statement took at that moment is no more the cause (start value).
+/// `StatisticFailed`, `DiscoveryFailed`: a try that fails is made again in an hour at most, so by now two of them have
+/// most often failed, and what another statement took at that moment is no more the cause (start value).
 const FAILED_MS: i64 = 2 * 3_600_000;
 /// `DiskLow`: the 7-day growth reaches the history guard in fewer days than this (start value).
 pub(crate) const DISK_DAYS: u64 = 14;
@@ -337,6 +339,20 @@ pub(crate) struct Beside {
     pub(crate) scrub_failed: Option<u64>,
     pub(crate) behind: Option<Behind>,
     pub(crate) growth_per_day: Option<u64>,
+}
+
+/// What of `is` failed for `FAILED_MS` or longer, how long, and why.
+fn failed_for(i: &Inputs, is: impl Fn(&str) -> bool) -> Option<String> {
+    let of = i.failed.iter().flatten();
+    let late = of.filter(|(failed, ms)| *ms >= FAILED_MS && is(&failed.table));
+    let (late, times): (Vec<FailedTable>, Vec<i64>) = late.cloned().unzip();
+    let (named, first) = failed_first(&late)?;
+    let (_, ms) = late
+        .iter()
+        .zip(times)
+        .find(|(failed, _)| *failed == first)?;
+    let for_ms = age(u64::try_from(ms).unwrap_or(0));
+    Some(format!("{named} failed for {for_ms}: {}", first.reason))
 }
 
 fn always(_: &Inputs) -> bool {
@@ -1014,15 +1030,7 @@ pub(crate) const RULES: &[Rule] = &[
         sends: false,
         tells: &[],
         when: "a table of the statistics failed, and no try of it ended well for 2 h",
-        condition: |i| {
-            let failed = i.failed.as_ref()?.iter();
-            let late = failed.filter(|(_, ms)| *ms >= FAILED_MS);
-            let late: Vec<FailedTable> = late.map(|(failed, _)| failed.clone()).collect();
-            let (named, first) = failed_first(&late)?;
-            let (_, ms) = (i.failed.iter().flatten()).find(|(failed, _)| failed == first)?;
-            let for_ms = age(u64::try_from(*ms).unwrap_or(0));
-            Some(format!("{named} failed for {for_ms}: {}", first.reason))
-        },
+        condition: |i| failed_for(i, |table| table != DISCOVERY),
         hold_s: 0,
         at_once: None,
         exists: always,
@@ -1030,6 +1038,22 @@ pub(crate) const RULES: &[Rule] = &[
         read: |i, _| i.failed.is_some(),
         says: "a statistic cannot be counted: its answer has older numbers, or none",
         fix: "`docker compose logs maintain --tail 50` has the error of the engine; `bigbrotr status disk` when the disk has \
+              no room; when the memory is not enough at each try, a larger memory in [resources] of bigbrotr.toml",
+    },
+    Rule {
+        name: "DiscoveryFailed",
+        severity: Severity::Warning,
+        sends: false,
+        tells: &[],
+        when: "a pass of the discovery could not read some of the events, and no pass after it could for 2 h",
+        condition: |i| failed_for(i, |table| table == DISCOVERY),
+        hold_s: 0,
+        at_once: None,
+        exists: always,
+        because: &CAUSES,
+        read: |i, _| i.failed.is_some(),
+        says: "relays that some events name are not found; the other events are read",
+        fix: "`docker compose logs census --tail 50` has the error of the engine; `bigbrotr status disk` when the disk has \
               no room; when the memory is not enough at each try, a larger memory in [resources] of bigbrotr.toml",
     },
     Rule {

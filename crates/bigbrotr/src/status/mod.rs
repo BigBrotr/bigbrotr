@@ -25,8 +25,8 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use bigbrotr_census::canary::Pools;
 use bigbrotr_core::doc::{
-    FailedTable, FailedWhy, MissingWord, OpenPrune, Sightings, StatusDoc, Verdict, VerdictState,
-    every_key_required,
+    DISCOVERY, FailedTable, FailedWhy, MissingWord, OpenPrune, Sightings, StatusDoc, Verdict,
+    VerdictState, every_key_required,
 };
 use bigbrotr_core::pace::{Conns, HOST_CONNS, RELAY_CONNS};
 use bigbrotr_core::service::Service;
@@ -417,7 +417,8 @@ pub(crate) async fn judged(
     (doc.map(|doc| doc.verdict), census, stopped, failed)
 }
 
-/// The finding of `doctor` for the statistics `failed`: the record is whole, and a number of it cannot be had.
+/// The finding of `doctor` for what `failed`: the record is whole, and a number of it cannot be had, or a relay that it
+/// names.
 fn failed_statistics(failed: &[FailedTable], now_ms: i64) -> Option<Finding> {
     /// The failures that are told whole.
     const TOLD: usize = 3;
@@ -436,8 +437,10 @@ fn failed_statistics(failed: &[FailedTable], now_ms: i64) -> Option<Finding> {
     let is = |why| own.iter().any(|failed| failed.why == why);
     let memory = "for memory, a larger memory in [resources] of bigbrotr.toml, then: bigbrotr config env && docker \
                   compose up -d";
+    let is_of = |discovery| (own.iter()).any(|f| (f.table == DISCOVERY) == discovery);
     let fix = [
-        Some(Service::Maintain.log()),
+        is_of(false).then(|| Service::Maintain.log()),
+        is_of(true).then(|| Service::Census.log()),
         is(FailedWhy::Memory).then(|| memory.to_owned()),
         is(FailedWhy::Space).then(|| "bigbrotr status disk".to_owned()),
     ];

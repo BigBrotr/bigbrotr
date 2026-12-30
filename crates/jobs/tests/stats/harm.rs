@@ -473,7 +473,7 @@ async fn others(rig: &Rig, store: &Store) -> Vec<String> {
             Err(e) => faults.push(format!("discovery {source:?}: {e}")),
             Ok(cuts) => {
                 for cut in cuts {
-                    if let Err(e) = store.mentions(arrived, &cut).await {
+                    if let Err(e) = store.mentions(&cut).await {
                         faults.push(format!("discovery {cut:?}: {e}"));
                     }
                 }
