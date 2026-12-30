@@ -15,12 +15,13 @@ use serde_json::{Map, Value};
 use tokio::sync::{Mutex, RwLock, RwLockReadGuard};
 use tokio_postgres::{Client, GenericClient};
 
-use super::doubt::{Blocks, Sender};
+use super::doubt::Blocks;
 use super::{
     COMMIT_CEILING, Epoch, EventRow, Found, ImportIds, SightingRow, by_arrival_rows,
     by_author_rows, by_time_rows, content_len, copied_ids, id_index_rows, insert_client,
     level_value, registry_rows, row_bytes, send, sighting_method, tag_rows,
 };
+use crate::calendar::partition;
 use crate::chain::{Clock, RETRY_FIRST, Wall, again};
 use crate::dedupe::fallback::{self, Key, Stored};
 use crate::disk_sync::{DiskSync, Since};
@@ -254,10 +255,11 @@ impl Epoch {
         count(self.bodies.iter().filter(new).count())
     }
 
-    /// The public keys of the bodies, each once, one after the other.
-    fn authors(&self) -> Vec<u8> {
-        let authors: BTreeSet<[u8; 32]> = self.bodies.iter().map(|b| b.row.pubkey).collect();
-        authors.into_iter().flatten().collect()
+    /// The keys of the bodies, by month: a release of the cut block reads each month for itself.
+    fn keys(&self) -> Vec<Key> {
+        let mut keys: Vec<Key> = self.bodies.iter().map(|b| b.row.key()).collect();
+        keys.sort_unstable_by_key(|key| (partition(key.created_at), *key));
+        keys
     }
 }
 
@@ -367,12 +369,10 @@ impl ImportWriter {
             let session = self.session.lock().await;
             let lock = session.as_ref().ok_or_else(|| self.ended())?;
             let mut blocks = Blocks::of(&lock.pg, self.run).await?;
-            let by = Sender::Import(lock, &self.ids);
             while !blocks.is_done() {
-                let authors = |number| open_epoch::authors(&lock.pg, number);
-                blocks.next(&self.ch, &by, authors).await?;
+                blocks.next(&self.ch, lock, &self.ids).await?;
             }
-            blocks.numbers
+            blocks.numbers()
         };
         if !written.is_empty() {
             self.disk.sync(since).await?;
@@ -466,13 +466,13 @@ impl ImportWriter {
 
         let start = Instant::now();
         let writer = BodyWriter::Import(self.run);
-        let authors = epoch.authors();
+        let bodies = epoch.keys();
         // The clock is read on the session, so the numbers of blocks beside each other rise in the order of their seals:
         // the day closure rests on it (docs/spec/statistics.md#day-job).
         let (sealed, number) = self
             .on_session("take an epoch number", async |pg| {
                 let sealed = self.clock.now_ms();
-                let number = open_epoch::take(pg, writer, sealed, &authors).await?;
+                let number = open_epoch::take_block(pg, self.run, sealed, &bodies).await?;
                 Ok((sealed, number))
             })
             .await?;

@@ -29,7 +29,7 @@ mod chain {
     use bigbrotr_store::dedupe::Recent;
     use bigbrotr_store::locator::Locator;
     use bigbrotr_store::lookup::{self, LookupError};
-    use bigbrotr_store::ops::prune::{self, History, Month};
+    use bigbrotr_store::ops::prune::{self, History, Month, Poorer};
     use bigbrotr_store::ops::{Hooks, LOCATORS};
     use bigbrotr_store::pg::rows::open_epoch::{self, BodyWriter};
     use bigbrotr_store::testkit::Manual;
@@ -339,7 +339,7 @@ mod chain {
         let cases = [(false, false), (true, false), (false, true), (true, true)];
         for ((released, off), events) in cases.into_iter().zip(events.chunks(BODIES)) {
             let case = format!("released {released}, provenance off {off}");
-            let number = open_epoch::take(db.postgres(), live, SEAL_MS, &[])
+            let number = open_epoch::take(db.postgres(), live, SEAL_MS)
                 .await
                 .unwrap();
             let mut epoch = testkit::epoch(number);
@@ -397,7 +397,7 @@ mod chain {
             assert_eq!(arrived, ids, "{case}");
             assert_eq!(sightings_without_event(&db).await, 0, "{case}");
             // The walk goes on to them with the next acknowledged epoch.
-            let next = open_epoch::take(db.postgres(), live, SEAL_MS, &[])
+            let next = open_epoch::take(db.postgres(), live, SEAL_MS)
                 .await
                 .unwrap();
             let mut after = testkit::epoch(next);
@@ -440,6 +440,39 @@ mod chain {
         assert!(most <= month && month < all / 2, "{most} {month} {all}");
         let tags = "SELECT count() FROM tags FINAL WHERE name = 't' AND value = 'cut'";
         assert_eq!(ch_count(&db, tags).await, 20);
+    }
+
+    // Property: a body that a prune lowered between the cut of its epoch and the next start is a stored body as the others:
+    // it gets its row in each locator. Source of truth: the events of this test, the locators by SQL.
+    #[tokio::test]
+    async fn a_lowered_body_of_a_cut_epoch_gets_its_locators() {
+        let db = TempDb::without_fsync().await;
+        let relay = relays(&db, 1).await[0];
+        let events = small_events();
+        let mut epoch = testkit::epoch(0);
+        for e in &events {
+            epoch.push(known_copy_at(e, relay, 1, Level::Full), Seen::New);
+        }
+        testkit::seal(&mut epoch, SEAL_MS, W_MS);
+        for locator in LOCATORS {
+            refuse(&db, locator.as_str()).await;
+        }
+        let mut cut = db.writers().await.bulk;
+        assert!(testkit::commit(&mut cut, &mut epoch).await.is_err());
+        drop(cut);
+        for locator in LOCATORS {
+            allow(&db, locator.as_str()).await;
+        }
+        db.lower_to(&[events[0].id], Poorer::Meta).await;
+        // As the last step of the prune, or a merge: the lowered row alone stays.
+        let merge = "OPTIMIZE TABLE events FINAL";
+        db.clickhouse().query(merge).execute().await.unwrap();
+        let mut start = db.writers().await.bulk;
+        assert_eq!(start.complete_journal().await.unwrap().len(), 1);
+        for locator in ["id_index", "by_time", "by_author"] {
+            let rows = format!("SELECT count() FROM {locator} FINAL");
+            assert_eq!(ch_count(&db, &rows).await, 4, "{locator}");
+        }
     }
 
     // Property (fault injection): an epoch that stopped after its bodies stays in the journal while a locator lacks a row of

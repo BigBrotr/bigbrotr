@@ -61,7 +61,13 @@ CREATE INDEX batch_ins ON batch (writer, ins);  -- for the last insert day of a 
 CREATE TABLE open_epoch (                -- one row per epoch number that is taken and not acknowledged: the walk by arrival ends below the lowest
   epoch    bigint PRIMARY KEY,           -- the millisecond of the seal, or 1 above the highest number of batch and open_epoch when that is higher
   writer   text NOT NULL,                -- live | bulk (the lanes of collect) | import:<id>
-  authors  bytea NOT NULL DEFAULT ''     -- public keys of the bodies of an import block, 32 bytes each: they and by_arrival name these bodies when its writer stopped
+  bodies   integer NOT NULL DEFAULT 0    -- of an import: how many bodies its block writes; open_body holds their keys
+);
+CREATE TABLE open_body (                 -- the bodies of each open block of an import, by their whole keys, written before the first of them is sent: nothing else names each of them once the writer has stopped; they go with the number
+  epoch    bigint NOT NULL REFERENCES open_epoch (epoch) ON DELETE CASCADE DEFERRABLE INITIALLY DEFERRED,
+  part     integer NOT NULL,             -- the place of the row among those of its block, from 0
+  keys     bytea STORAGE EXTERNAL NOT NULL, -- at most 10,000 keys of 74 B: kind 2, pubkey 32, created_at 8, id 32; little-endian
+  PRIMARY KEY (epoch, part)
 );
 
 CREATE TABLE job (                      -- jobs and positions, e.g. 'discover:event', 'rebuild:relay_day', 'import:<id>'

@@ -1,7 +1,7 @@
 //! What a miss in a locator proves (docs/spec/data.md#locators, docs/spec/statistics.md#rebuild, "Locators"). A
 //! locator can lack the row of a stored event while a rebuild fills the table from empty, also one that stopped or
-//! failed, and while the epoch that stored the event is not acknowledged. A `Look` reads both signs, so no reader knows
-//! one of them alone.
+//! failed, and while the epoch that stored the event is open or in a journal of collect. A `Look` reads both signs, so no
+//! reader knows one of them alone.
 //!
 //! One look proves nothing about a read beside it: a rebuild can end between a read and a later look, or empty the
 //! table between an earlier look and the read. So a reader looks before it reads, and again when a row is missing

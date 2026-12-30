@@ -2275,7 +2275,7 @@ async fn open_numbers_of_both_lanes() {
         (Lane::Live, &mut writers.live, &events[10..20]),
         (Lane::Bulk, &mut writers.bulk, &events[20..]),
     ] {
-        let number = open_epoch::take(a.postgres(), BodyWriter::Collect(lane), W_MS, &[]).await;
+        let number = open_epoch::take(a.postgres(), BodyWriter::Collect(lane), W_MS).await;
         let mut epoch = testkit::epoch(number.unwrap());
         for e in events {
             epoch.push(copy(e, relays[0], W_MS), Seen::New);

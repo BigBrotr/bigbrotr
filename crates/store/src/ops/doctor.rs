@@ -43,6 +43,7 @@ use crate::pg::rows::batch;
 use crate::pg::rows::epoch_journal::{self, Journal};
 use crate::pg::rows::governor::{self, Bulk};
 use crate::pg::rows::invariant_day::{self, Invariant as DayCheck};
+use crate::pg::rows::open_epoch::{self, BodyWriter};
 use crate::pg::rows::role_status;
 use crate::writer::live_journals;
 use crate::writer::{Lane, Lanes};
@@ -505,6 +506,8 @@ struct Record {
     prune: Option<Run>,
     /// The locators that lack rows of stored events until their whole rebuild ends (`rebuild::due`).
     incomplete: Vec<Locator>,
+    /// The open blocks of imports whose process ended: the run, how many, and the number of the first.
+    cut_blocks: Vec<(BodyWriter, i64, i64)>,
     /// Collect stopped without a clean stop and has not started since: the first insert day that it keeps open and
     /// the time of its last batch.
     unclean: Option<(Day, String)>,
@@ -547,6 +550,7 @@ async fn check(store: &Store, args: Args) -> Result<DoctorDoc, Error> {
         let parts = parts::snapshot(store).await?;
         let after = Run::running(store).await?.into_iter().next();
         let incomplete = rebuild::due(store.postgres()).await?;
+        let cut_blocks = open_epoch::left_by_imports(store.postgres()).await?;
         let unclean = day::unclean_stop(store.postgres(), today).await?;
         Some(Record {
             data,
@@ -561,6 +565,7 @@ async fn check(store: &Store, args: Args) -> Result<DoctorDoc, Error> {
             parts,
             prune: after.or(before),
             incomplete,
+            cut_blocks,
             unclean,
         })
     } else {
@@ -744,6 +749,20 @@ impl DoctorDoc {
             }
             for cut in &r.cuts {
                 findings.push(cut.finding());
+            }
+            for (run, blocks, first) in &r.cut_blocks {
+                findings.push(Finding {
+                    key: "imports".to_owned(),
+                    severity: Severity::Warning,
+                    detail: format!(
+                        "{run} ended in the middle of a write: {blocks} of its blocks are open, the first since {}. \
+                         maintain writes the rows that they lack and closes them, or the import does when it goes on; \
+                         until then sort=arrived_ms shows nothing newer",
+                        calendar::utc(*first)
+                    ),
+                    // The second has the reason of a block that stays open at each tick.
+                    fix: vec![Service::Maintain.start(), Service::Maintain.log()],
+                });
             }
             // The last closed day waits some minutes for the day job each night, which is no fault.
             if let [first, .., last] = r.not_checked[..] {

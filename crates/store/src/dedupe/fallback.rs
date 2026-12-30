@@ -264,31 +264,6 @@ pub(crate) fn in_halves(months: &mut Vec<OfMonth>, mut of: OfMonth, e: Error) ->
     Ok(())
 }
 
-/// The keys that `events` holds and that begin like one of `starts`, keys whose id has its first 8 bytes and zeros.
-/// The read opens each granule with an event of the same author in the same second. A narrower one would have to name the
-/// ids whole: the start of an id, filled up to a whole one, lies before or after each row of a part that has that body
-/// alone, and ClickHouse then leaves the part out.
-pub(crate) async fn begin(ch: &Client, starts: &[Key]) -> Result<Vec<Key>, Error> {
-    let mut keys = Vec::new();
-    for of in by_month(starts) {
-        let (table, fields) = as_table(&of.keys);
-        let sql = format!(
-            "SELECT kind, pubkey, created_at, id, min(ins) AS ins FROM events WHERE _partition_id = '{}' \
-             AND (kind, pubkey, created_at) IN (SELECT kind, pubkey, created_at FROM {table}) \
-             AND (kind, pubkey, created_at, toFixedString(substring(id, 1, 8), 8)) IN \
-               (SELECT kind, pubkey, created_at, toFixedString(substring(id, 1, 8), 8) FROM {table}) \
-             GROUP BY kind, pubkey, created_at, id",
-            of.month
-        );
-        let rows: Vec<Row> = with_fields(ch.query(&sql), &fields)
-            .fetch_all()
-            .await
-            .map_err(ch_error("read the events keys that begin like others"))?;
-        keys.extend(rows.iter().map(Row::key));
-    }
-    Ok(keys)
-}
-
 /// The filter of `keys`, at most `BATCH`, for a read of `events`, and the parameters that it reads, numbered from
 /// `first`.
 fn matching(keys: &[Key], first: usize) -> (String, Vec<String>) {
@@ -321,7 +296,8 @@ fn rows_in(bytes: &str) -> String {
     )
 }
 
-fn packed(keys: &[Key]) -> Vec<u8> {
+/// `keys` one after the other, `KEY_BYTES` each.
+pub(crate) fn packed(keys: &[Key]) -> Vec<u8> {
     let mut data = Vec::with_capacity(keys.len() * KEY_BYTES);
     for k in keys {
         data.extend_from_slice(&k.kind.0.to_le_bytes());
@@ -330,6 +306,27 @@ fn packed(keys: &[Key]) -> Vec<u8> {
         data.extend_from_slice(&k.id.0);
     }
     data
+}
+
+/// The keys that `packed` made `bytes` of.
+pub(crate) fn unpacked(bytes: &[u8]) -> Vec<Key> {
+    let of = |key: &[u8; KEY_BYTES]| {
+        let mut rest = &key[..];
+        Key {
+            kind: Kind(u16::from_le_bytes(taken(&mut rest))),
+            pubkey: PubKey(taken(&mut rest)),
+            created_at: u64::from_le_bytes(taken(&mut rest)),
+            id: EventId(taken(&mut rest)),
+        }
+    };
+    bytes.as_chunks().0.iter().map(of).collect()
+}
+
+/// The next `N` bytes of `rest`, zeros when it is over.
+fn taken<const N: usize>(rest: &mut &[u8]) -> [u8; N] {
+    rest.split_off(..N)
+        .and_then(|bytes| bytes.try_into().ok())
+        .unwrap_or([0; N])
 }
 
 /// The first 8 bytes of ids as a subquery, and the parameters that it reads.

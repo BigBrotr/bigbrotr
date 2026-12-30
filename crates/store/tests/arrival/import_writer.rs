@@ -5,13 +5,16 @@ use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use bigbrotr_core::nip19::Input;
-use bigbrotr_core::{Access, Event, Kind, Level, Method, RelayId};
+use bigbrotr_core::{Access, Event, EventId, Kind, Level, Method, PubKey, RelayId};
 use bigbrotr_replay::fixtures::{keys, signed, synthetic};
 use bigbrotr_store::dedupe::Seen;
+use bigbrotr_store::dedupe::fallback::Key;
+use bigbrotr_store::disk::DiskFreeMin;
+use bigbrotr_store::locator::Locator;
 use bigbrotr_store::lookup::{self};
 use bigbrotr_store::ops::doctor::{Day, closed_days};
 use bigbrotr_store::ops::prune::{self, Action, History, KindList, Month, Poorer};
-use bigbrotr_store::ops::{Hooks, LOCATORS};
+use bigbrotr_store::ops::{Hooks, LOCATORS, rebuild};
 use bigbrotr_store::pg::rows::open_epoch::{self, BodyWriter};
 use bigbrotr_store::testkit::{self, Manual, TempDb};
 use bigbrotr_store::writer::{Block, Checkpoint, Epoch, ImportSighting, ImportWriter, Lane};
@@ -47,14 +50,9 @@ async fn import_from(db: &TempDb, store: &Store, first: &Checkpoint) -> ImportWr
 
 /// An epoch of collect sealed at `sealed` under a number that it takes, with a copy of each event at its level.
 async fn collected(db: &TempDb, copies: &[(&Event, Level)], relay: RelayId, sealed: i64) -> Epoch {
-    let number = open_epoch::take(
-        &session(db).await,
-        BodyWriter::Collect(Lane::Live),
-        sealed,
-        &[],
-    )
-    .await
-    .unwrap();
+    let number = open_epoch::take(&session(db).await, BodyWriter::Collect(Lane::Live), sealed)
+        .await
+        .unwrap();
     let mut epoch = testkit::epoch(number);
     for &(e, level) in copies {
         epoch.push(known_copy_at(e, relay, 1, level), Seen::New);
@@ -1262,45 +1260,35 @@ async fn cut_block_gets_its_locators() {
 
 // Property: `maintain` releases a cut block by the keys of its bodies, in slices: no statement opens more of `events` than
 // one month has, a tick that leaves slices releases nothing, and then each body has its rows in each locator and no other
-// row is there. Boundaries: more bodies of one author in one second than a slice holds, more months than a tick writes,
-// and three authors whose keys begin alike, each with rows of many granules. Source of truth: `events`, the granules in
-// the query log of ClickHouse, and those of the parts.
+// row is there. Boundaries: more bodies than a tick writes, of one author in one second, and some in months of their own.
+// Source of truth: `events`, the granules in `system.query_log` and `system.parts`, the locators by SQL.
 #[tokio::test]
 async fn a_cut_block_is_released_in_slices_of_its_keys() {
     const SECOND: u64 = 1_790_000_000;
     let db = TempDb::without_fsync().await;
-    let relay = relays(&db, 1).await[0];
     a_year_of_others(&db).await;
     let before = "SELECT count() FROM events WHERE ins = 1";
-    let alike = "INSERT INTO events (kind, pubkey, created_at, id, sig, tags, content, content_len, level, ins) \
-                 SELECT 1, unhex(concat('abcdef01', leftPad(toString(number % 3), 56, '0'))), 1789000000 + number, \
-                   SHA256(concat('alike ', toString(number))), toFixedString('', 64), [], '', 0, 'full', 1 FROM numbers(6000)";
-    db.clickhouse().query(alike).execute().await.unwrap();
-    assert_eq!(ch_count(&db, before).await, 246_000);
-    let event = |n: u64, at: u64| {
-        let tags = vec![vec!["t".to_owned(), format!("cut {}", n % 7)]];
-        signed(&keys()[0], at, Kind(1), tags, format!("text {n}"))
-    };
-    let mut events: Vec<Event> = (0..10_050).map(|n| event(n, SECOND)).collect();
-    events.extend((1..=6).map(|n| event(20_000 + n, SECOND - n * 2_678_400)));
-    let role = db.store_as("collect").await;
-    let run = import(&db, &role).await;
-    for locator in LOCATORS {
-        refuse(&db, locator.as_str()).await;
-    }
-    let mut of = block(&events, relay);
-    for n in 0..3 {
-        let mut e = event(30_000 + u64::from(n), SECOND);
-        e.pubkey.0 = [0; 32];
-        e.pubkey.0[..4].copy_from_slice(&[0xab, 0xcd, 0xef, 0x01]);
-        e.pubkey.0[31] = n;
-        of.push_stated(&e, Poorer::Lean, 6);
-    }
-    let cut = run.block(of, |_| Checkpoint::new()).await;
-    assert!(matches!(cut, Err(Error::ClickHouse { .. })), "{cut:?}");
-    drop(run);
+    assert_eq!(ch_count(&db, before).await, 240_000);
+    let at = |n: u64| SECOND - 2_678_400 * n.saturating_sub(50_049);
+    let own = format!(
+        "INSERT INTO events (kind, pubkey, created_at, id, sig, tags, content, content_len, level, ins) \
+         SELECT 1, unhex(repeat('ab', 32)), {SECOND} - 2678400 * greatest(toInt64(number) - 50049, 0), \
+           SHA256(toString(number)), toFixedString('', 64), [['t', concat('cut ', toString(number % 7))]], '', 0, 'full', 2 \
+         FROM numbers(50056)"
+    );
+    db.clickhouse().query(&own).execute().await.unwrap();
+    let mut keys: Vec<Key> = (0..50_056)
+        .map(|n: u64| Key {
+            kind: Kind(1),
+            pubkey: PubKey([0xab; 32]),
+            created_at: at(n),
+            id: EventId(Sha256::digest(n.to_string()).into()),
+        })
+        .collect();
+    // By month, as an import writes them.
+    keys.sort_unstable_by_key(|key| key.created_at);
+    cut_block(&db, &keys).await;
 
-    // The process has gone, and its session: the first tick that says so writes the first slices.
     let now = UNIX_EPOCH + Duration::from_millis(u64::try_from(SEAL_MS).unwrap());
     let from = clock_us(&db).await;
     let rows = "SELECT count() FROM by_time FINAL";
@@ -1314,7 +1302,7 @@ async fn a_cut_block_is_released_in_slices_of_its_keys() {
         assert_eq!(open_rows(&db).await.len(), 1);
     };
     assert!(matches!(freed[..], [(_, Ok(1))]), "{freed:?}");
-    assert!(seen.iter().any(|n| (1..10_059).contains(n)), "{seen:?}");
+    assert!(seen.iter().any(|n| (1..50_056).contains(n)), "{seen:?}");
     let (most, month, all) = marks_of_events(&db, from).await;
     assert!(most <= month && month < all / 2, "{most} {month} {all}");
 
@@ -1347,7 +1335,7 @@ async fn a_cut_block_is_released_in_slices_of_its_keys() {
         );
         assert_eq!(
             (ch_count(&db, &all).await, ch_count(&db, &lacks).await),
-            (10_059, 0),
+            (50_056, 0),
             "{locator}"
         );
     }
@@ -1355,8 +1343,8 @@ async fn a_cut_block_is_released_in_slices_of_its_keys() {
 
 // Property: whatever the parts of `events` are, the release of a cut block writes the locator rows of each body that the
 // block stored and of no other, and frees the number. The parts end anywhere, also with one row or with one author, some
-// authors begin alike, many bodies share a second, and the block names some that nobody stored. Source of truth: the
-// list of this test.
+// authors begin alike, many bodies share a second, the block names some that nobody stored, and `by_arrival` holds no row
+// of it. Source of truth: the list of this test.
 #[tokio::test]
 async fn a_cut_block_is_whole_whatever_the_parts() {
     // splitmix64
@@ -1378,7 +1366,13 @@ async fn a_cut_block_is_whole_whatever_the_parts() {
     let db = TempDb::without_fsync().await;
     let run = async |sql: String| db.clickhouse().query(&sql).execute().await.unwrap();
     run("SYSTEM STOP MERGES events".to_owned()).await;
-    let (mut arrivals, mut wanted) = (Vec::new(), BTreeSet::new());
+    let key = |kind: u16, pubkey: &str, created_at: usize, id: &str| Key {
+        kind: Kind(kind),
+        pubkey: PubKey(hex::decode(pubkey).unwrap().try_into().unwrap()),
+        created_at: u64::try_from(created_at).unwrap(),
+        id: EventId(hex::decode(id).unwrap().try_into().unwrap()),
+    };
+    let (mut named, mut wanted) = (Vec::new(), BTreeSet::new());
     for part in 0..90 {
         let rows = [1, 1, 1, 2, 3, 40, 255, 256, 257][next(9)];
         // A part of the bodies of one author, or of any; of one month, as a part of the table is.
@@ -1394,7 +1388,7 @@ async fn a_cut_block_is_whole_whatever_the_parts() {
             ));
             // The last author has events of others alone.
             if of < 14 && next(4) > 0 {
-                arrivals.push((id[..16].to_owned(), kind, at, pubkey));
+                named.push(key(kind, &pubkey, at, &id));
                 wanted.insert(id[..16].to_uppercase());
             }
         }
@@ -1406,41 +1400,17 @@ async fn a_cut_block_is_whole_whatever_the_parts() {
     }
     for n in 0..50 {
         let id = hex::encode(Sha256::digest(format!("never stored {n}")));
-        arrivals.push((
-            id[..16].to_owned(),
-            1,
-            1_785_000_000 + next(4),
-            author(next(14)),
-        ));
+        named.push(key(1, &author(next(14)), 1_785_000_000 + next(4), &id));
     }
     let stored = "SELECT count() FROM system.parts WHERE database = currentDatabase() AND table = 'events' AND active";
     assert_eq!(ch_count(&db, stored).await, 90);
 
-    let authors: BTreeSet<_> = arrivals.iter().map(|(.., pubkey)| pubkey.clone()).collect();
-    let authors = hex::decode(authors.into_iter().collect::<String>()).unwrap();
-    let import = BodyWriter::Import(RUN);
-    let number = open_epoch::take(&session(&db).await, import, SEAL_MS, &authors)
-        .await
-        .unwrap();
-    let named: Vec<String> = arrivals
-        .iter()
-        .map(|(id8, kind, at, pubkey)| {
-            format!(
-                "({number}, unhex('{id8}'), {kind}, {at}, unhex('{}'))",
-                &pubkey[..8]
-            )
-        })
-        .collect();
-    run(format!(
-        "INSERT INTO by_arrival (epoch, id8, kind, created_at, pk4) VALUES {}",
-        named.join(", ")
-    ))
-    .await;
-
+    cut_block(&db, &named).await;
     let now = UNIX_EPOCH + Duration::from_millis(u64::try_from(SEAL_MS).unwrap());
     let freed = db.store().free_stopped_writers(now).await.unwrap();
     assert!(matches!(freed[..], [(_, Ok(1))]), "{freed:?}");
     for (locator, id, long) in [
+        ("by_arrival", "id8", 16),
         ("id_index", "id8", 16),
         ("by_time", "id8", 16),
         ("by_author", "id8", 16),
@@ -1461,6 +1431,14 @@ async fn a_cut_block_is_whole_whatever_the_parts() {
             wanted.len()
         );
     }
+}
+
+/// The open number of a block of the import that names the bodies of `keys`, whose process ended.
+async fn cut_block(db: &TempDb, keys: &[Key]) -> u64 {
+    let mut pg = session(db).await;
+    open_epoch::take_block(&mut pg, RUN, SEAL_MS, keys)
+        .await
+        .unwrap()
 }
 
 /// What the first release that finds the import stopped gives: the session of a run that was dropped ends a moment later.
@@ -1511,8 +1489,7 @@ async fn a_block_whose_locator_lacks_a_row_keeps_its_number() {
     assert_eq!(ch_count(&db, "SELECT count() FROM by_time").await, 4);
 }
 
-// Property: a block that was cut before its bodies names them in `by_arrival` and none is stored: `maintain` frees its
-// number all the same, writes no locator row, and the walk goes on. Source of truth: the right on `events` that the test
+// Property: a block that was cut before its bodies names them and none is stored: `maintain` frees its number all the same, writes no locator row, and the walk goes on. Source of truth: the right on `events` that the test
 // revokes, `open_epoch` and the tables by SQL.
 #[tokio::test]
 async fn a_block_with_no_stored_body_is_released() {
@@ -1557,28 +1534,28 @@ async fn a_slice_of_tags_that_does_not_fit_is_cut() {
                 arrayMap(i -> ['p', lower(hex(sipHash128(number, i, 2)))], range(100)), '', 0, 'full', 1 \
          FROM numbers(8000)")
     .await;
-    let release = async |store: &Store, sealed: i64| -> (u64, u64) {
+    let keys: Vec<Key> = (0..8_000_u64)
+        .map(|n| Key {
+            kind: Kind(1),
+            pubkey: PubKey([0xab; 32]),
+            created_at: 1_785_000_000 + n,
+            id: EventId(Sha256::digest(n.to_string()).into()),
+        })
+        .collect();
+    let release = async |store: &Store| -> (u64, u64) {
         run("TRUNCATE TABLE tags").await;
-        let import = BodyWriter::Import(RUN);
-        let number = open_epoch::take(&session(&db).await, import, sealed, &[0xab; 32])
-            .await
-            .unwrap();
-        run(&format!(
-            "INSERT INTO by_arrival (epoch, id8, kind, created_at, pk4) \
-             SELECT {number}, substring(id, 1, 8), kind, created_at, substring(pubkey, 1, 4) FROM events"
-        ))
-        .await;
-        let now = UNIX_EPOCH + Duration::from_millis(u64::try_from(sealed).unwrap());
+        cut_block(&db, &keys).await;
+        let now = UNIX_EPOCH + Duration::from_millis(u64::try_from(SEAL_MS).unwrap());
         let freed = store.free_stopped_writers(now).await.unwrap();
         assert!(matches!(freed[..], [(_, Ok(1))]), "{freed:?}");
         let rows = "SELECT count(), sum(cityHash64(*)) FROM tags FINAL";
         db.clickhouse().query(rows).fetch_one().await.unwrap()
     };
-    let whole = release(db.store(), SEAL_MS).await;
+    let whole = release(db.store()).await;
     assert_eq!(whole.0, 800_000);
     let small = "max_threads = 2, max_untracked_memory = 0, max_memory_usage = 100000000";
     let small = db.store_limited(small).await;
-    assert_eq!(release(&small, SEAL_MS + 1_000).await, whole);
+    assert_eq!(release(&small).await, whole);
     for table in ["events", "tags"] {
         let refused = format!(
             "SELECT exception_code FROM system.query_log WHERE type != 'QueryStart' AND current_database = ? \
@@ -1589,28 +1566,98 @@ async fn a_slice_of_tags_that_does_not_fit_is_cut() {
     }
 }
 
-// Property: a cut block that names an author whom its open number does not have is not released: each tick says so, and
-// the number stays open, so a lookup of that body never answers "not found". Source of truth: `open_epoch` by SQL.
+// Property: a cut block whose keys are not whole is not released: each tick says so, and the number stays open, so a lookup
+// of a body with no locator row never answers "not found". A block that writes no body has no key, and its number goes.
+// Source of truth: the rows of `open_body` that this test takes away, `open_epoch` by SQL.
 #[tokio::test]
-async fn a_name_with_no_author_keeps_its_number_open() {
+async fn a_block_whose_keys_are_not_whole_keeps_its_number_open() {
+    let key = |n: u64| Key {
+        kind: Kind(1),
+        pubkey: PubKey([0xab; 32]),
+        created_at: 1_785_000_000 + n,
+        id: EventId(Sha256::digest(n.to_string()).into()),
+    };
+    let keys: Vec<Key> = (0..20_001).map(key).collect();
+    for lost in [
+        "DELETE FROM open_body WHERE part = 0",
+        "DELETE FROM open_body WHERE part = 1",
+        "DELETE FROM open_body WHERE part = 2",
+        "DELETE FROM open_body",
+        "UPDATE open_body SET keys = substring(keys from 75) WHERE part = 1",
+    ] {
+        let db = TempDb::without_fsync().await;
+        cut_block(&db, &keys).await;
+        db.postgres().batch_execute(lost).await.unwrap();
+        for _ in 0..2 {
+            let freed = released(&db).await;
+            assert!(
+                matches!(freed, Err(Error::Import { run: RUN, .. })),
+                "{lost}: {freed:?}"
+            );
+            assert_eq!(open_rows(&db).await.len(), 1);
+        }
+    }
     let db = TempDb::without_fsync().await;
-    let import = BodyWriter::Import(RUN);
-    let other = [0xcd; 32];
-    let number = open_epoch::take(&session(&db).await, import, SEAL_MS, &other)
-        .await
-        .unwrap();
-    let sql = format!(
-        "INSERT INTO by_arrival (epoch, id8, kind, created_at, pk4) VALUES ({number}, 'abcdefgh', 1, 1785000000, 'abcd')"
-    );
-    db.clickhouse().query(&sql).execute().await.unwrap();
-    let now = UNIX_EPOCH + Duration::from_millis(u64::try_from(SEAL_MS).unwrap());
-    for _ in 0..2 {
-        let freed = db.store().free_stopped_writers(now).await.unwrap();
-        assert!(
-            matches!(freed[..], [(_, Err(Error::Import { run: RUN, .. }))]),
-            "{freed:?}"
-        );
-        assert_eq!(open_rows(&db).await.len(), 1);
+    cut_block(&db, &[]).await;
+    assert_eq!(released(&db).await.unwrap(), 1);
+    assert_eq!(open_rows(&db).await, []);
+}
+
+// Property: the release of a cut block finds its bodies also when `by_arrival` has lost the rows of its number, and each
+// body has its row in every locator afterwards: a rebuild made while the number was open gives the bodies other
+// numbers, the window takes the week of the number, and a power cut in the first call of the block can keep the bodies
+// and not their `by_arrival` rows. By `maintain` and by the run that goes on. Source of truth: the events of this test,
+// the locators by SQL.
+#[tokio::test]
+async fn a_cut_block_is_whole_after_its_arrivals_are_lost() {
+    for lost in ["rebuild", "window", "power cut"] {
+        for by_maintain in [true, false] {
+            let db = TempDb::without_fsync().await;
+            let tagged = |n: u64| {
+                let tags = vec![vec!["t".to_owned(), n.to_string()]];
+                signed(&keys()[0], 1_790_000_000 + n, Kind(1), tags, n.to_string())
+            };
+            let events: Vec<Event> = (0..4).map(tagged).collect();
+            cut_after_its_bodies(&db, &events).await;
+            let number = open_rows(&db).await[0].0;
+            match lost {
+                "rebuild" => {
+                    let room = DiskFreeMin::Bytes(1);
+                    rebuild::run(db.store(), Locator::ByArrival, room, &mut |_| {})
+                        .await
+                        .unwrap();
+                }
+                "window" => {
+                    let later = SEAL_MS + 60 * 86_400_000;
+                    let newest = format!(
+                        "INSERT INTO by_arrival (epoch, id8, kind, created_at, pk4) VALUES ({later}, 'abcdefgh', 1, 1, 'abcd')"
+                    );
+                    db.clickhouse().query(&newest).execute().await.unwrap();
+                    let now = UNIX_EPOCH + Duration::from_millis(u64::try_from(later).unwrap());
+                    let weeks = rebuild::trim_arrivals(db.store(), 35, now).await.unwrap();
+                    assert_eq!(weeks, 1);
+                }
+                _ => {
+                    let empty = "TRUNCATE TABLE by_arrival";
+                    db.clickhouse().query(empty).execute().await.unwrap();
+                }
+            }
+            let of_number = format!("SELECT count() FROM by_arrival FINAL WHERE epoch = {number}");
+            assert_eq!(ch_count(&db, &of_number).await, 0, "{lost}");
+
+            if by_maintain {
+                assert_eq!(released(&db).await.unwrap(), 1);
+            } else {
+                import(&db, db.store()).await;
+            }
+            assert_eq!(open_rows(&db).await, []);
+            assert_eq!(ch_count(&db, &of_number).await, 4, "{lost}");
+            for locator in LOCATORS {
+                let rows = format!("SELECT count() FROM {} FINAL", locator.as_str());
+                let rows = ch_count(&db, &rows).await;
+                assert_eq!(rows, 4, "{lost}, {}", locator.as_str());
+            }
+        }
     }
 }
 

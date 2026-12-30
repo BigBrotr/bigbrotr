@@ -969,12 +969,14 @@ mod chain {
 mod one_sync {
     use std::sync::atomic::{AtomicU32, Ordering};
     use std::sync::{Arc, mpsc};
-    use std::time::Duration;
+    use std::time::{Duration, UNIX_EPOCH};
 
     use bigbrotr_core::doc::TransitionState;
+    use bigbrotr_core::nip19::Input;
     use bigbrotr_store::Error;
     use bigbrotr_store::chain::Item;
     use bigbrotr_store::disk_sync;
+    use bigbrotr_store::lookup::{self, LookupError};
     use bigbrotr_store::ops::doctor::broken_parts;
     use bigbrotr_store::ops::repair;
     use bigbrotr_store::writer::{Claim, Epoch, SampleOutcome, SampleRow, whole_journal};
@@ -1646,6 +1648,64 @@ mod one_sync {
         );
         assert_eq!(pg_count(&db, EPOCHS).await, 2);
         assert_eq!(pg_count(&db, BATCHES).await, 5);
+    }
+
+    // Property: while a journal of collect holds an epoch, an id of it that `id_index` lacks is answered "index incomplete",
+    // never "not found", with no open number too: a power cut took the row of an acknowledged epoch of live, and maintain
+    // freed the number of an epoch of history that a collect left before its locators. An import took later numbers. After
+    // the next start each id is found, and one that nobody sent is not. Source of truth: the events of this test.
+    #[tokio::test]
+    async fn a_miss_in_an_epoch_of_a_journal_is_index_incomplete() {
+        let (db, disk, relays) = setup().await;
+        canon_loader(&db).await;
+        let events = synthetic(21);
+        let answer = async |e: &Event| {
+            let got = lookup::event(db.store(), &Input::Event(e.id), None, SEAL_MS).await;
+            got.map(|_| ())
+        };
+        let Lanes { mut live, mut bulk } = db.writers().await;
+        let mut of_live = walk(0, &events[..10], &relays, 1_000);
+        testkit::commit(&mut live, &mut of_live).await.unwrap();
+        refuse(&db, "id_index").await;
+        disk.answers(Ok(()));
+        let mut of_history = walk(0, &events[10..20], &relays, 2_000);
+        assert!(testkit::commit(&mut bulk, &mut of_history).await.is_err());
+        drop((live, bulk));
+        allow(&db, "id_index").await;
+        let cut = "TRUNCATE TABLE id_index";
+        db.clickhouse().query(cut).execute().await.unwrap();
+        // The session of the writer that was dropped ends a moment later.
+        let freed = loop {
+            let freed = db.store().free_stopped_writers(UNIX_EPOCH).await.unwrap();
+            if !freed.is_empty() {
+                break freed;
+            }
+        };
+        assert!(matches!(freed[..], [(_, Ok(1))]), "{freed:?}");
+        let later = format!(
+            "INSERT INTO batch (epoch, writer, w, ins, rows, chain_ms) \
+             VALUES ({SEAL_MS} + 60000, 'import:1', now(), 20796, 1, 1)"
+        );
+        db.postgres().batch_execute(&later).await.unwrap();
+
+        for e in [&events[0], &events[10]] {
+            let got = answer(e).await;
+            assert!(
+                matches!(&got, Err(LookupError::IndexIncomplete(gap)) if gap.progress.is_none()),
+                "{got:?}"
+            );
+        }
+        for _ in 0..4 {
+            disk.takes_an_epoch();
+        }
+        let Lanes { mut live, bulk: _ } = db.writers().await;
+        assert_eq!(live.complete_journal().await.unwrap().len(), 2);
+        for e in [&events[0], &events[10]] {
+            let got = answer(e).await;
+            assert!(got.is_ok(), "{got:?}");
+        }
+        let got = answer(&events[20]).await;
+        assert!(matches!(got, Err(LookupError::NotFound)), "{got:?}");
     }
 
     // Property: the epochs of a journal that a run with the call left are sent again, and the journal is empty, also by a

@@ -3,20 +3,18 @@
 //! good one takes the failure with it, and the page cache goes on showing the rows until it lets them go. So whoever
 //! starts, or goes on with the work of a process that ended, writes again what it is about to take for stored.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use std::num::NonZeroU16;
 
-use bigbrotr_core::{EventId, Kind, PubKey};
 use tokio_postgres::GenericClient;
 
 use super::{ImportIds, Writer};
-use crate::calendar::partition;
 use crate::client::{Client, Query};
 use crate::dedupe::fallback::{self, Key, OfMonth};
 use crate::disk_sync::DiskSync;
 use crate::ops::rebuild;
 use crate::pg::lock::JobLock;
-use crate::pg::rows::open_epoch::{self, BodyWriter};
+use crate::pg::rows::open_epoch::{self, OpenBlock};
 use crate::{Error, Store, ch_error};
 
 /// The tables that a start of collect trusts and that collect alone writes: the sessions give the windows that history
@@ -151,45 +149,18 @@ pub(crate) async fn whole(
     }
 }
 
-/// The bodies that `Blocks::next` writes at once (start value).
-const SLICE: usize = 10_000;
-
-/// A row of `by_arrival`: the start of the key of a body.
-#[derive(Clone, Copy, clickhouse::Row, serde::Deserialize)]
-struct Arrival {
-    created_at: u64,
-    id8: [u8; 8],
-    kind: u16,
-    pk4: [u8; 4],
-}
-
-impl Arrival {
-    const COLUMNS: &str = "created_at, id8, kind, pk4";
-
-    fn values(&self) -> String {
-        format!(
-            "({}, unhex('{}'), {}, unhex('{}'))",
-            self.created_at,
-            hex::encode(self.id8),
-            self.kind,
-            hex::encode(self.pk4)
-        )
-    }
-}
-
-/// The blocks that a stopped import left open. Before their numbers are freed their `by_arrival` rows and their bodies are
-/// written again, as from then on nothing tells that nobody acknowledged them, and each body gets its rows in the other
-/// locators, as no later run writes these for a body that it finds stored. A block holds what its source gives, so the
-/// work goes in slices, each by the keys of its own bodies. A slice has bodies of one month: each month that a read by
-/// key asks is a statement of its own (`fallback::by_month`).
+/// The blocks that a stopped import left open. Before their numbers are freed their bodies are written again, as from then
+/// on nothing tells that nobody acknowledged them, and each body gets its row in every locator, as no later run writes
+/// these for a body that it finds stored. The keys come from `open_body` and never from a table of ClickHouse: a rebuild,
+/// a trim or a power cut can take a row of `by_arrival` while the number is open, and with it the only name of a body.
+/// A block holds what its source gives, so the work goes by the rows of `open_body`.
 pub(crate) struct Blocks {
     run: NonZeroU16,
-    pub(crate) numbers: Vec<i64>,
-    /// The blocks that are written, and of the next one the last row that is, its authors, and what was found of it.
+    open: Vec<OpenBlock>,
+    /// The blocks that are written, and of the next one the rows that are, and what was found of it.
     written: usize,
-    after: Option<Arrival>,
-    authors: Vec<u8>,
-    named: usize,
+    parts: i32,
+    keys: usize,
     stored: usize,
 }
 
@@ -197,111 +168,95 @@ impl Blocks {
     pub(crate) async fn of(pg: &impl GenericClient, run: NonZeroU16) -> Result<Blocks, Error> {
         Ok(Blocks {
             run,
-            numbers: open_epoch::of_writer(pg, BodyWriter::Import(run)).await?,
+            open: open_epoch::blocks(pg, run).await?,
             written: 0,
-            after: None,
-            authors: Vec::new(),
-            named: 0,
+            parts: 0,
+            keys: 0,
             stored: 0,
         })
     }
 
-    pub(crate) fn is_done(&self) -> bool {
-        self.written == self.numbers.len()
+    pub(crate) fn numbers(&self) -> Vec<i64> {
+        self.open.iter().map(|block| block.epoch).collect()
     }
 
-    /// Writes the next slice. After an error the next call writes the same one. The caller makes the call of the disk.
-    /// `authors` reads those of an open number: of one block at a time, as a block can have a million.
-    pub(crate) async fn next<A>(
+    pub(crate) fn is_done(&self) -> bool {
+        self.written == self.open.len()
+    }
+
+    /// Whether these are the open blocks of `other`, whatever is written of them.
+    pub(crate) fn is_of(&self, other: &Blocks) -> bool {
+        self.open == other.open
+    }
+
+    /// Writes the next row of keys. After an error the next call writes the same one. The caller makes the call of the
+    /// disk. It holds `lock`, which keeps a prune out.
+    pub(crate) async fn next(
         &mut self,
         ch: &Client,
-        by: &Sender<'_>,
-        authors: impl FnOnce(i64) -> A,
-    ) -> Result<(), Error>
-    where
-        A: Future<Output = Result<Vec<u8>, Error>>,
-    {
-        let Some(&number) = self.numbers.get(self.written) else {
+        lock: &JobLock,
+        ids: &ImportIds,
+    ) -> Result<(), Error> {
+        let Some(&block) = self.open.get(self.written) else {
             return Ok(());
         };
-        let columns = Arrival::COLUMNS;
-        let mut slice = format!("epoch = {number}");
-        if let Some(after) = &self.after {
-            slice.push_str(&format!(" AND ({columns}) > {}", after.values()));
-        } else {
-            (self.authors, self.named, self.stored) = (authors(number).await?, 0, 0);
+        if !block.is_whole {
+            // Its other bodies would lack their rows with no sign.
+            return Err(Error::Import {
+                run: self.run,
+                reason: OPEN_BODY,
+            });
         }
-        let mut rows: Vec<Arrival> = ch
-            .query(&format!(
-                "SELECT DISTINCT {columns} FROM by_arrival WHERE {slice} ORDER BY {columns} LIMIT {SLICE}"
-            ))
-            .fetch_all()
-            .await
-            .map_err(ch_error("read the arrivals of a stopped import"))?;
-        let found = rows.len();
-        let month = |row: &Arrival| partition(row.created_at);
-        let of_first = rows.first().map(month);
-        rows.truncate(rows.partition_point(|row| Some(month(row)) == of_first));
-        let mut stored = 0;
-        if let Some(last) = rows.last() {
-            // First, so that they name each body of it, also one that made a stored row richer.
-            let of_slice = format!("{DOUBT} AND {slice} AND ({columns}) <= {}", last.values());
-            again(ch, by, "by_arrival", &of_slice).await?;
-            let mut starts = Vec::new();
-            for (n, row) in rows.iter().enumerate() {
-                let authors = begin_with(&self.authors, row.pk4);
-                if authors.is_empty() {
-                    // Left out, its body would lack its rows with no sign.
-                    return Err(Error::Import {
-                        run: self.run,
-                        reason: "a cut block names an author that its open number does not have, so the number stays open",
-                    });
-                }
-                starts.extend(authors.iter().map(|&pubkey| start_of(row, PubKey(pubkey))));
-                // An author costs nothing, so many can share a start.
-                if starts.len() >= fallback::BATCH || n + 1 == rows.len() {
-                    let keys = fallback::begin(ch, &std::mem::take(&mut starts)).await?;
-                    bodies(ch, by, &keys).await?;
-                    rebuild::of_bodies(ch, by, &keys).await?;
-                    stored += keys.len();
-                }
-            }
+        if self.parts < block.parts {
+            let keys = open_epoch::keys(&lock.pg, block.epoch, self.parts).await?;
+            // A block that was cut before its bodies names some that nobody stored.
+            let stored: HashSet<[u8; 32]> = fallback::stored_by_month(ch, &keys)
+                .await?
+                .into_iter()
+                .map(|s| s.id)
+                .collect();
+            self.keys += keys.len();
+            let keys: Vec<Key> = keys
+                .into_iter()
+                .filter(|key| stored.contains(&key.id.0))
+                .collect();
+            let by = Sender::Import(lock, ids);
+            bodies(ch, &by, &keys).await?;
+            rebuild::of_bodies(ch, &by, &keys).await?;
+            arrivals(ch, &by, block.epoch, &keys).await?;
+            (self.parts, self.stored) = (self.parts + 1, self.stored + keys.len());
         }
-        (self.named, self.stored) = (self.named + rows.len(), self.stored + stored);
-        self.after = rows.last().copied();
-        if found < SLICE && rows.len() == found {
-            // A block that was cut before its bodies names some that nobody stored, so fewer are no error.
+        if self.parts == block.parts {
             tracing::info!(
                 run = self.run,
-                number,
-                named = self.named,
+                number = block.epoch,
+                bodies = self.keys,
                 stored = self.stored,
                 "the stored bodies of a cut block have their locator rows"
             );
-            (self.written, self.after) = (self.written + 1, None);
+            (self.written, self.parts, self.keys, self.stored) = (self.written + 1, 0, 0, 0);
         }
         Ok(())
     }
 }
 
-/// Those of `authors`, sorted keys one after the other, that begin with `start`.
-fn begin_with(authors: &[u8], start: [u8; 4]) -> &[[u8; 32]] {
-    let authors = authors.as_chunks::<32>().0;
-    let from = authors.partition_point(|author| author[..4] < start[..]);
-    let to = authors.partition_point(|author| author[..4] <= start[..]);
-    &authors[from..to]
-}
+/// Why a cut block of an import stays open for good (docs/spec/data.md#import).
+const OPEN_BODY: &str =
+    "open_body does not hold the key of each body of a cut block, so its number stays open";
 
-/// The key of a body of `pubkey` with the row `arrival`, whose id has only its start.
-fn start_of(arrival: &Arrival, pubkey: PubKey) -> Key {
-    let mut id = [0; 32];
-    id[..8].copy_from_slice(&arrival.id8);
-    Key {
-        kind: Kind(arrival.kind),
-        pubkey,
-        created_at: arrival.created_at,
-        id: EventId(id),
+/// The rows of `by_arrival` of the bodies of `keys` under the open number `epoch`, as the chain writes them: no walk has
+/// passed it.
+async fn arrivals(ch: &Client, by: &Sender<'_>, epoch: i64, keys: &[Key]) -> Result<(), Error> {
+    for batch in keys.chunks(fallback::BATCH) {
+        let (table, fields) = fallback::as_table(batch);
+        let sql = format!(
+            "INSERT INTO by_arrival (epoch, id8, kind, created_at, pk4) SELECT {epoch}, substring(id, 1, 8), kind, \
+             created_at, substring(pubkey, 1, 4) FROM {table}"
+        );
+        by.send("by_arrival", fallback::with_fields(ch.query(&sql), &fields))
+            .await?;
     }
+    Ok(())
 }
 
 /// The end of a restore: each restored part has one number, so the first start would write every row of the tables of

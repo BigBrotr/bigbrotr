@@ -2504,7 +2504,10 @@ async fn a_release_that_waits_holds_no_tick() {
     let mut m = maintain(&db, &db.postgres_url(), courier(None, None)).await;
     for n in [0, 10_000] {
         ticks(&db, NOW + n, 0, 0).await;
-        m.tick(at(NOW + n)).await;
+        // A tick that waits for the release has no end here: the lock goes only after both.
+        tokio::time::timeout(Duration::from_secs(60), m.tick(at(NOW + n)))
+            .await
+            .expect("a tick waits for the release");
         assert_eq!(m.evaluated_ms, Some(NOW + n));
     }
     assert!(m.releases());

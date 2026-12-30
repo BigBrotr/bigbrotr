@@ -1219,7 +1219,11 @@ impl Writer {
             .filter(|e| stored.get(&e.id).is_some_and(|s| s.holds(e.level)))
             .map(|e| (e.id, e))
             .collect();
-        let bodies: Vec<Key> = arrives.values().map(|e| entry_key(e)).collect();
+        // Of each stored body, whatever its level is now: a prune can have lowered it since. A row that is there merges.
+        let bodies: Vec<Key> = journal_keys(row)
+            .into_iter()
+            .filter(|key| stored.contains_key(&key.id.0))
+            .collect();
         let arrived: Vec<ByArrivalRow> = arrives
             .into_values()
             .map(|e| by_arrival_row(row.epoch, &e.id, e.kind, e.created_at, &e.pubkey))
@@ -1362,7 +1366,7 @@ impl Writer {
                     .await
             } else {
                 let writer = BodyWriter::Collect(self.lane);
-                let taken = open_epoch::take(pg, writer, epoch.sealed_ms, &[]).await;
+                let taken = open_epoch::take(pg, writer, epoch.sealed_ms).await;
                 taken.map(|number| (number, None))
             }
         })

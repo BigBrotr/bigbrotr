@@ -8,7 +8,7 @@ use std::time::{Duration, SystemTime};
 
 use tokio_postgres::GenericClient;
 
-use super::doubt::{Blocks, Sender};
+use super::doubt::Blocks;
 use super::{ChainIds, Form, ImportIds, Lane};
 use crate::disk_sync::{Ended, Rows, Since};
 use crate::ops::bulk;
@@ -211,7 +211,7 @@ impl Store {
             match self.disk.rows(ended) {
                 Rows::Waiting => return Ok(0),
                 Rows::OnDisk => {
-                    let freed = self.free(writer, now, Some(&left.blocks.numbers)).await?;
+                    let freed = self.free(writer, now, Some(&left.blocks.numbers())).await?;
                     leaving.remove(&writer);
                     return Ok(freed);
                 }
@@ -228,7 +228,7 @@ impl Store {
         let blocks = Blocks::of(&lock.pg, run).await?;
         let mut left = match leaving.remove(&writer) {
             // Not those of a run that went on since the last tick and has stopped again.
-            Some(left) if left.ended.is_none() && left.blocks.numbers == blocks.numbers => left,
+            Some(left) if left.ended.is_none() && left.blocks.is_of(&blocks) => left,
             _ => Left {
                 blocks,
                 since: self.disk.since(),
@@ -238,19 +238,17 @@ impl Store {
         };
         let ch = bulk::limited(self.clickhouse());
         let ids = ImportIds::read(&ch, &lock.pg, run).await?.of_release();
-        let by = Sender::Import(&lock, &ids);
         let mut written = Ok(());
         for _ in 0..SLICES {
             if written.is_ok() && !left.blocks.is_done() {
-                let authors = |number| open_epoch::authors(&lock.pg, number);
-                written = left.blocks.next(&ch, &by, authors).await;
+                written = left.blocks.next(&ch, &lock, &ids).await;
             }
         }
         lock.release("free the lock of the release").await?;
         if left.blocks.is_done() {
             let ended = self.disk.ended(left.since);
             if self.disk.rows(ended) == Rows::OnDisk {
-                return self.free(writer, now, Some(&left.blocks.numbers)).await;
+                return self.free(writer, now, Some(&left.blocks.numbers())).await;
             }
             left.ended = Some((ended, now + left.wait));
         }
