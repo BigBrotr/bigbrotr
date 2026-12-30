@@ -801,19 +801,17 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
         }
         if claims {
             (s.window, s.unclaimed) = (outcome.window, outcome.unclaimed);
+        } else {
+            // Also past a place that keeps nothing: the next one goes on from there.
+            s.read = Some(outcome.unclaimed.unwrap_or(outcome.window).t_from);
         }
         if outcome.whole {
             s.fit = Fit::Whole;
         }
         s.saturated = outcome.saturated;
         s.filter.since = Some(outcome.asked.t_from);
-        if cuts && outcome.status == Status::NoCredit && !outcome.window.is_empty() {
+        if claims && cuts && outcome.status == Status::NoCredit && !outcome.window.is_empty() {
             s.filter.since = Some(outcome.window.t_from);
-        }
-        // How far down it came, also past a place that keeps nothing: the next one goes on from there.
-        if !claims {
-            let read = outcome.unclaimed.unwrap_or(outcome.window);
-            s.filter.since = Some(read.t_from);
         }
         Walked {
             s,

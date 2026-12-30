@@ -509,14 +509,7 @@ async fn a_joined_kind_is_asked_out_of_live_and_from_since() {
     clock_at(&mut role, at + DAY_S + 6 * HOUR_S).await;
     let first_step = role.steps();
     role.stop().await;
-    let earlier = format!(
-        "INSERT INTO sessions (id, relay, access, method, filter, t_from, t_to, started, ended, status) \
-         SELECT 1000000, {}, 'anon', 'req', '{{\"since\":0,\"until\":99,\"listed\":\"{}\"}}', 100, 100, \
-           min(started), min(started) + 1, 'interrupted' FROM sessions",
-        relay.0,
-        lists.borrow().known.name()
-    );
-    db.clickhouse().query(&earlier).execute().await.unwrap();
+    asked_from_0(&db, relay, &lists).await;
     let list = lists_of(&[UNLISTED]);
     log(&db, &list).await;
     lists.send_replace(list);
@@ -546,7 +539,8 @@ async fn a_joined_kind_is_asked_out_of_live_and_from_since() {
 
 // Property: a walk of joined kinds that its relay ends goes on below where it stopped, so each event of the kind comes,
 // however many walks they need, and no walk pays again for what an earlier one read. The relay gives 10 events a page and
-// ends each walk after 110 pages; the kind has 1,500 events. Source of truth: the events that the relay got; `sightings`.
+// ends each walk after 60 pages, before a spot check would be due, in turn by a `CLOSED` and by its socket; the kind has 1,500
+// events. Source of truth: the events that the relay got; `sightings`.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_cut_walk_of_a_joined_kind_goes_on() {
     let db = TempDb::new().await;
@@ -566,8 +560,9 @@ async fn a_cut_walk_of_a_joined_kind_goes_on() {
         if !text.contains(&format!(r#""kinds":[{UNLISTED}]"#)) {
             return Up::Pass(lower_limit(text, 500));
         }
-        match pages.fetch_add(1, Ordering::SeqCst) % 111 {
-            110 => closed(text, "error: too many requests"),
+        match pages.fetch_add(1, Ordering::SeqCst) % 122 {
+            60 => closed(text, "error: too many requests"),
+            121 => Up::Close,
             _ => Up::Pass(lower_limit(text, 10)),
         }
     })
@@ -609,6 +604,67 @@ async fn a_cut_walk_of_a_joined_kind_goes_on() {
     let walks = joined(&db, relay).await;
     let missing = want.difference(&got).count();
     assert_eq!(missing, 0, "of 1,500; walks: {walks:?}");
+}
+
+// Property: a walk of joined kinds that a kill cut is as if it had not been, also when the relay is asked further back since:
+// the event above the old start comes. Source of truth: the event that the relay got while its live subscription, which
+// does not match it, was open; `sightings`, read with SQL.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_killed_walk_of_a_joined_kind_starts_again() {
+    let db = TempDb::new().await;
+    let (lists, _) = watch::channel(lists_of(&[]));
+    let (net, relays, mut role) =
+        live_by_list(&db, synthetic_at(20, START_S - 3_000), &lists).await;
+    let relay = relays[0].0;
+    let at = role.plan_s(role.steps());
+    let event = of_kind(UNLISTED, at);
+    let want = hex_ids(std::slice::from_ref(&event));
+    net.publish(0, event.clone());
+    for e in synthetic_at(3_000, at + 600) {
+        net.publish(0, e);
+    }
+    clock_at(&mut role, at + DAY_S + 6 * HOUR_S).await;
+    // Past the margin of a late row, so the old list counts no more.
+    let first_step = role.steps() + 3;
+    role.stop().await;
+    asked_from_0(&db, relay, &lists).await;
+    let list = lists_of(&[UNLISTED]);
+    log(&db, &list).await;
+    lists.send_replace(list);
+    let wiring = Wiring {
+        hold_from: vec![(relay, Trigger::Copy(event.id))],
+        ..by_list(&lists, first_step)
+    };
+    let mut role = Role::start_with(&db, &relays, START_S - DAY_S, wiring).await;
+    role.until("the open row of the walk", || async {
+        let open = "SELECT count() FROM sessions FINAL WHERE status = 'open' AND JSONHas(filter, 'joined')";
+        db.clickhouse().query(open).fetch_one::<u64>().await.unwrap() == 1
+    })
+    .await;
+    let first_step = role.steps();
+    role.kill().await;
+    assert!(!sighted(&db, relay).await.is_superset(&want));
+    db.writer().await.close_open_sessions().await.unwrap();
+
+    let since = START_S - 2 * DAY_S;
+    let mut role = Role::start_with(&db, &relays, since, by_list(&lists, first_step)).await;
+    steps_on(&mut role, 3 * 24).await;
+    role.stop().await;
+    let walks = joined(&db, relay).await;
+    let got = sighted(&db, relay).await;
+    assert!(got.is_superset(&want), "not asked: {walks:?}");
+}
+
+/// A session of an earlier configuration asked `relay` from 0 with the list of `lists`.
+async fn asked_from_0(db: &TempDb, relay: RelayId, lists: &watch::Sender<Arc<LiveLists>>) {
+    let earlier = format!(
+        "INSERT INTO sessions (id, relay, access, method, filter, t_from, t_to, started, ended, status) \
+         SELECT 1000000, {}, 'anon', 'req', '{{\"since\":0,\"until\":99,\"listed\":\"{}\"}}', 100, 100, \
+           min(started), min(started) + 1, 'interrupted' FROM sessions",
+        relay.0,
+        lists.borrow().known.name()
+    );
+    db.clickhouse().query(&earlier).execute().await.unwrap();
 }
 
 /// Waits until the plan clock of `role` is at `at`.

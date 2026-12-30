@@ -1565,10 +1565,11 @@ async fn kinds_that_every_list_has() {
         filter: format!(r#"{{"since":500,"until":599{notes}}}"#),
         ..req(id, relay, 600, 600, AT + to * H, status)
     };
-    let joined = |list: &str, at: i64| {
+    let killed = |list: &str, at: i64| {
         let at = AT + at * H;
         format!(r#","listed":"{list}","revisit":true,"joined":{at}"#)
     };
+    let joined = |list: &str, at, read: u64| format!(r#"{},"read":{read}"#, killed(list, at));
     let rows = [
         live(1, 1, "a", (0, 24)),
         live(2, 1, "b", (24, 48)),
@@ -1581,21 +1582,26 @@ async fn kinds_that_every_list_has() {
         // Relay 2: the walk counts from hour 24, so the first list is out and the second one, which ended then, is in.
         live(5, 2, "a", (0, 23)),
         live(6, 2, "b", (0, 24)),
-        asked(7, 2, &joined("c", 24), 26, "ok"),
+        asked(7, 2, &joined("c", 24, 500), 26, "ok"),
         // Relay 3: its walk got no answer.
         live(8, 3, "a", (0, 24)),
-        asked(9, 3, &joined("b", 25), 26, "interrupted"),
+        asked(9, 3, &joined("b", 25, 600), 26, "interrupted"),
         live(10, 4, "no row", (0, 24)),
         asked(11, 5, "", 30, "ok"),
         asked(12, 6, r#","listed":"a""#, 30, "ok"),
         live(13, 6, "c", (24, 48)),
-        // Relay 8: the second walk of its joined kinds went on below the first one, and stopped too.
+        // Relay 8: the second walk of its joined kinds went on below the first one, and stopped too; a kill cut the third.
         live(16, 8, "a", (0, 24)),
-        asked(17, 8, &joined("b", 24), 25, "no_credit"),
-        Row {
-            filter: format!(r#"{{"since":700{}}}"#, joined("b", 24)),
-            ..req(18, 8, 900, 900, AT + 49 * H, "interrupted")
-        },
+        asked(17, 8, &joined("b", 24, 580), 25, "no_credit"),
+        asked(18, 8, &joined("b", 24, 550), 49, "interrupted"),
+        asked(19, 8, &killed("b", 24), 73, "interrupted"),
+        // Relay 9: a kill cut its only walk.
+        live(20, 9, "a", (0, 24)),
+        asked(21, 9, &killed("b", 25), 26, "interrupted"),
+        // Relay 10: as relay 2, but the last place that its walk came to gave nothing that the record keeps.
+        live(22, 10, "a", (0, 23)),
+        live(23, 10, "b", (0, 24)),
+        asked(24, 10, &joined("c", 24, 500), 26, "interrupted"),
         // Relay 7: the events before the `EOSE` of its live `REQ`, whose filter has no `since`.
         live(14, 7, "a", (2, 24)),
         Row {
@@ -1607,7 +1613,7 @@ async fn kinds_that_every_list_has() {
     let start = u64::try_from(AT / 1_000).unwrap();
     let of = |relay, kinds: &[u16], since| {
         let kinds = kinds.iter().copied().map(Kind).collect();
-        let rest = [(3, (500, AT + 25 * H)), (8, (700, AT + 24 * H))];
+        let rest = [(3, (600, AT + 25 * H)), (8, (550, AT + 24 * H))];
         let rest = rest.iter().find(|(of, _)| *of == relay).map(|r| r.1);
         (RelayId(relay), Asked { kinds, since, rest })
     };
@@ -1619,6 +1625,8 @@ async fn kinds_that_every_list_has() {
         of(6, &[1], 500),
         of(7, &[1, 2, 3], start + 2 * 3_600),
         of(8, &[1, 3], 500),
+        of(9, &[1, 3], 500),
+        of(10, &[1, 4], 500),
     ];
     let got = db.store_as("collect").await.asked_kinds().await.unwrap();
     assert_eq!(got, want.into());

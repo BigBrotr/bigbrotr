@@ -17,7 +17,8 @@ pub struct Asked {
     pub kinds: Vec<Kind>,
     /// The lowest second that one of them asked: an event of another kind can be missing from here on.
     pub since: u64,
-    /// Of its newest walk of joined kinds, when that is not whole: the second down to which it read, and its `joined`.
+    /// Of its newest walk of joined kinds that has an end, when that did not read down to the bottom that it asked: the second
+    /// down to which it read, and its `joined`.
     pub rest: Option<(u64, i64)>,
 }
 
@@ -34,7 +35,7 @@ struct ListRow {
 }
 
 /// A list that sessions of a relay named, with the lowest second that one of them asked; and of the newest walk of joined
-/// kinds of the relay whether it is not whole, the second down to which it read and its `joined`.
+/// kinds of the relay that has an end whether it is not whole, the second down to which it read and its `joined`.
 type AskedRow = (u32, String, u64, bool, u64, i64);
 
 impl Store {
@@ -68,14 +69,14 @@ impl Store {
             .clickhouse()
             .query(
                 "SELECT relay, listed, since, newest.2, newest.3, newest.4 FROM \
-                   (WITH JSONExtractInt(filter, 'joined') AS joined, toBool(status NOT IN ('ok', 'saturated')) AS is_cut \
+                   (WITH JSONExtractInt(filter, 'joined') AS joined, JSONExtractUInt(filter, 'read') AS read, \
+                      JSONHas(filter, 'read') AS is_read, read > JSONExtractUInt(filter, 'since') AS is_cut \
                     SELECT relay, JSONExtractString(filter, 'listed') AS listed, \
                       min(if(method = 'live' OR NOT JSONHas(filter, 'since'), toUInt64(toUnixTimestamp(started)), \
                         JSONExtractUInt(filter, 'since'))) AS since, \
                       max(toUnixTimestamp64Milli(ended)) AS last, \
-                      max(max(if(is_cut, 0, joined))) OVER (PARTITION BY relay) AS whole, \
-                      max(maxIf((id, is_cut, JSONExtractUInt(filter, 'since'), joined), JSONHas(filter, 'joined'))) \
-                        OVER (PARTITION BY relay) AS newest \
+                      max(maxIf(joined, is_read AND NOT is_cut)) OVER (PARTITION BY relay) AS whole, \
+                      max(maxIf((id, toBool(is_cut), read, joined), is_read)) OVER (PARTITION BY relay) AS newest \
                     FROM sessions FINAL WHERE status != 'open' AND JSONHas(filter, 'listed') GROUP BY relay, listed) \
                  WHERE last >= whole ORDER BY relay",
             )

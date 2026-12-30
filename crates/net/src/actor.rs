@@ -1379,6 +1379,8 @@ struct Running {
     /// `SessionEnd::unclaimed`, `SessionEnd::cut`.
     unclaimed: Option<Window>,
     cut: Option<Window>,
+    /// Of a walk of joined kinds, which claims no window, from its end on: the second down to which it read.
+    read: Option<u64>,
     started_ms: i64,
     window: Window,
     fit: Fit,
@@ -1454,7 +1456,10 @@ impl Running {
             Some(Note::Audit) => members.push(r#""revisit":true,"audit":true"#.to_owned()),
             Some(Note::Present) => members.push(r#""present":true"#.to_owned()),
             Some(Note::Sync) => members.push(r#""sync":true"#.to_owned()),
-            Some(Note::Joined(at)) => members.push(format!(r#""revisit":true,"joined":{at}"#)),
+            Some(Note::Joined(at)) => {
+                members.push(format!(r#""revisit":true,"joined":{at}"#));
+                members.extend(self.read.map(|read| format!(r#""read":{read}"#)));
+            }
             None => {}
         }
         if self.retry.is_some() {
@@ -1650,6 +1655,7 @@ impl<R> Ctx<R> {
             saturated: Vec::new(),
             unclaimed: None,
             cut: None,
+            read: None,
             started_ms: at,
             window: Window::EMPTY,
             fit: Fit::Cut,

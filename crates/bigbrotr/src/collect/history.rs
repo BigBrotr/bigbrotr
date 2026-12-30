@@ -1984,8 +1984,10 @@ impl Runner {
         let session = self.parts.ids.next().await;
         let hub = &self.parts.hub;
         hub.run(session);
-        // Before its first copy: a read after it finds in the record what the session itself brought.
-        if local.is_none() && self.setup.provenance {
+        // Before its first copy: a read after it finds in the record what the session itself brought. A walk of joined kinds
+        // has no check that asks for it.
+        let joins = |r: &Revisit| matches!(r.what, Again::Joined(..));
+        if local.is_none() && self.setup.provenance && !revisit.as_ref().is_some_and(joins) {
             let (store, hub) = (Arc::clone(&self.parts.store), hub.clone());
             tokio::spawn(async move {
                 if let Err(e) = hub.months().read(&store, relay, window).await {

@@ -15,11 +15,12 @@ use std::time::Duration;
 
 use bigbrotr_core::doc::Limitation;
 use bigbrotr_core::permit::{Pool, PoolKind};
+use bigbrotr_core::policy::{KindPolicy, LiveLists};
 use bigbrotr_core::refusal::{Closed, Pause};
 use bigbrotr_core::session::Status;
 use bigbrotr_core::time::Partition;
-use bigbrotr_core::{Class, EventId, Kind, Method, SessionId, Window};
-use bigbrotr_net::actor::{IdOutcome, Limits, LocalSet, Report};
+use bigbrotr_core::{Class, EventId, Kind, Level, Method, SessionId, Window};
+use bigbrotr_net::actor::{HistoryAsks, IdOutcome, Limits, LocalSet, Report};
 use bigbrotr_net::addr::Part;
 use bigbrotr_net::walk::{
     CHECK_EVERY, CheckResult, EVENT_BYTES_START, Fate, Filter, Gap, PAGE_MAX, PAGE_START, Step,
@@ -2426,6 +2427,105 @@ async fn recent_walk_stops_at_its_pages() {
     let (_, _, end) = walk_to_end(&mut run, SessionId(104), &[]).await;
     assert_eq!(end.status, Status::Ok);
     assert!(!end.filter.contains("revisit"), "{}", end.filter);
+}
+
+/// Property: the row of a walk of joined kinds says at its end, and not before, how far down it read, whatever ended the walk:
+/// every event from `read` up came. It is never the second it began at when a page came, and it claims no window. The relay
+/// holds 200 events and gives 10 a page; the end comes at the sixth request. Source of truth: the replay corpus.
+#[tokio::test(start_paused = true)]
+async fn a_walk_of_joined_kinds_says_how_far_it_read() {
+    let corpus = fixtures::synthetic(200);
+    let w = Window {
+        t_from: SYNTHETIC_BASE,
+        t_to: SYNTHETIC_BASE + 200,
+    };
+    let policy = KindPolicy::new(&[], Level::Full).unwrap();
+    let list = LiveLists::of(&policy, SYNTHETIC_KINDS.map(Kind)).unwrap();
+    for (cause, status) in [
+        ("closed", Status::Interrupted),
+        ("socket", Status::Interrupted),
+        ("silence", Status::Interrupted),
+        ("rate", Status::Refused),
+        ("stop", Status::Interrupted),
+        ("credit", Status::NoCredit),
+        ("pages", Status::NoCredit),
+        ("none", Status::Ok),
+    ] {
+        let net = replay(config_replay(corpus.clone(), Vec::new())).await;
+        let sixth = Arc::new(tokio::sync::Notify::new());
+        let (n, at_sixth) = (AtomicUsize::new(0), Arc::clone(&sixth));
+        let play = Play {
+            up: Box::new(move |text| {
+                if !text.starts_with(r#"["REQ""#) || text.contains(r#""live""#) {
+                    return Up::Pass(text.to_owned());
+                }
+                let ends = n.fetch_add(1, Ordering::SeqCst) == 5;
+                if ends {
+                    at_sixth.notify_one();
+                }
+                let sub = text.split('"').nth(3).unwrap();
+                match cause {
+                    "closed" if ends => {
+                        Up::Answer(format!(r#"["CLOSED","{sub}","error: no more"]"#))
+                    }
+                    "rate" if ends => {
+                        Up::Answer(format!(r#"["CLOSED","{sub}","rate-limited: slow down"]"#))
+                    }
+                    "socket" if ends => Up::Close,
+                    "silence" | "stop" if ends => Up::Later(Vec::new()),
+                    _ => Up::Pass(lower_limit(text, 10)),
+                }
+            }),
+            ..Play::pass()
+        };
+        let tap = Tap::play(net.addr(0), play).await;
+        let mut run = spawn_at(Some(tap.addr), None);
+        assert_eq!(run.open().await.method, Method::Live);
+        let kinds = HistoryAsks::joined(&list.known, &[]).unwrap();
+        let pages = if cause == "pages" { 5 } else { 1_000 };
+        run.actor.joined(w, SessionId(101), (kinds, 7), pages);
+        let mut copies = HashSet::new();
+        let mut open = None;
+        let end = loop {
+            let report = tokio::select! {
+                report = run.next() => report,
+                () = sixth.notified() => {
+                    match cause {
+                        "stop" => run.actor.stop(bigbrotr_net::actor::Stop::Clean),
+                        "credit" => { run.pool.credit().set(0); },
+                        _ => {}
+                    }
+                    continue;
+                }
+            };
+            match report {
+                Report::Copy { copy, .. } => drop(copies.insert(copy.event().id)),
+                Report::SessionOpen(o) if o.session == SessionId(101) => open = Some(o.filter),
+                Report::SessionEnd(e) if e.session == SessionId(101) => break e,
+                Report::Checkpoint { .. } => {
+                    panic!("{cause}: a check of a walk that claims nothing")
+                }
+                _ => {}
+            }
+        };
+        assert!(!open.unwrap().contains(r#""read""#), "{cause}");
+        assert!(end.window.is_empty() && end.unclaimed.is_none(), "{cause}");
+        let since = format!(r#""since":{},"#, w.t_from);
+        let claims = end.filter.contains(r#""until""#) || !end.filter.contains(&since);
+        assert!(!claims, "{cause}: {}", end.filter);
+        let (_, read) = end.filter.split_once(r#""read":"#).unwrap();
+        let read: u64 = read[..read.find([',', '}']).unwrap()].parse().unwrap();
+        assert_eq!(end.status, status, "{cause}: {}", end.filter);
+        assert_eq!(read == w.t_from, cause == "none", "{cause}: {read}");
+        assert!(read < w.t_to - 30, "{cause}: {read}");
+        for e in corpus.iter().filter(|e| e.created_at >= read) {
+            assert!(
+                copies.contains(&e.id),
+                "{cause}: {} from {read}",
+                e.created_at
+            );
+        }
+    }
 }
 
 /// The `COUNT` of a daily walk (docs/spec/collect.md#recent-walk) gives the number of the relay, also one that lies, and
