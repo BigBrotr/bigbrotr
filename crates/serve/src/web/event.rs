@@ -1875,7 +1875,8 @@ mod tests {
         assert!(whole.contains(">490 more sightings<"), "{whole}");
         let first = part.split("write relays <").nth(1).unwrap();
         let (first, _) = first.split_once("</p>").unwrap();
-        assert!(first.contains("relay-011.example.com"), "{first}");
+        let host = first.replace("<wbr>", "");
+        assert!(host.contains("relay-011.example.com"), "{first}");
         assert!(!first.contains(" more"), "{first}");
         assert!(part.contains(">2</span> more declared relays are not on this page"));
     }
