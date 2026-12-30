@@ -1087,19 +1087,21 @@ async fn a_rebuild_with_room_for_no_relay_fails_whole() {
 }
 
 // Property: 16 relays that do not fit are left out and named, and the others have their day; with one more the step fails
-// whole, names none, and every row stays. Source of truth: the relays, whose rows have 1,500 spans of 639 runs, and the limit
+// whole, names none, and every row stays. Source of truth: the relays, whose rows have 3,000 spans of 639 runs, and the limit
 // as written here; the number of docs/spec/statistics.md#left-out.
 #[tokio::test]
 async fn more_than_sixteen_relays_that_do_not_fit_stop_the_step() {
-    // a part with none of them takes 10 MiB
-    const LIMIT: u64 = 16 << 20;
+    // a part with none of them takes 17 MiB at most
+    const LIMIT: u64 = 32 << 20;
+    // 3 is an alias of 1 in the relay map of these tests
+    const FIRST: u32 = 5;
     let rig = unmerged().await;
-    for relay in 1..=17 {
+    for relay in FIRST..FIRST + 17 {
         rig.ch(&format!(
             "INSERT INTO coverage_span (relay, access, method, spans, holes, failed, as_of) \
              WITH arrayMap(k -> (toUInt16(2 * k), toUInt16(2 * k)), range(639)) AS kinds \
              SELECT {relay}, 'anon', 'req', \
-                    arrayMap(i -> (toUInt64(1500000000 + i * 7200), toUInt64(1500003600 + i * 7200), kinds), range(1500)), \
+                    arrayMap(i -> (toUInt64(1500000000 + i * 7200), toUInt64(1500003600 + i * 7200), kinds), range(3000)), \
                     [], [], {D}"
         ))
         .await;
@@ -1113,12 +1115,13 @@ async fn more_than_sixteen_relays_that_do_not_fit_stop_the_step() {
     TooLarge::sessions(
         &rig,
         D + 1,
-        (1, "if(number = 16, 30, number + 1)", 17),
+        (1, &format!("if(number = 16, 30, number + {FIRST})"), 17),
         9,
         1_400_000_000,
     )
     .await;
-    TooLarge::sessions(&rig, D + 2, (101, "17 + number", 2), 9, 1_410_000_000).await;
+    let last = format!("{FIRST} + 16");
+    TooLarge::sessions(&rig, D + 2, (101, &last, 2), 9, 1_410_000_000).await;
     let of = TooLarge { rig };
     of.day(D + 1, LIMIT).await;
     let as_of = format!(
