@@ -153,9 +153,7 @@ impl<'a> Lists<'a> {
         const FILE: &str = "list_ends";
         let params = [&self.params[..], &part.bounds()].concat();
         let halves = halves(self.job, FILE, &params).await?;
-        Ok(halves.map_or_else(Vec::new, |(q, p)| {
-            vec![Keys { q, ..part }, Keys { p, ..part }]
-        }))
+        Ok(halves.map_or_else(Vec::new, |at| part.cut(at).into()))
     }
 
     /// `part` in two, between two of its authors or, for one author, between two of its lists: a stranger writes as many as
@@ -272,7 +270,9 @@ pub(super) async fn spans(
 ) -> Result<(), Error> {
     const TABLE: &str = "list_span";
     let lists = Lists::new(job, session, kinds, days);
-    let parts = lists.parts(k).await?;
+    // A key that a list names is a group of its own, of twice the bytes that K counts for a row: at K the statement writes
+    // to the disk.
+    let parts = lists.parts((k / 2).max(1)).await?;
     lists.versions(&parts).await?;
     lists.write_spans(Target::Next(TABLE), &parts).await?;
     place::renew(job.store, VERSIONS).await

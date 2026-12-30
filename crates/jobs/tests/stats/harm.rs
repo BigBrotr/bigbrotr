@@ -45,8 +45,6 @@ fn some(n: &str) -> String {
 
 /// Events of the author who means harm: the expressions of ClickHouse over the number of each.
 struct Worst {
-    /// The first byte of the author.
-    author: u8,
     n: u64,
     /// How many relays gave each.
     relays: u32,
@@ -69,7 +67,6 @@ impl Worst {
     /// `n` events of `kind`, each a second after the one before, on 20 relays, with `tags` and no content.
     fn many(n: u64, kind: u16, tags: String) -> Worst {
         Worst {
-            author: HARM,
             n,
             relays: 20,
             kind,
@@ -87,7 +84,6 @@ impl Worst {
     /// Writes them with the ids of the `nth` group, the first one at `from`.
     async fn write_at(&self, rig: &Rig, nth: usize, from: u64) {
         let Worst {
-            author,
             n,
             relays,
             kind,
@@ -95,7 +91,7 @@ impl Worst {
             tags,
             content,
         } = self;
-        let author = hex32(*author, 1);
+        let author = hex32(HARM, 1);
         rig.ch(&format!(
             "INSERT INTO events (kind, pubkey, created_at, id, tags, content, content_len, level, ins) \
              SELECT {kind}, unhex('{author}'), {from} + {second}, \
@@ -123,20 +119,19 @@ struct Harms {
     rows: &'static str,
 }
 
-/// What names many ids, keys and relays: the requests and the lists. A row for each relay of the 31 lists of 19,000, and
-/// one for each list.
+/// What names many ids, keys and relays: the requests and the lists, and many events of one second under them. A row for
+/// each relay of the 31 lists of 19,000, and one for each list.
 const LISTS: Harms = Harms {
-    of: || [requests(), lists()].into_iter().flatten().collect(),
+    of: || {
+        let harms = [requests(), lists(), one_second()];
+        harms.into_iter().flatten().collect()
+    },
     rows: "589031 31",
 };
 
-/// Many tags, long texts, and many events of one second. Of its relay list one relay is no URL, and one has a marker that is
-/// no marker.
+/// Many tags and long texts. Of its relay list one relay is no URL, and one has a marker that is no marker.
 const TEXTS: Harms = Harms {
-    of: || {
-        let harms = [long_tags(), long_values(), one_second()];
-        harms.into_iter().flatten().collect()
-    },
+    of: || [long_tags(), long_values()].into_iter().flatten().collect(),
     rows: "2 1",
 };
 
@@ -699,20 +694,16 @@ fn long_values() -> Vec<Worst> {
     ]
 }
 
-/// Of an author of their own: `month_events` holds the relays of the list in force beside each event of its author, so
-/// so many events under a list of 19,000 relays end, but in many small slices (not built yet: #2794).
+/// After `lists`, so the last list of 19,000 relays is in force for each of them.
 fn one_second() -> Vec<Worst> {
-    let author = 0xbb;
     vec![
         Worst {
-            author,
             second: "0",
             relays: 2,
             ..Worst::many(20_000, 1, "[]".to_owned())
         },
         // The versions of one address.
         Worst {
-            author,
             relays: 2,
             second: "number % 1000",
             ..Worst::many(10_000, 30_023, "[['d', 'x']]".to_owned())

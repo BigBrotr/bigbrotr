@@ -39,8 +39,6 @@ const START_TIME: Duration = Duration::from_secs(10);
 pub(super) struct Batch {
     pub(super) events: Vec<Arc<Arrived>>,
     pub(super) lane: Lane,
-    /// The walk has read every epoch of the lane up to here.
-    pub(super) at: Position,
 }
 
 impl Batch {
@@ -51,6 +49,10 @@ impl Batch {
 
 /// The batches as they come. One that the tail holds no more is gone for a client that comes late.
 pub(super) type Batches = broadcast::Receiver<Weak<Batch>>;
+
+/// Of each lane, the time up to which the batches have every event that was stored (`Arrivals::whole_ms`); `None` until the
+/// walker knows the epoch that it starts at.
+pub(super) type Walked = Lanes<Option<u64>>;
 
 /// The last batches, and their bytes.
 #[derive(Default)]
@@ -65,8 +67,7 @@ pub(super) struct Tail {
     is_running: Mutex<bool>,
     /// From when on each open subscription, which holds its value, takes the events of history.
     bounds: Mutex<Vec<Weak<u64>>>,
-    /// The walker knows the epoch of the lane that it starts at.
-    has_started: watch::Sender<Lanes<bool>>,
+    walked: watch::Sender<Walked>,
 }
 
 impl Default for Tail {
@@ -76,7 +77,7 @@ impl Default for Tail {
             kept: Mutex::default(),
             is_running: Mutex::new(false),
             bounds: Mutex::default(),
-            has_started: watch::Sender::default(),
+            walked: watch::Sender::default(),
         }
     }
 }
@@ -117,9 +118,15 @@ impl Tail {
         self.bounds.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
+    /// Each batch is sent before the time that it reaches.
+    pub(super) fn walked(&self) -> watch::Receiver<Walked> {
+        self.walked.subscribe()
+    }
+
     pub(super) async fn started(&self) -> Result<(), Reason> {
-        let mut has_started = self.has_started.subscribe();
-        let started = timeout(START_TIME, has_started.wait_for(|has| has.live && has.bulk)).await;
+        let mut walked = self.walked();
+        let has_started = |walked: &Walked| walked.both().iter().all(|at| at.is_some());
+        let started = timeout(START_TIME, walked.wait_for(has_started)).await;
         let why = "error: the store does not say what arrives; try again";
         started.map(drop).map_err(|_| Reason::new(why))
     }
@@ -151,7 +158,7 @@ impl Tail {
         }
         *is_running = false;
         *self.kept.lock().unwrap_or_else(PoisonError::into_inner) = Kept::default();
-        self.has_started.send_replace(Lanes::default());
+        self.walked.send_replace(Walked::default());
         true
     }
 }
@@ -260,15 +267,20 @@ async fn read(
     lag: &mut Lag,
 ) -> Result<(), Problem> {
     let tail = &app.relay().tail;
+    let walked_to = |ms| {
+        tail.walked
+            .send_modify(|walked| *walked.of_mut(lane) = Some(ms))
+    };
     let Some(mut from) = *at else {
         *at = Some(app.arrivals_end(lane).await?);
-        tail.has_started.send_modify(|has| *has.of_mut(lane) = true);
+        walked_to(0);
         return Ok(());
     };
     loop {
         let since = || (lane == Lane::Bulk).then(|| tail.since());
         let page = app.arrived(lane, since, from, PAGE_BYTES).await?;
         if page.at == from {
+            walked_to(page.whole_ms);
             lag.says(app.metrics(), lane, None, clock_ms());
             return Ok(());
         }
@@ -281,16 +293,15 @@ async fn read(
                 bytes += event.json.len();
                 batch.push(event);
             }
-            let is_last = events.peek().is_none();
             let batch = Batch {
                 events: batch,
                 lane,
-                at: if is_last { page.at } else { from },
             };
-            if !tail.send(batch) || is_last {
+            if !tail.send(batch) || events.peek().is_none() {
                 break;
             }
         }
+        walked_to(page.whole_ms);
         from = page.at;
         *at = Some(from);
         lag.says(app.metrics(), lane, Some(from.epoch()), clock_ms());

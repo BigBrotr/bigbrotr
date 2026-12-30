@@ -6,7 +6,7 @@
 //! `system.backups` read as the admin user of the tests, the job and proof rows, and the target's own listing.
 
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
 use bigbrotr_replay::fixtures::synthetic;
 use bigbrotr_store::Store;
@@ -540,6 +540,77 @@ async fn finished(db: &TempDb, start: &str, n: usize) -> Vec<(String, u64)> {
         n,
     )
     .await
+}
+
+// Property (docs/spec/statistics.md#spills): of the statements of the jobs that ended in a time, `spills` gives each step
+// with one that wrote to the disk, how many of its statements did, and the bytes; a step that stayed in its memory, a
+// statement that no job sent, one of another database and one outside the time are in none. Source of truth: the test's own
+// statements, with a bound that each one is under or over, and the counters of `system.query_log`.
+#[tokio::test]
+async fn a_step_that_spilled_is_told() {
+    let (db, other) = tokio::join!(TempDb::new(), TempDb::new());
+    let sort = async |db: &TempDb, kind: &str, bytes: u64| {
+        let sql = format!(
+            "SELECT length(groupArray(number)) FROM (SELECT number FROM numbers(300000) ORDER BY sipHash64(number)) \
+             SETTINGS max_bytes_before_external_sort = {bytes}, max_bytes_ratio_before_external_sort = 0"
+        );
+        let rows = if kind.is_empty() {
+            db.clickhouse().query(&sql).fetch_one::<u64>().await
+        } else {
+            let job = db.store().job_query(&sql, kind).unwrap();
+            job.fetch_one::<u64>().await
+        };
+        assert_eq!(rows.unwrap(), 300_000);
+    };
+    // The engine logs a statement after its answer.
+    let logged = async |db: &TempDb, n: usize| {
+        let sql = "SELECT query_id FROM system.query_log WHERE type = 'QueryFinish' AND current_database = ? \
+                   AND startsWith(query, 'SELECT length(groupArray(number))')";
+        assert_eq!(db.query_log::<String>(sql, n).await.len(), n);
+    };
+    sort(&db, "too_early", 1).await;
+    logged(&db, 1).await;
+    let from = SystemTime::now();
+    assert_eq!(
+        db.store().spills(from, SystemTime::now()).await.unwrap(),
+        []
+    );
+    for (kind, bytes) in [
+        ("month.one", 1),
+        ("month.one", 1_000_000),
+        ("month.one", 0),
+        ("all_in_memory", 0),
+        ("two", 1),
+        ("", 1),
+    ] {
+        sort(&db, kind, bytes).await;
+    }
+    sort(&other, "of_another", 1).await;
+    logged(&other, 1).await;
+    logged(&db, 7).await;
+    let to = SystemTime::now();
+    sort(&db, "too_late", 1).await;
+
+    let mut told = db.store().spills(from, to).await.unwrap();
+    told.sort_by(|a, b| a.step.cmp(&b.step));
+    let of: Vec<(&str, u64, u64)> = told
+        .iter()
+        .map(|s| (s.step.as_str(), s.statements, s.of))
+        .collect();
+    assert_eq!(of, [("month.one", 2, 3), ("two", 1, 1)]);
+    let bytes: u64 = db
+        .query_log::<u64>(
+            &format!(
+                "SELECT ProfileEvents['ExternalSortCompressedBytes'] FROM system.query_log WHERE type = 'QueryFinish' \
+                 AND current_database = ? AND startsWith(query_id, '{}month.one.')",
+                prefix(&db)
+            ),
+            3,
+        )
+        .await
+        .iter()
+        .sum();
+    assert!(bytes > 0 && told[0].bytes == bytes, "{told:?} {bytes}");
 }
 
 /// True when `id` is a bulk id of `db` and `kind`: `bulk:<database>:<kind>.<16 hex digits>`.
