@@ -219,6 +219,7 @@ impl Reads<'_> {
                     return Ok(last);
                 }
                 let paced = in_time(n, took, self.budget.max_time) / 2;
+                self.spent = self.spent.saturating_sub(rest);
                 let since = self
                     .since_of(&source, f, &slicer, whole, estimate_of(paced))
                     .await?;

@@ -366,6 +366,7 @@ fn shown(
     let counted = Counted {
         complete: &doc.complete,
         citation: &doc.citation,
+        missing: &doc.missing,
     };
     let periods = Periods {
         period: Period::Month,
@@ -379,7 +380,8 @@ fn shown(
     let month = month_said(&read.month);
     let state = periods.state_of_month(&read.month).words();
     page.head = format!("The kinds of {month}{state}");
-    page.notices.extend(super::unfinished(&doc.complete));
+    page.notices
+        .extend(super::unfinished(&doc.complete, &doc.missing));
     page.notices.extend(behind(
         &doc.complete.complete_to,
         unix_ms(SystemTime::now()),
