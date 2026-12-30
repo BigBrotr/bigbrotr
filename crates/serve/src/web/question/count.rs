@@ -4,6 +4,7 @@
 use askama::Template;
 use bigbrotr_core::Kind;
 use bigbrotr_core::doc::{Against, Compare, MonthCoverage, Period};
+use bigbrotr_core::kinds::Family;
 use bigbrotr_core::time::Date;
 use bigbrotr_query::ReadError;
 
@@ -205,23 +206,30 @@ pub(super) fn of_which(own: &Own) -> Option<String> {
             .flat_map(|v| v.split(','))
             .collect()
     };
-    let families = of("family");
-    let (one, many, words) = if families.is_empty() {
+    let families: Vec<&str> = of("family")
+        .into_iter()
+        .map(|word| {
+            let of = Family::ALL.into_iter().find(|of| of.as_str() == word);
+            of.map_or(word, Family::name)
+        })
+        .collect();
+    // the name of a family can have a comma of its own
+    let (one, many, words, between) = if families.is_empty() {
         let mut kinds = of("kinds");
         kinds.sort_by_key(|kind| kind.trim().parse::<u16>().ok());
         kinds.dedup();
-        ("kind", "kinds", kinds)
+        ("kind", "kinds", kinds, ", ")
     } else {
-        ("the family", "the families", families)
+        ("the family", "the families", families, "; ")
     };
     match words.len() {
         0 => None,
-        1 => Some(format!("{one} {}", words.join(", "))),
+        1 => Some(format!("{one} {}", words.join(between))),
         n if n > NAMED => {
-            let first = words.get(..NAMED)?.join(", ");
+            let first = words.get(..NAMED)?.join(between);
             let more = u64::try_from(n - NAMED).unwrap_or_default();
             Some(format!("{many} {first} and {} more", fmt::count(more)))
         }
-        _ => Some(format!("{many} {}", words.join(", "))),
+        _ => Some(format!("{many} {}", words.join(between))),
     }
 }

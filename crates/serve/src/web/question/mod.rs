@@ -69,7 +69,7 @@ use own::Own;
 pub(in crate::web) use replication::Bars;
 
 /// The page of the catalogue of the questions.
-const INDEX: &str = "/stats";
+const INDEX: &str = Place::Statistics.path();
 /// The statistics of a day have this time after it, a start value: a day that is not there before is not late.
 const LATE_MS: i64 = 6 * 60 * 60 * 1000;
 
@@ -125,7 +125,7 @@ trait Asks: Sized + Send + Sync + 'static {
         let of = named(Self::NAME);
         Words {
             asks: of.map_or(Self::NAME, |of| of.asks),
-            theme: of.map_or(Theme::Size, |of| of.theme),
+            theme: of.map_or(Theme::Published, |of| of.theme),
             meaning: of.map_or("", |of| of.meaning),
             question: of.and_then(|of| Some(of.built.as_ref()?.question)),
         }
@@ -411,7 +411,7 @@ struct Method {
 /// A page to go on to.
 struct Next {
     href: String,
-    words: &'static str,
+    words: String,
 }
 
 /// A block as the template places it.
@@ -620,15 +620,11 @@ fn named(name: &str) -> Option<&'static StatsQuestion> {
 /// The token of a theme and its name (docs/spec/web.md#stats-index).
 fn words(theme: Theme) -> (&'static str, &'static str) {
     match theme {
-        Theme::Size => ("size", "Size and growth"),
-        Theme::Keys => ("keys", "Keys and authors"),
-        Theme::Relays => ("relays", "Relays"),
-        Theme::Spread => ("spread", "Spread and dependence"),
-        Theme::Speed => ("speed", "Speed"),
-        Theme::Removal => ("removal", "Removal and deletion"),
-        Theme::Outbox => ("outbox", "The outbox model"),
-        Theme::Protocol => ("protocol", "Protocol"),
-        Theme::Money => ("money", "Money and graph"),
+        Theme::Published => ("published", "What is published"),
+        Theme::Keys => ("keys", "Who publishes"),
+        Theme::Relays => ("relays", "The relays"),
+        Theme::Spread => ("spread", "Where the events are"),
+        Theme::Removal => ("removal", "What is deleted or missing"),
     }
 }
 
@@ -636,8 +632,8 @@ fn words(theme: Theme) -> (&'static str, &'static str) {
 enum Go {
     /// Another question, by its name.
     Question(&'static str),
-    /// Another page, with the question that it answers.
-    Page(&'static str, &'static str),
+    /// Another page, with what it answers.
+    Page(Place),
 }
 
 impl Go {
@@ -646,9 +642,9 @@ impl Go {
         let (path, words) = match *self {
             Go::Question(name) => (
                 format!("{INDEX}/{}", name.replace('_', "-")),
-                named(name)?.asks,
+                named(name)?.asks.to_owned(),
             ),
-            Go::Page(path, words) => (path.to_owned(), words),
+            Go::Page(place) => (place.path().to_owned(), place.with_answer()),
         };
         let href = context.to(&path, "")?;
         Some(Next { href, words })
@@ -665,8 +661,8 @@ fn related(name: &str) -> &'static [Go] {
         ],
         "events" => &[
             Go::Question("authors"),
-            Go::Page("/kinds", "Which kinds are in use?"),
-            Go::Page("/coverage", "How much of the past was read?"),
+            Go::Page(Place::Kinds),
+            Go::Page(Place::Coverage),
         ],
         "authors" => &[
             Go::Question("author_volume"),
@@ -681,7 +677,7 @@ fn related(name: &str) -> &'static [Go] {
         "replication" => &[
             Go::Question("overlap"),
             Go::Question("delay"),
-            Go::Page("/coverage", "How much of the past was read?"),
+            Go::Page(Place::Coverage),
         ],
         "delay" => &[
             Go::Question("arrival_spread"),
@@ -691,7 +687,7 @@ fn related(name: &str) -> &'static [Go] {
         "overlap" => &[
             Go::Question("replication"),
             Go::Question("relay_reach"),
-            Go::Page("/relays", "Which relays are there?"),
+            Go::Page(Place::Relays),
         ],
         "arrival_spread" => &[
             Go::Question("delay"),
@@ -701,7 +697,7 @@ fn related(name: &str) -> &'static [Go] {
         "spot_checks" => &[
             Go::Question("deletion_compliance"),
             Go::Question("selective_absence"),
-            Go::Page("/coverage", "How much of the past was read?"),
+            Go::Page(Place::Coverage),
         ],
         "deletion_compliance" => &[
             Go::Question("deletions"),
@@ -716,16 +712,16 @@ fn related(name: &str) -> &'static [Go] {
         "selective_absence" => &[
             Go::Question("spot_checks"),
             Go::Question("no_holder_left"),
-            Go::Page("/coverage", "How much of the past was read?"),
+            Go::Page(Place::Coverage),
         ],
         "relay_reach" => &[
-            Go::Page("/relays", "Which relays are there?"),
-            Go::Page("/map", "Where do the relays answer from?"),
+            Go::Page(Place::Relays),
+            Go::Page(Place::Map),
             Go::Question("relay_census"),
         ],
         "relay_census" => &[
-            Go::Page("/relays", "Which relays are there?"),
-            Go::Page("/map", "Where do the relays answer from?"),
+            Go::Page(Place::Relays),
+            Go::Page(Place::Map),
             Go::Question("relay_reach"),
         ],
         "one_group" => &[
@@ -746,7 +742,7 @@ fn related(name: &str) -> &'static [Go] {
         "cited" => &[
             Go::Question("zaps"),
             Go::Question("events"),
-            Go::Page("/rank", "Which keys do the seeds trust?"),
+            Go::Page(Place::Ranking),
         ],
         _ => &[],
     }

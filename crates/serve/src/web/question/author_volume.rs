@@ -392,7 +392,7 @@ impl Volume {
                 (None, Some(family), _) => {
                     let with = [("family", family.as_str())];
                     Cell::name(
-                        family.as_str(),
+                        family.name(),
                         Some(own.to(&["by", "cursor"], &with) + "#parts"),
                     )
                 }

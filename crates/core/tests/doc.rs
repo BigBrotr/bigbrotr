@@ -5007,8 +5007,8 @@ mod stats {
         }
     }
 
-    /// Property: a question has the theme under which the statistics index shows it. Source of truth: the table of
-    /// docs/spec/web.md#stats-index, which names the page of a question in the row of its theme.
+    /// Property: a question has the group under which the statistics index shows it, and the questions stand in its order.
+    /// Source of truth: the table of docs/spec/web.md#stats-index, which names the page of a question in the row of its group.
     #[test]
     fn themes_of_the_index() {
         let text = section("web.md", "stats-index");
@@ -5016,19 +5016,22 @@ mod stats {
         let rows: Vec<(&str, &str)> = rows
             .map(|row| (row.split('`').nth(1).unwrap(), row))
             .collect();
-        assert_eq!(rows.len(), 9, "{rows:?}");
+        assert_eq!(rows.len(), 5, "{rows:?}");
         for (token, _) in &rows {
             assert!(
                 serde_json::from_value::<Theme>(json!(token)).is_ok(),
                 "{token}"
             );
         }
-        let mut found = 0;
+        let (mut found, mut last) = (0, 0);
         for question in QUESTIONS {
             let page = format!("`/stats/{}`", question.name.replace('_', "-"));
             let theme = json!(question.theme);
             for (token, _) in rows.iter().filter(|(_, row)| row.contains(&page)) {
                 assert_eq!(theme, *token, "{page}");
+                let at = text.find(&page).unwrap();
+                assert!(at > last, "{page}");
+                last = at;
                 found += 1;
             }
         }

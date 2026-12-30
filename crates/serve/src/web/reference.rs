@@ -7,15 +7,15 @@ use std::sync::LazyLock;
 
 use askama::Template;
 use bigbrotr_core::doc::{
-    Axis, Counted, EventsDoc, IndexParam, ParamValue, ProblemType, RankDoc, SummaryMeaning,
-    schema_of,
+    Axis, Counted, EventsDoc, IndexParam, ParamValue, ProblemType, RankDoc, SUMMARY_ASKS,
+    SummaryMeaning, schema_of,
 };
 use bigbrotr_query::stats;
 use serde_json::{Map, Value};
 
 use super::head::Context;
 use super::html::Html;
-use super::page::Page;
+use super::page::{Page, Place};
 use crate::http::{Unread, api, example};
 
 /// `/docs`: every route of the API. Its body is the same for each reader, so it is drawn once.
@@ -28,7 +28,7 @@ pub(super) async fn docs(_: Unread, context: Context) -> Html {
             version: env!("CARGO_PKG_VERSION"),
         })
     });
-    page("API reference", "/openapi.json", context, &BODY)
+    page(Place::Api, "/openapi.json", context, &BODY)
 }
 
 /// `/docs/problems`: every type of a problem.
@@ -46,13 +46,14 @@ pub(super) async fn problems(context: Context) -> Html {
             .partition(|kind| kind.of_commands);
         Html::of(&Problems { answers, commands })
     });
-    page("Error types", "/openapi.json", context, &BODY)
+    page(Place::Problems, "/openapi.json", context, &BODY)
 }
 
 /// `/docs/methods`: how each statistics question is counted, and what stands beside the questions.
 pub(super) async fn methods(context: Context) -> Html {
     static BODY: LazyLock<Html> = LazyLock::new(|| {
         let questions = stats::questions().map(|(question, built)| Method {
+            asks: question.asks,
             word: built.question.word(),
             path: match built.question.word() {
                 "relay" => "/v1/stats/relays/{relay}".to_owned(),
@@ -87,6 +88,7 @@ pub(super) async fn methods(context: Context) -> Html {
         };
         let beside = [
             Method {
+                asks: SUMMARY_ASKS,
                 word: "summary",
                 path: "/v1/stats/summary".to_owned(),
                 command: "bigbrotr stats summary".to_owned(),
@@ -99,6 +101,7 @@ pub(super) async fn methods(context: Context) -> Html {
                 views: &["bb.headline_log"],
             },
             Method {
+                asks: Place::Ranking.name(),
                 word: "rank",
                 path: "/v1/rank".to_owned(),
                 command: "bigbrotr rank".to_owned(),
@@ -116,7 +119,7 @@ pub(super) async fn methods(context: Context) -> Html {
             beside,
         })
     });
-    page("How it is counted", "/v1/stats", context, &BODY)
+    page(Place::Methods, "/v1/stats", context, &BODY)
 }
 
 /// `by=kind (kind, nip, family, all)`: a parameter with its start value and its words.
@@ -133,10 +136,10 @@ fn given(param: IndexParam) -> (String, String) {
     (name, param.values.unwrap_or_default().join(", "))
 }
 
-fn page(title: &str, json: &str, context: Context, body: &'static Html) -> Html {
+fn page(place: Place, json: &str, context: Context, body: &'static Html) -> Html {
     Html::of(&Reference {
         page: Page {
-            title: title.to_owned(),
+            title: place.name().to_owned(),
             context,
             json: vec![json.to_owned()],
             cli: Some("bigbrotr schema openapi".to_owned()),
@@ -180,6 +183,8 @@ struct Methods {
 
 /// How one question is counted.
 struct Method {
+    /// The name of its page.
+    asks: &'static str,
     /// The word of the command and the anchor of the block.
     word: &'static str,
     path: String,

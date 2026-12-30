@@ -43,8 +43,8 @@
 </main>
 <footer class="foot-web"><div class="wrap">
   <p><b>BigBrotr <span class="d">{{ page.version() }}</span></b>&nbsp;· read-only&nbsp;· {{ page.mode() }} mode
-  {%- if page.context.leads("/docs") %}&nbsp;· <a href="/docs">API reference</a>{% endif %}
-  {%- if page.login() %}&nbsp;· <a href="/login">operator login</a>{% endif %}</p>
+  {%- if page.context.leads("/docs") %}&nbsp;· {{ crate::web::page::Place::Api.link() }}{% endif %}
+  {%- if page.login() %}&nbsp;· {{ crate::web::page::Place::Login.link() }}{% endif %}</p>
 </div></footer>
 </body>
 </html>

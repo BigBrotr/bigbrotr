@@ -26,7 +26,7 @@ use crate::http::Problem;
 use crate::http::api::now_ms;
 use crate::http::params::{self, Params};
 
-pub(super) const PATH: &str = "/relays/compare";
+pub(super) const PATH: &str = Place::Compare.path();
 const LEAST: usize = 2;
 const MOST: usize = 4;
 /// The most steps from an alias to its relay (docs/spec/data.md#canonical).
@@ -47,9 +47,8 @@ pub(super) async fn compare(
     let address = Address(params::pairs(query.as_deref().unwrap_or_default())?);
     let given = given(address.values("r"));
     let base = Page {
-        place: Some(Place::Relays),
         tables,
-        ..visit.page("Compare relays")
+        ..visit.at(Place::Compare)
     };
     if !(LEAST..=MOST).contains(&given.len()) {
         return Ok(Html::of(&FormPage::new(base, &given, given.len())));
@@ -330,7 +329,7 @@ impl ComparePage {
         let pairs = overlaps.iter();
         sources.extend(pairs.map(|pair| source("bigbrotr.stats.overlap/1", pair.json.clone())));
         ComparePage {
-            title: title(),
+            title: Title::at(Place::Compare).into(),
             tab: "compare",
             list: relays::PATH,
             groups: groups(&columns),
@@ -358,14 +357,6 @@ impl ComparePage {
             .filter_map(|column| Some((column, column.known.as_ref().err()?)))
             .collect()
     }
-}
-
-fn title() -> Html {
-    Title {
-        kind: "Relays".to_owned(),
-        ..Title::default()
-    }
-    .into()
 }
 
 /// The facts of the relays by group: a row that no relay has a value of is left out.
@@ -449,7 +440,7 @@ impl FormPage {
         fields.resize(MOST, Html::default());
         FormPage {
             page: base,
-            title: title(),
+            title: Title::at(Place::Compare).into(),
             tab: "compare",
             list: relays::PATH,
             given: match relays {

@@ -89,7 +89,7 @@ async fn document(addr: SocketAddr, page: &[Tag]) -> Value {
 async fn in_the_catalogue(addr: SocketAddr) -> String {
     let of = |page: &[Tag]| {
         let rows = rows(page, "questions");
-        let row = (rows.into_iter()).find(|row| row[0] == "Which keys do the seeds trust?");
+        let row = (rows.into_iter()).find(|row| row[0] == "Ranking: which keys the seeds trust");
         row.unwrap()[1].clone()
     };
     let own = of(&page(addr, "/stats").await);
