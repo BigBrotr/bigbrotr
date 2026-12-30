@@ -100,15 +100,16 @@ async fn no_read_is_there_twice() {
 }
 
 // Property: a read of the page that the budget refuses takes its own block alone: the event stands there, the notice says what
-// was not read, no number and no word speaks for it, and nobody keeps the page, as they do one that is whole. The event
-// itself is no block: with its read refused the page is an error. Source of truth: docs/spec/web.md#speed, "A block whose
-// read fails"; for each read, more rows than the budget in the one place that this read takes them from.
+// was not read, and no number and no word speaks for it. The event itself is no block: with its read refused the page is an
+// error. The reader is the operator, whose budget goes with each statement: that of a visitor is in the profile of the
+// engine. Source of truth: docs/spec/web.md#speed, "A block whose read fails"; for each read, more rows than the budget in
+// the one place that this read takes them from.
 #[tokio::test]
 async fn one_read_over_the_budget_takes_its_block() {
     let small = Limits {
-        anonymous_budget: Budget {
+        operator_budget: Budget {
             max_rows_to_read: 9_000,
-            ..HOUR.anonymous_budget
+            ..HOUR.operator_budget
         },
         ..HOUR
     };
@@ -171,17 +172,14 @@ async fn one_read_over_the_budget_takes_its_block() {
         let addr = start(app, http::api(), web::pages()).await;
         let target = format!("/events/{}", id(n));
         let page = async || {
-            let page = get(addr, &target).await;
+            let page = asked(addr, &target, OPS).await;
             assert_eq!(page.status, 200, "{target}: {}", page.text());
-            let kept = page.header("cache-control").unwrap().to_owned();
-            (words(&tags(page.text())), kept)
+            words(&tags(page.text()))
         };
-        let (whole, kept) = page().await;
-        assert_eq!(kept, "public, max-age=60");
+        let whole = page().await;
         assert!(!whole.contains(says[0]), "{}: {whole}", says[0]);
         db.clickhouse().query(&sql).execute().await.unwrap();
-        let (left, kept) = page().await;
-        assert_eq!(kept, "no-store");
+        let left = page().await;
         for says in says {
             assert!(left.contains(says), "{says}: {left}");
         }
@@ -192,15 +190,15 @@ async fn one_read_over_the_budget_takes_its_block() {
 
     let db = story("mara", "a text").await;
     let none = Limits {
-        anonymous_budget: Budget {
+        operator_budget: Budget {
             max_rows_to_read: 1,
-            ..HOUR.anonymous_budget
+            ..HOUR.operator_budget
         },
         ..HOUR
     };
     let app = limited(&db, none, Trust::default()).await;
     let addr = start(app, http::api(), web::pages()).await;
-    let page = get(addr, &format!("/events/{}", id(NOTE))).await;
+    let page = asked(addr, &format!("/events/{}", id(NOTE)), OPS).await;
     assert_eq!(page.status, 422, "{}", page.text());
 }
 
