@@ -523,7 +523,7 @@ async fn one_cause_of_no_events() {
     let says = |text: &str, cause: &str| {
         let said: Vec<&str> = causes.into_iter().filter(|c| text.contains(c)).collect();
         assert_eq!(said, [cause], "{text}");
-        assert!(text.contains("not collected"), "{text}");
+        assert!(text.to_lowercase().contains("not collected"), "{text}");
     };
 
     // relay 2 is active in PostgreSQL alone, and then in the record too
