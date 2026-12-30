@@ -78,7 +78,7 @@ only after you formed your findings.
 5. Repair small points yourself, must-fix or not: together at most about 50
    lines of code outside tests, no issue of the PR is `critical`, no
    writer, schema, journal or security. On the
-   head of the PR, each with its failing input as a test; `tools/gate fast`;
+   head of the PR, each with its failing input as a test; clippy of the crate;
    push once to its branch. The report is then `Review: no must-fix`, `Head:`
    your commit, and a line `Repaired here:` for each. Else change nothing.
 

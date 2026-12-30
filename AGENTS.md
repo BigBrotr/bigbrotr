@@ -35,13 +35,13 @@ An implementer:
 
 1. Reads `gh issue view <each> --comments`. One bundle = the branch of the start line (pushed by an earlier run, else new, named after the first) = one PR = one review = one train entry; the issue of a part (`ROADMAP.md`) takes one to three PRs.
 2. Decides the form, then makes it work end to end.
-3. Runs `tools/gate fast`, never `tools/gate full` (the train does); reads its whole diff with the questions of `.claude/agents/implementer.md`, fixes what it finds; pushes once.
+3. Runs `cargo fmt --all` and clippy of the crates that it changed (the try and the train run the whole gate); reads its whole diff with the questions of `.claude/agents/implementer.md`, fixes what it finds; pushes once.
 4. Opens the PR (`--body-file`): one `Closes #N` line per issue, then only the boxes that are not met, each with its leftover issue (no evidence: the review reads the code).
 5. Work that neither a box nor the form of a part that you touch needs, or under a lock that no issue of yours names: ends and says so.
 
 ## Time and tokens
 
-- Write a whole issue, code and tests, then compile: one `cargo check --tests`, all errors in one pass. Tests run when the bundle is written, only those of your change, 5 minutes at most; the train runs the rest.
+- Write a whole issue, code and tests, then compile: one `cargo check --tests`, all errors in one pass. Tests run when the bundle is written, only those of your change, by name, 5 minutes at most; never a whole test program on this host. A hosted try (`docs/LOOP.md`) and the train run the rest.
 - No command over 4 minutes (after 5 your whole context is paid again): run it in the background, do the next piece, then `timeout 175 tail --pid=<pid> -f /dev/null`, no `sleep`. `git push` stands alone in its command: a `-f` after it in the line is refused as a forced push.
 
 ## Hard rules

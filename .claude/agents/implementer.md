@@ -21,8 +21,8 @@ subject, built one issue at a time, so that you read nothing twice:
 - Do not read ahead for a later issue: your context is full before the first
   edit, is compacted, and you read it all again.
 
-Do the worker loop of `AGENTS.md`. Before a push: `tools/gate fast`, and
-whole each test module that you changed or that tests a function you
+Do the worker loop of `AGENTS.md`. Before a push: `cargo fmt --all`, clippy of
+the crates that you changed with all targets, and whole each test module that you changed or that tests a function you
 changed, a list of single names never: `timeout 300 cargo nextest run -p
 <crate> --test <file> --locked --test-threads "$RUST_TEST_THREADS" -E
 'test(/^<module>::/)'`. `<crate>` is the name of the package
@@ -100,7 +100,7 @@ Every push gets a review of its diff.
    repair for its callers, a restart, a second relay; a defect in your diff
    is fixed here, never a new issue. An open box: do it, or name its open
    leftover issue on the box line.
-5. Run `tools/gate fast` and the test that failed. Push once:
+5. Run clippy of the crates that you changed and the test that failed. Push once:
    `git push origin HEAD:<headRefName>`.
 6. The cause is outside the PR (a flaky test, the gate, the host): say so in
    one PR comment, then `git commit --allow-empty -m "Retry the gate"` and

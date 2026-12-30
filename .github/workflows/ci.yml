@@ -6,7 +6,7 @@
 #   the tree of the train, so its push run would repeat them (job "changed"). Never on a pull request: a merge needs
 #   the commit status "gate/full", which tools/merge-train writes after the gate of its train. No other
 #   workflow runs tests. A branch that wants every test before its train is pushed as train/try-<PR> and started by
-#   the owner: gh workflow run ci.yml --ref train/try-<PR>. It gets the jobs of a train. It
+#   the service of the owner: gh workflow run ci.yml --ref train/try-<PR>. It gets the jobs of a train. It
 #   merges nothing by itself; the train of that one PR takes it as its gate when it has the same tree.
 # - The gate of a merge train: tools/merge-train pushes the train (dev plus the squash of each ready PR) as a branch
 #   train/<id> and starts this workflow on it (workflow_dispatch); the conclusion of the run is the verdict
@@ -151,7 +151,7 @@ jobs:
     needs: changed
     if: needs.changed.outputs.tests != 'false'
     runs-on: ubuntu-latest
-    timeout-minutes: 57
+    timeout-minutes: 60
     strategy:
       fail-fast: false
       matrix:

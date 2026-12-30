@@ -2,9 +2,6 @@
 # The gate: the checks that a push and a merge require, run on this host.
 #
 #   tools/gate fast                  tier 1: the working tree as it is. Seconds, with a warm build cache.
-#                                    The pre-push hook (tools/hooks/pre-push) runs it, but on files that passed it.
-#   tools/gate state                 the state that fast reads, one line: it writes that line when it passes, and the
-#                                    hook compares it.
 #   tools/gate full [commit]         tier 2: every check, in a clean checkout of the commit (default: HEAD
 #                                    of this checkout), then the commit status "gate/full" on GitHub.
 #   tools/gate full --no-status [commit]   the same, with no status (tools/merge-train).
@@ -768,7 +765,7 @@ at_once() {
     rm -f "$out"; [ "$red" = 0 ]' sh '{}'
 }
 
-usage() { sed -n '2,20p' "$0"; exit 2; }
+usage() { sed -n '2,17p' "$0"; exit 2; }
 
 # The cases of "tools/gate self-test", in a temporary $CACHE with two slots.
 self_test() {
@@ -1041,11 +1038,7 @@ mode=${1:-}
 case "$mode" in
   fast)
     cd "$(git rev-parse --show-toplevel)"
-    before=$(state)            # taken first: a file that changes during the checks is not in it
-    fast "$before"
-    echo "$before" > "$(git rev-parse --git-dir)/gate-fast-passed" ;;
-  state)
-    cd "$(git rev-parse --show-toplevel)" && state ;;
+    fast "$(state)" ;;
   __full)                      # internal: the checks, inside the clean checkout. $1: full, checks, or tests I/N
     case "$LIMIT" in none*) ;; *) [ -n "${CI:-}" ] || eval "$LIMIT" ;; esac
     if [ -z "${CI:-}" ] && [ -z "${GATE_PINNED:-}" ] && command -v taskset > /dev/null; then
