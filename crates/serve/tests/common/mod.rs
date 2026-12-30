@@ -363,6 +363,16 @@ pub(crate) const ANSWER: Budget = Budget {
     ..Budget::OPERATOR
 };
 
+/// Takes PostgreSQL away from every process that reads `db`, as while its container restarts.
+pub(crate) async fn without_postgres(db: &TempDb) {
+    let name = db.name();
+    let gone = format!(
+        "UPDATE pg_database SET datallowconn = false WHERE datname = '{name}'; \
+         SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = '{name}' AND pid != pg_backend_pid()"
+    );
+    db.postgres().batch_execute(&gone).await.unwrap();
+}
+
 /// Serves `api` and `web` until the runtime of the test ends.
 pub(crate) async fn start(app: Arc<App>, api: Routes, web: Pages) -> SocketAddr {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();

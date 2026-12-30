@@ -3,7 +3,7 @@
 use bigbrotr_core::PubKey;
 use bigbrotr_core::doc::{
     ArrivalSpreadDoc, AuthorDoc, AuthorVolumeDoc, AuthorsDoc, CitedDoc, CoverageDoc,
-    DeletionComplianceDoc, DeletionsDoc, EventsDoc, FirstCount, KindRange, KindsDoc,
+    DeletionComplianceDoc, DeletionsDoc, EventsDoc, FirstCount, KindRange, KindsDoc, Missing,
     NoHolderLeftDoc, OneGroupDoc, OverlapDoc, Period, RankDoc, RankEstimateDoc, RelayCensusDoc,
     RelayReachDoc, ReplicationDoc, SelectiveAbsenceDoc, SpotChecksDoc, StatsDelayDoc,
     StatsEventsDoc, StatsIndexDoc, StatsRelayDoc, StatsSummaryDoc, Zaps, ZapsDoc,
@@ -496,6 +496,7 @@ pub(crate) fn references() -> Vec<Reference> {
         in_s: 40_800,
         meanwhile: "bigbrotr query '{}' --count --by kind".into(),
         failed: None,
+        missing: Missing::default(),
     };
     let no_rank = ReadError::RankUnavailable {
         last: None,

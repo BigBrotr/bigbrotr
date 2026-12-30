@@ -568,7 +568,7 @@ async fn the_sightings_of_a_page_leave_room_for_its_bodies() {
 }
 
 // Property: a second that a stranger fills with sightings costs a list of a relay no more than the granules of its own events:
-// 5 events of an author in the second of 100,000 sightings of others come at a budget of the half of them, newest first and
+// 5 events of an author in the second of 60,000 sightings of others come at a budget of the half of them, newest first and
 // by arrival. A budget of less than one granule for each is refused, and never an empty page. Source of truth: a direct
 // query over `events`, and the granule of 2,048 rows of the DDL of `sightings`.
 #[tokio::test]
@@ -579,7 +579,7 @@ async fn a_second_full_of_sightings_is_read_by_id() {
     seen_on_one_relay(&db).await;
     let others = format!(
         "INSERT INTO sightings (created_at, id, relay, method, src, first_seen, ins, kind) \
-         SELECT {T0}, SHA256(concat('other ', toString(number))), 1, 'live', 0, now64(3), {INS}, 1 FROM numbers(100000)"
+         SELECT {T0}, SHA256(concat('other ', toString(number))), 1, 'live', 0, now64(3), {INS}, 1 FROM numbers(60000)"
     );
     run(&db, &others).await;
     rebuild(&db, &ALL).await;
@@ -591,13 +591,13 @@ async fn a_second_full_of_sightings_is_read_by_id() {
     let fields = format!(r#""relay": "wss://r1.example.com", "authors": ["{A1}"], "limit": 5"#);
     let f = filter(&format!("{{{fields}}}"));
     let path = path_of(&f, Table::ByAuthor);
-    let list = q.events_by(&f, Newest::OfAnyDate, None, path.clone(), budget(50_000));
+    let list = q.events_by(&f, Newest::OfAnyDate, None, path.clone(), budget(30_000));
     let list = list.await.unwrap();
     assert_eq!(list.page.plan, Plan::ByAuthor.as_str());
     assert_eq!(ids_of(&list), expected);
     let by_arrival = filter(&format!(r#"{{{fields}, "sort": "arrived_ms"}}"#));
     let page = q
-        .events(&by_arrival, Newest::OfAnyDate, None, budget(50_000))
+        .events(&by_arrival, Newest::OfAnyDate, None, budget(30_000))
         .await;
     let (mut got, mut all) = (ids_of(&page.unwrap()), expected);
     got.sort();
