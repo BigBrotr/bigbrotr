@@ -15,12 +15,9 @@ const KEYS: [(&str, &[&str]); 4] = [
 /// The aggregates that count a repeated row again.
 const PLAIN: [&str; 6] = ["count", "countif", "sum", "sumif", "uniq", "uniqif"];
 
-/// The two modules whose `count()` is of the rows that a read takes, held against a budget: no answer gives it as a
-/// number of events. The one of the query core, and the one of discovery, for the store does not depend on that crate.
-const ESTIMATES: [&str; 2] = [
-    "crates/query/src/walk/estimate.rs",
-    "crates/store/src/discover/estimate.rs",
-];
+/// The module whose `count()` is of the rows that a read takes, held against a budget: no answer gives it as a number of
+/// events.
+const ESTIMATE: &str = "crates/query/src/walk/estimate.rs";
 
 /// Every source file under `<root>/crates/*/src`: `.rs` and `.sql`. Job SQL is under `crates/jobs/sql`, outside it.
 fn sources(root: &Path) -> Vec<PathBuf> {
@@ -200,7 +197,7 @@ fn findings(root: &Path) -> Vec<String> {
             '"'
         };
         let name = path.strip_prefix(root).unwrap();
-        for (at, what) in plain_counts(&code, end, ESTIMATES.iter().any(|m| name == Path::new(m))) {
+        for (at, what) in plain_counts(&code, end, name == Path::new(ESTIMATE)) {
             let line = code[..at].matches('\n').count() + 1;
             out.push(format!("{}:{line}: {what}", name.display()));
         }
@@ -270,9 +267,7 @@ fn plain_counts_are_refused() {
     file("crates/net/src/lib.rs", "mod limit;\nmod tests;\n");
     file("crates/net/src/tests.rs", &count("P"));
     let sum = "const R: &str = \"SELECT sum(1) FROM events\";\n";
-    for module in ESTIMATES {
-        file(module, &format!("{}{sum}", count("Q")));
-    }
+    file(ESTIMATE, &format!("{}{sum}", count("Q")));
     file("crates/query/src/walk/ranked.rs", &count("S"));
     file("crates/query/src/walk/estimate/more.rs", &count("T"));
     file("crates/store/src/walk/estimate.rs", &count("U"));
@@ -295,7 +290,6 @@ fn plain_counts_are_refused() {
             "crates/query/src/walk/estimate/more.rs:1: a plain count of events",
             "crates/query/src/walk/estimate.rs:2: a plain count of events",
             "crates/query/src/walk/ranked.rs:1: a plain count of events",
-            "crates/store/src/discover/estimate.rs:2: a plain count of events",
             "crates/store/src/grouped.rs:2: a plain count of events",
             "crates/store/src/grouped.rs:4: a plain count of sightings",
             "crates/store/src/planted.rs:1: a plain count of events",

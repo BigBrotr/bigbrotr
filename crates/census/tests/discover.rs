@@ -14,7 +14,9 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use bigbrotr_census::canary::Canary;
 use bigbrotr_census::checks::Net;
-use bigbrotr_census::discover::{Directory, JsonPath, Options, Rejection, Report, pass};
+use bigbrotr_census::discover::{
+    Directory, JsonPath, Options, Rejection, Report, pass, pass_in_reads,
+};
 use bigbrotr_census::metrics::CensusMetrics;
 use bigbrotr_census::places::Places;
 use bigbrotr_census::{Error, cycle};
@@ -27,7 +29,7 @@ use bigbrotr_net::metrics::NetMetrics;
 use bigbrotr_replay::{Config, Handle, Rate, Server, fixtures};
 use bigbrotr_store::Store;
 use bigbrotr_store::coordination::Coordination;
-use bigbrotr_store::discover::{Arrived, Cut, Entered, Events, Mentions, candidate};
+use bigbrotr_store::discover::{Arrived, Cut, Entered, Events, candidate};
 use bigbrotr_store::testkit::{Manual, TempDb};
 use clock::{STILL, Virtual};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -677,14 +679,9 @@ async fn a_body_with_no_url_is_not_missing() {
         };
         let of = [Events::RelayLists, Events::Contacts, Events::Monitors];
         let cuts = store.arrived_of(&of, arrived, 9).await.unwrap();
-        let every = Cut {
-            source: Events::Contacts,
-            kinds: None,
-            authors: (0, 255),
-            events: 1,
-        };
+        let every = Cut::all(Events::Contacts, arrived);
         assert_eq!(cuts, [every], "{epoch}");
-        let found = store.mentions(arrived, &every).await.unwrap();
+        let found = store.mentions(&every).await.unwrap();
         assert_eq!((found.events, found.urls), want, "{epoch}");
     }
     let statements: Vec<String> = db
@@ -735,73 +732,166 @@ async fn one_count_for_every_source() {
     assert_eq!(statements.len(), 7, "{statements:?}");
 }
 
-// Property: what arrived gives the same events and texts in one read and in reads of about two events, by arrival and by
-// whole day; each read has the events of its authors alone, those of one first byte are never apart, and a body of an
-// older day is found by the read of its author. Source of truth: docs/spec/census.md#sources (cap per read), and the eight
-// events written here, each with a URL of its own and one that all name.
-#[tokio::test]
-async fn a_large_arrival_is_read_in_parts() {
-    let db = TempDb::new().await;
-    let store = db.store_as("census").await;
-    let day = i32::try_from(TODAY).unwrap();
-    let from = format!(
-        "FROM (SELECT arrayJoin(range(1, 9)) AS n, ['00', '2a', '2a', '2a', '7f', '80', 'fe', 'ff'][n] AS a, \
-         SHA256(toString(n)) AS event, if(n = 3, {}, {TODAY}) AS day)",
-        TODAY - 9
-    );
-    for sql in [
-        format!(
-            "INSERT INTO by_arrival SELECT 1, substring(event, 1, 8), 10002, 1600000000, unhex(concat(a, '000000')) {from}"
-        ),
+/// An event that `made` puts into the record: its URL is `wss://n<n>.example.com`.
+struct Made {
+    kind: u16,
+    author: [u8; 32],
+    created_at: u64,
+    id: [u8; 32],
+    ins: i64,
+}
+
+/// Writes `events` into `events`, every third one a second time as a poorer copy, and into `by_arrival`, each under a
+/// number of its own from 1 on.
+async fn made(db: &TempDb, events: &[Made]) {
+    let hex = |bytes: &[u8]| bytes.iter().map(|b| format!("{b:02x}")).collect::<String>();
+    let rows = |of: &dyn Fn(usize, &Made) -> Option<String>| {
+        let rows: Vec<String> = events
+            .iter()
+            .enumerate()
+            .filter_map(|(n, e)| of(n, e))
+            .collect();
+        rows.join(", ")
+    };
+    let body = |level: &'static str, each: usize| {
+        let rows = rows(&|n, e| {
+            let (author, id) = (hex(&e.author), hex(&e.id));
+            let row = format!(
+                "({}, '{author}', {}, '{id}', {}, {n})",
+                e.kind, e.created_at, e.ins
+            );
+            (n % each == 0).then_some(row)
+        });
         format!(
             "INSERT INTO events (kind, pubkey, created_at, id, sig, tags, content, content_len, level, ins) \
-             SELECT 10002, unhex(concat(a, repeat('00', 31))), 1600000000, event, unhex(repeat('00', 64)), \
-               [['r', 'wss://all.example.com'], ['r', concat('wss://r', toString(n), '.example.com')]], '', 0, 'full', day \
-             {from}"
-        ),
-    ] {
-        db.clickhouse().query(&sql).execute().await.unwrap();
-    }
-    let texts = |found: &Mentions| urls(found.texts.iter().map(|m| m.text.clone()));
-    for arrived in [
-        Arrived {
-            days: (day, day),
-            epochs: Some((0, 1)),
-        },
-        Arrived {
-            days: (day - 9, day),
-            epochs: None,
-        },
-    ] {
-        let sources = [Events::Contacts, Events::RelayLists];
-        let one = store.arrived_of(&sources, arrived, 8).await.unwrap();
-        let whole = store.mentions(arrived, &one[0]).await.unwrap();
-        assert_eq!((one.len(), whole.events, whole.urls), (1, 8, 16));
-        assert_eq!(whole.texts[0].text, "wss://all.example.com");
-
-        let cuts = store.arrived_of(&sources, arrived, 2).await.unwrap();
-        let of: Vec<_> = cuts.iter().map(|c| (c.authors, c.events)).collect();
-        let want = [
-            ((0, 41), 1),
-            ((42, 126), 3),
-            ((127, 253), 2),
-            ((254, 255), 2),
-        ];
-        assert_eq!(of, want, "{arrived:?}");
-        let mut together = BTreeSet::new();
-        for cut in &cuts {
-            let part = store.mentions(arrived, cut).await.unwrap();
-            assert_eq!((part.events, part.urls), (cut.events, 2 * cut.events));
-            assert_eq!(u64::try_from(texts(&part).len()).unwrap(), 1 + cut.events);
-            together.append(&mut texts(&part));
+             SELECT k, unhex(a), t, unhex(i), unhex(repeat('00', 64)), [['r', url], ['d', url]], \
+               concat('{{\"', url, '\":1}}'), 0, '{level}', d FROM \
+             (SELECT *, concat('wss://n', toString(n), '.example.com') AS url FROM \
+              values('k UInt16, a String, t UInt64, i String, d UInt16, n UInt32', {rows}))"
+        )
+    };
+    let arrived = rows(&|n, e| {
+        let (pk4, id8) = (hex(&e.author[..4]), hex(&e.id[..8]));
+        Some(format!(
+            "({}, '{id8}', {}, {}, '{pk4}')",
+            n + 1,
+            e.kind,
+            e.created_at
+        ))
+    });
+    let arrived = format!(
+        "INSERT INTO by_arrival SELECT n, unhex(i), k, t, unhex(a) FROM \
+         values('n UInt64, i String, k UInt16, t UInt64, a String', {arrived})"
+    );
+    if !events.is_empty() {
+        for sql in [body("full", 1), body("lean", 3), arrived] {
+            db.clickhouse().query(&sql).execute().await.unwrap();
         }
-        assert_eq!(together, texts(&whole), "{arrived:?}");
+    }
+}
+
+// Property: whatever the size of a read, the reads of what arrived, by whole day and by number, take each event once and
+// no other, and none holds more events than its size: with many events of one author in one second, authors and ids that
+// share their first bytes or are all 00 or ff, times at both ends, copies that are not merged, a day with one event or
+// none, and bodies of an older day. Source of truth: the random events written here, by the rule of each source.
+#[tokio::test]
+async fn each_event_is_in_one_read() {
+    use rand::rngs::StdRng;
+    use rand::seq::IndexedRandom;
+    use rand::{RngExt, SeedableRng};
+    let seed: u64 = rand::random();
+    let mut of = StdRng::seed_from_u64(seed);
+    let day = i32::try_from(TODAY).unwrap();
+    for round in 0..8 {
+        let db = TempDb::new().await;
+        let store = db.store_as("census").await;
+        let mut twin = [0x9b; 32];
+        twin[31] = 1;
+        let authors = [
+            [0; 32],
+            [0x9b; 32],
+            [0x9b; 32],
+            twin,
+            [0xff; 32],
+            of.random(),
+        ];
+        let number = [0, 1]
+            .get(round)
+            .copied()
+            .unwrap_or_else(|| of.random_range(2..90));
+        // `by_arrival` has 8 bytes of an id, so ids that share more of them are read by whole day alone.
+        let shared = if round % 2 == 0 { 31 } else { 7 };
+        let events: Vec<Made> = (0..number)
+            .map(|n: u8| {
+                let mut id: [u8; 32] = of.random();
+                if let byte @ (0 | 0xff) = *[0, 0xff, 1, 1].choose(&mut of).unwrap() {
+                    id[..shared].fill(byte);
+                    id[shared] = n;
+                }
+                Made {
+                    kind: *[0, 1, 1, 3, 3, 10_002, 10_002, 10_002, 30_166, 65_535]
+                        .choose(&mut of)
+                        .unwrap(),
+                    author: *authors.choose(&mut of).unwrap(),
+                    created_at: *[1_600_000_000, 1_600_000_000, 1_600_000_001, 0, u64::MAX]
+                        .choose(&mut of)
+                        .unwrap(),
+                    id,
+                    ins: TODAY - *[0, 0, 0, 0, 1].choose(&mut of).unwrap(),
+                }
+            })
+            .collect();
+        made(&db, &events).await;
+        let last = u64::try_from(events.len()).unwrap();
+        let from = of.random_range(0..=last / 2);
+        for epochs in [None, Some((from, last))] {
+            if epochs.is_some() && shared > 7 && number > 1 {
+                continue;
+            }
+            let arrived = Arrived {
+                days: (day, day),
+                epochs,
+            };
+            for source in [
+                Events::RelayLists,
+                Events::Contacts,
+                Events::Monitors,
+                Events::Links,
+            ] {
+                let is_of = |kind| match source {
+                    Events::RelayLists => kind == 10_002,
+                    Events::Contacts => kind == 3,
+                    Events::Monitors => kind == 30_166,
+                    Events::Links => kind != 10_002 && kind != 30_166,
+                };
+                let mut want = BTreeSet::new();
+                for (n, e) in (0_u64..).zip(&events) {
+                    let is_new = epochs.map_or(e.ins == TODAY, |(after, _)| n >= after);
+                    if is_of(e.kind) && is_new {
+                        want.insert(format!("wss://n{n}.example.com"));
+                    }
+                }
+                let most = *[1, 2, 7, 40, 1_000].choose(&mut of).unwrap();
+                let at = format!("seed {seed}, round {round}, {arrived:?}, {source:?}, {most}");
+                let cuts = store.arrived_of(&[source], arrived, most).await.unwrap();
+                let (mut events, mut found) = (0, Vec::new());
+                for cut in &cuts {
+                    let part = store.mentions(cut).await.unwrap();
+                    assert!(part.events <= most, "{at}: {} events", part.events);
+                    events += part.events;
+                    found.extend(part.texts.into_iter().map(|m| m.text));
+                }
+                assert_eq!(events, u64::try_from(want.len()).unwrap(), "{at}");
+                assert_eq!(found.len(), want.len(), "{at}");
+                assert_eq!(urls(found), want, "{at}");
+            }
+        }
     }
 }
 
 // Property: the reads of a closed day follow the order of `events`, so they read each row about once, however many kinds
 // and parts the day has; together they find each event once, and the URLs of the first kind, of a large one and of the
-// last. Source of truth: `read_rows` of the engine for these reads and for the two that count, the rows written here (two
+// last. Source of truth: `read_rows` of the engine for these reads and for the one that finds their ends, the rows written here (two
 // parts, 100 kinds of 500 rows in each, and one of 50,000), and docs/spec/data.md#events (the key).
 #[tokio::test]
 async fn a_closed_day_is_read_once() {
@@ -827,11 +917,11 @@ async fn a_closed_day_is_read_once() {
     };
     let cuts = store.arrived_of(&[Events::Links], arrived, 8_000).await;
     let cuts = cuts.unwrap();
-    assert!(cuts.len() > 20 && cuts.iter().all(|c| c.events <= 8_000));
+    assert!(cuts.len() > 20);
     let (mut events, mut texts) = (0, BTreeSet::new());
     for cut in &cuts {
-        let part = store.mentions(arrived, cut).await.unwrap();
-        assert_eq!(part.events, cut.events, "{cut:?}");
+        let part = store.mentions(cut).await.unwrap();
+        assert!(part.events < 16_000, "{cut:?}: {}", part.events);
         events += part.events;
         texts.append(&mut urls(part.texts.into_iter().map(|m| m.text)));
     }
@@ -843,7 +933,7 @@ async fn a_closed_day_is_read_once() {
             "SELECT position(query, 'LIMIT 1 BY id') > 0, read_rows FROM system.query_log \
              WHERE type = 'QueryFinish' AND current_database = ? \
                AND startsWith(query_id, concat('bulk:', current_database, ':discover.'))",
-            cuts.len() + 2,
+            cuts.len() + 1,
         )
         .await;
     let sum = |reads: bool| -> u64 {
@@ -852,7 +942,176 @@ async fn a_closed_day_is_read_once() {
     };
     let (reads, counts) = (sum(true), sum(false));
     assert!(reads < 4 * ROWS, "{reads} rows for {} of the day", 2 * ROWS);
-    assert!(counts < 4 * ROWS, "{counts} rows to count the day");
+    assert!(counts < 3 * ROWS, "{counts} rows to cut the day");
+}
+
+/// A pass over the stored events in reads of about `size` events, as `relay discover` makes it.
+async fn in_reads(store: &Store, ms: i64, size: u64) -> Result<Report, Error> {
+    let mut queue = store.discovery().await.unwrap().unwrap();
+    let report = pass_in_reads(store, Some(&mut queue), None, None, ms, size).await;
+    queue.close().await.unwrap();
+    report
+}
+
+/// `n` events of kind 1 of one author in one second that arrived in the insert day `ins`, the ids from `first` on in their
+/// order; each names `wss://n<n>.example.com`, and as text `more`, a SQL expression.
+async fn one_author(db: &TempDb, ins: i64, first: u32, n: u32, more: &str) {
+    let sql = format!(
+        "INSERT INTO events (kind, pubkey, created_at, id, sig, tags, content, content_len, level, ins) \
+         SELECT 1, unhex(repeat('9b', 32)), 1600000000, reverse(toFixedString(reinterpretAsString(toUInt32(number)), 32)), \
+           unhex(repeat('00', 64)), [['r', concat('wss://n', toString(number), '.example.com')], ['e', '', {more}]], '', 0, \
+           'full', {ins} FROM numbers({first}, {n})"
+    );
+    db.clickhouse().query(&sql).execute().await.unwrap();
+}
+
+// Property: a closed day goes on where it stopped, with reads of another size too: after a write that fails and after a
+// stop between a read and its position no event before the position is read again, also when the event of the position is
+// gone; events that went or came meanwhile stop nothing, and one that came after the position is found. A position with no
+// place, the form of an installation before the places, begins the day after it. Source of truth: docs/spec/census.md
+// (read-cut), the 41 events of one author and one second written here, and what the reports count.
+#[tokio::test]
+async fn a_closed_day_goes_on_where_it_stopped() {
+    let db = TempDb::new().await;
+    let store = db.store_as("census").await;
+    let pg = db.postgres();
+    collected(&db, TODAY).await;
+    one_author(&db, TODAY - 1, 0, 40, "''").await;
+    pg.batch_execute(
+        "CREATE FUNCTION cut() RETURNS trigger LANGUAGE plpgsql AS 'BEGIN RAISE EXCEPTION ''cut''; END'; \
+         CREATE TRIGGER cut BEFORE INSERT ON candidate FOR EACH ROW WHEN (NEW.url = 'wss://n17.example.com') \
+           EXECUTE FUNCTION cut()",
+    )
+    .await
+    .unwrap();
+    assert!(in_reads(&store, T0, 4).await.is_err());
+    let of = |range: std::ops::Range<u32>| urls(range.map(|n| format!("wss://n{n}.example.com")));
+    assert_eq!(candidates(&db, "%").await, of(0..16));
+    let place = async || -> (i64, i64, String) {
+        let sql = "SELECT (checkpoint->>'ins')::bigint, (checkpoint->'place'->>'kind')::bigint, \
+                     left(checkpoint->'place'->>'id', -2) FROM job WHERE name = 'discover:links'";
+        let r = db.postgres().query_one(sql, &[]).await.unwrap();
+        (r.get(0), r.get(1), r.get(2))
+    };
+    let id = |n: u32| format!("{n:064x}")[..62].to_owned();
+    assert_eq!(place().await, (TODAY - 2, 1, id(15)));
+
+    // A stop between a read and its position: the events 16 to 22 are read, and no position says so.
+    pg.batch_execute(
+        "DROP TRIGGER cut ON candidate; \
+         CREATE TRIGGER cut BEFORE UPDATE ON job FOR EACH ROW WHEN (NEW.name = 'discover:links') EXECUTE FUNCTION cut()",
+    )
+    .await
+    .unwrap();
+    assert!(in_reads(&store, T0 + MIN, 7).await.is_err());
+    assert_eq!(candidates(&db, "%").await, of(0..23));
+    assert_eq!(place().await, (TODAY - 2, 1, id(15)));
+
+    // The event of the position, one before it and one after it go, and one comes at each side.
+    pg.batch_execute("DROP TRIGGER cut ON job").await.unwrap();
+    let gone = "ALTER TABLE events DELETE WHERE reinterpretAsUInt8(substring(id, 32, 1)) IN (3, 15, 30) \
+                SETTINGS mutations_sync = 1";
+    db.clickhouse().query(gone).execute().await.unwrap();
+    one_author(&db, TODAY - 1, 40, 1, "''").await;
+    one_author(&db, TODAY - 1, 3, 1, "''").await;
+    let report = in_reads(&store, T0 + 2 * MIN, 11).await.unwrap();
+    assert_eq!((report.read[3].events, report.known), (24, 7));
+    let mut want = of(0..41);
+    want.remove("wss://n30.example.com");
+    assert_eq!(candidates(&db, "%").await, want);
+    let done = (format!("{{\"ins\": {}}}", TODAY - 1), T0 + 2 * MIN);
+    assert_eq!(position(&db, "discover:links").await, Some(done.clone()));
+
+    // The form with no place.
+    let old = format!(
+        "UPDATE job SET checkpoint = '{{\"ins\": {}, \"at_ms\": 5}}' WHERE name = 'discover:links'",
+        TODAY - 2
+    );
+    pg.batch_execute(&old).await.unwrap();
+    let report = in_reads(&store, T0 + 2 * MIN, 9).await.unwrap();
+    assert_eq!((report.read[3].events, report.known), (40, 40));
+    assert_eq!(position(&db, "discover:links").await, Some(done));
+}
+
+// Property: what the engine refuses to read holds nothing that comes after it, and it alone is tried again. A read over its
+// memory is cut again, and only an event that does not fit alone is left; the others of its day and of the next day are
+// read in the same pass, and so are the sources beside a list that is left. After three refusals with no read between
+// them the rest of the day waits as one range. The next pass tries these ranges and nothing else, and the first one with
+// the memory for them reads them. Source of truth: docs/spec/census.md (read-cut); the events written here, 4 MB of tags
+// each, some 60 MB, for a statement of 40 MB; the statements in `system.query_log`.
+#[tokio::test]
+async fn what_does_not_fit_holds_nothing() {
+    let db = TempDb::new().await;
+    let settings = "workload = 'jobs', max_memory_usage = 40000000, max_threads = 2";
+    let small = db.store_limited(settings).await;
+    let store = db.store_as("census").await;
+    // An event of its own part is read with no other one.
+    let stop = "SYSTEM STOP MERGES events";
+    db.clickhouse().query(stop).execute().await.unwrap();
+    event(&db, 1, 10_002, TODAY - 2, "[]", "").await;
+    in_reads(&store, T0 - DAY, 8).await.unwrap();
+
+    let text = |mb: u32| format!("repeat(toString(1000000000 + number), {mb}00000)");
+    for n in [0..21, 22..40, 100..110] {
+        let day = if n.start < 100 { TODAY - 2 } else { TODAY - 1 };
+        one_author(&db, day, n.start, n.end - n.start, &text(4)).await;
+    }
+    one_author(&db, TODAY - 2, 21, 1, &text(60)).await;
+    for n in 110..120 {
+        one_author(&db, TODAY - 1, n, 1, &text(60)).await;
+    }
+    let list = format!(
+        "[['r', 'wss://list.example.com'], ['e', '', {}]]",
+        text(60).replace("number", "1")
+    );
+    event(&db, 2, 10_002, TODAY, &list, "").await;
+    let monitor = "[['d', 'wss://monitor.example.com']]";
+    event(&db, 3, 30_166, TODAY, monitor, "").await;
+    collected(&db, TODAY).await;
+
+    let left = async |job: &str| -> i32 {
+        let sql =
+            "SELECT coalesce(jsonb_array_length(checkpoint->'left'), 0) FROM job WHERE name = $1";
+        db.postgres().query_one(sql, &[&job]).await.unwrap().get(0)
+    };
+    let of = |range: std::ops::Range<u32>| urls(range.map(|n| format!("wss://n{n}.example.com")));
+    let mut want = of(0..21);
+    want.extend(of(22..40));
+    want.extend(of(100..110));
+    want.insert("wss://monitor.example.com".to_owned());
+    let mut ended = Vec::new();
+    for pass in 0..2 {
+        match in_reads(&small, T0 + pass * MIN, 8).await {
+            Err(Error::Store(e)) => assert!(e.is_over_memory(), "{e}"),
+            other => panic!("{other:?}"),
+        }
+        assert_eq!(candidates(&db, "%").await, want, "{pass}");
+        assert_eq!(
+            (left("discover:event").await, left("discover:links").await),
+            (1, 2)
+        );
+        let reads: Vec<bool> = db
+            .query_log(
+                "SELECT type = 'QueryFinish' FROM system.query_log WHERE type != 'QueryStart' AND current_database = ? \
+                   AND startsWith(query_id, concat('bulk:', current_database, ':discover.')) \
+                   AND position(query, 'LIMIT 1 BY id') > 0",
+                1,
+            )
+            .await;
+        ended.push(reads.iter().filter(|end| **end).count());
+        assert!(reads.len() < ended[0] + 40, "{} reads", reads.len());
+    }
+    assert_eq!(ended[0], ended[1], "the reads that the engine took");
+
+    in_reads(&store, T0 + 2 * MIN, 8).await.unwrap();
+    want.extend(of(21..22));
+    want.extend(of(110..120));
+    want.insert("wss://list.example.com".to_owned());
+    assert_eq!(candidates(&db, "%").await, want);
+    assert_eq!(
+        (left("discover:event").await, left("discover:links").await),
+        (0, 0)
+    );
 }
 
 // Property: no read of a pass is open while the pass writes, however long a write takes: a write that waits holds no

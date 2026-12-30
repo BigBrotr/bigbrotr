@@ -735,13 +735,8 @@ async fn discovery_limits_of_its_login() {
         };
         let cuts = store.arrived_of(&[Events::Links], arrived, 1).await;
         assert!(cuts.unwrap().is_empty());
-        let cut = Cut {
-            source: Events::Links,
-            kinds: None,
-            authors: (0, 255),
-            events: 0,
-        };
-        let found = store.mentions(arrived, &cut).await.unwrap();
+        let cut = Cut::all(Events::Links, arrived);
+        let found = store.mentions(&cut).await.unwrap();
         assert_eq!((found.events, found.texts.len()), (0, 0));
         let memory: String = db
             .clickhouse()
@@ -753,15 +748,15 @@ async fn discovery_limits_of_its_login() {
             .fetch_one()
             .await
             .unwrap();
-        // the first day, the count of what arrived and the mentions
-        want.extend(vec![(workload.to_owned(), memory); 3]);
+        // the first day, the sample of what arrived, the mentions of its days and those of every day
+        want.extend(vec![(workload.to_owned(), memory); 4]);
     }
     let logged: Vec<(String, String)> = db
         .query_log(
             "SELECT Settings['workload'], Settings['max_memory_usage'] FROM system.query_log \
              WHERE type = 'QueryFinish' AND current_database = ? \
                AND startsWith(query_id, concat('bulk:', current_database, ':discover.')) ORDER BY ALL",
-            6,
+            8,
         )
         .await;
     assert_eq!(logged, want);
