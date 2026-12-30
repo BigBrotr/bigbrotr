@@ -214,6 +214,24 @@ pub(super) fn refused(path: &str, given: &Address, errors: &[ProblemField]) -> H
         field: &'a str,
         reason: &'a str,
     }
+    let line = |error: &ProblemField| {
+        Html::of(&Line {
+            field: &error.field,
+            reason: &error.reason,
+        })
+    };
+    let lines = errors.iter().map(line);
+    Notice {
+        tone: Tone::Error,
+        lead: "The address has a value that cannot be read".to_owned(),
+        lines: lines.chain(without(path, given, errors)).collect(),
+        ..Notice::default()
+    }
+    .into()
+}
+
+/// The way to the page `path` with the parameters of `given` that are not refused.
+pub(super) fn without(path: &str, given: &Address, errors: &[ProblemField]) -> Option<Html> {
     #[derive(Template)]
     #[template(
         source = r#"<a href="{{ href }}">The same page without {% for name in names %}{% if !loop.first %}{% if loop.last %} and {% else %}, {% endif %}{% endif %}<code>{{ fmt::visible(name) }}</code>{% endfor %}</a>."#,
@@ -223,28 +241,15 @@ pub(super) fn refused(path: &str, given: &Address, errors: &[ProblemField]) -> H
         href: String,
         names: Vec<&'a str>,
     }
-    let line = |error: &ProblemField| {
-        Html::of(&Line {
-            field: &error.field,
-            reason: &error.reason,
-        })
-    };
     let mut names: Vec<&str> = errors.iter().map(|error| error.field.as_str()).collect();
     names.retain(|name| given.has(name));
     names.dedup();
-    let without = (!names.is_empty()).then(|| {
+    (!names.is_empty()).then(|| {
         Html::of(&Without {
             href: given.to(path, &names, &[]),
             names,
         })
-    });
-    Notice {
-        tone: Tone::Error,
-        lead: "The address has a value that cannot be read".to_owned(),
-        lines: errors.iter().map(line).chain(without).collect(),
-        ..Notice::default()
-    }
-    .into()
+    })
 }
 
 /// In the place of a block whose read failed or was refused, so that the rest of the page answers: the words of the problem

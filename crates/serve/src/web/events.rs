@@ -23,7 +23,7 @@ use bigbrotr_query::search::SearchNow;
 use bigbrotr_query::{Budget, EventSort, Filter, Newest, NoSearch, Query, ReadError, Wait};
 
 use super::address::Address;
-use super::blocks::{Add, Field, Notice, Source, Title, Tone};
+use super::blocks::{Add, Field, Notice, Source, Title, Tone, without};
 use super::event::{cut, level};
 use super::fmt::{self, To, Whole};
 use super::head::{Context, Share, Visit};
@@ -1134,7 +1134,10 @@ fn wrong(base: Page, address: &Address, errors: &[ProblemField]) -> Html {
     let notice = Notice {
         tone: Tone::Error,
         lead: "This filter cannot be read".to_owned(),
-        lines: errors.iter().map(|e| sentence(address, e)).collect(),
+        lines: {
+            let lines = errors.iter().map(|e| sentence(address, e));
+            lines.chain(without(PATH, address, errors)).collect()
+        },
         ..Notice::default()
     };
     Html::of(&Refused {
@@ -1590,7 +1593,8 @@ mod tests {
     }
 
     // Property (`web::refused_filter_keeps_the_form`): the page of a filter that nobody can read quotes each wrong value
-    // with what it must be, leads to its field, and the field has what the reader wrote. Source of truth:
+    // with what it must be, leads to its field and to the filter without it, and the field has what the reader wrote.
+    // Source of truth:
     // docs/spec/web.md#events, and the limits of docs/spec/api.md#query-core.
     #[test]
     fn a_wrong_value_is_quoted() {
@@ -1652,6 +1656,9 @@ mod tests {
                 assert!(page.contains(&kept), "{query}: {kept}: {page}");
             }
         }
+        let out = "<a href=\"/events?kinds=1\">The same page without <code>since</code></a>.";
+        let both = page("kinds=1&since=soon");
+        assert!(both.contains(out), "{both}");
         let hostile = page("kinds=%22%3E%3Cscript%3E&%3Cb%3E=1");
         assert!(
             !hostile.contains("<script>") && !hostile.contains("<b>="),
