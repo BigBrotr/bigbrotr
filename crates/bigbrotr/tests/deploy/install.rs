@@ -905,8 +905,8 @@ impl Staging {
         }
     }
 
-    /// `deploy/staging/install SHA`, which has to end well with every service up and healthy. Its stderr.
-    fn install(&self, sha: &str) -> String {
+    /// `deploy/staging/install SHA`, which has to end well with every service up and healthy.
+    fn install(&self, sha: &str) {
         let mut run = install_command(&self.repo, &self.dir, &[sha]);
         let out = run.env("BACKUP", &self.backup).output().unwrap();
         assert!(out.status.success(), "{}", stderr(&out));
@@ -915,7 +915,6 @@ impl Staging {
             std::fs::read_link(self.current()).unwrap(),
             PathBuf::from(sha)
         );
-        stderr(&out)
     }
 
     fn current(&self) -> PathBuf {
