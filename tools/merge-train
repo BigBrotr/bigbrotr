@@ -111,14 +111,14 @@ critical issue), "since" (its last review comment or commit, else its creation: 
    every failed test, and a test after a red one is gated too.
    Each run of this tool reads the baseline again: after a green push run on dev, or once the issue is closed, there is none. A gh
    call that fails here: no baseline.
-   A train whose tree passed before (.git/green-trees) is not gated again. A PR that on top of dev has the tree of its
-   own full run, started beside the review (train/try-*), merges alone, at once: the train would run the same tests on
-   the same files. That run counts only as a run of the train does, and only with no flaky test (passed_run). The
-   other PRs are in the next train. The gate line logs the seconds, "N tests"
-   when the gate prints them (a hosted run: the sum of its shares), the hosted run, "K flaky" when the gate counts
-   flaky tests (a test that failed and passed its one retry: tools/gate; the hosted run opens the issue of each,
-   ci.yml), and at its end "S test-s", the test seconds of the gate (tools/gate, the test time; a hosted run: the
-   sum of its shares), which tools/signs holds against a ceiling.
+   A train whose tree passed before (.git/green-trees) is not gated again. When dev with all the PRs of the train has
+   the tree of a full run that was started before (train/try-*), they merge at once: the train would run the same
+   tests on the same files. Else the oldest PR that has such a run alone does. That run counts only as a run of the
+   train does, and only with no flaky test (passed_run). The other PRs are in the next train. The gate line logs the
+   seconds, "N tests" when the gate prints them (a hosted run: the sum of its shares), the hosted run, "K flaky" when
+   the gate counts flaky tests (a test that failed and passed its one retry: tools/gate; the hosted run opens the
+   issue of each, ci.yml), and at its end "S test-s", the test seconds of the gate (tools/gate, the test time; a
+   hosted run: the sum of its shares), which tools/signs holds against a ceiling.
 3. Red, a hosted train: one round of runs at the same time, so a red train costs the time of one more run, not of
    one run per step. The round: origin/dev alone, and the train without each of its PRs in turn (a train of over
    RUNS PRs: without each of RUNS groups of PRs).
@@ -898,8 +898,9 @@ def build(repo, cars, drop, base, far=False, runs=()):
     """Return (the cars that merge now, the commit of that train, gate seconds), or the log when dev itself is red
     twice. base: the commit of origin/dev that the train stands on. far: each gate is a run of hosted CI, and a red
     train is settled by rounds of runs at the same time; NoVerdict when the train or dev alone gets no verdict.
-    Without far each gate runs on this host, and a red train is settled by halving. runs: full_runs; the oldest car that
-    has on top of dev the tree of one of them that is its gate (passed_run) merges alone, with no run."""
+    Without far each gate runs on this host, and a red train is settled by halving. runs: full_runs; when dev with all
+    the cars has the tree of one of them that is its gate (passed_run), they merge with no run; else the oldest car that
+    has it alone."""
     with tempfile.TemporaryDirectory(prefix="train-", dir=cache()) as tmp:
         wt = os.path.join(tmp, "train")
         git("worktree", "add", "--quiet", "--detach", wt, base, cwd=repo)
@@ -1012,12 +1013,13 @@ def build(repo, cars, drop, base, far=False, runs=()):
                 drop(cars[i], "gate red in the train", text)
             return [cars[i] for i in keep]
         try:
-            for car in cars if runs else []:  # before a car can be dropped for a conflict with another one
-                passed = lay([car], quiet=True) and passed_run(runs, git("rev-parse", "HEAD^{tree}", cwd=wt))
+            # all of them, then each alone, before a car can be dropped for a conflict with another one
+            for some in [cars] + [[car] for car in cars] if runs else []:
+                passed = len(lay(some, quiet=True)) == len(some) and passed_run(runs, git("rev-parse", "HEAD^{tree}", cwd=wt))
                 if passed:
-                    log(repo, "alone: the full run of %s had the tree of dev with it" % car["name"])
-                    log(repo, "gate: green in 0s, %d tests (train of 1), run %d, %d test-s" % (passed[1], passed[0], passed[2]))
-                    return [car], head(), 0
+                    log(repo, "tried: the full run of %s had the tree of dev with it" % " ".join(c["name"] for c in some))
+                    log(repo, "gate: green in 0s, %d tests (train of %d), run %d, %d test-s" % (passed[1], len(some), passed[0], passed[2]))
+                    return some, head(), 0
             kept = lay(cars)
             ok, text, secs = gate(repo, wt, "train of %d" % len(kept), far=far) if kept else (True, "", 0)
             if not ok:  # the whole train is not put in reds: a train that is green PR by PR is "flaky"
@@ -1682,10 +1684,25 @@ def self_test():
         before = len(calls())
         assert train(work, g, local=True, far=True, runs=old) == 0 and train.moved and not runs(calls()[before:]), calls()[before:]
         text = open(loop).read().split("train: g1 g2 g3")[-1]
-        assert "alone: the full run of g2 had the tree of dev with it\ngate: green in 0s, 7 tests (train of 1), run 900, 42 test-s\nmerged: g2;" in text and git("rev-parse", "origin/dev^{tree}", cwd=work) == old[1][1], text
+        assert "tried: the full run of g2 had the tree of dev with it\ngate: green in 0s, 7 tests (train of 1), run 900, 42 test-s\nmerged: g2;" in text and git("rev-parse", "origin/dev^{tree}", cwd=work) == old[1][1], text
         assert train(work, [g[0], g[2]], local=True, far=True, runs=old) == 0 and runs(calls()[before:]) == 1, "dev moved: the old trees prove nothing"
         there = git("ls-tree", "--name-only", "origin/dev", cwd=work).split()
         assert "merged: g1 g3;" in open(loop).read() and {"g1.txt", "g2.txt", "g3.txt"} <= set(there), "the train of two has both: %s" % there
+        print("--- 10c. a try of the whole batch has the tree of dev plus its PRs: they merge together with no run; with a flaky test, or one PR less, the train runs")
+        branches(("ten1", "ten1.txt"), ("ten2", "ten2.txt"))
+        j = [{"name": b, "head": "origin/" + b, "title": b} for b in ("ten1", "ten2")]
+        one = git("commit-tree", tree("ten1"), "-p", "origin/dev", "-m", "ten1", cwd=work)
+        old[:] = [[901, tree("ten1")], [900, git("merge-tree", "--write-tree", one, "origin/ten2", cwd=work)]]
+        for why, cars, flaky, count in (("one PR less", j[1:], "", 1), ("flaky", j, ", 1 flaky", 1), ("the batch", j, "", 0)):
+            ended(900, flaky=flaky)
+            before, dev = len(calls()), git("rev-parse", "origin/dev", cwd=work)
+            assert train(work, cars, local=True, far=True, runs=old) == 0 and runs(calls()[before:]) == count, (why, calls()[before:])
+            if count:  # it merged by a run of its own: dev goes back, for the next case
+                git("push", "--quiet", "--force", "origin", dev + ":refs/heads/dev", cwd=work)
+                git("fetch", "--quiet", "origin", cwd=work)
+        text = open(loop).read().split("train: ten1 ten2")[-1]
+        assert "tried: the full run of ten1 ten2 had the tree of dev with it\ngate: green in 0s, 7 tests (train of 2), run 900, 42 test-s\nmerged: ten1 ten2;" in text, text
+        assert git("rev-parse", "origin/dev^{tree}", cwd=work) == old[1][1]
         os.environ.pop("FAKE_DEV")
         print("--- 11. hosted CI: one bad PR of three: one round of runs at the same time names it; the two others merge at once")
         branches(("i1", "i1.txt"), ("i2", "BAD"), ("i3", "i3.txt"))
