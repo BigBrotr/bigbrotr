@@ -26,7 +26,7 @@ use super::head::{Context, Share, Visit};
 use super::html::Html;
 use super::movement;
 use super::page::Page;
-use super::question;
+use super::question::{self, is_low_number};
 use super::state::{self, Lens};
 use crate::http::params::{self, Params};
 use crate::http::{App, Problem};
@@ -531,17 +531,12 @@ fn start(item: &SummaryItem) -> Option<i64> {
     Date::parse_day(item.start.as_deref()?).map(|day| day.days())
 }
 
-/// Whether few of the relays gave the month of `item`.
-fn is_low(item: &SummaryItem) -> bool {
-    question::is_low(item.coverage.map(|of| of.low_coverage))
-}
-
 /// A value of the log as a chart draws it.
 fn value(item: Option<&&SummaryItem>) -> Value {
     let Some(item) = item else {
         return Value::None(MissingWord::NotRecorded.label());
     };
-    if is_low(item) {
+    if is_low_number(item) {
         Value::Low(item.last.value.0)
     } else {
         Value::Whole(item.last.value.0)
@@ -580,7 +575,11 @@ fn headline(
         is_narrow: false,
     };
     let chart = chart::small(&frame, &plot, &values.collect::<Vec<_>>());
-    let low = if is_low(last) { " (low coverage)" } else { "" };
+    let low = if is_low_number(last) {
+        " (low coverage)"
+    } else {
+        ""
+    };
     let count = fmt::whole(last.last.value.0);
     let change = last.compared.as_ref().map(|before| {
         let day = Date::parse_day(&before.start).map(|day| fmt::civil(day.days()));
@@ -589,9 +588,9 @@ fn headline(
         let low_before = items
             .iter()
             .find(is_before)
-            .is_some_and(|item| is_low(item));
+            .is_some_and(|item| is_low_number(item));
         let has_changed = last.coverage_changed == Some(true);
-        let reading = Reading::of((low_before, is_low(last)), has_changed);
+        let reading = Reading::of((low_before, is_low_number(last)), has_changed);
         fmt::against(count, fmt::whole(before.value.0), month, reading)
     });
     let tile = Tile {

@@ -4,6 +4,7 @@
 
 use std::collections::BTreeSet;
 
+use bigbrotr_core::doc::Headline;
 use bigbrotr_store::ops::doctor::Day;
 use bigbrotr_store::pg::rows::derived::{self, State};
 use bigbrotr_store::pg::rows::job::{HEADLINE, Headlines};
@@ -20,41 +21,51 @@ pub(super) const TABLE: &str = "headline_log";
 /// The `INSERT` of the headlines that are ready.
 const FILE: &str = "headline";
 
-/// The headlines of each table, and whether they carry the coverage of their period (docs/spec/statistics.md).
-const HEADLINES: &[(&str, bool, &[&str])] = &[
+/// The headlines of each table.
+const HEADLINES: &[(&str, &[Headline])] = &[
     (
         "seen_day",
-        false,
         &[
-            "events_total",
-            "received_bytes_total",
-            "events_on_relays_total",
+            Headline::EventsTotal,
+            Headline::ReceivedBytesTotal,
+            Headline::EventsOnRelaysTotal,
         ],
     ),
     (
         "author_dist",
-        false,
-        &["authors_total", "authors_one_event", "one_time_keys"],
+        &[
+            Headline::AuthorsTotal,
+            Headline::AuthorsOneEvent,
+            Headline::OneTimeKeys,
+        ],
     ),
-    ("kind_day", true, &["events_day", "events_month"]),
+    ("kind_day", &[Headline::EventsDay, Headline::EventsMonth]),
     (
         "active_authors",
-        true,
-        &["authors_day", "authors_week", "authors_month"],
+        &[
+            Headline::AuthorsDay,
+            Headline::AuthorsWeek,
+            Headline::AuthorsMonth,
+        ],
     ),
     (
         "author_cohort",
-        true,
-        &["authors_new_month", "authors_two_days_month"],
+        &[Headline::AuthorsNewMonth, Headline::AuthorsTwoDaysMonth],
     ),
-    ("author_volume_month", true, &["authors_note_month"]),
+    ("author_volume_month", &[Headline::AuthorsNoteMonth]),
     (
         "holder_month",
-        true,
-        &["relays_month", "relays_half", "relays_90"],
+        &[
+            Headline::RelaysMonth,
+            Headline::RelaysHalf,
+            Headline::Relays90,
+        ],
     ),
-    ("replication", true, &["one_relay_share", "relays_p50"]),
-    ("relay_census_day", false, &["relays_answered"]),
+    (
+        "replication",
+        &[Headline::OneRelayShare, Headline::RelaysP50],
+    ),
+    ("relay_census_day", &[Headline::RelaysAnswered]),
 ];
 
 /// The tables of the day job that `month_coverage` reads.
@@ -63,7 +74,7 @@ const COVERAGE: [&str; 3] = ["coverage_month", "relay_kind_month", "replication"
 /// The tables that decide when a headline is written.
 #[cfg(test)]
 pub(super) fn sources() -> impl Iterator<Item = &'static str> {
-    let of_names = HEADLINES.iter().map(|(table, ..)| *table);
+    let of_names = HEADLINES.iter().map(|(table, _)| *table);
     of_names.chain(COVERAGE)
 }
 
@@ -71,11 +82,16 @@ pub(super) fn sources() -> impl Iterator<Item = &'static str> {
 #[derive(Debug)]
 pub(super) struct Mark(Headlines);
 
-/// Names of one entry of `HEADLINES`, and what the entry says of them.
+/// Names of one entry of `HEADLINES`.
 struct Left {
     table: &'static str,
-    coverage: bool,
-    names: Vec<&'static str>,
+    names: Vec<Headline>,
+}
+
+impl Left {
+    fn has_coverage(&self) -> bool {
+        self.names.iter().any(|name| name.has_coverage())
+    }
 }
 
 impl Mark {
@@ -101,12 +117,11 @@ impl Mark {
 
     /// The headlines of the day that had no turn yet.
     fn left(&self) -> impl Iterator<Item = Left> {
-        let is_left = |name: &&str| self.0.day > 0 && !self.0.written.contains(*name);
+        let is_left = |name: &Headline| self.0.day > 0 && !self.0.written.contains(name.as_str());
         HEADLINES
             .iter()
-            .map(move |&(table, coverage, names)| Left {
+            .map(move |&(table, names)| Left {
                 table,
-                coverage,
                 names: names.iter().copied().filter(is_left).collect(),
             })
             .filter(|left| !left.names.is_empty())
@@ -117,7 +132,7 @@ impl Mark {
         let mut covered = None;
         let mut ready = Vec::new();
         for left in self.left() {
-            if left.coverage {
+            if left.has_coverage() {
                 let is_covered = match covered {
                     Some(covered) => covered,
                     None => self.is_covered(job, session).await?,
@@ -128,7 +143,7 @@ impl Mark {
                 }
             }
             if stands(job, session, left.table, self.0.day).await? {
-                ready.extend(left.names);
+                ready.extend(left.names.iter().map(|name| name.as_str()));
             }
         }
         Ok(ready)
@@ -152,7 +167,7 @@ impl Mark {
     pub(super) fn waits_for(&self, tables: &[&str]) -> bool {
         let reads_coverage = COVERAGE.iter().any(|table| tables.contains(table));
         self.left()
-            .any(|left| tables.contains(&left.table) || left.coverage && reads_coverage)
+            .any(|left| tables.contains(&left.table) || left.has_coverage() && reads_coverage)
     }
 
     /// Writes the headlines of the day whose tables are done, each once: after an error they stay for the next call, as
@@ -245,7 +260,7 @@ mod tests {
         }
         let ours: Vec<(&str, &str)> = HEADLINES
             .iter()
-            .flat_map(|(table, _, names)| names.iter().map(move |name| (*name, *table)))
+            .flat_map(|(table, names)| names.iter().map(move |name| (name.as_str(), *table)))
             .collect();
         assert_eq!(listed.len(), ours.len());
         let text = sql::load(FILE).unwrap();

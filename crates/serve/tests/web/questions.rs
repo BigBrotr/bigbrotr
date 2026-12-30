@@ -421,6 +421,11 @@ async fn a_month_that_nobody_was_asked_for_has_low_coverage() {
              SELECT insert_day, name, start, value, 0, 0, false, now64(3) + 60 FROM headline_log FINAL \
              WHERE start = '2026-11-01' AND insert_day >= toDate({D} - 9)"
         ),
+        // the census counts these, and they have no coverage at any time
+        format!(
+            "INSERT INTO headline_log (insert_day, name, start, value, relays_covered, relays_collected, low_coverage, at) \
+             SELECT {D}, 'relays_answered', toDate({D} - number), 14, 0, 0, false, now64(3) + 60 FROM numbers(9)"
+        ),
     ] {
         ch(&db, &sql).await;
     }
@@ -477,10 +482,17 @@ async fn a_month_that_nobody_was_asked_for_has_low_coverage() {
     let text = words(&page(addr, "/stats/events?month=2026-06&kinds=12345").await);
     assert!(!text.contains("No relay was asked"), "{text}");
 
-    let text = words(&page(addr, "/").await);
+    let home = page(addr, "/").await;
+    let text = words(&home);
     assert!(
         text.contains("Events seen, November 2026 (low coverage)"),
         "{text}"
+    );
+    let answered = rows(&home, "nums-relays-answered");
+    let is_low = |row: &Vec<String>| row.concat().contains("low coverage");
+    assert!(
+        answered.len() > 8 && !answered.iter().any(is_low),
+        "{answered:?}"
     );
     let summary = page(addr, "/stats/summary").await;
     let november = summary.iter().filter(|tag| tag.text == "low coverage");
