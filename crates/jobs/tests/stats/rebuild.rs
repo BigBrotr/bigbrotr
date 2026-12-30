@@ -914,7 +914,7 @@ async fn a_removed_month_through_a_backup_and_a_restore() {
         s3_tries: 12,
     };
     let id = backup::run(a.db.store(), &target, backup).await.unwrap().id;
-    let b = TempDb::new().await;
+    let b = TempDb::unmigrated().await;
     let out = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(format!("{}.restored", b.name()));
     let restored = Restore {
         id: &id,

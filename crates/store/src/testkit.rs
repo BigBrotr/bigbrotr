@@ -246,10 +246,19 @@ impl TempDb {
         }
     }
 
-    /// An empty pair, for the tests of `migrate` itself.
+    /// An empty pair, for the tests of `migrate` itself and of a restore. It has `canon_loader`, the user as which the relay
+    /// map loads, as each installation has it in `deploy/clickhouse/users.d`.
     pub async fn unmigrated() -> TempDb {
-        let mut db = TempDb::unmigrated_on(clickhouse_admin(), postgres_url()).await;
+        // Boxed: this future is part of the future of each such test.
+        let mut db = Box::pin(TempDb::unmigrated_on(clickhouse_admin(), postgres_url())).await;
         db.shares = Shares::Both;
+        for sql in [
+            "CREATE USER IF NOT EXISTS canon_loader IDENTIFIED WITH no_password HOST IP '127.0.0.1', IP '::1'".to_owned(),
+            format!("GRANT SELECT ON {}.relay_canon TO canon_loader", db.name),
+        ] {
+            let made = db.clickhouse().query_raw(&sql).execute().await;
+            made.unwrap_or_else(|e| panic!("{sql}: {e}"));
+        }
         db
     }
 

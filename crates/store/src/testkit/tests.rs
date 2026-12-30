@@ -466,7 +466,7 @@ async fn a_killed_test_gives_its_number_back() {
         .fetch_all()
         .await
         .unwrap();
-    assert_eq!(grants, ["reader", "reader_public"]);
+    assert_eq!(grants, ["canon_loader", "reader", "reader_public"]);
     drop(next);
     remove_left(&name).await;
 }

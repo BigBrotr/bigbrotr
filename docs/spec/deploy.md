@@ -744,6 +744,7 @@ So NIP-77 is the first history method on every relay that serves it, and paged R
 | ClickHouse, with a part below 10 GB | a mark cache of an eighth of the part, at most 256 MiB, no uncompressed cache | these, 179 MB of marks | the defaults of ClickHouse |
 | ClickHouse, statements at one time (`max_concurrent_queries`) | the places of every part of the program together ([below](#places)) | 46 | 64 |
 | ClickHouse, broken parts at a start (`max_suspicious_broken_parts`, `max_suspicious_broken_parts_bytes`) | 1,000,000 and 1 EB, so no limit: a stop of the host can cut one part in each month that it wrote, and with the limits of ClickHouse (100, 1 GB) it would not start ([data.md#unclean-stop](data.md#unclean-stop)) | these | these |
+| ClickHouse, dictionaries (`dictionaries_lazy_load`) | false: the relay map loads at the start and when it is made, not in the first statement that reads it, which would have no memory limit ([data.md#map-load](data.md#map-load)) | this | this |
 | PostgreSQL `shared_buffers` | an eighth of its part ([config.md#shares](config.md#shares)): shared memory counts in the limit of the container, beside the connections | 32 MB of 256 MiB | the same |
 | PostgreSQL `work_mem`, `hash_mem_multiplier` | a 256th of its part, 1: a large sort or hash in every session at once fits the part, and what does not fit in one goes to disk | 1 MB | the same |
 | PostgreSQL `maintenance_work_mem` | a 16th of its part, for each of 2 autovacuum workers | 16 MB | the same |
