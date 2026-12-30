@@ -187,9 +187,10 @@ pub(crate) async fn answered() -> Rig {
     rig
 }
 
-// Property: slices of seven events (K is 8 times that), which cut the days of an author, give the rows of one slice in
-// each of the four tables, the distinct days of `selective_absence_author` included. Source of truth: the run in one
-// slice, whose cells are counted by hand here, and which each table's own test compares with a direct query.
+// Property: slices of fewer than seven events, for an event is eight rows of K and each of its copies more, which cut the
+// days of an author, give the rows of one slice in each of the four tables, the distinct days of
+// `selective_absence_author` included. Source of truth: the run in one slice, whose cells are counted by hand here, and
+// which each table's own test compares with a direct query.
 #[tokio::test]
 async fn slices_sum() {
     let rig = answered().await;
@@ -348,4 +349,63 @@ async fn one_name_rebuilds_the_step() {
     };
     assert_eq!((*first, *second), (epoch + 2, epoch + 2));
     assert_eq!(kept, other);
+}
+
+// Property: a slice of a month has at most K rows, where an event is eight of them and each of its copies two, but for one
+// second; and it has as many as fit: two of them, one after the other, are more than K together. So the number of copies
+// of an event is that of the record and no other. The month has an hour with four times the copies that a slice may hold,
+// an event with 2,000 copies, and an import with one copy of each event. The rows are those of one slice. Source of truth:
+// the events and the copies written here, counted between the bounds of each statement of `system.query_log`.
+#[tokio::test]
+async fn a_slice_counts_the_copies() {
+    const K: u64 = 4_200;
+    let rig = Rig::new().await;
+    rig.checkpoint("relay_day", D, "ok").await;
+    crate::overlap::monthly_rows(&rig).await;
+    for (group, n, from, second, relays, method) in [
+        (1, 4_000, START, 60, "[7]", "import"),
+        (2, 400, START + 10 * DAY, 9, "range(100, 120)", "live"),
+        (3, 1, START + 20 * DAY, 1, "range(1000, 3000)", "req"),
+    ] {
+        let event = format!(
+            "{from} + number * {second} AS created_at, unhex(concat('0{group}', leftPad(hex(number), 62, '0'))) AS id FROM numbers({n})"
+        );
+        rig.ch(&format!(
+            "INSERT INTO events (kind, pubkey, created_at, id, level, ins) \
+             SELECT 1, toFixedString('p', 32), created_at, id, 'full', {D} FROM (SELECT {event})"
+        ))
+        .await;
+        rig.ch(&format!(
+            "INSERT INTO sightings (created_at, id, relay, method, src, first_seen, ins, kind) \
+             SELECT created_at, id, arrayJoin({relays}), '{method}', '{method}' = 'import', toDateTime64({T}, 3), {D}, 1 \
+             FROM (SELECT {event})"
+        ))
+        .await;
+    }
+    let alone = "SELECT relay, declared, sum(n) FROM seen_only_here GROUP BY ALL ORDER BY ALL";
+    for k in [K, ONE] {
+        run(&rig, "seen_only_here", MONTH, k).await.unwrap();
+        assert_eq!(rig.read(alone).await, ["7 unknown 4000"], "slices of {k}");
+    }
+
+    let sent = sent(&rig, "month_events", 3).await;
+    assert!(sent.iter().all(|s| s.code == 0), "{sent:?}");
+    let slices: Vec<_> = sent.iter().map(|s| slice(&s.query)).collect();
+    let (last, slices) = slices.split_last().unwrap();
+    assert!(last.a == START && last.b >= START + 20 * DAY, "{last:?}");
+    apart(slices);
+    let mut rows = Vec::new();
+    for s in slices {
+        let of = |table: &str| {
+            let (a, b) = (s.a, s.b);
+            format!("(SELECT count() FROM {table} WHERE created_at BETWEEN {a} AND {b})")
+        };
+        let sql = format!("SELECT 8 * {}, 2 * {}", of("events"), of("sightings"));
+        let found = rig.read(&sql).await;
+        let found: Vec<u64> = found[0].split(' ').map(|n| n.parse().unwrap()).collect();
+        rows.push(found[0] + found[1]);
+    }
+    assert_eq!(rows.iter().sum::<u64>(), 8 * 4_401 + 2 * 14_000);
+    assert!(rows.iter().all(|n| *n <= K), "{rows:?}");
+    assert!(rows.windows(2).all(|two| two[0] + two[1] > K), "{rows:?}");
 }

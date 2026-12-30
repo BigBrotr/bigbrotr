@@ -36,6 +36,7 @@ use prometheus_client::registry::Registry;
 use super::*;
 use crate::alerts::notify::tests::courier;
 use crate::config::ARRIVALS;
+use crate::logs;
 use crate::maintain::tick::Maintain;
 use crate::maintain::tick::tests::{
     BACKUP_DAYS, break_a_part, checked, log_lines, maintain, stored_row, unlock,
@@ -4357,4 +4358,59 @@ async fn lag_backup() {
     m.target = None;
     m.tick(at(NOW)).await;
     assert_eq!(lag(&registry, "backup"), None);
+}
+
+// maintain::a_spill_is_told. Property: when a job ends, the log names each step of the jobs with a statement that wrote to
+// the disk since the last look, once, with its statements and its bytes; a step that stayed in its memory and an end with
+// nothing new give no line. Source of truth: docs/spec/statistics.md#spills, and the rows of `system.query_log` that the
+// test writes.
+#[tokio::test]
+async fn a_spill_is_told() {
+    let db = TempDb::new().await;
+    admin(&db, 0).await;
+    let mut m = working(&db, no_target()).await;
+    collect(&db, 0, Bulk::Pause, NOW).await;
+    let (_guard, lines) = logs::tests::capture();
+    let row = |step: &str, n: u64, bytes: u64| {
+        format!(
+            "INSERT INTO system.query_log (type, event_date, event_time, event_time_microseconds, query_id, ProfileEvents) \
+             SELECT 'QueryFinish', toDate(at), at, at, 'bulk:{}:{step}.{n:016x}', \
+             map('ExternalProcessingCompressedBytesTotal', {bytes}) FROM (SELECT now64(6) - 1 AS at)",
+            db.name()
+        )
+    };
+    m.jobs.spills_told = SystemTime::now() - Duration::from_secs(60);
+    for (step, n, bytes) in [
+        ("month_events", 1, 700),
+        ("month_events", 2, 42),
+        ("month_events", 3, 0),
+        ("overlap", 4, 0),
+    ] {
+        db.clickhouse()
+            .query(&row(step, n, bytes))
+            .execute()
+            .await
+            .unwrap();
+    }
+    let (ran, now) = until_idle(&mut m, NOW).await;
+    assert!(ran.len() > 1, "{ran:?}");
+    let told = || -> Vec<(Value, Value, Value, Value)> {
+        let lines: Vec<Value> = lines();
+        let told = lines
+            .iter()
+            .filter(|l| l["bytes"].is_number() && l["step"].is_string());
+        told.map(|l| {
+            (
+                l["step"].clone(),
+                l["statements"].clone(),
+                l["of"].clone(),
+                l["bytes"].clone(),
+            )
+        })
+        .collect()
+    };
+    let one = [("month_events".into(), 2.into(), 3.into(), 742.into())];
+    assert_eq!(told(), one);
+    until_idle(&mut m, now + DAY_MS).await;
+    assert_eq!(told(), one);
 }
