@@ -623,7 +623,7 @@ pub(super) fn lasted(seconds: u64) -> String {
 }
 
 /// Text of the command line with its numbers in the mono face: `41 of 50 relays live`. A digit inside a word
-/// (`s3`, `NIP-77`) is no number.
+/// (`s3`, `NIP-77`) or inside an escape (`\u{200b}`) is no number.
 pub fn said(text: &str) -> Html {
     let mut parts: Vec<(bool, &str)> = Vec::new();
     let mut rest = text;
@@ -641,7 +641,7 @@ pub fn said(text: &str) -> Html {
                 .find(|(_, c)| {
                     let begins = c.is_ascii_digit()
                         && before
-                            .map_or(free, |b: char| !b.is_alphanumeric() && !"-./:".contains(b));
+                            .map_or(free, |b: char| !b.is_alphanumeric() && !"-./:{".contains(b));
                     before = Some(*c);
                     begins
                 })
