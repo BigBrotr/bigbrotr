@@ -389,7 +389,7 @@ async fn the_event_page() {
          toDateTime64({DAY}, 3))"
     );
     ch(&db, &prune).await;
-    pages.shows(&of(FOUND), &["unknown: removed here"]).await;
+    pages.shows(&of(FOUND), &["removed here"]).await;
     pages
         .shows(
             &format!("{}?presence=unknown", of(FOUND)),
@@ -410,7 +410,7 @@ async fn the_event_page() {
     pages
         .shows(
             &format!("{}?presence=unknown", of(BROUGHT)),
-            &["not recorded : provenance was off for this event."],
+            &["not recorded : this installation did not store which relays had this event."],
         )
         .await;
     pages.end();
@@ -523,7 +523,7 @@ async fn the_author_page() {
         )
         .await;
     pages
-        .shows(&of(&bare), &["The relay list of this key: not measured"])
+        .shows(&of(&bare), &["The relay list of this key: not measured here"])
         .await;
     let lacking = pages.lacking;
 
@@ -797,7 +797,7 @@ async fn the_events_page() {
     let mut pages = Pages::of(app).await;
     pages.lacking = lacking;
     let none = [
-        "Not measured by this installation",
+        "Not measured here",
         "There is no count and no list of the events with this tag: “0 events” would say something else.",
     ];
     pages.shows("/events?kinds=7&%23t=nostr", &none).await;
