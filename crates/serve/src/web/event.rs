@@ -1870,7 +1870,7 @@ mod tests {
             let of = (name.len(), content.len());
             sizes.push((of, page.len(), page.contains(r#"<pre class="code signed""#)));
             assert!(
-                page.contains("?presence=served,announced\">All the relays that had it"),
+                page.contains("?presence=served,announced\">All the relays that still have it"),
                 "{of:?}"
             );
             assert!(

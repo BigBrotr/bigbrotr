@@ -632,25 +632,31 @@ async fn relay_summary_reads() {
 
 // Property: what a tab reads beside the document of the relay takes no page: where that read fails, the notice stands in
 // its place, and the relay with its state, its other blocks and its tabs is there. What the request has wrong is the answer
-// of the page. Source of truth: docs/spec/web.md#speed, "A block whose read fails"; a table of this test's own database that
-// is not there.
+// of the page. Source of truth: docs/spec/web.md#speed, "A block whose read fails"; a table or a
+// column of this test's own database that is not there.
 #[tokio::test]
 async fn a_tab_fails_alone() {
-    for (table, view, lost, kept) in [
-        ("relay_lag", "summary", "Statistics of 30 days", "sheet"),
+    for (sql, view, lost, kept) in [
         (
-            "relay_lag",
+            "DROP TABLE relay_lag SYNC",
+            "summary",
+            "Statistics of 30 days",
+            "sheet",
+        ),
+        (
+            "DROP TABLE relay_lag SYNC",
             "collection",
             "Months of its removals and of its delay",
             "history",
         ),
         (
-            "coverage_span",
+            "DROP TABLE coverage_span SYNC",
             "collection",
             "Months of its history",
             "removals",
         ),
-        ("docs", "docs", "Documents", ""),
+        // the relay has the facts of its document, and the tab alone the document as it came
+        ("ALTER TABLE docs DROP COLUMN body", "docs", "Documents", ""),
     ] {
         let db = watched().await;
         let addr = serve(&db).await;
@@ -663,12 +669,13 @@ async fn a_tab_fails_alone() {
         };
         let whole = shown(addr, &target).await;
         assert!(!words(&whole).contains(&lost), "{}", words(&whole));
-        let sql = format!("DROP TABLE {table} SYNC");
-        db.clickhouse().query(&sql).execute().await.unwrap();
+        db.clickhouse().query(sql).execute().await.unwrap();
         let left = shown(addr, &target).await;
         let text = words(&left);
         assert!(text.contains(&lost), "{lost}: {text}");
-        assert!(!text.contains("after the next count"), "{text}");
+        // what was not read is not "not yet": no more waits for a count than before
+        let waits = |page: &[Tag]| words(page).matches("after the next count").count();
+        assert_eq!(waits(&left), waits(&whole), "{text}");
         assert!(head(&left).contains("r1.example"), "{text}");
         // the answer of the summary is of its statistics
         if view != "summary" {

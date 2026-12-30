@@ -360,7 +360,10 @@ async fn the_event_page() {
             ],
         )
         .await;
-    let all = ["All the relays that had it, with each sighting"];
+    let all = [
+        "20 of 20 relays had it",
+        "All the relays that still have it, with each sighting",
+    ];
     pages.shows(&of(CARRIED), &all).await;
     pages
         .shows(
@@ -951,7 +954,10 @@ async fn the_pages_of_the_questions() {
     pages
         .shows(
             "/stats/events?period=month&since=2026-01",
-            &["failed", "The numbers of the other months are right."],
+            &[
+                "The last count of March 2026 failed",
+                "The number of that month lacks what this count was to add; those of the other months are right.",
+            ],
         )
         .await;
     pg(&db, "UPDATE role_status SET fields = fields - 'failed'").await;
