@@ -47,7 +47,8 @@ a pull request of the owner. In a change of `tools/`, `.github/` or
 outside the trusted authors?
 
 **Report once**; the caller posts it. First line `Review: no must-fix` or
-`Review: must-fix`; second line `Head: <the sha that you read, or your own
-last commit>`. Then: what must change and why; `Repaired here:` with one line
+`Review: must-fix`; second line `Head: <the sha that you read>`: your own last
+commit only when no repair of yours touches how data is written, a table or a
+security rule. Else another reader reads those lines. Then: what must change and why; `Repaired here:` with one line
 for each repair; what you did not look at. A find outside the diff goes to its
 home (`AGENTS.md`, "Where a find goes").

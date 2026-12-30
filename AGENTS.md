@@ -46,7 +46,8 @@ What the product promises, before any detail:
 
 - The work is the open issues of the step that runs (`docs/LOOP.md`). Nothing else is begun.
 - Never relax a criterion or weaken a test. A check looks wrong: say so in the pull request.
-- Never merge, tag or write a status by hand, push with `--no-verify`, or push to `main`.
+- Never merge, tag or write a status by hand, run `tools/merge-train` (the coordinator's), push with `--no-verify`, or push to `main`.
+- A command that is refused ends there: not in another form, not in pieces, not by another agent. Give the coordinator the exact command for the lead, and go on with what does not need it.
 - A core file (`PROTECTED` in `tools/profile`) is the owner's: a defect in it is one line to the lead.
 - The specification or a row of `DECISIONS.md` is wrong: change it in the same pull request, with the reason in the row. Only a row marked "(the owner)" and a choice that would make another product wait for the lead.
 - A choice costly to reverse (format, key, engine, dependency) needs a row in `DECISIONS.md`: the choice, its reason, the runner-up. How it works stands in the specification.
