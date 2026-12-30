@@ -7,7 +7,7 @@ use crate::chart::{marks, seen_at};
 use crate::common::{OPS, app, asked, start};
 use crate::markup::{Tag, said, tags, within};
 use crate::recorded::world;
-use crate::world::{R, ch, registry};
+use crate::world::{R, ch, pg, registry};
 
 /// The words of the cells of each row of the table in `block`.
 fn rows(page: &[Tag], block: &str) -> Vec<Vec<String>> {
@@ -179,6 +179,47 @@ async fn one_row_per_relay() {
     assert_eq!(methods, ["neg", "req"]);
 }
 
+// Property (docs/spec/web.md, "Statistic that failed"): the page and the relay page say that the last count of the windows
+// failed, also for one relay alone, with the reason and how far the numbers go; once that nobody knows it, while maintain has
+// not read the state of its jobs; and nothing when no count failed. Source of truth: the failure written here.
+#[tokio::test]
+async fn a_failed_count_is_said() {
+    const IN_DOUBT: &str = "It is not known now whether the last count of these numbers failed";
+    let db = world().await;
+    let reason = "there was not enough memory for relay 1 alone";
+    let failed = serde_json::json!([{ "table": "coverage_span", "waits_for": null, "why": "memory", "months": [],
+        "reason": reason, "since_ms": 1_796_785_200_000_i64, "tries": 1, "tried_ms": 1_796_785_200_000_i64, "next_ms": null }]);
+    for (failed, is_said) in [(serde_json::json!([]), false), (failed, true)] {
+        let state = format!(
+            "INSERT INTO role_status (role, at, state, since, fields) VALUES \
+             ('maintain', now(), 'running', now(), jsonb_build_object('failed', '{failed}'::jsonb)) \
+             ON CONFLICT (role) DO UPDATE SET fields = EXCLUDED.fields"
+        );
+        pg(&db, &state).await;
+        let addr = start(app(&db).await, http::api(), web::pages()).await;
+        for path in ["/coverage", "/relays/wss/r1.example?view=collection"] {
+            let page = asked(addr, path, OPS).await;
+            assert_eq!(page.status, 200, "{path}");
+            let words = said(&tags(page.text()));
+            for wanted in ["The last count of these numbers failed", reason] {
+                assert_eq!(words.contains(wanted), is_said, "{path}, {wanted}: {words}");
+            }
+            assert!(!words.contains(IN_DOUBT), "{path}: {words}");
+        }
+    }
+    pg(
+        &db,
+        "UPDATE role_status SET fields = fields - 'failed' WHERE role = 'maintain'",
+    )
+    .await;
+    let addr = start(app(&db).await, http::api(), web::pages()).await;
+    for path in ["/coverage", "/relays/wss/r1.example?view=collection"] {
+        let page = asked(addr, path, OPS).await;
+        let words = said(&tags(page.text()));
+        assert_eq!(words.matches(IN_DOUBT).count(), 1, "{path}: {words}");
+    }
+}
+
 // Property: a page of twelve months and of 20 relays with long addresses keeps its budget, with 13 windows and 6 gaps for
 // each relay, with three times of other looks in every 60 days, with a window or a gap on each day of seven years, and with
 // ten stopped windows and a short hole before each of them (`0`). A higher `limit` gives the same page, with the way to the
@@ -251,6 +292,27 @@ async fn coverage_fits_a_page() {
         let bytes = page.text().len();
         assert!(bytes < 100_000, "{days}: {bytes}");
     }
+}
+
+// Property: the page says of a covered month what the count takes for one: nine tenths of it, not all. Source of truth: the
+// rows written here, a month read to 92 % on one relay and to 89 % on the other.
+#[tokio::test]
+async fn a_covered_month_is_nine_tenths_read() {
+    let db = world().await;
+    ch(
+        &db,
+        "INSERT INTO coverage_month (relay, month, access, method, covered_s, window_s, kinds_skipped, as_of) VALUES \
+         (1, 202611, 'anon', 'req', 2384640, 2592000, [], 20796), (2, 202611, 'anon', 'req', 2306880, 2592000, [], 20796)",
+    )
+    .await;
+    let addr = start(app(&db).await, http::api(), web::pages()).await;
+    let page = asked(addr, "/coverage", OPS).await;
+    let page = tags(page.text());
+    let months = rows(&page, "nums-months");
+    let november = months.iter().find(|r| r[0].starts_with("2026-11")).unwrap();
+    // the collected relays, then covered and partly
+    assert_eq!(november[2..4], ["1", "1"], "{november:?}");
+    assert!(said(&page).contains("at least 90 % of the month"));
 }
 
 // Property: the list and the page of a relay say the same of its band. Eleven seconds that were read up to a point, in years

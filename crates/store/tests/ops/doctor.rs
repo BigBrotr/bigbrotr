@@ -3414,7 +3414,7 @@ async fn foreign_query_is_no_chain_insert() {
 
     let report = within(
         "doctor ends beside the queries of reader",
-        doctor_as(&db, "collect", D),
+        Box::pin(doctor_as(&db, "collect", D)),
     )
     .await
     .unwrap();

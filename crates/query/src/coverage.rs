@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 
 use bigbrotr_core::Method;
 use bigbrotr_core::doc::{
-    Cost, CoverageDoc, CoverageFormat, CoverageItems, HistoryReach, Link, MethodCoverage,
+    Cost, CoverageDoc, CoverageFormat, CoverageItems, HistoryReach, Link, MethodCoverage, Missing,
     MonthRelayCounts, MonthRelays, Network, Page, ProblemField, RelayCoverage, RelayState, Sought,
     Window, share,
 };
@@ -22,6 +22,7 @@ use crate::cursor::{self, Fields};
 use crate::denominator::{Denominator, month_kindless, month_of};
 use crate::doors::{Rest, USE_SQL, of_relay, refused, rows};
 use crate::error::date;
+use crate::failed;
 use crate::filter::invalid;
 use crate::kept::Rests;
 use crate::stats::reaches;
@@ -230,10 +231,25 @@ impl Query {
                     Some(first.map_err(|e| refused(e, Sought::Relay, Some(budget), fix))?)
                 }
             };
+            // a run that failed is of now too
+            let tables: &[&str] = match by {
+                By::Relay => &["coverage_span"],
+                By::Month => &["coverage_month", "kind_day", "relay_day"],
+            };
+            let failed = self.failed(rest).await;
+            let missing = Missing(failed::not_read(failed.as_ref()).into_iter().collect());
+            let failed = failed::of(
+                &failed.unwrap_or_default(),
+                |table| tables.contains(&table),
+                None,
+            )
+            .cloned();
             Ok(CoverageDoc {
                 format: CoverageFormat::V1,
                 items,
+                missing,
                 complete_to,
+                failed,
                 first_count,
                 page: Page {
                     next,
@@ -319,6 +335,12 @@ impl Query {
         let Some(day) = day else {
             return Ok((Vec::new(), None));
         };
+        // the day of a removal of months writes each row again; one of a relay that was left out still has them
+        // (docs/spec/statistics.md#left-out)
+        cond.push(format!(
+            "c.as_of >= (SELECT max(toUInt16(toDate(at, 'UTC'))) FROM bigbrotr.prune_log FINAL \
+             WHERE what IN ('months', 'provenance', 'keep') AND toDate(at, 'UTC') <= toDate({day}))"
+        ));
         let of_state = "c.relay IN (SELECT relay FROM bigbrotr.relay_state_log GROUP BY relay \
                         HAVING toString(argMax(to_state, at))";
         for (is_one, words, end) in [
