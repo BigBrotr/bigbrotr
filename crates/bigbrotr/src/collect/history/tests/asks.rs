@@ -1213,6 +1213,22 @@ pub(super) async fn next_report(reports: &mut mpsc::Receiver<Report>) -> Report 
     report
 }
 
+/// The end of the next session that `of` holds for. Its pieces name no id, so each is finished at once.
+pub(super) async fn next_end(
+    reports: &mut mpsc::Receiver<Report>,
+    of: impl Fn(&SessionEnd) -> bool,
+) -> SessionEnd {
+    loop {
+        match next_report(reports).await {
+            Report::Bodies { reply, .. } => {
+                let _ = reply.send(actor::Next::Done(None));
+            }
+            Report::SessionEnd(e) if of(&e) => break e,
+            _ => {}
+        }
+    }
+}
+
 /// The end of a session, as the stage gives it to the runner.
 fn to_runner(end: SessionEnd) -> Toward {
     Toward::End {

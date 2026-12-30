@@ -754,16 +754,7 @@ async fn an_audit_waits_for_the_rows_of_the_one_above() {
             panic!("one audit, got {first:?}")
         };
         assert_eq!(asked.t_from, DEC_1);
-        let mut end = loop {
-            match asks::next_report(&mut reports).await {
-                // Its one piece has no id.
-                Report::Bodies { reply, .. } => {
-                    let _ = reply.send(bigbrotr_net::actor::Next::Done(None));
-                }
-                Report::SessionEnd(e) if e.session == session => break e,
-                _ => {}
-            }
-        };
+        let mut end = asks::next_end(&mut reports, |e| e.session == session).await;
         assert_eq!((end.status, end.window), (Status::Ok, asked));
         end.window.t_from = DEC_1 + DAY_S;
 
