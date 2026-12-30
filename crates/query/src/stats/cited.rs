@@ -15,8 +15,6 @@ use super::ask::{Filter, Paging};
 use super::frame::{Frame, Origin, Reads, Start, Tables};
 use crate::cost::costed;
 use crate::cursor::hex32;
-use crate::texts::Named;
-use crate::walk::Loc;
 use crate::{Budget, Query, ReadError};
 
 pub(super) const TABLES: Tables = Tables {
@@ -47,16 +45,6 @@ struct Counted {
     /// The run that `ranked` is of (`rank_runs`); 0: none.
     run: u32,
     counts: (u64, u64, u64, u64, u64),
-    /// Where the event lay at the count: its `created_at`, its kind and the first 4 bytes of its author.
-    stored_at: Vec<(u64, u16, [u8; 4])>,
-}
-
-impl Counted {
-    fn named(&self) -> Option<Named> {
-        let id = hex32(&self.id).map(EventId)?;
-        let places = self.stored_at.iter().map(|at| Loc::of(&id, *at)).collect();
-        Some(Named { id, places })
-    }
 }
 
 /// The five counts of an item, each with its reference.
@@ -93,15 +81,13 @@ pub async fn cited(
     // The key of an item is its place on the day.
     let [before] = frame.key.unwrap_or_default();
     let of_day = format!("FROM bigbrotr.cited_day FINAL WHERE ins = {} AND ref = '{word}'", frame.day);
-    // one that came after the count, or that the count says of nobody, has its row in the index alone
     let stored_ids = format!(
-        " AND (notEmpty(stored_at) OR toFixedString(substring(target, 1, 8), 8) IN ( \
-            SELECT id8 FROM bigbrotr.id_index WHERE id8 IN ( \
-              SELECT toFixedString(substring(target, 1, 8), 8) {of_day} AND empty(stored_at))))"
+        " AND toFixedString(substring(target, 1, 8), 8) IN ( \
+            SELECT id8 FROM bigbrotr.id_index WHERE id8 IN (SELECT toFixedString(substring(target, 1, 8), 8) {of_day}))"
     );
     let sql = format!(
-        "SELECT place, lower(hex(target)) AS id, authors, ranked, run, counts, stored_at \
-         FROM (SELECT row_number() OVER (ORDER BY authors DESC, target) AS place, target, authors, ranked, run, stored_at, \
+        "SELECT place, lower(hex(target)) AS id, authors, ranked, run, counts \
+         FROM (SELECT row_number() OVER (ORDER BY authors DESC, target) AS place, target, authors, ranked, run, \
                       (replies, quotes, reactions, reposts, zaps) AS counts {of_day}) \
          WHERE place > {before}{} ORDER BY place LIMIT {}",
         if ask.only.is_some() { &*stored_ids } else { "" },
@@ -130,15 +116,16 @@ pub async fn cited(
     };
     let items = if known(("items", ask.reference)) {
         let [replies, quotes, reactions, reposts, zaps] = COUNTS.map(&mut known);
-        let named: Vec<Named> = found.iter().filter_map(Counted::named).collect();
-        let mut texts = Box::pin(q.texts(&named, r.rest)).await?;
+        let ids = found.iter().filter_map(|c| hex32(&c.id).map(EventId));
+        let ids: Vec<EventId> = ids.collect();
+        let mut texts = Box::pin(q.texts(&ids, r.rest)).await?;
         if texts.rows < found.len() && texts.word.is_none() {
             found.truncate(texts.rows);
             (has_next, last) = (true, found.last().map(|c| c.place));
         }
         missing.0.extend(texts.missing.0);
         missing.0.extend(texts.word.map(|word| ("items.event".to_owned(), word)));
-        // a prune took an event of which the count or the index still has the place
+        // the index has an event that a prune took until its rebuild
         let mut row = 0..;
         found.retain(|c| {
             let is_read = row.next().is_some_and(|row| row < texts.rows);

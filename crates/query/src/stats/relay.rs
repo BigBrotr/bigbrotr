@@ -166,13 +166,17 @@ pub async fn relay(q: &Query, ask: &RelayAsk, budget: Budget) -> Result<StatsRel
     };
     // after the reads of the tables, as the direct counts take half of the time that is left
     let word = frame.left_out("overlap");
-    let (overlap, word) = fitting(word, r, async |r| {
+    let overlap = async |rest| {
+        let r = Reads { rest, ..r };
         let mut runs = runs(r, ("overlap", "month"), frame.months).await?;
         runs.retain(|month, _| !frame.not_recorded.contains(month));
         let found = pairs(r, (Some(&relay), Which::default()), &runs, None, End::NONE).await?;
-        Ok((found, !runs.is_empty()))
-    })
-    .await?;
+        Ok::<_, ReadError>((found, !runs.is_empty()))
+    };
+    let (overlap, word) = of_extra(match word {
+        Some(word) => Err(word),
+        None => r.rest.extra(overlap).await?,
+    });
     missing
         .0
         .extend(word.map(|word| ("overlap".to_owned(), word)));
@@ -204,8 +208,11 @@ pub async fn relay(q: &Query, ask: &RelayAsk, budget: Budget) -> Result<StatsRel
 
     // the days of the census are not insert days: its window ends at its own last day
     let word = (frame.day != frame.newest).then_some(MissingWord::NotKeptPerInsertDay);
-    let reach = async |r| Box::pin(relay_reach::of_relay(r, *id)).await;
-    let (reach, word) = fitting(word, r, reach).await?;
+    let reach = async |rest| Box::pin(relay_reach::of_relay(Reads { rest, ..r }, *id)).await;
+    let (reach, word) = of_extra(match word {
+        Some(word) => Err(word),
+        None => r.rest.extra(reach).await?,
+    });
     let (reach, word) = match reach {
         Some(Ok(reach)) => (Some(reach), word),
         Some(Err(why)) => (None, Some(why)),
@@ -481,18 +488,10 @@ pub(super) async fn is_collected(r: Reads<'_>, relay: u32) -> Result<bool, ReadE
     Ok(known.iter().any(is_collected))
 }
 
-/// What `count` gives as an extra of the answer, or no value with its word: `word` when there is one.
-async fn fitting<'q, T>(
-    word: Option<MissingWord>,
-    r: Reads<'q>,
-    count: impl AsyncFnOnce(Reads<'q>) -> Result<T, ReadError>,
-) -> Result<(Option<T>, Option<MissingWord>), ReadError> {
-    if word.is_some() {
-        return Ok((None, word));
-    }
-    let count = r.rest.extra(async |rest| count(Reads { rest, ..r }).await);
-    Ok(match count.await? {
-        Ok(n) => (Some(n), None),
+/// An extra of the answer, with no value where it has a word.
+fn of_extra<T>(read: Result<T, MissingWord>) -> (Option<T>, Option<MissingWord>) {
+    match read {
+        Ok(read) => (Some(read), None),
         Err(word) => (None, Some(word)),
-    })
+    }
 }

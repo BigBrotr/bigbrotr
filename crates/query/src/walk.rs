@@ -286,7 +286,7 @@ impl<T: Item> Decided<T> {
 
 /// A locator row: the key range of one body in `events`, and its group (`created_at`, id prefix).
 #[derive(Clone, Debug, PartialEq, Eq, clickhouse::Row, Deserialize)]
-pub(crate) struct Loc {
+struct Loc {
     kind: u16,
     created_at: u64,
     /// A prefix of the pubkey, lower-case hex.
@@ -296,16 +296,6 @@ pub(crate) struct Loc {
 }
 
 impl Loc {
-    /// The place of the body `id`: its `created_at`, its kind and the first 4 bytes of its author.
-    pub(crate) fn of(id: &EventId, (created_at, kind, pk4): (u64, u16, [u8; 4])) -> Loc {
-        Loc {
-            kind,
-            created_at,
-            pk: hex::encode(pk4),
-            idp: hex::encode(&id.0[..8]),
-        }
-    }
-
     /// Where its body is in `events`: the partition, then the key.
     fn place(&self) -> (Partition, u16, &str, u64) {
         let month = Partition::of(self.created_at);
@@ -833,8 +823,6 @@ pub(crate) struct Reads<'q> {
     full: Option<Key>,
     /// The addresses of the relay of the filter (the relay map), read once.
     relay: Vec<u32>,
-    /// The places of asked ids that are known before a read (`placed`).
-    places: Vec<Loc>,
     /// What `current_versions` found, read once.
     current: Option<Vec<Option<Loc>>>,
     /// What is known of the requests about the items so far.
@@ -950,7 +938,6 @@ impl<'q> Reads<'q> {
             seen: 0,
             full: None,
             relay: Vec::new(),
-            places: Vec::new(),
             current: None,
             marked: None,
             question,
@@ -966,13 +953,6 @@ impl<'q> Reads<'q> {
     #[must_use]
     pub(crate) fn of_bytes(self, page_bytes: u64) -> Self {
         Reads { page_bytes, ..self }
-    }
-
-    /// The same with the `places` of some ids of its filter: only the others are looked up in `id_index`. No body is where a
-    /// removed event was.
-    #[must_use]
-    pub(crate) fn placed(self, places: Vec<Loc>) -> Self {
-        Reads { places, ..self }
     }
 
     /// The page of `f` after `page`, newest first, on `path` or on the cheapest ones. A request that a limit of its budget
@@ -1668,18 +1648,11 @@ impl<'q> Reads<'q> {
 
     /// The same, when none of the ids can be missing from the locator alone.
     async fn all_locs(&mut self, f: &Filter) -> Result<Vec<Loc>, ReadError> {
-        let mut locs = std::mem::take(&mut self.places);
-        let others = Filter {
-            ids: not_among(&f.ids, &locs).copied().collect(),
-            ..f.clone()
-        };
-        if others.ids.is_empty() {
-            return Ok(locs);
-        }
         let before = self.q.look(Locator::IdIndex).await?;
-        locs.extend(self.locs(&others).await?);
-        let missed = not_among(&others.ids, &locs).map(|id| hex::encode(&id.0[..8]));
-        let missed: Vec<String> = missed.collect();
+        let locs = self.locs(f).await?;
+        let found: HashSet<&str> = locs.iter().map(|l| l.idp.as_str()).collect();
+        let ids = f.ids.iter().map(|i| hex::encode(&i.0[..8]));
+        let missed: Vec<String> = ids.filter(|id| !found.contains(id.as_str())).collect();
         if !missed.is_empty() {
             self.lacks(&before, &missed, f).await?;
         }
@@ -2104,14 +2077,6 @@ fn not_in<'a>(asked: &'a [EventId], known: &HashSet<&str>) -> impl Iterator<Item
     asked
         .iter()
         .filter(|id| !known.contains(hex::encode(id.0).as_str()))
-}
-
-/// The ids of `asked` that have no row among `locs`, in their order.
-fn not_among<'a>(asked: &'a [EventId], locs: &[Loc]) -> impl Iterator<Item = &'a EventId> {
-    let known: HashSet<String> = locs.iter().map(|loc| loc.idp.clone()).collect();
-    asked
-        .iter()
-        .filter(move |id| !known.contains(&hex::encode(&id.0[..8])))
 }
 
 /// The read of the `id_index` rows of these id prefixes (16 hex characters each).

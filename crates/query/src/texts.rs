@@ -10,16 +10,8 @@ use bigbrotr_core::doc::{EventItem, Missing, MissingWord};
 use crate::doors::Rest;
 use crate::filter::Filter;
 use crate::plan::Plan;
-use crate::walk::{self, FIRST, Loc, PAGE_BYTES, next_step};
+use crate::walk::{self, FIRST, PAGE_BYTES, next_step};
 use crate::{Query, ReadError};
-
-/// The event of a row.
-#[derive(Debug)]
-pub(crate) struct Named {
-    pub(crate) id: EventId,
-    /// Where its body lies, as the row says it; none: `id_index` is asked.
-    pub(crate) places: Vec<Loc>,
-}
 
 /// The events of the first rows.
 #[derive(Debug, Default)]
@@ -37,32 +29,30 @@ pub(crate) struct Texts {
 }
 
 impl Query {
-    /// The events that the rows `named` of a list name, as an extra of its answer.
-    pub(crate) async fn texts(&self, named: &[Named], rest: Rest) -> Result<Texts, ReadError> {
+    /// The events `ids` of the rows of a list, in their order, as an extra of its answer.
+    pub(crate) async fn texts(&self, ids: &[EventId], rest: Rest) -> Result<Texts, ReadError> {
         let mut texts = Texts::default();
-        let read = rest.extra(async |rest| self.add_texts(named, rest, &mut texts).await);
+        let read = rest.extra(async |rest| self.add_texts(ids, rest, &mut texts).await);
         texts.word = read.await?.err();
         Ok(texts)
     }
 
     async fn add_texts(
         &self,
-        named: &[Named],
+        ids: &[EventId],
         rest: Rest,
         texts: &mut Texts,
     ) -> Result<(), ReadError> {
-        let (mut step, mut most) = (FIRST, named.len());
-        while let Some(rows) = named.get(texts.rows..).filter(|rows| !rows.is_empty()) {
+        let (mut step, mut most) = (FIRST, ids.len());
+        while let Some(rows) = ids.get(texts.rows..).filter(|rows| !rows.is_empty()) {
             let rows = &rows[..rows.len().min(step).min(most)];
             let filter = Filter {
                 limit: u16::try_from(rows.len()).unwrap_or(u16::MAX),
-                ids: rows.iter().map(|row| row.id).collect(),
+                ids: rows.to_vec(),
                 ..Filter::default()
             };
-            let places = rows.iter().flat_map(|row| row.places.iter().cloned());
             let begun = Instant::now();
             let page = walk::Reads::new(self, Plan::IdIndex, rest.left(), None)
-                .placed(places.collect())
                 .by_created_at(&filter, None, None);
             let page = Box::pin(page).await?;
             let bytes = page.items.iter().map(json_bytes).sum::<u64>();
