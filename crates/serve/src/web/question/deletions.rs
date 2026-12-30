@@ -7,7 +7,8 @@ use bigbrotr_query::ReadError;
 use bigbrotr_query::stats::{self, DeletionsAsk, insert_day};
 
 use super::count::{AnswerMonth, Denominator, Said, Then, against, heads, reading, then_said};
-use super::over_time::{Line, MOST_DAYS, OverTime};
+use super::newest::{Newest, Room, newest};
+use super::over_time::{Earlier, Line, MOST_DAYS, OverTime};
 use super::own::Own;
 use super::periods::{Periods, State};
 use super::table::{Cell, Head, Table};
@@ -39,6 +40,8 @@ pub(super) struct Requests {
 
 pub(super) struct Read {
     over_time: DeletionsDoc,
+    /// The months that have no room on the page.
+    earlier: Option<Earlier>,
     /// The month of the answer, against another one.
     month: Option<(String, Result<DeletionsDoc, ReadError>)>,
 }
@@ -68,8 +71,20 @@ impl Asks for Requests {
 
     async fn read(&self, visit: &Visit) -> Result<Read, ReadError> {
         let (q, budget) = (visit.query(), visit.budget());
-        let over_time =
-            stats::deletions(q, &self.ask, self.own.paging(all().limit), budget).await?;
+        let paging = self.own.paging(all().limit);
+        let read = |range| {
+            let ask = DeletionsAsk {
+                range,
+                ..self.ask.clone()
+            };
+            async move { stats::deletions(q, &ask, paging, budget).await }
+        };
+        // the two kinds of a request
+        let months = newest(&self.own, self.ask.range, Room::of_months(2), read).await?;
+        let Newest {
+            doc: over_time,
+            earlier,
+        } = months;
         let months = if over_time.page.next.is_some() {
             let ask = DeletionsAsk {
                 compare: None,
@@ -96,7 +111,11 @@ impl Asks for Requests {
             }
             None => None,
         };
-        Ok(Read { over_time, month })
+        Ok(Read {
+            over_time,
+            earlier,
+            month,
+        })
     }
 
     fn question(&self) -> Question {
@@ -136,6 +155,7 @@ impl Asks for Requests {
                 })])
                 .collect(),
             sources: self.sources(context, read, counted.as_of_ms()),
+            earlier: read.earlier.clone(),
             parts: self.parts(doc),
             ..self.question()
         };
@@ -354,7 +374,9 @@ impl Requests {
                 fmt::day(to)
             )
         });
-        let mut sources = vec![source(self.own.document(&[], &[("limit", &*limit)]), sql)];
+        let since = Earlier::since(read.earlier.as_ref());
+        let with: Vec<(&str, &str)> = [("limit", &*limit)].into_iter().chain(since).collect();
+        let mut sources = vec![source(self.own.document(&[], &with), sql)];
         if let Some((month, _)) = &read.month {
             let compare = self.ask.compare.unwrap_or(Compare::Previous).as_str();
             sources.push(source(

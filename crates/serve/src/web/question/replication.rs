@@ -12,8 +12,9 @@ use bigbrotr_query::stats::{self, ReplicationAsk, insert_day};
 use super::author_volume::rest;
 use super::count::{Denominator, against, heads, kind_said, then_said};
 use super::kinds::{Kinds, listed};
+use super::newest::{Newest, Room, newest};
 use super::one_month::{both_if_counted, of_list};
-use super::over_time::{Line, MOST_DAYS, OverTime};
+use super::over_time::{Earlier, Line, MOST_DAYS, OverTime};
 use super::own::Own;
 use super::periods::{Periods, State, ended_by};
 use super::table::{Cell, Head, Table};
@@ -57,6 +58,8 @@ pub(super) struct OnRelays {
 
 pub(super) struct Read {
     over_time: ReplicationDoc,
+    /// The months that have no room on the page.
+    earlier: Option<Earlier>,
     month: Option<OfMonth>,
     /// The last insert day of the months that are counted.
     counted_to: String,
@@ -104,7 +107,19 @@ impl Asks for OnRelays {
         let (q, budget) = (visit.query(), visit.budget());
         let scope = q.collection().await?;
         let paging = self.own.paging(all().limit);
-        let over_time = stats::replication(q, &self.ask, paging, budget).await?;
+        let read = |range| {
+            let ask = ReplicationAsk {
+                range,
+                ..self.ask.clone()
+            };
+            async move { stats::replication(q, &ask, paging, budget).await }
+        };
+        let rows = self.ask.kinds.len();
+        let months = newest(&self.own, self.ask.range, Room::of_months(rows), read).await?;
+        let Newest {
+            doc: over_time,
+            earlier,
+        } = months;
         let months = if over_time.page.next.is_some() {
             let ask = ReplicationAsk {
                 kinds: vec![self.kinds.first()],
@@ -125,6 +140,7 @@ impl Asks for OnRelays {
         let Some((month, range)) = self.own.month_of_answer(&as_of, counted, goes_on) else {
             return Ok(Read {
                 over_time,
+                earlier,
                 month: None,
                 counted_to,
                 scope,
@@ -150,6 +166,7 @@ impl Asks for OnRelays {
         };
         Ok(Read {
             over_time,
+            earlier,
             month: numbers.map(|(total, parts)| OfMonth {
                 month,
                 total,
@@ -221,6 +238,7 @@ impl Asks for OnRelays {
             .map(|line| fmt::said(&line.replace("{restricted}", &listed(&RESTRICTED))))
             .collect(),
             sources: self.sources(context, read, counted.as_of_ms()),
+            earlier: read.earlier.clone(),
             ..self.question()
         };
         if question.silent.is_none() {
@@ -573,9 +591,10 @@ impl OnRelays {
         };
         let limit = self.own.limit(all().limit).to_string();
         let kinds = self.kinds.text();
-        let document = self
-            .own
-            .document(&[], &[("kinds", &*kinds), ("limit", &*limit)]);
+        let with = [("kinds", &*kinds), ("limit", &*limit)];
+        let since = Earlier::since(read.earlier.as_ref());
+        let with: Vec<(&str, &str)> = with.into_iter().chain(since).collect();
+        let document = self.own.document(&[], &with);
         let (from, to) = self.own.span(&read.over_time.range, Period::Month);
         let count_by = match self.ask.count_by {
             CountBy::SeenAtAnyTime => "",

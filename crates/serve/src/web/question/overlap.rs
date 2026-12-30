@@ -10,7 +10,7 @@ use bigbrotr_query::ReadError;
 use bigbrotr_query::stats::{self, OverlapAsk, Sort};
 
 use super::one_month::{Found, found, months_of, of_list};
-use super::over_time::{Line, MOST_DAYS, OverTime};
+use super::over_time::{Earlier, Line, MOST_DAYS, OverTime};
 use super::own::Own;
 use super::periods::Periods;
 use super::table::{Cell, Head, Table};
@@ -102,7 +102,7 @@ impl Asks for Pairs {
                 async move { stats::overlap(q, &ask, paging, budget).await }
             };
             return Ok(Read {
-                pairs: months_of(&self.own, self.ask.range, read).await?,
+                pairs: months_of(&self.own, self.ask.range, 1, read).await?,
                 largest: None,
                 of_one: None,
                 scope,
@@ -189,6 +189,7 @@ impl Asks for Pairs {
             silent: state::word("items", &doc.missing),
             how: HOW.map(fmt::said).into(),
             sources: self.sources(context, read, counted.as_of_ms()),
+            earlier: read.pairs.earlier.clone(),
             ..self.question_of(month)
         };
         question.under.extend(of_list(&read.scope));
@@ -614,7 +615,9 @@ impl Pairs {
             .as_deref()
             .filter(|_| self.ask.pair.is_none())
         else {
-            return vec![source(self.own.document(&[], &[("limit", &*limit)]), None)];
+            let since = Earlier::since(read.pairs.earlier.as_ref());
+            let with: Vec<(&str, &str)> = [("limit", &*limit)].into_iter().chain(since).collect();
+            return vec![source(self.own.document(&[], &with), None)];
         };
         let of_month = |with: &[(&str, &str)]| {
             let with: Vec<(&str, &str)> = [("month", month)]

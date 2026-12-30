@@ -591,8 +591,12 @@ async fn a_question_with_absurd_dates_is_one_page() {
         // sixty days, the most with a wide and a narrow chart
         ("since=2026-10-11", 60, ""),
         ("since=2025-12", 400, ""),
-        // each day has low coverage, and its words
-        ("since=2020-12", 400, ""),
+        // each day has low coverage, and its words; they are more days than the document has on a page
+        (
+            "since=2020-12",
+            400,
+            "back 400 days at most. Earlier ones, from 4 December 2020 on",
+        ),
     ] {
         let page = asked(addr, &format!("/stats/events?{query}"), OPS).await;
         assert_eq!(page.status, 200, "{query}");
@@ -614,7 +618,7 @@ async fn a_question_with_absurd_dates_is_one_page() {
     }
     // a filter that is short without its cursor has the same row of choices on each page
     let near = kinds(1..=170).replace("2025-12", "2020-12");
-    let mut at = format!("/stats/events?{near}");
+    let mut at = format!("/stats/events?{near}&limit=399");
     for _ in 0..2 {
         let page = asked(addr, &at, OPS).await;
         let page = tags(page.text());

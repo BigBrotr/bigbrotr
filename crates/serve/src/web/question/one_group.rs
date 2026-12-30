@@ -10,8 +10,9 @@ use bigbrotr_query::stats::{self, OneGroupAsk};
 
 use super::author_volume::rest_of;
 use super::count::Denominator;
+use super::newest::{Newest, Room, newest};
 use super::one_month::{ByMonth, if_counted, of_list};
-use super::over_time::{Line, MOST_DAYS, OverTime};
+use super::over_time::{Earlier, Line, MOST_DAYS, OverTime};
 use super::own::Own;
 use super::periods::Periods;
 use super::table::{self, Cell, Head, Table};
@@ -47,6 +48,8 @@ pub(super) struct Alone {
 pub(super) struct Read {
     /// Each month, by what the relays have in common.
     months: OneGroupDoc,
+    /// The months that have no room on the page.
+    earlier: Option<Earlier>,
     month: Option<OfMonth>,
     scope: CollectionScope,
 }
@@ -90,13 +93,26 @@ impl Asks for Alone {
             ..self.ask.clone()
         };
         let paging = self.own.paging(all().limit);
-        let months = stats::one_group(q, &every, paging, budget).await?;
+        let read = |range| {
+            let ask = OneGroupAsk {
+                range,
+                ..every.clone()
+            };
+            async move { stats::one_group(q, &ask, paging, budget).await }
+        };
+        let rows = Common::EVERY.len();
+        let months = newest(&self.own, self.ask.range, Room::of_months(rows), read).await?;
+        let Newest {
+            doc: months,
+            earlier,
+        } = months;
         let goes_on = months.page.next.is_some();
         let of = months.months();
         let as_of = &months.citation.cut.as_of;
         let Some((month, range)) = self.own.month_of_answer(as_of, of, goes_on) else {
             return Ok(Read {
                 months,
+                earlier,
                 month: None,
                 scope,
             });
@@ -120,6 +136,7 @@ impl Asks for Alone {
         let (total, groups) = visit.both(total, groups).await;
         Ok(Read {
             months,
+            earlier,
             month: Some(OfMonth {
                 month,
                 total,
@@ -170,6 +187,7 @@ impl Asks for Alone {
             silent: doc.silent(),
             how: HOW.map(fmt::said).into(),
             sources: self.sources(context, read, counted.as_of_ms()),
+            earlier: read.earlier.clone(),
             ..self.question()
         };
         if question.silent.is_none() {
@@ -481,7 +499,9 @@ impl Alone {
             ..Source::new(&views, as_of_ms).of_list(context.json(json))
         };
         let limit = self.own.limit(all().limit).to_string();
-        let document = self.own.document(&["by"], &[("limit", &*limit)]);
+        let since = Earlier::since(read.earlier.as_ref());
+        let with: Vec<(&str, &str)> = [("limit", &*limit)].into_iter().chain(since).collect();
+        let document = self.own.document(&["by"], &with);
         let (from, to) = self.own.span(&read.months.range, Period::Month);
         let dim = self.by().as_str();
         let sql = format!(

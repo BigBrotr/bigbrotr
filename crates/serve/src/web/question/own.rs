@@ -191,27 +191,31 @@ impl Own {
         of_one(&month)
     }
 
-    /// The newest `most` months of a request that begins before them: the first one, `2025-01`, and `range` from it on.
-    /// `counted_to`: the last insert day of the statistics, which can be days ago.
-    pub(super) fn newest_months(
+    /// The newest `most` periods of a request that begins before them: the first day of the first one, and `range` from it
+    /// on. `counted_to`: the last insert day of the statistics, which can be days ago.
+    pub(super) fn newest_periods(
         &self,
         range: Range,
-        most: usize,
+        (period, most): (Period, usize),
         counted_to: Option<u16>,
-    ) -> Option<(String, Range)> {
+    ) -> Option<(i64, Range)> {
         let newest = counted_to.map_or(self.newest(), |day| self.newest().min(day.into()));
         let since = self.given("since")?;
         // `all` is no day
         let since = fmt::first_of(since).unwrap_or(i64::MIN);
         let until = self.given("until").and_then(fmt::last_day);
         let end = until.map_or(newest, |until| until.min(newest));
-        let first = month_before(end, i64::try_from(most).ok()? - 1);
-        let month = month_of(first);
+        let before = i64::try_from(most).ok()? - 1;
+        let first = match period {
+            Period::Day => end - before,
+            Period::Week => week_of(end) - 7 * before,
+            Period::Month => month_before(end, before),
+        };
         let range = Range {
-            since: Since::At(When::parse(&month).ok()?),
+            since: Since::At(When::parse(&start_of(period, first)).ok()?),
             ..range
         };
-        (since < first).then_some((month, range))
+        (since < first).then_some((first, range))
     }
 
     /// The month of the answer (docs/spec/web.md#stats-page, part 2): the last closed one of the request, and while that has
@@ -298,6 +302,14 @@ pub(super) fn week_of(day: i64) -> i64 {
     day - (day - 4).rem_euclid(7)
 }
 
+/// The period of `day` as `since` and `until` take it: `2026-11` by month, else the day.
+pub(super) fn start_of(period: Period, day: i64) -> String {
+    match period {
+        Period::Month => month_of(day),
+        Period::Day | Period::Week => fmt::day(day),
+    }
+}
+
 /// The month of `day`, `2026-11`.
 pub(super) fn month_of(day: i64) -> String {
     let day = fmt::day(day);
@@ -320,8 +332,9 @@ mod tests {
                 today: day("2027-02-10"),
                 page: params::Page::default(),
             };
-            let newest = own.newest_months(Range::default(), 24, counted_to);
-            newest.map(|(first, _)| first)
+            let of = (Period::Month, 24);
+            let newest = own.newest_periods(Range::default(), of, counted_to);
+            newest.map(|(first, _)| month_of(first))
         };
         let counted_to = u16::try_from(day("2026-12-09")).ok();
         assert_eq!(of("since=all", counted_to).as_deref(), Some("2025-01"));

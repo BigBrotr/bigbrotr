@@ -11,8 +11,9 @@ use super::count::{
     AnswerMonth, Denominator, Said, Then, against, heads, kind_said, reading, then_said,
 };
 use super::kinds::{Kinds, NOTE, listed};
+use super::newest::{Newest, Room, newest};
 use super::one_month::both_if_counted;
-use super::over_time::{Line, MOST_DAYS, OverTime};
+use super::over_time::{Earlier, Line, MOST_DAYS, OverTime};
 use super::own::Own;
 use super::periods::{Periods, Point, State, ended_by};
 use super::table::{Cell, Head, Table};
@@ -46,6 +47,8 @@ pub(super) struct Volume {
 
 pub(super) struct Read {
     over_time: AuthorVolumeDoc,
+    /// The months that have no room on the page.
+    earlier: Option<Earlier>,
     month: Option<OfMonth>,
     /// The last insert day of the months that are counted.
     counted_to: String,
@@ -108,7 +111,19 @@ impl Asks for Volume {
             ..self.ask.clone()
         };
         let paging = self.own.paging(all().limit);
-        let over_time = stats::author_volume(q, &of_kinds, paging, budget).await?;
+        let read = |range| {
+            let ask = AuthorVolumeAsk {
+                range,
+                ..of_kinds.clone()
+            };
+            async move { stats::author_volume(q, &ask, paging, budget).await }
+        };
+        let rows = of_kinds.groups.kinds.len();
+        let months = newest(&self.own, self.ask.range, Room::of_months(rows), read).await?;
+        let Newest {
+            doc: over_time,
+            earlier,
+        } = months;
         let months = if over_time.page.next.is_some() {
             let ask = AuthorVolumeAsk {
                 groups: GroupsAsk {
@@ -133,6 +148,7 @@ impl Asks for Volume {
         let Some((month, range)) = self.own.month_of_answer(&as_of, counted, goes_on) else {
             return Ok(Read {
                 over_time,
+                earlier,
                 month: None,
                 counted_to,
             });
@@ -156,6 +172,7 @@ impl Asks for Volume {
         };
         Ok(Read {
             over_time,
+            earlier,
             month: numbers.map(|(total, parts)| OfMonth {
                 month,
                 total,
@@ -201,6 +218,7 @@ impl Asks for Volume {
                 .map(|line| fmt::said(&line.replace("{one_time}", &listed(&ONE_TIME_KEY))))
                 .into(),
             sources: self.sources(context, read, counted.as_of_ms()),
+            earlier: read.earlier.clone(),
             ..self.question()
         };
         if question.silent.is_none() {
@@ -458,6 +476,8 @@ impl Volume {
         let limit = self.own.limit(all().limit).to_string();
         let kinds = self.kinds.text();
         let with = [("kinds", &*kinds), ("limit", &*limit)];
+        let since = Earlier::since(read.earlier.as_ref());
+        let with: Vec<(&str, &str)> = with.into_iter().chain(since).collect();
         let document = self.own.document(&["by", "family"], &with);
         let (from, to) = self.own.span(&read.over_time.range, Period::Month);
         let sql = format!(

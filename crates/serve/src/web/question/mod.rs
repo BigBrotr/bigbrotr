@@ -16,6 +16,7 @@ mod index;
 mod kind_list;
 mod kind_page;
 mod kinds;
+mod newest;
 mod no_holder_left;
 pub(super) mod of_relay;
 mod one_group;
@@ -202,7 +203,14 @@ impl Question {
             over_time::csv_of(&self.sources),
         );
         self.chart = Some(chart);
-        self.earlier = earlier;
+        // the document begins later than the request does, and the chart can begin later still
+        self.earlier = match (earlier, self.earlier.take()) {
+            (Some(of_chart), Some(of_page)) => Some(Earlier {
+                first: of_page.first,
+                ..of_chart
+            }),
+            (of_chart, of_page) => of_chart.or(of_page),
+        };
         self.next = next;
     }
 }

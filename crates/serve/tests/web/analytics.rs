@@ -1364,3 +1364,113 @@ async fn analytics_as_of_field() {
     assert_eq!(answers, Some(20));
     assert!(row.unwrap()[1].contains("of 20 answers"));
 }
+
+// Property (`web::a_long_time_ends_at_the_newest_month`): a request of more months than one page of its document has shows
+// the newest ones, also in the documents that the page links, and "Earlier ones" leads through the others down to the first
+// one, each month once. Source of truth: the hundred months written here, docs/spec/web.md#stats-page.
+#[tokio::test]
+async fn a_long_time_ends_at_the_newest_month() {
+    let db = a_year().await;
+    fill(&db, 100, 5).await;
+    let first = "addMonths(toDate('2026-11-01'), -toInt32(number))";
+    let kinds = "FROM numbers(100) ARRAY JOIN [1, 3, 6, 7, 10002, 30023] AS kind";
+    for table in ["author_volume_month", "replication", "delay_first"] {
+        ch(&db, &format!("TRUNCATE TABLE {table}")).await;
+    }
+    for sql in [
+        format!(
+            "INSERT INTO author_volume_month (month, scope, kind, label, b, authors, events, in_no_other, top, as_of) \
+             SELECT {first}, 'kind', kind, '', 0, 900, 15000, 90, arrayMap(i -> 40, range(200)), {D} {kinds}"
+        ),
+        format!(
+            "INSERT INTO replication (month, kind, k, ins, delta) \
+             SELECT toYYYYMM({first}), kind, 2, {D}, 3000 {kinds}"
+        ),
+        format!(
+            "INSERT INTO delay_first (month, kind, b, late, ins, n) \
+             SELECT toYYYYMM({first}), kind, 3, 'no', {D}, 4000 {kinds}"
+        ),
+        // seven hundred days that end with the day of the numbers
+        format!(
+            "INSERT INTO active_authors (period, start, n, as_of) \
+             SELECT 'day', toDate({D} - 400 - number), 5000, {D} FROM numbers(300)"
+        ),
+        format!(
+            "INSERT INTO relay_census_day (day, scope, dim, value, relays, counted, addresses, addresses_cdn) \
+             SELECT toDate({D} - 400 - number), 'answered', 'all', '', 700, 700, 600, 40 FROM numbers(300)"
+        ),
+    ] {
+        ch(
+            &db,
+            &format!("{sql} SETTINGS max_partitions_per_insert_block = 0"),
+        )
+        .await;
+    }
+    let addr = open(&db).await;
+    let written: Vec<String> = (0..100)
+        .map(|n| 2018 * 12 + 7 + n)
+        .map(|n| format!("{}-{:02}", n / 12, n % 12 + 1))
+        .collect();
+    let six = "kinds=1,3,6,7,10002,30023";
+    for (target, id) in [
+        (format!("/stats/author-volume?{six}"), "nums-over-time"),
+        (format!("/stats/replication?{six}"), "nums-over-time"),
+        (format!("/stats/no-holder-left?{six}"), "nums-over-time"),
+        ("/stats/one-group?by=host".to_owned(), "nums-over-time"),
+        (format!("/stats/delay?{six}"), "months"),
+        ("/stats/arrival-spread?kinds=1".to_owned(), "months"),
+        (
+            format!("/stats/deletion-compliance?relay=wss://r1.example&{six}"),
+            "months",
+        ),
+        (
+            format!("/stats/selective-absence?relay=wss://r1.example&{six}"),
+            "months",
+        ),
+    ] {
+        let mut at = format!("{target}&since=2018-08");
+        let mut found: Vec<String> = Vec::new();
+        for part in 0.. {
+            let of = page(addr, &at).await;
+            // the month of a row that has a number: one that has none has words alone
+            let mut months: Vec<String> = rows(&of, id)
+                .into_iter()
+                .filter(|row| row[1..].iter().any(|cell| cell.contains(char::is_numeric)))
+                .map(|row| row[0].chars().take(7).collect())
+                .collect();
+            months.dedup();
+            if part == 0 {
+                assert_eq!(months.last().unwrap(), "2026-11", "{target}");
+                assert!(months.len() < 100, "{target}: not one page more");
+                let doc = document(addr, &of, 0).await;
+                assert_eq!(doc["next"], Value::Null, "{target}");
+                assert_eq!(items(&doc).last().unwrap()["month"], "2026-11", "{target}");
+                assert_eq!(items(&doc)[0]["month"], *months[0], "{target}");
+                let text = words(&of);
+                assert!(
+                    text.contains("Earlier ones, from August 2018 on"),
+                    "{target}: {text}"
+                );
+            }
+            months.append(&mut found);
+            found = months;
+            let earlier = of.iter().find(|tag| tag.text.contains("Earlier ones"));
+            match earlier.and_then(|link| link.get("href")) {
+                Some(href) => at = href.replace("&amp;", "&"),
+                None => break,
+            }
+        }
+        assert_eq!(found, written, "{target}");
+    }
+    for target in ["/stats/authors?", "/stats/relay-census?"] {
+        let of = page(addr, &format!("{target}since=2020-01")).await;
+        let days = rows(&of, "nums-over-time");
+        assert_eq!(days.last().unwrap()[0], "2026-12-09", "{target}");
+        assert_eq!(days.len(), 400, "{target}");
+        let text = words(&of);
+        assert!(
+            text.contains("back 400 days at most. Earlier ones, from 10 January 2025 on"),
+            "{target}: {text}"
+        );
+    }
+}

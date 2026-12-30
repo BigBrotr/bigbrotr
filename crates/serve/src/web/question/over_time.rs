@@ -18,7 +18,7 @@ use crate::web::html::Html;
 /// `DAY_BYTES` of the page (docs/spec/web.md#speed).
 pub(super) const MOST_DAYS: u16 = 400;
 const DAY_BYTES: usize = 155;
-const MOST_MONTHS: i64 = 120;
+pub(super) const MOST_MONTHS: u16 = 120;
 /// A chart with more periods has one form, and so has one beside a long filter: the page has no bytes for two
 /// (docs/spec/web.md#speed).
 pub(in crate::web) const TWO_FORMS: usize = 60;
@@ -123,6 +123,7 @@ pub(super) fn csv_of(sources: &[Source]) -> Option<&str> {
 }
 
 /// The periods that have no room on the page.
+#[derive(Clone)]
 pub(super) struct Earlier {
     /// `400 days`
     pub most: String,
@@ -130,12 +131,19 @@ pub(super) struct Earlier {
     pub first: Option<String>,
     /// The last one, as `until` takes it.
     pub until: String,
+    /// Where the document of the page begins after them, as `since` takes it; none where it has them too.
+    pub from: Option<String>,
 }
 
 impl Earlier {
     /// The same question up to the last period that has no room.
     pub(super) fn to(&self, own: &Own) -> String {
         own.to(&["cursor"], &[("until", &self.until)])
+    }
+
+    /// The start of the document of a page that leaves out `earlier`, as its parameter.
+    pub(super) fn since(earlier: Option<&Earlier>) -> Option<(&'static str, &str)> {
+        Some(("since", earlier?.from.as_deref()?))
     }
 }
 
@@ -210,7 +218,7 @@ impl OverTime<'_> {
         let end = self.place(end);
         let most = i64::from(self.most_days);
         let most = match self.periods.period {
-            Period::Month => MOST_MONTHS.min(most),
+            Period::Month => i64::from(MOST_MONTHS).min(most),
             Period::Day | Period::Week => most,
         };
         let least = end + 1 - most;
@@ -306,11 +314,13 @@ impl OverTime<'_> {
                 most: format!("{most} months"),
                 first: Some(fmt::month_said(year, month)),
                 until: last.get(..7).unwrap_or(&last).to_owned(),
+                from: None,
             },
             Period::Week | Period::Day => Earlier {
                 most: format!("{most} {}s", own::word(self.periods.period)),
                 first: Some(fmt::day_said(first)),
                 until: last,
+                from: None,
             },
         })
     }

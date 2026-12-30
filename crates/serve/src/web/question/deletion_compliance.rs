@@ -9,7 +9,7 @@ use bigbrotr_query::stats::{self, DeletionComplianceAsk, Sort};
 
 use super::kinds::Kinds;
 use super::one_month::{ByMonth, Found, RELAYS, found, months_of, not_recorded};
-use super::over_time::csv_of;
+use super::over_time::{Earlier, csv_of};
 use super::own::Own;
 use super::periods::Periods;
 use super::table::{Cell, Head, Table, by_month};
@@ -95,7 +95,10 @@ impl Asks for Targets {
             async move { stats::deletion_compliance(q, &ask, paging, budget).await }
         };
         match self.ask.relay {
-            Some(_) => months_of(&self.own, self.ask.range, read).await,
+            Some(_) => {
+                let rows = self.ask.kinds.len();
+                months_of(&self.own, self.ask.range, rows, read).await
+            }
             None => found(visit, &self.own, self.ask.range, read).await,
         }
     }
@@ -127,6 +130,7 @@ impl Asks for Targets {
             silent: doc.silent(),
             how: HOW.map(fmt::said).into(),
             sources: self.sources(context, read, counted.as_of_ms()),
+            earlier: read.earlier.clone(),
             ..self.question_of(month)
         };
         let has_kinds = self.ask.kinds.len() > 1;
@@ -314,7 +318,11 @@ impl Targets {
                 let with: Vec<(&str, &str)> = with.into_iter().chain(own).collect();
                 self.own.document(&["since", "until"], &with)
             }
-            None => self.own.document(&["sort"], &own),
+            None => {
+                let since = Earlier::since(read.earlier.as_ref());
+                let with: Vec<(&str, &str)> = own.into_iter().chain(since).collect();
+                self.own.document(&["sort"], &with)
+            }
         };
         let (from, to) = self.own.span(&read.doc.range, Period::Month);
         let of = self.ask.relay.as_ref();

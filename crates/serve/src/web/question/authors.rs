@@ -7,7 +7,8 @@ use bigbrotr_query::ReadError;
 use bigbrotr_query::stats::{self, AuthorsAsk, insert_day};
 
 use super::count::{AnswerMonth, Denominator, Said, Then, against, heads, reading, then_said};
-use super::over_time::{Line, MOST_DAYS, OverTime};
+use super::newest::{Newest, Room, newest};
+use super::over_time::{Earlier, Line, MOST_DAYS, OverTime};
 use super::own::{Own, month_of, word};
 use super::periods::{Periods, Point, State};
 use super::{Asks, Counted, Question};
@@ -39,6 +40,8 @@ pub(super) struct Authors {
 
 pub(super) struct Read {
     over_time: AuthorsDoc,
+    /// The periods that have no room on the page.
+    earlier: Option<Earlier>,
     /// The month of the answer, against another one.
     month: Option<(String, Result<AuthorsDoc, ReadError>)>,
 }
@@ -69,7 +72,23 @@ impl Asks for Authors {
 
     async fn read(&self, visit: &Visit) -> Result<Read, ReadError> {
         let (q, budget) = (visit.query(), visit.budget());
-        let over_time = stats::authors(q, &self.ask, self.own.paging(MOST_DAYS), budget).await?;
+        let paging = self.own.paging(MOST_DAYS);
+        let read = |range| {
+            let ask = AuthorsAsk {
+                range,
+                ..self.ask.clone()
+            };
+            async move { stats::authors(q, &ask, paging, budget).await }
+        };
+        let room = Room {
+            period: self.period(),
+            rows: 1,
+            page: MOST_DAYS,
+        };
+        let Newest {
+            doc: over_time,
+            earlier,
+        } = newest(&self.own, self.ask.range, room, read).await?;
         let as_of = &over_time.citation.cut.as_of;
         let months = if over_time.page.next.is_some() {
             let ask = AuthorsAsk {
@@ -103,7 +122,11 @@ impl Asks for Authors {
             }
             None => None,
         };
-        Ok(Read { over_time, month })
+        Ok(Read {
+            over_time,
+            earlier,
+            month,
+        })
     }
 
     fn question(&self) -> Question {
@@ -147,6 +170,7 @@ impl Asks for Authors {
             silent: state::word("items", &doc.missing),
             how: HOW.map(fmt::said).into(),
             sources: self.sources(context, read, counted.as_of_ms()),
+            earlier: read.earlier.clone(),
             ..self.question()
         };
         if question.silent.is_none() {
@@ -283,9 +307,10 @@ impl Authors {
         };
         let period = word(self.period());
         let limit = self.own.limit(MOST_DAYS).to_string();
-        let document = self
-            .own
-            .document(&[], &[("period", period), ("limit", &*limit)]);
+        let with = [("period", period), ("limit", &*limit)];
+        let since = Earlier::since(read.earlier.as_ref());
+        let with: Vec<(&str, &str)> = with.into_iter().chain(since).collect();
+        let document = self.own.document(&[], &with);
         let (from, to) = self.own.span(&read.over_time.range, self.period());
         let sql = format!(
             "SELECT start, authors\nFROM bb.active_authors\nWHERE period = '{period}' AND start >= '{}' AND start <= '{}'\nORDER BY start",

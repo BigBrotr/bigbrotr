@@ -10,7 +10,8 @@ use bigbrotr_query::stats::{self, DelayAsk, insert_day};
 use super::author_volume::rest;
 use super::count::kind_said;
 use super::kinds::Kinds;
-use super::over_time::csv_of;
+use super::newest::{Newest, Room, newest};
+use super::over_time::{Earlier, csv_of};
 use super::own::Own;
 use super::periods::Periods;
 use super::table::{Cell, Head, Table, by_month};
@@ -56,6 +57,8 @@ pub(super) struct Delays {
 
 pub(super) struct Read {
     months: StatsDelayDoc,
+    /// The months that have no room on the page.
+    earlier: Option<Earlier>,
     /// The month of the answer with every kind.
     month: Option<(String, Result<StatsDelayDoc, ReadError>)>,
 }
@@ -86,7 +89,20 @@ impl Asks for Delays {
 
     async fn read(&self, visit: &Visit) -> Result<Read, ReadError> {
         let (q, budget) = (visit.query(), visit.budget());
-        let months = stats::delay(q, &self.ask, self.own.paging(all().limit), budget).await?;
+        let paging = self.own.paging(all().limit);
+        let read = |range| {
+            let ask = DelayAsk {
+                range,
+                ..self.ask.clone()
+            };
+            async move { stats::delay(q, &ask, paging, budget).await }
+        };
+        let rows = self.ask.kinds.len();
+        let months = newest(&self.own, self.ask.range, Room::of_months(rows), read).await?;
+        let Newest {
+            doc: months,
+            earlier,
+        } = months;
         let alone = if months.page.next.is_some() {
             let ask = DelayAsk {
                 kinds: vec![self.kinds.first()],
@@ -114,7 +130,11 @@ impl Asks for Delays {
             }
             None => None,
         };
-        Ok(Read { months, month })
+        Ok(Read {
+            months,
+            earlier,
+            month,
+        })
     }
 
     fn question(&self) -> Question {
@@ -156,6 +176,7 @@ impl Asks for Delays {
             silent: state::word("items", &doc.missing),
             how: HOW.map(fmt::said).into(),
             sources: self.sources(context, read, counted.as_of_ms()),
+            earlier: read.earlier.clone(),
             next: doc
                 .page
                 .next
@@ -486,9 +507,10 @@ impl Delays {
         };
         let limit = self.own.limit(all().limit).to_string();
         let kinds = self.kinds.text();
-        let document = self
-            .own
-            .document(&[], &[("kinds", &*kinds), ("limit", &*limit)]);
+        let with = [("kinds", &*kinds), ("limit", &*limit)];
+        let since = Earlier::since(read.earlier.as_ref());
+        let with: Vec<(&str, &str)> = with.into_iter().chain(since).collect();
+        let document = self.own.document(&[], &with);
         let (from, to) = self.own.span(&read.months.range, Period::Month);
         // the views have the newest numbers alone
         let sql = self.ask.as_of.is_none().then(|| {

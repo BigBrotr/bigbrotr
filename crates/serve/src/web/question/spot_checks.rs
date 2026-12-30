@@ -6,7 +6,7 @@ use bigbrotr_query::ReadError;
 use bigbrotr_query::stats::{self, SpotCheckSort, SpotChecksAsk};
 
 use super::one_month::{Found, RELAYS, found, months_of};
-use super::over_time::csv_of;
+use super::over_time::{Earlier, csv_of};
 use super::own::Own;
 use super::periods::Periods;
 use super::table::{Cell, Head, Table, by_month};
@@ -90,7 +90,7 @@ impl Asks for Answers {
             async move { stats::spot_checks(q, &ask, paging, budget).await }
         };
         match one {
-            true => months_of(&self.own, self.ask.range, read).await,
+            true => months_of(&self.own, self.ask.range, 1, read).await,
             false => found(visit, &self.own, self.ask.range, read).await,
         }
     }
@@ -118,6 +118,7 @@ impl Asks for Answers {
             silent: state::word("items", &doc.missing),
             how: HOW.map(fmt::said).into(),
             sources: self.sources(context, read, counted.as_of_ms()),
+            earlier: read.earlier.clone(),
             ..self.question_of(month)
         };
         let least = doc.params.min_answers;
@@ -291,9 +292,12 @@ impl Answers {
             Some(month) => self
                 .own
                 .document(&["since", "until"], &[("month", month), ("limit", &*limit)]),
-            None if self.ask.relay.is_some() => self
-                .own
-                .document(&[], &[("sort", "relay"), ("limit", &*limit)]),
+            None if self.ask.relay.is_some() => {
+                let with = [("sort", "relay"), ("limit", &*limit)];
+                let since = Earlier::since(read.earlier.as_ref());
+                let with: Vec<(&str, &str)> = with.into_iter().chain(since).collect();
+                self.own.document(&[], &with)
+            }
             None => self.own.document(&[], &[("limit", &*limit)]),
         };
         let (from, to) = self.own.span(&read.doc.range, Period::Month);
