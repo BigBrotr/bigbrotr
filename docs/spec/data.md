@@ -50,7 +50,7 @@ Release: v0.1
 | `day(created_at)` | `toDate(toDateTime(least(created_at, 4294967295)))`. |
 | Times of arrival | `DateTime64(3)`, UTC, milliseconds. |
 | Codecs | Every column of a record table names its codec: a measured one, or `CODEC(LZ4)` (the default) with its reason ([#codec-rule](#codec-rule)). A statistics table names one codec for all its columns, `relay_reach` one per column; another derived table may use the default. |
-| Storage policies | `record` (the redundant pool in production) and `derived` (rebuilt tables). The `CREATE TABLE` of the record tables of an epoch and of `by_arrival` says that each insert is synced; `migrate` turns that off where one call covers the epoch ([flow.md#one-sync](flow.md#one-sync)). On a one-disk install both policies point to the same disk; the development `compose.yaml` defines them so ([code.md#isolation](code.md#isolation)). |
+| Storage policies | `record` (the redundant pool in production) and `derived` (rebuilt tables). The `CREATE TABLE` of each table that an epoch writes, of the record and of the locators, says that each insert is synced; `migrate` turns that off where one call covers the epoch ([flow.md#one-sync](flow.md#one-sync)). On a one-disk install both policies point to the same disk; the development `compose.yaml` defines them so ([code.md#isolation](code.md#isolation)). |
 
 Release: v0.1
 

@@ -1159,7 +1159,7 @@ Release: v0.2 (exit criterion: epochs, and 0 locator gaps); v0.4 (statistics on 
 | `history` | one `syncfs` after the bodies of an epoch and their arrivals, and one before its acknowledgement. Each cut is asked for the order too: no sighting and no session of any epoch stands without its bodies |
 | `once` | the second one alone: a control. A cut in the middle of it must keep a session and take its bodies |
 | `live` | the epoch whole in PostgreSQL on the same disk, its inserts with no sync, and one `syncfs` beside them now and then, which frees the journal: live. After the cut each epoch of the journal is sent again |
-| `each` | ClickHouse syncs each insert into the record and into `by_arrival`. Only those are judged: the locators and the tables of the views have no sync then, and a new boot of the host marks their last days ([data.md#unclean-stop](data.md#unclean-stop)) |
+| `each` | ClickHouse syncs each insert into the record and into the locators. Only those are judged: `maintain` computes the tables of the views again after a start of the host ([data.md#unclean-stop](data.md#unclean-stop)) |
 | `none` | no sync at all: a control. It must lose rows, else the cut cuts nothing |
 | `replace` | `history`, and half of the rows of each partition go by `REPLACE PARTITION`, as in a prune |
 | `merges` | `history`, and after a row of merges no `syncfs` at all until ClickHouse has removed the parts that they replaced, after 8 s in place of 480: as with no role running. Only ClickHouse syncs a merged part |

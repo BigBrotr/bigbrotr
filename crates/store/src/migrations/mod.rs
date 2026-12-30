@@ -363,9 +363,9 @@ struct Done<'a> {
 }
 
 /// Under the lock of `migrate`: the ledgers, the backup check, then with a migration pending the announcement, the
-/// schema lock, the files, how the inserts are synced, and the end of the announcement; then the clean-stop mark of a database where collect never
-/// ran, the kinds of this build, the `done` row of each rewrite with nothing to rewrite, and the rewrite that `--confirm`
-/// names.
+/// schema lock, the files, and the end of the announcement; then how the inserts are synced, the clean-stop mark of a
+/// database where collect never ran, the kinds of this build, the `done` row of each rewrite with nothing to rewrite, and
+/// the rewrite that `--confirm` names.
 async fn run_locked<'a>(store: &Store, o: &Options<'a>) -> Result<Done<'a>, Error> {
     let pg = store.postgres();
     pg.execute("SELECT pg_advisory_lock($1)", &[&LOCK])
@@ -397,17 +397,14 @@ async fn locked<'a>(store: &Store, o: &Options<'a>) -> Result<Done<'a>, Error> {
         let applied = async {
             lock::exclusive(pg, o.wait, o.clock).await?;
             held = true;
-            apply(store, &mut todo, o.reads).await?;
-            // Before the lock goes: a role that waits for it starts at once, and refuses tables whose inserts nobody syncs.
-            set_form(store).await
+            apply(store, &mut todo, o.reads).await
         }
         .await;
         let ended = lock::end(pg, announced, held).await;
         applied?;
         ended?;
-    } else {
-        set_form(store).await?;
     }
+    set_form(store).await?;
     collect_stop::set_if_never_ran(store.postgres()).await?;
     // The first ClickHouse file makes the table.
     if !o.files.clickhouse.is_empty() {
