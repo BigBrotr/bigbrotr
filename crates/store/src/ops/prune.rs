@@ -1494,7 +1494,7 @@ impl Lock {
             if called.elapsed() >= LISTED && !said {
                 said = true;
                 tracing::warn!(
-                    "the prune waits, at most {} s: ClickHouse still runs a copy that a stopped prune --to had sent; \
+                    "the prune waits, at most {} s: ClickHouse still runs a statement that a stopped prune had sent; \
                      nothing is removed yet",
                     bound.as_secs()
                 );
@@ -1502,7 +1502,7 @@ impl Lock {
             if called.elapsed() >= bound.max(LISTED) {
                 return Err(Error::CollectNotStopped {
                     detail: format!(
-                        "a copy that a stopped prune --to had sent did not end in {} s: it still runs in ClickHouse",
+                        "a statement that a stopped prune had sent did not end in {} s: it still runs in ClickHouse",
                         bound.as_secs()
                     ),
                     fix: "run the prune again".to_owned(),

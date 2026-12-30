@@ -1566,7 +1566,7 @@ async fn a_prune_waits_for_the_copy_of_a_dead_one() {
     let beside = prune::apply_with(db.store(), prune_all(false), Hooks::bounded(Duration::ZERO));
     assert_eq!(
         beside.await.map(|doc| doc.rows).unwrap_err().to_string(),
-        "a copy that a stopped prune --to had sent did not end in 0 s: it still runs in ClickHouse; the prune removed \
+        "a statement that a stopped prune had sent did not end in 0 s: it still runs in ClickHouse; the prune removed \
          nothing more"
     );
     drop(hold);
