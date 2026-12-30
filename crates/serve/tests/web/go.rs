@@ -7,7 +7,7 @@ use bigbrotr_core::nip19::{self, Input};
 use bigbrotr_core::url::escape;
 use bigbrotr_core::{EventId, PubKey};
 
-use crate::common::{Answer, get, send};
+use crate::common::{Answer, get, send, without_postgres};
 use crate::first_day::{first_hour, serve};
 use crate::links::out_of_place;
 use crate::markup::{said, tags, within};
@@ -161,19 +161,13 @@ async fn no_secret_in_a_url() {
     for part in [&key[..12], &hex[..12], "abcdef"] {
         assert_eq!(logged(part, 0).await, Vec::<String>::new(), "{part}");
     }
-    let end = "SELECT pg_terminate_backend(pid) FROM pg_stat_activity \
-               WHERE datname = current_database() AND pid <> pg_backend_pid()";
-    // `ALTER DATABASE` does not close the one of its own connection
-    let allow = |on: bool| {
-        format!("UPDATE pg_database SET datallowconn = {on} WHERE datname = current_database()")
-    };
-    db.postgres().batch_execute(&allow(false)).await.unwrap();
-    db.postgres().batch_execute(end).await.unwrap();
+    without_postgres(&db).await;
     for secret in &secrets {
         is_clean(&typed(addr, "/go", "q", secret).await);
         is_clean(&typed(addr, "/events", "search", secret).await);
     }
-    db.postgres().batch_execute(&allow(true)).await.unwrap();
+    let back = "UPDATE pg_database SET datallowconn = true WHERE datname = current_database()";
+    db.postgres().batch_execute(back).await.unwrap();
 
     let nothing = typed(addr, "/go", "q", hex).await;
     assert_eq!((nothing.status, nothing.header("location")), (404, None));
