@@ -496,6 +496,7 @@ fn handles_reach_the_role() {
             canary_ok,
             discover_capped,
             discover_host_capped,
+            discover_waits,
         } = census;
         let AlertMetrics {
             verdict,
@@ -519,6 +520,7 @@ fn handles_reach_the_role() {
         canary_ok.set(1);
         discover_capped.inc_by(41);
         discover_host_capped.inc_by(43);
+        discover_waits.inc_by(49);
         engines.looked(Ok(()));
         assert_eq!(ask(addr, "/readyz"), (200, "ready\n".to_owned()));
         let body = scrape(addr);
@@ -573,6 +575,7 @@ fn handles_reach_the_role() {
             ("bb_census_clock_offset_seconds", -44.0),
             ("bb_census_discover_capped_total", 41.0),
             ("bb_census_discover_host_capped_total", 43.0),
+            ("bb_census_discover_waits_total", 49.0),
             ("bb_jobs_alerts_firing{alert=\"RoleDown\"}", 1.0),
             ("bb_jobs_alerts_firing{alert=\"BackupLate\"}", 0.0),
             ("bb_verdict{state=\"fail\"}", 1.0),
