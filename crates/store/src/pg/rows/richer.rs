@@ -2,7 +2,6 @@
 //! (docs/spec/statistics.md#richer-rows). Each writer of bodies adds its own; the jobs decide what is counted again.
 
 use std::collections::BTreeMap;
-use std::time::SystemTime;
 
 use tokio_postgres::GenericClient;
 
@@ -42,8 +41,8 @@ pub struct Brings {
     pub kind: Option<u16>,
     /// One waits or runs.
     pub goes_on: bool,
-    /// The end of the last one that ended, also of one that failed.
-    pub ended: Option<SystemTime>,
+    /// The job row of the newest one that ended, also by a failure or a cancel; 0: none did.
+    pub ended: i64,
 }
 
 pub async fn read(c: &impl GenericClient) -> Result<Richer, Error> {
@@ -54,7 +53,8 @@ pub async fn read(c: &impl GenericClient) -> Result<Richer, Error> {
         .map_err(pg_error(at))?;
     // A refetch goes on after a restart of collect; an import whose process is gone waits for a person.
     let sql = format!(
-        "SELECT name, bool_or(state IN ('queued', 'running') AND (starts_with(name, 'refetch:') OR {})), max(ended) \
+        "SELECT name, bool_or(state IN ('queued', 'running') AND (starts_with(name, 'refetch:') OR {})), \
+                coalesce(max(id) FILTER (WHERE ended IS NOT NULL), 0) \
          FROM job AS j WHERE starts_with(name, 'refetch:') OR starts_with(name, 'import:') GROUP BY name",
         held_sql("hashtext(j.name)::bigint")
     );

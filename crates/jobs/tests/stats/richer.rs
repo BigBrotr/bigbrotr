@@ -107,8 +107,8 @@ async fn tables_follow_the_tags_of_a_refetch() {
 
 // Property: a richer row that no job brought waits until the last count of the table is seven days old, to the
 // millisecond, and longer while an import runs, which can bring more; one that a job brought waits for its end alone, also
-// where the job failed; a job of a kind that the table does not read changes nothing. Source of truth:
-// docs/spec/statistics.md#richer-rows, and the times written here.
+// where the job failed; a refetch has the table counted once also when it brought nothing, and one of a kind that the
+// table does not read changes nothing. Source of truth: docs/spec/statistics.md#richer-rows, and the times written here.
 #[tokio::test]
 async fn a_richer_row_waits_for_more() {
     let rig = rebuild::rig().await;
@@ -155,6 +155,11 @@ async fn a_richer_row_waits_for_more() {
     assert!(!is_made().await, "another kind");
     job("refetch:5", "failed").await;
     assert!(is_made().await);
+
+    // It found nothing, and only a count after it says that no tag is missing.
+    job("refetch:5", "done").await;
+    assert!(is_made().await);
+    assert!(!is_made().await);
 }
 
 /// The live copy of `e` that relay 1 served at `recv_ms`, kept at `level`.

@@ -556,10 +556,10 @@ pub async fn due(job: Job<'_>, now: SystemTime) -> Result<bool, Error> {
 
 /// Rebuilds in one run every table that needs it at `now` (docs/spec/statistics.md#rebuild, "When a table is rebuilt"):
 /// one with no `derived` row, one whose rebuild stopped, a `sum` table whose step stopped, one that lacks richer rows of
-/// stored events, a table of lists after a prune of its kinds, and one with a queued job row `rebuild:<table>`. Before them it brings each table whose rows count canonical relays by another relay
-/// map than the loaded one to that map, and rebuilds those that need it for that (docs/spec/statistics.md#moved). `None`:
-/// no table needs it, no insert day is closed (for a table of its days: no day has ended for the census), or another
-/// process rebuilds one of them.
+/// stored events, a table of lists after a prune of its kinds, and one with a queued job row `rebuild:<table>`. Before them
+/// it brings each table whose rows count canonical relays by another relay map than the loaded one to that map, and
+/// rebuilds those that need it for that (docs/spec/statistics.md#moved). `None`: no table needs it, no insert day is closed
+/// (for a table of its days: no day has ended for the census), or another process rebuilds one of them.
 pub async fn trigger(
     job: Job<'_>,
     now: SystemTime,

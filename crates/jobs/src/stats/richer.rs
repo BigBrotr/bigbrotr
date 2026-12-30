@@ -5,7 +5,7 @@
 use std::time::SystemTime;
 
 use bigbrotr_core::time::unix_ms;
-use bigbrotr_store::pg::rows::richer::Richer;
+use bigbrotr_store::pg::rows::richer::{Brings, Richer};
 use serde::{Deserialize, Serialize};
 
 use super::day::step::{STEPS, Step, Tags};
@@ -21,6 +21,8 @@ const WAIT: i64 = 7 * 86_400_000;
 struct Counted {
     /// The richer rows of its kinds when it began.
     rows: i64,
+    /// The newest job that had ended then, of those that bring such rows.
+    job: i64,
     /// Its start, in Unix milliseconds.
     at: i64,
 }
@@ -42,7 +44,15 @@ fn rows(richer: &Richer, tags: Tags) -> i64 {
     of.map(|(_, rows)| rows).sum()
 }
 
-/// Whether `step` lacks a richer row at `now`: at once after the job that brought it, never while one can bring more.
+/// The jobs that bring richer rows of the kinds of `tags`.
+fn jobs(richer: &Richer, tags: Tags) -> impl Iterator<Item = &Brings> {
+    let brings = move |job: &&Brings| job.kind.is_none_or(|kind| tags.reads(kind));
+    richer.jobs.iter().filter(brings)
+}
+
+/// Whether `step` lacks a richer row at `now`: at once after the job that brought it, never while one can bring more. A
+/// refetch that found nothing has the table counted too: only a count after it says that no tag is missing
+/// (`store::periods`).
 pub(super) async fn is_due(
     session: &Session,
     richer: &Richer,
@@ -52,15 +62,14 @@ pub(super) async fn is_due(
     let position = session.position(&position_of(step.table)).await?;
     let last = position.map(serde_json::from_value::<Counted>).transpose();
     let last = last.map_err(Error::Json)?.unwrap_or_default();
-    if rows(richer, step.tags) == last.rows {
+    if jobs(richer, step.tags).any(|job| job.goes_on) {
         return Ok(false);
     }
-    let brings = |kind: Option<u16>| kind.is_none_or(|kind| step.tags.reads(kind));
-    let jobs = || richer.jobs.iter().filter(|job| brings(job.kind));
+    let lacks = rows(richer, step.tags) != last.rows;
     // With a clock that was set back the last count can lie ahead.
     let is_old = !(0..WAIT).contains(&(unix_ms(now) - last.at));
-    let has_ended = jobs().any(|job| job.ended.is_some_and(|ended| unix_ms(ended) > last.at));
-    Ok((is_old || has_ended) && !jobs().any(|job| job.goes_on))
+    let mut ended = jobs(richer, step.tags).filter(|job| job.ended > last.job);
+    Ok(lacks && is_old || ended.any(|job| lacks || job.kind.is_some()))
 }
 
 /// Keeps what a count of `step` that began at `now` with `richer` found.
@@ -75,6 +84,7 @@ pub(super) async fn keep(
     }
     let counted = Counted {
         rows: rows(richer, step.tags),
+        job: (jobs(richer, step.tags).map(|job| job.ended).max()).unwrap_or(0),
         at: unix_ms(now),
     };
     let counted = serde_json::to_value(counted).map_err(Error::Json)?;
