@@ -1139,7 +1139,11 @@ async fn more_than_sixteen_relays_that_do_not_fit_stop_the_step() {
     let store = limited(&of.rig, &memory(LIMIT)).await;
     let run = Box::pin(day::run(of.rig.job_on(&store), after(D + 2), ONE));
     let failed = run.await.unwrap().unwrap().failed;
-    assert_eq!(failed.len(), 1, "{failed:?}");
+    // another table can fail too: this limit is for the relays, not for every statement of a day
+    assert!(
+        failed.iter().any(|of| of.table == COVERAGE[0]),
+        "{failed:?}"
+    );
     let said = of.said().await;
     assert!(!said[0].1.contains("alone"), "{said:?}");
     assert_eq!(of.rows().await, rows);
