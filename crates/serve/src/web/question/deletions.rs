@@ -145,7 +145,8 @@ impl Asks for Requests {
             question.draw(self.over_time(doc, last), &counted, next);
         }
         if let Some((month, Ok(total))) = &read.month {
-            let line = Denominator::of(&total.coverage, month);
+            let has_number = total.items.iter().flatten().next().is_some();
+            let line = Denominator::of(&total.coverage, month, has_number);
             question.under.extend(line.map(|line| line.line(context)));
         }
         (question, counted)
@@ -156,7 +157,7 @@ fn periods(doc: &DeletionsDoc) -> Periods<'_> {
     Periods {
         period: Period::Month,
         as_of: &doc.citation.cut.as_of,
-        coverage: &doc.coverage,
+        coverage: Some(&doc.coverage),
         is_after_end: false,
         skipped: &doc.skipped_kinds,
         left_out: &[],

@@ -229,7 +229,7 @@ fn periods(doc: &ZapsDoc) -> Periods<'_> {
     Periods {
         period: Period::Month,
         as_of: &doc.citation.cut.as_of,
-        coverage: &[],
+        coverage: None,
         is_after_end: false,
         skipped: &[],
         left_out: &[],
@@ -480,7 +480,7 @@ impl Amounts {
             .collect();
         let row = |item: &&Zaps| {
             let state = match periods.state_of_month(&item.month) {
-                State::Running => State::Running.words(),
+                state if state.is_running() => state.words(),
                 _ => "",
             };
             let of = item.target_type.filter(|_| has_types);

@@ -147,8 +147,9 @@ pub(super) fn no_other(o: &SeenOnNoOther) -> Html {
     let split = no_other_split(o);
     let share = titled(fmt::share(o.share), split);
     match o.low_coverage {
-        Some(true) => joined(&[share, low_coverage()]),
-        _ => share,
+        Some(false) => share,
+        // null: a month that no relay was asked for
+        Some(true) | None => joined(&[share, low_coverage()]),
     }
 }
 

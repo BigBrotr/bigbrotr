@@ -273,7 +273,7 @@ fn periods(doc: &RelayCensusDoc) -> Periods<'_> {
     Periods {
         period: Period::Day,
         as_of: &doc.citation.cut.as_of,
-        coverage: &[],
+        coverage: None,
         is_after_end: false,
         skipped: &[],
         left_out: &[],

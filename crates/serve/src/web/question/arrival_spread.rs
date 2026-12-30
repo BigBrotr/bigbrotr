@@ -197,7 +197,7 @@ fn periods(read: &Read) -> Periods<'_> {
     Periods {
         period: Period::Month,
         as_of: &read.counted_to,
-        coverage: &[],
+        coverage: None,
         is_after_end: false,
         skipped: &[],
         left_out: &[],

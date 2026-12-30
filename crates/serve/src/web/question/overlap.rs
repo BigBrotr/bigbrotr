@@ -218,7 +218,7 @@ fn periods(doc: &OverlapDoc) -> Periods<'_> {
     Periods {
         period: Period::Month,
         as_of: &doc.citation.cut.as_of,
-        coverage: &[],
+        coverage: None,
         is_after_end: true,
         skipped: &[],
         left_out: &[],

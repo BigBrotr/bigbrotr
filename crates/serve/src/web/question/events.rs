@@ -222,7 +222,10 @@ impl Asks for Events {
         }
         if let Some(of) = month {
             let total = of.total.as_ref().ok();
-            let line = total.and_then(|doc| Denominator::of(&doc.coverage, &of.month));
+            let line = total.and_then(|doc| {
+                let has_number = doc.items.iter().flatten().next().is_some();
+                Denominator::of(&doc.coverage, &of.month, has_number)
+            });
             question.under = line.map(|line| line.line(context)).into_iter().collect();
             question.parts = self.parts(context, of).into_iter().collect();
         }
@@ -307,7 +310,7 @@ impl Events {
         Periods {
             period: self.period(),
             as_of: &doc.citation.cut.as_of,
-            coverage: &doc.coverage,
+            coverage: Some(&doc.coverage),
             is_after_end: false,
             skipped: &doc.skipped_kinds,
             left_out: &[],
