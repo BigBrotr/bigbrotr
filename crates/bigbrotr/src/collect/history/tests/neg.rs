@@ -1180,6 +1180,8 @@ async fn short_sets_leave_the_months_to_pages() {
             .any(|(status, from, to)| status == "ok" && *from <= NOV_1 && *to >= DEC_1)
     })
     .await;
+    // The class goes into its row with the tick.
+    role.tick_rows(&db).await;
     role.stop().await;
     let of_set = covers(&db, relay, "neg").await;
     let failed: Vec<_> = of_set
@@ -1197,7 +1199,8 @@ async fn short_sets_leave_the_months_to_pages() {
         .fetch_one()
         .await
         .unwrap();
-    assert_eq!(of_a_month, 3, "{of_set:?}");
+    // One that ran when the third was judged ends too.
+    assert!((3..=4).contains(&of_a_month), "{of_set:?}");
     assert!(failed.iter().all(|(_, from, to)| from == to), "{of_set:?}");
     assert_eq!(own::seen(&db, relay, "req").await, hex_ids(&events));
     let (class, _) = probe_row(&db, relay).await.unwrap();

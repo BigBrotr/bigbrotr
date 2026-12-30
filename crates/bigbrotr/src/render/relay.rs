@@ -844,6 +844,11 @@ fn live(style: &Style, shown: &RelayShown) -> Vec<Vec<String>> {
     let session = match (l.session, l.since_ms) {
         (Some(id), Some(t)) => format!("session {} open since {} UTC", count(style, id), second(t)),
         (Some(id), None) => format!("session {} open", count(style, id)),
+        _ if l.socket == "connected"
+            && (shown.now.as_ref()).is_some_and(|now| now.broad_filters_refused.is_none()) =>
+        {
+            "no live session: broad filters not probed yet".to_owned()
+        }
         _ => "no live session".to_owned(),
     };
     let mut socket = format!("socket {}", inert_line(&l.socket));

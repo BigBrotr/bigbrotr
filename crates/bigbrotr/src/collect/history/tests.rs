@@ -1840,7 +1840,8 @@ async fn a_kill_in_a_piece() {
     let class = ReplayClass::Nip77(Nip77::default());
     let a = own.add(&db, &events, class, None).await;
     let wiring = Wiring {
-        hold_from: vec![(a, Trigger::Bodies(2))],
+        // The first question is that of 2023-12, where the relay has nothing.
+        hold_from: vec![(a, Trigger::Bodies(3))],
         ..Wiring::default()
     };
     let mut first = Role::start_with(&db, &own.relays, NOV_1, wiring).await;

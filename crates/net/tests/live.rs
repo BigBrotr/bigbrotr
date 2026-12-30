@@ -30,6 +30,7 @@ mod live {
     };
     use bigbrotr_net::actor::status::{NoLive, ReqFilter, Socket};
     use bigbrotr_net::actor::{FirstAnswer, Ladder, Report, SessionOpen, Stop, Stored};
+    use bigbrotr_net::addr::Clock;
     use bigbrotr_replay::{Filter, Hostile, fixtures};
     use futures_util::{SinkExt, StreamExt};
     use tokio::net::{TcpListener, TcpStream};
@@ -754,6 +755,93 @@ mod live {
             );
             run.stop(Stop::Clean).await;
         }
+    }
+
+    /// The live sessions that opened within an hour of the clock of the actor.
+    async fn opened(run: &mut Run) -> Vec<SessionOpen> {
+        let hour = Instant::now() + Duration::from_secs(3_600);
+        let reports = drain(run, hour).await;
+        let open = |r| match r {
+            Report::SessionOpen(o) if o.method == Method::Live => Some(o),
+            _ => None,
+        };
+        reports.into_iter().filter_map(open).collect()
+    }
+
+    fn unproven() -> Stored {
+        Stored {
+            unproven: true,
+            ..Stored::default()
+        }
+    }
+
+    /// Property: the live session of a relay whose broad filters nobody measured claims no time before a probe says that
+    /// it answers them: it starts at that instant, on the subscription that runs; a probe with no id to ask on a relay
+    /// that gives nothing says nothing, and one that finds the refusal leaves no live session at all. A relay that an
+    /// earlier probe proved starts at its `EOSE`. Source of truth: the replay relays, one that serves its events and one
+    /// that answers each broad filter with an empty `EOSE` (`Hostile::EmptyAnswer`); docs/spec/collect.md#live-proof.
+    #[tokio::test(start_paused = true)]
+    async fn no_claim_before_the_proof() {
+        let events = fixtures::synthetic(3);
+        let net = replay(config(events.clone(), 1, vec![Hostile::EmptyAnswer])).await;
+        let (serves, refuses) = (Some(net.addr(0)), Some(net.addr(1)));
+
+        let mut run = spawn_stored(serves, Stored::default(), None, None);
+        let first = next_live(&mut run).await;
+        assert!(
+            first.filter.contains(r#""start":"eose""#),
+            "{}",
+            first.filter
+        );
+        run.stop(Stop::Clean).await;
+
+        let mut run = spawn_stored(serves, unproven(), None, None);
+        assert!(opened(&mut run).await.is_empty());
+        let s = run.actor.status();
+        assert_eq!((s.socket, s.live_since_ms), (Socket::Connected, None));
+        let before = run.clock.unix_ms();
+        run.actor.probe(Vec::new()).await.unwrap();
+        let open = next_live(&mut run).await;
+        assert!(open.started_ms >= before, "{open:?}");
+        assert!(
+            open.filter.contains(r#""start":"proof""#),
+            "{}",
+            open.filter
+        );
+        assert_eq!(net.live_subscriptions(0), 1);
+        assert!(run.actor.status().live_since_ms.is_some());
+        run.stop(Stop::Clean).await;
+
+        let mut run = spawn_stored(refuses, unproven(), None, None);
+        let nothing = run.actor.probe(Vec::new()).await.unwrap();
+        assert!(!nothing.probe.broad_filters_refused);
+        assert!(opened(&mut run).await.is_empty());
+        let refused = run.actor.probe(vec![events[0].id]).await.unwrap();
+        assert!(refused.probe.broad_filters_refused);
+        assert!(opened(&mut run).await.is_empty());
+        assert_eq!(run.actor.status().socket, Socket::Probe);
+    }
+
+    /// Property: an event of the live subscription proves it too: its copy carries the id of the session, which starts
+    /// after it and never before. Source of truth: the event that the relay pushes; docs/spec/collect.md#live-proof.
+    #[tokio::test(start_paused = true)]
+    async fn an_event_is_a_proof() {
+        let net = replay(config(Vec::new(), 1, Vec::new())).await;
+        let mut run = spawn_stored(Some(net.addr(0)), unproven(), None, None);
+        assert!(opened(&mut run).await.is_empty());
+        let now = unix_s(run.clock.unix_ms());
+        net.publish(0, fixtures::synthetic_at(1, now).remove(0));
+        let (mut copy, mut open) = (None, None);
+        while copy.is_none() || open.is_none() {
+            match run.next().await {
+                Report::Copy { copy: c, .. } => copy = Some((c.session(), c.method(), c.recv_ms())),
+                Report::SessionOpen(o) => open = Some(o),
+                _ => {}
+            }
+        }
+        let ((session, method, recv_ms), open) = (copy.unwrap(), open.unwrap());
+        assert_eq!((session, method), (open.session, Method::Live));
+        assert!(open.started_ms >= recv_ms, "{open:?} {recv_ms}");
     }
 
     /// Property: where live asks the open filter alone, one `blocked:` to it waits for the next probe too, and the status

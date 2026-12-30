@@ -89,9 +89,14 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
             s.auth_required = Some(probe.auth_required);
             s.page = None;
         });
+        let probed = Probed { probe, steps };
+        if probed.broad_filters() == Some(false) {
+            self.ctx.proven.store(true, Ordering::Relaxed);
+        }
+        // It wakes the live part, which reads `proven` then.
         self.ctx
             .refuses(refused.or(broad.then_some(NoLive::BroadFiltersRefused)));
-        let _ = reply.send(Probed { probe, steps });
+        let _ = reply.send(probed);
     }
 
     /// Each step that went out, in order, and whether the relay answered step 1 with a page of its store (`Stored`),
