@@ -17,6 +17,8 @@ pub struct Asked {
     pub kinds: Vec<Kind>,
     /// The lowest second that one of them asked: an event of another kind can be missing from here on.
     pub since: u64,
+    /// Of its newest walk of joined kinds, when that is not whole: the second down to which it read, and its `joined`.
+    pub rest: Option<(u64, i64)>,
 }
 
 #[derive(clickhouse::Row, Serialize)]
@@ -30,6 +32,10 @@ struct ListRow {
     name: String,
     kinds: Vec<u16>,
 }
+
+/// A list that sessions of a relay named, with the lowest second that one of them asked; and of the newest walk of joined
+/// kinds of the relay whether it is not whole, the second down to which it read and its `joined`.
+type AskedRow = (u32, String, u64, bool, u64, i64);
 
 impl Store {
     /// The kinds with an event in the record, the one with the most rows first.
@@ -58,15 +64,18 @@ impl Store {
         let lists: HashMap<String, Vec<u16>> =
             lists.into_iter().map(|l| (l.name, l.kinds)).collect();
         // The names alone: the kinds beside each relay and list are 3 KB each.
-        let rows: Vec<(u32, String, u64)> = self
+        let rows: Vec<AskedRow> = self
             .clickhouse()
             .query(
-                "SELECT relay, listed, since FROM \
-                   (SELECT relay, JSONExtractString(filter, 'listed') AS listed, \
-                      min(if(method = 'live', toUInt64(toUnixTimestamp(started)), JSONExtractUInt(filter, 'since'))) AS since, \
+                "SELECT relay, listed, since, newest.2, newest.3, newest.4 FROM \
+                   (WITH JSONExtractInt(filter, 'joined') AS joined, toBool(status NOT IN ('ok', 'saturated')) AS is_cut \
+                    SELECT relay, JSONExtractString(filter, 'listed') AS listed, \
+                      min(if(method = 'live' OR NOT JSONHas(filter, 'since'), toUInt64(toUnixTimestamp(started)), \
+                        JSONExtractUInt(filter, 'since'))) AS since, \
                       max(toUnixTimestamp64Milli(ended)) AS last, \
-                      max(max(if(status IN ('ok', 'saturated'), JSONExtractInt(filter, 'joined'), 0))) \
-                        OVER (PARTITION BY relay) AS whole \
+                      max(max(if(is_cut, 0, joined))) OVER (PARTITION BY relay) AS whole, \
+                      max(maxIf((id, is_cut, JSONExtractUInt(filter, 'since'), joined), JSONHas(filter, 'joined'))) \
+                        OVER (PARTITION BY relay) AS newest \
                     FROM sessions FINAL WHERE status != 'open' AND JSONHas(filter, 'listed') GROUP BY relay, listed) \
                  WHERE last >= whole ORDER BY relay",
             )
@@ -78,16 +87,18 @@ impl Store {
         let mut named = vec![0_usize; usize::from(u16::MAX) + 1];
         for of_relay in rows.chunk_by(|a, b| a.0 == b.0) {
             named.fill(0);
-            for (_, list, _) in of_relay {
+            for (_, list, ..) in of_relay {
                 for kind in lists.get(list).into_iter().flatten() {
                     named[usize::from(*kind)] += 1;
                 }
             }
             let every = |k: &u16| named[usize::from(*k)] == of_relay.len();
             let kinds = (0..=u16::MAX).filter(every).map(Kind).collect();
-            let since = of_relay.iter().map(|(.., since)| *since).min();
-            if let (Some((relay, ..)), Some(since)) = (of_relay.first(), since) {
-                asked.insert(RelayId(*relay), Asked { kinds, since });
+            let since = of_relay.iter().map(|(_, _, since, ..)| *since).min();
+            if let (Some((relay, .., is_cut, to, joined)), Some(since)) = (of_relay.first(), since)
+            {
+                let rest = is_cut.then_some((*to, *joined));
+                asked.insert(RelayId(*relay), Asked { kinds, since, rest });
             }
         }
         Ok(asked)

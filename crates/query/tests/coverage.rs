@@ -468,12 +468,13 @@ async fn one_row_per_relay() {
     ] {
         session(&db, id, relay, method, status, day).await;
     }
-    // One that asked the present state of people is in no coverage, so its refusal is none of the document.
+    // Those that asked the present state of people or joined kinds are in no coverage: their refusals are none of the document.
     run(
         &db,
         &format!(
             "INSERT INTO sessions (id, relay, access, method, filter, t_from, t_to, started, ended, status) \
-             VALUES (6, 1, 'anon', 'req', '{{\"present\":true}}', 0, 0, {0}, {0}, 'refused_age')",
+             VALUES (6, 1, 'anon', 'req', '{{\"present\":true}}', 0, 0, {0}, {0}, 'refused_age'), \
+               (7, 1, 'anon', 'req', '{{\"since\":0,\"revisit\":true,\"joined\":1}}', 0, 0, {0}, {0}, 'refused_auth')",
             day * DAY
         ),
     )

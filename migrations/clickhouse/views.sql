@@ -659,7 +659,8 @@ WITH
              JSONExtract(note, 'skipped', 'Array(Tuple(Int64, Int64))'))
    FROM (SELECT any(filter) AS note, JSONExtract(note, 'kept', 'Array(Tuple(Int64, Int64))') AS kept
          FROM (SELECT filter FROM bigbrotr.sessions
-               WHERE method IN ('req', 'neg') AND started < cut AND NOT JSONExtractBool(filter, 'present')
+               WHERE method IN ('req', 'neg') AND started < cut AND JSONHas(filter, 'until')
+                 AND NOT JSONExtractBool(filter, 'present')
                ORDER BY started DESC, id DESC LIMIT 1))) AS skipped,
   -- the canonical relays that collect read up to the cut, each with the last time
   (SELECT groupArray((r, last)) FROM (

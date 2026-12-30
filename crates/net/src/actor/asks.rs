@@ -75,6 +75,11 @@ impl HistoryFilter {
         Arc::clone(&self.own)
     }
 
+    /// `Handle::known`.
+    pub(super) fn known(&self) -> Option<KindList> {
+        self.lists.as_ref().map(|l| l.borrow().known.clone())
+    }
+
     /// What the next session asks.
     pub(super) fn now(&self) -> HistoryAsks {
         self.of(*self.now.borrow())

@@ -1202,11 +1202,9 @@ impl Runner {
                 Some(from) => from,
                 None => self.parts.store.cursor(relay).await?,
             };
-            let top = tops.get(&relay).and_then(|top| i64::try_from(*top).ok());
-            let gap_from_ms = match (gap_from_ms, top.map(|s| s.saturating_mul(1_000))) {
-                (Some(gap), Some(top)) => Some(gap.min(top)),
-                (gap, top) => gap.or(top),
-            };
+            let top = tops.get(&relay);
+            let top = top.and_then(|s| i64::try_from(s.saturating_mul(1_000)).ok());
+            let gap_from_ms = gap_from_ms.into_iter().chain(top).min();
             self.parts.board.gap(relay, gap_from_ms);
             if live {
                 stored.gap_from_ms = gap_from_ms;
@@ -2123,7 +2121,7 @@ impl Runner {
                     ..last
                 };
                 let live = self.live_brings(r.id, r.class);
-                let (by_list, joined) = self.beside_the_list(r.id, r.class);
+                let (by_list, joined) = self.beside_the_list(r, inputs);
                 if let Some(window) = revisit::due(r.class, live && !by_list, last, clock) {
                     let what = if live && by_list {
                         Again::Newest
@@ -2132,12 +2130,8 @@ impl Runner {
                     };
                     return Some((r, window, what));
                 }
-                if let Some((since, what)) = joined {
-                    let window = Window {
-                        t_from: since,
-                        t_to: clock,
-                    };
-                    return (!window.is_empty()).then_some((r, window, what));
+                if let Some((window, what)) = joined {
+                    return Some((r, window, what));
                 }
                 // The window of the operator comes before an audit. Where the pass goes on depends on whether the rows of the
                 // last audit are read.
@@ -2220,26 +2214,37 @@ impl Runner {
         lacks
     }
 
-    /// What a relay that is asked by a list of kinds is asked once a day beside it (docs/spec/collect.md#joined-kinds): whether
-    /// the newest events of every kind, as live alone names a list; and from which second the kinds that joined its list. The
-    /// hourly NIP-77 revisits of a relay whose history names no list ask every kind already.
-    fn beside_the_list(&self, relay: RelayId, class: Class) -> (bool, Option<(u64, Again)>) {
+    /// What `relay`, asked by a list of kinds, is asked once a day beside it (docs/spec/collect.md#joined-kinds): whether the
+    /// newest events of every kind, as live alone names a list; and the window of the kinds that joined its list, which goes
+    /// on below what the last such walk read. The hourly NIP-77 revisits of a relay whose history names no list ask every
+    /// kind already.
+    fn beside_the_list(
+        &self,
+        relay: &plan::Relay,
+        inputs: &Inputs,
+    ) -> (bool, Option<(Window, Again)>) {
         let actors = read_actors(&self.parts.actors);
-        let Some(actor) = actors.get(&relay) else {
+        let Some(actor) = actors.get(&relay.id) else {
             return (false, None);
         };
-        let (history, status) = (actor.asks(), actor.status());
-        let live = (status.live_list.as_ref()).filter(|_| class != Class::Nip77);
-        let joined = history.list().or(live).and_then(|list| {
+        let history = actor.asks().list().cloned();
+        let (live, known) = match relay.class {
+            Class::Nip77 => (None, None),
+            // A relay that no list reads now lacks the kinds that joined since one read it.
+            _ => (actor.status().live_list, actor.known()),
+        };
+        let by_list = history.is_none() && live.is_some();
+        let joined = history.or(live).or(known).and_then(|list| {
             let (at, lists) = self.asked_kinds.as_ref()?;
-            let asked = lists.get(&relay)?;
-            let kinds = HistoryAsks::joined(list, &asked.kinds)?;
-            Some((
-                asked.since,
-                Again::Joined(kinds, unix_ms(*at) - ROW_LATE_MS),
-            ))
+            let asked = lists.get(&relay.id)?;
+            let kinds = HistoryAsks::joined(&list, &asked.kinds)?;
+            let t_from = asked.since.max(inputs.since);
+            let rest = asked.rest.filter(|(to, _)| t_from < *to);
+            let (t_to, at) = rest.unwrap_or((inputs.clock, unix_ms(*at) - ROW_LATE_MS));
+            let window = Window { t_from, t_to };
+            (!window.is_empty()).then_some((window, Again::Joined(kinds, at)))
         });
-        (history.list().is_none() && live.is_some(), joined)
+        (by_list, joined)
     }
 
     /// The audits that have a place of the history pool, or wait for their local set with one.
@@ -2626,7 +2631,7 @@ impl Runner {
             // installation cut is due at once.
             let is_last = !matches!(retry, Some(Retry::Auth(_))) && !unanswered;
             match revisit.what {
-                // Its row says how far it came; one that is not whole is due after the next read of the lists.
+                // Its row says how far down it came: the next one goes on from there after the next read of the lists.
                 Again::Joined(..) => {}
                 Again::Audit if is_last => self.audited(run.relay, &revisit, status, e.window),
                 Again::Recent | Again::Newest if is_last => {

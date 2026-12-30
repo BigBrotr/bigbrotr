@@ -539,6 +539,25 @@ async fn requests_for_stored_events_go_first() {
     }
 }
 
+// Property: the stage keeps the ids of a walk for its next spot check alone, so it keeps none of a walk of joined kinds, which
+// has no spot check: such a walk can bring the events of its kinds of years. Source of truth: the copies sent here.
+#[tokio::test]
+async fn a_walk_with_no_check_keeps_no_ids() {
+    for (note, kept) in [("", 3), (r#","joined":5"#, 0)] {
+        let (mut s, _chain, hub, _toward) = hub_stage(&Arc::default());
+        let (a, session, now) = (RelayId(1), SessionId(1), now_ms());
+        hub.run(session);
+        let filter = format!(r#"{{"since":0,"kept":[[0,65535]],"revisit":true{note}}}"#);
+        assert!(s.take(open(1, a, Method::Req, &filter, now)).await.is_ok());
+        for e in &synthetic(3) {
+            assert!(s.take(copy(e, a, 1, Method::Req, now)).await.is_ok());
+        }
+        let open = &s.sessions[&session];
+        assert_eq!(open.found, 3);
+        assert_eq!(open.walked.as_ref().map_or(0, Vec::len), kept, "{note}");
+    }
+}
+
 // Property: a NIP-77 session that ends before its first request, as at each failed dial, leaves nothing in the hub: it gets
 // no final row that takes what the session proves. Source of truth: the fields of the hub.
 #[tokio::test]
