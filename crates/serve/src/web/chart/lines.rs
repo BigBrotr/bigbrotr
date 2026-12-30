@@ -204,7 +204,8 @@ fn trace(
         drawing.marks.push(Mark::Hatches("hatchbox lowband", bands));
     }
     let mut paths = Vec::new();
-    for (i, points) in points(lines).iter().enumerate() {
+    // the first one is over the others
+    for (i, points) in points(lines).iter().enumerate().rev() {
         let class = colour(i);
         let runs = points.chunk_by(|a, b| a.k + 1 == b.k);
         let (alone, joined): (Vec<&[Point]>, Vec<&[Point]>) = runs.partition(|run| run.len() == 1);

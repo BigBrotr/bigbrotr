@@ -479,7 +479,8 @@ async fn analytics_pages_from_documents() {
     let unknown = "/stats/no-holder-left?kinds=6";
     let unknown = has_the_form(&db, addr, "no_holder_left", unknown).await;
     let seen = rows(&unknown, "nums-over-time");
-    assert_eq!(seen[10][1], "not audited", "{:?}", seen[10]);
+    // eleven months with one reason are one row
+    assert_eq!(seen[0], ["2026-01 to 2026-11", "not audited"]);
     let kinds = rows(&unknown, "kinds");
     let six = kinds
         .iter()

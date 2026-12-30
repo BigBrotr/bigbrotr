@@ -1994,13 +1994,10 @@ fn odd_values_are_named() {
     let drawn = marks(&found, "chart-w", 720.0);
     assert!(drawn.iter().all(|m| m.class != "hatchbox"));
     assert!(words(of_form(&found, "chart-w")).contains("no value"));
+    // the three days with no number have one reason, so they are one row
     let rows = table(&found);
-    assert!(
-        rows[1..4]
-            .iter()
-            .all(|row| row.len() == 2 && row[1].contains("no value")),
-        "{rows:?}"
-    );
+    assert_eq!(rows.len(), 3);
+    assert!(rows[1][0].contains(" to ") && rows[1][1] == "no value");
 }
 
 // Property: the numbers of all charts of a page stand in one fold; with `tables=open` it is open, and with no such
@@ -2744,10 +2741,8 @@ fn timeline_of_odd_delays() {
     assert_eq!(table(&found).len(), 10);
 
     let found = draw(&[arrival("wss://a.example", Method::Req, 0)]);
-    assert!(found.iter().any(|t| t.text == "No live sighting to draw."));
+    assert!(found.iter().any(|t| t.text == "Nothing to draw."));
     assert!(found.iter().all(|t| t.name != "circle"));
-    assert_eq!(table(&found).len(), 1);
-    assert!(draw(&[]).iter().any(|t| t.text == "Nothing to draw."));
 }
 
 fn day(day: &str, counts: [u32; 5], medians: Option<(u64, u64)>) -> Day<'_> {
@@ -3828,6 +3823,38 @@ fn spread_has_two_marks() {
     );
 }
 
+// Property: in the table of a chart the words that every cell of a column has stand once, above the table with the name of
+// the column, and its cells have a dash; where another column of that name has a number, each cell keeps its words. Source of
+// truth: docs/spec/web.md#said-once.
+#[test]
+fn words_of_every_row_stand_once() {
+    let two = [
+        one("kind 1", whole(&[3.0, 4.0])),
+        one("kind 7", vec![Value::None("not audited"); 2]),
+    ];
+    let table_of = |of: [&str; 2]| {
+        let heads = ["change".to_owned()];
+        let kinds = [["read from other relays"; 2], of];
+        let cells = kinds.map(|kind| kind.map(|cell| vec![cell.to_owned()]).to_vec());
+        let html = chart::numbers_beside(&frame("n"), &months(), &two, (&heads, &cells));
+        tags(html.as_str())
+    };
+    let found = table_of(["", "read from other relays"]);
+    assert!(words(&found).contains("change: read from other relays"));
+    assert!(words(&found).contains("kind 7: not audited"));
+    let [first, second] = &table(&found)[..] else {
+        panic!("two rows");
+    };
+    assert_eq!(first[1..], ["3", "–", "–", ""]);
+    assert_eq!(second[1..], ["4", "–", "–", "–"]);
+    // the change of the kind 7 is known
+    let found = table_of(["", "+2 %"]);
+    assert_eq!(
+        table(&found)[1][1..],
+        ["4", "read from other relays", "–", "+2 %"]
+    );
+}
+
 // Property: a small chart has a column for each period while a period is 4 px wide in its smallest box, of 200 px; with one
 // period more it is a line through every whole value, under it one band for the months of low coverage side by side, the
 // other period as a line in the colour of its marks, and the value of the running month a ring. Source of truth: 200 / 4,
@@ -3871,6 +3898,9 @@ fn small_charts_of_many_periods_are_lines() {
         let (own, then) = (of("line c-ink"), of("line cp-2"));
         assert_eq!((own.len(), then.len()), (1, 1));
         assert_eq!((own[0].at.len(), then[0].at.len()), (50, 51));
+        // where both have one value the own line is seen
+        let place = |of: &str| marks.iter().position(|m| m.class == of);
+        assert!(place("line c-ink") > place("line cp-2"));
         // the own line rises to 50 of 51, the other one falls from 51
         assert!(own[0].at[0].1 > own[0].at[49].1 && then[0].at[0].1 < then[0].at[50].1);
         let low = of("hatchbox lowband");

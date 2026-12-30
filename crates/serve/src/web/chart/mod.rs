@@ -30,6 +30,7 @@ use axum::http::request::Parts;
 
 use super::fmt;
 use super::html::Html;
+use super::once::Once;
 use super::state;
 use crate::http::{Problem, params};
 use axis::index;
@@ -245,6 +246,8 @@ fn shown(values: &[Value], n: usize) -> Vec<Value> {
 struct Numbers<'a> {
     id: &'a str,
     what: &'a str,
+    /// The words that every cell of a column has (docs/spec/web.md#said-once).
+    once: Option<Html>,
     head: Vec<Head>,
     rows: Vec<Vec<Cell>>,
 }
@@ -270,10 +273,67 @@ enum Cell {
     Gap(usize, &'static str),
 }
 
-fn table(frame: &Frame<'_>, head: Vec<Head>, rows: Vec<Vec<Cell>>) -> Html {
+impl Cell {
+    fn columns(&self) -> usize {
+        match self {
+            Cell::Gap(columns, _) => *columns,
+            _ => 1,
+        }
+    }
+
+    /// The words in the place of a number.
+    fn words(&self) -> Option<Html> {
+        match self {
+            Cell::Number(words) => Some(Html::text(words)),
+            Cell::Missing(words) => Some(Html::text(words)),
+            Cell::Quantity(words) => Some(words.clone()),
+            _ => None,
+        }
+    }
+}
+
+fn table(frame: &Frame<'_>, head: Vec<Head>, mut rows: Vec<Vec<Cell>>) -> Html {
+    // a row under a name that stands once for several begins after it
+    let first = |row: &[Cell]| {
+        head.len()
+            .saturating_sub(row.iter().map(Cell::columns).sum())
+    };
+    let name = |at: usize| match head.get(at) {
+        Some(Head::Number(name)) => Some(name.as_str()),
+        _ => None,
+    };
+    // the columns of several series can have one name, and the line above the table speaks of all of them
+    let mut named: Vec<(&str, Vec<Html>)> = Vec::new();
+    for row in &rows {
+        for (at, cell) in (first(row)..).zip(row) {
+            let Some((name, words)) = name(at).zip(cell.words()) else {
+                continue;
+            };
+            match named.iter_mut().find(|(of, _)| *of == name) {
+                Some((_, cells)) => cells.push(words),
+                None => named.push((name, vec![words])),
+            }
+        }
+    }
+    let columns = named.iter().enumerate();
+    let once = Once::of(columns.map(|(i, (name, cells))| (i, *name, cells)));
+    let is_said = |at: usize| {
+        let of = name(at).and_then(|name| named.iter().position(|(of, _)| *of == name));
+        of.is_some_and(|i| once.holds(i))
+    };
+    for row in &mut rows {
+        for (at, cell) in (first(row)..).zip(row) {
+            let has_words = cell.words().is_some_and(|words| !words.as_str().is_empty());
+            if has_words && is_said(at) {
+                *cell = Cell::Number("–".to_owned());
+            }
+        }
+    }
+    let once = once.line();
     Html::of(&Numbers {
         id: frame.id,
         what: frame.what,
+        once,
         head,
         rows,
     })

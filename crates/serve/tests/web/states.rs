@@ -336,18 +336,27 @@ async fn the_event_page() {
     let mut pages = Pages::of(app(&db).await).await;
     let of = |n: u32| format!("/events/{}", id(n));
     pages
-        .shows(
-            &of(FOUND),
-            &[
-                "never seen live: history found it",
-                "No live sighting to draw.",
-                "The time of a history sighting says when this installation asked, not when the event came.",
-            ],
-        )
+        .shows(&of(FOUND), &["never seen live: history found it"])
         .await;
     pages
         .shows(&of(BROUGHT), &["never seen live: it came with an import"])
         .await;
+    // the times of relays stand on one axis where two of them gave it live
+    let axis = "When each relay had it";
+    for (event, is_drawn) in [
+        (FOUND, false),
+        (BROUGHT, false),
+        (DELETED, false),
+        (WIDE, true),
+    ] {
+        let page = asked(pages.addr, &of(event), OPS).await;
+        assert_eq!(
+            page.text().contains(axis),
+            is_drawn,
+            "{event}: {}",
+            page.text()
+        );
+    }
     pages
         .shows(
             &of(WIDE),
@@ -891,7 +900,7 @@ async fn the_home_page() {
     let checks = core(&db, Level::Skip, Relays::Discovered, Source::default()).await;
     let mut pages = Pages::of(private(&db, checks).await).await;
     pages.lacking = lacking;
-    pages.shows("/", &["The last 30 days"]).await;
+    pages.shows("/", &["The relays that answered in the last 30 days"]).await;
     pages.end();
 }
 

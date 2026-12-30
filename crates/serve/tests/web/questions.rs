@@ -1236,6 +1236,13 @@ async fn a_comparison_is_that_of_the_document() {
                 [] => vec![None],
                 kinds => kinds.iter().map(Some).collect(),
             };
+            // where every change has the same words, they stand once above the table
+            let others = "read from other relays";
+            let known = items.iter().filter(|item| !item["change"].is_null());
+            let is_once = known.clone().count() > 1
+                && known.clone().all(|item| item["coverage_changed"] == true);
+            let table = words(within(&page, "nums-over-time"));
+            assert_eq!(table.contains(&format!(": {others}")), is_once, "{target}");
             let mut compared = 0;
             for item in items {
                 let start = item["start"].as_str().or(item["month"].as_str()).unwrap();
@@ -1257,7 +1264,8 @@ async fn a_comparison_is_that_of_the_document() {
                 let then = &item["compared"];
                 let changed = match &item["change"] {
                     _ if item["change"].is_null() => String::new(),
-                    _ if item["coverage_changed"] == true => "read from other relays".to_owned(),
+                    _ if is_once => "\u{2013}".to_owned(),
+                    _ if item["coverage_changed"] == true => others.to_owned(),
                     change => {
                         let percent = change.as_f64().unwrap() * 100.0;
                         format!("{percent:+.1} %")

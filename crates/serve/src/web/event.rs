@@ -925,9 +925,11 @@ impl<'a> EventPage<'a> {
             what: "When each relay had it first",
             is_narrow: false,
         };
-        // its axis is the time after the date: a time before it has no place there
-        let has_ahead = arrivals.iter().any(|a| a.delay_ms.is_some_and(is_ahead));
-        let timeline = (!arrivals.is_empty() && !has_ahead).then(|| {
+        // with one live sighting there is nothing to compare: its time stands in the answer and in the row of its relay; and
+        // the axis is the time after the date, which has no place for a time before it
+        let live: Vec<i64> = arrivals.iter().filter_map(|a| a.delay_ms).collect();
+        let is_drawn = live.len() > 1 && !live.iter().any(|ms| is_ahead(*ms));
+        let timeline = is_drawn.then(|| {
             let rest = Rest {
                 is_unread: !known.is_all,
                 json: relays_json.as_deref(),
@@ -1531,9 +1533,12 @@ mod tests {
             item.sightings[0].access = access;
             let doc = include_str!("../../../core/tests/golden/event-1.json");
             let doc: EventDoc = serde_json::from_str(doc).unwrap();
+            // the chart begins with the second relay
+            let mut other = item.clone();
+            other.relay = "wss://other.example".to_owned();
             let known = Beside {
                 reads: true,
-                seen: std::slice::from_ref(&item),
+                seen: &[item.clone(), other],
                 is_all: true,
                 declared: &Declared::default(),
                 person: &Person::of(&doc.event.pubkey, None).unwrap(),
@@ -1549,7 +1554,7 @@ mod tests {
             let table = format!(r#"<td data-k="method"><span class="d">{says}</span>"#);
             assert!(page.as_str().contains(&table), "{table}: {page}");
             let numbers = page.as_str().matches(&format!(">{says}<")).count();
-            assert_eq!(numbers, 2, "the table and the numbers of the chart: {page}");
+            assert_eq!(numbers, 4, "the table and the numbers of the chart: {page}");
             let named = Named {
                 relay: item.relay.clone(),
                 item: Some(item.clone()),

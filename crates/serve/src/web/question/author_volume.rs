@@ -336,7 +336,7 @@ impl Volume {
         let answer = Answer {
             value: fmt::share(n.top100_share),
             words: fmt::said(&format!(
-                "of the {} of {month} are from the 100 most active keys{}",
+                "of the {} of {month}{} are from the 100 most active keys",
                 self.kinds.things(2),
                 Self::periods(total).state_of_month(&of.month).words()
             )),
