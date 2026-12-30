@@ -1,7 +1,7 @@
 use std::collections::BTreeSet;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, SystemTime};
+use std::time::Duration;
 
 use axum::extract::{Path, RawQuery};
 use axum::http::StatusCode;
@@ -17,9 +17,8 @@ use bigbrotr_serve::http::{
 };
 use bigbrotr_store::chain::Wall;
 use bigbrotr_store::coordination::Coordination;
-use bigbrotr_store::ops::{Hooks, repair};
-use bigbrotr_store::pg::rows::marked_day::{self, Locator};
-use bigbrotr_store::testkit::{TempDb, without_cost};
+use bigbrotr_store::locator::Locator;
+use bigbrotr_store::testkit::{self, TempDb, without_cost};
 use serde_json::{Value, json};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
@@ -50,19 +49,17 @@ async fn events(db: &TempDb) {
         rows.join(", ")
     );
     db.clickhouse().query(&sql).execute().await.unwrap();
-    for l in [
-        Locator::IdIndex,
-        Locator::Tags,
-        Locator::ByTime,
-        Locator::ByAuthor,
-    ] {
-        marked_day::mark(db.postgres(), l, INS, SystemTime::now())
-            .await
-            .unwrap();
-    }
-    repair::rebuild_marked_with(db.store(), None, Hooks::default())
-        .await
-        .unwrap();
+    testkit::locate(
+        db.store(),
+        &[
+            Locator::IdIndex,
+            Locator::Tags,
+            Locator::ByTime,
+            Locator::ByAuthor,
+        ],
+        "1",
+    )
+    .await;
 }
 
 /// A list of the query core as `/v1/events` gives it: the ids, the next cursor, the time of the data.
@@ -361,10 +358,8 @@ async fn problem_types() {
     db.postgres().batch_execute(removed).await.unwrap();
     let old = "/v1/probe/events?sort=arrived_ms&arrived_since=2020-01-01";
     answers.push(get(addr, old).await);
-    // a miss is no 404 while the index of a day is rebuilt
-    marked_day::mark(db.postgres(), Locator::IdIndex, INS, SystemTime::now())
-        .await
-        .unwrap();
+    // a miss is no 404 while the index waits for its whole rebuild
+    testkit::is_whole(db.postgres(), Locator::IdIndex, false).await;
     answers.push(get(addr, &format!("/v1/probe/events/{MISSING}")).await);
     // no search runs before the end of the build of the text index
     let building = "INSERT INTO role_status (role, at, state, since, fields) VALUES ('maintain', now(), 'running', \

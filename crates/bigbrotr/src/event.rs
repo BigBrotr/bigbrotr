@@ -246,7 +246,8 @@ fn refused(e: &ReadError, input: Option<&Input>) -> Failure {
                 Vec::new(),
             )
         }
-        ReadError::IndexIncomplete(_) => {
+        // An event that is being stored has the answer of every read: no scan finds it sooner.
+        ReadError::IndexIncomplete(lacks) if lacks.progress.is_some() => {
             let scan = match input {
                 Some(Input::Event(id) | Input::Hex(id)) => {
                     format!("bigbrotr event {} --scan --since 30d", hex(id))

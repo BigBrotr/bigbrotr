@@ -5,7 +5,7 @@
 use std::collections::BTreeMap;
 
 use bigbrotr_core::doc::{
-    ArrivalSpread, ArrivalSpreadDoc, ArrivalSpreadItem, KBand, MissingWord, Period, SpreadBucket,
+    ArrivalSpread, ArrivalSpreadDoc, KBand, MissingWord, Period, SpreadBucket,
 };
 use bigbrotr_core::time::Date;
 use bigbrotr_query::ReadError;
@@ -14,7 +14,7 @@ use bigbrotr_query::stats::{self, ArrivalSpreadAsk, Sort, insert_day};
 use super::author_volume::rest;
 use super::delay::from_to;
 use super::kinds::Kinds;
-use super::one_month::{ByMonth, not_recorded};
+use super::one_month::{ByMonth, with_not_recorded};
 use super::over_time::csv_of;
 use super::own::Own;
 use super::periods::Periods;
@@ -187,11 +187,7 @@ impl Asks for Spread {
 }
 
 fn counted(doc: &ArrivalSpreadDoc) -> impl Iterator<Item = &ArrivalSpread> {
-    let items = doc.items.iter().flat_map(|items| items.iter());
-    items.filter_map(|item| match item {
-        ArrivalSpreadItem::Counted(item) => Some(item),
-        ArrivalSpreadItem::NotRecorded(_) => None,
-    })
+    doc.items.iter().flatten()
 }
 
 fn periods(read: &Read) -> Periods<'_> {
@@ -390,29 +386,16 @@ impl Spread {
         doc: &ArrivalSpreadDoc,
         csv: Option<&str>,
     ) -> Option<Block> {
-        let columns = KBand::ALL.len() + 1;
         let heads: Vec<Head> = [Head::Words("Month")]
             .into_iter()
             .chain(BANDS.map(Head::Number))
             .collect();
         let mut rows: Vec<(String, Vec<Cell>)> = Vec::new();
-        let items = doc.items.iter().flat_map(|items| items.iter());
-        let mut items = items.peekable();
+        let mut items = counted(doc).peekable();
         while let Some(item) = items.next() {
-            let item = match item {
-                ArrivalSpreadItem::Counted(item) => item,
-                ArrivalSpreadItem::NotRecorded(item) => {
-                    rows.push((item.month.clone(), not_recorded(&item.month, columns)));
-                    continue;
-                }
-            };
             let mut of_month = vec![(item.k_band, item.p50_ms)];
-            while let Some(ArrivalSpreadItem::Counted(next)) = items.peek() {
-                if next.month != item.month {
-                    break;
-                }
+            while let Some(next) = items.next_if(|next| next.month == item.month) {
                 of_month.push((next.k_band, next.p50_ms));
-                items.next();
             }
             let name = self
                 .own
@@ -424,6 +407,7 @@ impl Spread {
             let cells = [name].into_iter().chain(cells).collect();
             rows.push((item.month.clone(), cells));
         }
+        let rows = with_not_recorded(rows, &doc.not_recorded, doc.goes_on(), heads.len());
         if rows.is_empty() {
             return None;
         }

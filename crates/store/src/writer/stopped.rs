@@ -8,8 +8,10 @@ use std::time::{Duration, SystemTime};
 
 use tokio_postgres::GenericClient;
 
-use super::{ChainIds, CopyDoor, Form, ImportIds, Lane, doubt};
-use crate::disk_sync::{Ended, Rows};
+use super::doubt::Blocks;
+use super::{ChainIds, CopyDoor, Form, ImportIds, Lane};
+use crate::disk_sync::{Ended, Rows, Since};
+use crate::ops::bulk;
 use crate::pg::Again;
 use crate::pg::lock::{self, Key};
 use crate::pg::rows::open_epoch::{self, BodyWriter};
@@ -28,7 +30,11 @@ const RUNNING_WAIT: Duration = Duration::from_secs(2);
 const AGAIN_FIRST: Duration = Duration::from_secs(10);
 const AGAIN_MOST: Duration = Duration::from_secs(3_600);
 
-/// By import, what was written again of it and waits for a call.
+/// The slices of the blocks of a stopped import (`doubt::Blocks`) that one release writes (start value): a `migrate` and
+/// the stop of `maintain` wait for its end.
+const SLICES: usize = 5;
+
+/// By import, how far the release of its numbers is.
 #[derive(Default)]
 pub(crate) struct Leaving {
     left: tokio::sync::Mutex<HashMap<BodyWriter, Left>>,
@@ -37,10 +43,12 @@ pub(crate) struct Leaving {
 }
 
 struct Left {
-    blocks: Vec<i64>,
-    ended: Ended,
-    /// When it is written again, if the call fails, and the wait up to then.
-    next: SystemTime,
+    blocks: Blocks,
+    /// Before the first write.
+    since: Since,
+    /// Once every slice is written: the end of the writes, and when all goes again if the call fails.
+    ended: Option<(Ended, SystemTime)>,
+    /// The wait up to then.
     wait: Duration,
 }
 
@@ -159,8 +167,8 @@ impl Store {
     /// how many numbers it held, and each writer whose check or release failed with its error: the others are freed all
     /// the same.
     ///
-    /// The bodies of an import go onto the disk before its numbers go (`doubt::blocks`), and nobody waits here for a disk
-    /// that is slow: the numbers of an import can take one more tick, after the call that covers them.
+    /// The bodies of an import go onto the disk before its numbers go (`doubt::Blocks`), and nobody waits here for a disk
+    /// that is slow: the numbers of an import can take more calls of this, for its slices and for the disk.
     pub async fn free_stopped_writers(
         &self,
         now: SystemTime,
@@ -172,7 +180,7 @@ impl Store {
         for writer in writers {
             let numbers = match writer {
                 BodyWriter::Collect(_) => self.free(writer, now, None).await,
-                BodyWriter::Import(_) => self.free_import(writer, now).await,
+                BodyWriter::Import(run) => self.free_import(run, now).await,
             };
             if !matches!(numbers, Ok(0)) {
                 freed.push((writer, numbers));
@@ -181,46 +189,65 @@ impl Store {
         Ok(freed)
     }
 
-    async fn free_import(&self, writer: BodyWriter, now: SystemTime) -> Result<u64, Error> {
+    /// The slices of one release, then the numbers go once a call covers them all. It asks for no go-ahead of the
+    /// governor: every walk by arrival ends below the number of the block until this is done, so it goes on in small
+    /// steps, under the limits of a job, also while bulk work waits.
+    async fn free_import(&self, run: NonZeroU16, now: SystemTime) -> Result<u64, Error> {
+        let writer = BodyWriter::Import(run);
         let mut leaving = self.leaving.left.lock().await;
         let mut wait = AGAIN_FIRST;
-        if let Some(left) = leaving.get(&writer) {
-            match self.disk.rows(left.ended) {
+        if let Some(left) = leaving.get(&writer)
+            && let Some((ended, next)) = left.ended
+        {
+            match self.disk.rows(ended) {
                 Rows::Waiting => return Ok(0),
                 Rows::OnDisk => {
-                    let freed = self.free(writer, now, Some(&left.blocks)).await?;
+                    let freed = self.free(writer, now, Some(&left.blocks.numbers())).await?;
                     leaving.remove(&writer);
                     return Ok(freed);
                 }
-                Rows::Lost if now < left.next => return Ok(0),
+                Rows::Lost if now < next => return Ok(0),
                 Rows::Lost => wait = AGAIN_MOST.min(left.wait * 2),
             }
         }
         if !self.writer_stopped(writer).await? {
             return Ok(0);
         }
-        let since = self.disk.since();
-        let Some(door) = CopyDoor::try_hold(self).await? else {
+        let ch = bulk::limited(self.clickhouse());
+        let Some(door) = CopyDoor::try_hold(self, &ch).await? else {
             if !self.leaving.waits.swap(true, Ordering::Relaxed) {
                 tracing::info!(%writer, "the release of a stopped import waits for a prune");
             }
             return Ok(0);
         };
         self.leaving.waits.store(false, Ordering::Relaxed);
-        let blocks = doubt::blocks(&door, writer).await?;
-        drop(door);
-        let ended = self.disk.ended(since);
-        if self.disk.rows(ended) == Rows::OnDisk {
-            return self.free(writer, now, Some(&blocks)).await;
-        }
-        let left = Left {
-            blocks,
-            ended,
-            next: now + wait,
-            wait,
+        let blocks = Blocks::of(door.pg(), run).await?;
+        let mut left = match leaving.remove(&writer) {
+            // Not those of a run that went on since the last tick and has stopped again.
+            Some(left) if left.ended.is_none() && left.blocks.is_of(&blocks) => left,
+            _ => Left {
+                blocks,
+                since: self.disk.since(),
+                ended: None,
+                wait,
+            },
         };
+        let mut written = Ok(());
+        for _ in 0..SLICES {
+            if written.is_ok() && !left.blocks.is_done() {
+                written = left.blocks.next(&door).await;
+            }
+        }
+        drop(door);
+        if left.blocks.is_done() {
+            let ended = self.disk.ended(left.since);
+            if self.disk.rows(ended) == Rows::OnDisk {
+                return self.free(writer, now, Some(&left.blocks.numbers())).await;
+            }
+            left.ended = Some((ended, now + left.wait));
+        }
         leaving.insert(writer, left);
-        Ok(0)
+        written.map(|()| 0)
     }
 
     /// The transaction of `free_stopped_writers` for `writer`; 0 when it has not stopped, or when it has other numbers than
@@ -252,7 +279,7 @@ impl Store {
                 }
                 if let Some(blocks) = blocks {
                     let open = open_epoch::of_writer(&tx, writer).await?;
-                    if !open.iter().map(|(number, _)| number).eq(blocks) {
+                    if open != blocks {
                         return Ok(0);
                     }
                 }

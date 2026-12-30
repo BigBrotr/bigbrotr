@@ -1,6 +1,5 @@
-//! The repair after an unclean stop of ClickHouse or of the host (docs/spec/data.md#unclean-stop), and
-//! the rebuild of each marked insert day of a locator from `events` (docs/spec/data.md#locators). maintain calls `run`
-//! at each tick and rebuilds what it finds in two of its jobs (docs/spec/code.md#maintain-jobs).
+//! The repair after an unclean stop of ClickHouse or of the host (docs/spec/data.md#unclean-stop). maintain calls `run`
+//! at each tick, and its jobs rebuild the tables that it finds broken (docs/spec/code.md#maintain-jobs).
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::SystemTime;
@@ -8,19 +7,14 @@ use std::time::SystemTime;
 use bigbrotr_core::unix_ms;
 use serde::{Deserialize, Serialize};
 
-use super::bulk::{self, Ids};
-use super::rebuild::{self, Left, OF_PART, Rows, insert_in_parts};
+use super::rebuild::{self, Left};
 use super::restore::lost;
-use super::{Hooks, LOCATORS, REBUILT, open_postgres, view_tables};
-use crate::calendar::day;
-use crate::client::{Client, Query};
-use crate::disk::{DiskFreeMin, OF_A_STEP};
-use crate::disk_sync::EpochSync;
-use crate::governor::{self, Bulk};
+use super::{REBUILT, open_postgres, view_tables};
+use crate::client::Client;
+use crate::disk::OF_A_STEP;
+use crate::locator::Locator;
 use crate::pg::Connection;
 use crate::pg::rows::job;
-use crate::pg::rows::marked_day::{self, Locator, Mark};
-use crate::writer::in_order;
 use crate::{Error, Store, ch_error, count, pg_error};
 
 /// The job whose row holds the checkpoint of the check at a start.
@@ -28,8 +22,6 @@ const JOB: &str = "repair";
 
 /// The host boot id: one value per kernel boot, the same in every container of the host.
 pub const BOOT_ID: &str = "/proc/sys/kernel/random/boot_id";
-
-const DAY_MS: i64 = 86_400_000;
 
 /// Two reads of one boot second differ by less (`Seen::kernel_start`): the uptime is a second old at most, and a clock
 /// moves slowly.
@@ -101,9 +93,6 @@ struct Checkpoint {
     /// replaced behind its start, and sets one that the stop cut aside after the check of the start.
     #[serde(default)]
     at_boot: Option<Blocks>,
-    /// One call covers every table of an epoch, the locators too (`EpochSync::Once`), and `on_disk` is of such a call.
-    #[serde(default)]
-    one_call: bool,
     /// The parts that this repair took out of a table, `<table>/<part>` (`take_out`): ClickHouse gives no reason for them.
     #[serde(default)]
     taken: Vec<String>,
@@ -164,13 +153,6 @@ pub struct Blocks(BTreeMap<String, i64>);
 /// The boot id of this host (`BOOT_ID`).
 pub fn boot_id() -> std::io::Result<String> {
     std::fs::read_to_string(BOOT_ID).map(|s| s.trim().to_owned())
-}
-
-/// The insert days of the last 24 h at `now_ms`, for each locator, in the order of `Writer`'s marks: an epoch of collect
-/// that marks the same days waits for that transaction, never in a cycle with it.
-fn last_day(now_ms: i64) -> Vec<(Locator, i32)> {
-    let days = i32::from(day(now_ms - DAY_MS))..=i32::from(day(now_ms));
-    in_order(days.flat_map(|d| LOCATORS.map(|l| (l, d))))
 }
 
 /// A part that ClickHouse found broken and set aside, of the table `table` in this database.
@@ -390,8 +372,6 @@ pub fn synced(store: &Store) -> impl Future<Output = Result<Blocks, Error>> + Se
 /// What one check did.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Checked {
-    /// The marks written; a day already marked keeps its mark.
-    pub marked: u64,
     /// The parts that ClickHouse set aside and that held nothing acknowledged, `<table>/<part>`, removed.
     pub cut: Vec<String>,
     /// The parts that ClickHouse could not read any more, `<table>/<part>`, taken out of their tables.
@@ -405,8 +385,6 @@ pub struct Checked {
 /// The check of each tick. It keeps `on_disk`, what the last `synced` gave, `None` while none ended.
 ///
 /// When ClickHouse or the host started since the last check (`Seen::has_started_since`), and when no check has run yet:
-/// - the last 24 h of each locator are marked, but only after a new boot (`Seen::has_booted_since`), and only where no
-///   call covers the locators, as no insert into them is synced then;
 /// - `view_tables` is filled again, as a stop can come between a row and what its view writes.
 ///
 /// At each tick, as ClickHouse reads old parts behind its start:
@@ -445,16 +423,6 @@ pub async fn run(
     if is_start || took.iter().any(of_a_view) {
         view_tables::fill(ch, now).await?;
     }
-    let is_whole = match &stored {
-        // The form of now too: with synced inserts since the last tick, no call covered the locators of that time.
-        Some(c) => !now_seen.has_booted_since(&c.seen) || (c.one_call && one_call(store).await?),
-        None => one_call(store).await?,
-    };
-    let marks = if is_whole {
-        Vec::new()
-    } else {
-        last_day(unix_ms(now))
-    };
     let at_boot = stored.as_ref().and_then(|c| c.before_the_cut(&now_seen));
     let at_boot = at_boot.cloned();
     let (taken, looks) = stored
@@ -482,7 +450,6 @@ pub async fn run(
     if !is_start && is_known {
         if let (Some(mut kept), Some(_)) = (stored, &on_disk) {
             kept.on_disk = on_disk;
-            kept.one_call = one_call(store).await?;
             job::set_position(store.postgres(), JOB, &json(&kept), now).await?;
         }
         return Ok(Checked {
@@ -491,9 +458,7 @@ pub async fn run(
             ..Checked::default()
         });
     }
-    let (before, kept, was_one_call) = stored
-        .map(|c| (c.broken, c.on_disk, c.one_call))
-        .unwrap_or_default();
+    let (before, kept) = stored.map(|c| (c.broken, c.on_disk)).unwrap_or_default();
     let new = broken
         .iter()
         .zip(&parts)
@@ -519,10 +484,6 @@ pub async fn run(
     let checkpoint = Checkpoint {
         seen: now_seen,
         broken: parts,
-        one_call: match on_disk {
-            Some(_) => one_call(store).await?,
-            None => was_one_call,
-        },
         on_disk: on_disk.or(kept),
         at_boot,
         taken,
@@ -537,10 +498,6 @@ pub async fn run(
         .transaction()
         .await
         .map_err(pg_error(at))?;
-    let mut marked = 0;
-    for (tbl, ins) in marks {
-        marked += u64::from(marked_day::mark(&tx, tbl, ins, now).await?);
-    }
     job::queue(&tx, &queued, &serde_json::json!({ "cause": "broken part" })).await?;
     let locators: Vec<Locator> = REBUILT
         .into_iter()
@@ -560,16 +517,11 @@ pub async fn run(
     job::set_position(&tx, JOB, &checkpoint, now).await?;
     tx.commit().await.map_err(pg_error(at))?;
     Ok(Checked {
-        marked,
         cut: cut.iter().map(named).collect(),
         took,
         queued,
         runs,
     })
-}
-
-async fn one_call(store: &Store) -> Result<bool, Error> {
-    Ok(EpochSync::read(store.clickhouse()).await? == Some(EpochSync::Once))
 }
 
 /// A struct of strings and numbers always serializes.
@@ -583,93 +535,6 @@ async fn checkpoint(store: &Store) -> Result<Option<Checkpoint>, Error> {
     Ok(job::position(store.postgres(), JOB)
         .await?
         .and_then(|v| serde_json::from_value(v).ok()))
-}
-
-/// A point of the rebuild of one marked day where a test acts (`Hooks`).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum DayStep {
-    /// The rebuild has the mark, and has read nothing yet.
-    Taken,
-    /// The rows of the day are in the locator; every reader still sees the mark.
-    Inserted,
-}
-
-/// Rebuilds each marked insert day of each locator from `events`, then deletes its mark (docs/spec/data.md#locators).
-/// Returns the marks it removed, in the order of `marked_day::list`. A day that fails keeps its mark, the next ones
-/// have their turn, and the first error is the answer. The marks of a locator that needs a whole rebuild stay: that
-/// rebuild closes them at its start, and until then they are the sign that the table lacks rows (`rebuild::whole`).
-///
-/// With a `disk_free_min` it runs on the go-ahead of the governor (docs/spec/flow.md#give-up-order, step 3): it asks
-/// before each day and ends at the first one that gets none, whose mark stays. `hooks` act at the first mark's
-/// `DayStep`s; a `Kill` returns there as a kill of the role would: the mark stays.
-pub async fn rebuild_marked_with(
-    store: &Store,
-    disk_free_min: Option<DiskFreeMin>,
-    mut hooks: Hooks<'_, DayStep>,
-) -> Result<Vec<Mark>, Error> {
-    open_postgres(store).await?;
-    let marks = marked_day::list(store.postgres()).await?;
-    if marks.is_empty() {
-        return Ok(Vec::new());
-    }
-    let mut connection = Connection::new(store.pg_config.clone(), None);
-    let ids = Ids::of(store.clickhouse()).await?;
-    let (mut done, mut failed) = (Vec::new(), None);
-    for mark in marks {
-        // Read before each day: the tick of maintain can queue the rebuild of a locator while this run goes on.
-        let waiting = rebuild::whole(connection.client().await?).await?;
-        if waiting.contains(&mark.tbl) {
-            continue;
-        }
-        if let Some(min) = disk_free_min
-            && governor::go_ahead_beside_live(store, min).await != Bulk::MayStart
-        {
-            break;
-        }
-        match rebuild_day(store, &ids, &mut connection, &mark, &mut hooks).await {
-            Ok(true) => done.push(mark),
-            Ok(false) => break,
-            Err(e) => {
-                tracing::warn!(locator = mark.tbl.as_str(), ins = mark.ins, error = %e, "a marked day is not rebuilt");
-                failed = failed.or(Some(e));
-            }
-        }
-    }
-    failed.map_or(Ok(done), Err)
-}
-
-/// The day `mark.ins` of `mark.tbl`. The chain marks a skipped day in its epoch transaction, after the `events` step. So
-/// the rebuild first takes the mark (`marked_day::take`), then reads: the bodies of each skip before that are in
-/// `events`, and a skip after it leaves a mark of its own, which the next run takes. No transaction is open while the
-/// rebuild writes or waits for the disk, so no epoch of live waits for it.
-/// Each insert goes in parts where one does not fit (`insert_in_parts`).
-/// Returns false where a `Kill` of `hooks` stopped it.
-async fn rebuild_day(
-    store: &Store,
-    ids: &Ids,
-    connection: &mut Connection,
-    mark: &Mark,
-    hooks: &mut Hooks<'_, DayStep>,
-) -> Result<bool, Error> {
-    let (tbl, ins) = (mark.tbl, mark.ins);
-    let since = store.disk().since();
-    let ch = bulk::limited(store.clickhouse());
-    let pg = connection.client().await?;
-    let rows = Rows::of(pg, tbl).await?;
-    marked_day::take(pg, tbl, ins).await?;
-    if hooks.halted(|s| *s == DayStep::Taken).await {
-        return Ok(false);
-    }
-    let at = format!("rebuild the insert day {ins} of {}", tbl.as_str());
-    let of_day = rows.insert(&format!("ins = ? AND {OF_PART}"));
-    let bind = |query: Query| query.bind(ins);
-    insert_in_parts(&ch, ids, "repair", &of_day, bind, &at).await?;
-    store.disk().sync(since).await?;
-    if hooks.halted(|s| *s == DayStep::Inserted).await {
-        return Ok(false);
-    }
-    marked_day::close(connection.client().await?, tbl, ins).await?;
-    Ok(true)
 }
 
 #[cfg(test)]

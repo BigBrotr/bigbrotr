@@ -13,7 +13,7 @@ use super::{Change, Completed, Epoch, Found, Move, SightingRow, Writer, Written}
 use crate::dedupe::fallback::Stored;
 use crate::disk_sync::{Ended, Rows};
 use crate::pg::rows::epoch_journal::Journal;
-use crate::pg::rows::{live_journal, marked_day, open_epoch, repeats};
+use crate::pg::rows::{live_journal, open_epoch, repeats};
 use crate::{Error, Store, count, pg_error};
 
 /// The bytes that live keeps in `live_journal` before it waits for a call, as history does (start value): over ten
@@ -222,9 +222,6 @@ impl Writer {
         let pg = connection.client().await?;
         let tx = pg.transaction().await.map_err(pg_error(at))?;
         open_epoch::acknowledged(&tx, number).await?;
-        for (table, ins) in w.marks(&epoch) {
-            marked_day::mark(&tx, table, i32::from(ins), epoch.sealed_at()).await?;
-        }
         for (table, part, rows) in w.repeated(&epoch) {
             repeats::add(&tx, table, part, rows).await?;
         }

@@ -521,12 +521,6 @@ pub(crate) fn restore(doc: &RestoreDoc, style: &Style) -> String {
         vec!["\"index incomplete\", never \"not found\"".to_owned()],
         vec!["to build one now: bigbrotr rebuild <index>".to_owned()],
     ];
-    if doc.days_marked > 0 {
-        index.push(vec![format!(
-            "{} marked for them",
-            counted(style, doc.days_marked, "insert day", "insert days")
-        )]);
-    }
     if !doc.statistics_queued.is_empty() {
         index.push(vec![format!(
             "statistics after them: {}",

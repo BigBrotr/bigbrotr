@@ -3,17 +3,14 @@
 //! docs/spec/statistics.md#selective-absence). The measurement cannot show why: the document lists the other
 //! explanations of its section beside the numbers.
 
-use std::ops::Deref;
-
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use super::{
-    AnalyticsError, Items, MonthRow, NotRecorded, PageItem, SelectiveAbsenceMeaning, same_share,
-    share, sum,
-};
+use super::{SelectiveAbsenceMeaning, share};
 use crate::doc::page::costed;
-use crate::doc::{AnswerRange, Citation, Complete, KeptMonth, Missing, MissingWord, StatsPage};
+use crate::doc::{
+    AnswerRange, Citation, Complete, KeptMonth, Missing, MissingWord, RuleError, StatsPage,
+};
 
 format_word!(SelectiveAbsenceFormat, "bigbrotr.stats.selective_absence/1");
 costed!(SelectiveAbsenceDoc: page.cost);
@@ -30,10 +27,14 @@ pub struct SelectiveAbsenceDoc {
     /// days whose missing share is at least `params.author_share` while the share of their item is below
     /// `params.relay_share`: of each item the 1,000 with the most missing events at most, and `authors_standing_out` of the
     /// item says how many there are. In the order of the items, the most missing events first. Null as `items`.
-    pub authors: Option<Items<AuthorCell>>,
+    pub authors: Option<Vec<AuthorCell>>,
     pub explanations: Explanations,
+    // docs/spec/statistics.md#rules, rule 7.
+    /// The months of the filter that are not recorded: provenance was off on an insert day that wrote an event of the
+    /// month, so no number of it is in the answer; `[]` when none.
+    pub not_recorded: Vec<String>,
     /// The oldest month first, then by relay and kind. Null with its word in `missing` when none is known.
-    pub items: Option<Items<SelectiveAbsenceItem>>,
+    pub items: Option<Vec<SelectiveAbsence>>,
     pub missing: Missing,
     #[serde(flatten)]
     pub complete: Complete,
@@ -56,17 +57,10 @@ pub struct SelectiveAbsenceParams {
     pub relay_share: f64,
 }
 
-/// One item: the expected events of a month, relay and kind, or a month that is not recorded.
+/// The expected events of one month, relay and kind: `refused_or_never` and `removed` are apart and within `expected`,
+/// `removed` is within `audited`, and `audited` within `expected`.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
-#[serde(untagged)]
-pub enum SelectiveAbsenceItem {
-    Counted(SelectiveAbsence),
-    NotRecorded(NotRecorded<SelectiveAbsence>),
-}
-
-/// The expected events of one month, relay and kind, as given; `SelectiveAbsence::try_from` checks them.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
-pub struct SelectiveAbsenceFields {
+pub struct SelectiveAbsence {
     /// `YYYY-MM` of `created_at`.
     pub month: String,
     /// The last insert day in the numbers of the month, `YYYY-MM-DD`: that of the run that counted it.
@@ -97,100 +91,13 @@ pub struct SelectiveAbsenceFields {
     pub missing: Missing,
 }
 
-/// The expected events of one month, relay and kind whose counts fit together: `refused_or_never` and `removed` are
-/// apart and within `expected`, `removed` is within `audited`, `audited` within `expected`, and `missing_share` is
-/// the one its counts give.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
-#[serde(try_from = "SelectiveAbsenceFields", into = "SelectiveAbsenceFields")]
-pub struct SelectiveAbsence(SelectiveAbsenceFields);
-
-impl Deref for SelectiveAbsence {
-    type Target = SelectiveAbsenceFields;
-
-    fn deref(&self) -> &SelectiveAbsenceFields {
-        &self.0
-    }
-}
-
-impl From<SelectiveAbsence> for SelectiveAbsenceFields {
-    fn from(s: SelectiveAbsence) -> SelectiveAbsenceFields {
-        s.0
-    }
-}
-
-impl TryFrom<SelectiveAbsenceFields> for SelectiveAbsence {
-    type Error = AnalyticsError;
-
-    fn try_from(f: SelectiveAbsenceFields) -> Result<SelectiveAbsence, AnalyticsError> {
-        let rule = counts_fit(
-            f.expected,
-            f.refused_or_never,
-            f.removed,
-            f.audited,
-            f.missing_share,
-        )
-        .err()
-        .or_else(|| {
-            let mut words = not_audited(f.expected, f.removed, f.missing_share);
-            let limit = ("stated_limit", MissingWord::NotMeasured);
-            let given: Vec<(&str, MissingWord)> = (f.missing.0.iter())
-                .map(|(field, word)| (field.as_str(), *word))
-                .collect();
-            words.extend((f.stated_limit.is_none() && given.contains(&limit)).then_some(limit));
-            let fits = given.len() == words.len() && words.iter().all(|word| given.contains(word));
-            (!fits).then_some(
-                "missing names removed and missing_share where they are null with no audit, a null stated_limit not \
-                 measured, and nothing else",
-            )
-        });
-        match rule {
-            Some(rule) => Err(AnalyticsError {
-                row: format!("{} {} kind {}", f.month, f.relay, f.kind),
-                rule,
-            }),
-            None => Ok(SelectiveAbsence(f)),
-        }
-    }
-}
-
 impl SelectiveAbsenceDoc {
-    /// The relay of each item that was counted, and of each author cell.
+    /// The relay of each item, and of each author cell.
     pub(in crate::doc) fn relays_mut(&mut self) -> impl Iterator<Item = &mut String> {
-        let items = self.items.iter_mut().flat_map(Items::iter_mut);
-        let items = items.filter_map(|item| match item {
-            SelectiveAbsenceItem::Counted(row) => Some(&mut row.0.relay),
-            SelectiveAbsenceItem::NotRecorded(_) => None,
-        });
-        let cells = self.authors.iter_mut().flat_map(Items::iter_mut);
-        items.chain(cells.map(|cell| &mut cell.0.relay))
+        let items = self.items.iter_mut().flatten().map(|item| &mut item.relay);
+        let cells = self.authors.iter_mut().flatten();
+        items.chain(cells.map(|cell| &mut cell.relay))
     }
-}
-
-impl PageItem for SelectiveAbsenceItem {
-    type Key = (String, u16);
-
-    fn key(&self) -> (&str, Option<(String, u16)>) {
-        match self {
-            SelectiveAbsenceItem::Counted(r) => (&r.month, Some((r.relay.clone(), r.kind))),
-            SelectiveAbsenceItem::NotRecorded(m) => (&m.month, None),
-        }
-    }
-}
-
-impl MonthRow for SelectiveAbsence {
-    const NAME: &'static str = "SelectiveAbsence";
-    const COLUMNS: &'static [&'static str] = &[
-        "as_of",
-        "relay",
-        "kind",
-        "expected",
-        "refused_or_never",
-        "removed",
-        "audited",
-        "missing_share",
-        "authors_standing_out",
-        "stated_limit",
-    ];
 }
 
 /// `removed` as it is known: with no event audited of some that were expected, nothing says that none was removed.
@@ -223,39 +130,9 @@ pub fn not_audited(
         .collect()
 }
 
-/// The counts of an item or a cell fit together; else the rule they break.
-fn counts_fit(
-    expected: u64,
-    refused_or_never: u64,
-    removed: Option<u64>,
-    audited: u64,
-    missing_share: Option<f64>,
-) -> Result<(), &'static str> {
-    let gone = removed.unwrap_or(0);
-    if sum(&[refused_or_never, gone]).is_none_or(|m| m > expected) {
-        return Err("refused_or_never + removed is at most expected");
-    }
-    if gone > audited || audited > expected {
-        return Err("removed is at most audited, and audited at most expected");
-    }
-    if removed != known_removed(expected, gone, audited) {
-        return Err("removed is null when none of the expected events is audited, and only then");
-    }
-    if !same_share(
-        missing_share,
-        known_share(expected, refused_or_never, removed),
-    ) {
-        return Err(
-            "missing_share is (refused_or_never + removed) / expected, null when expected is 0 and when nothing was \
-             audited or refused",
-        );
-    }
-    Ok(())
-}
-
-/// An (author, kind) cell of one month and relay, as given; `AuthorCell::try_from` checks it.
+/// An (author, kind) cell of one month and relay, whose counts fit together as those of an item.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
-pub struct AuthorCellFields {
+pub struct AuthorCell {
     /// `YYYY-MM` of `created_at`.
     pub month: String,
     /// Canonical.
@@ -279,66 +156,10 @@ pub struct AuthorCellFields {
     pub missing_share: f64,
 }
 
-impl PageItem for AuthorCell {
-    type Key = (String, String, u16);
-
-    fn key(&self) -> (&str, Option<(String, String, u16)>) {
-        (
-            &self.month,
-            Some((self.relay.clone(), self.author.clone(), self.kind)),
-        )
-    }
-}
-
-/// An (author, kind) cell whose counts fit together as those of an item, with at least one expected event on at
-/// least one day and no more days than events.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
-#[serde(try_from = "AuthorCellFields", into = "AuthorCellFields")]
-pub struct AuthorCell(AuthorCellFields);
-
-impl Deref for AuthorCell {
-    type Target = AuthorCellFields;
-
-    fn deref(&self) -> &AuthorCellFields {
-        &self.0
-    }
-}
-
-impl From<AuthorCell> for AuthorCellFields {
-    fn from(c: AuthorCell) -> AuthorCellFields {
-        c.0
-    }
-}
-
-impl TryFrom<AuthorCellFields> for AuthorCell {
-    type Error = AnalyticsError;
-
-    fn try_from(f: AuthorCellFields) -> Result<AuthorCell, AnalyticsError> {
-        let rule = if f.days == 0 || f.days > f.expected {
-            Err("days is at least 1 and at most expected")
-        } else {
-            counts_fit(
-                f.expected,
-                f.refused_or_never,
-                f.removed,
-                f.audited,
-                Some(f.missing_share),
-            )
-        };
-        match rule {
-            Err(rule) => Err(AnalyticsError {
-                row: format!("{} {} {} kind {}", f.month, f.relay, f.author, f.kind),
-                rule,
-            }),
-            Ok(()) => Ok(AuthorCell(f)),
-        }
-    }
-}
-
-/// The three NIP-11 `limitation` keys of condition 5 as the relay's document states them, as given;
-/// `StatedLimit::try_from` checks that one is a limit. `false` or `0`: the document does not state that limit.
+/// The three NIP-11 `limitation` keys of condition 5 as the relay's document states them, at least one of them a limit. `false`
+/// or `0`: the document does not state that limit. The items of such a relay are reported apart, under it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-pub struct StatedLimitFields {
+pub struct StatedLimit {
     /// The relay states that it asks for a payment.
     pub payment_required: bool,
     /// The relay states that it takes events only on some condition.
@@ -348,38 +169,19 @@ pub struct StatedLimitFields {
     pub min_pow_difficulty: u64,
 }
 
-/// A limit that the relay states: `payment_required`, `restricted_writes`, or a `min_pow_difficulty` above 0. The
-/// items of such a relay are reported apart, under it.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(try_from = "StatedLimitFields", into = "StatedLimitFields")]
-pub struct StatedLimit(StatedLimitFields);
-
-impl Deref for StatedLimit {
-    type Target = StatedLimitFields;
-
-    fn deref(&self) -> &StatedLimitFields {
-        &self.0
-    }
-}
-
-impl From<StatedLimit> for StatedLimitFields {
-    fn from(l: StatedLimit) -> StatedLimitFields {
-        l.0
-    }
-}
-
-impl TryFrom<StatedLimitFields> for StatedLimit {
-    type Error = AnalyticsError;
-
-    fn try_from(f: StatedLimitFields) -> Result<StatedLimit, AnalyticsError> {
-        if f.payment_required || f.restricted_writes || f.min_pow_difficulty > 0 {
-            Ok(StatedLimit(f))
-        } else {
-            Err(AnalyticsError {
-                row: "stated_limit".to_owned(),
-                rule: "a relay that states none of the three limits has stated_limit null",
-            })
-        }
+impl StatedLimit {
+    /// None for a document that states no limit.
+    pub fn of(
+        payment_required: bool,
+        restricted_writes: bool,
+        min_pow_difficulty: u64,
+    ) -> Option<StatedLimit> {
+        let states_one = payment_required || restricted_writes || min_pow_difficulty > 0;
+        states_one.then_some(StatedLimit {
+            payment_required,
+            restricted_writes,
+            min_pow_difficulty,
+        })
     }
 }
 
@@ -418,16 +220,15 @@ impl From<Explanations> for Vec<Explanation> {
 }
 
 impl TryFrom<Vec<Explanation>> for Explanations {
-    type Error = AnalyticsError;
+    type Error = RuleError;
 
-    fn try_from(list: Vec<Explanation>) -> Result<Explanations, AnalyticsError> {
+    fn try_from(list: Vec<Explanation>) -> Result<Explanations, RuleError> {
         if list == Explanation::ALL {
             Ok(Explanations)
         } else {
-            Err(AnalyticsError {
-                row: "explanations".to_owned(),
-                rule: "every other explanation of the section, in its order",
-            })
+            Err(RuleError(
+                "explanations: every other explanation of the section, in its order",
+            ))
         }
     }
 }

@@ -5,8 +5,7 @@ use std::collections::HashMap;
 
 use bigbrotr_core::doc::{
     MIN_CHECKS, Missing, MissingWord, Network, Period, Question, REACH_DAYS, Reach, RelayReach,
-    RelayReachDoc, RelayReachDocFields, RelayReachFormat, RelayReachMeaning, RelayReachParams,
-    share,
+    RelayReachDoc, RelayReachFormat, RelayReachMeaning, RelayReachParams, share,
 };
 use bigbrotr_core::url::RelayUrl;
 use clickhouse::Row;
@@ -14,7 +13,6 @@ use serde::Deserialize;
 
 use super::ask::{Filter, Paging};
 use super::frame::{Frame, Origin, Reads, Start, Tables, bad, canonical};
-use super::months::broken;
 use super::place::{ADDRESSES, Place, of_relays, place_of, urls};
 use crate::cost::answered;
 use crate::doors::USE_SQL;
@@ -29,7 +27,6 @@ pub(super) const TABLES: Tables = Tables {
     by_run: None,
     origin: Origin::Census,
 };
-const VIEW: &str = "bb.relay_reach";
 
 /// The longest window, a year.
 pub const MAX_REACH_DAYS: u16 = 366;
@@ -180,7 +177,7 @@ pub async fn relay_reach(
         };
         let complete = frame.complete(&mut missing);
         let page = frame.page(next);
-        let doc = RelayReachDoc::try_from(RelayReachDocFields {
+        Ok(q.give(RelayReachDoc {
             format: RelayReachFormat::V1,
             meaning: RelayReachMeaning::Sentence,
             params,
@@ -189,8 +186,7 @@ pub async fn relay_reach(
             complete,
             citation: frame.citation_with(&params)?,
             page,
-        });
-        Ok(q.give(doc.map_err(broken(VIEW))?))
+        }))
     })
     .await
 }

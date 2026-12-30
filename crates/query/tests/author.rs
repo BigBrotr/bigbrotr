@@ -19,9 +19,9 @@ use bigbrotr_core::doc::{
 use bigbrotr_core::policy::{KindPolicy, Selector};
 use bigbrotr_core::{EventId, Kind, Level, PubKey, nip19};
 use bigbrotr_query::{Budget, EventRelayFilter, Query, ReadError};
-use bigbrotr_store::pg::rows::marked_day::Locator;
-use bigbrotr_store::testkit::TempDb;
+use bigbrotr_store::locator::Locator;
 use bigbrotr_store::testkit::ranking::{Ranked, Ranking};
+use bigbrotr_store::testkit::{self, TempDb};
 use serde_json::json;
 
 use common::whole::Whole as _;
@@ -1690,14 +1690,7 @@ async fn one_time_key() {
         let e = q.author(&PubKey(key), ANSWER).await.unwrap_err();
         assert_eq!(e.problem().status, 404, "{e:?}");
     }
-    bigbrotr_store::pg::rows::marked_day::mark(
-        db.postgres(),
-        Locator::ByAuthor,
-        D.into(),
-        std::time::SystemTime::now(),
-    )
-    .await
-    .unwrap();
+    testkit::is_whole(db.postgres(), Locator::ByAuthor, false).await;
     let e = q.author(&PubKey([0xee; 32]), ANSWER).await.unwrap_err();
     assert!(matches!(e, ReadError::IndexIncomplete { .. }), "{e:?}");
     let doc = author(&q, A).await;

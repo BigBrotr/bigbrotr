@@ -4,11 +4,10 @@
 use std::collections::BTreeSet;
 
 use bigbrotr_core::doc::{
-    ArrivalSpread, ArrivalSpreadDoc, ArrivalSpreadItem, AuthorCell, CensusFact, CensusScope,
-    DeletionCompliance, DeletionComplianceDoc, DeletionComplianceItem, Explanation, KBand,
-    MissingWord, NoHolderLeft, NoHolderLeftDoc, NoHolderLeftItem, OneGroup, OneGroupDoc,
-    OneGroupItem, RelayCensus, RelayCensusDoc, RelayReach, RelayReachDoc, SelectiveAbsence,
-    SelectiveAbsenceDoc, SelectiveAbsenceItem, SpotCheckCounts, SpotChecks, SpotChecksDoc,
+    ArrivalSpread, ArrivalSpreadDoc, AuthorCell, CensusFact, CensusScope, DeletionCompliance,
+    DeletionComplianceDoc, Explanation, KBand, MissingWord, NoHolderLeft, NoHolderLeftDoc,
+    OneGroup, OneGroupDoc, RelayCensus, RelayCensusDoc, RelayReach, RelayReachDoc,
+    SelectiveAbsence, SelectiveAbsenceDoc, SpotCheckCounts, SpotChecks, SpotChecksDoc,
     SpreadBucket, StatedLimit,
 };
 
@@ -22,19 +21,6 @@ use crate::cli::Style;
 
 /// The authors that a terminal names under one relay and kind.
 const AUTHORS: usize = 3;
-
-/// The row of a month that is not recorded: the month, and no number in each of the other `columns`.
-fn no_numbers(month: &str, columns: usize) -> Vec<String> {
-    let dashes = std::iter::repeat_n(DASH.to_owned(), columns);
-    std::iter::once(inert_line(month)).chain(dashes).collect()
-}
-
-/// The fact that names the months with no number.
-fn months_without<'a>(months: impl Iterator<Item = &'a String>) -> Option<Fact> {
-    let mut months: Vec<String> = months.cloned().collect();
-    months.dedup();
-    not_recorded(&months)
-}
 
 /// Why the arrival spread has no row before the insert day `day`.
 pub(super) fn first_rows(day: &str) -> String {
@@ -57,28 +43,16 @@ impl Answer for ArrivalSpreadDoc {
     }
 
     fn facts(&self, style: &Style) -> Vec<Fact> {
-        let items = || self.items.iter().flat_map(|items| items.iter());
         let mut facts = Vec::new();
         // The whole distribution of one month, kind and band; of more of them `--json` has it.
-        let counted: Vec<&ArrivalSpread> = items().filter_map(spread).collect();
-        if let [only] = counted[..] {
+        if let Some([only]) = self.items.as_deref() {
             let bucket = |b: &bigbrotr_core::doc::SpreadEvents| {
                 format!("{}: {}", under(style, b.bounds), count(style, b.events))
             };
             facts.extend(some("spread", only.buckets.iter().map(bucket).collect()));
         }
-        facts.extend(months_without(items().filter_map(|i| match i {
-            ArrivalSpreadItem::NotRecorded(i) => Some(&i.month),
-            ArrivalSpreadItem::Counted(_) => None,
-        })));
+        facts.extend(not_recorded(&self.not_recorded));
         facts
-    }
-}
-
-fn spread(item: &ArrivalSpreadItem) -> Option<&ArrivalSpread> {
-    match item {
-        ArrivalSpreadItem::Counted(item) => Some(item),
-        ArrivalSpreadItem::NotRecorded(_) => None,
     }
 }
 
@@ -108,9 +82,8 @@ impl Paged for ArrivalSpreadDoc {
     }
 
     fn rows(&self, s: &mut String, style: &Style, listing: &mut Listing) {
-        let row = |i: &ArrivalSpreadItem| match i {
-            ArrivalSpreadItem::NotRecorded(i) => no_numbers(&i.month, 6),
-            ArrivalSpreadItem::Counted(i) => vec![
+        let row = |i: &ArrivalSpread| {
+            vec![
                 inert_line(&i.month),
                 i.kind.to_string(),
                 relays(style, i.k_band),
@@ -118,9 +91,9 @@ impl Paged for ArrivalSpreadDoc {
                 under(style, i.p50_ms),
                 under(style, i.p95_ms),
                 under(style, i.max_ms),
-            ],
+            ]
         };
-        let items = self.items.iter().flat_map(|items| items.iter());
+        let items = self.items.iter().flatten();
         let rows: Vec<Vec<String>> = items.map(row).collect();
         let columns = Columns {
             header: &[
@@ -220,7 +193,7 @@ impl Paged for SpotChecksDoc {
             }
             row
         };
-        let items = self.items.iter().flat_map(|items| items.iter());
+        let items = self.items.iter().flatten();
         let rows: Vec<Vec<String>> = items.map(row).collect();
         let columns = Columns {
             header: &["MONTH", "RELAY"],
@@ -237,21 +210,14 @@ impl Answer for DeletionComplianceDoc {
     }
 
     fn facts(&self, _style: &Style) -> Vec<Fact> {
-        let items = || self.items.iter().flat_map(|items| items.iter());
-        let not_asked = |i: &DeletionComplianceItem| match i {
-            DeletionComplianceItem::Counted(i) => i.still_served.is_none(),
-            DeletionComplianceItem::NotRecorded(_) => false,
-        };
         let mut facts = Vec::new();
-        if items().any(not_asked) {
+        let mut items = self.items.iter().flatten();
+        if items.any(|i| i.still_served.is_none()) {
             let what = "still served, where it has a dash";
             let why = MissingWord::NotMeasured.label();
             facts.push(("missing".into(), vec![format!("{what}: {why}")]));
         }
-        facts.extend(months_without(items().filter_map(|i| match i {
-            DeletionComplianceItem::NotRecorded(i) => Some(&i.month),
-            DeletionComplianceItem::Counted(_) => None,
-        })));
+        facts.extend(not_recorded(&self.not_recorded));
         facts
     }
 }
@@ -262,7 +228,7 @@ impl Paged for DeletionComplianceDoc {
     }
 
     fn rows(&self, s: &mut String, style: &Style, listing: &mut Listing) {
-        let counted = |i: &DeletionCompliance| {
+        let row = |i: &DeletionCompliance| {
             vec![
                 inert_line(&i.month),
                 i.kind.to_string(),
@@ -274,11 +240,7 @@ impl Paged for DeletionComplianceDoc {
                 inert(&i.relay),
             ]
         };
-        let row = |i: &DeletionComplianceItem| match i {
-            DeletionComplianceItem::Counted(i) => counted(i),
-            DeletionComplianceItem::NotRecorded(i) => by_relay(no_numbers(&i.month, 7), style),
-        };
-        let items = self.items.iter().flat_map(|items| items.iter());
+        let items = self.items.iter().flatten();
         let rows: Vec<Vec<String>> = items.map(row).collect();
         let columns = Columns {
             header: &[
@@ -297,27 +259,15 @@ impl Paged for DeletionComplianceDoc {
     }
 }
 
-/// The row of a month with no number in a table whose relay stands under the numbers on a terminal: no line for it.
-fn by_relay(mut row: Vec<String>, style: &Style) -> Vec<String> {
-    if style.tty {
-        row.pop();
-    }
-    row
-}
-
 impl Answer for NoHolderLeftDoc {
     fn frame(&self) -> Frame<'_> {
         frame!(self, &self.kept)
     }
 
     fn facts(&self, _style: &Style) -> Vec<Fact> {
-        let items = self.items.iter().flat_map(|items| items.iter());
-        let months = months_without(items.filter_map(|i| match i {
-            NoHolderLeftItem::NotRecorded(i) => Some(&i.month),
-            NoHolderLeftItem::Counted(_) => None,
-        }));
         let holders = "the relays seen with it here: others may still have it";
         let holders = ("holders".to_owned(), vec![holders.to_owned()]);
+        let months = not_recorded(&self.not_recorded);
         [holders].into_iter().chain(months).collect()
     }
 }
@@ -328,17 +278,13 @@ impl Paged for NoHolderLeftDoc {
     }
 
     fn rows(&self, s: &mut String, style: &Style, listing: &mut Listing) {
-        let counted = |i: &NoHolderLeft| {
+        let row = |i: &NoHolderLeft| {
             let mut row = vec![inert_line(&i.month), i.kind.to_string()];
             let counts = [i.events, i.none_left, i.caused, i.not_audited];
             row.extend(counts.map(|n| count(style, n)));
             row
         };
-        let row = |i: &NoHolderLeftItem| match i {
-            NoHolderLeftItem::Counted(i) => counted(i),
-            NoHolderLeftItem::NotRecorded(i) => no_numbers(&i.month, 5),
-        };
-        let items = self.items.iter().flat_map(|items| items.iter());
+        let items = self.items.iter().flatten();
         let rows: Vec<Vec<String>> = items.map(row).collect();
         let columns = Columns {
             header: &[
@@ -362,12 +308,7 @@ impl Answer for SelectiveAbsenceDoc {
     }
 
     fn facts(&self, _style: &Style) -> Vec<Fact> {
-        let items = self.items.iter().flat_map(|items| items.iter());
-        let months = months_without(items.filter_map(|i| match i {
-            SelectiveAbsenceItem::NotRecorded(i) => Some(&i.month),
-            SelectiveAbsenceItem::Counted(_) => None,
-        }));
-        months.into_iter().collect()
+        not_recorded(&self.not_recorded).into_iter().collect()
     }
 
     fn before(&self) -> Option<Fact> {
@@ -416,8 +357,8 @@ impl Paged for SelectiveAbsenceDoc {
     /// Two lists: on a terminal the authors stand under their relay and kind, and in a pipe each row begins with the
     /// name of its list.
     fn rows(&self, s: &mut String, style: &Style, listing: &mut Listing) {
-        let cells = || self.authors.iter().flat_map(|cells| cells.iter());
-        let counted = |i: &SelectiveAbsence| {
+        let cells = || self.authors.iter().flatten();
+        let row = |i: &SelectiveAbsence| {
             let mut row = vec![inert_line(&i.month), i.kind.to_string()];
             // on a terminal the word stands for the number, as nothing else on the line says why there is none
             let unknown = |field: &str| match why(&i.missing, field).filter(|_| style.tty) {
@@ -452,12 +393,7 @@ impl Paged for SelectiveAbsenceDoc {
             row.extend((more > 0).then(|| format!("… {} more authors", thousands(more))));
             row
         };
-        let row = |i: &SelectiveAbsenceItem| match i {
-            SelectiveAbsenceItem::Counted(i) => counted(i),
-            SelectiveAbsenceItem::NotRecorded(i) if style.tty => no_numbers(&i.month, 6),
-            SelectiveAbsenceItem::NotRecorded(i) => no_numbers(&i.month, 11),
-        };
-        let items = self.items.iter().flat_map(|items| items.iter());
+        let items = self.items.iter().flatten();
         let mut rows: Vec<Vec<String>> = items.map(row).collect();
         if !style.tty {
             for row in &mut rows {
@@ -502,7 +438,7 @@ impl Answer for RelayReachDoc {
     }
 
     fn facts(&self, _style: &Style) -> Vec<Fact> {
-        let first = self.items.iter().flat_map(|items| items.iter()).next();
+        let first = self.items.iter().flatten().next();
         let window = |r: &RelayReach| {
             let days = thousands(self.params.days);
             vec![format!("the {days} days to {}", inert_line(&r.as_of))]
@@ -556,7 +492,7 @@ impl Paged for RelayReachDoc {
             row.extend(reached(i, style));
             row
         };
-        let items = self.items.iter().flat_map(|items| items.iter());
+        let items = self.items.iter().flatten();
         let rows: Vec<Vec<String>> = items.map(row).collect();
         let header = [&["RELAY", "NETWORK"], &REACHED[..]].concat();
         let columns = Columns {
@@ -613,7 +549,7 @@ impl Paged for RelayCensusDoc {
             ]);
             row
         };
-        let items = self.items.iter().flat_map(|items| items.iter());
+        let items = self.items.iter().flatten();
         let rows: Vec<Vec<String>> = items.map(row).collect();
         let name = word(&by).replace('_', " ").to_uppercase();
         let name: &str = if by == CensusFact::All {
@@ -650,17 +586,8 @@ impl Answer for OneGroupDoc {
     }
 
     fn facts(&self, _style: &Style) -> Vec<Fact> {
-        let items = || self.items.iter().flat_map(|items| items.iter());
-        let without = months_without(items().filter_map(|i| match i {
-            OneGroupItem::NotRecorded(i) => Some(&i.month),
-            OneGroupItem::Counted(_) => None,
-        }));
-        let counted = items().filter_map(|i| match i {
-            OneGroupItem::Counted(i) => Some(i),
-            OneGroupItem::NotRecorded(_) => None,
-        });
         let (mut unknown, mut no_notes) = (BTreeSet::new(), false);
-        for i in counted {
+        for i in self.items.iter().flatten() {
             unknown.extend(i.events.is_none().then(|| i.by.as_str()));
             no_notes |= why(&i.missing, "notes") == Some(MissingWord::NotCollected);
         }
@@ -680,7 +607,7 @@ impl Answer for OneGroupDoc {
         [holders]
             .into_iter()
             .chain(missing)
-            .chain(without)
+            .chain(not_recorded(&self.not_recorded))
             .collect()
     }
 }
@@ -694,7 +621,7 @@ impl Paged for OneGroupDoc {
         let of_groups = self.params.by.is_some();
         // On a terminal the property that was asked for is the head of its groups; a pipe has both.
         let has = [!style.tty || !of_groups, !style.tty || of_groups];
-        let counted = |i: &OneGroup| {
+        let row = |i: &OneGroup| {
             let names = [
                 i.by.as_str().to_owned(),
                 or_dash(i.name.as_deref(), inert_line),
@@ -722,13 +649,7 @@ impl Paged for OneGroupDoc {
             .chain(names.map(|(name, _)| name))
             .chain(numbers)
             .collect();
-        let row = |i: &OneGroupItem| match i {
-            OneGroupItem::Counted(i) => counted(i),
-            OneGroupItem::NotRecorded(i) => {
-                no_numbers(&i.month, header.len() - usize::from(style.tty))
-            }
-        };
-        let items = self.items.iter().flat_map(|items| items.iter());
+        let items = self.items.iter().flatten();
         let rows: Vec<Vec<String>> = items.map(row).collect();
         let first = header.len() - numbers.len();
         let right: Vec<usize> = (first..header.len()).collect();

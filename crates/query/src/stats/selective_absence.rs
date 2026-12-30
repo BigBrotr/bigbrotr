@@ -5,10 +5,9 @@
 use std::collections::{BTreeMap, HashMap};
 
 use bigbrotr_core::doc::{
-    AUTHOR_SHARE, AuthorCell, AuthorCellFields, Explanations, Missing, MissingWord, Period,
-    Question, RELAY_SHARE, SelectiveAbsence, SelectiveAbsenceDoc, SelectiveAbsenceFields,
-    SelectiveAbsenceFormat, SelectiveAbsenceItem, SelectiveAbsenceMeaning, SelectiveAbsenceParams,
-    StatedLimit, StatedLimitFields, known_removed, known_share, not_audited,
+    AUTHOR_SHARE, AuthorCell, Explanations, Missing, MissingWord, Period, Question, RELAY_SHARE,
+    SelectiveAbsence, SelectiveAbsenceDoc, SelectiveAbsenceFormat, SelectiveAbsenceMeaning,
+    SelectiveAbsenceParams, StatedLimit, known_removed, known_share, not_audited,
 };
 use bigbrotr_core::url::RelayUrl;
 use clickhouse::Row as ChRow;
@@ -18,7 +17,6 @@ use super::ask::{Filter, Paging, Range, unrestricted};
 use super::events::{of_kinds, one_period};
 use super::frame::{Frame, OF_PAIRS, Origin, Reads, Start, Tables, bad, canonical, kept_months};
 use super::groups::Sort;
-use super::months::{Row, broken, list, not_recorded};
 use super::place::{after_relay, urls};
 use super::relay::{and_relay, is_collected};
 use crate::cost::costed;
@@ -33,8 +31,6 @@ pub(super) const TABLES: Tables = Tables {
     by_run: Some(OF_PAIRS),
     origin: Origin::Sightings,
 };
-const VIEW: &str = "bb.selective_absence";
-const AUTHORS: &str = "bb.selective_absence_author";
 
 /// The cells `a` but those of an author whom a person removed by name: the table holds them until it is built again, and no
 /// answer gives them from the start of the removal on (docs/spec/data.md#stays-removed).
@@ -162,12 +158,11 @@ pub async fn selective_absence(
             None => None,
         };
         let of = format!("{}{}", of_kinds(&kinds), and_relay(relay));
-        let found = expected(r, &frame, &of, ask.sort).await?;
+        let mut found = expected(r, &frame, &of, ask.sort).await?;
         if let Some(id) = relay.filter(|_| found.is_empty()) {
             frame.is_collected = is_collected(r, id).await?;
         }
         let standing_out = standing_out(r, ask, &found).await?;
-        let fit = fitting(&found, &standing_out);
         let key = |e: &Expected| {
             let first = match ask.sort {
                 Sort::Start => e.month.into(),
@@ -175,44 +170,38 @@ pub async fn selective_absence(
             };
             [first, e.relay.into(), e.kind.into()]
         };
-        let (rows, next) = frame.with_unknown(&frame.not_recorded, found, fit, key);
+        let fit = fitting(&found, &standing_out).min(frame.limit);
+        let has_next = found.len() > fit;
+        found.truncate(fit);
+        let next = found.last().filter(|_| has_next);
+        let next = next.map(|e| frame.next(key(e)));
 
-        let counted = rows.iter().filter_map(|row| match row {
-            Row::Counted(e) => Some(e),
-            Row::Unknown(_) => None,
-        });
-        let counted: Vec<&Expected> = counted.collect();
-        let runs: BTreeMap<u32, u16> = counted.iter().map(|e| (e.month, e.run)).collect();
-        let cells = cells(r, ask, &counted, &standing_out).await?;
-        let limits = Limits::read(r, &counted).await?;
+        let runs: BTreeMap<u32, u16> = found.iter().map(|e| (e.month, e.run)).collect();
+        let cells = cells(r, ask, &found, &standing_out).await?;
+        let limits = Limits::read(r, &found).await?;
 
-        let item = |row: Row<Expected>| match row {
-            Row::Unknown(month) => Ok(SelectiveAbsenceItem::NotRecorded(not_recorded(month))),
-            Row::Counted(e) => {
-                let (stated_limit, word) = limits.of(e.relay);
-                let (removed, missing_share) = (e.removed(), e.missing_share());
-                let words = not_audited(e.expected, removed, missing_share).into_iter();
-                let words = words.chain(word.map(|word| ("stated_limit", word)));
-                let words = words.map(|(field, word)| (field.to_owned(), word));
-                SelectiveAbsence::try_from(SelectiveAbsenceFields {
-                    month: month_name(e.month),
-                    as_of: date(e.run.into()),
-                    missing_share,
-                    authors_standing_out: standing_out.get(&e.key()).copied().unwrap_or_default(),
-                    relay: e.url,
-                    kind: e.kind,
-                    expected: e.expected,
-                    refused_or_never: e.refused_or_never,
-                    removed,
-                    audited: e.audited,
-                    stated_limit,
-                    missing: Missing(words.collect()),
-                })
-                .map(SelectiveAbsenceItem::Counted)
+        let item = |e: Expected| {
+            let (stated_limit, word) = limits.of(e.relay);
+            let (removed, missing_share) = (e.removed(), e.missing_share());
+            let words = not_audited(e.expected, removed, missing_share).into_iter();
+            let words = words.chain(word.map(|word| ("stated_limit", word)));
+            let words = words.map(|(field, word)| (field.to_owned(), word));
+            SelectiveAbsence {
+                month: month_name(e.month),
+                as_of: date(e.run.into()),
+                missing_share,
+                authors_standing_out: standing_out.get(&e.key()).copied().unwrap_or_default(),
+                relay: e.url,
+                kind: e.kind,
+                expected: e.expected,
+                refused_or_never: e.refused_or_never,
+                removed,
+                audited: e.audited,
+                stated_limit,
+                missing: Missing(words.collect()),
             }
         };
-        let items = rows.into_iter().map(item).collect::<Result<Vec<_>, _>>();
-        let items = items.map_err(broken(VIEW))?;
+        let items: Vec<SelectiveAbsence> = found.into_iter().map(item).collect();
         let mut missing = Missing::default();
         let items = frame.known(q, items, ("items", &kinds), &mut missing)?;
         let cells = items.is_some().then_some(cells);
@@ -235,9 +224,10 @@ pub async fn selective_absence(
             meaning: SelectiveAbsenceMeaning::Sentence,
             params,
             range: frame.range(),
-            authors: list(AUTHORS, cells)?,
+            authors: cells,
             explanations: Explanations,
-            items: list(VIEW, items)?,
+            not_recorded: frame.months_not_recorded(),
+            items,
             missing,
             complete,
             kept: kept_months(frame.kept("selective_absence", &runs)),
@@ -335,11 +325,10 @@ fn fitting(found: &[Expected], standing_out: &HashMap<Key, u64>) -> usize {
 async fn cells(
     r: Reads<'_>,
     ask: &SelectiveAbsenceAsk,
-    of: &[&Expected],
+    of: &[Expected],
     standing_out: &HashMap<Key, u64>,
 ) -> Result<Vec<AuthorCell>, ReadError> {
-    let with_cells = of.iter().copied();
-    let with_cells = with_cells.filter(|e| standing_out.contains_key(&e.key()));
+    let with_cells = of.iter().filter(|e| standing_out.contains_key(&e.key()));
     let Some(passing) = passing(ask, with_cells) else {
         return Ok(Vec::new());
     };
@@ -358,7 +347,7 @@ async fn cells(
     for item in of {
         for cell in by_item.remove(&item.key()).unwrap_or_default() {
             let removed = known_removed(cell.expected, cell.removed, cell.audited);
-            let fields = AuthorCellFields {
+            cells.push(AuthorCell {
                 month: month_name(cell.month),
                 relay: item.url.clone(),
                 author: cell.author,
@@ -370,8 +359,7 @@ async fn cells(
                 audited: cell.audited,
                 missing_share: known_share(cell.expected, cell.refused_or_never, removed)
                     .unwrap_or_default(),
-            };
-            cells.push(AuthorCell::try_from(fields).map_err(broken(AUTHORS))?);
+            });
         }
     }
     Ok(cells)
@@ -385,7 +373,7 @@ struct Limits {
 }
 
 impl Limits {
-    async fn read(r: Reads<'_>, items: &[&Expected]) -> Result<Limits, ReadError> {
+    async fn read(r: Reads<'_>, items: &[Expected]) -> Result<Limits, ReadError> {
         let is_measured = r.within(async { Ok(r.q.runs_census().await?) }).await?;
         let mut limits = Limits {
             is_measured,
@@ -407,13 +395,8 @@ impl Limits {
         );
         let rows: Vec<(u32, u8, u8, u64)> = r.rows("limits that relays state", &sql, &[]).await?;
         for (relay, payment, writes, bits) in rows {
-            let stated = StatedLimit::try_from(StatedLimitFields {
-                payment_required: payment > 0,
-                restricted_writes: writes > 0,
-                min_pow_difficulty: bits,
-            });
-            // a document that states none of them is no limit
-            limits.of.extend(stated.ok().map(|limit| (relay, limit)));
+            let stated = StatedLimit::of(payment > 0, writes > 0, bits);
+            limits.of.extend(stated.map(|limit| (relay, limit)));
         }
         Ok(limits)
     }
