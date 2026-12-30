@@ -192,6 +192,10 @@ fn needs(command: &Command) -> &'static [&'static str] {
         Command::Relay(RelayCmd::Sync(args)) if args.dry_run => {
             &["resources.own_hosts", "serve.url"]
         }
+        // One URL waits for no turn; a list is paced.
+        Command::Relay(RelayCmd::Add(args)) if args.file.is_none() && args.urls.len() == 1 => {
+            &["resources.own_hosts", "serve.url"]
+        }
         Command::Relay(RelayCmd::Add(_)) => &[
             "resources.own_hosts",
             "resources.new_connections_per_second",
@@ -291,6 +295,17 @@ mod tests {
             // its items hold no interval of the census, which alone goes by `own_hosts`
             ("maintain", "relay list", None),
             ("maintain", "relay list --candidates", None),
+            ("serve", "relay add wss://a.example.com", None),
+            (
+                "serve",
+                "relay add wss://a.example.com wss://b.example.com",
+                Some("new_connections_per_second"),
+            ),
+            (
+                "serve",
+                "relay add --file urls",
+                Some("new_connections_per_second"),
+            ),
             ("collect", "doctor --probe", Some("[search] enabled")),
             ("maintain", "doctor --probe", Some("bandwidth")),
             ("collect", "doctor", None),
