@@ -28,11 +28,11 @@ Between the steps come `0.1.1`, `0.2.0` and on, as often as there is something w
 | 6 | #3064 | The documents of the API, the settings |
 | 7 | #3067 | Export and import, doctor, backup and restore |
 | 8 | #3068 | The pages: one skeleton, one name for each thing, one table, the charts |
-| 9 | #3096 | The tests: one kit, one place for a property, in proportion to what can break |
+| 9 | #3098 | The tests: one kit, one place for a property, in proportion to what can break |
 | 10 | #2752 | The texts: the specification, the decisions, the guide |
-| 11 | #3097 | The repository as a stranger finds it: only what a finished product needs |
+| 11 | #3099 | The repository as a stranger finds it: only what a finished product needs |
 
-The tests and the texts of a part are written with it. Parts 9 and 10 are what crosses them; part 11 is last.
+The whole of it is #2640. The tests and the texts of a part are written with it; parts 9 and 10 are what crosses them, and part 11 is last. #2899 (the crates), #3023 (what each piece of work costs) and #2751 (a table of the statistics that changed is counted again, with the record kept) go beside the parts that they touch.
 
 ## Later, each with its trigger
 
