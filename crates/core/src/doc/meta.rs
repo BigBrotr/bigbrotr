@@ -294,6 +294,10 @@ pub enum RankSurface {
     Unknown,
     #[serde(rename = "no_converged_run")]
     NoConvergedRun,
+    // docs/spec/statistics.md#failed.
+    /// No run has its keys here, and the last try failed, or a table that it reads did: it is tried again.
+    #[serde(rename = "failed")]
+    Failed,
     /// The graph needs more than `memory` / 16, so the job does not run.
     #[serde(rename = "over_memory_bound")]
     OverTheMemoryBound,

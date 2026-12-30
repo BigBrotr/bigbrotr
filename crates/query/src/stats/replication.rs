@@ -180,6 +180,7 @@ pub async fn replication(
         });
         let mut missing = Missing::default();
         missing.0.extend(coverage.missing("coverage"));
+        let complete = frame.complete(&mut missing);
         let page = frame.page(next);
         Ok(ReplicationDoc {
             format: ReplicationFormat::V1,
@@ -195,7 +196,7 @@ pub async fn replication(
             left_out_kinds: among(&RESTRICTED, &kinds),
             coverage: coverage.months,
             missing,
-            complete: frame.complete(),
+            complete,
             kept: kept_months(frame.kept(table, &runs)),
             citation: frame.citation(coverage.slot),
             page,

@@ -5,7 +5,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use super::cut::METHODS;
-use super::{FirstCount, RankOver, RankRun, RankSurface, present};
+use super::{FailedTable, FirstCount, RankOver, RankRun, RankSurface, present};
 use crate::visible_json;
 
 format_word!(ProblemFormat, "bigbrotr.problem/1");
@@ -379,7 +379,8 @@ pub struct ProblemDoc {
     )]
     #[schemars(with = "u8")]
     pub progress: Option<u8>,
-    /// `rank-unavailable`: why there is no ranking, `no_converged_run`, `over_memory_bound` or `computed_anew`.
+    /// `rank-unavailable`: why there is no ranking, `no_converged_run`, `failed`, `over_memory_bound` or
+    /// `computed_anew`.
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
@@ -403,6 +404,14 @@ pub struct ProblemDoc {
     )]
     #[schemars(with = "RankOver")]
     pub over: Option<RankOver>,
+    /// `rank-unavailable` with `failed`: the run that failed, or that waits for a table that did.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present"
+    )]
+    #[schemars(with = "FailedTable")]
+    pub failed: Option<Box<FailedTable>>,
     /// The seconds after which the same request can pass; the value of `Retry-After` over HTTP.
     #[serde(
         default,
@@ -453,6 +462,7 @@ impl ProblemDoc {
             state: None,
             last: None,
             over: None,
+            failed: None,
             retry_after_s: None,
             fix,
             request_id: None,

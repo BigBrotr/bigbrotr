@@ -1540,30 +1540,44 @@ impl<'q> Reads<'q> {
         index: Option<&Look>,
         (batch, groups): (&Batch, &[Group]),
     ) -> Result<Decided<T>, ReadError> {
-        let relay = self.relay.clone();
         let room = self.room();
-        // The sightings of the first n rows, for a `relay` condition on the path of another field.
-        let has_open_relay = way.path.has_open_relay;
-        let seen = |n: usize| has_open_relay.then(|| sightings(&relay, &groups[..n]));
         match batch {
             Batch::Locs(locs) => {
                 let member = Member::Prefix(way.source.main.bytes);
                 let words = self.words(f, way.path.main == Table::Text);
-                let bodies = |n: usize, run: usize| {
-                    body_reads::<T>(f, after, &words, (&locs[..n], run), &member, room)
-                };
+                let relay = self.relay.clone();
+                let has_open_relay = way.path.has_open_relay;
+                let seen = |n: usize| has_open_relay.then(|| sightings(&relay, &groups[..n]));
                 let of_seen = if has_open_relay { OF_SEEN } else { 0 };
+                let bodies = |locs: &[Loc], run: usize| {
+                    body_reads::<T>(f, after, &words, (locs, run), &member, room)
+                };
+                // both fit before one of them is made: the sightings alone could leave no room for the first body
                 let (n, run) = self
                     .fitting(
                         f,
                         groups,
                         (RUN, of_keys(groups.len(), OF_BODY + of_seen)),
-                        |n, run| bodies(n, run).into_iter().chain(seen(n)).collect(),
+                        |n, run| bodies(&locs[..n], run).into_iter().chain(seen(n)).collect(),
                     )
                     .await?;
-                let fetched = self.fetch_bodies(f, &bodies(n, run), room).await?;
+                // the relay can have few of the events of another field: it is asked before their bodies
+                let seen: Option<HashSet<String>> = match seen(n) {
+                    Some(sql) => Some(self.read::<String>(&sql, f).await?.into_iter().collect()),
+                    None => None,
+                };
+                let hex = 2 * way.source.main.bytes;
+                let prefixes: Option<HashSet<&str>> = (seen.as_ref())
+                    .map(|seen| seen.iter().map(|id| &id[..hex.min(id.len())]).collect());
+                let has_body =
+                    |l: &&Loc| (prefixes.as_ref()).is_none_or(|p| p.contains(l.idp.as_str()));
+                let wanted: Vec<Loc> = locs[..n].iter().filter(has_body).cloned().collect();
+                let fetched: Fetched<T> = self.fetch_bodies(f, &bodies(&wanted, run), room).await?;
                 let mut decided = Decided::of(fetched, &groups[..n])?;
-                decided.rows = self.seen_on_relay(f, decided.rows).await?;
+                // two ids can have the bytes that a locator holds, and the relay had one of them
+                if let Some(seen) = &seen {
+                    decided.rows.retain(|row| seen.contains(row.id()));
+                }
                 decided.rows = self.standing(f, decided.rows).await?;
                 Ok(decided)
             }
@@ -2330,19 +2344,19 @@ fn keys<T: Item>(rows: &[T]) -> Vec<Group> {
         .collect()
 }
 
-/// The read of the ids among `keys` that a relay of `relays` gave. A key with a prefix of its id is for an estimate,
-/// before the body is read: the key of `sightings` starts with (`created_at`, `id`), so its range holds that of the id.
+/// The read of the ids among `keys`, whole ones or prefixes of one length, that a relay of `relays` gave. The key of
+/// `sightings` starts with (`created_at`, `id`): of a prefix the seconds alone find the granules. A range for each prefix
+/// would find no fewer, and with 300 of them the engine takes 20 times the CPU to compare them with its index.
 fn sightings(relays: &[u32], keys: &[Group]) -> String {
-    let whole = keys.iter().all(|(_, id)| id.len() == 64);
-    let range = if whole {
-        let keys = keys.iter().map(|(at, id)| format!("({at}, unhex('{id}'))"));
-        format!("(created_at, id) IN ({})", join(keys))
+    let bytes = keys.first().map_or(32, |(_, id)| id.len() / 2);
+    let pairs = join(keys.iter().map(|(at, id)| format!("({at}, unhex('{id}'))")));
+    let range = if bytes == 32 {
+        format!("(created_at, id) IN ({pairs})")
     } else {
-        let keys: Vec<String> = keys
-            .iter()
-            .map(|(at, id)| format!("(created_at = {at} AND startsWith(id, unhex('{id}')))"))
-            .collect();
-        format!("({})", keys.join(" OR "))
+        let seconds = join(keys.iter().map(|(at, _)| at));
+        format!(
+            "created_at IN ({seconds}) AND (created_at, substring(id, 1, {bytes})) IN ({pairs})"
+        )
     };
     format!(
         "SELECT DISTINCT lower(hex(id)) FROM bigbrotr.sightings WHERE {range} AND relay IN ({})",

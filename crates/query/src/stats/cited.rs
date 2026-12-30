@@ -158,6 +158,7 @@ pub async fn cited(
         None
     };
     let next = last.filter(|_| has_next).map(|place| frame.next([place]));
+    let complete = frame.complete(&mut missing);
     let page = frame.page(next);
     Ok(CitedDoc {
         format: CitedFormat::V1,
@@ -169,7 +170,7 @@ pub async fn cited(
         ranking,
         items,
         missing,
-        complete: frame.complete(),
+        complete,
         citation: frame.citation(Denominator::None),
         page,
     })

@@ -375,3 +375,59 @@ async fn no_ranking_says_why() {
     ];
     says(small, &from, &parts).await;
 }
+
+// Property (`web::rank_page`): with no ranking and a run that failed the page says that the count failed, why, since when and
+// the next try, and never that no run has converged; about says the same in one line, and the row of the catalogue
+// with the reason. With a ranking in force the keys stand
+// under a notice with the same clause. Source of truth: docs/spec/statistics.md#failed, docs/spec/web.md#states, the row
+// of maintain written here.
+#[tokio::test]
+async fn a_run_that_failed_is_said() {
+    let db = world_with(&[]).await;
+    let addr = serve(&db, WIDE, |_| {}).await;
+    let failed = "INSERT INTO role_status (role, at, state, since, fields) VALUES ('maintain', now(), 'running', now(), \
+                  '{\"rank\": {\"state\": \"failed\", \"in_force\": null, \"last\": null, \"over\": null, \"due_ms\": null}, \
+                    \"failed\": [{\"table\": \"rank\", \"waits_for\": null, \"why\": \"memory\", \"months\": [], \"tries\": 3, \
+                      \"reason\": \"there was not enough memory for it\", \"since_ms\": 1796785200000, \
+                      \"tried_ms\": 1796792820000, \"next_ms\": 4076008200000}]}') \
+                  ON CONFLICT (role) DO UPDATE SET fields = excluded.fields";
+    db.postgres().batch_execute(failed).await.unwrap();
+    let clause = "rank failed: there was not enough memory for it";
+    let none = page(addr, "/rank").await;
+    let text = main(&none);
+    for part in [
+        "The count of the ranking failed",
+        clause,
+        "3 tries since 2026-12-09 03:00 UTC",
+        "2099-03-01 00:30 UTC",
+    ] {
+        assert!(text.contains(part), "{part}: {text}");
+    }
+    assert!(
+        !text.contains("converged") && rows(&none, "main").is_empty(),
+        "{text}"
+    );
+    let row = in_the_catalogue(addr).await;
+    assert!(
+        row.contains("no ranking: the count of it failed, and it is tried again"),
+        "{row}"
+    );
+    assert!(
+        row.contains(clause) && row.contains("3 tries since"),
+        "{row}"
+    );
+    let about = main(&page(addr, "/about").await);
+    assert!(
+        about.contains("no ranking: the count of it failed, and it is tried again"),
+        "{about}"
+    );
+
+    ranking(412, 20).write(&db).await;
+    let ranked = page(addr, "/rank").await;
+    let text = main(&ranked);
+    assert!(
+        text.contains("The last count of these numbers failed") && text.contains(clause),
+        "{text}"
+    );
+    assert!(!rows(&ranked, "keys").is_empty(), "{text}");
+}

@@ -7,7 +7,7 @@ use bigbrotr_store::pg::rows::role_status::{self, Role, RoleStatus, Sessions};
 use bigbrotr_store::testkit::TempDb;
 
 use super::*;
-use crate::alerts::tests::{among_others, calm, whole_but};
+use crate::alerts::tests::{among_others, calm, failed, whole_but};
 use crate::alerts::{Backup, Beside, inputs};
 use crate::config::Derived;
 use crate::date::unix_ms;
@@ -1068,7 +1068,7 @@ fn backup(age_ms: Option<i64>, chain_bad: Option<u64>) -> Option<Backup> {
 
 /// Each rule whose value can be missing at a tick that evaluates: the input that fires it, that input not read, and
 /// read with nothing wrong. `DiskLow` has two inputs, one for each clause.
-const INPUTS: [(&str, Edit, Edit, Edit); 19] = [
+const INPUTS: [(&str, Edit, Edit, Edit); 20] = [
     (
         "LiveLagHigh",
         |i| i.live_lag_p95_s = Some(9.0),
@@ -1185,6 +1185,12 @@ const INPUTS: [(&str, Edit, Edit, Edit); 19] = [
         |i| i.chain = Some(0.6),
         |i| i.chain = None,
         |i| i.chain = Some(0.1),
+    ),
+    (
+        "StatisticFailed",
+        |i| i.failed = Some(vec![(failed("overlap", None), 7_200_000)]),
+        |i| i.failed = None,
+        |i| i.failed = Some(Vec::new()),
     ),
 ];
 

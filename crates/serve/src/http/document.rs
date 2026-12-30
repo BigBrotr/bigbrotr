@@ -19,10 +19,10 @@ use super::front::{AS_OF, OfACut};
 use super::openapi;
 use super::problem::Problem;
 
-/// The keys of a document that change while its facts stay: the `etag` leaves them out. The last two are keys of a
+/// The keys of a document that change while its facts stay: the `etag` leaves them out. The last three are keys of a
 /// statistic, whose numbers are of its cut.
 const VOLATILE: [&str; 3] = ["as_of_ms", "behind_ms", "cost"];
-const VOLATILE_OF_A_CUT: [&str; 2] = ["complete_to", "rebuilding"];
+const VOLATILE_OF_A_CUT: [&str; 3] = ["complete_to", "failed", "rebuilding"];
 
 /// A document of `core::doc` as `200 application/json`. The front layer turns it into `304` when the reader has it.
 pub struct Document<T>(pub T);

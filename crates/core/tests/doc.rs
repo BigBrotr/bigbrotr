@@ -629,7 +629,7 @@ fn statistics_keys_in_order() {
         if covered.contains(&question) {
             want.push("coverage");
         }
-        want.extend(["missing", "complete_to", "rebuilding"]);
+        want.extend(["missing", "complete_to", "rebuilding", "failed"]);
         if monthly.contains(&question) {
             want.push("kept");
         }
@@ -5662,10 +5662,10 @@ fn rank_state_words() {
         assert!(serde_json::from_value::<T>(Value::Null).is_err());
     }
     let states = quoted_words("res-author", "a `rank_state` ", ". A run that does not");
-    assert_eq!(states.len(), 5, "{states:?}");
+    assert_eq!(states.len(), 6, "{states:?}");
     words::<RankState>(&states);
     let ranks = quoted_words("res-meta", "; `rank` is ", "; `nip66`");
-    assert_eq!(ranks.len(), 6, "{ranks:?}");
+    assert_eq!(ranks.len(), 7, "{ranks:?}");
     words::<RankSurface>(&ranks);
     let search = quoted_words("res-meta", "`search` is ", ";");
     assert_eq!(search.len(), 3, "{search:?}");

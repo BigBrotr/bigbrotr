@@ -151,6 +151,7 @@ pub async fn events(
             }),
         });
         missing.0.extend(coverage.missing("coverage"));
+        let complete = frame.complete(&mut missing);
         let page = frame.page(next);
         Ok(StatsEventsDoc {
             format: StatsEventsFormat::V1,
@@ -165,7 +166,7 @@ pub async fn events(
             skipped_kinds: q.skipped_of(&groups.kinds),
             coverage: coverage.months,
             missing,
-            complete: frame.complete(),
+            complete,
             citation: frame.citation(coverage.slot),
             page,
         })
@@ -458,7 +459,7 @@ pub(crate) async fn whole_days(
     Ok(Some(OfDays {
         rows: rows.into_iter().map(|(key, n, _)| (key, n)).collect(),
         day: frame.day,
-        complete_to: frame.complete().complete_to,
+        complete_to: frame.complete_to(),
         cut: frame.into_cut(),
     }))
 }

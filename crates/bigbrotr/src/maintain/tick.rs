@@ -10,10 +10,12 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::time::{Duration, SystemTime};
 
 use bigbrotr_core::RelayId;
-use bigbrotr_core::doc::VerdictState;
+use bigbrotr_core::doc::{FailedTable, NextJob, RankStatus, RankSurface, VerdictState};
 use bigbrotr_core::num::whole;
 use bigbrotr_core::url::canonical;
+use bigbrotr_jobs::graph;
 use bigbrotr_jobs::io::keep;
+use bigbrotr_jobs::stats::failed::{self, Standing};
 use bigbrotr_query::search::TEXT_INDEX;
 use bigbrotr_store::applied::{ENGINES, LOADED};
 use bigbrotr_store::canon;
@@ -43,8 +45,8 @@ use crate::heartbeat::silent;
 use crate::maintain::jobs::Jobs;
 use crate::maintain::lag::Lag;
 use crate::status::{
-    self, BACKUP_TARGET, EVALUATED, KEEP, MIGRATION, PENDING, RANK, REFETCH, SETUP, STALE_MS,
-    WAITING, WAITS, WAITS_FOR_SPACE, setup_gaps,
+    self, BACKUP_TARGET, EVALUATED, FAILED, KEEP, MIGRATION, PENDING, RANK, REFETCH, SETUP,
+    STALE_MS, WAITING, WAITS, WAITS_FOR_SPACE, setup_gaps,
 };
 
 /// The name of maintain on the connection of its schema lock.
@@ -790,7 +792,7 @@ impl Maintain<'_> {
     }
 
     /// The status row of maintain at `now`: its heartbeat, its next jobs, the removal that `keep` has announced, the
-    /// heavy migration that is not done, a run that waits for space, the refetches, the last runs of the ranking and
+    /// heavy migration that is not done, a run that waits for space, the tables that failed, the refetches, the last runs of the ranking and
     /// the text index. A write that fails is written at the next tick.
     pub(crate) async fn status(&self, now: SystemTime, state: State) -> Result<(), String> {
         self.write_status(now, state).await.map_err(|e| {
@@ -812,8 +814,22 @@ impl Maintain<'_> {
         fields.insert(WAITING.into(), serde_json::json!(self.jobs.waiting()));
         let space = self.jobs.waits_for_space();
         fields.insert(WAITS_FOR_SPACE.into(), serde_json::json!(space));
+        let mut rank = self.jobs.ranking();
+        match failed::standing(&self.coordination, now).await {
+            Ok(failed) => {
+                let mut failed: Vec<FailedTable> =
+                    failed.into_iter().map(|f| tried_at(f, &next)).collect();
+                // with no seeds no run is wanted, whatever the last one was
+                failed.retain(|f| f.table != graph::RANK || self.jobs.ranks());
+                rank = rank.map(|rank| ranked(rank, &failed));
+                fields.insert(FAILED.into(), serde_json::json!(failed));
+            }
+            Err(e) => {
+                tracing::warn!(error = %e, "the failed tables were not read; the next tick reads them")
+            }
+        }
         fields.insert(REFETCH.into(), serde_json::json!(self.jobs.refetches()));
-        fields.insert(RANK.into(), serde_json::json!(self.jobs.ranking()));
+        fields.insert(RANK.into(), serde_json::json!(rank));
         let keep = self.coordination.queued_args(keep::JOB).await?;
         fields.insert(KEEP.into(), serde_json::json!(keep));
         let index = self.jobs.text_index().flatten();
@@ -833,6 +849,27 @@ impl Maintain<'_> {
             fields,
         };
         self.coordination.upsert_role_status(&row).await
+    }
+}
+
+/// The failure with its next try, at the time from which the job that makes the table is due; none while that job runs.
+fn tried_at(failed: Standing, next: &[NextJob]) -> FailedTable {
+    let next = next.iter().find(|next| next.job == failed.job);
+    FailedTable {
+        next_ms: next.map(|next| next.at_ms),
+        ..failed.table
+    }
+}
+
+/// `rank` as the surfaces have it: with no run that has its keys, a run that failed is why.
+fn ranked(rank: RankStatus, failed: &[FailedTable]) -> RankStatus {
+    let is_failed = failed.iter().any(|f| f.table == graph::RANK);
+    if !is_failed || rank.state == RankSurface::Ready {
+        return rank;
+    }
+    RankStatus {
+        state: RankSurface::Failed,
+        ..rank
     }
 }
 

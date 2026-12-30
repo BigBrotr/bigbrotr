@@ -3,7 +3,7 @@
 
 use askama::Template;
 use bigbrotr_core::doc::{
-    Grain, Headline, MissingWord, Period, Question as Of, StatsSummaryDoc, SummaryItem, Theme,
+    Grain, Headline, Period, Question as Of, StatsSummaryDoc, SummaryItem, Theme,
 };
 use bigbrotr_core::time::Date;
 use bigbrotr_query::ReadError;
@@ -205,7 +205,7 @@ impl Asks for Summary {
         let of = |name: Headline| state::word(name.as_str(), &doc.missing);
         let mut words = self.names().into_iter().map(of);
         let word = words.next().flatten();
-        let word = word.filter(|word| is_empty && *word != MissingWord::NotYet);
+        let word = word.filter(|word| is_empty && !word.is_to_come());
         let silent = word.filter(|word| words.all(|of| of == Some(*word)));
         let question = Question {
             silent,
@@ -271,7 +271,7 @@ impl Summary {
         };
         let why = |name: &Headline| {
             let word = state::word(name.as_str(), &doc.missing);
-            let word = word.filter(|word| doc.page.next.is_none() && *word != MissingWord::NotYet);
+            let word = word.filter(|word| doc.page.next.is_none() && !word.is_to_come());
             word.map_or_else(|| silent.clone(), |word| state::unknown(word.label()))
         };
         let of: Vec<(&str, Html, Vec<Option<&SummaryItem>>)> = MONTHLY
