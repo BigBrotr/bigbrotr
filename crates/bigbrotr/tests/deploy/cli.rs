@@ -268,6 +268,11 @@ fn restore_sets_each_user_from_its_file() {
     cli["volumes"].as_array_mut().unwrap().push(json!({
         "type": "bind", "source": root().join("config/tracer-seeds.txt"), "target": SEEDS, "read_only": true
     }));
+    // The user as which the relay map loads, from the users of the release: an engine without it takes no restore.
+    let users = read("crates/bigbrotr/src/deploy/clickhouse/users.xml");
+    let end = "</canon_loader>";
+    let user = &users[users.find("<canon_loader>").unwrap()..users.find(end).unwrap() + end.len()];
+    let map_user = json!(format!("<clickhouse><users>{user}</users></clickhouse>"));
     // compose.yaml keeps the data of each engine in memory, so a new container is an empty engine; the S3 server on the
     // Compose network, so it keeps its data and its address while the engines are made again. Nothing is published. The
     // `text_log` of compose.yaml stops at Information; config.d is read in the order of the names, so this file wins.
@@ -275,12 +280,15 @@ fn restore_sets_each_user_from_its_file() {
         "services:
   clickhouse:
     ports: !override []
-    configs: [{{source: every-level, target: /etc/clickhouse-server/config.d/text_log.xml}}]
+    configs:
+      - {{source: every-level, target: /etc/clickhouse-server/config.d/text_log.xml}}
+      - {{source: map-user, target: /etc/clickhouse-server/users.d/canon_loader.xml}}
   postgres: {{ports: !override []}}
   s3: {{network_mode: !reset null}}
   cli: {cli}
 configs:
   every-level: {{content: \"<clickhouse><text_log><level>trace</level></text_log></clickhouse>\"}}
+  map-user: {{content: {map_user}}}
 "
     ));
     std::fs::write(

@@ -34,8 +34,8 @@ fn over_its_limit(project: &Project, dictionary: &str) -> String {
         .concat()
 }
 
-// Property: a statement keeps its memory limit when it is the first that reads a relay map: `canon` after migrate made it and
-// after a start of the server, `canon_was` after a job made it. A migrate that cannot load the map, because the server has no
+// Property: a statement keeps its memory limit when it is the first that reads a relay map: `canon` after migrate made it, on
+// a new installation and on one of before views.sql, and after a start of the server, `canon_was` after a job made it. A migrate that cannot load the map, because the server has no
 // user for it, says what to do, and the next one goes on. A server whose map cannot load at its start answers all the same, a
 // read of the map is an error and never a number, and the map is loaded once the user is back. Source of truth: the need
 // of the statement (60 million numbers of 8 bytes) and its limit, written here; the error codes of ClickHouse; the row of the
@@ -101,6 +101,16 @@ async fn a_first_use_of_the_relay_map_keeps_its_limit() {
     let canonical = || project.query("SELECT dictGet('bigbrotr.canon', 'canonical', toUInt64(7))");
     let mut cases = Cases::default();
     cases.run("canon, after migrate", || refused("canon"));
+    // An upgrade: an installation of before views.sql has every object, and no word of the file.
+    project.query("DROP TABLE bigbrotr.schema_views");
+    project.query("REVOKE ALL ON system.dictionaries FROM collect");
+    migrate(&store, Mode::Apply).await.unwrap();
+    let rights =
+        "SELECT count() FROM system.grants WHERE user_name = 'collect' AND table = 'dictionaries'";
+    cases.run("canon, after an upgrade", || {
+        assert_ne!(project.query(rights), "0\n");
+        refused("canon");
+    });
     cases.run("canon_was, after a job made it", || {
         project
             .query("INSERT INTO bigbrotr.relay_canon (relay, canonical, version) VALUES (7, 8, 1)");
