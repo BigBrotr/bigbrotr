@@ -57,7 +57,8 @@ impl CensusLock {
     /// The documents, certificates and addresses that an earlier census left in doubt, onto the disk with the call of
     /// `store` (docs/spec/flow.md#doubt): before the census reads which of them it has.
     pub async fn on_disk(&self, store: &Store) -> Result<(), Error> {
-        doubt::whole(store.clickhouse(), store.disk(), &doubt::OF_CENSUS).await
+        let door = store.copy_door().await?;
+        doubt::whole(&door, store.disk(), &doubt::OF_CENSUS).await
     }
 
     /// The session of the lock, for a write of `alias`.

@@ -27,6 +27,7 @@ use super::head::{Context, Share, Visit};
 use super::home::{last_month, month_said};
 use super::html::Html;
 use super::page::{Page, Place};
+use super::question::{failure, in_doubt};
 use super::relay;
 use super::relay_cells as cells;
 use super::state::{self, Lens};
@@ -142,6 +143,13 @@ pub(super) async fn coverage(
     Ok(Html::of(&CoveragePage::new(
         base, &address, &filter, &lists,
     )))
+}
+
+/// The last count of the numbers of `doc` failed, or nobody can say whether it did.
+pub(super) fn not_counted(context: &Context, doc: &CoverageDoc) -> Option<Html> {
+    let to = doc.complete_to.as_deref()?;
+    let failed = doc.failed.as_ref().map(|of| failure(context, of, to));
+    failed.or_else(|| in_doubt(&doc.missing, to))
 }
 
 /// The two lists of the page, each `None` on a page of the other one.
@@ -622,6 +630,8 @@ struct CoveragePage {
     all_times: String,
     answer: Option<Html>,
     failed: Option<Html>,
+    /// The tables of the lists whose last count failed, also for one relay alone.
+    not_counted: Vec<Html>,
     /// The chart of the months; empty for none.
     months: Option<Html>,
     /// The months with low coverage, in words.
@@ -643,6 +653,11 @@ impl CoveragePage {
     /// The page over `base`, the frame of its reader.
     fn new(base: Page, address: &Address, filter: &CoverageFilter, lists: &Lists) -> CoveragePage {
         let doc = lists.months.as_ref().or(lists.relays.as_ref());
+        let docs = lists.months.iter().chain(&lists.relays);
+        let docs = docs.filter_map(|doc| not_counted(&base.context, doc));
+        let mut uncounted: Vec<Html> = docs.collect();
+        // what nobody knows of the one list nobody knows of the other one
+        uncounted.dedup();
         let as_of_ms = doc.map_or(0, |doc| doc.page.as_of_ms);
         let complete_to = doc.and_then(|doc| doc.complete_to.clone());
         let own_months = &[
@@ -699,7 +714,7 @@ impl CoveragePage {
         CoveragePage {
             title: Title {
                 facts: vec![Html::text(
-                    "A relay covers a month when this installation has read all that the relay gives for it.",
+                    "A relay covers a month when this installation has read at least 90 % of the month there.",
                 )],
                 ..Title::at(Place::Coverage)
             }
@@ -728,6 +743,7 @@ impl CoveragePage {
             all_times: address.to(PATH, &["cursor", "month", "since", "until"], &[]),
             answer: months.and_then(|items| answer(items, day)),
             failed: lists.failed.clone(),
+            not_counted: uncounted,
             low: low.join(", "),
             months: months.map(|_| chart.map(|chart| chart.figure).unwrap_or_default()),
             earlier: earlier
@@ -777,11 +793,11 @@ fn method(complete_to: Option<&str>, from: Option<u64>) -> Vec<Html> {
             "A month is that of the date in the event (created_at).",
             "Collected: the relays read at any time from the start of the month to the last complete day, so an older \
              month has more.",
-            "Covered: a session read all of the month to its end.",
-            "Partly: the sessions read a part of the month.",
-            "Refused: the relay refused to give the month.",
-            "Paused: the host of the relay is paused, so nothing asks it now.",
-            "Not asked: no session asked for the month yet.",
+            "Covered: the sessions read at least 90 % of the month to the end, and the relay goes back far enough to have it.",
+            "Partly: the sessions read less, or the relay does not go back far enough.",
+            "Refused: no session read a part of the month, and the relay refused one.",
+            "Paused: no session read a part of the month, and one ended because the host of the relay was paused.",
+            "Not asked: no session asked for the month yet, or those that asked read nothing for another cause.",
             "Each collected relay is counted once, in the first of these five that holds for it, so the five add up to \
              collected.",
             "Weighted: the covered share with each relay weighted by its events of the three months before.",

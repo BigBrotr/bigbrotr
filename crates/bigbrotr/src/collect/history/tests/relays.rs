@@ -642,6 +642,50 @@ async fn gap_of_a_relay_that_comes_back() {
     role.stop().await;
 }
 
+// Property: a relay whose live end waits in the stage gets its next actor only once that end is read, so the events
+// between the two are asked: the first recovery of the next actor asks from the end of the last live session − 120 s.
+// Source of truth: docs/spec/collect.md#live ("Recovery after a gap"); the end of the live session by SQL, the `REQ`
+// that the replay relay read. Race: the echo of the runner comes back on the channel of history while the live channel,
+// with the end of the live session, is held.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_live_end_comes_before_the_next_actor() {
+    let db = TempDb::new().await;
+    let net = replay(1, Vec::new(), ReplayClass::Paged).await;
+    let relays = relays(&db, &net).await;
+    let relay = relays[0].0;
+    let mut role = Role::start_with(&db, &relays, START_S, discovered(1)).await;
+    role.until("the live session", || async {
+        live_sessions(&db, relay).await.len() == 1 && net.live_subscriptions(0) == 1
+    })
+    .await;
+    role.hold_live.send_replace(true);
+    let tapped = Arc::clone(&role.tapped);
+    set_state(&db, relay, "dormant").await;
+    role.until("the echo behind the reports of history", || async {
+        tapped.lock().unwrap().echoes == 1 && net.live_subscriptions(0) == 0
+    })
+    .await;
+    set_state(&db, relay, "active").await;
+    role.steps_on().await;
+    role.hold_live.send_replace(false);
+
+    role.until("the live session ended", || async {
+        live_sessions(&db, relay).await[0].2 > 0
+    })
+    .await;
+    let ended = live_sessions(&db, relay).await[0].2;
+    let since = u64::try_from(ended / 1_000).unwrap() - 120;
+    role.until("the recovery from the end of live", || async {
+        net.counters(0)
+            .reqs
+            .iter()
+            .flat_map(|r| &r.filters)
+            .any(|f| f.since == Some(since))
+    })
+    .await;
+    role.stop().await;
+}
+
 // Property: a relay has one actor at a time: one that leaves the registry and comes back at each read, while its
 // sessions open, never has two live sessions at one time, and has one at the end. Source of truth:
 // docs/spec/collect.md#live ("A relay has one actor at a time"); the live sessions by SQL. Race: the relay is `active`

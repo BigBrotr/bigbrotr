@@ -174,7 +174,13 @@ async fn relay_list_fields() {
         assert!(numbers.contains(&line), "{line}: {numbers}");
     }
     for (name, count) in [
-        ("aliases", format!("{}another address", c["aliases"])),
+        (
+            "aliases",
+            format!(
+                "{}another address of a known relay; the known ones count it too",
+                c["aliases"]
+            ),
+        ),
         (
             "candidates",
             format!("{}addresses that were", c["candidates"]),
@@ -188,6 +194,11 @@ async fn relay_list_fields() {
         let line = format!("{name}{count}");
         assert!(numbers.contains(&line), "{line}: {numbers}");
     }
+    // the known ones count the alias, as the list does
+    let known = json(addr, "/v1/relays?scope=known&limit=1").await;
+    assert_eq!(known["matching"], c["known"]);
+    let alias = json(addr, "/v1/relays?scope=known&state=alias&limit=1").await;
+    assert_eq!(alias["matching"], c["aliases"]);
     assert!(has_link(
         &page,
         "/relays?view=collection&scope=known&state=alias"

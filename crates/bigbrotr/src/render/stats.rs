@@ -1213,6 +1213,8 @@ pub(crate) fn index(doc: &StatsIndexDoc, style: &Style) -> String {
     let columns = Columns {
         header: &header,
         right: &[2, 3],
+        // beside the largest numbers a long question has no room
+        cut: Some(1),
         ..PLAIN
     };
     table(&mut s, style, &columns, &rows, &mut Listing::default());
