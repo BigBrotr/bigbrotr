@@ -211,7 +211,11 @@ fn said(rows: &[Row], relay: u32) -> Said {
     Said {
         refused,
         recovered,
-        revisited: revisits.iter().filter_map(covers).map(|w| w.t_to).max(),
+        revisited: revisits
+            .iter()
+            .filter(|r| r.t_from < r.t_to || r.filter.contains(r#""unclaimed":["#))
+            .map(|r| r.t_to)
+            .max(),
         top: first.map(|r| r.t_to),
         covered,
         present: union(present.iter().filter_map(covers).collect()),

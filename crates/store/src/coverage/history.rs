@@ -181,7 +181,8 @@ pub struct History {
     /// The asked windows of its live recoveries that `every` does not hold whole yet: history asks them
     /// (docs/spec/collect.md#recovery-windows). Sorted, each once.
     pub recovered: Vec<Window>,
-    /// The highest top that a revisit covered, but no audit.
+    /// The highest top down from which a revisit read, but no audit: it covered a window there, or does not claim it
+    /// (`Closed::unclaimed`).
     pub revisited: Option<u64>,
     /// Its first history session with an answer (`Closed::tells`) that the operator did not ask: the start, the id and
     /// the top of the window.
@@ -221,7 +222,8 @@ impl History {
         if s.history() {
             self.every.cover(s);
             if s.revisit {
-                let top = (!s.window.is_empty() && !s.audit).then_some(s.window.t_to);
+                let read = !s.window.is_empty() || s.unclaimed.is_some();
+                let top = (read && !s.audit).then_some(s.window.t_to);
                 self.revisited = self.revisited.max(top);
             } else {
                 let begins = s.tells() && !s.sync;

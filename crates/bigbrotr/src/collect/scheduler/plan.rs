@@ -41,7 +41,7 @@ pub(crate) struct Relay {
     pub(crate) covered: Vec<Window>,
     /// The written windows of its sessions of the present state of people (`History::present`).
     pub(crate) present: Vec<Window>,
-    /// The highest top that a revisit covered.
+    /// The highest top down from which a revisit read (`History::revisited`).
     pub(crate) revisited: Option<u64>,
     /// `relay_status.broad_filters_refused` is true: the relay gets no paged `REQ` walk (docs/spec/collect.md#class).
     pub(crate) broad_filters: bool,

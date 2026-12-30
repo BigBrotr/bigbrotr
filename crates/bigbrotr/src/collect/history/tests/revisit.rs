@@ -777,8 +777,13 @@ async fn nip77_relay_asked_each_hour() {
 
 /// The revisits of `relay` that ended `ok`, oldest first.
 async fn ok_revisits(db: &TempDb, relay: RelayId) -> Vec<Ended> {
+    revisits(db, relay, "ok").await
+}
+
+/// The revisits of `relay` that ended `status`, oldest first.
+async fn revisits(db: &TempDb, relay: RelayId, status: &str) -> Vec<Ended> {
     let mut rows = ended(db, relay).await;
-    rows.retain(|r| r.revisit && r.status == "ok");
+    rows.retain(|r| r.revisit && r.status == status);
     rows
 }
 
@@ -939,17 +944,19 @@ async fn relays_that_live_does_not_read() {
         ..Wiring::default()
     };
     let mut role = Role::start_with(&db, &relays, START_S - HOUR_S, wiring).await;
+    // The relay that refuses broad filters refuses the question that shows whether its sets are whole.
+    let status = |i: usize| if i == 0 { "refused_size" } else { "ok" };
     role.until("four revisits of each relay", || async {
         let mut all = true;
-        for (relay, _) in &relays {
-            all &= ok_revisits(&db, *relay).await.len() >= 4;
+        for (i, (relay, _)) in relays.iter().enumerate() {
+            all &= revisits(&db, *relay, status(i)).await.len() >= 4;
         }
         all
     })
     .await;
     role.stop().await;
     for (i, (relay, _)) in relays.iter().enumerate() {
-        for r in ok_revisits(&db, *relay).await {
+        for r in revisits(&db, *relay, status(i)).await {
             assert_eq!(r.asked.0, r.asked.1 - 48 * HOUR_S, "relay {i}: {r:?}");
         }
     }
@@ -959,7 +966,8 @@ async fn relays_that_live_does_not_read() {
 // key: an event of 30 h ago that live gets there has no other way to the anonymous reader for a day. Its twin, which
 // serves live to everyone, gets short windows in the same time, so the live events of this test are enough for them.
 // They are older than each window: the sets of the revisits stay empty. Source of truth: `AuthRead` of the replay relay,
-// which takes a `NEG-OPEN` without login and no `REQ`; `sessions FINAL`, read with SQL of these tests;
+// which takes a `NEG-OPEN` without login and no `REQ`, so none of its sets is shown whole; `sessions FINAL`, read with SQL
+// of these tests;
 // docs/spec/collect.md#hourly-window, the windows by hand.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn live_behind_a_login_shortens_no_window() {
@@ -1005,7 +1013,7 @@ async fn live_behind_a_login_shortens_no_window() {
         async move {
             let short = ok_revisits(of, open).await;
             let short = short.iter().filter(|r| !is_whole(r)).count();
-            short >= 3 && ok_revisits(of, login).await.len() >= 6
+            short >= 3 && revisits(of, login, "refused_size").await.len() >= 6
         }
     })
     .await;
@@ -1018,7 +1026,7 @@ async fn live_behind_a_login_shortens_no_window() {
         .await
         .unwrap();
     assert!(behind > 0, "live read behind the login");
-    let rows = ok_revisits(&db, login).await;
+    let rows = revisits(&db, login, "refused_size").await;
     assert!(rows.iter().all(is_whole), "{rows:?}");
 }
 
