@@ -528,7 +528,7 @@ Rules:
 - The oldest event observed on a relay does not prove when the relay started to serve it, and a `gone` or a horizon does not prove when it stopped. Both are bounds.
 - A `gone` row is not a loss. A relay may drop an older version, a deleted, vanished or expired event, and events past its retention. The statistics job classes every `gone` row and every `retention` row by removal cause; only the cause `unexplained` is called loss ([statistics.md#removal-causes](statistics.md#removal-causes)).
 
-Both tables freeze at `1.0.0` ([#freeze](#freeze)). The study "transitions per sighting on 20 live relays for 14 days", runs in the harden phase and gates nothing; a result that changes either table arrives before the freeze. The audit writes the size of the local set it compared in `sessions.compared`, the denominator of the removal statistics ([statistics.md#relay-removal-month](statistics.md#relay-removal-month)).
+Both tables freeze at `1.0.0` ([#freeze](#freeze)). The study "transitions per sighting on 20 live relays for 14 days", gates nothing; a result that changes either table arrives before the freeze. The audit writes the size of the local set it compared in `sessions.compared`, the denominator of the removal statistics ([statistics.md#relay-removal-month](statistics.md#relay-removal-month)).
 
 <a id="samples"></a>
 ## samples: what each spot check asked and got
@@ -2016,7 +2016,7 @@ Relay ids at import are given in descending order of sightings, so the busy rela
 
 | Tables | Why the default |
 |---|---|
-| `sessions`, `samples` | not measured yet: the study "Sessions bytes per day" informs them and gates nothing ([../../ROADMAP.md#studies](../../ROADMAP.md#studies)); 15 B per event for `sessions` and the census tables together (estimate); a result that changes a codec changes the file |
+| `sessions`, `samples` | not measured yet: the study "Sessions bytes per day" informs them and gates nothing; 15 B per event for `sessions` and the census tables together (estimate); a result that changes a codec changes the file |
 | `relays`, `hosts`, `relay_state_log`, `relay_canon`, `config_log`, `kind_lists`, `prune_log`, `imports`, `docs`, `certs`, `ip_info` | small: one row per relay, host, change, list, action or import, at most a few MB in total (estimate); a codec saves nothing that counts |
 | `rounds`, `checks`, `alias_tests` | not measured yet: the soak on staging measures their bytes per day and gates nothing; a result that changes a codec changes the file ([#freeze](#freeze)) |
 
@@ -2695,7 +2695,7 @@ Nothing is frozen before the release `1.0.0`. Until then everything may change, 
 
 At the tag `1.0.0` two things freeze together. The logical model is what a row means (columns, types, keys, enum values, the version rule, `ins`, `src`, the meaning and statuses of sessions, the presence rule with the `restricted` set, relay identity). The physical layout is how rows lie on disk (partition granularity, fsync policy, codecs, index granularity). From that tag a change needs a migration that keeps data ([#migrations](#migrations)), and an upgrade is supported from the release before only.
 
-Each item has a fast check: the gate, a load test on replay, the crash drill, the oracles on a run of at most about one hour. All but the gate are judged in the harden phase. The long proofs that the layout holds at size are rows of the v1.0 exit ([../EXIT.md#v1.0](../EXIT.md#v1.0)), before the release `0.1.0`: a proof that fails changes the item while a change costs only the work. The studies (the full-density month, the write path and the others of [../../ROADMAP.md#studies](../../ROADMAP.md#studies)) inform the layout; each is a `Study:` issue of v1.0, run in the harden phase (`DECISIONS.md`). Nothing in the build phase waits for a study or a long proof.
+Each item has a fast check: the gate, a load test on replay, the crash drill, the oracles on a run of at most about one hour. The long proofs that the layout holds at size are rows of the v1.0 exit ([../EXIT.md#v1.0](../EXIT.md#v1.0)), before `1.0.0`: a proof that fails changes the item while a change costs only the work.
 
 | What | Fast check | Long proof (a row of [../EXIT.md#v1.0](../EXIT.md#v1.0)) | Why it is costly to reverse after the freeze |
 |---|---|---|---|
