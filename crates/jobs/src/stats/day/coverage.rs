@@ -122,13 +122,13 @@ impl Filling<'_> {
     async fn relays(&mut self, mut part: Relays) -> Result<(), Error> {
         let (job, session, statement) = (self.job, self.session, self.statement);
         loop {
-            let too_large: Mutex<Option<(u32, Relays)>> = Mutex::new(None);
+            let too_large: Mutex<Option<TooLarge>> = Mutex::new(None);
             let of = &too_large;
             let cut = |part| -> Cut<'_, Relays> {
                 Box::pin(async move {
-                    let (halves, last) = cut_relays(job, part).await?;
-                    if halves.is_empty() && last > 0 {
-                        *of.lock().unwrap_or_else(PoisonError::into_inner) = Some((last, part));
+                    let (halves, one) = cut_relays(job, part).await?;
+                    if one.is_some() {
+                        *of.lock().unwrap_or_else(PoisonError::into_inner) = one;
                     }
                     Ok(halves)
                 })
@@ -138,14 +138,14 @@ impl Filling<'_> {
             let too_large = too_large
                 .into_inner()
                 .unwrap_or_else(PoisonError::into_inner);
-            let Some((relay, at)) = too_large else {
+            let Some(TooLarge { relay, day, hi }) = too_large else {
                 return Err(error);
             };
-            self.left.insert(relay, at.days.0);
+            self.left.insert(relay, day);
             if self.left.len() > MOST {
                 return Err(error);
             }
-            match at.hi.checked_add(1).filter(|&next| next <= part.hi) {
+            match hi.checked_add(1).filter(|&next| next <= part.hi) {
                 Some(next) => part.lo = next,
                 None => return Ok(()),
             }
@@ -165,25 +165,45 @@ fn around(left: &Left, (lo, hi): (u32, u32)) -> Vec<(u32, u32)> {
     ranges
 }
 
-/// The two halves of `part` where it does not fit: its relays, and for one relay its insert days, the earlier ones first,
-/// because the rows of the later ones are made from theirs. None: one relay on one day, the second value, cannot be cut; 0:
-/// there is no relay.
-async fn cut_relays(job: Job<'_>, part: Relays) -> Result<(Vec<Relays>, u32), Error> {
+/// One relay that does not fit on one insert day.
+struct TooLarge {
+    relay: u32,
+    /// That day: the relay lacks no day before it.
+    day: u16,
+    /// The last relay of its part.
+    hi: u32,
+}
+
+/// The two halves of `part` where it does not fit: its relays, and for one relay its insert days with a session, the earlier
+/// ones first, because the rows of the later ones are made from theirs. None: there is no relay, or one relay on one day,
+/// which cannot be cut.
+async fn cut_relays(job: Job<'_>, part: Relays) -> Result<(Vec<Relays>, Option<TooLarge>), Error> {
     const FILE: &str = "coverage_relays";
-    let found: Vec<(u32, u32)> = run::rows(job, sql::load(FILE)?, &part.bounds(), FILE).await?;
-    let (middle, last) = found.first().copied().unwrap_or_default();
-    let halves = if middle < last {
+    let found: Vec<(u32, u32, u16, u16)> =
+        run::rows(job, sql::load(FILE)?, &part.bounds(), FILE).await?;
+    let (middle, relay, first, last) = found.first().copied().unwrap_or_default();
+    if middle < relay {
         let lo = middle + 1;
-        vec![Relays { hi: middle, ..part }, Relays { lo, ..part }]
-    } else if part.days.0 < part.days.1 {
-        let (d1, d2) = part.days;
-        let middle = d1.midpoint(d2);
+        return Ok((
+            vec![Relays { hi: middle, ..part }, Relays { lo, ..part }],
+            None,
+        ));
+    }
+    if first < last {
+        // The last half goes to the end of the part: its rows say up to which day they are read.
+        let middle = first.midpoint(last);
         let of = |days| Relays { days, ..part };
-        vec![of((d1, middle)), of((middle + 1, d2))]
-    } else {
-        Vec::new()
-    };
-    Ok((halves, last))
+        return Ok((
+            vec![of((first, middle)), of((middle + 1, part.days.1))],
+            None,
+        ));
+    }
+    let one = (relay > 0).then_some(TooLarge {
+        relay,
+        day: first.max(part.days.0),
+        hi: part.hi,
+    });
+    Ok((Vec::new(), one))
 }
 
 /// The ranges of the insert days `d1` to `d2`, each with at most `k` history sessions or of one day; one range when

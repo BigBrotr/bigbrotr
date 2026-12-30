@@ -860,144 +860,168 @@ async fn a_long_list_of_kinds_fits_the_least_memory() {
     }
 }
 
-// Property: a relay that has more than a statement holds, alone and for one insert day, stops no other relay: each of them has
-// its day, and the status names the table, why, and the relay, with the tries since the first one. The relay is asked again
-// at each later step from the first day that it lacks: once it fits, it has every day, and both tables are those of a
-// rebuild. A rebuild that cannot hold it leaves it out in the same way. With too little memory for any relay the step fails
-// whole and leaves none out. Source of truth: the rows of a rebuild with enough memory; the relays, the days and the limits
-// as written here; docs/spec/statistics.md#left-out, #failed.
-#[tokio::test]
-async fn a_relay_that_does_not_fit_fails_alone() {
-    const TABLES: [&str; 2] = ["coverage_span", "coverage_month"];
-    const ROWS: &str = "SELECT (SELECT (count(), sum(cityHash64(* EXCEPT as_of))) FROM coverage_span FINAL), \
-         (SELECT (count(), sum(cityHash64(* EXCEPT as_of))) FROM coverage_month FINAL)";
-    const SPANS: &str = "SELECT countIf(relay != 1), countIf(relay = 1), sumIf(length(spans), relay != 1) FROM coverage_span FINAL";
-    let small = memory(48 << 20);
-    let enough = memory(256 << 20);
-    let rig = unmerged().await;
-    // relay 1: hours that two lists asked in turn, so each is a span with its list; the others: an hour of ten days, and one
-    // more of each later day
-    for (day, first, n, others) in [
-        (D, 1_u64, 6_000, 200),
-        (D + 1, 100_001, 3, 20),
-        (D + 2, 200_001, 3, 20),
-        (D + 3, 300_001, 3, 20),
-    ] {
-        an_event(&rig, day).await;
-        let at = u64::try_from(day).unwrap() * DAY + HOUR;
-        for (id, relay, n, from) in [
-            (first, "1", n, 1_500_000_000 + first * 3_600),
-            (
-                first + 50_000,
-                "5 + number % 20",
-                others,
-                1_400_000_000 + first * 60,
-            ),
+const COVERAGE: [&str; 2] = ["coverage_span", "coverage_month"];
+
+/// Relay 1 has more than a statement holds at `SMALL`, alone and for the day D, and 20 others have a little.
+struct TooLarge {
+    rig: Rig,
+}
+
+impl TooLarge {
+    // a statement of any relay reads the filters that stand beside its own: 47 MiB at most here
+    const SMALL: u64 = 96 << 20;
+    const ENOUGH: u64 = 256 << 20;
+    /// Of relay 1 alone.
+    const SAYS: &str = "coverage_span failed: there was not enough memory for relay 1 alone: it keeps its numbers of an \
+                        earlier day, and the others go on";
+
+    async fn new() -> TooLarge {
+        let rig = unmerged().await;
+        // relay 1: hours that two lists asked in turn, so each is a span with its list; the others: an hour of ten days, and one
+        // more of each later day, with a short list, so they are far below the limit
+        for (day, first, n, others) in [
+            (D, 1_u64, 9_000, 200),
+            (D + 1, 100_001, 3, 20),
+            (D + 2, 200_001, 3, 20),
         ] {
-            rig.ch(&format!(
-                "INSERT INTO sessions (id, relay, access, method, filter, t_from, t_to, started, ended, status) \
-                 WITH (SELECT arrayStringConcat(groupArray(format('[{{0}},{{0}}]', toString(2 * number + 1))), ',') \
-                       FROM numbers(639)) AS kinds \
-                 SELECT {id} + number, {relay}, 'anon', 'req', \
-                        concat('{{\"since\":', toString(t_from), ',\"until\":', toString(t_to - 1), ',\"kept\":[', kinds, \
-                               if(number % 2 = 0, ',[2001,2001]', ',[2601,2601]'), ']}}'), \
-                        {from} + number * 3600 AS t_from, t_from + 3600 AS t_to, {at}, {at}, 'ok' FROM numbers({n}) \
-                 SETTINGS {}",
-                in_parts(n)
-            ))
-            .await;
+            an_event(&rig, day).await;
+            let at = u64::try_from(day).unwrap() * DAY + HOUR;
+            for (id, relay, n, runs, from) in [
+                (first, "1", n, 639, 1_500_000_000 + first * 3_600),
+                (
+                    first + 50_000,
+                    "5 + number % 20",
+                    others,
+                    9,
+                    1_400_000_000 + first * 60,
+                ),
+            ] {
+                rig.ch(&format!(
+                    "INSERT INTO sessions (id, relay, access, method, filter, t_from, t_to, started, ended, status) \
+                     WITH (SELECT arrayStringConcat(groupArray(format('[{{0}},{{0}}]', toString(2 * number + 1))), ',') \
+                           FROM numbers({runs})) AS kinds \
+                     SELECT {id} + number, {relay}, 'anon', 'req', \
+                            concat('{{\"since\":', toString(t_from), ',\"until\":', toString(t_to - 1), ',\"kept\":[', kinds, \
+                                   if(number % 2 = 0, ',[2001,2001]', ',[2601,2601]'), ']}}'), \
+                            {from} + number * 3600 AS t_from, t_from + 3600 AS t_to, {at}, {at}, 'ok' FROM numbers({n}) \
+                     SETTINGS {}",
+                    in_parts(n)
+                ))
+                .await;
+            }
         }
+        TooLarge { rig }
     }
-    let run = async |day: i32, limit: &str| {
-        let store = limited(&rig, limit).await;
+
+    async fn day(&self, day: i32, limit: u64) {
+        let store = limited(&self.rig, &memory(limit)).await;
         // the headline does not fit in the small limit either, and with enough memory its days come first
         for _ in 0..3 {
-            let run = Box::pin(day::run(rig.job_on(&store), after(day), ONE));
+            let run = Box::pin(day::run(self.rig.job_on(&store), after(day), ONE));
             let report = run.await.unwrap().unwrap();
             let failed = |table: &str| report.failed.iter().any(|f| f.table == table);
-            assert!(!TABLES.into_iter().any(failed), "{:?}", report.failed);
+            assert!(!COVERAGE.into_iter().any(failed), "{:?}", report.failed);
             if !report.waits {
                 break;
             }
         }
-    };
-    let rebuilt = async |limit: &str| {
-        let store = limited(&rig, limit).await;
+    }
+
+    /// The tables that failed.
+    async fn rebuild(&self, tables: &[&str], day: i32, limit: u64) -> Vec<String> {
+        let store = limited(&self.rig, &memory(limit)).await;
         let run = rebuild::run(
-            rig.job_on(&store),
-            &TABLES,
+            self.rig.job_on(&store),
+            tables,
             Removed::Keep,
-            after(D + 2),
+            after(day),
             1_000_000,
         );
-        assert!(Box::pin(run).await.unwrap().unwrap().failed.is_empty());
-    };
-    let said = async || -> Vec<(u32, String)> {
-        let coordination = Coordination::connect(&rig.db.postgres_url()).await.unwrap();
+        let failed = Box::pin(run).await.unwrap().unwrap().failed;
+        failed.iter().map(|f| f.table.to_string()).collect()
+    }
+
+    /// The rows of the others, those of relay 1, and the spans of the others.
+    async fn spans(&self) -> Vec<String> {
+        const SPANS: &str = "SELECT countIf(relay != 1), countIf(relay = 1), sumIf(length(spans), relay != 1) FROM coverage_span FINAL";
+        self.rig.read(SPANS).await
+    }
+
+    async fn rows(&self) -> Vec<String> {
+        const ROWS: &str = "SELECT (SELECT (count(), sum(cityHash64(* EXCEPT as_of))) FROM coverage_span FINAL), \
+             (SELECT (count(), sum(cityHash64(* EXCEPT as_of))) FROM coverage_month FINAL)";
+        self.rig.read(ROWS).await
+    }
+
+    /// What the status says of `coverage_span`, with the tries.
+    async fn said(&self) -> Vec<(u32, String)> {
+        let url = self.rig.db.postgres_url();
+        let coordination = Coordination::connect(&url).await.unwrap();
         let standing = failed::standing(&coordination, after(D)).await.unwrap();
         let of_span = standing
             .into_iter()
             .filter(|f| f.table.table == "coverage_span");
         of_span.map(|f| (f.table.tries, f.table.says())).collect()
-    };
-    let alone = "coverage_span failed: there was not enough memory for relay 1 alone: it keeps its numbers of an earlier day, \
-                 and the others go on";
-
-    run(D, &small).await;
-    assert_eq!(rig.read(SPANS).await, ["20 0 200"]);
-    assert_eq!(said().await, [(1, alone.to_owned())]);
-    run(D + 1, &small).await;
-    assert_eq!(rig.read(SPANS).await, ["20 0 220"]);
-    assert_eq!(said().await, [(2, alone.to_owned())]);
-    run(D + 2, &enough).await;
-    assert_eq!(rig.read(SPANS).await, ["20 1 240"]);
-    assert_eq!(said().await, []);
-    let days = rig.read(ROWS).await;
-    rebuilt(&enough).await;
-    assert_eq!(
-        rig.read(ROWS).await,
-        days,
-        "the days that it lacked came with the next step"
-    );
-
-    rebuilt(&small).await;
-    assert_eq!(rig.read(SPANS).await, ["20 0 240"]);
-    assert_eq!(said().await, [(1, alone.to_owned())]);
-    run(D + 3, &enough).await;
-    let days = rig.read(ROWS).await;
-    let store = limited(&rig, &enough).await;
-    let run = rebuild::run(
-        rig.job_on(&store),
-        &TABLES,
-        Removed::Keep,
-        after(D + 3),
-        1_000_000,
-    );
-    assert!(Box::pin(run).await.unwrap().unwrap().failed.is_empty());
-    assert_eq!(
-        rig.read(ROWS).await,
-        days,
-        "after a rebuild that left it out"
-    );
-    assert_eq!(said().await, []);
-    for table in TABLES {
-        let all = sent(&rig, table, 6).await;
-        assert!(all.iter().all(Sent::kept_its_limit), "{table}: {all:?}");
     }
 
+    async fn kept_the_limits(&self) {
+        for table in COVERAGE {
+            let all = sent(&self.rig, table, 6).await;
+            assert!(all.iter().all(Sent::kept_its_limit), "{table}: {all:?}");
+        }
+    }
+}
+
+// Property: a relay that has more than a statement holds, alone and for one insert day, stops no other relay: each of them has
+// its day, and the status names the table, why, and the relay, with the tries since the first one. The relay is asked again
+// at each later step from the first day that it lacks: once it fits, it has every day, and both tables are those of a
+// rebuild. Source of truth: the rows of a rebuild with enough memory; the relays, the days and the limits as written here;
+// docs/spec/statistics.md#left-out, #failed.
+#[tokio::test]
+async fn a_relay_that_does_not_fit_fails_alone() {
+    let of = TooLarge::new().await;
+    let says = TooLarge::SAYS.to_owned();
+    of.day(D, TooLarge::SMALL).await;
+    assert_eq!(of.spans().await, ["20 0 200"]);
+    assert_eq!(of.said().await, [(1, says.clone())]);
+    of.day(D + 1, TooLarge::SMALL).await;
+    assert_eq!(of.spans().await, ["20 0 220"]);
+    assert_eq!(of.said().await, [(2, says)]);
+    of.day(D + 2, TooLarge::ENOUGH).await;
+    assert_eq!(of.spans().await, ["20 1 240"]);
+    assert_eq!(of.said().await, []);
+    let days = of.rows().await;
+    let failed = of.rebuild(&COVERAGE, D + 2, TooLarge::ENOUGH).await;
+    assert!(failed.is_empty(), "{failed:?}");
+    assert_eq!(of.rows().await, days, "the days that it lacked");
+    of.kept_the_limits().await;
+}
+
+// Property: a rebuild that cannot hold a relay leaves it out as a step does: the others have every day, the status names it,
+// and the next step that holds it gives it every day. With too little memory for any relay the rebuild fails whole and leaves
+// none out. Source of truth: as above.
+#[tokio::test]
+async fn a_rebuild_leaves_out_a_relay_that_does_not_fit() {
+    let of = TooLarge::new().await;
+    of.day(D, TooLarge::ENOUGH).await;
+    assert_eq!(of.spans().await, ["20 1 200"]);
+    let failed = of.rebuild(&COVERAGE, D, TooLarge::SMALL).await;
+    assert!(failed.is_empty(), "{failed:?}");
+    assert_eq!(of.spans().await, ["20 0 200"]);
+    assert_eq!(of.said().await, [(1, TooLarge::SAYS.to_owned())]);
+    of.day(D + 1, TooLarge::ENOUGH).await;
+    let days = of.rows().await;
+    let failed = of.rebuild(&COVERAGE, D + 1, TooLarge::ENOUGH).await;
+    assert!(failed.is_empty(), "{failed:?}");
+    assert_eq!(of.rows().await, days, "after a rebuild that left it out");
+    assert_eq!(of.said().await, []);
+    of.kept_the_limits().await;
+
     // the other statements of the rebuild take 5.6 MiB at most
-    let before = sent(&rig, TABLES[0], 6).await.len();
-    let store = limited(&rig, &memory(6 << 20)).await;
-    let run = rebuild::run(
-        rig.job_on(&store),
-        &TABLES[..1],
-        Removed::Keep,
-        after(D),
-        1_000_000,
-    );
-    let failed = Box::pin(run).await.unwrap().unwrap().failed;
-    assert!(failed.iter().any(|f| f.table == TABLES[0]), "{failed:?}");
-    let sent = sent(&rig, TABLES[0], before + 17).await;
+    let before = sent(&of.rig, COVERAGE[0], 6).await.len();
+    let failed = of.rebuild(&COVERAGE[..1], D, 6 << 20).await;
+    assert_eq!(failed, ["coverage_span"]);
+    let sent = sent(&of.rig, COVERAGE[0], before + 17).await;
     assert!(
         sent[before..]
             .iter()
@@ -1005,8 +1029,9 @@ async fn a_relay_that_does_not_fit_fails_alone() {
             .count()
             > 16
     );
-    assert!(!said().await[0].1.contains("alone"), "{:?}", said().await);
-    assert_eq!(rig.read(ROWS).await, days, "its rows stay");
+    let said = of.said().await;
+    assert!(!said[0].1.contains("alone"), "{said:?}");
+    assert_eq!(of.rows().await, days, "its rows stay");
 }
 
 // Property: sessions of a relay with one and the same window count it once: one window of the month with its seconds, and
