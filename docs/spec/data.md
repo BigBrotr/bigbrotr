@@ -2709,7 +2709,7 @@ SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, min_rows_to_fsync_aft
 
 A run on a database that has other statements, after the files of both engines, before `views.sql` and under the same lock. Its tables are those with another fingerprint, those that are new and those that the file does not name any more:
 
-1. It refuses when the numbers of a removed month would be lost (below). Nothing is changed before this.
+1. It refuses when the numbers of a removed month would be lost (below). Then it takes the job locks `day_job` and `day_pass` ([statistics.md#rebuild](statistics.md#rebuild)) and holds them to its end: a `rebuild` or a `prune` that a person started holds no schema lock, and would put a table of the build before in the place of the new one. While such a command runs, `migrate` is refused with the fix to let it end. Nothing is changed before this.
 2. It writes the rows of an open run. From here until step 5 each build finds that its statistics wait for `migrate`, the earlier one too, so a run that stopped half way needs nothing but `migrate` again.
 3. One PostgreSQL transaction says what waits for a count, as a restore does ([deploy.md#restore](deploy.md#restore)): each table that is made new has the state `rebuilding`, no day, and a job `rebuild:<table>`. So has each table that is made from one of them, but it keeps its rows and its day until its own count ends. The state and the queued job of a table that goes are deleted. This is before step 4, so no empty table is ever `ok`.
 4. It makes the tables with `CREATE OR REPLACE TABLE`, which is whole or absent, and drops those that the file does not name, with the tables of their steps. Both pass the drop limits of the engine ([#drop-limits](#drop-limits)).
@@ -2723,7 +2723,7 @@ A run on a database that has other statements, after the files of both engines, 
 
 A manifest names the columns of each table with rows in `prune_stats`, and a restore by a build that has others is refused ([deploy.md#restore](deploy.md#restore)). A backup of a build with other statistics and no such rows is restored, because a restore counts every one of these tables again.
 
-Tests: `statistics_file::only_what_changed_is_made_new`, `statistics_file::a_stop_in_the_middle_ends_in_a_count`, `statistics_file::a_first_run_that_stopped_leaves_no_table`, `statistics_file::a_clock_set_back_ends_the_wait`, `statistics_file::a_table_that_is_no_more_goes_with_its_state`, `statistics_file::the_numbers_of_a_removed_month_hold_their_columns`, `rebuild::a_table_made_new_has_its_numbers_again` and `migrate::stopped_file_finishes`, which stops this file too.
+Tests: `statistics_file::only_what_changed_is_made_new`, `statistics_file::a_table_made_new_hides_what_it_hid`, `statistics_file::a_stop_in_the_middle_ends_in_a_count`, `statistics_file::a_first_run_that_stopped_leaves_no_table`, `statistics_file::a_clock_set_back_ends_the_wait`, `statistics_file::a_count_by_hand_holds_the_tables_off`, `statistics_file::a_table_that_is_no_more_goes_with_its_state`, `statistics_file::the_numbers_of_a_removed_month_hold_their_columns`, `rebuild::a_table_made_new_has_its_numbers_again` and `migrate::stopped_file_finishes`, which stops this file too.
 
 <a id="fold"></a>
 ### One file of tables per engine

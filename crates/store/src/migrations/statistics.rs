@@ -6,12 +6,14 @@
 //! rows of the table (docs/spec/data.md#prune-stats), which fit no other columns, so `migrate` refuses such a file.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::time::Duration;
 
 use super::{Target, fingerprint, statements};
 use crate::client::Client;
 use crate::disk::OF_A_STEP;
 use crate::ops::prune::statistics::{Copied, TABLES as KEPT, copies};
 use crate::ops::rebuild::{self, Left};
+use crate::pg::lock::{JobLock, Key};
 use crate::pg::rows::{derived, job};
 use crate::problem::OLD_RELEASE;
 use crate::{Error, Store, ch_error, pg_error};
@@ -26,6 +28,9 @@ const LEDGER: &str = "CREATE TABLE IF NOT EXISTS schema_statistics (
   columns String CODEC(LZ4)
 ) ENGINE = MergeTree ORDER BY (applied, name)
 SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, min_rows_to_fsync_after_merge = 1";
+
+/// The wait for the last sessions of maintain, which has let go of the schema lock, to end.
+const LET_GO: Duration = Duration::from_secs(5);
 
 /// What the monthly tables read.
 const OF_A_MONTH: &[&str] = &["relay_day", "current", "deletion", "write_relay_span"];
@@ -314,7 +319,12 @@ pub(super) async fn apply(
         .await
         .map_err(ch_error("create the ledger of the statistics"))?;
     let is_new = there.is_none();
+    // To the end of the run; on a new database nobody counts.
+    let mut locks = Vec::new();
     if let Some(mut open) = there {
+        for key in [Key::DAY_JOB, Key::DAY_PASS] {
+            locks.push(no_count_beside(store, key).await?);
+        }
         let made = change.made.iter().map(|(name, _)| *name);
         for name in made.chain(change.gone.iter().map(String::as_str)) {
             open.entry(name.to_owned()).or_default().sha256.clear();
@@ -339,6 +349,19 @@ pub(super) async fn apply(
     }
     let wanted = wanted(file);
     write(ch, wanted.iter().map(|(name, (_, form))| (*name, form))).await
+}
+
+/// The job lock `key`, one of the two of which a rebuild and a prune hold one or both while they write statistics. No
+/// role holds one here, but a command that a person started holds no schema lock, and would put a table of the build
+/// before in the place of the new one.
+async fn no_count_beside(store: &Store, key: Key) -> Result<JobLock, Error> {
+    let lock = JobLock::take_within(store, key, LET_GO).await?;
+    lock.ok_or_else(|| Error::MigrateRefused {
+        reason: "a rebuild or a prune that a person started writes the statistics, and this release makes tables of them \
+                 new"
+        .to_owned(),
+        fix: "let that command end, or end it with Ctrl-C, then: docker compose up -d".to_owned(),
+    })
 }
 
 /// Runs `sql`, which can drop a table of any size.

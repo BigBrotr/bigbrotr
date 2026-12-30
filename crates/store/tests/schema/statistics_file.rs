@@ -154,6 +154,32 @@ async fn only_what_changed_is_made_new() {
     assert_eq!(states(&db).await, (after, jobs));
 }
 
+// Property: a table that was made new hides from a visitor what the one before hid: the grant and the row policy hold by
+// the name of the table. Source of truth: the rows that the user `reader_public` of this test gets, one of a kind that
+// docs/spec/security.md#public-mode hides, and one that it does not.
+#[tokio::test]
+async fn a_table_made_new_hides_what_it_hid() {
+    let db = TempDb::new().await;
+    let visitor = db.reader_public().await;
+    let doc = run(
+        db.store(),
+        &with(
+            "list_span",
+            "(kind, target, author,",
+            "(kind, author, target,",
+        ),
+    )
+    .await
+    .unwrap();
+    assert_eq!(doc.statistics, FileState::Applied);
+    ch(&db, "INSERT INTO list_span (kind) VALUES (4), (3)").await;
+    let sql = "SELECT toUInt32(kind) FROM list_span ORDER BY kind";
+    let all: Vec<u32> = db.clickhouse().query(sql).fetch_all().await.unwrap();
+    let reads = db.clickhouse_as(&visitor);
+    let seen: Vec<u32> = reads.query(sql).fetch_all().await.unwrap();
+    assert_eq!((all, seen), (vec![3, 4], vec![3]));
+}
+
 // Property: a run that stops after it made a table new leaves no empty table that is `ok`: the table waits for its count,
 // a role of both builds waits for `migrate`, `status` and `doctor` name that command, and the next run of either build
 // makes the rest. Source of truth: the rows of `derived` and the fix of each answer.
@@ -235,6 +261,35 @@ async fn a_clock_set_back_ends_the_wait() {
     assert_eq!(done, [Step::Statistics]);
     let waits = migrations::migrate(db.store(), Mode::Check).await.unwrap();
     assert_eq!(waits, []);
+}
+
+// Property: a rebuild or a prune that a person started, which holds no schema lock, holds the tables off: `migrate` says
+// so and changes nothing, and goes on when it has ended. Source of truth: the two locks of these commands
+// (docs/spec/statistics.md#rebuild, docs/spec/data.md#prune-stats), held here by their names.
+#[tokio::test]
+async fn a_count_by_hand_holds_the_tables_off() {
+    let db = TempDb::unmigrated().await;
+    migrations::migrate(db.store(), Mode::Apply).await.unwrap();
+    counted(&db).await;
+    let (held, before) = (rows(&db).await, states(&db).await);
+    let other = with("kind_day", KEY.0, KEY.1);
+    let pg = db.postgres();
+    for lock in ["day_job", "day_pass"] {
+        let of = |what: &str| format!("SELECT pg_advisory_{what}(hashtext('{lock}')::bigint)");
+        pg.batch_execute(&of("lock")).await.unwrap();
+        let e = run(db.store(), &other).await.unwrap_err();
+        assert!(matches!(e, Error::MigrateRefused { .. }), "{lock}: {e}");
+        assert!(e.to_string().ends_with("nothing was changed"), "{e}");
+        assert_eq!(
+            (rows(&db).await, states(&db).await),
+            (held.clone(), before.clone())
+        );
+        let waits = migrations::migrate(db.store(), Mode::Check).await.unwrap();
+        assert_eq!(waits, []);
+        pg.batch_execute(&of("unlock")).await.unwrap();
+    }
+    let doc = run(db.store(), &other).await.unwrap();
+    assert_eq!(doc.statistics, FileState::Applied);
 }
 
 // Property: a table that the file has no more goes with the tables of its steps, its state and its job, and what was made
