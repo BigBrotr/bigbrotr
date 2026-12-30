@@ -1947,10 +1947,11 @@ impl Writer {
 
     /// Before the number and its journal row: what the store holds of the `events` keys of the `Unsure` bodies of the
     /// epoch, as this writer. `sightings` says first which of them it can hold (`known::possible`): almost every one is
-    /// new, and `events` is asked by a key that has each at another place of the disk. No body of the epoch is sent yet, so a key that the read finds was
-    /// written before it: the body repeats that key. A lane runs one epoch at a time, so the epoch before has written
-    /// its bodies, also those of a copy that came first; the dedupe map gives a body to one lane alone. No read, and no
-    /// time in the step `unsure` of `bb_store_chain_seconds`, for an epoch with no `Unsure` body.
+    /// new, and each has another place in the key of `events`. No body of the epoch is sent yet, so a key that the read
+    /// finds was written before it: the body repeats that key. A lane runs one epoch at a time, so the epoch before has
+    /// written its bodies and their sightings, also those of a copy that came first; the dedupe map gives a body to one
+    /// lane alone. No read, and no time in the step `unsure` of `bb_store_chain_seconds`, for an epoch with no `Unsure`
+    /// body.
     async fn unsure_found(&self, epoch: &Epoch, m: &StoreMetrics) -> Result<Found, Error> {
         let keys = epoch.unsure_keys();
         if keys.is_empty() {

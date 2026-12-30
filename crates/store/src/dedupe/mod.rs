@@ -30,7 +30,7 @@ pub enum Seen {
     Known { sig8: Option<[u8; 8]> },
     // docs/spec/data.md#events, "`ins` of a stored id".
     /// The map lacks the id: a read of the record decides. A live copy waits for none: it goes to the chain as `Unsure`,
-    /// which reads the key of its body before the epoch.
+    /// which asks the record before the epoch.
     Unsure,
 }
 
