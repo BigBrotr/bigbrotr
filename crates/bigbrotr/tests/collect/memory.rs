@@ -300,8 +300,8 @@ const LISTED: Shape = Shape {
     secs: 1,
 };
 
-/// Twice as many ids as the large form of `LISTED`, over months that are cold (docs/spec/flow.md#epoch, "Hot and cold
-/// months"), back to the first one that is a partition of its own.
+/// Twice as many ids as the large form of `LISTED`, over the 80 months before the last one: they are cold
+/// (docs/spec/flow.md#epoch, "Hot and cold months").
 const OLD: Shape = Shape {
     events: 6_000_000,
     days: 2_430,
