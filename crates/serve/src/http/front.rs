@@ -21,7 +21,7 @@ use super::caller::App;
 use super::conn::Peer;
 use super::document;
 use super::origins::{Crossing, Operator, is_preflight};
-use super::pack::{self, Coding, Effort};
+use super::pack::{Coding, Kept};
 use super::params;
 use super::problem::{LOG_IN, Problem};
 use super::relay_path;
@@ -324,16 +324,15 @@ impl Head {
         let mut body = to_bytes(body, usize::MAX).await.unwrap_or_default();
         let media = parts.headers.get(header::CONTENT_TYPE);
         let media = media.and_then(|m| m.to_str().ok()).unwrap_or_default();
-        // a file of the build comes packed
-        let is_plain = !parts.headers.contains_key(header::CONTENT_ENCODING);
-        let coding = self.coding.filter(|_| is_plain && pack::pays(media, &body));
-        if let Some((coding, packed)) =
-            coding.and_then(|coding| Some((coding, coding.pack(&body, Effort::Once)?)))
-        {
+        let kept = parts.extensions.get::<Kept>();
+        let packed = self
+            .coding
+            .and_then(|coding| Some((coding.name(), coding.pack(media, &body, kept)?)));
+        if let Some((name, packed)) = packed {
             body = packed;
             parts
                 .headers
-                .insert(header::CONTENT_ENCODING, coding.header());
+                .insert(header::CONTENT_ENCODING, HeaderValue::from_static(name));
         }
         parts
             .headers

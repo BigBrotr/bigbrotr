@@ -1,5 +1,5 @@
 use std::collections::BTreeSet;
-use std::io::{Read as _, Write as _};
+use std::io::Read as _;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -21,8 +21,7 @@ use bigbrotr_store::coordination::Coordination;
 use bigbrotr_store::locator::Locator;
 use bigbrotr_store::testkit::{self, TempDb, without_cost};
 use flate2::Compression;
-use flate2::read::GzDecoder;
-use flate2::write::GzEncoder;
+use flate2::read::{GzDecoder, GzEncoder};
 use serde_json::{Value, json};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
@@ -1408,17 +1407,11 @@ fn unpacked(answer: &Answer) -> Vec<u8> {
     }
 }
 
-/// `body` in gzip at the level of an answer that is packed when it is asked.
-fn gzip(body: &[u8]) -> Vec<u8> {
-    let mut encoder = GzEncoder::new(Vec::new(), Compression::default());
-    encoder.write_all(body).unwrap();
-    encoder.finish().unwrap()
-}
-
-// Property: a body of 1 KiB or more comes as `zstd` to a client that names it, else as `gzip` to one that names that, and
-// is the plain body after decoding; a smaller one, one for a client that names neither or gives them the weight 0, and one
-// of a font come as they are. A file of the build comes the same way, in no more bytes than an answer packed at once. `HEAD` has the headers of the `GET` in each encoding and no body, and a `304` has no encoding. Source of truth:
-// docs/spec/api.md#conventions ("Headers"), RFC 9110, 9.3.2 and 12.5.3, and the bodies written here.
+// Property: a body of 1 KiB or more, also that of an error, comes as `zstd` to a client that names it, else as `gzip` to
+// one that names that, and is the plain body after decoding; a smaller one, one for a client that names neither or gives
+// them the weight 0, and one of a font come as they are. A file of the build comes the same way, in no more bytes than the
+// encoders make of it at their usual levels. `HEAD` has the headers of the `GET` in each encoding and no body, and a `304`
+// has no encoding. Source of truth: RFC 9110, 9.3.2 and 12.5.3, the decoders of both codings, and the bodies written here.
 #[tokio::test]
 async fn compression() {
     #[utoipa::path(get, path = "/v1/probe/bytes/{n}")]
@@ -1483,6 +1476,12 @@ async fn compression() {
     let packed = send(addr, "GET", "/login", &takes, "").await;
     assert_eq!(packed.header("content-encoding"), Some("zstd"));
     assert_eq!(unpacked(&packed), page.body);
+    let takes_gzip = ["accept-encoding: gzip"];
+    let error = send(addr, "GET", "/no-such-page", &takes_gzip, "").await;
+    let seen = (error.status, error.header("content-encoding"));
+    assert_eq!(seen, (404, Some("gzip")));
+    assert!(unpacked(&error).trim_ascii_end().ends_with(b"</html>"));
+
     let style = page
         .text()
         .split('"')
@@ -1490,11 +1489,12 @@ async fn compression() {
         .unwrap();
     let sheet = get(addr, style).await;
     assert_eq!(sheet.header("content-encoding"), None);
-    let at_once = [
-        ("zstd", zstd::encode_all(sheet.body.as_slice(), 3).unwrap()),
-        ("gzip", gzip(&sheet.body)),
-    ];
-    for (coding, at_once) in at_once {
+    let zstd = zstd::encode_all(sheet.body.as_slice(), 3).unwrap();
+    let mut gzip = Vec::new();
+    GzEncoder::new(sheet.body.as_slice(), Compression::default())
+        .read_to_end(&mut gzip)
+        .unwrap();
+    for (coding, usual) in [("zstd", zstd), ("gzip", gzip)] {
         let takes = format!("accept-encoding: {coding}");
         for method in ["GET", "HEAD"] {
             let packed = send(addr, method, style, &[&takes], "").await;
@@ -1505,7 +1505,7 @@ async fn compression() {
                 sheet.header("cache-control")
             );
             let length: usize = packed.header("content-length").unwrap().parse().unwrap();
-            assert!(length <= at_once.len(), "{coding}: {length}");
+            assert!(length <= usual.len(), "{coding}: {length}");
             if method == "GET" {
                 assert!(unpacked(&packed) == sheet.body, "{coding}: another sheet");
             }

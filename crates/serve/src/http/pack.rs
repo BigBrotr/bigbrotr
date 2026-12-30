@@ -3,72 +3,82 @@
 use std::io::Write;
 
 use axum::body::Bytes;
-use axum::http::{HeaderMap, HeaderValue, header};
+use axum::http::{HeaderMap, header};
 use flate2::Compression;
 use flate2::write::GzEncoder;
 
 /// The smallest body that is packed.
 const MIN_PACKED: usize = 1024;
 
+/// The levels of `zstd` and `gzip`.
+type Levels = (i32, u32);
+/// For one answer. A stranger can write the text that takes the longest: 1 MiB of two letters is 17 ms of a thread of
+/// serve, and 83 ms at the usual level 6 of `gzip`, which makes a page 4% smaller.
+const AT_ONCE: Levels = (3, 3);
+/// For every answer.
+const KEPT: Levels = (19, 9);
+
 /// A coding of an answer, the best first.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub(crate) enum Coding {
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Coding {
     Zstd,
     /// What every client reads, for one that has no `zstd`.
     Gzip,
 }
 
-/// How much time a body is worth.
-#[derive(Clone, Copy)]
-pub(crate) enum Effort {
-    /// Packed for one answer.
-    Once,
-    /// Packed one time for every answer.
-    Kept,
-}
-
 impl Coding {
-    pub(crate) const ALL: [Self; 2] = [Self::Zstd, Self::Gzip];
-
-    fn name(self) -> &'static str {
+    pub(super) fn name(self) -> &'static str {
         match self {
             Self::Zstd => "zstd",
             Self::Gzip => "gzip",
         }
     }
 
-    /// The `content-encoding` of a body in this coding.
-    pub(crate) fn header(self) -> HeaderValue {
-        HeaderValue::from_static(self.name())
-    }
-
     /// The best one that `accept-encoding` names with a weight that is not 0 (RFC 9110, 12.5.3).
-    pub(crate) fn asked(headers: &HeaderMap) -> Option<Self> {
-        Self::ALL
+    pub(super) fn asked(headers: &HeaderMap) -> Option<Self> {
+        [Self::Zstd, Self::Gzip]
             .into_iter()
             .find(|coding| takes(headers, coding.name()))
     }
 
-    /// `body` in this coding, or `None` for a fault of the encoder: the plain body is as right.
-    pub(crate) fn pack(self, body: &[u8], effort: Effort) -> Option<Bytes> {
+    /// `body` in this coding, or `None` where the plain one goes out: it does not get smaller, or the encoder failed.
+    /// `kept`: the same body, packed before.
+    pub(super) fn pack(self, media: &str, body: &[u8], kept: Option<&Kept>) -> Option<Bytes> {
+        match (kept, self) {
+            (Some(kept), Self::Zstd) => kept.zstd.clone(),
+            (Some(kept), Self::Gzip) => kept.gzip.clone(),
+            (None, _) => pays(media, body)
+                .then(|| self.packed(body, AT_ONCE))
+                .flatten(),
+        }
+    }
+
+    fn packed(self, body: &[u8], (zstd, gzip): Levels) -> Option<Bytes> {
         let packed = match self {
-            Self::Zstd => {
-                let level = match effort {
-                    Effort::Once => zstd::DEFAULT_COMPRESSION_LEVEL,
-                    Effort::Kept => 19,
-                };
-                zstd::bulk::compress(body, level)
-            }
+            Self::Zstd => zstd::bulk::compress(body, zstd),
             Self::Gzip => {
-                let level = match effort {
-                    Effort::Once => Compression::default(),
-                    Effort::Kept => Compression::best(),
-                };
-                let mut encoder = GzEncoder::new(Vec::new(), level);
+                let mut encoder = GzEncoder::new(Vec::new(), Compression::new(gzip));
                 encoder.write_all(body).and_then(|()| encoder.finish())
             }
         };
         packed.ok().map(Bytes::from)
+    }
+}
+
+/// On an answer whose body never changes in a build: the body in each coding.
+#[derive(Clone)]
+pub(crate) struct Kept {
+    zstd: Option<Bytes>,
+    gzip: Option<Bytes>,
+}
+
+impl Kept {
+    /// `None`: a body that does not get smaller.
+    pub(crate) fn of(media: &str, body: &[u8]) -> Option<Self> {
+        pays(media, body).then(|| Self {
+            zstd: Coding::Zstd.packed(body, KEPT),
+            gzip: Coding::Gzip.packed(body, KEPT),
+        })
     }
 }
 
@@ -87,7 +97,7 @@ fn takes(headers: &HeaderMap, name: &str) -> bool {
 }
 
 /// Whether a body of this media type gets smaller: a text of some size. The fonts and the images are packed already.
-pub(crate) fn pays(media: &str, body: &[u8]) -> bool {
+fn pays(media: &str, body: &[u8]) -> bool {
     let is_text = [
         "text/",
         "application/json",

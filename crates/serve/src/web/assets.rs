@@ -4,14 +4,15 @@
 use std::collections::HashMap;
 use std::sync::LazyLock;
 
+use axum::Extension;
 use axum::body::Bytes;
 use axum::extract::Path;
-use axum::http::{HeaderMap, HeaderValue, header};
+use axum::http::{HeaderValue, header};
 use axum::response::{IntoResponse, Response};
 
 use super::html::Html;
 use crate::http::Problem;
-use crate::http::pack::{self, Coding, Effort};
+use crate::http::pack::Kept;
 
 macro_rules! system {
     ($($name:literal: $media:literal),+ $(,)?) => {
@@ -65,16 +66,11 @@ pub(super) static BASE: LazyLock<String> = LazyLock::new(|| {
     format!("/static/{}-{hash}", env!("CARGO_PKG_VERSION"))
 });
 
-/// Each file of text in each coding, packed at its first request and kept: a build never changes a file.
-static PACKED: LazyLock<HashMap<(&str, Coding), Bytes>> = LazyLock::new(|| {
-    let texts = FILES
+/// The files of text, packed at the first request for a file.
+static PACKED: LazyLock<HashMap<&str, Kept>> = LazyLock::new(|| {
+    let packed = FILES
         .iter()
-        .filter(|(_, media, bytes)| pack::pays(media, bytes));
-    let packed = texts.flat_map(|(name, _, bytes)| {
-        Coding::ALL
-            .into_iter()
-            .filter_map(move |coding| Some(((*name, coding), coding.pack(bytes, Effort::Kept)?)))
-    });
+        .filter_map(|(name, media, bytes)| Some((*name, Kept::of(media, bytes)?)));
     packed.collect()
 });
 
@@ -87,19 +83,14 @@ pub(super) fn serves(path: &str) -> bool {
 }
 
 /// `/static/{build}/{*file}`.
-pub(super) async fn file(
-    Path((build, name)): Path<(String, String)>,
-    headers: HeaderMap,
-) -> Response {
+pub(super) async fn file(Path((build, name)): Path<(String, String)>) -> Response {
     let file = FILES.iter().find(|(file, _, _)| *file == name);
     let (Some((name, media, bytes)), true) = (file, BASE.strip_prefix("/static/") == Some(&build))
     else {
         return Problem::no_route("this build has no such file").into_response();
     };
-    let coding = Coding::asked(&headers);
-    let packed = coding.and_then(|coding| Some((coding, PACKED.get(&(*name, coding))?)));
-    let body = packed.map_or(Bytes::from_static(bytes), |(_, packed)| packed.clone());
-    let mut response = (
+    (
+        PACKED.get(name).cloned().map(Extension),
         [
             (header::CONTENT_TYPE, HeaderValue::from_static(media)),
             (
@@ -107,12 +98,7 @@ pub(super) async fn file(
                 HeaderValue::from_static("public, max-age=31536000, immutable"),
             ),
         ],
-        body,
+        Bytes::from_static(bytes),
     )
-        .into_response();
-    if let Some((coding, _)) = packed {
-        let headers = response.headers_mut();
-        headers.insert(header::CONTENT_ENCODING, coding.header());
-    }
-    response
+        .into_response()
 }
