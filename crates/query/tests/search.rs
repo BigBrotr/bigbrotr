@@ -380,9 +380,9 @@ async fn cjk_phrase() {
     }
 }
 
-/// 256,000 events of the eight months before December 2026, in 32 parts that no merge joins. `common` is in nine of ten,
+/// 256,000 events of the eight months up to the second `last`, in 32 parts that no merge joins. `common` is in nine of ten,
 /// `rare` in 16, `Big cat` in one of 40 and `cat, big` in as many others; about each second minute with one has more.
-async fn archive() -> (TempDb, Query) {
+async fn archive(last: u64) -> (TempDb, Query) {
     let (db, q) = searching("['nothing']").await;
     run(&db, "SYSTEM STOP MERGES events").await;
     for part in 0..4 {
@@ -392,7 +392,7 @@ async fn archive() -> (TempDb, Query) {
                 "INSERT INTO events (kind, pubkey, created_at, id, sig, tags, content, content_len, level, ins) \
                  SETTINGS exclude_materialize_skip_indexes_on_insert = '' \
                  SELECT if(n % 8 = 0, 7, 1), SHA256(toString(n % 500)), \
-                 {T0} - 60 * intDiv(n * 7919 % {}, 60), SHA256(toString(n)), toFixedString('', 64), [], \
+                 {last} - 60 * intDiv(n * 7919 % {}, 60), SHA256(toString(n)), toFixedString('', 64), [], \
                  concat('w', toString(n % 1000), if(n % 10 != 3, ' common', ''), if(n % 16000 = 5, ' rare', ''), \
                  if(n % 40 = 0, ' Big cat', ''), if(n % 40 = 20, ' cat, big', '')), 10, 'full', {} \
                  FROM (SELECT number * 4 + {part} AS n FROM numbers(64000))",
@@ -429,7 +429,7 @@ async fn pages(q: &Query, f: &Filter, budget: Budget, most: usize) -> Vec<Events
 // of truth: a scan of the contents with no analyzer and no index.
 #[tokio::test]
 async fn newest_first() {
-    let (db, q) = archive().await;
+    let (db, q) = archive(T0).await;
     let author: String = db
         .clickhouse()
         .query("SELECT lower(hex(SHA256('7')))")
@@ -486,7 +486,7 @@ async fn newest_first() {
 // many parts and months. Source of truth: the rows of `system.query_log`, and those of the table.
 #[tokio::test]
 async fn reads_from_the_index() {
-    let (db, q) = archive().await;
+    let (db, q) = archive(T0).await;
     let start = common::Reads::from_now(&db).await;
     let f = filter(r#"{"search": "rare", "limit": 3}"#);
     let page = q.events(&f, Newest::OfAnyDate, None, ANSWER).await.unwrap();
@@ -500,7 +500,7 @@ async fn reads_from_the_index() {
 // one month are more than a request may read. Source of truth: a scan of the contents.
 #[tokio::test]
 async fn common_word_answers() {
-    let (db, q) = archive().await;
+    let (db, q) = archive(T0).await;
     let scan = common::direct(&db, "content LIKE '% common%'").await;
     for (limit, budget, plan) in [
         (100, ANSWER, "search"),
@@ -518,7 +518,7 @@ async fn common_word_answers() {
 // month below it holds more rows with the word than a request may read. Source of truth: a scan of the contents.
 #[tokio::test]
 async fn walk_passes_the_start_of_a_month() {
-    let (db, q) = archive().await;
+    let (db, q) = archive(T0).await;
     let month = 1_796_083_200;
     let texts = "INSERT INTO events (kind, pubkey, created_at, id, sig, tags, content, content_len, level, ins) \
                  SETTINGS exclude_materialize_skip_indexes_on_insert = ''";
@@ -541,12 +541,15 @@ async fn walk_passes_the_start_of_a_month() {
     assert!(got.len() > 6, "{} events, {next:?}", got.len());
 }
 
-// Property: a count of a search that does not fit the budget is refused with the `since` that fits, also where it asks for
-// whole days of kinds: `kind_day` knows no word. Source of truth: docs/spec/api.md#counts, and a table with other numbers.
+// Property: a count of a search that does not fit the budget is refused with a `since` that fits and holds events, on a
+// record that ended years ago too; also where it asks for whole days of kinds: `kind_day` knows no word. Source of truth:
+// docs/spec/api.md#counts and #errors, and a table with other numbers.
 #[tokio::test]
 async fn count_over_the_budget() {
-    let (db, q) = archive().await;
-    run(
+    // the second one is 1 January 2021
+    for last in [T0, 1_609_459_200] {
+        let (db, q) = archive(last).await;
+        run(
         &db,
         &format!(
             "INSERT INTO kind_day (day, kind, ins, n, bytes, readded) \
@@ -555,21 +558,22 @@ async fn count_over_the_budget() {
         ),
     )
     .await;
-    common::done(&db, "kind_day", common::INS, "ok").await;
-    let small = common::budget(100_000);
-    for (fields, kinds) in [("", ""), (r#", "kinds": [1]"#, " AND kind = 1")] {
-        let f = filter(&format!(r#"{{"search": "common"{fields}}}"#));
-        let refused = refusal(q.count(&f, None, small).await);
-        assert_eq!(refused.kind, "/docs/problems#query-too-broad", "{fields}");
-        let since = refused.fits.unwrap().unwrap().since;
-        let f = filter(&format!(
-            r#"{{"search": "common"{fields}, "since": {since}}}"#
-        ));
-        let cond = format!("content LIKE '% common%' AND created_at >= {since}{kinds}");
-        let scan = common::direct(&db, &cond).await;
-        assert!(!scan.is_empty(), "{fields} {since} {cond}");
-        let counted = q.count(&f, None, small).await.unwrap();
-        assert_eq!(counted.count, Some(count(&scan)), "{fields}");
+        common::done(&db, "kind_day", common::INS, "ok").await;
+        let small = common::budget(100_000);
+        for (fields, kinds) in [("", ""), (r#", "kinds": [1]"#, " AND kind = 1")] {
+            let f = filter(&format!(r#"{{"search": "common"{fields}}}"#));
+            let refused = refusal(q.count(&f, None, small).await);
+            assert_eq!(refused.kind, "/docs/problems#query-too-broad", "{fields}");
+            let since = refused.fits.unwrap().unwrap().since;
+            let f = filter(&format!(
+                r#"{{"search": "common"{fields}, "since": {since}}}"#
+            ));
+            let cond = format!("content LIKE '% common%' AND created_at >= {since}{kinds}");
+            let scan = common::direct(&db, &cond).await;
+            assert!(!scan.is_empty(), "{fields} {since} {cond}");
+            let counted = q.count(&f, None, small).await.unwrap();
+            assert_eq!(counted.count, Some(count(&scan)), "{fields}");
+        }
     }
 }
 
@@ -705,7 +709,7 @@ async fn lowered_event() {
 // Source of truth: a scan of the contents.
 #[tokio::test]
 async fn short_page_says_how_far() {
-    let (db, q) = archive().await;
+    let (db, q) = archive(T0).await;
     let scan = common::direct(&db, "content LIKE '% rare%'").await;
     assert_eq!(scan.len(), 16);
     let f = filter(&searches("rare"));

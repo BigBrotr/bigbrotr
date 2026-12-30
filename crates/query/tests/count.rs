@@ -635,7 +635,7 @@ async fn days_that_are_not_of_now() {
 mod problem {
     use std::time::Duration;
 
-    use super::{ALL, Budget, bodies, budget, database, direct, filter, query, rebuild};
+    use super::{A1, ALL, Budget, bodies, budget, database, direct, filter, query, rebuild};
 
     /// 2026-11-01 00:00:00 UTC, the start of the month of most events.
     const MONTH: u64 = super::NOV;
@@ -689,6 +689,53 @@ mod problem {
             ..budget(1_000_000)
         };
         assert_eq!(refused(r#"{"kinds": [1]}"#, no_time).await, None);
+    }
+
+    // Property (`problem::fits_holds_an_event`): on a record that ended years ago the `since` of `fits` is before its last
+    // event, on each path of a count: of the years after it a table that no month cuts still has a granule, so they fit too.
+    // `fits` is null for a filter that no event has, whose tables have rows. Source of truth: docs/spec/api.md#errors, and a
+    // direct query over `events`.
+    #[tokio::test]
+    async fn fits_holds_an_event() {
+        let db = database().await;
+        // 60,000 events of March to December 2020 with a tag, and as many of another author with another tag
+        let of_a = format!("unhex('{A1}')");
+        for (author, tag) in [(of_a.as_str(), "x"), ("SHA256('b')", "y")] {
+            let tags = format!("[['t', '{tag}']]");
+            let at = "1583020800 + number * 400";
+            bodies(&db, tag, 60_000, ["1", author, at, &tags]).await;
+        }
+        rebuild(&db, &ALL).await;
+        let q = query(&db).await;
+        let small = budget(20_000);
+        let refused = async |json: &str| {
+            let problem = q
+                .count(&filter(json), None, small)
+                .await
+                .unwrap_err()
+                .problem();
+            assert_eq!(problem.kind, "/docs/problems#query-too-broad", "{json}");
+            problem.fits.unwrap()
+        };
+        let by_a = format!("pubkey = {of_a}");
+        for (fields, cond) in [
+            (r#""kinds": [1]"#.to_owned(), "kind = 1"),
+            (format!(r#""authors": ["{A1}"]"#), &by_a),
+            (r##""#t": ["x"]"##.to_owned(), &by_a),
+        ] {
+            let since = refused(&format!("{{{fields}}}")).await.unwrap().since;
+            let scan = direct(&db, &format!("{cond} AND created_at >= {since}")).await;
+            assert!(!scan.is_empty(), "{fields} {since}");
+            let f = filter(&format!(r#"{{{fields}, "since": {since}}}"#));
+            let counted = q.count(&f, None, small).await.unwrap().count;
+            assert_eq!(
+                counted,
+                Some(u64::try_from(scan.len()).unwrap()),
+                "{fields}"
+            );
+        }
+        let none = format!(r##"{{"authors": ["{A1}"], "#t": ["y"]}}"##);
+        assert_eq!(refused(&none).await, None);
     }
 }
 
@@ -1030,6 +1077,60 @@ async fn says_how_complete() {
         (doc.count, doc.coverage, doc.missing.0),
         (Some(3), None, word(MissingWord::OverBudget))
     );
+}
+
+// Property: a second that a session could not read whole is not among those that its relay gave, although it is inside a span:
+// it takes the relay out of a count of this second alone and of one of 9 seconds, and not of one of 10, of which 9 are
+// 90%. It counts where the sessions of another access, or of a day after the closed ones, covered it. The first and the
+// last second of a span are such seconds too, and the span beside it keeps its own kinds. The same for a visitor. Source of
+// truth: docs/spec/statistics.md#coverage, and the spans written here, by hand.
+#[tokio::test]
+async fn a_saturated_second_is_not_covered() {
+    let db = database().await;
+    let (end, day, hole) = (NOV + 30 * DAY, NOV / DAY + 40, NOV + 15 * DAY);
+    let level = r#"{"default":"full"}"#;
+    let whole = format!("[({NOV}, {end}, [])], [], [], {day}");
+    let holed = format!("[({NOV}, {end}, [])], [{hole}], [], {day}");
+    // two spans that meet behind the hole; the first second of the later one is a hole too, and it skips another kind
+    let next = hole + 1;
+    let meet = format!(
+        "[({NOV}, {next}, [(8, 8)]), ({next}, {end}, [(9, 9)])], [{hole}, {next}], [], {day}"
+    );
+    for sql in [
+        "TRUNCATE TABLE config_log".to_owned(),
+        format!("INSERT INTO config_log (at, provenance, levels, since) VALUES (1, 'all', '{level}', {NOV})"),
+        "INSERT INTO collect_span (relay, first_at, last_at) SELECT number + 1, now64(3), now64(3) FROM numbers(5)"
+            .to_owned(),
+        format!("INSERT INTO relay_span (relay, first_ca, last_ca) SELECT number + 1, {NOV}, {end} FROM numbers(5)"),
+        format!(
+            "INSERT INTO coverage_span VALUES (1, 'anon', 'req', {whole}), (2, 'anon', 'req', {holed}), \
+             (3, 'anon', 'req', {holed}), (3, 'auth', 'req', {whole}), (4, 'anon', 'req', {holed}), (5, 'anon', 'req', {meet})"
+        ),
+        format!("INSERT INTO session_span VALUES ({}, 4, 'anon', 'req', [({hole}, {next}, [], 1)])", day + 1),
+    ] {
+        run(&db, &sql).await;
+    }
+    done(&db, "coverage_span", u16::try_from(day).unwrap(), "ok").await;
+    for (since, until, kind, covered) in [
+        (hole, hole, 1, 3),
+        (next, next, 1, 4),
+        (next + 1, next + 1, 1, 5),
+        (hole - 1, hole - 1, 1, 5),
+        (hole - 8, hole, 1, 3),
+        (hole - 9, hole, 1, 5),
+        (NOV, end - 1, 1, 5),
+        // of the relay 5 the kind of the first span alone, and of the second one alone
+        (hole - 1, hole - 1, 8, 4),
+        (hole - 1, hole - 1, 9, 5),
+        (next + 1, next + 1, 9, 4),
+    ] {
+        let json = format!(r#"{{"kinds": [{kind}], "since": {since}, "until": {until}}}"#);
+        for q in [query(&db).await, anonymous(&db).await] {
+            let doc = q.count(&filter(&json), None, ANSWER).await.unwrap();
+            let said = doc.coverage.map(|c| (c.relays_covered, c.relays_collected));
+            assert_eq!(said, Some((covered, 5)), "{json}");
+        }
+    }
 }
 
 /// The answers of `q` and of a core that keeps nothing for one count, without their instants, and that of `q`.
