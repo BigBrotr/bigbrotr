@@ -1585,7 +1585,7 @@ fn ahead_options<'a>(clickhouse: &'a [Migration], clock: &'a Manual) -> Options<
     Options {
         files: Files {
             clickhouse,
-            postgres: POSTGRES,
+            ..Files::BINARY
         },
         clock,
         ..Options::new()

@@ -20,7 +20,7 @@ use serde::de::{
 pub const RULE_VERSION: u8 = 1;
 
 /// The most bytes that a field of `docs.facts` takes as JSON: the relay list reads the facts of every relay at once, and
-/// a body has up to 1 MiB.
+/// a body has up to 256 KiB.
 const LONGEST: usize = 4096;
 
 /// The fields of `limitation` that some relays compute again for each request: `doc_norm` leaves them out.
@@ -964,7 +964,7 @@ mod tests {
     }
 
     // Property: a field over 4,096 bytes as JSON is absent with the code `long`, one of 4,096 stays, and the fields
-    // beside it stay, so a document of 1 MiB leaves facts of a few KB. Source of truth: the paragraph under the table of
+    // beside it stay, so a document of the largest size leaves facts of a few KB. Source of truth: the paragraph under the table of
     // docs/spec/census.md#nip11-rules; the lengths are counted by hand, with the two quotes of a text.
     #[test]
     fn long_fields_are_absent() {
@@ -1037,7 +1037,7 @@ mod tests {
     // Property: a body that is no JSON object is refused, with an error that holds no byte of it: an HTML page, an
     // empty or cut body, JSON of another type, two documents, and a document of 128 levels, itself the first, in a
     // named field or in an unknown one. A document of 127 levels passes, and so do those of the largest size. Source of
-    // truth: docs/spec/census.md#checks (row `nip11`: "a JSON object", at most 1 MiB) and the recursion limit of
+    // truth: docs/spec/census.md#checks (row `nip11`: "a JSON object", at most 256 KiB) and the recursion limit of
     // serde_json (128).
     #[test]
     fn hostile_bodies() {

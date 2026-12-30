@@ -757,12 +757,11 @@ async fn collect_reads_error_counts() {
     let admin: u64 = ch.query(NOT_ENOUGH_SPACE).fetch_one().await.unwrap();
     assert!(admin >= after, "admin {admin}, collect {after}");
 
-    let grant =
-        bigbrotr_store::migrations::statements(bigbrotr_store::migrations::CLICKHOUSE[0].sql)
-            .into_iter()
-            .find(|s| s.contains(" ON system.errors TO collect"))
-            .unwrap()
-            .replace(" TO collect", &format!(" TO {}", db.user("collect")));
+    let grant = bigbrotr_store::migrations::statements(bigbrotr_store::migrations::VIEWS)
+        .into_iter()
+        .find(|s| s.contains(" ON system.errors TO collect"))
+        .unwrap()
+        .replace(" TO collect", &format!(" TO {}", db.user("collect")));
     let again = async {
         for _ in 0..20 {
             ch.query_raw(&grant).execute().await.unwrap();
@@ -983,7 +982,7 @@ async fn replaces(url: &str) -> usize {
 // the three workloads that follow them, once: its next start replaces none. Source of truth: the statements of the
 // schema file, each run once by the first start, and `system.query_log`.
 async fn same_definitions_are_not_replaced(url: &str, db: &TempDb, dir: &Path) {
-    let made = migrations::statements(migrations::CLICKHOUSE[0].sql)
+    let made = migrations::statements(migrations::VIEWS)
         .iter()
         .filter(|s| {
             ["CREATE OR REPLACE RESOURCE", "CREATE OR REPLACE WORKLOAD"]
@@ -1203,6 +1202,28 @@ async fn user_step_repairs_after_a_power_loss(
             "the old password of {user}: {old:?}"
         );
     }
+
+    // The same user broken beside a `views.sql` that has to run: a loss in the middle of its run, or before an upgrade.
+    // Beside it the user of a person, whose file no run can read or repair: it stops none.
+    let of_a_person = "CREATE USER of_a_person IDENTIFIED WITH no_password";
+    admin(&url).query(of_a_person).execute().await.unwrap();
+    lose_power(
+        own,
+        "cd /var/lib/clickhouse && for user in reader of_a_person; do \
+         : > \"$(grep -l \"^ATTACH USER $user \" access/*.sql)\"; done",
+    )
+    .await;
+    let url = own.url();
+    let open = "INSERT INTO bigbrotr.schema_views \
+                SELECT max(applied) + INTERVAL 1 MICROSECOND, '', [] FROM bigbrotr.schema_views";
+    admin(&url).query(open).execute().await.unwrap();
+    let damaged = login_at(&url, "reader", "reader-1").await;
+    assert!(damaged.is_some_and(|e| e.contains("Code: 515.")));
+    migrate_and_users(&url, db, dir).await;
+    let gone = admin(&url).query("DROP USER of_a_person").execute().await;
+    gone.unwrap();
+    assert_eq!(access_state(&admin(&url)).await, before);
+    assert_eq!(login_at(&url, "reader", "reader-1").await, None);
 }
 
 // Property: the cases below, each on the objects of the whole server (users, settings profiles, the CPU resource,

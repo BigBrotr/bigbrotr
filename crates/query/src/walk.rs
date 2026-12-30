@@ -75,7 +75,7 @@ const FEW: usize = 20;
 const KEY: &str = "kind, pubkey, created_at, id";
 /// Its columns beside the key that a page reads; the last one only for the words of a search.
 const BODY: &str = "sig, tags, content, level, ins, search_text";
-/// The settings of a locator read newest first, as `bb.feed` has them (migrations/clickhouse/0001_record.sql): with no
+/// The settings of a locator read newest first, as `bb.feed` has them (migrations/clickhouse/views.sql): with no
 /// buffering and blocks of one granule, a read in key order stops near its last row, never reading the whole kind. The
 /// profile `bb_public` has them for the user who may set none (`Query::settings`).
 const IN_ORDER: &str = "SETTINGS read_in_order_use_buffering = 0, max_block_size = 1024";

@@ -613,7 +613,7 @@ async fn common_word_in_little_memory() {
     run(&db, "SYSTEM STOP MERGES events").await;
     let visitor = common::anonymous(&db).await;
     // The profile is one for the whole server, and a test of another tree can write it: its blocks are those of the file.
-    let file = include_str!("../../../migrations/clickhouse/0001_record.sql");
+    let file = include_str!("../../../migrations/clickhouse/views.sql");
     let (_, profile) = file
         .split_once("ALTER SETTINGS PROFILE bb_public SETTINGS")
         .unwrap();

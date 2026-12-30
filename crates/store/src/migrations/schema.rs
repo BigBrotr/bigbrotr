@@ -145,32 +145,11 @@ async fn read_views(store: &Store) -> Result<Vec<View>, Error> {
     Ok(views)
 }
 
-/// The views of `bb` that the ClickHouse files of this binary make and do not drop, in name order.
+/// The views of `bb` that this binary makes, in name order.
 fn made() -> Vec<String> {
-    let mut names = std::collections::BTreeSet::new();
-    for m in super::list(crate::Engine::ClickHouse) {
-        for statement in super::statements(m.sql) {
-            for (head, keep) in [
-                ("CREATE OR REPLACE VIEW bb.", true),
-                ("CREATE VIEW bb.", true),
-                ("DROP VIEW IF EXISTS bb.", false),
-                ("DROP VIEW bb.", false),
-            ] {
-                if let Some(at) = statement.find(head) {
-                    let name: String = statement[at + head.len()..]
-                        .chars()
-                        .take_while(|c| c.is_ascii_alphanumeric() || *c == '_')
-                        .collect();
-                    if keep {
-                        names.insert(name);
-                    } else {
-                        names.remove(&name);
-                    }
-                }
-            }
-        }
-    }
-    names.into_iter().collect()
+    let names = super::views::names(super::VIEWS);
+    let of_bb = |name: String| name.strip_prefix("bb.").map(str::to_owned);
+    names.into_iter().filter_map(of_bb).collect()
 }
 
 /// The columns of a `CREATE VIEW` text as the engine writes it: `` CREATE VIEW db.name (`c` Type COMMENT 'text', …) ``.

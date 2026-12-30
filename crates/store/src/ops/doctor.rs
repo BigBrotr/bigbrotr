@@ -187,6 +187,10 @@ pub struct Schemas {
     pub clickhouse: SchemaState,
     /// The migrations of PostgreSQL.
     pub postgres: SchemaState,
+    // docs/spec/data.md#views-file.
+    /// The views, the rights and the limits of ClickHouse are those of this binary. `false`: of another build, or
+    /// `migrate` stopped in them.
+    pub views: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -196,7 +200,7 @@ pub struct SchemaState {
     /// The last migration that this binary knows.
     pub expected: u32,
     // docs/spec/data.md#migrations.
-    /// Every ledger row names a file of this binary with its SHA-256. A ledger that differs is exit 2 before any
+    /// Every ledger row names a file of this binary with its fingerprint. A ledger that differs is exit 2 before any
     /// document, as in every command.
     pub hashes_match: bool,
 }
@@ -1043,6 +1047,7 @@ impl Schemas {
         Schemas {
             clickhouse: schema_state(Engine::ClickHouse, pending),
             postgres: schema_state(Engine::Postgres, pending),
+            views: !pending.contains(&Step::Views),
         }
     }
 
@@ -1055,13 +1060,22 @@ impl Schemas {
         ]
         .into_iter()
         .filter(|(_, s)| s.applied < s.expected)
-        .map(|(engine, s)| Finding {
-            key: format!("schema.{engine}"),
-            severity: Severity::Problem,
-            detail: format!(
-                "the {engine} schema is at {:04} and this binary expects {:04}: the record is not checked",
+        .map(|(engine, s)| {
+            let is = format!(
+                "the {engine} schema is at {:04} and this binary expects {:04}",
                 s.applied, s.expected
-            ),
+            );
+            (engine.to_string(), is)
+        })
+        // A schema that is behind has no views of this binary either: one problem says it.
+        .chain((!self.views && self.clickhouse.applied == self.clickhouse.expected).then(|| {
+            let is = "the views, the rights and the limits of clickhouse are not those of this binary";
+            ("views".to_owned(), is.to_owned())
+        }))
+        .map(|(key, is)| Finding {
+            key: format!("schema.{key}"),
+            severity: Severity::Problem,
+            detail: format!("{is}: the record is not checked"),
             fix: vec!["bigbrotr migrate".to_owned()],
         })
         .collect()
@@ -1073,11 +1087,7 @@ fn schema_state(engine: Engine, pending: &[Step]) -> SchemaState {
     let known = migrations::list(engine);
     let applied = known
         .iter()
-        .filter(|m| {
-            !pending
-                .iter()
-                .any(|p| p.engine == engine && p.version == m.version)
-        })
+        .filter(|m| !pending.iter().any(|p| p.is(engine, m)))
         .map(|m| m.version)
         .max()
         .unwrap_or(0);
