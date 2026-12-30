@@ -1,0 +1,4 @@
+$ bigbrotr migrate --dry-run
+  ch views  online  no row changes
+config  new keys: none · removed keys: none
+at start: online migrations

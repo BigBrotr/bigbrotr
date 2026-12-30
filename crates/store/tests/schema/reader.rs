@@ -9,7 +9,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use bigbrotr_core::Kind;
 use bigbrotr_store::Store;
 use bigbrotr_store::migrations::users::{USERS, set_users};
-use bigbrotr_store::migrations::{self, CLICKHOUSE, Machine, Options, Target, statements};
+use bigbrotr_store::migrations::{self, Machine, Options, Target, VIEWS, statements};
 use bigbrotr_store::testkit::TempDb;
 
 use crate::fixture;
@@ -313,7 +313,7 @@ async fn reader_cannot_raise_limits() {
 /// on the shared engine (docs/spec/code.md#isolation): a test that needs a reader with a wrong password, or that runs these
 /// statements many times, does it on a user of its own name, never on the reader of every other test.
 fn user_statements(user: &str) -> Vec<String> {
-    statements(CLICKHOUSE[0].sql)
+    statements(VIEWS)
         .into_iter()
         .map(|s| {
             let code: Vec<&str> = s
@@ -373,37 +373,30 @@ async fn remove_user(db: &TempDb, user: &str, profile: Option<&str>) {
     }
 }
 
-// Property: after the user statements of the schema file ran, the user logs in with the password of the engine URL and
-// with no other, also when it was there before with other passwords; and it has the profile list of the file, whole,
-// also when it had another: a profile of an earlier list goes, with its limit (docs/spec/data.md#global-objects).
-// Source of truth: the logins that the engine accepts or refuses, and system.settings_profile_elements. The user before
-// the run is a reader that a hand made on the shared engine with another password, which `CREATE USER IF NOT EXISTS`
-// leaves as it is. Here it has two passwords, as `ADD IDENTIFIED` gives, and a second profile that the file does not
-// name, with one limit that bb_reader does not set.
+// Property: a user that is there keeps its password while the user statements of the schema file run, and takes no other
+// one: `status` logs in with the secret file of the reader also after a run that stopped half way, before the user step
+// (docs/spec/data.md#views-file). And it has the profile list of the file, whole, also when it had another: a profile of
+// an earlier list goes, with its limit (docs/spec/data.md#global-objects). Source of truth: the logins that the engine
+// accepts or refuses, and system.settings_profile_elements. The second profile of the user before the run is one that
+// the file does not name, with one limit that bb_reader does not set.
 #[tokio::test]
-async fn stale_reader_takes_the_url_password() {
+async fn a_reader_keeps_its_password() {
     let db = TempDb::new().await;
     let url = db.clickhouse_password().to_owned();
-    let (user, later) = (db.own("stale"), db.own("later"));
+    let (user, later) = (db.own("kept"), db.own("later"));
     for sql in [
         format!("CREATE SETTINGS PROFILE {later} SETTINGS max_result_rows = 77 CONST"),
         format!(
-            "CREATE USER {user} IDENTIFIED WITH sha256_password BY 'stale one', sha256_password BY 'stale two' \
+            "CREATE USER {user} IDENTIFIED WITH sha256_password BY 'of its file' \
              SETTINGS PROFILE bb_reader, PROFILE {later}"
         ),
     ] {
         db.clickhouse().query_raw(&sql).execute().await.unwrap();
     }
-    let before = [
-        limits_as(&db, &user, "stale one").await,
-        limits_as(&db, &user, "stale two").await,
-        limits_as(&db, &user, &url).await,
-    ];
-
+    let before = limits_as(&db, &user, "of its file").await;
     let made = make_user(&db, &user).await;
     let after = [
-        limits_as(&db, &user, "stale one").await,
-        limits_as(&db, &user, "stale two").await,
+        limits_as(&db, &user, "of its file").await,
         limits_as(&db, &user, &url).await,
     ];
     let profiles = db
@@ -417,17 +410,13 @@ async fn stale_reader_takes_the_url_password() {
         .await;
     remove_user(&db, &user, Some(&later)).await;
 
-    let refused = |r: &Result<(u64, u64), String>| {
-        r.as_ref()
-            .is_err_and(|e| e.contains("AUTHENTICATION_FAILED"))
-    };
-    assert_eq!(before[0], Ok((4, 77)));
-    assert_eq!(before[1], Ok((4, 77)));
-    assert!(refused(&before[2]), "{:?}", before[2]);
-    assert_eq!(made, Ok(()));
-    assert!(refused(&after[0]), "{:?}", after[0]);
-    assert!(refused(&after[1]), "{:?}", after[1]);
-    assert_eq!(after[2], Ok((4, 0)));
+    assert_eq!((before, made), (Ok((4, 77)), Ok(())));
+    assert_eq!(after[0], Ok((4, 0)));
+    assert!(
+        (after[1].as_ref()).is_err_and(|e| e.contains("AUTHENTICATION_FAILED")),
+        "{:?}",
+        after[1]
+    );
     assert_eq!(profiles.unwrap(), ["bb_reader", "bb_reader_modes"]);
 }
 
@@ -569,10 +558,9 @@ async fn a_read_opens_no_statistics() {
         );
         run(&sql).await;
     }
-    let file = CLICKHOUSE.iter().map(|m| m.sql).collect::<String>();
     let of = |profile: &str| {
         let start = format!("ALTER SETTINGS PROFILE {profile} SETTINGS");
-        let (_, after) = file.split_once(&start).unwrap();
+        let (_, after) = VIEWS.split_once(&start).unwrap();
         let mut lines = after.lines().skip(1).take_while(|l| !l.is_empty());
         let line = lines.find_map(|l| l.trim().strip_prefix("use_statistics = "));
         line.unwrap().chars().next().unwrap()

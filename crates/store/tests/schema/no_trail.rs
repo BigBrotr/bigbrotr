@@ -234,7 +234,8 @@ fn findings(files: &[(String, String)]) -> Vec<String> {
         .1;
     let mut out = Vec::new();
 
-    // 1. One migration file per engine, and no statement in it for an earlier state.
+    // 1. One migration file per engine, with the views of ClickHouse beside it, and no statement in them for an earlier
+    // state.
     for engine in ["clickhouse", "postgres"] {
         let dir = format!("migrations/{engine}/");
         let found: BTreeSet<&str> = files
@@ -248,7 +249,8 @@ fn findings(files: &[(String, String)]) -> Vec<String> {
             ));
         }
         for f in &found {
-            let listed = AFTER_THE_TAG.contains(&format!("{engine}/{f}").as_str());
+            let file = format!("{engine}/{f}");
+            let listed = file == "clickhouse/views.sql" || AFTER_THE_TAG.contains(&file.as_str());
             if *f != "0001_record.sql" && !listed {
                 out.push(format!(
                     "{dir}{f}:1: rule 1: a second migration file before the tag 1.0.0"
@@ -258,7 +260,7 @@ fn findings(files: &[(String, String)]) -> Vec<String> {
     }
     for (path, text) in files
         .iter()
-        .filter(|(p, _)| p.ends_with("/0001_record.sql"))
+        .filter(|(p, _)| p.ends_with("/0001_record.sql") || p.ends_with("/views.sql"))
     {
         // The statements come in the order of the text: each is found after the end of the one before it.
         let mut end = 0;
@@ -267,16 +269,40 @@ fn findings(files: &[(String, String)]) -> Vec<String> {
             end = start + statement.len();
             let (words, first) = head(statement);
             let words: Vec<&str> = words.iter().map(String::as_str).collect();
-            let earlier = match words.as_slice() {
+            let refused = match words.as_slice() {
                 ["ALTER", "TABLE"] => "ALTER TABLE",
                 ["DROP", ..] => "DROP",
                 ["RENAME", ..] => "RENAME",
+                // The fingerprint would count its words (docs/spec/data.md#fingerprint).
+                ["COMMENT", "ON"] => "COMMENT ON",
                 _ => continue,
             };
             let line = text[..start + first].matches('\n').count() + 1;
             out.push(format!(
-                "{path}:{line}: rule 1: {earlier} is a statement for an earlier state of the schema"
+                "{path}:{line}: rule 1: {refused} is no statement of a schema file"
             ));
+        }
+        if !path.contains("/postgres/") {
+            continue;
+        }
+        // The fingerprint would read another text there than PostgreSQL does (docs/spec/data.md#fingerprint).
+        for (i, line) in text.lines().enumerate() {
+            let of_a_function = line.ends_with(" AS $$") || line == "$$;";
+            for (sign, there) in [
+                ("a backslash", line.contains('\\')),
+                ("/*", line.contains("/*")),
+                (
+                    "$ outside of a function",
+                    line.contains('$') && !of_a_function,
+                ),
+            ] {
+                if there {
+                    out.push(format!(
+                        "{path}:{}: rule 1: {sign} in a file of PostgreSQL",
+                        i + 1
+                    ));
+                }
+            }
         }
     }
 
@@ -399,6 +425,7 @@ fn no_trail() {
 fn no_trail_finds_each_planted_case() {
     // The marks and the word are put together here, so that this file holds none of them.
     let schema = "migrations/clickhouse/0001_record.sql";
+    let tables = "migrations/postgres/0001_record.sql";
     let source = "crates/store/src/planted.rs";
     let test = "crates/store/tests/planted.rs";
     let version = format!("// bigbrotr.status/{}\n", 2);
@@ -415,7 +442,7 @@ fn no_trail_finds_each_planted_case() {
     let schema_file = format!("crates/store/schemas/planted-{}.json", 2);
     // (case, file, planted text, its finding: the line counted from the first planted line, the rule, a word of it)
     type Planted<'a> = (&'a str, &'a str, &'a str, Option<(usize, u8, &'a str)>);
-    let cases: [Planted; 18] = [
+    let cases: [Planted; 21] = [
         (
             "a second migration file",
             "migrations/postgres/0002_planted.sql",
@@ -445,6 +472,24 @@ fn no_trail_finds_each_planted_case() {
             schema,
             "-- a comment\nDROP TABLE events;\n",
             Some((1, 1, "DROP")),
+        ),
+        (
+            "a text of PostgreSQL that ends with a backslash",
+            tables,
+            "CREATE TABLE a (b text DEFAULT '\\', c text DEFAULT 'x -- y');\n",
+            Some((0, 1, "a backslash")),
+        ),
+        (
+            "a comment in a comment",
+            tables,
+            "CREATE TABLE c (b text,\n /* /* */ c text, -- */\n d text);\n",
+            Some((1, 1, "/*")),
+        ),
+        (
+            "a text of PostgreSQL between dollars",
+            tables,
+            "CREATE TABLE d (b text DEFAULT $$x  y$$);\n",
+            Some((0, 1, "$ outside")),
         ),
         (
             "a document name in a source file",

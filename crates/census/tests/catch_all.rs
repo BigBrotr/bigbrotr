@@ -29,9 +29,7 @@ use bigbrotr_net::metrics::NetMetrics;
 use bigbrotr_replay::{At, Config, Handle, Hostile, Rate, Refusal, Server, fixtures};
 use bigbrotr_store::census::CensusLock;
 use bigbrotr_store::coordination::Coordination;
-use bigbrotr_store::migrations::{
-    self, CLICKHOUSE, Files, Migration, Options, POSTGRES, SchemaLock,
-};
+use bigbrotr_store::migrations::{self, CLICKHOUSE, Files, Migration, Options, SchemaLock};
 use bigbrotr_store::testkit::{Manual, TempDb};
 use clock::{STILL, Virtual};
 use tokio::sync::{mpsc, oneshot};
@@ -907,7 +905,7 @@ async fn no_result_waits_over_a_pause() {
     let o = Options {
         files: Files {
             clickhouse: &files,
-            postgres: POSTGRES,
+            ..Files::BINARY
         },
         clock: &migrate_clock,
         ..Options::new()

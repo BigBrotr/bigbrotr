@@ -945,7 +945,7 @@
       ]
     },
     "FailedTable": {
-      "description": "A statistics table whose last run failed, or that waits behind such a table. It leaves when the table is made again.",
+      "description": "A statistics table whose last run failed, or that waits behind such a table; the ranking and the discovery of relays say a failure here too. It leaves when the table is made again.",
       "type": "object",
       "properties": {
         "months": {
@@ -958,7 +958,7 @@
         },
         "next_ms": {
           "title": "Next",
-          "description": "When maintain tries it again; null while the job that makes it runs.",
+          "description": "When it is tried again; null while the job that makes it runs.",
           "type": [
             "integer",
             "null"
@@ -978,7 +978,7 @@
         },
         "table": {
           "title": "Table",
-          "description": "The name of the table.",
+          "description": "The name of the table; `rank` for a run of the ranking, `discovery` for a pass that finds relays in the events.",
           "type": "string"
         },
         "tried_ms": {

@@ -137,6 +137,39 @@ async fn refused_schema_is_the_verdict() {
     assert!(compose() == before, "config env wrote a file");
 }
 
+// status::views_of_another_build_say_migrate. Property: with the views and the rights of ClickHouse of another build, or
+// left in the middle by a `migrate` that stopped, `status` says `bigbrotr migrate` and `health` is not ready; `config env`
+// goes on, for it is the step of an upgrade before `migrate`. Source of truth: docs/spec/data.md#views-file; the row of
+// the ledger written here.
+#[tokio::test]
+async fn views_of_another_build_say_migrate() {
+    let f = Folder::new(TempDb::new().await).await;
+    f.runs(&f.load("")).await;
+    let ch = common::role::clickhouse_admin_url(&f.db);
+    let asked = |args: &[&str]| {
+        let mut command = f.command(args);
+        command
+            .env("BIGBROTR_CLICKHOUSE_URL", &ch)
+            .output()
+            .unwrap()
+    };
+    let before = json_of(&asked(&["status", "--json"]));
+    assert_ne!(before["verdict"]["reason"], "SchemaBehind", "{before}");
+
+    for sha256 in ["", "of another build"] {
+        let open = format!("INSERT INTO schema_views SELECT now64(6), '{sha256}', []");
+        let done = f.db.clickhouse().query(&open).execute().await;
+        done.unwrap();
+        let verdict = json_of(&asked(&["status", "--json"]))["verdict"].clone();
+        assert_eq!(verdict["state"], "fail", "{verdict}");
+        assert_eq!(verdict["reason"], "SchemaBehind", "{verdict}");
+        assert_eq!(verdict["fix"], json!(["bigbrotr migrate"]), "{verdict}");
+        assert_eq!(asked(&["health"]).status.code(), Some(1));
+        let env = asked(&["config", "env"]);
+        assert_eq!(env.status.code(), Some(0), "{}", stdout(&env));
+    }
+}
+
 // status::a_start_beside_a_dead_engine_is_no_restart. Property: a role that starts while ClickHouse does not answer, as
 // each does again and again after a power loss until the engine is up, counts no restart, and neither does the first
 // start of an installation; one that ends at its start beside an engine that answers counts it each time. The same for

@@ -1,11 +1,16 @@
-//! A statistics table that a run could not make (docs/spec/statistics.md#failed). The job writes the failure, and the
-//! terminal, the documents and the pages take its words from here.
+//! A statistics table that a run could not make, and the other jobs that say a failure in the same way
+//! (docs/spec/statistics.md#failed). The job writes the failure, and the terminal, the documents and the pages take its
+//! words from here.
 
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use super::status::every_key_required;
 use crate::time::{age, at_second};
+
+/// The name among the failed tables of the discovery of relays: what of the events it could not read
+/// (docs/spec/census.md#read-left).
+pub const DISCOVERY: &str = "discovery";
 
 /// The months of a failure that its words name; the others are a number.
 const NAMED: usize = 2;
@@ -36,11 +41,12 @@ impl FailedWhy {
     }
 }
 
-/// A statistics table whose last run failed, or that waits behind such a table. It leaves when the table is made again.
+/// A statistics table whose last run failed, or that waits behind such a table; the ranking and the discovery of relays
+/// say a failure here too. It leaves when the table is made again.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[schemars(transform = every_key_required)]
 pub struct FailedTable {
-    /// The name of the table.
+    /// The name of the table; `rank` for a run of the ranking, `discovery` for a pass that finds relays in the events.
     pub table: String,
     /// Null for a table that failed itself; else the table that it waits for, which failed: `why`, `reason` and the next
     /// try are those of that one.
@@ -56,7 +62,7 @@ pub struct FailedTable {
     pub tries: u32,
     /// The last of them.
     pub tried_ms: i64,
-    /// When maintain tries it again; null while the job that makes it runs.
+    /// When it is tried again; null while the job that makes it runs.
     pub next_ms: Option<i64>,
 }
 
@@ -134,15 +140,14 @@ impl FailedTable {
     }
 }
 
-/// Those of `failed` that failed themselves in one name, with the first of them: `overlap`, `overlap and 2 more
-/// statistics`. `None` with no failure.
+/// Those of `failed` that failed themselves in one name, with the first of them: `overlap`, `overlap and 2 more`.
+/// `None` with no failure.
 pub fn failed_first(failed: &[FailedTable]) -> Option<(String, &FailedTable)> {
     let mut own = failed.iter().filter(|failed| failed.waits_for.is_none());
     let first = own.next()?;
     let named = match own.count() {
         0 => first.table.clone(),
-        1 => format!("{} and 1 more statistic", first.table),
-        n => format!("{} and {n} more statistics", first.table),
+        n => format!("{} and {n} more", first.table),
     };
     Some((named, first))
 }
@@ -199,7 +204,7 @@ mod tests {
         let all = [failed(None, &[]), failed(Some("x"), &[]), failed(None, &[])];
         let named = |failed: &[FailedTable]| failed_first(failed).map(|(named, _)| named);
         assert_eq!(named(&all[..2]).as_deref(), Some("overlap"));
-        assert_eq!(named(&all).as_deref(), Some("overlap and 1 more statistic"));
+        assert_eq!(named(&all).as_deref(), Some("overlap and 1 more"));
         assert_eq!(named(&all[1..2]), None);
         let months = |months| failed(None, months).of_months();
         assert_eq!(months(&[]), "");

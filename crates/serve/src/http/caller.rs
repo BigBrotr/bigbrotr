@@ -20,7 +20,7 @@ use bigbrotr_query::{Budget, Filter, Installation, Query, ReadError, RowCount, m
 use super::client::{Client, Trust};
 use super::origins::Operator;
 use super::problem::Problem;
-use super::share::{Limits, Open, Pass, Shares, Standing};
+use super::share::{Limits, Open, Pass, SecondSlot, Shares, Standing};
 use crate::access::{Access, Holder, Ticket};
 use crate::metrics::ServeMetrics;
 use crate::rank_from::RankFrom;
@@ -278,6 +278,7 @@ impl App {
             address,
             rows: RowCount::new(budget(holder.is_some()).max_rows_to_read),
             pass: Mutex::default(),
+            second_slot: SecondSlot::default(),
         });
         let (query, reader) = match (&holder, &self.anonymous) {
             (Some(holder), _) => {
@@ -323,6 +324,7 @@ struct Visit {
     address: IpAddr,
     rows: RowCount,
     pass: Mutex<Option<Pass>>,
+    second_slot: SecondSlot,
 }
 
 impl Visit {
@@ -381,7 +383,9 @@ impl Caller {
     ) -> impl Future<Output = (A, B)> {
         // on the heap: a page holds both reads
         let (first, second) = (Box::pin(first), Box::pin(second));
-        self.visit.shares.both(self.has_token(), first, second)
+        self.visit
+            .shares
+            .both(self.has_token(), &self.visit.second_slot, first, second)
     }
 
     /// Takes a place among the requests at once of its address, and no slot (`Unread`).

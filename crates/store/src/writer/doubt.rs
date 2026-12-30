@@ -56,7 +56,7 @@ pub(crate) async fn again(ch: &Client, table: &str, filter: &str) -> Result<bool
 pub(super) async fn bodies(ch: &Client, keys: &[Key]) -> Result<BTreeMap<i32, u64>, Error> {
     let mut again = BTreeMap::new();
     for batch in keys.chunks(fallback::BATCH) {
-        let (rows, fields) = fallback::of_keys(batch);
+        let (rows, fields) = fallback::of_keys(batch, 0);
         let sql = format!("SELECT toInt32(_partition_id), count() {rows} AND {DOUBT} GROUP BY 1");
         let found: Vec<(i32, u64)> = fallback::with_fields(ch.query(&sql), &fields)
             .fetch_all()

@@ -3,7 +3,9 @@
 //! `crates/bigbrotr/src/config/mod.rs`; the line of the real binary on real engines is in `tests/cli.rs`.
 #![allow(clippy::unwrap_used, clippy::panic)]
 
-use bigbrotr_store::migrations::{BackupCheck, BackupResult, MigrateFormat, SchemaAfter};
+use bigbrotr_store::migrations::{
+    BackupCheck, BackupResult, MigrateFormat, SchemaAfter, ViewsState,
+};
 use serde_json::{Value, json};
 
 use super::changes::{Changes, of};
@@ -45,6 +47,7 @@ fn printed(changes: Changes) -> (String, Value) {
         ok: true,
         applied: Vec::new(),
         pending: Vec::new(),
+        views: ViewsState::Current,
         backup: BackupCheck {
             result: BackupResult::NotNeeded,
             tag: "pre-0.2.0".to_owned(),

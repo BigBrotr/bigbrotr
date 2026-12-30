@@ -25,8 +25,8 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use bigbrotr_census::canary::Pools;
 use bigbrotr_core::doc::{
-    FailedTable, FailedWhy, MissingWord, OpenPrune, Sightings, StatusDoc, Verdict, VerdictState,
-    every_key_required,
+    DISCOVERY, FailedTable, FailedWhy, MissingWord, OpenPrune, Sightings, StatusDoc, Verdict,
+    VerdictState, every_key_required,
 };
 use bigbrotr_core::pace::{Conns, HOST_CONNS, RELAY_CONNS};
 use bigbrotr_core::service::Service;
@@ -264,9 +264,13 @@ pub(crate) async fn view(
     };
     if let Some(why) = refused {
         let problem = why.problem();
+        let reason = match why {
+            Error::Behind { .. } => SCHEMA_BEHIND,
+            _ => SCHEMA_REFUSED,
+        };
         view.doc.verdict = Verdict {
             state: VerdictState::Fail,
-            reason: Some(SCHEMA_REFUSED.to_owned()),
+            reason: Some(reason.to_owned()),
             value: Some(problem.detail),
             fix: problem.fix,
         };
@@ -294,6 +298,8 @@ pub(crate) async fn sightings(clickhouse: Option<&str>) -> Sightings {
 
 /// The reason of the verdict on a record that this binary cannot use.
 const SCHEMA_REFUSED: &str = "SchemaRefused";
+/// The same while `migrate` can bring the record to this binary.
+const SCHEMA_BEHIND: &str = "SchemaBehind";
 
 /// The state of collect, `None` with no tick that this build reads, and what it does now with the relay of `url`, `None`
 /// while it has written no row for it. `own`: its host is one of the user.
@@ -411,7 +417,8 @@ pub(crate) async fn judged(
     (doc.map(|doc| doc.verdict), census, stopped, failed)
 }
 
-/// The finding of `doctor` for the statistics `failed`: the record is whole, and a number of it cannot be had.
+/// The finding of `doctor` for what `failed`: the record is whole, and a number of it cannot be had, or a relay that it
+/// names.
 fn failed_statistics(failed: &[FailedTable], now_ms: i64) -> Option<Finding> {
     /// The failures that are told whole.
     const TOLD: usize = 3;
@@ -430,8 +437,10 @@ fn failed_statistics(failed: &[FailedTable], now_ms: i64) -> Option<Finding> {
     let is = |why| own.iter().any(|failed| failed.why == why);
     let memory = "for memory, a larger memory in [resources] of bigbrotr.toml, then: bigbrotr config env && docker \
                   compose up -d";
+    let is_of = |discovery| (own.iter()).any(|f| (f.table == DISCOVERY) == discovery);
     let fix = [
-        Some(Service::Maintain.log()),
+        is_of(false).then(|| Service::Maintain.log()),
+        is_of(true).then(|| Service::Census.log()),
         is(FailedWhy::Memory).then(|| memory.to_owned()),
         is(FailedWhy::Space).then(|| "bigbrotr status disk".to_owned()),
     ];

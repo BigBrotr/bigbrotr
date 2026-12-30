@@ -1271,8 +1271,8 @@ async fn canary_and_rounds() {
 }
 
 // Property: the version of the document of a relay is the one that its newest `nip11` row with a document names, also
-// after a failed check, and a relay with none has no version; a stored document has its body only when older rules made
-// its facts, of its newest row. A list of more relays and documents than one statement takes gives the same answer.
+// after a failed check, and a relay with none has no version; a stored document has the size of its body only when
+// older rules made its facts, of its newest row, and each body reads back whole. A list of more relays and documents than one statement takes gives the same answer.
 // Source of truth: docs/spec/census.md#check-result (`docs`); the rows written here by hand.
 #[tokio::test]
 async fn documents() {
@@ -1345,13 +1345,17 @@ async fn documents() {
     keys.extend([[1; 32], [2; 32], [3; 32]]);
     let mut stored = store.stored_docs(&keys, 1).await.unwrap();
     stored.sort_by_key(|d| d.sha256);
-    let of = |n: u8, rule_version, body: Option<&str>| StoredDoc {
+    let of = |n: u8, rule_version, old_bytes| StoredDoc {
         sha256: [n; 32],
         first_at_ms: MONTH,
         rule_version,
-        body: body.map(str::to_owned),
+        old_bytes,
     };
-    assert_eq!(stored, [of(1, 0, Some("body 1")), of(2, 1, None)]);
+    assert_eq!(stored, [of(1, 0, Some(6)), of(2, 1, None)]);
+    let mut bodies = store.doc_bodies(&keys).await.unwrap();
+    bodies.sort();
+    let of = |n: u8| ([n; 32], format!("body {n}"));
+    assert_eq!(bodies, [of(1), of(2)]);
 }
 
 // Property: a stored URL that the URL rules do not give back unchanged (written by a hand, or under older rules)
@@ -1450,6 +1454,7 @@ async fn periodic_checks_and_stored_content() {
         row("dns", 2, 0, 0, MONTH + 2, 128, "ok", ""),
         row("ssl", 1, 0, 443, MONTH + 3, 1, "fail", "tls"),
         row("ssl", 1, 0, 8443, MONTH + 4, 1, "ok", ""),
+        row("ssl", 1, 0, 8443, MONTH + 5, 1, "skip", "monitor"),
         row("ssl", 1, 0, 80, MONTH + 5, 1, "skip", "not-applicable"),
         row("open", 1, 5, 0, MONTH + 6, 1, "fail", "timeout"),
         row("open", 1, 5, 0, MONTH + 7, 1, "skip", "monitor"),
@@ -1496,7 +1501,9 @@ async fn periodic_checks_and_stored_content() {
             made(kind, CheckStatus::Skip, Some(CheckReason::NotApplicable)),
             Some(want)
         );
-        assert_eq!(made(kind, CheckStatus::Skip, monitor), Some(want));
+        // Of these three an `ssl` alone goes to the relay, so this installation can hold it back.
+        let held = (kind != CheckKind::Ssl).then_some(want);
+        assert_eq!(made(kind, CheckStatus::Skip, monitor), held);
         assert_eq!(made(kind, CheckStatus::Unknown, monitor), None);
     }
     for (kind, want) in [
