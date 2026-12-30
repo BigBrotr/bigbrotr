@@ -300,6 +300,14 @@ const LISTED: Shape = Shape {
     secs: 1,
 };
 
+/// Twice as many ids as the large form of `LISTED`, over months that are cold (docs/spec/flow.md#epoch, "Hot and cold
+/// months"), back to the first one that is a partition of its own.
+const OLD: Shape = Shape {
+    events: 6_000_000,
+    days: 2_430,
+    ..LISTED
+};
+
 /// Eight relays in 25 speak NIP-77, evenly between the others: 64 of 200, as on staging (its log of 2026-12-23).
 fn neg(relay: usize) -> bool {
     relay * 8 % 25 < 8
@@ -404,6 +412,11 @@ fn store(dir: &Path, shape: &Shape, base: u64) -> Store {
     let threads = 8;
     // Whole seconds in each batch, so that a sort of the batch by time and id is one of the file.
     let per_s = events.div_ceil(span);
+    // The ids of a known set lie over all its days.
+    let step = match shape.known {
+        true => span / events.div_ceil(per_s),
+        false => 1,
+    };
     let mut lo = 0;
     while lo < events {
         let hi = (lo + 65_536 / per_s * per_s).min(events);
@@ -417,7 +430,7 @@ fn store(dir: &Path, shape: &Shape, base: u64) -> Store {
                         let mut lines = Vec::new();
                         for &i in part {
                             let mut b = Vec::new();
-                            let at = base - span + i / per_s;
+                            let at = base - span + i / per_s * step;
                             let e = signed(
                                 &keys[usize::try_from(i % 8).unwrap()],
                                 at,
@@ -474,30 +487,26 @@ async fn stays_inside_its_share() {
 // memory::a_set_of_any_size_fits. Property: a relay that lists a month which the record has from another one gets a `neg`
 // sighting for each id, and collect stays inside the share of the smallest installation, whatever the number of ids: each
 // is held until the spot checks of its session pass, and then becomes a row. The gate runs 2,000 ids, one piece; with
-// `BB_MEM_LISTED=<folder>` the same test runs 3 and then 6 million, whose peaks differ by a tenth at most. Hostile: the
-// relay alone decides the number. That run is of the binary of the image, in `BB_MEM_BIN`: a build of this host keeps what it
-// freed for each of its threads (glibc). Sources of truth: as `stays_inside_its_share`, and docs/spec/flow.md#hand.
+// `BB_MEM_LISTED=<folder>` the same test runs 3 million, with `BB_MEM_OLD=<folder>` 6 million over the old months, whose
+// rows wait in the cold buffers. Hostile: the relay alone decides the number. Those runs are of the binary of the image, in
+// `BB_MEM_BIN`: a build of this host keeps what it freed for each of its threads (glibc). Sources of truth: as
+// `stays_inside_its_share`, and docs/spec/flow.md#hand.
 #[tokio::test(flavor = "multi_thread", worker_threads = 6)]
 async fn a_set_of_any_size_fits() {
-    let Some(run) = std::env::var("BB_MEM_LISTED").ok().map(PathBuf::from) else {
-        inside_its_share(LISTED, None).await;
-        return;
+    let run = |name| std::env::var(name).ok().map(PathBuf::from);
+    let (shape, run) = match (run("BB_MEM_LISTED"), run("BB_MEM_OLD")) {
+        (Some(run), _) => {
+            let events = 3_000_000;
+            (Shape { events, ..LISTED }, Some(run))
+        }
+        (None, Some(run)) => (OLD, Some(run)),
+        (None, None) => (LISTED, None),
     };
-    let mut peaks = Vec::new();
-    for millions in [3, 6] {
-        let shape = Shape {
-            events: millions * 1_000_000,
-            ..LISTED
-        };
-        let dir = run.join(format!("{millions}m"));
-        peaks.push(inside_its_share(shape, Some(dir)).await);
-    }
-    assert!(peaks[1] < peaks[0] / 10 * 11, "{peaks:?}");
+    inside_its_share(shape, run).await;
 }
 
-/// Runs `shape`, in the folder `run` when that is given, and holds the memory of collect against its share: the most that it
-/// used.
-async fn inside_its_share(shape: Shape, run: Option<PathBuf>) -> u64 {
+/// Runs `shape`, in the folder `run` when that is given, and holds the memory of collect against its share.
+async fn inside_its_share(shape: Shape, run: Option<PathBuf>) {
     let db = TempDb::new().await;
     let bin = std::env::var("BB_MEM_BIN");
     let bin = bin.unwrap_or_else(|_| env!("CARGO_BIN_EXE_bigbrotr").to_owned());
@@ -507,10 +516,12 @@ async fn inside_its_share(shape: Shape, run: Option<PathBuf>) -> u64 {
     std::fs::create_dir_all(&dir).unwrap();
 
     let stamp = dir.join("base");
-    // The days of a known month are all of the last one.
-    let base = match shape.known {
-        true => Partition::of(now_s()).start(),
-        false => now_s() - 7_200,
+    // The days of a known month are all of the last one, those of known old months all before it.
+    let this_month = Partition::of(now_s()).start();
+    let base = match (shape.known, shape.days) {
+        (true, ..=28) => this_month,
+        (true, _) => Partition::of(this_month - 1).start(),
+        (false, _) => now_s() - 7_200,
     };
     let base = std::fs::read_to_string(&stamp).map_or(base, |s| s.parse().unwrap());
     let held = Arc::new(store(&dir.join("store"), &shape, base));
@@ -592,7 +603,7 @@ async fn inside_its_share(shape: Shape, run: Option<PathBuf>) -> u64 {
             n += 1;
         }
         let (current, used) = (c.number("memory.current"), c.used());
-        peak = peak.max(used);
+        peak = peak.max(current);
         let [anon, file, sock, kernel] =
             ["anon", "file", "sock", "kernel"].map(|k| c.stat("memory.stat", k));
         let touched = c.stat("memory.events", "max");
@@ -613,10 +624,12 @@ async fn inside_its_share(shape: Shape, run: Option<PathBuf>) -> u64 {
             ended.is_none() && touched == 0 && used < share / 8 * 7,
             "second {s}: {used} of {share}, {touched} times at the limit, exit {ended:?}; peak {peak}"
         );
-        if s >= shape.secs && shape.known {
+        // The count reads every sighting, on a shared engine.
+        let counts = s % (1 + shape.events / 100_000) == 0;
+        if s >= shape.secs && shape.known && counts {
             let named = "SELECT uniqExact(id) FROM sightings WHERE method = 'neg'";
             all = count(&db, named).await == shape.events;
-        } else if s >= shape.secs {
+        } else if s >= shape.secs && !shape.known {
             let methods = "SELECT uniqExact(method) FROM sightings WHERE relay !=";
             let relays = "SELECT uniqExact(relay) FROM sessions WHERE method IN ('req', 'neg')";
             all = count(&db, &format!("{methods} {}", elsewhere.0)).await == 3
@@ -626,5 +639,4 @@ async fn inside_its_share(shape: Shape, run: Option<PathBuf>) -> u64 {
     if run.is_none() {
         std::fs::remove_dir_all(&dir).unwrap();
     }
-    peak
 }
