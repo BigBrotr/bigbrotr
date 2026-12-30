@@ -1,6 +1,6 @@
 ---
 name: Close a milestone
-about: The checklist of the one close, of v1.0, in the harden phase; the run writes the report, the owner tags 1.0.0 and closes.
+about: The release 0.1.0 in its order, at the end of the harden phase; the run writes the report, the owner tags and closes.
 ---
 <!-- As a file of plan/wave/: Title "Close <milestone>", Labels: needs-owner, Locks: plan, Depends on: * -->
 **Goal.** <milestone> is tagged, its artefact runs, and the owner has read the report of the run.
@@ -19,6 +19,8 @@ The PRs of the close say `Refs #<this issue>`. The run never tags.
       each finding has a fix, a box of an issue or a place in the plan. Tests
       that fail under load were fixed first; a move or refactor PR of the close
       shows the same test list and equal outputs before and after.
+- [ ] The seed list and the CDN ranges are at most 60 days old, refreshed
+      before the long runs that prove the release (`DECISIONS.md`, the seed list).
 - [ ] The run's `Close report:` comment has: each row of the exit table in
       `docs/EXIT.md` with its script and its result on the real target
       (`tests/acceptance/run <milestone>`); the build and gate times of the
@@ -27,6 +29,7 @@ The PRs of the close say `Refs #<this issue>`. The run never tags.
       `main` to tag (`tools/promote`), whose hosted run is green and whose
       artefact installs on a clean target; and the owner's exact commands.
 - [ ] The owner read the report and
-      `git diff --stat <the tag of 0.1.0>..<that commit> -- tests/acceptance .claude tools .github`,
-      then ran its commands: the tag on that commit, pushed; the milestone and
-      this issue closed.
+      `git diff --stat <the last commit that the owner read>..<that commit> -- tests/acceptance .claude tools .github`,
+      then ran its commands: the tag `v0.1.0` on that commit, pushed; the release
+      with its notes; the install from its documentation on a clean host; the
+      milestone and this issue closed.
