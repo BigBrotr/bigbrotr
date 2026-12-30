@@ -58,7 +58,7 @@
   <dt>record</dt><dd class="w">
   {%- if let Some(record) = doc.record -%}
   {%- if let (Some(first), Some(last)) = (record.first_insert_day.as_ref(), record.complete_to.as_ref()) %}stored on <span class="d nowrap">{{ first }}</span> to <span class="d nowrap">{{ last }}</span>{% else %}no complete day yet{% endif -%}
-  <span class="note">{% if let Some([first, last]) = record.covered_months %}months of the events that a session read to its end: <span class="d nowrap">{{ first }}</span> to <span class="d nowrap">{{ last }}</span>{% if page.context.leads("/coverage") %} ({{ Place::Coverage.link() }}){% endif %}{% else %}no month of history is covered yet{% endif %}</span>
+  <span class="note">{% if let Some([first, last]) = record.covered_months %}months of the events that history read, whole or in part: <span class="d nowrap">{{ first }}</span> to <span class="d nowrap">{{ last }}</span>{% if page.context.leads("/coverage") %} ({{ Place::Coverage.link() }}){% endif %}{% else %}no month of history was read yet{% endif %}</span>
   {%- else %}{{ self.unknown("not known now") }}<span class="note">the record does not answer</span>{% endif -%}
   </dd></dl>
 </section>

@@ -51,7 +51,7 @@ pub struct RelaysDoc {
 pub struct RegistryCounts {
     /// The relays that this installation collects from.
     pub collected: u64,
-    /// The relays of the registry, without the aliases.
+    /// The relays of the registry, the aliases with them.
     pub known: u64,
     /// Collected relays whose run of refused rounds is shorter than 7 days.
     pub paused: u64,
@@ -136,7 +136,7 @@ pub struct RelayCount {
 pub struct ScopeCounts {
     /// The relays that this installation collects from.
     pub collected: u64,
-    /// The relays of the registry, without the aliases.
+    /// The relays of the registry, the aliases with them.
     pub known: u64,
 }
 
