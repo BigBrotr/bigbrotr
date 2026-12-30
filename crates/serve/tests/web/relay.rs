@@ -3,15 +3,18 @@
 use std::net::SocketAddr;
 use std::sync::Arc;
 
-use bigbrotr_core::doc::thousands;
+use bigbrotr_core::Level;
+use bigbrotr_core::doc::{Source, thousands};
+use bigbrotr_core::policy::KindPolicy;
 use bigbrotr_core::time::created_month;
-use bigbrotr_core::url::canonical;
+use bigbrotr_core::url::{Network, canonical};
+use bigbrotr_query::{Collect, Query, Relays};
 use bigbrotr_serve::{http, web};
 use bigbrotr_store::chain::Wall;
 use bigbrotr_store::coordination::Coordination;
 use serde_json::Value;
 
-use crate::common::{AGENT, OPS, app, asked, get, start};
+use crate::common::{AGENT, OPS, app, asked, get, private, start};
 use crate::first_day::first_hour;
 use crate::markup::{Tag, within};
 use crate::watched::{
@@ -442,6 +445,81 @@ async fn relay_page_of_each_state() {
         ("/relays/no-relay", 404),
     ] {
         assert_eq!(asked(addr, target, OPS).await.status, status, "{target}");
+    }
+}
+
+// Property (`web::one_cause_of_no_events`): a relay that is not collected has one cause for it on its page, the one that is
+// true of this installation and of this relay, and none of the others. Source of truth: the configuration and the states
+// written here, docs/spec/web.md#relay.
+#[tokio::test]
+async fn one_cause_of_no_events() {
+    let db = watched().await;
+    let user = Coordination::connect(&db.postgres_url()).await.unwrap();
+    let blocked = canonical("wss://r10.example").unwrap();
+    user.relay_block(&blocked, &Wall).await.unwrap();
+    let all = Collect {
+        runs: true,
+        relays: Relays::Discovered,
+        networks: Network::ALL.to_vec(),
+        own_hosts: Default::default(),
+    };
+    let list = |urls: &[&str]| Collect {
+        relays: Relays::List(urls.iter().map(|url| canonical(url).unwrap()).collect()),
+        ..all.clone()
+    };
+    let onion = format!("/relays/{}", ONION.replacen("://", "/", 1));
+    let causes = [
+        "the relay is dormant, and this installation collects from active relays alone",
+        "the operator of this installation blocked the relay",
+        "its network is off: this installation does not ask it; [collect] networks turns it on",
+        "this installation collects from one relay, not this one",
+        "it is none of the 2 relays that this installation collects from",
+        "this installation runs only the census",
+    ];
+    for (collect, relay, cause) in [
+        (all.clone(), "/relays/wss/r19.example", causes[0]),
+        (all.clone(), "/relays/wss/r10.example", causes[1]),
+        (
+            Collect {
+                networks: vec![Network::Clearnet],
+                ..all.clone()
+            },
+            &*onion,
+            causes[2],
+        ),
+        (
+            list(&["wss://r1.example"]),
+            "/relays/wss/r2.example",
+            causes[3],
+        ),
+        (
+            list(&["wss://r1.example", "wss://r3.example"]),
+            "/relays/wss/r2.example",
+            causes[4],
+        ),
+        (
+            Collect {
+                runs: false,
+                ..all.clone()
+            },
+            "/relays/wss/r2.example",
+            causes[5],
+        ),
+    ] {
+        let operator = Query::new(
+            db.store_as(&db.reader().await).await,
+            Coordination::connect(&db.postgres_url()).await.unwrap(),
+            collect,
+            KindPolicy::all(Level::Full),
+            Source::default(),
+        );
+        let app = private(&db, operator.await.unwrap()).await;
+        let addr = start(app, http::api(), web::with_api(web::pages())).await;
+        let target = format!("{relay}?view=collection");
+        let text = words(within(&shown(addr, &target).await, "main"));
+        let said: Vec<&str> = causes.into_iter().filter(|c| text.contains(c)).collect();
+        assert_eq!(said, [cause], "{target}: {text}");
+        assert!(text.contains("not collected"), "{target}: {text}");
     }
 }
 
