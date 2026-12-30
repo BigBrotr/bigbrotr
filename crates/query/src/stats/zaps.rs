@@ -226,6 +226,7 @@ pub async fn zaps(
         let items = items.filter(|_| of_items.is_none());
 
         let params = NoParams {};
+        let complete = frame.complete(&mut missing);
         let page = frame.page(next);
         let doc = ZapsDoc::try_from(ZapsDocFields {
             format: ZapsFormat::V1,
@@ -236,7 +237,7 @@ pub async fn zaps(
             verified: Unverified,
             items: list(VIEW, items)?,
             missing,
-            complete: frame.complete(),
+            complete,
             citation: frame.citation_with(&params)?,
             page,
         });

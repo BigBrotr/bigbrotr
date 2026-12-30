@@ -18,7 +18,7 @@ pub(crate) use relays::relays as relays_part;
 use bigbrotr_core::doc::{
     Alert, Broken, CensusStatus, CollectRelays, CollectStatus, Delivery, HeavyState,
     MaintainStatus, MemoryUse, MissingWord, NetworkPace, RankSurface, RoleState, SearchSurface,
-    SetupGap, SetupId, Sightings, StatusDoc, Verdict, VerdictState,
+    SetupGap, SetupId, Sightings, StatusDoc, Verdict, VerdictState, failed_first,
 };
 use bigbrotr_core::path::KEEP_MS;
 use bigbrotr_core::service::{self, Service, only_reads};
@@ -222,11 +222,14 @@ fn verdict(s: &mut Screen<'_>, doc: &StatusDoc, first: bool) {
                 age_between(n.since_ms, doc.as_of_ms)
             ),
             None if first => "first start".to_owned(),
+            // a statistic that is tried again by itself: the value says it
+            _ if v.value.is_some() => String::new(),
             _ if doc.setup.iter().flatten().next().is_some() => {
                 "it works; its setup has a part left".to_owned()
             }
             _ => "nothing to do".to_owned(),
         });
+        facts.retain(|fact| !fact.is_empty());
     }
     // the alert that gives the verdict has no other line
     let alert = doc.alerts.iter().chain(&doc.warnings).flatten();
@@ -677,7 +680,7 @@ fn census_facts(style: &Style, doc: &StatusDoc, c: &CensusStatus) -> Vec<Vec<Str
 /// (docs/spec/code.md#maintain-jobs). Below them the month that `keep` removes next, once it is announced,
 /// the share of the text index while it is built, or why it stopped, the run that waits for space, and what a guard holds.
 fn maintain_facts(doc: &StatusDoc, m: &MaintainStatus) -> Vec<Vec<String>> {
-    let jobs: Vec<String> = m
+    let jobs = m
         .next
         .iter()
         .filter_map(|job| match job.job.as_str() {
@@ -687,13 +690,18 @@ fn maintain_facts(doc: &StatusDoc, m: &MaintainStatus) -> Vec<Vec<String>> {
             "scrub" => Some(("scrub", job)),
             _ => None,
         })
-        .take(2)
-        .enumerate()
-        .map(|(i, (name, job))| {
-            let when = if job.at_ms <= doc.as_of_ms {
+        .take(2);
+    let again = failed_first(m.failed.as_deref().unwrap_or_default()).and_then(|(_, first)| {
+        let again = format!("{} again", inert_line(&first.table));
+        Some((again, first.next_ms?))
+    });
+    let jobs = jobs.map(|(name, job)| (name.to_owned(), job.at_ms));
+    let jobs: Vec<String> = (again.into_iter().chain(jobs).enumerate())
+        .map(|(i, (name, at_ms))| {
+            let when = if at_ms <= doc.as_of_ms {
                 "due now".to_owned()
             } else {
-                format!("in {}", age_between(doc.as_of_ms, job.at_ms))
+                format!("in {}", age_between(doc.as_of_ms, at_ms))
             };
             let head = if i == 0 { "next: " } else { "" };
             format!("{head}{name} {when}")
@@ -742,9 +750,34 @@ fn maintain_facts(doc: &StatusDoc, m: &MaintainStatus) -> Vec<Vec<String>> {
         .chain(index)
         .chain(waiting)
         .chain(space)
+        .chain(failures(m))
         .chain(refetches(doc, m))
         .chain(held_back(doc, m))
         .collect()
+}
+
+/// The statistics whose last run failed, each with its reason, and those that wait behind one of them. The next try is
+/// among the next jobs.
+fn failures(m: &MaintainStatus) -> Vec<Vec<String>> {
+    const NAMED: usize = 3;
+    let failed = m.failed.iter().flatten();
+    let (waiting, own): (Vec<_>, Vec<_>) = failed.partition(|f| f.waits_for.is_some());
+    let mut lines: Vec<Vec<String>> = (own.iter().take(NAMED))
+        .map(|failed| vec![inert_line(&failed.says()), failed.tried()])
+        .collect();
+    let more = own.get(NAMED..).unwrap_or_default();
+    if !more.is_empty() {
+        let more = few(more.iter().map(|failed| inert_line(&failed.table)), NAMED);
+        lines.push(vec![format!("failed too: {more}")]);
+    }
+    if !waiting.is_empty() {
+        let behind = few(
+            waiting.iter().map(|failed| inert_line(&failed.table)),
+            NAMED,
+        );
+        lines.push(vec![format!("behind them: {behind}")]);
+    }
+    lines
 }
 
 /// How far the refetch is that waits or runs, with the kinds behind it, and for a week what the last one that ended

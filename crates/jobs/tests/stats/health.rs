@@ -6,8 +6,9 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use bigbrotr_core::RelayId;
 use bigbrotr_core::doc::RelayState;
 use bigbrotr_core::relay_state::{self, Attempt, Outcome, Relay, Slice, Writer};
-use bigbrotr_jobs::stats::health;
+use bigbrotr_jobs::stats::{failed, health};
 use bigbrotr_store::census_reads::Check;
+use bigbrotr_store::coordination::Coordination;
 
 use crate::rig::{D, Rig};
 
@@ -440,6 +441,24 @@ async fn relay_health_day_rebuild() {
         .flat_map(|day| [1, 2].map(|relay| format!("{day} {relay} 282")))
         .collect();
     assert_eq!(rig.read(judged).await, want);
+
+    // A failure with every day made, as of a read after the last checkpoint: the next run ends it.
+    let coordination = Coordination::connect(&rig.db.postgres_url()).await.unwrap();
+    let failed = async || -> Vec<String> {
+        let standing = failed::standing(&coordination, now).await.unwrap();
+        let own = standing.into_iter().filter(|f| f.table.waits_for.is_none());
+        own.map(|f| f.table.table).collect()
+    };
+    let noted = r#"{"day": {"since_ms": 1, "tries": 1, "tried_ms": 1, "why": "time", "reason": "it took longer than it may", "waits_for": null}}"#;
+    rig.pg(&format!(
+        "INSERT INTO job (name, state, checkpoint) VALUES ('failed:relay_health_day', 'done', '{noted}')"
+    ))
+    .await;
+    assert_eq!(failed().await, ["relay_health_day"]);
+    assert!(health::due(rig.job(), now).await.unwrap());
+    assert_eq!(run(now).await, [0; 0]);
+    assert_eq!(failed().await, [""; 0]);
+    assert!(!health::due(rig.job(), now).await.unwrap());
 
     rig.pg("INSERT INTO job (name, state) VALUES ('rebuild:relay_health_day', 'queued')")
         .await;

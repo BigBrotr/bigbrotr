@@ -1450,7 +1450,7 @@ async fn two_maintains_write_whole_ticks() {
 // earlier maintain left firing with no post, `PartsHigh` that starts after its 10 min, and the end of both; their rows
 // are written as those of an alert. A tick of a governor whose engine did not answer (P and L are NULL in a fresh row)
 // ends neither. An alert of the next tick is posted, so the webhook was on. Source of truth: docs/spec/flow.md#alerts
-// ("Two warnings wake nobody"; a value that was not read), the requests the receiver read, the rows by SQL.
+// ("Three warnings wake nobody"; a value that was not read), the requests the receiver read, the rows by SQL.
 #[tokio::test]
 async fn warnings_wake_nobody() {
     let db = TempDb::new().await;
@@ -1493,6 +1493,110 @@ async fn warnings_wake_nobody() {
     assert_eq!(doc(&got.recv().await.unwrap()).alert, "ClockOffset");
     assert!(got.try_recv().is_err());
     unlock(m).await;
+}
+
+// alerts::a_failed_statistic_wakes_nobody. Property: what a run left in the position of its job is in the status row of a
+// maintain that starts after it, with the table that waits for it; 2 h after the first failure `StatisticFailed` fires, and
+// nothing is posted; when a run took it away the list is empty and the warning ends. Source of truth:
+// docs/spec/statistics.md#failed, docs/spec/flow.md#failed-statistic, the position written here, the rows by SQL.
+#[tokio::test]
+async fn a_failed_statistic_wakes_nobody() {
+    let db = TempDb::new().await;
+    let url = db.postgres_url();
+    let since = NOW - 2 * HOUR + 5_000;
+    let noted = serde_json::json!({ "day": { "since_ms": since, "tries": 3, "tried_ms": NOW - HOUR, "why": "memory",
+        "reason": "there was not enough memory for it", "waits_for": null } });
+    db.postgres()
+        .execute(
+            "INSERT INTO job (name, state, checkpoint) VALUES ('failed:author_day', 'done', $1::text::jsonb)",
+            &[&noted.to_string()],
+        )
+        .await
+        .unwrap();
+    let (hook, _got) = receiver(Answering::Status(200)).await;
+    let mut m = maintain(&db, &url, courier(Some(hook), None)).await;
+    let mut tick = async |ms: i64| {
+        row::upsert(db.postgres(), &collect(ms, ms)).await.unwrap();
+        m.tick(at(ms)).await;
+        assert!(idle(&m.courier), "a post of a warning at {ms}");
+        let roles = m.coordination.role_statuses().await.unwrap();
+        let own = roles
+            .into_iter()
+            .find(|r| r.role == Role::Maintain)
+            .unwrap();
+        let failed = own.fields[status::FAILED].clone();
+        let failed: Vec<FailedTable> = serde_json::from_value(failed).unwrap();
+        let named = failed.into_iter().map(|f| (f.table, f.waits_for));
+        (named.collect::<Vec<_>>(), firing(&db).await)
+    };
+    let (failed, fires) = tick(NOW).await;
+    assert_eq!(failed[0], ("author_day".to_owned(), None));
+    let waits = ("active_authors".to_owned(), Some("author_day".to_owned()));
+    assert!(failed.contains(&waits), "{failed:?}");
+    assert_eq!(fires, [""; 0]);
+    tick(NOW + 10_000).await;
+    assert_eq!(tick(NOW + 20_000).await.1, ["StatisticFailed"]);
+    let made = "UPDATE job SET checkpoint = '{}' WHERE name = 'failed:author_day'";
+    db.postgres().execute(made, &[]).await.unwrap();
+    assert_eq!(tick(NOW + 30_000).await.0, []);
+    assert_eq!(tick(NOW + 40_000).await.1, [""; 0]);
+    unlock(m).await;
+}
+
+// Property: the next try of a failed table is the time from which its own job is due, and there is none while that job
+// runs, when it is no next job. Source of truth: docs/spec/statistics.md#failed.
+#[test]
+fn the_next_try_is_that_of_the_job() {
+    let failed = || {
+        Standing {
+        job: "monthly",
+        table: serde_json::from_value(serde_json::json!({
+            "table": "overlap", "waits_for": null, "why": "time", "reason": "it took longer than it may",
+            "months": ["2026-11"], "since_ms": NOW, "tries": 1, "tried_ms": NOW, "next_ms": null
+        }))
+        .unwrap(),
+    }
+    };
+    let next = |job: &str, at_ms| NextJob {
+        job: job.to_owned(),
+        at_ms,
+    };
+    let jobs = [next("statistics", NOW), next("monthly", NOW + HOUR)];
+    assert_eq!(tried_at(failed(), &jobs).next_ms, Some(NOW + HOUR));
+    assert_eq!(tried_at(failed(), &jobs[..1]).next_ms, None);
+}
+
+// Property: with no run that has its keys, a run of the ranking that failed is the state of the ranking, with the time from
+// which the new one is due; a ranking in force stays `ready`. Source of truth: docs/spec/statistics.md#failed.
+#[test]
+fn a_failed_run_is_the_state_of_no_ranking() {
+    let failed = |table: &str| -> FailedTable {
+        serde_json::from_value(serde_json::json!({
+            "table": table, "waits_for": null, "why": "time", "reason": "it took longer than it may",
+            "months": [], "since_ms": NOW, "tries": 1, "tried_ms": NOW, "next_ms": null
+        }))
+        .unwrap()
+    };
+    let state = |state: RankSurface, table: &str| {
+        let rank = RankStatus {
+            state,
+            in_force: None,
+            last: None,
+            over: None,
+            due_ms: Some(NOW),
+        };
+        let rank = ranked(rank, &[failed(table)]);
+        (rank.state, rank.due_ms)
+    };
+    for none in [
+        RankSurface::NoConvergedRun,
+        RankSurface::ComputedAnew,
+        RankSurface::OverTheMemoryBound,
+    ] {
+        assert_eq!(state(none, "rank"), (RankSurface::Failed, Some(NOW)));
+        assert_eq!(state(none, "overlap").0, none);
+    }
+    assert_eq!(state(RankSurface::Ready, "rank").0, RankSurface::Ready);
 }
 
 // alerts::restarts_of_maintain_stop_the_heartbeat. Property: after 4 starts of maintain in 10 min, each after a run

@@ -275,6 +275,10 @@ fn v010_words() {
         ),
         ("no_converged_run", "no converged run yet"),
         (
+            "failed",
+            "no ranking: the count of it failed, and it is tried again",
+        ),
+        (
             "over_memory_bound",
             "the follow graph is over the memory bound",
         ),
@@ -491,11 +495,13 @@ pub(crate) fn references() -> Vec<Reference> {
         at_ms: Some(1_794_789_000_000),
         in_s: 40_800,
         meanwhile: "bigbrotr query '{}' --count --by kind".into(),
+        failed: None,
     };
     let no_rank = ReadError::RankUnavailable {
         last: None,
         over: None,
         first: Some(Box::new(count.clone())),
+        failed: None,
     };
     let no_rank = no_rank.problem().detail;
     let index: StatsIndexDoc = golden("stats");
@@ -600,6 +606,29 @@ pub(crate) fn references() -> Vec<Reference> {
         doc["kept"] = json!([{ "month": "2026-10", "as_of": "2026-12-01", "note": note }]);
         doc["next"] = "eyJrIjpbMjAyNjExLDFdfQ".into();
     });
+    let failure = |table: &str, waits_for: Value| {
+        json!({
+            "table": table, "waits_for": waits_for, "why": "memory",
+            "reason": "there was not enough memory for it", "months": [], "since_ms": 1_796_785_200_000_i64,
+            "tries": 3, "tried_ms": 1_796_792_820_000_i64, "next_ms": 1_796_796_420_000_i64
+        })
+    };
+    let rank_failed: RankDoc = changed("rank", |doc| {
+        doc["failed"] = failure("rank", Value::Null);
+    });
+    let failed: ReplicationDoc = changed("stats.replication", |doc| {
+        doc["failed"] = failure("replication_month", "overlap".into());
+    });
+    let none_failed = FirstCount {
+        failed: serde_json::from_value(failure("kind_day", Value::Null)).unwrap(),
+        at_ms: Some(1_796_796_420_000),
+        in_s: 1_020,
+        ..count.clone()
+    };
+    let none_failed = StatsIndexDoc {
+        first_count: Some(none_failed),
+        ..none.clone()
+    };
     let of_month: StatsEventsDoc = changed("stats.events", |doc| {
         doc["params"]["period"] = "month".into();
         let item = |kind: u16, name: &str, family: &str, n: u64, bytes: [u64; 2]| {
@@ -705,6 +734,7 @@ pub(crate) fn references() -> Vec<Reference> {
     });
     vec![
         Reference::new("rank/rank", "bigbrotr rank", &golden("rank"), of_rank),
+        Reference::new("rank/failed", "bigbrotr rank", &rank_failed, of_rank),
         Reference::new(
             "rank/from",
             format!("bigbrotr rank --from {from}"),
@@ -723,6 +753,7 @@ pub(crate) fn references() -> Vec<Reference> {
             &rebuilding,
             page,
         ),
+        Reference::new("stats/failed", "bigbrotr stats replication", &failed, page),
         Reference::new(
             "stats/events-left-out",
             "bigbrotr stats events --period day --since 2026-11-28 --until 2026-11-30 --kinds 1,20001",
@@ -849,6 +880,12 @@ pub(crate) fn references() -> Vec<Reference> {
         ),
         Reference::new("stats/first", "bigbrotr stats", &first, stats::index),
         Reference::new("stats/first-day", "bigbrotr stats", &none, stats::index),
+        Reference::new(
+            "stats/first-day-failed",
+            "bigbrotr stats",
+            &none_failed,
+            stats::index,
+        ),
         Reference::fixed(
             "stats/question-first-day",
             "bigbrotr stats events",
@@ -2107,4 +2144,16 @@ fn an_answer_names_its_periods() {
     assert_eq!(text.matches("complete").count(), 1, "{text}");
     assert_eq!(text.matches("relays covered").count(), 1, "{text}");
     assert!(text.contains("covered 11 of 1,482 in 2026-11"), "{text}");
+}
+
+// Property: an answer whose `failed` was not read says so on its line `missing`, with the engine that has it. Source of
+// truth: docs/spec/statistics.md#failed.
+#[test]
+fn a_failure_that_was_not_read() {
+    let ranked: RankDoc = changed("rank", |doc| {
+        doc["missing"] = json!({ "failed": "not_read" });
+    });
+    let line = "missing    a count that failed: unknown: PostgreSQL did not give it\n";
+    let text = of_rank(&ranked, &TTY);
+    assert!(text.contains(line), "{text}");
 }

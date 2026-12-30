@@ -25,7 +25,7 @@ use super::kind_list::{self, kept};
 use super::over_time::{Line, MOST_DAYS, OverTime};
 use super::own::Own;
 use super::periods::{Periods, State};
-use super::{Counted, behind, no_document, not_yet, rebuilt, unread};
+use super::{Counted, behind, no_document, not_yet, unfinished, unread};
 use crate::http::Problem;
 use crate::http::params::{self, Params};
 use crate::web::address::Address;
@@ -327,7 +327,7 @@ fn shown(
         citation: &doc.citation,
     };
     let periods = events_by_month(doc);
-    notices.extend(doc.complete.rebuilding.as_ref().map(rebuilt));
+    notices.extend(unfinished(&doc.complete));
     notices.extend(behind(
         &doc.complete.complete_to,
         unix_ms(SystemTime::now()),
@@ -637,7 +637,7 @@ fn sources(context: &Context, kind: u16, read: &Read, of: &OfMonth, as_of_ms: i6
     let held = format!(
         "SELECT relay, events\nFROM bb.relay_kind_month(relay = '')\nWHERE kind = {kind} AND month = '{month}-01'\nORDER BY events DESC\nLIMIT 20"
     );
-    let is_there = |e: Option<&ReadError>| e.is_none_or(|e| unread(e) != MissingWord::NotYet);
+    let is_there = |e: Option<&ReadError>| e.is_none_or(|e| !unread(e).is_to_come());
     let delay = of.delay.as_ref();
     let documents = [
         (

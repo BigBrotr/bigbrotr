@@ -409,6 +409,7 @@ fn rank_has_its_own_repair() {
         last: None,
         over: None,
         first: None,
+        failed: None,
     };
     for problem in [none.problem(), no_run.problem()] {
         assert!(!problem.fix.is_empty());

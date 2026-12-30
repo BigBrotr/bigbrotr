@@ -16,6 +16,7 @@ use serde_json::Value;
 
 use crate::Error;
 use crate::stats::day::Failure;
+use crate::stats::failed::{self, Piece};
 use crate::stats::rebuild::loaded;
 use crate::stats::run::place::{self, Target};
 use crate::stats::run::{
@@ -23,9 +24,9 @@ use crate::stats::run::{
 };
 use crate::stats::sql;
 
-const TABLE: &str = "deletion_log";
+pub(super) const TABLE: &str = "deletion_log";
 /// The table of the requests, with the state of each one.
-const REQUESTS: &str = "deletion";
+pub(super) const REQUESTS: &str = "deletion";
 
 /// The last look, the position of the job row `deletion_log`; none before the first one, which takes every request.
 #[derive(Clone, Copy, Debug, Serialize, Deserialize)]
@@ -65,16 +66,20 @@ async fn next(session: &Session) -> Result<Option<Derived>, Error> {
 
 /// Writes the row of the day that waits for it.
 pub(super) async fn write(job: Job<'_>, session: &Session) -> Result<(), Failure> {
-    let failed = |day: Day| {
+    let failure = |day: Day| {
         move |error| Failure {
             table: TABLE,
             day,
             error,
         }
     };
-    if let Some(row) = next(session).await.map_err(failed(0))? {
+    if let Some(row) = next(session).await.map_err(failure(0))? {
         let day = row.done_ins;
-        count(job, session, row).await.map_err(failed(day))?;
+        let counted = count(job, session, row).await;
+        if let Err(error) = &counted {
+            failed::note(session, TABLE, Piece::Day, error).await;
+        }
+        counted.map_err(failure(day))?;
     }
     Ok(())
 }
@@ -99,6 +104,7 @@ async fn count(job: Job<'_>, session: &Session, mut row: Derived) -> Result<(), 
     // The row names no relay, but an answer gives the oldest map version of its tables.
     row.canon = loaded(job).await?;
     row.updated = SystemTime::now();
+    failed::settle_all(session, TABLE).await?;
     session.checkpoint(job, &row).await
 }
 

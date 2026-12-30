@@ -107,6 +107,7 @@ pub async fn no_holder_left(
     let mut missing = Missing::default();
     let items = frame.known(q, items, ("items", &kinds), &mut missing)?;
     let params = NoParams {};
+    let complete = frame.complete(&mut missing);
     let page = frame.page(next);
     Ok(NoHolderLeftDoc {
         format: NoHolderLeftFormat::V1,
@@ -115,7 +116,7 @@ pub async fn no_holder_left(
         range: frame.range(),
         items: list(VIEW, items)?,
         missing,
-        complete: frame.complete(),
+        complete,
         kept: kept_months(frame.kept("no_holder_left", &runs)),
         citation: frame.citation_with(&params)?,
         page,
