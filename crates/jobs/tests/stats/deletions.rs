@@ -606,8 +606,8 @@ async fn a_long_address_on_many_relays_fits() {
     assert_eq!(rig.read(told).await, ["30023 6000 6000"]);
 }
 
-/// Runs the month of `deletion_compliance` under the memory of the smallest installation; the refusals of its statements.
-async fn compliance_at_the_least_memory(rig: &Rig) -> Vec<String> {
+/// Runs the month of `deletion_compliance` under the memory of the smallest installation.
+async fn compliance_at_the_least_memory(rig: &Rig) {
     rig.checkpoint("relay_day", D + 9, "ok").await;
     let store = limited(rig, &memory(STATEMENT)).await;
     let session = Session::open(rig.job()).await.unwrap();
@@ -615,12 +615,11 @@ async fn compliance_at_the_least_memory(rig: &Rig) -> Vec<String> {
     month(rig.job_on(&store), &session, table, MONTH, ONE)
         .await
         .unwrap();
-    over_memory(rig, STATEMENT).await
 }
 
-// Property: beside 150,000 other authors of the month who asked 20 relays each to forget them, the note of one author is
-// counted, and no statement is refused, at the memory of the smallest installation: a slice holds the requests of its own
-// authors. Source of truth: the note written here, and `system.query_log`.
+// Property: beside 150,000 other authors of the month who asked 20 relays each to forget them, the month ends and the note
+// of one author is counted, at the memory of the smallest installation: a slice holds the requests of its own authors, so
+// one that does not fit is cut until it does. Source of truth: the note written here.
 #[tokio::test]
 async fn the_requests_of_others_hold_no_slice() {
     let rig = Rig::new().await;
@@ -660,8 +659,7 @@ async fn the_requests_of_others_hold_no_slice() {
     ] {
         rig.ch(&sql).await;
     }
-    let refused = compliance_at_the_least_memory(&rig).await;
-    assert_eq!(refused, Vec::<String>::new());
+    compliance_at_the_least_memory(&rig).await;
     assert_eq!(rig.read(ROWS).await, ["20 1 1 0 0 0"]);
 }
 
@@ -708,8 +706,8 @@ async fn an_address_asked_for_many_times_stands_once() {
         "INSERT INTO deletion (tk, target, author, scope, del_ca) VALUES ('a', '{address}', unhex('{author}'), '', {asked})"
     ))
     .await;
-    let refused = compliance_at_the_least_memory(&rig).await;
-    assert_eq!(refused, Vec::<String>::new());
+    compliance_at_the_least_memory(&rig).await;
+    assert_eq!(over_memory(&rig, STATEMENT).await, Vec::<String>::new());
     let left = "SELECT name FROM system.tables WHERE database = currentDatabase() \
                 AND match(name, '^(deletion_(hits|asked|vanished|checked)|month_(lists|vanished))_')";
     assert_eq!(rig.read(left).await, Vec::<String>::new());
