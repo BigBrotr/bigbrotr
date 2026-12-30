@@ -40,6 +40,7 @@ use serde_json::{Value, json};
 use tokio::task::JoinHandle;
 
 use super::search::{Built, Search};
+use super::tick::Released;
 use crate::config::QuietHour;
 use crate::date::{Date, unix_ms};
 use crate::rebuild::slice_rows;
@@ -640,6 +641,15 @@ impl Jobs {
     pub(crate) fn restore_text_index(&mut self, last: Option<TextIndex>) {
         self.with.search.restore(last.as_ref());
         self.index = Some(last);
+    }
+
+    /// `Store::free_stopped_writers` at `now`, on the store of the jobs.
+    pub(crate) fn release(
+        &self,
+        now: SystemTime,
+    ) -> JoinHandle<Result<Released, bigbrotr_store::Error>> {
+        let with = Arc::clone(&self.with);
+        tokio::spawn(async move { with.store.free_stopped_writers(now).await })
     }
 
     /// Whether the job exists on this installation now: a backup only with a target, its verify only with a backup, the

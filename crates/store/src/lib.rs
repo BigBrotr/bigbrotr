@@ -206,6 +206,9 @@ pub enum Error {
     /// that pushed them. No row of the epoch is written and nothing is acknowledged (docs/spec/collect.md#levels,
     /// #nip77).
     ProvenanceOffRow { table: &'static str, rows: u64 },
+    /// ClickHouse took the rows of `table` for the stored bodies of a cut epoch or block, and `lacks` of them have none
+    /// there: the epoch stays in its journal and the block keeps its number (docs/spec/data.md#unclean-stop).
+    LocatorRows { table: &'static str, lacks: u64 },
     /// An event that this installation signed names a relay by a secret path: a bug of the code that made it. It is not
     /// stored and goes nowhere (docs/spec/nip66.md#own-events). No text of it is here, for the path is a credential.
     SecretNamed { kind: i32 },
@@ -339,6 +342,10 @@ impl fmt::Display for Error {
                 f,
                 "an epoch holds {rows} {table} rows with provenance off: a bug; nothing of it was written"
             ),
+            Error::LocatorRows { table, lacks } => write!(
+                f,
+                "{lacks} stored bodies of a cut epoch or block have no row in {table} after its insert; it stays open"
+            ),
             Error::SecretNamed { kind } => write!(
                 f,
                 "an own event of kind {kind} names a relay by a secret path: a bug; it was not stored"
@@ -397,6 +404,7 @@ impl std::error::Error for Error {
             | Error::MigrateRefused { .. }
             | Error::NoOkFinalRow { .. }
             | Error::ProvenanceOffRow { .. }
+            | Error::LocatorRows { .. }
             | Error::SecretNamed { .. }
             | Error::SqlFailed { .. }
             | Error::SqlOutFailed { .. }

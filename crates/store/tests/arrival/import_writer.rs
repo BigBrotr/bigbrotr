@@ -1147,6 +1147,28 @@ async fn failed_release_hides_no_other() {
     assert_eq!(open_rows(&db).await, [(12, "import:4".to_owned())]);
 }
 
+// Property: what the release of a cut block reads of the tags follows what the block held, not what others stored on its
+// day: with 20 events of more than 1 MB between the keys of its bodies, the statement that writes its `tags` rows reads less
+// than one of them. Source of truth: docs/spec/data.md#import, the events written here, `system.query_log`.
+#[tokio::test]
+async fn cut_block_reads_the_tags_of_its_own_bodies() {
+    let db = TempDb::without_fsync().await;
+    let relay = relays(&db, 1).await[0];
+    let role = db.store_as("collect").await;
+    let events = small_events();
+    let run = import(&db, &role).await;
+    refuse(&db, "tags").await;
+    let cut = run
+        .block(block(&events, relay), |_| Checkpoint::new())
+        .await;
+    assert!(matches!(cut, Err(Error::ClickHouse { .. })), "{cut:?}");
+    large_neighbours(&db, &events[0]).await;
+    import(&db, db.store()).await;
+    assert_eq!(ch_count(&db, "SELECT count() FROM tags").await, 4);
+    let read = read_for_tags(&db).await;
+    assert!(read < 1_000_000, "{read} bytes");
+}
+
 // Property (fault injection, #2604): a block whose locator inserts, all or one, are refused ends after its bodies: a new one, and the
 // full body of an event stored at `meta` the day before, which keeps that insert day. The release of its number, by the
 // run that goes on or by maintain before it, writes the rows of both in each locator first, so each locator has the rows
@@ -1434,6 +1456,132 @@ async fn a_cut_block_is_whole_whatever_the_parts() {
             found.len(),
             wanted.len()
         );
+    }
+}
+
+/// What the first release that finds the import stopped gives: the session of a run that was dropped ends a moment later.
+async fn released(db: &TempDb) -> Result<u64, Error> {
+    let now = UNIX_EPOCH + Duration::from_millis(u64::try_from(SEAL_MS).unwrap());
+    loop {
+        if let Some((_, freed)) = db.store().free_stopped_writers(now).await.unwrap().pop() {
+            return freed;
+        }
+        tokio::task::yield_now().await;
+    }
+}
+
+// Property (fault injection): the number of a cut block stays open while a locator lacks a row of one of its stored
+// bodies, also when ClickHouse took the insert: each release says which locator, and the first one that finds the rows
+// frees it. Source of truth: a table that keeps no row, `open_epoch` and the locator by SQL.
+#[tokio::test]
+async fn a_block_whose_locator_lacks_a_row_keeps_its_number() {
+    let db = TempDb::without_fsync().await;
+    let relay = relays(&db, 1).await[0];
+    let role = db.store_as("collect").await;
+    let run = import(&db, &role).await;
+    refuse(&db, "by_time").await;
+    let cut = run
+        .block(block(&synthetic(4), relay), |_| Checkpoint::new())
+        .await;
+    assert!(matches!(cut, Err(Error::ClickHouse { .. })), "{cut:?}");
+    drop(run);
+
+    swallow(&db, "by_time").await;
+    for _ in 0..2 {
+        let freed = released(&db).await;
+        assert!(
+            matches!(
+                freed,
+                Err(Error::LocatorRows {
+                    table: "by_time",
+                    lacks: 4
+                })
+            ),
+            "{freed:?}"
+        );
+        assert_eq!(open_rows(&db).await.len(), 1);
+    }
+    keep(&db, "by_time").await;
+    assert_eq!(released(&db).await.unwrap(), 1);
+    assert_eq!(open_rows(&db).await, []);
+    assert_eq!(ch_count(&db, "SELECT count() FROM by_time").await, 4);
+}
+
+// Property: a block that was cut before its bodies names them in `by_arrival` and none is stored: `maintain` frees its
+// number all the same, writes no locator row, and the walk goes on. Source of truth: the right on `events` that the test
+// revokes, `open_epoch` and the tables by SQL.
+#[tokio::test]
+async fn a_block_with_no_stored_body_is_released() {
+    let db = TempDb::without_fsync().await;
+    let relay = relays(&db, 1).await[0];
+    let events = synthetic(4);
+    let role = db.store_as("collect").await;
+    let run = import(&db, &role).await;
+    let first = run
+        .block(block(&events[..1], relay), |_| Checkpoint::new())
+        .await
+        .unwrap();
+    refuse(&db, "events").await;
+    let cut = run
+        .block(block(&events[1..], relay), |_| Checkpoint::new())
+        .await;
+    assert!(matches!(cut, Err(Error::ClickHouse { .. })), "{cut:?}");
+    drop(run);
+    assert_eq!(open_rows(&db).await.len(), 1);
+
+    assert_eq!(released(&db).await.unwrap(), 1);
+    assert_eq!(open_rows(&db).await, []);
+    let named = "SELECT count() FROM by_arrival FINAL";
+    assert_eq!(ch_count(&db, named).await, 4);
+    for table in ["events", "id_index", "by_time", "by_author"] {
+        let rows = format!("SELECT count() FROM {table}");
+        assert_eq!(ch_count(&db, &rows).await, 1, "{table}");
+    }
+    let end = open_epoch::end_of_walk(db.postgres()).await.unwrap();
+    assert_eq!(end, Some(first.epoch));
+}
+
+// Property: a slice whose tags do not fit the memory of a job is cut, for the bodies that are written again and for the
+// rows of `tags`, and gets the same rows. Source of truth: the rows of the release with no such limit, and the codes in
+// `system.query_log`.
+#[tokio::test]
+async fn a_slice_of_tags_that_does_not_fit_is_cut() {
+    let db = TempDb::without_fsync().await;
+    let run = async |sql: &str| db.clickhouse().query(sql).execute().await.unwrap();
+    run("INSERT INTO events (kind, pubkey, created_at, id, sig, tags, content, content_len, level, ins) \
+         SELECT 1, unhex(repeat('ab', 32)), 1785000000 + number, SHA256(toString(number)), toFixedString('', 64), \
+                arrayMap(i -> ['p', lower(hex(sipHash128(number, i, 2)))], range(100)), '', 0, 'full', 1 \
+         FROM numbers(8000)")
+    .await;
+    let release = async |store: &Store, sealed: i64| -> (u64, u64) {
+        run("TRUNCATE TABLE tags").await;
+        let import = BodyWriter::Import(RUN);
+        let number = open_epoch::take(&session(&db).await, import, sealed, &[0xab; 32])
+            .await
+            .unwrap();
+        run(&format!(
+            "INSERT INTO by_arrival (epoch, id8, kind, created_at, pk4) \
+             SELECT {number}, substring(id, 1, 8), kind, created_at, substring(pubkey, 1, 4) FROM events"
+        ))
+        .await;
+        let now = UNIX_EPOCH + Duration::from_millis(u64::try_from(sealed).unwrap());
+        let freed = store.free_stopped_writers(now).await.unwrap();
+        assert!(matches!(freed[..], [(_, Ok(1))]), "{freed:?}");
+        let rows = "SELECT count(), sum(cityHash64(*)) FROM tags FINAL";
+        db.clickhouse().query(rows).fetch_one().await.unwrap()
+    };
+    let whole = release(db.store(), SEAL_MS).await;
+    assert_eq!(whole.0, 800_000);
+    let small = "max_threads = 2, max_untracked_memory = 0, max_memory_usage = 100000000";
+    let small = db.store_limited(small).await;
+    assert_eq!(release(&small, SEAL_MS + 1_000).await, whole);
+    for table in ["events", "tags"] {
+        let refused = format!(
+            "SELECT exception_code FROM system.query_log WHERE type != 'QueryStart' AND current_database = ? \
+             AND exception_code IN (241, 734) AND startsWith(query, 'INSERT INTO {table} ')"
+        );
+        let codes = db.query_log::<i32>(&refused, 1).await;
+        assert!(!codes.is_empty(), "{table}");
     }
 }
 

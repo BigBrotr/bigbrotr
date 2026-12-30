@@ -29,9 +29,9 @@ const RUNNING_WAIT: Duration = Duration::from_secs(2);
 const AGAIN_FIRST: Duration = Duration::from_secs(10);
 const AGAIN_MOST: Duration = Duration::from_secs(3_600);
 
-/// The slices of the blocks of a stopped import (`doubt::Blocks`) that one tick writes (start value): the alerts and the
-/// heartbeat of `maintain` wait for the tick.
-const SLICES_OF_A_TICK: usize = 5;
+/// The slices of the blocks of a stopped import (`doubt::Blocks`) that one release writes (start value): a `migrate` and
+/// the stop of `maintain` wait for its end.
+const SLICES: usize = 5;
 
 /// By import, how far the release of its numbers is.
 #[derive(Default)]
@@ -163,7 +163,7 @@ impl Store {
     /// the same.
     ///
     /// The bodies of an import go onto the disk before its numbers go (`doubt::Blocks`), and nobody waits here for a disk
-    /// that is slow: the numbers of an import can take one more tick, after the call that covers them.
+    /// that is slow: the numbers of an import can take more calls of this, for its slices and for the disk.
     pub async fn free_stopped_writers(
         &self,
         now: SystemTime,
@@ -184,9 +184,9 @@ impl Store {
         Ok(freed)
     }
 
-    /// The slices of one tick, then the release once a call covers them all. It asks for no go-ahead of the governor: every
-    /// walk by arrival ends below the number of the block until this is done, so it goes on in small steps, under the
-    /// limits of a job, also while bulk work waits.
+    /// The slices of one release, then the numbers go once a call covers them all. It asks for no go-ahead of the
+    /// governor: every walk by arrival ends below the number of the block until this is done, so it goes on in small
+    /// steps, under the limits of a job, also while bulk work waits.
     async fn free_import(&self, run: NonZeroU16, now: SystemTime) -> Result<u64, Error> {
         let writer = BodyWriter::Import(run);
         let mut leaving = self.leaving.0.lock().await;
@@ -223,7 +223,7 @@ impl Store {
         };
         let ch = bulk::limited(self.clickhouse());
         let mut written = Ok(());
-        for _ in 0..SLICES_OF_A_TICK {
+        for _ in 0..SLICES {
             if written.is_ok() && !left.blocks.is_done() {
                 let authors = |number| {
                     self.postgres_run(Again::Always, move |pg| open_epoch::authors(pg, number))

@@ -29,6 +29,7 @@ use bigbrotr_store::ops::backup::verify;
 use bigbrotr_store::ops::doctor;
 use bigbrotr_store::ops::repair::{self, Blocks};
 use bigbrotr_store::pg::rows::alert_state::Alert;
+use bigbrotr_store::pg::rows::open_epoch::BodyWriter;
 use bigbrotr_store::pg::rows::role_status::{Role, RoleStatus, State};
 use bigbrotr_store::pg::rows::status_hour::{Hour, hour_of};
 use bigbrotr_store::{Error, Store};
@@ -56,6 +57,9 @@ pub(crate) const LOCK_WAIT: Duration = Duration::from_secs(1);
 /// Before the ledgers of the migrations are read under the schema lock.
 pub(crate) const NOT_READ: &str = "it has not read the schema under its lock yet";
 
+/// What `Store::free_stopped_writers` gives.
+pub(crate) type Released = Vec<(BodyWriter, Result<u64, Error>)>;
+
 /// What maintain keeps from one tick to the next.
 pub(crate) struct Maintain<'a> {
     pub(crate) store: &'a Store,
@@ -73,6 +77,8 @@ pub(crate) struct Maintain<'a> {
     pub(crate) boot_id: Option<String>,
     /// The sync that runs beside the ticks.
     pub(crate) sync: Option<JoinHandle<Result<Blocks, Error>>>,
+    /// The release of the stopped writers that runs beside the ticks.
+    pub(crate) release: Option<JoinHandle<Result<Released, Error>>>,
     /// Why this maintain ends after the tick: `migrate` turned the synced inserts off beside it and it makes no call, so
     /// the rows of its jobs would not be safe. Its next start proves the disk again.
     pub(crate) ends: Option<Error>,
@@ -243,6 +249,41 @@ impl Maintain<'_> {
         }
     }
 
+    /// Logs what the last release of stopped writers did, at the first tick after its end, and starts the next one. One
+    /// writes a few slices of the block of a stopped import, and on a slow disk that takes minutes.
+    async fn released(&mut self, now: SystemTime) {
+        if self.releases() {
+            return;
+        }
+        let next = self.jobs.release(now);
+        let Some(last) = self.release.replace(next) else {
+            return;
+        };
+        match last.await {
+            Ok(Ok(writers)) => {
+                for (writer, freed) in writers {
+                    match freed {
+                        Ok(numbers) => {
+                            tracing::info!(%writer, numbers, "open epoch numbers of a stopped writer released");
+                        }
+                        Err(e) => {
+                            tracing::warn!(%writer, error = %e, "the open epoch numbers of a writer were not released; the next release tries again");
+                        }
+                    }
+                }
+            }
+            Ok(Err(e)) => {
+                tracing::warn!(error = %e, "the writers of the open epoch numbers were not read; the next release reads them")
+            }
+            Err(e) => tracing::warn!(error = %e, "the release of the stopped writers ended early"),
+        }
+    }
+
+    fn releases(&self) -> bool {
+        let release = self.release.as_ref();
+        release.is_some_and(|runs| !runs.is_finished())
+    }
+
     fn proven(&self) -> Result<(), String> {
         self.unproven.clone().map_or(Ok(()), Err)
     }
@@ -318,24 +359,7 @@ impl Maintain<'_> {
                 }
             }
         }
-        match engine.of(self.store.free_stopped_writers(now)).await {
-            Some(Ok(writers)) => {
-                for (writer, freed) in writers {
-                    match freed {
-                        Ok(numbers) => {
-                            tracing::info!(%writer, numbers, "open epoch numbers of a stopped writer released");
-                        }
-                        Err(e) => {
-                            tracing::warn!(%writer, error = %e, "the open epoch numbers of a writer were not released; the next tick tries again");
-                        }
-                    }
-                }
-            }
-            Some(Err(e)) => {
-                tracing::warn!(error = %e, "the writers of the open epoch numbers were not read; the next tick reads them")
-            }
-            None => {}
-        }
+        self.released(now).await;
         if let Some(Err(e)) = engine.of(self.governor(now)).await {
             tracing::warn!(error = %e, "the governor row was not written; the next tick writes it");
         }
@@ -444,6 +468,8 @@ impl Maintain<'_> {
         if let Some(lock) = &self.lock {
             let announced = match lock.announced().await {
                 Ok(None) => return,
+                // Its inserts end under the lock. It is one run, as this look goes before the start of the next one.
+                Ok(Some(_)) if self.releases() => return,
                 Ok(Some(_)) => {
                     tracing::info!(
                         "a migrate is announced: maintain stops its jobs and lets go of the schema lock, and evaluates \
@@ -500,6 +526,10 @@ impl Maintain<'_> {
         }
         let _ = self.status(now, State::Stopped).await;
         self.jobs.cancelled().await;
+        // Under the schema lock, as beside a `migrate`.
+        if let Some(release) = self.release.take() {
+            let _ = release.await;
+        }
     }
 
     /// Keeps the answer of each post that came back in the row of its rule.

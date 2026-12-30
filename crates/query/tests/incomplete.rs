@@ -414,6 +414,8 @@ async fn a_missed_id_reads_the_epochs_that_are_not_done() {
     );
     db.postgres().batch_execute(&sql).await.unwrap();
     let there = direct(&db, "kind = 1").await.remove(0);
+    let clock = "SELECT toString(toUnixTimestamp64Micro(now64(6)))";
+    let from: String = db.clickhouse().query(clock).fetch_one().await.unwrap();
     let gone = "cd".repeat(32);
     let of = |ids: &[&str]| format!(r#"{{"ids": ["{}"]}}"#, ids.join(r#"", ""#));
     for (ids, want) in [(vec![there.as_str()], 1), (vec![&there, MISSING, &gone], 1)] {
@@ -421,9 +423,9 @@ async fn a_missed_id_reads_the_epochs_that_are_not_done() {
     }
     let read: Vec<u64> = db
         .query_log(
-            "SELECT ProfileEvents['SelectedMarks'] FROM system.query_log WHERE current_database = ? AND type = 'QueryFinish' \
+            &format!("SELECT ProfileEvents['SelectedMarks'] FROM system.query_log WHERE current_database = ? AND type = 'QueryFinish' \
              AND query_kind = 'Select' AND has(tables, concat(current_database, '.by_arrival')) \
-             AND NOT has(databases, 'system')",
+             AND NOT has(databases, 'system') AND query_start_time_microseconds >= fromUnixTimestamp64Micro({from})"),
             1,
         )
         .await;

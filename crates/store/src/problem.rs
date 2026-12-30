@@ -53,6 +53,7 @@ impl Error {
             | Error::SchemaHeld { .. }
             | Error::NoOkFinalRow { .. }
             | Error::ProvenanceOffRow { .. }
+            | Error::LocatorRows { .. }
             | Error::SecretNamed { .. }
             | Error::SqlFailed { .. }
             | Error::SqlOutFailed { .. } => 1,
@@ -125,6 +126,7 @@ impl Error {
                             "docker compose exec clickhouse clickhouse-client --user admin --ask-password -q \"SELECT \
                              user, elapsed, query_kind FROM system.processes WHERE startsWith(query_id, '{form}:')\""
                         ),
+                        "when it does not end: docker compose restart clickhouse".into(),
                         "run the same command again when that query has ended".into(),
                     ],
                 );
@@ -182,6 +184,11 @@ impl Error {
                 ProblemType::Internal,
                 "an epoch with provenance off holds sightings or samples",
                 "docker compose logs collect --tail 50",
+            ),
+            Error::LocatorRows { .. } => (
+                ProblemType::Internal,
+                "stored bodies of a cut epoch or block have no locator row",
+                "bigbrotr doctor",
             ),
             Error::SecretNamed { .. } => (
                 ProblemType::Internal,
@@ -768,6 +775,7 @@ mod errors {
                 &[
                     "docker compose exec clickhouse clickhouse-client --user admin --ask-password -q \"SELECT user, \
                      elapsed, query_kind FROM system.processes WHERE startsWith(query_id, 'chain:')\"",
+                    "when it does not end: docker compose restart clickhouse",
                     "run the same command again when that query has ended",
                 ],
             ),
@@ -838,6 +846,16 @@ mod errors {
                 "an epoch with provenance off holds sightings or samples",
                 own,
                 &["docker compose logs collect --tail 50"],
+            ),
+            (
+                Error::LocatorRows {
+                    table: "by_time",
+                    lacks: 3,
+                },
+                ("internal", 500, 1),
+                "stored bodies of a cut epoch or block have no locator row",
+                own,
+                &["bigbrotr doctor"],
             ),
             (
                 Error::SecretNamed { kind: 62 },

@@ -202,15 +202,23 @@ impl OfMonth {
             fields,
         )
     }
+}
 
-    /// The second half of the keys, which this one no longer has; `None` for one key.
-    pub(crate) fn split(&mut self) -> Option<OfMonth> {
-        let half = (self.keys.len() > 1).then(|| self.keys.split_off(self.keys.len() / 2))?;
-        Some(OfMonth {
-            month: self.month,
-            keys: half,
-        })
+/// Puts `of`, whose statement ended with `e`, back into `months` in two halves when it found too little memory; any other
+/// error, or one key alone, is the end. The tags of a body have no bound but its size, so a number of keys is none.
+pub(crate) fn in_halves(months: &mut Vec<OfMonth>, mut of: OfMonth, e: Error) -> Result<(), Error> {
+    if !e.is_over_memory() || of.keys.len() < 2 {
+        return Err(e);
     }
+    let keys = of.keys.split_off(of.keys.len() / 2);
+    months.extend([
+        OfMonth {
+            month: of.month,
+            keys,
+        },
+        of,
+    ]);
+    Ok(())
 }
 
 /// The keys that `events` holds and that begin like one of `starts`, keys whose id has its first 8 bytes and zeros.

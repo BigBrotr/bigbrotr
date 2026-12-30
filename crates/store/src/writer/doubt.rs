@@ -11,7 +11,7 @@ use tokio_postgres::GenericClient;
 
 use crate::calendar::partition;
 use crate::client::{Client, Query};
-use crate::dedupe::fallback::{self, Key};
+use crate::dedupe::fallback::{self, Key, OfMonth};
 use crate::disk_sync::DiskSync;
 use crate::ops::rebuild;
 use crate::pg::rows::open_epoch::{self, BodyWriter};
@@ -59,23 +59,31 @@ pub(crate) async fn again(ch: &Client, table: &str, filter: &str) -> Result<bool
 /// `again` of the bodies of `keys`. Returns the rows in doubt, by partition.
 pub(super) async fn bodies(ch: &Client, keys: &[Key]) -> Result<BTreeMap<u32, u64>, Error> {
     let mut again = BTreeMap::new();
-    for of in fallback::by_month(keys) {
-        let (filter, fields) = of.filter();
-        let sql = format!("SELECT count() FROM events {filter} AND {DOUBT}");
-        let rows: u64 = fallback::with_fields(ch.query(&sql), &fields)
-            .fetch_one()
-            .await
-            .map_err(ch_error("read the bodies in doubt"))?;
-        if rows == 0 {
-            continue;
+    let mut months = fallback::by_month(keys);
+    while let Some(of) = months.pop() {
+        match of_month(ch, &of).await {
+            Ok(0) => {}
+            Ok(rows) => *again.entry(of.month).or_default() += rows,
+            Err(e) => fallback::in_halves(&mut months, of, e)?,
         }
+    }
+    Ok(again)
+}
+
+async fn of_month(ch: &Client, of: &OfMonth) -> Result<u64, Error> {
+    let (filter, fields) = of.filter();
+    let sql = format!("SELECT count() FROM events {filter} AND {DOUBT}");
+    let rows: u64 = fallback::with_fields(ch.query(&sql), &fields)
+        .fetch_one()
+        .await
+        .map_err(ch_error("read the bodies in doubt"))?;
+    if rows > 0 {
         let sql = format!("INSERT INTO events SELECT DISTINCT * FROM events {filter} AND {DOUBT}");
         insert(fallback::with_fields(ch.query(&sql), &fields))
             .await
             .map_err(ch_error("write the bodies in doubt again"))?;
-        *again.entry(of.month).or_default() += rows;
     }
-    Ok(again)
+    Ok(rows)
 }
 
 /// An INSERT … SELECT is acknowledged after its parts are there, and a table has more partitions than one insert may

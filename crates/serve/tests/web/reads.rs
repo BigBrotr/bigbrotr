@@ -72,7 +72,8 @@ async fn no_chart_reads_raw_events() {
         ("/stats/deletions?compare=previous", 20),
         ("/stats/zaps", 4),
         ("/stats/zaps?target_type=p", 8),
-        ("/stats/cited", 9),
+        // one of them asks whether an event of the list that has no place is being stored now
+        ("/stats/cited", 10),
         ("/rank", 0),
         ("/stats/overlap", 21),
         ("/stats/arrival-spread", 10),

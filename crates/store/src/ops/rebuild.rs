@@ -40,6 +40,20 @@ pub(crate) struct Rows {
     gone: i32,
 }
 
+/// The key of a locator that has one row for each body, and the same of a row of `events`.
+const ID_INDEX: (&str, &str) = (
+    "id8, created_at, kind, pk4",
+    "toFixedString(substring(id, 1, 8), 8), created_at, kind, toFixedString(substring(pubkey, 1, 4), 4)",
+);
+const BY_TIME: (&str, &str) = (
+    "kind, created_at, id8, pk4",
+    "kind, created_at, toFixedString(substring(id, 1, 8), 8), toFixedString(substring(pubkey, 1, 4), 4)",
+);
+const BY_AUTHOR: (&str, &str) = (
+    "pk8, created_at, kind, id8",
+    "toFixedString(substring(pubkey, 1, 8), 8), created_at, kind, toFixedString(substring(id, 1, 8), 8)",
+);
+
 impl Rows {
     async fn of(pg: &impl GenericClient, tbl: Locator) -> Result<Rows, Error> {
         Ok(match tbl {
@@ -84,22 +98,13 @@ impl Rows {
         );
         let tbl = self.tbl;
         let (columns, select) = match tbl {
-            Locator::IdIndex => (
-                "id8, created_at, kind, pk4",
-                "substring(id, 1, 8), created_at, kind, substring(pubkey, 1, 4)",
-            ),
+            Locator::IdIndex => ID_INDEX,
             Locator::Tags => (
                 "name, value, created_at, kind, pk4, id4",
                 "tag[1], tag[2], created_at, kind, substring(pubkey, 1, 4), substring(id, 1, 4)",
             ),
-            Locator::ByTime => (
-                "kind, created_at, id8, pk4",
-                "kind, created_at, substring(id, 1, 8), substring(pubkey, 1, 4)",
-            ),
-            Locator::ByAuthor => (
-                "pk8, created_at, kind, id8",
-                "substring(pubkey, 1, 8), created_at, kind, substring(id, 1, 8)",
-            ),
+            Locator::ByTime => BY_TIME,
+            Locator::ByAuthor => BY_AUTHOR,
             Locator::ByArrival => ("epoch, id8, kind, created_at, pk4", arrival.as_str()),
         };
         let joined = match tbl {
@@ -128,7 +133,8 @@ impl Rows {
 
 /// The rows of the four locators of `LOCATORS` for the bodies of `keys`, which `events` holds, for a writer that ended
 /// after its bodies: those that the chain writes for them. The key of a body gives them but its tags, which are read by
-/// key. The tags of a body have no bound but its size, so keys that find too little memory go in halves, down to one.
+/// key. `LocatorRows` when one of the three with a row for each body lacks some afterwards: the caller then closes
+/// nothing.
 pub(crate) async fn of_bodies(ch: &client::Client, keys: &[Key]) -> Result<(), Error> {
     let send = async |tbl: Locator, table: &str, filter: &str, fields: &[String]| {
         let insert = Rows::of_chain(tbl).insert_from(table, filter);
@@ -146,14 +152,31 @@ pub(crate) async fn of_bodies(ch: &client::Client, keys: &[Key]) -> Result<(), E
         }
     }
     let mut months = fallback::by_month(keys);
-    while let Some(mut of) = months.pop() {
+    while let Some(of) = months.pop() {
         let (filter, fields) = of.filter();
-        match send(Locator::Tags, "events", &filter, &fields).await {
-            Err(e) if e.is_over_memory() => {
-                let half = of.split().ok_or(e)?;
-                months.extend([half, of]);
+        if let Err(e) = send(Locator::Tags, "events", &filter, &fields).await {
+            fallback::in_halves(&mut months, of, e)?;
+        }
+    }
+    for batch in keys.chunks(fallback::BATCH) {
+        let (table, fields) = fallback::as_table(batch);
+        for (tbl, (columns, select)) in [
+            (Locator::IdIndex, ID_INDEX),
+            (Locator::ByTime, BY_TIME),
+            (Locator::ByAuthor, BY_AUTHOR),
+        ] {
+            let name = tbl.as_str();
+            let sql = format!(
+                "SELECT count() FROM {table} WHERE ({select}) NOT IN \
+                 (SELECT {columns} FROM {name} WHERE ({columns}) IN (SELECT {select} FROM {table}))"
+            );
+            let lacks: u64 = fallback::with_fields(ch.query(&sql), &fields)
+                .fetch_one()
+                .await
+                .map_err(ch_error(format!("count the {name} rows of stored bodies")))?;
+            if lacks > 0 {
+                return Err(Error::LocatorRows { table: name, lacks });
             }
-            sent => sent?,
         }
     }
     Ok(())

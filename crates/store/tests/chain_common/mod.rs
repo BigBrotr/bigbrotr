@@ -310,6 +310,26 @@ pub(crate) async fn allow(db: &TempDb, step: &str) {
     }
 }
 
+/// From now on ClickHouse takes each insert into the locator `table` and keeps no row of it, until `keep` puts the table
+/// back.
+pub(crate) async fn swallow(db: &TempDb, table: &str) {
+    for sql in [
+        format!("RENAME TABLE {table} TO {table}_own"),
+        format!("CREATE TABLE {table} AS {table}_own ENGINE = Null"),
+    ] {
+        db.clickhouse().query(&sql).execute().await.unwrap();
+    }
+}
+
+pub(crate) async fn keep(db: &TempDb, table: &str) {
+    for sql in [
+        format!("DROP TABLE {table}"),
+        format!("RENAME TABLE {table}_own TO {table}"),
+    ] {
+        db.clickhouse().query(&sql).execute().await.unwrap();
+    }
+}
+
 pub(crate) async fn ch_count(db: &TempDb, sql: &str) -> u64 {
     db.clickhouse().query(sql).fetch_one().await.unwrap()
 }
@@ -730,6 +750,39 @@ pub(crate) async fn marks_of_events(db: &TempDb, from_us: i64) -> (u64, u64, u64
         .await
         .unwrap();
     (read.into_iter().max().unwrap(), month, all)
+}
+
+/// Four small events of one author, one kind and one tag, a few seconds apart: `large_neighbours` lie between them.
+pub(crate) fn small_events() -> Vec<Event> {
+    let mut events = bigbrotr_replay::fixtures::synthetic(4);
+    let (pubkey, kind, first) = (events[0].pubkey, events[0].kind, events[0].created_at);
+    for (e, n) in events.iter_mut().zip(0..) {
+        (e.pubkey, e.kind, e.created_at) = (pubkey, kind, first + 3 * n);
+        e.tags = vec![vec!["t".to_owned(), "own".to_owned()]];
+        e.id = e.computed_id();
+    }
+    events
+}
+
+/// 20 events of others beside `e` in the order of the key of `events`, each with more than 1 MB of tags.
+pub(crate) async fn large_neighbours(db: &TempDb, e: &Event) {
+    let sql = format!(
+        "INSERT INTO events (kind, pubkey, created_at, id, tags, content_len, level, ins) \
+         SELECT {}, unhex('{}'), {} - 10 + number, toFixedString(unhex(hex(sipHash128(number))), 32), \
+                arrayMap(i -> ['p', lower(hex(sipHash128(number, i, 1))) || lower(hex(sipHash128(number, i, 2)))], \
+                         range(16000)), 0, 'full', {SEAL_DAY} FROM numbers(20)",
+        e.kind.0,
+        hex::encode(e.pubkey.0),
+        e.created_at,
+    );
+    db.clickhouse().query(&sql).execute().await.unwrap();
+}
+
+/// The most bytes that a statement read which made rows of `tags` from `events`.
+pub(crate) async fn read_for_tags(db: &TempDb) -> u64 {
+    let sql = "SELECT max(read_bytes) FROM system.query_log WHERE type = 'QueryFinish' AND current_database = ? \
+               AND startsWith(query, 'INSERT INTO tags (name')";
+    db.query_log::<u64>(sql, 1).await[0]
 }
 
 /// The chain id of `table` in the live lane, in the form of docs/spec/data.md#writer-stopped, built here.

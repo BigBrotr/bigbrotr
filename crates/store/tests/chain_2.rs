@@ -929,7 +929,8 @@ mod chain {
             }
             rows
         };
-        let refused = ["id_index", "by_time", "by_author"];
+        // `tags` comes last: a commit that it alone refuses is no acknowledgement either, and the last one waits for it.
+        let refused = ["id_index", "by_time", "by_author", "tags"];
         for table in refused {
             db.revoke_insert(table).await;
         }

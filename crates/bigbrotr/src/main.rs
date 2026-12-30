@@ -1099,6 +1099,10 @@ mod tests {
                 table: "samples",
                 rows: 1,
             },
+            Error::LocatorRows {
+                table: "by_time",
+                lacks: 1,
+            },
             Error::SecretNamed { kind: 62 },
             Error::SqlFailed {
                 detail: text(),

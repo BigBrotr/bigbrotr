@@ -77,6 +77,7 @@ pub(in crate::maintain) async fn maintain<'a>(
         disk_free_min: DiskFreeMin::Auto,
         boot_id: None,
         sync: None,
+        release: None,
         ends: None,
         since: at(NOW - 60_000),
         config: String::new(),
@@ -2430,9 +2431,9 @@ async fn open_and_token(db: &TempDb) -> (Vec<(i64, String)>, String) {
 }
 
 // maintain::tick_frees_stopped_imports. Property: with open rows of two stopped imports (one twice, one whose job is
-// done) and of one that runs, one tick deletes the rows of the stopped ones, logs one line for each of them, and leaves
-// the row of the running one; the next tick logs none. Source of truth: the rows planted here, `open_epoch` by SQL, the
-// lines of the log.
+// done) and of one that runs, the release of one tick deletes the rows of the stopped ones and leaves the row of the
+// running one; the next tick logs one line for each of them, and the one after it none. Source of truth: the rows planted
+// here, `open_epoch` by SQL, the lines of the log.
 #[tokio::test]
 async fn tick_frees_stopped_imports() {
     let db = TempDb::new().await;
@@ -2454,16 +2455,66 @@ async fn tick_frees_stopped_imports() {
     };
     released();
     m.tick(at(NOW)).await;
+    release_ends(&m).await;
     let (open, _) = open_and_token(&db).await;
     assert_eq!(open, [(12, "import:3".to_owned())]);
+    m.tick(at(NOW + 10_000)).await;
     let lines = released();
     assert_eq!(lines.len(), 2, "{lines:?}");
     assert!(lines[0].ends_with("writer=import:1 numbers=2"), "{lines:?}");
     assert!(lines[1].ends_with("writer=import:2 numbers=1"), "{lines:?}");
-    m.tick(at(NOW + 10_000)).await;
+    release_ends(&m).await;
+    m.tick(at(NOW + 20_000)).await;
     assert_eq!(released(), Vec::<String>::new());
     assert_eq!(open_and_token(&db).await.0, open);
+    release_ends(&m).await;
     running.finish().await.unwrap();
+    unlock(m).await;
+}
+
+/// Waits, without a clock, for the release that the last tick of `m` started.
+async fn release_ends(m: &Maintain<'_>) {
+    while m.release.as_ref().is_some_and(|r| !r.is_finished()) {
+        tokio::task::yield_now().await;
+    }
+}
+
+// Property: a release that takes long, here one whose delete waits for a lock of this test, holds no tick: two
+// ticks end and evaluate the rules, and the numbers go once the lock is free. Source of truth: the lock of this test,
+// `open_epoch` by SQL.
+#[tokio::test]
+async fn a_release_that_waits_holds_no_tick() {
+    let db = TempDb::new().await;
+    db.postgres()
+        .batch_execute(
+            "INSERT INTO open_epoch VALUES (11, 'import:1'); INSERT INTO job (name, state) VALUES ('import:1', 'running')",
+        )
+        .await
+        .unwrap();
+    // The lock of this session holds the delete of the release, which is on another connection.
+    db.postgres()
+        .batch_execute(
+            "SELECT pg_advisory_lock(4711); \
+             CREATE FUNCTION held() RETURNS trigger LANGUAGE plpgsql AS \
+               $$ BEGIN PERFORM pg_advisory_xact_lock(4711); RETURN OLD; END $$; \
+             CREATE TRIGGER held BEFORE DELETE ON open_epoch FOR EACH ROW EXECUTE FUNCTION held()",
+        )
+        .await
+        .unwrap();
+    let mut m = maintain(&db, &db.postgres_url(), courier(None, None)).await;
+    for n in [0, 10_000] {
+        ticks(&db, NOW + n, 0, 0).await;
+        m.tick(at(NOW + n)).await;
+        assert_eq!(m.evaluated_ms, Some(NOW + n));
+    }
+    assert!(m.releases());
+    assert_eq!(open_and_token(&db).await.0.len(), 1);
+    db.postgres()
+        .batch_execute("SELECT pg_advisory_unlock(4711)")
+        .await
+        .unwrap();
+    release_ends(&m).await;
+    assert_eq!(open_and_token(&db).await.0, []);
     unlock(m).await;
 }
 
@@ -2507,6 +2558,7 @@ async fn tick_frees_a_dead_collect() {
             .await
             .unwrap();
         m.tick(at(now)).await;
+        release_ends(&m).await;
         open_and_token(&db).await
     };
     assert_eq!(tick(11 * MINUTE).await, held);
@@ -2541,6 +2593,7 @@ async fn tick_frees_a_dead_collect() {
         .await
         .unwrap();
     m.tick(at(now + 10_000)).await;
+    release_ends(&m).await;
     let (none, last) = open_and_token(&db).await;
     assert_eq!(none, []);
     assert_ne!(last, token);

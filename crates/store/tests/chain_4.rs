@@ -441,6 +441,74 @@ mod chain {
         assert_eq!(ch_count(&db, tags).await, 20);
     }
 
+    // Property (fault injection): an epoch that stopped after its bodies stays in the journal while a locator lacks a row of
+    // one of them, also when ClickHouse took the insert: the start says which locator, and the next one ends the epoch.
+    // Source of truth: a table that keeps no row, `epoch_journal` and the locator by SQL.
+    #[tokio::test]
+    async fn an_epoch_whose_locator_lacks_a_row_stays_in_the_journal() {
+        let db = TempDb::without_fsync().await;
+        let relay = relays(&db, 1).await[0];
+        let mut epoch = testkit::epoch(0);
+        for e in &small_events() {
+            epoch.push(known_copy_at(e, relay, 1, Level::Full), Seen::New);
+        }
+        testkit::seal(&mut epoch, SEAL_MS, W_MS);
+        refuse(&db, "by_author").await;
+        let mut cut = db.writers().await.bulk;
+        assert!(testkit::commit(&mut cut, &mut epoch).await.is_err());
+        drop(cut);
+        allow(&db, "by_author").await;
+        let journal = "SELECT count(*) FROM epoch_journal";
+
+        swallow(&db, "by_author").await;
+        let mut start = db.writers().await.bulk;
+        let ended = start.complete_journal().await;
+        assert!(
+            matches!(
+                ended,
+                Err(bigbrotr_store::Error::LocatorRows {
+                    table: "by_author",
+                    lacks: 4
+                })
+            ),
+            "{ended:?}"
+        );
+        assert_eq!(pg_count(&db, journal).await, 1);
+        drop(start);
+
+        keep(&db, "by_author").await;
+        let mut start = db.writers().await.bulk;
+        assert_eq!(start.complete_journal().await.unwrap().len(), 1);
+        assert_eq!(pg_count(&db, journal).await, 0);
+        assert_eq!(ch_count(&db, "SELECT count() FROM by_author").await, 4);
+    }
+
+    // Property: what the end of a cut epoch reads follows what the epoch held, not what others stored beside it: with 20
+    // events of more than 1 MB between the keys of its bodies, the statement that writes the `tags` rows of the epoch reads
+    // less than one of them. Source of truth: docs/spec/data.md#unclean-stop, the events written here, `system.query_log`.
+    #[tokio::test]
+    async fn a_cut_epoch_reads_the_tags_of_its_own_bodies() {
+        let db = TempDb::without_fsync().await;
+        let relay = relays(&db, 1).await[0];
+        let events = small_events();
+        let mut epoch = testkit::epoch(0);
+        for e in &events {
+            epoch.push(known_copy_at(e, relay, 1, Level::Full), Seen::New);
+        }
+        testkit::seal(&mut epoch, SEAL_MS, W_MS);
+        refuse(&db, "tags").await;
+        let mut cut = db.writers().await.bulk;
+        assert!(testkit::commit(&mut cut, &mut epoch).await.is_err());
+        drop(cut);
+        allow(&db, "tags").await;
+        large_neighbours(&db, &events[0]).await;
+        let mut start = db.writers().await.bulk;
+        assert_eq!(start.complete_journal().await.unwrap().len(), 1);
+        assert_eq!(ch_count(&db, "SELECT count() FROM tags").await, 4);
+        let read = read_for_tags(&db).await;
+        assert!(read < 1_000_000, "{read} bytes");
+    }
+
     // Property: a kill between `events` and any of the four locators, in either lane, leaves no body without its locator
     // rows once the next start has completed the epoch, and no row of a body that is not stored: each locator equals that of
     // a second installation whose epochs were never cut. The epochs have new bodies, a body at a higher level than the
