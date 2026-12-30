@@ -575,13 +575,16 @@ async fn rebuild_during_a_request() {
                 true => (Ok(()), 2),
                 // `by_author` and `by_time`
                 false if json.contains("kinds") => (Ok(()), 2),
-                // `by_author` before and after its times are read; the record itself answers where it was rebuilt
-                false if json.contains("coordinates") => (Ok(()), 2),
                 false => (Ok(()), 0),
             };
             let got = page(&q, &json).await.map(|_| ());
-            // An asked id that is stored is looked up once.
+            // An asked id that is stored is looked up once. An address looks at `by_author` before and after the times of
+            // its versions, and the record itself answers where it was rebuilt; in the first state the look at
+            // `by_arrival` that follows says the rebuild at once.
+            let is_known = walks_arrival(&json) && state.contains("WHEN 1");
+            let of_address = if is_known { 1 } else { 2 };
             let n = n + i64::from(json.contains("ids"));
+            let n = n + i64::from(json.contains("coordinates")) * of_address;
             assert_eq!((got, looks(&db).await), (want, n), "{state}: {json}");
         }
         let gone = format!(r#"{{"ids": ["{MISSING}"], "sort": "arrived_ms"}}"#);
