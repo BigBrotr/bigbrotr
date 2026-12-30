@@ -307,12 +307,12 @@ mod tests {
         }
     }
 
-    // Property: a thousand months are as many groups as a few, of as many months each. Source of truth: the months, one a
-    // key, by hand: 242 partitions, of which one is alone and the others are three groups.
+    // Property: a thousand months are as many groups as a few, of as many months each. Source of truth: the months, a key
+    // in the middle of each, by hand: 242 partitions, of which one is alone and the others are three groups.
     #[test]
     fn a_thousand_months_are_four_groups() {
         const MONTH: u64 = 2_629_800;
-        let keys: Vec<Key> = (0..1_000).map(|n| key(n * MONTH, 1)).collect();
+        let keys: Vec<Key> = (0..1_000).map(|n| key(n * MONTH + MONTH / 2, 1)).collect();
         let groups = by_month(&keys);
         let months: Vec<usize> = groups.iter().map(|g| months(g).len()).collect();
         assert_eq!(months, [1, 81, 81, 79]);
