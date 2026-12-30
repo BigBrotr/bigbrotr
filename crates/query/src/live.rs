@@ -72,8 +72,8 @@ impl Arrived {
 pub struct Arrivals {
     pub events: Vec<Arrived>,
     pub at: Position,
-    /// With these the walk has given every event of the lane whose epoch was sealed up to this millisecond. After the last
-    /// epoch it moves on with the time.
+    /// With these the walk has given every event that the lane stored up to this millisecond. After the last epoch it moves
+    /// on with the time.
     pub whole_ms: u64,
 }
 
