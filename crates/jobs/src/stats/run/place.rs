@@ -14,6 +14,7 @@
 //! begin between the two (docs/spec/data.md#stays-removed).
 
 use bigbrotr_store::Store;
+use bigbrotr_store::disk::WORKING;
 use bigbrotr_store::disk_sync::after_exchange;
 use bigbrotr_store::ops::doctor::Day;
 use bigbrotr_store::ops::prune::author;
@@ -288,6 +289,7 @@ async fn drop_aside(store: &Store, table: &str, name: &str) -> Result<(), Error>
 /// client is gone runs on in the engine, and its late blocks follow the old table, which is dropped
 /// (docs/spec/statistics.md#working-new).
 pub async fn renew(store: &Store, table: &'static str) -> Result<(), Error> {
+    debug_assert!(WORKING.contains(&table), "{table} is no working table");
     empty_copy(store, table, table, "next", "").await?;
     swap(store, table, "next").await
 }

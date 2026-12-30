@@ -20,7 +20,10 @@ use serde_json::json;
 
 const EXIT: &str = include_str!("../../../docs/EXIT.md");
 const CODE: &str = include_str!("../../../docs/spec/code.md");
-const RECORD_DDL: &str = include_str!("../../../migrations/clickhouse/0001_record.sql");
+const RECORD_DDL: &str = concat!(
+    include_str!("../../../migrations/clickhouse/0001_record.sql"),
+    include_str!("../../../migrations/clickhouse/statistics.sql")
+);
 
 /// The cells of the rows of the table under `<a id="load-test"></a>`: `(row, cell)`.
 fn exit_rows() -> Vec<(String, String)> {
@@ -320,7 +323,7 @@ impl TempCh {
         let ddl = code
             .split(';')
             .find(|s| s.contains(&head))
-            .unwrap_or_else(|| panic!("{table} in 0001_record.sql"));
+            .unwrap_or_else(|| panic!("{table} in migrations/clickhouse/"));
         // the kinds of a table that is cut by them, as `migrate` writes them
         let restricted = RESTRICTED.map(|kind| kind.0.to_string()).join(", ");
         let ddl = ddl

@@ -287,14 +287,9 @@ CREATE TABLE backup_proof (              -- the last proof of each backed-up tab
   PRIMARY KEY (tbl, partition)
 );
 
-CREATE TABLE level_raise (               -- a derived table to rebuild after a level raise of a kind
-  tbl        text,                       -- 'deletion', or another table of statistics.md#level-raise
-  kind       integer,
-  raised     timestamptz NOT NULL,       -- the config_log time of the raise
-  state      text NOT NULL CHECK (state IN ('waiting', 'rebuilding', 'done')),
-  late       bigint NOT NULL DEFAULT 0,  -- richer rows of the kind written after the last rebuild (import, refetch, a live copy richer than its stored row)
-  rebuilt_at timestamptz,
-  PRIMARY KEY (tbl, kind)
+CREATE TABLE richer_rows (               -- the stored events of a kind that got a richer row (statistics.md#richer-rows)
+  kind integer PRIMARY KEY,
+  rows bigint NOT NULL                   -- from an import, a refetch or a live copy, since the installation began
 );
 
 CREATE TABLE own_events (                -- events this installation signs for the network, exact bytes

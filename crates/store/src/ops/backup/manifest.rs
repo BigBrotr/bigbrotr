@@ -86,6 +86,11 @@ pub struct SchemaFiles {
     pub clickhouse: Vec<String>,
     /// The hash of each migration file of PostgreSQL, in their order.
     pub postgres: Vec<String>,
+    // docs/spec/data.md#statistics-file.
+    /// The columns of each statistics table of which the backup holds the numbers of a removed month: the name and the
+    /// type of each one, in their order.
+    #[serde(default)]
+    pub statistics: BTreeMap<String, String>,
 }
 
 /// The start of the backup `id`, the minute that the id names; `None` for an id of another form.
@@ -154,6 +159,7 @@ impl Manifest {
             && safe_segment(&self.id)
             && safe_segment(&self.installation)
             && safe_segment(&self.database)
+            && self.schema_files.statistics.keys().all(|t| safe_segment(t))
             && self.postgres.iter().all(|f| {
                 safe_segment(&f.table)
                     && f.file == format!("postgres/{}.copy.zst", f.table)
@@ -177,38 +183,41 @@ impl Manifest {
     /// files passes here: `restore` then refuses it by its schema number, and `backup verify` builds its scratch schema
     /// from the files that it has.
     pub fn same_schema_files(&self) -> Result<(), Error> {
-        for (engine, last, files) in [
-            (
-                Engine::ClickHouse,
-                self.schema.clickhouse,
-                &self.schema_files.clickhouse,
-            ),
-            (
-                Engine::Postgres,
-                self.schema.postgres,
-                &self.schema_files.postgres,
-            ),
-        ] {
-            let same = u32::try_from(files.len()) == Ok(last)
-                && files
-                    .iter()
-                    .zip(migrations::list(engine))
+        let of = |engine, last, files: &[String]| {
+            let is_same = u32::try_from(files.len()) == Ok(last)
+                && (files.iter().zip(migrations::list(engine)))
                     .all(|(sha256, m)| *sha256 == m.sha256());
-            if !same {
-                return Err(Error::BackupRefused {
-                    reason: format!(
-                        "backup {} was made by bigbrotr {} with other schema files: the fingerprints of \
-                         migrations/{engine}/ in its manifest are not those of this binary",
-                        self.id, self.bigbrotr
-                    ),
-                    fix: "no other build can restore it: put back the compose.yaml of that build, which upgrade keeps \
-                          as compose.yaml.<version>, then: bigbrotr config env, and this command again\n\
-                          a backup that this release can restore: bigbrotr backup run"
-                        .to_owned(),
-                });
-            }
-        }
-        Ok(())
+            let others = format!(
+                "the fingerprints of migrations/{engine}/ in its manifest are not those of this binary"
+            );
+            (!is_same).then_some(others)
+        };
+        let (schema, files) = (self.schema, &self.schema_files);
+        // The numbers of a removed month are rows of their table, and fit no other columns.
+        let columns = migrations::statistics_columns();
+        let others: Vec<&str> = (files.statistics.iter())
+            .filter(|(table, has)| columns.get(table.as_str()) != Some(has))
+            .map(|(table, _)| table.as_str())
+            .collect();
+        let others = (!others.is_empty()).then(|| {
+            let others = others.join(", ");
+            format!("it holds numbers of removed months for other columns of {others}")
+        });
+        let why = of(Engine::ClickHouse, schema.clickhouse, &files.clickhouse)
+            .or_else(|| of(Engine::Postgres, schema.postgres, &files.postgres))
+            .or(others);
+        why.map_or(Ok(()), |why| {
+            Err(Error::BackupRefused {
+                reason: format!(
+                    "backup {} was made by bigbrotr {} with other schema files: {why}",
+                    self.id, self.bigbrotr
+                ),
+                fix: "no other build can restore it: put back the compose.yaml of that build, which upgrade keeps \
+                      as compose.yaml.<version>, then: bigbrotr config env, and this command again\n\
+                      a backup that this release can restore: bigbrotr backup run"
+                    .to_owned(),
+            })
+        })
     }
 }
 

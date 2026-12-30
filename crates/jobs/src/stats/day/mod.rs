@@ -23,7 +23,6 @@ use serde_json::json;
 use crate::stats::deletion_log;
 use crate::stats::failed::{self, Piece};
 use crate::stats::headline::{self, Mark};
-use crate::stats::level_raise;
 use crate::stats::rebuild::{is_pruned, loaded, moved};
 use crate::stats::run::{self, Cell, Job, Limits, Session, pg_failed};
 use crate::{Error, NoRoom};
@@ -142,6 +141,21 @@ pub async fn due(job: Job<'_>, now: SystemTime) -> Result<bool, Error> {
     Ok(waits || mark.is_due(job, &session).await? || deletion_log::due(&session).await?)
 }
 
+/// Whether a next run brings one of the tables `names` a day at `now`. Not one whose last run failed, which can fail each
+/// time, nor one that reads it.
+pub async fn brings(job: Job<'_>, now: SystemTime, names: &[&str]) -> Result<bool, Error> {
+    let session = Session::open(job).await?;
+    let mut tables = tables(job, &session, now, &[]).await?;
+    for (table, at) in &mut tables.at {
+        at.runs &= !failed::is_failed(&session, table).await?;
+    }
+    let comes = |(step, at): (&Step, At)| {
+        let day = at.next().filter(|_| names.contains(&step.table));
+        day.is_some_and(|day| tables.reaches(step.table, day))
+    };
+    Ok(tables.by_day().any(comes))
+}
+
 /// A rebuild that brought its tables to the closed insert day `day` ends, under the job lock of the working tables: gives
 /// the day its headlines when no job of a day had opened it, as on the first closed day of an installation. The next runs
 /// of the day job write each one when its tables are done. Not while a pass can bring a table to the day: it opens it.
@@ -218,7 +232,6 @@ pub(super) async fn days(
     limits: Limits,
     held: &[&str],
 ) -> Result<Report, Error> {
-    level_raise::mark(job, session).await?;
     let mut tables = tables(job, session, now, held).await?;
     let mut log = Mark::read(session).await?;
     if log.waits_for(held) {

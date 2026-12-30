@@ -3391,6 +3391,137 @@ async fn deletion_targets_many() {
     assert_eq!(cut, whole[..20]);
 }
 
+/// The most memory that the engine took for a read of targets in `db`, in MiB.
+async fn peak_of_targets(db: &TempDb) -> u64 {
+    let peak = "SELECT max(memory_usage) FROM system.query_log WHERE current_database = ? AND type = 'QueryFinish' \
+                AND query LIKE '%groupArray((author, until%'";
+    let peak: Vec<u64> = db.query_log(peak, 1).await;
+    peak[0] >> 20
+}
+
+// Property: an author with many events and many requests to vanish takes neither the memory of the engine nor the place of
+// another author: beside 40 of his requests over 30,000 events, more than one read draws, of which the relay held 3,000,
+// the statement stays under 64 MiB, every target of the other author is found, and half of a sample is hers. Source of
+// truth: `system.query_log`, and the events by hand.
+#[tokio::test]
+async fn deletion_targets_of_a_large_author() {
+    let db = TempDb::without_fsync().await;
+    write_relays(&db).await;
+    let mut r = Record::default();
+    let all = || vec![tag("relay", "ALL_RELAYS")];
+    for n in 1..=30_000 {
+        if n % 10 == 0 {
+            r.held(n, BOB, 1, WROTE + u64::from(n), vec![]);
+        } else {
+            r.event(n, BOB, 1, WROTE + u64::from(n), vec![]);
+        }
+    }
+    for n in 0..40 {
+        r.request(100_000 + n, BOB, 62, TO - i64::from(n), all());
+    }
+    for n in 40_001..=40_020 {
+        r.held(n, ANN, 1, WROTE, vec![]);
+    }
+    r.request(100_100, ANN, 62, TO, all());
+    r.write(&db).await;
+
+    let store = db.store_as("collect").await;
+    let found = read_targets(&store, ASKED, (FROM, TO), 100_000, 5).await;
+    let of_ann = |t: &&Target| (40_001..=40_020).any(|n| t.0 == event_id(n));
+    assert_eq!(found.iter().filter(of_ann).count(), 20);
+    assert!(found.len() > 500, "{}", found.len());
+    let sample = read_targets(&store, ASKED, (FROM, TO), 20, 5).await;
+    assert_eq!(sample, found[..20]);
+    assert_eq!(sample.iter().filter(of_ann).count(), 10);
+    let peak = peak_of_targets(&db).await;
+    assert!(peak < 64, "{peak} MiB");
+}
+
+// Property: authors that share the first 4 bytes of their keys, which costs a stranger little, have a share each and not one
+// share as if they were one: 40 of them with 2,500 events each take under 64 MiB. Source of truth: `system.query_log`.
+#[tokio::test]
+async fn deletion_targets_of_authors_with_one_start() {
+    let db = TempDb::without_fsync().await;
+    write_relays(&db).await;
+    let mut r = Record::default();
+    for n in 0..40_u8 {
+        let mut author = BOB;
+        author[31] = n;
+        let first = u32::from(n) * 2_500;
+        for n in first..first + 2_499 {
+            r.event(n, author, 1, WROTE, vec![]);
+        }
+        r.held(first + 2_499, author, 1, WROTE, vec![]);
+        let all = vec![tag("relay", "ALL_RELAYS")];
+        r.request(200_000 + u32::from(n), author, 62, TO, all);
+    }
+    r.write(&db).await;
+
+    let store = db.store_as("collect").await;
+    read_targets(&store, ASKED, (FROM, TO), 20, 5).await;
+    let peak = peak_of_targets(&db).await;
+    assert!(peak < 64, "{peak} MiB");
+}
+
+// Property: with more authors than places the seed alone says whose turn comes, not the number of events: beside 39 authors
+// with 50 targets each, Ann with one target is in about half of the samples of 20. Source of truth: 20 places for 40
+// authors, over 12 seeds.
+#[tokio::test]
+async fn deletion_targets_of_more_authors_than_places() {
+    let db = TempDb::without_fsync().await;
+    write_relays(&db).await;
+    let mut r = Record::default();
+    let all = || vec![tag("relay", "ALL_RELAYS")];
+    for n in 0..39_u8 {
+        let first = u32::from(n) * 50;
+        for n_of in first..first + 50 {
+            r.held(n_of, [n; 32], 1, WROTE, vec![]);
+        }
+        r.request(100_000 + u32::from(n), [n; 32], 62, TO, all());
+    }
+    r.held(50_000, ANN, 1, WROTE, vec![]);
+    r.request(100_100, ANN, 62, TO, all());
+    r.write(&db).await;
+
+    let store = db.store_as("collect").await;
+    let mut of_ann = 0;
+    for seed in 0..12 {
+        let sample = read_targets(&store, ASKED, (FROM, TO), 20, seed).await;
+        assert_eq!(sample.len(), 20);
+        of_ann += usize::from(sample.iter().any(|t| t.0 == event_id(50_000)));
+    }
+    assert!((3..=9).contains(&of_ann), "{of_ann} of 12");
+}
+
+// Property: an `a` tag that a request holds many times counts once: 40 requests with 5,000 equal tags each over 2,000
+// versions join 2,000 versions with 40 requests, not with 200,000 tags. Source of truth: `system.query_log`.
+#[tokio::test]
+async fn deletion_targets_of_a_tag_many_times() {
+    let db = TempDb::without_fsync().await;
+    write_relays(&db).await;
+    let mut r = Record::default();
+    for n in 1..=2_000 {
+        r.held(n, BOB, 10_002, WROTE + u64::from(n), vec![]);
+    }
+    for n in 0..40 {
+        let tags = vec![a(10_002, BOB, ""); 5_000];
+        r.request(100_000 + n, BOB, 5, TO - i64::from(n), tags);
+    }
+    r.write(&db).await;
+
+    let store = db.store_as("collect").await;
+    let found = read_targets(&store, ASKED, (FROM, TO), 5_000, 5).await;
+    assert_eq!(found.len(), 2_000);
+    let joined = "SELECT max(ProfileEvents['JoinResultRowCount']) FROM system.query_log WHERE current_database = ? \
+                  AND type = 'QueryFinish' AND query LIKE '%groupArray((author, until%'";
+    let joined: Vec<u64> = db.query_log(joined, 1).await;
+    assert!(
+        (2_000..1_000_000).contains(&joined[0]),
+        "{} rows",
+        joined[0]
+    );
+}
+
 // Property: a window whose relay did not serve every id that it listed there is asked once more after the next probe of
 // the relay, and no other window is: a session after the probe covers it again, also when ids lack once more. A session
 // that lacks nothing covers its part whatever the probes. Restricted: read as the ClickHouse user `collect`. Source of

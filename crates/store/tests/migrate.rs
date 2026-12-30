@@ -12,7 +12,7 @@ use bigbrotr_core::kinds::{Family, LINES, Line};
 use bigbrotr_store::migrations::rewrite::PARTITION;
 use bigbrotr_store::migrations::{
     self, BackupResult, CLICKHOUSE, Files, Kind, MigrateCmd, MigrateDoc, Migration, Mode, Options,
-    POSTGRES, SCHEMA_WAIT, SchemaLock, Target, TargetOf, VIEWS, migrate, statements,
+    POSTGRES, SCHEMA_WAIT, STATISTICS, SchemaLock, Target, TargetOf, VIEWS, migrate, statements,
 };
 use bigbrotr_store::ops::backup::manifest::{
     Cut, Manifest, ManifestFormat, SchemaFiles, SchemaVersions,
@@ -39,6 +39,9 @@ fn fingerprint(sql: &str) -> String {
     hex::encode(Sha256::digest(kept.join(&b' ')))
 }
 
+/// The restricted kinds of docs/spec/collect.md#restricted, as the engine gets them.
+const HIDDEN: &str = "4, 78, 1059, 30078";
+
 /// One numbered file of `migrations/<engine>/` as the ledger must record it: (version, name, fingerprint).
 /// Read from the folder here, not from the static list of the crate.
 fn files_in(engine: &str) -> Vec<(u32, String, String)> {
@@ -46,14 +49,20 @@ fn files_in(engine: &str) -> Vec<(u32, String, String)> {
     let mut out: Vec<_> = std::fs::read_dir(dir)
         .unwrap()
         .map(|e| e.unwrap().path())
-        .filter(|p| p.extension().is_some_and(|x| x == "sql") && !p.ends_with("views.sql"))
+        .filter(|p| {
+            p.extension().is_some_and(|x| x == "sql")
+                && !p.ends_with("statistics.sql")
+                && !p.ends_with("views.sql")
+        })
         .map(|p| {
             let stem = p.file_stem().unwrap().to_str().unwrap().to_owned();
             let (n, name) = stem.split_once('_').unwrap();
             (
                 n.parse().unwrap(),
                 name.to_owned(),
-                fingerprint(&std::fs::read_to_string(&p).unwrap()),
+                fingerprint(
+                    &(std::fs::read_to_string(&p).unwrap()).replace("{restricted_kinds}", HIDDEN),
+                ),
             )
         })
         .collect();
@@ -385,14 +394,15 @@ async fn newer_schema_refused() {
     );
 }
 
-/// The ClickHouse schema of a pair: each table with its `CREATE` text, the database name taken out, also where a view
-/// has it as the argument of `merge`, and each grant on the database, sorted here: an `ORDER BY` after a `UNION ALL`
+/// The ClickHouse schema of a pair: each table with its `CREATE` text without the mark of a table of the statistics, the
+/// database name taken out, also where a view has it as the argument of `merge`, and each grant on the database, sorted here: an `ORDER BY` after a `UNION ALL`
 /// sorts only its last `SELECT`, and the server returns the two parts in either order.
 async fn ch_schema(db: &TempDb) -> Vec<(String, String)> {
     let rows: Vec<(String, String)> = db
         .clickhouse()
         .query(
-            "SELECT name, create_table_query FROM system.tables WHERE database = currentDatabase() \
+            "SELECT name, replaceRegexpOne(create_table_query, ' COMMENT \\'statistics.sql \\\\w+ \\\\w+\\'$', '') \
+             FROM system.tables WHERE database = currentDatabase() \
              UNION ALL SELECT concat('grant to ', assumeNotNull(user_name)), toString(access_type) \
              FROM system.grants WHERE database = currentDatabase() AND user_name IS NOT NULL",
         )
@@ -453,7 +463,8 @@ async fn stopped_file_finishes() {
     }
 }
 
-/// The files of ClickHouse in the order of `migrate`, each with its name: the numbered ones, then the views.
+/// The files of ClickHouse that run whole, in the order of `migrate`, each with its name: the numbered ones, then the
+/// views. The tables of `STATISTICS`, which come before the views, have tests of their own (`schema::statistics_file`).
 fn ch_files() -> Vec<(String, &'static str)> {
     let numbered = CLICKHOUSE.iter().map(|m| (m.file(), m.sql));
     numbered.chain([("views.sql".to_owned(), VIEWS)]).collect()
@@ -480,6 +491,11 @@ async fn run_again(share: usize, whole: Arc<Vec<(String, String)>>) {
     run(LEDGER).await.unwrap();
     run(VIEWS_LEDGER).await.unwrap();
     for (file, sql) in ch_files() {
+        if sql == VIEWS {
+            for s in statements(STATISTICS) {
+                run(s).await.unwrap();
+            }
+        }
         let all = statements(sql);
         for cut in 1..=all.len() {
             run(all[cut - 1]).await.unwrap();
@@ -518,18 +534,17 @@ async fn stopped_at(
             .execute()
     };
     run(LEDGER).await.unwrap();
-    for (before, row) in CLICKHOUSE[..j].iter().zip(ledger.iter()) {
-        for s in statements(before.sql) {
-            run(s).await.unwrap();
-        }
-        db.clickhouse()
-            .query("INSERT INTO schema_migrations VALUES (?, ?, ?, now64(3))")
-            .bind(row.0)
-            .bind(&row.1)
-            .bind(&row.2)
-            .execute()
-            .await
-            .unwrap();
+    let before = Options {
+        files: Files {
+            clickhouse: &CLICKHOUSE[..j],
+            postgres: POSTGRES,
+            statistics: (j == CLICKHOUSE.len()).then_some(STATISTICS),
+            views: None,
+        },
+        ..Options::new()
+    };
+    if j > 0 {
+        migrations::run(db.store(), &before).await.unwrap();
     }
     // The mark that migrate writes before the first statement of a numbered file: its name and its fingerprint.
     if let Some((version, name, sha256)) = ledger.get(j) {

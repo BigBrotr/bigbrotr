@@ -15,17 +15,14 @@ SELECT e.* FROM folder.event_row AS e WHERE folder.one()
 UNION ALL
 SELECT DISTINCT ON (e.id) e.* FROM folder.event_row AS e WHERE NOT folder.one();
 
--- One row per event, canonical relay, method, access and import run. created_at and kind are those of the event: NULL
--- when the folder left the event out, because the installation does not keep its content. The newest folder says the
--- canonical relay of a URL.
+-- One row per event, canonical relay, method, access and import run. The newest folder says the canonical relay of a URL.
 CREATE OR REPLACE VIEW bb.sighting AS
-SELECT s.id, any_value(e.created_at) AS created_at, any_value(e.kind) AS kind, coalesce(r.relay, s.relay) AS relay,
+SELECT s.id, any_value(s.created_at) AS created_at, any_value(s.kind) AS kind, coalesce(r.relay, s.relay) AS relay,
        s.method, s.access, s.import_id, make_timestamptz(min(s.first_seen_ms) * 1000) AS first_seen,
        CAST(NULL AS DATE) AS insert_day
 FROM read_json(folder.files('sightings/**/*.jsonl.zst'), format = 'newline_delimited', hive_partitioning = false,
-               columns = {id: 'VARCHAR', url: 'VARCHAR', relay: 'VARCHAR', method: 'VARCHAR', access: 'VARCHAR',
-                          import_id: 'USMALLINT', first_seen_ms: 'BIGINT'}) AS s
+               columns = {id: 'VARCHAR', created_at: 'UBIGINT', kind: 'USMALLINT', url: 'VARCHAR', relay: 'VARCHAR',
+                          method: 'VARCHAR', access: 'VARCHAR', import_id: 'USMALLINT', first_seen_ms: 'BIGINT'}) AS s
 LEFT JOIN folder.canonical AS r ON r.url = s.url
-LEFT JOIN bb.event AS e ON e.id = s.id
 GROUP BY s.id, coalesce(r.relay, s.relay), s.method, s.access, s.import_id;
 
