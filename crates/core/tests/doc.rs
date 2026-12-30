@@ -1324,6 +1324,7 @@ fn value_without_source_is_null() {
                 "/items/0/reactions",
                 "/items/0/reposts",
                 "/items/0/zaps",
+                "/items/0/stored",
             ],
         ),
     ];

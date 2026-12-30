@@ -93,8 +93,10 @@ struct Row {
     authors: String,
     counts: Vec<String>,
     id: String,
-    /// None for an event that is not in the record.
+    /// None for an event that is not in the record, or that was not looked up.
     stored: Option<Stored>,
+    /// Whether the time of the page ended before the event was looked up.
+    is_unread: bool,
 }
 
 struct Stored {
@@ -287,6 +289,7 @@ fn list<'a>(context: &Context, items: impl Iterator<Item = &'a CitedEvent> + Clo
                 .collect()
         },
         id: item.id.clone(),
+        is_unread: item.stored.is_none(),
         stored: item.event.as_ref().map(|event| Stored {
             author: Person::of(&event.pubkey, None),
             kind: context.kind_link(event.kind),

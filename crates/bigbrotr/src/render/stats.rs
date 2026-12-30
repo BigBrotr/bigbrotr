@@ -719,7 +719,7 @@ impl Answer for CitedDoc {
             );
             ("ranked".into(), vec![run])
         }));
-        let is_elsewhere = self.items.iter().flatten().any(|i| i.event.is_none());
+        let is_elsewhere = self.items.iter().flatten().any(|i| i.stored == Some(false));
         if style.tty && is_elsewhere {
             let only = "those of this record alone: --only stored";
             facts.push(("stored".into(), vec![only.to_owned()]));
@@ -760,7 +760,10 @@ impl Paged for CitedDoc {
                     (Some(author), Some(text)) if style.tty => {
                         row.push(format!("{ranked}{}: {text}", short(&author)));
                     }
-                    (None, _) if style.tty => row.push(format!("{ranked}not in this record")),
+                    (None, _) if style.tty => row.push(match i.stored {
+                        None => format!("{ranked}not read in the time of this answer"),
+                        Some(_) => format!("{ranked}not in this record"),
+                    }),
                     // a pipe has a field for each
                     (author, text) => row.extend([or_dash(author, |a| a), or_dash(text, |t| t)]),
                 }

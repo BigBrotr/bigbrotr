@@ -125,12 +125,6 @@ pub async fn cited(
         }
         missing.0.extend(texts.missing.0);
         missing.0.extend(texts.word.map(|word| ("items.event".to_owned(), word)));
-        // the index has an event that a prune took until its rebuild
-        let mut row = 0..;
-        found.retain(|c| {
-            let is_read = row.next().is_some_and(|row| row < texts.rows);
-            ask.only.is_none() || !is_read || texts.of.contains_key(&c.id)
-        });
         // A day is counted with one run, so the first row names it for all.
         let run = found.first().map_or(0, |c| c.run);
         if q.ranks && run != 0 {
@@ -139,10 +133,15 @@ pub async fn cited(
         if ranking.is_none() && !found.is_empty() {
             missing.0.push(("items.ranked".to_owned(), MissingWord::NotMeasured));
         }
-        let items = found.into_iter().map(|c| {
+        let items = found.into_iter().enumerate().filter_map(|(row, c)| {
             let event = texts.of.remove(&c.id);
+            let stored = (row < texts.rows).then_some(event.is_some());
+            // the index has an event that a prune took until its rebuild
+            if ask.only.is_some() && stored == Some(false) {
+                return None;
+            }
             let n = c.counts;
-            CitedEvent {
+            Some(CitedEvent {
                 id: c.id,
                 authors: c.authors,
                 ranked: ranking.is_some().then_some(c.ranked),
@@ -151,10 +150,11 @@ pub async fn cited(
                 reactions: reactions.then_some(n.2),
                 reposts: reposts.then_some(n.3),
                 zaps: zaps.then_some(n.4),
+                stored,
                 level: event.as_ref().map(|e| e.level),
                 marks: event.as_ref().map(|e| e.marks),
                 event: event.map(|e| e.event),
-            }
+            })
         });
         frame.known(q, items.collect(), ("items", &[]), &mut missing)?
     } else {
