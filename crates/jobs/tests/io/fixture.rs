@@ -1070,14 +1070,11 @@ pub(crate) fn files(root: &Path) -> Vec<String> {
     out
 }
 
-/// Whether DuckDB is there. Hosted CI has none: a test that needs it says so and passes.
+/// DuckDB is there, on every machine that runs these tests: no test passes without it.
 pub(crate) fn has_duckdb() -> bool {
-    if Command::new("duckdb").arg("--version").output().is_ok() {
-        return true;
-    }
-    assert!(std::env::var_os("CI").is_some(), "duckdb is missing");
-    eprintln!("duckdb is missing on hosted CI: the folder is not read by DuckDB here");
-    false
+    let found = Command::new("duckdb").arg("--version").output().is_ok();
+    assert!(found, "duckdb is missing");
+    found
 }
 
 /// The rows of `sql` in DuckDB, started in the folder `dir` as its reader starts it, after `views.sql`: one line per

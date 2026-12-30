@@ -786,14 +786,10 @@ async fn manifest_last() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn no_room() {
     let namespace = Command::new("unshare").args(["-Urm", "true"]).status();
-    if !namespace.is_ok_and(|s| s.success()) {
-        assert!(
-            std::env::var_os("CI").is_some(),
-            "unshare makes no mount namespace"
-        );
-        eprintln!("hosted CI gives no user namespace: the full disk is not tested here");
-        return;
-    }
+    assert!(
+        namespace.is_ok_and(|s| s.success()),
+        "unshare makes no mount namespace"
+    );
     let db = fixture::record().await;
     let dir = Dir::new(&db);
     let small = dir.join("small");
