@@ -309,23 +309,8 @@ pub(crate) async fn days_and_months() -> (Rig, BTreeMap<&'static str, Vec<String
     ))
     .await;
     // An audit of October found a horizon, and so did one of a month of which the record holds no event.
-    for (id, at) in [(201, T - 61 * DAY), (202, T - 400 * DAY)] {
-        for row in [
-            format!(
-                "sessions (id, relay, access, method, filter, t_from, t_to, started, ended, compared, status) VALUES \
-                 ({id}, 3, 'anon', 'neg', '{{\"since\":{at},\"until\":{}}}', {at}, {}, {T}, {}, 40, 'ok')",
-                at + 899,
-                at + 900,
-                T + 60
-            ),
-            format!(
-                "retention (relay, at, session, access, t_from, t_min, n) \
-                 VALUES (3, toDateTime64({T}, 3, 'UTC'), {id}, 'anon', {at}, {}, 7)",
-                at + 600
-            ),
-        ] {
-            rig.ch(&format!("INSERT INTO {row}")).await;
-        }
+    for (id, from) in [(201, T - 61 * DAY), (202, T - 400 * DAY)] {
+        horizon(&rig, id, from, T).await;
     }
     answers(&rig).await;
     rig.run(D - 6).await;
@@ -342,6 +327,26 @@ pub(crate) async fn days_and_months() -> (Rig, BTreeMap<&'static str, Vec<String
         assert!(!rows.is_empty(), "{table} has no row to compare");
     }
     (rig, before)
+}
+
+/// The audit `id` of the relay 3 at `at`, over 15 minutes from `from`: it compared 40 ids and found 7 below a horizon.
+async fn horizon(rig: &Rig, id: u64, from: u64, at: u64) {
+    for row in [
+        format!(
+            "sessions (id, relay, access, method, filter, t_from, t_to, started, ended, compared, status) VALUES \
+             ({id}, 3, 'anon', 'neg', '{{\"since\":{from},\"until\":{}}}', {from}, {}, {at}, {}, 40, 'ok')",
+            from + 899,
+            from + 900,
+            at + 60
+        ),
+        format!(
+            "retention (relay, at, session, access, t_from, t_min, n) \
+             VALUES (3, toDateTime64({at}, 3, 'UTC'), {id}, 'anon', {from}, {}, 7)",
+            from + 600
+        ),
+    ] {
+        rig.ch(&format!("INSERT INTO {row}")).await;
+    }
 }
 
 async fn empty(rig: &Rig) {
@@ -565,6 +570,30 @@ async fn every_table_keeps_a_removed_month() {
     for removed in [Removed::Drop(&[202_511]), Removed::Keep] {
         run(&rig, &["relay_removal_month"], removed, D + 2, ONE).await;
         assert_eq!(kept_rows(&rig, 202_511).await, Vec::<String>::new());
+    }
+}
+
+// Property: the audits of the day on which `prune --before` removed their month, which the day job counts after the
+// removal, stay in a rebuild beside the rows of the copy, once, also of a month with no event left; `Removed::Drop`
+// takes them with the month, and they do not come back. Source of truth: the rows of the day job.
+#[tokio::test]
+async fn an_audit_of_the_day_of_a_removal_stays() {
+    let (rig, _) = Box::pin(days_and_months()).await;
+    horizon(&rig, 301, T - 61 * DAY, T + 3 * DAY).await;
+    horizon(&rig, 302, T - 400 * DAY, T + 3 * DAY).await;
+    prune_before(&rig, "2026-12").await;
+    rig.run(D + 3).await;
+    let table = "relay_removal_month";
+    let of_day = rows(&rig, table).await;
+    let two = "SELECT count() FROM relay_removal_month FINAL WHERE w_month = 202511";
+    assert_eq!(rig.read(two).await, ["2"]);
+    for _ in 0..2 {
+        run(&rig, &[table], Removed::Keep, D + 3, ONE).await;
+        assert_eq!(rows(&rig, table).await, of_day);
+    }
+    for removed in [Removed::Drop(&[202_511]), Removed::Keep] {
+        run(&rig, &[table], removed, D + 3, ONE).await;
+        assert_eq!(rig.read(two).await, ["0"]);
     }
 }
 

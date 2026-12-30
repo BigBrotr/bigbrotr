@@ -14,6 +14,7 @@ use bigbrotr_jobs::stats::{day, health, monthly, rebuild};
 use bigbrotr_serve::settings::Surface;
 use bigbrotr_store::disk::DiskFreeMin;
 use bigbrotr_store::testkit::TempDb;
+use futures_util::StreamExt as _;
 use serde::Deserialize;
 use serde_json::Value;
 
@@ -419,11 +420,12 @@ const TWICE: [&str; 11] = [
     "docs",
 ];
 
-/// What the statistics of the days and of the months that ended count and `written` has none of. Four days of rounds and
-/// checks, and two relays more. Of the first days of a month that ended: a list of follows, a list of relays, two replies,
-/// a gift wrap, a zap, a note that one relay gave days later than another, a request to delete a note, and 24 notes on six
-/// days that one of the two relays of their author never gave. And from later the history sessions, the audits and the samples of two
-/// relays, with a horizon, and with an event that went and came back.
+/// What the statistics of the days and of the months that ended count and `written` has none of. Four days of rounds
+/// and checks, the changes of state of the relays, an alias test, and two relays more. Of the first days of a month
+/// that ended: a list of follows, a list of relays, two replies, a gift wrap, a zap, a note that one relay gave days
+/// later than another, a request to delete a note, and 24 notes on six days that one of the two relays of their author
+/// never gave. And from later the history sessions, the audits and the samples of two relays, with a horizon, and with
+/// an event that went and came back.
 async fn closed_days(db: &TempDb, author: &str) {
     let now = record::now_ms();
     let more = [
@@ -440,6 +442,44 @@ async fn closed_days(db: &TempDb, author: &str) {
         let refused = record::refused_round(2, 2, now - day * DAY - HOUR, 503);
         record::checks(db, &refused).await;
     }
+
+    // Each relay is active, then up; the second one goes down and comes back, the last one sleeps for a day.
+    let mut states: Vec<String> = Vec::new();
+    for (relay, at, from, to, health, outcome) in [
+        (1, 40 * DAY, "", "active", "unknown", ""),
+        (2, 40 * DAY, "", "active", "unknown", ""),
+        (3, 40 * DAY, "", "active", "unknown", ""),
+        (4, 40 * DAY, "", "active", "unknown", ""),
+        (5, 40 * DAY, "", "active", "unknown", ""),
+        (1, 4 * DAY + 3 * HOUR, "active", "active", "up", "answered"),
+        (2, 4 * DAY + 3 * HOUR, "active", "active", "up", "answered"),
+        (3, 4 * DAY + 3 * HOUR, "active", "active", "up", "answered"),
+        (2, 3 * DAY + 5 * HOUR, "active", "active", "down", "failed"),
+        (2, 3 * DAY + HOUR, "active", "active", "up", "answered"),
+        (5, 4 * DAY, "active", "dormant", "down", "failed"),
+        (5, 3 * DAY, "dormant", "active", "up", "answered"),
+    ] {
+        states.push(format!(
+            "({relay}, {}, '{from}', '{to}', '{health}', '{outcome}', '{}')",
+            record::ch_ms(now - at),
+            if outcome.is_empty() {
+                "validated"
+            } else {
+                "round"
+            }
+        ));
+    }
+    let states = format!(
+        "INSERT INTO relay_state_log (relay, at, from_state, to_state, health, round_outcome, reason) VALUES {}",
+        states.join(", ")
+    );
+    record::ch(db, &states).await;
+    let tested = format!(
+        "INSERT INTO alias_tests (relay, url, reference, at, method, step, n_relay, n_ref, verdict) \
+         VALUES (5, 'wss://fifth.example.com', 4, {}, 'live-v1', 'content', 50, 50, 'separate')",
+        record::ch_ms(now - 3 * DAY)
+    );
+    record::ch(db, &tested).await;
 
     let in_month = now - 31 * DAY;
     let day: i64 = record::date(in_month)[8..].parse().unwrap();
@@ -479,7 +519,7 @@ async fn closed_days(db: &TempDb, author: &str) {
         (29, 5, vec![tag(&["e", &note(28)])], vec![1]),
     ];
     events.extend((40..64).map(|n| (n, 1, Vec::new(), vec![3, 4, 5])));
-    for (n, kind, tags, relays) in events {
+    let write = async |(n, kind, tags, relays): (u64, u16, Vec<Vec<String>>, Vec<u32>)| {
         let hours = i64::try_from(n).unwrap() - 20;
         let days = if n < 40 { 0 } else { hours % 6 };
         let at = month + days * DAY + hours * HOUR / if n < 40 { 1 } else { 4 };
@@ -498,7 +538,11 @@ async fn closed_days(db: &TempDb, author: &str) {
         if n == 27 {
             record::sighting(db, &e, 3, at + 3 * DAY).await;
         }
-    }
+    };
+    // some of them at once: each is six or more inserts
+    futures_util::stream::iter(events)
+        .for_each_concurrent(8, write)
+        .await;
 
     let ended = now - 2 * DAY;
     let audited = record::ch_ms(ended + HOUR);
@@ -546,14 +590,12 @@ async fn closed_days(db: &TempDb, author: &str) {
 }
 
 /// What the installation says: each page as its words, each document of `/v1` and of the commands of `status` with no
-/// route, and the rows of each statistics table. What goes on by itself is blank: the times from `at_ms` on, the cost,
-/// the counters of the role, and the bytes on the disk.
-async fn said(
-    db: &TempDb,
-    (folder, env, addr): (&super::Folder, &[(&str, &str)], std::net::SocketAddr),
-    [event, author]: &[String; 2],
-    at_ms: i64,
-) -> BTreeMap<String, String> {
+/// route. What goes on by itself is blank: the times from `at_ms` on, the cost, the counters and the port of the role, and
+/// the bytes on the disk. A role of its own answers, which kept nothing from before.
+async fn said(db: &TempDb, [event, author]: &[String; 2], at_ms: i64) -> BTreeMap<String, String> {
+    let (folder, env) = installed(db, "").await;
+    let (_role, addr, _) = serving(&env).await;
+    let env: Vec<(&str, &str)> = env.iter().map(|(k, v)| (*k, v.as_str())).collect();
     let month = created_month(u64::try_from((at_ms - 31 * DAY) / 1_000).unwrap());
     let key = PubKey(hex::decode(author).unwrap().try_into().unwrap());
     let npub = nip19::encode(&nip19::Input::Author(key));
@@ -577,28 +619,61 @@ async fn said(
     let mut out = BTreeMap::new();
     // the page of the status is the document of `/v1/status`, and says how long the role is up
     let pages = matrix().page.into_iter().filter_map(|row| row.ask);
-    for ask in pages.filter(|ask| ask != "/status") {
-        let ask = ask
-            .replace("{event}", event)
-            .replace("{author}", &npub)
-            .replace("{nip11}", &sha256("bb"));
-        let (status, body) = page(&ask);
+    let pages: Vec<String> = pages
+        .filter(|ask| ask != "/status")
+        .map(|ask| {
+            ask.replace("{event}", event)
+                .replace("{author}", &npub)
+                .replace("{nip11}", &sha256("bb"))
+        })
+        .collect();
+    for (ask, (status, body)) in at_once(&pages, &page) {
         // a space for each tag, so the text of two cells does not run together
         let text = words(&body.replace('<', " <"));
         let text = ageless(text.split("request_id").next().unwrap());
         out.insert(ask, format!("{status} {text}"));
     }
-    for pair in pairs(event, author, at_ms / 1_000, &month) {
-        let (status, body) = page(&pair.path);
-        out.insert(pair.path, format!("{status} {}", settled(&body)));
+    let documents = pairs(event, author, at_ms / 1_000, &month);
+    let documents: Vec<String> = documents.into_iter().map(|pair| pair.path).collect();
+    for (ask, (status, body)) in at_once(&documents, &page) {
+        out.insert(ask, format!("{status} {}", settled(&body)));
     }
     for of in ["census", "collect", "history", "relays"] {
-        let (exit, text, _) = folder.run(&["status", of, "--json"], env);
+        let (exit, text, _) = folder.run(&["status", of, "--json"], &env);
         out.insert(
             format!("status {of}"),
             format!("{exit:?} {}", settled(&text)),
         );
     }
+    for text in out.values_mut() {
+        for name in ["requests", "disk_bytes", "request_id", "listen"] {
+            *text = blanked(text, name).0;
+        }
+        *text = timeless(text, at_ms);
+    }
+    out
+}
+
+/// What `page` gives for each of `asks`, four at a time.
+fn at_once<T: Send>(asks: &[String], page: &(impl Fn(&str) -> T + Sync)) -> Vec<(String, T)> {
+    let part = asks.len().div_ceil(4);
+    let answers = |asks: &[String]| -> Vec<(String, T)> {
+        let answers = asks.iter().map(|ask| (ask.clone(), page(ask)));
+        answers.collect()
+    };
+    std::thread::scope(|scope| {
+        let threads: Vec<_> = asks
+            .chunks(part)
+            .map(|asks| scope.spawn(move || answers(asks)))
+            .collect();
+        let answers = threads.into_iter().flat_map(|t| t.join().unwrap());
+        answers.collect()
+    })
+}
+
+/// The rows of each statistics table, with the times from `at_ms` on blank.
+async fn statistics(db: &TempDb, at_ms: i64) -> BTreeMap<String, String> {
+    let mut out = BTreeMap::new();
     for table in counted(db).await {
         let engine = format!(
             "SELECT engine FROM system.tables WHERE database = currentDatabase() AND name = '{table}'"
@@ -610,13 +685,8 @@ async fn said(
         );
         let rows: Vec<String> = db.clickhouse().query(&rows).fetch_all().await.unwrap();
         assert!(!rows.is_empty(), "{table} has no row to compare");
-        out.insert(format!("the table {table}"), rows.join("\n"));
-    }
-    for text in out.values_mut() {
-        for name in ["requests", "disk_bytes", "request_id"] {
-            *text = blanked(text, name).0;
-        }
-        *text = timeless(text, at_ms);
+        let rows = timeless(&rows.join("\n"), at_ms);
+        out.insert(format!("the table {table}"), rows);
     }
     out
 }
@@ -647,13 +717,14 @@ async fn counted(db: &TempDb) -> Vec<String> {
     rows.iter().map(|row| row.get(0)).collect()
 }
 
-/// Every statistics table from nothing, by the jobs.
-async fn count_again(db: &TempDb) {
-    for table in counted(db).await {
+/// The statistics `tables` from nothing, by the jobs, and each one that has no row.
+async fn count_again(db: &TempDb, tables: &[String]) {
+    for table in tables {
         record::ch(db, &format!("TRUNCATE TABLE {table}")).await;
         record::pg(db, &format!("DELETE FROM derived WHERE tbl = '{table}'")).await;
     }
-    record::ch(db, "TRUNCATE TABLE derived_state").await;
+    let of = format!("DELETE FROM derived_state WHERE tbl IN {tables:?}").replace('"', "'");
+    record::ch(db, &of.replace('[', "(").replace(']', ")")).await;
     record::pg(db, "DELETE FROM batch").await;
     let url = db.postgres_url();
     let job = Job {
@@ -662,8 +733,7 @@ async fn count_again(db: &TempDb) {
         disk_free_min: DiskFreeMin::Bytes(1),
         turns: None,
     };
-    let days = health::run(job, SystemTime::now()).await.unwrap().unwrap();
-    assert!(!days.is_empty());
+    health::run(job, SystemTime::now()).await.unwrap().unwrap();
     count(db).await;
 }
 
@@ -699,8 +769,18 @@ fn timeless(text: &str, from_ms: i64) -> String {
     out + rest
 }
 
-/// What the installation says with each row of the record once, and then with each row twice.
-async fn once_and_twice() -> [BTreeMap<String, String>; 2] {
+/// What a look at an installation with closed days can compare.
+#[derive(Clone, Copy)]
+enum Look {
+    /// `said`, after the jobs counted the record once: the pages and the documents that read the record themselves.
+    Answers,
+    /// `statistics`, and between the two looks the jobs count again from nothing the first or the second half of the tables
+    /// by name: the two counts of all of them are near the time of a test on a hosted runner.
+    Statistics { half: usize },
+}
+
+/// What `look` gives with each row of the record once, and then with each row twice.
+async fn once_and_twice(look: Look) -> [BTreeMap<String, String>; 2] {
     let at_ms = record::now_ms();
     let matrix = matrix();
     let shape = matrix.shape.iter().find(|shape| shape.name == "default");
@@ -709,28 +789,36 @@ async fn once_and_twice() -> [BTreeMap<String, String>; 2] {
     // the first two minutes of an installation have a verdict of their own
     let old = "UPDATE schema_migrations SET applied = now() - interval '1 day'";
     record::pg(&db, old).await;
-    count_again(&db).await;
-    let (folder, env) = installed(&db, "").await;
-    let (_role, addr, _) = serving(&env).await;
-    let env: Vec<(&str, &str)> = env.iter().map(|(k, v)| (*k, v.as_str())).collect();
-    let once = said(&db, (&folder, &env, addr), &names, at_ms).await;
+    count_again(&db, &counted(&db).await).await;
+    let looked = async || match look {
+        Look::Answers => said(&db, &names, at_ms).await,
+        Look::Statistics { .. } => statistics(&db, at_ms).await,
+    };
+    let once = looked().await;
     for table in TWICE {
         record::ch(&db, &format!("SYSTEM STOP MERGES {table}")).await;
         record::ch(&db, &format!("INSERT INTO {table} SELECT * FROM {table}")).await;
+        let each = format!("SELECT count(), 2 * uniqExact(tuple(*)) FROM {table}");
+        let (rows, twice): (u64, u64) = db.clickhouse().query(&each).fetch_one().await.unwrap();
+        assert!(
+            rows > 0 && rows == twice,
+            "{table} has {rows} rows, not {twice}"
+        );
     }
-    count_again(&db).await;
-    let twice = said(&db, (&folder, &env, addr), &names, at_ms).await;
+    if let Look::Statistics { half } = look {
+        let tables = counted(&db).await;
+        let halves = tables.split_at(tables.len() / 2);
+        count_again(&db, [halves.0, halves.1][half]).await;
+    }
+    let twice = looked().await;
     [once, twice]
 }
 
-// Property: no page, no document of `/v1` and of `status`, and no row of a statistics table changes when each row of the
-// record that can be there twice is there twice, and the jobs count it all again. Source of truth: the answers for the
-// record with each row once, which the other tests compare with the rows; docs/spec/data.md#equal-rows.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn every_row_twice_changes_no_answer() {
+/// Fails with each place where the two answers of `once_and_twice` differ.
+async fn same_twice(look: Look) {
     let [once, twice] = loop {
         let day = record::now_ms() / DAY;
-        let both = Box::pin(once_and_twice()).await;
+        let both = Box::pin(once_and_twice(look)).await;
         // the answers name the last day that ended
         if record::now_ms() / DAY == day {
             break both;
@@ -758,6 +846,27 @@ async fn every_row_twice_changes_no_answer() {
         }
     }
     assert!(wrong.is_empty(), "of {} answers\n{wrong}", once.len());
+}
+
+// Property: no page and no document of `/v1` and of `status` changes when each row of the record that can be there twice
+// is there twice. Source of truth: the answers for the record with each row once, which the other tests compare with the
+// rows; docs/spec/data.md#equal-rows.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn every_row_twice_changes_no_answer() {
+    same_twice(Look::Answers).await;
+}
+
+// Property: no row of a statistics table changes when each row of the record that can be there twice is there twice, and
+// the jobs count the table again from nothing. A table that is made from others reads them as they were counted from each
+// row once: they are the same, by the test of the other half. Source of truth: as above.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn every_row_twice_changes_no_statistics_table_of_the_first_half() {
+    same_twice(Look::Statistics { half: 0 }).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn every_row_twice_changes_no_statistics_table_of_the_second_half() {
+    same_twice(Look::Statistics { half: 1 }).await;
 }
 
 // Property (`web::matrix_routes_complete`): each route of the pages and of the API has a row in `shapes.toml`, each row

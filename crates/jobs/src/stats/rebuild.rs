@@ -1101,10 +1101,19 @@ impl Rebuild<'_> {
         let mut months: Vec<u32> =
             run::read(self.job, sql, &[("of", of.into())], "record_months").await?;
         if steps.iter().any(|step| step.of_audits()) {
-            // The sessions of a removed month stay, and no audit asks for it again: only its copy speaks of it.
+            // The sessions of a removed month stay. What they say up to the last day of its copy is in the copy, and `fill`
+            // reads the days after it: the day job counts the audits of the day of the removal. A month with no copy is
+            // counted by nobody.
             let gone = months_of(self.job, FROM_SIGHTINGS).await?;
+            let mut copied = Vec::new();
+            for step in steps.iter().filter(|step| step.of_audits()) {
+                let copies = statistics::copies(self.job.store, step.table).await?;
+                copied.extend(copies.iter().map(|copy| copy.month));
+            }
             let audited: Vec<u32> = run::read(self.job, sql::load(AUDITED)?, &[], AUDITED).await?;
-            months.extend(audited.iter().filter(|month| !gone.contains(month)));
+            months.extend(audited.iter().filter(|&month| {
+                !gone.contains(month) || copied.contains(month) && !self.removed.drops(*month)
+            }));
         }
         // The time from 2040 on has the partition 1.
         months.sort_unstable_by_key(|&month| (month == 1, month));

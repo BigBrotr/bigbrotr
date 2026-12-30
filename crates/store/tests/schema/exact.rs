@@ -371,6 +371,8 @@ const JUDGED: [(&str, &[Read]); 6] = [
     (
         "a count that only says if there is one, or an order by distinct rounds",
         &[
+            ("crates/jobs/sql/census_days.sql", "rounds", 1),
+            ("crates/jobs/sql/census_rounds_ends.sql", "rounds", 1),
             ("crates/jobs/sql/holder_groups.sql", "checks", 1),
             ("crates/jobs/sql/relay_census_day.sql", "checks", 1),
             ("crates/store/src/census.rs", "rounds", 1),
@@ -434,9 +436,29 @@ fn calls(text: &str, names: &[&str]) -> bool {
     })
 }
 
-/// Each read of a table of `KEPT` in `text` (lower case) that a second equal row can change: its select is no
-/// `DISTINCT`, has an aggregate of `CHANGED` or none of `SAME`, takes more than one row, and makes no set (`IN`,
-/// `EXISTS`).
+/// `text` without what the selects in its parentheses say: what stands for the statement itself.
+fn own(text: &str) -> String {
+    let (mut out, mut open) = (String::new(), Vec::new());
+    for c in text.chars() {
+        match c {
+            '(' => open.push(out.len()),
+            ')' => {
+                if let Some(at) = open.pop()
+                    && out[at..].contains("select")
+                {
+                    out.truncate(at + 1);
+                }
+            }
+            _ => {}
+        }
+        out.push(c);
+    }
+    out
+}
+
+/// Each read of a table of `KEPT` in `text` (lower case) that a second equal row can change. An aggregate of `CHANGED`
+/// in its select, its `HAVING` or its `ORDER BY` is one. Else it is cleared by `DISTINCT`, by an aggregate of `SAME`, by
+/// `LIMIT 1`, or as a set (`IN`, `EXISTS`) with no other `LIMIT`.
 fn repeated(text: &str, end: char) -> Vec<(usize, &'static str)> {
     let bytes = text.as_bytes();
     let mut out = Vec::new();
@@ -486,9 +508,13 @@ fn repeated(text: &str, end: char) -> Vec<(usize, &'static str)> {
                 let newest = tail
                     .split_once("limit 1")
                     .is_some_and(|(_, t)| t.trim_start().is_empty() || t.starts_with(" by"));
-                let set = [" in", "exists"].iter().any(|w| around.ends_with(w));
-                let same = !calls(list, &CHANGED) && calls(list, &SAME);
-                if !(distinct || newest || set || same) {
+                // Up to the next select of a `UNION`.
+                let after = own(tail);
+                let after = after.split("select").next().unwrap_or("");
+                let set = [" in", "exists"].iter().any(|w| around.ends_with(w))
+                    && !after.contains("limit ");
+                let counts = calls(&own(list), &CHANGED) || calls(after, &CHANGED);
+                if counts || !(distinct || newest || set || calls(list, &SAME)) {
                     out.push((at, table));
                 }
             }
@@ -592,6 +618,30 @@ fn equal_rows_are_read_as_one() {
         ),
         (
             "SELECT max(e.at) FROM events AS e FINAL JOIN (SELECT relay FROM checks) AS c USING (relay)",
+            "checks",
+        ),
+        (
+            "SELECT relay, max(at) FROM checks GROUP BY relay HAVING count() > 3",
+            "checks",
+        ),
+        (
+            "SELECT relay, max(at) FROM checks GROUP BY relay ORDER BY count() DESC",
+            "checks",
+        ),
+        (
+            "SELECT relay, count() AS n FROM checks GROUP BY relay ORDER BY n DESC LIMIT 1",
+            "checks",
+        ),
+        (
+            "SELECT DISTINCT status, count() FROM rounds GROUP BY status",
+            "rounds",
+        ),
+        (
+            "SELECT url FROM relays FINAL WHERE id IN (SELECT relay FROM checks GROUP BY relay HAVING count() > 3)",
+            "checks",
+        ),
+        (
+            "SELECT url FROM relays FINAL WHERE id IN (SELECT relay FROM checks ORDER BY at DESC LIMIT 10)",
             "checks",
         ),
     ] {
