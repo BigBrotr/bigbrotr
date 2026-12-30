@@ -29,7 +29,6 @@
 use std::collections::HashSet;
 use std::future::Future;
 use std::pin::Pin;
-use std::sync::Mutex;
 use std::time::Duration;
 
 use bigbrotr_core::RelayId;
@@ -598,7 +597,7 @@ pub async fn run<R: Resolve + Sync>(
     let measured = listed.map_or(Relays::Discovered, |l| Relays::List(l.to_vec()));
     let checks = Checks::new(net, held.of, listed).with_places(places);
     let mut checks = checks.with_unblocked(UNBLOCKED_EVERY);
-    // Kept over a pause, as the checks are: the waits of the tests with no result, and what discovery heard.
+    // Kept over a pause, as the checks are: the waits of the tests with no result.
     let tester = Tester::new(net);
     let discoverer = Discoverer {
         store,
@@ -607,7 +606,6 @@ pub async fn run<R: Resolve + Sync>(
         metrics,
         options: &discovery,
         listed,
-        heard: Mutex::default(),
     };
     net.learned(clock).await?;
     let mut held = held;

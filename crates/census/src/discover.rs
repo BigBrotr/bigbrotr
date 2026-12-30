@@ -16,7 +16,7 @@
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::hash::{BuildHasher, Hash, RandomState};
-use std::sync::{Arc, LazyLock, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, LazyLock, Mutex, PoisonError};
 use std::time::{Duration, SystemTime};
 
 use bigbrotr_core::doc::RelayState;
@@ -31,7 +31,7 @@ use bigbrotr_net::refused::{self, Answer};
 use bigbrotr_store::census_reads::CensusRelay;
 use bigbrotr_store::discover::{
     Arrived, Cut, EVENT_URLS, Events, Mention, Mentions, Place, Position, Queue, READ_BYTES,
-    READ_EVENTS, READ_URLS, TooMany, UpTo, candidate,
+    READ_EVENTS, READ_URLS, UpTo, candidate,
 };
 use bigbrotr_store::ops::doctor::{Day, last_closed};
 use bigbrotr_store::{Store, calendar, chain};
@@ -61,8 +61,8 @@ const PART: usize = 1_000;
 pub const MARKS: usize = 450_000;
 /// A report names so many hosts over their cap at most (start value): 3 MB of the longest names.
 const DROPPED: usize = 10_000;
-/// A read that does not fit in its memory, or holds more texts than one read gives, is cut in parts of this share of its
-/// size at most, and these again, down to one event (start value, docs/spec/census.md#read-cut).
+/// A read that does not fit in its memory is cut in parts of this share of its size, and these again, down to one event
+/// (start value, docs/spec/census.md#read-cut).
 const SMALLER: u64 = 4;
 /// After so many refused reads of a source with none between them that passed, the pass leaves the rest of what it was
 /// reading of it, for then the cause is most often not in the rows (start value).
@@ -476,9 +476,9 @@ impl<'a> Sorter<'a> {
     }
 
     /// Reads `all`, each of any size and of another source of one `Arrived` (`Store::in_parts`). A read that does not
-    /// fit in its memory, or that holds more texts than one gives, is cut again, down to one event; what the engine
-    /// refuses still, or for another cause, goes to `left`, and the reads after it go on. With `closed`, the insert day of
-    /// `all`, the position of the links is written after each read, so a pass that stops goes on there.
+    /// fit in its memory is cut again, down to one event; what the engine refuses still, or for another cause, goes to
+    /// `left`, and the reads after it go on. With `closed`, the insert day of `all`, the position of the links is
+    /// written after each read, so a pass that stops goes on there.
     async fn read(&mut self, all: &[Cut], closed: Option<Day>) -> Result<(), Error> {
         let cuts = match self.store.in_parts(all, self.size).await {
             Ok(cuts) => cuts,
@@ -494,23 +494,13 @@ impl<'a> Sorter<'a> {
         let mut in_vain = 0;
         while let Some((cut, size)) = cuts.pop() {
             match self.store.mentions(&cut).await {
-                Ok(Ok(mentions)) => {
+                Ok(mentions) => {
                     self.mentioned(cut.source, mentions).await?;
                     in_vain = 0;
                 }
-                Ok(Err(TooMany { urls })) => {
-                    // With so many events a read has as many URLs as one gives, were they the same number in each.
-                    let fits = size.saturating_mul(number(READ_URLS)) / urls.max(1);
-                    if let Some((parts, size)) = self.smaller(cut, size, fits).await? {
-                        cuts.extend(sized(parts, size));
-                        continue;
-                    }
-                    self.leave(cut);
-                    in_vain += 1;
-                }
                 Err(e) => {
                     if e.is_over_memory()
-                        && let Some((parts, size)) = self.smaller(cut, size, size).await?
+                        && let Some((parts, size)) = self.smaller(cut, size).await?
                     {
                         cuts.extend(sized(parts, size));
                         continue;
@@ -543,16 +533,11 @@ impl<'a> Sorter<'a> {
         Ok(())
     }
 
-    /// `cut`, a read of about `size` events, in smaller ones of `fits` at most, with their size; `None`: it is one event,
-    /// or the engine refuses this too.
-    async fn smaller(
-        &mut self,
-        cut: Cut,
-        mut size: u64,
-        fits: u64,
-    ) -> Result<Option<(Vec<Cut>, u64)>, Error> {
+    /// `cut`, a read of about `size` events, in smaller ones, with their size; `None`: it is one event, or the engine
+    /// refuses this too.
+    async fn smaller(&mut self, cut: Cut, mut size: u64) -> Result<Option<(Vec<Cut>, u64)>, Error> {
         while size > 1 {
-            size = (size / SMALLER).min(fits).max(1);
+            size = (size / SMALLER).max(1);
             match self.store.in_parts(&[cut], size).await {
                 Ok(parts) if parts.len() > 1 => return Ok(Some((parts, size))),
                 Ok(_) => {}
@@ -844,85 +829,27 @@ pub(crate) struct Discoverer<'a, R> {
     pub(crate) options: &'a Options,
     /// The URLs of `[collect] relays = [list]`: the subscription asks no other relay (docs/spec/census.md#scope).
     pub(crate) listed: Option<&'a [RelayUrl]>,
-    pub(crate) heard: Mutex<Heard>,
 }
 
-/// What the subscription heard and no pass wrote yet: the URL texts of every relay in one room of `READ_URLS` texts and
-/// `READ_BYTES`.
+/// What the subscription heard and no pass wrote yet.
 #[derive(Default)]
-pub(crate) struct Heard {
-    urls: HashMap<String, First>,
-    all: Taken,
-    /// What each relay takes with the texts that it was the first to send.
-    of_relay: HashMap<RelayId, Taken>,
-    capped: Vec<EventId>,
-    /// The texts longer than any URL of the rules, each time they came: they take no room.
-    too_long: u64,
-}
-
-/// The event that named a URL first.
-#[derive(Clone, Copy)]
-struct First {
-    relay: RelayId,
-    source: &'static str,
-    event: EventId,
-}
-
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-struct Taken {
-    urls: usize,
+struct Heard {
+    /// The URL texts, at most `READ_URLS`, each with its source and its first event.
+    urls: HashMap<String, (&'static str, EventId)>,
+    /// The bytes of `urls`, at most `READ_BYTES`.
     bytes: usize,
+    capped: Vec<EventId>,
+    left: LeftOut,
 }
 
 impl Heard {
-    /// Keeps `urls`, which `first` names, up to the first one that has no room; returns that one and those after it.
-    ///
-    /// A relay takes at most one part in `SUBSCRIPTIONS` of what is free. So as many relays that each take all they may
-    /// leave more than a third of the room, one after the other or at once, and the next one finds a part.
-    fn keep<'u, 'e>(&mut self, first: First, urls: &'u [&'e str]) -> &'u [&'e str] {
-        for (i, text) in urls.iter().enumerate() {
-            // As `canonical` reads it (R1).
-            let text = text.trim_matches(|c: char| c <= ' ');
-            if text.chars().nth(MAX_CHARS).is_some() {
-                self.too_long += 1;
-                continue;
-            }
-            if self.urls.contains_key(text) {
-                continue;
-            }
-            let of_relay = self.of_relay.entry(first.relay).or_default();
-            let free = Taken {
-                urls: READ_URLS - self.all.urls,
-                bytes: READ_BYTES - self.all.bytes,
-            };
-            if of_relay.urls >= free.urls / SUBSCRIPTIONS
-                || of_relay.bytes + text.len() > free.bytes / SUBSCRIPTIONS
-            {
-                return &urls[i..];
-            }
-            for taken in [&mut self.all, of_relay] {
-                taken.urls += 1;
-                taken.bytes += text.len();
-            }
-            self.urls.insert(text.to_owned(), first);
-        }
-        &[]
-    }
-
-    /// `event` names more URLs than discovery reads of one.
-    fn cap(&mut self, event: EventId) {
-        if self.capped.len() < READ_URLS {
-            self.capped.push(event);
-        }
-    }
-
     /// The texts of `source`.
     fn of(&self, source: &str) -> Vec<Mention> {
-        let of_source = self.urls.iter().filter(|(_, first)| first.source == source);
+        let of_source = self.urls.iter().filter(|(_, (of, _))| *of == source);
         of_source
-            .map(|(text, first)| Mention {
+            .map(|(text, (_, from))| Mention {
                 text: text.clone(),
-                from: Some(first.event),
+                from: Some(*from),
             })
             .collect()
     }
@@ -930,17 +857,20 @@ impl Heard {
     /// Gives back the room of `part`, which a pass wrote.
     fn written(&mut self, part: &[Mention]) {
         for m in part {
-            let Some(first) = self.urls.remove(&m.text) else {
-                continue;
-            };
-            let of_relay = self.of_relay.entry(first.relay).or_default();
-            for taken in [&mut self.all, of_relay] {
-                taken.urls -= 1;
-                taken.bytes -= m.text.len();
+            if self.urls.remove(&m.text).is_some() {
+                self.bytes -= m.text.len();
             }
         }
-        self.of_relay.retain(|_, taken| taken.urls > 0);
     }
+}
+
+/// The URL texts that the subscription heard and did not keep, each time it heard them.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct LeftOut {
+    /// Longer than any URL of the rules.
+    too_long: u64,
+    /// `READ_URLS` or `READ_BYTES` had no room for them: one can be a URL that no source names again.
+    no_room: u64,
 }
 
 /// The marks of the URLs and of the events that the counters of the caps hold already: several events name a URL, the
@@ -988,12 +918,13 @@ impl<R: Resolve + Sync> Discoverer<'_, R> {
     /// the subscription beside them. It never ends: the run drops it at its stop, at a lost lock and at a pause, and a transaction that
     /// it cuts writes nothing.
     pub(crate) async fn run(&self, ticks: watch::Receiver<()>) {
+        let heard = Mutex::new(Heard::default());
         let passes = async {
             let mut counted = Counted::default();
             let mut ticks = ticks.clone();
             let mut wait = FIRST_MS;
             loop {
-                if let Err(e) = self.pass(&mut counted, wait).await {
+                if let Err(e) = self.pass(&heard, &mut counted, wait).await {
                     tracing::warn!(error = %e, "a discovery pass ended early: the next one goes on from its position");
                 }
                 self.wait(&mut ticks, wait).await;
@@ -1001,7 +932,7 @@ impl<R: Resolve + Sync> Discoverer<'_, R> {
             }
         };
         if self.options.subscribe {
-            tokio::join!(passes, self.subscription(ticks.clone()));
+            tokio::join!(passes, self.subscription(&heard, ticks.clone()));
         } else {
             passes.await;
         }
@@ -1010,17 +941,21 @@ impl<R: Resolve + Sync> Discoverer<'_, R> {
     async fn wait(&self, ticks: &mut watch::Receiver<()>, ms: i64) {
         let next = self.clock.now_ms().saturating_add(ms);
         while self.clock.now_ms() < next {
-            tick(ticks).await;
+            if ticks.changed().await.is_err() {
+                // The ticks of the run have ended, and the run with them.
+                std::future::pending::<()>().await;
+            }
         }
-    }
-
-    fn heard(&self) -> MutexGuard<'_, Heard> {
-        self.heard.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     /// One pass of the run: the stored events, what the subscription heard, then the directories that are due.
     /// The next one is `wait_ms` later.
-    async fn pass(&self, counted: &mut Counted, wait_ms: i64) -> Result<(), Error> {
+    async fn pass(
+        &self,
+        heard: &Mutex<Heard>,
+        counted: &mut Counted,
+        wait_ms: i64,
+    ) -> Result<(), Error> {
         let Some(mut queue) = self.store.discovery().await.map_err(Error::Store)? else {
             tracing::info!("another discovery pass runs: this one waits for the next time");
             return Ok(());
@@ -1033,7 +968,7 @@ impl<R: Resolve + Sync> Discoverer<'_, R> {
             at_ms,
             counted,
         );
-        let read = self.sources(&mut sorter, at_ms).await;
+        let read = self.sources(&mut sorter, heard, at_ms).await;
         // What a cut pass counted holds: its parts are written.
         sorter.counted.count(self.metrics);
         let ended = self.clock.now_ms();
@@ -1043,7 +978,7 @@ impl<R: Resolve + Sync> Discoverer<'_, R> {
             tracing::warn!(error = %error, "ClickHouse refused reads of a discovery pass: the next one tries them again");
         }
         let report = &sorter.report;
-        let heard_too_long = std::mem::take(&mut self.heard().too_long);
+        let left = std::mem::take(&mut lock(heard).left);
         tracing::info!(
             accepted = report.accepted,
             rejected = report.rejected.values().sum::<u64>(),
@@ -1053,21 +988,27 @@ impl<R: Resolve + Sync> Discoverer<'_, R> {
             capped_events = report.capped,
             capped_urls = report.over,
             upper_bounds = report.upper_bounds,
-            heard_too_long,
+            heard_too_long = left.too_long,
+            heard_no_room = left.no_room,
             "a discovery pass ended"
         );
         queue.close().await.map_err(Error::Store)
     }
 
-    async fn sources(&self, sorter: &mut Sorter<'_>, at_ms: i64) -> Result<(), Error> {
+    async fn sources(
+        &self,
+        sorter: &mut Sorter<'_>,
+        heard: &Mutex<Heard>,
+        at_ms: i64,
+    ) -> Result<(), Error> {
         stored(sorter, None, at_ms).await?;
-        sorter.capped(&std::mem::take(&mut self.heard().capped));
+        sorter.capped(&std::mem::take(&mut lock(heard).capped));
         for source in ["event", "nip66"] {
-            let urls = self.heard().of(source);
+            let urls = lock(heard).of(source);
             for part in urls.chunks(PART) {
                 sorter.take(source, part.to_vec()).await?;
                 // Not before its write: a relay sends an event once, so nothing brings a lost text back.
-                self.heard().written(part);
+                lock(heard).written(part);
             }
         }
         for directory in &self.options.directories {
@@ -1151,7 +1092,7 @@ impl<R: Resolve + Sync> Discoverer<'_, R> {
 
     /// Keeps the subscription on up to `SUBSCRIPTIONS` relays, chosen again every `FILL_MS` for the places that are
     /// free.
-    async fn subscription(&self, mut ticks: watch::Receiver<()>) {
+    async fn subscription(&self, heard: &Mutex<Heard>, mut ticks: watch::Receiver<()>) {
         let mut open = FuturesUnordered::new();
         let mut busy: HashSet<RelayId> = HashSet::new();
         let mut rest: HashMap<RelayId, i64> = HashMap::new();
@@ -1164,10 +1105,9 @@ impl<R: Resolve + Sync> Discoverer<'_, R> {
                     Ok(relays) => {
                         for (r, limit) in relays {
                             busy.insert(r.id);
-                            let ticks = ticks.clone();
                             open.push(async move {
                                 // On the heap: the future of a dial is large.
-                                let why = Box::pin(self.listen(&r, limit, ticks)).await;
+                                let why = Box::pin(self.listen(&r, limit, heard)).await;
                                 tracing::info!(
                                     relay_id = r.id.0,
                                     why,
@@ -1237,12 +1177,7 @@ impl<R: Resolve + Sync> Discoverer<'_, R> {
     }
 
     /// The subscription on `r`, from its newest `limit` stored events to its end; returns why it ended.
-    async fn listen(
-        &self,
-        r: &CensusRelay,
-        limit: u32,
-        mut ticks: watch::Receiver<()>,
-    ) -> &'static str {
+    async fn listen(&self, r: &CensusRelay, limit: u32, heard: &Mutex<Heard>) -> &'static str {
         let net = self.net;
         let turn = net.turn(&r.url).await;
         let at_ms = net.clock.unix_ms();
@@ -1295,7 +1230,7 @@ impl<R: Resolve + Sync> Discoverer<'_, R> {
                     if let Ok(parsed) = parse(event)
                         && verify::stored(&parsed.event).is_ok()
                     {
-                        self.note(r.id, &parsed.event, &mut ticks).await;
+                        note(&mut lock(heard), &parsed.event);
                     }
                     tokio::time::sleep(EVENT_GAP).await;
                 }
@@ -1314,36 +1249,6 @@ impl<R: Resolve + Sync> Discoverer<'_, R> {
                 Ok(_) => {}
                 Err(_) => return "it sent no message of the protocol",
             }
-        }
-    }
-
-    /// Keeps the URLs of `event`, which `relay` sent. While the relay has no room it is not read: what it sends waits at
-    /// its end, and takes no place of what the others send.
-    async fn note(&self, relay: RelayId, event: &Event, ticks: &mut watch::Receiver<()>) {
-        let Some((source, mut all)) = named(event) else {
-            return;
-        };
-        let urls: Vec<&str> = all.by_ref().take(EVENT_URLS).collect();
-        if all.next().is_some() {
-            self.heard().cap(event.id);
-        }
-        let first = First {
-            relay,
-            source,
-            event: event.id,
-        };
-        let mut left = self.heard().keep(first, &urls);
-        if left.is_empty() {
-            return;
-        }
-        self.metrics.discover_waits.inc();
-        tracing::info!(
-            relay_id = relay.0,
-            "a relay of the discovery subscription named as many URLs as it may: the next pass makes room"
-        );
-        while !left.is_empty() {
-            tick(ticks).await;
-            left = self.heard().keep(first, left);
         }
     }
 
@@ -1386,24 +1291,43 @@ impl<R: Resolve + Sync> Discoverer<'_, R> {
     }
 }
 
-/// The source of the URLs of an event of the subscription, and the URLs in their order, as `Store::mentions` reads those
-/// of a stored one.
-fn named(event: &Event) -> Option<(&'static str, impl Iterator<Item = &str>)> {
+/// The URLs of an event of the subscription, as `Store::mentions` reads those of a stored one, but for a text longer
+/// than any URL of the rules: it takes no room here, as a relay can send one in every tag.
+fn note(heard: &mut Heard, event: &Event) {
     let (source, tag) = match event.kind.0 {
         RELAY_LIST => ("event", "r"),
         MONITORED => ("nip66", "d"),
-        _ => return None,
+        _ => return,
     };
-    let tags = event.tags.iter();
-    let tags = tags.filter(move |t| t.first().is_some_and(|name| name == tag));
-    Some((source, tags.filter_map(|t| t.get(1)).map(String::as_str)))
+    let mut urls = event
+        .tags
+        .iter()
+        .filter(|t| t.first().is_some_and(|name| name == tag))
+        .filter_map(|t| t.get(1));
+    for text in urls.by_ref().take(EVENT_URLS) {
+        // As `canonical` reads it (R1).
+        let text = text.trim_matches(|c: char| c <= ' ');
+        if text.chars().nth(MAX_CHARS).is_some() {
+            heard.left.too_long += 1;
+            continue;
+        }
+        if heard.urls.contains_key(text) {
+            continue;
+        }
+        if heard.urls.len() >= READ_URLS || heard.bytes + text.len() > READ_BYTES {
+            heard.left.no_room += 1;
+            continue;
+        }
+        heard.bytes += text.len();
+        heard.urls.insert(text.to_owned(), (source, event.id));
+    }
+    if urls.next().is_some() && heard.capped.len() < READ_URLS {
+        heard.capped.push(event.id);
+    }
 }
 
-async fn tick(ticks: &mut watch::Receiver<()>) {
-    if ticks.changed().await.is_err() {
-        // The ticks of the run have ended, and the run with them.
-        std::future::pending::<()>().await;
-    }
+fn lock(heard: &Mutex<Heard>) -> std::sync::MutexGuard<'_, Heard> {
+    heard.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 /// The stored events that the subscription asks of a relay with these NIP-11 `facts` (`docs.facts`): no more than the
@@ -1420,6 +1344,8 @@ fn stored_limit(facts: &str) -> u32 {
 #[cfg(test)]
 mod tests {
     #![allow(clippy::unwrap_used)]
+
+    use bigbrotr_core::PubKey;
 
     use super::*;
 
@@ -1478,20 +1404,25 @@ mod tests {
     const LONGEST: usize = 2_048;
     const ROOM: usize = 16 << 20;
 
+    fn list(n: u32, urls: impl IntoIterator<Item = String>) -> Event {
+        let mut id = [0; 32];
+        id[..4].copy_from_slice(&n.to_be_bytes());
+        Event {
+            id: EventId(id),
+            pubkey: PubKey([1; 32]),
+            created_at: 0,
+            kind: EventKind(RELAY_LIST),
+            tags: urls.into_iter().map(|u| vec!["r".to_owned(), u]).collect(),
+            content: String::new(),
+            sig: [0; 64],
+        }
+    }
+
     /// `wss://h.example/`, then `n` and `pad` up to `len` characters.
     fn long(n: usize, len: usize, pad: &str) -> String {
         let head = format!("wss://h.example/{n}-");
         let rest = len - head.len();
         head + &pad.repeat(rest)
-    }
-
-    /// An event of `relay`.
-    fn sent_by(relay: u32) -> First {
-        First {
-            relay: RelayId(relay),
-            source: "event",
-            event: EventId([1; 32]),
-        }
     }
 
     // Property: a text that no URL rule can accept takes no room, whatever its size, in characters and not in bytes, and
@@ -1503,17 +1434,17 @@ mod tests {
         let mut heard = Heard::default();
         let (fits, wide) = (long(1, LONGEST, "a"), long(2, LONGEST, "\u{e9}"));
         let blanks = " ".repeat(500_000);
-        let texts = [
-            long(3, 500_000, "a"),
-            long(4, LONGEST + 1, "a"),
-            fits.clone(),
-            wide.clone(),
-            format!("{blanks}wss://blanks.example{blanks}"),
-        ];
-        let left = heard
-            .keep(sent_by(1), &texts.each_ref().map(String::as_str))
-            .len();
-        assert_eq!((left, heard.too_long), (0, 2));
+        let event = list(
+            1,
+            [
+                long(3, 500_000, "a"),
+                long(4, LONGEST + 1, "a"),
+                fits.clone(),
+                wide.clone(),
+                format!("{blanks}wss://blanks.example{blanks}"),
+            ],
+        );
+        note(&mut heard, &event);
         // Lengths in place of the texts: a failure prints no 500 KB.
         let mut kept: Vec<usize> = heard.urls.keys().map(|u| u.chars().count()).collect();
         kept.sort_unstable();
@@ -1521,45 +1452,46 @@ mod tests {
         for text in [fits.as_str(), &wide, "wss://blanks.example"] {
             assert!(heard.urls.contains_key(text));
         }
+        let left = LeftOut {
+            too_long: 2,
+            no_room: 0,
+        };
+        assert_eq!(heard.left, left);
     }
 
-    // Property: whatever relays name between two passes stays in one room, by its texts and by its bytes, and no relay takes
-    // the part of another: 20 relays, one after the other, name new URLs until one has no room; more than a third of the
-    // room is free after them, and the next relay enters its URL. A text that comes again takes no room, also of a relay
-    // that has none, and what a pass wrote gives its room back. Source of truth: docs/spec/census.md#sources (50,000
-    // texts, 16 MiB, a 20th of what is free); the texts counted here.
+    // Property: what the subscription heard between two passes has one bound in bytes, whatever relays send: here
+    // 12,000 different URLs of the longest size, of which 16 MiB hold 8,192. A text that is heard again takes no room
+    // twice, the ones with no room are counted, and a pass gives the room of what it wrote back. Source of truth:
+    // docs/spec/census.md#sources (cap per read).
     #[test]
-    fn a_relay_takes_no_room_of_the_others() {
-        for (len, room) in [(30, 50_000), (LONGEST, ROOM / LONGEST)] {
-            let mut heard = Heard::default();
-            let mut names = 0..;
-            let mut free = room;
-            for relay in 1..=20 {
-                let before = heard.urls.len();
-                let refused = loop {
-                    let text = long(names.next().unwrap(), len, "a");
-                    if !heard.keep(sent_by(relay), &[&text]).is_empty() {
-                        break text;
-                    }
-                };
-                let took = heard.urls.len() - before;
-                assert!(took.abs_diff(free / 21) <= 1, "{relay}: {took} of {free}");
-                free -= took;
-                let known = long(0, len, "a");
-                let both = [known.as_str(), &refused];
-                assert_eq!(heard.keep(sent_by(relay), &both), [refused.as_str()]);
-            }
-            assert!(free > room / 3, "{free}");
-            let one = long(names.next().unwrap(), len, "a");
-            assert!(heard.keep(sent_by(21), &[&one]).is_empty());
-
-            let bytes: usize = heard.urls.keys().map(String::len).sum();
-            assert_eq!((heard.all.urls, heard.all.bytes), (heard.urls.len(), bytes));
-            let all = heard.of("event");
-            heard.written(&all);
-            assert_eq!((heard.all, heard.of_relay.len()), (Taken::default(), 0));
-            let again = long(0, len, "a");
-            assert!(heard.keep(sent_by(1), &[&again]).is_empty());
+    fn heard_texts_have_one_room() {
+        let mut heard = Heard::default();
+        let events: Vec<Event> = (0..120)
+            .map(|n| {
+                let urls =
+                    (0..100).map(|i| long(usize::try_from(n).unwrap() * 100 + i, LONGEST, "a"));
+                list(n, urls)
+            })
+            .collect();
+        let size = |heard: &Heard| heard.urls.keys().map(String::len).sum::<usize>();
+        for _ in 0..3 {
+            note(&mut heard, &events[0]);
         }
+        assert_eq!(size(&heard), 100 * LONGEST);
+        for event in &events {
+            note(&mut heard, event);
+        }
+        let full = size(&heard);
+        assert!(full <= ROOM && full > ROOM - LONGEST, "{full}");
+        let left = LeftOut {
+            too_long: 0,
+            no_room: 12_000 - 8_192,
+        };
+        assert_eq!(heard.left, left);
+        let all = heard.of("event");
+        heard.written(&all[..100]);
+        note(&mut heard, &events[119]);
+        assert_eq!(size(&heard), full);
+        assert_eq!(heard.left, left);
     }
 }

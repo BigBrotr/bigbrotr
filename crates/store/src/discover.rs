@@ -32,8 +32,9 @@ use crate::{Error, Store, ch_error, pg_error};
 
 /// At most this many URLs of one event are read, the first ones (start value, docs/spec/census.md#sources).
 pub const EVENT_URLS: usize = 100;
-/// At most this many URL texts of one read (start value, docs/spec/census.md#sources): the memory of a pass has a bound
-/// whatever a stranger writes. A read that holds more gives none (`TooMany`).
+/// At most this many URL texts of one read, those that the most events name first (start value,
+/// docs/spec/census.md#sources): the memory of a pass has a bound whatever a spammer writes, and a relay that many
+/// events name comes before a URL of one event.
 pub const READ_URLS: usize = 50_000;
 /// The bytes of these texts at most (start value): `READ_URLS` texts of a usual length take 2 MB, of the longest one
 /// hundreds.
@@ -140,14 +141,6 @@ struct MentionRow {
     capped: Vec<[u8; 32]>,
     found: u64,
     arrived: u64,
-}
-
-/// A read of `Store::mentions` that holds more than `READ_URLS` texts or `READ_BYTES` of them. Which ones a cut answer
-/// would leave out is for a stranger to decide, so none counts, and smaller reads take them all.
-#[derive(Debug)]
-pub struct TooMany {
-    /// The URLs of the read, at most `EVENT_URLS` of each event.
-    pub urls: u64,
 }
 
 /// The answer of `Store::mentions`.
@@ -388,16 +381,16 @@ impl Store {
     }
 
     /// The URLs that the events of `cut` name, by arrival and never by `created_at`, so an old event that arrived today
-    /// is read today. Each text comes once, the ones that the most events name first, as the cap of a host takes the
-    /// first ones. The statement has ended when they are here: the engine waits 30 s for a client that reads slowly,
+    /// is read today. Each text comes once, the ones that the most events name first: at most `READ_URLS` of them and
+    /// `READ_BYTES`. The statement has ended when they are here: the engine waits 30 s for a client that reads slowly,
     /// and what a pass does with a text can take longer.
     ///
     /// The insert days of what arrived bound the read. They are those of the epochs, and some bodies have an older one: a
     /// richer body keeps the first insert day of its id (docs/spec/data.md#events), and a cut epoch that collect completes
     /// later has no `batch` row. So a read that found fewer events than arrived runs again over every day.
-    pub async fn mentions(&self, cut: &Cut) -> Result<Result<Mentions, TooMany>, Error> {
+    pub async fn mentions(&self, cut: &Cut) -> Result<Mentions, Error> {
         let (mentions, found_all) = self.mentions_in(cut, true).await?;
-        if found_all || mentions.is_err() {
+        if found_all {
             return Ok(mentions);
         }
         let (mentions, _) = self.mentions_in(cut, false).await?;
@@ -406,11 +399,7 @@ impl Store {
 
     /// `mentions` of the insert days of `cut`, or of every one; with whether it found every event that arrived, at any
     /// level.
-    async fn mentions_in(
-        &self,
-        cut: &Cut,
-        of_days: bool,
-    ) -> Result<(Result<Mentions, TooMany>, bool), Error> {
+    async fn mentions_in(&self, cut: &Cut, of_days: bool) -> Result<(Mentions, bool), Error> {
         let source = cut.source;
         let (levels, urls) = (source.levels(), source.urls());
         let mut wanted = vec![format!("{}{}", source.kinds(), cut.in_events())];
@@ -439,7 +428,7 @@ impl Store {
         // The copies of an event that are not merged yet hold the same tags, but a poorer one can lack them: one of the
         // levels that hold the URLs counts. Each event has one item beside its URLs, so the group of that item, the
         // first row, counts the events, those with no URL too.
-        let most = READ_URLS + 2;
+        let most = READ_URLS + 1;
         let mut rows = self
             .pass_query(
                 &format!(
@@ -470,8 +459,8 @@ impl Store {
         let mut bytes = 0;
         while let Some(row) = rows.next().await.map_err(ch_error(MENTIONS))? {
             bytes += row.text.len();
-            if texts.len() == READ_URLS || bytes > READ_BYTES {
-                return Ok((Err(TooMany { urls }), found_all));
+            if bytes > READ_BYTES {
+                break;
             }
             texts.push(Mention {
                 text: row.text,
@@ -484,7 +473,7 @@ impl Store {
             capped: capped.into_iter().map(EventId).collect(),
             texts,
         };
-        Ok((Ok(mentions), found_all))
+        Ok((mentions, found_all))
     }
 
     /// The read `sql` of a pass of the record, with a bulk id. The census reads under the limits of a job

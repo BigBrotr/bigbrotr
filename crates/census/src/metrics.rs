@@ -65,8 +65,6 @@ pub struct CensusMetrics {
     pub discover_capped: Counter,
     /// The URLs over the cap of new candidates of their host, each once a UTC day.
     pub discover_host_capped: Counter,
-    /// The times that a relay of the subscription of discovery had no room for what it named.
-    pub discover_waits: Counter,
 }
 
 /// Every state and every health of the registry: the pairs that `bb_census_relays` can have.
@@ -153,12 +151,6 @@ pub fn register(r: &mut Registry) -> CensusMetrics {
         "Discovered relay URLs dropped over the daily cap of new candidates of their host, each once per UTC day",
         m.discover_host_capped.clone(),
     );
-    r.register(
-        "discover_waits",
-        "Times that the census read no more of a relay of its own subscription until the next discovery pass, because \
-         the relay had named as many URLs as it may",
-        m.discover_waits.clone(),
-    );
     m
 }
 
@@ -170,7 +162,7 @@ mod tests {
 
     use super::*;
 
-    // Property: a scrape lists the three v0.3 metrics of the census, the clock offset and the counters of discovery
+    // Property: a scrape lists the three v0.3 metrics of the census, the clock offset and the two counters of discovery
     // (v0.5) with a HELP line each and no other, the relay counts with the words of the registry as label values, and
     // the time of the last round in whole seconds. A clock offset that is not known has no series.
     // Source of truth: the census rows of docs/spec/flow.md#metrics (names, types, units); the state and health
@@ -185,7 +177,6 @@ mod tests {
         m.round_closed(1_796_854_699_999, true, Some(-2));
         m.discover_capped.inc();
         m.discover_host_capped.inc_by(3);
-        m.discover_waits.inc_by(2);
         let mut text = String::new();
         prometheus_client::encoding::text::encode(&mut text, &registry).unwrap();
         for line in [
@@ -201,8 +192,6 @@ mod tests {
             "bb_census_discover_capped_total 1",
             "# TYPE bb_census_discover_host_capped counter",
             "bb_census_discover_host_capped_total 3",
-            "# TYPE bb_census_discover_waits counter",
-            "bb_census_discover_waits_total 2",
         ] {
             assert!(text.lines().any(|l| l == line), "{line}\n{text}");
         }
@@ -210,7 +199,7 @@ mod tests {
             .lines()
             .filter(|l| l.starts_with("# HELP bb_census_"))
             .count();
-        assert_eq!(helps, 7, "{text}");
+        assert_eq!(helps, 6, "{text}");
         m.round_closed(1_796_854_999_999, false, None);
         let mut text = String::new();
         prometheus_client::encoding::text::encode(&mut text, &registry).unwrap();

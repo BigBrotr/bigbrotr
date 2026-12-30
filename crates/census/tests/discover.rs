@@ -882,7 +882,7 @@ async fn a_body_with_no_url_is_not_missing() {
             ..Cut::all(Events::Contacts, arrived)
         };
         assert_eq!(cuts, [every], "{epoch}");
-        let found = store.mentions(&every).await.unwrap().unwrap();
+        let found = store.mentions(&every).await.unwrap();
         assert_eq!((found.events, found.urls), want, "{epoch}");
     }
     let statements: Vec<String> = db
@@ -1079,7 +1079,7 @@ async fn each_event_is_in_one_read() {
                 let (mut events, mut found, mut of_cuts) = (0, Vec::new(), Vec::new());
                 let reads = cuts.iter().map(|cut| store.mentions(cut));
                 for part in stream::iter(reads).buffered(4).collect::<Vec<_>>().await {
-                    let part = part.unwrap().unwrap();
+                    let part = part.unwrap();
                     assert!(part.events <= most, "{at}: {} events", part.events);
                     events += part.events;
                     let texts: Vec<String> = part.texts.into_iter().map(|m| m.text).collect();
@@ -1095,7 +1095,7 @@ async fn each_event_is_in_one_read() {
                     let reads = whole.iter().map(|cut| store.mentions(cut));
                     let reads: Vec<_> = stream::iter(reads).buffered(4).collect().await;
                     for ((part, own), cut) in reads.into_iter().zip(&of_cuts).zip(&cuts) {
-                        let texts = part.unwrap().unwrap().texts.into_iter().map(|m| m.text);
+                        let texts = part.unwrap().texts.into_iter().map(|m| m.text);
                         assert!(urls(texts).is_superset(own), "{at}: {cut:?}");
                     }
                 }
@@ -1135,7 +1135,7 @@ async fn a_closed_day_is_read_once() {
     assert!(cuts.len() > 20);
     let (mut events, mut texts) = (0, BTreeSet::new());
     for cut in &cuts {
-        let part = store.mentions(cut).await.unwrap().unwrap();
+        let part = store.mentions(cut).await.unwrap();
         assert!(part.events < 16_000, "{cut:?}: {}", part.events);
         events += part.events;
         texts.append(&mut urls(part.texts.into_iter().map(|m| m.text)));
@@ -1652,37 +1652,6 @@ async fn since_reads_a_day_at_a_time() {
     assert_eq!(report.days, Some(days));
 }
 
-// Property: a stranger who names more URLs in one hour than a read gives hides no relay: beside 501 events with 100 texts
-// of their own each, and beside 120 with 100 texts of 2,000 characters, a pass finds the one relay that one event names,
-// and every other text too. Source of truth: the events and the texts counted here, more than the 50,000 texts and the
-// 16 MiB of docs/spec/census.md#sources (cap per read).
-#[tokio::test]
-async fn a_crowd_of_urls_hides_no_relay() {
-    for (events, pad) in [(501, 0), (120, 2_000)] {
-        let db = TempDb::new().await;
-        let store = db.store_as("census").await;
-        let lists = format!(
-            "INSERT INTO events (kind, pubkey, created_at, id, sig, tags, content, content_len, level, ins) \
-             SELECT 10002, unhex(repeat('ee', 32)), 1600000000, SHA256(toString(number)), unhex(repeat('00', 64)), \
-               arrayMap(i -> ['r', concat(repeat('a', {pad}), toString(100 * number + i))], range(100)), \
-               '', 0, 'full', {TODAY} FROM numbers({events})"
-        );
-        db.clickhouse().query(&lists).execute().await.unwrap();
-        let hidden = "[['r', 'wss://hidden.example.com']]";
-        event(&db, 1, 10_002, TODAY, hidden, "").await;
-        let today = Some(i32::try_from(TODAY).unwrap());
-        let report = pass(&store, None, None, today, T0).await.unwrap();
-        assert_eq!(report.new, BTreeMap::from([(Network::Clearnet, 1)]));
-        let texts = 100 * events;
-        assert_eq!(
-            report.rejected,
-            BTreeMap::from([(Rejection::BadScheme, texts)])
-        );
-        let read = &report.read[0];
-        assert_eq!((read.events, read.distinct), (events + 1, texts + 1));
-    }
-}
-
 // Property: one pass writes at a time: while one holds the queue a second gets none, and a pass without the queue still
 // reads and writes nothing; a URL that `relay add` entered between the read and the write of a pass keeps its row, and
 // counts as no new candidate. Source of truth: docs/spec/census.md#sources (one pass at a time); the rows read here.
@@ -1999,70 +1968,6 @@ async fn a_refused_write_loses_nothing_that_was_heard() {
             .into()
     );
     assert_eq!(asked(&net, 0), 1);
-    run.stop().await;
-}
-
-// Property: a relay of the own subscription that names more URLs than its part of the room holds up no other one, and
-// loses none: the census reads no more of it until a pass has written what it named, then goes on with the rest. The
-// flood of relay 0 has 5,200 texts, its last event the one URL; relay 1 names another. Source of truth:
-// docs/spec/census.md#sources (a 20th of what is free of 50,000 texts); the events of the replay relays and SQL.
-#[tokio::test]
-async fn a_relay_that_names_too_many_waits_for_the_pass() {
-    let db = TempDb::new().await;
-    let key = &fixtures::keys()[0];
-    let list = |at: u64, urls: Vec<String>| {
-        let tags = urls.into_iter().map(|u| vec!["r".to_owned(), u]).collect();
-        fixtures::signed(key, at, Kind(10_002), tags, String::new())
-    };
-    let net = Server::spawn(Config {
-        corpus: Vec::new(),
-        relays: 2,
-        rate: Rate::off(),
-        hostile: Vec::new(),
-        classes: Vec::new(),
-        served_log: None,
-    })
-    .await
-    .unwrap();
-    let mut hosts = Fixed::default();
-    let listed = vec![
-        register(&db, &net, 0, &mut hosts).await,
-        register(&db, &net, 1, &mut hosts).await,
-    ];
-    let options = Options {
-        subscribe: true,
-        ..Options::default()
-    };
-    let run = Run::start(&db, hosts, options, listed).await;
-    until("both subscriptions are open", async || {
-        (asked(&net, 0), asked(&net, 1)) == (1, 1)
-    })
-    .await;
-    for n in 1..=52 {
-        let texts = (0..100).map(|i| (100 * n + i).to_string()).collect();
-        net.publish(0, list(1_600_000_000 + n, texts));
-    }
-    let one = |name: &str| list(1_700_000_000, vec![format!("wss://{name}.example.com")]);
-    net.publish(0, one("last"));
-    net.publish(1, one("other"));
-    // With no tick there is no pass but the first one: it can have written the 2,500 that a relay may name, not more.
-    until("relay 0 has no room", async || {
-        run.metrics.discover_waits.get() > 0
-    })
-    .await;
-    let last = urls(&["wss://last.example.com".to_owned()]);
-    assert!(candidates(&db, "%").await.is_disjoint(&last));
-    let mut ms = T0;
-    let both = urls(["last", "other"].map(|n| format!("wss://{n}.example.com")));
-    until("both URLs are candidates", async || {
-        ms += 60 * MIN;
-        run.tick_at(ms).await;
-        tokio::time::sleep(Duration::from_millis(200)).await;
-        candidates(&db, "%").await == both
-    })
-    .await;
-    // One connection to each: the flood closed nothing.
-    assert_eq!((asked(&net, 0), asked(&net, 1)), (1, 1));
     run.stop().await;
 }
 

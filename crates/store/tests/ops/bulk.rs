@@ -787,7 +787,7 @@ async fn discovery_limits_of_its_login() {
         let cuts = store.arrived_of(&[Events::Links], arrived, 1).await;
         assert!(cuts.unwrap().is_empty());
         let cut = Cut::all(Events::Links, arrived);
-        let found = store.mentions(&cut).await.unwrap().unwrap();
+        let found = store.mentions(&cut).await.unwrap();
         assert_eq!((found.events, found.texts.len()), (0, 0));
         let memory: String = db
             .clickhouse()
