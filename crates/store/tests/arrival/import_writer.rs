@@ -1294,7 +1294,8 @@ async fn cut_after_its_bodies(db: &TempDb, events: &[Event]) {
     let relay = relays(db, 1).await[0];
     let run = import(db, &db.store_as("collect").await).await;
     refuse(db, "sightings").await;
-    let cut = run.block(block(events, relay), |_| Checkpoint::new()).await;
+    // Boxed: it is part of the future of a test.
+    let cut = Box::pin(run.block(block(events, relay), |_| Checkpoint::new())).await;
     assert!(matches!(cut, Err(Error::ClickHouse { .. })), "{cut:?}");
     drop(run);
     while !db.store().import_stopped(RUN).await.unwrap() {}
