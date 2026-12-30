@@ -873,14 +873,19 @@ mod tests {
     use super::*;
     use crate::{Collect, Relays};
 
-    // Property: `months` is `over_budget` where its count has no time left, and the count where it has. The reads before it
-    // take part of the same time, so the test calls the count itself; the rows are in `months_over_the_budget`. Source
-    // of truth: the rows of `by_author` written here.
+    // Property: `months` and the levels of the kinds, the last reads of the document, are `over_budget` where they have no
+    // time left, and there where they have. The reads before them take part of the same time, so the test calls these
+    // two; the rows are in `months_over_the_budget`. Source of truth: the rows written here.
     #[tokio::test]
-    async fn months_with_no_time() {
+    async fn parts_with_no_time() {
         let db = TempDb::new().await;
-        let insert = "INSERT INTO by_author SELECT repeat('a', 8), 1796083200 + number, 1, toString(number) FROM numbers(12)";
-        db.clickhouse().query(insert).execute().await.unwrap();
+        for insert in [
+            "INSERT INTO by_author SELECT repeat('a', 8), 1796083200 + number, 1, toString(number) FROM numbers(12)",
+            "INSERT INTO events (kind, pubkey, created_at, id, level, ins) VALUES \
+             (1, repeat('a', 32), 1796083211, repeat('e', 32), 'lean', 20800)",
+        ] {
+            db.clickhouse().query(insert).execute().await.unwrap();
+        }
         let reader = db.reader().await;
         let q = Query::new(
             db.store_as(&reader).await,
@@ -903,7 +908,25 @@ mod tests {
             month: "2026-12".to_owned(),
             events: 12,
         };
-        for (seconds, want) in [(0, Err(MissingWord::OverBudget)), (3_600, Ok(vec![whole]))] {
+        let doc = q.author(&PubKey([b'a'; 32]), Budget::OPERATOR).await;
+        let mut doc = doc.unwrap();
+        doc.kinds = Some(vec![KindEvents {
+            kind: 1,
+            events: 12,
+            level: None,
+        }]);
+        let unread = newest_first(&[KindRow {
+            kind: 1,
+            events: 12,
+            first: 1_796_083_200,
+            last: 1_796_083_211,
+            is_one_time: false,
+        }]);
+        let over = Some(MissingWord::OverBudget);
+        for (seconds, want, level, word) in [
+            (0, Err(MissingWord::OverBudget), None, over),
+            (3_600, Ok(vec![whole]), Some(Stored::Lean), None),
+        ] {
             let rest = Rest::of(Budget {
                 max_time: Duration::from_secs(seconds),
                 ..Budget::OPERATOR
@@ -911,6 +934,12 @@ mod tests {
             let author = Author::of(&q, &PubKey([b'a'; 32]), rest);
             let months = author.months(false).await.unwrap();
             assert_eq!(months, want, "{seconds} s");
+            let mut doc = doc.clone();
+            author.add_levels(&unread, &mut doc).await.unwrap();
+            assert_eq!(doc.kinds.unwrap()[0].level, level, "{seconds} s");
+            let words = doc.missing.0.into_iter();
+            let mut of_levels = words.filter(|(field, _)| field == "kinds.level");
+            assert_eq!(of_levels.next().map(|(_, word)| word), word, "{seconds} s");
         }
     }
 }
