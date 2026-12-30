@@ -1194,7 +1194,6 @@ async fn queues_apart() {
     }
     let db = TempDb::unmigrated().await;
     let limits = Limits {
-        address_open: 8,
         anonymous_slots: 1,
         waiting: 1,
         ..HOUR

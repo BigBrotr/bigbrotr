@@ -79,7 +79,7 @@ enum Payer {
 }
 
 /// The window of one payer: `Limits::window` from its first request.
-#[derive(Clone, Copy, Debug)]
+#[derive(Debug)]
 struct Window {
     ends: Instant,
     rows: u64,
@@ -88,6 +88,8 @@ struct Window {
     open: usize,
     /// Those of them that have a slot or wait for one in the queue (`Turn`).
     turns: usize,
+    /// The others stand in it, in the order in which they came: the first one alone waits for its turn.
+    line: Arc<Semaphore>,
 }
 
 impl Window {
@@ -98,6 +100,7 @@ impl Window {
             logins: 0,
             open: 0,
             turns: 0,
+            line: Arc::new(Semaphore::new(1)),
         }
     }
 
@@ -153,14 +156,11 @@ struct Windows {
 impl Windows {
     /// The window of `payer` at `now`, a new one when the last has ended.
     fn at(&mut self, payer: &Payer, now: Instant) -> &mut Window {
-        let new = Window::new(now + self.length);
-        let window = self.of.entry(payer.clone()).or_insert(new);
+        let ends = now + self.length;
+        let window = self.of.entry(payer.clone());
+        let window = window.or_insert_with(|| Window::new(ends));
         if window.ends <= now {
-            *window = Window {
-                open: window.open,
-                turns: window.turns,
-                ..new
-            };
+            (window.ends, window.rows, window.logins) = (ends, 0, 0);
         }
         window
     }
@@ -334,8 +334,11 @@ impl Shares {
 
     /// Waits until the address `payer` may take one more slot: while it has none, or no more with it than stay free. So one
     /// address alone gets half of the slots, a new one finds a slot as a rule, and the queue holds one request of each at
-    /// most: the first read of an address never waits behind several of another.
+    /// most: the first read of an address never waits behind several of another. Its own requests go in the order in which
+    /// they came: `ended` wakes all who wait, in no order.
     async fn turn(self: &Arc<Self>, payer: &Payer) -> Turn {
+        let line = Arc::clone(&self.windows().at(payer, Instant::now()).line);
+        let _first = line.acquire().await;
         loop {
             let ended = self.anonymous.ended.notified();
             if self.begins_turn(payer) {
@@ -736,6 +739,34 @@ mod tests {
             assert!(asked.elapsed() <= READ, "{:?}", asked.elapsed());
         }
         assert!(greedy.try_join_next().is_none());
+    }
+
+    // Property: the requests of one address get their slots in the order in which they came, also when the next one comes at
+    // the moment at which a slot is free, and one whose client goes away holds nobody up. Source of truth: the order
+    // written here.
+    #[tokio::test]
+    async fn an_address_goes_in_order() {
+        let shares = Arc::new(Shares::new(Limits {
+            anonymous_slots: 2,
+            ..Limits::START
+        }));
+        let first = shares.enter(None, address(1), RowCount::new(1)).await;
+        let order = Arc::new(Mutex::new(Vec::new()));
+        let mut waiting = Vec::new();
+        for n in 1..=3 {
+            let (shares, order) = (Arc::clone(&shares), Arc::clone(&order));
+            waiting.push(tokio::spawn(async move {
+                let _pass = shares.enter(None, address(1), RowCount::new(1)).await;
+                order.lock().unwrap().push(n);
+            }));
+            tokio::task::yield_now().await;
+        }
+        waiting.swap_remove(0).abort();
+        tokio::task::yield_now().await;
+        drop(first);
+        let last = shares.enter(None, address(1), RowCount::new(1)).await;
+        assert!(last.is_ok());
+        assert_eq!(*order.lock().unwrap(), [2, 3]);
     }
 
     // Property: rows count for one minute from the first request of their payer, and no longer; what is open stays open
