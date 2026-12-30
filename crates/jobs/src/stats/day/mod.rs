@@ -204,7 +204,11 @@ async fn tables(
     held: &[&str],
 ) -> Result<Tables, Error> {
     let closed = last_closed(job.store, session, now).await?;
-    let unchecked = closed_days(job.store, now).await?;
+    let mut unchecked = closed_days(job.store, now).await?;
+    // A stored check is never read again, so it waits for the sightings of a folder that an import has not read whole.
+    if let Some((_, day)) = doctor::unread_folder(job.store).await? {
+        unchecked.retain(|closed| *closed < day);
+    }
     let census = census_days(job).await?.map(|days| days.1.into());
     let mut tables = Tables::read(job, session, closed, census).await?;
     for (table, at) in &mut tables.at {
@@ -215,7 +219,7 @@ async fn tables(
         tables.removal = doctor::last_removal(job.store).await?;
         tables.checks = tables.removal.map(|_| At {
             done: first - 1,
-            last: closed,
+            last: unchecked.last().copied(),
             runs: true,
         });
     }

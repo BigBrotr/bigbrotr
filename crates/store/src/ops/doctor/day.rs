@@ -11,8 +11,10 @@ use crate::client::{Client, Query};
 use crate::lookup::Limit;
 use crate::ops::prune::kept;
 use crate::ops::{OFF_DAYS, sighted};
+use crate::pg::Again;
 use crate::pg::lock::Key;
 use crate::pg::rows::invariant_day::{self, Check, Invariant};
+use crate::pg::rows::job;
 use crate::pg::rows::open_epoch::BodyWriter;
 use crate::{Error, Store, ch_error, pg_error};
 
@@ -133,6 +135,8 @@ pub(super) struct Days {
     pub(super) partition: Option<u32>,
     /// The keys `[lo, hi]` of `sightings`, by `place`.
     pub(super) keys: Option<(u128, u128)>,
+    /// From this insert day on an event can still wait for its sightings (`unread_folder`).
+    pub(super) unread: Option<Day>,
 }
 
 impl Days {
@@ -293,13 +297,29 @@ pub(super) async fn parts(
     Ok(parts)
 }
 
+/// The import of a folder that did not end, the first one to start, and the insert day of its start: a folder brings its
+/// sightings after its last event, so what an event of these days lacks is not known until the import ends.
+pub async fn unread_folder(store: &Store) -> Result<Option<(BodyWriter, Day)>, Error> {
+    store
+        .postgres_run(Again::Always, |pg| job::first_unended(pg, true))
+        .await
+}
+
+/// `ins` of the events whose sightings are here, where `unread` is the day of `unread_folder`.
+pub(super) fn read_before(unread: Option<Day>) -> String {
+    unread.map_or(String::new(), |day| format!(" AND ins < {day}"))
+}
+
 /// The rows of `days` whose keys `check` reads, in the table of its keys. `events_without_sighting` leaves out the
-/// insert days and the months whose bodies have no sighting by design (`sighted`). Each read of the check reads
-/// `config_log` again, so a period that collect starts while doctor reads is left out of the second read too.
+/// insert days of `unread`, and those and the months whose bodies have no sighting by design (`sighted`). Each read of the
+/// check reads `config_log` again, so a period that collect starts while doctor reads is left out of the second read too.
 fn read_rows(check: Invariant, days: Days) -> String {
     match check {
         Invariant::SightingsWithoutEvent => days.rows(),
-        Invariant::EventsWithoutSighting => format!("{} AND {}", days.rows(), sighted()),
+        Invariant::EventsWithoutSighting => {
+            let read = read_before(days.unread);
+            format!("{}{read} AND {}", days.rows(), sighted())
+        }
     }
 }
 
@@ -406,9 +426,11 @@ pub(super) async fn unclean_stop(
 
 /// The closed insert days at `today` that have no stored check yet, oldest first: from the day after the last
 /// checked one (with none, from the first insert day of the record) to the newest closed day. The day job checks
-/// them in this order, so the checked days have no gap.
+/// them in this order, so the checked days have no gap. A check of a day that has not ended is of a clock that was ahead,
+/// and it goes: the day is checked when it has ended.
 pub async fn closed_days(store: &Store, today: Day) -> Result<Vec<Day>, Error> {
     let pg = store.postgres();
+    invariant_day::forget_from(pg, today).await?;
     let from = match invariant_day::last_whole(pg, Day::MAX).await? {
         Some(d) => d + 1,
         None => {
@@ -428,12 +450,12 @@ pub async fn closed_days(store: &Store, today: Day) -> Result<Vec<Day>, Error> {
 }
 
 /// Whether the insert day `day` is closed at `today`. A day with a stored check was closed, so it stays closed for a
-/// writer that starts again after it.
+/// writer that starts again after it; one of `today` or later says nothing (`closed_days`).
 pub async fn is_closed(store: &Store, day: Day, today: Day) -> Result<bool, Error> {
     if day >= today {
         return Ok(false);
     }
-    let checked = invariant_day::last_whole(store.postgres(), Day::MAX).await?;
+    let checked = invariant_day::last_whole(store.postgres(), today - 1).await?;
     Ok(checked >= Some(day) || last_closed(store, today).await? >= day)
 }
 

@@ -2302,6 +2302,7 @@ async fn remove(
         // A stop freed the pause of collect, and the keys lack the newer versions that it wrote since; a restore brings no
         // key back. `events` holds every version until step 3.
         present::write(store, lock, run.id, &run.form).await?;
+        present::name(store, lock, run.id).await?;
     }
     for step in run.step + 1..=3 {
         if step == 1 && !run.form.has_keys() {

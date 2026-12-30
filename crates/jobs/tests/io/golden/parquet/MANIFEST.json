@@ -1414,10 +1414,10 @@
     },
     {
       "path": "views.sql",
-      "bytes": 22198,
+      "bytes": 23268,
       "rows": null,
       "created_at": null,
-      "sha256": "e41c60fffa13a12ce8a57c2ec1d7b2638ad5cf5aa5035d29f525107baca45284"
+      "sha256": "299c67a34bd7bcd79bfffc4aa36a66d6d39b6e8f28d15ea630b7b6c237fa16b3"
     }
   ]
 }

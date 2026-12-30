@@ -1,5 +1,5 @@
-//! `prune_kept`: the events that `prune --import` kept with no sighting, though their insert day and their month say that
-//! they have one (docs/spec/data.md#prune-kept). `events_without_sighting` of `doctor` leaves out these bodies and no
+//! `prune_kept`: the events that a prune left with no sighting, though their insert day and their month say that they have
+//! one (docs/spec/data.md#prune-kept). `events_without_sighting` of `doctor` leaves out these bodies and no
 //! other, `doctor` gives the number of those that still have none, and `restore` removes none of them.
 
 use super::import::IN_ORDER;

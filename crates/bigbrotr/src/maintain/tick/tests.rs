@@ -1737,6 +1737,50 @@ async fn a_prune_is_no_alert() {
     unlock(m).await;
 }
 
+// alerts::a_prune_that_stands_is_told. Property: a prune that has collect wait and has moved nothing for an hour is
+// `PruneStands`, with how long; one that moved less than an hour ago is not, however long it runs, and the end of the
+// prune ends the alert. Source of truth: the clock of PostgreSQL and the statements that the session with the lock
+// `prune` sends here; docs/spec/flow.md#alerts (`PruneStands`: 1 h).
+#[tokio::test]
+async fn a_prune_that_stands_is_told() {
+    let db = TempDb::new().await;
+    let mut m = maintain(&db, &db.postgres_url(), courier(None, None)).await;
+    let (lock, pause) = (db.postgres_beside().await, db.postgres_beside().await);
+    for (session, key) in [(&lock, "prune"), (&pause, "prune_pause")] {
+        let take = format!("SELECT pg_advisory_lock(hashtext('{key}'))");
+        session.batch_execute(&take).await.unwrap();
+    }
+    let stands = async || -> bool { firing(&db).await.contains(&"PruneStands".to_owned()) };
+    let of_postgres = async || -> i64 {
+        let sql = "SELECT (extract(epoch FROM clock_timestamp()) * 1000)::bigint";
+        db.postgres().query_one(sql, &[]).await.unwrap().get(0)
+    };
+    let last = async || {
+        let (_, sessions) = db.store().roles_alive().await.unwrap();
+        sessions.live.get("prune_pause").copied()
+    };
+    let before = last().await;
+    lock.batch_execute("SELECT 1").await.unwrap();
+    assert!(last().await > before, "{before:?}");
+    let (minute, moved) = (60_000, of_postgres().await);
+    m.tick(at(moved + 59 * minute)).await;
+    assert!(!stands().await);
+    m.tick(at(moved + 62 * minute)).await;
+    assert!(stands().await);
+    let value = stored_row(&db, "PruneStands").await.value.unwrap();
+    assert!(
+        value.starts_with("the prune has moved nothing for 1 h"),
+        "{value}"
+    );
+    drop((lock, pause));
+    while last().await.is_some() {
+        tokio::task::yield_now().await;
+    }
+    m.tick(at(moved + 63 * minute)).await;
+    assert!(!stands().await);
+    unlock(m).await;
+}
+
 // alerts::a_migrate_holds_the_alerts. Property: while a `migrate` is announced, a tick of maintain and its clean stop
 // write the `role_status` row and nothing else (`alert_state`, `status_hour`, `job`, the epoch number of a stopped import
 // and the repair checkpoint stay as they were, also on a new UTC day, at the first sight of a backup target and after a start of the host, and the record

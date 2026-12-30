@@ -669,10 +669,15 @@ async fn restore(
         None::<super::progress::Bar<std::io::Sink>>,
     )
     .await?;
-    let orphans_removed = match m.epoch.insert_day {
+    // An import that had not ended can have events of its first day with no sighting. They go too, so a folder is read from
+    // its start again.
+    let open = job::first_unended(lock.pg(), false).await?;
+    let cuts = m.epoch.insert_day.into_iter();
+    let orphans_removed = match cuts.chain(open.map(|(_, day)| day)).min() {
         Some(cut) => orphans(store, cut).await?,
         None => 0,
     };
+    job::start_over(lock.pg()).await?;
     doubt::merge_restored(store).await?;
     store.disk().sync(since).await?;
     Ok(RestoreDoc {
