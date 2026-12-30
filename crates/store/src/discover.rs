@@ -377,8 +377,7 @@ impl Store {
             let (from, to) = cut.arrived.days;
             wanted.push(format!("ins BETWEEN {from} AND {to}"));
         }
-        // How many arrived is counted here, for the events of the cut alone: a count of all of them holds each id.
-        let mut arrived = "toUInt64(0)".to_owned();
+        let mut arrived = format!("toUInt64({})", cut.events.unwrap_or(0));
         match cut.arrived.epochs {
             // `created_at` and the start of the id come before the tags and the content, which only the rows that
             // arrived give. With none, the engine reads no row of `events`: `created_at` is in its key.
@@ -387,9 +386,11 @@ impl Store {
                 wanted.push(format!(
                     "(created_at, substring(id, 1, 8)) IN (SELECT created_at, id8 FROM by_arrival WHERE {rows})"
                 ));
-                arrived = format!(
-                    "assumeNotNull((SELECT uniqExact(reinterpretAsUInt64(id8)) FROM by_arrival WHERE {rows}))"
-                );
+                if cut.events.is_none() {
+                    arrived = format!(
+                        "assumeNotNull((SELECT uniqExact(reinterpretAsUInt64(id8)) FROM by_arrival WHERE {rows}))"
+                    );
+                }
             }
             None => wanted.push(levels.to_owned()),
         }

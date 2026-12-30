@@ -444,6 +444,7 @@ impl<'a> Sorter<'a> {
                     self.left.push(Cut {
                         after: cut.to,
                         to: last.to,
+                        events: None,
                         ..cut
                     });
                 }
@@ -495,7 +496,7 @@ impl<'a> Sorter<'a> {
             && last.to.is_some()
             && last.to == cut.after
         {
-            last.to = cut.to;
+            (last.to, last.events) = (cut.to, None);
         } else {
             self.left.push(cut);
         }

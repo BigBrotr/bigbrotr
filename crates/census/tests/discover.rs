@@ -680,7 +680,10 @@ async fn a_body_with_no_url_is_not_missing() {
         };
         let of = [Events::RelayLists, Events::Contacts, Events::Monitors];
         let cuts = store.arrived_of(&of, arrived, 9).await.unwrap();
-        let every = Cut::all(Events::Contacts, arrived);
+        let every = Cut {
+            events: Some(1),
+            ..Cut::all(Events::Contacts, arrived)
+        };
         assert_eq!(cuts, [every], "{epoch}");
         let found = store.mentions(&every).await.unwrap();
         assert_eq!((found.events, found.urls), want, "{epoch}");

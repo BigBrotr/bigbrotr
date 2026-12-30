@@ -11,6 +11,9 @@ use crate::{Error, Store, ch_error};
 /// The sampled rows of one read, about. With 128 of them one read in 10^10 has 1.7 times its size (a Poisson count); a
 /// read that does not fit, whatever its size, is cut again (`Store::cut_again`).
 const SAMPLED: u64 = 128;
+/// The sample of what arrived counts the ids of a kind up to so many (start value): an hour of a list has fewer, and its
+/// read then counts none. What is more is counted by each read for its own part, so no statement holds every id.
+const COUNTED: u64 = 10_000;
 
 /// A place in the order of `events` (docs/spec/data.md#events): the key of an event that is there or is not. A row of
 /// `by_arrival` gives one too, with zeros after the bytes that it holds of the author and of the id.
@@ -64,6 +67,9 @@ pub struct Cut {
     pub after: Option<Place>,
     /// Up to this place, with it; `None`: to the last event of the source.
     pub to: Option<Place>,
+    /// With `epochs`, how many events arrived in it; `None`: its read counts them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub events: Option<u64>,
 }
 
 impl Cut {
@@ -74,6 +80,7 @@ impl Cut {
             arrived,
             after: None,
             to: None,
+            events: None,
         }
     }
 
@@ -83,6 +90,7 @@ impl Cut {
     pub fn of_every_day(mut self) -> Cut {
         if self.arrived.epochs.take().is_some() {
             self.arrived.days.0 = 0;
+            self.events = None;
             if let Some(to) = &mut self.to {
                 to.author[BY_ARRIVAL.author.1..].fill(0xff);
                 to.id[BY_ARRIVAL.id.1..].fill(0xff);
@@ -140,6 +148,8 @@ impl Cut {
 #[derive(clickhouse::Row, Deserialize)]
 struct Sampled {
     kind: u16,
+    /// Of what arrived, the ids up to one more than `COUNTED`.
+    events: u64,
     places: Vec<([u8; 32], u64, [u8; 32])>,
 }
 
@@ -159,7 +169,11 @@ impl Sampled {
 
 /// `cut` in reads of `each` places of its sample, in order. The rows after the last place go with the last read.
 fn split(cut: &Cut, places: impl Iterator<Item = Place>, each: u64) -> Vec<Cut> {
-    let (mut places, mut cuts, mut rest, mut n) = (places.peekable(), Vec::new(), *cut, 0);
+    let (mut places, mut cuts, mut n) = (places.peekable(), Vec::new(), 0);
+    let mut rest = Cut {
+        events: None,
+        ..*cut
+    };
     while let Some(place) = places.next() {
         n += 1;
         // The copies of one event that are not merged yet stand at one place.
@@ -206,8 +220,8 @@ impl Store {
                 // The engine reads the key of the sampled rows alone.
                 let sampled = self
                     .sampled(&format!(
-                        "SELECT kind, arraySort(groupArray((pubkey, created_at, id))) AS places FROM events \
-                         PREWHERE ins BETWEEN {from} AND {to} AND {} AND rand() % {share} = 0 WHERE {}{} \
+                        "SELECT kind, toUInt64(0) AS events, arraySort(groupArray((pubkey, created_at, id))) AS places \
+                         FROM events PREWHERE ins BETWEEN {from} AND {to} AND {} AND rand() % {share} = 0 WHERE {}{} \
                          GROUP BY kind ORDER BY kind",
                         of.levels(),
                         of.kinds(),
@@ -219,20 +233,30 @@ impl Store {
             }
             return Ok(parts);
         };
+        let counted = COUNTED.min(most);
         let rows: Vec<String> = cuts
             .iter()
             .map(|cut| format!("({})", cut.in_arrivals(epochs)))
             .collect();
         let sampled = self
             .sampled(&format!(
-                "SELECT kind, arraySort(groupArrayIf((toFixedString(pk4, 32), created_at, toFixedString(id8, 32)), \
-                   rand() % {share} = 0)) AS places FROM by_arrival WHERE {} GROUP BY kind ORDER BY kind",
+                "SELECT kind, length(groupUniqArray({})(reinterpretAsUInt64(id8))) AS events, \
+                   arraySort(groupArrayIf((toFixedString(pk4, 32), created_at, toFixedString(id8, 32)), \
+                     rand() % {share} = 0)) AS places \
+                 FROM by_arrival WHERE {} GROUP BY kind ORDER BY kind",
+                counted + 1,
                 rows.join(" OR ")
             ))
             .await?;
         for cut in cuts {
             let mine: Vec<&Sampled> = sampled.iter().filter(|s| cut.source.has(s.kind)).collect();
-            if !mine.is_empty() {
+            let events = mine.iter().map(|s| s.events).sum();
+            if (1..=counted).contains(&events) {
+                parts.push(Cut {
+                    events: Some(events),
+                    ..*cut
+                });
+            } else if !mine.is_empty() {
                 let places = mine.into_iter().flat_map(Sampled::places);
                 parts.append(&mut split(cut, places, each));
             }
