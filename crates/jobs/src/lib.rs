@@ -77,6 +77,11 @@ pub enum Error {
     NoRoom(NoRoom),
     /// A job of maintain ended at the history guard, and nothing of its step is in place.
     HistoryGuard,
+    /// Each of these canonical relays has more in a coverage table than a statement holds, so it keeps its row of an earlier
+    /// day while the others go on.
+    LeftOut {
+        relays: Vec<u32>,
+    },
     /// Another relay map was loaded while the rows of `table` were counted, so they can count by both.
     MapMoved {
         table: String,
@@ -144,6 +149,7 @@ impl std::fmt::Display for Error {
                 )
             }
             Error::HistoryGuard => f.write_str("the disk is past the history guard"),
+            Error::LeftOut { relays } => left_out(relays, f),
             Error::MapMoved { table } => write!(
                 f,
                 "another relay map was loaded while {table} was counted: it is counted again"
@@ -160,6 +166,26 @@ impl std::fmt::Display for Error {
     }
 }
 
+/// `there was not enough memory for relay 7 alone: it keeps its numbers of an earlier day, and the others go on`. Every reader
+/// can see it, so it has the ids and no address.
+fn left_out(relays: &[u32], f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+    const NAMED: usize = 3;
+    let named: Vec<String> = relays.iter().take(NAMED).map(u32::to_string).collect();
+    let named = named.join(", ");
+    match relays.len() {
+        1 => write!(
+            f,
+            "there was not enough memory for relay {named} alone: it keeps its numbers of an earlier day, and the others go on"
+        ),
+        n => write!(
+            f,
+            "there was not enough memory for {n} relays, each alone ({named}{}): they keep their numbers of an earlier day, and \
+             the others go on",
+            if n > NAMED { ", ..." } else { "" }
+        ),
+    }
+}
+
 impl std::error::Error for Error {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
@@ -170,6 +196,7 @@ impl std::error::Error for Error {
             | Error::NoInsertDay { .. }
             | Error::NoClosedDay
             | Error::NoRound
+            | Error::LeftOut { .. }
             | Error::NoMonth { .. }
             | Error::NoOverlap { .. }
             | Error::NoSql { .. }
