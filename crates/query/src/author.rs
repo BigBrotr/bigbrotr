@@ -459,7 +459,7 @@ impl<'a> Author<'a> {
         levels.collect()
     }
 
-    /// Adds the levels of the kinds of `unread` to `doc`, in the time that all its other parts left.
+    /// Adds the levels of the kinds of `unread` to `doc`, after all its other parts.
     async fn add_levels(&self, unread: &[OfMonth], doc: &mut AuthorDoc) -> Result<(), LookupError> {
         let kinds = &mut doc.kinds;
         let read = self.rest.extra(async |_| {
