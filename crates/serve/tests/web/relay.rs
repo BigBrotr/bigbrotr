@@ -273,7 +273,7 @@ async fn relay_page_blocks() {
     assert_eq!(
         week,
         [
-            "open | 1 | 0 | 0 | it runs now",
+            "still running | 1 | 0 | 0 | it runs now",
             "ok | 0 | 1 | 0 | the whole window; every spot check passed",
             "interrupted | 0 | 0 | 1 | a part: from its start to the last event that was read",
         ]

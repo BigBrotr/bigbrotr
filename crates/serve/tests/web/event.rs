@@ -331,7 +331,7 @@ async fn event_presence_line() {
         "{seen}"
     );
     assert!(
-        seen.contains("wss://r3.example served req 2026-11-28 16:03:11.000 found by history"),
+        seen.contains("wss://r3.example served history 2026-11-28 16:03:11.000 found by history"),
         "{seen}"
     );
     assert!(

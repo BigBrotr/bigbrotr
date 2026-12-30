@@ -179,7 +179,7 @@ async fn one_row_per_relay() {
     let own = asked(addr, "/relays/wss/r1.example?view=collection", OPS).await;
     let methods = rows(&tags(own.text()), "history");
     let methods: Vec<&str> = methods.iter().map(|row| row[0].as_str()).collect();
-    assert_eq!(methods, ["neg", "req"]);
+    assert_eq!(methods, ["comparison of ids", "history"]);
 }
 
 // Property: a page of twelve months and of 20 relays with long addresses keeps its budget, with 13 windows and 6 gaps for
