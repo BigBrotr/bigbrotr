@@ -991,7 +991,7 @@ fn untagged(list: &EventsDoc) -> Option<Html> {
     let why = without_tags(&list.untagged_kinds)?;
     let (what, line) = match list.items {
         None => (
-            "Not measured by this installation",
+            "Not measured here",
             "There is no count and no list of the events with this tag: “0 events” would say something else.",
         ),
         Some(_) => (
@@ -1447,7 +1447,7 @@ mod tests {
         };
         let why = "stored events of kind 7 can be without their tags";
         let page = page_of("kinds=1,7", none, None);
-        let lead = format!("Not measured by this installation: {why}");
+        let lead = format!("Not measured here: {why}");
         assert!(page.contains(&lead), "{page}");
         assert!(!page.contains("id=\"list\""), "{page}");
         assert!(!page.contains("only with a token"), "{page}");

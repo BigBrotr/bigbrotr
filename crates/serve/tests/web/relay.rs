@@ -248,11 +248,20 @@ async fn relay_page_blocks() {
     assert_eq!(list.len(), items.len());
     for (row, item) in list.iter().zip(items) {
         assert_eq!(cell(row, ""), item["id"].to_string());
-        assert_eq!(cell(row, "method"), item["method"].as_str().unwrap());
+        let method = match item["method"].as_str().unwrap() {
+            "neg" => "comparison of ids",
+            "req" => "history",
+            method => method,
+        };
+        assert_eq!(cell(row, "method"), method);
         assert_eq!(cell(row, "found"), item["found"].to_string());
         assert_eq!(cell(row, "missing"), item["missing"].to_string());
         assert!(cell(row, "ran").contains(&second(&item["started_ms"])));
-        assert!(row.iter().any(|(_, text)| *text == item["status"]));
+        let ended = match item["status"].as_str().unwrap() {
+            "saturated" => "the relay sent its most",
+            status => status,
+        };
+        assert!(row.iter().any(|(_, text)| text == ended), "{row:?}");
     }
     // of 7 days: the three sessions of `watched`, each with another status
     let week = table(&sessions, "week");
@@ -427,7 +436,7 @@ async fn relay_page_of_each_state() {
     for text in [&dormant, &record, &sessions] {
         assert!(
             text.contains(
-                "the relay is dormant, and this installation collects from active relays alone"
+                "The relay is dormant, and this installation collects from active relays alone."
             ),
             "{text}"
         );
@@ -480,12 +489,12 @@ async fn one_cause_of_no_events() {
     };
     let onion = format!("/relays/{}", ONION.replacen("://", "/", 1));
     let causes = [
-        "the relay is dormant, and this installation collects from active relays alone",
-        "the operator of this installation blocked the relay",
-        "its network is off: this installation does not ask it; [collect] networks turns it on",
-        "this installation collects from one relay, not this one",
-        "it is none of the 2 relays that this installation collects from",
-        "this installation runs only the census",
+        "The relay is dormant, and this installation collects from active relays alone",
+        "The operator of this installation blocked the relay",
+        "Its network is off: this installation does not ask it; [collect] networks turns it on",
+        "This installation collects from one relay, not this one",
+        "It is none of the 2 relays that this installation collects from",
+        "This installation runs only the census",
     ];
     for (collect, relay, cause) in [
         (all.clone(), "/relays/wss/r19.example", causes[0]),
@@ -659,7 +668,12 @@ async fn a_tab_fails_alone() {
             "removals",
         ),
         // the relay has the facts of its document, and the tab alone the document as it came
-        ("ALTER TABLE docs DROP COLUMN body", "docs", "Its NIP-11 documents", ""),
+        (
+            "ALTER TABLE docs DROP COLUMN body",
+            "docs",
+            "Its NIP-11 documents",
+            "",
+        ),
     ] {
         let db = watched().await;
         let addr = serve(&db).await;

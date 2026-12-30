@@ -214,7 +214,7 @@ fn the_status_page() {
         "prune",
         status_page("prune", prune, &lines),
         &[
-            "collect waits for a prune: no relay is read until it ends, and these are the last values.",
+            "paused for a prune: these are the last values.",
             "ago · waits for a prune",
             "daily statistics wait for a prune",
         ],
@@ -258,11 +258,11 @@ fn the_status_page() {
             "what ended, and the delivery: alerts",
             "3 in the last tick",
             "less than a day est",
-            "then the newest profiles and lists from before 2024-03-01, which 214 relays already give",
+            "then the profiles and lists from before 2024-03-01: 214 relays give them already",
             "at the growth of the last week",
             "more free space",
             "waits for space",
-            "· the next try runs or follows this run",
+            "· the next try runs now, or after this run",
             "not computed: the graph of 2027-07-08 needs",
             "no run in force",
             "past its threshold",
@@ -894,7 +894,12 @@ async fn the_home_page() {
     let checks = core(&db, Level::Skip, Relays::Discovered, Source::default()).await;
     let mut pages = Pages::of(private(&db, checks).await).await;
     pages.lacking = lacking;
-    pages.shows("/", &["The last 30 days"]).await;
+    pages
+        .shows(
+            "/",
+            &["The events of the last 30 days could not be read this time."],
+        )
+        .await;
     pages.end();
 }
 

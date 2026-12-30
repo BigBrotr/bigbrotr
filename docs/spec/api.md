@@ -269,7 +269,7 @@ A count of what BigBrotr saw depends on what it asked. Such a count always comes
 | relays seen holding an event at any time, held at last audit, distinct content groups | per month and kind | `relays_covered`, `relays_collected`, `weighted_share`, `low_coverage` |
 | "on no other relay" for a relay | per month, the kind-less form | `relays_covered`, `relays_collected`, `weighted_share`, `low_coverage` |
 | events per day or month, active authors, new authors | per month, the kind-less form: a month in which many relays refused history has fewer events and fewer authors | `coverage[] {month, relays_covered, relays_collected, weighted_share, low_coverage}` |
-| copies a relay removed, by cause | the ids that the audit compared on that relay in that month, one pass per window; "not audited" when there is none | `audited` |
+| copies a relay removed, by cause | the ids that the audit compared on that relay in that month, one pass per window; "not asked again yet" when there is none | `audited` |
 | an author's events on a declared relay | the author's events of the last 90 days that the relay was expected to hold: declared at their `created_at`, arrived while provenance was on, removed by no prune, proved by a session of the relay, above its retention horizon, kind not restricted | `seen`, `expected`; `share` is `null` with a `reason` when `expected` is 0 |
 | the arrival delay of copies on a relay | the copies of authors that declare the relay, with a live arrival on it | the `events` of each bucket |
 
