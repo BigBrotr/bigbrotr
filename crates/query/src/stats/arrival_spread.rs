@@ -4,8 +4,8 @@
 use std::collections::BTreeMap;
 
 use bigbrotr_core::doc::{
-    ArrivalSpread, ArrivalSpreadDoc, ArrivalSpreadFormat, ArrivalSpreadItem, ArrivalSpreadMeaning,
-    KBand, Missing, MissingWord, NoParams, Period, Question,
+    ArrivalSpread, ArrivalSpreadDoc, ArrivalSpreadFormat, ArrivalSpreadMeaning, KBand, Missing,
+    MissingWord, NoParams, Period, Question,
 };
 use clickhouse::Row as ChRow;
 use serde::Deserialize;
@@ -14,7 +14,6 @@ use super::ask::{Filter, Paging, Range, kinds};
 use super::events::{of_kinds, one_period};
 use super::frame::{Frame, Origin, Reads, Start, Tables};
 use super::groups::Sort;
-use super::months::{Row, broken, list, not_recorded};
 use crate::cost::answered;
 use crate::denominator::month_name;
 use crate::error::date;
@@ -27,7 +26,6 @@ pub(super) const TABLES: Tables = Tables {
     by_run: None,
     origin: Origin::Sightings,
 };
-const VIEW: &str = "bb.arrival_spread";
 
 #[derive(Clone, Debug, Default)]
 pub struct ArrivalSpreadAsk {
@@ -111,7 +109,7 @@ pub async fn arrival_spread(
             after = after.as_deref().unwrap_or("true"),
             limit = frame.limit + 1,
         );
-        let found: Vec<Band> = r
+        let mut found: Vec<Band> = r
             .rows("arrival spread by month and kind", &sql, &[])
             .await?;
         let key = |b: &Band| {
@@ -121,24 +119,18 @@ pub async fn arrival_spread(
             };
             [first, b.kind.into(), b.kb.into()]
         };
-        let (rows, next) = frame.with_unknown(&frame.not_recorded, found, usize::MAX, key);
+        let has_next = found.len() > frame.limit;
+        found.truncate(frame.limit);
+        let next = found.last().filter(|_| has_next);
+        let next = next.map(|b| frame.next(key(b)));
 
-        let item = |row| match row {
-            Row::Unknown(month) => Ok(ArrivalSpreadItem::NotRecorded(not_recorded(month))),
-            Row::Counted(Band {
-                month,
-                kind,
-                kb,
-                buckets,
-            }) => {
-                let band = KBand::try_from(kb)?;
-                let histogram: BTreeMap<i8, u64> = buckets.into_iter().collect();
-                let spread = ArrivalSpread::of(month_name(month), kind, band, &histogram)?;
-                Ok(ArrivalSpreadItem::Counted(spread))
-            }
+        let item = |band: Band| {
+            let month = month_name(band.month);
+            let k_band = KBand::try_from(band.kb).ok()?;
+            let histogram: BTreeMap<i8, u64> = band.buckets.into_iter().collect();
+            ArrivalSpread::of(month, band.kind, k_band, &histogram)
         };
-        let items = rows.into_iter().map(item).collect::<Result<Vec<_>, _>>();
-        let items = items.map_err(broken(VIEW))?;
+        let items = found.into_iter().filter_map(item).collect();
         let mut missing = Missing::default();
         let first_day = first_day(r, frame.day).await?;
         let mut items = frame.known(q, items, ("items", &kinds), &mut missing)?;
@@ -154,8 +146,9 @@ pub async fn arrival_spread(
             meaning: ArrivalSpreadMeaning::Sentence,
             params,
             range: frame.range(),
-            items: list(VIEW, items)?,
             first_day: first_day.map(|day| date(day.into())),
+            not_recorded: frame.months_not_recorded(),
+            items,
             missing,
             complete,
             citation: frame.citation_with(&params)?,

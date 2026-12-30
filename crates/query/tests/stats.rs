@@ -4,6 +4,8 @@
 #![allow(clippy::unwrap_used, clippy::panic)]
 
 mod common;
+#[path = "stats/rules.rs"]
+mod rules;
 #[path = "stats/absence.rs"]
 mod stats_absence;
 #[path = "stats/analytics.rs"]
@@ -872,7 +874,9 @@ async fn repeat(db: &TempDb, q: &Query, cite: &str, page: Paging<'_>) -> Result<
 
 /// The answer to `bigbrotr stats <command>`.
 async fn ask(db: &TempDb, q: &Query, command: &str, page: Paging<'_>) -> Result<Value, ReadError> {
-    repeat(db, q, &format!("bigbrotr stats {command}"), page).await
+    let answer = repeat(db, q, &format!("bigbrotr stats {command}"), page).await;
+    answer.as_ref().ok().into_iter().for_each(rules::hold);
+    answer
 }
 
 /// The whole answer to `bigbrotr stats <command>`.
