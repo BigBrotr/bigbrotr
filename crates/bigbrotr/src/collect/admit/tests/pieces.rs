@@ -622,7 +622,7 @@ async fn a_session_ends_with_a_quarter_of_the_part() {
     let (items, _chain) = testkit::rows();
     let admission = Admission {
         hub: Some(hub.clone()),
-        listed: Arc::new(move |_| {
+        listed: Arc::new(move |_, _| {
             let known = known.clone();
             Box::pin(async move { known })
         }),
@@ -671,7 +671,7 @@ async fn a_final_row_waits_for_the_last_part() {
     let (items, mut chain) = testkit::rows();
     let admission = Admission {
         hub: Some(hub.clone()),
-        listed: Arc::new(move |_| {
+        listed: Arc::new(move |_, _| {
             let known = known.clone();
             Box::pin(async move { known })
         }),
@@ -723,7 +723,7 @@ async fn a_read_after_an_audit_waits_for_every_part() {
     let (items, _chain) = testkit::rows();
     let admission = Admission {
         hub: Some(hub.clone()),
-        listed: Arc::new(move |_| {
+        listed: Arc::new(move |_, _| {
             let known = known.clone();
             Box::pin(async move { known })
         }),

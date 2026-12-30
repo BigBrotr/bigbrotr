@@ -154,7 +154,7 @@ async fn a_large_set_goes_in_parts() {
     let ids: Vec<EventId> = listed.iter().map(KnownId::id).collect();
     let admission = Admission {
         hub: Some(hub.clone()),
-        listed: Arc::new(move |_| {
+        listed: Arc::new(move |_, _| {
             let listed = listed.clone();
             Box::pin(async move { listed })
         }),
