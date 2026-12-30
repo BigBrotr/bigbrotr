@@ -294,9 +294,9 @@ impl OnRelays {
         let starts = || items().map(|item| &*item.month);
         let (last, next) = self.own.cut(doc.page.next.as_deref(), starts());
         let span = self.own.span(&doc.range, Period::Month);
-        // nothing is known of the months after the last one of a document that goes on
-        let end = next.as_ref().and_then(|_| last.or(starts().next_back()));
-        let end = end.and_then(day_of).map_or(span.1, |day| day - 1);
+        // with `compare` the list has the months that those of the request stand against too
+        let of_page = (last, next.is_some());
+        let off = not_recorded(&self.own, &doc.not_recorded, span, of_page, starts());
         let line = |kind: u16| {
             let own = || {
                 let of_kind = items().filter(move |item| item.kind == kind);
@@ -311,8 +311,7 @@ impl OnRelays {
             let mut values: Vec<(i64, Value)> = own()
                 .filter_map(|item| Some((day_of(&item.month)?, value(item))))
                 .collect();
-            // with `compare` the list has the months that those of the request stand against too
-            values.extend(not_recorded(&doc.not_recorded, (span.0, span.1.min(end))));
+            values.extend(off.iter().cloned());
             values.sort_by_key(|(day, _)| *day);
             let cells = |item: &Replication| {
                 let n = &item.numbers;

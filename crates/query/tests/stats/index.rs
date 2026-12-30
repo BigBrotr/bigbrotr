@@ -491,3 +491,56 @@ async fn available_with_no_month_recorded() {
                "no-holder-left": off, "selective-absence": off, "one-group": off})
     );
 }
+
+/// The starts of collect on these insert days, each with its provenance.
+async fn starts(db: &TempDb, of: [(u16, &str); 2]) {
+    run(db, "TRUNCATE TABLE config_log").await;
+    let row = |(day, provenance): (u16, &str)| {
+        let ms = u64::from(day) * DAY;
+        format!("{ms}, '{provenance}', '{{\"default\":\"full\"}}', 0")
+    };
+    let rows = of.map(row);
+    let rows = rows.each_ref().map(String::as_str);
+    insert(db, "config_log", "at, provenance, levels, since", &rows).await;
+}
+
+// Property: days without provenance that no month of a document lacks are no reason for its empty list: in the first week of an
+// installation that turned provenance off today, the arrival spread waits for its first day. Source of truth: its document, and
+// the first day by hand.
+#[tokio::test]
+async fn waits_with_provenance_off_since_today() {
+    let db = world().await;
+    log(&db, D).await;
+    starts(&db, [(D - 3, "all"), (D + 1, "off")]).await;
+    run(&db, "TRUNCATE TABLE arrival_spread").await;
+    let q = query(&db).await;
+    let index = index(&q).await;
+    let doc = whole(&db, &q, "arrival-spread").await;
+    assert_eq!(index["missing"], json!({"arrival-spread": "not_yet"}));
+    assert_eq!(doc["missing"], json!({"items": "not_yet"}));
+    for document in [of(&index, "arrival-spread"), &doc] {
+        assert_eq!(document["first_day"], "2026-12-14");
+    }
+}
+
+// Property: a question whose last 12 months have events of days without provenance is not available, also when an older month
+// was recorded: its document, asked with no parameter, has no list. Source of truth: the documents of the questions, and the
+// insert days written here.
+#[tokio::test]
+async fn not_available_by_an_older_month() {
+    let db = world().await;
+    log(&db, D).await;
+    starts(&db, [(FIRST - 30, "all"), (FIRST - 10, "off")]).await;
+    let old = format!("202501, 1, 2, 6, {}, 9", FIRST - 20);
+    insert(&db, "arrival_spread", "month, kind, kb, b, ins, n", &[&old]).await;
+    let old = format!("202501, 1, 1, {}, 9", FIRST - 20);
+    insert(&db, "replication", "month, kind, k, ins, delta", &[&old]).await;
+    let q = query(&db).await;
+    let index = index(&q).await;
+    let off = "not_recorded";
+    assert_eq!(
+        as_the_documents(&db, &q, &index).await,
+        json!({"replication": off, "delay": off, "overlap": off, "arrival-spread": off, "deletion-compliance": off,
+               "no-holder-left": off, "selective-absence": off, "one-group": off})
+    );
+}

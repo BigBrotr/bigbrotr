@@ -320,8 +320,8 @@ impl Alone {
             Some((first_day(&item.month)?, cells))
         };
         let span = self.own.span(&doc.range, Period::Month);
-        let to = last.and_then(first_day).map_or(span.1, |day| day - 1);
-        let off = not_recorded(&doc.not_recorded, (span.0, to));
+        let of_page = (last, doc.goes_on());
+        let off = not_recorded(&self.own, &doc.not_recorded, span, of_page, doc.months());
         let mut values: Vec<(i64, Value)> = own().filter_map(value).chain(off).collect();
         values.sort_by_key(|(day, _)| *day);
         OverTime {

@@ -1131,6 +1131,51 @@ async fn months_not_recorded_are_no_answer() {
     }
 }
 
+// Property: a chart of one month a page says nothing of the months of the other pages, also where months between them are not
+// recorded: these stand right before the month after them, and no month is "no event seen". Source of truth: every month of
+// the rows written here has events; docs/spec/web.md#states, "Provenance off, then on".
+#[tokio::test]
+async fn a_page_of_a_chart_says_nothing_of_the_other_pages() {
+    let db = filled().await;
+    for sql in [
+        "TRUNCATE TABLE config_log",
+        "INSERT INTO config_log (at, provenance, levels, since) VALUES \
+         ('2025-12-01 00:00:00', 'all', '{\"default\":\"full\"}', 0), \
+         ('2026-03-01 00:00:00', 'off', '{\"default\":\"full\"}', 0), \
+         ('2026-05-01 00:00:00', 'all', '{\"default\":\"full\"}', 0)",
+        "INSERT INTO kind_day (day, kind, ins, n, bytes, readded) \
+         SELECT toDate('2026-01-15') + number * 30, 1, toUInt16(toDate('2026-01-16') + number * 30), 50, 1, 0 FROM numbers(11)",
+        "INSERT INTO seen_day (ins, month, events) \
+         SELECT toUInt16(toDate('2026-01-16') + number * 30), toStartOfMonth(toDate('2026-01-15') + number * 30), 50 \
+         FROM numbers(11)",
+    ] {
+        ch(&db, sql).await;
+    }
+    let addr = open(&db).await;
+    for path in [
+        "/stats/no-holder-left",
+        "/stats/one-group",
+        "/stats/replication",
+    ] {
+        let mut target = format!("{path}?limit=1");
+        for n in 1..=4 {
+            let page = page(addr, &target).await;
+            let doc = document(addr, &page, 0).await;
+            let month = &items(&doc)[0]["month"];
+            let text = words(within(&page, "main"));
+            assert!(!text.contains("no event seen"), "{target}, {month}: {text}");
+            let seen = rows(&page, "nums-over-time");
+            let off = seen.iter().filter(|row| row[1] == "not recorded");
+            let off: Vec<&str> = off.map(|row| &*row[0]).collect();
+            let wanted: &[&str] = if n == 3 { &["2026-03", "2026-04"] } else { &[] };
+            assert_eq!(off, wanted, "{target}, {month}: {seen:?}");
+            let next = doc["next"].as_str().unwrap();
+            let next = links(&page).into_iter().find(|href| href.contains(next));
+            target = next.unwrap().to_owned();
+        }
+    }
+}
+
 // Property: a relay of which no event is known to be missing, and none was audited, has the words for that and no 0, in the
 // list and on its own; and in the first week of an installation the page of the arrivals says when the first numbers come,
 // not that the next count brings them. Source of truth: the rows written here, docs/spec/api.md#res-stats and

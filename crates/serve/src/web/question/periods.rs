@@ -1,13 +1,15 @@
 //! What is known of a period of a question (docs/spec/web.md#state-of-a-period): one rule for its charts, its tables and
 //! its answer, so that nothing but a counted 0 reads as "none seen".
 
+use std::collections::BTreeSet;
+
 use bigbrotr_core::doc::{LEFT_OUT, MissingWord, MonthCoverage, Period};
 use bigbrotr_core::time::Date;
 
 use super::own::{Own, month_of};
 use crate::web::chart::Value;
 use crate::web::fmt;
-use crate::web::home::{last_month, month_said};
+use crate::web::home::{last_month, month_before, month_said};
 
 /// How much of a period its number is of.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -183,14 +185,34 @@ impl Periods<'_> {
     }
 }
 
-/// The months of `list` that begin on the days `from` to `to`, as a chart draws a month that is not recorded.
-pub(super) fn not_recorded(
+/// The months of `list` that begin on the days `from` to `to`, as a chart draws a month that is not recorded. `starts`: the
+/// months of the document that have a number, the oldest first; `cut`: the one of them that the next page has whole. Nothing is
+/// known here of the months of the other pages: a document that goes on ends before `cut` or with its last month, and one after a
+/// cursor begins with its first month, or with those of `list` right before it.
+pub(super) fn not_recorded<'a>(
+    own: &Own,
     list: &[String],
     (from, to): (i64, i64),
-) -> impl Iterator<Item = (i64, Value)> {
-    let days = list.iter().filter_map(|month| fmt::first_of(month));
-    let days = days.filter(move |day| (from..=to).contains(day));
-    days.map(|day| (day, Value::None(MissingWord::NotRecorded.label())))
+    (cut, goes_on): (Option<&'a str>, bool),
+    mut starts: impl DoubleEndedIterator<Item = &'a str>,
+) -> Vec<(i64, Value)> {
+    let off: BTreeSet<i64> = list
+        .iter()
+        .filter_map(|month| fmt::first_of(month))
+        .collect();
+    let first = starts.next();
+    let last = cut.or(starts.next_back()).or(first);
+    let last = last.filter(|_| goes_on).and_then(fmt::first_of);
+    let to = last.map_or(to, |day| day - 1);
+    let first = first.filter(|_| own.address.has("cursor"));
+    let from = first.and_then(fmt::first_of).map_or(from, |first| {
+        let before = std::iter::successors(Some(first), |day| Some(month_before(*day, 1)));
+        let right_before = before.take_while(|day| *day == first || off.contains(day));
+        right_before.last().unwrap_or(first)
+    });
+    let days = off.into_iter().filter(|day| (from..=to).contains(day));
+    let word = MissingWord::NotRecorded.label();
+    days.map(|day| (day, Value::None(word))).collect()
 }
 
 /// How the month of `start` was read; `None`: not known.
