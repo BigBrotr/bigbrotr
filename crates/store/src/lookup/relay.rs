@@ -6,9 +6,9 @@ use std::collections::BTreeMap;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use bigbrotr_core::doc::{
-    Announced, Asked, Discovered, Health, HealthDay, Latency, Latest, Limited, LimitedRounds, Live,
-    Missing, MissingWord, OpenSuccess, Pace, PaceFields, Received, Refused, RefusedBy, RelayAlert,
-    RelayDoc, RelayFormat, RelayLinks, RelayState, RuleError, Sockets, Vantage,
+    Announced, Asked, Discovered, Health, HealthDay, Latency, Latest, Limited, Live, Missing,
+    MissingWord, OpenSuccess, Pace, Received, Refused, RefusedBy, RelayAlert, RelayDoc,
+    RelayFormat, RelayLinks, RelayState, Sockets, Vantage,
 };
 use bigbrotr_core::pace::{LIVE_OPEN_READ_S, OPEN_READ_S, host_part};
 use bigbrotr_core::relay_state::{LIMITED_503_MS, Words};
@@ -197,12 +197,11 @@ impl Measured {
                 words: None,
                 answer: None,
             },
-            limited: Limited::try_from(LimitedRounds {
+            limited: Limited {
                 last: "24h".to_owned(),
                 count: 0,
                 answer: None,
-            })
-            .map_err(rule)?,
+            },
             pace: None,
             latest: Latest::default(),
             tested_nips: Vec::new(),
@@ -263,7 +262,7 @@ impl Measured {
                 words,
                 answer,
             },
-            limited: Limited::try_from(judged.limited).map_err(rule)?,
+            limited: judged.limited,
             pace,
             health_days: Some(health_days(reads, &r.url, now_ms).await?),
             alerts: census_alerts(reads, key, &latest, now_ms).await?,
@@ -273,13 +272,6 @@ impl Measured {
             open_success: judged.open_success,
             facts,
         })
-    }
-}
-
-fn rule(e: RuleError) -> LookupError {
-    LookupError::Row {
-        view: "checks",
-        detail: e.to_string(),
     }
 }
 
@@ -351,16 +343,14 @@ fn pace(
         RelayState::Dormant => base,
         _ => base.max(collect.host_plan(&r.host.1, host_active).interval_s),
     };
-    Pace::try_from(PaceFields {
+    Ok(Some(Pace {
         interval_s: interval,
         base_interval_s: base,
         stretched: interval > base,
         host: r.host.1.clone(),
         host_active_relays: host_active,
         host_ceiling_per_h: host_part(collect.runs),
-    })
-    .map(Some)
-    .map_err(rule)
+    }))
 }
 
 /// The alert facts whose subject is the relay (docs/spec/api.md#res-relay, `alerts`), one of the `of` relays that

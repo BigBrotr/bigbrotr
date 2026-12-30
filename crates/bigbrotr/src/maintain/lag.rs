@@ -89,7 +89,6 @@ impl Lag {
                 .into_iter()
                 .map(|(table, since)| (table, for_ms(since)))
                 .collect(),
-            marked_ms: done.marked_since.map_or(0, for_ms),
             cut: OF_STATISTICS
                 .into_iter()
                 .filter_map(|(row, name)| Some((name, *done.starts.get(row)?)))

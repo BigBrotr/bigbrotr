@@ -14,6 +14,7 @@ text_enum! {
         Events = "events",
         Sightings = "sightings",
         Transitions = "transitions",
+        Samples = "samples",
     }
 }
 

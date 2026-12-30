@@ -34,6 +34,17 @@ pub enum Of {
     Samples,
 }
 
+/// The job that counts a table.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum By {
+    /// The day job, with the insert day in each row.
+    RowOfDay,
+    /// The day job.
+    Day,
+    /// The monthly job, which counts a month again when it has grown (docs/spec/statistics.md#monthly).
+    Month,
+}
+
 /// A statistics table whose rows of a removed month stay.
 #[derive(Clone, Copy, Debug)]
 pub struct Kept {
@@ -41,16 +52,15 @@ pub struct Kept {
     /// The month of a row, as a partition value.
     pub month: &'static str,
     pub of: Of,
-    /// The rows name their insert day.
-    pub ins: bool,
+    pub by: By,
 }
 
-const fn kept(table: &'static str, month: &'static str, of: Of, ins: bool) -> Kept {
+const fn kept(table: &'static str, month: &'static str, of: Of, by: By) -> Kept {
     Kept {
         table,
         month,
         of,
-        ins,
+        by,
     }
 }
 
@@ -74,40 +84,45 @@ const TOGETHER: [&str; 3] = ["zap_invoice", "zap_month", "zap_signer_month"];
 /// Every statistics table that keeps the rows of a removed month. The steps of `crates/jobs` say the same, and a test
 /// there compares the two.
 pub const TABLES: [Kept; 28] = [
-    kept("kind_day", OF_DAY, Of::Events, true),
-    kept("relay_day", OF_DAY, Of::Sightings, true),
-    kept("relay_kind_month", OF_MONTH, Of::Sightings, true),
-    kept("replication", OF_MONTH, Of::Sightings, true),
-    kept("id_checks", "month", Of::Samples, true),
-    kept("author_day", OF_DAY, Of::Events, false),
+    kept("kind_day", OF_DAY, Of::Events, By::RowOfDay),
+    kept("relay_day", OF_DAY, Of::Sightings, By::RowOfDay),
+    kept("relay_kind_month", OF_MONTH, Of::Sightings, By::RowOfDay),
+    kept("replication", OF_MONTH, Of::Sightings, By::RowOfDay),
+    kept("id_checks", "month", Of::Samples, By::RowOfDay),
+    kept("author_day", OF_DAY, Of::Events, By::Day),
     // The month of a list, which holds also in the months after it.
-    kept("write_relay_span", OF_LIST, Of::Events, true),
-    kept("arrival_spread", OF_MONTH, Of::Sightings, true),
+    kept("write_relay_span", OF_LIST, Of::Events, By::RowOfDay),
+    kept("arrival_spread", OF_MONTH, Of::Sightings, By::RowOfDay),
     kept(
         "relay_removal_month",
         "multiIf(w_month < 202001, 0, w_month >= 204001, 1, w_month)",
         Of::Sightings,
-        true,
+        By::RowOfDay,
     ),
-    kept("delay_first", OF_MONTH, Of::Sightings, true),
-    kept("relay_lag", OF_MONTH, Of::Sightings, true),
-    kept("relay_first", OF_DATE, Of::Sightings, true),
-    kept("restricted_served", OF_DATE, Of::Sightings, true),
-    kept("seen_day", OF_DATE, Of::Sightings, true),
-    kept("facet_month", OF_DATE, Of::Events, true),
-    kept("facet_day", OF_DAY, Of::Events, true),
-    kept("overlap", "month", Of::Sightings, false),
-    kept("seen_only_here", "month", Of::Sightings, false),
-    kept("replication_month", "month", Of::Sightings, false),
-    kept("holder_month", OF_DATE, Of::Sightings, false),
-    kept("author_volume_month", OF_DATE, Of::Events, false),
-    kept("deletion_compliance", "month", Of::Sightings, false),
-    kept("no_holder_left", "month", Of::Sightings, false),
-    kept("selective_absence", "month", Of::Sightings, false),
-    kept("selective_absence_author", "month", Of::Sightings, false),
-    kept("zap_invoice", OF_RECEIPT, Of::Events, false),
-    kept("zap_month", OF_MONTH, Of::Events, true),
-    kept("zap_signer_month", OF_MONTH, Of::Events, true),
+    kept("delay_first", OF_MONTH, Of::Sightings, By::RowOfDay),
+    kept("relay_lag", OF_MONTH, Of::Sightings, By::RowOfDay),
+    kept("relay_first", OF_DATE, Of::Sightings, By::RowOfDay),
+    kept("restricted_served", OF_DATE, Of::Sightings, By::RowOfDay),
+    kept("seen_day", OF_DATE, Of::Sightings, By::RowOfDay),
+    kept("facet_month", OF_DATE, Of::Events, By::RowOfDay),
+    kept("facet_day", OF_DAY, Of::Events, By::RowOfDay),
+    kept("overlap", "month", Of::Sightings, By::Month),
+    kept("seen_only_here", "month", Of::Sightings, By::Month),
+    kept("replication_month", "month", Of::Sightings, By::Month),
+    kept("holder_month", OF_DATE, Of::Sightings, By::Month),
+    kept("author_volume_month", OF_DATE, Of::Events, By::Month),
+    kept("deletion_compliance", "month", Of::Sightings, By::Month),
+    kept("no_holder_left", "month", Of::Sightings, By::Month),
+    kept("selective_absence", "month", Of::Sightings, By::Month),
+    kept(
+        "selective_absence_author",
+        "month",
+        Of::Sightings,
+        By::Month,
+    ),
+    kept("zap_invoice", OF_RECEIPT, Of::Events, By::Day),
+    kept("zap_month", OF_MONTH, Of::Events, By::RowOfDay),
+    kept("zap_signer_month", OF_MONTH, Of::Events, By::RowOfDay),
 ];
 
 /// Each table with its checkpoint, `None` for one that no job made or that holds no row. Those of `TOGETHER` stand as the
@@ -203,10 +218,14 @@ pub async fn beside(store: &Store, disk_free_min: DiskFreeMin) -> Result<Option<
     if let Some(lock) = JobLock::try_take(store, Key::DAY_JOB).await? {
         return Ok(Some(Alone(Some(lock))));
     }
-    // The day goes by the last tick, so that tick says whether it stands still, and no guard that is read here: the engine
-    // refusal, from which `prune` has its `disk_free_min`, can be above the one of the governor (`EngineSetting`).
-    let still = governor::told(store).await? == Bulk::Stop;
-    Ok(still.then_some(Alone(None)))
+    Ok((!days_go_on(store).await?).then_some(Alone(None)))
+}
+
+/// Whether the daily statistics may go on now, as past the history guard. They go by the last tick, so that tick says
+/// whether they stand still, and no guard that is read here: the engine refusal, from which `prune` has its
+/// `disk_free_min`, can be above the one of the governor (`EngineSetting`).
+pub async fn days_go_on(store: &Store) -> Result<bool, Error> {
+    Ok(governor::told(store).await? != Bulk::Stop)
 }
 
 /// It waits for the end of the day or of the rebuild. `keep` has the lock from its caller.
@@ -284,7 +303,10 @@ async fn one(
     let failed = || ch_error(format!("copy the removed months of {name}"));
     let at = u64::try_from(unix_ms(SystemTime::now())).unwrap_or(0);
     let at = at.max(earlier.iter().map(|c| c.at + 1).max().unwrap_or(0));
-    let ins = if table.ins { "ins" } else { "0" };
+    let ins = match table.by {
+        By::RowOfDay => "ins",
+        By::Day | By::Month => "0",
+    };
     let month = table.month;
     ch.query(&format!(
         "INSERT INTO {COPIES} (month, tbl, at, row, done, canon, rows) \
@@ -408,10 +430,15 @@ pub async fn forget(store: &Store, table: &str, months: &[u32]) -> Result<(), Er
     delete(store, &format!("tbl = '{table}' AND month IN {months:?}")).await
 }
 
-/// The tables that are not built, as each one before its first rebuild and after a restore, or whose last job failed: what
-/// a removal takes from the record now, they never count.
-pub async fn not_whole(store: &Store) -> Result<Vec<&'static str>, Error> {
-    let tables = standing(store).await?.into_iter();
-    let waiting = tables.filter(|(_, row)| row.as_ref().is_none_or(|row| row.state != State::Ok));
-    Ok(waiting.map(|(table, _)| table.table).collect())
+/// The tables that never count some of what a removal takes from the record at `now`: those that are not built, as each one
+/// before its first rebuild and after a restore, those whose last job failed, and those of the day job that lack an insert
+/// day that has ended.
+pub async fn lacking(store: &Store, now: SystemTime) -> Result<Vec<&'static str>, Error> {
+    let ended = i32::try_from(unix_ms(now).div_euclid(86_400_000) - 1).unwrap_or(i32::MAX);
+    let is_whole = |table: &Kept, row: &Derived| {
+        row.state == State::Ok && (table.by == By::Month || row.done_ins >= ended)
+    };
+    let mut tables = standing(store).await?;
+    tables.retain(|(table, row)| !row.as_ref().is_some_and(|row| is_whole(table, row)));
+    Ok(tables.into_iter().map(|(table, _)| table.table).collect())
 }

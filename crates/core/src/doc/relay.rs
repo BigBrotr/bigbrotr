@@ -4,7 +4,6 @@
 
 use std::collections::BTreeMap;
 use std::fmt;
-use std::ops::Deref;
 
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -279,9 +278,11 @@ pub struct YesNoUnknown {
     pub unknown: u64,
 }
 
-/// The removals of a relay in one month as given; `Removals::try_from` checks them.
+// docs/spec/statistics.md#relay-removal-month.
+/// The events that the relay stopped serving in a month, by cause, those that came `back`, and the ids that were
+/// audited.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
-pub struct RemovalFields {
+pub struct Removals {
     /// `YYYY-MM` of the audit.
     pub month: String,
     /// The events that the relay dropped with every older one: they were older than it keeps.
@@ -303,18 +304,11 @@ pub struct RemovalFields {
     pub unexplained_share: Option<f64>,
 }
 
-// docs/spec/statistics.md#relay-removal-month.
-/// The events that the relay stopped serving in a month, by cause, those that came `back`, and the ids that were
-/// audited.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
-#[serde(try_from = "RemovalFields", into = "RemovalFields")]
-pub struct Removals(RemovalFields);
-
 impl Removals {
     /// The removals of `month`: the copies gone by cause, the `back` transitions and the ids audited, with
     /// `unexplained_share` = `unexplained / audited`, null when `audited` is 0.
     pub fn new(month: String, gone: &GoneByCause, back: u64, audited: u64) -> Removals {
-        Removals(RemovalFields {
+        Removals {
             month,
             retention: gone.retention,
             superseded: gone.superseded,
@@ -324,38 +318,7 @@ impl Removals {
             back,
             audited,
             unexplained_share: (audited > 0).then(|| float(gone.unexplained) / float(audited)),
-        })
-    }
-}
-
-impl Deref for Removals {
-    type Target = RemovalFields;
-
-    fn deref(&self) -> &RemovalFields {
-        &self.0
-    }
-}
-
-impl From<Removals> for RemovalFields {
-    fn from(r: Removals) -> RemovalFields {
-        r.0
-    }
-}
-
-impl TryFrom<RemovalFields> for Removals {
-    type Error = RuleError;
-
-    fn try_from(r: RemovalFields) -> Result<Removals, RuleError> {
-        let holds = match r.unexplained_share {
-            None => r.audited == 0,
-            Some(share) => r.audited > 0 && share >= 0.0,
-        };
-        if !holds {
-            return Err(RuleError(
-                "removals: a share of 0 or more exactly when audited is above 0",
-            ));
         }
-        Ok(Removals(r))
     }
 }
 
@@ -548,9 +511,11 @@ pub struct RefusedAnswer {
     pub via: Option<String>,
 }
 
-/// The `limited` rounds of the relay in the window as given; `Limited::try_from` checks them.
+// docs/spec/census.md#reading.
+/// The rounds of the last 24 hours in which the relay answered that this installation asks too much, with the last such
+/// answer.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-pub struct LimitedRounds {
+pub struct Limited {
     /// The span up to now that is counted, as `24h`.
     pub last: String,
     // docs/spec/census.md#health-evidence.
@@ -558,55 +523,6 @@ pub struct LimitedRounds {
     pub count: u64,
     /// The answer of the last of them; null with `count` 0.
     pub answer: Option<LimitedAnswer>,
-}
-
-// docs/spec/census.md#reading.
-/// The rounds of the last 24 hours in which the relay answered that this installation asks too much, with the last such
-/// answer.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(try_from = "LimitedRounds", into = "LimitedRounds")]
-pub struct Limited(LimitedRounds);
-
-impl Deref for Limited {
-    type Target = LimitedRounds;
-
-    fn deref(&self) -> &LimitedRounds {
-        &self.0
-    }
-}
-
-impl From<Limited> for LimitedRounds {
-    fn from(l: Limited) -> LimitedRounds {
-        l.0
-    }
-}
-
-impl TryFrom<LimitedRounds> for Limited {
-    type Error = RuleError;
-
-    fn try_from(l: LimitedRounds) -> Result<Limited, RuleError> {
-        if (l.count == 0) != l.answer.is_none() {
-            return Err(RuleError(
-                "limited: an answer exactly when the count is above 0",
-            ));
-        }
-        if let Some(a) = &l.answer {
-            // The dial guard wins: an address it blocks is never a `limited` round (census.md#health-evidence).
-            if a.reason == CheckReason::BlockedAddress {
-                return Err(RuleError("limited: blocked-address is never limited"));
-            }
-            // census.md#check-result: `http_status` with the reason `http`, the kept headers with an HTTP answer.
-            if a.http_status.is_some() != (a.reason == CheckReason::Http) {
-                return Err(RuleError(
-                    "limited: an HTTP status comes with the reason http",
-                ));
-            }
-            if a.retry_after.is_some() && a.http_status.is_none() {
-                return Err(RuleError("limited: Retry-After comes with an HTTP answer"));
-            }
-        }
-        Ok(Limited(l))
-    }
 }
 
 // docs/spec/census.md#check-result.
@@ -620,9 +536,37 @@ pub struct LimitedAnswer {
     pub retry_after: Option<String>,
 }
 
-/// The pace of the relay as given; `Pace::try_from` checks it.
+impl LimitedAnswer {
+    /// The answer of a row of `checks`; an error for one that no `limited` round has.
+    pub fn new(
+        reason: CheckReason,
+        http_status: Option<u16>,
+        retry_after: Option<String>,
+    ) -> Result<LimitedAnswer, RuleError> {
+        // docs/spec/census.md#health-evidence: the dial guard wins
+        if reason == CheckReason::BlockedAddress {
+            return Err(RuleError("limited: blocked-address is never limited"));
+        }
+        if http_status.is_some() != (reason == CheckReason::Http) {
+            return Err(RuleError(
+                "limited: an HTTP status comes with the reason http",
+            ));
+        }
+        if retry_after.is_some() && http_status.is_none() {
+            return Err(RuleError("limited: Retry-After comes with an HTTP answer"));
+        }
+        Ok(LimitedAnswer {
+            reason,
+            http_status,
+            retry_after,
+        })
+    }
+}
+
+// docs/spec/census.md#pace.
+/// The interval of the check of this relay and the facts of its host that set it.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-pub struct PaceFields {
+pub struct Pace {
     // docs/spec/census.md#pace.
     /// The interval of the check of this relay and the facts of its host that set it.
     pub interval_s: u32,
@@ -640,46 +584,7 @@ pub struct PaceFields {
     pub host_ceiling_per_h: u32,
 }
 
-// docs/spec/census.md#pace, step 2.
-// docs/spec/census.md#pace.
-/// The interval of the check of this relay and the facts of its host that set it.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(try_from = "PaceFields", into = "PaceFields")]
-pub struct Pace(PaceFields);
-
-impl Deref for Pace {
-    type Target = PaceFields;
-
-    fn deref(&self) -> &PaceFields {
-        &self.0
-    }
-}
-
-impl From<Pace> for PaceFields {
-    fn from(p: Pace) -> PaceFields {
-        p.0
-    }
-}
-
-impl TryFrom<PaceFields> for Pace {
-    type Error = RuleError;
-
-    fn try_from(p: PaceFields) -> Result<Pace, RuleError> {
-        if p.interval_s < p.base_interval_s {
-            return Err(RuleError(
-                "pace: the host ceiling never shortens the interval",
-            ));
-        }
-        if p.stretched != (p.interval_s > p.base_interval_s) {
-            return Err(RuleError(
-                "pace: stretched exactly when the interval is longer than the base",
-            ));
-        }
-        Ok(Pace(p))
-    }
-}
-
-/// The fields of a relay document section that break the rule of its spec section; the text names the rule.
+/// A value of a document that no rule of the specification gives; the text names the rule.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct RuleError(pub &'static str);
 

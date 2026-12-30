@@ -6,7 +6,9 @@ use bigbrotr_core::doc::{EventDoc, WriteRelayCounts};
 use bigbrotr_core::nip19::{Coordinate, Input};
 use bigbrotr_core::url::canonical;
 use bigbrotr_store::Store;
+use bigbrotr_store::locator::Locator;
 use bigbrotr_store::lookup::{self, EventRelayFilter, LookupError};
+use bigbrotr_store::testkit;
 
 use super::fixture::{self, DAY, Ev, HOUR, NOW_MS, Rec, S0, Sg, Ss, hex_of, instant, n64};
 use super::{C0, id, key, r_tag};
@@ -115,7 +117,7 @@ async fn author_with_3000_versions() {
 
 // Property: an addressable event of an author with 300,000 other addresses of its kind, as a key that signs an assertion
 // for each user, costs no read of them, by its id and by its address; its versions are those of its whole `d` tag: one
-// of 201 bytes, not the one that differs in the last byte. While an insert day of `tags` is marked, and for the empty
+// of 201 bytes, not the one that differs in the last byte. While `tags` waits for its whole rebuild, and for the empty
 // `d`, which can have no tag, all of the kind is read and the answer is the same. Source of truth: the rows below, and
 // `read_rows` of ClickHouse's own `system.query_log`.
 #[tokio::test]
@@ -198,13 +200,7 @@ async fn other_addresses_cost_nothing() {
     ask(6, &Input::Event(id(&events[6].id)), 2, true).await;
     ask(7, &Input::Event(id(&events[7].id)), 2, false).await;
     ask(7, &address(30_382, &author, ""), 2, false).await;
-    db.postgres()
-        .execute(
-            "INSERT INTO marked_day (tbl, ins, since) VALUES ('tags', 20000, now())",
-            &[],
-        )
-        .await
-        .unwrap();
+    testkit::is_whole(db.postgres(), Locator::Tags, false).await;
     db.clickhouse()
         .query("TRUNCATE TABLE tags")
         .execute()
@@ -268,6 +264,62 @@ async fn a_d_that_everybody_uses_costs_nothing() {
         read.push(rows);
     }
     assert!(read.iter().all(|rows| *rows < 60_000), "{read:?}");
+}
+
+// Property: a version that an epoch has stored and not acknowledged, so that `tags` has no row of it yet, does not leave its
+// address out, alone or beside one that is there. An address that nobody wrote is absent all the while. Source of truth:
+// docs/spec/flow.md#epoch (the order of the steps), the rows written here; with the epoch acknowledged and still no row,
+// a state that collect never leaves, the address is missed, so the read did go through `tags`.
+#[tokio::test]
+async fn an_address_that_is_being_stored_is_there() {
+    const NUMBER: u64 = 1_000;
+    let db = fixture::database().await;
+    let author = hex_of(2, 1);
+    let late = hex_of(1, 1);
+    for sql in [
+        format!(
+            "INSERT INTO events (kind, pubkey, created_at, id, sig, tags, content, content_len, level, ins) \
+             SELECT 30382, unhex('{author}'), {C0} + number, SHA256(toString(number)), toFixedString('', 64), \
+                    [['d', concat('d', toString(number))]], '', 0, 'full', 20000 FROM numbers(30000)"
+        ),
+        "INSERT INTO tags SELECT 'd', tags[1][2], created_at, kind, substring(pubkey, 1, 4), substring(id, 1, 4) FROM events"
+            .to_owned(),
+        format!(
+            "INSERT INTO events (kind, pubkey, created_at, id, sig, tags, content, content_len, level, ins) \
+             VALUES (30382, unhex('{author}'), {C0}, unhex('{late}'), unhex(repeat('00', 64)), [['d', 'late']], '', 0, 'full', 20000)"
+        ),
+        format!(
+            "INSERT INTO by_arrival SELECT {NUMBER}, substring(id, 1, 8), kind, created_at, substring(pubkey, 1, 4) \
+             FROM events WHERE id = unhex('{late}')"
+        ),
+    ] {
+        db.clickhouse().query(&sql).execute().await.unwrap();
+    }
+    let store = db.store_as(&db.reader().await).await;
+    let asked = ["late", "d7", "nobody"].map(|d| Coordinate {
+        kind: Kind(30_382),
+        pubkey: key(&author),
+        d: d.to_owned(),
+    });
+    let stored = async |of: &[Coordinate]| {
+        let (versions, _) = lookup::Door::from(&store).versions(of).await.unwrap();
+        versions.iter().map(|v| v.stored).collect::<Vec<_>>()
+    };
+    let pg = async |sql: String| db.postgres().batch_execute(&sql).await.unwrap();
+    pg(format!(
+        "INSERT INTO open_epoch (epoch, writer) VALUES ({NUMBER}, 'live')"
+    ))
+    .await;
+    for state in ["open", "taken after the look"] {
+        assert_eq!(stored(&asked[..1]).await, [1], "{state}");
+        assert_eq!(stored(&asked).await, [1, 1, 0], "{state}");
+        pg("DELETE FROM open_epoch".to_owned()).await;
+    }
+    pg(format!(
+        "INSERT INTO batch (epoch, writer, w, ins, rows, chain_ms) VALUES ({NUMBER}, 'live', now(), 20000, 1, 1)"
+    ))
+    .await;
+    assert_eq!(stored(&asked).await, [0, 1, 0]);
 }
 
 // Property: with as many versions as the reads take, the second one up to the 17th and the third up to the 273rd, and of the

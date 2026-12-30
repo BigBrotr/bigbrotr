@@ -137,7 +137,7 @@ def cadence(runs, nightly, longrun, wave, prof, hosted=True, staging=False):
     longrun: the output of "tools/longrun status" or None (no queue); wave: the output of tools/next;
     staging: the soak instance exists."""
     when = lambda r: r["updatedAt"][5:16].replace("T", " ") + " UTC" if r else "never"
-    rows = [("push", "tools/gate fast, the pre-push hook", "every push"),
+    rows = [("push", "tools/hooks/pre-push: main moves by tools/promote alone", "every push"),
             ("turn", "tools/merge-train: tools/promote, the train, the full gate", "every coordinator turn")]
     if hosted:
         rows += [("push to dev", "hosted CI, every job, in batches", "last: " + when(runs[0] if runs else None)),

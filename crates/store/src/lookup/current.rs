@@ -13,7 +13,7 @@ use serde::Deserialize;
 use super::evidence::DAY_MS;
 use super::{Door, Limit, LookupError, Reads};
 use crate::ch_error;
-use crate::pg::rows::marked_day::Locator;
+use crate::locator::{Locator, Look};
 
 /// The most coordinates of one read: each takes up to 700 bytes of the text of a statement, which the engine takes up to
 /// 262,144 bytes long (`max_query_size`).
@@ -184,8 +184,8 @@ impl Reads<'_> {
     /// `Door::versions`; with `until` of the versions up to this `created_at` alone.
     ///
     /// One author can have millions of `d` tags of one kind, as a key that signs an assertion for each user: the locator
-    /// `tags` finds the times of the asked ones, where that takes fewer rows. It says nothing while it is not whole, and an
-    /// event with no `d` tag has the empty `d` and no row there: then the engine reads all events of the key and the kind.
+    /// `tags` finds the times of the asked ones, where that takes fewer rows. It can lack a row (`is_whole`), and an event
+    /// with no `d` tag has the empty `d` and no row there: then the engine reads all events of the key and the kind.
     pub(super) async fn versions(
         &self,
         of: &[Coordinate],
@@ -204,8 +204,9 @@ impl Reads<'_> {
             let before = self.door.store.look(Locator::Tags).await?;
             let is_found = before.complete().is_ok() && self.is_least_by_times(&named).await? && {
                 read += self.newest(&named, By::Times, until, &mut found).await?;
-                let after = self.door.store.look(Locator::Tags).await?;
-                before.proves_miss(&after).is_ok()
+                let is_absent = |c: &&Coordinate| !found.contains_key(&key(c));
+                let absent: Vec<_> = named.iter().copied().filter(is_absent).collect();
+                self.is_whole(&before, &absent).await?
             };
             if !is_found {
                 found.clear();
@@ -216,6 +217,18 @@ impl Reads<'_> {
         read += self.newest(&empty, By::Address, until, &mut found).await?;
         let of = of.iter().map(|c| found.get(&key(c)).cloned());
         Ok((of.map(Option::unwrap_or_default).collect(), read))
+    }
+
+    /// Whether a read through `tags` since the look `before` missed nothing. It found nothing of `absent`: the record has none
+    /// of them only where no epoch that is not acknowledged has a body of the author and the kind.
+    async fn is_whole(&self, before: &Look, absent: &[&Coordinate]) -> Result<bool, LookupError> {
+        if absent.is_empty() {
+            let later = self.door.store.look(before.locator).await?;
+            return Ok(before.proves_miss(&later).is_ok());
+        }
+        let author = |c: &Coordinate| format!("({}, {})", c.kind.0, unhex(&c.pubkey.0[..4]));
+        let of = format!("(kind, pk4) IN ({})", list(absent, author));
+        Ok(self.lacks(before, &of).await?.is_ok())
     }
 
     /// Whether `tags` has fewer rows for the `d` of `of` than their authors have events of the kind. Anybody can write

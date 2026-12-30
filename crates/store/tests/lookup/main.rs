@@ -24,11 +24,11 @@ use bigbrotr_core::nip19::{Coordinate, Input};
 use bigbrotr_core::time::{Axis, End};
 use bigbrotr_core::{EventId, Kind, PubKey};
 use bigbrotr_store::disk::DiskFreeMin;
+use bigbrotr_store::locator::Locator;
 use bigbrotr_store::lookup::{self, EventRelayFilter, LookupError, Plan};
 use bigbrotr_store::migrations::Target;
-use bigbrotr_store::ops::{Hooks, rebuild, repair};
-use bigbrotr_store::pg::rows::marked_day::Locator;
-use bigbrotr_store::testkit::TempDb;
+use bigbrotr_store::ops::{Hooks, rebuild};
+use bigbrotr_store::testkit::{self, TempDb};
 use serde_json::{Value, json};
 
 use fixture::{DAY, Ev, HOUR, INS, NOW_MS, Rec, S0, Sg, Ss, hex_of, instant};
@@ -164,8 +164,8 @@ async fn write_relays_at_created_at() {
     assert_eq!(write_relays(&store, &e3).await, None);
 }
 
-// Property: a missing id is IndexIncomplete while an id_index day is marked, and NotFound once the mark is gone; a
-// mark of another locator changes nothing. Provenance off for the insert day gives null sightings, presence and
+// Property: a missing id is IndexIncomplete while id_index waits for its whole rebuild, and NotFound after it; the
+// rebuild of another locator changes nothing. Provenance off for the insert day gives null sightings, presence and
 // write_relays with the token `not_recorded`, a page of its relays with no item and no summary, never 0, and none for
 // one relay, not even an `absent` from a session that covered the event; an insert day with an off period and a
 // sighting of this installation written on it reads all, also after a later day wrote the same sighting key again. A
@@ -181,24 +181,12 @@ async fn miss_is_index_incomplete() {
         err(lookup::event(&store, &missing, Some(S0), NOW_MS).await),
         Some(4)
     );
-    db.postgres()
-        .execute(
-            "INSERT INTO marked_day (tbl, ins, since) VALUES ('tags', $1, now())",
-            &[&i32::from(INS)],
-        )
-        .await
-        .unwrap();
+    testkit::is_whole(db.postgres(), Locator::Tags, false).await;
     assert!(matches!(
         lookup::event(&store, &missing, Some(S0), NOW_MS).await,
         Err(LookupError::NotFound)
     ));
-    db.postgres()
-        .execute(
-            "INSERT INTO marked_day (tbl, ins, since) VALUES ('id_index', $1, now())",
-            &[&i32::from(INS)],
-        )
-        .await
-        .unwrap();
+    testkit::is_whole(db.postgres(), Locator::IdIndex, false).await;
     let got = lookup::event(&store, &missing, Some(S0), NOW_MS).await;
     assert!(
         matches!(got, Err(LookupError::IndexIncomplete(_))),
@@ -209,10 +197,7 @@ async fn miss_is_index_incomplete() {
     let no_id = id(&hex_of(9, 9));
     let got = fixture::event_relays(&store, &no_id, instant(S0), NOW_MS, &seen, 10, None);
     assert!(matches!(got.await, Err(LookupError::IndexIncomplete(_))));
-    db.postgres()
-        .execute("DELETE FROM marked_day", &[])
-        .await
-        .unwrap();
+    testkit::is_whole(db.postgres(), Locator::IdIndex, true).await;
     assert!(matches!(
         lookup::event(&store, &missing, Some(S0), NOW_MS).await,
         Err(LookupError::NotFound)
@@ -817,8 +802,8 @@ async fn event_relays_items() {
 
 // Property: a rebuild of the id index that ends between the look of a lookup and its read of the id gives the event,
 // never NotFound (docs/spec/cli.md#exit-codes: with an incomplete id index a command never says "not found"): the
-// lookup looks first. Source of truth: the rows below and `ops::repair::rebuild_marked_with`, the rebuild of
-// maintain, run in the hook between the two reads.
+// lookup looks first. Source of truth: the rows below, and the end of a rebuild written in the hook between the two
+// reads.
 #[tokio::test]
 async fn rebuild_between_the_reads() {
     let db = fixture::database().await;
@@ -831,23 +816,12 @@ async fn rebuild_between_the_reads() {
         ..Rec::default()
     };
     rec.write(&db).await;
-    db.postgres()
-        .execute(
-            "INSERT INTO marked_day (tbl, ins, since) VALUES ('id_index', $1, now())",
-            &[&i32::from(e.ins)],
-        )
-        .await
-        .unwrap();
+    testkit::is_whole(db.postgres(), Locator::IdIndex, false).await;
     let reader = db.store_as(&db.reader().await).await;
     let input = Input::Event(id(&e.id));
     let repaired = async {
-        assert_eq!(
-            repair::rebuild_marked_with(db.store(), None, Hooks::default())
-                .await
-                .unwrap()
-                .len(),
-            1
-        );
+        testkit::locate(db.store(), &[Locator::IdIndex], "1").await;
+        testkit::is_whole(db.postgres(), Locator::IdIndex, true).await;
     };
     let found = lookup::event_with(
         &reader,
@@ -859,15 +833,15 @@ async fn rebuild_between_the_reads() {
     .await
     .unwrap();
     assert_eq!(found.doc.event.id, e.id);
-    // a mark that is gone before the look, with no index row: NotFound
+    // a rebuild that ended before the look, with no index row: NotFound
     let other = Input::Event(id(&hex_of(1, 2)));
     let got = lookup::event(&reader, &other, Some(S0 + DAY), NOW_MS).await;
     assert!(matches!(got, Err(LookupError::NotFound)), "{got:?}");
 }
 
-// Property: while a day of the id index is marked, an event with no sighting is found by its address as by its id when
-// the index holds its row: `prune --provenance` leaves such events for good. Without the row the address gives
-// IndexIncomplete, as its sightings can be hidden, and once no day is marked the event is found again. An address that no
+// Property: while the id index waits for its whole rebuild, an event with no sighting is found by its address as by
+// its id when the index holds its row: `prune --provenance` leaves such events for good. Without the row the address gives
+// IndexIncomplete, as its sightings can be hidden, and after the rebuild the event is found again. An address that no
 // event has is NotFound at any state of the index: its body comes from the key of `events`. Source of truth:
 // docs/spec/api.md#res-event, the rows written here.
 #[tokio::test]
@@ -892,14 +866,7 @@ async fn address_while_the_index_is_incomplete() {
         let got = lookup::event(&reader, input, None, NOW_MS).await;
         got.map(|found| (found.doc.event.id, found.doc.sightings.is_none()))
     };
-    let another_day = i32::from(INS) + 1;
-    db.postgres()
-        .execute(
-            "INSERT INTO marked_day (tbl, ins, since) VALUES ('id_index', $1, now())",
-            &[&another_day],
-        )
-        .await
-        .unwrap();
+    testkit::is_whole(db.postgres(), Locator::IdIndex, false).await;
     for input in [&of_event, &Input::Event(id(&e.id))] {
         assert_eq!(answer(input).await.unwrap(), (e.id.clone(), true));
     }
@@ -913,13 +880,10 @@ async fn address_while_the_index_is_incomplete() {
         .unwrap();
     let got = answer(&of_event).await;
     assert!(
-        matches!(&got, Err(LookupError::IndexIncomplete(gap)) if gap.days == [another_day]),
+        matches!(&got, Err(LookupError::IndexIncomplete(gap)) if gap.progress == Some(0)),
         "{got:?}"
     );
-    db.postgres()
-        .execute("DELETE FROM marked_day", &[])
-        .await
-        .unwrap();
+    testkit::is_whole(db.postgres(), Locator::IdIndex, true).await;
     assert_eq!(answer(&of_event).await.unwrap(), (e.id.clone(), true));
 }
 
@@ -953,7 +917,7 @@ async fn rebuild_begins_between_the_reads() {
         let hook = Hooks::awaiting((), beside);
         let got = lookup::event_with(&reader, &input, Some(S0 + DAY), NOW_MS, hook).await;
         assert!(
-            matches!(&got, Err(LookupError::IndexIncomplete(gap)) if gap.days.is_empty()),
+            matches!(&got, Err(LookupError::IndexIncomplete(gap)) if gap.progress.is_some()),
             "{got:?}"
         );
     }

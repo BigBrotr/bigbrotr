@@ -5,7 +5,7 @@
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use super::{Items, MonthCoverage, MonthRow, NotRecorded, OneGroupMeaning, PageItem};
+use super::{MonthCoverage, OneGroupMeaning};
 use crate::doc::page::costed;
 use crate::doc::{AnswerRange, Citation, Complete, KeptMonth, Missing, StatsPage};
 
@@ -20,9 +20,13 @@ pub struct OneGroupDoc {
     pub meaning: OneGroupMeaning,
     pub params: OneGroupParams,
     pub range: AnswerRange,
+    // docs/spec/statistics.md#rules, rule 7.
+    /// The months of the filter that are not recorded: provenance was off on an insert day that wrote an event of the
+    /// month, so no number of it is in the answer; `[]` when none.
+    pub not_recorded: Vec<String>,
     /// The oldest month first; then by property, or the group with the most events first. Null with its word in `missing`
     /// when none is known: `not_measured` with `by` when the census knew the property of no relay.
-    pub items: Option<Items<OneGroupItem>>,
+    pub items: Option<Vec<OneGroup>>,
     /// One item per month of the answer, kind-less.
     pub coverage: Vec<MonthCoverage>,
     pub missing: Missing,
@@ -93,14 +97,6 @@ impl Common {
     }
 }
 
-/// One item: the events of one month in one group each, or a month that is not recorded.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
-#[serde(untagged)]
-pub enum OneGroupItem {
-    Counted(OneGroup),
-    NotRecorded(NotRecorded<OneGroup>),
-}
-
 /// The events of one month whose every holder is in one group: of any group, or of the group `name`.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct OneGroup {
@@ -128,30 +124,4 @@ pub struct OneGroup {
     pub share: Option<f64>,
     /// The words of `events`, `notes` and `share` that are null; else empty.
     pub missing: Missing,
-}
-
-impl PageItem for OneGroupItem {
-    type Key = (Common, Option<String>);
-
-    fn key(&self) -> (&str, Option<(Common, Option<String>)>) {
-        match self {
-            OneGroupItem::Counted(g) => (&g.month, Some((g.by, g.name.clone()))),
-            OneGroupItem::NotRecorded(m) => (&m.month, None),
-        }
-    }
-}
-
-impl MonthRow for OneGroup {
-    const NAME: &'static str = "OneGroup";
-    const COLUMNS: &'static [&'static str] = &[
-        "as_of",
-        "by",
-        "name",
-        "events",
-        "notes",
-        "on_one_relay",
-        "not_known",
-        "of_events",
-        "share",
-    ];
 }

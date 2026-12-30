@@ -429,12 +429,7 @@ fn rows(doc: &CollectDoc, style: &Style) -> Vec<Row> {
         };
         rows.push((
             "derived",
-            [
-                vec![tables],
-                one(&duration(d.oldest_ms)),
-                none(),
-                vec![format!("marked days {}", n(doc.marked_days))],
-            ],
+            [vec![tables], one(&duration(d.oldest_ms)), none(), none()],
         ));
     }
     rows

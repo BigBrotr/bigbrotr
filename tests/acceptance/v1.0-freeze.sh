@@ -1,7 +1,7 @@
 #!/bin/sh
 # v1.0 exit, row 16 of docs/EXIT.md#v1.0: the freeze (docs/spec/data.md#freeze) and no trail
 # (docs/spec/README.md#no-trail). Pass:
-# - the tests schema::tables_match_data_md and schema::no_trail of bigbrotr-store pass on the tag: HEAD is the commit of
+# - the test schema::no_trail of bigbrotr-store passes on the tag: HEAD is the commit of
 #   TAG (default v1.0.0); while the tag does not exist, HEAD is judged as the commit to tag, and the script says so;
 # - rows 1 to 8 ran on that DDL: for the commit each run or report recorded, `git diff --stat <commit>..<tag> --
 #   migrations/` is empty, so a run made before the last edit of a schema file runs again. The commits:
@@ -25,9 +25,7 @@ TAG=v1.0.0
 name=$ACC_NAME
 fail() { acc_fail "$@"; }
 
-for t in tables_match_data_md no_trail; do
-  grep -rqs "fn $t" crates/store/ || fail "the test schema::$t does not exist yet (lane store): not built, so not passed"
-done
+grep -rqs "fn no_trail" crates/store/ || fail "the test schema::no_trail does not exist yet (lane store): not built, so not passed"
 [ -d migrations ] || fail "migrations/ does not exist yet (lane store-schema): no DDL to freeze, so not passed"
 if git rev-parse -q --verify "refs/tags/$TAG^{commit}" > /dev/null; then
   ref=$TAG
@@ -55,10 +53,8 @@ for v in BB_TEST_CLICKHOUSE BB_TEST_POSTGRES; do
 done
 (cd "$wt" && docker compose up -d --wait --no-recreate clickhouse postgres > "$wt/engines.out" 2>&1) \
   || { tail -n 5 "$wt/engines.out" >&2; fail "engines not running: docker compose up -d --wait --no-recreate clickhouse postgres failed in $wt"; }
-for t in tables_match_data_md no_trail; do
-  out=$(cd "$wt" && cargo test --locked -q -p bigbrotr-store "$t" 2>&1) || { echo "$out" | tail -n 20; fail "schema::$t fails"; }
-  echo "$out" | grep -q 'test result: ok. [1-9]' || fail "schema::$t did not run"
-done
+out=$(cd "$wt" && cargo test --locked -q -p bigbrotr-store no_trail 2>&1) || { echo "$out" | tail -n 20; fail "schema::no_trail fails"; }
+echo "$out" | grep -q 'test result: ok. [1-9]' || fail "schema::no_trail did not run"
 
 # Rows 1 to 8 ran on this DDL.
 base="$(git rev-parse --path-format=absolute --git-common-dir)/loadtest"

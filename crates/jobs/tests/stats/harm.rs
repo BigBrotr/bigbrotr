@@ -14,9 +14,9 @@ use bigbrotr_jobs::stats::{day, rebuild};
 use bigbrotr_store::Store;
 use bigbrotr_store::discover::{Arrived, Events};
 use bigbrotr_store::disk::DiskFreeMin;
+use bigbrotr_store::locator::Locator;
 use bigbrotr_store::ops::prune::{self, Action};
 use bigbrotr_store::ops::rebuild as locators;
-use bigbrotr_store::pg::rows::marked_day::Locator;
 
 use crate::horizons::STATEMENT;
 use crate::overlap::{MONTH, START};

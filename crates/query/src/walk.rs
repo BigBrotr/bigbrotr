@@ -33,9 +33,8 @@ use bigbrotr_core::doc::{EventBody, EventItem, Marks, ProblemField, SeenOn, Soug
 use bigbrotr_core::kinds::RESTRICTED;
 use bigbrotr_core::time::Partition;
 use bigbrotr_core::url::RelayUrl;
-use bigbrotr_store::locator::Look;
+use bigbrotr_store::locator::{Locator, Look};
 use bigbrotr_store::lookup::{AT_ONCE, Limit};
-use bigbrotr_store::pg::rows::marked_day::Locator;
 use serde::Deserialize;
 
 use self::estimate::{Cost, of_keys};
@@ -981,7 +980,7 @@ impl<'q> Reads<'q> {
         let items = items.map(|(body, beside)| body.item(beside, None));
         let items: Vec<EventItem> = items.collect::<Result<_, _>>()?;
         let plan = self.first.unwrap_or(self.plan);
-        let not_found = self.not_found(absent, &items).await?;
+        let not_found = self.not_found(Some(f), absent, &items).await?;
         Ok(Read {
             not_found,
             items,
@@ -1063,9 +1062,11 @@ impl<'q> Reads<'q> {
     }
 
     /// The `not_found` of a page: `absent` without the ids that the page has. `503 index-incomplete` when `id_index` did
-    /// not hold every stored event: an id is then missed, not absent.
+    /// not hold every stored event: an id is then missed, not absent. So is one that is being stored, but in a walk by
+    /// arrival, whose `f` is `None`: its next page has it.
     async fn not_found(
         &self,
+        f: Option<&Filter>,
         absent: Option<Absent>,
         items: &[EventItem],
     ) -> Result<Option<Vec<String>>, ReadError> {
@@ -1077,7 +1078,11 @@ impl<'q> Reads<'q> {
             .map(|id| hex::encode(id.0))
             .collect();
         if let (Some(before), false) = (&absent.before, ids.is_empty()) {
-            self.q.missed(before).await?;
+            let ids: Vec<String> = ids.iter().map(|id| id.chars().take(16).collect()).collect();
+            match f {
+                Some(f) => self.lacks(before, &ids, f).await?,
+                None => self.q.missed(before).await?,
+            }
         }
         Ok(Some([ids, absent.coordinates].concat()))
     }
@@ -1635,14 +1640,22 @@ impl<'q> Reads<'q> {
         let before = self.q.look(Locator::IdIndex).await?;
         let locs = self.locs(f).await?;
         let found: HashSet<&str> = locs.iter().map(|l| l.idp.as_str()).collect();
-        let missed = f
-            .ids
-            .iter()
-            .any(|i| !found.contains(hex::encode(&i.0[..8]).as_str()));
-        if missed {
-            self.q.missed(&before).await?;
+        let ids = f.ids.iter().map(|i| hex::encode(&i.0[..8]));
+        let missed: Vec<String> = ids.filter(|id| !found.contains(id.as_str())).collect();
+        if !missed.is_empty() {
+            self.lacks(&before, &missed, f).await?;
         }
         Ok(locs)
+    }
+
+    /// `503 index-incomplete` unless the record has no event of `ids`, the first 8 bytes of each in hex, which the reads
+    /// since the look `before` missed.
+    async fn lacks(&self, before: &Look, ids: &[String], f: &Filter) -> Result<(), ReadError> {
+        let ids: Vec<String> = ids.iter().map(|id| format!("unhex('{id}')")).collect();
+        let sql = before.unfinished(&format!("id8 IN ({})", ids.join(", ")));
+        let found = self.fetch::<bool>(&sql, f).await?.contains(&true);
+        let later = self.q.look_again(before.locator).await?;
+        Ok(before.proves_absence(&later, found)?)
     }
 
     /// Those that the part `f` of a relay's filter can give. The others are not found, as an id that no event has: no body
