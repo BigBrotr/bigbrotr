@@ -200,7 +200,7 @@ no run yet
   </tbody></table>
   {%- endif -%}
   {%- else %}
-  <p class="say">{{ crate::web::state::unknown("not known yet") }}: <code>maintain</code> has evaluated no rule.</p>
+  <p class="say">No alert was checked yet.</p>
   {%- endif %}
   <dl class="facts setup">
   {%- for (name, delivery) in self.deliveries() -%}

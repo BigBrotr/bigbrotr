@@ -111,7 +111,7 @@ pub use spot_checks::{
 pub use zaps::{Unverified, ZapClass, ZapTarget, Zaps, ZapsDoc, ZapsDocFields, ZapsFormat};
 
 /// The words of a kind that a question never counts, on every surface (docs/spec/web.md#states).
-pub const LEFT_OUT: &str = "left out of this question";
+pub const LEFT_OUT: &str = "not counted for this kind";
 
 /// The coverage of one month in the kind-less form: the denominator of the counts of that month.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]

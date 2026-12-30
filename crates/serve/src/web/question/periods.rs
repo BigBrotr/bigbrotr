@@ -149,7 +149,7 @@ impl Periods<'_> {
         let until = own.given("until").and_then(fmt::last_day);
         let last = until.map_or(cut, |until| until.min(cut));
         match (kind, self.none(kind, from)) {
-            (Some(kind), LEFT_OUT) => format!("The question never counts the kind {kind}."),
+            (Some(kind), LEFT_OUT) => format!("This question never counts kind {kind}."),
             (Some(kind), why) if why == MissingWord::NotCollected.label() => {
                 format!("Kind {kind} is not collected by this installation.")
             }

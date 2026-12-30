@@ -379,7 +379,7 @@ async fn has_the_form(db: &TempDb, addr: SocketAddr, name: &str, path: &str, tar
         assert_eq!(rows(&again, table), rows(&page, table), "{later}");
     } else {
         assert!(
-            text.contains("This table keeps only its last state."),
+            text.contains("Only the last count is kept:"),
             "{target}: {text}"
         );
         // the recipe of the question, where the documentation has one
@@ -1656,7 +1656,7 @@ async fn a_period_says_its_state() {
     let core = query_storing(&db, store, policy).await;
     let pages = web::with_api(web::pages());
     let addr = start(private(&db, core).await, http::api(), pages).await;
-    let left = "left out of this question";
+    let left = "not counted for this kind";
     let cells = |target: &'static str| async move {
         let page = page(addr, target).await;
         let rows = rows(&page, "nums-over-time");
@@ -1666,11 +1666,11 @@ async fn a_period_says_its_state() {
     for (target, why) in [
         (
             "/stats/replication?kinds=4",
-            "The question never counts the kind 4.",
+            "This question never counts kind 4.",
         ),
         (
             "/stats/author-volume?kinds=1059",
-            "The question never counts the kind 1059.",
+            "This question never counts kind 1059.",
         ),
     ] {
         let (rows, text) = cells(target).await;

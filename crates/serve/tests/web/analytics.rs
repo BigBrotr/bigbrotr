@@ -666,7 +666,7 @@ async fn relays_of_each_day() {
         assert!(!items(&document(addr, &silent, 0).await).is_empty());
         for never in [
             "None has",
-            "No relay has a value here",
+            "No relay has a known",
             "too many values",
             "The rest of it",
         ] {
@@ -1343,7 +1343,7 @@ async fn analytics_as_of_field() {
         let has_field = page.iter().any(|tag| tag.get("name") == Some("as_of"));
         assert_eq!(has_field, is_kept, "{path}");
         let words = words(&page);
-        let is_last = words.contains("This table keeps only its last state.");
+        let is_last = words.contains("Only the last count is kept:");
         assert_eq!(is_last, !is_kept, "{path}: {words}");
     }
     let of_day = async |day: &str| {

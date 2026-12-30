@@ -335,7 +335,7 @@ fn no_rule_is_no_quiet_day() {
     assert!(none.contains("Ended in the last 24 hNone."), "{none}");
     let not_known = of(None);
     assert!(
-        not_known.contains("not known yet: maintain has evaluated no rule."),
+        not_known.contains("No alert was checked yet."),
         "{not_known}"
     );
     assert!(

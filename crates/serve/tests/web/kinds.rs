@@ -122,7 +122,7 @@ async fn kinds_table() {
                     },
                     match signers {
                         Some(of) => count(&of["authors"]),
-                        None if *kind == 1059 => "left out of this question".to_owned(),
+                        None if *kind == 1059 => "not counted for this kind".to_owned(),
                         None => "no key seen".to_owned(),
                     },
                 ]
@@ -389,9 +389,9 @@ async fn kind_states() {
 
     let (text, _) = said(1059).await;
     for wanted in [
-        "Keys that signed one, November 2026 left out of this question",
-        "Relays seen holding one, November 2026 left out of this question",
-        "First live arrival, November 2026 left out of this question",
+        "Keys that signed one, November 2026 not counted for this kind",
+        "Relays seen holding one, November 2026 not counted for this kind",
+        "First live arrival, November 2026 not counted for this kind",
     ] {
         assert!(text.contains(wanted), "{wanted}: {text}");
     }

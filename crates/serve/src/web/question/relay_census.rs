@@ -175,7 +175,7 @@ impl Asks for Census {
             nothing: Some((
                 match self.ask.by {
                     CensusFact::All => "No relay is counted".to_owned(),
-                    by => format!("No relay has a value here: {}", name(by)),
+                    by => format!("No relay has a known {}", name(by)),
                 },
                 self.why_none(doc, span),
             )),
