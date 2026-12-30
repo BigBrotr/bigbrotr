@@ -32,10 +32,10 @@ LEFT JOIN (SELECT relay, argMax(to_state, at) AS state,
                   argMax(alias_of, at) AS alias_of
            FROM relay_state_log WHERE toUInt16(toDate(at, 'UTC')) <= {as_of:UInt16} GROUP BY relay) AS l
        ON l.relay = r.id
--- what the document of the latest nip11 check up to the cut states; a check that got none leaves its relay out
+-- what the document of the latest nip11 check that ran up to the cut states; a check that got none leaves its relay out
 LEFT JOIN (SELECT c.relay AS relay, d.facts AS facts
            FROM (SELECT relay, argMax(tuple(doc), at).1 AS doc FROM checks
-                 WHERE type = 'nip11' AND toUInt16(toDate(at, 'UTC')) <= {as_of:UInt16} GROUP BY relay) AS c
+                 WHERE type = 'nip11' AND status != 'skip' AND toUInt16(toDate(at, 'UTC')) <= {as_of:UInt16} GROUP BY relay) AS c
            INNER JOIN (SELECT sha256, argMax(facts, rule_version) AS facts FROM docs GROUP BY sha256) AS d
                    ON d.sha256 = c.doc) AS f ON f.relay = r.id
 WHERE toUInt16(toDate(r.discovered_at, 'UTC')) <= {as_of:UInt16}

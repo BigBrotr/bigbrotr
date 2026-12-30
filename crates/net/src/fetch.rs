@@ -31,8 +31,9 @@ use crate::refused::http_date_ms;
 
 /// The `Accept` header of a NIP-11 GET.
 pub const NIP11: &str = "application/nostr+json";
-/// The largest NIP-11 document (docs/spec/security.md#input-limits).
-pub const DOCUMENT_MAX: usize = 1 << 20;
+/// The largest NIP-11 document (start value, docs/spec/security.md#input-limits): of the 1,701 that staging has met the
+/// largest has 179,120 bytes (30 December 2026).
+pub const DOCUMENT_MAX: usize = 256 << 10;
 /// One fetch: the lookups, connections, TLS handshakes and requests of every redirect together; the waits for room
 /// in the budget and the time between two steps are not part of it (docs/spec/census.md#checks, row `nip11`).
 pub const TIMEOUT: Duration = Duration::from_secs(10);

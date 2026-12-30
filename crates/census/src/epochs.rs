@@ -38,6 +38,7 @@ use std::future::Future;
 
 use bigbrotr_core::RelayId;
 use bigbrotr_core::doc::{CheckStatus, Health};
+use bigbrotr_core::relay_state::CheckReason;
 use bigbrotr_store::Store;
 use bigbrotr_store::census::CensusLock;
 use bigbrotr_store::writer::{
@@ -131,9 +132,15 @@ impl OpenRound<'_> {
             let relay = RelayId(row.relay);
             // A `skip` is a check that did not run (docs/spec/census.md#check-result).
             let ran = row.kind == CheckKind::Open && row.status != CheckStatus::Skip;
+            // `relay_latest` names the document and the certificate of its row, so one that this installation held back
+            // leaves the row before it there.
+            let is_held = matches!(row.kind, CheckKind::Nip11 | CheckKind::Ssl)
+                && (row.status, row.reason) == (CheckStatus::Skip, Some(CheckReason::Monitor));
             match self.epoch.push_check(&self.round, row) {
                 Ok(check) => {
-                    self.checks.push((relay, check));
+                    if !is_held {
+                        self.checks.push((relay, check));
+                    }
                     if ran {
                         self.subjects.insert(relay);
                     }
@@ -194,7 +201,7 @@ impl OpenRound<'_> {
         lock.take_tests(&mut self.epoch).await.map_err(Error::Store)
     }
 
-    /// Sends the round to the chain: the `relay_latest` row of each check, with the health that `health` gives its
+    /// Sends the round to the chain: the `relay_latest` row of each check (`checks`), with the health that `health` gives its
     /// relay, and the `rounds` row `row`. The chain stores the checks and the copies before both
     /// (docs/spec/census.md#storage).
     pub async fn send(

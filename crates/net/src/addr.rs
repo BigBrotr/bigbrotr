@@ -19,9 +19,10 @@
 //! (`Table::new_connections`). With neither, the table is the budget of its process alone.
 
 use std::cmp::Reverse;
-use std::collections::{BTreeMap, BinaryHeap, HashMap, HashSet, VecDeque};
+use std::collections::{BTreeMap, BinaryHeap, HashMap, VecDeque};
 use std::fmt;
 use std::future::Future;
+use std::hash::{BuildHasher, RandomState};
 use std::net::{IpAddr, SocketAddr};
 use std::pin::{Pin, pin};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -234,9 +235,14 @@ impl Drop for SocketSlot {
             }
         }
         if let Some(key) = self.counted {
-            if let Some(held) = self.table.state().sockets.get_mut(&key) {
+            let mut state = self.table.state();
+            if let Some(held) = state.sockets.get_mut(&key) {
                 *held = held.saturating_sub(1);
+                if *held == 0 {
+                    state.sockets.remove(&key);
+                }
             }
+            drop(state);
             self.table.room.notify_waiters();
         }
     }
@@ -344,6 +350,30 @@ impl Drop for Idle {
     }
 }
 
+/// What `Table::counting` gives: until it drops, the table forgets nothing of the relay.
+pub struct Counting {
+    table: Arc<Inner>,
+    relay: RelayUrl,
+    before: i64,
+}
+
+impl Counting {
+    /// Whether a connection reached the relay since.
+    pub fn reached(&self) -> bool {
+        let state = self.table.state();
+        let of_relay = state.relays.get(self.relay.as_str());
+        of_relay.is_some_and(|b| b.unwritten != self.before)
+    }
+}
+
+impl Drop for Counting {
+    fn drop(&mut self) {
+        if let Some(of_relay) = self.table.state().relays.get_mut(self.relay.as_str()) {
+            of_relay.counting = of_relay.counting.saturating_sub(1);
+        }
+    }
+}
+
 /// Room for one request to a host under its ceiling: the actor sends a request only with one. The request is
 /// counted when the slot is given.
 #[must_use = "a request goes out only with its slot"]
@@ -405,6 +435,12 @@ impl Window {
     fn take(&mut self, now: Duration) {
         self.stamps.push_back(now);
     }
+
+    /// No stamp is in the span that ends at `now`.
+    fn is_empty(&self, now: Duration, span: Duration) -> bool {
+        let last = self.stamps.back();
+        last.is_none_or(|s| s.saturating_add(span) <= now)
+    }
 }
 
 /// The budget of new connections of one relay or one host (`Conns`), as this process knows it: what the role last read
@@ -416,6 +452,8 @@ struct Bucket {
     /// The connections of this process that are in `full_ms` and that the role has not written yet, less those given
     /// back since that it has not written either.
     unwritten: i64,
+    /// The `Counting`s of the relay.
+    counting: usize,
 }
 
 impl Bucket {
@@ -428,6 +466,12 @@ impl Bucket {
             self.full_ms = conns.taken(self.full_ms, unix_ms);
             self.unwritten = self.unwritten.saturating_add(1);
         }
+    }
+
+    /// All connections are back, and nobody asks what they were. `is_reported`: a role writes them.
+    fn is_idle(&self, unix_ms: i64, is_reported: bool) -> bool {
+        let is_written = !is_reported || self.unwritten == 0;
+        self.full_ms <= unix_ms && self.counting == 0 && is_written
     }
 
     /// The role read that all are back at `full_ms`: what it has not written yet comes on top. Whether that is sooner
@@ -527,6 +571,18 @@ impl Host {
         last.wait_s
     }
 
+    /// Nothing of the host decides a later connection or request, so an entry made anew says the same.
+    fn is_idle(&self, now: Duration, unix_ms: i64, is_reported: bool) -> bool {
+        self.connections.is_idle(unix_ms, is_reported)
+            && self.requests.is_empty(now, MINUTE)
+            && self.paused_for(unix_ms).is_none()
+            && self.run_wait_s(unix_ms) == 0
+            && !self.counted
+            && self.pace.is_none()
+            && self.complete == 0
+            && self.live_waiting == 0
+    }
+
     /// The rest of the refusal pause at `unix_ms`, if any.
     fn paused_for(&self, unix_ms: i64) -> Option<Duration> {
         let left = self.pause?.until_ms.checked_sub(unix_ms)?;
@@ -569,10 +625,28 @@ struct State {
     done: Opens,
     /// The last probe of the path that the table was told, with its time.
     probed: (i64, Path),
-    /// The relays that their last direct dial reached over IPv6: a break of IPv4 alone is none for them.
-    over_v6: HashSet<String>,
+    /// The relays that their last direct dial reached over IPv6, by the hash of their URL, each with the time of that
+    /// dial: a break of IPv4 alone is none for them.
+    over_v6: HashMap<u64, Duration>,
+    /// The key of those hashes: no relay can choose a URL that has the hash of another one.
+    key: RandomState,
     /// A direct dial reached a relay over IPv4 since the start.
     had_v4: bool,
+    /// The last time of `forget`.
+    forgotten: Duration,
+}
+
+/// The hosts whose run of refusals the table remembers at most (start value), under 8 MB with the longest names. A run ends
+/// only with a success, and a host that nobody asks again has none.
+const RUNS: usize = 10_000;
+/// The relays reached over IPv6 that the table remembers at most (start value), 24 bytes each.
+const OVER_V6: usize = 50_000;
+
+/// The last of the `values` that go when `most` of them stay, the largest; `None`: all stay.
+fn last_over<T: Ord + Copy>(values: impl Iterator<Item = T>, most: usize) -> Option<T> {
+    let mut values: Vec<T> = values.collect();
+    let last = values.len().checked_sub(most)?.checked_sub(1)?;
+    Some(*values.select_nth_unstable(last).1)
 }
 
 /// The new connections that can go now to a host whose budget is back at `full_ms`, beside `kept`, or the wait. A host of the
@@ -586,7 +660,44 @@ fn host_room(own: bool, full_ms: i64, unix_ms: i64, kept: usize) -> Result<usize
 
 impl State {
     fn has_way(&self, relay: &RelayUrl) -> bool {
-        self.probed.1 == Path::BrokenV4 && self.over_v6.contains(relay.as_str())
+        let mark = self.key.hash_one(relay.as_str());
+        self.probed.1 == Path::BrokenV4 && self.over_v6.contains_key(&mark)
+    }
+
+    /// Once a minute, with a dial: the entries that say nothing any more leave, so a stranger with a name for each of any
+    /// number of hosts fills no map (docs/spec/security.md#held). What the pace of the opens does not bound has a bound of
+    /// its own: of the runs of refusals and of the relays reached over IPv6 the oldest leave. The census reads the pause of
+    /// a host in PostgreSQL too, and a relay with no way waits for the end of the break as any other.
+    fn forget(&mut self, now: Duration, unix_ms: i64, metrics: &NetMetrics) {
+        if now < self.forgotten.saturating_add(MINUTE) {
+            return;
+        }
+        self.forgotten = now;
+        let is_reported = self.counted.is_some();
+        self.opens.retain(|_, opens| !opens.is_empty(now, SECOND));
+        self.relays
+            .retain(|_, conns| !conns.is_idle(unix_ms, is_reported));
+        if let Some(last) = last_over(self.over_v6.values().copied(), OVER_V6) {
+            self.over_v6.retain(|_, at| *at > last);
+        }
+        let ends = |h: &Host| h.pause.map(|p| p.until_ms);
+        if let Some(last) = last_over(self.hosts.values().filter_map(ends), RUNS) {
+            for host in self.hosts.values_mut() {
+                if ends(host).is_some_and(|end| end <= last) {
+                    host.pause = None;
+                    if std::mem::take(&mut host.counted) {
+                        metrics.hosts_paused.dec();
+                    }
+                }
+            }
+            let hosts = &self.hosts;
+            self.ends.retain(|Reverse((end, name))| {
+                let host = hosts.get(name).filter(|h| h.counted);
+                host.and_then(ends) == Some(*end)
+            });
+        }
+        self.hosts
+            .retain(|_, host| !host.is_idle(now, unix_ms, is_reported));
     }
 
     /// The host has IPv6 and no IPv4: a relay with IPv4 alone has no route, whatever the path does.
@@ -928,9 +1039,10 @@ impl Table {
                 _ => self.inner.path.works(),
             }
         }
+        let mark = state.key.hash_one(relay.as_str());
         match outcomes.v6 {
-            Some(Tcp::Ok) => _ = state.over_v6.insert(relay.as_str().to_owned()),
-            _ => _ = state.over_v6.remove(relay.as_str()),
+            Some(Tcp::Ok) => _ = state.over_v6.insert(mark, self.inner.clock.now()),
+            _ => _ = state.over_v6.remove(&mark),
         }
         state.had_v4 |= outcomes.v4.is_some_and(passed);
         let v6_alone = state.v6_alone();
@@ -1057,9 +1169,10 @@ impl Table {
         if waits || RELAY_CONNS.room(full_ms, unix_ms, of_relay).is_err() {
             return Reach::Wait;
         }
-        let host = state.hosts.entry(relay.host().to_owned()).or_default();
-        let kept = host.live_waiting.max(part);
-        host_room(own, host.connections.full_ms, unix_ms, kept).map_or(Reach::Wait, Reach::Dial)
+        let host = state.hosts.get(relay.host());
+        let kept = host.map_or(0, |h| h.live_waiting).max(part);
+        let full_ms = host.map_or(0, |h| h.connections.full_ms);
+        host_room(own, full_ms, unix_ms, kept).map_or(Reach::Wait, Reach::Dial)
     }
 
     /// The history sockets that hold a place of the pool now: open, or in their dial.
@@ -1096,10 +1209,16 @@ impl Table {
         }
     }
 
-    /// The connections of this process that reached `relay`, less those that the role called `written`.
-    pub fn reached(&self, relay: &RelayUrl) -> i64 {
-        let state = self.inner.state();
-        state.relays.get(relay.as_str()).map_or(0, |b| b.unwritten)
+    /// Counts the connections of this process that reach `relay` from here on.
+    pub fn counting(&self, relay: &RelayUrl) -> Counting {
+        let mut state = self.inner.state();
+        let of_relay = state.relays.entry(relay.as_str().to_owned()).or_default();
+        of_relay.counting += 1;
+        Counting {
+            table: Arc::clone(&self.inner),
+            relay: relay.clone(),
+            before: of_relay.unwritten,
+        }
     }
 
     /// From now on each new connection that the table lets through (`admit`) goes to the returned receiver once, and
@@ -1349,6 +1468,7 @@ impl Table {
         };
         let no_place = addrs.is_some_and(|addrs| !addrs.iter().any(|a| room(a.ip())));
         state.sweep(unix_ms, &self.inner.metrics);
+        state.forget(now, unix_ms, &self.inner.metrics);
         let host = state.hosts.entry(relay.host().to_owned()).or_default();
         if kind == Kind::Live && no_place {
             waiter.keep(host, false, &self.inner.room);
@@ -1692,7 +1812,9 @@ impl Table {
     pub fn paused(&self, relay: &RelayUrl) -> Option<Pause> {
         let unix_ms = self.inner.clock.unix_ms();
         let mut state = self.inner.state();
-        let host = state.host(relay, unix_ms, &self.inner.metrics);
+        state.sweep(unix_ms, &self.inner.metrics);
+        // Most are asked of a host that has none: no entry for them.
+        let host = state.hosts.get(relay.host())?;
         host.paused_for(unix_ms).and(host.pause)
     }
 
@@ -2146,5 +2268,182 @@ mod tests {
         clock.advance(Duration::from_secs(240));
         table.pause(&r, doubled);
         assert_eq!((ends(), metrics.hosts_paused.get()), (0, 0));
+    }
+
+    /// The entries of each map that a name of a stranger can fill.
+    fn entries(table: &Table) -> [usize; 6] {
+        let s = table.inner.state();
+        [
+            s.hosts.len(),
+            s.relays.len(),
+            s.opens.len(),
+            s.sockets.len(),
+            s.over_v6.len(),
+            s.ends.len(),
+        ]
+    }
+
+    /// The relay `n` of a stranger with a name in the DNS for every host, and its address.
+    fn made_up(n: u32) -> (RelayUrl, [SocketAddr; 1]) {
+        let url = bigbrotr_core::url::canonical(&format!("wss://r{n}.example.com/{n}"));
+        let ip = std::net::Ipv6Addr::from((0x2600_u128 << 112) | u128::from(n));
+        (url.unwrap(), [SocketAddr::from((ip, 443))])
+    }
+
+    /// Property: hosts that were dialled and that nothing is left to remember of leave no entry in any map, however many
+    /// names one stranger makes. Source of truth: docs/spec/security.md#held; the names made here, counted by hand.
+    #[test]
+    fn names_of_a_stranger_leave_nothing() {
+        const NAMES: u32 = 2_000;
+        let clock = Arc::new(Hand::default());
+        let table = Table::new(clock.clone(), &NetMetrics::default());
+        table.part(Part::CENSUS);
+        for n in 0..NAMES {
+            let (url, addrs) = made_up(n);
+            assert!(table.paused(&url).is_none());
+            let slots = table.try_admit(&url, &addrs, Kind::Other).unwrap();
+            table.try_open(addrs[0].ip()).unwrap();
+            _ = table.try_request(&url).unwrap();
+            table.on_success(&url);
+            drop(slots);
+        }
+        clock.advance(Duration::from_hours(2));
+        let (url, addrs) = made_up(NAMES);
+        drop(table.try_admit(&url, &addrs, Kind::Other).unwrap());
+        assert_eq!(entries(&table), [1, 1, 0, 0, 0, 0]);
+    }
+
+    /// One more dial, `wait` later: what nobody needs leaves.
+    fn later(table: &Table, clock: &Hand, wait: Duration) {
+        clock.advance(wait);
+        let (url, addrs) = made_up(1_000_000);
+        drop(table.try_admit(&url, &addrs, Kind::Other).unwrap());
+    }
+
+    /// Property: what decides a later connection or request stays when the others leave: an open socket, the connections of a
+    /// budget that are not back, one that the role has not written yet, the requests of the last minute, a run of refusals, the
+    /// way over IPv6, the pace that collect found, and the count of a dial under way. Once they are over they leave too, all but the run, the way and
+    /// the pace. Source of truth: docs/spec/collect.md#limits and #backoff, each case by hand.
+    #[test]
+    fn what_decides_stays() {
+        let clock = Arc::new(Hand::default());
+        let table = Table::new(clock.clone(), &NetMetrics::default());
+        table.part(Part::CENSUS);
+        let dial = |n| {
+            let (url, addrs) = made_up(n);
+            table.try_admit(&url, &addrs, Kind::Other)
+        };
+        let name = |n| made_up(n).0;
+        let mut socket = dial(1).unwrap();
+        socket[0].1.opened(&name(1));
+        for _ in 0..RELAY_CONNS.size {
+            drop(dial(2).unwrap());
+        }
+        assert_eq!(
+            table.refused(&name(3), Refusal::Http(429), None, 0).wait_s,
+            60
+        );
+        let way = Outcomes {
+            v4: None,
+            v6: Some(Tcp::Ok),
+        };
+        table.raced(&name(4), way);
+        table.path(Some((1, Path::BrokenV4)));
+        clock.advance(Duration::from_secs(31));
+        for _ in 0..2 {
+            _ = table.try_request(&name(5)).unwrap();
+        }
+
+        later(&table, &clock, Duration::from_secs(30));
+        assert_eq!(table.host_sockets(&name(1)), 1);
+        assert_eq!(entries(&table)[3], 1);
+        assert!(dial(2).is_err(), "a minute gives no connection back");
+        assert_eq!(
+            table.refused(&name(3), Refusal::Http(429), None, 0).wait_s,
+            120
+        );
+        assert!(table.has_way(&name(4)));
+        assert!(table.try_request(&name(5)).is_err());
+
+        // It has a count of 1 from before, which leaves while its next dial waits for its turn.
+        drop(dial(6).unwrap());
+        clock.advance(Duration::from_hours(1));
+        let counting = table.counting(&name(6));
+        later(&table, &clock, Duration::from_mins(2));
+        assert!(!counting.reached());
+        drop(dial(6).unwrap());
+        assert!(counting.reached());
+        drop((counting, socket));
+        later(&table, &clock, Duration::from_hours(25));
+        // The last dial, and the run of refusals of a host that never answered.
+        assert_eq!(entries(&table), [2, 1, 0, 0, 1, 0]);
+
+        table.part(Part::default());
+        let found = table.pace_of(&name(7)) / 2;
+        table.refused(&name(7), Refusal::Http(429), None, 0);
+        // The run is over, so the pace alone holds the host.
+        table.end_refusals(&name(7));
+        later(&table, &clock, Duration::from_hours(25));
+        assert_eq!(table.pace_of(&name(7)), found);
+
+        // The role has not written a connection yet, and what it reads does not have it.
+        let mut reported = table.new_connections();
+        drop(dial(8).unwrap());
+        assert_eq!(reported.try_recv().unwrap().relay, name(8));
+        later(&table, &clock, Duration::from_hours(25));
+        table.told(&name(8), 0, 0);
+        let left = (0..RELAY_CONNS.size).filter(|_| dial(8).is_ok()).count();
+        assert_eq!(left, RELAY_CONNS.size - 1);
+    }
+
+    /// Property: the table remembers the refusals of `RUNS` hosts and the way of `OVER_V6` relays, the last ones, whether a
+    /// pause runs or not; the gauge and the ends of the pauses follow. Source of truth: docs/spec/security.md#held; the
+    /// hosts, counted by hand.
+    #[test]
+    fn the_last_refusals_stay() {
+        let clock = Arc::new(Hand::default());
+        let metrics = NetMetrics::default();
+        let table = Table::new(clock.clone(), &metrics);
+        table.part(Part::CENSUS);
+        let runs = u32::try_from(RUNS).unwrap();
+        let refuse = |n, own| {
+            clock.advance(Duration::from_millis(1));
+            table
+                .refused(&made_up(n).0, Refusal::Http(429), own, 0)
+                .wait_s
+        };
+        for n in 0..runs {
+            assert_eq!(refuse(n, None), 60);
+        }
+        later(&table, &clock, Duration::from_mins(2));
+        assert_eq!(entries(&table)[0], RUNS + 1);
+        assert_eq!(refuse(0, None), 120, "as many as the bound: none left");
+        assert_eq!(refuse(runs, None), 60);
+        later(&table, &clock, Duration::from_mins(3));
+        assert_eq!(entries(&table)[0], RUNS + 1);
+        assert_eq!((refuse(1, None), refuse(2, None)), (60, 120));
+
+        let hour = Some(3_600);
+        for n in 0..=runs {
+            refuse(n, hour);
+        }
+        later(&table, &clock, Duration::from_mins(2));
+        let paused = |n| table.paused(&made_up(n).0).is_some();
+        assert_eq!((paused(0), paused(1), paused(runs)), (false, true, true));
+        assert_eq!(metrics.hosts_paused.get(), i64::from(runs));
+        assert_eq!(entries(&table)[5], RUNS);
+
+        let reached = Outcomes {
+            v4: None,
+            v6: Some(Tcp::Ok),
+        };
+        for n in 0..=u32::try_from(OVER_V6).unwrap() {
+            clock.advance(Duration::from_millis(1));
+            table.raced(&made_up(n).0, reached);
+        }
+        table.path(Some((1, Path::BrokenV4)));
+        later(&table, &clock, Duration::from_mins(2));
+        assert_eq!(entries(&table)[4], OVER_V6);
+        assert!(!table.has_way(&made_up(0).0) && table.has_way(&made_up(1).0));
     }
 }
