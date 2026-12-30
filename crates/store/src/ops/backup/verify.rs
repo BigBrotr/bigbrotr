@@ -347,6 +347,7 @@ async fn act(
     };
     let own = Own::read(store.postgres()).await?;
     refused(store, job::BACKUP_VERIFY, own.only(target).await).await?;
+    let target = &target.patient(VERIFY_TRIES);
     // Before the lock and the scratch schema: the proof builds its tables from the files of this binary. The build of the
     // backup is no way on, as it is for a restore: it refuses the record of this one.
     let same = m.same_schema_files().map_err(|e| match e {
@@ -383,9 +384,9 @@ async fn act(
         cycle_total: 0,
     };
     let mut waits = None;
-    // What is known of every backup at the target, with the proofs of this run, for the file beside the backup.
-    let mut known = Proofs::read(target, &found.folders(), unix_ms(SystemTime::now())).await?;
     let work = async {
+        // What is known of every backup at the target, with the proofs of this run, for the file beside the backup.
+        let mut known = Proofs::read(target, &found.folders(), unix_ms(SystemTime::now())).await?;
         // Under the lock (`Target::write_collection`). A failed write proves nothing about a chain: no proof row, no
         // mark.
         target.write_collection(store.clickhouse()).await?;
@@ -884,7 +885,6 @@ impl Scratch {
             kind: "verify",
             target,
             m,
-            tries: VERIFY_TRIES,
             left: LEFT,
             fix: FIX,
         };

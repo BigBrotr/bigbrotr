@@ -58,11 +58,6 @@ pub const BACKUP_TRIES: u32 = 120;
 /// loses no proof, and the next one goes on. A `restore` starts again at zero, so it asks as often as a `BACKUP`.
 pub(super) const VERIFY_TRIES: u32 = 12;
 
-/// The setting of a `BACKUP` or a `RESTORE` that asks its target `tries` times.
-pub(in crate::ops) fn s3_tries(tries: u32) -> String {
-    format!("backup_restore_s3_retry_attempts = {tries}")
-}
-
 /// Whether `e`, of a `BACKUP` or a `RESTORE`, is what the target answered, or that it did not (499, `S3_ERROR`). Any other
 /// error is of ClickHouse.
 pub(in crate::ops) fn of_target(e: &clickhouse::error::Error) -> bool {
@@ -214,7 +209,7 @@ pub struct S3 {
     /// The named collection that the write fills and every `BACKUP` and `RESTORE` names: `COLLECTION`, or the
     /// collection of a test step that needs another content (`Target::in_collection`).
     collection: String,
-    /// How often one request is sent before a target that does not answer is an error.
+    /// How often a request is sent before a target that does not answer is an error (`Target::patient`).
     tries: u32,
     client: Client<HttpsConnector<HttpConnector>, Full<Bytes>>,
 }
@@ -313,13 +308,23 @@ impl Target {
         }
     }
 
-    /// This target, whose bucket is asked `tries` times when it does not answer, as a `RESTORE` with `s3_tries` asks it.
-    pub(super) fn patient(&self, tries: u32) -> Target {
+    /// This target, whose bucket is asked `tries` times when it does not answer, by this process and by ClickHouse. A
+    /// command takes it once the target has answered: until then a wrong address is refused at the first request.
+    pub(in crate::ops) fn patient(&self, tries: u32) -> Target {
         let mut target = self.clone();
         if let Target::S3(s3) = &mut target {
             s3.tries = tries;
         }
         target
+    }
+
+    /// The setting of a `BACKUP` or a `RESTORE` that asks this target as often as this process does.
+    pub(super) fn tries(&self) -> String {
+        let tries = match self {
+            Target::File { .. } => 1,
+            Target::S3(s3) => s3.tries,
+        };
+        format!("backup_restore_s3_retry_attempts = {tries}")
     }
 
     /// How many files a check of the target reads at once.
@@ -716,8 +721,9 @@ impl S3 {
         }
     }
 
-    /// One signed request, sent again (`tries`) while the target does not answer or says that it is busy. The URL holds
-    /// the signature, so no error text carries it.
+    /// One signed request, sent again while the target does not answer or says that it is busy: `tries` times, and no
+    /// more once `PAUSE_MAX` for each of them has passed, for a target that drops the packets makes one try last minutes
+    /// (`REQUEST_TIMEOUT`), and the caller holds the job lock. The URL holds the signature, so no error text carries it.
     async fn send(
         &self,
         method: Method,
@@ -725,6 +731,7 @@ impl S3 {
         body: Bytes,
         at: &str,
     ) -> Result<(StatusCode, Bytes), Error> {
+        let began = tokio::time::Instant::now();
         let mut tried = 0;
         loop {
             let request = Request::builder()
@@ -748,10 +755,12 @@ impl S3 {
                 Ok::<_, String>((status, body))
             };
             tried += 1;
-            match tokio::time::timeout(REQUEST_TIMEOUT, exchange).await {
-                Ok(Ok((status, _))) if busy(status) && tried < self.tries => {}
+            let answer = tokio::time::timeout(REQUEST_TIMEOUT, exchange).await;
+            let again = tried < self.tries && began.elapsed() < PAUSE_MAX * self.tries;
+            match answer {
+                Ok(Ok((status, _))) if busy(status) && again => {}
                 Ok(Ok(answer)) => return Ok(answer),
-                Ok(Err(_)) if tried < self.tries => {}
+                _ if again => {}
                 Ok(Err(e)) => return Err(failed(format!("{}: {at}: {e}", self.shown))),
                 Err(_) => {
                     return Err(failed(format!(
@@ -1097,6 +1106,36 @@ mod tests {
         let away = target.patient(2).read_into("x", Vec::new()).await;
         let away = away.err().unwrap().to_string();
         assert!(away.contains("s3://bucket/p: read x: "), "{away}");
+    }
+
+    // Property (docs/spec/deploy.md#backup, "A target that does not answer"): a request that gets no answer is sent again,
+    // and a target that takes each one and never answers ends the command after ten minutes and the request in hand, not
+    // after the 120 times of five minutes. Source of truth: the requests as the server of the test took them, and the
+    // paused clock.
+    #[tokio::test(start_paused = true)]
+    async fn a_silent_target_ends_the_command() {
+        let server = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!(
+            "s3://bucket/p?endpoint=http://{}",
+            server.local_addr().unwrap()
+        );
+        let target = Target::parse(&url, creds).unwrap().patient(BACKUP_TRIES);
+        let taken = tokio::spawn(async move {
+            let mut open = Vec::new();
+            loop {
+                open.push(server.accept().await.unwrap());
+                if open.len() == 3 {
+                    return;
+                }
+            }
+        });
+        let began = tokio::time::Instant::now();
+        let e = target.get("x").await.unwrap_err().to_string();
+        assert!(e.contains("read x: no answer in 300 s"), "{e}");
+        let min = began.elapsed().as_secs() / 60;
+        assert!((10..=15).contains(&min), "{min} min");
+        assert!(!taken.is_finished(), "a third request");
+        taken.abort();
     }
 
     // Property (docs/spec/cli.md#exit-codes, exit 130): Ctrl-C drops the read of a file where it stands, and the process
