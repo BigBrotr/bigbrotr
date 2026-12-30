@@ -2053,7 +2053,7 @@ async fn a_relay_that_names_too_many_waits_for_the_pass() {
     let last = urls(&["wss://last.example.com".to_owned()]);
     assert!(candidates(&db, "%").await.is_disjoint(&last));
     let mut ms = T0;
-    let both = urls(&["last", "other"].map(|n| format!("wss://{n}.example.com")));
+    let both = urls(["last", "other"].map(|n| format!("wss://{n}.example.com")));
     until("both URLs are candidates", async || {
         ms += 60 * MIN;
         run.tick_at(ms).await;
