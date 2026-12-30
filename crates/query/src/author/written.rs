@@ -66,23 +66,19 @@ impl Author<'_> {
         Ok(rows.map(|rows| rows.into_iter().map(of).collect()))
     }
 
-    /// The rows of `sql`, a read of `by_author` since the look `before`, in half of the time that is left.
+    /// The rows of `sql`, a read of `by_author` since the look `before`.
     async fn whole<T: RowOwned + RowRead>(
         &self,
         before: &Look,
         sql: &str,
     ) -> Result<Result<Vec<T>, MissingWord>, LookupError> {
-        let rest = self.rest.half();
-        let read = async {
+        let read = self.rest.extra(async |rest| {
             let rows = self.q.read(sql, "months of the author", rest).await?;
             let later = self.q.look_again(Locator::ByAuthor).await?;
             let is_whole = before.proves_absence(&later, false).is_ok();
             Ok(is_whole.then_some(rows).ok_or(MissingWord::NotMeasured))
-        };
-        match rest.within(read).await {
-            Err(e) if e.limit().is_some() => Ok(Err(MissingWord::OverBudget)),
-            read => read,
-        }
+        });
+        read.await.map(Result::flatten)
     }
 
     /// The months alone, not the number of the events: with no `FINAL` the read takes two columns that are small, and an

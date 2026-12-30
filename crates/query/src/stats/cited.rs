@@ -1,12 +1,10 @@
 //! `stats cited`: the events that the most different authors referred to on one insert day, from `cited_day`, each with
 //! its stored body.
 
-use std::collections::HashMap;
-
 use bigbrotr_core::EventId;
 use bigbrotr_core::doc::{
     AuthorRankRun, CitedDoc, CitedEvent, CitedFormat, CitedMeaning, CitedParams, Denominator,
-    EventItem, Missing, MissingWord, Only, Period, Question, Reference,
+    Missing, MissingWord, Only, Period, Question, Reference,
 };
 use bigbrotr_store::locator::Locator;
 use bigbrotr_store::periods::Periods;
@@ -17,7 +15,9 @@ use super::ask::{Filter, Paging};
 use super::frame::{Frame, Origin, Reads, Start, Tables};
 use crate::cost::costed;
 use crate::cursor::hex32;
-use crate::{Budget, Newest, Query, ReadError};
+use crate::texts::Named;
+use crate::walk::Loc;
+use crate::{Budget, Query, ReadError};
 
 pub(super) const TABLES: Tables = Tables {
     needed: &["cited_day"],
@@ -47,6 +47,16 @@ struct Counted {
     /// The run that `ranked` is of (`rank_runs`); 0: none.
     run: u32,
     counts: (u64, u64, u64, u64, u64),
+    /// Where the event lay at the count: its `created_at`, its kind and the first 4 bytes of its author.
+    stored_at: Vec<(u64, u16, [u8; 4])>,
+}
+
+impl Counted {
+    fn named(&self) -> Option<Named> {
+        let id = hex32(&self.id).map(EventId)?;
+        let places = self.stored_at.iter().map(|at| Loc::of(&id, *at)).collect();
+        Some(Named { id, places })
+    }
 }
 
 /// The five counts of an item, each with its reference.
@@ -83,13 +93,15 @@ pub async fn cited(
     // The key of an item is its place on the day.
     let [before] = frame.key.unwrap_or_default();
     let of_day = format!("FROM bigbrotr.cited_day FINAL WHERE ins = {} AND ref = '{word}'", frame.day);
+    // one that came after the count, or that the count says of nobody, has its row in the index alone
     let stored_ids = format!(
-        " AND toFixedString(substring(target, 1, 8), 8) IN ( \
-            SELECT id8 FROM bigbrotr.id_index WHERE id8 IN (SELECT toFixedString(substring(target, 1, 8), 8) {of_day}))"
+        " AND (notEmpty(stored_at) OR toFixedString(substring(target, 1, 8), 8) IN ( \
+            SELECT id8 FROM bigbrotr.id_index WHERE id8 IN ( \
+              SELECT toFixedString(substring(target, 1, 8), 8) {of_day} AND empty(stored_at))))"
     );
     let sql = format!(
-        "SELECT place, lower(hex(target)) AS id, authors, ranked, run, counts \
-         FROM (SELECT row_number() OVER (ORDER BY authors DESC, target) AS place, target, authors, ranked, run, \
+        "SELECT place, lower(hex(target)) AS id, authors, ranked, run, counts, stored_at \
+         FROM (SELECT row_number() OVER (ORDER BY authors DESC, target) AS place, target, authors, ranked, run, stored_at, \
                       (replies, quotes, reactions, reposts, zaps) AS counts {of_day}) \
          WHERE place > {before}{} ORDER BY place LIMIT {}",
         if ask.only.is_some() { &*stored_ids } else { "" },
@@ -118,16 +130,20 @@ pub async fn cited(
     };
     let items = if known(("items", ask.reference)) {
         let [replies, quotes, reactions, reposts, zaps] = COUNTS.map(&mut known);
-        let (mut events, marks) = loop {
-            if let Some(read) = stored(r, &found).await? {
-                break read;
-            }
-            found.truncate(found.len() / 2);
+        let named: Vec<Named> = found.iter().filter_map(Counted::named).collect();
+        let mut texts = Box::pin(q.texts(&named, r.rest)).await?;
+        if texts.rows < found.len() && texts.word.is_none() {
+            found.truncate(texts.rows);
             (has_next, last) = (true, found.last().map(|c| c.place));
-        };
-        missing.0.extend(marks.0);
-        // the index has an event that a prune took until its rebuild
-        found.retain(|c| ask.only.is_none() || events.contains_key(&c.id));
+        }
+        missing.0.extend(texts.missing.0);
+        missing.0.extend(texts.word.map(|word| ("items.event".to_owned(), word)));
+        // a prune took an event of which the count or the index still has the place
+        let mut row = 0..;
+        found.retain(|c| {
+            let is_read = row.next().is_some_and(|row| row < texts.rows);
+            ask.only.is_none() || !is_read || texts.of.contains_key(&c.id)
+        });
         // A day is counted with one run, so the first row names it for all.
         let run = found.first().map_or(0, |c| c.run);
         if q.ranks && run != 0 {
@@ -137,7 +153,7 @@ pub async fn cited(
             missing.0.push(("items.ranked".to_owned(), MissingWord::NotMeasured));
         }
         let items = found.into_iter().map(|c| {
-            let event = events.remove(&c.id);
+            let event = texts.of.remove(&c.id);
             let n = c.counts;
             CitedEvent {
                 id: c.id,
@@ -196,33 +212,4 @@ pub(super) fn unknown(
         }
     }
     word
-}
-
-/// The stored events among `found`, by id, and what is not known of their marks. An event that is not here is proved
-/// missing, so `None` when they have no room on one page; one event always has.
-async fn stored(
-    r: Reads<'_>,
-    found: &[Counted],
-) -> Result<Option<(HashMap<String, EventItem>, Missing)>, ReadError> {
-    if found.is_empty() {
-        return Ok(Some(Default::default()));
-    }
-    let ids: Vec<EventId> = found
-        .iter()
-        .filter_map(|c| hex32(&c.id).map(EventId))
-        .collect();
-    let filter = crate::filter::Filter {
-        limit: u16::try_from(ids.len()).unwrap_or(u16::MAX),
-        ids,
-        ..crate::filter::Filter::default()
-    };
-    let page =
-        r.q.events(&filter, Newest::OfAnyDate, None, r.rest.left())
-            .await?;
-    if page.page.next.is_some() {
-        return Ok(None);
-    }
-    let items = page.items.unwrap_or_default().into_iter();
-    let items = items.map(|item| (item.event.id.clone(), item)).collect();
-    Ok(Some((items, page.missing)))
 }

@@ -166,7 +166,7 @@ pub async fn relay(q: &Query, ask: &RelayAsk, budget: Budget) -> Result<StatsRel
     };
     // after the reads of the tables, as the direct counts take half of the time that is left
     let word = frame.left_out("overlap");
-    let (overlap, word) = within_budget(word, async {
+    let (overlap, word) = fitting(word, r, async |r| {
         let mut runs = runs(r, ("overlap", "month"), frame.months).await?;
         runs.retain(|month, _| !frame.not_recorded.contains(month));
         let found = pairs(r, (Some(&relay), Which::default()), &runs, None, End::NONE).await?;
@@ -204,7 +204,8 @@ pub async fn relay(q: &Query, ask: &RelayAsk, budget: Budget) -> Result<StatsRel
 
     // the days of the census are not insert days: its window ends at its own last day
     let word = (frame.day != frame.newest).then_some(MissingWord::NotKeptPerInsertDay);
-    let (reach, word) = within_budget(word, Box::pin(relay_reach::of_relay(r, *id))).await?;
+    let reach = async |r| Box::pin(relay_reach::of_relay(r, *id)).await;
+    let (reach, word) = fitting(word, r, reach).await?;
     let (reach, word) = match reach {
         Some(Ok(reach)) => (Some(reach), word),
         Some(Err(why)) => (None, Some(why)),
@@ -480,17 +481,18 @@ pub(super) async fn is_collected(r: Reads<'_>, relay: u32) -> Result<bool, ReadE
     Ok(known.iter().any(is_collected))
 }
 
-/// What `count` gives, or no value with its word: `word` when there is one, `over_budget` when the count does not fit
-/// what is left of the budget.
-async fn within_budget<T>(
+/// What `count` gives as an extra of the answer, or no value with its word: `word` when there is one.
+async fn fitting<'q, T>(
     word: Option<MissingWord>,
-    count: impl Future<Output = Result<T, ReadError>>,
+    r: Reads<'q>,
+    count: impl AsyncFnOnce(Reads<'q>) -> Result<T, ReadError>,
 ) -> Result<(Option<T>, Option<MissingWord>), ReadError> {
     if word.is_some() {
         return Ok((None, word));
     }
-    match count.await {
-        Err(ReadError::QueryTooBroad { .. }) => Ok((None, Some(MissingWord::OverBudget))),
-        count => count.map(|n| (Some(n), None)),
-    }
+    let count = r.rest.extra(async |rest| count(Reads { rest, ..r }).await);
+    Ok(match count.await? {
+        Ok(n) => (Some(n), None),
+        Err(word) => (None, Some(word)),
+    })
 }

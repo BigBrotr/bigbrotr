@@ -69,8 +69,7 @@ impl Author<'_> {
         if one_time_key {
             return Ok(Err(MissingWord::NotMeasured));
         }
-        let rest = self.rest.half();
-        let reads = async {
+        let reads = self.rest.extra(async |rest| {
             let off: Vec<Days> = self.q.unrecorded_days(rest).await?;
             let is_off = match off.is_empty() {
                 true => "false".to_owned(),
@@ -85,30 +84,25 @@ impl Author<'_> {
             self.q
                 .read::<Held>(&sql, "relays per event of the author", rest)
                 .await
-        };
-        match rest.within(reads).await {
-            Err(e) if e.limit().is_some() => Ok(Err(MissingWord::OverBudget)),
-            rows => {
-                let held = per_event(&rows?);
-                Ok(if held.events > 0 && held.not_recorded == held.events {
-                    Err(MissingWord::NotRecorded)
-                } else if held.events == 0 && self.q.never_collects(&[]) {
-                    Err(MissingWord::NotCollected)
-                } else {
-                    Ok(held)
-                })
+        });
+        let held = reads.await?.map(|rows| per_event(&rows));
+        Ok(held.and_then(|held| {
+            if held.events > 0 && held.not_recorded == held.events {
+                Err(MissingWord::NotRecorded)
+            } else if held.events == 0 && self.q.never_collects(&[]) {
+                Err(MissingWord::NotCollected)
+            } else {
+                Ok(held)
             }
-        }
+        }))
     }
 
     /// The newest requests to delete, with what the relays did since, or why that is not known.
     pub(super) async fn deletions(
         &self,
     ) -> Result<Result<DeletionRequests, MissingWord>, LookupError> {
-        match self.rest.within(self.requests()).await {
-            Err(e) if e.limit().is_some() => Ok(Err(MissingWord::OverBudget)),
-            found => found,
-        }
+        let read = self.rest.extra(async |_| self.requests().await);
+        read.await.map(Result::flatten)
     }
 
     async fn requests(&self) -> Result<Result<DeletionRequests, MissingWord>, LookupError> {

@@ -5,6 +5,7 @@ use std::time::SystemTime;
 
 use bigbrotr_core::doc::{DISCOVERY, FailedTable, FirstCount, Missing, MissingWord};
 use bigbrotr_core::unix_ms;
+use bigbrotr_store::lookup::LookupError;
 use bigbrotr_store::pg::rows::role_status::Role;
 
 use crate::denominator::month_name;
@@ -20,8 +21,11 @@ impl Query {
     /// answer, which are in ClickHouse: with PostgreSQL gone, as while it restarts, or a maintain that did not say it yet,
     /// `None`, and the answer has the word of `not_read` for them.
     pub(crate) async fn failed(&self, rest: Rest) -> Option<Vec<FailedTable>> {
-        let roles = async { Ok(self.coordination.lock().await.role_statuses().await?) };
-        let roles = rest.half().within(roles).await.ok()?;
+        let roles = rest.extra(async |_| {
+            let roles = self.coordination.lock().await.role_statuses().await;
+            roles.map_err(LookupError::Store)
+        });
+        let roles = roles.await.ok()?.ok()?;
         match roles.iter().find(|r| r.role == Role::Maintain) {
             Some(maintain) => field(maintain, FAILED),
             // no maintain ever ran, so no run of it failed

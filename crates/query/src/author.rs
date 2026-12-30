@@ -462,23 +462,19 @@ impl<'a> Author<'a> {
     /// Adds the levels of the kinds of `unread` to `doc`, in the time that all its other parts left.
     async fn add_levels(&self, unread: &[OfMonth], doc: &mut AuthorDoc) -> Result<(), LookupError> {
         let kinds = &mut doc.kinds;
-        let read = async {
+        let read = self.rest.extra(async |_| {
             for step in unread.chunks(STEP) {
                 let levels = self.levels(step).await?;
                 for of in kinds.iter_mut().flatten() {
                     of.level = levels.get(&of.kind).copied().unwrap_or(of.level);
                 }
             }
-            Ok(())
-        };
-        match self.rest.within(read).await {
-            Err(e) if e.limit().is_some() => {
-                let word = ("kinds.level".to_owned(), MissingWord::OverBudget);
-                doc.missing.0.push(word);
-                Ok(())
-            }
-            read => read,
-        }
+            Ok::<_, LookupError>(())
+        });
+        let word = read.await?.err();
+        let words = word.map(|word| ("kinds.level".to_owned(), word));
+        doc.missing.0.extend(words);
+        Ok(())
     }
 
     /// The events per kind up to the last closed day, the most first.
@@ -557,15 +553,12 @@ impl<'a> Author<'a> {
         off: &[Days],
         kinds: &[KindRow],
     ) -> Result<Option<(Vec<DeclaredRelay>, Option<u64>)>, LookupError> {
-        let check = async {
+        let check = self.rest.extra(async |_| {
             let oldest = self.oldest_checked(day, kinds).await?;
             let checked = self.checked(day, off, oldest.as_ref()).await?;
             Ok((checked, oldest.map(|(created_at, ..)| created_at)))
-        };
-        match self.rest.half().within(check).await {
-            Err(e) if e.limit().is_some() => Ok(None),
-            check => check.map(Some),
-        }
+        });
+        check.await.map(Result::ok)
     }
 
     /// The oldest of the newest `CHECKED_EVENTS` events that the check of the insert day `day` counts, or `None` when there
@@ -719,17 +712,14 @@ impl<'a> Author<'a> {
             .replace("{P}", &self.key)
             .replace("{T}", &day.to_string())
             .replace("{W}", if one_time_key { "1" } else { "0" });
-        let rest = self.rest.half();
-        let reads = async {
+        let reads = self.rest.extra(async |rest| -> Result<_, LookupError> {
             let rows: Vec<(u64, u64, u64, u64)> =
                 self.q.read(&sql, "marks of the author", rest).await?;
             Ok((rows, self.q.periods(rest).await?))
-        };
-        let (rows, periods) = match rest.within(reads).await {
-            Err(e) if e.limit().is_some() => {
-                return Ok((None, vec![("marked", MissingWord::OverBudget)]));
-            }
-            reads => reads?,
+        });
+        let (rows, periods) = match reads.await? {
+            Err(word) => return Ok((None, vec![("marked", word)])),
+            Ok(reads) => reads,
         };
         let (deleted, vanished, expired, replaced) = rows.first().copied().unwrap_or_default();
         let mut words = Vec::new();

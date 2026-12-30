@@ -57,6 +57,9 @@ const FOUND: usize = 8_192;
 /// The most rows of one statement of a list of ids, which wants up to a million: a row takes about 200 bytes with its
 /// place in the walk, and serve holds those of a statement together.
 const LISTED: usize = 20_000;
+/// The rows of a list whose bodies are read first (start value). Each can be a wait for the disk, so the pace of a step says
+/// how many rows the next one takes (`next_step`).
+pub(crate) const FIRST: usize = 25;
 /// The most key ranges in one read of `events`: the longest page, one row more, and the row of its cursor again. A plain
 /// statement of them has about 70 KB, and the longest one stays under `FIELD_BYTES`.
 pub(crate) const TERMS: u16 = 502;
@@ -78,7 +81,7 @@ const BODY: &str = "sig, tags, content, level, ins, search_text";
 const IN_ORDER: &str = "SETTINGS read_in_order_use_buffering = 0, max_block_size = 1024";
 /// The most bytes of the events of a page, as JSON (start value, docs/spec/api.md#pagination): serve holds a page until
 /// its client has read it.
-const PAGE_BYTES: u64 = 1 << 20;
+pub(crate) const PAGE_BYTES: u64 = 1 << 20;
 /// The bytes of an item beside its content and its tags, at most.
 const ITEM_BYTES: u64 = 512;
 /// The steps of `log_comment`: `query <plan> estimate` and `query <plan> read`.
@@ -283,7 +286,7 @@ impl<T: Item> Decided<T> {
 
 /// A locator row: the key range of one body in `events`, and its group (`created_at`, id prefix).
 #[derive(Clone, Debug, PartialEq, Eq, clickhouse::Row, Deserialize)]
-struct Loc {
+pub(crate) struct Loc {
     kind: u16,
     created_at: u64,
     /// A prefix of the pubkey, lower-case hex.
@@ -293,6 +296,16 @@ struct Loc {
 }
 
 impl Loc {
+    /// The place of the body `id`: its `created_at`, its kind and the first 4 bytes of its author.
+    pub(crate) fn of(id: &EventId, (created_at, kind, pk4): (u64, u16, [u8; 4])) -> Loc {
+        Loc {
+            kind,
+            created_at,
+            pk: hex::encode(pk4),
+            idp: hex::encode(&id.0[..8]),
+        }
+    }
+
     /// Where its body is in `events`: the partition, then the key.
     fn place(&self) -> (Partition, u16, &str, u64) {
         let month = Partition::of(self.created_at);
@@ -721,6 +734,14 @@ impl Source {
     }
 }
 
+/// The rows that the next step of a list takes, one at least: as many as half of the time `left` is enough for, at the pace
+/// of a step that took `took` for `rows`.
+pub(crate) fn next_step(rows: usize, took: Duration, left: Duration) -> usize {
+    let rows = u64::try_from(rows).unwrap_or(u64::MAX);
+    let next = count::in_time(rows, took, left / 2);
+    usize::try_from(next).unwrap_or(usize::MAX).max(1)
+}
+
 /// The (`created_at`, id or id prefix in lower-case hex) of a row: the order of a walk.
 type Group = (u64, String);
 
@@ -812,6 +833,8 @@ pub(crate) struct Reads<'q> {
     full: Option<Key>,
     /// The addresses of the relay of the filter (the relay map), read once.
     relay: Vec<u32>,
+    /// The places of asked ids that are known before a read (`placed`).
+    places: Vec<Loc>,
     /// What `current_versions` found, read once.
     current: Option<Vec<Option<Loc>>>,
     /// What is known of the requests about the items so far.
@@ -927,6 +950,7 @@ impl<'q> Reads<'q> {
             seen: 0,
             full: None,
             relay: Vec::new(),
+            places: Vec::new(),
             current: None,
             marked: None,
             question,
@@ -942,6 +966,13 @@ impl<'q> Reads<'q> {
     #[must_use]
     pub(crate) fn of_bytes(self, page_bytes: u64) -> Self {
         Reads { page_bytes, ..self }
+    }
+
+    /// The same with the `places` of some ids of its filter: only the others are looked up in `id_index`. No body is where a
+    /// removed event was.
+    #[must_use]
+    pub(crate) fn placed(self, places: Vec<Loc>) -> Self {
+        Reads { places, ..self }
     }
 
     /// The page of `f` after `page`, newest first, on `path` or on the cheapest ones. A request that a limit of its budget
@@ -1637,11 +1668,18 @@ impl<'q> Reads<'q> {
 
     /// The same, when none of the ids can be missing from the locator alone.
     async fn all_locs(&mut self, f: &Filter) -> Result<Vec<Loc>, ReadError> {
+        let mut locs = std::mem::take(&mut self.places);
+        let others = Filter {
+            ids: not_among(&f.ids, &locs).copied().collect(),
+            ..f.clone()
+        };
+        if others.ids.is_empty() {
+            return Ok(locs);
+        }
         let before = self.q.look(Locator::IdIndex).await?;
-        let locs = self.locs(f).await?;
-        let found: HashSet<&str> = locs.iter().map(|l| l.idp.as_str()).collect();
-        let ids = f.ids.iter().map(|i| hex::encode(&i.0[..8]));
-        let missed: Vec<String> = ids.filter(|id| !found.contains(id.as_str())).collect();
+        locs.extend(self.locs(&others).await?);
+        let missed = not_among(&others.ids, &locs).map(|id| hex::encode(&id.0[..8]));
+        let missed: Vec<String> = missed.collect();
         if !missed.is_empty() {
             self.lacks(&before, &missed, f).await?;
         }
@@ -2068,6 +2106,14 @@ fn not_in<'a>(asked: &'a [EventId], known: &HashSet<&str>) -> impl Iterator<Item
         .filter(|id| !known.contains(hex::encode(id.0).as_str()))
 }
 
+/// The ids of `asked` that have no row among `locs`, in their order.
+fn not_among<'a>(asked: &'a [EventId], locs: &[Loc]) -> impl Iterator<Item = &'a EventId> {
+    let known: HashSet<String> = locs.iter().map(|loc| loc.idp.clone()).collect();
+    asked
+        .iter()
+        .filter(move |id| !known.contains(&hex::encode(&id.0[..8])))
+}
+
 /// The read of the `id_index` rows of these id prefixes (16 hex characters each).
 fn id_index(prefixes: &[String]) -> String {
     let list = prefixes.iter().map(|p| format!("unhex('{p}')"));
@@ -2412,6 +2458,17 @@ fn event_id(text: &str) -> Result<EventId, ReadError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // Property: the next step of a list is as long as half of the time that is left is enough for at the pace of the step
+    // before, and never empty. Source of truth: the times written here.
+    #[test]
+    fn the_pace_of_a_list() {
+        let ms = Duration::from_millis;
+        assert_eq!(next_step(25, ms(1_000), ms(4_000)), 50);
+        assert_eq!(next_step(25, ms(10), ms(4_990)), 6_237);
+        assert_eq!(next_step(25, ms(4_900), ms(100)), 1);
+        assert_eq!(next_step(25, Duration::ZERO, Duration::ZERO), 1);
+    }
 
     fn tagged(values: Vec<String>) -> Filter {
         let mut f = Filter {
