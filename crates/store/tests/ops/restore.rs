@@ -742,7 +742,7 @@ async fn refuses_non_empty() {
         .clickhouse()
         .query(
             "SELECT toUInt64(coalesce(sum(total_rows), 0)) FROM system.tables \
-             WHERE database = currentDatabase() AND name NOT IN ('schema_migrations', 'schema_statistics', 'schema_views', 'kinds')",
+             WHERE database = currentDatabase() AND name NOT IN ('schema_migrations', 'schema_views', 'kinds')",
         )
         .fetch_one()
         .await

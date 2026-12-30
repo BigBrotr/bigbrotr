@@ -389,14 +389,15 @@ async fn newer_schema_refused() {
     );
 }
 
-/// The ClickHouse schema of a pair: each table with its `CREATE` text, the database name taken out, also where a view
-/// has it as the argument of `merge`, and each grant on the database, sorted here: an `ORDER BY` after a `UNION ALL`
+/// The ClickHouse schema of a pair: each table with its `CREATE` text without the mark of a table of the statistics, the
+/// database name taken out, also where a view has it as the argument of `merge`, and each grant on the database, sorted here: an `ORDER BY` after a `UNION ALL`
 /// sorts only its last `SELECT`, and the server returns the two parts in either order.
 async fn ch_schema(db: &TempDb) -> Vec<(String, String)> {
     let rows: Vec<(String, String)> = db
         .clickhouse()
         .query(
-            "SELECT name, create_table_query FROM system.tables WHERE database = currentDatabase() \
+            "SELECT name, replaceRegexpOne(create_table_query, ' COMMENT \\'statistics.sql \\\\w+\\'$', '') \
+             FROM system.tables WHERE database = currentDatabase() \
              UNION ALL SELECT concat('grant to ', assumeNotNull(user_name)), toString(access_type) \
              FROM system.grants WHERE database = currentDatabase() AND user_name IS NOT NULL",
         )
@@ -457,12 +458,11 @@ async fn stopped_file_finishes() {
     }
 }
 
-/// The files of ClickHouse in the order of `migrate`, each with its name: the numbered ones, the statistics, then the views.
+/// The files of ClickHouse that run whole, in the order of `migrate`, each with its name: the numbered ones, then the
+/// views. The tables of `STATISTICS`, which come before the views, have tests of their own (`schema::statistics_file`).
 fn ch_files() -> Vec<(String, &'static str)> {
     let numbered = CLICKHOUSE.iter().map(|m| (m.file(), m.sql));
-    let beside = [("statistics.sql", STATISTICS), ("views.sql", VIEWS)];
-    let beside = beside.map(|(file, sql)| (file.to_owned(), sql));
-    numbered.chain(beside).collect()
+    numbered.chain([("views.sql".to_owned(), VIEWS)]).collect()
 }
 
 /// A case that panicked fails the test with its own message.
@@ -483,10 +483,14 @@ async fn run_again(share: usize, whole: Arc<Vec<(String, String)>>) {
             .param("password", db.clickhouse_password())
             .execute()
     };
-    for ledger in [LEDGER, STATISTICS_LEDGER, VIEWS_LEDGER] {
-        run(ledger).await.unwrap();
-    }
+    run(LEDGER).await.unwrap();
+    run(VIEWS_LEDGER).await.unwrap();
     for (file, sql) in ch_files() {
+        if sql == VIEWS {
+            for s in statements(STATISTICS) {
+                run(s).await.unwrap();
+            }
+        }
         let all = statements(sql);
         for cut in 1..=all.len() {
             run(all[cut - 1]).await.unwrap();
@@ -527,18 +531,15 @@ async fn stopped_at(
     run(LEDGER).await.unwrap();
     let before = Options {
         files: Files {
-            clickhouse: &CLICKHOUSE[..j.min(CLICKHOUSE.len())],
+            clickhouse: &CLICKHOUSE[..j],
             postgres: POSTGRES,
-            statistics: (j > CLICKHOUSE.len()).then_some(STATISTICS),
+            statistics: (j == CLICKHOUSE.len()).then_some(STATISTICS),
             views: None,
         },
         ..Options::new()
     };
     if j > 0 {
         migrations::run(db.store(), &before).await.unwrap();
-    }
-    if j == CLICKHOUSE.len() {
-        run(STATISTICS_LEDGER).await.unwrap();
     }
     // The mark that migrate writes before the first statement of a numbered file: its name and its fingerprint.
     if let Some((version, name, sha256)) = ledger.get(j) {
@@ -560,12 +561,6 @@ async fn stopped_at(
 /// The ClickHouse ledger table, as docs/spec/data.md#migrations writes it.
 const LEDGER: &str = "CREATE TABLE schema_migrations (version UInt32 CODEC(LZ4), name String CODEC(LZ4), \
      sha256 FixedString(64) CODEC(LZ4), applied DateTime64(3) CODEC(LZ4)) ENGINE = MergeTree ORDER BY version \
-     SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, min_rows_to_fsync_after_merge = 1";
-
-/// The ledger of the statistics, as docs/spec/data.md#statistics-file writes it.
-const STATISTICS_LEDGER: &str = "CREATE TABLE schema_statistics (applied DateTime64(6) CODEC(LZ4), \
-     name String CODEC(LZ4), sha256 String CODEC(LZ4), columns String CODEC(LZ4)) \
-     ENGINE = MergeTree ORDER BY (applied, name) \
      SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, min_rows_to_fsync_after_merge = 1";
 
 /// The ledger of the views, as docs/spec/data.md#views-file writes it.

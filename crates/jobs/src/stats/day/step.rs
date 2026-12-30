@@ -58,10 +58,9 @@ enum Fill {
     Periods(&'static str),
     /// `relay_list_stats`: one statement per class, `{class}`, but the class of the relays in parts of the relays.
     Classes(&'static str),
-    /// `list_span`: the lists of these kinds, for the authors with a new version (`lists`).
-    Lists(&'static [u16]),
-    /// `write_relay_span`: the lists of kind 10002, for the authors with a new version, through the URL rules
-    /// (`lists`).
+    /// `list_span`: the lists of the kinds of the step, for the authors with a new version (`lists`).
+    Lists,
+    /// `write_relay_span`: the same through the URL rules.
     WriteRelays,
     /// `relay_declared`: the rows that the table has, and what the authors of the insert days since then change in them.
     Declared,
@@ -77,6 +76,28 @@ enum Fill {
     Census(&'static str),
 }
 
+/// The kinds of the events whose tags or content a step reads. A richer row of one brings what its level left out, and the
+/// table is counted again (docs/spec/statistics.md#richer-rows).
+#[derive(Clone, Copy, Debug)]
+pub(in crate::stats) enum Tags {
+    None,
+    /// It reads these events and no other one.
+    Only(&'static [u16]),
+    /// It reads the other events too.
+    Of(&'static [u16]),
+    Every,
+}
+
+impl Tags {
+    pub(in crate::stats) fn reads(self, kind: u16) -> bool {
+        match self {
+            Tags::None => false,
+            Tags::Only(kinds) | Tags::Of(kinds) => kinds.contains(&kind),
+            Tags::Every => true,
+        }
+    }
+}
+
 /// One table of the day job.
 #[derive(Debug)]
 pub(in crate::stats) struct Step {
@@ -84,6 +105,7 @@ pub(in crate::stats) struct Step {
     /// The working tables that hold what the step reads, with those that they are made from, and `FACETS` or `RECEIPTS`
     /// for that column of `day_new`.
     pub(in crate::stats) pass: &'static [&'static str],
+    pub(in crate::stats) tags: Tags,
     /// The rows count canonical relays, or compare them, so another relay map gives other rows.
     pub(in crate::stats) relays: bool,
     /// The month of `created_at` that a row is of, or of `asked_at` when it counts `samples`, as a partition value; `None`:
@@ -111,17 +133,13 @@ impl Step {
             || (self.reads_pass()
                 && !matches!(
                     self.fill,
-                    Fill::Periods(_) | Fill::Lists(_) | Fill::WriteRelays
+                    Fill::Periods(_) | Fill::Lists | Fill::WriteRelays
                 ))
     }
 
     /// The kinds of the lists that the table holds; `None`: it is no table of lists.
     pub(in crate::stats) fn lists(&self) -> Option<&'static [u16]> {
-        match self.fill {
-            Fill::Lists(kinds) => Some(kinds),
-            Fill::WriteRelays => Some(&[10_002]),
-            _ => None,
-        }
+        matches!(self.fill, Fill::Lists | Fill::WriteRelays).then(|| self.kinds())
     }
 
     /// Whether the rows count `samples`, whose months are those of `asked_at`.
@@ -141,10 +159,8 @@ impl Step {
     /// The kinds of the events that the step reads in the working tables, so a rebuild of such tables alone reads no other
     /// body; none: every kind.
     pub(in crate::stats) fn kinds(&self) -> &'static [u16] {
-        match self.table {
-            "deletion" => &[5, 62],
-            "cited_day" => &[1, 6, 7, 16, 1111, 9735],
-            _ if ZAPS.contains(&self.table) => &[9735],
+        match self.tags {
+            Tags::Only(kinds) => kinds,
             _ => &[],
         }
     }
@@ -303,6 +319,7 @@ pub(in crate::stats) const STEPS: &[Step] = &[
     Step {
         table: "kind_day",
         pass: &[NEW],
+        tags: Tags::None,
         relays: false,
         month: Some(OF_DAY),
         after: &[],
@@ -312,6 +329,7 @@ pub(in crate::stats) const STEPS: &[Step] = &[
     Step {
         table: "relay_day",
         pass: &[PAIRS],
+        tags: Tags::None,
         relays: true,
         month: Some(OF_DAY),
         after: &[],
@@ -321,6 +339,7 @@ pub(in crate::stats) const STEPS: &[Step] = &[
     Step {
         table: "relay_kind_month",
         pass: &[PAIRS],
+        tags: Tags::None,
         relays: true,
         month: Some(OF_MONTH),
         after: &[],
@@ -331,6 +350,7 @@ pub(in crate::stats) const STEPS: &[Step] = &[
     Step {
         table: "seen_day",
         pass: &[PAIRS, NEW],
+        tags: Tags::None,
         relays: true,
         month: Some(OF_DATE),
         after: &[],
@@ -340,6 +360,7 @@ pub(in crate::stats) const STEPS: &[Step] = &[
     Step {
         table: "replication",
         pass: &[PAIRS, EVENTS],
+        tags: Tags::None,
         relays: true,
         month: Some(OF_MONTH),
         after: &[],
@@ -349,6 +370,7 @@ pub(in crate::stats) const STEPS: &[Step] = &[
     Step {
         table: "coverage_month",
         pass: &[],
+        tags: Tags::None,
         relays: true,
         month: None,
         after: &[],
@@ -358,6 +380,7 @@ pub(in crate::stats) const STEPS: &[Step] = &[
     Step {
         table: "author_day",
         pass: &[NEW],
+        tags: Tags::None,
         relays: false,
         month: Some(OF_DAY),
         after: &[],
@@ -367,6 +390,7 @@ pub(in crate::stats) const STEPS: &[Step] = &[
     Step {
         table: "active_authors",
         pass: &[NEW],
+        tags: Tags::None,
         relays: false,
         month: None,
         after: &["author_day"],
@@ -376,6 +400,7 @@ pub(in crate::stats) const STEPS: &[Step] = &[
     Step {
         table: "relay_census_day",
         pass: &[],
+        tags: Tags::None,
         relays: true,
         month: None,
         after: &[],
@@ -385,6 +410,7 @@ pub(in crate::stats) const STEPS: &[Step] = &[
     Step {
         table: "relay_span",
         pass: &[PAIRS],
+        tags: Tags::None,
         relays: true,
         month: None,
         after: &[],
@@ -394,6 +420,7 @@ pub(in crate::stats) const STEPS: &[Step] = &[
     Step {
         table: "author_kind",
         pass: &[NEW],
+        tags: Tags::None,
         relays: false,
         month: None,
         after: &[],
@@ -403,6 +430,7 @@ pub(in crate::stats) const STEPS: &[Step] = &[
     Step {
         table: "coverage_span",
         pass: &[],
+        tags: Tags::None,
         relays: true,
         month: None,
         after: &[],
@@ -412,6 +440,7 @@ pub(in crate::stats) const STEPS: &[Step] = &[
     Step {
         table: "id_checks",
         pass: &[],
+        tags: Tags::None,
         relays: true,
         month: Some("month"),
         after: &[],
@@ -421,6 +450,7 @@ pub(in crate::stats) const STEPS: &[Step] = &[
     Step {
         table: "current",
         pass: &[PAIRS, EVENTS, NEW],
+        tags: Tags::None,
         relays: false,
         month: None,
         after: &[],
@@ -430,6 +460,7 @@ pub(in crate::stats) const STEPS: &[Step] = &[
     Step {
         table: "deletion",
         pass: &[NEW],
+        tags: Tags::Only(&[5, 62]),
         relays: false,
         month: None,
         after: &[],
@@ -439,15 +470,17 @@ pub(in crate::stats) const STEPS: &[Step] = &[
     Step {
         table: "list_span",
         pass: &[PAIRS, EVENTS, NEW],
+        tags: Tags::Only(&[3, 10_000]),
         relays: false,
         month: None,
         after: &[],
         place: Place::Attach,
-        fill: Fill::Lists(&[3, 10_000]),
+        fill: Fill::Lists,
     },
     Step {
         table: "write_relay_span",
         pass: &[PAIRS, EVENTS, NEW],
+        tags: Tags::Only(&[10_002]),
         relays: false,
         month: Some(OF_LIST),
         after: &[],
@@ -457,6 +490,7 @@ pub(in crate::stats) const STEPS: &[Step] = &[
     Step {
         table: "author_relay",
         pass: &[PAIRS],
+        tags: Tags::None,
         relays: true,
         month: None,
         after: &[],
@@ -466,6 +500,7 @@ pub(in crate::stats) const STEPS: &[Step] = &[
     Step {
         table: "arrival_spread",
         pass: &[],
+        tags: Tags::None,
         relays: true,
         month: Some(OF_MONTH),
         after: &[],
@@ -481,6 +516,7 @@ pub(in crate::stats) const STEPS: &[Step] = &[
     Step {
         table: "relay_removal_month",
         pass: &[],
+        tags: Tags::None,
         relays: true,
         month: Some(OF_WINDOW),
         after: &["current", "deletion"],
@@ -495,6 +531,7 @@ pub(in crate::stats) const STEPS: &[Step] = &[
     Step {
         table: "delay_first",
         pass: &[PAIRS, EVENTS, NEW],
+        tags: Tags::None,
         // A burst and a session are of an address, not of a canonical relay.
         relays: false,
         month: Some(OF_MONTH),
@@ -505,6 +542,7 @@ pub(in crate::stats) const STEPS: &[Step] = &[
     Step {
         table: "relay_lag",
         pass: &[PAIRS, EVENTS],
+        tags: Tags::None,
         relays: true,
         month: Some(OF_MONTH),
         after: &["write_relay_span"],
@@ -514,6 +552,7 @@ pub(in crate::stats) const STEPS: &[Step] = &[
     Step {
         table: "relay_first",
         pass: &[PAIRS, EVENTS],
+        tags: Tags::None,
         relays: true,
         month: Some(OF_DATE),
         after: &["write_relay_span"],
@@ -523,6 +562,7 @@ pub(in crate::stats) const STEPS: &[Step] = &[
     Step {
         table: "restricted_served",
         pass: &[PAIRS],
+        tags: Tags::None,
         relays: true,
         month: Some(OF_DATE),
         after: &[],
@@ -532,6 +572,7 @@ pub(in crate::stats) const STEPS: &[Step] = &[
     Step {
         table: "facet_month",
         pass: &[NEW, FACETS, TAGS],
+        tags: Tags::Every,
         relays: false,
         month: Some(OF_DATE),
         after: &[],
@@ -541,6 +582,7 @@ pub(in crate::stats) const STEPS: &[Step] = &[
     Step {
         table: "facet_day",
         pass: &[NEW, FACETS, TAGS],
+        tags: Tags::Every,
         relays: false,
         month: Some(OF_DAY),
         after: &[],
@@ -550,6 +592,7 @@ pub(in crate::stats) const STEPS: &[Step] = &[
     Step {
         table: "cited_day",
         pass: &[NEW, FACETS],
+        tags: Tags::Only(&[1, 6, 7, 16, 1111, 9735]),
         relays: false,
         month: None,
         after: &[],
@@ -559,6 +602,7 @@ pub(in crate::stats) const STEPS: &[Step] = &[
     Step {
         table: "author_counts",
         pass: &[NEW, FACETS],
+        tags: Tags::Of(&[1, 7, 1984]),
         relays: false,
         month: None,
         after: &[],
@@ -568,6 +612,7 @@ pub(in crate::stats) const STEPS: &[Step] = &[
     Step {
         table: "zap_invoice",
         pass: &[NEW, RECEIPTS],
+        tags: Tags::Only(&[9735]),
         relays: false,
         month: Some(OF_RECEIPT),
         after: &[],
@@ -577,6 +622,7 @@ pub(in crate::stats) const STEPS: &[Step] = &[
     Step {
         table: "zap_month",
         pass: &[NEW, RECEIPTS],
+        tags: Tags::Only(&[9735]),
         relays: false,
         month: Some(OF_MONTH),
         after: &["zap_invoice"],
@@ -586,6 +632,7 @@ pub(in crate::stats) const STEPS: &[Step] = &[
     Step {
         table: "zap_signer_month",
         pass: &[NEW, RECEIPTS],
+        tags: Tags::Only(&[9735]),
         relays: false,
         month: Some(OF_MONTH),
         after: &["zap_invoice"],
@@ -595,6 +642,7 @@ pub(in crate::stats) const STEPS: &[Step] = &[
     Step {
         table: "relay_reach",
         pass: &[],
+        tags: Tags::None,
         // It keeps the address, as `relay_state_log` does.
         relays: false,
         month: None,
@@ -605,6 +653,7 @@ pub(in crate::stats) const STEPS: &[Step] = &[
     Step {
         table: "relay_list_stats",
         pass: &[],
+        tags: Tags::None,
         relays: true,
         month: None,
         after: &["author_day", "current", "write_relay_span"],
@@ -614,6 +663,7 @@ pub(in crate::stats) const STEPS: &[Step] = &[
     Step {
         table: "relay_declared",
         pass: &[],
+        tags: Tags::None,
         relays: true,
         month: None,
         after: &["write_relay_span", "author_relay"],
@@ -871,7 +921,7 @@ pub(in crate::stats) async fn fill(
             Ok(())
         }
         Fill::Declared => declared(job, session, step, rows).await,
-        Fill::Lists(kinds) => lists::spans(job, session, kinds, rows.days, rows.limits.k).await,
+        Fill::Lists => lists::spans(job, session, step.kinds(), rows.days, rows.limits.k).await,
         Fill::WriteRelays => lists::relays(job, session, rows.days, rows.limits.k).await,
         Fill::Sessions(file) => {
             let asked = job.store.asked_at(d2).await?;
@@ -1294,7 +1344,7 @@ mod tests {
             let names = match (step.fill, step.table) {
                 (Fill::Facets(files), _) => files,
                 (_, "deletion") => &["deletion", "deletion_vanish"],
-                (Fill::Lists(_) | Fill::WriteRelays, _) => &["list_weights", "list_versions"],
+                (Fill::Lists | Fill::WriteRelays, _) => &["list_weights", "list_versions"],
                 (_, table) => &[table][..],
             };
             let files: Vec<&str> = names.iter().map(|n| sql::load(n).unwrap()).collect();

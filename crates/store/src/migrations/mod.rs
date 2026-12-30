@@ -295,7 +295,9 @@ pub async fn migrate(store: &Store, mode: Mode) -> Result<Vec<Step>, Error> {
 pub(crate) struct Todo<'a> {
     pub(crate) files: Vec<(Engine, &'a Migration)>,
     /// The file of the statistics and what it changes; none when the database has it.
-    pub(crate) statistics: Option<(&'a str, Change<'a>)>,
+    pub(crate) statistics: Option<(&'a str, Change)>,
+    /// The tables of the statistics that are counted again for that.
+    pub(crate) counted_again: Vec<String>,
     /// The file of the views; none when the database has it.
     pub(crate) views: Option<&'a str>,
 }
@@ -317,17 +319,14 @@ impl Todo<'_> {
             .collect()
     }
 
-    fn counted_again(&self) -> Vec<String> {
-        let change = self.statistics.as_ref().map(|(_, change)| change);
-        change.map_or_else(Vec::new, |change| change.counted_again.clone())
-    }
-
-    /// Refuses what would lose a number that no count gives again (`statistics::check`), before anything is changed.
+    /// Refuses what would lose a number that no count gives again (`statistics::check`), before anything is changed. A new
+    /// database has none, nor the tables that say it.
     async fn check(&mut self, store: &Store) -> Result<(), Error> {
-        match &mut self.statistics {
-            Some((file, change)) => statistics::check(store, file, change).await,
-            None => Ok(()),
+        let is_new = self.files.iter().any(|(_, m)| m.version == 1);
+        if let Some((file, change)) = self.statistics.as_ref().filter(|_| !is_new) {
+            self.counted_again = statistics::check(store, file, change).await?;
         }
+        Ok(())
     }
 
     /// The name of the last step, as the announcement says it.
@@ -390,7 +389,7 @@ async fn locked<'a>(store: &Store, o: &Options<'a>) -> Result<Done<'a>, Error> {
         let applied = async {
             lock::exclusive(pg, o.wait, o.clock).await?;
             held = true;
-            apply(store, &todo).await
+            apply(store, &mut todo).await
         }
         .await;
         let ended = lock::end(pg, announced, held).await;
@@ -568,7 +567,7 @@ async fn set_mark(ch: &Client, mark: &str) -> Result<(), Error> {
 async fn clickhouse_open(ch: &Client) -> Result<(String, u64), Error> {
     ch.query(
         "SELECT anyIf(comment, name = 'schema_migrations'), \
-                countIf(name NOT IN ('schema_migrations', 'schema_statistics', 'schema_views')) \
+                countIf(name NOT IN ('schema_migrations', 'schema_views')) \
          FROM system.tables WHERE database = currentDatabase()",
     )
     .fetch_one()
@@ -632,7 +631,7 @@ fn check_fingerprints(files: Files<'_>, engine: Engine, rows: &[Row]) -> Result<
 }
 
 /// Runs what `todo` has, and asks nothing of an engine that has nothing there.
-pub(crate) async fn apply(store: &Store, todo: &Todo<'_>) -> Result<(), Error> {
+pub(crate) async fn apply(store: &Store, todo: &mut Todo<'_>) -> Result<(), Error> {
     let of = |engine| todo.files.iter().any(|(e, _)| *e == engine);
     let mut target = Target {
         database: String::new(),
@@ -659,8 +658,8 @@ pub(crate) async fn apply(store: &Store, todo: &Todo<'_>) -> Result<(), Error> {
             Engine::Postgres => apply_postgres(store, m).await?,
         }
     }
-    if let Some((file, change)) = &todo.statistics {
-        statistics::apply(store, file, change, &target).await?;
+    if let Some((file, _)) = &todo.statistics {
+        todo.counted_again = statistics::apply(store, file, &target).await?;
     }
     match todo.views {
         Some(file) => views::apply(store, file, &target).await,

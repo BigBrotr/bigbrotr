@@ -10,7 +10,6 @@ use bigbrotr_core::refusal::{RateWord, Refusal};
 use bigbrotr_store::Error;
 use bigbrotr_store::pg::rows::epoch_journal::{self, Entry, Held, Journal, PART, Sample};
 use bigbrotr_store::pg::rows::governor::{self, Bulk, Governor, Guard, Live};
-use bigbrotr_store::pg::rows::level_raise::{State, Table};
 use bigbrotr_store::pg::rows::marked_day::{self, Locator, Mark};
 use bigbrotr_store::pg::rows::own_events::{self, OwnEvent, Publication, Send, Try};
 use bigbrotr_store::pg::rows::rank_run;
@@ -1046,67 +1045,6 @@ async fn rank_run_is_never_reused() {
         .unwrap();
     assert_eq!(rank_run::next(pg).await.unwrap(), u32::MAX);
     assert!(rank_run::next(pg).await.is_err());
-}
-
-// Property: each table of v0.10 that a level raise marks is a word of `level_raise.tbl` and the name of a migrated
-// table, and its row reads back with its kind and state. Source of truth: the table of
-// docs/spec/statistics.md#level-raise (kinds 1, 7 and 1984 mark author_counts; kind 9735 the three zap tables) and the
-// catalog of the engine.
-#[tokio::test]
-async fn level_raise_tables_of_v010() {
-    marks_read_back([
-        (Table::AuthorCounts, "author_counts", 1),
-        (Table::AuthorCounts, "author_counts", 7),
-        (Table::AuthorCounts, "author_counts", 1984),
-        (Table::ZapInvoice, "zap_invoice", 9735),
-        (Table::ZapMonth, "zap_month", 9735),
-        (Table::ZapSignerMonth, "zap_signer_month", 9735),
-    ])
-    .await;
-}
-
-/// Each table of `marks` has the name of a migrated table, and a mark of it for the kind reads back with its state.
-pub(crate) async fn marks_read_back<const N: usize>(marks: [(Table, &str, i32); N]) {
-    let db = TempDb::new().await;
-    let pg = db.postgres();
-    for (table, name, kind) in marks {
-        assert_eq!(table.as_str(), name);
-        let built: u64 = db
-            .clickhouse()
-            .query(
-                "SELECT count() FROM system.tables WHERE database = currentDatabase() AND name = ?",
-            )
-            .bind(name)
-            .fetch_one()
-            .await
-            .unwrap();
-        assert_eq!(built, 1, "{name}");
-        pg.execute(
-            "INSERT INTO level_raise (tbl, kind, raised, state) VALUES ($1, $2, $3, $4)",
-            &[
-                &table.as_str(),
-                &kind,
-                &t(DAY_START),
-                &State::Waiting.as_str(),
-            ],
-        )
-        .await
-        .unwrap();
-    }
-    let rows: Vec<(Table, i32, State)> = pg
-        .query(
-            "SELECT tbl, kind, state FROM level_raise ORDER BY tbl, kind",
-            &[],
-        )
-        .await
-        .unwrap()
-        .iter()
-        .map(|r| (r.get(0), r.get(1), r.get(2)))
-        .collect();
-    assert_eq!(
-        rows,
-        marks.map(|(table, _, kind)| (table, kind, State::Waiting))
-    );
 }
 
 // Property: a send is due from its put until its OK, at each next try, and until the end of its event, each bound as

@@ -145,9 +145,8 @@ pub const SAMPLE: u64 = 100_000;
 /// write of it leaves, and four of PostgreSQL with one row each; and the mark of a restore. They are no sign of a
 /// running record. The test `restore::refuses_non_empty` (a pair that only `migrate` filled restores) fails when it
 /// fills another table.
-const SEEDED: [&str; 10] = [
+const SEEDED: [&str; 9] = [
     "schema_migrations",
-    "schema_statistics",
     "schema_views",
     "chain_token",
     "collect_fence",

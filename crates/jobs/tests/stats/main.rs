@@ -31,7 +31,6 @@ mod holder_month;
 mod holders;
 mod horizons;
 mod id_checks;
-mod level_raise;
 mod memory;
 mod month;
 mod monthly;
@@ -50,6 +49,7 @@ mod relay_list_stats;
 mod relay_reach;
 mod relays;
 mod removals;
+mod richer;
 mod rig;
 mod run;
 #[path = "../../../bigbrotr/tests/common/s3.rs"]

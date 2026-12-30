@@ -27,7 +27,7 @@ use crate::disk_sync::{DiskSync, Since};
 use crate::ops::prune::Poorer;
 use crate::pg::lock::{self, JobLock};
 use crate::pg::rows::open_epoch::{self, BodyWriter};
-use crate::pg::rows::{batch, level_raise, repeats};
+use crate::pg::rows::{batch, repeats, richer};
 use crate::{Error, Store, ch_error, count, pg_error};
 
 /// The longest wait for the job lock of a run. `maintain` holds it for milliseconds at a tick
@@ -277,7 +277,7 @@ impl Epoch {
 }
 
 /// The transaction of a block: its `batch` row, the rows that repeat a stored key (docs/spec/data.md#compaction), the
-/// richer rows that a rebuilt table has not read (docs/spec/statistics.md#level-raise), the delete of its open number,
+/// richer rows of stored events (docs/spec/statistics.md#richer-rows), the delete of its open number,
 /// and the checkpoint of the run in its job row.
 async fn acknowledge(
     pg: &mut Client,
@@ -303,7 +303,7 @@ async fn acknowledge(
         let part = i32::try_from(part).unwrap_or(i32::MAX);
         repeats::add(&tx, repeats::Table::Events, part, rows).await?;
     }
-    level_raise::add_late(&tx, &epoch.richer_kinds(&Found::new())).await?;
+    richer::add(&tx, &epoch.richer_kinds(&Found::new())).await?;
     open_epoch::acknowledged(&tx, epoch.number).await?;
     set_checkpoint(&tx, job, checkpoint).await?;
     tx.commit().await.map_err(pg_error(at))

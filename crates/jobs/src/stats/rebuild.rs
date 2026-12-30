@@ -16,6 +16,7 @@ use bigbrotr_store::ops::doctor::Day;
 use bigbrotr_store::ops::prune::statistics::{self, Copied};
 use bigbrotr_store::pg::rows::derived::{self, Derived, State};
 use bigbrotr_store::pg::rows::job;
+use bigbrotr_store::pg::rows::richer::{self as richer_rows, Richer};
 
 use crate::Error;
 use crate::stats::day::pass::{Source, Wanted};
@@ -27,7 +28,7 @@ use crate::stats::run::place::{self, Next};
 use crate::stats::run::{
     self, FROM_EVENTS, FROM_SIGHTINGS, InTurns, Job, Limits, Session, removed,
 };
-use crate::stats::{health, level_raise, sql};
+use crate::stats::{health, richer, sql};
 
 /// What a rebuild does with the rows of a month that a prune action removed whole: the record cannot give them again.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -393,7 +394,7 @@ pub async fn run(
     now: SystemTime,
     limits: impl Into<Limits>,
 ) -> Result<Option<Report>, Error> {
-    told(job, names, removed, &[], now, limits.into(), None).await
+    told(job, names, removed, now, limits.into(), None).await
 }
 
 /// `run` for the one table `name`, as a person asks for it: the rows of the removed months `drop` go, and `tell` hears how
@@ -408,16 +409,7 @@ pub async fn asked(
     k: u64,
     tell: Tell<'_>,
 ) -> Result<Option<(Ended, u64)>, Error> {
-    let ran = told(
-        job,
-        &[name],
-        Removed::Drop(drop),
-        &[],
-        now,
-        k.into(),
-        Some(tell),
-    )
-    .await?;
+    let ran = told(job, &[name], Removed::Drop(drop), now, k.into(), Some(tell)).await?;
     let Some(mut report) = ran else {
         return Ok(None);
     };
@@ -436,12 +428,11 @@ pub async fn asked(
         .map(|ended| (ended, rows.into_iter().sum())))
 }
 
-/// The run of `run`, or with `asked` that of `asked`. It ends the marks `raises`, each with its table.
+/// The run of `run`, or with `asked` that of `asked`.
 async fn told(
     job: Job<'_>,
     names: &[&str],
     removed: Removed<'_>,
-    raises: &[Raised],
     now: SystemTime,
     limits: Limits,
     asked: Option<Tell<'_>>,
@@ -495,7 +486,7 @@ async fn told(
         removed,
         held,
         rows: &rows,
-        raises,
+        richer: richer_rows::read(&session.pg).await?,
         now,
         start: Instant::now(),
         last: insert_day(day.unwrap_or(0))?,
@@ -546,9 +537,8 @@ pub async fn due(job: Job<'_>, now: SystemTime) -> Result<bool, Error> {
 }
 
 /// Rebuilds in one run every table that needs it at `now` (docs/spec/statistics.md#rebuild, "When a table is rebuilt"):
-/// one with no `derived` row, one whose rebuild stopped, a `sum` table whose step stopped, one with a level raise after
-/// its wait, a table of lists after a prune of its kinds, `deletion` once a refetch of requests has ended, and one with a
-/// queued job row `rebuild:<table>`. Before them it brings each table whose rows count canonical relays by another relay
+/// one with no `derived` row, one whose rebuild stopped, a `sum` table whose step stopped, one that lacks richer rows of
+/// stored events, a table of lists after a prune of its kinds, and one with a queued job row `rebuild:<table>`. Before them it brings each table whose rows count canonical relays by another relay
 /// map than the loaded one to that map, and rebuilds those that need it for that (docs/spec/statistics.md#moved). `None`:
 /// no table needs it, no insert day is closed (for a table of its days: no day has ended for the census), or another
 /// process rebuilds one of them.
@@ -585,8 +575,7 @@ pub async fn trigger(
         beside: Vec::new(),
     };
     if !needed.tables.is_empty() {
-        let (tables, raises) = (&needed.tables, &needed.raises);
-        if let Some(ran) = told(job, tables, Removed::Keep, raises, now, limits, None).await? {
+        if let Some(ran) = told(job, &needed.tables, Removed::Keep, now, limits, None).await? {
             report = ran;
         }
     }
@@ -614,11 +603,7 @@ struct Needed {
     tables: Vec<&'static str>,
     /// The other tables that count by another relay map than the loaded one.
     moved: Vec<&'static str>,
-    raises: Vec<Raised>,
 }
-
-/// A table and the marks of the level raises that its rebuild ends.
-type Raised = (&'static str, Vec<level_raise::Mark>);
 
 /// The tables that need a rebuild at `now`, with `asked` of `queued`. A table waits for its first closed insert day, one
 /// of the days of the census for the first day that has ended for it, and `relay_census_day` for `relay_health_day` too.
@@ -639,6 +624,7 @@ async fn needed(
         _ => closed,
     };
     let canon = loaded(job).await?;
+    let richer = richer_rows::read(&session.pg).await?;
     for table in tables()?.into_iter().filter(ready) {
         let name = table.name();
         let row = derived::get(&session.pg, name).await?;
@@ -646,42 +632,20 @@ async fn needed(
             row.state != State::Rebuilding && !(table.is_sum() && row.state == State::Failed)
         });
         let is_moved = table.relays() && row.is_some_and(|row| row.canon != canon);
-        let marks = level_raise::due(session, name, now).await?;
-        let lists = match table {
-            Table::Day(step) => step.lists(),
-            _ => None,
-        };
-        let is_pruned = match table {
-            Table::Day(step) => is_pruned(job, session, step).await?,
+        let lacks = match table {
+            Table::Day(step) => {
+                is_pruned(job, session, step).await?
+                    || richer::is_due(session, &richer, step, now).await?
+            }
             _ => false,
         };
-        let tags_of = lists.or(tags_of(name));
-        let is_asked = asked.contains(&lock_of(name))
-            || match tags_of {
-                Some(kinds) => job::lacks_refetched(&session.pg, name, kinds).await?,
-                None => false,
-            };
-        if !stands || is_asked || is_pruned || !marks.is_empty() {
+        if !stands || lacks || asked.contains(&lock_of(name)) {
             needed.tables.push(name);
         } else if is_moved {
             needed.moved.push(name);
         }
-        needed.raises.push((name, marks));
     }
     Ok(needed)
-}
-
-/// The kinds whose tags the table `name`, which holds no lists, keeps numbers over (docs/spec/statistics.md#level-raise,
-/// rule 5).
-fn tags_of(name: &str) -> Option<&'static [u16]> {
-    match name {
-        "deletion" => Some(&[5, 62]),
-        "author_counts" => Some(&[1, 7, 1984]),
-        "cited_day" => Some(&[1, 6, 7, 16, 1111, 9735]),
-        // the other zap tables are built with it
-        "zap_signer_month" => Some(&[9735]),
-        _ => None,
-    }
 }
 
 /// Whether a prune action took lists of `step` since its last rebuild: until the next one a day would count by them.
@@ -796,7 +760,8 @@ struct Rebuild<'a> {
     held: Vec<&'static str>,
     /// The job rows that the run answers, by table.
     rows: &'a BTreeMap<&'static str, Vec<i64>>,
-    raises: &'a [Raised],
+    /// The richer rows from before the first table: one that comes later is counted again.
+    richer: Richer,
     /// The time at the `start` of the run.
     now: SystemTime,
     start: Instant,
@@ -1507,9 +1472,9 @@ impl Rebuild<'_> {
         {
             step::keep_sources(self.session, step, read.removals).await?;
         }
-        // Before the table: a run that stops between the two leaves it `rebuilding`, so it is made again with no mark.
-        if let Some((_, marks)) = self.raises.iter().find(|(raised, _)| *raised == name) {
-            level_raise::end(self.session, name, marks, self.now).await?;
+        // Before the table: a run that stops between the two leaves it `rebuilding`, so it is made again.
+        if let Table::Day(step) = table {
+            richer::keep(self.session, &self.richer, step, self.now).await?;
         }
         let mut epoch = 0;
         // The job row ends with the table and not with the run: one that still runs asks for its table again.

@@ -22,7 +22,6 @@ use serde_json::json;
 use crate::stats::deletion_log;
 use crate::stats::failed::{self, Piece};
 use crate::stats::headline::{self, Mark};
-use crate::stats::level_raise;
 use crate::stats::rebuild::{is_pruned, loaded, moved};
 use crate::stats::run::{self, Cell, Job, Limits, Session, pg_failed};
 use crate::{Error, NoRoom};
@@ -217,7 +216,6 @@ pub(super) async fn days(
     limits: Limits,
     held: &[&str],
 ) -> Result<Report, Error> {
-    level_raise::mark(job, session).await?;
     let mut tables = tables(job, session, now, held).await?;
     let mut log = Mark::read(session).await?;
     if log.waits_for(held) {

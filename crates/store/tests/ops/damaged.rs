@@ -579,7 +579,7 @@ async fn bad_registry_stops() {
             .clickhouse()
             .query(
                 "SELECT name FROM system.tables WHERE database = currentDatabase() AND total_rows > 0 \
-                 AND name NOT IN ('schema_migrations', 'schema_statistics', 'schema_views', 'kinds')",
+                 AND name NOT IN ('schema_migrations', 'schema_views', 'kinds')",
             )
             .fetch_all()
             .await

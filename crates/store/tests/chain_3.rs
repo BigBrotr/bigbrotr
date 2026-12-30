@@ -1623,13 +1623,12 @@ mod chain {
         assert_eq!(repeats(&db).await, [("events".to_owned(), 202_311, 1)]);
     }
 
-    // Property: a richer body of a stored id adds 1 to `late` of each mark of its kind whose rebuild is done, in the
-    // transaction of W: a commit that failed in ClickHouse or in the transaction adds nothing, and the epoch counts once
-    // when it is sent again, also after its ack. A new id, a second copy of the id in one epoch, a mark that waits and a
-    // kind with no mark add nothing. Source of truth: docs/spec/statistics.md#level-raise, rule 4, and the bodies that
-    // the test sent.
+    // Property: a richer body of a stored id adds 1 to the richer rows of its kind, in the transaction of W: a commit that
+    // failed in ClickHouse or in the transaction adds nothing, and the epoch counts once when it is sent again, also after
+    // its ack. A new id and a second copy of the id in one epoch add nothing. Source of truth:
+    // docs/spec/statistics.md#richer-rows, and the bodies that the test sent.
     #[tokio::test]
-    async fn late_richer_row_counted() {
+    async fn richer_rows_are_counted() {
         let db = TempDb::without_fsync().await;
         let relays = relays(&db, 2).await;
         let mut w = db.writer().await;
@@ -1644,23 +1643,10 @@ mod chain {
         }
         testkit::seal(&mut poorer, SEAL_MS, W_MS);
         w.commit(&poorer).await.unwrap();
-        // `deletion` was rebuilt for the raised kind 5, and still waits for the raised kind 62
-        db.postgres()
-            .batch_execute(
-                "INSERT INTO level_raise (tbl, kind, raised, state, rebuilt_at) VALUES \
-                 ('deletion', 5, now(), 'done', now()), ('facet_month', 5, now(), 'done', now()), \
-                 ('deletion', 62, now(), 'waiting', NULL)",
-            )
-            .await
-            .unwrap();
-        let late = async || -> Vec<(String, i64)> {
-            let sql = "SELECT tbl || ' ' || kind, late FROM level_raise ORDER BY tbl, kind";
+        let counted = async || -> Vec<(i32, i64)> {
+            let sql = "SELECT kind, rows FROM richer_rows ORDER BY kind";
             let rows = db.postgres().query(sql, &[]).await.unwrap();
             rows.iter().map(|r| (r.get(0), r.get(1))).collect()
-        };
-        let want = |n: i64| {
-            [("deletion 5", n), ("deletion 62", 0), ("facet_month 5", n)]
-                .map(|(mark, late)| (mark.to_owned(), late))
         };
 
         let mut richer = testkit::epoch(2);
@@ -1688,13 +1674,13 @@ mod chain {
         for step in ["events", "id_index", "batch"] {
             refuse(&db, step).await;
             assert!(w.commit(&richer).await.is_err(), "{step}");
-            assert_eq!(late().await, want(0), "{step}");
+            assert_eq!(counted().await, [], "{step}");
             allow(&db, step).await;
         }
-        w.commit(&richer).await.unwrap();
-        assert_eq!(late().await, want(1));
-        w.commit(&richer).await.unwrap();
-        assert_eq!(late().await, want(1));
+        for _ in 0..2 {
+            w.commit(&richer).await.unwrap();
+            assert_eq!(counted().await, [(5, 1), (7, 1), (62, 1)]);
+        }
         let row = "SELECT concat(toString(level), ' ', toString(ins)) FROM events FINAL WHERE id = unhex(?)";
         let row: String = db
             .clickhouse()
@@ -1711,7 +1697,7 @@ mod chain {
         }
         testkit::seal(&mut next, SEAL_MS + 86_400_000, W_MS);
         w.commit(&next).await.unwrap();
-        assert_eq!(late().await, want(3));
+        assert_eq!(counted().await, [(5, 3), (7, 1), (62, 1)]);
     }
 
     /// The rows of an id in `events` and in `tags` as `columns` of each, in order.
@@ -1727,11 +1713,11 @@ mod chain {
 
     // Property: an `Unsure` copy of a stored id keeps the first insert day of the id in `events`, and its rows in
     // `tags`, at any level, also when the stored rows wait for a merge and when the id was made richer
-    // before; at the stored level or below it, or of a lowered row, it changes no stored value. It adds 1 to `late` when
+    // before; at the stored level or below it, or of a lowered row, it changes no stored value. It is a richer row when
     // it is richer than the stored row, once with the other copies of the id in its epoch and over the attempts of that
     // epoch, which find the richer row that the first one left. A new id and one that a prune removed get the day of
     // the epoch and add nothing. Source of truth: docs/spec/data.md#events ("`ins` of a stored id"),
-    // docs/spec/statistics.md#level-raise, rule 4, and the bodies that the test sent.
+    // docs/spec/statistics.md#richer-rows, and the bodies that the test sent.
     #[tokio::test]
     async fn unsure_copy_keeps_first_day() {
         const DAY_MS: i64 = 86_400_000;
@@ -1766,13 +1752,6 @@ mod chain {
         );
         testkit::seal(&mut first, SEAL_MS, W_MS);
         w.commit(&first).await.unwrap();
-        db.postgres()
-            .batch_execute(
-                "INSERT INTO level_raise (tbl, kind, raised, state, rebuilt_at) VALUES \
-                 ('deletion', 5, now(), 'done', now())",
-            )
-            .await
-            .unwrap();
         // The id 5 as a prune leaves it.
         for (table, key) in [("events", "id"), ("tags", "id4")] {
             admin(
@@ -1815,20 +1794,20 @@ mod chain {
         );
         second.push_stored(known_copy_at(&ev[8], r[0], 1, Level::Full), SEAL_DAY);
         testkit::seal(&mut second, SEAL_MS + DAY_MS, W_MS);
-        let late = "SELECT late FROM level_raise";
+        let richer = "SELECT coalesce(sum(rows), 0)::bigint FROM richer_rows";
         for step in ["events", "sightings", "batch"] {
             refuse(&db, step).await;
             assert!(w.commit(&second).await.is_err(), "{step}");
-            assert_eq!(pg_count(&db, late).await, 0, "{step}");
+            assert_eq!(pg_count(&db, richer).await, 0, "{step}");
             allow(&db, step).await;
         }
         w.commit(&second).await.unwrap();
-        let added = pg_count(&db, late).await;
+        let added = pg_count(&db, richer).await;
         // The rows of the id 1 at `meta` and at `lean` are not merged.
         let mut third = epoch(3, &[(1, 0, Level::Full, Seen::Unsure)]);
         testkit::seal(&mut third, SEAL_MS + 2 * DAY_MS, W_MS);
         w.commit(&third).await.unwrap();
-        let added = (added, pg_count(&db, late).await);
+        let added = (added, pg_count(&db, richer).await);
 
         for merged in [false, true] {
             for (i, (level, day)) in [

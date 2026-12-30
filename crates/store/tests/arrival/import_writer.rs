@@ -542,9 +542,8 @@ async fn parts_of(db: &TempDb) -> Vec<(String, String)> {
 
 // Property: the checkpoint of a block is made from what the block wrote, and holds it when the block is acknowledged; the
 // keys of `note` stay beside it. Bodies of new ids are counted by level, and one that replaces a poorer row is richer.
-// Each richer row of a kind whose table was rebuilt after a level raise adds 1 to `late` of that mark, in the
-// transaction of the block; a mark that still waits, or is rebuilt now, gets none, and a block with none richer adds
-// none. Source of truth: the rows that this test puts in first, and docs/spec/statistics.md#level-raise.
+// Each one adds 1 to the richer rows of its kind, in the transaction of the block, and a block with none richer adds none.
+// Source of truth: the rows that this test puts in first, and docs/spec/statistics.md#richer-rows.
 #[tokio::test]
 async fn checkpoint_counts_what_was_written() {
     let db = TempDb::without_fsync().await;
@@ -568,28 +567,11 @@ async fn checkpoint_counts_what_was_written() {
     run.block(block(&held[4..], relay), |_| progress(json!({})))
         .await
         .unwrap();
-    db.postgres()
-        .batch_execute(
-            "INSERT INTO level_raise (tbl, kind, raised, state, late) VALUES \
-             ('facet_month', 1, now(), 'done', 0), ('deletion', 1, now(), 'done', 3), \
-             ('deletion', 5, now(), 'waiting', 0), ('deletion', 7, now(), 'rebuilding', 0), \
-             ('deletion', 6, now(), 'done', 0)",
-        )
-        .await
-        .unwrap();
-    let marks = async || -> Vec<(String, i64)> {
-        let sql = "SELECT tbl || ' ' || kind, late FROM level_raise ORDER BY tbl, kind";
+    let richer = async || -> Vec<(i32, i64)> {
+        let sql = "SELECT kind, rows FROM richer_rows ORDER BY kind";
         let rows = db.postgres().query(sql, &[]).await.unwrap();
         rows.iter().map(|r| (r.get(0), r.get(1))).collect()
     };
-    let late = [
-        ("deletion 1", 5),
-        ("deletion 5", 0),
-        ("deletion 6", 0),
-        ("deletion 7", 0),
-        ("facet_month 1", 2),
-    ]
-    .map(|(mark, late)| (mark.to_owned(), late));
     for (n, want) in [[4, 1, 2, 4, 1], [0, 0, 0, 0, 9]].into_iter().enumerate() {
         let mut all = block(&held, relay);
         for (e, level) in new.iter().zip([
@@ -620,7 +602,7 @@ async fn checkpoint_counts_what_was_written() {
         let (_, _, checkpoint) = job(&db).await;
         let checkpoint: Value = serde_json::from_str(&checkpoint.unwrap()).unwrap();
         assert_eq!(checkpoint, json!({"source": "x", "block": n, "read": want}));
-        assert_eq!(marks().await, late);
+        assert_eq!(richer().await, [(1, 2), (5, 1), (7, 1)]);
     }
 }
 

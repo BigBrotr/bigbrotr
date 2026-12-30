@@ -1,6 +1,7 @@
 //! The file `statistics.sql`: the tables that maintain can count again from the record, and the working tables of its jobs
-//! (docs/spec/data.md#statistics-file). `migrate` makes a table new when its statement is another one than that which
-//! made it, and says that it and those made from it are to be counted again; every other table keeps its rows.
+//! (docs/spec/data.md#statistics-file). A table is that of this binary when its own comment, the mark, names the statement
+//! of the file; `migrate` makes every other table of the file new. The statement that makes a table writes its mark, and a
+//! copy of the table, by which a step puts its rows in place, has it too, so no stop parts a table from its mark.
 //!
 //! The numbers of a month that a prune removed are the one thing that no count gives again. They stand in the record as
 //! rows of the table (docs/spec/data.md#prune-stats), which fit no other columns, so `migrate` refuses such a file.
@@ -11,7 +12,7 @@ use std::time::Duration;
 use super::{Target, fingerprint, statements};
 use crate::client::Client;
 use crate::disk::OF_A_STEP;
-use crate::ops::prune::statistics::{Copied, TABLES as KEPT, copies};
+use crate::ops::prune::statistics::copies;
 use crate::ops::rebuild::{self, Left};
 use crate::pg::lock::{JobLock, Key};
 use crate::pg::rows::{derived, job};
@@ -20,14 +21,8 @@ use crate::{Error, Store, ch_error, pg_error};
 
 pub const STATISTICS: &str = include_str!("../../../../migrations/clickhouse/statistics.sql");
 
-/// The runs of the file on this database, each with a row for every table that it left there. The newest run counts.
-const LEDGER: &str = "CREATE TABLE IF NOT EXISTS schema_statistics (
-  applied DateTime64(6) CODEC(LZ4),
-  name    String CODEC(LZ4),
-  sha256  String CODEC(LZ4),
-  columns String CODEC(LZ4)
-) ENGINE = MergeTree ORDER BY (applied, name)
-SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, min_rows_to_fsync_after_merge = 1";
+/// The start of each mark; the fingerprint of the statement follows (docs/spec/data.md#fingerprint).
+const MARK: &str = "statistics.sql ";
 
 /// The wait for the last sessions of maintain, which has let go of the schema lock, to end.
 const LET_GO: Duration = Duration::from_secs(5);
@@ -80,47 +75,35 @@ pub const READS: [(&str, &[&str]); 19] = [
     ),
 ];
 
-/// A table as a statement makes it.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-struct Form {
-    /// The fingerprint of the statement (docs/spec/data.md#fingerprint). Empty: a run makes the table new, or takes it
-    /// away, and has not ended.
-    sha256: String,
+/// A table as the file makes it.
+struct Table<'a> {
+    statement: &'a str,
+    mark: String,
     /// The columns that a row has, each with its type, in their order.
     columns: String,
 }
 
-/// What a run changes.
-#[derive(Debug, Default, PartialEq, Eq)]
-pub(crate) struct Change<'a> {
-    /// The statement of each table to make, by its name: every one on a new database.
-    made: Vec<(&'a str, &'a str)>,
-    /// The tables that the file has no more.
-    gone: Vec<String>,
-    /// Those of `made` that were there: they lose their rows.
-    emptied: Vec<String>,
-    /// The other tables that are made from one of `emptied` or `gone`: their rows stay until they are counted again.
-    readers: Vec<String>,
-    /// Those of `emptied` and `readers` that hold numbers now. A working table holds none, for each pass fills it.
-    pub(super) counted_again: Vec<String>,
-}
-
-/// The tables of `file`, with the statement of each.
-fn wanted(file: &str) -> BTreeMap<&str, (&str, Form)> {
+/// The tables of `file`, by their names.
+fn wanted(file: &str) -> BTreeMap<&str, Table<'_>> {
     let mut tables = BTreeMap::new();
     for statement in statements(file) {
-        let tokens: Vec<&str> = (fingerprint::tokens(statement.as_bytes()).into_iter())
-            .filter_map(|token| std::str::from_utf8(token).ok())
-            .collect();
-        let form = Form {
-            sha256: fingerprint::of(statement),
-            columns: columns(&tokens),
-        };
+        let tokens = tokens(statement);
         if let Some(name) = tokens.iter().skip_while(|t| **t != "EXISTS").nth(1) {
-            tables.insert(*name, (statement, form));
+            let table = Table {
+                statement,
+                mark: format!("{MARK}{}", fingerprint::of(statement)),
+                columns: columns(&tokens),
+            };
+            tables.insert(*name, table);
         }
     }
     tables
+}
+
+fn tokens(sql: &str) -> Vec<&str> {
+    (fingerprint::tokens(sql.as_bytes()).into_iter())
+        .filter_map(|token| std::str::from_utf8(token).ok())
+        .collect()
 }
 
 /// The columns of a `CREATE TABLE` that a row has: no index, and no column that the engine computes.
@@ -159,74 +142,69 @@ fn column(item: &[(&str, i32)]) -> Option<String> {
 
 /// The columns of each table of `STATISTICS`.
 pub(crate) fn columns_now() -> BTreeMap<&'static str, String> {
-    let columns = |(name, (_, form)): (_, (_, Form))| (name, form.columns);
-    wanted(STATISTICS).into_iter().map(columns).collect()
+    let tables = wanted(STATISTICS).into_iter();
+    tables.map(|(name, table)| (name, table.columns)).collect()
 }
 
-/// The columns, on this database, of each table of which the record holds the numbers of a removed month.
+/// The columns, on this database, of each table of which the record holds the numbers of a removed month, as
+/// `columns_now` writes them; none of a table that is not there.
 pub(crate) async fn kept_columns(ch: &Client) -> Result<BTreeMap<String, String>, Error> {
-    let rows: Vec<(String, String)> = ch
+    #[derive(clickhouse::Row, serde::Deserialize)]
+    struct Kept {
+        tbl: String,
+        columns: Vec<String>,
+    }
+    let rows: Vec<Kept> = ch
         .query(
-            "SELECT name, columns FROM schema_statistics WHERE applied = (SELECT max(applied) FROM schema_statistics) \
-               AND name IN (SELECT tbl FROM prune_stats WHERE row = '')",
+            "SELECT k.tbl AS tbl, \
+                    arrayMap(c -> concat(c.2, ' ', c.3), arraySort(groupArray((c.position, c.name, c.type)))) AS columns \
+             FROM (SELECT DISTINCT tbl FROM prune_stats WHERE row = '') AS k \
+             LEFT JOIN (SELECT table, position, name, type FROM system.columns WHERE database = currentDatabase() \
+                        AND default_kind NOT IN ('ALIAS', 'MATERIALIZED')) AS c ON c.table = k.tbl \
+             GROUP BY k.tbl",
         )
         .fetch_all()
         .await
         .map_err(ch_error("read the columns of the removed months"))?;
-    Ok(rows.into_iter().collect())
+    let column = |column: &String| tokens(column).join(" ");
+    let of = |k: Kept| {
+        let columns: Vec<String> = k.columns.iter().map(column).collect();
+        (k.tbl, columns.join(", "))
+    };
+    Ok(rows.into_iter().map(of).collect())
 }
 
-/// The tables as the newest run left them, none after a first run that stopped; `None`: no run has begun here.
-async fn last(ch: &Client) -> Result<Option<BTreeMap<String, Form>>, Error> {
-    let at = "read the ledger of the statistics";
-    let exists: u64 = ch
+/// The tables that a run makes new, and those that the file has no more, by their names.
+#[derive(Debug, Default)]
+pub(crate) struct Change {
+    made: Vec<String>,
+    gone: Vec<String>,
+}
+
+/// What a run of `file` changes on this database; `None`: nothing.
+pub(super) async fn change(ch: &Client, file: &str) -> Result<Option<Change>, Error> {
+    let marks: Vec<(String, String)> = ch
         .query(
-            "SELECT count() FROM system.tables WHERE database = currentDatabase() AND name = 'schema_statistics'",
+            "SELECT name, comment FROM system.tables WHERE database = currentDatabase() AND startsWith(comment, ?)",
         )
-        .fetch_one()
-        .await
-        .map_err(ch_error(at))?;
-    if exists == 0 {
-        return Ok(None);
-    }
-    let tables: Vec<(String, String, String)> = ch
-        .query(
-            "SELECT name, sha256, columns FROM schema_statistics \
-             WHERE applied = (SELECT max(applied) FROM schema_statistics)",
-        )
+        .bind(MARK)
         .fetch_all()
         .await
-        .map_err(ch_error(at))?;
-    let form = |(name, sha256, columns)| (name, Form { sha256, columns });
-    Ok(Some(tables.into_iter().map(form).collect()))
-}
-
-/// What a run of `file` changes on this database, without `counted_again`; `None`: nothing.
-pub(super) async fn change<'a>(ch: &Client, file: &'a str) -> Result<Option<Change<'a>>, Error> {
+        .map_err(ch_error("read the marks of the statistics"))?;
+    let marks: BTreeMap<String, String> = marks.into_iter().collect();
     let wanted = wanted(file);
-    let last = last(ch).await?.unwrap_or_default();
-    let made: Vec<_> = (wanted.iter())
-        .filter(|(name, (_, form))| last.get(**name).is_none_or(|l| l.sha256 != form.sha256))
-        .map(|(name, (statement, _))| (*name, *statement))
-        .collect();
-    let gone: Vec<String> = (last.keys())
+    let other = (wanted.iter()).filter(|(name, table)| marks.get(**name) != Some(&table.mark));
+    let made: Vec<String> = other.map(|(name, _)| (*name).to_owned()).collect();
+    // A table of a step is a copy of its table, with its mark.
+    let of = |name: &String| {
+        let table = OF_A_STEP.iter().find_map(|end| name.strip_suffix(end));
+        table.unwrap_or(name).to_owned()
+    };
+    let gone: BTreeSet<String> = marks.keys().map(of).collect();
+    let gone: Vec<String> = (gone.into_iter())
         .filter(|name| !wanted.contains_key(name.as_str()))
-        .cloned()
         .collect();
-    if made.is_empty() && gone.is_empty() {
-        return Ok(None);
-    }
-    let there = made.iter().filter(|(name, _)| last.contains_key(*name));
-    let emptied: Vec<String> = there.map(|(name, _)| (*name).to_owned()).collect();
-    let mut readers = with_readers(emptied.iter().chain(&gone).cloned().collect());
-    readers.retain(|name| !emptied.contains(name) && !gone.contains(name));
-    Ok(Some(Change {
-        made,
-        gone,
-        emptied,
-        readers: readers.into_iter().collect(),
-        counted_again: Vec::new(),
-    }))
+    Ok((!made.is_empty() || !gone.is_empty()).then_some(Change { made, gone }))
 }
 
 /// `tables` and every table that is made from one of them.
@@ -246,110 +224,97 @@ fn with_readers(mut tables: BTreeSet<String>) -> BTreeSet<String> {
     }
 }
 
-/// Gives `change` the tables that it counts again, and refuses one that would lose the numbers of removed months: those of
-/// a table that gets other columns, or that the file has no more. The columns are compared and not the statements, because
-/// a row fits a table with another key or codec.
-pub(super) async fn check(store: &Store, file: &str, change: &mut Change<'_>) -> Result<(), Error> {
-    if change.emptied.is_empty() && change.gone.is_empty() {
-        return Ok(());
-    }
-    let held = derived::names(store.postgres()).await?;
-    let mut names: Vec<String> = (change.emptied.iter().chain(&change.readers))
-        .filter(|name| held.contains(name))
-        .cloned()
-        .collect();
-    names.sort();
-    change.counted_again = names;
-
+/// The tables whose numbers `change` counts again: those that lose their rows, and those that are made from them. Refuses
+/// a file with no place for the numbers of a removed month: one that gives their table other columns, or has it no more.
+/// The columns are compared and not the statements, because a row fits a table with another key or codec.
+pub(super) async fn check(
+    store: &Store,
+    file: &str,
+    change: &Change,
+) -> Result<Vec<String>, Error> {
     let wanted = wanted(file);
-    let last = last(store.clickhouse()).await?.unwrap_or_default();
     let mut lost = Vec::new();
-    for table in KEPT.iter().map(|kept| kept.table) {
-        let to = wanted.get(table).map(|(_, form)| &form.columns);
-        if last.get(table).is_none_or(|form| Some(&form.columns) == to) {
+    for (table, columns) in kept_columns(store.clickhouse()).await? {
+        if (wanted.get(table.as_str())).is_some_and(|to| to.columns == columns) {
             continue;
         }
-        let months = copies(store, table).await?;
-        let shown = |copy: &Copied| rebuild::shown(&copy.month.to_string());
-        lost.extend(match months.as_slice() {
-            [] => None,
-            [one] => Some((table, shown(one))),
-            [first, .., last] => {
-                let (first, last) = (shown(first), shown(last));
-                Some((table, format!("{} months, {first} to {last}", months.len())))
-            }
+        let months: Vec<String> = (copies(store, &table).await?.iter())
+            .map(|copy| rebuild::shown(&copy.month.to_string()))
+            .collect();
+        let months = match months.as_slice() {
+            [first, .., last] => format!("{} months, {first} to {last}", months.len()),
+            one => one.concat(),
+        };
+        lost.push((table, months));
+    }
+    if !lost.is_empty() {
+        let tables: Vec<String> = (lost.iter())
+            .map(|(table, months)| format!("{table} ({months})"))
+            .collect();
+        let gives_up = (lost.iter()).map(|(table, _)| {
+            format!("\nbigbrotr rebuild {table} --drop-removed --confirm={table}")
+        });
+        return Err(Error::MigrateRefused {
+            reason: format!(
+                "this release has other columns in tables of the statistics, and the numbers of months that a prune \
+                 removed stand only in rows of the old ones: {}",
+                tables.join("; ")
+            ),
+            fix: format!(
+                "{OLD_RELEASE}\nthat release goes on with every number; or give up those of these months there, then \
+                 upgrade again:{}",
+                gives_up.collect::<String>()
+            ),
         });
     }
-    if lost.is_empty() {
-        return Ok(());
-    }
-    let tables: Vec<String> = (lost.iter())
-        .map(|(table, months)| format!("{table} ({months})"))
-        .collect();
-    let gives_up = (lost.iter())
-        .map(|(table, _)| format!("\nbigbrotr rebuild {table} --drop-removed --confirm={table}"));
-    Err(Error::MigrateRefused {
-        reason: format!(
-            "this release has other columns in tables of the statistics, and the numbers of months that a prune removed \
-             stand only in rows of the old ones: {}",
-            tables.join("; ")
-        ),
-        fix: format!(
-            "{OLD_RELEASE}\nthat release goes on with every number; or give up those of these months there, then upgrade \
-             again:{}",
-            gives_up.collect::<String>()
-        ),
-    })
+    let changed = (change.made.iter().chain(&change.gone)).cloned().collect();
+    let changed = with_readers(changed);
+    let mut names = derived::names(store.postgres()).await?;
+    names.retain(|name| changed.contains(name) && !change.gone.contains(name));
+    Ok(names)
 }
 
-/// Makes what `change` says. A run that stops leaves an open row, so the next one makes the same tables again, also that
-/// of the build before; and the tables that lose their rows wait for their count from before the first change, so none of
-/// them is ever empty and `ok`.
+/// Makes each table of `file` that is not there as this file has it, and returns the tables that are counted again for
+/// that. Whatever was read before counts no more: a prune can copy a month while a run waits for its locks. The tables
+/// wait for their count from before the first change, so none of them is ever empty and `ok`, also after a stop.
 pub(super) async fn apply(
     store: &Store,
     file: &str,
-    change: &Change<'_>,
     target: &Target,
-) -> Result<(), Error> {
+) -> Result<Vec<String>, Error> {
     let ch = store.clickhouse();
-    let there = last(ch).await?;
-    // Before the first table: with no ledger the tables that are there are those of this file.
-    ch.query_raw(LEDGER)
-        .execute()
-        .await
-        .map_err(ch_error("create the ledger of the statistics"))?;
-    let is_new = there.is_none();
-    // To the end of the run; on a new database nobody counts.
+    // To the end of the run; the one of a prune first: it can wait for the others.
     let mut locks = Vec::new();
-    if let Some(mut open) = there {
-        // The one of a prune first: it can wait for the others.
-        for key in [Key::PRUNE, Key::DAY_JOB, Key::DAY_PASS] {
-            locks.push(no_count_beside(store, key).await?);
-        }
-        let made = change.made.iter().map(|(name, _)| *name);
-        for name in made.chain(change.gone.iter().map(String::as_str)) {
-            open.entry(name.to_owned()).or_default().sha256.clear();
-        }
-        write(ch, open.iter().map(|(name, form)| (name.as_str(), form))).await?;
-        wait_for_count(store, change).await?;
+    for key in [Key::PRUNE, Key::DAY_JOB, Key::DAY_PASS] {
+        locks.push(no_count_beside(store, key).await?);
     }
-    for (name, statement) in &change.made {
-        let mut statement = target.statement(statement);
-        if !is_new {
-            let (from, to) = ("CREATE TABLE IF NOT EXISTS", "CREATE OR REPLACE TABLE");
-            statement = statement.replacen(from, to, 1);
-        }
-        of_any_size(ch, &statement, format!("make the table {name}")).await?;
+    let Some(change) = change(ch, file).await? else {
+        return Ok(Vec::new());
+    };
+    let counted_again = check(store, file, &change).await?;
+    wait_for_count(store, &change, &counted_again).await?;
+    let wanted = wanted(file);
+    for name in &change.made {
+        let Some(Table {
+            statement, mark, ..
+        }) = wanted.get(name.as_str())
+        else {
+            continue;
+        };
+        let (from, to) = ("CREATE TABLE IF NOT EXISTS", "CREATE OR REPLACE TABLE");
+        let statement = target.statement(statement).replacen(from, to, 1);
+        let sql = format!("{statement} COMMENT '{mark}'");
+        of_any_size(ch, &sql, format!("make the table {name}")).await?;
     }
     for name in &change.gone {
+        // The table itself last: its mark names the others.
         for end in OF_A_STEP.iter().chain(&[""]) {
             let table = format!("{name}{end}");
             let sql = format!("DROP TABLE IF EXISTS `{table}` SYNC");
             of_any_size(ch, &sql, format!("drop the table {table}")).await?;
         }
     }
-    let wanted = wanted(file);
-    write(ch, wanted.iter().map(|(name, (_, form))| (*name, form))).await
+    Ok(counted_again)
 }
 
 /// The job lock `key`, one of those that a rebuild or a prune holds while it writes or copies statistics. No role holds
@@ -377,41 +342,25 @@ async fn of_any_size(ch: &Client, sql: &str, at: String) -> Result<(), Error> {
         .map_err(ch_error(at))
 }
 
-async fn write<'a>(
-    ch: &Client,
-    tables: impl Iterator<Item = (&'a str, &'a Form)>,
-) -> Result<(), Error> {
-    let tables: Vec<(&str, &str, &str)> = tables
-        .map(|(name, form)| (name, form.sha256.as_str(), form.columns.as_str()))
-        .collect();
-    ch.query("INSERT INTO schema_statistics \
-         SELECT (SELECT greatest(now64(6), max(applied) + INTERVAL 1 MICROSECOND) FROM schema_statistics), t.1, t.2, t.3 \
-         FROM (SELECT arrayJoin(?) AS t)")
-        .bind(tables)
-        .execute()
-        .await
-        .map_err(ch_error("write the ledger of the statistics"))
-}
-
 /// The state that a restore leaves, whose tables are empty too: no day done, and a queued rebuild. A table that keeps its
 /// rows keeps its day with them, and of one that goes there is no state.
-async fn wait_for_count(store: &Store, change: &Change<'_>) -> Result<(), Error> {
+async fn wait_for_count(
+    store: &Store,
+    change: &Change,
+    counted_again: &[String],
+) -> Result<(), Error> {
     let at = "write the state of the statistics";
     let mut connection = crate::pg::Connection::new(store.pg_config.clone(), None);
     let tx = connection.client().await?.transaction().await;
     let tx = tx.map_err(pg_error(at))?;
-    let mut rows = rebuild::statistics_lost(&tx, &change.emptied, Left::Nothing).await?;
-    rows.extend(rebuild::statistics_lost(&tx, &change.readers, Left::Rows).await?);
-    let jobs: Vec<String> = rows
-        .iter()
-        .map(|row| format!("rebuild:{}", row.tbl))
-        .collect();
+    let (emptied, stay): (Vec<String>, Vec<String>) =
+        (counted_again.iter().cloned()).partition(|name| change.made.contains(name));
+    let mut rows = rebuild::statistics_lost(&tx, &emptied, Left::Nothing).await?;
+    rows.extend(rebuild::statistics_lost(&tx, &stay, Left::Rows).await?);
+    let of = |name: &String| format!("rebuild:{name}");
+    let jobs: Vec<String> = counted_again.iter().map(of).collect();
     job::queue(&tx, &jobs, &serde_json::json!({ "cause": "schema" })).await?;
-    let gone: Vec<String> = change
-        .gone
-        .iter()
-        .map(|name| format!("rebuild:{name}"))
-        .collect();
+    let gone: Vec<String> = change.gone.iter().map(of).collect();
     tx.execute("DELETE FROM derived WHERE tbl = ANY($1)", &[&change.gone])
         .await
         .map_err(pg_error(at))?;
@@ -441,8 +390,9 @@ mod tests {
     use super::*;
     use crate::testkit::TempDb;
 
-    // Property: the columns that decide whether the rows of a removed month fit are those that the engine has, by name, type
-    // and order, without what it computes and without an index. Source of truth: `system.columns`.
+    // Property: the columns that decide whether the rows of a removed month fit are read from a file as from the engine, by
+    // name, type and order, without what the engine computes and without an index. Source of truth: the engine, which made
+    // the tables of the file.
     #[tokio::test]
     async fn the_columns_are_those_of_the_engine() {
         const ODD: &str = "CREATE TABLE IF NOT EXISTS odd (
@@ -455,29 +405,16 @@ mod tests {
             PROJECTION p (SELECT a, c ORDER BY a)
         ) ENGINE = MergeTree ORDER BY a;";
         let db = TempDb::new().await;
-        db.clickhouse().query_raw(ODD).execute().await.unwrap();
-        let has: Vec<(String, String)> = db
-            .clickhouse()
-            .query(
-                "SELECT table, arrayStringConcat(groupArray(concat(name, ' ', type)), ', ') FROM (\
-                   SELECT table, name, type FROM system.columns WHERE database = currentDatabase() \
-                   AND default_kind NOT IN ('ALIAS', 'MATERIALIZED') ORDER BY table, position) GROUP BY table",
-            )
-            .fetch_all()
-            .await
-            .unwrap();
-        let has: BTreeMap<String, String> = has.into_iter().collect();
         let file = format!("{STATISTICS}\n{ODD}");
-        let wanted = wanted(&file);
+        let wanted: BTreeMap<String, String> = (wanted(&file).into_iter())
+            .map(|(name, table)| (name.to_owned(), table.columns))
+            .collect();
         assert_eq!(wanted.len(), statements(STATISTICS).len() + 1);
-        let tokens = |text: &str| -> Vec<String> {
-            let tokens = fingerprint::tokens(text.as_bytes()).into_iter();
-            tokens
-                .map(|t| String::from_utf8(t.to_vec()).unwrap())
-                .collect()
-        };
-        for (name, (_, form)) in wanted {
-            assert_eq!(tokens(&form.columns), tokens(&has[name]), "{name}");
-        }
+        let ch = db.store().clickhouse();
+        ch.query_raw(ODD).execute().await.unwrap();
+        let copy = "INSERT INTO prune_stats (tbl, month, at) SELECT arrayJoin(?), 202211, 1";
+        let names: Vec<&String> = wanted.keys().collect();
+        ch.query(copy).bind(names).execute().await.unwrap();
+        assert_eq!(kept_columns(ch).await.unwrap(), wanted);
     }
 }

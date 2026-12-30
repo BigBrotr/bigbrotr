@@ -675,9 +675,9 @@ async fn tables_match_data_md() {
             ],
         ),
         (
-            "CREATE TABLE level_raise (",
-            "CREATE TABLE level_raised (",
-            &["level_raise: no CREATE of level_raise in data.md"],
+            "CREATE TABLE richer_rows (",
+            "CREATE TABLE richer_row (",
+            &["richer_rows: no CREATE of richer_rows in data.md"],
         ),
         (
             "  fields jsonb NOT NULL CHECK (jsonb_typeof(fields) = 'object')  -- the fields",
@@ -740,7 +740,6 @@ const V03_PG: [&str; 21] = [
     "epoch_journal.m",
     "epoch_journal.samples",
     "invariant_day",
-    "level_raise",
     "migration_announce",
     "part_snapshot",
     "relay_state_log",
@@ -748,6 +747,7 @@ const V03_PG: [&str; 21] = [
     "relay_status.live_event_at",
     "relay_status.refused_since",
     "repeats",
+    "richer_rows",
     "role_status",
     "seen",
     "status_hour",

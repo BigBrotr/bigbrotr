@@ -2371,11 +2371,11 @@ async fn need_split() {
 
 // Property: a live copy that no read checked (`Unsure`) and the body that a refetch brings of the same id, whose stored
 // row is `lean`, are one row of their epoch, in either order: `full`, with the first insert day, so no new event. The
-// chain still counts it as a body that repeats a stored one, and it counts as one late richer row of its kind. An
+// chain still counts it as a body that repeats a stored one, and it counts as one richer row of its kind. An
 // `Unsure` copy that comes alone gives the same row and the same counts. Race: the live copy of the first event comes
 // between the read of the refetch and its answer, that of the second after it. Source of truth:
 // docs/spec/collect.md#dedupe-map ("A live copy that the map does not know"), docs/spec/collect.md#refetch,
-// docs/spec/data.md ("`ins` of a stored id"), docs/spec/statistics.md#level-raise (rule 4), and the rows by SQL.
+// docs/spec/data.md ("`ins` of a stored id"), docs/spec/statistics.md#richer-rows, and the rows by SQL.
 #[tokio::test]
 async fn an_unsure_copy_beside_a_raise() {
     let db = TempDb::new().await;
@@ -2403,13 +2403,6 @@ async fn an_unsure_copy_beside_a_raise() {
     }
     testkit::seal(&mut epoch, first, first);
     writer.commit(&epoch).await.unwrap();
-    db.postgres()
-        .batch_execute(
-            "INSERT INTO level_raise (tbl, kind, raised, state, rebuilt_at) \
-             SELECT 'facet_month', k, now(), 'done', now() FROM generate_series(0, 65535) AS k",
-        )
-        .await
-        .unwrap();
 
     let (items, mut rows) = testkit::rows();
     let (hub, _toward, _) = Hub::new();
@@ -2468,9 +2461,9 @@ async fn an_unsure_copy_beside_a_raise() {
     assert_eq!(count(&db, "SELECT count() FROM events FINAL").await, 3);
     let kept = format!("{full} AND ins = {}", first / 86_400_000);
     assert_eq!(count(&db, &kept).await, 3);
-    let late = "SELECT sum(late)::bigint FROM level_raise";
-    let late: i64 = db.postgres().query_one(late, &[]).await.unwrap().get(0);
-    assert_eq!(late, 3);
+    let richer = "SELECT sum(rows)::bigint FROM richer_rows";
+    let richer = db.postgres().query_one(richer, &[]).await.unwrap();
+    assert_eq!(richer.get::<_, i64>(0), 3);
 }
 
 mod dedupe;

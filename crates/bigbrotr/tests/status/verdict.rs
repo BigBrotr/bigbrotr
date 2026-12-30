@@ -140,7 +140,7 @@ async fn refused_schema_is_the_verdict() {
 // status::views_of_another_build_say_migrate. Property: with the views and the rights of ClickHouse of another build, or
 // left in the middle by a `migrate` that stopped, `status` says `bigbrotr migrate` and `health` is not ready; `config env`
 // goes on, for it is the step of an upgrade before `migrate`. The same with a table of the statistics of another build.
-// Source of truth: docs/spec/data.md#views-file, #statistics-file; the row of each ledger written here.
+// Source of truth: docs/spec/data.md#views-file, #statistics-file; the ledger and the mark written here.
 #[tokio::test]
 async fn views_of_another_build_say_migrate() {
     let f = Folder::new(TempDb::new().await).await;
@@ -161,8 +161,7 @@ async fn views_of_another_build_say_migrate() {
         "INSERT INTO schema_views SELECT now64(6), '', []",
         "INSERT INTO schema_views SELECT now64(6), 'of another build', []",
         &format!("INSERT INTO schema_views {of_views}"),
-        "INSERT INTO schema_statistics SELECT now64(6), name, if(name = 'kind_day', '', sha256), columns \
-         FROM schema_statistics",
+        "ALTER TABLE kind_day MODIFY COMMENT 'statistics.sql of another build'",
     ] {
         let is_whole = open.contains("ORDER BY");
         let done = f.db.clickhouse().query(open).execute().await;
