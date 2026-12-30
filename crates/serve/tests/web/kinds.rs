@@ -81,7 +81,7 @@ fn signed(change: &Value) -> String {
 }
 
 // Property (`web::kinds_table`): each row is an item of the document of the month, in its order, the most events first,
-// with the name, the NIP, the family and the level of the registry and the keys of the document of the keys; a kind that
+// with the name, the NIP and the family of the registry and the keys of the document of the keys; a kind that
 // the keys leave out says so and has no 0; a family keeps the rows of its kinds; the small lines have the months of their
 // document; and the words that every row has stand once above the table. Source of truth: the documents over the same
 // socket, and docs/spec/web.md#said-once.
@@ -110,12 +110,10 @@ async fn kinds_table() {
                 let name = of["name"].as_str().unwrap_or_default();
                 let nip = of["nip"].as_str();
                 let signers = items(&keys).iter().find(|of| of["kind"] == *kind);
-                assert_eq!(of["level"], "full");
                 vec![
                     format!("kind {kind} {name}").trim_end().to_owned(),
                     nip.map_or("no NIP".to_owned(), |nip| format!("NIP-{nip}")),
                     of["family"].as_str().unwrap().to_owned(),
-                    "full".to_owned(),
                     count(&item["events"]),
                     match &item["change"] {
                         Value::Null => String::new(),
@@ -134,14 +132,14 @@ async fn kinds_table() {
             .collect();
         let shown: Vec<Vec<String>> = rows(&page, "list")
             .into_iter()
-            .map(|row| row[..7].to_vec())
+            .map(|row| row[..6].to_vec())
             .collect();
         let list = words(within(&page, "list"));
         let others = "read from other relays";
-        let said = wanted.iter().filter(|row| !row[5].is_empty());
-        let is_once = said.clone().count() > 1 && said.clone().all(|row| row[5] == others);
-        for row in wanted.iter_mut().filter(|row| is_once && row[5] == others) {
-            row[5] = "\u{2013}".to_owned();
+        let said = wanted.iter().filter(|row| !row[4].is_empty());
+        let is_once = said.clone().count() > 1 && said.clone().all(|row| row[4] == others);
+        for row in wanted.iter_mut().filter(|row| is_once && row[4] == others) {
+            row[4] = "\u{2013}".to_owned();
         }
         let once = format!("On the month before: {others}");
         assert_eq!(list.contains(&once), is_once, "{target}: {list}");
@@ -167,6 +165,10 @@ async fn kinds_table() {
         }
         let text = words(&page);
         assert!(text.contains("The kinds of November 2026"), "{text}");
+        assert!(
+            text.contains("A family is a group of kinds with one use."),
+            "{text}"
+        );
         for item in items(&doc) {
             let href = format!("/kinds/{}", item["kind"]);
             assert!(links(within(&page, "list")).contains(&&*href), "{href}");
@@ -240,12 +242,16 @@ async fn kind_page() {
     let text = words(within(&page, "main"));
     let of = &registry["items"][0];
     for wanted in [
-        "Kind 1".to_owned(),
-        of["name"].as_str().unwrap().to_owned(),
+        format!("Kind 1: {}", of["name"].as_str().unwrap()),
         format!("NIP-{}", of["nip"].as_str().unwrap()),
         format!("family {}", of["family"].as_str().unwrap()),
-        format!("class {}", of["class"].as_str().unwrap()),
-        "level full".to_owned(),
+        "kept whole here".to_owned(),
+        // the words of the protocol and of the file are in "How it is counted"
+        format!(
+            "class {} , level {}",
+            of["class"].as_str().unwrap(),
+            of["level"].as_str().unwrap()
+        ),
     ] {
         assert!(text.contains(&wanted), "{wanted}: {text}");
     }
@@ -312,6 +318,16 @@ async fn kind_page() {
             );
         }
     }
+    // what a person looks for stands under the title, and what only a query needs is in a fold
+    let place = |of: &str| text.find(of).unwrap_or_else(|| panic!("{of}: {text}"));
+    let order = [
+        "The latest events of kind 1",
+        "Events seen, November 2026",
+        "How it is counted",
+        "Where it is held",
+        "SELECT relay, events",
+    ];
+    assert!(order.is_sorted_by_key(|of| place(of)), "{text}");
     let links = links(&page);
     for href in [
         "/kinds",
@@ -342,6 +358,23 @@ async fn kind_states() {
     let (text, has_chart) = said(SKIPPED).await;
     let why = "Kind 20001 is not collected by this installation (level skip)";
     assert!(text.contains(why) && !has_chart, "{text}");
+
+    // what becomes of an event of a kind, by the class of its number (NIP-01)
+    for (kind, title, wanted) in [
+        (0, "Kind 0: ", "a newer one of its author replaces it"),
+        (
+            30023,
+            "Kind 30023: ",
+            "a newer one of its author with the same name replaces it",
+        ),
+        (20001, "Kind 20001", "relays need not store it"),
+    ] {
+        let (text, _) = said(kind).await;
+        assert!(
+            text.contains(title) && text.contains(wanted),
+            "{kind}: {text}"
+        );
+    }
 
     let (text, has_chart) = said(UNNAMED).await;
     for wanted in [

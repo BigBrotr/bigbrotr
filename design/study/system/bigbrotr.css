@@ -2429,9 +2429,12 @@ ul.inline.sub2 { margin-top: var(--s-1); font-size: var(--text-sm); line-height:
 .docs .ep-body .tbl.g4 th:nth-child(2) { width: var(--c2); }
 .docs .ep-body .tbl.g4 th:nth-child(3) { width: var(--c3); }
 .docs .ep-body .tbl.g3 th:nth-child(2) { width: calc(var(--c2) + var(--c3)); }
+/* the fields of a document have no default: its room goes to the name, a path that breaks after a dot or a low line */
+.docs .ep-body .tbl.fields.g3 th:nth-child(1) { width: calc(var(--c1) + var(--c3) - 40px); }
+.docs .ep-body .tbl.fields.g3 th:nth-child(2) { width: calc(var(--c2) + 40px); }
 .docs .ep-body .tbl th { white-space: normal; }
 @media (max-width: 900px) { .docs .ep-body .tbl { --c1: 160px; --c2: 100px; --c3: 148px; } }
-.docs .tbl.params td.ty, .docs .tbl.fields td.ty { color: var(--ink-2); font-size: var(--text-sm); }
+.docs .tbl.params td.ty, .docs .tbl.fields td.ty { color: var(--ink-2); font-size: var(--text-sm); white-space: normal; }
 .docs .tbl.fields td.u { font-family: var(--font-text); color: var(--ink-2); font-size: var(--text-sm); line-height: var(--lh-md); white-space: normal; }
 .docs .tbl.fields td.u .d, .docs .tbl.fields td.u code { font-family: var(--font-mono); }
 .docs .tbl.fields td.u code { color: var(--ink); }

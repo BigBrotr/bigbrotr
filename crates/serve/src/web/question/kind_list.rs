@@ -6,13 +6,13 @@ use std::time::SystemTime;
 
 use askama::Template;
 use axum::extract::RawQuery;
+use bigbrotr_core::Kind;
 use bigbrotr_core::doc::{
     AuthorVolumeDoc, By, Compare, EventsPerPeriod, KindCount, KindItem, MissingWord, MonthCoverage,
     Period, StatsEventsDoc,
 };
 use bigbrotr_core::kinds::Family;
 use bigbrotr_core::unix_ms;
-use bigbrotr_core::{Kind, Level};
 use bigbrotr_query::missing::{self, Part, Reason};
 use bigbrotr_query::stats::{
     self, AuthorVolumeAsk, EventsAsk, GroupsAsk, Paging, Range, Since, Sort, When,
@@ -51,7 +51,7 @@ const HOW: [&str; 4] = [
      sign are left out: each of their events has a key of its own.",
     "The name, the NIP and the family of a kind are those of the kind registry of this release. A number that it does not \
      hold has no name.",
-    "Kept here: how much of an event of the kind this installation stores now. A kind that it does not collect has no row.",
+    "A kind that this installation does not collect has no row. How much of an event it stores is on the page of the kind.",
 ];
 
 /// The documents of the page.
@@ -68,7 +68,7 @@ struct OfKinds {
     /// The months before that of the rows.
     before: Result<StatsEventsDoc, ReadError>,
     keys: Result<AuthorVolumeDoc, ReadError>,
-    /// What each kind is, and its level here.
+    /// What each kind is.
     registry: Vec<KindItem>,
 }
 
@@ -140,17 +140,16 @@ async fn so_far(
     own: &Own,
     families: &[Family],
 ) -> Result<Option<Table<'static>>, ReadError> {
-    const fn heads(events: &'static str) -> [Head; 5] {
+    const fn heads(events: &'static str) -> [Head; 4] {
         [
             Head::Words("Kind"),
             Head::Words("Defined by"),
             Head::Words("Family"),
-            Head::Words("Kept here"),
             Head::Number(events),
         ]
     }
-    const COUNTED: [Head; 5] = heads("Events so far");
-    const ABOUT: [Head; 5] = heads("Events so far, about");
+    const COUNTED: [Head; 4] = heads("Events so far");
+    const ABOUT: [Head; 4] = heads("Events so far, about");
     let q = visit.query();
     let every = usize::from(u16::MAX);
     let (found, heads) = match q.largest_kinds(every, visit.budget()).await {
@@ -186,7 +185,7 @@ async fn so_far(
     }))
 }
 
-/// The first cells of the row of a kind: its name, its NIP, its family and what is kept of it here.
+/// The first cells of the row of a kind: its name, its NIP and its family.
 fn facts(own: &Own, of: &KindItem) -> Vec<Cell> {
     let family = [("family", of.family.as_str())];
     let nip = of.nip.as_ref();
@@ -200,7 +199,6 @@ fn facts(own: &Own, of: &KindItem) -> Vec<Cell> {
             None,
         ),
         Cell::name(of.family.name(), Some(own.to(&["cursor"], &family))),
-        Cell::name(kept(of.level), None),
     ]
 }
 
@@ -306,16 +304,6 @@ fn before(month: &str) -> Option<Range> {
         since: Since::At(When::parse(&from).ok()?),
         until: Some(When::parse(&to).ok()?),
     })
-}
-
-/// How much of an event of a kind is stored here.
-pub(super) fn kept(level: Level) -> &'static str {
-    match level {
-        Level::Full => "full",
-        Level::Lean => "lean: content not kept",
-        Level::Meta => "meta: content and most tags not kept",
-        Level::Skip => "skip: not collected",
-    }
 }
 
 fn shown(
@@ -502,11 +490,10 @@ fn lines(read: &Read, of: &OfKinds, periods: &Periods<'_>) -> Sparklines {
 
 /// The rows of the page.
 fn table(own: &Own, read: &Read, of: &OfKinds, lines: &Sparklines) -> Table<'static> {
-    const HEADS: [Head; 8] = [
+    const HEADS: [Head; 7] = [
         Head::Words("Kind"),
         Head::Words("Defined by"),
         Head::Words("Family"),
-        Head::Words("Kept here"),
         Head::Number("Events"),
         Head::Number("On the month before"),
         Head::Number("Keys"),
