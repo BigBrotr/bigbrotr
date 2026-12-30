@@ -8,6 +8,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::Read;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime};
 
 use bigbrotr_store::coordination::Coordination;
@@ -299,6 +300,113 @@ async fn a_target_that_goes_away_ends_the_run() {
     let events = entry(&m, "events", "202412");
     assert_eq!((events.rows, &events.chain), (8, &vec![base]));
     clean(&target).await;
+}
+
+/// One request to the bucket: `PUT /bucket/path`, and whether it was lost on its way.
+type Asked = (String, bool);
+
+/// A way to the test S3 that loses the first request of each entry of `lost`, a method and a text of the address: the
+/// first entry is answered with 503, the next gets no answer, and so on. Its address, and the requests as they come.
+async fn a_bad_way(lost: &[(&str, &str)]) -> (std::net::SocketAddr, Arc<Mutex<Vec<Asked>>>) {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let bucket = endpoint().trim_start_matches("http://").to_owned();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let at = listener.local_addr().unwrap();
+    let asked = Arc::new(Mutex::new(Vec::new()));
+    let seen = Arc::clone(&asked);
+    let owned = |(method, text): &(&str, &str)| (format!("{method} "), (*text).to_owned());
+    let mut lost: Vec<_> = lost.iter().map(owned).enumerate().collect();
+    tokio::spawn(async move {
+        // one after the other: a run asks for one thing at a time, and the order is part of what is asked
+        while let Ok((mut client, _)) = listener.accept().await {
+            let mut head = Vec::new();
+            while !head.ends_with(b"\r\n\r\n") {
+                let Ok(byte) = client.read_u8().await else {
+                    break;
+                };
+                head.push(byte);
+            }
+            let Ok(text) = std::str::from_utf8(&head) else {
+                continue;
+            };
+            let Some((line, fields)) = text.split_once("\r\n") else {
+                continue;
+            };
+            let what = line.split(['?', ' ']).take(2).collect::<Vec<_>>().join(" ");
+            let length = fields.lines().filter_map(|l| l.split_once(':'));
+            let length = length.filter(|(name, _)| name.eq_ignore_ascii_case("content-length"));
+            let length = length
+                .map(|(_, n)| n.trim().parse().unwrap())
+                .next()
+                .unwrap_or(0);
+            let mut body = vec![0; length];
+            client.read_exact(&mut body).await.unwrap();
+            let falls = lost.iter().position(|(_, (method, text))| {
+                line.starts_with(method.as_str()) && line.contains(text.as_str())
+            });
+            seen.lock().unwrap().push((what, falls.is_some()));
+            if let Some(falls) = falls {
+                if lost.remove(falls).0 % 2 == 0 {
+                    let busy =
+                        "HTTP/1.1 503 Slow Down\r\ncontent-length: 0\r\nconnection: close\r\n\r\n";
+                    client.write_all(busy.as_bytes()).await.unwrap();
+                }
+                continue;
+            }
+            let mut server = tokio::net::TcpStream::connect(&bucket).await.unwrap();
+            let head = format!("{line}\r\nconnection: close\r\n{fields}");
+            server.write_all(head.as_bytes()).await.unwrap();
+            server.write_all(&body).await.unwrap();
+            tokio::io::copy(&mut server, &mut client).await.unwrap();
+        }
+    });
+    (at, asked)
+}
+
+// Property (docs/spec/deploy.md#backup, "A target that does not answer"): a bucket that loses one request in the middle of
+// a run does not end the run, and what the bucket has taken is not sent again. Three requests are lost, by 503 or with no
+// answer: a file of PostgreSQL, the list of the first piece, and the manifest. Source of truth: the requests as the way
+// to the bucket saw them, and the backup, which restores to the rows inserted here.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_target_that_loses_a_request_ends_no_run() {
+    let db = TempDb::new().await;
+    let bucket = target(&db).await;
+    bucket.write_collection(db.clickhouse()).await.unwrap();
+    insert(&db, DEC, 5, 0).await;
+    let (way, asked) = a_bad_way(&[
+        ("PUT", "/postgres/job.copy.zst"),
+        ("GET", "pieces%2Fsightings"),
+        ("PUT", "/BACKUP.json"),
+    ])
+    .await;
+    let url = format!("s3://{BUCKET}/{}?endpoint=http://{way}", db.name());
+    let own = OwnCollection::new(&db);
+    let through = Target::parse(&url, || Ok(credentials())).unwrap();
+    let through = through.in_collection(&own.name);
+    // ClickHouse has a network of its own, and its own way to the bucket.
+    let direct = format!("url = '{}/{BUCKET}/'", endpoint());
+    let direct = Hooks::awaiting(Point::Listed("sightings"), own.set(&direct));
+    let doc = run_with(db.store(), &through, plan(start()), direct)
+        .await
+        .unwrap();
+    restores_to_its_rows(&db, &manifest(&bucket, &doc.id).await, "lost").await;
+
+    let asked = asked.lock().unwrap();
+    let lost: Vec<&str> = asked
+        .iter()
+        .filter(|(_, lost)| *lost)
+        .map(|(what, _)| &**what)
+        .collect();
+    assert_eq!(lost.len(), 3, "{lost:?}");
+    let sent = asked
+        .iter()
+        .filter(|(what, lost)| what.starts_with("PUT ") && !lost);
+    let mut sent: Vec<&str> = sent.map(|(what, _)| &**what).collect();
+    let all = sent.len();
+    sent.sort_unstable();
+    sent.dedup();
+    assert_eq!(sent.len(), all, "{asked:?}");
+    clean(&bucket).await;
 }
 
 /// The three keys that the write leaves, sorted.
@@ -1205,6 +1313,53 @@ async fn a_target_lost_before_the_first_write() {
     let text = e.to_string();
     assert!(text.contains(&format!("read {path}")), "{text}");
     assert!(!text.contains("is not complete"), "{text}");
+    clean(&target).await;
+}
+
+// Property: a run whose copy of PostgreSQL fails in the middle ends its `job` row as failed, with the reason that the
+// command says, and the next run makes its backup. Two tables that no copy takes, after the other tables in the order of
+// the names: PostgreSQL refuses the first, which leaves the transaction broken, and the run refuses the second. Source
+// of truth: the tables made here, and the `job` row as `status backup` reads it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_failed_copy_of_postgres_ends_its_run() {
+    let db = TempDb::new().await;
+    let target = target(&db).await;
+    insert(&db, DEC, 2, 0).await;
+    let t0 = start();
+    let status = Coordination::connect(&db.postgres_url()).await.unwrap();
+    for (n, table, why) in [
+        (
+            0,
+            "zz (n int) PARTITION BY RANGE (n)",
+            "cannot copy from partitioned table",
+        ),
+        (1, "\"zz/\" (n int)", "has a name no file can take"),
+    ] {
+        let make = format!("CREATE TABLE {table}");
+        db.postgres().batch_execute(&make).await.unwrap();
+        let at = t0 + n * 120;
+        let e = run(db.store(), &target, plan(at)).await.unwrap_err();
+        assert_eq!(e.exit_code(), 1, "{e}");
+        assert!(e.to_string().contains(why), "{e}");
+        let b = status.backup_status(SystemTime::now()).await.unwrap();
+        let last = &b.runs[0];
+        let failed = id_of(&db, at).await;
+        assert_eq!(
+            (last.state, last.id.as_deref()),
+            (State::Failed, Some(&*failed))
+        );
+        assert!(
+            last.error.as_deref().unwrap().contains(why),
+            "{:?}",
+            last.error
+        );
+
+        let name = table.split(" (").next().unwrap();
+        let drop = format!("DROP TABLE {name}");
+        db.postgres().batch_execute(&drop).await.unwrap();
+        let next = run(db.store(), &target, plan(at + 60)).await.unwrap();
+        assert_eq!(next.expiry_before.incomplete, 1, "{next:?}");
+    }
     clean(&target).await;
 }
 
