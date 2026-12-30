@@ -74,7 +74,10 @@ use crate::render::mark::Mark;
 use crate::render::screen::Screen;
 
 /// A relay is probed again this long after its last probe (docs/spec/collect.md#class).
-pub(crate) const AGAIN: Duration = Duration::from_secs(7 * 86_400);
+const AGAIN: Duration = Duration::from_secs(7 * 86_400);
+/// And this long after one whose step 4 had no id to ask (start value): by then the ids of a first start are on many
+/// relays.
+const AGAIN_NO_IDS: Duration = Duration::from_secs(3_600);
 /// Step 4 asks the newest known id with `created_at` at most this far before now: step 3 asked nothing newer
 /// (docs/spec/collect.md#class).
 const BEFORE_S: u64 = 3_600;
@@ -517,7 +520,8 @@ pub(crate) fn command(input: &str, global: &Global, out: &Out) -> u8 {
             }
             _ => None,
         };
-        let mut doc = document(&url, &probed, of, written);
+        let next = written.map(|at| at + again(broad_filters(&probed), config.provenance));
+        let mut doc = document(&url, &probed, of, next);
         doc.next_probe_ms = doc.next_probe_ms.filter(|_| is_active);
         Ok(Ok(doc))
     });
@@ -655,7 +659,7 @@ struct PopularRead {
 impl Popular {
     /// At most `SAMPLE` of the ids for one relay, drawn by `seed`. The first read with ids holds for `POPULAR_FIRST` and each
     /// later one for twice as long, up to `POPULAR_KEPT`: a young record has an id from few relays, and from many minutes
-    /// later. A relay that is asked none keeps its class for `AGAIN`, so an empty read holds for `POPULAR_FIRST` alone.
+    /// later. A relay that is asked none waits `AGAIN_NO_IDS` for its flag, so an empty read holds for `POPULAR_FIRST` alone.
     async fn sample(
         &self,
         store: &Store,
@@ -699,6 +703,15 @@ pub(crate) async fn step_ids(
         return Ok(vec![id]);
     }
     popular.sample(store, now, seed).await
+}
+
+/// The time from a probe with this broad-filters flag to the next one. With `provenance` off the record says of no relay
+/// what it gave, so step 4 never has an id.
+pub(crate) fn again(broad_filters_refused: Option<bool>, provenance: bool) -> Duration {
+    match broad_filters_refused {
+        None if provenance => AGAIN_NO_IDS,
+        _ => AGAIN,
+    }
 }
 
 /// The fields of `relay_status` that the probe `p` gives at `at`.
@@ -901,15 +914,15 @@ fn without_class(url: &RelayUrl, of: Checked, no: &NoClass, counted: bool) -> Pr
     }
 }
 
-/// The document of the probe `p` of `url` after its checks, with the time at which its class was written.
-fn document(url: &RelayUrl, p: &Probed, of: Checked, written: Option<SystemTime>) -> ProbeDoc {
+/// The document of the probe `p` of `url` after its checks. `next`: the time of the next probe, when its class was written.
+fn document(url: &RelayUrl, p: &Probed, of: Checked, next: Option<SystemTime>) -> ProbeDoc {
     ProbeDoc {
         ok: true,
         steps: p.steps.iter().map(StepDoc::of).collect(),
         class: Some(p.probe.class),
         no_class: None,
-        stored: written.is_some(),
-        next_probe_ms: written.map(|at| unix_ms(at + AGAIN)),
+        stored: next.is_some(),
+        next_probe_ms: next.map(unix_ms),
         auth_required: Some(p.probe.auth_required),
         frame_limit_bytes: (p.probe.class == Class::Nip77).then_some(p.probe.frame_limit),
         broad_filters_refused: broad_filters(p),
@@ -2420,7 +2433,12 @@ pub(crate) mod tests {
         };
         let far = canonical(&format!("wss://nos.lol/{}", "a".repeat(180))).unwrap();
         [
-            document(&url, &served(), checked_as(known, last), Some(at)),
+            document(
+                &url,
+                &served(),
+                checked_as(known, last),
+                Some(at + super::AGAIN),
+            ),
             document(
                 &url,
                 &flagged(),
