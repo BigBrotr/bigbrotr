@@ -439,9 +439,15 @@ fn both(frame: &Frame<'_>, [wide, narrow]: [Vec<Panel>; 2], below: &Html) -> Htm
     #[derive(Template)]
     #[template(path = "chart-forms.html")]
     struct Forms<'a> {
-        /// The class of the form, the words and the SVG of each drawing, and why they have empty places.
-        forms: Vec<(&'static str, Vec<(Html, Html)>, Vec<String>)>,
+        forms: Vec<OneForm>,
         below: &'a Html,
+    }
+    struct OneForm {
+        class: &'static str,
+        /// The words over each drawing, and its SVG.
+        drawings: Vec<(Html, Html)>,
+        /// Why the drawings have empty places.
+        empty: Vec<String>,
     }
     let form = |class, side: &str, panels: Vec<Panel>| {
         let mut empty = Vec::new();
@@ -451,7 +457,11 @@ fn both(frame: &Frame<'_>, [wide, narrow]: [Vec<Panel>; 2], below: &Html) -> Htm
             let svg = panel.drawing.svg(frame, &id, &panel.what);
             (panel.above, svg)
         });
-        (class, drawings.collect(), empty)
+        OneForm {
+            class,
+            drawings: drawings.collect(),
+            empty,
+        }
     };
     let forms = if frame.is_narrow {
         vec![form("", "n", narrow)]
