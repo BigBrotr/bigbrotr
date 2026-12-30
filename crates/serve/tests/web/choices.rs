@@ -169,11 +169,9 @@ async fn cites_what_it_shows(db: &TempDb, is_here: impl Fn(&Value) -> bool) {
             let is_cited = source.codes.iter().any(|code| code == cite)
                 || first.iter().any(|code| code.ends_with(cite));
             assert!(is_cited, "{target}: {}: {cite}: {first:?}", source.json);
-            let is_there = source
-                .codes
-                .iter()
-                .chain(&first)
-                .any(|code| code == command);
+            // that of the answer stands after every document
+            let mut codes = sources.iter().flat_map(|source| &source.codes);
+            let is_there = codes.any(|code| code == command);
             assert!(is_there, "{target}: {command}");
             commands.push(arguments(command));
 

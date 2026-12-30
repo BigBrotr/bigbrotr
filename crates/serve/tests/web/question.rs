@@ -478,8 +478,10 @@ async fn a_question_ends_where_its_numbers_do() {
         ),
         "{text}"
     );
-    assert_eq!((table.len(), &*table[7][0]), (8, "2026-12-09"));
-    assert!(table[7][1].contains("no event seen"), "{table:?}");
+    // days side by side with one reason are one row
+    let days: Vec<&str> = table.iter().map(|row| &*row[0]).collect();
+    assert_eq!(days, ["2026-12-02", "2026-12-03", "2026-12-04 to 2026-12-09"]);
+    assert!(table[2][1].contains("no event seen"), "{table:?}");
 
     let (text, table, _) = read("since=2026-12&kinds=12345").await;
     assert!(
@@ -489,7 +491,8 @@ async fn a_question_ends_where_its_numbers_do() {
         "{text}"
     );
     assert!(text.contains("no event seen"), "{text}");
-    assert_eq!(table.len(), 9);
+    let days: Vec<&str> = table.iter().map(|row| &*row[0]).collect();
+    assert_eq!(days, ["2026-12-01 to 2026-12-09"]);
 
     // a month that still runs, with none before it
     let (text, _, _) = read("period=month&kinds=9999").await;
@@ -553,8 +556,8 @@ async fn a_question_ends_where_its_numbers_do() {
         "{text}"
     );
     assert!(text.contains("July: 40, low coverage"), "{text}");
-    let ends = [&table[0], &table[table.len() - 1]].map(|row| row[0].as_str());
-    assert_eq!(ends, ["2026-08-25", "2026-09-10"]);
+    assert_eq!(table[0][0], "2026-08-25");
+    assert_eq!(last_of(&table), "2026-09-10");
     let (text, _, _) = read("since=2026-11-28&as_of=2026-12-09").await;
     assert!(text.contains("as counted on 9 December 2026"), "{text}");
     assert!(!text.contains("not the newest"), "{text}");
@@ -596,6 +599,12 @@ async fn a_question_ends_where_its_numbers_do() {
             );
         }
     }
+}
+
+/// The last period of a table: its last row can be of more than one, `2026-12-04 to 2026-12-09`.
+fn last_of(table: &[Vec<String>]) -> &str {
+    let last = &table.last().unwrap()[0];
+    last.rsplit_once(" to ").map_or(last, |(_, end)| end)
 }
 
 /// The document has a next page, and the chart ends with this one.
@@ -681,8 +690,8 @@ async fn a_question_with_absurd_dates_is_one_page() {
         assert!(periods.len() <= most, "{query}: {}", periods.len());
         // the last ones: up to the day of the numbers, where one page of the document has them all
         if !text_has_next(&of) && !query.contains("until") {
-            let last = &periods.last().unwrap()[0];
-            assert!("2026-12-09".starts_with(last.as_str()), "{query}: {last}");
+            let last = last_of(&periods);
+            assert!("2026-12-09".starts_with(last), "{query}: {last}");
         }
         let text = words(within(&of, "over-time"));
         assert!(text.contains(early), "{query}: {text}");
