@@ -184,8 +184,7 @@ impl Query {
     /// Whether an event of `pubkey` is stored; `503 index-incomplete` when a miss would prove nothing.
     pub(crate) async fn has_author(&self, pubkey: &PubKey, rest: Rest) -> Result<bool, ReadError> {
         let author = Author::of(self, pubkey, rest);
-        let stored = author.stored();
-        match rest.within(stored).await {
+        match rest.within(Box::pin(author.stored())).await {
             Ok(_) => Ok(true),
             Err(LookupError::NotFound) => Ok(false),
             Err(e) => Err(refused(

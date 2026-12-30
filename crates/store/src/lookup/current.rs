@@ -221,7 +221,8 @@ impl Reads<'_> {
                 continue;
             }
             if let Some(locator) = locator {
-                let (versions, rows) = self.by_times(&of, (by, locator), until).await?;
+                let found_at = Box::pin(self.by_times(&of, (by, locator), until));
+                let (versions, rows) = found_at.await?;
                 read += rows;
                 if let Some(versions) = versions {
                     found.extend(versions);
