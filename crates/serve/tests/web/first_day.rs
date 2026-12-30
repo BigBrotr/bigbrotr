@@ -243,8 +243,7 @@ async fn kinds_so_far(addr: SocketAddr) {
     let seen = crate::questions::rows(&page, "list");
     let row = |row: &Vec<String>| {
         let kind: Vec<&str> = row[0].split_whitespace().take(2).collect();
-        assert_eq!(row[3], "full", "{row:?}");
-        (kind.join(" "), row[4].clone())
+        (kind.join(" "), row[3].clone())
     };
     let all: Vec<(String, String)> = seen.iter().map(row).collect();
     let (_, named) = home.split_once("The largest kinds so far").unwrap();
@@ -258,7 +257,7 @@ async fn kinds_so_far(addr: SocketAddr) {
     // the catalogue of the questions has the first of them
     let stats = tags(get(addr, "/stats").await.text());
     let answer = crate::questions::answer_of(&stats, "Kinds: which are in use");
-    let first = format!("{} has the most so far: {} event", seen[0][0], seen[0][4]);
+    let first = format!("{} has the most so far: {} event", seen[0][0], seen[0][3]);
     assert!(answer.starts_with(&first), "{answer}: {first}");
     let notes = tags(get(addr, "/kinds?family=note").await.text());
     let notes = crate::questions::rows(&notes, "list");
@@ -293,7 +292,7 @@ async fn kinds_so_far_of_a_whole_network() {
     let rows = crate::questions::rows(&tags(page.text()), "list");
     assert_eq!(rows.len(), 35, "{rows:?}");
     assert!(
-        rows[0][0].starts_with("kind 1 ") && rows[0][4] == "2",
+        rows[0][0].starts_with("kind 1 ") && rows[0][3] == "2",
         "{rows:?}"
     );
     let notes = get(addr, "/kinds?family=note").await;

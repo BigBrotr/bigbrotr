@@ -509,10 +509,7 @@ fn method(known: &Known) -> Vec<Html> {
          those of gift wraps do, are left out."
             .to_owned(),
         fmt::CHANGE.to_owned(),
-        "“Low coverage” stands where fewer than 0.8 of the collected relays \
-         gave the month, or where those that gave it have fewer than 0.8 of the events of the three months before: the \
-         number can be low because this installation read less."
-            .to_owned(),
+        fmt::LOW.to_owned(),
     ];
     lines.iter().map(|line| fmt::said(line)).collect()
 }

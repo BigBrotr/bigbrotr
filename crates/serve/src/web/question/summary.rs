@@ -30,7 +30,7 @@ const HOW: [&str; 4] = [
     "First: the first value that was shown for the month, at the end of it. Last: the newest one that was shown for it. The \
      log follows a month for about two months; the link of a month leads to its number of today.",
     "The two differ by what arrived between them, mostly events that history brought.",
-    "Low coverage: fewer than 0.8 of the collected relays gave the month, by their number or weighted by their events.",
+    fmt::LOW,
 ];
 
 /// The headlines that have a value for each month, with their words.

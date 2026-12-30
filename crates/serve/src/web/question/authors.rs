@@ -30,7 +30,7 @@ const HOW: [&str; 6] = [
     "A key is not a person: one person can hold many, and a program signs too.",
     "The one-time keys are counted apart. A group message (kind 445) and a gift wrap (kind 1059) are signed by a fresh key \
      each, so a key with no other event is no author.",
-    "Low coverage: fewer than 0.8 of the collected relays gave the month, by their number or weighted by their events.",
+    fmt::LOW,
     fmt::CHANGE,
 ];
 

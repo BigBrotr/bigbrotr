@@ -47,7 +47,7 @@ const HOW: [&str; 5] = [
     "The month is the one that the author wrote in the event (created_at). It can still grow, because history is still read.",
     "Left out: the kinds that a relay gives to a party of the event alone ({restricted}), and every kind that is not collected here.",
     "Distinct contents: relays that hold the same events count as one.",
-    "An event on one relay here can be on relays that this installation does not collect. Low coverage: fewer than 0.8 of \
+    "An event on one relay here can be on relays that this installation does not collect. Low coverage: under 80 % of \
      the collected relays gave the month for that kind.",
     fmt::CHANGE,
 ];

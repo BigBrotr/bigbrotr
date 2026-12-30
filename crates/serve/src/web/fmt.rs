@@ -361,6 +361,11 @@ pub(super) const APART: &str = "not comparable";
 /// The same in "How it is counted" of each page with a change.
 pub(super) const CHANGE: &str = "A change is between two periods that have ended. It is not comparable where the two were read from different relays.";
 
+/// What low coverage is, in "How it is counted" of each page with a month.
+pub(super) const LOW: &str = "Low coverage: under 80 % of the collected relays gave the month, by their number or \
+                              weighted by their events of the three months before. The number can be low because this \
+                              installation read less.";
+
 /// `change`, or the value before alone, with the reason, where a percent would be that of the relays that were read.
 pub(super) fn against(now: u64, before: u64, period: &str, reading: Reading) -> Html {
     let why = match reading {
