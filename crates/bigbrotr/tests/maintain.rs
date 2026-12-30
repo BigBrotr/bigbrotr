@@ -199,11 +199,11 @@ async fn keep_of_the_file() {
 }
 
 // maintain::prune_waits_for_its_release. Property: the commands beside the release of a cut import block of a real
-// maintain, whose insert into `events` this test holds after its read: `prune --before` says that it waits for the release;
-// after a SIGKILL of maintain it says that it waits for the insert, which runs on; then it removes the month, and no event
-// of it comes back, also not after the next maintain has freed the number. `import` beside a held `prune_pause` says that
-// it waits, and SIGINT ends it with exit 130 and the pause as it was. Source of truth: docs/spec/data.md#postgresql ("The
-// release and the prune"), the rows written and read here with SQL.
+// maintain, whose insert into `events` this test holds after its read: `prune --before` says that it waits for it, and
+// waits on after a SIGKILL of maintain, as the insert runs on; then it removes the month, and no event of it comes back,
+// also not after the next maintain has freed the number. `import` beside a held `prune_pause` says that it waits, and
+// SIGINT ends it with exit 130 and the pause as it was. Source of truth: docs/spec/data.md#no-row-comes-back, the rows
+// written and read here with SQL.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn prune_waits_for_its_release() {
     let db = TempDb::new().await;
@@ -223,7 +223,7 @@ async fn prune_waits_for_its_release() {
     let holds = |key: &str| {
         format!(
             "EXISTS (SELECT FROM pg_locks l WHERE l.locktype = 'advisory' AND l.granted AND l.objsubid = 1 \
-             AND l.database = (SELECT oid FROM pg_database WHERE datname = current_database()) \
+             AND l.mode = 'ExclusiveLock' AND l.database = (SELECT oid FROM pg_database WHERE datname = current_database()) \
              AND ((l.classid::bigint << 32) | l.objid::bigint) = hashtext('{key}')::bigint)"
         )
     };
@@ -293,20 +293,18 @@ async fn prune_waits_for_its_release() {
     })
     .await;
     let prune = command(&["prune", "--before", "2024-02", "--confirm=2024-02"]);
-    let says = |text: &'static str| {
-        let prune = &prune;
-        async move { prune.count(text) > 0 }
-    };
-    wait_until("the wait for the release", &prune, || {
-        says("the release of a stopped import, in maintain, has not stopped")
+    wait_until("the wait for the release", &prune, async || {
+        prune.count("for a statement that writes stored rows again") > 0
     })
     .await;
+    assert!(!is(&holds("copies")).await);
     maintain.signal("KILL").await;
-    wait_until("the wait for its insert", &prune, || {
-        says("import 7 has not stopped")
+    // The lock is its own now, and the insert is still there.
+    wait_until("the wait for its insert", &prune, async || {
+        is(&holds("copies")).await
     })
     .await;
-    assert!(count().await >= 4);
+    assert!(!prune.ended() && count().await >= 4);
     held.batch_execute("COMMIT").await.unwrap();
     while !prune.ended() {
         tokio::time::sleep(Duration::from_millis(50)).await;
@@ -327,7 +325,7 @@ async fn prune_waits_for_its_release() {
         .await
         .unwrap();
     let dump = format!("{}/release_{name}.jsonl", env!("CARGO_TARGET_TMPDIR"));
-    std::fs::write(&dump, "{}\n").unwrap();
+    std::fs::write(&dump, synthetic_at(1, 1_704_100_000)[0].to_json()).unwrap();
     let import = command(&["import", &dump, "--source", "x"]);
     wait_until("the wait of the import", &import, async || {
         import.count("the import waits for a prune") > 0

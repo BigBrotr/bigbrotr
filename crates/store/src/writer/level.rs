@@ -3,7 +3,6 @@
 //! values: the rows of a kind (`Rewrite`, `prune --kinds <list> --to lean|meta`), and the rows of the keys of one prune
 //! (`Lowering`, `prune --marked --to lean|meta`), which win over each other row of their events for good.
 
-use super::PruneId;
 use super::doubt::DOUBT;
 use crate::calendar::Month;
 use crate::ops::PER_PARTITION;
@@ -81,8 +80,8 @@ fn poorer_columns(to: Poorer) -> &'static str {
 }
 
 /// Copies the stored rows that `filter` keeps to `to`, with their `ins`: one `INSERT` into the one partition that the
-/// filter names, below the engine's limit of partitions per insert. It has the id by which the next prune finds it when
-/// this one has died (`PruneId`). `level` and `lowered` are the values of the copy as expressions over the stored row.
+/// filter names, below the engine's limit of partitions per insert. `level` and `lowered` are the values of the copy as
+/// expressions over the stored row.
 async fn copy_rows(
     store: &Store,
     to: Poorer,
@@ -91,19 +90,13 @@ async fn copy_rows(
     filter: &str,
     at: String,
 ) -> Result<(), Error> {
-    let id = PruneId::read(store).await?;
-    store
-        .clickhouse()
-        .query(&format!(
-            "INSERT INTO events (kind, pubkey, created_at, id, sig, tags, content, content_len, level, ins, lowered) \
-             SELECT kind, pubkey, created_at, id, {}, content_len, {level}, ins, {lowered} FROM events FINAL \
-             WHERE {filter} {PER_PARTITION}",
-            poorer_columns(to)
-        ))
-        .with_setting("query_id", id.next())
-        .execute()
-        .await
-        .map_err(|e| id.error(&at, e))
+    let copy = store.clickhouse().query(&format!(
+        "INSERT INTO events (kind, pubkey, created_at, id, sig, tags, content, content_len, level, ins, lowered) \
+         SELECT kind, pubkey, created_at, id, {}, content_len, {level}, ins, {lowered} FROM events FINAL \
+         WHERE {filter} {PER_PARTITION}",
+        poorer_columns(to)
+    ));
+    store.copy_door().await?.send(&at, copy).await
 }
 
 /// The end of a filter of copies: none where those in doubt count too (docs/spec/flow.md#doubt).

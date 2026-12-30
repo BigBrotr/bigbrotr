@@ -4,14 +4,12 @@
 //! is refused by the engine, and between the two steps the richer row wins by the version rule: a crash loses nothing.
 //! The bodies stay, so collect is not paused.
 
-use std::time::Duration;
-
 use serde::{Deserialize, Serialize};
 
 use super::{Copied, Lock, Month, Plan, Poorer, Stop, delete_marked, freed, room, window};
 use crate::ops::{PER_PARTITION, bulk};
 use crate::pg::rows::repeats::Table;
-use crate::writer::{Rewrite, bodies_end};
+use crate::writer::Rewrite;
 use crate::{Error, Store, ch_error};
 
 /// The most times that a run looks for richer rows after its delete: a collect that still stores the kind above the target
@@ -185,29 +183,10 @@ pub(super) async fn insert(
 }
 
 /// Step 3: the richer rows, one partition at a time, smallest first, each under a check of its room. A richer row
-/// goes only when its poorer copy is there, so a row that a writer adds after step 2 is never lost. Two things leave a
-/// richer row, and it takes both steps again: a merge between the steps, which keeps the richer row and not its poorer
-/// copy; and a copy of a cut block or epoch (docs/spec/flow.md#doubt) that began before the delete, which brings its
-/// richer rows back at its end. One that begins later reads none, so those that run have ended first. Returns the rows
-/// deleted.
-pub(super) async fn delete(
-    store: &Store,
-    lock: &Lock,
-    rewrite: Rewrite,
-    bound: Duration,
-) -> Result<u64, Stop> {
+/// goes only when its poorer copy is there, so a row that a writer adds after step 2 is never lost. A merge between the
+/// steps keeps the richer row and not its poorer copy: then it takes both steps again. Returns the rows deleted.
+pub(super) async fn delete(store: &Store, lock: &Lock, rewrite: Rewrite) -> Result<u64, Stop> {
     let mut deleted = delete_copied(store, lock, rewrite).await?;
-    let left = bodies_end(store, bound).await?;
-    if left > 0 {
-        return Err(Stop::Failed(Error::CollectNotStopped {
-            detail: format!(
-                "the inserts of an import or of collect, which can bring the richer rows back, did not end in {} s: \
-                 {left} still run in ClickHouse",
-                bound.as_secs()
-            ),
-            fix: "run the same prune again: it goes on where it stopped".to_owned(),
-        }));
-    }
     for _ in 0..ROUNDS {
         if !any(store, &rewrite.rows(rewrite.richer())).await? {
             break;

@@ -1,20 +1,16 @@
 //! The query ids of the writers of the record (docs/spec/data.md#writer-stopped): the chain ids of collect,
-//! `chain:<database>:<table>:<lane>:<token>`, the census ids, `census:<database>:<table>:<token>`, and the import ids,
-//! `import:<database>:<run>:<n>:<token>`, with `release:<n>` in the place of `<n>` when maintain sends it. The one code
-//! that builds them, stops the inserts that carry one, and counts those that run. The token is the PostgreSQL row
+//! `chain:<database>:<table>:<lane>:<token>`, the census ids, `census:<database>:<table>:<token>`, the import ids,
+//! `import:<database>:<run>:<n>:<token>`, and those of the copies of stored rows (`writer::copies`). The one code that
+//! builds them, stops the inserts that carry one, and counts those that run. The token is the PostgreSQL row
 //! `chain_token`, which no ClickHouse user can read, so no other user can hold an id and stop a writer.
 
-use std::collections::BTreeSet;
 use std::num::NonZeroU16;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::time::Duration;
 
 use super::Lane;
 use crate::client::Client;
-use crate::pg::Again;
-use crate::pg::rows::open_epoch::BodyWriter;
-use crate::{Error, Store, ch_error, pg_error};
+use crate::{Error, ch_error, pg_error};
 
 /// The writer whose inserts carry the ids, and so the first word of each id.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -72,23 +68,23 @@ const STOP_WAIT_MS: u64 = 60_000;
 /// The pause between two reads of `unlisted`: the server drops an answered query from its list within milliseconds
 /// (listed 9 ms after its start under load, #1518).
 const UNLISTED_POLL: std::time::Duration = std::time::Duration::from_millis(2);
-/// The least wait for an insert to end: the server lists one for a moment after its answer.
-pub(crate) const LISTED: Duration = Duration::from_secs(1);
-/// The time between two reads of `bodies_end`.
-const BODIES_POLL: Duration = Duration::from_millis(100);
 
 /// The ClickHouse error name of code 216: a query with this id runs, of this user or of another one.
 const HELD: &str = "(QUERY_WITH_SAME_ID_IS_ALREADY_RUNNING)";
 
-/// What every id of one installation holds: its ClickHouse database and the token.
-struct Installation {
-    database: String,
+/// What every id of one installation holds: its ClickHouse database and the token. No `Debug`: the token enters no log
+/// (docs/spec/security.md#logs).
+pub(super) struct Installation {
+    pub(super) database: String,
     token: String,
 }
 
 impl Installation {
     /// The database of `ch`, with the token of the PostgreSQL database of `pg`.
-    async fn read(ch: &Client, pg: &tokio_postgres::Client) -> Result<Installation, Error> {
+    pub(super) async fn read(
+        ch: &Client,
+        pg: &tokio_postgres::Client,
+    ) -> Result<Installation, Error> {
         let database: String = ch
             .query("SELECT currentDatabase()")
             .fetch_one()
@@ -103,13 +99,13 @@ impl Installation {
     }
 
     /// `:<token>`, the end of every id.
-    fn end(&self) -> String {
+    pub(super) fn end(&self) -> String {
         format!(":{}", self.token)
     }
 
     /// The queries of `system.processes` with an id of this installation that starts with `start`. Only the column
     /// `query_id` is read, the one that `collect` may read; a user without it gets the engine's `ACCESS_DENIED`.
-    async fn running(&self, ch: &Client, start: &str) -> Result<u64, Error> {
+    pub(super) async fn running(&self, ch: &Client, start: &str) -> Result<u64, Error> {
         ch.query(
             "SELECT count() FROM system.processes WHERE startsWith(query_id, ?) AND endsWith(query_id, ?)",
         )
@@ -120,31 +116,9 @@ impl Installation {
         .map_err(ch_error("read the inserts that run"))
     }
 
-    /// `import:<database>:`, the start of every import id.
-    fn of_imports(&self) -> String {
-        format!("import:{}:", self.database)
-    }
-
-    /// The ids of the inserts that run now and can write a body: those of every import run, and those into `events` of
-    /// collect.
-    async fn of_bodies(&self, ch: &Client) -> Result<BTreeSet<String>, Error> {
-        let ids: Vec<String> = ch
-            .query(
-                "SELECT query_id FROM system.processes \
-                 WHERE (startsWith(query_id, ?) OR startsWith(query_id, ?)) AND endsWith(query_id, ?)",
-            )
-            .bind(self.of_imports())
-            .bind(format!("chain:{}:events:", self.database))
-            .bind(self.end())
-            .fetch_all()
-            .await
-            .map_err(ch_error("read the inserts of bodies that run"))?;
-        Ok(ids.into_iter().collect())
-    }
-
     /// The error `e` of a request with an id, at the step `at`, with the token replaced in the text of the engine: no
     /// error carries it into a log.
-    fn error(&self, at: &str, e: clickhouse::error::Error) -> Error {
+    pub(super) fn error(&self, at: &str, e: clickhouse::error::Error) -> Error {
         match e {
             clickhouse::error::Error::BadResponse(text) if text.contains(&self.token) => {
                 ch_error(at)(clickhouse::error::Error::BadResponse(
@@ -156,79 +130,6 @@ impl Installation {
     }
 }
 
-/// The ids of the statements of a prune that write stored rows again, under the lock `prune`: the copies of `writer::level`
-/// and the partitions that `ops::prune` puts in place of others. `prune:<database>:<n>:<token>`. ClickHouse goes on with a
-/// statement whose prune has died, and it brings back what a prune after it removed. No `Debug`: the token enters no log
-/// (docs/spec/security.md#logs).
-pub(crate) struct PruneId(Installation);
-
-/// The copies of this process: the server lists one for a moment after its answer, so each has an id of its own.
-static COPIES: AtomicU64 = AtomicU64::new(0);
-
-impl PruneId {
-    pub(crate) async fn read(store: &Store) -> Result<PruneId, Error> {
-        let ch = store.clickhouse();
-        let read = store.postgres_run(Again::Always, |pg| Installation::read(ch, pg));
-        Ok(PruneId(read.await?))
-    }
-
-    pub(crate) fn next(&self) -> String {
-        let n = COPIES.fetch_add(1, Ordering::Relaxed);
-        format!("prune:{}:{n}{}", self.0.database, self.0.end())
-    }
-
-    /// Whether a copy runs.
-    pub(crate) async fn runs(&self, ch: &Client) -> Result<bool, Error> {
-        let start = format!("prune:{}:", self.0.database);
-        Ok(self.0.running(ch, &start).await? > 0)
-    }
-
-    /// The error `e` of a copy, at the step `at`, with no token in it.
-    pub(crate) fn error(&self, at: &str, e: clickhouse::error::Error) -> Error {
-        self.0.error(at, e)
-    }
-}
-
-/// The import runs of which an insert runs now.
-pub(crate) async fn imports_that_insert(store: &Store) -> Result<BTreeSet<NonZeroU16>, Error> {
-    let ch = store.clickhouse();
-    let installation = store
-        .postgres_run(Again::Always, |pg| Installation::read(ch, pg))
-        .await?;
-    let (start, ids) = (installation.of_imports(), installation.of_bodies(ch).await?);
-    let runs = ids.iter().filter_map(|id| {
-        let (run, _) = id.strip_prefix(&start)?.split_once(':')?;
-        run.parse().ok()
-    });
-    Ok(runs.collect())
-}
-
-/// Waits until every insert that runs now and can write a body has ended, at most `bound` or `LISTED`; returns how many
-/// still run.
-pub(crate) async fn bodies_end(store: &Store, bound: Duration) -> Result<usize, Error> {
-    let ch = store.clickhouse();
-    let installation = store
-        .postgres_run(Again::Always, |pg| Installation::read(ch, pg))
-        .await?;
-    let called = tokio::time::Instant::now();
-    let mut left = installation.of_bodies(ch).await?;
-    let mut said = false;
-    while !left.is_empty() && called.elapsed() < bound.max(LISTED) {
-        if called.elapsed() >= LISTED && !said {
-            said = true;
-            tracing::warn!(
-                "the prune waits, at most {} s, for the inserts of events that run now: one can bring rows back that it \
-                 has removed",
-                bound.as_secs()
-            );
-        }
-        tokio::time::sleep(BODIES_POLL).await;
-        let run = installation.of_bodies(ch).await?;
-        left.retain(|id| run.contains(id));
-    }
-    Ok(left.len())
-}
-
 /// The ids of the inserts of one import run. No `Debug`: the token enters no log (docs/spec/security.md#logs).
 pub(crate) struct ImportIds {
     run: NonZeroU16,
@@ -236,8 +137,6 @@ pub(crate) struct ImportIds {
     /// The inserts of this process that have an id: each gets its own, so its parallel streams and its next insert never
     /// meet an id that the server still lists.
     given: AtomicU64,
-    /// Before the number: `release:` for maintain, so it and a process that goes on with the run never send one id.
-    word: &'static str,
 }
 
 impl ImportIds {
@@ -251,31 +150,13 @@ impl ImportIds {
             run,
             installation: Installation::read(ch, pg).await?,
             given: AtomicU64::new(0),
-            word: "",
         })
-    }
-
-    /// The same ids for maintain, which writes the open blocks of the stopped run again.
-    pub(crate) fn of_release(self) -> ImportIds {
-        ImportIds {
-            word: "release:",
-            ..self
-        }
     }
 
     /// The id of the next insert of the run.
     pub(crate) fn next(&self) -> String {
         let n = self.given.fetch_add(1, Ordering::Relaxed);
-        format!(
-            "{}{}{n}{}",
-            self.start(),
-            self.word,
-            self.installation.end()
-        )
-    }
-
-    pub(crate) fn writer(&self) -> BodyWriter {
-        BodyWriter::Import(self.run)
+        format!("{}{n}{}", self.start(), self.installation.end())
     }
 
     /// `import:<database>:<run>:`, the start of every id of the run.

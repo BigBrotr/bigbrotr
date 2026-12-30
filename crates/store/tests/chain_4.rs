@@ -408,8 +408,8 @@ mod chain {
     }
 
     // Property (race): a start of collect that dies while it writes the bodies of a cut epoch again leaves an insert that
-    // ClickHouse goes on with, and the collect lock is free. The insert has the chain id, so a prune waits for it, and no
-    // removed event comes back. Source of truth: the insert that this test holds, and `events` by SQL.
+    // ClickHouse goes on with, and the locks are free. A prune finds the insert by its id and waits, so no removed event
+    // comes back. Source of truth: the insert that this test holds, and `events` by SQL.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_prune_waits_for_the_insert_of_a_dead_start() {
         let db = TempDb::without_fsync().await;
@@ -426,8 +426,6 @@ mod chain {
         }
         start.abort();
         assert!(start.await.unwrap_err().is_cancelled());
-        let id = chain_id(&db, "events", &token(&db).await);
-        assert_eq!(running(&db, &id).await, 1);
         let remove = async |hooks| {
             let month = Month::parse("2024-01").unwrap();
             prune::before_with(db.store(), month, History::LiveOnly, hooks).await
@@ -437,8 +435,8 @@ mod chain {
                 .await
                 .unwrap_err()
                 .to_string(),
-            "collect did not stop in 0 s: its lock is free and 1 of its inserts still run in ClickHouse; the prune \
-             removed nothing more"
+            "a statement that writes stored rows again, of collect, an import, maintain or a prune that was stopped, did \
+             not end in 0 s; the prune removed nothing more"
         );
         drop(hold);
         assert!(remove(Hooks::default()).await.unwrap().rows >= 4);

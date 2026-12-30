@@ -8,6 +8,7 @@
 mod census;
 mod chain_id;
 mod cold;
+mod copies;
 pub(crate) mod doubt;
 mod import;
 mod lane;
@@ -42,10 +43,9 @@ pub use census::{
     HostCopy, IpInfoRow, Refused, RelayCopy, Round, RoundRow, StateLogRow, Tcp, Verify,
 };
 use census::{CheckRecord, HostRecord};
-pub(crate) use chain_id::{
-    ChainIds, Form, ImportIds, LISTED, PruneId, bodies_end, imports_that_insert,
-};
+pub(crate) use chain_id::{ChainIds, Form, ImportIds};
 pub use cold::{Cold, ColdBytes, Hot};
+pub(crate) use copies::{CopyDoor, RemovalDoor};
 pub use import::{Block, BlockAck, Checkpoint, ImportSighting, ImportWriter, Turn};
 pub(crate) use lane::Bodies;
 pub use lane::{Lane, Lanes};
@@ -1141,8 +1141,9 @@ impl Writer {
     pub async fn complete_journal(&mut self) -> Result<Vec<Completed>, Error> {
         self.stop_earlier_inserts().await?;
         // First: which windows history asks again, and which samples are written, is read from the sessions.
-        let by = doubt::Sender::Collect(self);
-        doubt::whole(&self.ch, &by, &self.disk, &doubt::OF_COLLECT).await?;
+        let door = self.copy_door().await?;
+        doubt::whole(&door, &self.disk, &doubt::OF_COLLECT).await?;
+        drop(door);
         let epochs = epoch_journal::each(self.pg.lock().await.client().await?, |_| ()).await?;
         let mut done = Vec::with_capacity(epochs.len());
         for epoch in epochs {
@@ -1154,6 +1155,12 @@ impl Writer {
             open_epoch::release(pg.client().await?, BodyWriter::Collect(lane)).await?;
         }
         Ok(done)
+    }
+
+    /// The door for the copies of a start.
+    async fn copy_door(&self) -> Result<CopyDoor, Error> {
+        let config = self.pg.lock().await.config().clone();
+        CopyDoor::hold(&config, &self.ch).await
     }
 
     /// The disk did not take every row, so each copy of a relay and of a host is written again before the next row that
@@ -1179,13 +1186,14 @@ impl Writer {
         let mut days = BTreeSet::new();
         let mut again = BTreeMap::new();
         // Each body that is there goes onto the disk before the first row that says so, as in the chain.
+        let door = self.copy_door().await?;
         for parts in in_turns(&held) {
             let row = self.journal_rows(&held, parts).await?;
-            let by = doubt::Sender::Collect(self);
-            for (part, rows) in doubt::bodies(&self.ch, &by, &journal_keys(&row)).await? {
+            for (part, rows) in doubt::bodies(&door, &journal_keys(&row)).await? {
                 *again.entry(part).or_default() += rows;
             }
         }
+        drop(door);
         self.disk.sync(since).await?;
         for parts in in_turns(&held) {
             let row = self.journal_rows(&held, parts).await?;
@@ -2092,13 +2100,11 @@ impl Writer {
         if rows.is_empty() {
             return Ok(0);
         }
-        let insert = |id| send(&self.ch, table, &rows, Some(id));
-        self.chain_send(table, &format!("insert {table}"), insert)
-            .await?;
+        self.chain_send(table, &rows).await?;
         Ok(count(rows.len()))
     }
 
-    /// One INSERT into `table` that `send` makes with the chain id of `table`, at the step `at`
+    /// One INSERT of `rows` into `table` with the chain id of `table`
     /// (docs/spec/data.md#writer-stopped). The server lists a query until a moment after its answer (#1518), so the
     /// insert can get code 216 from this writer's own ended request with that id (#1834). When every earlier request
     /// with that id was answered, code 216 waits until the server lists the id no more (`ChainIds::unlisted`), proves
@@ -2106,14 +2112,14 @@ impl Writer {
     /// a query: a live insert of another writer keeps its id, this writer fails with code 216 when that insert outlasts
     /// the wait, and after the wait it sends only on a session that holds the collect lock, so a writer that lost its
     /// lock to another one goes no further.
-    async fn chain_send<F: Future<Output = Result<(), clickhouse::error::Error>>>(
+    async fn chain_send<T: clickhouse::RowOwned + clickhouse::RowWrite>(
         &self,
         table: &'static str,
-        at: &str,
-        send: impl Fn(String) -> F,
+        rows: &[&T],
     ) -> Result<(), Error> {
+        let at = format!("insert {table}");
         let answered = self.chain.sent(table);
-        let e = match send(self.chain.id(table)).await {
+        let e = match send(&self.ch, table, rows, Some(self.chain.id(table))).await {
             Ok(()) => {
                 self.chain.answered(table);
                 return Ok(());
@@ -2121,7 +2127,7 @@ impl Writer {
             Err(e) => e,
         };
         if !(answered && ChainIds::held(&e) && self.chain.unlisted(&self.ch, table).await?) {
-            return Err(self.chain.error(table, at, e));
+            return Err(self.chain.error(table, &at, e));
         }
         let mut connection = self.pg.lock().await;
         let proof = async {
@@ -2136,9 +2142,9 @@ impl Writer {
         // A failed request, as a failed transaction: the next try opens a new connection, which takes the lock.
         proof.inspect_err(|_| connection.reset())?;
         drop(connection);
-        send(self.chain.id(table))
+        send(&self.ch, table, rows, Some(self.chain.id(table)))
             .await
-            .map_err(|e| self.chain.error(table, at, e))?;
+            .map_err(|e| self.chain.error(table, &at, e))?;
         self.chain.answered(table);
         Ok(())
     }
