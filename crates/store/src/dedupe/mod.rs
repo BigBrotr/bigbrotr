@@ -180,7 +180,7 @@ impl Recent {
     /// known id gives `Known`, and one that a read of the record gave takes the fingerprint of this copy, whose
     /// signature passed the full check. Any other id gives `New` and enters; so does a skipped id, whose kind is kept
     /// now. An id that `lookup` called `Unsure` comes here only after the known read found no body, or as a live copy,
-    /// whose key the chain reads.
+    /// for which the chain asks the record.
     ///
     /// `turn` keeps a half until each row of its tags is acknowledged.
     pub fn enter(&mut self, a: &Admitted, tag: u64) -> Seen {

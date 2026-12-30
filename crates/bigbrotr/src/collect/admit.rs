@@ -1044,7 +1044,7 @@ enum By {
     Read,
     /// The known read of its batch found no body: it is new, or an earlier copy of the batch entered it.
     Absent,
-    /// A copy of live, or of a recovery, of an id that the map lacks: no read, and the chain reads its key.
+    /// A copy of live, or of a recovery, of an id that the map lacks: no read, and the chain asks the record.
     Unchecked,
 }
 

@@ -153,7 +153,7 @@ pub struct Epoch {
 struct Body {
     row: EventRow,
     stored: Option<u16>,
-    /// A copy of it came `Seen::Unsure`: no read decided whether `events` holds its key, so the chain reads that key
+    /// A copy of it came `Seen::Unsure`: no read decided whether `events` holds its key, so the chain asks the record
     /// before the `events` step (`Writer::unsure_found`).
     unsure: bool,
 }
@@ -215,7 +215,7 @@ impl Epoch {
 
     /// An admitted copy: its body at the level of its kind when the dedupe map does not know the id, and its
     /// sighting. A known id writes only its sighting (docs/spec/data.md#events); with provenance `off` it is only
-    /// counted (`push_copy`). The chain reads the key of the body of an `Unsure` copy first: when `events` holds it at
+    /// counted (`push_copy`). The chain asks the record for the body of an `Unsure` copy first: when `events` holds it at
     /// the same level or a richer one, the body leaves the epoch and the copy is a sighting (`written`); a richer body
     /// takes the first insert day of the id.
     pub fn push(&mut self, a: Admitted, seen: Seen) {
