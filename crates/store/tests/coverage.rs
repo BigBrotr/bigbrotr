@@ -1643,6 +1643,25 @@ async fn kinds_that_every_list_has() {
     }
 }
 
+// Property: the read of the lists takes the memory of the lists and not of their square, for a relay with a new list and a
+// whole walk on each day, the bottom of which rises with the day (`since = "30d"`). Source of truth: 8,000 lists times 8,000
+// walks at 16 bytes a pair, 1 GB, against the limit.
+#[tokio::test]
+async fn a_list_of_each_day_is_read_in_the_memory_of_the_lists() {
+    let db = TempDb::new().await;
+    let days = "INSERT INTO sessions (id, relay, access, method, filter, t_from, t_to, started, ended, status) \
+        SELECT number, 1, 'anon', if(number % 2 = 0, 'live', 'req') AS method, \
+          concat('{\"listed\":\"', toString(intDiv(number, 2)), '\"', \
+            if(method = 'req', concat(',\"since\":', bottom, ',\"read\":', bottom, ',\"joined\":', toString((at + 60) * 1000)), ''), '}'), \
+          500, 500, toDateTime64(at, 3), toDateTime64(at + 30 + number % 2 * 60, 3), 'ok' \
+        FROM (SELECT number, 1700000000 + intDiv(number, 2) * 3600 AS at, toString(500 + intDiv(number, 2)) AS bottom \
+          FROM numbers(16000))";
+    db.clickhouse().query(days).execute().await.unwrap();
+    let limited = db.store_limited("max_memory_usage = 300000000").await;
+    let got = limited.asked_kinds(500).await.unwrap();
+    assert_eq!(got.len(), 1);
+}
+
 // Property: the history ends of a relay since an instant are its closed `req` and `neg` sessions that ended at or
 // after it and are not a live recovery, in the order of their end, each with its method, status, asked window (the
 // written one; for a session that covers nothing, `[since, until + 1)` of its filter) and end in Unix seconds; a

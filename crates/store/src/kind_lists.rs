@@ -65,22 +65,27 @@ impl Store {
             .map_err(ch_error(at))?;
         let lists: HashMap<String, Vec<u16>> =
             lists.into_iter().map(|l| (l.name, l.kinds)).collect();
-        // The names alone: the kinds beside each relay and list are 3 KB each.
+        // The names alone: the kinds beside each relay and list are 3 KB each. `good`: the lowest bottom of the whole walks
+        // whose clock is after the end of the list, from one pass down the ends; all walks of a relay beside each of its lists
+        // would be the square of its days.
         let rows: Vec<AskedRow> = self
             .clickhouse()
             .query(
                 "SELECT relay, listed, since, newest.2, newest.3, newest.4 FROM \
+                   (SELECT relay, listed, since, newest, walk.2 AS bottom, min(bottom) OVER (PARTITION BY relay \
+                      ORDER BY walk.1 DESC, bottom DESC NULLS FIRST ROWS UNBOUNDED PRECEDING) AS good FROM \
                    (WITH JSONExtractInt(filter, 'joined') AS joined, JSONExtractUInt(filter, 'read') AS read, \
                       JSONHas(filter, 'read') AS is_read, read > JSONExtractUInt(filter, 'since') AS is_cut \
                     SELECT relay, JSONExtractString(filter, 'listed') AS listed, \
                       min(if(method = 'live' OR NOT JSONHas(filter, 'since'), toUInt64(toUnixTimestamp(started)), \
                         JSONExtractUInt(filter, 'since'))) AS since, \
                       max(toUnixTimestamp64Milli(ended)) AS last, \
-                      groupArrayArray(groupArrayIf((joined, JSONExtractUInt(filter, 'since')), is_read AND NOT is_cut)) \
-                        OVER (PARTITION BY relay) AS wholes, \
+                      groupArrayIf((joined, toNullable(JSONExtractUInt(filter, 'since'))), is_read AND NOT is_cut) \
+                        AS wholes, \
                       max(maxIf((id, toBool(is_cut), read, joined), is_read)) OVER (PARTITION BY relay) AS newest \
                     FROM sessions FINAL WHERE status != 'open' AND JSONHas(filter, 'listed') GROUP BY relay, listed) \
-                 WHERE NOT arrayExists(w -> last < w.1 AND w.2 <= greatest(since, ?), wholes) ORDER BY relay",
+                    ARRAY JOIN arrayPushBack(wholes, (last, NULL)) AS walk) \
+                 WHERE bottom IS NULL AND NOT ifNull(good <= greatest(since, ?), false) ORDER BY relay",
             )
             .bind(since)
             .fetch_all()
