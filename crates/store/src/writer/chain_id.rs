@@ -73,7 +73,7 @@ const STOP_WAIT_MS: u64 = 60_000;
 /// (listed 9 ms after its start under load, #1518).
 const UNLISTED_POLL: std::time::Duration = std::time::Duration::from_millis(2);
 /// The least wait for an insert to end: the server lists one for a moment after its answer.
-const LISTED: Duration = Duration::from_secs(1);
+pub(crate) const LISTED: Duration = Duration::from_secs(1);
 /// The time between two reads of `bodies_end`.
 const BODIES_POLL: Duration = Duration::from_millis(100);
 
@@ -148,6 +148,38 @@ impl Installation {
             }
             e => ch_error(at)(e),
         }
+    }
+}
+
+/// The ids of the copies that a prune makes of rows of `events` (`writer::level`), under the lock `prune`:
+/// `prune:<database>:<n>:<token>`. ClickHouse goes on with a copy whose prune has died, and it brings back what a prune
+/// after it removed. No `Debug`: the token enters no log (docs/spec/security.md#logs).
+pub(crate) struct PruneId(Installation);
+
+/// The copies of this process: the server lists one for a moment after its answer, so each has an id of its own.
+static COPIES: AtomicU64 = AtomicU64::new(0);
+
+impl PruneId {
+    pub(crate) async fn read(store: &Store) -> Result<PruneId, Error> {
+        let ch = store.clickhouse();
+        let read = store.postgres_run(Again::Always, |pg| Installation::read(ch, pg));
+        Ok(PruneId(read.await?))
+    }
+
+    pub(crate) fn next(&self) -> String {
+        let n = COPIES.fetch_add(1, Ordering::Relaxed);
+        format!("prune:{}:{n}{}", self.0.database, self.0.end())
+    }
+
+    /// Whether a copy runs.
+    pub(crate) async fn runs(&self, ch: &Client) -> Result<bool, Error> {
+        let start = format!("prune:{}:", self.0.database);
+        Ok(self.0.running(ch, &start).await? > 0)
+    }
+
+    /// The error `e` of a copy, at the step `at`, with no token in it.
+    pub(crate) fn error(&self, at: &str, e: clickhouse::error::Error) -> Error {
+        self.0.error(at, e)
     }
 }
 

@@ -1535,6 +1535,41 @@ async fn a_merge_between_the_steps_keeps_no_richer_row() {
     assert_eq!(ch_count(&db, richer).await, 0);
 }
 
+// Property (race): the copy of a `prune --to` whose process died goes on in ClickHouse, and the lock `prune` is free. The
+// next prune waits for it, so no event that it removes comes back. Source of truth: the copy that this test holds, and
+// `events` by SQL.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_prune_waits_for_the_copy_of_a_dead_one() {
+    let db = Arc::new(TempDb::without_fsync().await);
+    cut_after_its_bodies(&db, &synthetic(4)).await;
+    let hold = hold_landing(&db, "events", "kind").await;
+    let mut dead = tokio::spawn({
+        let db = Arc::clone(&db);
+        async move { prune::apply_with(db.store(), to_lean(), Hooks::default()).await }
+    });
+    tokio::select! {
+        _ = waiting(&db) => {}
+        ended = &mut dead => panic!("no copy waits: {:?}", ended.unwrap().map(|doc| doc.rows)),
+    }
+    dead.abort();
+    assert!(dead.await.unwrap_err().is_cancelled());
+    let pg = session(&db).await;
+    while !key_is_free(&pg, "hashtext('prune')::bigint").await {}
+    // The copy that waits keeps the constraint that it began with; a later one has none.
+    let free = "ALTER TABLE events DROP CONSTRAINT held";
+    db.clickhouse().query(free).execute().await.unwrap();
+    let beside = prune::apply_with(db.store(), prune_all(false), Hooks::bounded(Duration::ZERO));
+    assert_eq!(
+        beside.await.map(|doc| doc.rows).unwrap_err().to_string(),
+        "a copy that a stopped prune --to had sent did not end in 0 s: it still runs in ClickHouse; the prune removed \
+         nothing more"
+    );
+    drop(hold);
+    let doc = prune::apply_with(db.store(), prune_all(false), Hooks::default());
+    assert!(doc.await.unwrap().rows >= 4);
+    assert_eq!(ch_count(&db, "SELECT count() FROM events").await, 0);
+}
+
 // Property: a power cut in the middle of the call of a block takes its bodies and not its sightings, as the kernel writes
 // the files in its own order. Until the import goes on, and after `maintain` has freed its number, no id of the block is
 // known, so a copy of a relay is stored. Source of truth: the known read, the one that collect itself asks.

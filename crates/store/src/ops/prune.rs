@@ -53,7 +53,7 @@ use crate::pg::rows::part_snapshot;
 use crate::pg::rows::repeats::{self, Table};
 use crate::pg::rows::{job, live_journal};
 use crate::writer::doubt::{self, DOUBT};
-use crate::writer::{Lowering, Rewrite, Runs};
+use crate::writer::{LISTED, Lowering, PruneId, Rewrite, Runs};
 use crate::{Error, Store, ch_error, pg_error, postgres_client};
 
 pub use self::import::ImportDoc;
@@ -632,7 +632,7 @@ async fn act(
         return Ok(action.doc(plans, held, not_counted_by, true, Vec::new(), None));
     }
     can_drop(store).await?;
-    let lock = Lock::take(store).await?;
+    let lock = Lock::take(store, hooks.bound).await?;
     let is_of_months = matches!(action, Action::Before { .. } | Action::Provenance { .. });
     let alone = match is_of_months {
         true => Some(statistics::alone(store).await?),
@@ -721,7 +721,7 @@ async fn keep_hooked(store: &Store, month: Month, mut hooks: Hooks<'_, u8>) -> R
         });
     }
     can_drop(store).await?;
-    let lock = Lock::take(store).await?;
+    let lock = Lock::take(store, hooks.bound).await?;
     let finished = finish_earlier(store, &lock, hooks.bound, true).await?;
     let mut plans = [Plan::keep(store, month).await?];
     // A drop runs under every guard, so it never stops for room.
@@ -1459,9 +1459,12 @@ struct Lock(JobLock);
 impl Lock {
     /// `Err(PruneRunning)` while another process holds it, which names each `running` row: a rewrite with no room waits,
     /// and so does an `--id` whose event the index hides, and no process runs them (docs/spec/data.md#prune-restart).
-    async fn take(store: &Store) -> Result<Lock, Error> {
+    /// Under the lock it waits for the copy of an action that died (`PruneId`), at most `bound` in place of `STOP_WAIT`.
+    async fn take(store: &Store, bound: Option<Duration>) -> Result<Lock, Error> {
         if let Some(lock) = JobLock::try_take(store, Key::PRUNE).await? {
-            return Ok(Lock(lock));
+            let lock = Lock(lock);
+            lock.no_copy_runs(store, bound.unwrap_or(STOP_WAIT)).await?;
+            return Ok(lock);
         }
         let mut named = Vec::new();
         let mut runs = false;
@@ -1481,6 +1484,24 @@ impl Lock {
         Err(Error::PruneRunning {
             detail: named.join("; "),
         })
+    }
+
+    async fn no_copy_runs(&self, store: &Store, bound: Duration) -> Result<(), Error> {
+        let id = PruneId::read(store).await?;
+        let called = tokio::time::Instant::now();
+        while id.runs(store.clickhouse()).await? {
+            if called.elapsed() >= bound.max(LISTED) {
+                return Err(Error::CollectNotStopped {
+                    detail: format!(
+                        "a copy that a stopped prune --to had sent did not end in {} s: it still runs in ClickHouse",
+                        bound.as_secs()
+                    ),
+                    fix: "run the prune again".to_owned(),
+                });
+            }
+            tokio::time::sleep(STOP_POLL).await;
+        }
+        Ok(())
     }
 
     /// Proves that the lock is still held (docs/spec/data.md#prune-restart). The client never connects again and
@@ -1527,7 +1548,7 @@ pub async fn finish_running_with(
     }
     // A user that may not drop changes nothing, the pause and the fence token included.
     can_drop(store).await?;
-    let lock = Lock::take(store).await?;
+    let lock = Lock::take(store, hooks.bound).await?;
     let finished = finish_locked(store, &lock, false, &mut hooks).await?;
     lock.release().await?;
     Ok(finished)
