@@ -315,7 +315,7 @@ async fn author_rank_blocks_equal_document() {
 
 // Property: the latest events are a block of the page of a key: where their read fails, the notice stands in their place, the
 // rest of the page is there, and nobody keeps it, as they do one that is whole. Source of truth: docs/spec/web.md#speed, "A
-// block whose read fails"; a table of this test's own database that only this read needs, and that is not there.
+// block whose read fails"; the signature, which only this read of the page needs and which this test's own database lacks.
 #[tokio::test]
 async fn the_latest_events_fail_alone() {
     let db = story("mara", "a text").await;
@@ -337,7 +337,11 @@ async fn the_latest_events_fail_alone() {
     let (latest, _, kept) = page().await;
     assert!(latest.contains("Ran the numbers again."), "{latest}");
     assert_eq!(kept, "public, max-age=60");
-    ch(&db, "DROP TABLE current SYNC").await;
+    ch(
+        &db,
+        "ALTER TABLE events DROP COLUMN sig SETTINGS mutations_sync = 2",
+    )
+    .await;
     let (latest, whole, kept) = page().await;
     assert!(latest.contains(notice), "{latest}");
     assert!(!latest.contains("No event of this key"), "{latest}");
