@@ -1179,7 +1179,7 @@ async fn quota_counts_rows() {
 /// Requests that hold their slot until the test lets them go.
 static HELD: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(0);
 
-// Property: the two classes wait apart. With the anonymous slot taken and its queue full, one more anonymous request
+// Property: the two classes wait apart. With the anonymous slot taken and its queue full, the request of one more address
 // gets `503 busy` with `Retry-After`, and a token request answers; the one that waited answers once the slot is free,
 // and a client that goes away gives its place back. A client that sends its body slowly holds no slot. Source of truth:
 // docs/spec/api.md#budget ("separate queues in `serve`").
@@ -1212,7 +1212,12 @@ async fn queues_apart() {
     let head = "POST /v1/probe/hold HTTP/1.1\r\nhost: serve\r\ncontent-length: 5\r\n\r\n";
     slow.write_all(head.as_bytes()).await.unwrap();
 
-    let anonymous = || tokio::spawn(async move { get(addr, "/v1/probe/hold").await });
+    // each from an address of its own: of one address a single request stands in the queue
+    let mut hosts = 1..;
+    let mut anonymous = || {
+        let from = std::net::Ipv4Addr::from(0x7f00_0100 + hosts.next().unwrap()).into();
+        tokio::spawn(send_from(from, addr, "GET", "/v1/probe/hold", &[], ""))
+    };
     // Both places are taken once a third request is refused; which one it is does not matter.
     let mut asked_for: Vec<_> = (0..3).map(|_| anonymous()).collect();
     let refused = loop {
