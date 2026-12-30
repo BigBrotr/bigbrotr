@@ -96,7 +96,7 @@ The subject is the owner's drawing: the ostrich of Nostr with a camera on its he
 | `verdict` | ok | warn | fail (red) | | |
 
 - The lists and their lens come from one mapping, `LISTS` in `tools/names.py`, which follows the vocabulary of `docs/spec/README.md`. The names page, the foundations page and the web templates read it.
-- The word beside the lens is the value of the list, written exactly as it is stored: `absent`, `refused_size`. A reader can type what they read into a filter. A sentence or a heading uses plain words ("absent on 12 relays").
+- The word beside the lens is the value of the list, written exactly as it is stored: `absent`, `down`. A reader can type what they read into a filter. The method and the end of a session have words (`docs/spec/web.md#words`), and a filter with them is a list of links. A sentence or a heading uses plain words ("absent on 12 relays").
 - A `method` (`live`, `req`, `neg`, `import`) is not a state. It is a mono word, and a marker shape in a chart.
 - Three marks for messages, the same on the terminal and the web: `✓` done, `!` warning, `✗` error or refusal.
 - **Every sign is drawn once.** `tools/signs.py` holds the lens in its four forms, the three marks, the arrows and the star, on a box of 12 units, as filled shapes. A web page uses them as SVG (`system/signs.svg`, 1 unit is 1 px), a chart uses the same symbols, and the two faces take the same shapes for the characters `● ◐ ○ ◌ ✓ ✗ ← → ↑ ↓ ★` from two small font files. So a sign is never a character of a font of the reader's system, it prints with grounds off, and it takes the text colour in forced colours.
@@ -220,7 +220,7 @@ Each row: the choice, the reason, what was rejected.
 | D-03 | Mono is the record: stored and measured values in the mono face, words about them in the text face | The reader sees at once what is data and what is comment; values line up and can be copied | Mono for everything (hard to read as prose); mono only for code |
 | D-04 | The lens of the mark is the only state sign, in four forms: full, half, ring, dotted | One sign on the terminal, the web and the charts; the forms differ by shape, so they need no colour; it comes from the mark, not from a generic icon set | Coloured dots that differ only by hue; an icon set; stamps |
 | D-05 | Unknown has its own form (dotted lens, hatch, a word with the reason) and is `null` in JSON | "BigBrotr did not look" must never read as zero or as absent | A dash; an empty cell; `0`; leaving the key out |
-| D-06 | A value of a closed list is written exactly as stored (`absent`, `refused_size`) on every surface | What a person reads is what they type into a filter, a query or a script | Underscores turned into spaces for people |
+| D-06 | A value of a closed list is written exactly as stored (`absent`, `down`) on every surface, but the method and the end of a session, which have words | What a person reads is what they type into a filter, a query or a script | Underscores turned into spaces for people |
 | D-07 | Every page ends with its sources in one closed part: the views, "as of", the JSON addresses, the SQL, the command | A figure that names its source can be checked; one place for them leaves the page to its numbers | A source line under every block (the same line up to seven times on a page); corners and stamps around a figure; no source |
 | D-08 | One violet: the brand and the only accent (link, focus, selected) | If violet meant anything else, a link could not be found at a glance; states keep green, amber, red | Violet and amber as two brand colours (amber was also "warning"); a second accent |
 | D-09 | Cool neutrals with a little violet; a light and a dark theme, each designed; the page follows the system setting, and there is no theme switch | The record is read in documents by day and in terminals by night; a forced theme needs a script or a cookie | Warm paper neutrals; dark only; a theme switch |
@@ -265,7 +265,7 @@ Each row: the choice, the reason, what was rejected.
 Where the design strains:
 
 - **A fresh event is mostly unknown.** The sample event is two minutes old: served on 6 relays, announced on 1, absent on 12, unknown on 2,085 of the 2,104 collected relays. This is the honest answer under rule D-23, and it is the first thing a new user sees on an event page. It may read as "the product knows little". The page says that the count falls as the history pass asks; a design for "how fast does unknown fall" does not exist yet.
-- **Exact values in pages for people.** `not_asked` and `refused_size` with an underscore are correct and can be typed, but they are not prose.
+- **Exact values in pages for people.** `not_asked` and `not_provable` with an underscore are correct in a document and can be typed, but they are not prose: a page has words for them.
 - **The narrow mono.** Iosevka Fixed is 0.5 em wide. It makes ids fit, but long mono paragraphs (event content, a log) are tighter than in a usual terminal font.
 - **The night bar on a light page** is a strong block. It is the only one, but on a short page it weighs a lot.
 - **Three state colours on a soft ground** in the light theme are near the floor: `--ok` on `--well` is 5.1:1.

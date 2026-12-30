@@ -88,7 +88,7 @@ pub(super) async fn home(
         first_count,
         ..Known::default()
     };
-    known.up = known.unless_failed("Relays up", up);
+    known.up = known.unless_failed("The relays that are up", up);
     if let Some(day) = known.day().and_then(Date::parse_day) {
         let names = [Headline::EventsDay, Headline::RelaysAnswered];
         let days = headlines(&visit, &names, Some(day.days() + 1 - DAYS));
@@ -101,7 +101,8 @@ pub(super) async fn home(
         };
         let (days, families) = visit.both(days, families).await;
         known.days = known.unless_failed("The events and the relays of the last 30 days", days);
-        known.families = families.and_then(|read| known.unless_failed("Events by family", read));
+        known.families =
+            families.and_then(|read| known.unless_failed("The events of each family", read));
     }
     if only_checks {
         let from = now_ms.div_euclid(fmt::DAY_MS) - DAYS;
@@ -253,7 +254,8 @@ impl Known {
         match read {
             Ok(doc) => Some(doc),
             Err(e) => {
-                self.failed.extend((!is_absent(&e)).then(|| failed(of, &e)));
+                self.failed
+                    .extend((!is_absent(&e)).then(|| failed(Some(of), &e)));
                 None
             }
         }
@@ -582,10 +584,8 @@ fn method(known: &Known) -> Vec<Html> {
         "Keys: a key with an event of the month, once. One person can hold many keys. The keys that sign one event, as \
          those of gift wraps do, are left out."
             .to_owned(),
-        "A change is between two closed periods. “Low coverage” stands where fewer than 0.8 of the collected relays \
-         gave the month, or where those that gave it have fewer than 0.8 of the events of the three months before: the \
-         number can be low because this installation read less."
-            .to_owned(),
+        fmt::CHANGE.to_owned(),
+        fmt::LOW.to_owned(),
     ];
     lines.iter().map(|line| fmt::said(line)).collect()
 }

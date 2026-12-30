@@ -772,7 +772,7 @@ fn uncollected(context: &Context, here: &CollectionScope) -> Option<Html> {
     let word = MissingWord::NotCollected;
     let collects = here.roles.contains(&CollectionRole::Collect);
     let why = context.why(word, Part::Record, here);
-    (!collects).then(|| state::block("Events", word, &why))
+    (!collects).then(|| state::block(Some("Events"), word, &why))
 }
 
 /// The page of a list.
@@ -993,7 +993,7 @@ fn untagged(list: &EventsDoc) -> Option<Html> {
     let why = without_tags(&list.untagged_kinds)?;
     let (what, line) = match list.items {
         None => (
-            "Not measured by this installation",
+            "Not measured here",
             "There is no count and no list of the events with this tag: “0 events” would say something else.",
         ),
         Some(_) => (
@@ -1026,7 +1026,7 @@ fn skipped(list: &EventsDoc) -> Option<Html> {
         ),
     };
     let notice = Notice {
-        lead: format!("{what} not collected by this installation (level skip)"),
+        lead: format!("{what} not collected by this installation"),
         lines: vec![Html::text(&line)],
         ..Notice::default()
     };
@@ -1433,7 +1433,7 @@ mod tests {
             doc.skipped_kinds = vec![20_001];
         };
         let page = page_of("kinds=20001", none, None);
-        let lead = "Kind 20001 is not collected by this installation (level skip)";
+        let lead = "Kind 20001 is not collected by this installation";
         assert!(page.contains(lead), "{page}");
         assert!(!page.contains("id=\"list\""), "{page}");
         let some = |doc: &mut EventsDoc| doc.skipped_kinds = vec![20_001];
@@ -1456,7 +1456,7 @@ mod tests {
         };
         let why = "stored events of kind 7 can be without their tags";
         let page = page_of("kinds=1,7", none, None);
-        let lead = format!("Not measured by this installation: {why}");
+        let lead = format!("Not measured here: {why}");
         assert!(page.contains(&lead), "{page}");
         assert!(!page.contains("id=\"list\""), "{page}");
         assert!(!page.contains("only with a token"), "{page}");

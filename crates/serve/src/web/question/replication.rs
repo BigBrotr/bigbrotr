@@ -45,12 +45,13 @@ const SEEN: &str = "Each event of the month counts once, by the number of collec
      that gave it, or that listed its id. A relay that removed it later still counts.";
 const LEFT: &str = "Each event of the month counts once, by the number of collected relays that were seen holding it, less those where an \
      audit found it gone and that did not give it again. A relay that no audit asked still counts.";
-const HOW: [&str; 4] = [
+const HOW: [&str; 5] = [
     "The month is the one that the author wrote in the event (created_at). It can still grow, because history is still read.",
-    "Left out: the kinds that a relay gives to a party of the event alone ({restricted}), and every kind at the level skip.",
+    "Left out: the kinds that a relay gives to a party of the event alone ({restricted}), and every kind that is not collected here.",
     "Distinct contents: relays that hold the same events count as one.",
-    "An event on one relay here can be on relays that this installation does not collect. Low coverage: fewer than 0.8 of \
+    "An event on one relay here can be on relays that this installation does not collect. Low coverage: under 80 % of \
      the collected relays gave the month for that kind.",
+    fmt::CHANGE,
 ];
 
 pub(super) struct OnRelays {
@@ -399,7 +400,8 @@ impl OnRelays {
         let total = match &of.total {
             Ok(total) => total,
             Err(e) => {
-                return Some(failed(&format!("The relays of the events of {month}"), e).into());
+                let of = format!("The relays of the events of {month}");
+                return Some(failed(Some(&of), e).into());
             }
         };
         let item = self.item(total)?;
@@ -517,7 +519,7 @@ impl OnRelays {
         };
         let parts = match &of.parts {
             Ok(parts) => parts,
-            Err(e) => return Some(block(failed("Each kind", e))),
+            Err(e) => return Some(block(failed(None, e))),
         };
         let mut items: Vec<&Replication> = parts.items.as_ref()?.iter().collect();
         if items.is_empty() {

@@ -382,7 +382,7 @@ async fn has_the_form(db: &TempDb, addr: SocketAddr, name: &str, path: &str, tar
         assert_eq!(rows(&again, table), rows(&page, table), "{later}");
     } else {
         assert!(
-            text.contains("This table keeps only its last state."),
+            text.contains("Only the last count is kept:"),
             "{target}: {text}"
         );
         // the recipe of the question, where the documentation has one
@@ -520,7 +520,7 @@ async fn questions_equal_documents() {
         .map(|item| {
             let month = &item["start"].as_str().unwrap()[..7];
             let days = match &item["two_days"] {
-                Value::Null => "not yet: after the next count".to_owned(),
+                Value::Null => "not counted yet".to_owned(),
                 days => count(days),
             };
             [month.to_owned(), count(&item["authors"]), days]
@@ -535,7 +535,7 @@ async fn questions_equal_documents() {
     assert_eq!(
         cells
             .iter()
-            .filter(|cells| cells[2].contains("not yet"))
+            .filter(|cells| cells[2].contains("not counted yet"))
             .count(),
         1
     );
@@ -766,7 +766,7 @@ async fn a_part_that_is_not_kept_says_so() {
         assert!(rows(&old, id).is_empty(), "{id}");
         let block = within(&old, id);
         let text = words(block);
-        assert!(text.contains("not kept per insert day"), "{text}");
+        assert!(text.contains("Not kept by day."), "{text}");
         assert_eq!(links(block), ["/stats/deletions"], "{id}");
     }
 }
@@ -835,7 +835,7 @@ async fn the_catalogue_is_the_list() {
     let kinds = rows(&page(addr, "/kinds").await, "list");
     let first = format!(
         "{} has the most: {} events, November 2026",
-        kinds[0][0], kinds[0][4]
+        kinds[0][0], kinds[0][3]
     );
     assert_eq!(of("Kinds: which are in use"), first);
     let relays = asked(addr, "/v1/relays/count?by=network", OPS).await.ok();
@@ -908,7 +908,7 @@ pub(crate) fn answer_of(stats: &[Tag], asks: &str) -> String {
     row.unwrap_or_else(|| panic!("{asks}"))[1].clone()
 }
 
-// Property: where each number was read from other relays than the one before, the row of the changes says that, and not that
+// Property: where each number was not comparable than the one before, the row of the changes says that, and not that
 // a month is still to come. Source of truth: `/v1/stats` over the same socket, and the coverage written here.
 #[tokio::test]
 async fn numbers_of_other_relays_give_no_change() {
@@ -929,7 +929,7 @@ async fn numbers_of_other_relays_give_no_change() {
     );
     assert_eq!(
         answer_of(&index, SUMMARY_ASKS),
-        "no change to give: the last two months were read from other relays"
+        "not comparable: the last two months were read from different relays"
     );
 }
 
@@ -995,10 +995,7 @@ async fn the_catalogue_says_why_there_is_no_number() {
         .iter()
         .find(|(question, _)| question == "deletions")
         .unwrap();
-    assert!(
-        now.starts_with("not measured by this installation: kinds 5, 62"),
-        "{now}"
-    );
+    assert!(now.starts_with("not measured here: kinds 5, 62"), "{now}");
     assert!(
         found.iter().all(|(_, now)| !now.starts_with('0')),
         "{found:?}"
@@ -1021,8 +1018,11 @@ async fn the_catalogue_says_why_there_is_no_number() {
     )
     .await;
     for (days, wanted) in [
-        (1, "not yet: an event has 7 days to arrive on other relays"),
-        (60, "not yet: after the next count"),
+        (
+            1,
+            "not counted yet: an event has 7 days to arrive on other relays",
+        ),
+        (60, "not counted yet"),
     ] {
         let start = format!(
             "INSERT INTO config_log (at, provenance, levels, since) \
@@ -1176,7 +1176,7 @@ async fn a_question_says_what_it_shows() {
     let addr = start(private(&census, core).await, http::api(), pages).await;
     let text = words(&page(addr, "/stats/summary").await);
     assert!(
-        text.contains("this installation runs only the census"),
+        text.contains("This installation runs only the census."),
         "{text}"
     );
 }
@@ -1237,7 +1237,7 @@ async fn a_comparison_is_that_of_the_document() {
                 kinds => kinds.iter().map(Some).collect(),
             };
             // where every change has the same words, they stand once above the table
-            let others = "read from other relays";
+            let others = "not comparable";
             let known = items.iter().filter(|item| !item["change"].is_null());
             let is_once = known.clone().count() > 1
                 && known.clone().all(|item| item["coverage_changed"] == true);
@@ -1657,9 +1657,9 @@ async fn the_first_month_has_its_answer() {
         row.unwrap_or_else(|| panic!("{name}: {shown:?}"))[1].clone()
     };
     for name in ["events", "authors", "author_volume"] {
-        assert_eq!(now(name), "not yet", "{name}");
+        assert_eq!(now(name), "not counted yet", "{name}");
     }
-    let once = "not yet: the number of a whole month is counted after the end of the month";
+    let once = "not counted yet: a month is counted after its end";
     assert_eq!(words(within(&index, "reasons")), once);
 
     // a table that has a month after its end has no document yet: one word and its hour, and no second one for the month
@@ -1669,12 +1669,16 @@ async fn the_first_month_has_its_answer() {
     ] {
         let text = words(&page(addr, target).await);
         for part in [
-            "not yet: after the next count",
-            "a month is counted after its end, at the earliest at ",
+            "not counted yet",
+            "A month is counted after its end, at the earliest at ",
         ] {
             assert!(text.contains(part), "{target}: {part}: {text}");
         }
-        assert_eq!(text.matches("not yet:").count(), 1, "{target}: {text}");
+        assert_eq!(
+            text.matches("are not counted yet.").count(),
+            1,
+            "{target}: {text}"
+        );
         let is_empty = ["none seen", "No notes", "None has a date"];
         assert!(
             is_empty.iter().all(|words| !text.contains(words)),
@@ -1725,14 +1729,10 @@ async fn a_month_that_waits_is_no_failure() {
         ] {
             assert!(text.contains(part), "{target}: {part}: {text}");
         }
-        assert!(!text.contains("not read this time"), "{target}: {text}");
+        assert!(!text.contains("read this time"), "{target}: {text}");
         let rows = rows(&page, "nums-over-time");
         let november = rows.iter().find(|row| row[0] == "2026-11");
-        assert_eq!(
-            november.unwrap()[1],
-            "not yet: after the next count",
-            "{target}"
-        );
+        assert_eq!(november.unwrap()[1], "not counted yet", "{target}");
     }
 }
 
@@ -1792,7 +1792,7 @@ async fn a_period_says_its_state() {
     let core = query_storing(&db, store, policy).await;
     let pages = web::with_api(web::pages());
     let addr = start(private(&db, core).await, http::api(), pages).await;
-    let left = "left out of this question";
+    let left = "not counted for this kind";
     let cells = |target: &'static str| async move {
         let page = page(addr, target).await;
         let rows = rows(&page, "nums-over-time");
@@ -1831,10 +1831,7 @@ async fn a_period_says_its_state() {
         );
     }
     let (rows, _) = cells("/stats/author-volume").await;
-    assert_eq!(
-        rows.last().unwrap()[..],
-        ["2026-12", "not yet: after the next count"]
-    );
+    assert_eq!(rows.last().unwrap()[..], ["2026-12", "not counted yet"]);
     // a kind that is collected and has nothing
     let (rows, text) = cells("/stats/events?period=month&kinds=9").await;
     assert!(rows.iter().all(|row| row[1] == "no event seen"), "{rows:?}");
@@ -1927,7 +1924,7 @@ async fn the_answer_goes_past_the_page() {
     }
     let text = words(&page(addr, "/stats/summary?month=2024-01").await);
     assert!(
-        text.contains("No headline number of this time") && !text.contains("not yet"),
+        text.contains("No headline number of this time") && !text.contains("not counted yet"),
         "{text}"
     );
 }

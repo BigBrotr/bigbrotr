@@ -1,7 +1,7 @@
 //! `/stats/relay-reach`: how much of the time each relay could be reached from this installation, and how fast it answered
 //! (`bigbrotr.stats.relay_reach/1`): two measures side by side, never one score.
 
-use bigbrotr_core::doc::{CollectionScope, Network, RelayReach, RelayReachDoc};
+use bigbrotr_core::doc::{CollectionScope, MissingWord, Network, RelayReach, RelayReachDoc};
 use bigbrotr_query::ReadError;
 use bigbrotr_query::missing::Part;
 use bigbrotr_query::stats::{self, RelayReachAsk};
@@ -44,7 +44,7 @@ pub(super) struct Read {
 impl Asks for Reached {
     const NAME: &'static str = "relay_reach";
     const PATH: &'static str = "/stats/relay-reach";
-    const NUMBERS: &'static str = "The time in which a relay could be reached";
+    const NUMBERS: &'static str = "The hours in which each relay could be reached";
     const GO_ON: [Go; 3] = [
         Go::Place(Place::Relays),
         Go::Place(Place::Map),
@@ -185,7 +185,7 @@ fn row(context: &Context, item: &RelayReach) -> Vec<Cell> {
         relay::link(context, &item.relay).into(),
         Cell::name(item.network.as_str(), None),
         share
-            .unwrap_or_else(|| state::unknown("not measured"))
+            .unwrap_or_else(|| state::unknown(MissingWord::NotMeasured.label()))
             .into(),
         cells::hours(measured_s).into(),
         cells::hours(item.unknown_s).into(),

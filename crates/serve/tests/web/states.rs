@@ -216,7 +216,7 @@ fn the_status_page() {
         "prune",
         status_page("prune", prune, &lines),
         &[
-            "collect waits for a prune: no relay is read until it ends, and these are the last values.",
+            "paused for a prune: these are the last values.",
             "ago · waits for a prune",
             "daily statistics wait for a prune",
         ],
@@ -260,11 +260,11 @@ fn the_status_page() {
             "what ended, and the delivery: alerts",
             "3 in the last tick",
             "less than a day est",
-            "then the newest profiles and lists from before 2024-03-01, which 214 relays already give",
+            "then the profiles and lists from before 2024-03-01: 214 relays give them already",
             "at the growth of the last week",
             "more free space",
             "waits for space",
-            "· the next try runs or follows this run",
+            "· the next try runs now, or after this run",
             "not computed: the graph of 2027-07-08 needs",
             "no run in force",
             "past its threshold",
@@ -403,7 +403,7 @@ async fn the_event_page() {
          toDateTime64({DAY}, 3))"
     );
     ch(&db, &prune).await;
-    pages.shows(&of(FOUND), &["unknown: removed here"]).await;
+    pages.shows(&of(FOUND), &["removed here"]).await;
     pages
         .shows(
             &format!("{}?presence=unknown", of(FOUND)),
@@ -424,7 +424,7 @@ async fn the_event_page() {
     pages
         .shows(
             &format!("{}?presence=unknown", of(BROUGHT)),
-            &["not recorded : provenance was off for this event."],
+            &["not recorded : this installation did not store which relays had this event."],
         )
         .await;
     pages.end();
@@ -537,7 +537,10 @@ async fn the_author_page() {
         )
         .await;
     pages
-        .shows(&of(&bare), &["The relay list of this key: not measured"])
+        .shows(
+            &of(&bare),
+            &["The relay list of this key: not measured here"],
+        )
         .await;
     let lacking = pages.lacking;
 
@@ -739,16 +742,13 @@ async fn the_pages_without_clickhouse() {
     for target in ["/", "/events"] {
         let answer = get(addr, target).await;
         assert_eq!(answer.status, 503, "{target}");
-        let page = said(&tags(answer.text()));
-        assert!(
-            page.contains("It had stopped answering before 2026-12-09 10:36 UTC"),
-            "{page}"
-        );
+        let sentences = [
+            "It had stopped answering before 2026-12-09 10:36 UTC.",
+            "About still answers.",
+        ];
+        assert_eq!(lacks(target, answer.text(), &sentences), [""; 0]);
         // a visitor gets no way to a page that asks for a token
-        assert!(
-            page.contains("About still answers.") && !page.contains("Status and"),
-            "{page}"
-        );
+        assert!(!answer.text().contains("and so do"), "{target}");
     }
     pg(
         &db,
@@ -917,7 +917,7 @@ async fn the_events_page() {
     let mut pages = Pages::of(app).await;
     pages.lacking = lacking;
     let none = [
-        "Not measured by this installation",
+        "Not measured here",
         "There is no count and no list of the events with this tag: “0 events” would say something else.",
     ];
     pages.shows("/events?kinds=7&%23t=nostr", &none).await;
@@ -1009,7 +1009,10 @@ async fn the_home_page() {
     let mut pages = Pages::of(private(&db, checks).await).await;
     pages.lacking = lacking;
     pages
-        .shows("/", &["The relays that answered in the last 30 days"])
+        .shows(
+            "/",
+            &["The relays that answered in the last 30 days could not be read this time."],
+        )
         .await;
     pages.end();
 }

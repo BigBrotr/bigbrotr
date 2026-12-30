@@ -1,7 +1,6 @@
 //! One form for each value of a page (docs/spec/web.md#conventions). A function that gives `Html` writes the markup of
 //! the design system: digits in the mono face, their unit in the text face, an exact value in the title.
 
-use bigbrotr_core::doc::RelaySighting;
 use bigbrotr_core::num;
 pub(super) use bigbrotr_core::num::float;
 pub(super) use bigbrotr_core::visible_json;
@@ -10,17 +9,17 @@ use std::fmt::Write;
 
 use askama::Template;
 use bigbrotr_core::time::{self, DayOrMonth};
-use bigbrotr_core::{Access, is_hidden};
+use bigbrotr_core::{Access, Method, is_hidden};
 
 use super::html::{self, Html};
+use super::state;
 
-/// How a sighting came: its method, with `auth` when the relay gave the event only after a login, as `bigbrotr event`
-/// says it.
-pub(super) fn way(seen: &RelaySighting) -> String {
-    let method = seen.method.as_str();
-    match seen.access {
+/// How an event or an id came, in words.
+pub(super) fn way(method: Method, access: Access) -> String {
+    let method = state::method(method);
+    match access {
         Access::Anon => method.to_owned(),
-        Access::Auth => format!("{method} {}", Access::Auth.as_str()),
+        Access::Auth => format!("{method}, after a login"),
     }
 }
 
@@ -28,6 +27,18 @@ pub(super) fn way(seen: &RelaySighting) -> String {
 /// line around it, as a visible escape `\u{202e}`. A template still escapes the result.
 pub fn visible(text: &str) -> String {
     escaped(text, |out, c| write!(out, "\\u{{{:04x}}}", u32::from(c)))
+}
+
+/// `text` as a sentence: a capital first, and a full stop.
+pub(super) fn sentence(text: &str) -> String {
+    let mut rest = text.chars();
+    let first = rest.next().into_iter().flat_map(char::to_uppercase);
+    let said: String = first.chain(rest).collect();
+    if said.ends_with(['.', '?']) {
+        said
+    } else {
+        format!("{said}.")
+    }
 }
 
 /// The characters of a stranger's text where it stands beside other things: a name of 64, as a document cuts it, and its "…".
@@ -342,13 +353,23 @@ impl Reading {
     }
 }
 
+/// In the place of a change between two periods that were read from different relays.
+pub(super) const APART: &str = "not comparable";
+/// The same in "How it is counted" of each page with a change.
+pub(super) const CHANGE: &str = "A change is between two periods that have ended. It is not comparable where the two were read from different relays.";
+
+/// What low coverage is, in "How it is counted" of each page with a month.
+pub(super) const LOW: &str = "Low coverage: under 80 % of the collected relays gave the month, by their number or \
+                              weighted by their events of the three months before. The number can be low because this \
+                              installation read less.";
+
 /// `change`, or the value before alone, with the reason, where a percent would be that of the relays that were read.
 pub(super) fn against(now: u64, before: u64, period: &str, reading: Reading) -> Html {
     let why = match reading {
         Reading::Alike => return change(now, before, period),
         Reading::LowBefore => ", low coverage",
         Reading::LowNow => "",
-        Reading::Apart => ", read from other relays",
+        Reading::Apart => return said(&format!("{period}: {}, {APART}", count(before))),
     };
     said(&format!("{period}: {}{why}", count(before)))
 }
@@ -602,7 +623,7 @@ pub(super) fn lasted(seconds: u64) -> String {
 }
 
 /// Text of the command line with its numbers in the mono face: `41 of 50 relays live`. A digit inside a word
-/// (`s3`, `NIP-77`) is no number.
+/// (`s3`, `NIP-77`) or inside an escape (`\u{200b}`) is no number.
 pub fn said(text: &str) -> Html {
     let mut parts: Vec<(bool, &str)> = Vec::new();
     let mut rest = text;
@@ -620,7 +641,7 @@ pub fn said(text: &str) -> Html {
                 .find(|(_, c)| {
                     let begins = c.is_ascii_digit()
                         && before
-                            .map_or(free, |b: char| !b.is_alphanumeric() && !"-./:".contains(b));
+                            .map_or(free, |b: char| !b.is_alphanumeric() && !"-./:{".contains(b));
                     before = Some(*c);
                     begins
                 })
@@ -846,10 +867,7 @@ mod tests {
             ))
         };
         assert!(of((false, false), false).contains('%'));
-        assert_eq!(
-            of((false, false), true),
-            "October: 100,000, read from other relays"
-        );
+        assert_eq!(of((false, false), true), "October: 100,000, not comparable");
         assert_eq!(of((false, true), true), "October: 100,000");
         for now in [false, true] {
             assert_eq!(of((true, now), true), "October: 100,000, low coverage");

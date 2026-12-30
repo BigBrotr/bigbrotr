@@ -20,21 +20,21 @@ def ts(s):
 
 
 # the windows of each relay and method on the created_at axis (GET /v1/coverage?by=relay), merged when adjacent
-# with the same status; a gap is a window never asked. next: (from, to, queue position) or None.
+# with the same status; a gap is a window never asked. After them the window that comes next, or None.
 # A relay of class nip77 (NIP-77 tested) fetches its history with neg (collect.md); the others with req.
 BANDS = {
     ("wss://relay.damus.io", "req"): ([("2021-01-01", "2022-03-01", "ok"), ("2022-03-01", "2022-03-28", "interrupted"),
-                                       ("2022-03-28", "2026-12-09", "ok")], ("2022-03-01", "2022-03-28", 31)),
+                                       ("2022-03-28", "2026-12-09", "ok")], ("2022-03-01", "2022-03-28")),
     ("wss://relay.damus.io", "neg"): ([("2024-06-01", "2026-12-09", "ok")], None),
     ("wss://nos.lol", "neg"): ([("2022-12-01", "2026-12-09", "ok")], None),
     ("wss://relay.primal.net", "neg"): ([("2023-01-01", "2026-11-12", "ok"), ("2026-11-12", "2026-11-14", "saturated"),
                                          ("2026-11-14", "2026-12-09", "ok")], None),
     ("wss://relay.nostr.band", "neg"): ([("2023-05-01", "2024-09-01", "interrupted"), ("2024-09-01", "2025-02-01", "ok"),
-                                         ("2026-08-01", "2026-12-09", "ok")], ("2025-02-01", "2026-08-01", 88)),
+                                         ("2026-08-01", "2026-12-09", "ok")], ("2025-02-01", "2026-08-01")),
     ("wss://nostr.wine", "req"): ([("2023-03-01", "2026-12-09", "ok")], None),
-    ("wss://nostr.mom", "neg"): ([("2023-08-01", "2026-11-30", "ok"), ("2026-11-30", "2026-12-09", "refused")], ("2026-11-30", "2026-12-09", 4)),
+    ("wss://nostr.mom", "neg"): ([("2023-08-01", "2026-11-30", "ok"), ("2026-11-30", "2026-12-09", "refused")], ("2026-11-30", "2026-12-09")),
     ("wss://relay.nostr.bg", "req"): ([("2023-07-01", "2024-01-01", "interrupted"), ("2024-01-01", "2026-12-01", "ok")],
-                                      ("2020-01-01", "2023-07-01", 212)),
+                                      ("2020-01-01", "2023-07-01")),
     ("ws://b4voatfeqlwlyipnmfwwqk2fh6dryjpsvoxbl2hcsdjztoct52c63qyd.onion", "neg"): ([("2024-06-01", "2026-12-09", "ok")], None),
     ("wss://offchain.pub", "req"): ([("2024-02-01", "2025-03-01", "ok"), ("2025-03-01", "2025-07-05", "interrupted"),
                                      ("2025-07-05", "2026-12-09", "ok")], None),
@@ -42,7 +42,6 @@ BANDS = {
     ("wss://nostr.oxtr.dev", "req"): ([("2024-04-01", "2025-08-01", "refused_age"), ("2025-08-01", "2026-12-09", "ok")],
                                       None),
 }
-QUEUE = 1388                                    # windows in the queue of the scheduler
 
 
 def frac(t):
@@ -110,13 +109,6 @@ def span_words(a_, b):
     return W.day(a_[:7]) if a_[:7] == last else f"{W.day(a_[:7])} to {W.day(last)}"
 
 
-def next_words(nxt):
-    if not nxt:
-        return '<span class="muted">nothing queued</span>'
-    a_, b, pos = nxt
-    return f'<span class="nowrap">{span_words(a_, b)}</span>{SEP}<span class="nowrap">position {n(pos)} of {n(QUEUE)}</span>'
-
-
 def year_ticks():
     """The years of the axis as SVG text, each at the place of its year line: a place is an attribute, never a style."""
     marks = "".join(f'<text x="{frac(f"{y}-01-01T00:00:00Z") * 100:.2f}%" y="12" class="tick"'
@@ -137,13 +129,13 @@ def key():
     pat = ('<defs><pattern id="pat-key-cov" width="6" height="6" patternUnits="userSpaceOnUse">'
            '<path d="M-1 7L7 -1M-1 1L1 -1M5 7L7 5" class="hl"/></pattern></defs>')
     return ('<p class="chart-key cov-key">'
-            f'<span class="kp">{sw("<rect y=\"2\" width=\"24\" height=\"8\" class=\"cell-full\"/>")}<code>ok</code>: covered</span>'
+            f'<span class="kp">{sw("<rect y=\"2\" width=\"24\" height=\"8\" class=\"cell-full\"/>")}covered</span>'
             f'<span class="kp">{sw("<rect x=\".5\" y=\".5\" width=\"23\" height=\"11\" class=\"cell-half\"/><rect y=\"6\" width=\"24\" height=\"6\" class=\"cell-halffill\"/>")}'
             'covered up to a point</span>'
             f'<span class="kp">{sw("<rect x=\".75\" y=\".75\" width=\"22.5\" height=\"10.5\" class=\"cell-ring\"/>")}'
             'covers nothing</span>'
             f'<span class="kp">{sw("<rect width=\"24\" height=\"12\" class=\"hatchbox\" fill=\"url(#pat-key-cov)\"/>", pat)}'
-            'never asked: unknown, not empty</span></p>')
+            'not asked</span></p>')
 
 
 # by=month for 2026-03..2026-11: (month, partly, refused, paused, not asked). Collected, covered, weighted ratio and
@@ -236,15 +228,15 @@ def far_back(url, windows):
 def relay_rows():
     rows = []
     for url in RELAYS:
-        windows, nxt = of_relay(url)
+        windows, _ = of_relay(url)
         uid = "cov-" + url.split("://")[1].replace(".", "-")
         rows.append([relay_cell(url), band(windows, f"{url}: history on created_at", uid),
-                     far_back(url, windows), failed_words(windows), next_words(nxt)])
+                     far_back(url, windows), failed_words(windows)])
     return rows
 
 
 COLS = [C("Relay", "key"), C(axis_head(), "val", k="", cls="bandc br"), C("How far back", "words", k="how far back"),
-        C("Stopped windows", "words", k="stopped windows"), C("Next window", "words", k="next window")]
+        C("Stopped windows", "words", k="stopped windows")]
 
 
 BEFORE = next(c for c in S.COVERAGE_MONTHS if c[0] == "2026-10")
@@ -276,8 +268,7 @@ def normal():
                                           "asked: unknown, not zero."),
                                ("How far back", "The oldest month that a session read, and whether history goes on. The share stands there when "
                                                 "a part of the asked time was not read. All of it is all that the relay gave: a relay "
-                                                "can drop old events and not say so."),
-                               ("Next window", "Its place in the queue of the history.")])
+                                                "can drop old events and not say so.")])
                       + W.pager(f"1–{len(RELAYS)} of {n(S.COLLECTED)}{SEP}sorted by relay", f"/coverage?{q}&cursor=" + W.cursor([RELAYS[-1]], "0b5f")),
                       aside=f"{n(S.COLLECTED)} relays",
                       source=W.src(["bb.coverage(relay_url, method, access)"], json=f"/v1/coverage?{q}",

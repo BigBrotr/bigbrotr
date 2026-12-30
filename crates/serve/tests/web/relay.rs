@@ -93,8 +93,17 @@ async fn relay_choice() {
     let watched = sheet("r1.example").await;
     assert!(watched.contains(&place), "{place}: {watched}");
     let one = sheet("r10.example").await;
-    for fact in ["Writes: not tested", "Goes back: not audited"] {
+    for fact in ["Writes: not tested", "Goes back: not asked again yet"] {
         assert!(one.contains(fact), "{fact}: {one}");
+    }
+}
+
+/// The words of a page for a method of the documents.
+fn method(of: &Value) -> &str {
+    match of.as_str().unwrap() {
+        "neg" => "comparison of ids",
+        "req" => "history",
+        word => word,
     }
 }
 
@@ -248,18 +257,23 @@ async fn relay_page_blocks() {
     assert_eq!(list.len(), items.len());
     for (row, item) in list.iter().zip(items) {
         assert_eq!(cell(row, ""), item["id"].to_string());
-        assert_eq!(cell(row, "method"), item["method"].as_str().unwrap());
+        assert_eq!(cell(row, "method"), method(&item["method"]));
         assert_eq!(cell(row, "found"), item["found"].to_string());
         assert_eq!(cell(row, "missing"), item["missing"].to_string());
         assert!(cell(row, "ran").contains(&second(&item["started_ms"])));
-        assert!(row.iter().any(|(_, text)| *text == item["status"]));
+        let ended = match item["status"].as_str().unwrap() {
+            "open" => "still running",
+            "saturated" => "the relay sent its most",
+            status => status,
+        };
+        assert!(row.iter().any(|(_, text)| text == ended), "{row:?}");
     }
     // of 7 days: the three sessions of `watched`, each with another status
     let week = table(&sessions, "week");
     assert_eq!(
         week,
         [
-            "open | 1 | 0 | 0 | it runs now",
+            "still running | 1 | 0 | 0 | it runs now",
             "ok | 0 | 1 | 0 | the whole window; every spot check passed",
             "interrupted | 0 | 0 | 1 | a part: from its start to the last event that was read",
         ]
@@ -309,7 +323,7 @@ async fn relay_page_blocks() {
     for (row, item) in history.iter().zip(methods) {
         let covered = percent(item["covered_of_asked"].as_f64().unwrap());
         assert!(
-            row.starts_with(item["method"].as_str().unwrap()) && row.contains(&covered),
+            row.starts_with(method(&item["method"])) && row.contains(&covered),
             "{row}"
         );
     }
@@ -416,15 +430,18 @@ async fn relay_page_of_each_state() {
     );
     let record = of("/relays/wss/r19.example?view=collection").await;
     assert!(
-        record.contains("What the record has of this relay: not collected"),
+        record.contains("The events of this relay are not collected."),
         "{record}"
     );
     let sessions = of("/relays/wss/r19.example?view=sessions").await;
-    assert!(sessions.contains("Sessions: not collected"), "{sessions}");
+    assert!(
+        sessions.contains("Its events are not collected."),
+        "{sessions}"
+    );
     for text in [&dormant, &record, &sessions] {
         assert!(
             text.contains(
-                "the relay is dormant, and this installation collects from active relays alone"
+                "The relay is dormant, and this installation collects from active relays alone."
             ),
             "{text}"
         );
@@ -478,14 +495,14 @@ async fn one_cause_of_no_events() {
     };
     let onion = format!("/relays/{}", ONION.replacen("://", "/", 1));
     let causes = [
-        "the relay is dormant, and this installation collects from active relays alone",
-        "the operator of this installation blocked the relay",
-        "its network is off: this installation does not ask it; [collect] networks turns it on",
-        "this installation collects from one relay, not this one",
-        "it is none of the 2 relays that this installation collects from",
-        "this installation runs only the census",
-        "the statistics do not know yet that this installation collects from the relay",
-        "this installation does not collect notes (kind 1)",
+        "The relay is dormant, and this installation collects from active relays alone",
+        "The operator of this installation blocked the relay",
+        "Its network is off: this installation does not ask it; [collect] networks turns it on",
+        "This installation collects from one relay, not this one",
+        "It is none of the 2 relays that this installation collects from",
+        "This installation runs only the census",
+        "The statistics do not know yet that this installation collects from the relay",
+        "This installation does not collect notes (kind 1)",
     ];
     let full = KindPolicy::all(Level::Full);
     let no_notes = [(Selector::Kind(Kind(1)), Level::Skip)];
@@ -662,28 +679,33 @@ async fn a_tab_fails_alone() {
         (
             "DROP TABLE relay_lag SYNC",
             "summary",
-            "Statistics of 30 days",
+            "The statistics of 30 days",
             "sheet",
         ),
         (
             "DROP TABLE relay_lag SYNC",
             "collection",
-            "Months of its removals and of its delay",
+            "The months of its removals and of its delay",
             "history",
         ),
         (
             "DROP TABLE coverage_span SYNC",
             "collection",
-            "Months of its history",
+            "The months of its history",
             "removals",
         ),
         // the relay has the facts of its document, and the tab alone the document as it came
-        ("ALTER TABLE docs DROP COLUMN body", "docs", "Documents", ""),
+        (
+            "ALTER TABLE docs DROP COLUMN body",
+            "docs",
+            "Its NIP-11 documents",
+            "",
+        ),
     ] {
         let db = watched().await;
         let addr = serve(&db).await;
         let target = format!("{ONE}?view={view}");
-        let lost = format!("{lost}: not read this time");
+        let lost = format!("{lost} could not be read this time.");
         // the title, the state and the answer, up to the tabs
         let head = |page: &[Tag]| {
             let mut parts = within(page, "main").split(|t| t.name == "nav");
@@ -993,7 +1015,7 @@ async fn relay_with_the_census_off() {
     let found = shown(addr, "/relays/wss/r8.example").await;
     let health = words(within(&found, "health"));
     assert!(
-        health.contains("Health and reach: not measured by this installation"),
+        health.contains("Its health and its reach are not measured here."),
         "{health}"
     );
 }

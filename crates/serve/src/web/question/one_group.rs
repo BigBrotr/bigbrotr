@@ -393,7 +393,7 @@ impl Alone {
         let month = month_said(&of.month);
         let items = match Self::of_month(read, of) {
             Ok(items) => items,
-            Err(e) => return Some(failed(&format!("The events of {month}"), e).into()),
+            Err(e) => return Some(failed(Some(&format!("The events of {month}")), e).into()),
         };
         let item = items.into_iter().find(|item| item.by == self.by())?;
         let words = words(self.by());
@@ -463,7 +463,7 @@ impl Alone {
             [name].into_iter().chain(cells).collect()
         };
         let (rows, more): (Vec<Vec<Cell>>, _) = match (&of.groups, self.ask.by) {
-            (Some(Err(e)), _) => return block(failed(&head, e)),
+            (Some(Err(e)), _) => return block(failed(None, e)),
             (Some(Ok(doc)), Some(by)) => {
                 // the answer says that the property is not known
                 doc.items.as_ref()?;

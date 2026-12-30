@@ -51,7 +51,7 @@ pub struct RelaysDoc {
 pub struct RegistryCounts {
     /// The relays that this installation collects from.
     pub collected: u64,
-    /// The relays of the registry, without the aliases.
+    /// The relays of the registry, the aliases with them.
     pub known: u64,
     /// Collected relays whose run of refused rounds is shorter than 7 days.
     pub paused: u64,
@@ -136,7 +136,7 @@ pub struct RelayCount {
 pub struct ScopeCounts {
     /// The relays that this installation collects from.
     pub collected: u64,
-    /// The relays of the registry, without the aliases.
+    /// The relays of the registry, the aliases with them.
     pub known: u64,
 }
 
@@ -299,7 +299,7 @@ pub struct RemovalFields {
     pub back: u64,
     /// The ids that the audit compared on the relay in that month, one pass per window.
     pub audited: u64,
-    /// `unexplained / audited`, the only share; null with `audited` 0, which the surfaces print "not audited".
+    /// `unexplained / audited`, the only share; null with `audited` 0, which the surfaces print "not asked again yet".
     pub unexplained_share: Option<f64>,
 }
 

@@ -279,7 +279,7 @@ async fn a_block_fails_alone() {
         &words(&page),
         &[
             "Events seen, November 2026".to_owned(),
-            "Events by family: not read this time".to_owned(),
+            "The events of each family could not be read this time.".to_owned(),
             "Events seen by day".to_owned(),
         ],
     );

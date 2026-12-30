@@ -313,7 +313,8 @@ fn loaded() -> Loaded {
             live_known: true,
             history_kinds: None,
             live_only: Vec::new(),
-            live: "all kinds".to_owned(),
+            live: "the kinds that a NIP names and those of the record; all kinds on a relay that takes no list"
+                .to_owned(),
             history: "all kinds".to_owned(),
         },
         history_from: "all".to_owned(),

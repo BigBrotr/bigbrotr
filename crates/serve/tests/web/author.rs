@@ -105,7 +105,7 @@ async fn author_blocks_equal_document() {
     let why = |reason: &str| match reason {
         "not_declared_for_writes" => "a read relay",
         "not_collected" => "not collected",
-        "not_covered" => "not covered",
+        "not_covered" => "not asked",
         "below_retention" => "below retention",
         other => panic!("{other}: {doc}"),
     };
@@ -333,7 +333,7 @@ async fn the_latest_events_fail_alone() {
             kept,
         )
     };
-    let notice = "Latest events: not read this time";
+    let notice = "Its latest events could not be read this time.";
     let (latest, _, kept) = page().await;
     assert!(latest.contains("Ran the numbers again."), "{latest}");
     assert_eq!(kept, "public, max-age=60");

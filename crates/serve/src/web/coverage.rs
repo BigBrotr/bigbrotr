@@ -10,9 +10,9 @@ use bigbrotr_core::doc::{
     CollectionRole, CoverageDoc, CoverageItems, HistoryReach, MethodCoverage, MonthRelays,
     RelayCoverage, StatusDoc, Window,
 };
-use bigbrotr_core::num;
 use bigbrotr_core::session::Status;
 use bigbrotr_core::time::{self, Axis, End, Time, created_day};
+use bigbrotr_core::{Method, num};
 use bigbrotr_query::{By, CoverageFilter};
 
 use super::address::Address;
@@ -60,7 +60,7 @@ const SEVERAL: [(&str, &[&str]); 2] = [
     ("network", &["clearnet", "tor", "i2p", "loki"]),
     ("state", &["active", "dormant", "blocked"]),
 ];
-const METHODS: [&str; 2] = ["req", "neg"];
+const METHODS: [Method; 2] = [Method::Req, Method::Neg];
 
 pub(super) async fn coverage(
     visit: Visit,
@@ -106,11 +106,11 @@ pub(super) async fn coverage(
     let (months, relays) = visit.both(months, relays).await;
     // Two lists beside each other: the one whose read failed has its notice while the other one is there.
     let (months, relays, failed) = match (months, relays) {
-        (Ok(Some(months)), relays) => match or_unread("By relay", relays)? {
+        (Ok(Some(months)), relays) => match or_unread("The windows of each relay", relays)? {
             Ok(relays) => (Some(months), relays, None),
             Err(unread) => (Some(months), None, Some(unread.notice)),
         },
-        (months, Ok(Some(relays))) => match or_unread("By month", months)? {
+        (months, Ok(Some(relays))) => match or_unread("The months", months)? {
             Ok(months) => (months, Some(relays), None),
             Err(unread) => (None, Some(relays), Some(unread.notice)),
         },
@@ -393,7 +393,7 @@ pub(super) fn status(status: Status) -> Html {
         status if status.covers_nothing() => Lens::Down,
         _ => Lens::Part,
     };
-    state::lens(lens, status.as_str())
+    state::lens(lens, state::session(status))
 }
 
 /// What a status says of the window of its session.
@@ -502,7 +502,7 @@ pub(super) fn relays(
                 of.covered_of_asked.unwrap_or_default(),
             ),
             relay,
-            method: of.method.as_str(),
+            method: state::method(of.method),
             history: None,
             windows: &of.windows,
             covered: of.covered_of_asked,
@@ -609,10 +609,14 @@ fn choices(address: &Address, filter: &CoverageFilter) -> Html {
         choices.several(name, words);
     }
     let statuses = Status::ALL.into_iter().filter(|s| *s != Status::Open);
-    let statuses: Vec<&str> = statuses.map(Status::as_str).collect();
+    let statuses: Vec<(&str, &str)> = statuses.map(|s| (s.as_str(), state::session(s))).collect();
     choices.more();
-    choices.one("method", &METHODS);
-    choices.one("status", &statuses);
+    choices.named(
+        "method",
+        "method",
+        &METHODS.map(|m| (m.as_str(), state::method(m))),
+    );
+    choices.named("status", "status", &statuses);
     choices.into()
 }
 
@@ -819,12 +823,13 @@ fn method(complete_to: Option<&str>, from: Option<u64>) -> Vec<Html> {
                 .to_owned(),
         );
         lines.push(
-            "The methods: req asks for the events of a time (NIP-01), neg compares their ids first (NIP-77)."
+            "The methods: history asks for the events of a time (NIP-01, req), a comparison of ids asks for the ids of a \
+             time first and then for the events that are missing here (NIP-77, neg)."
                 .to_owned(),
         );
         let stops = Status::ALL.into_iter();
         let stops = stops.filter(|s| !matches!(s, Status::Open | Status::Ok));
-        lines.extend(stops.map(|s| format!("A session {s} covers {}.", covers(s), s = s.as_str())));
+        lines.extend(stops.map(|s| format!("“{}” covers {}.", state::session(s), covers(s))));
     }
     lines.iter().map(|line| fmt::said(line)).collect()
 }

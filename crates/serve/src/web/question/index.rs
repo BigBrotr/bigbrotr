@@ -42,15 +42,15 @@ const THEMES: [Theme; 5] = [
 ];
 
 /// Why the answer of a question by month is not there yet.
-const OF_A_MONTH: &str = "the number of a whole month is counted after the end of the month";
+const OF_A_MONTH: &str = "a month is counted after its end";
 
 /// A reason of so many rows stands once, over the table.
 const SHARED: usize = 3;
 
-const HOW: [&str; 2] = [
+const HOW: [&str; 3] = [
     "The answer now is that of the last month that has ended, as this installation counted it after its last closed day.",
-    "The small line has the 13 newest months that have ended. A change is on the month before; it has no percent when the two \
-     were read from different parts of the relays.",
+    "The small line has the 13 newest months that have ended. A change is on the month before.",
+    fmt::CHANGE,
 ];
 
 /// Why the arrival spread has no row in the first days, also after the first count
@@ -217,7 +217,7 @@ pub(in crate::web) async fn index(
             let own = doc.items.iter().find(|item| item.question == question);
             let is_of_week = own.is_some_and(|item| item.first_day.is_some());
             let why = match at_meta.flatten() {
-                Some(kinds) => format!("{kinds} at the level meta, without the tags that it needs"),
+                Some(kinds) => format!("{kinds} stored without the tags that it needs"),
                 None if is_of_week => FIRST_WEEK.to_owned(),
                 None if *word == MissingWord::NotYet && is_of_months(question) => {
                     OF_A_MONTH.to_owned()
@@ -225,14 +225,9 @@ pub(in crate::web) async fn index(
                 None => missing::reason(*word, part, &here).text,
             };
             let is_next = why == missing::FIRST_COUNT;
-            // the label says "after the next count"
-            let label = if *word == MissingWord::NotYet && !is_next {
-                "not yet"
-            } else {
-                word.label()
-            };
             // the notice has the hour of the first count
             let why = (!is_next || doc.first_count.is_none()).then_some(why);
+            let label = word.label();
             silent.insert(question, Silent { label, why });
         }
     }
@@ -242,7 +237,7 @@ pub(in crate::web) async fn index(
         silent.entry(deletions).or_insert_with(|| Silent {
             label: MissingWord::NotMeasured.label(),
             why: Some(format!(
-                "{kinds} at the level meta, without the tags that name what to delete"
+                "{kinds} stored without the tags that name what to delete"
             )),
         });
     }
@@ -312,8 +307,8 @@ async fn answers(
     let (map, (kinds, rank)) = visit.both(map, then).await;
     let moved = moved(doc).unwrap_or_else(|| {
         Err(of_events.cloned().unwrap_or(Silent {
-            label: "not yet",
-            why: Some("a change needs two months that have ended".to_owned()),
+            label: "no change yet",
+            why: Some("it needs two months that have ended".to_owned()),
         }))
     });
     let summary = Some((SUMMARY, moved));
@@ -337,8 +332,8 @@ fn moved(doc: &StatsIndexDoc) -> Option<Result<Html, Silent>> {
     if own.is_empty() {
         return (!other.is_empty()).then(|| {
             Err(Silent {
-                label: "no change to give",
-                why: Some("the last two months were read from other relays".to_owned()),
+                label: fmt::APART,
+                why: Some("the last two months were read from different relays".to_owned()),
             })
         });
     }
@@ -759,7 +754,7 @@ fn page(
             let share = (now.unit == Unit::Share).then(|| now.series.iter().rev().nth(1));
             let share = share.flatten().copied().flatten();
             Some(match now.coverage_changed {
-                Some(true) => Html::text("read from other relays"),
+                Some(true) => Html::text(fmt::APART),
                 _ if let Some(before) = share => fmt::said(&format!(
                     "{}: {} %",
                     fmt::month_name(month),
@@ -865,7 +860,7 @@ fn page(
             .as_ref()
             .map_or("", |_| ". The others come here one after the other");
         let (text, fix) = (format!("{}{others}", first.when()), None);
-        state::block("The statistics", first.word(), &Reason { text, fix })
+        state::block(Some("The statistics"), first.word(), &Reason { text, fix })
     });
     let facts = complete_to.map(|day| fmt::said(&format!("complete to {}", said(day))));
     Html::of(&Index {

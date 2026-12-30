@@ -585,7 +585,7 @@ async fn counts_split_wide_hours() {
         exec(&db, &sql).await;
     }
     let job = job(&db);
-    let both = ["sightings", "events"];
+    let both = [("sightings", 1), ("events", 1)];
     let counts = run::count(job, &both, (20_001, 20_001), 0..=u64::MAX, 10);
     let counts = with_go_ahead(&pg, counts).await.unwrap();
     let last_hour = u64::MAX - u64::MAX % 3600;
@@ -615,8 +615,14 @@ async fn counts_split_wide_hours() {
     }
     assert_eq!(inside.iter().sum::<u64>(), 34, "{inside:?}");
 
+    // A row of a table can be more than one of K.
+    let weighed = [("sightings", 1), ("events", 3)];
+    let counts = run::count(job, &weighed, (20_001, 20_001), 0..=u64::MAX, 100);
+    let counts = with_go_ahead(&pg, counts).await.unwrap();
+    assert_eq!(counts.hours, BTreeMap::from([(HOUR, 39), (last_hour, 3)]));
+
     // One table, several insert days, one range: what a rebuild of a table that reads `events` alone counts.
-    let counts = run::count(job, &["events"], (0, 20_002), HOUR..=HOUR + 3599, 10);
+    let counts = run::count(job, &[("events", 1)], (0, 20_002), HOUR..=HOUR + 3599, 10);
     let counts = with_go_ahead(&pg, counts).await.unwrap();
     assert_eq!(counts.hours, BTreeMap::from([(HOUR, 8)]));
     assert_eq!((counts.minutes.len(), counts.seconds.len()), (0, 0));

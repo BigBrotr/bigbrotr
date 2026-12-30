@@ -121,7 +121,7 @@ async fn one(visit: &Visit, at_ms: Option<i64>, view: &View) -> Result<Html, Pro
             marked,
         )
         .await;
-    let (doc, unmarked) = match or_unread("Marks, versions and what cites it", marked)? {
+    let (doc, unmarked) = match or_unread("The marks, the versions and what cites it", marked)? {
         Ok(doc) => (doc, None),
         Err(unread) => {
             let mut doc = found.doc().clone();
@@ -129,7 +129,7 @@ async fn one(visit: &Visit, at_ms: Option<i64>, view: &View) -> Result<Html, Pro
             (doc, Some(unread.notice))
         }
     };
-    let (doc, seen, unseen) = match or_unread("Which relays had it", seen)? {
+    let (doc, seen, unseen) = match or_unread("The relays that had it", seen)? {
         Ok(seen) => {
             let (doc, seen) = seen.complete(doc);
             (doc, Some(seen), None)
@@ -147,7 +147,7 @@ async fn one(visit: &Visit, at_ms: Option<i64>, view: &View) -> Result<Html, Pro
     let seen_on = seen.as_ref().map_or(&[][..], |seen| &seen.items);
     let ends_unseen = seen_on.last().is_some_and(|i| i.sightings.is_empty());
     let declared = seen.as_ref().map(declared).unwrap_or_default();
-    let profile = or_unread("Profile", profile)?;
+    let profile = or_unread("The names of its author", profile)?;
     let known = profile.as_ref().ok().and_then(Option::as_ref);
     let person = Person::of(&doc.event.pubkey, known).ok_or_else(Problem::internal)?;
     let person = Person {
@@ -280,7 +280,7 @@ async fn unrecorded(visit: &Visit, doc: &EventDoc) -> Result<Html, ReadError> {
     let word = word.map_or(bigbrotr_core::doc::MissingWord::NotRecorded, |(_, w)| *w);
     let here = visit.query().collection().await?;
     let why = visit.context().why(word, Origin::Record, &here);
-    Ok(state::block("Which relays had it", word, &why))
+    Ok(state::block(Some("The relays that had it"), word, &why))
 }
 
 /// In the place of `0 of 0 relays`: collect has read no relay, and the import that brought the event names none.
@@ -290,7 +290,11 @@ fn uncounted() -> Html {
         text: text.to_owned(),
         fix: None,
     };
-    state::block("Which relays had it", MissingWord::NotCollected, &why)
+    state::block(
+        Some("The relays that had it"),
+        MissingWord::NotRecorded,
+        &why,
+    )
 }
 
 /// The presence that has a relay to count.
@@ -316,10 +320,10 @@ impl Counted {
 pub(super) fn reason(reason: UnknownReason) -> &'static str {
     match reason {
         UnknownReason::NotAsked => "not asked",
-        UnknownReason::Refused => "unknown: refused",
-        UnknownReason::NotProvable => "unknown: cannot be proved",
-        UnknownReason::RestrictedKind => "unknown: restricted kind",
-        UnknownReason::Removed => "unknown: removed here",
+        UnknownReason::Refused => "refused",
+        UnknownReason::NotProvable => "not provable",
+        UnknownReason::RestrictedKind => "private kind",
+        UnknownReason::Removed => "removed here",
     }
 }
 
@@ -394,7 +398,7 @@ fn sighted(context: &Context, seen: &[EventRelay]) -> First<Sighted> {
             rows.push(Sighted {
                 relay: relay::link(context, &item.relay),
                 word: word(item.presence),
-                method: fmt::way(s),
+                method: fmt::way(s.method, s.access),
                 import_id: s.import_id,
                 first_seen: Html::text(&fmt::moment(s.first_seen_ms, To::Milli)),
                 after: match (s.delay_ms, s.method) {
@@ -510,7 +514,7 @@ struct Off<'a> {
 #[derive(Template)]
 #[template(
     source = r#"{%- match proof -%}
-{%- when Known::Seen(at, method) %}first seen {{ at }}, <code>{{ method }}</code>
+{%- when Known::Seen(at, way) %}first seen {{ at }}, {{ way }}
 {%- when Known::Absent(at) %}absent as of {{ at }}
 {%- when Known::Not(words) %}{{ words }}
 {%- endmatch -%}"#,
@@ -545,7 +549,10 @@ fn write(context: &Context, named: &Named) -> Write {
         ),
         (PresenceWord::Served | PresenceWord::Announced, _, Some(s)) => (
             word(presence),
-            Known::Seen(fmt::instant(s.first_seen_ms, To::Milli), fmt::way(s)),
+            Known::Seen(
+                fmt::instant(s.first_seen_ms, To::Milli),
+                fmt::way(s.method, s.access),
+            ),
         ),
         _ => (state::words(Lens::Unknown, why), Known::Not(why)),
     };
@@ -916,7 +923,7 @@ impl<'a> EventPage<'a> {
                 relay: &item.relay,
                 presence: item.presence.as_str(),
                 method: s.method,
-                way: fmt::way(s),
+                way: fmt::way(s.method, s.access),
                 first_seen_ms: s.first_seen_ms,
                 delay_ms: s.delay_ms,
             })
@@ -1238,7 +1245,7 @@ fn method(doc: &EventDoc) -> Vec<Html> {
     said.map(|(_, line)| fmt::said(line)).collect()
 }
 
-/// `deletion requested: not measured by this installation`.
+/// `deletion requested: not measured here`.
 fn not_known(name: &str, field: &str, missing: &Missing) -> Html {
     #[derive(Template)]
     #[template(source = "{{ name }}: {{ value }}", ext = "html")]
@@ -1386,7 +1393,7 @@ pub(super) fn title(context: &Context, doc: &EventDoc) -> Html {
         facts.push(Html::text("encrypted kind"));
     }
     if kind.is_restricted() {
-        facts.push(Html::text("restricted kind"));
+        facts.push(Html::text("shown only with a token"));
     }
     if let Some(id) = event_id(&doc.event.id) {
         facts.push(fmt::short_note(&nip19::encode(&Input::Event(id))));
@@ -1530,7 +1537,10 @@ mod tests {
         item.presence = PresenceWord::Served;
         item.absent_as_of_ms = None;
         item.proof = None;
-        for (access, says) in [(Access::Anon, "live"), (Access::Auth, "live auth")] {
+        for (access, says) in [
+            (Access::Anon, "live"),
+            (Access::Auth, "live, after a login"),
+        ] {
             item.sightings[0].access = access;
             let doc = include_str!("../../../core/tests/golden/event-1.json");
             let doc: EventDoc = serde_json::from_str(doc).unwrap();
@@ -1552,7 +1562,7 @@ mod tests {
                 tables: Tables::Closed,
             };
             let page = Html::of(&EventPage::new(Page::default(), &doc, &view, known));
-            let table = format!(r#"<td data-k="method"><span class="d">{says}</span>"#);
+            let table = format!(r#"<td class="w" data-k="method"><span class="say">{says}</span>"#);
             assert!(page.as_str().contains(&table), "{table}: {page}");
             let numbers = page.as_str().matches(&format!(">{says}<")).count();
             assert_eq!(numbers, 4, "the table and the numbers of the chart: {page}");
@@ -1562,10 +1572,9 @@ mod tests {
                 is_secret: false,
             };
             let proof = write(&Context::default(), &named).proof;
-            let words = format!("<code>{says}</code>");
-            assert!(proof.as_str().ends_with(&words), "{proof}");
+            assert!(proof.as_str().ends_with(&format!(", {says}")), "{proof}");
             let why = super::super::event_relays::why_of(&item);
-            assert!(why.as_str().starts_with(&words), "{why}");
+            assert!(why.as_str().starts_with(says), "{why}");
         }
     }
 

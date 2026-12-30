@@ -135,7 +135,7 @@ async fn one_read_over_the_budget_takes_its_block() {
             NOTE,
             sightings,
             [
-                "Which relays had it: not read this time",
+                "The relays that had it could not be read this time.",
                 "arrivals kept over budget",
                 "Ran the numbers again.",
                 "mara",
@@ -147,7 +147,7 @@ async fn one_read_over_the_budget_takes_its_block() {
             VERSION,
             versions,
             [
-                "Marks, versions and what cites it: not read this time",
+                "The marks, the versions and what cites it could not be read this time.",
                 "replaced: over budget",
                 "what cites it: over budget",
                 "a second version",
@@ -211,7 +211,7 @@ async fn one_read_over_the_budget_takes_its_block() {
         let kept = page.header("cache-control").unwrap().to_owned();
         (words(&tags(page.text())), kept)
     };
-    let notice = "Marks, versions and what cites it: not read this time";
+    let notice = "The marks, the versions and what cites it could not be read this time.";
     let (whole, kept) = page().await;
     assert!(!whole.contains(notice), "{whole}");
     assert_eq!(kept, "public, max-age=60");
@@ -292,8 +292,8 @@ async fn event_presence_line() {
     let by = |reason: &str| p["unknown_by_reason"][reason].as_u64().unwrap();
     let answer = words(within(&shown, "main"));
     let line = format!(
-        "served by {} · announced by {} · absent at the last check on {} · not asked {} · unknown: refused {} · \
-         unknown: cannot be proved {}",
+        "served by {} · announced by {} · absent at the last check on {} · not asked {} · refused {} · \
+         not provable {}",
         n("served"),
         n("announced"),
         n("absent"),
@@ -331,11 +331,13 @@ async fn event_presence_line() {
         "{seen}"
     );
     assert!(
-        seen.contains("wss://r3.example served req 2026-11-28 16:03:11.000 found by history"),
+        seen.contains("wss://r3.example served history 2026-11-28 16:03:11.000 found by history"),
         "{seen}"
     );
     assert!(
-        seen.contains("wss://r4.example announced neg 2026-11-29 14:03:11.000 listed by NIP-77"),
+        seen.contains(
+            "wss://r4.example announced comparison of ids 2026-11-29 14:03:11.000 listed by NIP-77"
+        ),
         "{seen}"
     );
     assert!(
@@ -380,11 +382,9 @@ async fn event_presence_line() {
         let text = words(list);
         let proof = match word {
             "absent" => {
-                "session 13 req anon, window 2026-11-01 00:00:00 UTC to 2026-11-30 12:00:01 UTC, ended ok"
+                "session 13 (history), window 2026-11-01 00:00:00 UTC to 2026-11-30 12:00:01 UTC, ended ok"
             }
-            "unknown" => {
-                "unknown: refused: the sessions over that time ended with a refusal of the relay"
-            }
+            "unknown" => "refused: the sessions over that time ended with a refusal of the relay",
             _ => "live 2026-11-28 14:03:11.412 UTC",
         };
         assert!(text.contains(proof), "{proof}: {text}");

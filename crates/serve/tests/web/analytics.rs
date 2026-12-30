@@ -418,7 +418,7 @@ async fn analytics_pages_from_documents() {
             let wanted = if is_known {
                 count(&item[field])
             } else {
-                "not audited".to_owned()
+                "not asked again yet".to_owned()
             };
             assert_eq!(*cell, wanted, "{relay}: {field}");
         }
@@ -480,13 +480,17 @@ async fn analytics_pages_from_documents() {
     let unknown = has_the_form(&db, addr, "no_holder_left", unknown).await;
     let seen = rows(&unknown, "nums-over-time");
     // eleven months with one reason are one row
-    assert_eq!(seen[0], ["2026-01 to 2026-11", "not audited"]);
+    assert_eq!(seen[0], ["2026-01 to 2026-11", "not asked again yet"]);
     let kinds = rows(&unknown, "kinds");
     let six = kinds
         .iter()
         .find(|row| row[0].starts_with("kind 6 "))
         .unwrap();
-    assert_eq!(six[2..4], ["not audited", "not audited"], "{six:?}");
+    assert_eq!(
+        six[2..4],
+        ["not asked again yet", "not asked again yet"],
+        "{six:?}"
+    );
     has_the_form(
         &db,
         addr,
@@ -512,7 +516,7 @@ async fn analytics_pages_from_documents() {
             ]
         );
         let is_audited = item["audited"] != 0;
-        assert_eq!(row[4] == "not audited", !is_audited, "{row:?}");
+        assert_eq!(row[4] == "not asked again yet", !is_audited, "{row:?}");
     }
     let main = words(within(&absence, "main"));
     let causes = main
@@ -575,7 +579,7 @@ async fn relays_of_each_day() {
         assert_eq!(row[1..4], wanted, "{row:?}");
     }
     let gap = days.iter().find(|row| row[0] == "2026-12-08").unwrap();
-    assert_eq!(gap[1], "not measured by this installation");
+    assert_eq!(gap[1], "not measured here");
     let text = words(&every);
     for wanted in [
         "1,200 relays answered a check on 9 December 2026",
@@ -696,7 +700,7 @@ async fn relays_of_each_day() {
         (
             "2026-12-08",
             "2026-12-07",
-            "not measured by this installation on 7 December 2026: stated version",
+            "not measured here on 7 December 2026: stated version",
         ),
         (
             "2026-12-06",
@@ -715,7 +719,7 @@ async fn relays_of_each_day() {
         assert!(!items(&document(addr, &silent, 0).await).is_empty());
         for never in [
             "None has",
-            "No relay has a value here",
+            "No relay has a known",
             "too many values",
             "The rest of it",
         ] {
@@ -766,7 +770,7 @@ async fn relays_of_each_day() {
     // a fact that nothing measured is no list with no value
     let write = words(&page(addr, "/stats/relay-census?by=write").await);
     assert!(
-        write.contains("The relays of each day: not tested"),
+        write.contains("The relays of each day are not tested."),
         "{write}"
     );
 }
@@ -806,8 +810,8 @@ async fn events_of_one_group() {
             wanted.concat().replace([' ', '%'], "")
         );
     }
-    assert_eq!(months[11][1], "not yet: after the next count");
-    let not_known = "not measured by this installation";
+    assert_eq!(months[11][1], "not counted yet");
+    let not_known = "not measured here";
     let cells = |item: &Value| {
         let number = |n: &Value| {
             if n.is_null() {
@@ -1020,7 +1024,7 @@ async fn overlap_thresholds_in_url() {
     let out = "/stats/overlap?relay_a=wss%3A%2F%2Fr1.example&relay_b=wss%3A%2F%2Fr19.example";
     let out = words(&page(addr, out).await);
     assert!(
-        out.contains("not in the stored set") && out.contains("SQL recipe 13"),
+        out.contains("not among the 1,000 largest") && out.contains("SQL recipe 13"),
         "{out}"
     );
 
@@ -1095,7 +1099,7 @@ async fn a_relay_with_no_row_says_it_of_itself() {
     let last = rows(&told, "months").pop().unwrap();
     // every month of the relay has the same words, so they stand once above the table (docs/spec/web.md#said-once)
     assert_eq!(last[2..5], ["\u{2013}"; 3], "{last:?}");
-    let once = "Still served, Still announced, Removed: not audited";
+    let once = "Still served, Still announced, Removed: not asked again yet";
     let text = words(within(&told, "months"));
     assert!(text.contains(once), "{text}");
 
@@ -1145,7 +1149,7 @@ async fn months_not_recorded_are_no_answer() {
     ] {
         let page = page(addr, &format!("/stats/{path}")).await;
         let text = words(within(&page, "main"));
-        assert!(text.contains(": not recorded"), "{path}: {text}");
+        assert!(text.contains("are not recorded"), "{path}: {text}");
         assert!(!text.contains("None has a date"), "{path}: {text}");
     }
 }
@@ -1177,7 +1181,7 @@ async fn what_is_not_known_is_no_zero() {
     let row = list.iter().find(|row| row[0] == "wss://r8.example");
     assert_eq!(
         row.unwrap()[1..5],
-        ["500", "not audited", "0", "not audited"]
+        ["500", "not asked again yet", "0", "not asked again yet"]
     );
     let one = "/stats/selective-absence?relay=wss://r8.example";
     let one = words(&page(addr, one).await);
@@ -1398,7 +1402,7 @@ async fn analytics_as_of_field() {
         let has_field = page.iter().any(|tag| tag.get("name") == Some("as_of"));
         assert_eq!(has_field, is_kept, "{path}");
         let words = words(&page);
-        let is_last = words.contains("This table keeps only its last state.");
+        let is_last = words.contains("Only the last count is kept:");
         assert_eq!(is_last, !is_kept, "{path}: {words}");
     }
     let of_day = async |day: &str| {

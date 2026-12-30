@@ -47,10 +47,10 @@ const HOW: [&str; 5] = [
     "Each key gives its weight in equal parts to the keys that it follows, and a part of every weight goes back to the seeds. \
      So a key stands high when keys that are close to the seeds follow it.",
     "The rank is on a scale from 0 to 100: 100 is the largest score, and 0 a score at or under that of a key picked at random.",
-    "The follow list of a key is its newest kind 3 event at the end of the insert day of the run. Mutes and reports are in no \
+    "The follow list of a key is its newest kind 3 event on the day to which the run is counted. Mutes and reports are in no \
      rank.",
-    "The ranking runs once a day, after the statistics of the day. A run that does not converge gives no rank, and the one \
-     before it stays.",
+    "The ranking runs once a day, after the statistics of the day. A run whose scores do not stop changing gives no \
+     rank, and the one before it stays.",
     "A name is what the holder of the key wrote in its profile. Nobody checks it, and two keys can have one name.",
 ];
 

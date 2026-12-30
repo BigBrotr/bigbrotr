@@ -77,7 +77,8 @@ def box_head(only=None, does=f"collects from {n(S.COLLECTED)} relays"):
     """The title of the page, the line that says what this is, and the box with its own label. only: what the box can still open in this state, said
     under it (no collect)."""
     hint = only or "Never paste a secret key (<code>nsec</code>)."
-    return (W.title(TITLE, sub=f"BigBrotr reads public Nostr relays, keeps their events and counts them. This installation {does}.")
+    return (W.title(TITLE)
+            + W.say(f"BigBrotr reads public Nostr relays, keeps their events and counts them. This installation {does}.")
             + W.ubox(label="Open an event, an author, a relay or a kind")
             + f'<p class="hint">{hint}</p>')
 

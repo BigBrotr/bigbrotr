@@ -33,14 +33,14 @@ const PARTS: usize = 8;
 /// The kinds of a request that have a chart each; the sum of more has one.
 const SIDE_BY_SIDE: std::ops::RangeInclusive<usize> = 2..=6;
 
-const HOW: [&str; 4] = [
+const HOW: [&str; 5] = [
     "An event counts once, however many relays had it, in the day and the month that its author wrote in it \
      (created_at). An author can write any date, and history is still read, so a month of the past can grow.",
     "Seen: this installation received it from a relay or from an import. An event that was deleted or removed later \
      stays in the count. A kind that the configuration skips has none.",
-    "Low coverage: fewer than 0.8 of the collected relays gave the month, by their number or weighted by their events. \
-     A chart hatches it: its numbers can be low because this installation read less.",
-    "A change is between two closed months. It has no percent when the two were read from different parts of the relays.",
+    fmt::LOW,
+    "A chart hatches a month with low coverage.",
+    fmt::CHANGE,
 ];
 
 /// What the page asks: the parameters of the document as the reader gave them.
@@ -465,7 +465,7 @@ impl Events {
         };
         let parts = match &of.parts {
             Ok(parts) => parts,
-            Err(e) => return Some(block(Body::Html(failed("What they were", e)))),
+            Err(e) => return Some(block(Body::Html(failed(None, e)))),
         };
         let items = parts.items.as_ref().filter(|items| items.len() > 1)?;
         struct Part {
@@ -674,7 +674,7 @@ mod tests {
         let answer = asked.answer(&[day], Some(&of)).unwrap();
         let answer = answer.shown.as_str();
         assert!(
-            answer.contains("The events of November 2026: not read this time"),
+            answer.contains("The events of November 2026 could not be read this time."),
             "{answer}"
         );
         assert!(!answer.contains("9 December"), "{answer}");
@@ -683,11 +683,6 @@ mod tests {
         let Body::Html(parts) = block.body else {
             panic!("a chart of a read that failed");
         };
-        assert!(
-            parts
-                .as_str()
-                .contains("What they were: not read this time"),
-            "{parts}"
-        );
+        assert!(parts.as_str().contains("Not read this time."), "{parts}");
     }
 }

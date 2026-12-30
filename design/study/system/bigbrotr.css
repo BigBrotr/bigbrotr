@@ -1025,7 +1025,7 @@ input[type="radio"]:focus-visible { outline: 2px solid var(--accent); outline-of
 .ctx a.verdict:hover { color: var(--accent); text-decoration: underline; }
 .ctx a.verdict .state { font-size: var(--text-xs); }
 .ctx form.out { display: inline; margin: 0; }
-.ctx form.out button { font: inherit; color: var(--accent); background: none; border: 0; padding: 0; cursor: pointer; text-decoration: underline; text-underline-offset: 0.18em; }
+.ctx form.out button { font: inherit; color: var(--accent); background: none; border: 0; padding: 4px 0; margin: -4px 0; cursor: pointer; text-decoration: underline; text-underline-offset: 0.18em; }
 .ctx form.out button:hover { color: var(--accent-strong); }
 
 /* ---------- the universal box: any identifier goes to its page ---------- */
@@ -1131,6 +1131,10 @@ main.wrap { padding-top: var(--s-6); padding-bottom: var(--s-8); }
 .folds + .folds { margin-top: 0; }   /* the closed part of a page, over those of every page */
 .folds + .folds > details:first-child { border-top: 0; }
 .folds > details { border-top: var(--hair) solid var(--line); padding: var(--s-3) 0; }
+/* a control that stands beside no words of a sentence is 24 px high at least (docs/spec/web.md#accessibility) */
+.folds > details > summary, details.filters > summary, .part > summary, .partnav > a, .themes > a { padding-block: 2px; }
+.back a { padding-block: 4px; }
+.facts li > a, .qs td.lead > a { display: inline-block; padding-block: 3px; }
 .folds > details > summary { cursor: pointer; width: max-content; }
 .folds > details > summary:hover { color: var(--accent); }
 .folds > details > summary > h2 { display: inline; font: inherit; margin: 0; }
@@ -2439,9 +2443,12 @@ ul.inline.sub2 { margin-top: var(--s-1); font-size: var(--text-sm); line-height:
 .docs .ep-body .tbl.g4 th:nth-child(2) { width: var(--c2); }
 .docs .ep-body .tbl.g4 th:nth-child(3) { width: var(--c3); }
 .docs .ep-body .tbl.g3 th:nth-child(2) { width: calc(var(--c2) + var(--c3)); }
+/* the fields of a document have no default: its room goes to the name, a path that breaks after a dot or a low line */
+.docs .ep-body .tbl.fields.g3 th:nth-child(1) { width: calc(var(--c1) + var(--c3) - 40px); }
+.docs .ep-body .tbl.fields.g3 th:nth-child(2) { width: calc(var(--c2) + 40px); }
 .docs .ep-body .tbl th { white-space: normal; }
 @media (max-width: 900px) { .docs .ep-body .tbl { --c1: 160px; --c2: 100px; --c3: 148px; } }
-.docs .tbl.params td.ty, .docs .tbl.fields td.ty { color: var(--ink-2); font-size: var(--text-sm); }
+.docs .tbl.params td.ty, .docs .tbl.fields td.ty { color: var(--ink-2); font-size: var(--text-sm); white-space: normal; }
 .docs .tbl.fields td.u { font-family: var(--font-text); color: var(--ink-2); font-size: var(--text-sm); line-height: var(--lh-md); white-space: normal; }
 .docs .tbl.fields td.u .d, .docs .tbl.fields td.u code { font-family: var(--font-mono); }
 .docs .tbl.fields td.u code { color: var(--ink); }

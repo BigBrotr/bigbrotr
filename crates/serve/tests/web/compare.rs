@@ -149,8 +149,8 @@ async fn compare_overlap_words() {
     );
     assert_ne!(share("a_in_b"), share("b_in_a"));
     assert!(says.contains(&sentence), "{sentence}: {says}");
-    let outside = "wss://r1.example and wss://r8.example: not in the stored set, which has the 1,000 relays with the most \
-                   events of the month. The record has the pair: SQL recipe 13.";
+    let outside = "wss://r1.example and wss://r8.example: not among the 1,000 relays with the most \
+                   events of the month; the record has the pair: SQL recipe 13.";
     assert!(says.contains(outside), "{says}");
 }
 
@@ -353,7 +353,7 @@ async fn statistics_that_are_not_read_take_themselves_alone() {
     let found = page(&answer);
     let says = main(&found);
     for url in urls {
-        let lost = format!("The statistics of {url}: not read this time");
+        let lost = format!("The statistics of {url} could not be read this time.");
         assert!(says.contains(&lost), "{lost}: {says}");
     }
     let left = facts(&found);

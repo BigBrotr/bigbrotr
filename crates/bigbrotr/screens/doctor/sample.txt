@@ -6,7 +6,7 @@ No check found a problem: 13 passed, and the open days by a sample.
   census      last round ended 2027-05-18 07:35 UTC
   data        about 857,204,118 events
               8,301,557,004 sightings up to 2027-05-17
-              their relays and times not yet: after the next count
+              their relays and times not counted yet
 ✓ invariants  checked to insert day 2027-05-17, and the open days now
   open day    a sample: 512 events checked · from 16 of 4,012 writes
               bigbrotr doctor --full checks all

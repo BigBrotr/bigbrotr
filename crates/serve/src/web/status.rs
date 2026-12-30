@@ -264,7 +264,7 @@ fn roles(doc: &StatusDoc) -> Vec<Role> {
     let role = |name, since_ms, age_s: u64| Role {
         name,
         since: fmt::instant(since_ms, To::Second),
-        age: fmt::quantity(&fmt::count(age_s), "s"),
+        age: fmt::said(&fmt::lasted(age_s)),
         prunes: false,
     };
     let of = [

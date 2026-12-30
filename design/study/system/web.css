@@ -59,7 +59,7 @@ input[type="radio"]:focus-visible { outline: 2px solid var(--accent); outline-of
 .ctx a.verdict:hover { color: var(--accent); text-decoration: underline; }
 .ctx a.verdict .state { font-size: var(--text-xs); }
 .ctx form.out { display: inline; margin: 0; }
-.ctx form.out button { font: inherit; color: var(--accent); background: none; border: 0; padding: 0; cursor: pointer; text-decoration: underline; text-underline-offset: 0.18em; }
+.ctx form.out button { font: inherit; color: var(--accent); background: none; border: 0; padding: 4px 0; margin: -4px 0; cursor: pointer; text-decoration: underline; text-underline-offset: 0.18em; }
 .ctx form.out button:hover { color: var(--accent-strong); }
 
 /* ---------- the universal box: any identifier goes to its page ---------- */
@@ -165,6 +165,10 @@ main.wrap { padding-top: var(--s-6); padding-bottom: var(--s-8); }
 .folds + .folds { margin-top: 0; }   /* the closed part of a page, over those of every page */
 .folds + .folds > details:first-child { border-top: 0; }
 .folds > details { border-top: var(--hair) solid var(--line); padding: var(--s-3) 0; }
+/* a control that stands beside no words of a sentence is 24 px high at least (docs/spec/web.md#accessibility) */
+.folds > details > summary, details.filters > summary, .part > summary, .partnav > a, .themes > a { padding-block: 2px; }
+.back a { padding-block: 4px; }
+.facts li > a, .qs td.lead > a { display: inline-block; padding-block: 3px; }
 .folds > details > summary { cursor: pointer; width: max-content; }
 .folds > details > summary:hover { color: var(--accent); }
 .folds > details > summary > h2 { display: inline; font: inherit; margin: 0; }

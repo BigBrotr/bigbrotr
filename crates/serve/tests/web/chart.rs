@@ -1724,7 +1724,7 @@ fn every_form() -> Vec<(&'static str, String)> {
         Value::so_far(2.0),
     ];
     let nan = whole(&[1.0, f64::NAN, f64::INFINITY, -4.0, 2.0]);
-    let all_gaps = vec![Value::None("not measured by this installation"); 3];
+    let all_gaps = vec![Value::None("not measured here"); 3];
     let inputs: [(&str, Vec<Value>); 7] = [
         ("mixed", mixed),
         ("no point", Vec::new()),
@@ -2128,7 +2128,7 @@ async fn tables_open() {
 
 const DAY: u64 = 86_400;
 const ONION: &str = "ws://b4voatfeqlwlyipnmfwwqk2fh6dryjpsvoxbl2hcsdjztoct52c63qyd.onion";
-const NEVER: &str = "never asked = unknown, not empty";
+const NEVER: &str = "not asked";
 
 /// Each SVG of `tags` that is in no other one.
 fn svgs(tags: &[Tag]) -> Vec<&[Tag]> {
@@ -2244,14 +2244,49 @@ fn bands_table_twin() {
     let rows = table(&found);
     // the days of the year at which each row starts and ends; under a pointer stand the first and the last day of it
     let expected = [
-        ("req", "2025-01-01", "2025-03-01", "ok", 0.0, 59.0),
-        ("req", "2025-03-01", "2025-04-01", "interrupted", 59.0, 90.0),
-        ("req", "2025-04-01", "2025-07-01", NEVER, 90.0, 181.0),
-        ("req", "2025-07-01", "2025-10-01", "refused", 181.0, 273.0),
-        ("req", "2025-10-01", "2026-01-01", "ok", 273.0, 365.0),
-        ("neg", "2025-01-01", "2025-03-01", "interrupted", 0.0, 59.0),
-        ("neg", "2025-03-01", "2025-04-01", "no_credit", 59.0, 90.0),
-        ("neg", "2025-04-01", "2026-01-01", "open", 90.0, 365.0),
+        ("history", "2025-01-01", "2025-03-01", "ok", 0.0, 59.0),
+        (
+            "history",
+            "2025-03-01",
+            "2025-04-01",
+            "interrupted",
+            59.0,
+            90.0,
+        ),
+        ("history", "2025-04-01", "2025-07-01", NEVER, 90.0, 181.0),
+        (
+            "history",
+            "2025-07-01",
+            "2025-10-01",
+            "refused",
+            181.0,
+            273.0,
+        ),
+        ("history", "2025-10-01", "2026-01-01", "ok", 273.0, 365.0),
+        (
+            "comparison of ids",
+            "2025-01-01",
+            "2025-03-01",
+            "interrupted",
+            0.0,
+            59.0,
+        ),
+        (
+            "comparison of ids",
+            "2025-03-01",
+            "2025-04-01",
+            "no credit given",
+            59.0,
+            90.0,
+        ),
+        (
+            "comparison of ids",
+            "2025-04-01",
+            "2026-01-01",
+            "still running",
+            90.0,
+            365.0,
+        ),
     ];
     let midnight = |day: &str| format!("{day} 00:00:00");
     let printed: Vec<Vec<String>> = expected
@@ -2272,7 +2307,7 @@ fn bands_table_twin() {
         .filter(|svg| svg[0].is("ch-band"))
         .collect();
     assert_eq!(drawings.len(), 2);
-    for (drawing, method) in drawings.iter().zip(["req", "neg"]) {
+    for (drawing, method) in drawings.iter().zip(["history", "comparison of ids"]) {
         let rows: Vec<_> = expected.iter().filter(|row| row.0 == method).collect();
         for width in [160.0, 960.0] {
             let place = |day: f64| day / 365.0 * width;
@@ -2295,8 +2330,8 @@ fn bands_table_twin() {
                 let class = match (*result, method) {
                     ("ok", _) => "cell-full",
                     (NEVER, _) => "hatchbox",
-                    ("open", _) => "band-out",
-                    (_, "neg") if *result != "no_credit" => "cell-ring",
+                    ("still running", _) => "band-out",
+                    (_, "comparison of ids") if *result != "no credit given" => "cell-ring",
                     // and the stretch of a NIP-77 session whose visit ended before its window
                     _ => "cell-halffill",
                 };
@@ -2313,7 +2348,7 @@ fn bands_table_twin() {
         }
         let title = drawing.iter().find(|t| t.name == "title").unwrap();
         let times = match method {
-            "req" => "covered: 151 days · covered up to a point: 123 days · never asked: 91 days",
+            "history" => "covered: 151 days · covered up to a point: 123 days · not asked: 91 days",
             _ => {
                 "covered up to a point: 31 days · covers nothing: 59 days · still running: 275 days"
             }
@@ -2336,7 +2371,7 @@ fn bands_table_twin() {
     assert_eq!(
         key(&found),
         pairs_of(&[
-            ("cell-full", "ok: covered"),
+            ("cell-full", "covered"),
             ("cell-half", "covered up to a point"),
             ("cell-ring", "covers nothing"),
             ("band-out", "still running"),
@@ -2383,7 +2418,7 @@ fn bands_of_odd_windows() {
     assert!(marks.iter().all(|m| m.class == "hatchbox"), "{marks:?}");
     assert_eq!((marks[0].at[0].0, marks[0].at[1].0), (0.0, 160.0));
     assert_eq!((rows[0][0].as_str(), rows[0][4].as_str()), (ONION, NEVER));
-    assert_eq!(title, "never asked: 2,000 days");
+    assert_eq!(title, "not asked: 2,000 days");
 
     let (marks, rows, _) = draw(
         axis,
@@ -2412,7 +2447,7 @@ fn bands_of_odd_windows() {
             ],
         );
         assert_eq!(rows[1][4], NEVER);
-        let words = format!(" · never asked: {words}");
+        let words = format!(" · not asked: {words}");
         assert!(title.ends_with(&words), "{title}");
         assert_eq!(seen_at(&marks, 80.5).class, "hatchbox", "{words}");
         // the covered time leaves 2 px free, and the ground under it 12 px of the hatch
@@ -2448,7 +2483,7 @@ fn bands_of_odd_windows() {
         assert_eq!(seen_at(&marks, x).class, class, "{x}");
     }
     let (_, _, title) = draw(axis, &one);
-    assert_eq!(title, "covered: 24 hours · never asked: 1,999 days");
+    assert_eq!(title, "covered: 24 hours · not asked: 1,999 days");
     // the rest of the last day adds no time to the window before it
     let short = [
         window(at(0), at(1999), Status::Ok),
@@ -3830,18 +3865,18 @@ fn spread_has_two_marks() {
 fn words_of_every_row_stand_once() {
     let two = [
         one("kind 1", whole(&[3.0, 4.0])),
-        one("kind 7", vec![Value::None("not audited"); 2]),
+        one("kind 7", vec![Value::None("not asked again yet"); 2]),
     ];
     let table_of = |of: [&str; 2]| {
         let heads = ["change".to_owned()];
-        let kinds = [["read from other relays"; 2], of];
+        let kinds = [["not comparable"; 2], of];
         let cells = kinds.map(|kind| kind.map(|cell| vec![cell.to_owned()]).to_vec());
         let html = chart::numbers_beside(&frame("n"), &months(), &two, (&heads, &cells));
         tags(html.as_str())
     };
-    let found = table_of(["", "read from other relays"]);
-    assert!(words(&found).contains("change: read from other relays"));
-    assert!(words(&found).contains("kind 7: not audited"));
+    let found = table_of(["", "not comparable"]);
+    assert!(words(&found).contains("change: not comparable"));
+    assert!(words(&found).contains("kind 7: not asked again yet"));
     let [first, second] = &table(&found)[..] else {
         panic!("two rows");
     };
@@ -3849,10 +3884,7 @@ fn words_of_every_row_stand_once() {
     assert_eq!(second[1..], ["4", "–", "–", "–"]);
     // the change of the kind 7 is known
     let found = table_of(["", "+2 %"]);
-    assert_eq!(
-        table(&found)[1][1..],
-        ["4", "read from other relays", "–", "+2 %"]
-    );
+    assert_eq!(table(&found)[1][1..], ["4", "not comparable", "–", "+2 %"]);
 }
 
 // Property: a small chart has a column for each period while a period is 4 px wide in its smallest box, of 200 px; with one
@@ -4107,7 +4139,7 @@ fn months_look_like_the_bands() {
 fn stacked_of_odd_parts() {
     let names: Vec<String> = (1..=9).map(|i| format!("cause {i}")).collect();
     let mut parts: Vec<Series<'_>> = names.iter().map(|n| one(n, whole(&[10.0; 5]))).collect();
-    parts[0].values[1] = Value::None("not audited");
+    parts[0].values[1] = Value::None("not asked again yet");
     parts[8].values[2] = Value::Low(10.0);
     parts[8].values[4] = Value::so_far(5.0);
     let found = tags(stacked(&frame("s"), &months(), &parts).as_str());
@@ -4120,13 +4152,13 @@ fn stacked_of_odd_parts() {
         rows[1],
         [
             "2027-02",
-            "not audited",
+            "not asked again yet",
             "10",
             "10",
             "10",
             "10",
             "40",
-            "not audited",
+            "not asked again yet",
             ""
         ]
     );
@@ -4146,7 +4178,7 @@ fn stacked_of_odd_parts() {
             parts.map(high).sum()
         };
         assert!(of("2027-02").is_empty());
-        assert!(words(&at_rest(of_form(&found, form).to_vec())).contains("not audited"));
+        assert!(words(&at_rest(of_form(&found, form).to_vec())).contains("not asked again yet"));
         assert_eq!(
             (of("2027-03").len(), of("2027-03")[0].class.as_str()),
             (1, "hatchbox lowbar")

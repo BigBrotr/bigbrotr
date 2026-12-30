@@ -68,7 +68,7 @@ pub(super) struct Read {
 impl Asks for Spread {
     const NAME: &'static str = "arrival_spread";
     const PATH: &'static str = "/stats/arrival-spread";
-    const NUMBERS: &'static str = "The time between the arrivals";
+    const NUMBERS: &'static str = "The times between the arrivals";
     const GO_ON: [Go; 3] = [
         Go::Question("delay"),
         Go::Question("replication"),
@@ -450,7 +450,7 @@ impl Spread {
         };
         let doc = match kinds {
             Ok(doc) => doc,
-            Err(e) => return Some(block(failed("Each kind", e))),
+            Err(e) => return Some(block(failed(None, e))),
         };
         let mut most: BTreeMap<u16, &ArrivalSpread> = BTreeMap::new();
         for item in counted(doc) {

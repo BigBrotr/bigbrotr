@@ -185,7 +185,7 @@ impl Periods<'_> {
             }
             (Some(kind), why) if why == MissingWord::NotCollected.label() => {
                 return (
-                    format!("Kind {kind} is not collected by this installation (level skip)"),
+                    format!("Kind {kind} is not collected by this installation"),
                     "It asks no relay for it.".to_owned(),
                 );
             }
@@ -266,7 +266,7 @@ mod tests {
             none: "no key seen",
         };
         let november = fmt::first_of("2026-11").unwrap();
-        let waits = "not yet: after the next count";
+        let waits = "not counted yet";
         for (as_of, is_after_end, is_closed, none) in [
             ("2026-11-29", true, false, waits),
             ("2026-11-30", true, false, waits),

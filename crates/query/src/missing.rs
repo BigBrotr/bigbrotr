@@ -15,7 +15,7 @@ pub enum Part {
     Record,
 }
 
-/// Why, as a clause after the label of the word, and the command that changes it.
+/// Why, as a clause that a surface makes a sentence, and the command that changes it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Reason {
     pub text: String,
@@ -23,8 +23,7 @@ pub struct Reason {
 }
 
 /// When a number of the daily job is there: it runs half an hour after midnight UTC.
-pub const FIRST_COUNT: &str =
-    "counted once a day, after midnight UTC: the numbers of a day are there at 00:30 UTC";
+pub const FIRST_COUNT: &str = "a day is counted after midnight UTC, by 00:30";
 
 /// The command that starts the census again.
 pub const START_CENSUS: &str = "docker compose up -d --no-recreate census";
@@ -44,13 +43,12 @@ pub fn reason(word: MissingWord, part: Part, here: &CollectionScope) -> Reason {
         (MissingWord::NotCollected, _) => (
             match (here.scope, here.relays) {
                 (CollectionOf::List, Some(1)) => {
-                    "outside the 1 relay and the kinds that this installation collects".to_owned()
+                    "they are outside the 1 relay and the kinds that this installation collects".to_owned()
                 }
                 (CollectionOf::List, Some(n)) => {
-                    format!("outside the {n} relays and the kinds that this installation collects")
+                    format!("they are outside the {n} relays and the kinds that this installation collects")
                 }
-                _ => "a kind that the configuration skips, or a relay that collect does not read"
-                    .to_owned(),
+                _ => "the configuration skips the kind, or collect does not read the relay".to_owned(),
             },
             None,
         ),
@@ -58,33 +56,39 @@ pub fn reason(word: MissingWord, part: Part, here: &CollectionScope) -> Reason {
             ("the census does not run".to_owned(), Some(START_CENSUS))
         }
         (MissingWord::NotMeasured, Part::Census) => {
-            ("the census has not come to it yet".to_owned(), None)
+            ("the census has not come to them yet".to_owned(), None)
         }
         (MissingWord::NotMeasured, Part::Record) => (
-            "a kind that it needs is stored without its tags, at the level meta".to_owned(),
+            "a kind that they need is stored without its tags".to_owned(),
             None,
         ),
         (MissingWord::NotYet, _) => (FIRST_COUNT.to_owned(), None),
         (MissingWord::Failed, _) => (
-            "the last count of it failed, and it is tried again".to_owned(),
+            "the last count failed, and it is tried again".to_owned(),
             None,
         ),
-        (MissingWord::NotRecorded, _) => ("provenance was off for this period".to_owned(), None),
-        (MissingWord::NotAudited, _) => ("no audit that ended ok covers it".to_owned(), None),
+        (MissingWord::NotRecorded, _) => (
+            "this installation did not store then which relays had an event".to_owned(),
+            None,
+        ),
+        (MissingWord::NotAudited, _) => (
+            "the relay was not asked yet whether it still has what it gave".to_owned(),
+            None,
+        ),
         (MissingWord::NotTested, _) => (
             "the write probe is off ([census] write_probe), or it has not come to the relay yet"
                 .to_owned(),
             None,
         ),
         (MissingWord::NotKeptPerInsertDay, _) => (
-            "only its last state is kept: ask without as_of".to_owned(),
+            "only the last count is kept: ask without as_of".to_owned(),
             None,
         ),
         (MissingWord::OverBudget, _) => {
-            ("it does not fit the budget of one request".to_owned(), None)
+            ("a shorter period or a smaller filter is read".to_owned(), None)
         }
         (MissingWord::NotRead, _) => (
-            "ClickHouse is down or slow, or it refused the read".to_owned(),
+            "the database did not answer in time: load the page again".to_owned(),
             None,
         ),
         (MissingWord::NoLogin, _) => (

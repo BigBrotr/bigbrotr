@@ -678,7 +678,7 @@ impl ListPage {
         let mut notices = notices(asked);
         let health = match health {
             Some(Err(e)) => {
-                notices.push(failed("Relays up", &e));
+                notices.push(failed(Some("The relays that are up"), &e));
                 None
             }
             Some(Ok(doc)) => Some(doc),
@@ -941,7 +941,7 @@ fn notices(asked: &Asked) -> Vec<Html> {
     }
     if !asked.runs(CollectionRole::Census) {
         notices.push((
-            "Health, reach, open time and checks: not measured by this installation",
+            "Health, reach, open time and checks: not measured here",
             "The census does not run, so no relay is checked from here. What was collected stays.",
             vec![missing::START_CENSUS.to_owned()],
         ));

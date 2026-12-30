@@ -14,7 +14,7 @@
 {%- if let Some((link, words)) = cited.later() %}
   <p class="twin">these numbers at any later time: <a href="{{ link }}"><code>{{ words }}</code></a></p>
 {%- else %}
-  <p class="say">This table keeps only its last state. A link shows the numbers of the day it is opened.{% if let Some(recipe) = cited.recipe %} {{ recipe }}{% endif %}</p>
+  <p class="say">Only the last count is kept: a link shows the numbers of the day it is opened.{% if let Some(recipe) = cited.recipe %} {{ recipe }}{% endif %}</p>
 {%- endif %}
 {%- endif %}{% for source in page.source_lines() %}{{ source }}{% endfor %}
 {%- for json in page.other_json() %}

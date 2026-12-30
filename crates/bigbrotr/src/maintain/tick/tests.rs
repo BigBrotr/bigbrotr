@@ -30,7 +30,7 @@ use crate::status::Engines;
 use crate::status::tests::{NOW, PIPE, TTY, at, derived, governor, monitor_only, part};
 
 #[path = "../../../tests/maintain/held.rs"]
-mod held;
+pub(in crate::maintain) mod held;
 #[path = "../../../tests/common/schema.rs"]
 mod schema;
 

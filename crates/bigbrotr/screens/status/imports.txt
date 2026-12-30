@@ -2,7 +2,7 @@ $ bigbrotr status
 verdict   ok · nothing to do
 maintain  ● running   no job is planned
 stored    about 2.1 M events
-          sightings unknown: ClickHouse did not give it
+          sightings not read this time
 import    run 3 of export:Alice \u{202e}archive · 2,143,008 new events
           1 h ago
 disk      412 GB used · 3.19 TB free

@@ -319,7 +319,7 @@ impl Census {
     fn nothing(&self, doc: &RelayCensusDoc, (from, to): (i64, i64)) -> (String, String) {
         let lead = match self.ask.by {
             CensusFact::All => "No relay is counted".to_owned(),
-            by => format!("No relay has a value here: {}", name(by)),
+            by => format!("No relay has a known {}", name(by)),
         };
         let cut = Date::parse_day(&doc.citation.cut.as_of).map_or(to, Date::days);
         let to = to.min(cut);
@@ -440,7 +440,7 @@ impl Census {
         let last = read.last.as_ref()?;
         let day = said(&last.day);
         if let Some(Err(e)) = &last.values {
-            return Some(failed(&format!("The relays of {day}"), e).into());
+            return Some(failed(Some(&format!("The relays of {day}")), e).into());
         }
         // a value has a name, but for the rest of the operators
         let named = self.values(read).find(|item| item.value.is_some());

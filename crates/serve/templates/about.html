@@ -12,7 +12,7 @@
     <li><b>seen</b>: counted from what a relay sent here. A relay that removes an event later does not lower it.</li>
     <li><b>covered</b>: this installation has read at least {{ fmt::quantity("90", "%") }} of a month on a relay. A number of a month names how many relays covered that month.</li>
     <li><b>low coverage</b>: under {{ fmt::quantity("80", "%") }} of the month is covered, by the number of the relays or by the events that they have. A number of such a month can be far too low.</li>
-    <li><b>audit</b>: a relay is asked again for events that it gave before. A relay that is not audited was not asked again yet.</li>
+    <li><b>audit</b>: a relay is asked again for events that it gave before. “Not asked again yet” says that no audit has come to it.</li>
     <li><b>absent</b>: a relay was asked for the time of an event and did not return it. It always stands with its proof.</li>
     <li><b>unknown</b>: no proof either way. It is never zero.</li>
     <li><b>kind</b>: the number in an event that says what it is: 1 is a text note, 7 a reaction.</li>
@@ -58,7 +58,7 @@
   <dt>record</dt><dd class="w">
   {%- if let Some(record) = doc.record -%}
   {%- if let (Some(first), Some(last)) = (record.first_insert_day.as_ref(), record.complete_to.as_ref()) %}stored on <span class="d nowrap">{{ first }}</span> to <span class="d nowrap">{{ last }}</span>{% else %}no complete day yet{% endif -%}
-  <span class="note">{% if let Some([first, last]) = record.covered_months %}months of the events that a session read to its end: <span class="d nowrap">{{ first }}</span> to <span class="d nowrap">{{ last }}</span>{% if page.context.leads("/coverage") %} ({{ Place::Coverage.link() }}){% endif %}{% else %}no month of history is covered yet{% endif %}</span>
+  <span class="note">{% if let Some([first, last]) = record.covered_months %}months of the events that history read, whole or in part: <span class="d nowrap">{{ first }}</span> to <span class="d nowrap">{{ last }}</span>{% if page.context.leads("/coverage") %} ({{ Place::Coverage.link() }}){% endif %}{% else %}no month of history was read yet{% endif %}</span>
   {%- else %}{{ self.unknown("not known now") }}<span class="note">the record does not answer</span>{% endif -%}
   </dd></dl>
 </section>

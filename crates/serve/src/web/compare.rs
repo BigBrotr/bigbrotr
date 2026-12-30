@@ -59,7 +59,7 @@ pub(super) async fn compare(
     let mut failed = Vec::new();
     for input in &given {
         match column(&visit, &address, input, now_ms).await {
-            Err(e) => failed.push((shown(input), e)),
+            Err(e) => failed.push((format!("The facts of {}", shown(input)), e)),
             Ok(Err(next)) => unknown.push(next),
             // an alias beside its relay is that relay
             Ok(Ok(next)) if columns.iter().any(|column| column.url == next.url) => {}
@@ -79,7 +79,10 @@ pub(super) async fn compare(
     for (of, e) in failed {
         unread.extend(or_unread(&of, Err::<(), _>(e))?.err());
     }
-    let overlaps = or_unread("The same events", overlaps(&visit, &columns).await)?;
+    let overlaps = or_unread(
+        "The events that they share",
+        overlaps(&visit, &columns).await,
+    )?;
     let mut page = ComparePage::new(base, columns, unknown, overlaps, now_ms);
     let unread = unread.into_iter().map(|unread| unread.notice);
     page.unread.splice(..0, unread);
@@ -262,8 +265,7 @@ impl Pair {
         let word = state::word("items", &overlap.doc.missing);
         let none = match (overlap.doc.not_stored.first(), word) {
             (Some(month), _) => Html::of(&Recipe {
-                what: "not in the stored set, which has the 1,000 relays with the most events of the month. The record has \
-                       the pair",
+                what: "not among the 1,000 relays with the most events of the month; the record has the pair",
                 n: month.recipe,
             }),
             (None, word) => {
@@ -394,7 +396,7 @@ fn groups(known: &[Known]) -> Vec<(&'static str, Vec<Row>)> {
         .collect();
     let health = known.iter().map(|known| {
         let word = relay_facts::health(&known.doc);
-        let word = word.unwrap_or_else(|| state::unknown("not measured"));
+        let word = word.unwrap_or_else(|| state::unknown(MissingWord::NotMeasured.label()));
         Some(match relay_facts::waits(&known.doc) {
             Some(waits) => cells::based(word, waits, None),
             None => word,

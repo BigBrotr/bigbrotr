@@ -5,7 +5,7 @@ The record is whole: 11 checks passed.
 ✓ config      valid · applied to every role · generated files current
   census      no round has ended yet
   data        431,220 events · at most 15,204,118 sightings so far, at 07:39 UTC
-              their count, relays and times not yet: after the next count
+              their count, relays and times not counted yet
 ✓ invariants  every insert day checked now
   disk        3.19 TB free · 88.6 % of the volume
               history stops at 52 GB · live stops at 41 GB

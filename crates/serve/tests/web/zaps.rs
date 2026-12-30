@@ -236,7 +236,7 @@ async fn an_unknown_receipt_can_be_of_each_type() {
         let row = shown.iter().find(|row| row[0] == month).unwrap();
         assert!(row.iter().any(|cell| cell == number), "{row:?}");
         let of = |words: &str| row.iter().filter(|cell| *cell == words).count();
-        assert_eq!(of("not measured by this installation"), 1, "{row:?}");
+        assert_eq!(of("not measured here"), 1, "{row:?}");
         assert_eq!(of("no receipt seen"), 0, "{row:?}");
     }
 }

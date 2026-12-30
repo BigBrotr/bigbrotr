@@ -67,7 +67,7 @@ pub(super) struct Read {
 impl Asks for Delays {
     const NAME: &'static str = "delay";
     const PATH: &'static str = "/stats/delay";
-    const NUMBERS: &'static str = "The delay of the events";
+    const NUMBERS: &'static str = "The delays of the events";
     const GO_ON: [Go; 3] = [
         Go::Question("arrival_spread"),
         Go::Question("replication"),
@@ -464,7 +464,7 @@ impl Delays {
         };
         let doc = match kinds {
             Ok(doc) => doc,
-            Err(e) => return Some(block(failed("Each kind", e))),
+            Err(e) => return Some(block(failed(None, e))),
         };
         let items = doc.items.as_ref()?.iter();
         let mut items: Vec<&Delay> = items.filter(|item| item.events_live > 0).collect();

@@ -235,7 +235,7 @@ async fn sightings_are_one_count() {
         assert_eq!(doc[key], alive[key], "{key}");
     }
     let text = surfaces.with(&["status"], &dead).1;
-    let line = "sightings unknown: ClickHouse did not give it";
+    let line = "sightings not read this time";
     assert!(text.contains(line), "{text}");
 }
 
@@ -329,7 +329,7 @@ async fn first_day_so_far() {
     let many = "INSERT INTO sightings SELECT 1700000000 + number % 50, toFixedString(toString(number), 32), 1, 'live', 0, \
                 now64(3), 1, 1 FROM numbers(2000000)";
     ch(many).await;
-    surfaces.all_have(&none("not_yet"), "sightings not yet: after the next count");
+    surfaces.all_have(&none("not_yet"), "sightings not counted yet");
     ch("ALTER TABLE relays DELETE WHERE id = 9 SETTINGS mutations_sync = 2").await;
     let mut at_most = none("not_yet");
     // the rows of `many`, and eight from above: four pairs, one by a second method, one of the alias, two of the import

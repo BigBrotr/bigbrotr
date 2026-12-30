@@ -129,10 +129,10 @@ pub(super) async fn read(tab: Tab, of: &Of<'_>, list: &List) -> Result<Read, Rea
             let answered = of_relay::read(of.visit, url, yesterday);
             let then = async { (coverage.await, answered.await) };
             let (stats, (coverage, answered)) = of.visit.both(stats, then).await;
-            let stats = or_unread("Months of its removals and of its delay", stats)?;
+            let stats = or_unread("The months of its removals and of its delay", stats)?;
             Read::Collection(
                 stats.map(|stats| stats.map(Box::new)),
-                or_unread("Months of its history", coverage)?,
+                or_unread("The months of its history", coverage)?,
                 Box::new(answered),
             )
         }
@@ -475,7 +475,7 @@ fn of_checks(of: &Of<'_>, doc: &RelayDoc, checks: &ChecksDoc, list: &List) -> Pa
         none: if facts::is_measured(doc) {
             Html::text("No census round has checked this relay yet.")
         } else {
-            let word = state::unknown("not measured by this installation");
+            let word = state::unknown(MissingWord::NotMeasured.label());
             cells::with("The checks of this relay: {}.", word)
         },
         pace,
@@ -631,7 +631,7 @@ fn of_collection(
     let word = MissingWord::NotCollected;
     let html = Html::of(&Collection {
         missing: (!doc.collected)
-            .then(|| state::block("What the record has of this relay", word, &of.why(word))),
+            .then(|| state::block(Some("The events of this relay"), word, &of.why(word))),
         removals: Removed::months(doc, stats),
         declared,
         delays: delays(
@@ -659,8 +659,8 @@ fn of_collection(
                  Retention, a newer version, a deletion and expiry are causes that the NIPs allow.",
             ),
             Html::text(
-                "Covered: history sessions asked for that part of the past and passed their spot checks. A part that was \
-                 never asked for is unknown, and not empty. All of it is all that the relay gave: a relay can drop old \
+                "Covered: history sessions asked for that part of the past and passed their spot checks. What a \
+                 relay has of a part that was not asked for, nobody knows here. All of it is all that the relay gave: a relay can drop old \
                  events and not say so.",
             ),
         ],
@@ -693,7 +693,7 @@ struct Sessions {
 
 impl Sessions {
     fn methods(&self) -> [&'static str; 3] {
-        METHODS.map(Method::as_str)
+        METHODS.map(state::method)
     }
 }
 
@@ -737,7 +737,7 @@ impl Session {
         Session {
             id: s.id,
             status: coverage::status(s.status),
-            method: s.method.as_str(),
+            method: state::method(s.method),
             access: s.access.as_str(),
             window,
             ran: fmt::said(&ran),
@@ -767,8 +767,16 @@ fn of_sessions(
     });
     let path = of.path();
     let mut filters = Filters::new(of.address, &path, &["cursor"]);
-    filters.one("method", &METHODS.map(Method::as_str));
-    filters.one("status", &Status::ALL.map(Status::as_str));
+    filters.named(
+        "method",
+        "method",
+        &METHODS.map(|m| (m.as_str(), state::method(m))),
+    );
+    filters.named(
+        "status",
+        "status",
+        &Status::ALL.map(|s| (s.as_str(), state::session(s))),
+    );
     if list.sessions.until.is_none() {
         filters.named("since", "since", &SINCE);
     }
@@ -776,7 +784,7 @@ fn of_sessions(
     let word = MissingWord::NotCollected;
     let html = Html::of(&Sessions {
         missing: (!doc.collected && is_empty)
-            .then(|| state::block("Sessions", word, &of.why(word))),
+            .then(|| state::block(Some("Its events"), word, &of.why(word))),
         week: by_status
             .filter(|(_, counts, _)| counts.iter().any(|n| *n > 0))
             .collect(),
@@ -926,7 +934,7 @@ fn of_documents(
     let none = (versions.items.is_empty() && is_first).then(|| match nip11 {
         _ if !facts::is_measured(doc) => {
             let word = MissingWord::NotMeasured;
-            state::block("NIP-11 document", word, &of.why(word))
+            state::block(Some("Its NIP-11 documents"), word, &of.why(word))
         }
         Some(check) => state::unknown(&match &check.reason {
             Some(reason) => format!("no document: the last check says {}", fmt::visible(reason)),
@@ -1048,7 +1056,7 @@ mod tests {
         let found = rows(&collection(&[audited, not], &[]));
         assert_eq!(found[0], "2026-11|41|7|5|2|3|11|1,000|0.3 %|");
         assert!(found[1].starts_with("2026-10|41|7|5|2|3|0|0|"), "{found:?}");
-        assert!(found[1].ends_with("not audited|"), "{found:?}");
+        assert!(found[1].ends_with("not asked again yet|"), "{found:?}");
     }
 
     // Property: a month with no number of `deleted` has the word of the document that has the month: that of the statistics
@@ -1079,7 +1087,7 @@ mod tests {
 
         let found = rows(&page(Removed::months(&doc, Some(&stats)), &[]));
         assert!(found[0].starts_with("2026-11|0|2,611|340|"), "{found:?}");
-        let older = "2026-10|0|2,611|not measured by this installation|";
+        let older = "2026-10|0|2,611|not measured here|";
         assert!(found[1].starts_with(older), "{found:?}");
         let found = rows(&page(Removed::months(&doc, None), &[]));
         let last = "2026-11|0|2,611|not collected|";

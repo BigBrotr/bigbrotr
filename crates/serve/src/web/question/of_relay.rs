@@ -179,13 +179,13 @@ impl OfRelay {
 }
 
 /// What stands in the place of numbers that are not there.
-fn no_numbers(of: &Of<'_>, head: &str, e: &ReadError) -> Html {
+fn no_numbers(of: &Of<'_>, e: &ReadError) -> Html {
     match e {
-        ReadError::NoStatistics(first) if first.failed.is_some() => super::not_yet(head, first),
+        ReadError::NoStatistics(first) if first.failed.is_some() => super::not_yet(None, first),
         ReadError::NoStatistics(_) => {
-            state::block(head, MissingWord::NotYet, &of.why(MissingWord::NotYet))
+            state::block(None, MissingWord::NotYet, &of.why(MissingWord::NotYet))
         }
-        e => failed(head, e),
+        e => failed(None, e),
     }
 }
 
@@ -224,13 +224,13 @@ fn of_checks(
     type Page = spot_checks::Answers;
     let head = "Answers to the spot checks";
     let (body, source) = match doc {
-        Err(e) => (no_numbers(request.of, head, e), None),
+        Err(e) => (no_numbers(request.of, e), None),
         Ok(doc) => {
             let as_of_ms = end_ms(&doc.citation);
             let with = [("since", since), ("sort", "relay")];
             let source = request.source::<Page>("bb.id_checks", as_of_ms, &with);
             let body = match state::word("items", &doc.missing) {
-                Some(word) => state::block(head, word, &request.of.why(word)),
+                Some(word) => state::block(None, word, &request.of.why(word)),
                 None => {
                     let items = doc.items.iter().flat_map(|items| items.iter());
                     let to = |month: &str| request.month::<Page>(month);
@@ -267,7 +267,7 @@ fn of_deletions(
     type Page = deletion_compliance::Targets;
     let head = "Notes that their authors asked to delete";
     let (body, source) = match doc {
-        Err(e) => (no_numbers(request.of, head, e), None),
+        Err(e) => (no_numbers(request.of, e), None),
         Ok(doc) => {
             let as_of_ms = end_ms(&doc.citation);
             let note = NOTE.to_string();
@@ -276,7 +276,7 @@ fn of_deletions(
             let body = match state::word("items", &doc.missing) {
                 Some(word) => {
                     let why = none.cloned().unwrap_or_else(|| request.of.why(word));
-                    state::block(head, word, &why)
+                    state::block(None, word, &why)
                 }
                 None => {
                     let items = doc.items.iter().flat_map(|items| items.iter());
@@ -317,16 +317,16 @@ fn of_absence(
     let (body, source) = match absence {
         None => {
             let word = MissingWord::NotYet;
-            (state::block(name, word, &request.of.why(word)), None)
+            (state::block(None, word, &request.of.why(word)), None)
         }
-        Some((_, Err(e))) => (no_numbers(request.of, name, e), None),
+        Some((_, Err(e))) => (no_numbers(request.of, e), None),
         Some((month, Ok(doc))) => {
             let as_of_ms = end_ms(&doc.citation);
             let limit = KINDS.to_string();
             let with = [("month", &**month), ("sort", "events"), ("limit", &*limit)];
             let source = request.source::<Page>("bb.selective_absence", as_of_ms, &with);
             let body = match state::word("items", &doc.missing) {
-                Some(word) => state::block(name, word, &request.of.why(word)),
+                Some(word) => state::block(None, word, &request.of.why(word)),
                 None => {
                     let of_kind = |kind: u16| {
                         let kind = kind.to_string();

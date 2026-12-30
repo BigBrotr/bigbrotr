@@ -1,7 +1,8 @@
 -- The events of the slice {a} to {b} of a month with the ids {i} to {j}, one row each, with all that the monthly tables
--- ask of an event (docs/spec/statistics.md#month-events): its facts, the removal rules that hold for it, the write
--- relays of its author at created_at, and its copies, one per canonical relay seen holding it. From the rows up to the
--- insert day {d}. A pseudo relay of an import holds nothing. The bodies come from month_bodies.
+-- ask of an event (docs/spec/statistics.md#month-events): its facts, the removal rules that hold for it, and its copies,
+-- one per canonical relay seen holding it. From the rows up to the insert day {d}. A pseudo relay of an import holds
+-- nothing. The bodies come from month_bodies. A list and a request to vanish can name every relay, and an author can have
+-- many events: of both an event has only the relays with a copy of it.
 INSERT INTO month_events_slice
 WITH
   -- a pair has a removal in force at the end of {d} when its newest gone row, or the horizon above created_at, has no
@@ -18,17 +19,30 @@ WITH
           FROM ok_windows(a = {a:UInt64}, b = {b:UInt64}, d = {d:UInt16})
           WHERE audit GROUP BY r, t_from, t_to, skipped, auth)
     GROUP BY r),
-  -- the write relays of each version of a list that held for some time; none for a version that is stored with no tags
+  authors AS (
+    SELECT pubkey FROM month_bodies
+    WHERE created_at BETWEEN {a:UInt64} AND {b:UInt64} AND id BETWEEN unhex({i:String}) AND unhex({j:String})),
+  -- the versions of their lists in force in the slice: an author can have more than the memory holds
   lists AS (
-    SELECT w.pubkey AS pubkey, w.t_from AS t_from, max(w.tags_known) AS known,
-           groupUniqArrayIf(dictGetOrDefault('canon', 'canonical', toUInt64(r.id), r.id), r.id != 0) AS relays
-    FROM write_relay_span AS w FINAL LEFT JOIN relays AS r ON r.url = w.url
-    WHERE w.t_from < w.t_to AND w.marker IN ('', 'write')
-      -- those in force in the slice: an author can have more lists than the memory holds
-      AND w.t_from <= {b:UInt64} AND w.t_to >= {a:UInt64} AND w.pubkey IN (
-      SELECT pubkey FROM month_bodies
-      WHERE created_at BETWEEN {a:UInt64} AND {b:UInt64} AND id BETWEEN unhex({i:String}) AND unhex({j:String}))
-    GROUP BY w.pubkey, w.t_from),
+    SELECT pubkey, t_from, known, relay FROM month_lists_part
+    WHERE pubkey IN (SELECT pubkey FROM authors) AND t_from <= {b:UInt64} AND t_to > {a:UInt64}),
+  -- the relays with a copy of an event that its author vanished from at or after it: most slices have no such author, and
+  -- then no sighting is read for it
+  left_pairs AS (
+    SELECT p.created_at AS created_at, p.id AS id, p.r AS r
+    FROM (SELECT created_at, id, dictGetOrDefault('canon', 'canonical', toUInt64(relay), relay) AS r FROM sightings
+          WHERE created_at BETWEEN {a:UInt64} AND {b:UInt64} AND id BETWEEN unhex({i:String}) AND unhex({j:String})
+            AND ins <= {d:UInt16} AND (created_at, id) IN (
+              SELECT created_at, id FROM month_bodies
+              WHERE created_at BETWEEN {a:UInt64} AND {b:UInt64} AND id BETWEEN unhex({i:String}) AND unhex({j:String})
+                AND pubkey IN (SELECT author FROM month_vanished_part WHERE relay != 0 AND author IN (SELECT pubkey FROM authors)))) AS p
+    INNER JOIN (SELECT DISTINCT created_at, id, pubkey FROM month_bodies
+                WHERE created_at BETWEEN {a:UInt64} AND {b:UInt64} AND id BETWEEN unhex({i:String}) AND unhex({j:String})
+                  AND pubkey IN (SELECT author FROM month_vanished_part WHERE relay != 0 AND author IN (SELECT pubkey FROM authors))) AS e
+      ON e.created_at = p.created_at AND e.id = p.id
+    INNER JOIN (SELECT author, relay, until_ca FROM month_vanished_part
+                WHERE relay != 0 AND author IN (SELECT pubkey FROM authors)) AS v ON v.author = e.pubkey AND v.relay = p.r
+    WHERE v.until_ca >= p.created_at),
   seen AS (
     SELECT p.created_at AS created_at, p.id AS id, any(p.k) AS kind, min(p.since) AS first,
            has({restricted:Array(UInt16)}, kind) AS restricted,
@@ -65,15 +79,23 @@ WITH
     GROUP BY p.created_at, p.id)
 SELECT c.created_at, c.id, c.kind, e.pubkey, e.content_len, e.d, c.restricted,
        e.superseded OR e.unplaced AND c.created_at > toUInt64(toUnixTimestamp(c.first)) + 86400 AS is_superseded,
-       e.deleted, e.vanished, e.expires, l.known, l.relays, c.first,
-       arrayMap(x -> (x.1, x.2, x.3, x.4, x.5, x.6, x.7,
+       e.deleted,
+       -- a flag beside each copy: an array that a function over the copies looks into stands in memory once for each copy
+       arrayConcat(if(w.hit = 1 AND w.until_ca >= c.created_at, [toUInt32(0)], []) AS every,
+                   arrayFilter((r, is_left) -> is_left, c.copies.1,
+                               arrayMap(r -> (c.created_at, c.id, r) IN (SELECT created_at, id, r FROM left_pairs), c.copies.1) AS lefts)),
+       e.expires,
+       l.known, arrayFilter(r -> (e.pubkey, l.t_from, r) IN (SELECT pubkey, t_from, relay FROM lists), c.copies.1), c.first,
+       arrayMap((x, is_left) -> (x.1, x.2, x.3, x.4, x.5, x.6, x.7,
                       -- below a horizon a replaced version is not proven gone (docs/spec/data.md#silence)
                       multiIf(c.restricted, '', x.8 AND NOT is_superseded, 'retention', NOT x.9, '',
                               is_superseded, 'superseded',
-                              e.deleted OR hasAny(e.vanished, [0, x.1]), 'deleted',
-                              e.expires > 0 AND e.expires <= toUnixTimestamp(x.10), 'expired', 'unexplained')), c.copies)
+                              e.deleted OR is_left OR notEmpty(every), 'deleted',
+                              e.expires > 0 AND e.expires <= toUnixTimestamp(x.10), 'expired', 'unexplained')), c.copies, lefts)
 FROM seen AS c
 LEFT JOIN event_causes(a = {a:UInt64}, b = {b:UInt64}, i = {i:String}, j = {j:String}, d1 = 1, d2 = 0,
                        gone = 0, source = '^month_bodies$') AS e ON e.created_at = c.created_at AND e.id = c.id
-ASOF LEFT JOIN lists AS l ON l.pubkey = e.pubkey AND l.t_from <= c.created_at
+LEFT JOIN (SELECT author, until_ca, 1 AS hit FROM month_vanished_part
+           WHERE relay = 0 AND author IN (SELECT pubkey FROM authors)) AS w ON w.author = e.pubkey
+ASOF LEFT JOIN (SELECT pubkey, t_from, known FROM lists WHERE relay = 0) AS l ON l.pubkey = e.pubkey AND l.t_from <= c.created_at
 SETTINGS join_use_nulls = 0
