@@ -16,7 +16,7 @@ use serde_json::Value;
 
 use crate::analytics::{fill, more_relays};
 use crate::common::{OPS, app, asked, keeping, private, query_storing, start, tick};
-use crate::markup::{Tag, said, tags, within};
+use crate::markup::{Tag, said, tags, whole, within};
 use crate::recorded::{AUTHOR, D, world_with};
 use crate::status::ROLES;
 use crate::world::{self, R, ch};
@@ -199,12 +199,12 @@ pub(crate) async fn document(addr: SocketAddr, page: &[Tag], which: usize) -> Va
 
 /// Whether one line of `page` is `cite`, byte for byte: that of the answer has the number and its words before it.
 pub(crate) fn has_cite(page: &[Tag], cite: &str) -> bool {
-    let is_it = |text: &str| {
-        let before = text.strip_suffix(cite);
+    let mut codes = (0..page.len()).filter(|at| page[*at].name == "code");
+    codes.any(|at| {
+        let line = whole(page, at);
+        let before = line.strip_suffix(cite);
         before.is_some_and(|before| before.is_empty() || before.ends_with(" · "))
-    };
-    page.iter()
-        .any(|tag| tag.name == "code" && is_it(&tag.text))
+    })
 }
 
 /// The pages of the questions that this serve has, each with the parameters of a second request.

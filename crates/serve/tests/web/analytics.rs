@@ -1145,9 +1145,11 @@ async fn months_not_recorded_are_no_answer() {
     let one = page(addr, "/stats/deletion-compliance?relay=wss://r1.example").await;
     let text = words(within(&one, "main"));
     assert!(text.contains(": not collected"), "{text}");
+    // the word that every month has stands once above the table
+    assert!(text.contains("Told: not recorded"), "{text}");
     let seen = rows(&one, "months");
     assert!(
-        !seen.is_empty() && seen.iter().all(|row| row[1] == "not recorded"),
+        !seen.is_empty() && seen.iter().all(|row| row[1] == "\u{2013}"),
         "{seen:?}"
     );
 
@@ -1184,12 +1186,16 @@ async fn months_not_recorded_are_no_answer() {
         let doc = document(addr, &page, 0).await;
         assert_eq!(doc["not_recorded"], json!(months), "{path}");
         let seen = rows(&page, table);
-        assert!(seen.len() > months.len(), "{path}: {seen:?}");
-        for row in &seen {
-            let says_so = row[1..].iter().any(|cell| cell.contains("not recorded"));
-            let is_off = months.iter().any(|month| row[0].starts_with(month));
-            assert_eq!(says_so, is_off, "{path}: {row:?}");
+        let says_so =
+            |row: &&Vec<String>| row[1..].iter().any(|cell| cell.contains("not recorded"));
+        let (off, counted): (Vec<_>, Vec<_>) = seen.iter().partition(says_so);
+        let off: Vec<&str> = off.iter().map(|row| &*row[0]).collect();
+        // the table of a chart has the months side by side with one reason in one row
+        match table {
+            "months" => assert_eq!(off, months, "{path}: {seen:?}"),
+            _ => assert_eq!(off, ["2026-01 to 2026-07"], "{path}: {seen:?}"),
         }
+        assert!(!counted.is_empty(), "{path}: {seen:?}");
     }
 }
 
@@ -1229,7 +1235,7 @@ async fn a_page_of_a_chart_says_nothing_of_the_other_pages() {
             let seen = rows(&page, "nums-over-time");
             let off = seen.iter().filter(|row| row[1] == "not recorded");
             let off: Vec<&str> = off.map(|row| &*row[0]).collect();
-            let wanted: &[&str] = if n == 3 { &["2026-03", "2026-04"] } else { &[] };
+            let wanted: &[&str] = if n == 3 { &["2026-03 to 2026-04"] } else { &[] };
             assert_eq!(off, wanted, "{target}, {month}: {seen:?}");
             let next = doc["next"].as_str().unwrap();
             let next = links(&page).into_iter().find(|href| href.contains(next));
