@@ -180,9 +180,10 @@ pub enum Error {
         days: Vec<i32>,
         progress: u8,
     },
-    /// A prune that pauses the writers of bodies gave up its wait for them to stop, before its first step
-    /// (docs/spec/collect.md#prune-pause, step 3). `detail` names the writer, collect or an import, and what still ran of
-    /// it: its lock, or its inserts with that lock free. `fix` is the way on.
+    /// A prune gave up its wait: for the writers of bodies to stop, before its first step (docs/spec/collect.md#prune-pause,
+    /// step 3), or for a statement that writes stored rows again (docs/spec/data.md#no-row-comes-back). `detail` names the
+    /// writer, collect or an import, and what still ran of it: its lock, or its inserts with that lock free; or the
+    /// statement. `fix` is the way on.
     CollectNotStopped { detail: String, fix: String },
     /// A query with the id of `table` of the form `form` (`chain` of collect, `census` of the census) still runs
     /// (ClickHouse code 216): an insert of an earlier process that the engine did not stop in 60 s, an earlier insert of
