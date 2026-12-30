@@ -136,14 +136,15 @@ fn no_inline_group_by_in_jobs() {
 }
 
 /// The ranges of windows, which have no ids: those that begin in the slice, those that meet it, `ok_windows` and the views
-/// of the horizons.
-const WINDOWS: [&str; 6] = [
+/// of the horizons; and the requests to vanish after a slice, which count as one at its end.
+const WINDOWS: [&str; 7] = [
     "t_from BETWEEN {a:UInt64} AND {b:UInt64}",
     "t_from <= {b:UInt64}",
     "ok_windows(a = {a:UInt64}, b = {b:UInt64}",
     "horizon_kinds(a = {a:UInt64}, b = {b:UInt64}",
     "horizon_ranges(a = {a:UInt64}, b = {b:UInt64}",
     "horizon_steps(a = {a:UInt64}, b = {b:UInt64}",
+    "least(until_ca, {b:UInt64})",
 ];
 
 /// The set of the hours of a slice, which needs no ids: it writes no row, and the hour of a cut second is the same in each
@@ -156,7 +157,8 @@ const HOURS: &str = "hours AS ( \
 const HOURS_READ: &str = "AND intDiv(created_at, 3600) IN (SELECT hour FROM hours)";
 
 /// The `.sql` files of `dir` in which a range of `created_at` stands with no range of ids: a cut second would write the
-/// rows of the whole second in each part. `count_rows.sql` fills nothing.
+/// rows of the whole second in each part. `{a}` and `{b}` are the ends of a slice; a file that reads a whole month in each
+/// part of its keys names it `{first}` to `{last}`. `count_rows.sql` fills nothing.
 fn ranges_without_ids(dir: &Path) -> Vec<String> {
     let mut found = Vec::new();
     for entry in std::fs::read_dir(dir).unwrap() {
@@ -183,10 +185,11 @@ fn ranges_without_ids(dir: &Path) -> Vec<String> {
 
 // Property: each range of `created_at` that a file of `crates/jobs/sql/` reads names a range of ids too. The scan finds a
 // planted file with no ids, and one with the ids on one of its two reads; it passes a file with both ranges, a file with
-// no slice, and `count_rows.sql`. A range of windows needs no ids, in each of its three forms, nor does the set of the
-// hours of a slice, and neither hides a range of `created_at` beside it; that set read for its rows is found. Source of
-// truth: docs/spec/statistics.md#slice-cut, and the files planted here. That the parts of a second hold its rows once is
-// `parts_of_a_second_make_it_whole`.
+// no slice, and `count_rows.sql`. It passes a file cut by its keys that reads a whole month, and finds one that is cut in
+// time too: keys take the place of the ids in no slice. A range of windows needs no ids, in each of its three forms, nor
+// does the set of the hours of a slice, and neither hides a range of `created_at` beside it; that set read for its rows is
+// found. Source of truth: docs/spec/statistics.md#slice-cut, and the files planted here. That the parts of a second hold
+// its rows once is `parts_of_a_second_make_it_whole`.
 #[test]
 fn sliced_files_name_the_ids() {
     let sql = Path::new(env!("CARGO_MANIFEST_DIR")).join("sql");
@@ -197,6 +200,8 @@ fn sliced_files_name_the_ids() {
     std::fs::create_dir_all(&root).unwrap();
     let time = "created_at BETWEEN {a:UInt64} AND {b:UInt64}";
     let ids = "id BETWEEN unhex({i:String}) AND unhex({j:String})";
+    let month = "created_at BETWEEN {first:UInt64} AND {last:UInt64}";
+    let keys = "id BETWEEN unhex({p:String}) AND unhex({q:String})";
     for (name, text) in [
         (
             "both.sql",
@@ -205,6 +210,14 @@ fn sliced_files_name_the_ids() {
         ("count_rows.sql", format!("SELECT 1 FROM t WHERE {time}")),
         ("no_slice.sql", "SELECT 1 FROM t".to_owned()),
         ("none.sql", format!("SELECT 1 FROM t WHERE {time}")),
+        (
+            "keys.sql",
+            format!("SELECT 1 FROM t WHERE {month} AND {keys}"),
+        ),
+        (
+            "keys_of_a_slice.sql",
+            format!("SELECT 1 FROM t WHERE {time} AND {keys}"),
+        ),
         (
             "one_of_two.sql",
             format!(
@@ -251,6 +264,7 @@ fn sliced_files_name_the_ids() {
         "hours_beside.sql",
         "hours_no_ids.sql",
         "hours_rows.sql",
+        "keys_of_a_slice.sql",
         "none.sql",
         "one_of_two.sql",
     ];

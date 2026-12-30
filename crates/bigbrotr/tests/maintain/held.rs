@@ -31,6 +31,16 @@ async fn way(target: String, held: watch::Receiver<bool>) -> std::net::SocketAdd
     addr
 }
 
+/// A store of `db` behind a `way`, which `hold` holds.
+pub(in crate::maintain) async fn behind(db: &TempDb, held: watch::Receiver<bool>) -> Store {
+    let engine = std::env::var("BB_TEST_CLICKHOUSE")
+        .unwrap_or_else(|_| "http://bigbrotr:bigbrotr@127.0.0.1:18123".to_owned());
+    let (login, target) = engine.trim_end_matches('/').rsplit_once('@').unwrap();
+    let addr = way(target.to_owned(), held).await;
+    let url = format!("{login}@{addr}/{}", db.name());
+    Store::connect(&url, &db.postgres_url()).await.unwrap()
+}
+
 // maintain::a_held_engine_is_down. Property: beside a ClickHouse that takes connections and never answers, each tick of
 // maintain ends and writes its status row, `EngineDown` is posted at the first tick more than 60 s after the first that
 // got no answer, and no heartbeat goes from then on; once the engine answers, the alert ends at the tick after the one
@@ -39,14 +49,8 @@ async fn way(target: String, held: watch::Receiver<bool>) -> std::net::SocketAdd
 #[tokio::test]
 async fn a_held_engine_is_down() {
     let db = TempDb::new().await;
-    let engine = std::env::var("BB_TEST_CLICKHOUSE")
-        .unwrap_or_else(|_| "http://bigbrotr:bigbrotr@127.0.0.1:18123".to_owned());
-    let (login, target) = engine.trim_end_matches('/').rsplit_once('@').unwrap();
     let (hold, held) = watch::channel(false);
-    let addr = way(target.to_owned(), held).await;
-    let store = Store::connect(&format!("{login}@{addr}/{}", db.name()), &db.postgres_url())
-        .await
-        .unwrap();
+    let store = behind(&db, held).await;
     let (hook, mut got) = receiver(Answering::Status(200)).await;
     let (beats, mut beat) = receiver(Answering::Status(200)).await;
     let mut m = maintain(&db, &db.postgres_url(), courier(Some(hook), Some(beats))).await;

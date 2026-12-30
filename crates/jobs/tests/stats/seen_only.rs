@@ -156,7 +156,7 @@ async fn seen_only_here_slices_exact() {
     assert_eq!(direct.len(), 8, "the relay 5 is on no list: {direct:?}");
     run(&rig, NAME, MONTH, ONE).await.unwrap();
     assert_eq!(rig.read(ROWS).await, direct);
-    // A slice of a month has 8 times fewer events than K.
+    // An event is eight rows of K and each of its copies two, so a slice has fewer than 1,000 events.
     run(&rig, NAME, MONTH, 8 * 1_000).await.unwrap();
     assert_eq!(rig.read(ROWS).await, direct);
     // 5,000 events and 20 lists take 6 slices or more, after the one of the first run.
