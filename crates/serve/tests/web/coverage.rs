@@ -99,13 +99,25 @@ async fn coverage_parts_add_up() {
         assert_eq!(cells[0], item["relay"].as_str().unwrap());
     }
 
-    // one filter is one link away, and the parameters are those of the document
+    // one filter is one link away, and the parameters are those of the document; what a session is of stands closed until
+    // the request has it
     let links: Vec<&str> = within(&page, "relays")
         .iter()
         .filter_map(|t| t.get("href"))
         .collect();
     assert!(links.contains(&"/coverage?method=neg"), "{links:?}");
+    let more = |page: &[Tag]| {
+        let fold = page.iter().find(|t| t.is("others")).unwrap();
+        fold.get("open").is_some()
+    };
+    assert!(!more(&page));
     let neg = asked(addr, "/coverage?method=neg", OPS).await;
+    assert!(more(&tags(neg.text())));
+    for query in ["network=clearnet", "status=refused"] {
+        let page = asked(addr, &format!("/coverage?{query}"), OPS).await;
+        let is_more = query.starts_with("status");
+        assert_eq!(more(&tags(page.text())), is_more, "{query}");
+    }
     let doc = asked(addr, "/v1/coverage?method=neg", OPS).await.ok();
     assert_eq!(
         rows(&tags(neg.text()), "relays").len(),
@@ -157,7 +169,9 @@ async fn one_row_per_relay() {
 
     let neg = asked(addr, "/coverage?method=neg", OPS).await;
     let shown = rows(&tags(neg.text()), "relays");
-    assert!(shown[0].last().unwrap().contains("refused"), "{shown:?}");
+    // its one window that stopped, and the band says why
+    assert_eq!(shown[0].last().unwrap(), "1", "{shown:?}");
+    assert!(shown[0][1].contains("neg · refused"), "{shown:?}");
 
     let own = asked(addr, "/relays/wss/r1.example?view=collection", OPS).await;
     let methods = rows(&tags(own.text()), "history");
@@ -228,14 +242,20 @@ async fn coverage_fits_a_page() {
         let months = rows(&found, "nums-months");
         assert_eq!(months.len(), 12);
         assert!(months[1][3..7].iter().all(|n| n != "0"), "{months:?}");
+        // eleven months in a row are one
+        let low = said(within(&found, "months"));
+        assert!(
+            low.contains("covered: January 2026 to November 2026"),
+            "{low}"
+        );
         let bytes = page.text().len();
         assert!(bytes < 100_000, "{days}: {bytes}");
     }
 }
 
 // Property: the list and the page of a relay say the same of its band. Eleven seconds that were read up to a point, in years
-// that are covered, colour no pixel; their time stands in the title of the band and beside the months of the windows. Source
-// of truth: the rows written here, eleven windows of one second.
+// that are covered, colour no pixel; their time stands in the title of the band and beside the stopped windows. Source
+// of truth: the rows written here, eleven windows of one second. In the list their number leads to the sessions.
 #[tokio::test]
 async fn seconds_are_no_months_on_both_pages() {
     let db = world().await;
@@ -278,11 +298,15 @@ async fn seconds_are_no_months_on_both_pages() {
         colours.iter().all(|class| class == "cell-full"),
         "{colours:?}"
     );
+    assert_eq!(stopped.trim(), "11 11 seconds in all");
+    let sessions = |t: &Tag| t.get("href") == Some("/relays/wss/relay105.example?view=sessions");
+    assert!(row.iter().any(sessions));
+    let (own_title, own_colours, months) = said_of(within(&own, "history"));
+    assert_eq!((own_title, own_colours), (title, colours));
     assert!(
-        stopped.ends_with("8 more\u{a0}· 11 seconds in all"),
-        "{stopped}"
+        months.ends_with("8 more\u{a0}· 11 seconds in all"),
+        "{months}"
     );
-    assert_eq!(said_of(within(&own, "history")), (title, colours, stopped));
 
     // no session of history is written here, as for windows that the operator asked apart: the words are of these windows
     let far = "back to 2020-01, but for 11 s";

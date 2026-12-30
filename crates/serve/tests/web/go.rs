@@ -163,16 +163,17 @@ async fn no_secret_in_a_url() {
     }
     let end = "SELECT pg_terminate_backend(pid) FROM pg_stat_activity \
                WHERE datname = current_database() AND pid <> pg_backend_pid()";
-    let name = db.name();
-    let closed = format!("ALTER DATABASE {name} ALLOW_CONNECTIONS false");
-    db.postgres().batch_execute(&closed).await.unwrap();
+    // `ALTER DATABASE` does not close the one of its own connection
+    let allow = |on: bool| {
+        format!("UPDATE pg_database SET datallowconn = {on} WHERE datname = current_database()")
+    };
+    db.postgres().batch_execute(&allow(false)).await.unwrap();
     db.postgres().batch_execute(end).await.unwrap();
     for secret in &secrets {
         is_clean(&typed(addr, "/go", "q", secret).await);
         is_clean(&typed(addr, "/events", "search", secret).await);
     }
-    let open = format!("ALTER DATABASE {name} ALLOW_CONNECTIONS true");
-    db.postgres().batch_execute(&open).await.unwrap();
+    db.postgres().batch_execute(&allow(true)).await.unwrap();
 
     let nothing = typed(addr, "/go", "q", hex).await;
     assert_eq!((nothing.status, nothing.header("location")), (404, None));

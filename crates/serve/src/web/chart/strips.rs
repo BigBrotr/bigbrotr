@@ -7,19 +7,30 @@ use super::axis::Tick;
 use super::draw::{Anchor, Pc, Px, Text, width};
 use crate::web::html::Html;
 
-/// `rows`: the words of a strip and its drawing. `axis`: the names of the ticks. `below`: what the axis is.
-pub(super) fn strips(rows: Vec<(Html, Html)>, axis: Html, below: Html) -> Html {
+/// `rows`: the words of a strip and its drawing. `axis`: the names of the ticks. `below`: what the axis is, and why strips
+/// have empty places.
+pub(super) fn strips(
+    rows: Vec<(Html, Html)>,
+    axis: Html,
+    (below, empty): (Html, Option<String>),
+) -> Html {
     #[derive(Template)]
     #[template(
-        source = r#"<div class="strips">{% for (words, svg) in rows %}<div class="strip"><p class="strip-l">{{ words }}</p>{{ svg }}</div>{% endfor %}<div class="strip"><p class="strip-l"></p>{{ axis }}</div></div><p class="chart-x">{{ below }}</p>"#,
+        source = r#"<div class="strips">{% for (words, svg) in rows %}<div class="strip"><p class="strip-l">{{ words }}</p>{{ svg }}</div>{% endfor %}<div class="strip"><p class="strip-l"></p>{{ axis }}</div></div><p class="chart-x">{{ below }}</p>{% if let Some(words) = empty %}<p class="chart-x">{{ words }}</p>{% endif %}"#,
         ext = "html"
     )]
     struct Strips {
         rows: Vec<(Html, Html)>,
         axis: Html,
         below: Html,
+        empty: Option<String>,
     }
-    Html::of(&Strips { rows, axis, below })
+    Html::of(&Strips {
+        rows,
+        axis,
+        below,
+        empty,
+    })
 }
 
 /// The names of the ticks, which have room in a box of `smallest` pixels. The words of the chart say the axis to a

@@ -415,6 +415,9 @@ async fn a_month_that_nobody_was_asked_for_has_low_coverage() {
         "INSERT INTO config_log (at, provenance, levels, since) \
          VALUES ('2026-07-02 00:00:00', 'all', '{\"default\":\"full\"}', 1782950400)"
             .to_owned(),
+        // two relays that hold events of 2025, so each month that they were asked for is whole
+        "INSERT INTO relay_span (relay, first_ca, last_ca) SELECT number, 1735689600, 1796256000 FROM numbers(1, 2)"
+            .to_owned(),
         // the log as it is of a month that no relay was asked for
         format!(
             "INSERT INTO headline_log (insert_day, name, start, value, relays_covered, relays_collected, low_coverage, at) \
@@ -1488,6 +1491,12 @@ async fn the_largest_address_has_its_budget() {
 
     // so does the document of one relay, or of one pair
     let (six, one) = (kinds.join(","), "relay=wss://r1.example");
+    // of the newest months up to the last closed one, and not of all ten years
+    let ends_there = |doc: &Value| {
+        let items = doc["items"].as_array().unwrap().iter();
+        let months: Vec<&str> = items.map(|item| item["month"].as_str().unwrap()).collect();
+        months.contains(&"2026-11") && months.iter().all(|month| *month > "2016-12")
+    };
     for (target, wanted) in [
         (
             format!("/stats/deletion-compliance?since=all&kinds={six}&{one}"),
@@ -1503,22 +1512,18 @@ async fn the_largest_address_has_its_budget() {
         ),
     ] {
         let page = page(addr, &target).await;
+        // the page has no room for the whole record: its document is of the newest months, and a link leads to the others
         let doc = document(addr, &page, 0).await;
-        assert!(doc["next"].is_string(), "{target}");
+        assert!(doc["next"].is_null() && ends_there(&doc), "{target}");
         let text = words(&page);
+        assert!(text.contains("Earlier ones, from "), "{target}: {text}");
         assert!(text.contains(wanted), "{target}: {text}");
     }
 
-    // the document of the chart ends years before the month of the answer
+    // and so has the delay, whose answer is of the same month
     let delay = page(addr, &format!("/stats/delay?since=all&kinds={six}")).await;
     let doc = document(addr, &delay, 0).await;
-    assert!(
-        doc["items"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .all(|item| item["month"] != "2026-11")
-    );
+    assert!(ends_there(&doc), "{}", doc["cite"]);
     let text = words(&delay);
     assert!(
         text.contains("of the notes of November 2026 that came live had arrived here"),

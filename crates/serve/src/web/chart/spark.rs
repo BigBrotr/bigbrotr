@@ -5,7 +5,7 @@ use askama::Template;
 use super::axis::index;
 use super::draw::{HATCH_MIN, Px, trimmed};
 use super::hit::have_targets;
-use super::{Column, Frame, LOW, Plot, Series, Value, gaps, named, number, numbers, run, silent};
+use super::{Column, Frame, Plot, Series, Value, low_runs, named, numbers, run};
 use crate::web::html::Html;
 
 const WIDTH: f64 = 112.0;
@@ -28,19 +28,15 @@ struct Spark<'a> {
     what: &'a str,
     name: &'a str,
     paths: Vec<String>,
-    /// Periods with no value, over the whole height.
-    hatches: Vec<Hatch>,
-    /// Periods with low coverage, as high as their value.
-    lows: Vec<Hatch>,
+    /// The runs of low coverage, over the whole height under the line. A period with no value is an empty place.
+    bands: Vec<Band>,
     /// The last value, where it is the last period; true for one of a part of it, which no line reaches.
     last: Option<(Px, Px, bool)>,
 }
 
-struct Hatch {
+struct Band {
     x: Px,
     width: Px,
-    y: Px,
-    height: Px,
     /// The words under a pointer.
     title: Option<String>,
 }
@@ -52,7 +48,12 @@ pub fn sparklines(frame: &Frame<'_>, plot: &Plot<'_>, series: &[Series<'_>]) -> 
     let lines = columns
         .iter()
         .enumerate()
-        .map(|(row, column)| Html::of(&spark(frame, plot, row, column, (n, has_words))))
+        .map(|(row, column)| {
+            // a line with no point would read as zero: the row says why it has none
+            let has_number = column.1.iter().any(|value| value.number().is_some());
+            let line = has_number.then(|| spark(frame, plot, row, column, (n, has_words)));
+            line.map_or_else(Html::default, |line| Html::of(&line))
+        })
         .collect();
     Sparklines {
         lines,
@@ -93,42 +94,21 @@ fn spark<'a>(
         })
         .collect();
     // at least two strokes of the hatch: at the end of the line it may pass the edge of the box, which has room
-    let across = |first: usize, last: usize| {
-        let from = if first == 0 {
-            0.0
-        } else {
-            x(index(first) - 0.5).round()
+    let bands = low_runs(std::slice::from_ref(column), n).into_iter();
+    let bands = bands.map(|(first, last, words)| {
+        let from = match first {
+            0 => 0.0,
+            k => x(index(k) - 0.5).round(),
         };
-        let to = if last + 1 == n {
-            WIDTH
-        } else {
-            x(index(last) + 0.5).round()
+        let to = match last + 1 {
+            end if end == n => WIDTH,
+            end => x(index(end) - 0.5).round(),
         };
-        (Px(from), Px((to - from).max(HATCH_MIN)))
-    };
-    let empty = gaps(n, |k| silent(std::slice::from_ref(column), k));
-    let empty = empty.into_iter().map(|(first, last, words)| {
-        let (x, width) = across(first, last);
-        Hatch {
-            x,
-            width,
-            y: Px(1.0),
-            height: Px(FLOOR - 1.0),
+        Band {
+            x: Px(from),
+            width: Px((to - from).max(HATCH_MIN)),
             title: has_words.then(|| format!("{words} · {}", run(plot, first, last))),
         }
-    });
-    let low = values.iter().enumerate().filter_map(|(k, v)| match v {
-        Value::Low(v) => {
-            let (x, width) = across(k, k);
-            Some(Hatch {
-                x,
-                width,
-                y: Px(y(*v)),
-                height: Px(FLOOR - y(*v)),
-                title: has_words.then(|| format!("{} · {} · {LOW}", plot.x.key(k), number(*v))),
-            })
-        }
-        _ => None,
     });
     let last = values.last().filter(|_| values.len() == n);
     let last = last.and_then(|value| {
@@ -142,8 +122,7 @@ fn spark<'a>(
         what: frame.what,
         name,
         paths,
-        hatches: empty.collect(),
-        lows: low.collect(),
+        bands: bands.collect(),
         last,
     }
 }

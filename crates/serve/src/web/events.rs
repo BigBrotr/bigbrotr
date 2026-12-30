@@ -1506,7 +1506,7 @@ mod tests {
             move |doc: &mut EventsDoc| {
                 doc.restricted_kinds = kinds.to_vec();
                 doc.not_found = Some(vec!["cd".repeat(32)]);
-                doc.items = Some(Vec::new());
+                (doc.items, doc.page.next) = (Some(Vec::new()), None);
             }
         };
         let id = "cd".repeat(32);
