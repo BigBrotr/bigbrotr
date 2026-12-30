@@ -1052,6 +1052,11 @@ impl Handle {
         self.history.now()
     }
 
+    /// The list of the known kinds as it is now; `None`: the policy alone says what live asks.
+    pub fn known(&self) -> Option<KindList> {
+        self.history.known()
+    }
+
     /// What the next session of `present` asks, as `asks`.
     pub fn asks_present(&self) -> HistoryAsks {
         self.history.present()

@@ -810,6 +810,11 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
         if cuts && outcome.status == Status::NoCredit && !outcome.window.is_empty() {
             s.filter.since = Some(outcome.window.t_from);
         }
+        // How far down it came, also past a place that keeps nothing: the next one goes on from there.
+        if !claims {
+            let read = outcome.unclaimed.unwrap_or(outcome.window);
+            s.filter.since = Some(read.t_from);
+        }
         Walked {
             s,
             status: outcome.status,
@@ -829,10 +834,12 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
         asks: HistoryAsks,
         (note, resumes): (Option<Note>, Option<i64>),
     ) -> Running {
+        // A walk of a few kinds asks no window of the relay, and a row with no `until` says so to every reader.
+        let is_window = !matches!(note, Some(Note::Joined(_)));
         let asked = Filter {
             kinds: asks.kinds(),
             since: Some(w.t_from),
-            until: Some(w.t_to.saturating_sub(1)),
+            until: is_window.then_some(w.t_to.saturating_sub(1)),
             limit: None,
         };
         let at = self.ctx.shared.clock.unix_ms();

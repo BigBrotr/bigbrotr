@@ -1589,12 +1589,27 @@ async fn kinds_that_every_list_has() {
         asked(11, 5, "", 30, "ok"),
         asked(12, 6, r#","listed":"a""#, 30, "ok"),
         live(13, 6, "c", (24, 48)),
+        // Relay 8: the second walk of its joined kinds went on below the first one, and stopped too.
+        live(16, 8, "a", (0, 24)),
+        asked(17, 8, &joined("b", 24), 25, "no_credit"),
+        Row {
+            filter: format!(r#"{{"since":700{}}}"#, joined("b", 24)),
+            ..req(18, 8, 900, 900, AT + 49 * H, "interrupted")
+        },
+        // Relay 7: the events before the `EOSE` of its live `REQ`, whose filter has no `since`.
+        live(14, 7, "a", (2, 24)),
+        Row {
+            method: "req",
+            ..live(15, 7, "a", (2, 2))
+        },
     ];
     insert_unmerged(&db, &rows).await;
     let start = u64::try_from(AT / 1_000).unwrap();
     let of = |relay, kinds: &[u16], since| {
         let kinds = kinds.iter().copied().map(Kind).collect();
-        (RelayId(relay), Asked { kinds, since })
+        let rest = [(3, (500, AT + 25 * H)), (8, (700, AT + 24 * H))];
+        let rest = rest.iter().find(|(of, _)| *of == relay).map(|r| r.1);
+        (RelayId(relay), Asked { kinds, since, rest })
     };
     let want = [
         of(1, &[1, 3], start),
@@ -1602,6 +1617,8 @@ async fn kinds_that_every_list_has() {
         of(3, &[1, 3], 500),
         of(4, &[], start),
         of(6, &[1], 500),
+        of(7, &[1, 2, 3], start + 2 * 3_600),
+        of(8, &[1, 3], 500),
     ];
     let got = db.store_as("collect").await.asked_kinds().await.unwrap();
     assert_eq!(got, want.into());

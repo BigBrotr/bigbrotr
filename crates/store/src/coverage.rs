@@ -367,13 +367,13 @@ impl Store {
         relay: RelayId,
         since: SystemTime,
     ) -> Result<Vec<HistoryEnd>, Error> {
-        type Raw = (u8, u8, u64, u64, i64, bool);
+        type Raw = (u8, u8, u64, u64, i64, bool, bool);
         let rows: Vec<Raw> = self
             .clickhouse()
             .query(&format!(
                 "WITH {ASKED} AS asked \
                  SELECT toUInt8(method), toUInt8(status), asked.1, asked.2, toUnixTimestamp64Milli(ended) AS ended_ms, \
-                   {REVISIT} \
+                   {REVISIT}, toBool({JOINED}) \
                  FROM sessions FINAL WHERE relay = ? AND {HISTORY} AND status != 'open' AND ended_ms >= ? \
                  ORDER BY ended_ms, id"
             ))
@@ -384,7 +384,7 @@ impl Store {
             .map_err(ch_error("read the history ends of a relay"))?;
         let mut out = Vec::with_capacity(rows.len());
         let mut bad = 0_usize;
-        for (method, status, t_from, t_to, ended_ms, revisit) in rows {
+        for (method, status, t_from, t_to, ended_ms, revisit, joined) in rows {
             // The statement reads only the two methods (`req` 2, `neg` 3) and closed statuses.
             let method = match method {
                 2 => Method::Req,
@@ -395,7 +395,7 @@ impl Store {
                 continue;
             };
             let asked = Window { t_from, t_to };
-            if asked.is_empty() {
+            if asked.is_empty() && !joined {
                 bad += 1;
             }
             out.push(HistoryEnd {

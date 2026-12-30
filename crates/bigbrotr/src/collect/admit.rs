@@ -1474,7 +1474,8 @@ impl Stage {
                     open.charge = hub.account().charge(of);
                     hub.begins(o.session);
                 }
-                if o.method == Method::Req && runner {
+                // The next spot check takes the ids out again, and a walk of joined kinds has none.
+                if o.method == Method::Req && runner && open.asked.note != Some(Note::Joined) {
                     open.walked = Some(Vec::new());
                 }
                 if o.method == Method::Neg {
@@ -2790,11 +2791,12 @@ pub(super) fn write_map(map: &SharedMap) -> RwLockWriteGuard<'_, Recent> {
 }
 
 /// What a session says in its `filter` that is no part of the history of its relay
-/// (docs/spec/collect.md#sessions, the keys `revisit` and `audit`).
+/// (docs/spec/collect.md#sessions, the keys `revisit`, `audit` and `joined`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 enum Note {
     Revisit,
     Audit,
+    Joined,
 }
 
 /// The parts of a session's filter that an event matches or not (NIP-01): `since` and `until` both included, and
@@ -2840,6 +2842,7 @@ impl Asked {
             },
             note: match (is("audit"), is("revisit")) {
                 (true, _) => Some(Note::Audit),
+                (false, true) if f.contains_key("joined") => Some(Note::Joined),
                 (false, true) => Some(Note::Revisit),
                 (false, false) => None,
             },

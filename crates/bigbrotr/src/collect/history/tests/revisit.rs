@@ -394,10 +394,11 @@ fn by_list(lists: &watch::Sender<Arc<LiveLists>>, first_step: u64) -> Wiring {
     }
 }
 
-/// The closed walks of the kinds that joined a list, as status, kinds, events and whether they claim a window.
+/// The closed walks of the kinds that joined a list, as status, kinds, events and whether they claim or ask a window.
 async fn joined(db: &TempDb, relay: RelayId) -> Vec<(String, String, u64, bool)> {
     let rows = db.clickhouse().query(
-        "SELECT toString(status), JSONExtractRaw(filter, 'kept'), found, t_from < t_to FROM sessions FINAL \
+        "SELECT toString(status), JSONExtractRaw(filter, 'kept'), found, \
+           t_from < t_to OR JSONHas(filter, 'until') FROM sessions FINAL \
          WHERE relay = ? AND status != 'open' AND JSONHas(filter, 'joined') ORDER BY id",
     );
     rows.bind(relay.0).fetch_all().await.unwrap()
@@ -483,6 +484,131 @@ async fn a_kind_that_joins_the_list_is_asked_from_the_start() {
     steps_on(&mut role, 2 * 24).await;
     role.stop().await;
     assert_eq!(joined(&db, relay).await, walks);
+}
+
+// Property: a kind that joins the list is asked too at a relay whose live list lacked it and that has no live place any more:
+// its daily walks go on from where the last one stopped, so none of them reaches the event. And no request for the kind asks
+// below the configured `since`, although a session of an earlier configuration did. Source of truth: the event that the relay
+// got while its live subscription, which does not match it, was open, below 3,000 others; `sightings`, read with SQL; the
+// request log of the relay.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_joined_kind_is_asked_out_of_live_and_from_since() {
+    let db = TempDb::new().await;
+    let since = START_S - DAY_S;
+    let (lists, _) = watch::channel(lists_of(&[]));
+    let (net, relays, mut role) =
+        live_by_list(&db, synthetic_at(20, START_S - 3_000), &lists).await;
+    let relay = relays[0].0;
+    let at = role.plan_s(role.steps());
+    let event = of_kind(UNLISTED, at);
+    let want = hex_ids(std::slice::from_ref(&event));
+    net.publish(0, event);
+    for e in synthetic_at(3_000, at + 600) {
+        net.publish(0, e);
+    }
+    clock_at(&mut role, at + DAY_S + 6 * HOUR_S).await;
+    let first_step = role.steps();
+    role.stop().await;
+    let earlier = format!(
+        "INSERT INTO sessions (id, relay, access, method, filter, t_from, t_to, started, ended, status) \
+         SELECT 1000000, {}, 'anon', 'req', '{{\"since\":0,\"until\":99,\"listed\":\"{}\"}}', 100, 100, \
+           min(started), min(started) + 1, 'interrupted' FROM sessions",
+        relay.0,
+        lists.borrow().known.name()
+    );
+    db.clickhouse().query(&earlier).execute().await.unwrap();
+    let list = lists_of(&[UNLISTED]);
+    log(&db, &list).await;
+    lists.send_replace(list);
+    let wiring = Wiring {
+        follow: Sockets {
+            live: 0,
+            history: 20,
+        }
+        .follow(),
+        ..by_list(&lists, first_step)
+    };
+    let mut role = Role::start_with(&db, &relays, since, wiring).await;
+    steps_on(&mut role, 2 * 24).await;
+    role.stop().await;
+    assert!(sighted(&db, relay).await.is_superset(&want), "not asked");
+    let counters = net.counters(0);
+    let filters = counters.reqs.iter().flat_map(|r| &r.filters);
+    let asked: Vec<_> = filters
+        .filter(|f| f.kinds.as_ref().is_some_and(|k| k.len() == 1))
+        .map(|f| f.since)
+        .collect();
+    assert!(
+        !asked.is_empty() && asked.iter().all(|s| s.is_some_and(|s| s >= since)),
+        "{asked:?}"
+    );
+}
+
+// Property: a walk of joined kinds that its relay ends goes on below where it stopped, so each event of the kind comes,
+// however many walks they need, and no walk pays again for what an earlier one read. The relay gives 10 events a page and
+// ends each walk after 110 pages; the kind has 1,500 events. Source of truth: the events that the relay got; `sightings`.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_cut_walk_of_a_joined_kind_goes_on() {
+    let db = TempDb::new().await;
+    let (lists, _) = watch::channel(lists_of(&[]));
+    let net = bigbrotr_replay::Server::spawn(Config {
+        corpus: synthetic_at(20, START_S - 3_000),
+        relays: 1,
+        rate: Rate::off(),
+        hostile: Vec::new(),
+        classes: vec![ReplayClass::Paged],
+        served_log: None,
+    })
+    .await
+    .unwrap();
+    let pages = std::sync::atomic::AtomicU64::new(0);
+    let port = front(net.addr(0), move |text| {
+        if !text.contains(&format!(r#""kinds":[{UNLISTED}]"#)) {
+            return Up::Pass(lower_limit(text, 500));
+        }
+        match pages.fetch_add(1, Ordering::SeqCst) % 111 {
+            110 => closed(text, "error: too many requests"),
+            _ => Up::Pass(lower_limit(text, 10)),
+        }
+    })
+    .await;
+    let url = canonical(&format!("ws://r0.replay.test:{port}")).unwrap();
+    let relays = vec![(db.store().relay_id(&url, "operator").await.unwrap(), url)];
+    let relay = relays[0].0;
+    write_class(&db, relay, Class::Paged).await;
+    let first = lists.borrow().clone();
+    log(&db, &first).await;
+    let mut role = Role::start_with(&db, &relays, START_S - DAY_S, by_list(&lists, 0)).await;
+    each_has(&mut role, &db, &relays, 1).await;
+    let at = role.plan_s(role.steps());
+    // The kind is addressable: each event has an address of its own.
+    let key = &fixtures::keys()[0];
+    let event = |n: u64| {
+        let tags = vec![vec!["d".to_owned(), n.to_string()]];
+        fixtures::signed(key, at + n, Kind(UNLISTED), tags, String::new())
+    };
+    let events: Vec<Event> = (0..1_500).map(event).collect();
+    let want = hex_ids(&events);
+    for e in events {
+        net.publish(0, e);
+    }
+    for e in synthetic_at(3_000, at + 1_600) {
+        net.publish(0, e);
+    }
+    clock_at(&mut role, at + DAY_S + 6 * HOUR_S).await;
+    let first_step = role.steps();
+    role.stop().await;
+    let list = lists_of(&[UNLISTED]);
+    log(&db, &list).await;
+    lists.send_replace(list);
+    let mut role =
+        Role::start_with(&db, &relays, START_S - DAY_S, by_list(&lists, first_step)).await;
+    steps_on(&mut role, 5 * 24).await;
+    role.stop().await;
+    let got = sighted(&db, relay).await;
+    let walks = joined(&db, relay).await;
+    let missing = want.difference(&got).count();
+    assert_eq!(missing, 0, "of 1,500; walks: {walks:?}");
 }
 
 /// Waits until the plan clock of `role` is at `at`.
