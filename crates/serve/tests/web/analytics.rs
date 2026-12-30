@@ -10,7 +10,7 @@ use bigbrotr_core::{Kind, Level};
 use bigbrotr_serve::{http, web};
 use bigbrotr_store::testkit::TempDb;
 use futures_util::{StreamExt, stream};
-use serde_json::Value;
+use serde_json::{Value, json};
 
 use crate::common::{OPS, asked, private, query_storing, start};
 use crate::markup::{Tag, within};
@@ -985,6 +985,10 @@ async fn without(db: &TempDb, table: &str, what: &str) {
     ch(db, &sql).await;
 }
 
+/// Collect reads each relay but the one with the id 19.
+const ACTIVE: &str = "INSERT INTO relay_state_log (relay, at, to_state, health) \
+                      SELECT number, '2026-01-01 00:00:00', 'active', 'up' FROM numbers(1, 18)";
+
 // Property: a relay with no row says so of itself, and not of every relay; a relay or a kind that is not collected now has
 // the last month in which it has numbers; a relay of which nothing is known after the requests has no 0; and the kinds of a
 // month begin with the one that has the most events, however many there are. Source of truth: the rows written here,
@@ -992,9 +996,7 @@ async fn without(db: &TempDb, table: &str, what: &str) {
 #[tokio::test]
 async fn a_relay_with_no_row_says_it_of_itself() {
     let db = filled().await;
-    let active = "INSERT INTO relay_state_log (relay, at, to_state, health) \
-                  SELECT number, '2026-01-01 00:00:00', 'active', 'up' FROM numbers(1, 18)";
-    ch(&db, active).await;
+    ch(&db, ACTIVE).await;
     for (table, relays) in [
         ("overlap", "r1 = 7 OR r2 = 7"),
         ("id_checks", "relay = 7"),
@@ -1059,8 +1061,9 @@ async fn a_relay_with_no_row_says_it_of_itself() {
     assert!(!text.contains("no census round"), "{text}");
 }
 
-// Property: where the relays of the events were not recorded a page says so, and never that there is none. Source of truth:
-// docs/spec/web.md#states, "Provenance off for the period".
+// Property: where the relays of the events were not recorded a page says so, and never that there is none, also of the
+// months of one table alone. Source of truth: docs/spec/web.md#states, "Provenance off for the period" and "Provenance
+// off, then on".
 #[tokio::test]
 async fn months_not_recorded_are_no_answer() {
     let db = filled().await;
@@ -1076,6 +1079,18 @@ async fn months_not_recorded_are_no_answer() {
         ch(&db, sql).await;
     }
     let addr = open(&db).await;
+    // a relay that collect does not read has no number of any month, and its months keep their word
+    let one = page(addr, "/stats/deletion-compliance?relay=wss://r1.example").await;
+    let text = words(within(&one, "main"));
+    assert!(text.contains(": not collected"), "{text}");
+    let seen = rows(&one, "months");
+    assert!(
+        !seen.is_empty() && seen.iter().all(|row| row[1] == "not recorded"),
+        "{seen:?}"
+    );
+
+    ch(&db, ACTIVE).await;
+    let addr = open(&db).await;
     for path in [
         "overlap",
         "arrival-spread",
@@ -1083,11 +1098,36 @@ async fn months_not_recorded_are_no_answer() {
         "deletion-compliance?relay=wss://r1.example",
         "no-holder-left",
         "selective-absence",
+        "one-group",
     ] {
         let page = page(addr, &format!("/stats/{path}")).await;
         let text = words(within(&page, "main"));
         assert!(text.contains(": not recorded"), "{path}: {text}");
         assert!(!text.contains("None has a date"), "{path}: {text}");
+    }
+
+    // on again since August: the months before have the word, and the later ones their numbers
+    let on = "INSERT INTO config_log (at, provenance, levels, since) VALUES ('2026-08-01 00:00:00', 'all', '{\"default\":\"full\"}', 0)";
+    ch(&db, on).await;
+    let addr = open(&db).await;
+    let months: Vec<String> = (1..=7).map(|month| format!("2026-{month:02}")).collect();
+    for (path, table) in [
+        ("arrival-spread", "months"),
+        ("no-holder-left", "nums-over-time"),
+        ("one-group", "nums-over-time"),
+        ("deletion-compliance?relay=wss://r1.example", "months"),
+        ("selective-absence?relay=wss://r1.example", "months"),
+    ] {
+        let page = page(addr, &format!("/stats/{path}")).await;
+        let doc = document(addr, &page, 0).await;
+        assert_eq!(doc["not_recorded"], json!(months), "{path}");
+        let seen = rows(&page, table);
+        assert!(seen.len() > months.len(), "{path}: {seen:?}");
+        for row in &seen {
+            let says_so = row[1..].iter().any(|cell| cell.contains("not recorded"));
+            let is_off = months.iter().any(|month| row[0].starts_with(month));
+            assert_eq!(says_so, is_off, "{path}: {row:?}");
+        }
     }
 }
 

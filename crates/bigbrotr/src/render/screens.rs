@@ -889,8 +889,8 @@ const SILENT: &[(&str, &str, &str)] = &[
     ),
     (
         "bigbrotr.author/1",
-        "a relay without a marker is for reads too, and `--json` says since when each relay is declared and found",
-        "/relay_list/*/marker /relay_list/*/declared_since /found_on/*/first_insert_day",
+        "`--json` says since when each relay is declared and found",
+        "/relay_list/*/declared_since /found_on/*/first_insert_day",
     ),
     (
         "bigbrotr.author/1",
@@ -989,11 +989,6 @@ const SILENT: &[(&str, &str, &str)] = &[
         "bigbrotr.stats.relay_reach/1",
         "the line `window` has it once for every relay",
         "/items/*/days",
-    ),
-    (
-        "bigbrotr.stats.relay_reach/1",
-        "the parser takes only the seconds of the share: a pipe has them",
-        "/items/*/unreachable_s",
     ),
     (
         "bigbrotr.stats.replication/1",
@@ -1216,11 +1211,6 @@ const SILENT: &[(&str, &str, &str)] = &[
         "bigbrotr.relay/1",
         "the line `refused` has the words that the refusals give together",
         "/refused/count /refused/last_ms /refused/answer/server /refused/answer/via",
-    ),
-    (
-        "bigbrotr.relay/1",
-        "the line `pace` stands only when it is true",
-        "/pace/stretched",
     ),
     (
         "bigbrotr.relays/1",

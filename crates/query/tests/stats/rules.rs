@@ -78,11 +78,19 @@ fn absence(item: &Item) -> bool {
         )
 }
 
-/// Two items of one page are not of one thing.
+/// Two items of one page are not of one thing. Relays with a hidden path look alike and stay apart.
 fn are_apart<'d>(items: impl Iterator<Item = &'d Item>) -> bool {
-    let key = |item: &Item| KEYS.map(|key| item.get(key).map(Value::to_string));
+    let is_hidden = |item: &Item| {
+        let mut names = ["relay", "name"]
+            .into_iter()
+            .filter_map(|of| item.get(of)?.as_str());
+        names.any(|name| name.ends_with("/…"))
+    };
     let mut keys = BTreeSet::new();
-    items.map(key).all(|key| keys.insert(key))
+    items
+        .filter(|item| !is_hidden(item))
+        .map(|item| KEYS.map(|key| item.get(key).map(Value::to_string)))
+        .all(|key| keys.insert(key))
 }
 
 fn fits(question: &str, params: &Value, item: &Item) -> bool {
@@ -190,8 +198,9 @@ pub(super) fn hold(doc: &Value) {
         assert!(are_apart(items(doc, "authors")), "{question}: a cell twice");
     }
     if question == "zaps" {
-        let mut of_month = items(doc, "items").map(|item| item["target_type"].is_null());
-        let first = of_month.next();
-        assert!(of_month.all(|of| Some(of) == first), "{doc}");
+        let is_of_month = |item: &Item| item["target_type"].is_null() && item["target"].is_null();
+        let mut of_months = items(doc, "items").map(is_of_month);
+        let first = of_months.next();
+        assert!(of_months.all(|of| Some(of) == first), "zaps: {doc}");
     }
 }

@@ -60,7 +60,7 @@ fn changed<D: Serialize + DeserializeOwned>(name: &str, change: impl FnOnce(&mut
 fn first_spread() -> ArrivalSpreadDoc {
     changed("stats.arrival_spread", |doc| {
         (doc["items"], doc["missing"]) = (Value::Null, json!({ "items": "not_yet" }));
-        doc["first_day"] = "2026-12-17".into();
+        (doc["first_day"], doc["not_recorded"]) = ("2026-12-17".into(), json!([]));
     })
 }
 
@@ -673,6 +673,7 @@ pub(crate) fn references() -> Vec<Reference> {
         (doc["rank"], doc["rank_state"]) = (Value::Null, "no_seeds".into());
     });
     let one_spread: ArrivalSpreadDoc = changed("stats.arrival_spread", |doc| {
+        doc["not_recorded"] = json!([]);
         let items = doc["items"].as_array_mut().unwrap();
         items.retain(|item| item["k_band"] == 50);
         let cite = doc["cite"].as_str().unwrap();
@@ -694,6 +695,7 @@ pub(crate) fn references() -> Vec<Reference> {
         doc["cite"] = cite.replace(" --by software", "").into();
     });
     let one_country: OneGroupDoc = changed("stats.one_group", |doc| {
+        doc["not_recorded"] = json!([]);
         doc["params"]["by"] = "country".into();
         let items = doc["items"].as_array_mut().unwrap();
         items.retain(|item| item["month"] == "2026-11" && item["by"] == "country");
