@@ -478,6 +478,9 @@ pub struct Took {
     pub wanted: u64,
     /// The most such ids that a piece may have now (`LocalSet::room`).
     pub room: u64,
+    /// Collect holds as many ids of the session as one session may: it ends with this piece, and the next one asks what
+    /// is below it.
+    pub full: bool,
 }
 
 /// The ids of a body request that no copy answered (`Report::Bodies`); each other one was served.

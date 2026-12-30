@@ -4,14 +4,15 @@
 use askama::Template;
 use bigbrotr_core::doc::{
     Asks, DmWithoutAuth, Health, History, HistoryReach, KindRange, Network, OpenSuccess, Reach,
-    RelayAccess, RelayKeeps, RelayReach, Removals, RetentionEntry, SeenOnNoOther, Vantage,
-    software_name,
+    RelayAccess, RelayCountsDoc, RelayKeeps, RelayReach, Removals, RetentionEntry, SeenOnNoOther,
+    Vantage, software_name,
 };
 use bigbrotr_core::relay_lines::Form;
 use bigbrotr_core::relay_state::Failing;
 
 use super::fmt::{self, To};
 use super::html::Html;
+use super::question;
 use super::state::{self, Lens};
 
 /// What the health word says, for a reader who has not met it.
@@ -146,9 +147,10 @@ pub(super) fn left_out(o: &OpenSuccess) -> Option<String> {
 pub(super) fn no_other(o: &SeenOnNoOther) -> Html {
     let split = no_other_split(o);
     let share = titled(fmt::share(o.share), split);
-    match o.low_coverage {
-        Some(true) => joined(&[share, low_coverage()]),
-        _ => share,
+    if question::is_low(o.low_coverage) {
+        joined(&[share, low_coverage()])
+    } else {
+        share
     }
 }
 
@@ -180,6 +182,26 @@ pub(super) fn gone(removals: Option<&Removals>) -> Html {
             None,
         )
     })
+}
+
+/// The relays that are up, that are down, and the others: with no check yet, or with none that still holds.
+pub(super) fn by_health(doc: &RelayCountsDoc) -> [u64; 3] {
+    [Health::Up, Health::Down, Health::Unknown].map(|health| {
+        let word = Some(health.as_str());
+        let item = doc.items.iter().find(|item| item.value.as_deref() == word);
+        item.map_or(0, |item| item.relays)
+    })
+}
+
+/// What the third number of `by_health` counts.
+pub(super) const NOT_JUDGED: &str = "not checked yet or not sure";
+
+/// That number after the two others, where it is one.
+pub(super) fn and_not_judged(relays: u64) -> String {
+    match relays {
+        0 => String::new(),
+        n => format!(", {} {NOT_JUDGED}", fmt::count(n)),
+    }
 }
 
 /// How far back history has read the relay, and whether it goes on.
@@ -222,7 +244,7 @@ pub(super) fn software(name: Option<&str>, version: Option<&str>) -> Option<Html
     let parts: Vec<&str> = [software_name(name)].into_iter().chain(version).collect();
     Some(Html::of(&Software {
         whole: fmt::visible(name),
-        short: cut(&fmt::visible(&parts.join(" ")), 48),
+        short: fmt::stated(&parts.join(" ")),
     }))
 }
 

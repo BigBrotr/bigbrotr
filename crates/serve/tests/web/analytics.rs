@@ -22,7 +22,7 @@ use crate::world::{self, R, ch};
 
 /// The drawing in each row of the table in the element `id`.
 fn drawings<'a>(page: &'a [Tag], id: &str) -> Vec<&'a [Tag]> {
-    let mut cells = within(page, id).split(|t| t.is("barc"));
+    let mut cells = within(page, id).split(|t| t.name == "td" && t.is("barc"));
     cells.next();
     let drawing = |cell: &'a [Tag]| cell.split(|t| t.name == "/td").next().unwrap();
     cells.map(drawing).collect()
@@ -664,19 +664,15 @@ async fn relays_of_each_day() {
     let many = has_the_form(&db, addr, "relay_census", target).await;
     let doc = document(addr, &many, 1).await;
     let seen = rows(&many, "values");
-    // values of 480 bytes: a page has the first of them that fit in the room of its fifty
-    assert_eq!((seen.len(), items(&doc).len()), (47, 100));
+    // values of 480 bytes: each is cut, so the page has its fifty rows
+    assert_eq!((seen.len(), items(&doc).len()), (50, 100));
     for (row, item) in seen.iter().zip(items(&doc)) {
         assert_eq!(item["day"], "2026-12-09");
         assert_eq!(row[1], count(&item["relays"]));
     }
     let text = words(&many);
-    for wanted in [
-        "too many values for a chart",
-        "Not every row has its room here: those with the most relays come first.",
-    ] {
-        assert!(text.contains(wanted), "{wanted}: {text}");
-    }
+    assert!(text.contains("too many values for a chart"), "{text}");
+    assert!(!text.contains("has its room here"), "{text}");
     assert!(
         !many
             .iter()
@@ -863,9 +859,9 @@ async fn events_of_one_group() {
     );
     assert!(links(within(&by, "groups")).contains(&"/relays/wss/r3.example"));
     let many = has_the_form(&db, addr, "one_group", "/stats/one-group?by=software").await;
-    assert_eq!(rows(&many, "groups").len(), 49);
-    let rest = "Not every row has its room here: those with the most events come first.";
-    assert!(words(&many).contains(rest));
+    // a name that a stranger states takes the room of a short one, so each group has its row
+    assert_eq!(rows(&many, "groups").len(), 50);
+    assert!(!words(&many).contains("has its room here"));
     // a software is a text also where it looks like the URL of a relay
     let seen = rows(&many, "groups");
     assert_eq!(
@@ -1087,7 +1083,11 @@ async fn a_relay_with_no_row_says_it_of_itself() {
 
     let told = page(addr, "/stats/deletion-compliance?relay=wss://r4.example").await;
     let last = rows(&told, "months").pop().unwrap();
-    assert_eq!(last[2..5], ["not audited"; 3], "{last:?}");
+    // every month of the relay has the same words, so they stand once above the table (docs/spec/web.md#said-once)
+    assert_eq!(last[2..5], ["\u{2013}"; 3], "{last:?}");
+    let once = "Still served, Still announced, Removed: not audited";
+    let text = words(within(&told, "months"));
+    assert!(text.contains(once), "{text}");
 
     let spread = rows(&page(addr, "/stats/arrival-spread").await, "kinds");
     assert_eq!((spread.len(), &*spread[0][0]), (12, "kind 249"));
@@ -1412,4 +1412,138 @@ async fn analytics_as_of_field() {
     let (row, answers) = of_day("2026-12-08").await;
     assert_eq!(answers, Some(20));
     assert!(row.unwrap()[1].contains("of 20 answers"));
+}
+
+// Property (`web::a_long_time_ends_at_the_newest_month`): a request of more months than one page of its document has shows
+// the newest ones, also in the documents that the page links, and "Earlier ones" leads through the others down to the first
+// one, each month once. Source of truth: the hundred months written here, docs/spec/web.md#stats-page.
+#[tokio::test]
+async fn a_long_time_ends_at_the_newest_month() {
+    let db = a_year().await;
+    fill(&db, 100, 5).await;
+    let first = "addMonths(toDate('2026-11-01'), -toInt32(number))";
+    let kinds = "FROM numbers(100) ARRAY JOIN [1, 3, 6, 7, 10002, 30023] AS kind";
+    for table in ["author_volume_month", "replication", "delay_first"] {
+        ch(&db, &format!("TRUNCATE TABLE {table}")).await;
+    }
+    for sql in [
+        format!(
+            "INSERT INTO author_volume_month (month, scope, kind, label, b, authors, events, in_no_other, top, as_of) \
+             SELECT {first}, 'kind', kind, '', 0, 900, 15000, 90, arrayMap(i -> 40, range(200)), {D} {kinds}"
+        ),
+        format!(
+            "INSERT INTO replication (month, kind, k, ins, delta) \
+             SELECT toYYYYMM({first}), kind, 2, {D}, 3000 {kinds}"
+        ),
+        format!(
+            "INSERT INTO delay_first (month, kind, b, late, ins, n) \
+             SELECT toYYYYMM({first}), kind, 3, 'no', {D}, 4000 {kinds}"
+        ),
+        // a delay is of the events of a month, and the year has fourteen months of them
+        format!(
+            "INSERT INTO kind_day (day, kind, ins, n, bytes, readded) \
+             SELECT {first}, kind, {D}, 5000, 5000, 0 {kinds}"
+        ),
+        // seven hundred days that end with the day of the numbers
+        format!(
+            "INSERT INTO active_authors (period, start, n, as_of) \
+             SELECT 'day', toDate({D} - 400 - number), 5000, {D} FROM numbers(300)"
+        ),
+        format!(
+            "INSERT INTO relay_census_day (day, scope, dim, value, relays, counted, addresses, addresses_cdn) \
+             SELECT toDate({D} - 400 - number), 'answered', 'all', '', 700, 700, 600, 40 FROM numbers(300)"
+        ),
+    ] {
+        ch(
+            &db,
+            &format!("{sql} SETTINGS max_partitions_per_insert_block = 0"),
+        )
+        .await;
+    }
+    let addr = open(&db).await;
+    let written: Vec<String> = (0..100)
+        .map(|n| 2018 * 12 + 7 + n)
+        .map(|n| format!("{}-{:02}", n / 12, n % 12 + 1))
+        .collect();
+    let six = "kinds=1,3,6,7,10002,30023";
+    // under a chart stands a table of its newest months, and a list of the months is one itself
+    let walks = [
+        (format!("/stats/author-volume?{six}"), "nums-over-time"),
+        (format!("/stats/replication?{six}"), "nums-over-time"),
+        (format!("/stats/no-holder-left?{six}"), "nums-over-time"),
+        ("/stats/one-group?by=host".to_owned(), "nums-over-time"),
+        (format!("/stats/delay?{six}"), "months"),
+        ("/stats/arrival-spread?kinds=1".to_owned(), "months"),
+        (
+            format!("/stats/deletion-compliance?relay=wss://r1.example&{six}"),
+            "months",
+        ),
+        (
+            format!("/stats/selective-absence?relay=wss://r1.example&{six}"),
+            "months",
+        ),
+    ];
+    let walk = |(target, id): (String, &'static str)| {
+        let written = &written;
+        async move {
+            let mut at = format!("{target}&since=2018-08");
+            let mut found: Vec<String> = Vec::new();
+            for part in 0.. {
+                let of = page(addr, &at).await;
+                // the document that the page links has what the page shows
+                let doc = document(addr, &of, 0).await;
+                assert_eq!(doc["next"], Value::Null, "{at}");
+                let months = items(&doc)
+                    .iter()
+                    .map(|item| item["month"].as_str().unwrap());
+                let mut months: Vec<String> = months.map(str::to_owned).collect();
+                months.dedup();
+                // the month that still runs has a number in some of them
+                months.retain(|month| month != "2026-12");
+                let has_number = |row: &&Vec<String>| {
+                    let mut cells = row[1..].iter();
+                    !row[0].starts_with("2026-12")
+                        && cells.any(|cell| cell.contains(char::is_numeric))
+                };
+                let table = rows(&of, id);
+                let last = table.iter().rfind(has_number).unwrap();
+                assert_eq!(last[0].get(..7), months.last().map(|m| &**m), "{at}");
+                if part == 0 {
+                    assert_eq!(months.last().unwrap(), "2026-11", "{target}");
+                    assert!(months.len() < 100, "{target}: not one page more");
+                    let text = words(&of);
+                    assert!(
+                        text.contains("Earlier ones, from August 2018 on"),
+                        "{target}: {text}"
+                    );
+                    // the list of the authors has room for some months alone: the newest ones, the newest first
+                    if target.contains("absence") {
+                        let authors = rows(&of, "authors");
+                        let months = [&*authors[0][2], &*authors[1][2]];
+                        assert_eq!(months, ["2026-11", "2026-10"]);
+                    }
+                }
+                months.append(&mut found);
+                found = months;
+                let earlier = of.iter().find(|tag| tag.text.contains("Earlier ones"));
+                match earlier.and_then(|link| link.get("href")) {
+                    Some(href) => at = href.replace("&amp;", "&"),
+                    None => break,
+                }
+            }
+            assert_eq!(&found, written, "{target}");
+        }
+    };
+    stream::iter(walks).for_each_concurrent(AT_ONCE, walk).await;
+    for target in ["/stats/authors?", "/stats/relay-census?"] {
+        let of = page(addr, &format!("{target}since=2020-01")).await;
+        let days = rows(&of, "nums-over-time");
+        assert_eq!(days.last().unwrap()[0], "2026-12-09", "{target}");
+        assert_eq!(days.len(), 400, "{target}");
+        let text = words(&of);
+        assert!(
+            text.contains("back 400 days at most. Earlier ones, from 9 January 2025 on"),
+            "{target}: {text}"
+        );
+    }
 }

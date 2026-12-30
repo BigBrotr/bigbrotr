@@ -145,10 +145,18 @@ impl Params {
         };
         Ok(Params {
             asked,
+            ..Params::given(pairs)
+        })
+    }
+
+    /// The same of parameters that were read before.
+    pub(crate) fn given(pairs: Vec<(String, String)>) -> Params {
+        Params {
+            asked: AsFile::default(),
             pairs,
             known: Vec::new(),
             errors: Vec::new(),
-        })
+        }
     }
 
     /// The value of `name` as `read` reads it.

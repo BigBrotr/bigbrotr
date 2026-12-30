@@ -56,8 +56,8 @@ async fn json(addr: SocketAddr, target: &str) -> Value {
 // no evidence that still holds is `unknown` with the time of its last check, one that an audit compared has the share
 // that is gone with no cause and the ids of the audit, one that nobody audited is "not audited", and a relay behind a CDN
 // has its health like any other. The number of the relays that covered the month stands once, in the
-// head of the column, and each count of relays has its addresses and its CDN addresses beside it. The file of the page has
-// its relays, in its order. Source of truth:
+// head of the column, and in "The numbers" each count of relays has its addresses and its CDN addresses beside it. The
+// file of the page has its relays, in its order. Source of truth:
 // `/v1/relays` over the same socket, and the words of docs/spec/census.md#refusals for the two refusals of `watched`.
 #[tokio::test]
 async fn relay_list_fields() {
@@ -159,29 +159,80 @@ async fn relay_list_fields() {
     assert_eq!(whole.matches(&among).count(), 1, "{whole}");
 
     let c = &doc["counts"];
-    let main = words(within(&page, "main"));
-    for (count, of) in [("collected", "collected"), ("known", "known")] {
+    let numbers = words(within(&page, "numbers"));
+    for of in ["collected", "known"] {
         let n = |field: &str| c["addresses"][field].as_u64().unwrap();
         let addresses = if n(of) == 1 { "address" } else { "addresses" };
         let cdn = format!("{of}_cdn");
         let edges = if n(&cdn) == 1 { "address" } else { "addresses" };
         let line = format!(
-            "{} {count}, on {} {addresses} and {} CDN {edges}",
-            c[count],
+            "{of}{} relays on {} {addresses} and {} CDN {edges}",
+            c[of],
             n(of),
             n(&cdn)
         );
-        assert!(main.contains(&line), "{line}: {main}");
+        assert!(numbers.contains(&line), "{line}: {numbers}");
     }
-    let totals = format!(
-        "{} candidates{} alias{} waiting (rate limit){} refuses this installation",
-        c["candidates"], c["aliases"], c["paused"], c["refusing"]
-    );
-    assert!(main.contains(&totals), "{totals}: {main}");
+    for (name, count) in [
+        ("aliases", format!("{}another address", c["aliases"])),
+        (
+            "candidates",
+            format!("{}addresses that were", c["candidates"]),
+        ),
+        (
+            "waiting (rate limit)",
+            format!("{} relayit asked", c["paused"]),
+        ),
+        ("refusing", format!("{} relayit refuses", c["refusing"])),
+    ] {
+        let line = format!("{name}{count}");
+        assert!(numbers.contains(&line), "{line}: {numbers}");
+    }
+    assert!(has_link(
+        &page,
+        "/relays?view=collection&scope=known&state=alias"
+    ));
     assert_eq!(
         (&c["aliases"], &c["paused"], &c["refusing"]),
         (&1.into(), &1.into(), &1.into())
     );
+}
+
+// Property (`web::the_answer_is_of_the_scope`): the answer of the list is how many relays the scope has, and under it how
+// many of them are up and down, whatever the other filters; a scope that no check has judged has no "0 up". Source of truth:
+// `/v1/relays` and `/v1/relays/count?by=health` over the same socket, and the rows of `watched`.
+#[tokio::test]
+async fn the_answer_is_of_the_scope() {
+    let db = watched().await;
+    let addr = serve(&db).await;
+    let counts = json(addr, "/v1/relays?limit=1").await["counts"].clone();
+    for (query, scope) in [
+        ("", "collected"),
+        ("?health=down", "collected"),
+        ("?scope=known", "known"),
+    ] {
+        let found = page(&asked(addr, &format!("/relays{query}"), OPS).await);
+        let doc = json(addr, &format!("/v1/relays/count?by=health&scope={scope}")).await;
+        let of = |word: &str| {
+            let mut items = doc["items"].as_array().unwrap().iter();
+            let item = items.find(|item| item["value"] == word);
+            item.map_or(0, |item| item["relays"].as_u64().unwrap())
+        };
+        let [up, down, unknown] = ["up", "down", "unknown"].map(of);
+        assert!(up > 0 && down > 0 && unknown > 0, "{doc}");
+        let says = words(within(&found, "main"));
+        let answer = format!(
+            "{} relays are {scope}{up} up{down} down, {unknown} not checked yet or not sure",
+            counts[scope]
+        );
+        assert!(says.contains(&answer), "{answer}: {says}");
+    }
+    crate::world::pg(&db, "UPDATE relay SET health = 'unknown'").await;
+    let unjudged = page(&asked(serve(&db).await, "/relays", OPS).await);
+    let says = words(within(&unjudged, "main"));
+    let n = &counts["collected"];
+    let answer = format!("{n} relays are collected{n} not checked yet or not sure");
+    assert!(says.contains(&answer), "{says}");
 }
 
 // Property (`web::directory_fields`): each cell of the view `directory` says its field of `/v1/relays`: the time to a CDN
@@ -342,7 +393,7 @@ async fn directory_missing_columns() {
 
 // Property (`web::directory_default_view`): the list opens on what a relay offers for a reader without a token, and on
 // what this installation has for the operator; each view leads to the other one with the filters of the page and without
-// its order. Source of truth: docs/spec/web.md#relay-list.
+// its order, and has the name of its table. Source of truth: docs/spec/web.md#relay-list.
 #[tokio::test]
 async fn directory_default_view() {
     let db = watched().await;
@@ -355,8 +406,13 @@ async fn directory_default_view() {
     };
     let visitor = page(&get(addr, "/relays?network=clearnet&sort=relay").await);
     let operator = page(&asked(addr, "/relays?network=clearnet&sort=relay", OPS).await);
-    assert_eq!(here(&visitor), "Directory");
-    assert_eq!(here(&operator), "Collection");
+    for (page, name) in [
+        (&visitor, "What each relay offers"),
+        (&operator, "What this installation has from each relay"),
+    ] {
+        assert_eq!(here(page), name);
+        assert!(words(within(page, "list")).starts_with(name), "{name}");
+    }
     for (page, other) in [(&visitor, "collection"), (&operator, "directory")] {
         assert!(has_link(
             page,

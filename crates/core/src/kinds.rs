@@ -143,6 +143,15 @@ impl Family {
         }
     }
 
+    /// The name of the family on a page. It is the word of the API where this says what the kinds are; "media" was read as
+    /// photos and video, and most of its events can be torrents.
+    pub fn name(self) -> &'static str {
+        match self {
+            Family::Media => "media, files and torrents",
+            family => family.as_str(),
+        }
+    }
+
     const fn read(word: &str) -> Option<Family> {
         Some(match word.as_bytes() {
             b"profile" => Family::Profile,

@@ -9,15 +9,17 @@ use bigbrotr_query::stats::{self, DeletionsAsk, insert_day};
 use super::count::{
     AnswerMonth, Denominator, Said, Then, against, heads, reading, then_drawn, then_name, then_said,
 };
-use super::over_time::{Line, MOST_DAYS, OverTime};
-use super::own::Own;
-use super::periods::{Periods, State};
+use super::newest::{Newest, Room, newest};
+use super::over_time::{Earlier, Line, MOST_DAYS, OverTime};
+use super::own::{Own, whole_of};
+use super::periods::{Periods, State, months_failed};
 use super::table::{Cell, Head, Table};
 use super::{Asks, Block, Body, Counted, Question, Recipe};
 use crate::http::api::stats::range;
 use crate::http::params::{self, Params};
 use crate::web::blocks::{Choices, Source};
 use crate::web::fmt;
+use crate::web::go_on::Go;
 use crate::web::head::{Context, Visit};
 use crate::web::home::all;
 use crate::web::html::Html;
@@ -41,6 +43,8 @@ pub(super) struct Requests {
 
 pub(super) struct Read {
     over_time: DeletionsDoc,
+    /// The months that have no room on the page.
+    earlier: Option<Earlier>,
     /// The month of the answer, against another one.
     month: Option<(String, Result<DeletionsDoc, ReadError>)>,
 }
@@ -49,6 +53,11 @@ impl Asks for Requests {
     const NAME: &'static str = "deletions";
     const PATH: &'static str = "/stats/deletions";
     const NUMBERS: &'static str = "The requests of each month";
+    const GO_ON: [Go; 3] = [
+        Go::Question("deletion_compliance"),
+        Go::Question("no_holder_left"),
+        Go::Question("events"),
+    ];
     type Read = Read;
 
     fn of(own: Own, p: &mut Params) -> Requests {
@@ -60,34 +69,34 @@ impl Asks for Requests {
         Requests { own, ask }
     }
 
-    fn own(&self) -> &Own {
-        &self.own
-    }
-
-    fn own_mut(&mut self) -> &mut Own {
-        &mut self.own
-    }
-
     async fn read(&self, visit: &Visit) -> Result<Read, ReadError> {
         let (q, budget) = (visit.query(), visit.budget());
-        let over_time =
-            stats::deletions(q, &self.ask, self.own.paging(all().limit), budget).await?;
-        let months = if over_time.page.next.is_some() {
+        let paging = self.own.paging(all().limit);
+        let read = |range| {
             let ask = DeletionsAsk {
-                compare: None,
+                range,
                 ..self.ask.clone()
             };
-            Some(stats::deletions(q, &ask, all(), budget).await?)
-        } else {
-            None
+            async move { stats::deletions(q, &ask, paging, budget).await }
         };
-        let counted = [Some(&over_time), months.as_ref()].into_iter().flatten();
-        let counted = counted.flat_map(|doc| doc.items.iter().flatten());
-        let counted = counted.filter(|item| item.kind == DELETION);
-        let counted = counted.map(|item| &*item.month);
-        let goes_on = months.as_ref().is_some_and(|doc| doc.page.next.is_some());
+        // the two kinds of a request
+        let Newest {
+            doc: over_time,
+            earlier,
+        } = newest(&self.own, self.ask.range, Room::of_months(2), read).await?;
+        let ask = DeletionsAsk {
+            compare: None,
+            ..self.ask.clone()
+        };
+        let whole = whole_of(&over_time, stats::deletions(q, &ask, all(), budget)).await?;
+        let counted = |doc: &DeletionsDoc| {
+            let items = doc.items.iter().flatten();
+            let items = items.filter(|item| item.kind == DELETION);
+            items.map(|item| item.month.clone()).collect()
+        };
         let as_of = &over_time.citation.cut.as_of;
-        let month = match self.own.month_of_answer(as_of, counted, goes_on) {
+        let docs = (&over_time, whole.as_ref());
+        let month = match self.own.month_of_answer(as_of, docs, counted) {
             Some((month, range)) => {
                 let ask = DeletionsAsk {
                     range,
@@ -98,7 +107,11 @@ impl Asks for Requests {
             }
             None => None,
         };
-        Ok(Read { over_time, month })
+        Ok(Read {
+            over_time,
+            earlier,
+            month,
+        })
     }
 
     fn question(&self) -> Question {
@@ -138,6 +151,7 @@ impl Asks for Requests {
                 })])
                 .collect(),
             sources: self.sources(context, read, counted.as_of_ms()),
+            earlier: read.earlier.clone(),
             parts: self.parts(doc),
             ..self.question()
         };
@@ -147,7 +161,8 @@ impl Asks for Requests {
             question.draw(self.over_time(doc, last), &counted, next);
         }
         if let Some((month, Ok(total))) = &read.month {
-            let line = Denominator::of(&total.coverage, month);
+            let has_number = total.items.iter().flatten().next().is_some();
+            let line = Denominator::of(&total.coverage, month, has_number);
             question.under.extend(line.map(|line| line.line(context)));
         }
         (question, counted)
@@ -158,7 +173,8 @@ fn periods(doc: &DeletionsDoc) -> Periods<'_> {
     Periods {
         period: Period::Month,
         as_of: &doc.citation.cut.as_of,
-        coverage: &doc.coverage,
+        coverage: Some(&doc.coverage),
+        failed: months_failed(&doc.complete),
         is_after_end: false,
         skipped: &doc.skipped_kinds,
         left_out: &[],
@@ -362,7 +378,11 @@ impl Requests {
                 fmt::day(to)
             )
         });
-        let mut sources = vec![source(self.own.document(&[], &[("limit", &*limit)]), sql)];
+        let mut sources = vec![source(
+            self.own
+                .document_after(read.earlier.as_ref(), &[], &[("limit", &*limit)]),
+            sql,
+        )];
         if let Some((month, _)) = &read.month {
             let compare = self.ask.compare.unwrap_or(Compare::Previous).as_str();
             sources.push(source(

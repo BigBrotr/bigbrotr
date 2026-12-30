@@ -5,6 +5,7 @@ use bigbrotr_serve::{http, web};
 use crate::common::{OPS, app, asked, get, start};
 use crate::first_day::collecting;
 use crate::home::numbers;
+use crate::markup::{tags, within};
 use crate::recorded::{AUTHOR, world_with};
 
 /// The tables with a row for each event, for each of its tags or for each relay that had it.
@@ -41,8 +42,9 @@ async fn no_chart_reads_raw_events() {
         ("/", 17),
         ("/coverage", 15),
         ("/map", 6),
-        ("/relays?view=collection", 12),
-        ("/relays?view=directory", 12),
+        // one of them is the health of all the relays, which the home has too
+        ("/relays?view=collection", 13),
+        ("/relays?view=directory", 13),
         ("/relays/wss/r1.example", 34),
         ("/relays/wss/r1.example?view=checks", 20),
         ("/relays/wss/r1.example?view=collection", 69),
@@ -138,4 +140,63 @@ async fn no_chart_reads_raw_events() {
         .collect();
     let is_within = sent.iter().zip(&doors).all(|((_, n), (_, most))| n <= most);
     assert!(is_within, "{sent:?}");
+}
+
+// Property (`web::every_page_goes_on`): a page ends with two or three links to go on, also where it has nothing to show or
+// where the request is wrong; each leads to a page that answers, and a link to a question has the words of its title. Source
+// of truth: docs/spec/web.md#go-on, and the pages over the same socket.
+#[tokio::test]
+async fn every_page_goes_on() {
+    let db = world_with(&numbers()).await;
+    collecting(&db).await;
+    let addr = start(app(&db).await, http::api(), web::with_api(web::pages())).await;
+    let moved = get(addr, &format!("/authors/{AUTHOR}")).await;
+    let author = moved.header("location").unwrap().to_owned();
+    let event = format!("/events/{}", crate::recorded::id(3));
+    let holders = format!("{event}/relays?presence=served");
+    let mut leads = std::collections::BTreeMap::new();
+    for (path, status) in [
+        ("/relays", 200),
+        ("/relays?q=nowhere", 200),
+        ("/relays/compare", 200),
+        ("/relays/compare?r=wss://r1.example&r=wss://r2.example", 200),
+        ("/map", 200),
+        ("/relays/wss/r1.example", 200),
+        ("/relays/wss/r1.example?view=sessions", 200),
+        ("/events", 200),
+        ("/events?kinds=x", 400),
+        (event.as_str(), 200),
+        (holders.as_str(), 200),
+        (author.as_str(), 200),
+        ("/kinds", 200),
+        ("/kinds/1", 200),
+        ("/stats", 200),
+        ("/stats/events", 200),
+        ("/coverage", 200),
+        ("/rank", 200),
+        ("/about", 200),
+    ] {
+        let answer = asked(addr, path, OPS).await;
+        assert_eq!(answer.status, status, "{path}: {}", answer.text());
+        let page = tags(answer.text());
+        let links = within(&page, "related").iter();
+        let links: Vec<(String, String)> = links
+            .filter_map(|t| Some((t.get("href")?.to_owned(), t.text.trim().to_owned())))
+            .filter(|(href, _)| !href.starts_with("#s-"))
+            .collect();
+        assert!((2..=3).contains(&links.len()), "{path}: {links:?}");
+        leads.extend(links);
+    }
+    assert!(leads.len() > 15, "{leads:?}");
+    for (href, words) in leads {
+        let answer = asked(addr, &href, OPS).await;
+        assert_eq!(answer.status, 200, "{href}: {}", answer.text());
+        let page = tags(answer.text());
+        let title = page.iter().find(|t| t.name == "h1").unwrap();
+        let is_question = href.starts_with("/stats/");
+        assert!(
+            !is_question || title.text.trim() == words,
+            "{href}: {words}"
+        );
+    }
 }

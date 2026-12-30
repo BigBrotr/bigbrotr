@@ -30,6 +30,36 @@ pub fn visible(text: &str) -> String {
     escaped(text, |out, c| write!(out, "\\u{{{:04x}}}", u32::from(c)))
 }
 
+/// The characters of a stranger's text where it stands beside other things: a name of 64, as a document cuts it, and its "…".
+pub(super) const STATED: usize = 65;
+
+/// `visible`, and of a long text its start and its end with "…" between them: two texts with the same start do not read the
+/// same. For a cell, a line or the key of a chart. The text is whole on the page of the relay or the author that states it,
+/// and in the documents.
+pub(super) fn stated(text: &str) -> String {
+    if text.chars().nth(STATED).is_none() {
+        let shown = visible(text);
+        if shown.chars().nth(STATED).is_none() {
+            return shown;
+        }
+    }
+    let end = STATED / 3;
+    let shown = |c: char| visible(c.encode_utf8(&mut [0; 4]));
+    // the characters of `text` that have room, each whole: a cut inside an escape would show another character
+    let within = |chars: &mut dyn Iterator<Item = char>, most: usize| {
+        let mut used = 0;
+        let parts = chars.map(shown).take_while(|part| {
+            used += part.chars().count();
+            used <= most
+        });
+        parts.collect::<Vec<_>>()
+    };
+    let head = within(&mut text.chars(), STATED - end - 1);
+    let mut tail = within(&mut text.chars().rev(), end);
+    tail.reverse();
+    format!("{}…{}", head.concat(), tail.concat())
+}
+
 /// `visible`, as much of it as the page writes in `most` bytes, with "…" after a text that is longer. It ends between two
 /// characters of `text`, so never inside an escape.
 pub(super) fn first_bytes(text: &str, most: usize) -> String {
@@ -297,8 +327,6 @@ pub(super) enum Reading {
     LowNow,
     /// Other parts of the relays gave the two.
     Apart,
-    /// Which relays gave one of the two is not known: a time before the history that was asked for, or an import.
-    Unknown,
 }
 
 impl Reading {
@@ -321,7 +349,6 @@ pub(super) fn against(now: u64, before: u64, period: &str, reading: Reading) -> 
         Reading::LowBefore => ", low coverage",
         Reading::LowNow => "",
         Reading::Apart => ", read from other relays",
-        Reading::Unknown => ", coverage not known",
     };
     said(&format!("{period}: {}{why}", count(before)))
 }
@@ -716,6 +743,34 @@ pub fn short_id(hex: &str) -> Html {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // Property: a text of a stranger takes at most `STATED` characters of a page, whatever it is; a short one is whole; a
+    // long one keeps its start and its end; and no escape is cut. Source of truth: docs/spec/web.md#stated.
+    #[test]
+    fn a_long_text_of_a_stranger_is_cut_in_the_middle() {
+        for whole in ["", "strfry", &"x".repeat(STATED)] {
+            assert_eq!(stated(whole), whole);
+        }
+        let of = |end: &str| format!("{}{end}", "git+https://host.example/".repeat(400));
+        let (one, two) = (stated(&of("one")), stated(&of("two")));
+        assert_ne!(one, two);
+        assert!(
+            one.starts_with("git+https://") && one.ends_with("/one"),
+            "{one}"
+        );
+        assert_eq!(one.chars().count(), STATED);
+        for hidden in [
+            "\u{202e}".repeat(12),
+            "\u{202e}".repeat(9_000),
+            "a\u{200b}".repeat(40),
+        ] {
+            let shown = stated(&hidden);
+            assert!(shown.chars().count() <= STATED, "{shown}");
+            assert!(shown.contains('…'), "{shown}");
+            let (opened, closed) = (shown.matches("\\u{").count(), shown.matches('}').count());
+            assert_eq!(opened, closed, "{shown}");
+        }
+    }
 
     // Property: a time has the largest unit that it has two of, rounded, and one of a unit has no "s". Source of truth: the
     // seconds of a minute, an hour and a day.

@@ -11,8 +11,8 @@ use bigbrotr_query::ReadError;
 use bigbrotr_query::stats::{self, Zapped, ZapsAsk, insert_day};
 
 use super::over_time::{Line, MOST_DAYS, NEWEST, OverTime, csv_of, newest};
-use super::own::Own;
-use super::periods::{Periods, State};
+use super::own::{Own, whole_of};
+use super::periods::{Periods, months_failed};
 use super::table::{Cell, Head, Table};
 use super::{Asks, Block, Body, Counted, Lines, Question};
 use crate::http::api::stats::range;
@@ -20,6 +20,7 @@ use crate::http::params::{self, Params};
 use crate::web::blocks::{Answer, Choice, Choices, Notice, Source, failed};
 use crate::web::chart::Value;
 use crate::web::fmt;
+use crate::web::go_on::Go;
 use crate::web::head::{Context, Visit};
 use crate::web::home::{all, month_said};
 use crate::web::html::Html;
@@ -88,6 +89,11 @@ impl Asks for Amounts {
     const NAME: &'static str = "zaps";
     const PATH: &'static str = "/stats/zaps";
     const NUMBERS: &'static str = "The amounts of the receipts";
+    const GO_ON: [Go; 3] = [
+        Go::Question("cited"),
+        Go::Question("authors"),
+        Go::Question("events"),
+    ];
     type Read = Read;
 
     fn of(own: Own, p: &mut Params) -> Amounts {
@@ -98,14 +104,6 @@ impl Asks for Amounts {
             as_of: p.one("as_of", insert_day),
         };
         Amounts { own, ask }
-    }
-
-    fn own(&self) -> &Own {
-        &self.own
-    }
-
-    fn own_mut(&mut self) -> &mut Own {
-        &mut self.own
     }
 
     async fn read(&self, visit: &Visit) -> Result<Read, ReadError> {
@@ -121,16 +119,14 @@ impl Asks for Amounts {
             ..self.ask.clone()
         };
         let over_time = stats::zaps(q, &ask, page, budget).await?;
-        let whole = match over_time.page.next {
-            Some(_) => Some(stats::zaps(q, &ask, all(), budget).await?),
-            None => None,
-        };
+        let whole = whole_of(&over_time, stats::zaps(q, &ask, all(), budget)).await?;
         let as_of = &over_time.citation.cut.as_of;
-        let goes_on = whole.as_ref().is_some_and(|doc| doc.page.next.is_some());
-        let counted = items(&over_time).chain(whole.iter().flat_map(items));
-        let counted = counted.filter(|item| item.receipts.is_some());
-        let counted = counted.map(|item| &*item.month);
-        let month = self.own.month_of_answer(as_of, counted, goes_on);
+        let counted = |doc: &ZapsDoc| {
+            let items = items(doc).filter(|item| item.receipts.is_some());
+            items.map(|item| item.month.clone()).collect()
+        };
+        let docs = (&over_time, whole.as_ref());
+        let month = self.own.month_of_answer(as_of, docs, counted);
         let list = match (&month, listed) {
             (Some((_, range)), Some(target_type)) => {
                 let ask = ZapsAsk {
@@ -229,7 +225,8 @@ fn periods(doc: &ZapsDoc) -> Periods<'_> {
     Periods {
         period: Period::Month,
         as_of: &doc.citation.cut.as_of,
-        coverage: &[],
+        coverage: None,
+        failed: months_failed(&doc.complete),
         is_after_end: false,
         skipped: &[],
         left_out: &[],
@@ -481,7 +478,7 @@ impl Amounts {
             .collect();
         let row = |item: &&Zaps| {
             let state = match periods.state_of_month(&item.month) {
-                State::Running => State::Running.words(),
+                state if state.is_running() => state.words(),
                 _ => "",
             };
             let of = item.target_type.filter(|_| has_types);

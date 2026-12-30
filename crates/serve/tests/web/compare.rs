@@ -149,7 +149,8 @@ async fn compare_overlap_words() {
     );
     assert_ne!(share("a_in_b"), share("b_in_a"));
     assert!(says.contains(&sentence), "{sentence}: {says}");
-    let outside = "wss://r1.example and wss://r8.example: not in the stored set; the record has the pair: SQL recipe 13.";
+    let outside = "wss://r1.example and wss://r8.example: not in the stored set, which has the 1,000 relays with the most \
+                   events of the month. The record has the pair: SQL recipe 13.";
     assert!(says.contains(outside), "{says}");
 }
 
@@ -170,8 +171,9 @@ async fn compare_networks() {
 }
 
 // Property (`web::compare_inputs`): the page takes two to four relays: with none, one or five it says so and has the
-// fields to write them in, and no table; a relay that the registry does not hold, and a text that is no relay, have a
-// column that says so, beside the facts of the other one. Source of truth: docs/spec/web.md#compare.
+// fields to write them in, and no table; a relay that the registry does not hold, and a text that is no relay, have one line
+// that says so and no column, and with fewer than two others the page has the fields again, with what was given. Source of
+// truth: docs/spec/web.md#compare.
 #[tokio::test]
 async fn compare_inputs() {
     let db = watched().await;
@@ -197,29 +199,40 @@ async fn compare_inputs() {
         assert_eq!(fields, 4);
         assert!(hrefs(&found).contains(&"/relays?view=directory"));
     }
-    let found = compared(
-        addr,
-        &[
-            "WSS://Nowhere.example:443",
-            "wss://r1.example",
-            "not a relay",
-        ],
-    )
-    .await;
+    let given = [
+        "WSS://Nowhere.example:443",
+        "wss://r1.example",
+        "not a relay",
+        "wss://r2.example",
+    ];
+    let found = compared(addr, &given).await;
     let rows = facts(&found);
-    let health = fact(&rows, "Health");
-    assert_eq!(health, ["not known here", "up", "not known here"]);
-    assert_eq!(fact(&rows, "Answered, 7 d")[0], "–");
-    let why = words(within(&found, "unknown"));
+    assert_eq!(rows[0], ["Fact", "wss://r1.example", "wss://r2.example"]);
+    assert_eq!(fact(&rows, "Health")[0], "up");
+    let says = |found: &[Tag]| {
+        let why = words(within(found, "unknown"));
+        let changed = "wss://nowhere.example: not known here. The URL rules changed what was given: scheme and host in \
+                       their one form; the default port goes.";
+        assert!(why.contains(changed), "{why}");
+        let refused = "not a relay: no address of a relay: ";
+        assert!(why.contains(refused), "{why}");
+    };
+    says(&found);
+    assert!(main(&found).contains("2 relays side by side"));
+
+    let found = compared(addr, &given[..3]).await;
+    says(&found);
+    let said = main(&found);
     assert!(
-        why.contains("wss://nowhere.example: not known here. The URL rules that applied: "),
-        "{why}"
+        said.contains("Only one of the given relays has facts here."),
+        "{said}"
     );
-    assert!(why.contains("the default port goes (R6)"), "{why}");
-    assert!(
-        why.contains("not a relay: the URL rules refuse it: "),
-        "{why}"
-    );
+    assert!(!found.iter().any(|t| t.name == "table"));
+    let fields = found.iter().filter(|t| t.get("name") == Some("r"));
+    let fields: Vec<&str> = fields.map(|t| t.get("value").unwrap()).collect();
+    assert_eq!(fields, [given[0], given[1], given[2], ""]);
+    let found = compared(addr, &[given[0], given[2]]).await;
+    assert!(main(&found).contains("None of the given relays has facts here."));
 }
 
 // Property: four relays that were watched for 30 days, with every table open, leave the page under its budget, and the
@@ -321,4 +334,31 @@ async fn compared_health_of_a_refusal() {
     );
     let refuses = "refuses this installation since 20";
     assert!(health[1].starts_with(refuses), "{health:?}");
+}
+
+// Property: where the statistics of the relays cannot be read, a notice for each says so over the table, the facts of the
+// registry and of the checks stand, and nobody keeps the page. Source of truth: docs/spec/web.md#compare; a table of this
+// test's own database that is not there.
+#[tokio::test]
+async fn statistics_that_are_not_read_take_themselves_alone() {
+    let db = watched().await;
+    let addr = serve(&db).await;
+    let urls = ["wss://r1.example", "wss://r2.example"];
+    let whole = facts(&compared(addr, &urls).await);
+    ch(&db, "DROP TABLE relay_day").await;
+    let target = "/relays/compare?r=wss%3A%2F%2Fr1.example&r=wss%3A%2F%2Fr2.example";
+    let answer = asked(addr, target, OPS).await;
+    assert_eq!(answer.status, 200, "{}", answer.text());
+    assert_eq!(answer.header("cache-control"), Some("no-store"));
+    let found = page(&answer);
+    let says = main(&found);
+    for url in urls {
+        let lost = format!("The statistics of {url}: not read this time");
+        assert!(says.contains(&lost), "{lost}: {says}");
+    }
+    let left = facts(&found);
+    assert_eq!(left[0], ["Fact", urls[0], urls[1]]);
+    for name in ["Health", "Open, median 24 h"] {
+        assert_eq!(fact(&left, name), fact(&whole, name), "{name}");
+    }
 }

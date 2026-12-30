@@ -100,8 +100,9 @@ async fn box_takes_what_people_paste() {
 
 // Property (`web::no_secret_in_a_url`): a secret key in any form that a person can paste, in the box or in a field of the
 // filter, gets a page with status 400: no answer sends the browser to another address, repeats the key or names a site
-// that may read it. 64 hex characters that name nothing here can be one, so they get into no address either. Source of
-// truth: the bytes of the answers, and the vector of NIP-19.
+// that may read it, and none reaches an engine, whose log keeps what it is asked: ClickHouse has no statement with it, and
+// the page is the same with PostgreSQL gone. 64 hex characters that name nothing here can be one, so they get into no
+// address either. Source of truth: the bytes of the answers, `system.query_log`, and the vector of NIP-19.
 #[tokio::test]
 async fn no_secret_in_a_url() {
     let db = first_hour().await;
@@ -128,6 +129,7 @@ async fn no_secret_in_a_url() {
             assert!(!text.contains(part), "{part}: {text}");
         }
         assert!(text.contains("this looks like a secret key"), "{text}");
+        assert!(!text.contains("14 days"), "{text}");
         let all = answer
             .headers
             .iter()
@@ -143,6 +145,36 @@ async fn no_secret_in_a_url() {
         }
         is_clean(&get(addr, &format!("/events?search={}", escape(secret))).await);
     }
+    let logged = async |part: &str, rows| -> Vec<String> {
+        let sql = format!(
+            "SELECT query FROM system.query_log WHERE type != 'QueryStart' AND current_database = ? \
+             AND query ILIKE '%{part}%' AND query NOT LIKE '%system.query_log%'"
+        );
+        db.query_log(&sql, rows).await
+    };
+    // an id that nothing has is asked for, and as much of it as the parts of the key below stands in the log
+    let id = "ab".repeat(32);
+    let page = typed(addr, "/events", "ids", &id).await;
+    let page = get(addr, page.header("location").unwrap()).await;
+    assert_eq!(page.status, 200, "{}", page.text());
+    assert!(!logged(&id[..12], 1).await.is_empty());
+    for part in [&key[..12], &hex[..12], "abcdef"] {
+        assert_eq!(logged(part, 0).await, Vec::<String>::new(), "{part}");
+    }
+    let end = "SELECT pg_terminate_backend(pid) FROM pg_stat_activity \
+               WHERE datname = current_database() AND pid <> pg_backend_pid()";
+    // `ALTER DATABASE` does not close the one of its own connection
+    let allow = |on: bool| {
+        format!("UPDATE pg_database SET datallowconn = {on} WHERE datname = current_database()")
+    };
+    db.postgres().batch_execute(&allow(false)).await.unwrap();
+    db.postgres().batch_execute(end).await.unwrap();
+    for secret in &secrets {
+        is_clean(&typed(addr, "/go", "q", secret).await);
+        is_clean(&typed(addr, "/events", "search", secret).await);
+    }
+    db.postgres().batch_execute(&allow(true)).await.unwrap();
+
     let nothing = typed(addr, "/go", "q", hex).await;
     assert_eq!((nothing.status, nothing.header("location")), (404, None));
 

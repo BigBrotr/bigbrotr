@@ -8,16 +8,18 @@ use bigbrotr_query::stats::{self, AuthorVolumeAsk, GroupsAsk, Sort, insert_day};
 
 use super::count::{Denominator, against, kind_said, percent, share_then, then_drawn, then_name};
 use super::kinds::{Kinds, NOTE, listed};
+use super::newest::{Newest, Room, newest};
 use super::one_month::both_if_counted;
-use super::over_time::{Line, MOST_DAYS, OverTime};
-use super::own::Own;
-use super::periods::{Periods, ended_by};
+use super::over_time::{Earlier, Line, MOST_DAYS, OverTime};
+use super::own::{Own, whole_of};
+use super::periods::{Periods, ended_by, months_failed};
 use super::table::{Cell, Head, Table};
 use super::{Asks, Block, Body, Counted, Question};
 use crate::http::api::stats::range;
 use crate::http::params::{self, Params};
 use crate::web::blocks::{Answer, Choice, Choices, Source, failed};
 use crate::web::fmt;
+use crate::web::go_on::Go;
 use crate::web::head::{Context, Visit};
 use crate::web::home::{all, month_said};
 use crate::web::html::Html;
@@ -43,6 +45,8 @@ pub(super) struct Volume {
 
 pub(super) struct Read {
     over_time: AuthorVolumeDoc,
+    /// The months that have no room on the page.
+    earlier: Option<Earlier>,
     month: Option<OfMonth>,
     /// The last insert day of the months that are counted.
     counted_to: String,
@@ -61,6 +65,11 @@ impl Asks for Volume {
     const NAME: &'static str = "author_volume";
     const PATH: &'static str = "/stats/author-volume";
     const NUMBERS: &'static str = "The keys of each kind";
+    const GO_ON: [Go; 3] = [
+        Go::Question("authors"),
+        Go::Question("events"),
+        Go::Question("replication"),
+    ];
     type Read = Read;
 
     fn of(own: Own, p: &mut Params) -> Volume {
@@ -85,14 +94,6 @@ impl Asks for Volume {
         Volume { own, ask, kinds }
     }
 
-    fn own(&self) -> &Own {
-        &self.own
-    }
-
-    fn own_mut(&mut self) -> &mut Own {
-        &mut self.own
-    }
-
     async fn read(&self, visit: &Visit) -> Result<Read, ReadError> {
         let (q, budget) = (visit.query(), visit.budget());
         let of_kinds = AuthorVolumeAsk {
@@ -105,31 +106,40 @@ impl Asks for Volume {
             ..self.ask.clone()
         };
         let paging = self.own.paging(all().limit);
-        let over_time = stats::author_volume(q, &of_kinds, paging, budget).await?;
-        let months = if over_time.page.next.is_some() {
+        let read = |range| {
             let ask = AuthorVolumeAsk {
-                groups: GroupsAsk {
-                    kinds: vec![self.kinds.first()],
-                    ..of_kinds.groups.clone()
-                },
-                compare: None,
+                range,
                 ..of_kinds.clone()
             };
-            Some(stats::author_volume(q, &ask, all(), budget).await?)
-        } else {
-            None
+            async move { stats::author_volume(q, &ask, paging, budget).await }
         };
-        let kind = Some(self.kinds.first());
-        let counted = [Some(&over_time), months.as_ref()].into_iter().flatten();
-        let counted = counted.flat_map(|doc| doc.items.iter().flatten());
-        let counted = counted.filter(|item| item.group.kind == kind);
-        let counted = counted.map(|item| &*item.month);
-        let goes_on = months.as_ref().is_some_and(|doc| doc.page.next.is_some());
+        let rows = of_kinds.groups.kinds.len();
+        let Newest {
+            doc: over_time,
+            earlier,
+        } = newest(&self.own, self.ask.range, Room::of_months(rows), read).await?;
+        let kind = self.kinds.first();
+        let ask = AuthorVolumeAsk {
+            groups: GroupsAsk {
+                kinds: vec![kind],
+                ..of_kinds.groups.clone()
+            },
+            compare: None,
+            ..of_kinds.clone()
+        };
+        let whole = whole_of(&over_time, stats::author_volume(q, &ask, all(), budget)).await?;
+        let counted = |doc: &AuthorVolumeDoc| {
+            let items = doc.items.iter().flatten();
+            let items = items.filter(|item| item.group.kind == Some(kind));
+            items.map(|item| item.month.clone()).collect()
+        };
         let counted_to = over_time.complete.complete_to.clone();
         let as_of = ended_by(&counted_to, true);
-        let Some((month, range)) = self.own.month_of_answer(&as_of, counted, goes_on) else {
+        let docs = (&over_time, whole.as_ref());
+        let Some((month, range)) = self.own.month_of_answer(&as_of, docs, counted) else {
             return Ok(Read {
                 over_time,
+                earlier,
                 month: None,
                 counted_to,
             });
@@ -153,6 +163,7 @@ impl Asks for Volume {
         };
         Ok(Read {
             over_time,
+            earlier,
             month: numbers.map(|(total, parts)| OfMonth {
                 month,
                 total,
@@ -198,6 +209,7 @@ impl Asks for Volume {
                 .map(|line| fmt::said(&line.replace("{one_time}", &listed(&ONE_TIME_KEY))))
                 .into(),
             sources: self.sources(context, read, counted.as_of_ms()),
+            earlier: read.earlier.clone(),
             ..self.question()
         };
         if question.silent.is_none() {
@@ -206,7 +218,10 @@ impl Asks for Volume {
         }
         if let Some(of) = &read.month {
             let line = of.total.as_ref().ok();
-            let line = line.and_then(|total| Denominator::of(&total.coverage, &of.month));
+            let line = line.and_then(|total| {
+                let has_number = total.items.iter().flatten().next().is_some();
+                Denominator::of(&total.coverage, &of.month, has_number)
+            });
             question.under.extend(line.map(|line| line.line(context)));
             question.parts.extend(self.parts(context, of));
         }
@@ -219,7 +234,8 @@ impl Volume {
         Periods {
             period: Period::Month,
             as_of: &doc.complete.complete_to,
-            coverage: &doc.coverage,
+            coverage: Some(&doc.coverage),
+            failed: months_failed(&doc.complete),
             is_after_end: true,
             skipped: &doc.skipped_kinds,
             left_out: &doc.left_out_kinds,
@@ -389,7 +405,7 @@ impl Volume {
                 (None, Some(family), _) => {
                     let with = [("family", family.as_str())];
                     Cell::name(
-                        family.as_str(),
+                        family.name(),
                         Some(own.to(&["by", "cursor"], &with) + "#parts"),
                     )
                 }
@@ -455,7 +471,9 @@ impl Volume {
         let limit = self.own.limit(all().limit).to_string();
         let kinds = self.kinds.text();
         let with = [("kinds", &*kinds), ("limit", &*limit)];
-        let document = self.own.document(&["by", "family"], &with);
+        let document = self
+            .own
+            .document_after(read.earlier.as_ref(), &["by", "family"], &with);
         let (from, to) = self.own.span(&read.over_time.range, Period::Month);
         let sql = format!(
             "SELECT month, kind, authors, events, in_no_other, top10 / events AS top10_share\nFROM bb.author_volume_month\nWHERE scope = 'kind' AND events_min IS NULL AND kind IN ({kinds}) AND month >= '{}' AND month <= '{}'\nORDER BY month, kind",

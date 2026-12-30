@@ -21,10 +21,11 @@ use bigbrotr_query::{KindsAsk, ReadError};
 
 use super::author_volume::Volume;
 use super::count::{Denominator, against, kind_said};
+use super::events::months_with_events;
 use super::own::{Own, month_of};
-use super::periods::Periods;
+use super::periods::{Periods, months_failed};
 use super::table::{Cell, Head, Table};
-use super::{Counted, INDEX, behind, no_document, not_yet, unread};
+use super::{Counted, behind, no_document, not_yet, unread};
 use crate::http::Problem;
 use crate::http::params::{self, Params};
 use crate::web::address::Address;
@@ -37,7 +38,7 @@ use crate::web::html::Html;
 use crate::web::page::{Page, Place};
 use crate::web::state;
 
-pub(super) const PATH: &str = "/kinds";
+pub(super) const PATH: &str = Place::Kinds.path();
 /// The rows of a page: a document has the months of all of them, and so many small lines with their numbers have room
 /// (docs/spec/web.md#speed).
 const ROWS: u16 = 35;
@@ -75,8 +76,6 @@ struct OfKinds {
 #[template(path = "kinds.html")]
 struct Kinds {
     page: Page,
-    /// The catalogue, where this serve has it.
-    index: Option<String>,
     title: Html,
     families: Html,
     notices: Vec<Html>,
@@ -105,7 +104,7 @@ pub(super) async fn kinds(
     };
     let base = Page {
         tables,
-        ..visit.page("Kinds")
+        ..visit.at(Place::Kinds)
     };
     let not_yet = match read(&visit, &own, &families).await {
         Ok(Some(read)) => Ok(read),
@@ -189,7 +188,7 @@ async fn so_far(
 
 /// The first cells of the row of a kind: its name, its NIP, its family and what is kept of it here.
 fn facts(own: &Own, of: &KindItem) -> Vec<Cell> {
-    let family = of.family.as_str();
+    let family = [("family", of.family.as_str())];
     let nip = of.nip.as_ref();
     vec![
         Cell::name(
@@ -200,7 +199,7 @@ fn facts(own: &Own, of: &KindItem) -> Vec<Cell> {
             &nip.map_or("no NIP".to_owned(), |nip| format!("NIP-{nip}")),
             None,
         ),
-        Cell::name(family, Some(own.to(&["cursor"], &[("family", family)]))),
+        Cell::name(of.family.name(), Some(own.to(&["cursor"], &family))),
         Cell::name(kept(of.level), None),
     ]
 }
@@ -222,10 +221,8 @@ async fn read(visit: &Visit, own: &Own, families: &[Family]) -> Result<Option<Re
     };
     // the month of the rows is that of the answer of every question
     let months = stats::events(q, &by_month, all(), budget).await?;
-    let counted = months.items.iter().flatten();
-    let counted = counted.map(|item| item.start.get(..7).unwrap_or(&item.start));
     let as_of = &months.citation.cut.as_of;
-    let month = own.month_of_answer(as_of, counted, false);
+    let month = own.month_of_answer(as_of, (&months, None), months_with_events);
     let Some((month, range)) = month else {
         return Ok(None);
     };
@@ -331,22 +328,14 @@ fn shown(
 ) -> Html {
     let context = visit.context();
     let mut page = Kinds {
-        index: context.to(INDEX, ""),
-        title: Title {
-            kind: "Kinds".to_owned(),
-            ..Title::default()
-        }
-        .into(),
+        title: Title::at(Place::Kinds).into(),
         families: choices(own, families).into(),
         notices: Vec::new(),
         head: "The kinds".to_owned(),
         table: None,
         denominator: None,
         pager: None,
-        page: Page {
-            place: Some(Place::Statistics),
-            ..base
-        },
+        page: base,
     };
     let read = match read {
         Ok(read) => read,
@@ -358,7 +347,7 @@ fn shown(
                 page.page.as_of_ms = Some(now_ms);
                 page.page.sources = vec![Source::new(&["bb.event"], now_ms)];
             }
-            page.table = so_far.map(Html::from);
+            page.table = so_far.map(|table| table.list());
             return Html::of(&page);
         }
     };
@@ -370,7 +359,8 @@ fn shown(
     let periods = Periods {
         period: Period::Month,
         as_of: &doc.citation.cut.as_of,
-        coverage: &doc.coverage,
+        coverage: Some(&doc.coverage),
+        failed: months_failed(&doc.complete),
         is_after_end: false,
         skipped: &[],
         left_out: &[],
@@ -379,7 +369,8 @@ fn shown(
     let month = month_said(&read.month);
     let state = periods.state_of_month(&read.month).words();
     page.head = format!("The kinds of {month}{state}");
-    page.notices.extend(super::unfinished(&doc.complete));
+    page.notices
+        .extend(super::unfinished(context, &doc.complete));
     page.notices.extend(behind(
         &doc.complete.complete_to,
         unix_ms(SystemTime::now()),
@@ -407,8 +398,10 @@ fn shown(
         }
         let lines = lines(&read, of, &periods);
         page.page.numbers.push(lines.numbers.clone());
-        page.table = Some(table(own, &read, of, &lines).into());
-        page.denominator = Denominator::of(&doc.coverage, &read.month).map(|of| of.line(context));
+        page.table = Some(table(own, &read, of, &lines).list());
+        let has_number = items(doc).next().is_some();
+        let line = Denominator::of(&doc.coverage, &read.month, has_number);
+        page.denominator = line.map(|line| line.line(context));
         let next = doc.page.next.as_deref();
         let first = own.page.after().map(|_| own.to(&["cursor"], &[]));
         page.pager = (next.is_some() || first.is_some()).then(|| {
@@ -445,7 +438,7 @@ fn choices(own: &Own, families: &[Family]) -> Choices {
         is_here: families.is_empty(),
     };
     let of = Family::ALL.into_iter().map(|family| Choice {
-        text: family.as_str().to_owned(),
+        text: family.name().to_owned(),
         href: to(family.as_str()),
         is_here: families.contains(&family),
     });
@@ -463,7 +456,7 @@ fn lines(read: &Read, of: &OfKinds, periods: &Periods<'_>) -> Sparklines {
         .flat_map(|doc| doc.coverage.iter().cloned())
         .collect();
     let periods = Periods {
-        coverage: &coverage,
+        coverage: Some(&coverage),
         ..*periods
     };
     let mut events: BTreeMap<(u16, i64), Value> = BTreeMap::new();
@@ -521,7 +514,7 @@ fn table(own: &Own, read: &Read, of: &OfKinds, lines: &Sparklines) -> Table<'sta
         Head::Number("Events"),
         Head::Number("On the month before"),
         Head::Number("Keys"),
-        Head::Words("13 months"),
+        Head::Drawing("13 months"),
     ];
     let keys = |kind: u16| match &of.keys {
         Ok(doc) => {

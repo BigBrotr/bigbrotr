@@ -1,9 +1,13 @@
 //! The frame of every page (`templates/base.html`): the head, the bar, the context line, the footer.
 
+use askama::Template;
+use bigbrotr_core::doc::METHODS;
+
 use super::assets;
 use super::blocks::Source;
 use super::chart::Tables;
 use super::fmt;
+use super::go_on::Next;
 use super::head::{Context, Share};
 use super::html::Html;
 use super::login;
@@ -31,44 +35,115 @@ impl Reader {
     }
 }
 
-/// A place of the bar.
+/// A page with one address. Its name stands here alone: the bar, the title, the path over a title and each link take it from
+/// here, and a question of the statistics has its own in the core (docs/spec/web.md#pages, "Names").
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Place {
     Relays,
+    Compare,
+    Map,
     Events,
+    Kinds,
     Statistics,
     Coverage,
-    Rank,
+    Ranking,
     About,
     Status,
-    Config,
+    Configuration,
+    Login,
+    Api,
+    Methods,
+    Problems,
 }
 
 impl Place {
+    /// The places of the bar, in their order.
+    const BAR: [Place; 9] = [
+        Place::Relays,
+        Place::Events,
+        Place::Kinds,
+        Place::Statistics,
+        Place::Coverage,
+        Place::Ranking,
+        Place::About,
+        Place::Status,
+        Place::Configuration,
+    ];
+
     pub fn name(self) -> &'static str {
         match self {
             Place::Relays => "Relays",
+            Place::Compare => "Compare relays",
+            Place::Map => "Relays by country and network",
             Place::Events => "Events",
+            Place::Kinds => "Kinds",
             Place::Statistics => "Statistics",
             Place::Coverage => "Coverage",
-            Place::Rank => "Rank",
+            Place::Ranking => "Ranking",
             Place::About => "About",
             Place::Status => "Status",
-            Place::Config => "Config",
+            Place::Configuration => "Configuration",
+            Place::Login => "Operator login",
+            Place::Api => "HTTP API",
+            Place::Methods => "How it is counted",
+            Place::Problems => "Error types",
         }
     }
 
-    pub fn path(self) -> &'static str {
+    pub const fn path(self) -> &'static str {
         match self {
             Place::Relays => "/relays",
+            Place::Compare => "/relays/compare",
+            Place::Map => "/map",
             Place::Events => "/events",
+            Place::Kinds => "/kinds",
             Place::Statistics => "/stats",
             Place::Coverage => "/coverage",
-            Place::Rank => "/rank",
+            Place::Ranking => "/rank",
             Place::About => "/about",
             Place::Status => "/status",
-            Place::Config => "/config",
+            Place::Configuration => "/config",
+            Place::Login => "/login",
+            Place::Api => "/docs",
+            Place::Methods => METHODS,
+            Place::Problems => "/docs/problems",
         }
+    }
+
+    /// What the page answers, for a link that says it after the name and a colon; `None`: no link says it.
+    pub fn answers(self) -> Option<&'static str> {
+        match self {
+            Place::Relays => Some("which there are, and what each offers"),
+            Place::Map => Some("where they are"),
+            Place::Kinds => Some("which are in use"),
+            Place::Statistics => Some("one page per question, with its answer now"),
+            Place::Coverage => Some("how much of the past was read"),
+            Place::Ranking => Some("which keys the seeds trust"),
+            Place::About => Some("who runs this installation, and how to read a number"),
+            _ => None,
+        }
+    }
+
+    /// `Kinds: which are in use`.
+    pub fn with_answer(self) -> String {
+        match self.answers() {
+            Some(answers) => format!("{}: {answers}", self.name()),
+            None => self.name().to_owned(),
+        }
+    }
+
+    /// The link to the page, with its name.
+    pub fn link(self) -> Html {
+        #[derive(Template)]
+        #[template(source = r#"<a href="{{ path }}">{{ name }}</a>"#, ext = "html")]
+        struct Link {
+            path: &'static str,
+            name: &'static str,
+        }
+        Html::of(&Link {
+            path: self.path(),
+            name: self.name(),
+        })
     }
 }
 
@@ -107,6 +182,8 @@ pub struct Page {
     pub cli: Option<String>,
     /// Of a page of the statistics.
     pub cited: Option<Cited>,
+    /// The links at its end.
+    pub go_on: Vec<Next>,
 }
 
 /// How to cite the numbers of a statistics page and how to keep them (docs/spec/web.md#stats-page).
@@ -163,11 +240,20 @@ impl Page {
 
     pub fn is_cited(&self) -> bool {
         let is_known = self.instant.is_some() || self.cli.is_some() || self.cited.is_some();
-        is_known || !self.sources.is_empty() || !self.other_json().is_empty()
+        // a file, a statement, or a view that a reader can ask: the name of a table alone leads nowhere
+        let is_view = |s: &Source| s.views.iter().any(|name| name.starts_with("bb."));
+        let leads =
+            |s: &Source| is_view(s) || s.json.is_some() || s.csv.is_some() || s.sql.is_some();
+        is_known || self.sources.iter().any(leads) || !self.other_json().is_empty()
     }
 
     pub fn is_at(&self, place: &Place) -> bool {
-        self.place.as_ref() == Some(place)
+        // the map and the comparison are tabs of the list of relays
+        let own = match self.place {
+            Some(Place::Map | Place::Compare) => Some(Place::Relays),
+            own => own,
+        };
+        own.as_ref() == Some(place)
     }
 
     /// The words of the tab.
@@ -198,25 +284,16 @@ impl Page {
 
     /// The places of the bar: what this serve has and this reader can open.
     pub fn places(&self) -> Vec<&'static Place> {
-        const ALL: &[Place] = &[
-            Place::Relays,
-            Place::Events,
-            Place::Statistics,
-            Place::Coverage,
-            Place::Rank,
-            Place::About,
-            Place::Status,
-            Place::Config,
-        ];
         let open = |place: &&Place| match self.context.reader {
             Reader::Stranger => false,
             Reader::Visitor | Reader::Token { ops: false, .. } => {
-                !matches!(place, Place::Status | Place::Config)
+                !matches!(place, Place::Status | Place::Configuration)
             }
             Reader::Token { ops: true, .. } => true,
         };
         let there = |place: &&Place| self.context.leads(place.path());
-        ALL.iter().filter(open).filter(there).collect()
+        let bar: &'static [Place] = &Place::BAR;
+        bar.iter().filter(open).filter(there).collect()
     }
 
     /// Why a place of the bar has nothing to show yet (docs/spec/web.md#status); its page still answers.
@@ -225,10 +302,16 @@ impl Page {
             .then_some("no event is stored yet")
     }
 
-    /// Whether the footer leads to the login.
-    pub fn login(&self) -> bool {
-        matches!(self.context.reader, Reader::Stranger | Reader::Visitor)
-            && self.context.leads(login::PATH)
+    /// The way to the reference of the API, in the footer.
+    pub fn reference(&self) -> Option<Html> {
+        let is_there = self.context.leads(Place::Api.path());
+        is_there.then(|| Place::Api.link())
+    }
+
+    /// The way to the login, for a reader with no session.
+    pub fn login(&self) -> Option<Html> {
+        let is_out = matches!(self.context.reader, Reader::Stranger | Reader::Visitor);
+        (is_out && self.context.leads(login::PATH)).then(|| Place::Login.link())
     }
 
     pub fn mode(&self) -> &'static str {

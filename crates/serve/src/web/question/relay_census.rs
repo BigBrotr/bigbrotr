@@ -12,9 +12,10 @@ use bigbrotr_query::missing::Part;
 use bigbrotr_query::stats::{self, Range, RelayCensusAsk, Since, When};
 
 use super::author_volume::rest_of;
-use super::over_time::{Line, MOST_DAYS, OverTime};
+use super::newest::{Newest, Room, newest};
+use super::over_time::{Earlier, Line, MOST_DAYS, OverTime};
 use super::own::{Own, of_one};
-use super::periods::Periods;
+use super::periods::{Periods, months_failed};
 use super::table::{self, Cell, Head, Table};
 use super::{Asks, Block, Body, Counted, Question, said};
 use crate::http::api::stats::relay_census_of;
@@ -22,11 +23,12 @@ use crate::http::params::Params;
 use crate::web::blocks::{Answer, Choice, Choices, Source, failed};
 use crate::web::chart::{Value, share_bar};
 use crate::web::fmt;
+use crate::web::go_on::Go;
 use crate::web::head::{Context, Visit};
 use crate::web::home::all;
 use crate::web::html::Html;
+use crate::web::page::Place;
 use crate::web::person::Person;
-use crate::web::relay_cells::cut;
 use crate::web::state;
 
 /// The values that have a line: as many as one drawing has room for (docs/spec/web.md#charts).
@@ -53,6 +55,8 @@ pub(super) struct Census {
 
 pub(super) struct Read {
     days: RelayCensusDoc,
+    /// The days that have no room on the page.
+    earlier: Option<Earlier>,
     last: Option<Last>,
 }
 
@@ -70,6 +74,11 @@ impl Asks for Census {
     const NAME: &'static str = "relay_census";
     const PATH: &'static str = "/stats/relay-census";
     const NUMBERS: &'static str = "The relays of each day";
+    const GO_ON: [Go; 3] = [
+        Go::Place(Place::Relays),
+        Go::Place(Place::Map),
+        Go::Question("relay_reach"),
+    ];
     const PART: Part = Part::Census;
     type Read = Read;
 
@@ -78,18 +87,31 @@ impl Asks for Census {
         Census { own, ask }
     }
 
-    fn own(&self) -> &Own {
-        &self.own
-    }
-
-    fn own_mut(&mut self) -> &mut Own {
-        &mut self.own
-    }
-
     async fn read(&self, visit: &Visit) -> Result<Read, ReadError> {
         let (q, budget) = (visit.query(), visit.budget());
         let paging = self.own.paging(all().limit);
-        let days = stats::relay_census(q, &self.ask, paging, budget).await?;
+        let read = |range| {
+            let ask = RelayCensusAsk {
+                range,
+                ..self.ask.clone()
+            };
+            async move { stats::relay_census(q, &ask, paging, budget).await }
+        };
+        // nobody knows how many values a day has; those of the last day are a read of their own
+        let Newest { doc: days, earlier } = match self.ask.by {
+            CensusFact::All => {
+                let room = Room {
+                    period: Period::Day,
+                    rows: 1,
+                    page: all().limit,
+                };
+                newest(&self.own, self.ask.range, room, read).await?
+            }
+            _ => Newest {
+                doc: read(self.ask.range).await?,
+                earlier: None,
+            },
+        };
         let last = if self.goes_on(&days) {
             self.last_counted(visit, &days).await?
         } else {
@@ -97,7 +119,11 @@ impl Asks for Census {
         };
         let last = last.or_else(|| of_one(&items(&days).last()?.day));
         let Some((day, range)) = last else {
-            return Ok(Read { days, last: None });
+            return Ok(Read {
+                days,
+                earlier,
+                last: None,
+            });
         };
         let ask = RelayCensusAsk {
             range,
@@ -120,6 +146,7 @@ impl Asks for Census {
         }
         Ok(Read {
             days,
+            earlier,
             last: Some(last),
         })
     }
@@ -184,6 +211,7 @@ impl Asks for Census {
             silent: state::word("items", &doc.missing),
             how: HOW.map(fmt::said).into(),
             sources: self.sources(context, read, counted.as_of_ms()),
+            earlier: read.earlier.clone(),
             ..self.question()
         };
         let next = doc.page.next.as_deref();
@@ -248,16 +276,13 @@ fn name(by: CensusFact) -> &'static str {
 /// The value of an item that has none: the operators whose key no other relay states.
 const NO_VALUE: &str = "keys that one relay each states";
 
-/// The characters of a value in a line of text or in the key of a chart; the table has it whole.
-const LONGEST: usize = 40;
-
 /// The value of an item of `by` in a line of text: a relay can state a long one, and an operator is a key.
 fn value(by: CensusFact, item: &RelayCensus) -> String {
     let value = item.value.as_deref().unwrap_or(NO_VALUE);
     let person = (by == CensusFact::Operator).then(|| Person::of(value, None));
     match person.flatten() {
         Some(person) => person.short(),
-        None => cut(&fmt::visible(value), LONGEST),
+        None => fmt::stated(value),
     }
 }
 
@@ -273,7 +298,8 @@ fn periods(doc: &RelayCensusDoc) -> Periods<'_> {
     Periods {
         period: Period::Day,
         as_of: &doc.citation.cut.as_of,
-        coverage: &[],
+        coverage: None,
+        failed: months_failed(&doc.complete),
         is_after_end: false,
         skipped: &[],
         left_out: &[],
@@ -489,7 +515,7 @@ impl Census {
             Head::Number("Relays"),
             Head::Number("Of"),
             Head::Number("Share"),
-            Head::Drawing,
+            Head::Bar,
             Head::Number("Addresses"),
             Head::Number("Behind a CDN"),
             Head::Number("Relays at the start"),
@@ -566,7 +592,9 @@ impl Census {
             ..Source::new(&["bb.relay_census_day"], as_of_ms).of_list(context.json(json))
         };
         let limit = self.own.limit(all().limit).to_string();
-        let document = self.own.document(&[], &[("limit", &*limit)]);
+        let document = self
+            .own
+            .document_after(read.earlier.as_ref(), &[], &[("limit", &*limit)]);
         let (from, to) = self.own.span(&read.days.range, Period::Day);
         let of_values = match self.ask.by {
             CensusFact::All => "",

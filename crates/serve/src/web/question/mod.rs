@@ -16,6 +16,7 @@ mod index;
 mod kind_list;
 mod kind_page;
 mod kinds;
+mod newest;
 mod no_holder_left;
 pub(super) mod of_relay;
 mod one_group;
@@ -42,7 +43,7 @@ use axum::response::{IntoResponse, Redirect, Response};
 use axum::routing::get;
 use bigbrotr_core::doc::{
     self, Citation, Complete, FailedTable, Instead, METHODS, MissingWord, ProblemField, QUESTIONS,
-    Rebuilding, Sought, StatsQuestion, Theme,
+    Rebuilding, StatsQuestion, Theme,
 };
 use bigbrotr_core::time::Date;
 use bigbrotr_core::unix_ms;
@@ -55,21 +56,23 @@ use super::address::Address;
 use super::blocks::{Choices, Field, Info, Notice, Source, Title, Tone, failed};
 use super::chart::{Chart, Tables};
 use super::fmt::{self, DAY_MS, To};
+use super::go_on::Go;
 use super::head::{Context, Share, Visit};
-use super::home::all;
+use super::home::{all, month_said};
 use super::html::Html;
 use super::page::{Cited, Page, Place};
 use super::state;
 use crate::http::params::{self, Params};
 use crate::http::{Pages, Problem};
 
-use over_time::{Before, Earlier, OverTime};
+use over_time::{Earlier, OverTime};
 pub(in crate::web) use over_time::{NEWEST, TWO_FORMS};
 use own::Own;
+pub(in crate::web) use periods::{is_low, is_low_number};
 pub(in crate::web) use replication::Bars;
 
 /// The page of the catalogue of the questions.
-const INDEX: &str = "/stats";
+const INDEX: &str = Place::Statistics.path();
 /// The statistics of a day have this time after it, a start value: a day that is not there before is not late.
 const LATE_MS: i64 = 6 * 60 * 60 * 1000;
 
@@ -112,11 +115,17 @@ trait Asks: Sized + Send + Sync + 'static {
     const PATH: &'static str;
     /// Its numbers, in the sentence that says why there are none: "The events by day and by month".
     const NUMBERS: &'static str;
+    /// What a reader of the page asks next.
+    const GO_ON: [Go; 3];
     /// What its numbers are of: with no number the reason is that of this part.
     const PART: Part = Part::Record;
     /// The items that its document has at most, where the reader asks for no other number.
     fn rows(&self) -> u16 {
         all().limit
+    }
+    /// The items of a page of its document at least: fewer leave out a part of a month.
+    fn least() -> u16 {
+        0
     }
     type Read: Send + Sync;
 
@@ -125,7 +134,7 @@ trait Asks: Sized + Send + Sync + 'static {
         let of = named(Self::NAME);
         Words {
             asks: of.map_or(Self::NAME, |of| of.asks),
-            theme: of.map_or(Theme::Size, |of| of.theme),
+            theme: of.map_or(Theme::Published, |of| of.theme),
             meaning: of.map_or("", |of| of.meaning),
             question: of.and_then(|of| Some(of.built.as_ref()?.question)),
         }
@@ -133,8 +142,6 @@ trait Asks: Sized + Send + Sync + 'static {
 
     /// The parameters that the question has beside `limit`, `cursor` and `tables`.
     fn of(own: Own, p: &mut Params) -> Self;
-    fn own(&self) -> &Own;
-    fn own_mut(&mut self) -> &mut Own;
     fn read(&self, visit: &Visit) -> impl Future<Output = Result<Self::Read, ReadError>> + Send;
     /// What can be asked, and no number.
     fn question(&self) -> Question;
@@ -177,8 +184,10 @@ struct Question {
     chart: Option<Chart>,
     /// The numbers of small lines, which stand in a table.
     numbers: Vec<Html>,
-    /// What is before the first period of the chart.
-    before: Option<Before>,
+    /// The periods before the first one of the chart, which have no room.
+    earlier: Option<Earlier>,
+    /// That there are none, though the request begins before it.
+    nothing_before: Option<String>,
     /// The page of the periods after those of the chart.
     next: Option<String>,
     /// What ends where that page begins, where it is not the chart.
@@ -196,13 +205,21 @@ struct Question {
 impl Question {
     /// `over_time` as the chart. `counted`: its numbers end there.
     fn draw(&mut self, over_time: OverTime<'_>, counted: &Counted<'_>, next: Option<String>) {
-        let (chart, before) = over_time.draw(
+        let (chart, earlier, nothing_before) = over_time.draw(
             counted.last_day(),
             next.is_some(),
             over_time::csv_of(&self.sources),
         );
         self.chart = Some(chart);
-        self.before = before;
+        // the document begins later than the request does, and the chart can begin later still
+        self.earlier = match (earlier, self.earlier.take()) {
+            (Some(of_chart), Some(of_page)) => Some(Earlier {
+                first: of_page.first,
+                ..of_chart
+            }),
+            (of_chart, of_page) => of_chart.or(of_page),
+        };
+        self.nothing_before = nothing_before.filter(|_| self.earlier.is_none());
         self.next = next;
     }
 }
@@ -279,13 +296,15 @@ async fn answer<Q: Asks>(
         return Ok(Redirect::to(&address.to(Q::PATH, &[], &[])).into_response());
     }
     p.one("tables", params::word::<String>);
-    let own = Own {
+    let mut rows = p.page();
+    rows.limit = rows.limit.max(Q::least());
+    let mut own = Own {
         path: Q::PATH,
         address,
         today: unix_ms(SystemTime::now()).div_euclid(DAY_MS),
-        page: p.page(),
+        page: rows,
     };
-    let mut asked = Q::of(own, &mut p);
+    let asked = Q::of(own.clone(), &mut p);
     let read = match p.read() {
         Ok(()) => asked.read(&visit).await,
         Err(e) => Err(e),
@@ -299,8 +318,8 @@ async fn answer<Q: Asks>(
             let (mut question, counted) = asked.shown(&base.context, &read);
             if let (Some(next), Some(chart)) = (&question.next, question.sources.first_mut()) {
                 // the link under the chart has it already
-                let is_long = over_time::is_long(&asked.own().address);
-                let rows = asked.own().limit(asked.rows());
+                let is_long = over_time::is_long(&own.address);
+                let rows = own.limit(asked.rows());
                 chart.rest = Some((rows, (!is_long).then(|| next.clone())));
             }
             let mut here = None;
@@ -337,37 +356,43 @@ async fn answer<Q: Asks>(
             }
             let as_of_ms = Some(counted.as_of_ms());
             let base = Page { as_of_ms, ..base };
-            let page = page::<Q>(&visit, base, asked.own(), question, Some(&counted), &[]);
+            let page = page::<Q>(&visit, base, &own, question, Some(&counted), &[]);
             return Ok(page.into_response());
         }
         Err(ReadError::InvalidFilter { errors }) => {
             // the form keeps what was written, and each link leads out of it
             let fields = asked.question().fields;
             let is_wrong = |name: &str| errors.iter().any(|error| error.field == name);
-            let own = asked.own_mut();
             own.address.0.retain(|(name, _)| !is_wrong(name));
+            let right = Q::of(own.clone(), &mut Params::given(own.address.0.clone()));
             let question = Question {
                 fields,
-                ..asked.question()
+                ..right.question()
             };
-            let page = page::<Q>(&visit, base, asked.own(), question, None, &errors);
+            let page = page::<Q>(&visit, base, &own, question, None, &errors);
             return Ok(super::answer(StatusCode::BAD_REQUEST, page));
         }
-        Err(ReadError::NotFound {
-            what: Sought::Relay,
-        }) => {
-            let notice = Notice {
-                lead: "This installation knows no relay with this URL".to_owned(),
-                lines: vec![Html::text(
+        Err(ref e @ (ReadError::NoRelay { .. } | ReadError::RelayWaits { .. })) => {
+            let (lead, line) = match e {
+                ReadError::RelayWaits { .. } => (
+                    "The census has not checked this relay yet",
+                    "It waits for its first check, and it is read after it.",
+                ),
+                _ => (
+                    "This installation knows no relay with this URL",
                     "The form has it. Each relay that the census found is on the page of the relays.",
-                )],
+                ),
+            };
+            let notice = Notice {
+                lead: lead.to_owned(),
+                lines: vec![Html::text(line)],
                 ..Notice::default()
             };
             let question = Question {
                 notices: vec![notice.into()],
                 ..asked.question()
             };
-            let page = page::<Q>(&visit, base, asked.own(), question, None, &[]);
+            let page = page::<Q>(&visit, base, &own, question, None, &[]);
             return Ok(super::answer(StatusCode::NOT_FOUND, page));
         }
         Err(ReadError::NoStatistics(first)) => not_yet(Q::NUMBERS, &first),
@@ -377,7 +402,7 @@ async fn answer<Q: Asks>(
         notices: vec![notice],
         ..asked.question()
     };
-    Ok(page::<Q>(&visit, base, asked.own(), question, None, &[]).into_response())
+    Ok(page::<Q>(&visit, base, &own, question, None, &[]).into_response())
 }
 
 /// One thing under the other.
@@ -406,12 +431,6 @@ pub(super) struct Recipe {
 )]
 struct Method {
     href: String,
-}
-
-/// A page to go on to.
-struct Next {
-    href: String,
-    words: &'static str,
 }
 
 /// A block as the template places it.
@@ -451,7 +470,6 @@ struct QuestionPage<'a> {
     /// The blocks under the chart: those over the whole width, and those beside the pages to go on to.
     wide: Vec<Shown>,
     parts: Vec<Shown>,
-    related: Vec<Next>,
 }
 
 /// The page of a question. `counted`: none while there is no number of it at all; `errors`: the values of the request that
@@ -493,7 +511,7 @@ fn page<Q: Asks>(
                 }
             )));
         }
-        notices.extend(unfinished(counted.complete));
+        notices.extend(unfinished(context, counted.complete));
         notices.extend(behind(day, now_ms));
         let line = format!(
             "The numbers are counted once a day, and complete to {}.",
@@ -559,22 +577,20 @@ fn page<Q: Asks>(
             description: meaning.to_owned(),
         }),
         sources: question.sources,
-        ..base
+        ..base.going_on(&Q::GO_ON)
     };
     let groups = &question.choices.groups;
     let is_chosen = groups
         .iter()
         .all(|(_, values)| values.iter().any(|choice| choice.is_here));
     let is_field = |name: &str| question.fields.iter().any(|field| field.name == name);
-    let (earlier, nothing_before) = match question.before {
-        Some(Before::Earlier(earlier)) => {
-            let href = earlier.to(own);
-            (Some((earlier, href)), None)
-        }
-        // a later page of a document begins inside of the request
-        Some(Before::Nothing(words)) if !own.address.has("cursor") => (None, Some(words)),
-        _ => (None, None),
-    };
+    let earlier = question.earlier.map(|earlier| {
+        let href = earlier.to(own);
+        (earlier, href)
+    });
+    // a later page of a document begins inside of the request
+    let is_first = !own.address.has("cursor");
+    let nothing_before = question.nothing_before.filter(|_| is_first);
     Html::of(&QuestionPage {
         index: context.to(INDEX, ""),
         theme,
@@ -614,12 +630,18 @@ fn page<Q: Asks>(
         under: question.under,
         wide,
         parts,
-        related: related(Q::NAME)
-            .iter()
-            .filter_map(|next| next.of(context))
-            .collect(),
         page,
     })
+}
+
+/// The page of the question `name`.
+pub(super) fn path(name: &str) -> String {
+    format!("{INDEX}/{}", name.replace('_', "-"))
+}
+
+/// The question `name` in words, as each link to it has them.
+pub(super) fn asks(name: &str) -> Option<&'static str> {
+    Some(named(name)?.asks)
 }
 
 fn named(name: &str) -> Option<&'static StatsQuestion> {
@@ -629,140 +651,16 @@ fn named(name: &str) -> Option<&'static StatsQuestion> {
 /// The token of a theme and its name (docs/spec/web.md#stats-index).
 fn words(theme: Theme) -> (&'static str, &'static str) {
     match theme {
-        Theme::Size => ("size", "Size and growth"),
-        Theme::Keys => ("keys", "Keys and authors"),
-        Theme::Relays => ("relays", "Relays"),
-        Theme::Spread => ("spread", "Spread and dependence"),
-        Theme::Speed => ("speed", "Speed"),
-        Theme::Removal => ("removal", "Removal and deletion"),
-        Theme::Outbox => ("outbox", "The outbox model"),
-        Theme::Protocol => ("protocol", "Protocol"),
-        Theme::Money => ("money", "Money and graph"),
-    }
-}
-
-/// A place that a question leads to.
-enum Go {
-    /// Another question, by its name.
-    Question(&'static str),
-    /// Another page, with the question that it answers.
-    Page(&'static str, &'static str),
-}
-
-impl Go {
-    /// The link, where this serve has the page.
-    fn of(&self, context: &Context) -> Option<Next> {
-        let (path, words) = match *self {
-            Go::Question(name) => (
-                format!("{INDEX}/{}", name.replace('_', "-")),
-                named(name)?.asks,
-            ),
-            Go::Page(path, words) => (path.to_owned(), words),
-        };
-        let href = context.to(&path, "")?;
-        Some(Next { href, words })
-    }
-}
-
-/// Three pages that a reader of the question `name` goes on to.
-fn related(name: &str) -> &'static [Go] {
-    match name {
-        "summary" => &[
-            Go::Question("events"),
-            Go::Question("authors"),
-            Go::Question("replication"),
-        ],
-        "events" => &[
-            Go::Question("authors"),
-            Go::Page("/kinds", "Which kinds are in use?"),
-            Go::Page("/coverage", "How much of the past was read?"),
-        ],
-        "authors" => &[
-            Go::Question("author_volume"),
-            Go::Question("events"),
-            Go::Question("cited"),
-        ],
-        "author_volume" => &[
-            Go::Question("authors"),
-            Go::Question("events"),
-            Go::Question("replication"),
-        ],
-        "replication" => &[
-            Go::Question("overlap"),
-            Go::Question("delay"),
-            Go::Page("/coverage", "How much of the past was read?"),
-        ],
-        "delay" => &[
-            Go::Question("arrival_spread"),
-            Go::Question("replication"),
-            Go::Question("events"),
-        ],
-        "overlap" => &[
-            Go::Question("replication"),
-            Go::Question("relay_reach"),
-            Go::Page("/relays", "Which relays are there?"),
-        ],
-        "arrival_spread" => &[
-            Go::Question("delay"),
-            Go::Question("replication"),
-            Go::Question("events"),
-        ],
-        "spot_checks" => &[
-            Go::Question("deletion_compliance"),
-            Go::Question("selective_absence"),
-            Go::Page("/coverage", "How much of the past was read?"),
-        ],
-        "deletion_compliance" => &[
-            Go::Question("deletions"),
-            Go::Question("spot_checks"),
-            Go::Question("no_holder_left"),
-        ],
-        "no_holder_left" => &[
-            Go::Question("replication"),
-            Go::Question("deletion_compliance"),
-            Go::Question("selective_absence"),
-        ],
-        "selective_absence" => &[
-            Go::Question("spot_checks"),
-            Go::Question("no_holder_left"),
-            Go::Page("/coverage", "How much of the past was read?"),
-        ],
-        "relay_reach" => &[
-            Go::Page("/relays", "Which relays are there?"),
-            Go::Page("/map", "Where do the relays answer from?"),
-            Go::Question("relay_census"),
-        ],
-        "relay_census" => &[
-            Go::Page("/relays", "Which relays are there?"),
-            Go::Page("/map", "Where do the relays answer from?"),
-            Go::Question("relay_reach"),
-        ],
-        "one_group" => &[
-            Go::Question("replication"),
-            Go::Question("overlap"),
-            Go::Question("relay_census"),
-        ],
-        "deletions" => &[
-            Go::Question("deletion_compliance"),
-            Go::Question("no_holder_left"),
-            Go::Question("events"),
-        ],
-        "zaps" => &[
-            Go::Question("cited"),
-            Go::Question("authors"),
-            Go::Question("events"),
-        ],
-        "cited" => &[
-            Go::Question("zaps"),
-            Go::Question("events"),
-            Go::Page("/rank", "Which keys do the seeds trust?"),
-        ],
-        _ => &[],
+        Theme::Published => ("published", "What is published"),
+        Theme::Keys => ("keys", "Who publishes"),
+        Theme::Relays => ("relays", "The relays"),
+        Theme::Spread => ("spread", "Where the events are"),
+        Theme::Removal => ("removal", "What is deleted or missing"),
     }
 }
 
 /// `8 December 2026`, from `2026-12-08`.
-pub(super) fn said(day: &str) -> String {
+pub(in crate::web) fn said(day: &str) -> String {
     Date::parse_day(day).map_or_else(|| day.to_owned(), |day| fmt::day_said(day.days()))
 }
 
@@ -782,32 +680,49 @@ fn wrong(errors: &[ProblemField]) -> Html {
 }
 
 /// What a table of the answer does not have yet: it is built again, or its last run failed.
-fn unfinished(complete: &Complete) -> impl Iterator<Item = Html> {
+fn unfinished(context: &Context, complete: &Complete) -> impl Iterator<Item = Html> {
     let rebuilt = complete.rebuilding.as_ref().map(rebuilt);
     // the rebuild that failed is the one that the first notice tells of
     let failed = complete
         .failed
         .as_ref()
-        .map(|of| failure(of, &complete.complete_to));
+        .map(|of| failure(context, of, &complete.complete_to));
     failed.or(rebuilt).into_iter()
 }
 
-/// The last run of a table failed: the numbers are those of the runs before it.
-pub(in crate::web) fn failure(of: &FailedTable, complete_to: &str) -> Html {
-    let numbers = match of.months.is_empty() {
-        true => format!("The numbers here are complete to {}.", said(complete_to)),
-        false => "The numbers of the other months are right.".to_owned(),
+/// The last run of a table failed: the numbers are those of the runs before it. The name of the table is for the one who
+/// runs this installation.
+pub(in crate::web) fn failure(context: &Context, of: &FailedTable, complete_to: &str) -> Html {
+    let (lead, numbers) = match of.months.as_slice() {
+        [] => (
+            "The last count of these numbers failed".to_owned(),
+            format!("The numbers here are complete to {}.", said(complete_to)),
+        ),
+        months => {
+            let of = match months {
+                [month] => month_said(month),
+                months => fmt::counted(months.len(), "month"),
+            };
+            let lack = "lacks what this count was to add; those of the other months are right.";
+            let numbers = match months {
+                [_] => format!("The number of that month {lack}"),
+                _ => format!("The number of each of these months {lack}"),
+            };
+            (format!("The last count of {of} failed"), numbers)
+        }
     };
+    let mut lines = vec![fmt::said(&format!(
+        "The cause: {}. {}; {}.",
+        of.reason,
+        of.tried(),
+        of.next_try(unix_ms(SystemTime::now()))
+    ))];
+    lines.push(fmt::said(&numbers));
+    lines.extend((context.reader.is_ops()).then(|| fmt::said(&format!("{}.", of.says()))));
     Notice {
-        lead: "The last count of these numbers failed".to_owned(),
-        lines: vec![
-            fmt::said(&format!("{}.", of.says())),
-            fmt::said(&format!(
-                "{}; {}. {numbers}",
-                of.tried(),
-                of.next_try(unix_ms(SystemTime::now()))
-            )),
-        ],
+        tone: Tone::Warning,
+        lead,
+        lines,
         ..Notice::default()
     }
     .into()

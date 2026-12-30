@@ -12,7 +12,7 @@ use bigbrotr_query::stats::{self, OverlapAsk, Sort};
 use super::one_month::{Found, found, months_of, of_list};
 use super::over_time::{Line, MOST_DAYS, OverTime};
 use super::own::Own;
-use super::periods::Periods;
+use super::periods::{Periods, months_failed};
 use super::table::{Cell, Head, Table};
 use super::{Asks, Block, Body, Counted, Question, Recipe};
 use crate::http::api::stats::overlap_of;
@@ -20,9 +20,11 @@ use crate::http::params::Params;
 use crate::web::blocks::{Answer, Choice, Choices, Source, failed};
 use crate::web::chart::{self, Compared, Frame, Rank, Ranking, Value, Whole};
 use crate::web::fmt;
+use crate::web::go_on::Go;
 use crate::web::head::{Context, Visit};
 use crate::web::home::{all, month_said};
 use crate::web::html::Html;
+use crate::web::page::Place;
 use crate::web::{relay, state};
 
 /// The relays of the matrix, and those that a list has for one relay (docs/spec/web.md#stats, "The pages").
@@ -65,6 +67,11 @@ impl Asks for Pairs {
     const NAME: &'static str = "overlap";
     const PATH: &'static str = "/stats/overlap";
     const NUMBERS: &'static str = "The events that two relays share";
+    const GO_ON: [Go; 3] = [
+        Go::Question("replication"),
+        Go::Question("relay_reach"),
+        Go::Place(Place::Relays),
+    ];
     type Read = Read;
 
     fn rows(&self) -> u16 {
@@ -77,14 +84,6 @@ impl Asks for Pairs {
     fn of(own: Own, p: &mut Params) -> Pairs {
         let ask = overlap_of(p);
         Pairs { own, ask }
-    }
-
-    fn own(&self) -> &Own {
-        &self.own
-    }
-
-    fn own_mut(&mut self) -> &mut Own {
-        &mut self.own
     }
 
     async fn read(&self, visit: &Visit) -> Result<Read, ReadError> {
@@ -102,7 +101,7 @@ impl Asks for Pairs {
                 async move { stats::overlap(q, &ask, paging, budget).await }
             };
             return Ok(Read {
-                pairs: months_of(&self.own, self.ask.range, read).await?,
+                pairs: months_of(&self.own, self.ask.range, 1, read).await?,
                 largest: None,
                 of_one: None,
                 scope,
@@ -189,6 +188,7 @@ impl Asks for Pairs {
             silent: state::word("items", &doc.missing),
             how: HOW.map(fmt::said).into(),
             sources: self.sources(context, read, counted.as_of_ms()),
+            earlier: read.pairs.earlier.clone(),
             ..self.question_of(month)
         };
         question.under.extend(of_list(&read.scope));
@@ -218,7 +218,8 @@ fn periods(doc: &OverlapDoc) -> Periods<'_> {
     Periods {
         period: Period::Month,
         as_of: &doc.citation.cut.as_of,
-        coverage: &[],
+        coverage: None,
+        failed: months_failed(&doc.complete),
         is_after_end: true,
         skipped: &[],
         left_out: &[],
@@ -614,7 +615,9 @@ impl Pairs {
             .as_deref()
             .filter(|_| self.ask.pair.is_none())
         else {
-            return vec![source(self.own.document(&[], &[("limit", &*limit)]), None)];
+            let earlier = read.pairs.earlier.as_ref();
+            let document = self.own.document_after(earlier, &[], &[("limit", &*limit)]);
+            return vec![source(document, None)];
         };
         let of_month = |with: &[(&str, &str)]| {
             let with: Vec<(&str, &str)> = [("month", month)]

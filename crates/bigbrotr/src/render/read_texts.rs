@@ -482,7 +482,7 @@ pub(crate) fn references() -> Vec<Reference> {
         let mut spread = items[0].clone();
         (spread["question"], spread["asks"]) = (
             "arrival-spread".into(),
-            "How long until an event is on more relays?".into(),
+            "How fast does an event spread to other relays?".into(),
         );
         (spread["available"], spread["first_day"]) = (false.into(), "2026-11-22".into());
         items.push(spread);
@@ -1709,7 +1709,7 @@ fn headlines_in_words() {
     );
     assert_eq!(
         of("replication "),
-        "replication How many notes are on one relay? 46.6 % -3.0 %"
+        "replication How many notes are on one relay only? 46.6 % -3.0 %"
     );
     assert_eq!(of("authors "), "authors How many keys published?");
     assert!(text.starts_with("                "), "{text}");

@@ -312,3 +312,37 @@ async fn author_rank_blocks_equal_document() {
         assert!(rank.contains(&tight(part)), "{part}: {rank}");
     }
 }
+
+// Property: the latest events are a block of the page of a key: where their read fails, the notice stands in their place, the
+// rest of the page is there, and nobody keeps it, as they do one that is whole. Source of truth: docs/spec/web.md#speed, "A
+// block whose read fails"; a table of this test's own database that only this read needs, and that is not there.
+#[tokio::test]
+async fn the_latest_events_fail_alone() {
+    let db = story("mara", "a text").await;
+    listed(&db).await;
+    let addr = start(app(&db).await, http::api(), web::pages()).await;
+    let path = get(addr, &format!("/authors/{AUTHOR}")).await;
+    let path = path.header("location").unwrap().to_owned();
+    let page = async || {
+        let page = get(addr, &path).await;
+        assert_eq!(page.status, 200, "{}", page.text());
+        let kept = page.header("cache-control").unwrap().to_owned();
+        (
+            words(within(&tags(page.text()), "latest")),
+            words(&tags(page.text())),
+            kept,
+        )
+    };
+    let notice = "Latest events: not read this time";
+    let (latest, _, kept) = page().await;
+    assert!(latest.contains("Ran the numbers again."), "{latest}");
+    assert_eq!(kept, "public, max-age=60");
+    ch(&db, "DROP TABLE current SYNC").await;
+    let (latest, whole, kept) = page().await;
+    assert!(latest.contains(notice), "{latest}");
+    assert!(!latest.contains("No event of this key"), "{latest}");
+    for says in ["mara@example.org", "wss://r1.example", "Events by kind"] {
+        assert!(whole.contains(says), "{says}: {whole}");
+    }
+    assert_eq!(kept, "no-store");
+}

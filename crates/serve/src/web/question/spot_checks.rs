@@ -8,16 +8,18 @@ use bigbrotr_query::stats::{self, SpotCheckSort, SpotChecksAsk};
 use super::one_month::{Found, RELAYS, found, months_of};
 use super::over_time::csv_of;
 use super::own::Own;
-use super::periods::Periods;
+use super::periods::{Periods, months_failed};
 use super::table::{Cell, Head, Table, by_month};
 use super::{Asks, Block, Body, Counted, Question};
 use crate::http::api::stats::spot_checks_of;
 use crate::http::params::Params;
 use crate::web::blocks::{Answer, Choice, Choices, Source};
 use crate::web::fmt;
+use crate::web::go_on::Go;
 use crate::web::head::{Context, Visit};
 use crate::web::home::{all, month_said};
 use crate::web::html::Html;
+use crate::web::page::Place;
 use crate::web::{relay_cells as cells, state};
 
 const HOW: [&str; 4] = [
@@ -47,6 +49,11 @@ impl Asks for Answers {
     const NAME: &'static str = "spot_checks";
     const PATH: &'static str = "/stats/spot-checks";
     const NUMBERS: &'static str = "The answers to the spot checks";
+    const GO_ON: [Go; 3] = [
+        Go::Question("deletion_compliance"),
+        Go::Question("selective_absence"),
+        Go::Place(Place::Coverage),
+    ];
     type Read = Found<SpotChecksDoc>;
 
     fn rows(&self) -> u16 {
@@ -59,14 +66,6 @@ impl Asks for Answers {
     fn of(own: Own, p: &mut Params) -> Answers {
         let ask = spot_checks_of(p);
         Answers { own, ask }
-    }
-
-    fn own(&self) -> &Own {
-        &self.own
-    }
-
-    fn own_mut(&mut self) -> &mut Own {
-        &mut self.own
     }
 
     async fn read(&self, visit: &Visit) -> Result<Self::Read, ReadError> {
@@ -90,7 +89,7 @@ impl Asks for Answers {
             async move { stats::spot_checks(q, &ask, paging, budget).await }
         };
         match one {
-            true => months_of(&self.own, self.ask.range, read).await,
+            true => months_of(&self.own, self.ask.range, 1, read).await,
             false => found(visit, &self.own, self.ask.range, read).await,
         }
     }
@@ -118,6 +117,7 @@ impl Asks for Answers {
             silent: state::word("items", &doc.missing),
             how: HOW.map(fmt::said).into(),
             sources: self.sources(context, read, counted.as_of_ms()),
+            earlier: read.earlier.clone(),
             ..self.question_of(month)
         };
         let least = doc.params.min_answers;
@@ -173,7 +173,8 @@ fn periods(doc: &SpotChecksDoc) -> Periods<'_> {
     Periods {
         period: Period::Month,
         as_of: &doc.citation.cut.as_of,
-        coverage: &[],
+        coverage: None,
+        failed: months_failed(&doc.complete),
         is_after_end: false,
         skipped: &[],
         left_out: &[],
@@ -291,9 +292,10 @@ impl Answers {
             Some(month) => self
                 .own
                 .document(&["since", "until"], &[("month", month), ("limit", &*limit)]),
-            None if self.ask.relay.is_some() => self
-                .own
-                .document(&[], &[("sort", "relay"), ("limit", &*limit)]),
+            None if self.ask.relay.is_some() => {
+                let with = [("sort", "relay"), ("limit", &*limit)];
+                self.own.document_after(read.earlier.as_ref(), &[], &with)
+            }
             None => self.own.document(&[], &[("limit", &*limit)]),
         };
         let (from, to) = self.own.span(&read.doc.range, Period::Month);

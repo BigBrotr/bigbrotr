@@ -16,24 +16,31 @@
 {%- if let Some(words) = nothing_before %}
 <p class="denom">{{ words }}</p>
 {%- endif %}
-{%- if let Some(next) = next %}
+{#- the way to the rest stands after what it goes on from: the chart here, a list at the end of its block -#}
+{%- let is_of_chart = what == "chart" || wide.is_empty() %}
+{%- if let Some(next) = next && is_of_chart %}
 <p class="more">The {{ what }} ends where its page does. <a href="{{ next }}">{% if what == "chart" %}The periods after it{% else %}The rest of it{% endif %}</a></p>
 {%- endif %}
 {%- for line in under %}
 <p class="denom">{{ line }}</p>
 {%- endfor %}
 </section>
-{%- if !wide.is_empty() || !parts.is_empty() || !related.is_empty() %}
+{%- if !wide.is_empty() || !parts.is_empty() || !page.go_on.is_empty() %}
 <div class="grid">
 {%- for block in wide %}
-<section class="block" id="{{ block.id }}" aria-labelledby="h-{{ block.id }}"><div class="head"><h2 id="h-{{ block.id }}">{{ block.head }}</h2></div>{{ block.body }}</section>
+<section class="block" id="{{ block.id }}" aria-labelledby="h-{{ block.id }}"><div class="head"><h2 id="h-{{ block.id }}">{{ block.head }}</h2></div>{{ block.body }}
+{%- if let Some(next) = next && loop.first && !is_of_chart %}
+<p class="more">The {{ what }} ends where its page does. <a href="{{ next }}">The rest of it</a></p>
+{%- endif %}</section>
 {%- endfor %}
 {%- if !parts.is_empty() %}
 <div class="c-7 stack">{% for block in parts %}<section class="block" id="{{ block.id }}" aria-labelledby="h-{{ block.id }}"><div class="head"><h2 id="h-{{ block.id }}">{{ block.head }}</h2></div>{{ block.body }}</section>{% endfor %}</div>
 {%- endif %}
-{%- if !related.is_empty() %}
-<section class="block c-5" id="related" aria-labelledby="h-related"><div class="head"><h2 id="h-related">Go on</h2></div><nav class="related" aria-label="Related questions">{% for next in related %}<a href="{{ next.href }}">{{ next.words }} <svg class="sign" viewBox="0 0 12 12" width="12" height="12" aria-hidden="true" focusable="false"><use href="#s-arrow-right"/></svg></a>{% endfor %}</nav></section>
+{%- if !page.go_on.is_empty() %}
+<section class="block c-5" id="related" aria-labelledby="h-related">{% include "go-on.html" %}</section>
 {%- endif %}
 </div>
 {%- endif %}
 {% endblock %}
+{#- they stand beside the parts of the answer -#}
+{% block go_on %}{% endblock %}

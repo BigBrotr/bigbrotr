@@ -40,7 +40,8 @@
 /* The cells are numbers but for the first one, the words and a gap: a cell without a class is a number, and a page with
    some thousand of them keeps its bytes. */
 .chart-nums td { text-align: right; }
-.chart-nums td:first-child, .chart-nums td:is(.t, .w, .wrap, .hatch) { text-align: left; }
+.chart-nums td:first-child, .chart-nums td:is(.t, .muted, .wrap, .hatch) { text-align: left; }
+@media (min-width: 561px) { .chart-nums .tbl td.unk { white-space: nowrap; min-width: 0; } }   /* a state is one line, as a number is */
 
 /* ---------- the SVG: the plot is the content box; labels live in its padding ---------- */
 .ch { display: block; max-width: 100%; overflow: visible; font-family: var(--font-mono); font-size: var(--text-xs);

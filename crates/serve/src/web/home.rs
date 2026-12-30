@@ -7,7 +7,7 @@ use std::sync::Arc;
 use askama::Template;
 use axum::extract::State;
 use bigbrotr_core::doc::{
-    By, Change, CollectionRole, FirstCount, Headline, Health, Last, MissingWord, Moved, Period,
+    By, Change, CollectionRole, FirstCount, Headline, Last, MissingWord, Moved, Period,
     RelayCountsDoc, RelayScope, RelaysBy, RoleState, Seen, Sightings, StatsEventsDoc,
     StatsSummaryDoc, StatusDoc, StatusHour, StatusHoursDoc, SummaryItem,
 };
@@ -25,13 +25,25 @@ use super::go;
 use super::head::{Context, Share, Visit};
 use super::html::Html;
 use super::movement;
-use super::page::Page;
-use super::question;
+use super::page::{Page, Place};
+use super::question::{self, is_low_number};
+use super::relay_cells as cells;
 use crate::http::params::{self, Params};
 use crate::http::{App, Problem};
 
 pub(super) const PATH: &str = "/";
 const TITLE: &str = "The Nostr network as this installation sees it";
+
+/// The pages that the home leads to at its end.
+const WAYS: [Place; 7] = [
+    Place::Relays,
+    Place::Kinds,
+    Place::Statistics,
+    Place::Coverage,
+    Place::Map,
+    Place::Ranking,
+    Place::About,
+];
 /// The largest kinds that the page names.
 const KINDS: usize = 5;
 /// The months of a small chart at most, and the days of the charts of days, the last closed one with them.
@@ -268,6 +280,13 @@ impl Known {
         Some(&doc.complete.complete_to)
     }
 
+    /// `9 December 2026`: the last day of the numbers, where the events by day end before it.
+    fn ended(&self) -> Option<String> {
+        let to = self.day()?;
+        let last = self.of(Headline::EventsDay).pop()?.start.as_deref()?;
+        (last < to).then(|| question::said(to))
+    }
+
     /// What the page shows as it was a day before, because the job of the last day has not counted it yet.
     fn to_come(&self) -> Vec<&'static str> {
         let docs = self.months.iter().chain(&self.days);
@@ -480,7 +499,12 @@ impl HomePage {
             }),
             so_far,
             hours: by_hour.map(|(head, chart)| (head, chart.figure)),
-            days: by_day.map(|chart| chart.figure),
+            days: by_day.map(|chart| {
+                Html::of(&Days {
+                    figure: chart.figure,
+                    ended: known.ended(),
+                })
+            }),
             families,
             changes: sentences(context, changes),
             notices: notice(known, now_ms)
@@ -522,12 +546,12 @@ fn does(known: &Known) -> String {
     let said = |n: u64| fmt::counted(n, "relay");
     let here = match relays {
         _ if known.only_imports() => "asks no relay: it shows what was imported.".to_owned(),
-        Some(0) => "has found no relay yet.".to_owned(),
+        Some(0) if known.collects => "has found no relay yet.".to_owned(),
         Some(relays) if known.collects => format!("collects from {}.", said(relays)),
-        Some(relays) => format!("checks {} and collects no events.", said(relays)),
         // the count could not be read
         None if known.collects => "collects from the relays that it finds.".to_owned(),
-        None => "checks relays and collects no events.".to_owned(),
+        None | Some(0) => "checks relays and collects no events.".to_owned(),
+        Some(relays) => format!("checks {} and collects no events.", said(relays)),
     };
     format!(
         "BigBrotr reads public Nostr relays, keeps their events and counts them. This installation {here}"
@@ -600,20 +624,19 @@ fn value(item: Option<&&SummaryItem>) -> Value {
     let Some(item) = item else {
         return Value::None(MissingWord::NotRecorded.label());
     };
-    match item.coverage {
-        Some(coverage) if coverage.low_coverage => Value::Low(item.last.value.0),
-        _ => Value::Whole(item.last.value.0),
+    if is_low_number(item) {
+        Value::Low(item.last.value.0)
+    } else {
+        Value::Whole(item.last.value.0)
     }
-}
-
-/// The tile of a number of a month with its months, and their table; none before the first complete month.
-fn is_low(item: &SummaryItem) -> bool {
-    item.coverage.is_some_and(|of| of.low_coverage)
 }
 
 fn is_low_at(items: &[&SummaryItem], start: &str) -> bool {
     let of = |item: &&&SummaryItem| item.start.as_deref() == Some(start);
-    items.iter().find(of).is_some_and(|item| is_low(item))
+    items
+        .iter()
+        .find(of)
+        .is_some_and(|item| is_low_number(item))
 }
 
 /// The number of the last period, or the one that it is read against, says "low coverage".
@@ -622,9 +645,10 @@ fn has_low_mark(items: &[&SummaryItem]) -> bool {
         return false;
     };
     let before = last.compared.as_ref();
-    is_low(last) || before.is_some_and(|before| is_low_at(items, &before.start))
+    is_low_number(last) || before.is_some_and(|before| is_low_at(items, &before.start))
 }
 
+/// The tile of a number of a month with its months, and their table; none before the first complete month.
 fn headline(
     context: &Context,
     items: &[&SummaryItem],
@@ -656,14 +680,18 @@ fn headline(
         is_narrow: false,
     };
     let chart = chart::small(&frame, &plot, &values.collect::<Vec<_>>());
-    let low = if is_low(last) { " (low coverage)" } else { "" };
+    let low = if is_low_number(last) {
+        " (low coverage)"
+    } else {
+        ""
+    };
     let count = fmt::whole(last.last.value.0);
     let change = last.compared.as_ref().map(|before| {
         let day = Date::parse_day(&before.start).map(|day| fmt::civil(day.days()));
         let month = day.map_or("", |(_, month, _)| fmt::month_name(month));
         let low_before = is_low_at(items, &before.start);
         let has_changed = last.coverage_changed == Some(true);
-        let reading = Reading::of((low_before, is_low(last)), has_changed);
+        let reading = Reading::of((low_before, is_low_number(last)), has_changed);
         fmt::against(count, fmt::whole(before.value.0), month, reading)
     });
     let tile = Tile {
@@ -694,6 +722,17 @@ fn days(items: &[&SummaryItem]) -> Option<(Plot<'static>, Vec<Value>)> {
     Some((plot, values.collect()))
 }
 
+/// The chart of the days, and why it ends before the day that the page names as its last one.
+#[derive(Template)]
+#[template(
+    source = r#"{{ figure }}{% if let Some(day) = ended %}<p class="cap">The events of {{ day }} are not counted here yet.</p>{% endif %}"#,
+    ext = "html"
+)]
+struct Days {
+    figure: Html,
+    ended: Option<String>,
+}
+
 /// The families of the month with their part of its events.
 fn ranked(context: &Context, doc: &StatsEventsDoc, month: &str) -> Option<Html> {
     let items = doc.items.as_ref().filter(|items| !items.is_empty())?;
@@ -704,8 +743,8 @@ fn ranked(context: &Context, doc: &StatsEventsDoc, month: &str) -> Option<Html> 
     let named: Vec<(&str, Option<String>, u64)> = items
         .iter()
         .filter_map(|item| {
-            let family = item.group.family?.as_str();
-            Some((family, link(family), item.numbers.events))
+            let family = item.group.family?;
+            Some((family.name(), link(family.as_str()), item.numbers.events))
         })
         .collect();
     let rows: Vec<Rank<'_>> = named
@@ -912,15 +951,7 @@ fn so_far(context: &Context, known: &Known) -> Option<SoFar> {
 
 /// `None` while the census judges no relay, which is no zero: it is off or gone, or its first round has not ended.
 fn up_tile(context: &Context, doc: &RelayCountsDoc) -> Option<Tile> {
-    let of = |health: Health| {
-        let word = health.as_str();
-        let item = doc
-            .items
-            .iter()
-            .find(|item| item.value.as_deref() == Some(word));
-        item.map_or(0, |item| item.relays)
-    };
-    let (up, down, unknown) = (of(Health::Up), of(Health::Down), of(Health::Unknown));
+    let [up, down, unknown] = cells::by_health(doc);
     if up + down == 0 {
         return None;
     }
@@ -938,10 +969,7 @@ fn up_tile(context: &Context, doc: &RelayCountsDoc) -> Option<Tile> {
         "of {}{of_these}, {} down{}",
         fmt::count(doc.total),
         fmt::count(down),
-        match unknown {
-            0 => String::new(),
-            n => format!(", {} not checked yet or not sure", fmt::count(n)),
-        }
+        cells::and_not_judged(unknown)
     );
     Some(Tile {
         href: context.to("/relays", &format!("?health=up{rest}")),

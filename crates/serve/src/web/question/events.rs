@@ -11,18 +11,21 @@ use super::count::{
     AnswerMonth, Denominator, Said, Then, against, heads, kind_said, of_which, reading, then_drawn,
     then_name, then_said,
 };
-use super::over_time::{Line, MOST_DAYS, OverTime, is_long, most_days};
-use super::own::{Own, word};
-use super::periods::{Periods, Point, State};
+use super::newest::{Newest, Room, newest};
+use super::over_time::{Earlier, Line, MOST_DAYS, OverTime, is_long, most_days};
+use super::own::{Own, whole_of, word};
+use super::periods::{Periods, Point, State, months_failed};
 use super::{Asks, Block, Body, Counted, Question};
 use crate::http::api::stats::range;
 use crate::http::params::{self, Params};
 use crate::web::blocks::{Choice, Choices, Source, failed};
 use crate::web::chart::{self, Compared, Frame, Rank, Ranking, Whole};
 use crate::web::fmt;
+use crate::web::go_on::Go;
 use crate::web::head::{Context, Visit};
 use crate::web::home::{all, month_said};
 use crate::web::html::Html;
+use crate::web::page::Place;
 use crate::web::state;
 
 /// The rows of the list of what the answer is made of; the document has them all.
@@ -53,6 +56,8 @@ pub(super) struct Events {
 /// The documents of the page.
 pub(super) struct Read {
     over_time: StatsEventsDoc,
+    /// The days or months that have no room on the page.
+    earlier: Option<Earlier>,
     month: Option<OfMonth>,
 }
 
@@ -66,10 +71,22 @@ struct OfMonth {
     parts: Result<StatsEventsDoc, ReadError>,
 }
 
+/// The months of the periods that have an event.
+pub(super) fn months_with_events(doc: &StatsEventsDoc) -> Vec<String> {
+    let items = doc.items.iter().flatten();
+    let month = |start: &str| start.get(..7).unwrap_or(start).to_owned();
+    items.map(|item| month(&item.start)).collect()
+}
+
 impl Asks for Events {
     const NAME: &'static str = "events";
     const PATH: &'static str = "/stats/events";
     const NUMBERS: &'static str = "The events by day and by month";
+    const GO_ON: [Go; 3] = [
+        Go::Question("authors"),
+        Go::Place(Place::Kinds),
+        Go::Place(Place::Coverage),
+    ];
     type Read = Read;
 
     fn of(own: Own, p: &mut Params) -> Events {
@@ -115,37 +132,40 @@ impl Asks for Events {
         }
     }
 
-    fn own(&self) -> &Own {
-        &self.own
-    }
-
-    fn own_mut(&mut self) -> &mut Own {
-        &mut self.own
-    }
-
     async fn read(&self, visit: &Visit) -> Result<Read, ReadError> {
         let (q, budget) = (visit.query(), visit.budget());
         let paging = self.own.paging(self.rows());
-        let ask = self.with(self.split());
-        let over_time = stats::events(q, &ask, paging, budget).await?;
-        let months = if over_time.page.next.is_some() {
+        let read = |range| {
             let ask = EventsAsk {
-                period: Some(Period::Month),
-                compare: None,
-                ..self.ask.clone()
+                range,
+                ..self.with(self.split())
             };
-            Some(stats::events(q, &ask, all(), budget).await?)
-        } else {
-            None
+            async move { stats::events(q, &ask, paging, budget).await }
         };
-        let counted = [Some(&over_time), months.as_ref()].into_iter().flatten();
-        let counted = counted.flat_map(|doc| doc.items.iter().flatten());
-        let counted = counted.map(|item| item.start.get(..7).unwrap_or(&item.start));
-        let goes_on = months.as_ref().is_some_and(|doc| doc.page.next.is_some());
+        let room = Room {
+            period: self.period(),
+            rows: match self.split() {
+                By::Kind => self.ask.groups.kinds.len(),
+                _ => 1,
+            },
+            page: self.rows(),
+        };
+        let Newest {
+            doc: over_time,
+            earlier,
+        } = newest(&self.own, self.ask.range, room, read).await?;
+        let ask = EventsAsk {
+            period: Some(Period::Month),
+            compare: None,
+            ..self.ask.clone()
+        };
+        let whole = whole_of(&over_time, stats::events(q, &ask, all(), budget)).await?;
         let as_of = &over_time.citation.cut.as_of;
-        let Some((month, range)) = self.own.month_of_answer(as_of, counted, goes_on) else {
+        let docs = (&over_time, whole.as_ref());
+        let Some((month, range)) = self.own.month_of_answer(as_of, docs, months_with_events) else {
             return Ok(Read {
                 over_time,
+                earlier,
                 month: None,
             });
         };
@@ -167,6 +187,7 @@ impl Asks for Events {
         let (total, parts) = visit.both(total, parts).await;
         Ok(Read {
             over_time,
+            earlier,
             month: Some(OfMonth {
                 month,
                 total,
@@ -212,6 +233,7 @@ impl Asks for Events {
             silent: state::word("items", &doc.missing),
             how: HOW.map(fmt::said).into(),
             sources: self.sources(context, read, span, counted.as_of_ms()),
+            earlier: read.earlier.clone(),
             ..self.question()
         };
         if question.silent.is_none() {
@@ -223,7 +245,10 @@ impl Asks for Events {
         }
         if let Some(of) = month {
             let total = of.total.as_ref().ok();
-            let line = total.and_then(|doc| Denominator::of(&doc.coverage, &of.month));
+            let line = total.and_then(|doc| {
+                let has_number = doc.items.iter().flatten().next().is_some();
+                Denominator::of(&doc.coverage, &of.month, has_number)
+            });
             question.under = line.map(|line| line.line(context)).into_iter().collect();
             question.parts = self.parts(context, of).into_iter().collect();
         }
@@ -308,7 +333,8 @@ impl Events {
         Periods {
             period: self.period(),
             as_of: &doc.citation.cut.as_of,
-            coverage: &doc.coverage,
+            coverage: Some(&doc.coverage),
+            failed: months_failed(&doc.complete),
             is_after_end: false,
             skipped: &doc.skipped_kinds,
             left_out: &[],
@@ -457,9 +483,9 @@ impl Events {
                         (kind_said(*kind), context.kind(*kind), Some(own))
                     }
                     (None, Some(family), _) => {
-                        let family = family.as_str();
-                        let own = self.own.to(&["by", "cursor"], &[("family", family)]);
-                        (family.to_owned(), Some(own.clone()), Some(own))
+                        let with = [("family", family.as_str())];
+                        let own = self.own.to(&["by", "cursor"], &with);
+                        (family.name().to_owned(), Some(own.clone()), Some(own))
                     }
                     (None, None, Some(Some(nip))) => (format!("NIP-{nip}"), None, None),
                     (None, None, _) => ("defined by no NIP".to_owned(), None, None),
@@ -528,7 +554,7 @@ impl Events {
             sql,
             ..Source::new(&views, as_of_ms).of_list(context.json(json))
         };
-        let mut sources = vec![source(self.document(), self.sql(span))];
+        let mut sources = vec![source(self.document(read.earlier.as_ref()), self.sql(span))];
         // a long filter is not written once more for each of the others
         if let Some(of) = read.month.as_ref().filter(|_| !is_long(&self.own.address)) {
             let compare = self.ask.compare.unwrap_or(Compare::Previous).as_str();
@@ -554,7 +580,7 @@ impl Events {
     }
 
     /// The address of the document of the chart.
-    fn document(&self) -> String {
+    fn document(&self, earlier: Option<&Earlier>) -> String {
         let by = if self.is_side_by_side() {
             "kind"
         } else {
@@ -564,10 +590,9 @@ impl Events {
         let with = [
             ("by", by),
             ("period", word(self.period())),
-            ("since", self.own.given("since").unwrap_or_default()),
             ("limit", &*limit),
         ];
-        self.own.document(&[], &with)
+        self.own.document_after(earlier, &[], &with)
     }
 
     /// The statement over the documented view that gives the periods of the document. It names their end: the view has the

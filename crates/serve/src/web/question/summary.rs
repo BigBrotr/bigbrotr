@@ -3,21 +3,22 @@
 
 use askama::Template;
 use bigbrotr_core::doc::{
-    Grain, Headline, Period, Question as Of, StatsSummaryDoc, SummaryItem, Theme,
+    Grain, Headline, Period, Question as Of, SUMMARY_ASKS, StatsSummaryDoc, SummaryItem, Theme,
 };
 use bigbrotr_core::time::Date;
 use bigbrotr_query::ReadError;
 use bigbrotr_query::stats::{self, Range, SummaryAsk, insert_day};
 
 use super::index::{number, with_unit};
-use super::over_time::{Before, Earlier, NEWEST};
+use super::over_time::{Earlier, NEWEST};
 use super::own::Own;
-use super::{Asks, Block, Body, Counted, Question, Words};
+use super::{Asks, Block, Body, Counted, Question, Words, is_low_number};
 use crate::http::api::stats::range;
 use crate::http::params::{self, Params};
 use crate::web::blocks::{Choices, Source};
 use crate::web::chart::{Axis, Frame, Plot, Series, Value, sparklines};
 use crate::web::fmt;
+use crate::web::go_on::Go;
 use crate::web::head::{Context, Visit};
 use crate::web::home::{all, month_before};
 use crate::web::html::Html;
@@ -105,20 +106,25 @@ struct Numbers {
 
 pub(super) struct Read {
     doc: StatsSummaryDoc,
-    /// The first month of the document and its range, where the request begins before them.
-    newest: Option<(String, Range)>,
+    /// The first day of the document and its range, where the request begins before them.
+    newest: Option<(i64, Range)>,
 }
 
 impl Asks for Summary {
     const NAME: &'static str = "summary";
     const PATH: &'static str = "/stats/summary";
     const NUMBERS: &'static str = "The headline numbers";
+    const GO_ON: [Go; 3] = [
+        Go::Question("events"),
+        Go::Question("authors"),
+        Go::Question("replication"),
+    ];
     type Read = Read;
 
     fn words() -> Words {
         Words {
-            asks: "How did the headline numbers change?",
-            theme: Theme::Size,
+            asks: SUMMARY_ASKS,
+            theme: Theme::Published,
             meaning: "The headline numbers as this installation showed them: for each month the first and the last value that \
                       its log holds, each with the day of its count.",
             question: Some(Of::Summary),
@@ -141,18 +147,11 @@ impl Asks for Summary {
         Summary { own, ask }
     }
 
-    fn own(&self) -> &Own {
-        &self.own
-    }
-
-    fn own_mut(&mut self) -> &mut Own {
-        &mut self.own
-    }
-
     async fn read(&self, visit: &Visit) -> Result<Read, ReadError> {
         let range = self.ask.range;
         let counted_to = visit.query().counted_to(visit.budget()).await?;
-        let newest = self.own.newest_months(range, NEWEST, counted_to);
+        let of = (Period::Month, NEWEST);
+        let newest = self.own.newest_periods(range, of, counted_to);
         let ask = SummaryAsk {
             names: self.names(),
             range: newest.as_ref().map_or(range, |(_, range)| *range),
@@ -185,7 +184,10 @@ impl Asks for Summary {
         let limit = self.own.limit(all().limit).to_string();
         let names: Vec<&str> = self.names().iter().map(|name| name.as_str()).collect();
         let names = names.join(",");
-        let first = newest.as_ref().map(|(first, _)| ("since", &**first));
+        let first = newest
+            .as_ref()
+            .map(|(first, _)| super::own::month_of(*first));
+        let first = first.as_deref().map(|first| ("since", first));
         let with = [("name", &*names), ("limit", &*limit)];
         let with: Vec<(&str, &str)> = with.into_iter().chain(first).collect();
         let document = self.own.document(&[], &with);
@@ -193,14 +195,13 @@ impl Asks for Summary {
         // with a value in the first month that has room there can be others before it
         let earlier = newest
             .as_ref()
-            .and_then(|(first, _)| fmt::first_of(first))
+            .map(|(first, _)| *first)
             .filter(|first| doc.items.iter().filter_map(month_of).any(|of| of == *first));
-        let earlier = earlier.map(|first| {
-            Before::Earlier(Earlier {
-                most: format!("{NEWEST} months"),
-                first: None,
-                until: super::own::month_of(first - 1),
-            })
+        let earlier = earlier.map(|first| Earlier {
+            most: format!("{NEWEST} months"),
+            first: None,
+            until: super::own::month_of(first - 1),
+            from: Some(super::own::month_of(first)),
         });
         let is_empty = doc.items.is_empty();
         // one word for the page only where each of its numbers has it, and it is of no month that will come
@@ -229,7 +230,7 @@ impl Asks for Summary {
                 body: Body::Html(table),
                 is_wide: true,
             }],
-            before: earlier,
+            earlier,
             sources: vec![
                 Source::new(&["bb.headline_log"], counted.as_of_ms())
                     .of_list(context.json(document)),
@@ -354,7 +355,7 @@ fn value(item: Option<&SummaryItem>) -> Value {
     } else {
         last
     };
-    if item.coverage.as_ref().is_some_and(|of| of.low_coverage) {
+    if is_low_number(item) {
         Value::Low(last)
     } else {
         Value::Whole(last)
@@ -376,6 +377,6 @@ fn shown(context: &Context, item: &SummaryItem) -> Month {
         first: (item.first != item.last).then(|| of(&item.first)),
         last: of(&item.last),
         href,
-        is_low: item.coverage.as_ref().is_some_and(|of| of.low_coverage),
+        is_low: is_low_number(item),
     }
 }

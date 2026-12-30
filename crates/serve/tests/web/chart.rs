@@ -1590,7 +1590,7 @@ fn columns_of_many_periods() {
         3 => Value::Low(60.0),
         of => Value::Whole(f64::from(of + 1) * 10.0),
     };
-    let values: Vec<Value> = (0..120).map(value).collect();
+    let values: Vec<Value> = (0..100).map(value).collect();
     let narrow = Frame {
         is_narrow: true,
         ..frame("m")
@@ -1621,7 +1621,7 @@ fn columns_of_many_periods() {
     let is_group = |t: &Tag| t.name == "g" && t.is("hatchbox");
     let from = found.iter().position(is_group).unwrap();
     let hatches = found[from + 1..].iter().take_while(|t| t.name == "rect");
-    assert_eq!(hatches.count(), 12);
+    assert_eq!(hatches.count(), 10);
     assert!(words(&found).contains("low coverage"));
 }
 
@@ -3850,8 +3850,9 @@ fn multiples_of_many() {
     );
     assert!(charts[0].0.contains("largest 0,"));
     assert!(marks(charts[1].1, "", 240.0).is_empty());
+    // why it is empty stands beside its name, and its place has the ends of the time alone
     assert_eq!(charts[1].0.trim(), "kind 1 not recorded");
-    assert_eq!(words(charts[1].1), "");
+    assert_eq!(words(charts[1].1), "Jan 2027Mar 2027");
     let short = marks(charts[2].1, "", 240.0);
     assert!(short.len() == 1 && short[0].class == "bar", "{short:?}");
     assert!(charts[2].0.contains("no value"));

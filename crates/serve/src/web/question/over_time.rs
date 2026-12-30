@@ -20,13 +20,13 @@ use crate::web::html::Html;
 /// `DAY_BYTES` of the page (docs/spec/web.md#speed).
 pub(super) const MOST_DAYS: u16 = 400;
 const DAY_BYTES: usize = 155;
-const MOST_MONTHS: i64 = 120;
+pub(super) const MOST_MONTHS: u16 = 120;
 /// A chart with more periods has one form, and so has one beside a long filter: the page has no bytes for two
 /// (docs/spec/web.md#speed).
 pub(in crate::web) const TWO_FORMS: usize = 60;
 
-/// The numbers of many columns, of several kinds or values side by side or with `compare`, are those of the newest periods
-/// where the chart has more than a month of days: a cell takes 30 bytes, and there are up to 36 in a row.
+/// The numbers are those of the newest periods where the chart has more than a month of days: a reader looks at the last
+/// ones, and a cell takes 30 bytes, with up to 36 in a row.
 const MANY_ROWS: usize = 31;
 pub(in crate::web) const NEWEST: usize = 24;
 
@@ -126,15 +126,8 @@ pub(super) fn csv_of(sources: &[Source]) -> Option<&str> {
     csv.filter(|csv| csv.len() <= LONG)
 }
 
-/// What is before the first period of a chart.
-pub(super) enum Before {
-    Earlier(Earlier),
-    /// The request begins there, and no period of it before the chart has a value: "Nothing before 28 November 2026: no
-    /// event seen."
-    Nothing(String),
-}
-
 /// The periods that have no room on the page.
+#[derive(Clone)]
 pub(super) struct Earlier {
     /// `400 days`
     pub most: String,
@@ -142,6 +135,8 @@ pub(super) struct Earlier {
     pub first: Option<String>,
     /// The last one, as `until` takes it.
     pub until: String,
+    /// Where the document of the page begins after them, as `since` takes it; none where it has them too.
+    pub from: Option<String>,
 }
 
 impl Earlier {
@@ -199,7 +194,7 @@ impl OverTime<'_> {
         cut: i64,
         goes_on: bool,
         csv: Option<&str>,
-    ) -> (Chart, Option<Before>) {
+    ) -> (Chart, Option<Earlier>, Option<String>) {
         self.draw_as("over-time", cut, goes_on, csv)
     }
 
@@ -210,7 +205,7 @@ impl OverTime<'_> {
         cut: i64,
         goes_on: bool,
         csv: Option<&str>,
-    ) -> (Chart, Option<Before>) {
+    ) -> (Chart, Option<Earlier>, Option<String>) {
         let (from, to) = self.span;
         let last = self.lines.iter().filter_map(|line| line.values.last());
         let last = last.map(|(start, _)| *start).max();
@@ -222,7 +217,7 @@ impl OverTime<'_> {
         let end = self.place(end);
         let most = i64::from(self.most_days);
         let most = match self.periods.period {
-            Period::Month => MOST_MONTHS.min(most),
+            Period::Month => i64::from(MOST_MONTHS).min(most),
             Period::Day | Period::Week => most,
         };
         let least = end + 1 - most;
@@ -237,8 +232,9 @@ impl OverTime<'_> {
         let first = lines.iter().filter_map(|line| line.values.first());
         let first = first.map(|(start, _)| *start).min().unwrap_or(from);
         let first = self.place(first).max(least);
-        let before = match self.earlier(&early, most) {
-            Some(earlier) => Some(Before::Earlier(earlier)),
+        let earlier = self.earlier(&early, most);
+        let nothing_before = match earlier {
+            Some(_) => None,
             None => self.nothing_before(&lines, first),
         };
 
@@ -288,8 +284,8 @@ impl OverTime<'_> {
             many if self.is_one_whole => chart::series(&frame, &plot, many),
             many => chart::multiples_against(&frame, &plot, many, then.as_ref()),
         };
-        if n > 0 && (is_apart || !self.heads.is_empty()) {
-            let is_cut = n > MANY_ROWS && (series.len() > 1 || self.against.is_some());
+        if n > 0 && (is_apart || !self.heads.is_empty() || n > MANY_ROWS) {
+            let is_cut = n > MANY_ROWS;
             let newest_ones = (first..=end).rev().nth(NEWEST - 1);
             let from = newest_ones.filter(|_| is_cut).unwrap_or(first);
             let cells: Vec<Vec<Vec<String>>> = lines
@@ -304,7 +300,7 @@ impl OverTime<'_> {
                 chart.numbers = newest(chart.numbers, (NEWEST, n, &periods, " of the chart"), csv);
             }
         }
-        (chart, before)
+        (chart, earlier, nothing_before)
     }
 
     /// What stands beside the values of `line` in the periods at `places`.
@@ -321,9 +317,9 @@ impl OverTime<'_> {
         cells.collect()
     }
 
-    /// Of the periods of the request before the one at `first`, where the first value of `lines` is. A request of all time
-    /// begins nowhere.
-    fn nothing_before(&self, lines: &[Line], first: i64) -> Option<Before> {
+    /// "Nothing before 28 November 2026: no event seen.", where the request begins before the period at `first`, which has the
+    /// first value of `lines`. A request of all time begins nowhere.
+    fn nothing_before(&self, lines: &[Line], first: i64) -> Option<String> {
         let (from, _) = self.span;
         let of = lines.iter().find(|line| !line.values.is_empty())?;
         (from > 0 && self.place(from) < first).then(|| {
@@ -335,7 +331,7 @@ impl OverTime<'_> {
                 Period::Day => fmt::day_said(start),
             };
             let why = self.periods.none(of.kind, self.day(first - 1));
-            Before::Nothing(format!("Nothing before {named}: {why}."))
+            format!("Nothing before {named}: {why}.")
         })
     }
 
@@ -349,11 +345,13 @@ impl OverTime<'_> {
                 most: format!("{most} months"),
                 first: Some(fmt::month_said(year, month)),
                 until: last.get(..7).unwrap_or(&last).to_owned(),
+                from: None,
             },
             Period::Week | Period::Day => Earlier {
                 most: format!("{most} {}s", own::word(self.periods.period)),
                 first: Some(fmt::day_said(first)),
                 until: last,
+                from: None,
             },
         })
     }
@@ -363,6 +361,7 @@ impl OverTime<'_> {
 mod tests {
     use super::*;
     use crate::http::params::Page;
+    use crate::web::html;
 
     /// 2026-12-09.
     const CUT: i64 = 20_796;
@@ -376,7 +375,8 @@ mod tests {
                     Period::Day
                 },
                 as_of: "2026-12-09",
-                coverage: &[],
+                coverage: None,
+                failed: &[],
                 is_after_end: false,
                 skipped: &[],
                 left_out: &[],
@@ -413,8 +413,8 @@ mod tests {
     #[test]
     fn a_chart_ends_where_its_numbers_do() {
         let ends = |of: OverTime<'_>, goes_on| {
-            let (chart, before) = of.draw(CUT, goes_on, None);
-            assert!(!matches!(before, Some(Before::Earlier(_))));
+            let (chart, earlier, _) = of.draw(CUT, goes_on, None);
+            assert!(earlier.is_none());
             let of = periods(&chart);
             (of.len(), of.last().cloned().unwrap_or_default())
         };
@@ -456,11 +456,7 @@ mod tests {
     // time, or one that the first value begins, says nothing. Source of truth: docs/spec/web.md#stats-page; the days by hand.
     #[test]
     fn a_chart_says_where_its_numbers_begin() {
-        let says = |of: OverTime<'_>| match of.draw(CUT, false, None).1 {
-            Some(Before::Nothing(words)) => words,
-            Some(Before::Earlier(_)) => "earlier ones".to_owned(),
-            None => String::new(),
-        };
+        let says = |of: OverTime<'_>| of.draw(CUT, false, None).2.unwrap_or_default();
         let from = |from: i64| over_time(false, (from, CUT), &[CUT - 11, CUT]);
         assert_eq!(
             says(from(CUT - 29)),
@@ -485,12 +481,25 @@ mod tests {
             page: Page::default(),
         };
         let room = CUT + 1 - i64::from(MOST_DAYS);
-        let (chart, earlier) =
+        let (chart, earlier, nothing) =
             over_time(false, (0, CUT), &[0, 900, room - 1, room, CUT]).draw(CUT, false, None);
-        assert_eq!(periods(&chart).len(), 400);
-        let Some(Before::Earlier(earlier)) = earlier else {
-            panic!("the first period has no room")
+        let shown = |chart: &Chart| {
+            let months = periods(chart);
+            let ends = [months.first(), months.last()].map(|at| at.cloned().unwrap_or_default());
+            (months.len(), ends, html::read(chart.numbers.as_str()))
         };
+        // the chart has all of them, and its numbers the newest ones
+        let (n, ends, said) = shown(&chart);
+        assert_eq!(
+            (n, ends),
+            (24, ["2026-11-16", "2026-12-09"].map(str::to_owned))
+        );
+        assert!(
+            said.contains("The newest 24 of the 400 days of the chart"),
+            "{said}"
+        );
+        assert_eq!(nothing, None);
+        let earlier = earlier.unwrap();
         assert_eq!(
             (&*earlier.most, earlier.first.as_deref().unwrap()),
             ("400 days", "1 January 1970")
@@ -500,20 +509,19 @@ mod tests {
             earlier.to(&own),
             format!("/stats/events?since=1970-01&until={until}")
         );
-        let (_, none) = over_time(false, (0, CUT), &[room, CUT]).draw(CUT, false, None);
+        let (_, none, _) = over_time(false, (0, CUT), &[room, CUT]).draw(CUT, false, None);
         assert!(none.is_none());
 
         // 2026-12 and the 119 months before it: from 2017-01 on, day 17,167
-        let (chart, earlier) =
+        let (chart, earlier, _) =
             over_time(true, (0, CUT), &[31, 17_136, 17_167, 20_758]).draw(CUT, false, None);
-        let months = periods(&chart);
-        assert_eq!(
-            (months.len(), &*months[0], &*months[119]),
-            (120, "2017-01", "2026-12")
+        let (n, ends, said) = shown(&chart);
+        assert_eq!((n, ends), (24, ["2025-01", "2026-12"].map(str::to_owned)));
+        assert!(
+            said.contains("The newest 24 of the 120 months of the chart"),
+            "{said}"
         );
-        let Some(Before::Earlier(earlier)) = earlier else {
-            panic!("the first period has no room")
-        };
+        let earlier = earlier.unwrap();
         assert_eq!(
             (&*earlier.most, earlier.first.as_deref().unwrap()),
             ("120 months", "February 1970")

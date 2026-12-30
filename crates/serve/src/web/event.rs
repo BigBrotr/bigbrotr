@@ -20,9 +20,10 @@ use bigbrotr_query::missing::{self, Part as Origin, Reason};
 use bigbrotr_query::{FirstRelays, Query, ReadError};
 use serde_json::Value;
 
-use super::blocks::{Answer, First, Notice, Source, Title};
+use super::blocks::{Answer, First, Notice, Source, Title, or_unread};
 use super::chart::{self, Arrival, Frame, Part, Rest, Share as Of, Tables};
 use super::fmt::{self, To};
+use super::go_on::Go;
 use super::head::{Context, Share, Visit};
 use super::html::{self, Html};
 use super::page::{Page, Place};
@@ -111,44 +112,90 @@ async fn one(visit: &Visit, at_ms: Option<i64>, view: &View) -> Result<Html, Pro
     let author = PubKey(author.0);
     // the presence of an event is its one long read: the short ones stand beside it
     let marked = async {
-        let doc = q.event_marked(&found).await?;
-        Ok::<_, ReadError>((doc, q.profile(&author, budget).await?))
+        let doc = q.event_marked(&found).await;
+        (doc, q.profile(&author, budget).await)
     };
-    let (seen, marked) = visit
+    let (seen, (marked, profile)) = visit
         .both(
             q.event_seen(&found, Some((&PresenceWord::ALL, RELAYS))),
             marked,
         )
         .await;
-    let (seen, (doc, profile)) = (seen?, marked?);
-    let (doc, seen) = seen.complete(doc);
-    let ends_unseen = seen.items.last().is_some_and(|i| i.sightings.is_empty());
-    let declared = declared(&seen);
-    let person = Person::of(&doc.event.pubkey, profile.as_ref()).ok_or_else(Problem::internal)?;
-    let (as_of_ms, unrecorded) = match &doc.presence {
+    let (doc, unmarked) = match or_unread("Marks, versions and what cites it", marked)? {
+        Ok(doc) => (doc, None),
+        Err(unread) => {
+            let mut doc = found.doc().clone();
+            lacks(&mut doc, &["versions", "marks", "references"], unread.word);
+            (doc, Some(unread.notice))
+        }
+    };
+    let (doc, seen, unseen) = match or_unread("Which relays had it", seen)? {
+        Ok(seen) => {
+            let (doc, seen) = seen.complete(doc);
+            (doc, Some(seen), None)
+        }
+        Err(unread) => {
+            let mut doc = doc;
+            lacks(
+                &mut doc,
+                &["sightings", "presence", "write_relays"],
+                unread.word,
+            );
+            (doc, None, Some(unread.notice))
+        }
+    };
+    let seen_on = seen.as_ref().map_or(&[][..], |seen| &seen.items);
+    let ends_unseen = seen_on.last().is_some_and(|i| i.sightings.is_empty());
+    let declared = seen.as_ref().map(declared).unwrap_or_default();
+    let profile = or_unread("Profile", profile)?;
+    let known = profile.as_ref().ok().and_then(Option::as_ref);
+    let person = Person::of(&doc.event.pubkey, known).ok_or_else(Problem::internal)?;
+    let person = Person {
+        is_unread: profile.is_err(),
+        ..person
+    };
+    let as_of_ms = q.data_time().await?;
+    let (as_of_ms, unrecorded) = match (&doc.presence, unseen) {
         // the presence stands at the W of live, or at the instant of the reader: history can be behind it
-        Some(p) => (
-            q.data_time().await?.min(p.at_ms),
+        (Some(p), _) => (
+            as_of_ms.min(p.at_ms),
             (p.counts.relays == 0).then(uncounted),
         ),
-        None => (q.data_time().await?, Some(unrecorded(q, &doc).await?)),
+        (None, Some(unseen)) => (as_of_ms, Some(unseen)),
+        (None, None) => (as_of_ms, Some(unrecorded(q, &doc).await?)),
     };
     let roles = q.collection().await?.roles;
     let known = Beside {
         reads: roles.contains(&CollectionRole::Collect),
-        seen: &seen.items,
-        is_all: !seen.has_more || ends_unseen,
+        seen: seen_on,
+        is_all: !seen.as_ref().is_some_and(|seen| seen.has_more) || ends_unseen,
         declared: &declared,
         person: &person,
         unrecorded,
         as_of_ms,
     };
-    Ok(Html::of(&EventPage::new(
-        visit.page(String::new()),
+    let mut page = EventPage::new(
+        visit.page(String::new()).going_on(&[
+            Go::Thing("/authors/{pubkey}", person.path(), "Its author"),
+            Go::Thing(
+                "/kinds/{kind}",
+                format!("/kinds/{}", doc.event.kind),
+                "Its kind",
+            ),
+        ]),
         &doc,
         view,
         known,
-    )))
+    );
+    // whether a newer version replaced it is not known then
+    page.notice = unmarked.or(page.notice);
+    Ok(Html::of(&page))
+}
+
+/// Writes that the parts `fields` of `doc` were not read.
+fn lacks(doc: &mut EventDoc, fields: &[&str], word: MissingWord) {
+    let fields = fields.iter().map(|field| ((*field).to_owned(), word));
+    doc.missing.0.extend(fields);
 }
 
 /// What the page knows beside the document of the event.
@@ -219,6 +266,12 @@ fn declared(seen: &FirstRelays) -> Declared {
         }
     }
     declared
+}
+
+/// The word of a presence that the record can have, and that was not read this time.
+fn not_read(doc: &EventDoc) -> Option<MissingWord> {
+    let word = state::word("presence", &doc.missing);
+    word.filter(|word| matches!(word, MissingWord::OverBudget | MissingWord::NotRead))
 }
 
 /// Why the document has no presence.
@@ -436,6 +489,20 @@ impl Write {
     fn is_served(&self) -> bool {
         self.presence == PresenceWord::Served
     }
+
+    /// The word of the relay without its own date; of an unknown one the reason.
+    fn words(&self) -> &Html {
+        match self.presence {
+            PresenceWord::Unknown => &self.said,
+            _ => &self.word,
+        }
+    }
+}
+
+/// The write relays of which the first line of the page says the same words.
+struct Off<'a> {
+    words: &'a Html,
+    relays: Vec<&'a Write>,
 }
 
 /// The words behind a write relay: how it is known.
@@ -855,7 +922,7 @@ impl<'a> EventPage<'a> {
             .collect();
         let frame = Frame {
             id: "timeline",
-            what: "When each relay first gave the event live, after its date",
+            what: "When each relay had it first",
             is_narrow: false,
         };
         // its axis is the time after the date: a time before it has no place there
@@ -997,17 +1064,33 @@ impl<'a> EventPage<'a> {
         (!is_known).then(|| state::value(None, path, &self.doc.missing))
     }
 
-    /// The declared relays that did not serve it, each with its word.
-    fn off(&self) -> impl Iterator<Item = &Write> {
-        self.writes.iter().filter(|write| !write.is_served())
+    /// The declared relays that did not serve it, by what is said of each: the table of them has every one, so only a relay
+    /// that is alone with its words is named here.
+    fn off(&self) -> Vec<Off<'_>> {
+        let mut off: Vec<Off<'_>> = Vec::new();
+        for write in self.writes.iter().filter(|write| !write.is_served()) {
+            let words = write.words();
+            match off.iter_mut().find(|off| off.words == words) {
+                Some(off) => off.relays.push(write),
+                None => off.push(Off {
+                    words,
+                    relays: vec![write],
+                }),
+            }
+        }
+        off
     }
 
-    /// How many more of them the page does not name.
+    /// How many more of them the page does not have.
     fn more_off(&self) -> u64 {
         let write = self.doc.write_relays.as_ref();
         let off = write.map_or(0, |write| write.declared - write.served);
-        let named = u64::try_from(self.off().count()).unwrap_or(u64::MAX);
-        off.saturating_sub(named)
+        let here = self
+            .writes
+            .iter()
+            .filter(|write| !write.is_served())
+            .count();
+        off.saturating_sub(u64::try_from(here).unwrap_or(u64::MAX))
     }
 
     fn not_asked(&self) -> u64 {
@@ -1050,7 +1133,13 @@ impl<'a> EventPage<'a> {
                 marks.vanish_requested,
             ),
             ("expired", "expired", marks.expired),
-            ("replaced", "replaced", Some(marks.replaced)),
+            (
+                "replaced",
+                "replaced",
+                state::word("marks", &self.doc.missing)
+                    .is_none()
+                    .then_some(marks.replaced),
+            ),
         ];
         let shown = given
             .into_iter()
@@ -1062,6 +1151,15 @@ impl<'a> EventPage<'a> {
         shown.collect()
     }
 
+    /// Whether the record has the relays of the event.
+    fn arrivals(&self) -> Html {
+        match (&self.doc.presence, not_read(self.doc)) {
+            (Some(_), _) => Html::text("of every relay"),
+            (None, Some(word)) => state::unknown(word.label()),
+            (None, None) => Html::text("no: which relays had it is not known"),
+        }
+    }
+
     fn is_gone_cut(&self) -> bool {
         u64::try_from(self.gone.rows.len()).is_ok_and(|shown| shown < self.gone_count)
     }
@@ -1071,15 +1169,25 @@ impl<'a> EventPage<'a> {
     }
 }
 
-/// How many of the relays that have a word on it had it, and how long it took to come here.
+/// How many of the relays that have a word on it had it, how many of them still do where some do not, and how long it
+/// took to come here.
 fn answer(presence: &EventPresence, delay: Option<Html>) -> Html {
     let c = &presence.counts;
+    let served = (c.served, ["still serves it", "still serve it"]);
+    let announced = (c.announced, ["still announces it", "still announce it"]);
+    let still = [Some(served), Some(announced).filter(|(n, _)| *n > 0)];
+    let still = still.into_iter().flatten().filter(|_| c.gone > 0);
+    let still = still.map(|(n, [one, many])| {
+        let words = if n == 1 { one } else { many };
+        (fmt::number(n), words.to_owned())
+    });
     let late = delay.map(|delay| (delay, "after its date, first seen live".to_owned()));
     let answer = Answer {
-        value: fmt::number(c.served + c.announced),
+        // one that did not return it when asked again had it too
+        value: fmt::number(c.served + c.announced + c.gone),
         words: Html::text(&format!("of {} had it", fmt::counted(c.relays, "relay"))),
         change: None,
-        also: late.into_iter().collect(),
+        also: still.chain(late).collect(),
     };
     answer.into()
 }
@@ -1110,7 +1218,8 @@ fn method(doc: &EventDoc) -> Vec<Html> {
             has_gone,
             "Not returned when asked again: an audit asked again over the time of the event, and the event was not \
              in the answer. The relay counts as absent from that moment. Whether it serves the event to another \
-             reader is not known, and it can come back.",
+             reader is not known, and it can come back. Had it: the relays that gave or announced it once, with these. \
+             Still: the others of them, which no audit since found without it.",
         ),
         (
             doc.write_relays.is_some(),
@@ -1212,20 +1321,30 @@ fn meter(presence: &EventPresence, reads: bool) -> Html {
 /// The sentence for another site: counts, a kind and dates, no byte of the event.
 fn description(doc: &EventDoc) -> String {
     match with_relays(doc) {
-        Some(p) => format!(
-            "Served by {} and announced by {} of {} at {}.",
-            fmt::count(p.counts.served),
-            fmt::count(p.counts.announced),
-            fmt::counted(p.counts.relays, "relay"),
-            fmt::day_of(p.at_ms)
-        ),
+        Some(p) => {
+            let gone = match p.counts.gone {
+                0 => String::new(),
+                n => format!(
+                    " {} did not return it when asked again.",
+                    fmt::counted(n, "relay")
+                ),
+            };
+            format!(
+                "Served by {} and announced by {} of {} at {}.{gone}",
+                fmt::count(p.counts.served),
+                fmt::count(p.counts.announced),
+                fmt::counted(p.counts.relays, "relay"),
+                fmt::day_of(p.at_ms)
+            )
+        }
         None => format!(
             "An event of kind {}, stored on {}. Which relays had it was not {}.",
             doc.event.kind,
             doc.insert_day,
-            match doc.presence {
-                Some(_) => "collected",
-                None => "recorded",
+            match (&doc.presence, not_read(doc)) {
+                (Some(_), _) => "collected",
+                (None, Some(_)) => "read this time",
+                (None, None) => "recorded",
             }
         ),
     }
@@ -1751,7 +1870,7 @@ mod tests {
             let of = (name.len(), content.len());
             sizes.push((of, page.len(), page.contains(r#"<pre class="code signed""#)));
             assert!(
-                page.contains("?presence=served,announced\">All the relays that had it"),
+                page.contains("?presence=served,announced\">All the relays that still have it"),
                 "{of:?}"
             );
             assert!(
@@ -1845,7 +1964,8 @@ mod tests {
         assert!(whole.contains(">490 more sightings<"), "{whole}");
         let first = part.split("write relays <").nth(1).unwrap();
         let (first, _) = first.split_once("</p>").unwrap();
-        assert!(first.contains("relay-011.example.com"), "{first}");
+        let host = first.replace("<wbr>", "");
+        assert!(host.contains("relay-011.example.com"), "{first}");
         assert!(!first.contains(" more"), "{first}");
         assert!(part.contains(">2</span> more declared relays are not on this page"));
     }

@@ -13,16 +13,18 @@ use super::kinds::Kinds;
 use super::one_month::{ByMonth, Found, RELAYS, found, months_of, not_recorded};
 use super::over_time::csv_of;
 use super::own::Own;
-use super::periods::Periods;
+use super::periods::{Periods, months_failed};
 use super::table::{Cell, Head, Table, by_month};
 use super::{Asks, Block, Body, Counted, Question};
 use crate::http::api::stats::selective_absence_of;
 use crate::http::params::Params;
 use crate::web::blocks::{Answer, Choices, Notice, Source};
 use crate::web::fmt;
+use crate::web::go_on::Go;
 use crate::web::head::{Context, Visit};
 use crate::web::home::{all, month_said};
 use crate::web::html::Html;
+use crate::web::page::Place;
 use crate::web::{relay_cells as cells, state};
 
 /// The authors of the table; the document has more.
@@ -63,6 +65,11 @@ impl Asks for Expected {
     const NAME: &'static str = "selective_absence";
     const PATH: &'static str = "/stats/selective-absence";
     const NUMBERS: &'static str = "The events that a relay was expected to hold";
+    const GO_ON: [Go; 3] = [
+        Go::Question("spot_checks"),
+        Go::Question("no_holder_left"),
+        Go::Place(Place::Coverage),
+    ];
     type Read = Found<SelectiveAbsenceDoc>;
 
     fn rows(&self) -> u16 {
@@ -79,14 +86,6 @@ impl Asks for Expected {
             ..selective_absence_of(p)
         };
         Expected { own, ask, kinds }
-    }
-
-    fn own(&self) -> &Own {
-        &self.own
-    }
-
-    fn own_mut(&mut self) -> &mut Own {
-        &mut self.own
     }
 
     async fn read(&self, visit: &Visit) -> Result<Self::Read, ReadError> {
@@ -107,7 +106,10 @@ impl Asks for Expected {
             async move { stats::selective_absence(q, &ask, paging, budget).await }
         };
         match self.ask.relay {
-            Some(_) => months_of(&self.own, self.ask.range, read).await,
+            Some(_) => {
+                let rows = self.ask.kinds.len();
+                months_of(&self.own, self.ask.range, rows, read).await
+            }
             None => found(visit, &self.own, self.ask.range, read).await,
         }
     }
@@ -137,6 +139,7 @@ impl Asks for Expected {
             silent: doc.silent(),
             how: HOW.map(fmt::said).into(),
             sources: self.sources(context, read, counted.as_of_ms()),
+            earlier: read.earlier.clone(),
             ..self.question_of(month)
         };
         let has_kinds = self.ask.kinds.len() > 1;
@@ -196,7 +199,8 @@ fn periods(doc: &SelectiveAbsenceDoc) -> Periods<'_> {
     Periods {
         period: Period::Month,
         as_of: &doc.citation.cut.as_of,
-        coverage: &[],
+        coverage: None,
+        failed: months_failed(&doc.complete),
         is_after_end: true,
         skipped: &[],
         left_out: &[],
@@ -338,7 +342,9 @@ pub(super) fn authors(
     struct More {
         more: usize,
     }
-    let cells: Vec<&AuthorCell> = doc.authors.iter().flat_map(|cells| cells.iter()).collect();
+    let mut cells: Vec<&AuthorCell> = doc.authors.iter().flat_map(|cells| cells.iter()).collect();
+    // the document begins with the oldest month; inside a month the most missing events stay first
+    cells.sort_by(|a, b| b.month.cmp(&a.month));
     if cells.is_empty() {
         return None;
     }
@@ -493,7 +499,9 @@ impl Expected {
                 let with: Vec<(&str, &str)> = with.into_iter().chain(own).collect();
                 self.own.document(&["since", "until"], &with)
             }
-            None => self.own.document(&["sort"], &own),
+            None => self
+                .own
+                .document_after(read.earlier.as_ref(), &["sort"], &own),
         };
         let (from, to) = self.own.span(&read.doc.range, Period::Month);
         let of = self.ask.relay.as_ref();
