@@ -594,7 +594,10 @@ async fn act(
             read: 0,
             waited: false,
         };
-        backup(store, target, &run, &dates, &own, &mut going).await
+        // From here on a run that ends starts again from zero, so each request of its own waits for the target as a
+        // `BACKUP` does. Before that a wrong target is refused at once.
+        let target = target.patient(run.s3_tries);
+        backup(store, &target, &run, &dates, &own, &mut going).await
     }
     .await;
     let id = dates.id;
@@ -607,6 +610,10 @@ async fn act(
             done.map_or(&[], |(_, all)| all),
         )
         .await;
+    if let (Err(_), Err(e)) = (&result, &ended) {
+        // The error of the run goes to the caller: nothing else says why the row stays `running`.
+        tracing::warn!(error = %e, "the job row of this backup got no end; the next backup ends it");
+    }
     let (mut doc, _) = result.map_err(|e| match e {
         // A failure after the first write says what is left at the target.
         Error::BackupFailed { detail, fix } if begun && !detail.contains("nothing was") => Error::BackupFailed {
@@ -1282,25 +1289,40 @@ const NOT_COPIED: [&str; 2] = ["part_snapshot", "live_journal"];
 /// holds one of them, whatever the rows of the table.
 const COPY_PART: usize = 4 << 20;
 
-/// Every table of the PostgreSQL database but `NOT_COPIED`, `COPY ... TO STDOUT` in text format, in one
-/// `REPEATABLE READ READ ONLY` transaction, so all come from one instant; with the ledger version, the fingerprints of
-/// the ledger by version, and the last acknowledged epoch of that instant.
+/// What a backup has of PostgreSQL, all from one instant.
+type PostgresCopy = (
+    PostgresDone,
+    Vec<PostgresFile>,
+    // the version of the ledger, and its fingerprints by version
+    (u32, Vec<String>),
+    manifest::Cut,
+);
+
+/// `copy_tables` in one `REPEATABLE READ READ ONLY` transaction. It ends on an error too: the end of the run writes its
+/// `job` row in this session, the one of the lock.
 async fn copy_postgres(
     pg: &tokio_postgres::Client,
     target: &Target,
     id: &str,
-) -> Result<
-    (
-        PostgresDone,
-        Vec<PostgresFile>,
-        (u32, Vec<String>),
-        manifest::Cut,
-    ),
-    Error,
-> {
+) -> Result<PostgresCopy, Error> {
     pg.batch_execute("BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY")
         .await
         .map_err(pg_error("begin the PostgreSQL copy"))?;
+    let copied = copy_tables(pg, target, id).await;
+    // A broken transaction ends with COMMIT as with ROLLBACK, and nothing was written.
+    let ended = pg.batch_execute("COMMIT").await;
+    let copied = copied?;
+    ended.map_err(pg_error("end the PostgreSQL copy"))?;
+    Ok(copied)
+}
+
+/// Every table of the PostgreSQL database but `NOT_COPIED`, `COPY ... TO STDOUT` in text format, with the ledger and the
+/// last acknowledged epoch.
+async fn copy_tables(
+    pg: &tokio_postgres::Client,
+    target: &Target,
+    id: &str,
+) -> Result<PostgresCopy, Error> {
     let tables: Vec<String> = pg
         .query(
             "SELECT tablename::text FROM pg_tables WHERE schemaname = current_schema() AND tablename <> ALL($1) ORDER BY 1",
@@ -1394,9 +1416,6 @@ async fn copy_postgres(
         done.bytes += copy.bytes;
         files.push(copy);
     }
-    pg.batch_execute("COMMIT")
-        .await
-        .map_err(pg_error("end the PostgreSQL copy"))?;
     let cut = manifest::Cut {
         last_acked: cut.as_ref().map(|r| r.get(0)),
         insert_day: cut.as_ref().map(|r| r.get(1)),
