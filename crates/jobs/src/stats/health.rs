@@ -18,6 +18,7 @@ use clickhouse::Row;
 use serde::{Deserialize, Serialize};
 
 use super::day::step;
+use super::failed::{self, Piece};
 use super::run::{self, Job, Session};
 use super::sql;
 use crate::Error;
@@ -30,10 +31,11 @@ const DAY_MS: i64 = 86_400_000;
 /// stopped, and no round of that day is still to come.
 const STOPPED_MS: i64 = DAY_MS;
 
-/// Whether `run` has work at `now`: an ended day that the table lacks, or a queued rebuild.
+/// Whether `run` has work at `now`: an ended day that the table lacks, a queued rebuild, or a run that failed.
 pub async fn due(job: Job<'_>, now: SystemTime) -> Result<bool, Error> {
     let session = Session::open(job).await?;
-    if asked(&session).await? {
+    // a failed run that left no day to write is over: the next one says so
+    if asked(&session).await? || failed::is_failed(&session, TABLE).await? {
         return Ok(true);
     }
     let done = derived::get(&session.pg, TABLE).await?;
@@ -47,12 +49,26 @@ pub async fn run(job: Job<'_>, now: SystemTime) -> Result<Option<Vec<Day>>, Erro
     if !session.try_lock(REBUILD).await? {
         return Ok(None);
     }
+    match days(job, &session, now).await {
+        Ok(days) => {
+            session.unlock(REBUILD).await?;
+            Ok(Some(days))
+        }
+        Err(error) => {
+            failed::note(&session, TABLE, Piece::Day, &error).await;
+            Err(error)
+        }
+    }
+}
+
+/// The work of `run`, under the lock of the table.
+async fn days(job: Job<'_>, session: &Session, now: SystemTime) -> Result<Vec<Day>, Error> {
     let row = derived::get(&session.pg, TABLE).await?;
     let mut row = row.unwrap_or_else(|| Derived {
         epoch: 1,
         ..Derived::first(TABLE, State::Ok, now)
     });
-    if asked(&session).await? {
+    if asked(session).await? {
         let ids = job::take(&session.pg, REBUILD, now).await?;
         (row.done_ins, row.state) = (0, State::Rebuilding);
         row.epoch += 1;
@@ -61,17 +77,18 @@ pub async fn run(job: Job<'_>, now: SystemTime) -> Result<Option<Vec<Day>>, Erro
     }
     let mut days = Vec::new();
     while let Some(day) = next(job, Some(row.done_ins), now).await? {
-        write(job, &session, day, row.done_ins + 1 != day).await?;
+        write(job, session, day, row.done_ins + 1 != day).await?;
         (row.done_ins, row.updated) = (day, SystemTime::now());
+        failed::settle_all(session, TABLE).await?;
         session.checkpoint(job, &row).await?;
         days.push(day);
     }
+    failed::settle_all(session, TABLE).await?;
     if row.state != State::Ok {
         row.state = State::Ok;
         session.checkpoint(job, &row).await?;
     }
-    session.unlock(REBUILD).await?;
-    Ok(Some(days))
+    Ok(days)
 }
 
 async fn asked(session: &Session) -> Result<bool, Error> {

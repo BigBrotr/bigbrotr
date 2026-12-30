@@ -23,6 +23,7 @@ use serde_json::Value;
 
 use crate::Error;
 use crate::nip85::Publishing;
+use crate::stats::failed::{self, Piece};
 use crate::stats::run::place::{self, Target};
 use crate::stats::run::{self, Cut, Job, Keys, Session, Statement, in_parts, may_start};
 use crate::stats::sql;
@@ -31,7 +32,7 @@ use crate::stats::sql;
 const LOCK: &str = "rank";
 
 /// The tables of the day job that a run reads, at one cut.
-const READS: [&str; 3] = ["list_span", "author_kind", "author_counts"];
+pub(crate) const READS: [&str; 3] = ["list_span", "author_kind", "author_counts"];
 
 const SEEDS: &str = "rank_seeds";
 const TARGETS: &str = "rank_targets";
@@ -41,7 +42,7 @@ const SCORES: &str = "rank_scores";
 const WORKING: [&str; 5] = [SEEDS, TARGETS, FOLLOWS, NODES, SCORES];
 
 const EDGES: &str = "rank_edges";
-const RANK: &str = "rank";
+pub const RANK: &str = "rank";
 
 /// The bytes of one message of an insert.
 const BYTES: usize = 1 << 20;
@@ -236,6 +237,11 @@ pub async fn due(job: Job<'_>, session: &Session, view: &View) -> Result<Option<
     if (ran && last.is_some_and(|run| run.as_of == cut))
         || (was_over && over.as_ref().is_some_and(|over| over.cut == cut))
     {
+        // What failed was for another view, or after the row of the run: no try of it comes any more.
+        if session.try_lock(LOCK).await? {
+            failed::settle_all(session, RANK).await?;
+            session.unlock(LOCK).await?;
+        }
         return Ok(None);
     }
     let at_once = if over.is_some() { !was_over } else { !ran };
@@ -275,6 +281,9 @@ pub async fn run(
     } else {
         Ok(None)
     };
+    if let Err(error) = &ran {
+        failed::note(session, RANK, Piece::Run, error).await;
+    }
     for lock in took {
         session.unlock(lock).await?;
     }
@@ -332,6 +341,7 @@ impl Run<'_> {
         let need = Need::of(found.nodes, found.edges, self.view.bound);
         if need.is_over() {
             self.renew().await?;
+            failed::settle_all(self.session, RANK).await?;
             self.over(Some(need)).await?;
             return Ok(Some(Outcome::OverBound(need)));
         }
@@ -373,6 +383,7 @@ impl Run<'_> {
         if held(self.session).await? != before {
             return Ok(None);
         }
+        failed::settle_all(self.session, RANK).await?;
         self.row(run, started, left, ranking).await?;
         // One whose removal ended just before the row: it found no row in which to write the number of the edges.
         author::take_out(self.job.store, RANK, RANK, self.cut.into()).await?;

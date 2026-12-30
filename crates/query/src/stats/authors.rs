@@ -141,6 +141,7 @@ pub async fn authors(
             c.against(((start, 0), value(authors)), &then, covered)
         }),
     });
+    let complete = frame.complete(&mut missing);
     let page = frame.page(next);
     Ok(AuthorsDoc {
         format: AuthorsFormat::V1,
@@ -154,7 +155,7 @@ pub async fn authors(
         items: frame.known(q, items.collect(), ("items", &[]), &mut missing)?,
         coverage: coverage.months,
         missing,
-        complete: frame.complete(),
+        complete,
         citation: frame.citation(coverage.slot),
         page,
     })

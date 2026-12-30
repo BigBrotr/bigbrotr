@@ -7,8 +7,10 @@ use std::num::NonZeroUsize;
 use bigbrotr_core::PubKey;
 use bigbrotr_core::rank::Stop;
 use bigbrotr_jobs::graph::{self, Due, Outcome, View};
+use bigbrotr_jobs::stats::failed;
 use bigbrotr_jobs::stats::rebuild::{self, Removed};
 use bigbrotr_jobs::stats::run::Session;
+use bigbrotr_store::coordination::Coordination;
 use bigbrotr_store::ops::prune::Poorer;
 use bigbrotr_store::ops::{compact, doctor};
 
@@ -711,4 +713,67 @@ async fn a_key_with_very_many_follows() {
         1.0 / 1.85
     );
     assert_eq!(rig.read(&sql).await, ["50001 50000 1 50001 1 50001"]);
+}
+
+/// What maintain reads of the ranking, one line for each failed table: its job, the table, what it waits for, its reason.
+async fn standing(rig: &Rig) -> Vec<String> {
+    let coordination = Coordination::connect(&rig.db.postgres_url()).await.unwrap();
+    let standing = failed::standing(&coordination, after(D)).await.unwrap();
+    let line = |f: &failed::Standing| {
+        let waits_for = f.table.waits_for.as_deref().unwrap_or("-");
+        format!(
+            "{} {} {waits_for} {}: {}",
+            f.job, f.table.table, f.table.tries, f.table.reason
+        )
+    };
+    standing.iter().map(line).collect()
+}
+
+// Property: a run that fails is in the list of the failed tables when it ends, with its reason and its tries, and it stays
+// due; it leaves with the run that is made. One that failed for other seeds leaves when the view has its run, for no try of
+// it comes. While a table that a run reads is failed, the ranking waits for that table. Source of truth:
+// docs/spec/statistics.md#failed; the constraint that no key meets, set here.
+#[tokio::test]
+async fn a_failed_run_is_said() {
+    const REFUSED: &str = "ClickHouse refused a statement (VIOLATED_CONSTRAINT, code 469)";
+    let rig = Rig::new().await;
+    let cycle = cycle();
+    lists(&rig, &cycle).await;
+    day_done(&rig, D).await;
+    let one = view(&[hex32(9, 9)]);
+    let fails = async |view: &View| {
+        let session = session(&rig).await;
+        let run = graph::run(rig.job(), &session, view, D.try_into().unwrap(), ONE);
+        let ran = rig.beside_collect(Box::pin(run)).await;
+        assert!(ran.is_err(), "{ran:?}");
+    };
+    let refuse = "ALTER TABLE rank ADD CONSTRAINT none CHECK position = 0";
+    let allow = "ALTER TABLE rank DROP CONSTRAINT none";
+    rig.ch(refuse).await;
+    for tries in 1..=2 {
+        fails(&one).await;
+        assert_eq!(
+            standing(&rig).await,
+            [format!("rank rank - {tries}: {REFUSED}")]
+        );
+        assert_eq!(due(&rig, &one).await, Some(D));
+    }
+    rig.ch(allow).await;
+    run(&rig, &one, D).await;
+    assert_eq!(standing(&rig).await, [""; 0]);
+
+    rig.ch(refuse).await;
+    fails(&view(std::slice::from_ref(&cycle[0].0))).await;
+    rig.ch(allow).await;
+    assert_eq!(standing(&rig).await.len(), 1);
+    assert_eq!(due(&rig, &one).await, None);
+    assert_eq!(standing(&rig).await, [""; 0]);
+
+    let noted = r#"{"day": {"since_ms": 1, "tries": 1, "tried_ms": 1, "why": "time", "reason": "it took longer than it may", "waits_for": null}}"#;
+    rig.pg(&format!(
+        "INSERT INTO job (name, state, checkpoint) VALUES ('failed:author_kind', 'done', '{noted}')"
+    ))
+    .await;
+    let waits = "statistics rank author_kind 1: it took longer than it may".to_owned();
+    assert!(standing(&rig).await.contains(&waits));
 }

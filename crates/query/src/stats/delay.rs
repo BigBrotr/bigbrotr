@@ -80,6 +80,7 @@ pub async fn delay(
         });
         let items = items.collect();
         let mut missing = Missing::default();
+        let complete = frame.complete(&mut missing);
         let page = frame.page(next);
         Ok(StatsDelayDoc {
             format: StatsDelayFormat::V1,
@@ -90,7 +91,7 @@ pub async fn delay(
             items: frame.known(q, items, ("items", &kinds), &mut missing)?,
             skipped_kinds: q.skipped_of(&kinds),
             missing,
-            complete: frame.complete(),
+            complete,
             citation: frame.citation(Denominator::None),
             page,
         })

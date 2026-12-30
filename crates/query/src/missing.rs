@@ -65,6 +65,10 @@ pub fn reason(word: MissingWord, part: Part, here: &CollectionScope) -> Reason {
             None,
         ),
         (MissingWord::NotYet, _) => (FIRST_COUNT.to_owned(), None),
+        (MissingWord::Failed, _) => (
+            "the last count of it failed, and it is tried again".to_owned(),
+            None,
+        ),
         (MissingWord::NotRecorded, _) => ("provenance was off for this period".to_owned(), None),
         (MissingWord::NotAudited, _) => ("no audit that ended ok covers it".to_owned(), None),
         (MissingWord::NotTested, _) => (

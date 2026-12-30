@@ -3,6 +3,7 @@
 
 pub mod day;
 mod deletion_log;
+pub mod failed;
 mod headline;
 pub mod health;
 pub mod level_raise;

@@ -522,7 +522,9 @@ fn summary(of: &Of<'_>, app: &App, doc: &RelayDoc, stats: Option<&StatsRelayDoc>
     let events = match days {
         Some((days, to)) => events_of_days(days, to),
         None => match state::word("collection.days", &doc.missing) {
-            None | Some(MissingWord::NotYet) => words(Html::of(&SoFar(doc.received))),
+            None | Some(MissingWord::NotYet | MissingWord::Failed) => {
+                words(Html::of(&SoFar(doc.received)))
+            }
             Some(word) => words(state::block("Events seen", word, &why(word))),
         },
     };
@@ -595,6 +597,7 @@ pub(super) fn why(word: MissingWord) -> missing::Reason {
         MissingWord::NotMeasured => "no census round checks this relay from here",
         MissingWord::NotRecorded => "the relays of an event were not recorded in these days",
         MissingWord::NotYet => "the daily count has not come to it",
+        MissingWord::Failed => "the last count of it failed, and it is tried again",
         _ => "the document of the relay has no value here",
     };
     missing::Reason {

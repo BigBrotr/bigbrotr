@@ -6,7 +6,8 @@ The coordinator is one session inside the repository. Its only input is
 a user service, runs one interactive session whose first prompt is a
 self-paced `/loop` of turns. Agents run in the background: reviews never wait
 for a long agent. When the session ends, or runs no turn for 75 minutes, the
-supervisor starts a fresh one.
+supervisor resumes the same session, with its history. After a resume, continue
+each agent that was cut by `SendMessage` to its id, never with a new agent.
 
 ## Order of work
 
@@ -84,19 +85,14 @@ rules of the current phase only: the PR that sets `harden` brings its rules
 back from the commit `3d6ad9aa`, the last one with both. At a full word cap,
 cut what is said twice, never a rule that an agent needs.
 
-## The session ends
+## One session
 
-A **quiet point**: no subagent in flight and no train running. At the first
-quiet point after any of these, run `tools/tick --restart`:
-
-- 6 hours, or 100 turns that started an agent or posted a comment, since the
-  session started;
-- a merge that changed `AGENTS.md`, `docs/LOOP.md` or `.claude/` (a running
-  session does not see it);
-- a milestone close.
-
-Never hold starts to reach one: free workers cost more than a late restart. With none 3 hours after the
-first reason, restart anyway at the end of a train: a worker in flight keeps its pushed branch.
+The run has one session, and nothing replaces it: its history is what the
+coordinator knows. A long session is no reason to end it. After a merge that
+changed `.claude/`, run `tools/tick --restart` at a **quiet point** (no
+subagent in flight and no train running): the same session opens again with
+the new settings. After one that changed `AGENTS.md` or this file, read the
+file again. Never hold starts to reach a quiet point.
 
 ## Between two milestones
 

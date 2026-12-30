@@ -111,7 +111,10 @@ critical issue), "since" (its last review comment or commit, else its creation: 
    every failed test, and a test after a red one is gated too.
    Each run of this tool reads the baseline again: after a green push run on dev, or once the issue is closed, there is none. A gh
    call that fails here: no baseline.
-   A train whose tree passed before (.git/green-trees) is not gated again. The gate line logs the seconds, "N tests"
+   A train whose tree passed before (.git/green-trees) is not gated again. A PR that on top of dev has the tree of its
+   own full run, started beside the review (train/try-*), merges alone, at once: the train would run the same tests on
+   the same files. That run counts only as a run of the train does, and only with no flaky test (passed_run). The
+   other PRs are in the next train. The gate line logs the seconds, "N tests"
    when the gate prints them (a hosted run: the sum of its shares), the hosted run, "K flaky" when the gate counts
    flaky tests (a test that failed and passed its one retry: tools/gate; the hosted run opens the issue of each,
    ci.yml), and at its end "S test-s", the test seconds of the gate (tools/gate, the test time; a hosted run: the
@@ -395,6 +398,24 @@ def proved_tree():
                     "--jq", '[.workflow_runs[] | select(.head_branch | startswith("train/")) | .head_commit.tree_id]')
     return trees is None or git("rev-parse", "origin/dev^{tree}", cwd=".") in trees
 
+def full_runs():
+    """[number, tree] of each of the last 20 green runs of ci.yml on a branch train/*, newest first; [] when gh does not
+    answer. The full run of one PR beside its review has such a branch too (train/try-*)."""
+    return gh_json("api", "repos/{owner}/{repo}/actions/workflows/ci.yml/runs?event=workflow_dispatch&status=success&per_page=20",
+                   "--jq", '[.workflow_runs[] | select(.head_branch | startswith("train/")) | [.id, .head_commit.tree_id]]') or []
+
+def passed_run(runs, tree):
+    """The run of `runs` (full_runs) that is the gate of this tree: (its number, its tests, its test seconds), or None. As
+    with a run of the train: each share and checks ran and are green (train_green), as GitHub gives success also to a run
+    that skipped them. And no test was flaky: a run on train/try-* opens no issue of a flaky test, the train does."""
+    for number, _ in [r for r in runs if r[1] == tree]:
+        jobs = (gh_json("run", "view", str(number), "--json", "jobs") or {}).get("jobs")
+        if train_green(jobs):
+            counts = share_counts(number)  # one line for each of these jobs: with one missing, a flaky test could be in it
+            if len(counts) == sum(j["name"].split()[0] in TRAIN_JOBS for j in jobs) and not any(flaky for _, _, flaky in counts):
+                return number, sum(int(n) for n, _, _ in counts), sum(int(t or 0) for _, t, _ in counts)
+    return None
+
 def hosted_red(issues, trusted):
     """(the open reporter issue "ci/<job> failed" of a job of TRAIN_JOBS that is red (red_jobs) in the newest push run
     of ci.yml on dev with a verdict (concluded), that run); None when that run is green, when no such job is red in it (cargo
@@ -634,6 +655,9 @@ def run_log(number, jobs):
     return "failed jobs: %s\n%s" % (", ".join(red_jobs(jobs)) or "none named",
                                     "\n".join("--- %s\n%s" % (j, "\n".join(l)[-room:]) for j, l in ends.items()))
 
+def share_counts(number):  # (tests, test seconds, flaky tests) of each share: "gate/tests 1/4 success for <commit> in 198s, 194 tests, 812 test-s, 1 flaky"
+    return re.findall(r"gate/\S+(?: \d+/\d+)? success for \w+" + COUNTS, run("gh", "run", "view", str(number), "--log", check=False).stdout)
+
 def out_of_time(jobs, lines):
     """True: each red job of a run (red_jobs) ran into the time limit of its step, and no line of a red or a cancelled job
     (this tool cancels a run at its first red job) names a red check or a test that failed its last try. The first try
@@ -727,8 +751,7 @@ def hosted(repo, asks, enough=None):
                 return end(r, False, where + ("cancelled at its first red job; " if r["cut"] else "") + run_log(r["run"], jobs))
             if r["push"]:  # the gate of dev, not of a train: its counts are not logged
                 return end(r, True, where + "success")
-            # "gate/tests 1/4 success for <commit> in 198s, 194 tests, 812 test-s, 1 flaky": the last line of each share
-            counts = re.findall(r"gate/\S+(?: \d+/\d+)? success for \w+" + COUNTS, run("gh", "run", "view", str(r["run"]), "--log", check=False).stdout)
+            counts = share_counts(r["run"])
             return end(r, True, where + "success", sum(int(n) for n, _, _ in counts) if counts else None, sum(int(k or 0) for _, _, k in counts),
                        sum(int(t or 0) for _, t, _ in counts))
         if r["push"]:  # not ours to cancel
@@ -871,11 +894,12 @@ def locked(repo, wait=False):
         f.close()
         return None
 
-def build(repo, cars, drop, base, far=False):
+def build(repo, cars, drop, base, far=False, runs=()):
     """Return (the cars that merge now, the commit of that train, gate seconds), or the log when dev itself is red
     twice. base: the commit of origin/dev that the train stands on. far: each gate is a run of hosted CI, and a red
     train is settled by rounds of runs at the same time; NoVerdict when the train or dev alone gets no verdict.
-    Without far each gate runs on this host, and a red train is settled by halving."""
+    Without far each gate runs on this host, and a red train is settled by halving. runs: full_runs; the oldest car that
+    has on top of dev the tree of one of them that is its gate (passed_run) merges alone, with no run."""
     with tempfile.TemporaryDirectory(prefix="train-", dir=cache()) as tmp:
         wt = os.path.join(tmp, "train")
         git("worktree", "add", "--quiet", "--detach", wt, base, cwd=repo)
@@ -988,6 +1012,12 @@ def build(repo, cars, drop, base, far=False):
                 drop(cars[i], "gate red in the train", text)
             return [cars[i] for i in keep]
         try:
+            for car in cars if runs else []:  # before a car can be dropped for a conflict with another one
+                passed = lay([car], quiet=True) and passed_run(runs, git("rev-parse", "HEAD^{tree}", cwd=wt))
+                if passed:
+                    log(repo, "alone: the full run of %s had the tree of dev with it" % car["name"])
+                    log(repo, "gate: green in 0s, %d tests (train of 1), run %d, %d test-s" % (passed[1], passed[0], passed[2]))
+                    return [car], head(), 0
             kept = lay(cars)
             ok, text, secs = gate(repo, wt, "train of %d" % len(kept), far=far) if kept else (True, "", 0)
             if not ok:  # the whole train is not put in reds: a train that is green PR by PR is "flaky"
@@ -1061,9 +1091,10 @@ def sweep(repo, closed, day, mark=None):
         out.write(day + "\n")
     return gone
 
-def train(repo, cars, local=False, far=False, note=""):
+def train(repo, cars, local=False, far=False, note="", runs=()):
     """local (the self-test only): the cars are branches of origin, and the train lands with a push. far: each gate
-    is a run of hosted CI; with no verdict from it the train ends: nothing merges. train.moved: a PR was merged or
+    is a run of hosted CI; with no verdict from it the train ends: nothing merges. runs: as in build (the self-test gives
+    them; else full_runs). train.moved: a PR was merged or
     dropped, so the next train may hold other PRs (step 5). train.dropped: the numbers of the PRs that it dropped."""
     train.moved, train.dropped = False, set()
     def drop(car, reason, text):
@@ -1080,7 +1111,7 @@ def train(repo, cars, local=False, far=False, note=""):
     log(repo, "train: " + " ".join(c["name"] for c in cars))
     base = git("rev-parse", "origin/dev", cwd=repo)
     try:
-        built = build(repo, cars, drop, base, far)
+        built = build(repo, cars, drop, base, far, full_runs() if far and not local else runs)
     except NoVerdict as gate_of:  # a PR that was dropped before stays dropped: its gate had a verdict
         log(repo, "no verdict: hosted CI gave none on the gate (%s), also after %d more runs; the train ends, nothing merged" % (gate_of, len(RETRY)))
         return 0
@@ -1629,6 +1660,33 @@ def self_test():
         os.environ.pop("FAKE_FLAKY")
         assert code == 0 and train.moved and "merged: h1 h2;" in text and re.search(r"gate: green in \d+s, 12 tests \(train of 2\), run \d+, 1 flaky, 72 test-s\n", text), text
         assert made[0].startswith("workflow run ci.yml --ref train/") and len(made) == 3 and not on_origin("refs/heads/train/*"), made
+        print("--- 10b. the full run of one PR had the tree of dev plus that PR: it merges alone with no run; else the train runs with every PR")
+        branches(("g1", "g1.txt"), ("g2", "g2.txt"), ("g3", "g3.txt"))
+        tree = lambda b: git("merge-tree", "--write-tree", "origin/dev", "origin/" + b, cwd=work)
+        g, old = [{"name": b, "head": "origin/" + b, "title": b} for b in ("g1", "g2", "g3")], [[901, tree("g1")], [900, tree("g2")]]
+        def ended(number, shares="success", flaky="", lines=3):  # the jobs and the log of a full run
+            jobs = [{"name": n, "conclusion": shares} for n in ("tests 1/2", "tests 2/2")] + [{"name": "checks", "conclusion": "success"}]
+            os.environ["FAKE_DEV"] = json.dumps({"trees": old, "jobs": {number: jobs, 901: []}, "logs": {number: [["gate/%s success for abc in 3s, %d tests%s" % (n, k, more) for n, k, more in (
+                                                    ("tests 1/2", 4, ", 24 test-s"), ("tests 2/2", 3, ", 18 test-s" + flaky), ("checks", 0, ""))][:lines]]}})
+        ended(900)
+        assert full_runs() == old and passed_run(old, old[1][1]) == (900, 7, 42) and passed_run(old, "no tree") is None
+        ended(900, shares="skipped")
+        assert passed_run(old, old[1][1]) is None, "a green run that skipped its shares is no gate"
+        ended(900, flaky=", 1 flaky")
+        assert passed_run(old, old[1][1]) is None, "a flaky test: the train runs and opens its issue"
+        ended(900, lines=1)
+        assert passed_run(old, old[1][1]) is None, "the log lacks a share"
+        os.environ["FAKE_DEV"] = json.dumps({"trees": None})
+        assert full_runs() == [], "gh does not answer: the train runs"
+        ended(900)
+        before = len(calls())
+        assert train(work, g, local=True, far=True, runs=old) == 0 and train.moved and not runs(calls()[before:]), calls()[before:]
+        text = open(loop).read().split("train: g1 g2 g3")[-1]
+        assert "alone: the full run of g2 had the tree of dev with it\ngate: green in 0s, 7 tests (train of 1), run 900, 42 test-s\nmerged: g2;" in text and git("rev-parse", "origin/dev^{tree}", cwd=work) == old[1][1], text
+        assert train(work, [g[0], g[2]], local=True, far=True, runs=old) == 0 and runs(calls()[before:]) == 1, "dev moved: the old trees prove nothing"
+        there = git("ls-tree", "--name-only", "origin/dev", cwd=work).split()
+        assert "merged: g1 g3;" in open(loop).read() and {"g1.txt", "g2.txt", "g3.txt"} <= set(there), "the train of two has both: %s" % there
+        os.environ.pop("FAKE_DEV")
         print("--- 11. hosted CI: one bad PR of three: one round of runs at the same time names it; the two others merge at once")
         branches(("i1", "i1.txt"), ("i2", "BAD"), ("i3", "i3.txt"))
         code, text, made = far("i1", "i2", "i3")

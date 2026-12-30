@@ -944,6 +944,107 @@
         "ended_ms"
       ]
     },
+    "FailedTable": {
+      "description": "A statistics table whose last run failed, or that waits behind such a table. It leaves when the table is made again.",
+      "type": "object",
+      "properties": {
+        "months": {
+          "title": "Months",
+          "description": "The months that were not made, `YYYY-MM`, or `before 2020`; empty for a table that is not made month by month.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "next_ms": {
+          "title": "Next",
+          "description": "When maintain tries it again; null while the job that makes it runs.",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "int64"
+        },
+        "reason": {
+          "title": "Reason",
+          "description": "The same in plain words. It holds no path, no number of the host and no byte of an event.",
+          "type": "string"
+        },
+        "since_ms": {
+          "title": "Since",
+          "description": "The first failure since the table was made last.",
+          "type": "integer",
+          "format": "int64"
+        },
+        "table": {
+          "title": "Table",
+          "description": "The name of the table.",
+          "type": "string"
+        },
+        "tried_ms": {
+          "title": "Tried",
+          "description": "The last of them.",
+          "type": "integer",
+          "format": "int64"
+        },
+        "tries": {
+          "title": "Tries",
+          "description": "The tries that failed since then.",
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
+        "waits_for": {
+          "title": "Waits for",
+          "description": "Null for a table that failed itself; else the table that it waits for, which failed: `why`, `reason` and the next try are those of that one.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "why": {
+          "title": "Why",
+          "description": "Why a run failed. An open list.",
+          "$ref": "#/$defs/FailedWhy"
+        }
+      },
+      "required": [
+        "table",
+        "waits_for",
+        "why",
+        "reason",
+        "months",
+        "since_ms",
+        "tries",
+        "tried_ms",
+        "next_ms"
+      ]
+    },
+    "FailedWhy": {
+      "description": "Why a run failed. An open list.",
+      "oneOf": [
+        {
+          "description": "The engine refused a statement its memory.",
+          "type": "string",
+          "const": "memory"
+        },
+        {
+          "description": "The disk has no room for it.",
+          "type": "string",
+          "const": "space"
+        },
+        {
+          "description": "A statement took longer than it may.",
+          "type": "string",
+          "const": "time"
+        },
+        {
+          "description": "Another error: `reason` names it.",
+          "type": "string",
+          "const": "other"
+        }
+      ]
+    },
     "Governor": {
       "description": "The inputs and the output of the governor tick.",
       "type": "object",
@@ -1528,6 +1629,17 @@
             "null"
           ]
         },
+        "failed": {
+          "title": "Failed",
+          "description": "The statistics tables whose last run failed, the oldest failure first, and those that wait behind one of them; empty when every one is made, null while maintain has not read them.",
+          "type": [
+            "array",
+            "null"
+          ],
+          "items": {
+            "$ref": "#/$defs/FailedTable"
+          }
+        },
         "heartbeat_age_s": {
           "title": "Heartbeat age",
           "description": "The seconds since the last sign of life of the role.",
@@ -1655,6 +1767,7 @@
         "migration",
         "waiting",
         "waits_for_space",
+        "failed",
         "statistics_held_by",
         "refetch"
       ]
@@ -1765,6 +1878,11 @@
           "description": "The job counts it, and has not come to it: before the first closed insert day, what came after the last, and a month that has not ended.",
           "type": "string",
           "const": "not_yet"
+        },
+        {
+          "description": "The job tried to count it, and failed: it tries again.",
+          "type": "string",
+          "const": "failed"
         },
         {
           "description": "An `as_of` before the current cut asks for a part whose table keeps only its last state.",
@@ -2085,7 +2203,7 @@
       "properties": {
         "due_ms": {
           "title": "Due",
-          "description": "With `computed_anew`: from when the new run is due, in Unix milliseconds. Null while a statistics table that it reads is rebuilt, whose end is not known, and with every other state.",
+          "description": "With `computed_anew`, and with `failed` after it: from when the new run is due, in Unix milliseconds. Null while a statistics table that it reads is rebuilt, whose end is not known, and with every other state.",
           "type": [
             "integer",
             "null"
@@ -2159,6 +2277,11 @@
           "description": "Seeds are set, and what is known of the runs is gone or was never read: maintain reads them at its next look.",
           "type": "string",
           "const": "unknown"
+        },
+        {
+          "description": "No run has its keys here, and the last try failed, or a table that it reads did: it is tried again.",
+          "type": "string",
+          "const": "failed"
         },
         {
           "description": "The graph needs more than `memory` / 16, so the job does not run.",
@@ -2857,7 +2980,7 @@
         },
         "value": {
           "title": "Value",
-          "description": "What gave the verdict: the value of the reason, or why nothing is known; null when the verdict is `ok`.",
+          "description": "What gave the verdict: the value of the reason, or why nothing is known. With `ok` it is the statistic that failed and that maintain tries again by itself; null when there is none.",
           "type": [
             "string",
             "null"

@@ -1683,10 +1683,11 @@ async fn months(with: &With) -> Result<End, Error> {
         }
     }
     match (failed, no_room) {
+        // A month that failed has the last turn, so it holds back none of the others.
+        _ if more => Ok(End::Again(AFTER_THIS_TICK_MS)),
         // Both come again in an hour, and `status` names the wait.
         (Some(_), Some(no_room)) => Ok(End::NoRoom(no_room)),
         (Some(e), None) => Err(e),
-        _ if more => Ok(End::Again(AFTER_THIS_TICK_MS)),
         (None, Some(no_room)) => Ok(End::NoRoom(no_room)),
         (None, None) if busy => Ok(End::Again(TAKEN_MS)),
         (None, None) => Ok(End::Done),
