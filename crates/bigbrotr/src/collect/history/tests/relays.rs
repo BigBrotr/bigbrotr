@@ -653,7 +653,7 @@ async fn gap_of_a_relay_that_comes_back() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn the_live_end_comes_before_the_next_actor() {
     let db = TempDb::new().await;
-    let net = replay(1, Vec::new(), ReplayClass::Paged).await;
+    let net = replay(1, synthetic(1), ReplayClass::Paged).await;
     let relays = relays(&db, &net).await;
     let relay = relays[0].0;
     let mut role = Role::start_with(&db, &relays, START_S, discovered(1)).await;

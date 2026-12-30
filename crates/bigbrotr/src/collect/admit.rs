@@ -2097,8 +2097,8 @@ impl Stage {
                 if !e.window.is_empty() {
                     self.warned.remove(&(e.relay, open.asked.note));
                 }
-                if e.window.is_empty() && e.unclaimed.is_some() {
-                    // It covers nothing, and the relay refuses what would show more; what it served and listed stays.
+                if e.window.is_empty() && e.asked_from < e.window.t_to {
+                    // Nothing shows that its set is whole, so it covers nothing; what the relay served and listed stays.
                     e.status = Status::RefusedSize;
                 } else if e.window.t_from > e.asked_from {
                     e.status = Status::NoCredit;

@@ -128,7 +128,8 @@ pub(super) fn of_kinds(kinds: &[u16], at: u64) -> Vec<Event> {
 async fn failed_need_sample_asks_on() {
     let db = TempDb::new().await;
     let events = synthetic(25);
-    let (withheld, served) = events.split_at(6);
+    // The newest six: the relay shows the oldest one that it names when it is asked for the end of its set.
+    let (served, withheld) = events.split_at(19);
     let net = bigbrotr_replay::Server::spawn(Config {
         corpus: events.clone(),
         relays: 0,
@@ -208,7 +209,8 @@ async fn failed_need_sample_asks_on() {
 // spot::have_sample_served_is_inconsistent. Property: a NIP-77 relay that serves by id an id it left out of its set
 // ends `inconsistent`: its session covers nothing, its held `neg` sightings are dropped, and the `req` sightings of the
 // bodies it served by id stay, those of its piece and those of the sample. H (`Hostile::HideFromSet`) holds 40 events of
-// 2023-11 and leaves those with an even first byte out of its NIP-77 set; the record holds 12 of those as `live`
+// 2023-11 and leaves those with an even first byte out of its NIP-77 set and of its broad answers, so the question after the
+// set finds nothing; the record holds 12 of those as `live`
 // sightings of H (H's local set: its have list, all of it sampled), half of the others from another relay (need ids
 // whose body is known), and none of the rest. Hostile: H hides events from its set and serves them by id. Oracles: the
 // request log of H, `sightings` and `sessions FINAL`, read with SQL of this test; docs/spec/collect.md#spot-checks ("What
@@ -221,7 +223,7 @@ async fn have_sample_served_is_inconsistent() {
         corpus: events.clone(),
         relays: 0,
         rate: Rate::off(),
-        hostile: vec![Hostile::HideFromSet { broad_req: false }],
+        hostile: vec![Hostile::HideFromSet { broad_req: true }],
         classes: Vec::new(),
         served_log: None,
     })

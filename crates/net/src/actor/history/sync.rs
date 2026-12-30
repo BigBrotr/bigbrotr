@@ -352,6 +352,8 @@ pub(super) struct Course {
     proof: Proof,
     /// The relay refuses broad filters, so nothing shows whether its sets are whole: they are read, and not claimed.
     unclaimed: bool,
+    /// The piece whose set is not shown whole: the session ends at it.
+    unshown: Option<Window>,
     sized: Sized,
     /// The largest set that the relay serves: strfry's `maxSyncEvents`, until a `NEG-ERR` names a lower one.
     cap: u64,
@@ -385,6 +387,7 @@ impl Course {
             open: None,
             proof: Proof::default(),
             unclaimed: false,
+            unshown: None,
             sized: Sized::new(room, limits.piece_first),
             cap: u64::try_from(limits.neg_set_max).unwrap_or(u64::MAX),
             counts: true,
@@ -661,16 +664,21 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
         drop(set);
         let answers = std::mem::take(&mut self.samples).permit;
         let ended = match (ended, answers) {
-            (Ok(()), Some(answers)) if !c.stretch.is_empty() => {
+            // Also of a piece that it does not claim: a relay that lists what it does not serve ends `violation`.
+            (Ok(()), Some(answers)) if !c.stretch.is_empty() || c.unshown.is_some() => {
                 self.spot(&mut c, &mut s, answers).await
             }
             (ended, _) => ended.map(|()| Status::Ok),
         };
         let status = match ended {
             Ok(status) => {
-                if status == Status::Ok && !c.stretch.is_empty() {
-                    s.window = c.claimed();
-                    s.unclaimed = c.unclaimed.then_some(c.stretch);
+                if status == Status::Ok {
+                    // A range of several months says nothing of its newest one, which is asked next.
+                    s.cut = c.unshown.filter(|w| !w.spans_months());
+                    if !c.stretch.is_empty() {
+                        s.window = c.claimed();
+                        s.unclaimed = c.unclaimed.then_some(c.stretch);
+                    }
                 }
                 status
             }
@@ -736,18 +744,10 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
                 b.sub = self.sub();
                 match whole {
                     Ok(true) => {}
+                    // What the session finished above it is covered.
                     Ok(false) => {
-                        // A range of several months says nothing of its newest one, which is asked next.
-                        s.cut = c
-                            .open
-                            .take()
-                            .map(|open| open.w)
-                            .filter(|w| !w.spans_months());
-                        // What the session finished above it is covered.
-                        break match c.stretch.is_empty() {
-                            true => Err(Status::RefusedSize),
-                            false => Ok(()),
-                        };
+                        c.unshown = c.open.take().map(|open| open.w);
+                        break Ok(());
                     }
                     Err(status) => break Err(status),
                 }
@@ -884,10 +884,8 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
                     let (id, at) = match copy {
                         Ok(copy) => (copy.event().id, copy.event().created_at),
                         Err(Reject::Skipped { id, created_at }) => (id, created_at),
-                        Err(_) => {
-                            named = false;
-                            return Fate::Out;
-                        }
+                        // What collect would not keep is no event that the set lacks.
+                        Err(_) => return Fate::Out,
                     };
                     let known = names.contains(&name(&id));
                     match (open.w.t_from..=until).contains(&at) {

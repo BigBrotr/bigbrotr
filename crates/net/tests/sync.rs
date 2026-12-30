@@ -903,7 +903,7 @@ mod sync {
                 true => stage.audit(&mut run, 102, cut).await,
                 false => stage.session(&mut run, 102, cut).await,
             };
-            assert_eq!((end.status, end.cut), (Status::RefusedSize, Some(cut)));
+            assert_eq!((end.status, end.cut), (Status::Ok, Some(cut)));
             assert!(end.window.is_empty(), "{:?}", end.window);
         }
     }
@@ -949,7 +949,7 @@ mod sync {
             let mut stage = Stage::new(u64::MAX);
             let (end, _) = stage.session(&mut run, 101, w).await;
             let got = (end.status, end.cut, end.parked);
-            assert_eq!(got, (Status::RefusedSize, Some(w), false), "{case}");
+            assert_eq!(got, (Status::Ok, Some(w), false), "{case}");
             assert!(end.window.is_empty(), "{case}");
             // An event that the set does not name comes with the question, and stays.
             let more = usize::from(case == "not named");
@@ -993,7 +993,7 @@ mod sync {
             assert!(resumes);
             let want = match pauses {
                 1 => (Status::Ok, None),
-                _ => (Status::RefusedSize, Some(w)),
+                _ => (Status::Ok, Some(w)),
             };
             assert_eq!((end.status, end.cut), want);
             assert_eq!(end.window == w, pauses == 1);

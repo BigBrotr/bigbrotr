@@ -44,7 +44,7 @@ pub(super) async fn presence(db: &TempDb, url: &RelayUrl, id: &EventId) -> Strin
 // session or before it; a session that ends `inconsistent` or `violation` gives none (docs/spec/collect.md#nip77 and
 // #spot-checks). A, a relay of the registry with no actor, has a sighting of
 // each of 10 events of 2023-11 in one acknowledged epoch. Then three NIP-77 replay relays announce the 10: O serves
-// them, so its session ends `ok`; I (`Hostile::HideFromSet`) leaves out of its set the events with an even first byte,
+// them, so its session ends `ok`; I (`Hostile::HideFromSet`) leaves out of its set and its pages the events with an even first byte,
 // which the record holds as I's own sightings, and serves them by id, so its have sample ends it `inconsistent`; V
 // (`Hostile::AdvertisePopular`) serves none, so its need sample ends it `interrupted`, and the next one `violation`. Race: the final row of O and its
 // `neg` sightings go to the chain in that order, so one read that sees the row sees the sightings. Hostile: I and V.
@@ -58,7 +58,7 @@ async fn known_id_gets_neg_sighting() {
         relays: 1,
         rate: Rate::off(),
         hostile: vec![
-            Hostile::HideFromSet { broad_req: false },
+            Hostile::HideFromSet { broad_req: true },
             Hostile::AdvertisePopular,
         ],
         classes: Vec::new(),
@@ -1089,7 +1089,8 @@ async fn cut_session_covers_its_pieces() {
 // neg::closed_socket_keeps_the_window (docs/spec/collect.md#nip77, "An open piece"). Property: a relay that closes each
 // connection after 300 bodies, so the connections of its budget give fewer bodies than a piece has, comes to the end of
 // the window all the same. A session whose relay has no connection left covers nothing, and the next one goes on with
-// the ids that have no body yet: the relay sends no body twice, but the samples of a check, and names no more than half
+// the ids that have no body yet: the relay sends no body twice, but the samples of a check and what the question after
+// each piece brings, the events of its oldest second, and names no more than half
 // again as many ids as it has. Source of truth: the 4,000 ids of the corpus, the served log of the relay, and the rows
 // of `sessions FINAL` and `samples`.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -1142,12 +1143,13 @@ async fn closed_socket_keeps_the_window() {
         }
     }
     let samples = samples::samples_of(&db, relay).await;
-    let sampled: BTreeSet<EventId> = samples.iter().map(|s| s.id).collect();
+    let mut again: BTreeSet<EventId> = samples.iter().map(|s| s.id).collect();
+    again.extend(shown(&net, &events));
     assert!(
-        twice.is_subset(&sampled),
-        "{} bodies asked twice, {} of them samples",
+        twice.is_subset(&again),
+        "{} bodies asked twice, {} of them samples or shown",
         twice.len(),
-        twice.intersection(&sampled).count()
+        twice.intersection(&again).count()
     );
 
     let rows = november(&db, relay).await;
@@ -1157,10 +1159,22 @@ async fn closed_socket_keeps_the_window() {
     );
 }
 
+/// The events that the questions after the sets of `net` bring (docs/spec/collect.md#set-proof): those of `events` in the
+/// second at which each ends.
+fn shown(net: &bigbrotr_replay::Handle, events: &[Event]) -> BTreeSet<EventId> {
+    let reqs = net.counters(0).reqs.into_iter().flat_map(|r| r.filters);
+    let ends: BTreeSet<u64> = reqs
+        .filter(|f| f.ids.is_none() && f.limit == Some(20))
+        .filter_map(|f| f.until)
+        .collect();
+    let at_an_end = events.iter().filter(|e| ends.contains(&e.created_at));
+    at_an_end.map(|e| e.id).collect()
+}
+
 // neg::bodies_of_one_connection_at_a_time (docs/spec/collect.md#nip77, "An open piece"). Property: a relay
 // that closes each connection after 100 bodies gets, after its first 6 connections of history, one at a time, and comes
 // to the end of its window all the same: no connection goes for nothing but the live one and one for each session, and no
-// body comes twice but the samples of a check. Source of truth: the 2,000 ids of the corpus, so 20 connections; the
+// body comes twice but the samples of a check and the events of the question after a piece. Source of truth: the 2,000 ids of the corpus, so 20 connections; the
 // connections and the bodies that the relay counted; the rows of `sessions FINAL` and `samples`.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn bodies_of_one_connection_at_a_time() {
@@ -1224,7 +1238,9 @@ async fn bodies_of_one_connection_at_a_time() {
             *n -= 1;
         }
     }
-    times.retain(|_, n| *n > 1);
+    let shown = shown(&net, &events);
+    let shown: BTreeSet<String> = shown.iter().map(|id| hex::encode(id.0)).collect();
+    times.retain(|id, n| *n > 1 + usize::from(shown.contains(id)));
     assert!(times.is_empty(), "asked again: {times:?}");
 }
 
@@ -1240,13 +1256,14 @@ fn named(role: &Role) -> usize {
 }
 
 // neg::a_second_is_one_piece (docs/spec/collect.md#nip77, "Pieces"). Property: one second has no smaller piece, so a
-// session takes it past the pace of its relay, and up to the 4,000 ids that a session always has memory for; a larger
-// one is walked by pages. Restricted: no memory for the lists of the sessions. Source of truth: the events of the one
+// session takes it past the pace of its relay, and up to the 4,000 ids that a session always has memory for: it asks each
+// body by id. A larger one is walked by pages, and those claim the time of both, as the answer to the question after the set
+// is full of the one second. Restricted: no memory for the lists of the sessions. Source of truth: the events of the one
 // second of each relay.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_second_is_one_piece() {
     let keys = fixtures::keys();
-    for (ids, paged) in [(3_000, false), (5_000, true)] {
+    for (ids, by_id) in [(3_000, true), (5_000, false)] {
         // Twenty kinds: the walk of a second with more than a page of events goes by kind.
         let events: Vec<Event> = (0..ids)
             .map(|i| {
@@ -1285,9 +1302,9 @@ async fn a_second_is_one_piece() {
         .await;
         role.stop().await;
         let rows = november(&db, a).await;
-        let refused = rows.iter().any(|r| r.status == "refused_size");
-        assert_eq!(refused, paged, "{rows:?}");
-        assert_eq!(lowest(&rows) == Some(NOV_1), !paged, "{rows:?}");
+        assert!(rows.iter().any(|r| r.status == "refused_size"), "{rows:?}");
+        let asked: BTreeSet<EventId> = asked_by_id(&own.nets[0], 0).into_iter().flatten().collect();
+        assert_eq!(asked.len() == ids, by_id, "{} of {ids}", asked.len());
     }
 }
 
