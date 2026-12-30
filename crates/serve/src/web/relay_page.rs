@@ -637,10 +637,11 @@ pub(super) fn month_of(doc: &RelayDoc) -> Option<&str> {
 /// Why no event of a relay is counted, where nothing says more.
 pub(super) const NOT_COLLECTED: &str = "this installation does not collect from the relay now";
 
-/// The one cause why no event of the relay is counted. Of a relay that is collected, it is the kind that a block counts.
+/// The one cause why no event of the relay is counted. Of a relay that is collected it is that the statistics, which read
+/// the registry of the record, are behind the one of PostgreSQL; a block that counts one kind knows whether it is skipped.
 async fn not_collected(visit: &Visit, doc: &RelayDoc) -> String {
     if doc.collected {
-        return "this installation collects from the relay, but not a kind that this counts"
+        return "the statistics do not know yet that this installation collects from the relay"
             .to_owned();
     }
     // with no answer of PostgreSQL the relay has its own cause, but for the list

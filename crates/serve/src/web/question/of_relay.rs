@@ -37,7 +37,8 @@ pub(in crate::web) struct OfRelay {
     since: String,
     checks: Result<SpotChecksDoc, ReadError>,
     deletions: Result<DeletionComplianceDoc, ReadError>,
-    /// Why the deletions are not known. The word can be of the requests (kinds 5 and 62), which are not of the relay.
+    /// Why the deletions are not known, where the cause is not of the relay: it can be of the notes, or of the requests
+    /// (kinds 5 and 62).
     no_deletions: Option<Reason>,
     /// Its month, and the events of it.
     absence: Option<(String, Result<SelectiveAbsenceDoc, ReadError>)>,
@@ -103,6 +104,11 @@ pub(in crate::web) async fn read(visit: &Visit, url: &RelayUrl, yesterday: i64) 
     let word = deletions.as_ref().ok();
     let word = word.and_then(|doc| state::word("items", &doc.missing));
     let no_deletions = match word {
+        // of the relay, where the notes are collected
+        Some(MissingWord::NotCollected) => q.skips(&[NOTE]).then(|| Reason {
+            text: "this installation does not collect notes (kind 1)".to_owned(),
+            fix: None,
+        }),
         Some(word) => {
             let here = q.collection().await.ok();
             here.map(|here| visit.context().why(word, Part::Record, &here))
@@ -274,8 +280,7 @@ fn of_deletions(
             let source = request.source::<Page>("bb.deletion_compliance", as_of_ms, &with);
             let body = match state::word("items", &doc.missing) {
                 Some(word) => {
-                    let of_kinds = none.filter(|_| word != MissingWord::NotCollected);
-                    let why = of_kinds.cloned().unwrap_or_else(|| request.of.why(word));
+                    let why = none.cloned().unwrap_or_else(|| request.of.why(word));
                     state::block(head, word, &why)
                 }
                 None => {
