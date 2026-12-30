@@ -7,7 +7,7 @@ use bigbrotr_query::stats::{self, SpotCheckSort, SpotChecksAsk};
 
 use super::one_month::{Found, RELAYS, found, months_of};
 use super::over_time::json_of;
-use super::own::Own;
+use super::own::{Own, relay_is};
 use super::periods::{Periods, months_failed};
 use super::table::{Cell, Head, Table, by_month};
 use super::{Answered, Asks, Block, Body, Counted, Question};
@@ -322,8 +322,13 @@ impl Answers {
             None => self.own.document(&[], &[("limit", &*limit)]),
         };
         let (from, to) = self.own.span(&read.doc.range, Period::Month);
-        let of = self.ask.relay.as_ref();
-        let of = of.map(|url| format!(" AND relay = {}", fmt::sql_text(url.as_str())));
+        let first = read
+            .doc
+            .items
+            .as_ref()
+            .and_then(|items| items.iter().next());
+        let found = first.map(|item| &*item.relay);
+        let of = relay_is(self.ask.relay.as_ref(), found).map(|of| format!(" AND {of}"));
         let order = match self.ask.sort {
             _ if self.ask.relay.is_some() => "month",
             SpotCheckSort::NotServedShare => "announced_not_served_share DESC NULLS LAST",

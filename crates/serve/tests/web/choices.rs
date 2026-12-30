@@ -8,7 +8,7 @@ use serde_json::Value;
 use crate::analytics::filled;
 use crate::cited::cited;
 use crate::common::{OPS, asked};
-use crate::markup::{Tag, tags, within};
+use crate::markup::{Tag, said, tags, within};
 use crate::questions::{AT_ONCE, open_keeping, words};
 use crate::recorded::AUTHOR;
 use crate::zaps::receipts;
@@ -72,7 +72,13 @@ struct Source {
 /// the answer.
 fn sources(page: &[Tag]) -> (Vec<String>, Vec<Source>) {
     let (mut before, mut sources) = (Vec::new(), Vec::<Source>::new());
-    for tag in within(page, "cite") {
+    let fold = within(page, "cite");
+    for (at, tag) in fold.iter().enumerate() {
+        // the number of an answer is a piece of its own in the line
+        let code = || {
+            let end = fold[at..].iter().position(|tag| tag.name == "/code");
+            said(&fold[at..at + end.unwrap()])
+        };
         if tag.is("src") {
             sources.push(Source::default());
         }
@@ -82,8 +88,8 @@ fn sources(page: &[Tag]) -> (Vec<String>, Vec<Source>) {
                 href.unwrap_or_default().clone_into(&mut of.json);
             }
             (Some(of), "pre") => of.sql = Some(tag.text.clone()),
-            (Some(of), "code") => of.codes.push(tag.text.clone()),
-            (None, "code") => before.push(tag.text.clone()),
+            (Some(of), "code") => of.codes.push(code()),
+            (None, "code") => before.push(code()),
             _ => {}
         }
     }

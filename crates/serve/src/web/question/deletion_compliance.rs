@@ -10,7 +10,7 @@ use bigbrotr_query::stats::{self, DeletionComplianceAsk, Sort};
 use super::kinds::Kinds;
 use super::one_month::{ByMonth, Found, RELAYS, found, months_of, not_recorded};
 use super::over_time::json_of;
-use super::own::Own;
+use super::own::{Own, relay_is};
 use super::periods::{Periods, months_failed};
 use super::table::{Cell, Head, Table, by_month};
 use super::{Answered, Asks, Block, Body, Counted, Question};
@@ -353,8 +353,8 @@ impl Targets {
                 .document_after(read.earlier.as_ref(), &["sort"], &own),
         };
         let (from, to) = self.own.span(&read.doc.range, Period::Month);
-        let of = self.ask.relay.as_ref();
-        let of = of.map(|url| format!(" AND relay = {}", fmt::sql_text(url.as_str())));
+        let found = items(&read.doc).next().map(|item| &*item.relay);
+        let of = relay_is(self.ask.relay.as_ref(), found).map(|of| format!(" AND {of}"));
         let sql = format!(
             "SELECT month, relay, kind, told, still_served, still_announced, removed, unknown\nFROM bb.deletion_compliance\nWHERE kind IN ({kinds}) AND month >= '{}' AND month <= '{}'{}\nORDER BY month, told DESC",
             fmt::day(from),

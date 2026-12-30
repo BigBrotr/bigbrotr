@@ -478,10 +478,7 @@ mod tests {
             (n, ends),
             (24, ["2026-11-16", "2026-12-09"].map(str::to_owned))
         );
-        assert!(
-            said.contains("The newest 24 of the 400 days of the chart"),
-            "{said}"
-        );
+        assert!(said.contains("376 more days in the JSON."), "{said}");
         assert_eq!(nothing, None);
         let earlier = earlier.unwrap();
         assert_eq!(
@@ -501,10 +498,7 @@ mod tests {
             over_time(true, (0, CUT), &[31, 17_136, 17_167, 20_758]).draw(CUT, false, None);
         let (n, ends, said) = shown(&chart);
         assert_eq!((n, ends), (24, ["2025-01", "2026-12"].map(str::to_owned)));
-        assert!(
-            said.contains("The newest 24 of the 120 months of the chart"),
-            "{said}"
-        );
+        assert!(said.contains("96 more months in the JSON."), "{said}");
         let earlier = earlier.unwrap();
         assert_eq!(
             (&*earlier.most, earlier.first.as_deref().unwrap()),

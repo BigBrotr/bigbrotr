@@ -7,7 +7,7 @@ use bigbrotr_query::missing::Part;
 use bigbrotr_query::stats::{self, RelayReachAsk};
 
 use super::one_month::{RELAYS, of_list};
-use super::own::Own;
+use super::own::{Own, relay_is};
 use super::table::{Cell, Head, Table};
 use super::{Asks, Block, Body, Counted, Question};
 use crate::http::api::stats::relay_reach_of;
@@ -140,7 +140,7 @@ impl Asks for Reached {
             facts: vec![fmt::said(&format!("the {days} to {to}"))],
             silent: state::word("items", &doc.missing),
             how: HOW.map(fmt::said).into(),
-            sources: self.sources(context, counted.as_of_ms()),
+            sources: self.sources(context, items, counted.as_of_ms()),
             next: self.own.next_of(None, doc.page.next.as_deref()),
             what: Some("list of the relays"),
             ..self.question()
@@ -197,15 +197,21 @@ fn row(context: &Context, item: &RelayReach) -> Vec<Cell> {
 }
 
 impl Reached {
-    fn sources(&self, context: &Context, as_of_ms: i64) -> Vec<Source> {
+    fn sources(&self, context: &Context, items: &[RelayReach], as_of_ms: i64) -> Vec<Source> {
         let limit = self.own.limit(RELAYS).to_string();
         let document = self.own.document(&[], &[("limit", &*limit)]);
         let network = self.ask.network.map(Network::as_str);
-        let network = network.map(|network| format!("\nWHERE network = '{network}'"));
+        let network = network.map(|network| format!("network = '{network}'"));
+        let found = items.first().map(|item| &*item.relay);
+        let relay = relay_is(self.ask.relay.as_ref(), found);
+        let of: Vec<String> = network.into_iter().chain(relay).collect();
+        let of = match &of[..] {
+            [] => String::new(),
+            of => format!("\nWHERE {}", of.join(" AND ")),
+        };
         let sql = format!(
-            "SELECT relay, network, reachable_share, reachable_s, unreachable_s, unknown_s, refused_s, checks, open_p50_ms, read_p50_ms\nFROM bb.relay_reach(days = {}){}\nORDER BY reachable_share DESC NULLS LAST, relay",
-            self.ask.days,
-            network.unwrap_or_default()
+            "SELECT relay, network, reachable_share, reachable_s, unreachable_s, unknown_s, refused_s, checks, open_p50_ms, read_p50_ms\nFROM bb.relay_reach(days = {}){of}\nORDER BY reachable_share DESC NULLS LAST, relay",
+            self.ask.days
         );
         let source = Source::new(&["bb.relay_reach"], as_of_ms).of_list(context.json(document));
         vec![Source {

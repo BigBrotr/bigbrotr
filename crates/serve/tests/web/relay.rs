@@ -514,6 +514,9 @@ async fn one_cause_of_no_events() {
     says(&texts(all.clone(), full.clone(), relay).await, causes[6]);
     let active = "INSERT INTO relay_state_log (relay, at, to_state, health) VALUES (2, '2026-01-01 00:00:00', 'active', 'up')";
     crate::world::ch(&db, active).await;
+    // from the time in which this installation collected notes the relay has numbers, and they stand
+    let none = "ALTER TABLE deletion_compliance DELETE WHERE relay = 2 SETTINGS mutations_sync = 1";
+    crate::world::ch(&db, none).await;
     says(&texts(all.clone(), no_notes, relay).await, causes[7]);
 
     for (collect, relay, cause) in [
