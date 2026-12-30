@@ -1129,6 +1129,7 @@ main.wrap { padding-top: var(--s-6); padding-bottom: var(--s-8); }
 /* a control that stands beside no words of a sentence is 24 px high at least (docs/spec/web.md#accessibility) */
 .folds > details > summary, details.filters > summary, .part > summary, .partnav > a, .themes > a { padding-block: 2px; }
 .back a { padding-block: 4px; }
+.facts li > a, .qs td.lead > a { display: inline-block; padding-block: 3px; }
 .folds > details > summary { cursor: pointer; width: max-content; }
 .folds > details > summary:hover { color: var(--accent); }
 .folds > details > summary > h2 { display: inline; font: inherit; margin: 0; }
