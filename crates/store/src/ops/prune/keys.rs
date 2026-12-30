@@ -483,6 +483,15 @@ pub(super) async fn any(store: &Store, table: &str, filter: &str) -> Result<bool
         .map_err(ch_error(format!("read the rows to remove from {table}")))
 }
 
+/// Looks that a delete of the rows of `table` that `filter` finds is made: the engine can say so when it is not
+/// (`Error::NotDeleted`).
+pub(super) async fn gone(store: &Store, table: &'static str, filter: &str) -> Result<(), Error> {
+    if any(store, table, filter).await? {
+        return Err(Error::NotDeleted { table });
+    }
+    Ok(())
+}
+
 /// The partition of `events` and `POINTERS` that holds a `created_at` (docs/spec/data.md#partitions), as SQL.
 pub(super) const PARTITION: &str = "toUInt32(multiIf(created_at < 1577836800, 0, created_at >= 2208988800, 1, \
                                     toYYYYMM(toDateTime(least(created_at, 4294967295)))))";

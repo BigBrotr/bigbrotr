@@ -1104,6 +1104,7 @@ mod tests {
                 table: "events",
                 form: "chain",
             },
+            Error::NotDeleted { table: "events" },
             Error::SchemaHeld {
                 waited_s: 300,
                 holders: vec![],

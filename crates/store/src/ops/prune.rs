@@ -2497,6 +2497,7 @@ async fn delete_marked(
         sent.map_err(ch_error(format!("delete the rows of {name}")))
     })
     .await?;
+    keys::gone(store, name, filter).await?;
     // A lightweight delete frees its space when maintain compacts the partition. The marks follow their delete with
     // no proof of their own: they name only the partitions that this delete touched.
     let at = SystemTime::now();

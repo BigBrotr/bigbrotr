@@ -3,7 +3,7 @@
 //! other, `doctor` gives the number of those that still have none, and `restore` removes none of them.
 
 use super::import::IN_ORDER;
-use super::{Lock, window};
+use super::{Lock, keys, window};
 use crate::client::Client;
 use crate::ops::{bulk, sighted};
 use crate::pg::rows::part_snapshot;
@@ -86,6 +86,7 @@ pub(super) async fn tidy(store: &Store, lock: &Lock, months: &[u32]) -> Result<(
             .execute()
             .await
             .map_err(ch_error(at))?;
+        keys::gone(store, "prune_kept", &gone).await?;
         part_snapshot::forget(store.postgres(), "prune_kept", &[p.to_string().as_str()]).await?;
     }
     Ok(())
