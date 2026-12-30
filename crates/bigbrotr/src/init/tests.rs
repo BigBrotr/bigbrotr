@@ -625,7 +625,15 @@ fn enter_at_every_question() {
             // What the random secrets decide: the hashes of the passwords, the npub, and the hash of all the secrets at
             // the end of the block of `config env`.
             let hash = |l: &&str| {
-                !l.contains("password_sha256_hex") && !l.starts_with("BIGBROTR_IDENTITY_NPUB=npub1")
+                // The last two hold the hash of the configuration of ClickHouse, in its container and for `status`.
+                let of_password = [
+                    "password_sha256_hex",
+                    "WITH sha256_hash BY",
+                    "BIGBROTR_APPLIED",
+                    "BIGBROTR_ROLES",
+                ];
+                !of_password.iter().any(|word| l.contains(word))
+                    && !l.starts_with("BIGBROTR_IDENTITY_NPUB=npub1")
             };
             let lines = text
                 .lines()
@@ -872,6 +880,7 @@ fn names_a_slow_disk() {
             ".env",
             "deploy/compose.yaml",
             "deploy/clickhouse/users.d/users.xml",
+            "deploy/clickhouse/config.d/access.xml",
             "deploy/made",
         ] {
             assert!(files.remove(own).is_some(), "{own}");

@@ -653,9 +653,7 @@ async fn an_id_tells_no_cost() {
     let reader = db.reader().await;
     run(
         &db,
-        &format!(
-            "ALTER USER {reader} SETTINGS PROFILE 'bb_reader', PROFILE 'bb_reader_modes', use_query_condition_cache = 0"
-        ),
+        &format!("ALTER USER {reader} MODIFY SETTINGS use_query_condition_cache = 0"),
     )
     .await;
     // `id_index` has a block for each 256 rows, and the first one starts below every id: two hidden ids that would start

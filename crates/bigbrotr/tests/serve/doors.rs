@@ -200,6 +200,7 @@ async fn asked(db: &bigbrotr_store::testkit::TempDb) -> Asked {
     folder.list(&hosts.each_ref().map(String::as_str));
     let password = format!("{}\n", db.clickhouse_password());
     folder.write("secrets/ch_reader", &password);
+    db.sql_reader().await;
     Asked {
         folder,
         env,

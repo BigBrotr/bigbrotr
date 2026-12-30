@@ -567,7 +567,6 @@ impl<'s> Reads<'s> {
             door,
             target: Target {
                 database: door.store.database().await?.to_owned(),
-                reads_threads: 1,
             },
         })
     }

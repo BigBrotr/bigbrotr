@@ -3617,7 +3617,6 @@ pub(crate) async fn ranking_run(db: &TempDb, run: u32, converged: bool) {
 async fn ranking(db: &TempDb) -> [Vec<String>; 3] {
     let target = bigbrotr_store::migrations::Target {
         database: db.name().to_owned(),
-        reads_threads: 1,
     };
     let mut out = [const { Vec::new() }; 3];
     for (rows, from) in out.iter_mut().zip([

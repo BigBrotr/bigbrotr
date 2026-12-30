@@ -52,9 +52,8 @@ use bigbrotr_jobs::JobsCmd;
 use bigbrotr_serve::ServeCmd;
 use bigbrotr_serve::http::changes;
 use bigbrotr_store::coordination::Coordination;
-use bigbrotr_store::migrations::reader::{POSTGRES_READER, set_reader};
-use bigbrotr_store::migrations::users::{USERS, UserError, set_users};
-use bigbrotr_store::migrations::{self, Machine};
+use bigbrotr_store::migrations;
+use bigbrotr_store::migrations::reader::{POSTGRES_READER, UserError, set_reader};
 use bigbrotr_store::ops::backup::list::ListDoc;
 use bigbrotr_store::ops::backup::{self, BackupCmd};
 use bigbrotr_store::ops::doctor::{HostProbe, WrongFolder};
@@ -69,7 +68,6 @@ use clap::error::{ContextKind, ContextValue, ErrorKind};
 use cli::{
     Class, Cli, Command, ConfigCmd, Failure, Global, NotifyCmd, Out, RelayCmd, Role, SchemaCmd,
 };
-use config::Service;
 use config::exposed::ExposedDoc;
 use doc::ConfigCheckDoc;
 use login::User;
@@ -506,29 +504,11 @@ fn for_store(config: &config::Config, keys: &config::FromKeys) -> bigbrotr_store
     }
 }
 
-/// What the user step of `migrate` sets the reader limits from (docs/spec/flow.md#reader-limits): the ClickHouse share
-/// of the file of `-c` and the cores that `config env` gives ClickHouse. `migrate` starts from its keys as every role:
-/// `Err` is the exit code of one that does not start. `None` for every other command.
-fn machine(cmd: &StoreCmd, global: &Global, out: &Out) -> Result<Option<Machine>, u8> {
-    if !matches!(cmd, StoreCmd::Migrate(m) if !m.dry_run) {
-        return Ok(None);
-    }
-    let (file, today) = (&global.config, date::today());
-    let config = config::for_role(file, Service::Migrate, today, None)
-        .map_err(|errors| config::refused(file, &errors).print(out))?
-        .config;
-    Ok(config.memory.map(|memory| Machine {
-        clickhouse_share: config::Split::of(memory, &config.layout()).clickhouse,
-        cores: config::Cpus::of(config.cores.of(machine::cores())).of_clickhouse(),
-    }))
-}
-
 /// A database command: the engines from `BIGBROTR_CLICKHOUSE_URL` and `BIGBROTR_POSTGRES_URL`, never from the file
-/// (docs/spec/config.md#tables). After its migrations, `migrate` runs the user step (docs/spec/deploy.md#secrets):
-/// each SQL user of `USERS` takes its password from `ch_<user>` of `BIGBROTR_SECRETS_DIR`, and the PostgreSQL user
-/// `reader` its own from `pg_reader`, at every start but `--dry-run`, which writes nothing. The step is here, not in
-/// `migrations::migrate`: the test kit runs that for every test database, and SQL users are global on the shared engine
-/// (docs/spec/code.md#isolation).
+/// (docs/spec/config.md#tables). After its migrations, `migrate` gives the PostgreSQL user
+/// `reader` its password from `pg_reader` of `BIGBROTR_SECRETS_DIR`, at every start but `--dry-run`, which writes nothing.
+/// The step is here, not in `migrations::migrate`: the test kit runs that for every test database, and the users are global
+/// on the shared engine (docs/spec/code.md#isolation).
 fn store(mut cmd: StoreCmd, global: &Global, out: &Out) -> u8 {
     if let StoreCmd::Migrate(migrate) = &mut cmd {
         migrate.reads = match bigbrotr_jobs::stats::rebuild::reads() {
@@ -540,10 +520,6 @@ fn store(mut cmd: StoreCmd, global: &Global, out: &Out) -> u8 {
         };
     }
     let users = matches!(&cmd, StoreCmd::Migrate(m) if !m.dry_run);
-    let machine = match machine(&cmd, global, out) {
-        Ok(machine) => machine,
-        Err(code) => return code,
-    };
     let wrong_folder = match &cmd {
         StoreCmd::Ops(OpsCmd::Doctor { facts, .. }) => facts.folders.first().cloned(),
         _ => None,
@@ -564,7 +540,7 @@ fn store(mut cmd: StoreCmd, global: &Global, out: &Out) -> u8 {
         Err(code) => return code,
     };
     let to_disk = users || matches!(&cmd, StoreCmd::Ops(OpsCmd::Restore(_)));
-    // Every error of the command is a `UserError::Engine`; only the user step gives a `UserError::Secret`.
+    // Every error of the command is a `UserError::Engine`; only `set_reader` gives a `UserError::Secret`.
     let report = runtime.block_on(async {
         // A dead engine is an answer of `doctor`; any other command waits for one that starts again.
         let store = match doctor {
@@ -593,7 +569,6 @@ fn store(mut cmd: StoreCmd, global: &Global, out: &Out) -> u8 {
         .map_err(UserError::Engine)?;
         if users {
             let secrets = Facts::default().secrets;
-            set_users(&store, &secrets, &USERS, machine).await?;
             set_reader(&store, &secrets, POSTGRES_READER).await?;
         }
         Ok(report)
@@ -640,12 +615,10 @@ fn store(mut cmd: StoreCmd, global: &Global, out: &Out) -> u8 {
             failure.print(out)
         }
         // A file that is missing or breaks the file rules: a retry without a change fails again, exit 2. The text
-        // names the path and the rule, never a byte of the file (`secret::read_secret`). It claims nothing about the
-        // users: the migrations of this run may have created one, or set the password of `reader`, with the password
-        // of the engine URL (docs/spec/code.md#isolation).
+        // names the path and the rule, never a byte of the file (`secret::read_secret`).
         Err(e @ UserError::Secret { .. }) => Failure::config(
-            "a secret file of the user step cannot be used".into(),
-            format!("{e}; the migrations ran, and the user step set no password"),
+            "the secret file of a user cannot be used".into(),
+            format!("{e}; the migrations ran, and the user has no password of it"),
             vec![
                 "write the secret file (one line, the password; owned by the uid that runs bigbrotr, mode 0600), \
                  then run bigbrotr migrate again"
@@ -858,15 +831,19 @@ fn postgres_url() -> Result<String, Failure> {
     login::postgres(&env)?.ok_or_else(|| no_installation("BIGBROTR_POSTGRES_URL"))
 }
 
-/// Why the engines of the environment hold a record that this binary cannot use; `None` also where none answers, and
-/// where `migrate` brings it to this binary.
+/// Why the engines of the environment hold a record that this binary cannot use; `None` also where none answers, where
+/// `migrate` brings it to this binary, and where ClickHouse still has the rights of another build, which the files that
+/// `config env` writes bring to it.
 fn refused_record(out: &Out) -> Option<bigbrotr_store::Error> {
     let postgres = login::postgres(&env).ok()??;
     let clickhouse = login::clickhouse_that_counts(&env);
     runtime(out).ok()?.block_on(async {
         let c = Coordination::connect_now(&postgres).await.ok()?;
         let refused = migrations::refused(&c, clickhouse.as_deref()).await;
-        refused.filter(|why| !matches!(why, bigbrotr_store::Error::Behind { .. }))
+        refused.filter(|why| {
+            use bigbrotr_store::Error::{Behind, OtherRights};
+            !matches!(why, Behind { .. } | OtherRights)
+        })
     })
 }
 
@@ -1320,87 +1297,5 @@ mod tests {
                 std::fs::remove_file(path).unwrap();
             }
         }
-    }
-
-    // Property (#2217): `migrate` gives the user step the ClickHouse share of `memory` in the file of `-c` and the cores
-    // that `config env` gives ClickHouse. With no file, or one that has an error for it, as no `memory`, it does not
-    // start: exit 2, as every role. A key of another service is not its business, so a wrong one changes nothing.
-    // `--dry-run` writes nothing and reads no file. Source of truth: docs/spec/config.md#shares, 1.25 GiB and 69 % of
-    // what `memory` has above the needs of all, 2,866,489,088: 1,342,177,280 + (6 × 10^9 − 2,866,489,088) × 0.69 =
-    // 3,504,299,809, by hand; and for 24 GB, where collect has its most for one relay, 24 × 10^9 less those 5,613,380,864
-    // and the 738,197,504 of the four other services; the cores of docs/spec/config.md#cores; the files written here.
-    #[test]
-    fn migrate_takes_the_clickhouse_share_of_the_file() {
-        let file = |case: &str, text: &str| {
-            let name = format!("bigbrotr-share-{}-{case}.toml", std::process::id());
-            let path = std::env::temp_dir().join(name);
-            std::fs::write(&path, text).unwrap();
-            path
-        };
-        let share = |path: &std::path::Path, args: &[&str]| {
-            let command = ["bigbrotr", "-c", path.to_str().unwrap(), "migrate"];
-            let cli = Cli::try_parse_from(command.iter().chain(args)).unwrap();
-            let Command::Store(cmd) = cli.command else {
-                panic!("migrate is not a store command");
-            };
-            machine(&cmd, &cli.global, &Out::new(&cli.global))
-        };
-        let relays = "[collect]\nrelays = [\"wss://relay.example.com\"]\n";
-        // "auto" is every core but one, and ClickHouse has three quarters of them, which it rounds up.
-        let machine_cores =
-            u64::try_from(std::thread::available_parallelism().unwrap().get()).unwrap();
-        let cores = (3 * (machine_cores - 1).max(1)).div_ceil(4);
-        for (case, text, want) in [
-            (
-                "6gb",
-                format!("{relays}[resources]\nmemory = \"6GB\"\n"),
-                Ok(3_504_299_809),
-            ),
-            (
-                "24gb",
-                format!("{relays}[resources]\nmemory = \"24GB\"\n"),
-                Ok(17_648_421_632),
-            ),
-            (
-                "own",
-                "[resources]\nmemory = \"6GB\"\n".to_owned(),
-                Ok(3_504_299_809),
-            ),
-            (
-                "small",
-                "[resources]\nmemory = \"2GB\"\n".to_owned(),
-                Err(2),
-            ),
-            ("none", relays.to_owned(), Err(2)),
-            (
-                "unknown",
-                format!("{relays}relay = 1\n[resources]\nmemory = \"6GB\"\n"),
-                Err(2),
-            ),
-            (
-                "syntax",
-                "[resources\nmemory = \"6GB\"\n".to_owned(),
-                Err(2),
-            ),
-            (
-                "since",
-                "[collect]\nsince = 5\n[resources]\nmemory = \"6GB\"\n".to_owned(),
-                Ok(3_504_299_809),
-            ),
-        ] {
-            let path = file(case, &text);
-            let want = want.map(|clickhouse_share| {
-                Some(Machine {
-                    clickhouse_share,
-                    cores,
-                })
-            });
-            assert_eq!(share(&path, &[]), want, "{case}");
-            assert_eq!(share(&path, &["--dry-run"]), Ok(None), "{case} --dry-run");
-            std::fs::remove_file(path).unwrap();
-        }
-        let missing = std::env::temp_dir().join("bigbrotr-share-missing.toml");
-        assert_eq!(share(&missing, &[]), Err(2));
-        assert_eq!(share(&missing, &["--dry-run"]), Ok(None));
     }
 }

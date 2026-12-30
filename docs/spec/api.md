@@ -1899,113 +1899,18 @@ A test runs every example of the documentation against a real instance and valid
 <a id="sql"></a>
 ## Read-only SQL
 
-Read-only SQL is the most powerful surface and the first one (v0.3). The migration creates the user `reader` with the profile `bb_reader` and two readable databases: `bigbrotr` with the raw tables (binary ids, internal columns) and `bb` with the documented views (hex ids, read rules applied). Tools, notebooks and agents use `reader`, never the write credentials. `bigbrotr sql` connects as `reader` with the Compose secret and prints a table on a terminal, JSONL off a terminal, or writes Parquet or CSV with `--out` ([cli.md](cli.md)). The official ClickHouse client works the same way.
+Read-only SQL is the most powerful surface and the first one (v0.3). The user `reader` has the profile `bb_reader` and two readable databases: `bigbrotr` with the raw tables (binary ids, internal columns) and `bb` with the documented views (hex ids, read rules applied). Tools, notebooks and agents use `reader`, never the write credentials. `bigbrotr sql` connects as `reader` with the Compose secret and prints a table on a terminal, JSONL off a terminal, or writes Parquet or CSV with `--out` ([cli.md](cli.md)). The official ClickHouse client works the same way.
 
 <a id="sql-limits"></a>
 ### The reader users and their limits
 
-Two read-only users. `reader` serves the operator: the CLI reads, `bigbrotr sql`, BI tools, agents, and `serve` for requests with a token. `reader_public` serves only `serve`, for anonymous requests in `public` mode; nobody else gets its password, and it reads only the tables and views that an answer reads. A statement of the query core that reads another one needs its name in the grant of `views.sql`. The engine refuses every setting of a statement of `reader_public` (`readonly = 1`), so a statement of this user has none: for `reader` alone the limits of a request go beside the text, and a clause goes into it (test `schema::public::a_statement_of_the_core_has_no_setting`). Each has its own concurrency limit, so a crowd of anonymous requests cannot take the operator's slots.
+Two read-only users. `reader` serves the operator: the CLI reads, `bigbrotr sql`, BI tools, agents, and `serve` for requests with a token. `reader_public` serves only `serve`, for anonymous requests in `public` mode; nobody else gets its password, and it reads only the tables and views that an answer reads. A statement of the query core that reads another one needs its name in the grant of `access.sql`. The engine refuses every setting of a statement of `reader_public` (`readonly = 1`), so a statement of this user has none: for `reader` alone the limits of a request go beside the text, and a clause goes into it (test `schema::public::a_statement_of_the_core_has_no_setting`). Each has its own concurrency limit, so a crowd of anonymous requests cannot take the operator's slots.
 
-```sql
--- migrations/clickhouse/views.sql: the reader of v0.3. Each statement gives its object the definition of the
--- file on a server that has another one (data.md#global-objects). The password comes from the secret ch_reader at
--- migrate time.
-CREATE SETTINGS PROFILE IF NOT EXISTS bb_reader;
-ALTER SETTINGS PROFILE bb_reader SETTINGS
-    readonly = 2,                              -- SELECT; SET only inside these constraints
-    max_execution_time = 600 MIN 1 MAX 3600,   -- a session may raise it, up to one hour; 0 (no limit) is refused
-    max_memory_usage = 4000000000 CONST,
-    max_threads = 4 MIN 1 MAX 4,
-    max_concurrent_queries_for_user = 16 CONST,  -- the operator's slots (start value)
-    use_concurrency_control = 1 CONST,         -- 0 takes the query out of the CPU workload
-    max_result_bytes = 1000000000 CONST,
-    use_statistics = 0,                        -- else each statement reads files of every part (#part-statistics)
-    workload = 'reads_operator' CONST;
-CREATE USER IF NOT EXISTS reader IDENTIFIED WITH sha256_password BY '…';
-GRANT SELECT ON bigbrotr.* TO reader;
-GRANT SELECT ON bb.* TO reader;
-GRANT dictGet ON bigbrotr.canon TO reader;   -- the relay map that every read applies (data.md#canonical)
-
--- the overflow modes, in a profile of their own (#overflow)
-CREATE SETTINGS PROFILE IF NOT EXISTS bb_reader_modes;
-ALTER SETTINGS PROFILE bb_reader_modes SETTINGS
-    read_overflow_mode = 'throw' CONST,        -- every *_overflow_mode of 26.8: a limit fails the query (#overflow)
-    read_overflow_mode_leaf = 'throw' CONST,
-    timeout_overflow_mode = 'throw' CONST,
-    timeout_overflow_mode_leaf = 'throw' CONST,
-    result_overflow_mode = 'throw' CONST,
-    sort_overflow_mode = 'throw' CONST,
-    group_by_overflow_mode = 'throw' CONST,
-    distinct_overflow_mode = 'throw' CONST,
-    set_overflow_mode = 'throw' CONST,
-    join_overflow_mode = 'throw' CONST,
-    transfer_overflow_mode = 'throw' CONST;
-ALTER USER reader SETTINGS PROFILE 'bb_reader', PROFILE 'bb_reader_modes';
-
--- the CPU share of every read: at most half the cores, and the anonymous reads at most half of those; while both
--- wait for a slot, the operator takes two turns and the anonymous reads one (#public-slots); the writers have no
--- workload, so no statement of theirs waits for a slot
-CREATE OR REPLACE RESOURCE cpu (MASTER THREAD, WORKER THREAD);
-CREATE OR REPLACE WORKLOAD all;
-CREATE OR REPLACE WORKLOAD reads IN all SETTINGS priority = 1, max_concurrent_threads = 14;   -- half the CPU slots (start value)
-CREATE OR REPLACE WORKLOAD reads_operator IN reads SETTINGS priority = 0;
-CREATE OR REPLACE WORKLOAD reads_public IN reads SETTINGS weight = 0.5, max_concurrent_threads = 7;  -- half of reads (start values)
-
--- the anonymous reader of v0.6, in the same file. The password comes from the secret ch_reader_public.
-CREATE SETTINGS PROFILE IF NOT EXISTS bb_public;
-ALTER SETTINGS PROFILE bb_public SETTINGS
-    readonly = 1,                              -- SELECT only; no query may change a setting
-    max_rows_to_read = 20000000 CONST,         -- the anonymous budget of the Budget section (start values)
-    max_execution_time = 5 CONST,
-    max_memory_usage = 1000000000 CONST,
-    max_threads = 2 CONST,
-    max_concurrent_queries_for_user = 8,       -- the anonymous slots (start value)
-    max_result_bytes = 100000000 CONST,
-    read_overflow_mode = 'throw' CONST,        -- the same 11 modes as bb_reader_modes (#overflow)
-    read_overflow_mode_leaf = 'throw' CONST,
-    timeout_overflow_mode = 'throw' CONST,
-    timeout_overflow_mode_leaf = 'throw' CONST,
-    result_overflow_mode = 'throw' CONST,
-    sort_overflow_mode = 'throw' CONST,
-    group_by_overflow_mode = 'throw' CONST,
-    distinct_overflow_mode = 'throw' CONST,
-    set_overflow_mode = 'throw' CONST,
-    join_overflow_mode = 'throw' CONST,
-    transfer_overflow_mode = 'throw' CONST,
-    use_skip_indexes = 1 CONST,                -- a search that skips the text index gives wrong rows (#search)
-    use_skip_indexes_if_final = 1 CONST,
-    use_skip_indexes_if_final_exact_mode = 1 CONST,   -- 0 finds a marked event by the content it no longer keeps
-    use_query_condition_cache = 0 CONST,       -- else the rows of a search are not counted from the index alone
-    http_wait_end_of_query = 1 CONST,          -- a client that does not read holds no CPU slot (#public-slots)
-    cancel_http_readonly_queries_on_client_close = 1 CONST,   -- a query ends with its client
-    read_in_order_use_buffering = 0 CONST,     -- a page of the newest rows stops near its last row
-    use_statistics = 0 CONST,                  -- as bb_reader
-    max_block_size = 1024 CONST,
-    max_bytes_before_remerge_sort = 16000000 CONST,   -- blocks of 1,024 rows: else a sort holds each match of a word
-    memory_usage_overcommit_max_wait_microseconds = 0 CONST,   -- a wait for memory keeps a CPU slot: refuse at once
-    workload = 'reads_public' CONST;
-CREATE USER IF NOT EXISTS reader_public IDENTIFIED WITH sha256_password BY '…';
-ALTER USER reader_public SETTINGS PROFILE 'bb_public';
--- the restricted kinds, not for a reader without a token (#without-a-token); a user with no policy reads every row
-CREATE ROW POLICY OR REPLACE restricted ON
-    bigbrotr.events, bigbrotr.sightings, bigbrotr.by_time, bigbrotr.by_arrival, bigbrotr.current, bigbrotr.list_span,
-    bigbrotr.selective_absence_author
-  USING kind NOT IN (4, 78, 1059, 30078) TO reader_public;
--- The tables whose key starts with an id or a person: the hidden rows are a partition, so that the rows of a read do not
--- tell that the id is there, or how many this person has (#restricted-cost).
-CREATE ROW POLICY OR REPLACE restricted ON
-    bigbrotr.id_index, bigbrotr.tags, bigbrotr.by_author, bigbrotr.author_relay, bigbrotr.author_kind
-  USING restricted = 0 TO reader_public;
-
--- after the policies: no read passes before them
-GRANT SELECT ON bigbrotr.events, … TO reader_public;   -- each table and view that an answer reads, by its name
-GRANT dictGet ON bigbrotr.canon TO reader_public;   -- the relay map that every read applies (data.md#canonical)
-```
+Their profiles, workloads, grants and row policies are statements of `migrations/clickhouse/access.sql`, each beside its reason. ClickHouse runs them at each start, before it answers anybody ([data.md#access-file](data.md#access-file)), so no moment has a reader without its limits. `reader_public` has its grants after its policies.
 
 - `serve` connects as `reader` for token requests and as `reader_public` for anonymous ones, so every API read is inside the CPU share. The writer users (`collect`, `census`, `admin`) have no workload: ClickHouse does not schedule a query with none, so a writer never waits for a CPU slot, and the share of the reads is their limit alone.
 - `readonly = 2` lets a query of `reader` set every setting that the profile does not constrain, so each setting that would pass a limit of [flow.md](flow.md#reader-limits) has a constraint. Without one, on ClickHouse 26.8: `max_concurrent_queries_for_user = 1000` in the query ran 20 of 20 queries at once; `use_concurrency_control = 0` took the query out of `reads` (no CPU slot granted, 6 threads at peak); `max_execution_time = 0` passed `MAX 3600` and meant no time limit (measured). Settings that pass no limit stay free: `max_final_threads`, `max_streams_to_max_threads_ratio`, `aggregation_memory_efficient_merge_threads` and `max_download_threads` left a query at 4 cores of CPU time (CPU time over wall time 3.6 to 3.9), and `max_untracked_memory` with `memory_profiler_step` at 100 GB left the 4 GB cap in force (measured, the same engine).
-- The file sets the password of a user only when it makes the user: a `reader` that is there keeps the one of its secret file, so `status` logs in also after a `migrate` that stopped half way ([data.md#views-file](data.md#views-file)). The user step of `migrate` sets each password at every start, with `ALTER USER reader IDENTIFIED …` alone: it names no `SETTINGS`, so the profile list of `reader` stays as it is. A login beside the statements of the file is never refused. Tests: `a_reader_keeps_its_password`, `reader_logs_in_while_the_file_runs`.
-- <a id="part-statistics"></a>`use_statistics = 0`: ClickHouse 26.8 writes statistics of the columns into each part (`auto_statistics_types`), and a statement with two conditions or more reads those of every part of the table, before it reads a row. They are kept in memory only once a table had no new part for up to 300 s (`refresh_statistics_interval`), and one new part makes the next statements read those of all parts again; a table that collect fills always has a new part. Measured on 26.8.73, the same statements with the same rows: 40 parts and one new one, 125 files in place of 41 for an estimate and 206 in place of 82 for a read; a page of 100 events of a relay over 474 parts, 20 statements, 11,565 files in place of 479. The users `collect` and `census` have the setting too (`ALTER USER … MODIFY SETTINGS`): on an installation with 305 parts of `sightings` one read of collect by a range of `created_at` took 1,530 files and 21 ms with the statistics, 7 files and 6 ms without, and its reads opened 27.7 M files in an hour. The statements of maintain read them. A statement of the operator can set the value to 1 for a join (test `schema::reader::a_read_opens_no_statistics`).
+- <a id="part-statistics"></a>`use_statistics = 0`: ClickHouse 26.8 writes statistics of the columns into each part (`auto_statistics_types`), and a statement with two conditions or more reads those of every part of the table, before it reads a row. They are kept in memory only once a table had no new part for up to 300 s (`refresh_statistics_interval`), and one new part makes the next statements read those of all parts again; a table that collect fills always has a new part. Measured on 26.8.73, the same statements with the same rows: 40 parts and one new one, 125 files in place of 41 for an estimate and 206 in place of 82 for a read; a page of 100 events of a relay over 474 parts, 20 statements, 11,565 files in place of 479. The users `collect` and `census` have the setting too: on an installation with 305 parts of `sightings` one read of collect by a range of `created_at` took 1,530 files and 21 ms with the statistics, 7 files and 6 ms without, and its reads opened 27.7 M files in an hour. The statements of maintain read them. A statement of the operator can set the value to 1 for a join (test `schema::reader::a_read_opens_no_statistics`).
 - `reader_public` has `readonly = 1` and its whole budget in the profile with `CONST`, so `serve` sends no setting for an anonymous request and ClickHouse refuses a read over the budget even when the core's estimate is wrong or skipped. A view that sets a setting inside its own definition still runs for this user, and so does a parametric view: on ClickHouse 26.8.59 a `readonly = 1` user ran a view and a parametric view whose definitions carry `SETTINGS do_not_merge_across_partitions_select_final = 1`, a query over the `CONST` row limit failed with `TOO_MANY_ROWS`, a query-level `SETTINGS` clause failed with `READONLY`, and `EXPLAIN ESTIMATE` worked (measured). It runs as a statement of its own only: `SELECT … FROM (EXPLAIN …)` needs the grant `CREATE TEMPORARY TABLE` and fails with `ACCESS_DENIED` for both readers (measured, the same engine). The row limit counts the rows of the whole statement: two subqueries of 15 M rows each fail together (measured). `EXPLAIN ESTIMATE` of a range over the `CONST` row limit fails with `TOO_MANY_ROWS` as the read does (measured on 26.8.59 with a profile of `max_rows_to_read = 100000 CONST`: 3.0 M counted) when the statement is a plain `SELECT` or has `FINAL`; one with `DISTINCT` or `ORDER BY` … `LIMIT` is estimated (3.1 M rows in 5 parts, the limit sent with the statement). So the core takes that error as an estimate that does not fit ([Read paths](#read-paths), "Slices").
 - <a id="public-slots"></a>**No anonymous client stops the other reads.** On 4 cores, the smallest machine, `reads_public` has one CPU slot. A thread of ClickHouse that sends rows keeps its slot while the client does not read, up to the send timeout of the server (30 s), and the time that a statement waits for a slot counts in its `max_execution_time`. So four things are set:
   - `http_wait_end_of_query = 1`: the server keeps the answer in a temporary file on its disk, compressed, until the query has ended, and only then sends it. A client that does not read then holds one query slot and no CPU slot, and a query that fails gives its error and no row. The file has no bound of its own, as that of `sql` ([Budget per request](#budget)): `serve` bounds it by the page that it asks for.
@@ -2030,9 +1935,9 @@ GRANT dictGet ON bigbrotr.canon TO reader_public;   -- the relay map that every 
 
   The rest is the part of `serve`: it takes each answer of ClickHouse to its end before it writes to its own client. So a client that reads slowly holds a connection of `serve` ([security.md#hostile-reader](security.md#hostile-reader)), never a query slot. Tests: `public_fills_only_its_slots` (7 clients that do not read), `public_memory_makes_no_read_wait`, `operator_scans_stop_no_public_read`.
 - Tests (v0.6): `public_budget_enforced_by_engine` (an anonymous request whose read is over 20 M rows, sent with the core's estimate turned off, is refused by ClickHouse with `TOO_MANY_ROWS` and reaches the client as `422 query-too-broad`); `public_reads_scan_views` (`bb.event` with a kind and a one-day range, and `bb.sightings_of`, run as `reader_public`).
-- `max_concurrent_threads` is written by `migrate` from the core count of the ClickHouse host: half the CPU slots for `reads` and half of those for `reads_public` (start values). The limits are the ones of [flow.md](flow.md#reader-limits); this section is their SQL.
+- `max_concurrent_threads` is written by `config env` from the cores of ClickHouse: half the CPU slots for `reads` and half of those for `reads_public` (start values). The limits are the ones of [flow.md](flow.md#reader-limits).
 - The values were measured with readers at 4 threads and 4 GB: point reads (event by id, relays of an event, a tag, a relay page, `kind_day`, `replication`) kept the writer at full rate up to 128 clients, p99 under 200 ms except the relays of an event (494 ms at 128 clients) (measured).
-- <a id="overflow"></a>A query that reaches a limit fails with an error, never with a short answer that looks complete. So the profiles of both users set every overflow mode of ClickHouse 26.8 to `'throw'` with `CONST`: the 11 rows of `system.settings` whose name holds `_overflow_mode` on 26.8.59, 9 that end in it and the 2 `_leaf` ones (the list in the SQL above). `reader` has them in the profile `bb_reader_modes`, its second profile; `reader_public` has them in `bb_public`. `max_memory_usage` and `max_concurrent_queries_for_user` have no mode: they always fail the query. The limits that `readonly = 2` leaves free to `reader` (`max_result_rows`, `max_rows_to_read`, `max_rows_to_group_by`, and the others of a mode) can then only make a query fail. Measured on 26.8.59 as a `readonly = 2` user without the pins: `max_execution_time = 1, timeout_overflow_mode = 'break'` gave `count()` = 10,479,372,117 over `numbers(100000000000)`, and `max_rows_to_read = 1000, read_overflow_mode = 'break'` gave 65,409 over 10 M rows, both with no error. With the pins: a `SETTINGS` clause, a session `SET` and an HTTP URL parameter that set a mode to `'break'` (`'any'` for `group_by_overflow_mode`) each fail with `SETTING_CONSTRAINT_VIOLATION`, and `'throw'` itself is accepted, so the core may still send it. Over HTTP a limit reached after the first block comes as rows, then an exception block, in a `200` response with `X-ClickHouse-Exception-Tag`; the `clickhouse` crate 0.15 turns that block into an error, and a caller takes no row of a failed query as a result. A session that set a mode before the pins keeps it until the session ends (measured: `getSetting` still `'break'` after the `ALTER`, `'throw'` in a new session); the pins come in v0.3, the stage of `reader`, so no tag has `reader` without them. The pins of `reader` are in a profile of their own: one statement of the schema file sets the whole of `bb_reader` at each run, and every test database runs it on the shared engines ([code.md#isolation](code.md#isolation)). One statement sets the profile list of `reader`, whole ([data.md#global-objects](data.md#global-objects)); the `CREATE USER IF NOT EXISTS` names the password only. The schema file also sets the password of `reader` to the password of the engine URL, the same value at every run, with `ALTER USER reader IDENTIFIED ...` alone, and the user step of `migrate` then sets the one of the secret file in the same form ([code.md#isolation](code.md#isolation)). That statement alone keeps both profiles (measured on 26.8.59: with it in the file, 0 of 162,533 probes were wrong in 9,668 runs and no login failed). No other file runs `ALTER USER reader ... SETTINGS` (the password statement with `SETTINGS` is one), `CREATE USER OR REPLACE reader` or a drop and create of `reader`: each removes `bb_reader_modes` from `reader` at every run. The loop was measured for the `SETTINGS` form only: with `ALTER USER reader IDENTIFIED ... SETTINGS PROFILE bb_reader` in the file, 16,225 of 51,951 probes ran with `'break'`; one run of each of the other two left `SHOW CREATE USER reader` with `bb_reader` alone. Measured on 26.8.59: 4 loops at once ran the statements of the reader, then those of the pins, then the password step of `migrate` (`ALTER USER reader IDENTIFIED ...`), while `reader` sent probes (a mode set to `'break'` or `'any'`, `max_memory_usage = 1`, `getSetting` of a pin and of a limit). With the pins added to `bb_reader` by `ALTER ... ADD SETTINGS`, 1,277 of 5,000 probes ran with `'break'` (119 runs). With `bb_reader_modes`, 0 of 15,000 probes were wrong (223 runs), and after any run `SHOW CREATE USER reader` names both profiles. An `INHERIT` of `bb_reader_modes` inside `bb_reader` does not survive a run of the statement that sets `bb_reader`. `SET profile = 'default'` removes no pin. `bb_public` holds its pins in its one profile statement, which sets it whole, so it needs no second profile; a change of `bb_public` edits that statement. Test (v0.3): `reader_limits_never_break`.
+- <a id="overflow"></a>A query that reaches a limit fails with an error, never with a short answer that looks complete. So the profiles of both users set every overflow mode of ClickHouse 26.8 to `'throw'` with `CONST`: the 11 rows of `system.settings` whose name holds `_overflow_mode` on 26.8.59, 9 that end in it and the 2 `_leaf` ones (the list in `access.sql`). `reader` has them in `bb_reader_modes`, its second profile, and `reader_public` in `bb_public`. `max_memory_usage` and `max_concurrent_queries_for_user` have no mode: they always fail the query. The limits that `readonly = 2` leaves free to `reader` (`max_result_rows`, `max_rows_to_read`, `max_rows_to_group_by`, and the others of a mode) can then only make a query fail. Measured on 26.8.59 as a `readonly = 2` user without the pins: `max_execution_time = 1, timeout_overflow_mode = 'break'` gave `count()` = 10,479,372,117 over `numbers(100000000000)`, and `max_rows_to_read = 1000, read_overflow_mode = 'break'` gave 65,409 over 10 M rows, both with no error. With the pins: a `SETTINGS` clause, a session `SET` and an HTTP URL parameter that set a mode to `'break'` (`'any'` for `group_by_overflow_mode`) each fail with `SETTING_CONSTRAINT_VIOLATION`, and `'throw'` itself is accepted, so the core may still send it. Over HTTP a limit reached after the first block comes as rows, then an exception block, in a `200` response with `X-ClickHouse-Exception-Tag`; the `clickhouse` crate 0.15 turns that block into an error, and a caller takes no row of a failed query as a result. `SET profile = 'default'` removes no pin. Test (v0.3): `reader_limits_never_break`.
 
 Open: the CPU share by workload and the nested workloads were not tested under the writer. The read-load test ([code.md](code.md#load-test)) checks `reads` before v0.3 and the public-load test checks `reads_public` before v0.6; if it does not hold, the fallback is `concurrent_threads_soft_limit_num` on the server and the concurrency limits alone.
 

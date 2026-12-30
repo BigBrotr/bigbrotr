@@ -520,8 +520,8 @@ impl ReadError {
             ReadError::Store(e) if e.problem().is(ProblemType::StorePrivilege) => ProblemDoc::new(
                 ProblemType::StorePrivilege,
                 "The store does not allow the read".to_owned(),
-                "the ClickHouse user of the read lacks a grant that a migration gives".to_owned(),
-                vec!["bigbrotr migrate".to_owned()],
+                "the ClickHouse user of the read lacks a grant that this build reads with".to_owned(),
+                vec!["bigbrotr config env && docker compose up -d".to_owned()],
             ),
             ReadError::Row { .. } | ReadError::Store(_) => ProblemDoc::new(
                 ProblemType::StoreUnavailable,

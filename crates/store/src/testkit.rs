@@ -20,6 +20,7 @@ use bigbrotr_core::doc::Provenance;
 use bigbrotr_core::{EventId, Kind, PubKey};
 use futures_util::{FutureExt, StreamExt, TryStreamExt, stream};
 use serde_json::Value;
+use sha2::{Digest, Sha256};
 use tokio::sync::{mpsc, watch};
 use tokio::task::JoinHandle;
 
@@ -31,7 +32,9 @@ use crate::dedupe::fallback::Key;
 use crate::dedupe::known::stored;
 use crate::disk_sync::DiskSync;
 use crate::locator::Locator;
-use crate::migrations::{Mode, POSTGRES, Target, Todo, VIEWS, apply, migrate, statements};
+use crate::migrations::access::{self, USERS};
+use crate::migrations::limits::Limits;
+use crate::migrations::{Machine, Mode, POSTGRES, Target, Todo, apply, migrate};
 use crate::ops::prune::Poorer;
 use crate::ops::rebuild;
 use crate::ops::text_index::ON_INSERT;
@@ -68,8 +71,12 @@ const ALTERS_AT_ONCE: usize = 8;
 /// insert into `sessions` has `collect_span` first. The views write inside the insert, and have no row of their own.
 pub const INSERT_INTO: &str = "extract(query, '^INSERT INTO [^a-z]*([a-z0-9_]+)')";
 
-/// The roles whose ClickHouse user a migrated pair has for itself (`TempDb::user`).
-const OWN: [&str; 2] = ["collect", "census"];
+/// The machine whose limits the users of a pair have: every limit of docs/spec/flow.md#reader-limits but the memory and the
+/// result of one query of `reader` is at its cap.
+const MACHINE: Machine = Machine {
+    clickhouse_share: 16_000_000_000,
+    cores: 8,
+};
 
 /// The database `t_<unix>_<random>` in both engines, and the ClickHouse users of a number (`Number`). `Drop` removes
 /// everything whose name starts with that name, so the pair and its companions (`<name>_verify` of `backup verify`), the
@@ -91,7 +98,6 @@ pub struct TempDb {
     /// The readers of the test, each made at the first call of `TempDb::reader` or `TempDb::reader_public`.
     reader: tokio::sync::OnceCell<String>,
     reader_public: tokio::sync::OnceCell<String>,
-    holds: Holds,
     shares: Shares,
 }
 
@@ -109,18 +115,6 @@ enum Shares {
     Both,
     ClickHouse,
     Postgres,
-}
-
-/// What a `TempDb` has beside its empty databases.
-#[derive(Clone, Copy, PartialEq)]
-enum Holds {
-    /// Nothing: the test runs `migrate` itself.
-    Nothing,
-    /// Every migration, and the users of `OWN` for itself. It can have a reader, which takes the settings profiles that
-    /// `migrate` makes.
-    Migrated,
-    /// The PostgreSQL migrations, and no ClickHouse database (`TempDb::postgres_only`).
-    PostgresOnly,
 }
 
 impl TempDb {
@@ -148,33 +142,11 @@ impl TempDb {
         db.migrate().await
     }
 
-    /// Applies every migration, then gives the pair its users, as the command `migrate` does.
     async fn migrate(self) -> TempDb {
-        // Boxed, as the users below: this future is part of the future of every test.
+        // Boxed: this future is part of the future of every test.
         if let Err(e) = Box::pin(migrate(&self.store, Mode::Apply)).await {
             panic!("migrate {}: {e}", self.name);
         }
-        Box::pin(self.with_own_users()).await
-    }
-
-    /// Moves the grants on this database from the shared users `collect` and `census` to users of the pair
-    /// (`TempDb::user`): each `GRANT` to a user with the grants on every test database makes the engine work through all
-    /// of them for each of its sessions (docs/spec/code.md#users-of-a-pair). For an `unmigrated` pair whose tables the
-    /// test has made, by a restore: a maintain that runs on it changes a setting of its `collect`, and the setting of a
-    /// shared user holds for every test on the server.
-    pub async fn with_own_users(mut self) -> TempDb {
-        let name = &self.name;
-        let shared = format!("REVOKE ALL ON {name}.* FROM {}", OWN.join(", "));
-        let (_, _, revoked) = Box::pin(async {
-            tokio::join!(
-                self.make_user("collect", "collect"),
-                self.make_user("census", "census"),
-                self.clickhouse().query_raw(&shared).execute(),
-            )
-        })
-        .await;
-        revoked.unwrap_or_else(|e| panic!("{shared}: {e}"));
-        self.holds = Holds::Migrated;
         self
     }
 
@@ -243,13 +215,13 @@ impl TempDb {
             pg_url,
             reader: tokio::sync::OnceCell::new(),
             reader_public: tokio::sync::OnceCell::new(),
-            holds: Holds::PostgresOnly,
             shares: Shares::Both,
         }
     }
 
-    /// An empty pair, for the tests of `migrate` itself and of a restore. It has `canon_loader`, the user as which the relay
-    /// map loads, as each installation has it in `deploy/clickhouse/users.d`.
+    /// An empty pair, for the tests of `migrate` itself and of a restore. It has its users with their rights, as ClickHouse
+    /// gives them to an installation before it has a table, and `canon_loader`, the user as which the relay map loads, as
+    /// each installation has it in `deploy/clickhouse/users.d`.
     pub async fn unmigrated() -> TempDb {
         // Boxed: this future is part of the future of each such test.
         let mut db = Box::pin(TempDb::unmigrated_on(clickhouse_admin(), postgres_url())).await;
@@ -297,7 +269,7 @@ impl TempDb {
             .await
             .expect("connect to the test pair");
         store.ch = store.ch.with_setting(ON_INSERT, "search_text");
-        TempDb {
+        let db = TempDb {
             name,
             number: Some(number),
             store,
@@ -306,9 +278,10 @@ impl TempDb {
             pg_url,
             reader: tokio::sync::OnceCell::new(),
             reader_public: tokio::sync::OnceCell::new(),
-            holds: Holds::Nothing,
             shares: Shares::ClickHouse,
-        }
+        };
+        Box::pin(db.make_rights()).await;
+        db
     }
 
     /// The name of both databases, `t_<unix>_<random>`.
@@ -449,17 +422,17 @@ impl TempDb {
         let _ = connection.await;
     }
 
-    /// The password of the ClickHouse URL: the parameter `{password:String}` of a migration statement run by hand.
+    /// The password of the ClickHouse URL, which every user of the pair has.
     pub fn clickhouse_password(&self) -> &str {
         &self.ch_admin.password
     }
 
-    /// The ClickHouse user of `role` on this pair, for SQL and URLs that a test writes by hand. A migrated pair has a
-    /// `collect` and a `census` for itself (`TempDb::own`), each with what the ClickHouse migrations give that role, on
-    /// this database only. A pair that the test migrates itself has the shared ones, as an installation. Any other name
-    /// is the name of the user.
+    /// The ClickHouse user of `role` on this pair, for SQL and URLs that a test writes by hand: each of `USERS` is one that
+    /// the pair has for itself (`TempDb::own`), with what `access.sql` gives that role, on this database only. `reader` and
+    /// `reader_public` are there from the call of `TempDb::reader` or `TempDb::reader_public` on. Any other name is the name
+    /// of the user.
     pub fn user(&self, role: &str) -> String {
-        if self.holds == Holds::Migrated && OWN.contains(&role) {
+        if USERS.contains(&role) {
             self.own(role)
         } else {
             role.to_owned()
@@ -479,10 +452,9 @@ impl TempDb {
         prefix(number.n) + what
     }
 
-    /// The URL of this database as `TempDb::user(user)`: a user that a migration or this pair made has the password of
-    /// the engine URL.
+    /// The URL of this database as `TempDb::user(user)`, with the password of the engine URL.
     fn clickhouse_url_as(&self, user: &str) -> ClickHouseUrl {
-        if self.holds == Holds::PostgresOnly {
+        if self.number.is_none() {
             return no_clickhouse(&self.ch_admin, &self.name);
         }
         ClickHouseUrl {
@@ -531,9 +503,9 @@ impl TempDb {
         let pg = pg_url.parse().expect("a PostgreSQL URL");
         // Boxed: this future is part of the future of a test.
         let store = Box::pin(async {
-            match self.holds {
-                Holds::PostgresOnly => Store::unasked(clickhouse_client(&ch), &ch, &pg).await,
-                Holds::Nothing | Holds::Migrated => Store::open(&ch, &pg).await,
+            match self.number {
+                None => Store::unasked(clickhouse_client(&ch), &ch, &pg).await,
+                Some(_) => Store::open(&ch, &pg).await,
             }
         })
         .await;
@@ -562,16 +534,13 @@ impl TempDb {
     /// engine URL. Its query slots are its own: the engine counts the 16 of `max_concurrent_queries_for_user`
     /// (docs/spec/api.md#sql-limits) by user over the whole server, and on the shared engines every test of every
     /// checkout and gate that read as the one `reader` took from them, so a read failed with code 202 (#1928, #1937).
-    ///
-    /// Only of a migrated pair: the user takes the settings profiles `bb_reader` and `bb_reader_modes`, which
-    /// the schema file makes for the whole server. On an unmigrated pair it would be made only where an earlier
-    /// test had migrated, and on a fresh engine its `ALTER USER ... SETTINGS PROFILE` fails with code 180 (`THERE_IS_NO_PROFILE`).
+    /// So are its settings profiles, `TempDb::own("bb_reader")` and `TempDb::own("bb_reader_modes")`.
     pub async fn reader(&self) -> String {
         self.reader_of(&self.reader, "reader").await
     }
 
     /// The anonymous reader of this test, the user `TempDb::own("reader_public")`: what `TempDb::reader` is to `reader`,
-    /// it is to `reader_public`, with the profile `bb_public` and 8 query slots of its own.
+    /// it is to `reader_public`, with the profile `TempDb::own("bb_public")` and 8 query slots of its own.
     pub async fn reader_public(&self) -> String {
         self.reader_of(&self.reader_public, "reader_public").await
     }
@@ -579,77 +548,123 @@ impl TempDb {
     /// One more reader, the user `TempDb::own("reader_<n>")`: `system.query_log` tells its statements from those of the
     /// readers beside it. A test asks once for each `n`.
     pub async fn reader_beside(&self, n: usize) -> String {
-        self.is_migrated("reader");
         self.make_user("reader", &format!("reader_{n}")).await
     }
 
+    /// Gives the user `reader` itself its rights on this database, for a test of `bigbrotr sql`, whose code has that name.
+    /// The whole server has this one user with its query slots and its profiles, so no other test reads as it; the drop of
+    /// the pair takes the grants away again.
+    pub async fn sql_reader(&self) {
+        for sql in self.rights_of("reader") {
+            let sql = sql.replacen("CREATE USER ", "CREATE USER IF NOT EXISTS ", 1);
+            self.run(&sql).await;
+        }
+    }
+
     async fn reader_of(&self, made: &tokio::sync::OnceCell<String>, role: &str) -> String {
-        self.is_migrated(role);
         made.get_or_init(|| self.make_user(role, role))
             .await
             .clone()
     }
 
-    fn is_migrated(&self, role: &str) {
-        assert!(
-            self.holds == Holds::Migrated,
-            "the {role} of {} needs a migrated pair (TempDb::new)",
-            self.name
+    /// The statements of `access.sql` for this database. ClickHouse has `cores`: the CPU shares are of the whole server.
+    fn rights(&self, cores: u64) -> Vec<String> {
+        let mut limits = Limits::of(MACHINE);
+        limits.reads_threads = (cores / 2).max(1);
+        let target = Target {
+            database: self.name.clone(),
+        };
+        let password = hex::encode(Sha256::digest(self.clickhouse_password()));
+        let statements = access::statements(&limits, |_| password.clone());
+        statements.iter().map(|s| target.statement(s)).collect()
+    }
+
+    /// Gives the pair what an installation has from the start of ClickHouse on: the CPU shares and the profile of the jobs,
+    /// which the whole server has and every pair sets to the same, and the users `collect` and `census` of its own. The
+    /// readers come at their first use: most tests have none.
+    async fn make_rights(&self) {
+        // The default of `max_threads` is `auto(<cores>)`, whatever a profile or a session sets.
+        let cores: u64 = self
+            .clickhouse()
+            .query("SELECT toUInt64(extract(default, '[0-9]+')) FROM system.settings WHERE name = 'max_threads'")
+            .fetch_one()
+            .await
+            .expect("the cores of ClickHouse");
+        for sql in self.rights(cores) {
+            if access::is_share(&sql) {
+                self.make_share(&sql).await;
+            } else if let Some(jobs) = sql.strip_prefix("CREATE SETTINGS PROFILE bb_jobs ") {
+                self.run("CREATE SETTINGS PROFILE IF NOT EXISTS bb_jobs")
+                    .await;
+                self.run(&format!("ALTER SETTINGS PROFILE bb_jobs {jobs}"))
+                    .await;
+            }
+        }
+        tokio::join!(
+            self.make_user("collect", "collect"),
+            self.make_user("census", "census")
         );
     }
 
-    /// Makes the user `TempDb::own(name)` by the statements of `views.sql` that make the user `role`, in the order of the
-    /// file, with its name in the place of `role`, as `migrate` runs them in this database. Grants
-    /// that follow each other go in one statement: the engine runs the access statements of all tests one by one.
+    /// Makes the resource or the workload of `sql`, unless the server holds it like this: a replace, also one that changes
+    /// nothing, and the reads in flight wait for each other. `create_query` is the statement in the form of the engine.
+    async fn make_share(&self, sql: &str) {
+        let held: u64 = self
+            .clickhouse()
+            .query(
+                "SELECT count() FROM (SELECT create_query FROM system.resources \
+                 UNION ALL SELECT create_query FROM system.workloads) WHERE create_query = formatQuerySingleLine(?)",
+            )
+            .bind(sql)
+            .fetch_one()
+            .await
+            .expect("system.workloads");
+        if held == 0 {
+            self.run(&sql.replacen("CREATE ", "CREATE OR REPLACE ", 1))
+                .await;
+        }
+    }
+
+    /// Makes the user `TempDb::own(name)` by the statements of `access.sql` that make the user `role`, with its name in the
+    /// place of `role`, and its settings profiles as `TempDb::own` ones.
     async fn make_user(&self, role: &str, name: &str) -> String {
         let user = self.own(name);
-        let ch = self.clickhouse();
-        let target = Target::of(self.store.clickhouse())
-            .await
-            .expect("the database and the cores of ClickHouse");
-        let to = format!(" TO {user}");
-        let mut sqls: Vec<String> = Vec::new();
-        for statement in statements(VIEWS) {
-            // The word `reader`, not the profile `bb_reader`; the comment lines before a statement are no code.
-            let code: Vec<&str> = statement
-                .lines()
-                .filter(|l| !l.trim_start().starts_with("--"))
-                .collect();
-            let code = code.join("\n");
-            let code = code.trim();
-            let named = rename(code, role, &user);
-            if named == code
-                || ![
-                    "CREATE USER",
-                    "ALTER USER",
-                    "GRANT",
-                    "REVOKE",
-                    "CREATE ROW POLICY",
-                ]
-                .iter()
-                .any(|k| code.starts_with(k))
-            {
-                continue;
-            }
-            let sql = target.statement(&named);
-            let before = sqls.last_mut().filter(|s| s.starts_with("GRANT "));
-            match (before, sql.strip_prefix("GRANT ")) {
-                (Some(grants), Some(grant)) if grants.ends_with(&to) && grant.ends_with(&to) => {
-                    grants.truncate(grants.len() - to.len());
-                    grants.push_str(&format!(", {grant}"));
-                }
-                _ => sqls.push(sql),
-            }
-        }
-        assert!(!sqls.is_empty(), "no statement of views.sql makes {role}");
-        for sql in sqls {
-            ch.query_raw(&sql)
-                .param("password", self.clickhouse_password())
-                .execute()
-                .await
-                .unwrap_or_else(|e| panic!("the {role} of {}: {sql}: {e}", self.name));
+        for sql in self.rights_of(role) {
+            let profiles = ["bb_reader", "bb_reader_modes", "bb_public"];
+            let sql = profiles.iter().fold(rename(&sql, role, &user), |sql, p| {
+                rename(&sql, p, &self.own(p))
+            });
+            self.run(&sql).await;
         }
         user
+    }
+
+    /// The statements of `access.sql` that make the user `role` on this database, in the order of the file: its settings
+    /// profiles, which another user can have too, the user, its grants and its row policies.
+    fn rights_of(&self, role: &str) -> Vec<String> {
+        const PROFILE: &str = "CREATE SETTINGS PROFILE ";
+        // The cores count for the CPU shares alone, which are no part of a user.
+        let mut all = self.rights(MACHINE.cores);
+        let made = format!("CREATE USER {role} ");
+        let made = all.iter().find(|s| s.starts_with(&made)).cloned();
+        let made = made.unwrap_or_else(|| panic!("access.sql makes no {role}"));
+        all.retain(|sql| match sql.strip_prefix(PROFILE) {
+            Some(profile) => {
+                let name = profile.split(' ').next().unwrap_or_default();
+                made.contains(&format!("PROFILE '{name}'"))
+            }
+            None => !access::is_share(sql) && rename(sql, role, "") != *sql,
+        });
+        for sql in &mut all {
+            *sql = sql.replacen(PROFILE, &format!("{PROFILE}IF NOT EXISTS "), 1);
+        }
+        all
+    }
+
+    /// Runs `sql` as the admin user.
+    async fn run(&self, sql: &str) {
+        let done = self.clickhouse().query_raw(sql).execute().await;
+        done.unwrap_or_else(|e| panic!("{}: {sql}: {e}", self.name));
     }
 
     /// The writers that this pair opens from here on call `sync` where a role calls `syncfs`, and only when a writer
@@ -1221,8 +1236,7 @@ pub fn push_state_log(epoch: &mut CensusEpoch, row: StateLogRow) -> Result<(), R
     epoch.push_state_log(row)
 }
 
-/// `text` with each word `from` in it, a name with no letter, digit or `_` on either side, replaced by `to`: the profile
-/// `bb_reader` keeps its name where `reader` becomes the reader of a test.
+/// `text` with each word `from` in it, a name with no letter, digit or `_` on either side, replaced by `to`.
 fn rename(text: &str, from: &str, to: &str) -> String {
     let word = |c: Option<&u8>| c.is_some_and(|c| c.is_ascii_alphanumeric() || *c == b'_');
     let b = text.as_bytes();

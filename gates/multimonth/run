@@ -80,7 +80,7 @@ ROOT=$(cd "$(dirname "$0")/../.." && pwd)
 URL=http://127.0.0.1:18423/            # the ports of gates/multimonth/compose.yaml
 PG_URL=postgres://bigbrotr:bigbrotr@127.0.0.1:15632/bigbrotr
 AUTH=bigbrotr:bigbrotr                 # the development value of compose.yaml
-READER=reader:bigbrotr                 # the password of config/dev-secrets/ch_reader (migrate)
+READER=reader:bigbrotr                 # the password of gates/access-file
 DB=bigbrotr                            # the database of an installation: its views are in bb
 PROF=mm_profile
 BUCKET=00
@@ -90,7 +90,7 @@ EPOCH_S=2
 SYNC_RATE=300000                       # sightings per second of the sync
 GOVERNOR=300                           # parts per partition
 RESTRICTED="4, 1059, 78, 30078"        # docs/spec/collect.md#restricted
-READ_LIMIT_MS=600000                   # max_execution_time of the profile of reader (migrations/clickhouse/0001_record.sql): a read that fails
+READ_LIMIT_MS=600000                   # max_execution_time of the profile of reader (migrations/clickhouse/access.sql): a read that fails
 PAUSE_MAX=21600                        # the longest wait for the engines to run again after a pause, s
 if [ "$QUICK" = 1 ]; then
   MONTHS="2026-10 2026-11"; ROWS=10000000; FILES=0
@@ -351,6 +351,9 @@ step_migrate() {
   BIN=${CARGO_TARGET_DIR:-/work/cache/target-multimonth}/debug/bigbrotr
   log "engines"
   data_make clickhouse postgres
+  export ACCESS_FILE=$OUT/access/access.xml   # gates/multimonth/compose.yaml mounts it
+  printf '[collect]\nrelays = []\n\n[resources]\nmemory = "200GB"\n' > "$OUT/bigbrotr.toml"
+  "$ROOT/gates/access-file" "$OUT/access" "$OUT/bigbrotr.toml" "$BIN" >> "$OUT/run.log" 2>&1
   # Not "up --wait": a full gate can pause the engines while they start (gates/wait-healthy).
   compose up -d clickhouse postgres > /dev/null 2>> "$OUT/run.log"
   # shellcheck disable=SC2046 # one argument per container id
@@ -366,17 +369,8 @@ step_migrate() {
   migrate
 }
 migrate() {
-  # From this memory the limits of a reader are those of the schema file (as migrate-config of compose.yaml).
-  printf '[resources]\nmemory = "200GB"\n' > "$OUT/migrate.toml"
-  # migrate takes the password of each SQL user from its secret file, and refuses one that others can read
-  install -D -m 600 -t "$OUT/secrets" "$ROOT"/config/dev-secrets/ch_*
-  BIGBROTR_SECRETS_DIR=$OUT/secrets \
-    BIGBROTR_CLICKHOUSE_URL="http://$AUTH@127.0.0.1:18423/$DB" BIGBROTR_POSTGRES_URL=$PG_URL \
-    "$BIN" -c "$OUT/migrate.toml" migrate >> "$OUT/run.log" 2>&1
-  # the source user of the dictionary canon, which an installation defines in deploy/clickhouse/users.d
-  # (docs/spec/security.md#secrets), as the schema tests create it
-  q "CREATE USER IF NOT EXISTS canon_loader IDENTIFIED WITH no_password HOST IP '127.0.0.1', IP '::1'" > /dev/null
-  q "GRANT SELECT ON $DB.relay_canon TO canon_loader" > /dev/null
+  BIGBROTR_CLICKHOUSE_URL="http://$AUTH@127.0.0.1:18423/$DB" BIGBROTR_POSTGRES_URL=$PG_URL \
+    "$BIN" migrate >> "$OUT/run.log" 2>&1
   log "migrated"
 }
 

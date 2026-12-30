@@ -822,16 +822,12 @@ async fn no_statement_costs_a_visitor_more() {
     // here would wait for those of every test beside this one. No number of this test is of a slot: the plan of a
     // statement selects its granules before a thread asks for one. The cache of the granules with no match would make a
     // statement of `reader` cheaper after another one, and a visitor has none.
-    for (user, profiles) in [
-        (&reader, "PROFILE 'bb_reader', PROFILE 'bb_reader_modes'"),
-        (&visitor, "PROFILE 'bb_public', max_execution_time = 3600"),
+    let own = "use_query_condition_cache = 0, workload = 'default'";
+    for (user, own) in [
+        (&reader, own.to_owned()),
+        (&visitor, format!("max_execution_time = 3600, {own}")),
     ] {
-        let own = "use_query_condition_cache = 0, workload = 'default'";
-        run(
-            &db,
-            &format!("ALTER USER {user} SETTINGS {profiles}, {own}"),
-        )
-        .await;
+        run(&db, &format!("ALTER USER {user} MODIFY SETTINGS {own}")).await;
     }
     let more = [
         "/v1/events?sort=arrived_ms".to_owned(),

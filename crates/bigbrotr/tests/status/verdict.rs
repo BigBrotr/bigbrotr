@@ -180,6 +180,58 @@ async fn views_of_another_build_say_migrate() {
     }
 }
 
+// status::rights_of_another_build_say_the_two_commands. Property: beside a ClickHouse that started with the rights of
+// another build, as in an upgrade before its `up -d`, `status` says so with the two commands that mend it, `health` is not
+// ready, and `migrate` is refused with exit 2 and the same commands. The two steps of the upgrade itself go on: `config env`
+// writes the file that ClickHouse starts with next, and `migrate --dry-run` says that the rights wait. Source of truth: docs/spec/data.md#access-file; a server of this test with the mark of
+// another build in its configuration.
+#[tokio::test]
+async fn rights_of_another_build_say_the_two_commands() {
+    let f = Folder::new(TempDb::postgres_only().await).await;
+    f.runs(&f.load("")).await;
+    let folder = f.dir.join("conf.d");
+    fs::create_dir(&folder).unwrap();
+    let mark = "<clickhouse><macros><bigbrotr_access>of another build</bigbrotr_access></macros></clickhouse>";
+    fs::write(folder.join("access.xml"), mark).unwrap();
+    let own = OwnClickHouse::start_configured(&f.dir, &folder);
+    own.docker(&[
+        "exec",
+        own.name(),
+        "clickhouse-client",
+        "--query",
+        "CREATE DATABASE bigbrotr",
+    ]);
+    let ch = format!(
+        "{}/bigbrotr",
+        own.url().replacen("://", "://bigbrotr:bigbrotr@", 1)
+    );
+    let asked = |args: &[&str]| {
+        let mut command = f.command(args);
+        command
+            .env("BIGBROTR_CLICKHOUSE_URL", &ch)
+            .output()
+            .unwrap()
+    };
+    let fix = json!(["bigbrotr config env && docker compose up -d"]);
+    let verdict = json_of(&asked(&["status", "--json"]))["verdict"].clone();
+    assert_eq!(verdict["state"], "fail", "{verdict}");
+    assert_eq!(verdict["reason"], "SchemaBehind", "{verdict}");
+    assert_eq!(verdict["fix"], fix, "{verdict}");
+    assert_eq!(asked(&["health"]).status.code(), Some(1));
+    let refused = asked(&["migrate", "--json"]);
+    assert_eq!(refused.status.code(), Some(2));
+    let refused = json_of(&refused);
+    assert_eq!(
+        refused["type"], "/docs/problems#schema-mismatch",
+        "{refused}"
+    );
+    assert_eq!(refused["fix"], fix, "{refused}");
+    let plan = json_of(&asked(&["migrate", "--dry-run", "--json"]));
+    assert_eq!(plan["access"], "pending", "{plan}");
+    let env = asked(&["config", "env"]);
+    assert_eq!(env.status.code(), Some(0), "{}", stdout(&env));
+}
+
 // status::a_start_beside_a_dead_engine_is_no_restart. Property: a role that starts while ClickHouse does not answer, as
 // each does again and again after a power loss until the engine is up, counts no restart, and neither does the first
 // start of an installation; one that ends at its start beside an engine that answers counts it each time. The same for

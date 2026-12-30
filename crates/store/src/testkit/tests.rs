@@ -453,7 +453,15 @@ async fn a_killed_test_gives_its_number_back() {
     let killed = Process::start("a_killed_test_gives_its_number_back").await;
     let (n, name) = (killed.n, killed.name.clone());
     let made = users(&ch, n).await;
-    let of = ["by_hand", "by_hand", "census", "collect", "reader"];
+    let of = [
+        "bb_reader",
+        "bb_reader_modes",
+        "by_hand",
+        "by_hand",
+        "census",
+        "collect",
+        "reader",
+    ];
     let names: Vec<&str> = made.iter().map(|(name, _)| name.as_str()).collect();
     assert_eq!(names, of.map(|what| format!("{}{what}", prefix(n))));
     drop(killed);
@@ -466,7 +474,7 @@ async fn a_killed_test_gives_its_number_back() {
         .fetch_all()
         .await
         .unwrap();
-    assert_eq!(grants, ["canon_loader", "reader", "reader_public"]);
+    assert_eq!(grants, ["canon_loader"]);
     drop(next);
     remove_left(&name).await;
 }

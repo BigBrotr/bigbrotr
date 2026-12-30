@@ -5,7 +5,6 @@
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 
-use bigbrotr_store::migrations::users::USERS;
 use bigbrotr_store::testkit::TempDb;
 use serde_json::Value;
 
@@ -45,10 +44,6 @@ impl Hosts {
             PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(format!("restore-{}", new.name()));
         std::fs::create_dir_all(&dir).unwrap();
         secret(&dir, "backup_credentials", CREDENTIALS);
-        for user in USERS {
-            // The password that the shared engine already gives every user, so the restore changes no login.
-            secret(&dir, &format!("ch_{user}"), new.clickhouse_password());
-        }
         std::fs::write(
             dir.join("bigbrotr.toml"),
             "[collect]\nrelays = [\"wss://r001.example\"]\n[resources]\nmemory = \"8GB\"\ndisk_free_min = \"1GB\"\n",

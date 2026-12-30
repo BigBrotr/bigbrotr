@@ -10,7 +10,6 @@
 #   git show origin/dev:compose.yaml | docker compose -f - up -d --wait clickhouse
 # The tracer: migrate both engines, then collect from the 20 relays of config/tracer-relays.txt into the databases
 # bigbrotr:
-#   chmod 600 config/dev-secrets/ch_*      # the file rules of the secret files of migrate (below)
 #   docker compose up -d --wait migrate collect
 #   docker compose exec -T collect bigbrotr doctor --json
 # migrate refuses a tracer database that an earlier content of the schema files made (exit 2). Then drop the databases:
@@ -157,12 +156,6 @@ services:
     environment:
       BIGBROTR_CLICKHOUSE_URL: http://bigbrotr:bigbrotr@clickhouse:8123/bigbrotr
       BIGBROTR_POSTGRES_URL: postgres://bigbrotr:bigbrotr@postgres:5432/bigbrotr
-    # The user step of migrate sets the password of each SQL user from /run/secrets/ch_<user>
-    # (docs/spec/deploy.md#secrets). migrate runs as the uid that owns those files: 1000, the owner of the checkouts on
-    # this VM, unless the environment sets another.
-    user: "${BIGBROTR_UID:-1000}:${BIGBROTR_GID:-1000}"
-    secrets: [ch_collect, ch_census, ch_reader, ch_reader_public]
-    configs: [{source: migrate-config, target: /etc/bigbrotr/bigbrotr.toml}]
     restart: "no"
     depends_on:
       clickhouse: {condition: service_healthy}
@@ -172,8 +165,8 @@ services:
     <<: *bigbrotr
     command: collect
     environment:
-      # The writer user that migrate creates, with the password of the URL of migrate (docs/spec/code.md#isolation).
-      BIGBROTR_CLICKHOUSE_URL: http://collect:bigbrotr@clickhouse:8123/bigbrotr
+      # The user of the engine: this ClickHouse has none of an installation (docs/spec/code.md#isolation).
+      BIGBROTR_CLICKHOUSE_URL: http://bigbrotr:bigbrotr@clickhouse:8123/bigbrotr
       BIGBROTR_POSTGRES_URL: postgres://bigbrotr:bigbrotr@postgres:5432/bigbrotr
       BIGBROTR_SEEDS: /etc/bigbrotr/seeds.txt
     volumes:
@@ -192,29 +185,9 @@ services:
       postgres: {condition: service_healthy}
 
 
-# The secret files of the user step of migrate. Each holds the development password that the engine URLs of this file
-# give the SQL users, so the step changes no login: the users are global on the shared engine, and every test and
-# worktree logs in with that password (docs/spec/code.md#isolation). Compose bind-mounts each file with its host owner
-# and mode, and the file rules of docs/spec/security.md#secrets hold as in an installation: migrate runs as the uid
-# that owns the files (above), and their mode is 0600. Git keeps no mode but the executable bit, so the tracer lines
-# at the top and the CI loopback step of .github/workflows/ci.yml each set it; that step gives the folder to migrate as
-# BIGBROTR_SECRETS_DIR.
-secrets:
-  ch_collect: {file: ./config/dev-secrets/ch_collect}
-  ch_census: {file: ./config/dev-secrets/ch_census}
-  ch_reader: {file: ./config/dev-secrets/ch_reader}
-  ch_reader_public: {file: ./config/dev-secrets/ch_reader_public}
-
 # The storage policies that every table of docs/spec/data.md#conventions names. On this one disk each is one volume
 # on the disk default; an installation defines its own disks (v0.3). Inline, so no path of a checkout is bound.
 configs:
-  # The file of migrate, which sets the reader limits of the engine from its memory (docs/spec/flow.md#reader-limits).
-  # Every test shares this engine, so not the memory of collect in config/tracer.toml: with this one the limits of a
-  # query are those of the schema file.
-  migrate-config:
-    content: |
-      [resources]
-      memory = "200GB"
   clickhouse-storage:
     content: |
       <clickhouse>

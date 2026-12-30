@@ -1,6 +1,6 @@
-//! The file `views.sql`: all of ClickHouse that keeps no row, which are the views, the dictionary, the users with their
-//! rights and row policies, the limits and the workloads (docs/spec/data.md#views-file). `migrate` runs it whole after the
-//! tables, on a database that does not have it with the bytes of this binary, so another view costs no row.
+//! The file `views.sql`: all of ClickHouse that keeps no row, which are the views and the dictionary
+//! (docs/spec/data.md#views-file). `migrate` runs it whole after the tables, on a database that does not have it with the
+//! bytes of this binary, so another view costs no row.
 //!
 //! And the views of it that take parameters, as text for a statement of the core. The engine learns the columns of such a
 //! view by a plan of its whole body, and then plans the statement that holds it: a read of a view plans the body twice, a
@@ -12,12 +12,11 @@ use std::sync::LazyLock;
 
 use sha2::{Digest, Sha256};
 
-use super::users::{USERS, drop_unreadable};
-use super::{Target, code, filled, run_statement, statements};
+use super::{Target, code, filled, statements};
 use crate::client::Client;
 use crate::{Error, Store, ch_error};
 
-/// The file. Each of its statements is safe to run again (docs/spec/data.md#global-objects).
+/// The file. Each of its statements is safe to run again.
 pub const VIEWS: &str = include_str!("../../../../migrations/clickhouse/views.sql");
 
 /// The runs of the file on this database, the newest last: `sha256` is that of the file (`sha256`), empty for a run that
@@ -37,11 +36,11 @@ struct Ran {
 }
 
 /// The hash of the bytes of `file` with the hidden kinds of this build in it, so another list of them runs it again.
-fn sha256(file: &str) -> String {
+pub(super) fn sha256(file: &str) -> String {
     hex::encode(Sha256::digest(filled(file)))
 }
 
-/// The newest run; none also for a user from whom a run that stopped took the right to see the table.
+/// The newest run.
 async fn last(ch: &Client) -> Result<Option<Ran>, Error> {
     let at = "read the ledger of the views";
     let exists: u64 = ch
@@ -64,9 +63,9 @@ pub(super) async fn wait(ch: &Client, file: &str) -> Result<bool, Error> {
     Ok(last.is_none_or(|ran| ran.sha256 != sha256(file)))
 }
 
-/// Runs `file` whole. What an earlier run made and the file does not name goes away before the first statement: the
-/// rights of the users first, so that none reads a row that a policy hid. The row of the run is open before the first
-/// change, so after a stop every build, the earlier one too, finds a file that is not its own and says `migrate`.
+/// Runs `file` whole. A view that an earlier run made and the file does not name goes away before the first statement. The
+/// row of the run is open before the first change, so after a stop every build, the earlier one too, finds a file that is
+/// not its own and says `migrate`.
 pub(super) async fn apply(store: &Store, file: &str, target: &Target) -> Result<(), Error> {
     let ch = store.clickhouse();
     ch.query_raw(LEDGER)
@@ -77,25 +76,21 @@ pub(super) async fn apply(store: &Store, file: &str, target: &Target) -> Result<
     let before = last(ch).await?.map_or_else(Vec::new, |ran| ran.names);
     let before = BTreeSet::from_iter(before);
     write(ch, "", names.union(&before)).await?;
-    // Also with no earlier row: the rights can be of a build with no such ledger.
-    drop_unreadable(ch, &USERS).await?;
-    take_rights(ch, target).await?;
     for name in before.difference(&names) {
-        let kind = if name.contains(" ON ") {
-            "ROW POLICY"
-        } else {
-            "VIEW"
-        };
-        ch.query_raw(&target.statement(&format!("DROP {kind} IF EXISTS {name}")))
+        let view = target.statement(name).replace('.', "`.`");
+        ch.query_raw(&format!("DROP VIEW IF EXISTS `{view}`"))
             .execute()
             .await
             .map_err(ch_error(format!("drop {name}")))?;
     }
     for (i, statement) in statements(file).into_iter().enumerate() {
-        let at = || format!("migrations/clickhouse/views.sql statement {}", i + 1);
-        run_statement(store, &target.statement(statement))
+        ch.query_raw(&target.statement(statement))
+            .execute()
             .await
-            .map_err(ch_error(at()))?;
+            .map_err(ch_error(format!(
+                "migrations/clickhouse/views.sql statement {}",
+                i + 1
+            )))?;
     }
     write(ch, &sha256(file), &names).await
 }
@@ -117,53 +112,15 @@ async fn write(
         .map_err(ch_error("write the ledger of the views"))
 }
 
-/// Takes the rights of the `USERS` on the databases of `target`. A database that is not `bigbrotr` can be one of many on
-/// a server whose users they share, so there the rights on the tables of the system stay.
-async fn take_rights(ch: &Client, target: &Target) -> Result<(), Error> {
-    let at = "take the rights that an earlier views.sql gave";
-    let (views, _) = target.views();
-    let mut databases = BTreeSet::from([target.database.as_str(), views]);
-    if target.database == "bigbrotr" {
-        databases.insert("system");
-    }
-    // Not `system.grants`: a read of it fails as long as ClickHouse cannot read the file of any user, also of one that a
-    // person made.
-    let users: Vec<String> = ch
-        .query("SELECT name FROM system.users WHERE name IN ?")
-        .bind(USERS)
-        .fetch_all()
-        .await
-        .map_err(ch_error(at))?;
-    if users.is_empty() {
-        return Ok(());
-    }
-    let users = users.join(", ");
-    for db in databases {
-        let sql = format!("REVOKE ALL ON `{db}`.* FROM {users}");
-        ch.query_raw(&sql).execute().await.map_err(ch_error(at))?;
-    }
-    Ok(())
-}
-
-/// The views that `file` makes, and its row policies as `<policy> ON <table>`, with the names as it writes them.
+/// The views that `file` makes, with the names as it writes them.
 pub(super) fn names(file: &str) -> BTreeSet<String> {
-    let view = |code: &str| {
-        let view = code.strip_prefix("CREATE OR REPLACE VIEW ")?;
-        let end = view.find(|c: char| c.is_whitespace() || c == '(')?;
-        Some(vec![view[..end].to_owned()])
-    };
-    let policies = |code: &str| {
-        let policy = code.strip_prefix("CREATE ROW POLICY OR REPLACE ")?;
-        let (name, tables) = policy.split_once(" ON")?;
-        let (tables, _) = tables.split_once("USING")?;
-        let on = |table: &str| format!("{name} ON {}", table.trim());
-        Some(tables.split(',').map(on).collect())
-    };
     let of = |statement| {
         let code = code(statement);
-        view(&code).or_else(|| policies(&code)).unwrap_or_default()
+        let view = code.strip_prefix("CREATE OR REPLACE VIEW ")?;
+        let end = view.find(|c: char| c.is_whitespace() || c == '(')?;
+        Some(view[..end].to_owned())
     };
-    statements(file).into_iter().flat_map(of).collect()
+    statements(file).into_iter().filter_map(of).collect()
 }
 
 /// The body of each view, by the name that the file gives it.

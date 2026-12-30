@@ -115,7 +115,7 @@ fn role_files(release: &Release) -> BTreeMap<String, (u64, Vec<u8>)> {
         .collect()
 }
 
-/// The memory of one query of `reader`, which `migrate` sets from its file.
+/// The memory of one query of `reader`, which `config env` gives ClickHouse.
 fn reader_limit(release: &Release) -> String {
     release.admin(
         "SELECT value FROM system.settings_profile_elements \
@@ -328,7 +328,7 @@ fn missing_role_file(release: &Release) {
     release.up();
 }
 
-/// What `status` says of the files: the roles that do not run them, and whether the generated files are current.
+/// What `status` says of the files: the services that do not run them, and whether the generated files are current.
 fn said(release: &Release) -> (Vec<String>, bool) {
     // `null` until the first tick of a role that has just started: its row has no hash of this run yet. No role is there
     // before the first row of collect.
@@ -338,10 +338,11 @@ fn said(release: &Release) -> (Vec<String>, bool) {
         let mut roles = doc["roles"].as_object().unwrap().values();
         !doc["disk"].is_null() && !roles.any(|role| role["config_applied"].is_null())
     });
-    let roles = doc["roles"].as_object().unwrap().iter();
-    let not = roles.filter(|(_, role)| role["config_applied"] == false);
-    let not: Vec<String> = not.map(|(name, _)| name.clone()).collect();
+    let not: Vec<String> = serde_json::from_value(doc["not_applied"].clone()).unwrap();
     assert_eq!(doc["config_applied"], not.is_empty(), "{doc}");
+    for (name, role) in doc["roles"].as_object().unwrap() {
+        assert_eq!(role["config_applied"], !not.contains(name), "{doc}");
+    }
     (not, doc["generated_current"].as_bool().unwrap())
 }
 
@@ -394,6 +395,35 @@ fn run_copies_the_install_files(release: &Release) {
     assert_eq!(release.container("maintain"), maintain);
 }
 
+/// A new password of `collect`, made as that of PostgreSQL in docs/spec/deploy.md#secrets: until the one way ran the old
+/// one holds and `status` says that the files are old and ClickHouse does not run them; then ClickHouse alone is made
+/// again, collect runs with the new one and the old one is refused.
+fn a_new_password_by_the_one_way(release: &Release) {
+    let file = release.dir.join("secrets/ch_collect");
+    let read = || fs::read_to_string(&file).unwrap().trim_end().to_owned();
+    let logs_in = |password: &str| {
+        let login = ["clickhouse", "clickhouse-client", "--user", "collect"];
+        let ask = ["--password", password, "--query", "SELECT 1"];
+        let out = release.compose(&[&EXEC[..], &login, &ask].concat());
+        let refused = String::from_utf8_lossy(&out.stderr).contains("AUTHENTICATION_FAILED");
+        assert_ne!(out.status.success(), refused, "{out:?}");
+        !refused
+    };
+    let old = read();
+    fs::remove_file(&file).unwrap();
+    release.bigbrotr(&["init", "--secrets"]);
+    let new = read();
+    assert_ne!(old, new);
+    assert_eq!(said(release), (vec!["clickhouse".to_owned()], false));
+    assert_eq!([logs_in(&old), logs_in(&new)], [true, false]);
+    let made = made_by(release, || one_way(release));
+    assert_eq!(made, BTreeSet::from(["clickhouse"]));
+    assert_eq!([logs_in(&old), logs_in(&new)], [false, true]);
+    let started = |service| release.inspect(service)["State"]["StartedAt"].to_string();
+    assert!(started("clickhouse") < started("collect"));
+    assert_eq!(said(release), (Vec::new(), true));
+}
+
 type Case = (&'static str, fn(&Release));
 
 fn run(release: &Release, all: &[Case]) {
@@ -405,18 +435,22 @@ fn run(release: &Release, all: &[Case]) {
 
 /// Property: the files of an installation reach its roles by `config env` and `docker compose up -d` alone, and only the
 /// services that read a change are made again: collect for a key of its own, maintain for BIGBROTR_INSTANCE, whose value
-/// with a space, `$`, `"` and `#` reaches maintain and the `cli` as it is. Sources of truth: the ids, the mounts and the
-/// variables that `docker inspect` gives, docs/spec/config.md#reload.
+/// with a space, `$`, `"` and `#` reaches maintain and the `cli` as it is, and ClickHouse for a new password. Sources of
+/// truth: the ids, the mounts and the variables that `docker inspect` gives, the logins, docs/spec/config.md#reload.
 #[test]
 fn only_the_roles_of_a_change_are_made_again() {
     let release = Release::new(&["--relay", "wss://relay.example.com"], &[]);
     release.up();
-    let all: [Case; 2] = [
+    let all: [Case; 3] = [
         (
             "up_recreates_only_changed_roles",
             up_recreates_only_changed_roles,
         ),
         ("env_value_as_written", env_value_as_written),
+        (
+            "a_new_password_by_the_one_way",
+            a_new_password_by_the_one_way,
+        ),
     ];
     run(&release, &all);
 }
@@ -441,7 +475,7 @@ fn the_one_way_applies_a_change() {
 }
 
 /// Property: a restart, or `up` alone, after an edit (a value with an error, another `memory`) keeps the file of each
-/// role and the reader limits of `migrate`; every file of an earlier `config env` stays, and one that is gone stops
+/// role and the reader limits; every file of an earlier `config env` stays, and one that is gone stops
 /// `up`, makes no folder and comes back with the next run. Sources of truth: the mounts that `docker inspect` gives, the
 /// files on the host, the settings of ClickHouse, docs/spec/config.md#reload.
 #[test]

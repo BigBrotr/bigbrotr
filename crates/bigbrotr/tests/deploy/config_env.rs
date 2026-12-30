@@ -11,6 +11,7 @@ use std::process::{Command, Output, Stdio};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
+use bigbrotr_store::migrations::access::USERS;
 use bigbrotr_store::testkit::{TempDb, fresh_name};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
@@ -41,7 +42,7 @@ pub(super) struct Install {
     _removed: Removed,
 }
 
-/// The secret files that Compose gives to a service and `config env` does not read.
+/// The other secret files that Compose gives to a service.
 const OTHERS: [&str; 7] = [
     "ch_collect",
     "ch_census",
@@ -309,8 +310,7 @@ fn config_env_golden() {
         ("secret", "heartbeat_url"),
     ];
     let roles = [
-        ("migrate", format!("{relays}{machine}"), &[target][..]),
-        ("collect", format!("{relays}{machine}"), &[]),
+        ("collect", format!("{relays}{machine}"), &[][..]),
         ("census", relays.to_owned(), &[]),
         ("maintain", format!("{relays}{machine}"), &of_maintain),
         (
@@ -337,12 +337,12 @@ fn config_env_golden() {
         "{} clickhouse:{of_clickhouse} postgres:{of_postgres}",
         hashes.join(" ")
     );
-    let [migrate, collect, census, maintain, serve] = roles.map(|(service, text, given)| {
+    let [collect, census, maintain, serve] = roles.map(|(service, text, given)| {
         let path = role_path(service, &text, given);
         assert_eq!(install.read(&path), text, "{service}");
         path
     });
-    let mut private: Vec<String> = [&migrate, &collect, &census, &maintain, &serve]
+    let mut private: Vec<String> = [&collect, &census, &maintain, &serve]
         .map(|path| format!("600 {path}"))
         .to_vec();
     private.sort();
@@ -370,9 +370,7 @@ services:
   migrate:
     environment:
       BIGBROTR_BACKUP_URL: "file://{backups}"
-      BIGBROTR_FILE_OF_ROLE: "migrate:/etc/bigbrotr/bigbrotr.toml"
     volumes:
-      - {{<<: *file, source: ./{migrate}}}
       - {{type: bind, source: "{backups}", target: "/backups", bind: {{create_host_path: true}}}}
   collect:
     cpus: 0.50
@@ -448,6 +446,17 @@ secrets:
             .collect()
     };
     assert_eq!(holds(&hash), ["600 deploy/clickhouse/users.d/users.xml"]);
+    for user in USERS {
+        let hash = sha256(install.read(&format!("secrets/ch_{user}")).trim_end());
+        let of_its_user = format!("USER {user} IDENTIFIED WITH sha256_hash BY '{hash}'");
+        let file = "600 deploy/clickhouse/config.d/access.xml";
+        assert_eq!(
+            [holds(&hash), holds(&of_its_user)],
+            [[file], [file]],
+            "{user}"
+        );
+        assert!(!doc.to_string().contains(&hash));
+    }
     let secrets = [
         ("ch_admin", "a password of the admin"),
         ("notify_url", "of-notify"),
@@ -504,7 +513,6 @@ secrets:
     assert_eq!(shown, format!("{relays}{machine}"));
     let copies = (real("deploy/config"), "/etc/bigbrotr/install".to_owned());
     for (service, given) in [
-        ("migrate", of_service(&migrate)),
         ("maintain", of_service(&maintain)),
         ("maintain", copies),
         ("cli", of_service("bigbrotr.toml")),
@@ -1000,6 +1008,16 @@ fn config_env_refuses_before_it_writes() {
             "secrets/ch_admin cannot be used: mode 0644",
         ),
         (
+            "no ch_census",
+            |i| fs::remove_file(i.path("secrets/ch_census")).unwrap(),
+            "missing: secrets/ch_census",
+        ),
+        (
+            "an empty ch_reader",
+            |i| i.write("secrets/ch_reader", ""),
+            "secrets/ch_reader cannot be used: empty",
+        ),
+        (
             "a .env that is not text",
             |i| fs::write(i.path(".env"), b"BIGBROTR_DATA=./data\n\xff\n").unwrap(),
             ".env cannot be read",
@@ -1202,7 +1220,7 @@ fn config_env_with_no_right_to_write() {
     };
     let before = applied();
     for (folder, file) in [
-        ("deploy/roles", "deploy/roles/migrate."),
+        ("deploy/roles", "deploy/roles/collect."),
         (
             "deploy/clickhouse/config.d",
             "deploy/clickhouse/config.d/machine.xml",
@@ -1319,7 +1337,16 @@ fn upgrade_writes_the_new_secrets() {
     assert_eq!(install.tree(), before);
 
     let doc = install.config_env();
-    assert_eq!(names(&doc, "files"), new);
+    // ClickHouse has the hash of the new password, and what names the bytes of its files follows.
+    let of_the_password = [
+        "deploy/clickhouse/config.d/access.xml",
+        "deploy/compose.yaml",
+        "deploy/made",
+        ".env",
+    ];
+    let written: BTreeSet<_> = names(&doc, "files").into_iter().collect();
+    let want: BTreeSet<_> = new.iter().chain(&of_the_password).copied().collect();
+    assert_eq!(written, want.into_iter().map(Into::into).collect());
     assert_eq!(names(&doc, "folders"), ["./data/caddy"]);
     let mut after = install.tree();
     let lines = new.map(|name| {
@@ -1336,6 +1363,13 @@ fn upgrade_writes_the_new_secrets() {
     let caddy = fs::metadata(install.path("data/caddy")).unwrap();
     assert_eq!((caddy.uid(), caddy.mode() & 0o777), (install.uid(), 0o700));
     after.remove(Path::new("data/caddy"));
+    let mut before = before;
+    for path in of_the_password {
+        assert_ne!(
+            after.remove(Path::new(path)),
+            before.remove(Path::new(path))
+        );
+    }
     assert_eq!(after, before);
     assert_eq!(names(&install.config_env(), "files"), [""; 0]);
 }
@@ -1564,7 +1598,12 @@ fn stale_after_each_input() {
         (
             "ch_admin",
             |i| i.secret("ch_admin", "another password"),
-            "secrets/ch_admin",
+            "a password of ClickHouse",
+        ),
+        (
+            "ch_collect",
+            |i| i.secret("ch_collect", "another password"),
+            "a password of ClickHouse",
         ),
         (
             "an added notify_url",

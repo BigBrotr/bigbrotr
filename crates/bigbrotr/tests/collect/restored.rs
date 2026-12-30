@@ -130,8 +130,6 @@ async fn damaged_month_is_asked_again() {
         id: &id,
         from: None,
         confirm: Some(&id),
-        secrets: std::path::Path::new("/nonexistent"),
-        users: &[],
         config_out: &out,
         lock_wait: Duration::from_secs(5),
         s3_tries: 12,

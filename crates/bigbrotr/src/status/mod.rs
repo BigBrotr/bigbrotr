@@ -265,7 +265,7 @@ pub(crate) async fn view(
     if let Some(why) = refused {
         let problem = why.problem();
         let reason = match why {
-            Error::Behind { .. } => SCHEMA_BEHIND,
+            Error::Behind { .. } | Error::OtherRights => SCHEMA_BEHIND,
             _ => SCHEMA_REFUSED,
         };
         view.doc.verdict = Verdict {
@@ -298,7 +298,8 @@ pub(crate) async fn sightings(clickhouse: Option<&str>) -> Sightings {
 
 /// The reason of the verdict on a record that this binary cannot use.
 const SCHEMA_REFUSED: &str = "SchemaRefused";
-/// The same while `migrate` can bring the record to this binary.
+/// The same while a command of the user brings the engines to this binary: `migrate`, or for the rights of ClickHouse its
+/// start with the files of `config env`.
 const SCHEMA_BEHIND: &str = "SchemaBehind";
 
 /// The state of collect, `None` with no tick that this build reads, and what it does now with the relay of `url`, `None`

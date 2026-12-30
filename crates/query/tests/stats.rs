@@ -2474,9 +2474,7 @@ async fn overlap_reads_share_two_slots() {
     .await;
     run(
         &db,
-        &format!(
-            "ALTER USER {reader} SETTINGS PROFILE 'bb_reader', PROFILE 'bb_reader_modes', workload = '{slots}' CONST"
-        ),
+        &format!("ALTER USER {reader} MODIFY SETTINGS workload = '{slots}' CONST"),
     )
     .await;
     let workload = db.clickhouse_as(&reader);

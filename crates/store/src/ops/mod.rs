@@ -70,8 +70,8 @@ pub struct Checked {
 }
 
 /// What a command needs from outside the store: the configuration file with its `[resources] disk_free_min` and its
-/// ClickHouse share, the backup target `BIGBROTR_BACKUP_URL` and its credentials file, and for `restore` the secret
-/// files, the SQL users and the path of `bigbrotr.toml.restored`. A database command does not read the configuration
+/// ClickHouse share, the backup target `BIGBROTR_BACKUP_URL` and its credentials file, and for `restore` the
+/// path of `bigbrotr.toml.restored`. A database command does not read the configuration
 /// file: the app that has read and checked it sets `config`. clap fills it with `Default`: the environment of the
 /// process, and no `config`, so a command that needs it and was not given it never guesses a `disk_free_min` that
 /// differs from the file collect runs with.
@@ -99,11 +99,8 @@ pub struct Facts {
     /// The folder with the copies of the files of the installation, which a backup holds: that of the container of
     /// maintain where it exists, else the one of the install folder (docs/spec/deploy.md#install-files).
     pub copies: PathBuf,
-    /// The folder of the secret files `ch_<user>`: `BIGBROTR_SECRETS_DIR`, by default `/run/secrets`
-    /// (docs/spec/deploy.md#secrets).
+    /// The folder of the secret files: `BIGBROTR_SECRETS_DIR`, by default `/run/secrets` (docs/spec/deploy.md#secrets).
     pub secrets: PathBuf,
-    /// The SQL users whose passwords the user step of `restore` sets: `migrations::users::USERS`.
-    pub users: Vec<String>,
     /// `bigbrotr.toml.restored` in the working folder: the install folder in the `cli` container, beside
     /// `bigbrotr.toml` (docs/spec/deploy.md#compose, `working_dir`).
     pub restored: PathBuf,
@@ -127,7 +124,6 @@ impl Default for Facts {
                 .unwrap_or_else(|| PathBuf::from(backup::COPIES)),
             secrets: std::env::var_os("BIGBROTR_SECRETS_DIR")
                 .map_or_else(|| PathBuf::from("/run/secrets"), PathBuf::from),
-            users: migrations::users::USERS.map(str::to_owned).to_vec(),
             restored: PathBuf::from("bigbrotr.toml.restored"),
             daily: false,
         }

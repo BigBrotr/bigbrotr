@@ -16,7 +16,7 @@ use tokio::sync::oneshot;
 use super::backup::{
     DEC, NOV, clean, entry, files, ids_at, insert, manifest, plan, start, target, target_url,
 };
-use super::restore::{Folder, User, command, facts, onto, seeded, tables};
+use super::restore::{Folder, command, facts, onto, seeded, tables};
 use super::verify::done;
 
 /// Writes passed proofs of `pieces` beside the backup `id`, as another machine left them.
@@ -436,14 +436,10 @@ async fn proofs_on_an_empty_host() {
     let collect = a.store().collect_lock().await.unwrap();
     let target = target(&a).await;
     let b = TempDb::unmigrated().await;
-    let (secrets, out) = (
-        Folder::new(&format!("{}_secrets", b.name())),
-        Folder::new(&format!("{}_out", b.name())),
-    );
-    let user = User::new(&b, &secrets);
+    let out = Folder::new(&format!("{}_out", b.name()));
     let url = target_url(&a);
-    let at_a = facts(Some(url.clone()), &out, &secrets, &user);
-    let at_b = facts(None, &out, &secrets, &user);
+    let at_a = facts(Some(url.clone()), &out);
+    let at_b = facts(None, &out);
     // The list of both machines, equal as documents.
     let list = async || {
         let here = command(a.store(), &["backup", "list"], &at_a)

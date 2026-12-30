@@ -216,7 +216,8 @@ async fn a_stop_in_the_middle_ends_in_a_count() {
     assert!(jobs.contains(&"rebuild:kind_day".to_owned()), "{jobs:?}");
 
     let (password, at) = (db.clickhouse_password(), db.clickhouse_addr());
-    let url = format!("http://reader:{password}@{at}/{}", db.name());
+    let reader = db.reader().await;
+    let url = format!("http://{reader}:{password}@{at}/{}", db.name());
     let c = Coordination::connect(&db.postgres_url()).await.unwrap();
     let why = migrations::refused(&c, Some(&url)).await.unwrap();
     assert_eq!(why.problem().fix, ["bigbrotr migrate"], "{why}");

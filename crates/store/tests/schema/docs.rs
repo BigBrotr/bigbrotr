@@ -212,7 +212,7 @@ async fn reader_reads_what_admin_reads() {
     );
     assert!(!docs(&reader).await.unwrap().contains(db.name()));
 
-    // A user that reads the ledgers and the marks and no view: the engine refuses it the list of the views.
+    // A user that reads the ledgers, the marks and the macros and no view: the engine refuses it the list of the views.
     let user = db.own("ledger");
     for sql in [
         format!(
@@ -222,6 +222,7 @@ async fn reader_reads_what_admin_reads() {
         format!("GRANT SELECT ON {}.schema_migrations TO {user}", db.name()),
         format!("GRANT SELECT ON {}.schema_views TO {user}", db.name()),
         format!("GRANT SHOW TABLES ON {}.* TO {user}", db.name()),
+        format!("GRANT SELECT ON system.macros TO {user}"),
     ] {
         db.clickhouse().query_raw(&sql).execute().await.unwrap();
     }

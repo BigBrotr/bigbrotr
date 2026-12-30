@@ -2,7 +2,7 @@
 //! keeps what the record cannot give again, and runs for each of its triggers.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::Mutex;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -923,8 +923,6 @@ async fn a_removed_month_through_a_backup_and_a_restore() {
         id: &id,
         from: None,
         confirm: Some(&id),
-        secrets: Path::new("/nonexistent"),
-        users: &[],
         config_out: &out,
         lock_wait: Duration::from_secs(5),
         s3_tries: 12,

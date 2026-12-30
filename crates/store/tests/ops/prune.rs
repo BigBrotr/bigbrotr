@@ -539,7 +539,6 @@ pub(crate) async fn presence_as(
 ) -> Vec<(String, String, String)> {
     let target = Target {
         database: db.name().to_owned(),
-        reads_threads: 1,
     };
     ch.query(&target.statement(&format!(
             "SELECT relay, presence, ifNull(reason, '') FROM bb.presence_of(id = '{}', at = {at_ms}) ORDER BY relay",

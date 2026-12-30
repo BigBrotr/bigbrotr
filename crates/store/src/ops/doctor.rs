@@ -194,7 +194,7 @@ pub struct Schemas {
     /// them.
     pub statistics: bool,
     // docs/spec/data.md#views-file.
-    /// The views, the rights and the limits of ClickHouse are those of this binary. `false`: of another build, or
+    /// The views of ClickHouse are those of this binary. `false`: of another build, or
     /// `migrate` stopped in them.
     pub views: bool,
 }
@@ -1103,11 +1103,7 @@ impl Schemas {
                 self.statistics,
                 "the statistics tables of clickhouse",
             ),
-            (
-                "views",
-                self.views,
-                "the views, the rights and the limits of clickhouse",
-            ),
+            ("views", self.views, "the views of clickhouse"),
         ];
         [
             (Engine::ClickHouse, self.clickhouse),

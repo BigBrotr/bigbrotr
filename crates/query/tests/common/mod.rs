@@ -143,7 +143,7 @@ pub(crate) fn exact(n: usize) -> ServedCount {
 pub(crate) async fn anonymous(db: &TempDb) -> Query {
     let user = db.reader_public().await;
     // The rest of the profile stays: the time of a statement on the shared server is no property of an answer.
-    let time = format!("ALTER USER {user} SETTINGS PROFILE 'bb_public', max_execution_time = 3600");
+    let time = format!("ALTER USER {user} MODIFY SETTINGS max_execution_time = 3600");
     run(db, &time).await;
     let q = query_on(db, db.store_as(&user).await).await;
     q.anonymous(&query(db).await)

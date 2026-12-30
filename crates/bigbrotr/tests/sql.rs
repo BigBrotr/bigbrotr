@@ -26,6 +26,7 @@ struct World {
 impl World {
     async fn new() -> World {
         let db = TempDb::new().await;
+        db.sql_reader().await;
         db.clickhouse()
             .query(
                 "INSERT INTO events (kind, pubkey, created_at, id, sig, tags, content, content_len, level, ins) \
@@ -68,11 +69,21 @@ impl World {
 
 // Property: `--dry-run --json` prints one `bigbrotr.sql/1` with the estimate and no item, valid under the schema that
 // `schema json sql` prints; the text has the same numbers and the three limits of `bb_reader`; neither holds a value of
-// the record. Source of truth: docs/spec/cli.md#sql and #json-contract, the 1,000 events written here, and the profile
-// of docs/spec/api.md#sql-limits (600 s, 4 GB, 1 GB).
+// the record. Source of truth: docs/spec/cli.md#sql and #json-contract, the 1,000 events written here, the profile of
+// docs/spec/api.md#sql-limits (600 s, 4 GB) and the bytes of a result in the profile of the engine.
 #[tokio::test]
 async fn dry_run_document() {
     let w = World::new().await;
+    // The profile is of the whole server: its `max_result_bytes` is of the machine for which the first test made it.
+    let result_bytes: u64 =
+        w.db.clickhouse()
+            .query(
+                "SELECT toUInt64(assumeNotNull(value)) FROM system.settings_profile_elements \
+             WHERE profile_name = 'bb_reader' AND setting_name = 'max_result_bytes'",
+            )
+            .fetch_one()
+            .await
+            .unwrap();
     let statement = "SELECT id, content FROM bb_event";
     let (code, doc) = w.document(&["--dry-run", statement]);
     assert_eq!(code, Some(0), "{doc}");
@@ -87,7 +98,7 @@ async fn dry_run_document() {
                 "parts": 1, "rows": 1_000, "marks": e["marks"], "subquery_rows": 0, "slow": true,
                 "limits": {
                     "max_time_ms": 600_000, "max_memory_bytes": 4_000_000_000_u64,
-                    "max_result_bytes": 1_000_000_000,
+                    "max_result_bytes": result_bytes,
                 },
             },
         })
@@ -110,7 +121,10 @@ async fn dry_run_document() {
             "would read 1000 rows (parts: 1, marks: {}) · the statement did not run",
             e["marks"]
         ),
-        "limits of bb_reader: max_execution_time 600 s · max_memory_usage 4 GB · max_result_bytes 1 GB".to_owned(),
+        format!(
+            "limits of bb_reader: max_execution_time 600 s · max_memory_usage 4 GB · max_result_bytes {} GB",
+            result_bytes / 1_000_000_000
+        ),
         "slow: add a kind and a created_at range".to_owned(),
     ] {
         assert!(text.lines().any(|l| l == line), "{line}: {text}");
