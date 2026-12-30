@@ -1376,7 +1376,7 @@ def whole():
     vectors = [json.loads(l) for l in open(os.path.join(here, "..", "data", "events.jsonl"))]
     kind1 = [json.loads(base64.b64decode(v["raw_b64"])) for v in vectors if v["name"] == "valid kind 1"][0]
     global CH, PG
-    before = CH, PG
+    before, environ = (CH, PG), dict(os.environ)
     def run(check, **opt):
         said = io.StringIO()
         tracemalloc.start()
@@ -1401,6 +1401,7 @@ def whole():
             with open(os.path.join(d, "client.py"), "w") as f:
                 f.write(FAKE_CLIENT)
             CH = PG = shlex.join([sys.executable, os.path.join(d, "client.py")])
+            os.environ.update(CH=CH, PG=PG)  # so no installation is asked for
             few, many = live(d, 2), live(d, 8)
             assert few[0] == many[0] == 0 and "7990 pairs; 7990 judged" in many[2], (few, many)
             assert many[1] < 1.2 * few[1], "the memory of check-live grows with the log: %d B for 2 h, %d B for 8 h" % (few[1], many[1])
@@ -1420,6 +1421,7 @@ def whole():
             assert got[1][1] < 1.2 * got[0][1], "the memory of check-states grows with the relays: %s" % [g[1] for g in got]
     finally:
         CH, PG = before
+        os.environ.clear(); os.environ.update(environ)
 
 def self_test():
     # BIP-340 test vector 0 (bips/bip-0340/test-vectors.csv): secret key 3, message zero.
