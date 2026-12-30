@@ -1239,12 +1239,12 @@ async fn budget_refuses_before_running() {
                  WHERE current_database = ? AND user = '{reader}' \
                  AND type != 'QueryStart' AND type != 'QueryFinish'"
             ),
-            5,
+            5 * 3,
         )
         .await;
     // the versions of an address: a page and a count of each of its two filters, and the page of the ids. The engine
-    // counted the rows (TOO_MANY_ROWS) and read none
-    assert_eq!(failed, ["ExceptionBeforeStart 158"; 5]);
+    // counted the rows (TOO_MANY_ROWS) and read none: for the two estimates, by `tags` and by the author, and for the read
+    assert_eq!(failed, ["ExceptionBeforeStart 158"; 5 * 3]);
 }
 
 // Property: a miss while an insert day of `id_index` is marked is `503 index-incomplete` naming that day, for one event

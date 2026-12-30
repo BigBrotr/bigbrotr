@@ -11,7 +11,7 @@ use bigbrotr_core::policy::KindClass;
 use serde::Deserialize;
 
 use super::evidence::DAY_MS;
-use super::{Door, LookupError, Reads};
+use super::{Door, Limit, LookupError, Reads};
 use crate::ch_error;
 use crate::pg::rows::marked_day::Locator;
 
@@ -114,19 +114,39 @@ pub fn is_text(column: &str, text: &str, head: usize) -> String {
     }
 }
 
+/// The values of `term` for `of`, each once.
+fn list(of: &[&Coordinate], term: impl Fn(&Coordinate) -> String) -> String {
+    let mut terms: Vec<String> = of.iter().map(|c| term(c)).collect();
+    terms.sort();
+    terms.dedup();
+    terms.join(", ")
+}
+
+/// The condition on `events` that its key reads.
+fn of_authors(of: &[&Coordinate]) -> String {
+    let author = |c: &Coordinate| format!("({}, {})", c.kind.0, unhex(&c.pubkey.0));
+    format!("(kind, pubkey) IN ({})", list(of, author))
+}
+
+/// The read of the times that `tags` has for the `d` of each of `of`.
+fn times(of: &[&Coordinate]) -> String {
+    let rows: Vec<String> = of
+        .iter()
+        .map(|c| {
+            let (pk4, d) = (unhex(&c.pubkey.0[..4]), is_text("value", &c.d, 0));
+            format!("(kind = {} AND pk4 = {pk4} AND {d})", c.kind.0)
+        })
+        .collect();
+    format!(
+        "SELECT created_at FROM bigbrotr.tags WHERE name = 'd' AND ({})",
+        rows.join(" OR ")
+    )
+}
+
 /// The versions `from` to `from + take` of each of `of`, the newest first, at equal `created_at` the lowest id first.
 fn newest(of: &[&Coordinate], by: By, until: Option<u64>, (from, take): (usize, usize)) -> String {
-    let list = |term: &dyn Fn(&Coordinate) -> String| {
-        let mut terms: Vec<String> = of.iter().map(|c| term(c)).collect();
-        terms.sort();
-        terms.dedup();
-        terms.join(", ")
-    };
     // the short columns first: they leave few rows whose tags are read
-    let mut stored = format!(
-        "(kind, pubkey) IN ({})",
-        list(&|c| format!("({}, {})", c.kind.0, unhex(&c.pubkey.0)))
-    );
+    let mut stored = of_authors(of);
     if let Some(until) = until {
         let _ = write!(stored, " AND created_at <= {until}");
     }
@@ -135,21 +155,10 @@ fn newest(of: &[&Coordinate], by: By, until: Option<u64>, (from, take): (usize, 
         By::Address | By::Times => "BLAKE3(arrayFirst(t -> t[1] = 'd', tags)[2])",
     };
     if by == By::Times {
-        let rows: Vec<String> = of
-            .iter()
-            .map(|c| {
-                let (pk4, d) = (unhex(&c.pubkey.0[..4]), is_text("value", &c.d, 0));
-                format!("(kind = {} AND pk4 = {pk4} AND {d})", c.kind.0)
-            })
-            .collect();
-        let _ = write!(
-            stored,
-            " AND created_at IN (SELECT created_at FROM bigbrotr.tags WHERE name = 'd' AND ({}))",
-            rows.join(" OR ")
-        );
+        let _ = write!(stored, " AND created_at IN ({})", times(of));
     }
     if by != By::Key {
-        let of = list(&|c| {
+        let of = list(of, |c| {
             let (kind, pubkey, address) = key(c);
             format!("({kind}, {}, {})", unhex(&pubkey), unhex(&address))
         });
@@ -175,8 +184,8 @@ impl Reads<'_> {
     /// `Door::versions`; with `until` of the versions up to this `created_at` alone.
     ///
     /// One author can have millions of `d` tags of one kind, as a key that signs an assertion for each user: the locator
-    /// `tags` finds the times of the asked ones. It says nothing while it is not whole, and an event with no `d` tag has
-    /// the empty `d` and no row there: then the engine reads all events of the key and the kind.
+    /// `tags` finds the times of the asked ones, where that takes fewer rows. It says nothing while it is not whole, and an
+    /// event with no `d` tag has the empty `d` and no row there: then the engine reads all events of the key and the kind.
     pub(super) async fn versions(
         &self,
         of: &[Coordinate],
@@ -193,7 +202,7 @@ impl Reads<'_> {
         }
         if !named.is_empty() {
             let before = self.door.store.look(Locator::Tags).await?;
-            let is_found = before.complete().is_ok() && {
+            let is_found = before.complete().is_ok() && self.is_least_by_times(&named).await? && {
                 read += self.newest(&named, By::Times, until, &mut found).await?;
                 let after = self.door.store.look(Locator::Tags).await?;
                 before.proves_miss(&after).is_ok()
@@ -207,6 +216,31 @@ impl Reads<'_> {
         read += self.newest(&empty, By::Address, until, &mut found).await?;
         let of = of.iter().map(|c| found.get(&key(c)).cloned());
         Ok((of.map(Option::unwrap_or_default).collect(), read))
+    }
+
+    /// Whether `tags` has fewer rows for the `d` of `of` than their authors have events of the kind. Anybody can write
+    /// events with the `d` of another author, and many share one, as `general` of NIP-38: those events never make the
+    /// address of an author dearer than what the author wrote.
+    async fn is_least_by_times(&self, of: &[&Coordinate]) -> Result<bool, LookupError> {
+        let events = format!(
+            "SELECT created_at FROM bigbrotr.events WHERE {}",
+            of_authors(of)
+        );
+        Ok(self.estimate(&times(of)).await? < self.estimate(&events).await?)
+    }
+
+    /// The rows that the engine takes for `sql`, `u64::MAX` where they are more than its user may read.
+    async fn estimate(&self, sql: &str) -> Result<u64, LookupError> {
+        let sql = format!("EXPLAIN ESTIMATE {sql}");
+        // database, table, parts, rows, marks
+        let read = self
+            .query(&sql)
+            .fetch_all::<(String, String, u64, u64, u64)>();
+        match read.await {
+            Ok(tables) => Ok(tables.iter().map(|t| t.3).sum()),
+            Err(e) if Limit::of(&e) == Some(Limit::Rows) => Ok(u64::MAX),
+            Err(e) => Err(ch_error("estimate the versions of a coordinate")(e).into()),
+        }
     }
 
     /// Puts the versions of each of `of` into `found`, and gives the rows that the engine read. The newest version is the

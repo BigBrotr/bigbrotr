@@ -213,8 +213,66 @@ async fn other_addresses_cost_nothing() {
     named().await;
 }
 
-// Property: with as many versions as the reads take, the second one up to the 17th and the third up to the 273rd, one less,
-// one more and two more, every version has its own arrival: all but the oldest two do not compete, and one that missed its arrival would win. The two are a
+// Property: an address whose `d` is one that everybody uses, as `general` of NIP-38, costs the events of its own author and
+// not the 300,000 of the others: alone, and beside another address in one read. Source of truth: the rows below, and
+// `read_rows` of ClickHouse's own `system.query_log`.
+#[tokio::test]
+async fn a_d_that_everybody_uses_costs_nothing() {
+    let db = fixture::database().await;
+    let of = |n: u64, author: u64, created_at: u64| {
+        let mut e = Ev::new(&hex_of(1, n), &hex_of(2, author), 30_315, created_at);
+        e.tags = vec![vec!["d".to_owned(), "general".to_owned()]];
+        e
+    };
+    let events = [of(1, 1, C0), of(2, 1, C0 + 9_000), of(3, 2, C0 + 1)];
+    let rec = Rec {
+        relays: vec![super::relay(1)],
+        sightings: events.iter().map(|e| Sg::of(e, 1, "live", S0)).collect(),
+        events: events.to_vec(),
+        ..Rec::default()
+    };
+    rec.write(&db).await;
+    for sql in [
+        format!(
+            "INSERT INTO events (kind, pubkey, created_at, id, sig, tags, content, content_len, level, ins) \
+             SELECT 30315, SHA256(toString(number)), {C0} + number % 9000, SHA256(concat('s', toString(number))), \
+                    toFixedString('', 64), [['d', 'general']], '', 0, 'full', 20000 \
+             FROM numbers(300000)"
+        ),
+        "INSERT INTO tags SELECT 'd', tags[1][2], created_at, kind, substring(pubkey, 1, 4), substring(id, 1, 4) \
+         FROM events WHERE ins = 20000"
+            .to_owned(),
+        "OPTIMIZE TABLE events FINAL".to_owned(),
+        "OPTIMIZE TABLE tags FINAL".to_owned(),
+    ] {
+        db.clickhouse().query(&sql).execute().await.unwrap();
+    }
+    let store = db.store_as(&db.reader().await).await;
+    let door = lookup::Door::from(&store);
+    let of = |author: u64| Coordinate {
+        kind: Kind(30_315),
+        pubkey: key(&hex_of(2, author)),
+        d: "general".to_owned(),
+    };
+    let mut read = Vec::new();
+    for (asked, want) in [
+        (vec![of(1)], vec![(2, 2)]),
+        (vec![of(2), of(1)], vec![(1, 3), (2, 2)]),
+    ] {
+        let (versions, rows) = door.versions(&asked).await.unwrap();
+        let got = versions
+            .iter()
+            .map(|v| (v.stored, v.current.map(|c| hex::encode(c.id.0))));
+        let want = want.iter().map(|(n, e)| (*n, Some(hex_of(1, *e))));
+        assert_eq!(got.collect::<Vec<_>>(), want.collect::<Vec<_>>());
+        read.push(rows);
+    }
+    assert!(read.iter().all(|rows| *rows < 60_000), "{read:?}");
+}
+
+// Property: with as many versions as the reads take, the second one up to the 17th and the third up to the 273rd, and of the
+// fourth one as many as a statement of arrivals takes, one less, one more and two more, every version has its own arrival:
+// all but the oldest two do not compete, and one that missed its arrival would win. The two are a
 // tie, so the winner, the lower id, is the last version of a read or the first of the next. With no version that
 // competes the address is not found, and the version asked by its id is not replaced. Source of truth:
 // docs/spec/data.md#current-state against the rows below.
@@ -226,11 +284,13 @@ async fn each_version_has_its_arrival() {
         ..Rec::default()
     };
     let mut want = Vec::new();
-    for count in [16, 17, 18, 19, 272, 273, 274, 275_u64] {
+    for count in [
+        16, 17, 18, 19, 272, 273, 274, 275, 1_272, 1_273, 1_274, 1_275_u64,
+    ] {
         let author = hex_of(2, count);
         // n 0 and 1 have one `created_at`
         let versions: Vec<Ev> = (0..count)
-            .map(|n| Ev::new(&hex_of(1, count * 1_000 + n), &author, 0, C0 + n.max(1)))
+            .map(|n| Ev::new(&hex_of(1, count * 10_000 + n), &author, 0, C0 + n.max(1)))
             .collect();
         rec.sightings
             .extend(versions.iter().enumerate().map(|(n, e)| {
