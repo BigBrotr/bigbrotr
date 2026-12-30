@@ -148,6 +148,7 @@ impl Asks for NoneLeft {
         let counted = Counted {
             complete: &doc.complete,
             citation: &doc.citation,
+            missing: &doc.missing,
         };
         let span = self.own.span(&doc.range, Period::Month);
         let mut question = Question {

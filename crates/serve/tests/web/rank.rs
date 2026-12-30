@@ -14,7 +14,9 @@ use bigbrotr_store::testkit::TempDb;
 use bigbrotr_store::testkit::ranking::{Ranked, Ranking};
 use serde_json::Value;
 
-use crate::common::{HOUR, OPS, access, asked, get, installation, query, start, visitor};
+use crate::common::{
+    HOUR, OPS, access, asked, get, installation, query, start, visitor, without_postgres,
+};
 use crate::links::kinds_without_a_link;
 use crate::markup::{Tag, tags, within};
 use crate::questions::{links, rows, words};
@@ -432,4 +434,46 @@ async fn a_run_that_failed_is_said() {
         "{text}"
     );
     assert!(!rows(&ranked, "keys").is_empty(), "{text}");
+}
+
+// Property (`web::an_unknown_failure_is_said`): a page with numbers of the statistics, of a question, of a kind, of all kinds
+// or of the ranking, says that nobody knows now whether their last count failed while maintain has not read the state of its
+// jobs, and while PostgreSQL is gone, each with the numbers that it had; once maintain says that none failed it does not.
+// Source of truth: the page of before, docs/spec/web.md#states.
+#[tokio::test]
+async fn an_unknown_failure_is_said() {
+    let db = world_with(&[]).await;
+    ranking(412, 20).write(&db).await;
+    let maintain = "INSERT INTO role_status (role, at, state, since, fields) \
+                    VALUES ('maintain', now(), 'running', now(), '{\"failed\": []}') \
+                    ON CONFLICT (role) DO UPDATE SET fields = role_status.fields || excluded.fields";
+    db.postgres().batch_execute(maintain).await.unwrap();
+    let addr = serve(&db, WIDE, |_| {}).await;
+    let says = "It is not known now whether the last count of these numbers failed";
+    // the last two pages need PostgreSQL for more than this
+    let targets = [
+        "/stats/events",
+        "/kinds",
+        "/kinds/1",
+        "/stats/overlap",
+        "/rank",
+    ];
+    let read = async |targets: &[&str], doubts: usize| {
+        let mut numbers = Vec::new();
+        for target in targets {
+            let page = page(addr, target).await;
+            let text = main(&page);
+            assert_eq!(text.matches(says).count(), doubts, "{target}: {text}");
+            let of_page = rows(&page, "main");
+            assert!(!of_page.is_empty(), "{target}: {text}");
+            numbers.push(of_page);
+        }
+        numbers
+    };
+    let known = read(&targets, 0).await;
+    let not_said = "UPDATE role_status SET fields = fields - 'failed' WHERE role = 'maintain'";
+    db.postgres().batch_execute(not_said).await.unwrap();
+    assert_eq!(read(&targets, 1).await, known);
+    without_postgres(&db).await;
+    assert_eq!(read(&targets[..3], 1).await, known[..3]);
 }

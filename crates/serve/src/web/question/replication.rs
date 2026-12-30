@@ -215,6 +215,7 @@ impl Asks for OnRelays {
         let counted = Counted {
             complete: &doc.complete,
             citation: &doc.citation,
+            missing: &doc.missing,
         };
         let span = self.own.span(&doc.range, Period::Month);
         let kind = self.kinds.first();

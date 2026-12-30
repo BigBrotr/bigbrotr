@@ -103,6 +103,7 @@ impl Asks for Answers {
         let counted = Counted {
             complete: &doc.complete,
             citation: &doc.citation,
+            missing: &doc.missing,
         };
         let periods = periods(doc);
         let span = self.own.span(&doc.range, Period::Month);

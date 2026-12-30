@@ -3,7 +3,7 @@
 
 use std::time::SystemTime;
 
-use bigbrotr_core::doc::{FirstCount, Period};
+use bigbrotr_core::doc::{FirstCount, Missing, Period};
 use bigbrotr_core::unix_ms;
 use bigbrotr_store::lookup::LookupError;
 
@@ -45,6 +45,7 @@ pub(crate) fn wait(period: Period, at: i64, now_ms: i64) -> FirstCount {
         },
         meanwhile: MEANWHILE.to_owned(),
         failed: None,
+        missing: Missing::default(),
     }
 }
 

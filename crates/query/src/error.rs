@@ -655,7 +655,7 @@ fn rank_unavailable(
         (None, None) if let Some(first) = first => (
             RankSurface::NoConvergedRun,
             match first.at() {
-                _ if first.failed.is_some() => format!("the first ranking follows the first counted day: {}", first.when()),
+                _ if first.failed.is_some() || first.is_in_doubt() => format!("the first ranking follows the first counted day: {}", first.when()),
                 Some(at) => format!("the first ranking follows the first full day, which is counted at {at}"),
                 None => "the first ranking follows the days that ended, which are being counted now".to_owned(),
             },
