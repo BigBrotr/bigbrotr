@@ -219,6 +219,25 @@ impl OwnCollection {
         })
     }
 
+    /// The target of `db` over a way that loses the requests `lost` (`a_bad_way`), and the requests of the test's process
+    /// as they come. ClickHouse has a network of its own: `straight`, once the command has written the collection.
+    pub(crate) async fn over_a_bad_way(
+        &self,
+        db: &TempDb,
+        lost: &[(&str, &str)],
+    ) -> (Target, Requests) {
+        s3_up(db).await;
+        let (way, asked) = a_bad_way(lost).await;
+        let url = format!("s3://{BUCKET}/{}?endpoint=http://{way}", db.name());
+        let target = Target::parse(&url, || Ok(credentials())).unwrap();
+        (target.in_collection(&self.name), asked)
+    }
+
+    /// The address of the bucket, for ClickHouse alone.
+    pub(crate) async fn straight(&self) {
+        self.set(&format!("url = '{}/{BUCKET}/'", endpoint())).await;
+    }
+
     pub(crate) async fn set(&self, keys: &str) {
         self.ch
             .query(&format!("ALTER NAMED COLLECTION {} SET {keys}", self.name))
@@ -302,12 +321,19 @@ async fn a_target_that_goes_away_ends_the_run() {
     clean(&target).await;
 }
 
-/// One request to the bucket: `PUT /bucket/path`, and whether it was lost on its way.
-type Asked = (String, bool);
+/// The requests to the bucket in their order: `PUT /bucket/path`, and whether it was lost on its way.
+pub(crate) type Requests = Arc<Mutex<Vec<(String, bool)>>>;
+
+/// Those of `asked` that were lost.
+pub(crate) fn lost(asked: &Requests) -> Vec<String> {
+    let asked = asked.lock().unwrap();
+    let lost = asked.iter().filter(|(_, lost)| *lost);
+    lost.map(|(what, _)| what.clone()).collect()
+}
 
 /// A way to the test S3 that loses the first request of each entry of `lost`, a method and a text of the address: the
 /// first entry is answered with 503, the next gets no answer, and so on. Its address, and the requests as they come.
-async fn a_bad_way(lost: &[(&str, &str)]) -> (std::net::SocketAddr, Arc<Mutex<Vec<Asked>>>) {
+async fn a_bad_way(lost: &[(&str, &str)]) -> (std::net::SocketAddr, Requests) {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     let bucket = endpoint().trim_start_matches("http://").to_owned();
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -371,33 +397,26 @@ async fn a_bad_way(lost: &[(&str, &str)]) -> (std::net::SocketAddr, Arc<Mutex<Ve
 async fn a_target_that_loses_a_request_ends_no_run() {
     let db = TempDb::new().await;
     let bucket = target(&db).await;
-    bucket.write_collection(db.clickhouse()).await.unwrap();
+    bucket
+        .write_collection(db.store().clickhouse())
+        .await
+        .unwrap();
     insert(&db, DEC, 5, 0).await;
-    let (way, asked) = a_bad_way(&[
+    let own = OwnCollection::new(&db);
+    let of_the_run = [
         ("PUT", "/postgres/job.copy.zst"),
         ("GET", "pieces%2Fsightings"),
         ("PUT", "/BACKUP.json"),
-    ])
-    .await;
-    let url = format!("s3://{BUCKET}/{}?endpoint=http://{way}", db.name());
-    let own = OwnCollection::new(&db);
-    let through = Target::parse(&url, || Ok(credentials())).unwrap();
-    let through = through.in_collection(&own.name);
-    // ClickHouse has a network of its own, and its own way to the bucket.
-    let direct = format!("url = '{}/{BUCKET}/'", endpoint());
-    let direct = Hooks::awaiting(Point::Listed("sightings"), own.set(&direct));
-    let doc = run_with(db.store(), &through, plan(start()), direct)
+    ];
+    let (through, asked) = own.over_a_bad_way(&db, &of_the_run).await;
+    let straight = Hooks::awaiting(Point::Listed("sightings"), own.straight());
+    let doc = run_with(db.store(), &through, plan(start()), straight)
         .await
         .unwrap();
     restores_to_its_rows(&db, &manifest(&bucket, &doc.id).await, "lost").await;
 
+    assert_eq!(lost(&asked).len(), 3, "{asked:?}");
     let asked = asked.lock().unwrap();
-    let lost: Vec<&str> = asked
-        .iter()
-        .filter(|(_, lost)| *lost)
-        .map(|(what, _)| &**what)
-        .collect();
-    assert_eq!(lost.len(), 3, "{lost:?}");
     let sent = asked
         .iter()
         .filter(|(what, lost)| what.starts_with("PUT ") && !lost);

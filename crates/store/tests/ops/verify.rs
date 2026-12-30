@@ -6,7 +6,7 @@
 use std::collections::BTreeSet;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering};
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
 use bigbrotr_replay::cases::Cases;
 use bigbrotr_replay::fixtures::synthetic_at;
@@ -26,7 +26,7 @@ use bigbrotr_store::ops::backup::{run, run_with};
 use bigbrotr_store::ops::{Hooks, OpsReport};
 use bigbrotr_store::pg::CollectLock;
 use bigbrotr_store::pg::rows::governor as row;
-use bigbrotr_store::pg::rows::job::{BackupFacts, Cycle, State};
+use bigbrotr_store::pg::rows::job::{self, BackupFacts, BackupRun, Cycle, State};
 use bigbrotr_store::testkit::TempDb;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::tcp::{OwnedReadHalf, OwnedWriteHalf};
@@ -1862,6 +1862,54 @@ async fn verify_all_goes_on() {
     assert!(order[..3].iter().all(|p| !first.contains(p)), "{order:?}");
     assert_eq!(order[3..], first);
     assert_eq!(scratch_tables(&db).await, 0);
+    clean(&target).await;
+}
+
+// Property: a verify that is stopped inside the transaction of its PostgreSQL proof ends its `job` row as failed with the
+// text of the command, and nothing of the transaction stays. Another session makes the scratch schema first, so the
+// proof waits for it at a known place. Source of truth: the row as `status backup` reads it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_verify_stopped_in_its_transaction_ends_its_row() {
+    let db = TempDb::new().await;
+    let collect = db.store().collect_lock().await.unwrap();
+    let target = target(&db).await;
+    insert(&db, NOV, 3, 0).await;
+    run(db.store(), &target, plan(start())).await.unwrap();
+    let other = db.postgres_beside().await;
+    let made = format!("BEGIN; CREATE SCHEMA {}", verify::PG_SCRATCH);
+    other.batch_execute(&made).await.unwrap();
+    let stop = async {
+        let waits = "SELECT EXISTS (SELECT FROM pg_stat_activity \
+                     WHERE datname = current_database() AND wait_event_type = 'Lock')";
+        while !db.postgres().query_one(waits, &[]).await.unwrap().get(0) {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        other.batch_execute("ROLLBACK").await.unwrap();
+    };
+    let work = verify::run_until(
+        db.store(),
+        &target,
+        None,
+        Scope::Next,
+        &v(),
+        Hooks::default(),
+        stop,
+    );
+    let e = with_go_ahead(&db, &collect, work).await.unwrap_err();
+    assert_eq!(e.exit_code(), 130, "{e}");
+    let status = Coordination::connect(&db.postgres_url()).await.unwrap();
+    let status = status.backup_status(SystemTime::now()).await.unwrap();
+    let of = |r: &&BackupRun| r.by == job::BACKUP_VERIFY;
+    let runs: Vec<&BackupRun> = status.runs.iter().filter(of).collect();
+    let [run] = runs[..] else { panic!("{runs:?}") };
+    assert_eq!(
+        (run.state, run.ended.is_some()),
+        (State::Failed, true),
+        "{run:?}"
+    );
+    let error = run.error.as_deref().unwrap();
+    assert!(error.contains("this run proved"), "{error}");
+    assert!(!scratch_schema(&db).await);
     clean(&target).await;
 }
 

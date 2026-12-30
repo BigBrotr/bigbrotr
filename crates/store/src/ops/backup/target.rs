@@ -58,11 +58,6 @@ pub const BACKUP_TRIES: u32 = 120;
 /// loses no proof, and the next one goes on. A `restore` starts again at zero, so it asks as often as a `BACKUP`.
 pub(super) const VERIFY_TRIES: u32 = 12;
 
-/// The setting of a `BACKUP` or a `RESTORE` that asks its target `tries` times.
-pub(in crate::ops) fn s3_tries(tries: u32) -> String {
-    format!("backup_restore_s3_retry_attempts = {tries}")
-}
-
 /// Whether `e`, of a `BACKUP` or a `RESTORE`, is what the target answered, or that it did not (499, `S3_ERROR`). Any other
 /// error is of ClickHouse.
 pub(in crate::ops) fn of_target(e: &clickhouse::error::Error) -> bool {
@@ -214,7 +209,7 @@ pub struct S3 {
     /// The named collection that the write fills and every `BACKUP` and `RESTORE` names: `COLLECTION`, or the
     /// collection of a test step that needs another content (`Target::in_collection`).
     collection: String,
-    /// How often one request is sent before a target that does not answer is an error.
+    /// How often a request is sent before a target that does not answer is an error (`Target::patient`).
     tries: u32,
     client: Client<HttpsConnector<HttpConnector>, Full<Bytes>>,
 }
@@ -313,13 +308,23 @@ impl Target {
         }
     }
 
-    /// This target, whose bucket is asked `tries` times when it does not answer, as a `RESTORE` with `s3_tries` asks it.
-    pub(super) fn patient(&self, tries: u32) -> Target {
+    /// This target, whose bucket is asked `tries` times when it does not answer, by this process and by ClickHouse. A
+    /// command takes it once the target has answered: until then a wrong address is refused at the first request.
+    pub(in crate::ops) fn patient(&self, tries: u32) -> Target {
         let mut target = self.clone();
         if let Target::S3(s3) = &mut target {
             s3.tries = tries;
         }
         target
+    }
+
+    /// The setting of a `BACKUP` or a `RESTORE` that asks this target as often as this process does.
+    pub(super) fn tries(&self) -> String {
+        let tries = match self {
+            Target::File { .. } => 1,
+            Target::S3(s3) => s3.tries,
+        };
+        format!("backup_restore_s3_retry_attempts = {tries}")
     }
 
     /// How many files a check of the target reads at once.

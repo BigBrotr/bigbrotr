@@ -33,7 +33,7 @@ use self::manifest::{Choice, Manifest, ManifestFormat, PostgresFile, TableEntry,
 use self::owner::Own;
 use self::piece::{PieceFiles, PieceWritten, Pieces};
 use self::proof::Proofs;
-use self::target::{BACKUP_TRIES, Target, failed, of_target, s3_tries, safe_segment};
+use self::target::{BACKUP_TRIES, Target, failed, of_target, safe_segment};
 use self::verify::{Scope, Verify, VerifyDoc};
 use super::bulk::{self, Ids};
 use super::page::Page;
@@ -574,6 +574,8 @@ async fn act(
         // Before the wait for a minute: a target of another installation is refused at once.
         let own = Own::read(lock.pg()).await?;
         own.claim(target, run.take_over).await?;
+        // It is the right one, and a run that ends starts again from zero.
+        let target = &target.patient(run.s3_tries);
         if taken(target, &dates.id).await? {
             dates = later(
                 store,
@@ -594,10 +596,7 @@ async fn act(
             read: 0,
             waited: false,
         };
-        // From here on a run that ends starts again from zero, so each request of its own waits for the target as a
-        // `BACKUP` does. Before that a wrong target is refused at once.
-        let target = target.patient(run.s3_tries);
-        backup(store, &target, &run, &dates, &own, &mut going).await
+        backup(store, target, &run, &dates, &own, &mut going).await
     }
     .await;
     let id = dates.id;
@@ -610,10 +609,6 @@ async fn act(
             done.map_or(&[], |(_, all)| all),
         )
         .await;
-    if let (Err(_), Err(e)) = (&result, &ended) {
-        // The error of the run goes to the caller: nothing else says why the row stays `running`.
-        tracing::warn!(error = %e, "the job row of this backup got no end; the next backup ends it");
-    }
     let (mut doc, _) = result.map_err(|e| match e {
         // A failure after the first write says what is left at the target.
         Error::BackupFailed { detail, fix } if begun && !detail.contains("nothing was") => Error::BackupFailed {
@@ -818,20 +813,35 @@ impl Lock {
         let Some(id) = self.job else {
             return Ok(());
         };
-        let cycle = verify::cycle_of(self.pg(), all).await?;
-        let said = error.map(|e| (e, e.to_string(), e.problem().fix));
-        let error = said.as_ref().map(|(e, text, fix)| BackupError {
-            text,
-            fix,
-            refused: matches!(e, Error::BackupRefused { .. }),
-        });
-        let end = BackupEnd {
-            cycle,
-            waits,
-            room,
-            error,
+        let ended = async {
+            if error.is_some() {
+                // What the run was in the middle of can be a transaction of this session.
+                let rolled = self.pg().batch_execute("ROLLBACK").await;
+                rolled.map_err(pg_error("end the transaction of a run that ended"))?;
+            }
+            let cycle = verify::cycle_of(self.pg(), all).await?;
+            let said = error.map(|e| (e, e.to_string(), e.problem().fix));
+            let error = said.as_ref().map(|(e, text, fix)| BackupError {
+                text,
+                fix,
+                refused: matches!(e, Error::BackupRefused { .. }),
+            });
+            let end = BackupEnd {
+                cycle,
+                waits,
+                room,
+                error,
+            };
+            job::end_backup(self.pg(), id, SystemTime::now(), &end).await
         };
-        job::end_backup(self.pg(), id, SystemTime::now(), &end).await
+        match ended.await {
+            // The caller gives the error of the run, which hides this one.
+            Err(e) if error.is_some() => {
+                tracing::warn!(error = %e, "the job row of this run got no end; the next command of the backups ends it");
+                Ok(())
+            }
+            ended => ended,
+        }
     }
 }
 
@@ -1136,7 +1146,7 @@ async fn backup(
         written,
     } = copy_clickhouse(
         store,
-        (target, run.s3_tries),
+        target,
         &Ids::new(&record),
         id,
         Last {
@@ -1289,40 +1299,25 @@ const NOT_COPIED: [&str; 2] = ["part_snapshot", "live_journal"];
 /// holds one of them, whatever the rows of the table.
 const COPY_PART: usize = 4 << 20;
 
-/// What a backup has of PostgreSQL, all from one instant.
-type PostgresCopy = (
-    PostgresDone,
-    Vec<PostgresFile>,
-    // the version of the ledger, and its fingerprints by version
-    (u32, Vec<String>),
-    manifest::Cut,
-);
-
-/// `copy_tables` in one `REPEATABLE READ READ ONLY` transaction. It ends on an error too: the end of the run writes its
-/// `job` row in this session, the one of the lock.
+/// Every table of the PostgreSQL database but `NOT_COPIED`, `COPY ... TO STDOUT` in text format, in one
+/// `REPEATABLE READ READ ONLY` transaction, so all come from one instant; with the ledger version, the fingerprints of
+/// the ledger by version, and the last acknowledged epoch of that instant.
 async fn copy_postgres(
     pg: &tokio_postgres::Client,
     target: &Target,
     id: &str,
-) -> Result<PostgresCopy, Error> {
+) -> Result<
+    (
+        PostgresDone,
+        Vec<PostgresFile>,
+        (u32, Vec<String>),
+        manifest::Cut,
+    ),
+    Error,
+> {
     pg.batch_execute("BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY")
         .await
         .map_err(pg_error("begin the PostgreSQL copy"))?;
-    let copied = copy_tables(pg, target, id).await;
-    // A broken transaction ends with COMMIT as with ROLLBACK, and nothing was written.
-    let ended = pg.batch_execute("COMMIT").await;
-    let copied = copied?;
-    ended.map_err(pg_error("end the PostgreSQL copy"))?;
-    Ok(copied)
-}
-
-/// Every table of the PostgreSQL database but `NOT_COPIED`, `COPY ... TO STDOUT` in text format, with the ledger and the
-/// last acknowledged epoch.
-async fn copy_tables(
-    pg: &tokio_postgres::Client,
-    target: &Target,
-    id: &str,
-) -> Result<PostgresCopy, Error> {
     let tables: Vec<String> = pg
         .query(
             "SELECT tablename::text FROM pg_tables WHERE schemaname = current_schema() AND tablename <> ALL($1) ORDER BY 1",
@@ -1416,6 +1411,9 @@ async fn copy_tables(
         done.bytes += copy.bytes;
         files.push(copy);
     }
+    pg.batch_execute("COMMIT")
+        .await
+        .map_err(pg_error("end the PostgreSQL copy"))?;
     let cut = manifest::Cut {
         last_acked: cut.as_ref().map(|r| r.get(0)),
         insert_day: cut.as_ref().map(|r| r.get(1)),
@@ -1526,7 +1524,7 @@ fn content<'a>(parts: impl IntoIterator<Item = &'a str>) -> String {
 /// `OF_REMOVALS` come after that read.
 async fn copy_clickhouse(
     store: &Store,
-    to @ (target, _): (&Target, u32),
+    target: &Target,
     ids: &Ids,
     id: &str,
     Last {
@@ -1641,21 +1639,21 @@ async fn copy_clickhouse(
                 Choice::Base => (None, Vec::new()),
             };
             going.after_live(store).await;
-            let copied = match copy_piece(store, to, ids, of, &piece, base.as_deref(), going).await
-            {
-                // The named base is gone at the target: a piece that cannot chain starts a new base.
-                Err(Error::ClickHouse { source, .. })
-                    if base.is_some() && source.to_string().contains("BACKUP_NOT_FOUND") =>
-                {
-                    target.remove(&piece).await?;
-                    None
-                }
-                copied => Some(copied?),
-            };
+            let copied =
+                match copy_piece(store, target, ids, of, &piece, base.as_deref(), going).await {
+                    // The named base is gone at the target: a piece that cannot chain starts a new base.
+                    Err(Error::ClickHouse { source, .. })
+                        if base.is_some() && source.to_string().contains("BACKUP_NOT_FOUND") =>
+                    {
+                        target.remove(&piece).await?;
+                        None
+                    }
+                    copied => Some(copied?),
+                };
             let (copied, chain) = match copied {
                 Some(copied) => (copied, chain),
                 None => {
-                    let base = copy_piece(store, to, ids, of, &piece, None, going).await?;
+                    let base = copy_piece(store, target, ids, of, &piece, None, going).await?;
                     (base, Vec::new())
                 }
             };
@@ -1738,7 +1736,7 @@ struct Piece {
 /// is in no read was written and replaced between two of them: the partition is copied again.
 async fn copy_piece(
     store: &Store,
-    to @ (target, _): (&Target, u32),
+    target: &Target,
     ids: &Ids,
     p: Of<'_>,
     piece: &str,
@@ -1749,7 +1747,7 @@ async fn copy_piece(
     for _ in 0..COPY_TRIES {
         let mut parts = Parts::default();
         parts.read(store, ids, p).await?;
-        let mut copy = Box::pin(backup_piece(store, to, ids, p, piece, base));
+        let mut copy = Box::pin(backup_piece(store, target, ids, p, piece, base));
         let sizes = loop {
             match tokio::time::timeout(PARTS_EVERY, &mut copy).await {
                 Ok(sizes) => break sizes?,
@@ -1894,7 +1892,7 @@ struct Sizes {
 /// One `BACKUP` of the partition `p` to `piece`, chained on `base`, with a bulk id (`ids`), so maintain can cancel it.
 async fn backup_piece(
     store: &Store,
-    (target, tries): (&Target, u32),
+    target: &Target,
     ids: &Ids,
     p: Of<'_>,
     piece: &str,
@@ -1911,7 +1909,7 @@ async fn backup_piece(
             "BACKUP TABLE {} PARTITION ID '{}' TO {destination} SETTINGS {}{base}",
             p.table,
             p.partition,
-            s3_tries(tries)
+            target.tries()
         )),
         "backup",
     )
