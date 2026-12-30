@@ -2,7 +2,7 @@
 //! (docs/spec/data.md#statistics-file). A table is that of this binary when its own comment, the mark, names the table and
 //! the statement of the file; `migrate` makes every other table of the file new. The statement that makes a table writes
 //! its mark, and a copy of the table, by which a step puts its rows in place, has it too, so no stop parts a table from its
-//! mark. A copy under another name, also one that a person made, is not the table that its mark names, and stays.
+//! mark. A copy of a step goes with its table; one that a person made stays.
 //!
 //! The numbers of a month that a prune removed are the one thing that no count gives again. They stand in the record as
 //! rows of the table (docs/spec/data.md#prune-stats), which fit no other columns, so `migrate` refuses such a file.
@@ -271,7 +271,6 @@ pub(super) async fn apply(
         of_any_size(ch, &sql, format!("make the table {name}")).await?;
     }
     for name in &change.gone {
-        // The table itself last: without it no run looks for the others.
         for end in OF_A_STEP.iter().chain(&[""]) {
             let table = format!("{name}{end}");
             let sql = format!("DROP TABLE IF EXISTS `{table}` SYNC");
