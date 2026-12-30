@@ -1275,9 +1275,15 @@ const SILENT: &[(&str, &str, &str)] = &[
         "/first_count/failed/months /first_count/failed/tried_ms /first_count/failed/waits_for /first_count/failed/why",
     ),
     (
+        "bigbrotr.stats/1",
+        "it has one word, and `stats/first-day-in-doubt` is the sentence of it",
+        "/first_count/missing/failed",
+    ),
+    (
         "bigbrotr.coverage/1",
-        "the sentence of the first count is one for all, and `stats/first-day-failed` has a failure in it",
-        "/first_count/failed",
+        "the sentence of the first count is one for all, `stats/first-day-failed` has a failure in it, and \
+         `stats/first-day-in-doubt` says that nobody knows",
+        "/first_count/failed /first_count/missing",
     ),
     (
         "bigbrotr.status/1",

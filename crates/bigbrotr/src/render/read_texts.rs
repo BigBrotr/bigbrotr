@@ -4,9 +4,9 @@ use bigbrotr_core::PubKey;
 use bigbrotr_core::doc::{
     ArrivalSpreadDoc, AuthorDoc, AuthorVolumeDoc, AuthorsDoc, CitedDoc, CoverageDoc,
     DeletionComplianceDoc, DeletionsDoc, EventsDoc, FirstCount, KindRange, KindsDoc, Missing,
-    NoHolderLeftDoc, OneGroupDoc, OverlapDoc, Period, RankDoc, RankEstimateDoc, RelayCensusDoc,
-    RelayReachDoc, ReplicationDoc, SelectiveAbsenceDoc, SpotChecksDoc, StatsDelayDoc,
-    StatsEventsDoc, StatsIndexDoc, StatsRelayDoc, StatsSummaryDoc, Zaps, ZapsDoc,
+    MissingWord, NoHolderLeftDoc, OneGroupDoc, OverlapDoc, Period, RankDoc, RankEstimateDoc,
+    RelayCensusDoc, RelayReachDoc, ReplicationDoc, SelectiveAbsenceDoc, SpotChecksDoc,
+    StatsDelayDoc, StatsEventsDoc, StatsIndexDoc, StatsRelayDoc, StatsSummaryDoc, Zaps, ZapsDoc,
 };
 use bigbrotr_core::nip19::{Input, encode};
 use bigbrotr_query::ReadError;
@@ -630,6 +630,16 @@ pub(crate) fn references() -> Vec<Reference> {
         first_count: Some(none_failed),
         ..none.clone()
     };
+    let in_doubt = FirstCount {
+        missing: Missing(vec![("failed".to_owned(), MissingWord::NotRead)]),
+        at_ms: None,
+        in_s: 300,
+        ..count.clone()
+    };
+    let in_doubt = StatsIndexDoc {
+        first_count: Some(in_doubt),
+        ..none.clone()
+    };
     let of_month: StatsEventsDoc = changed("stats.events", |doc| {
         doc["params"]["period"] = "month".into();
         let item = |kind: u16, name: &str, family: &str, n: u64, bytes: [u64; 2]| {
@@ -885,6 +895,12 @@ pub(crate) fn references() -> Vec<Reference> {
             "stats/first-day-failed",
             "bigbrotr stats",
             &none_failed,
+            stats::index,
+        ),
+        Reference::new(
+            "stats/first-day-in-doubt",
+            "bigbrotr stats",
+            &in_doubt,
             stats::index,
         ),
         Reference::fixed(
