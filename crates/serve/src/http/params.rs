@@ -52,7 +52,7 @@ fn take_cursor(pairs: &mut Vec<(String, String)>) -> Result<Option<Cursor>, Read
     match cursors.as_slice() {
         [] => Ok(None),
         [text] => Cursor::parse(text).map(Some),
-        _ => Err(refused("cursor", "given twice")),
+        _ => Err(refused("cursor", "it is given twice")),
     }
 }
 
@@ -68,7 +68,7 @@ impl<S: Send + Sync> FromRequest<S> for Asked {
         }
         let cursor = take_cursor(&mut pairs)?;
         if !pairs.is_empty() {
-            let reason = "a field of the body, not a parameter";
+            let reason = "it is a field of the body, not a parameter";
             let errors = pairs.iter();
             let errors = errors.map(|(name, _)| ProblemField::new(name, reason.to_owned()));
             let errors = errors.collect();
@@ -99,9 +99,10 @@ impl<S: Sync> FromRequestParts<S> for Counted {
         let by = p.one("by", word);
         let names = p.pairs.iter().map(|(name, _)| name);
         let of_a_list = names.filter(|name| OF_A_LIST.contains(&name.as_str()));
-        p.errors.extend(
-            of_a_list.map(|name| ProblemField::new(name, "not a parameter of a count".to_owned())),
-        );
+        p.errors
+            .extend(of_a_list.map(|name| {
+                ProblemField::new(name, "it is not a parameter of a count".to_owned())
+            }));
         if !p.errors.is_empty() {
             return Err(ReadError::InvalidFilter { errors: p.errors }.into());
         }
@@ -169,7 +170,7 @@ impl Params {
         let value = match values.as_slice() {
             [] => return None,
             [value] => read(value).map_err(|reason| ProblemField::of(name, value, &reason)),
-            _ => Err(ProblemField::new(name, "given twice".to_owned())),
+            _ => Err(ProblemField::new(name, "it is given twice".to_owned())),
         };
         self.kept(value)
     }
@@ -210,7 +211,7 @@ impl Params {
         if self.has(name) {
             let beside: Vec<&str> = others.iter().copied().filter(|o| self.has(o)).collect();
             for other in beside {
-                self.refuse(other, &format!("not beside {name}"));
+                self.refuse(other, &format!("it cannot stand beside {name}"));
             }
         }
     }
@@ -267,7 +268,7 @@ impl Params {
         } = self;
         for (name, _) in pairs {
             if !errors.iter().any(|e| e.field == name) {
-                let mut reason = "not a parameter of this route".to_owned();
+                let mut reason = "there is no such parameter here".to_owned();
                 if let Some(meant) = near(&name, known.iter().map(String::as_str)) {
                     reason += &format!("; did you mean {meant}?");
                 }

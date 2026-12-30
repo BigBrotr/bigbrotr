@@ -37,8 +37,9 @@ pub enum Compared<'a> {
 /// What the shares of a ranked list are of.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Whole {
-    /// The rows are its parts, so a last row, "others", has what the shown ones leave of it.
-    Parts(u64),
+    /// The rows are its parts, all of them: the last row, "5 more families", has those that the list does not show. The
+    /// words for one row and for many.
+    Parts([&'static str; 2]),
     /// The rows overlap ("70.8 % of the events are also on nos.lol"), so they leave nothing that a row could state.
     Overlap(u64),
 }
@@ -59,6 +60,19 @@ pub struct Rank<'a> {
 /// The rows in their order, each with its position, its value, its share with a bar, and what `Compared` says.
 pub fn ranked(frame: &Frame<'_>, ranking: &Ranking<'_>, rows: &[Rank<'_>]) -> Chart {
     ranked_over(frame, ranking, rows, &Under::default())
+}
+
+/// A share as a bar on a ground of 100 %, for the cell of a table that has its number beside it.
+pub fn share_bar(share: f64) -> Html {
+    #[derive(Template)]
+    #[template(
+        source = r#"<svg class="ch ch-rankbar" width="100%" height="8" aria-hidden="true"><rect width="100%" height="8" class="track-r"/><rect width="{{ share }}" height="8" class="bar"/></svg>"#,
+        ext = "html"
+    )]
+    struct Bar {
+        share: Pc,
+    }
+    Html::of(&Bar { share: Pc(share) })
 }
 
 /// The numbers under a list, with the rows that it folds into the others: a name and one count for each head.
@@ -86,39 +100,44 @@ pub fn ranked_over(
         rows: Vec<Row<'a>>,
     }
     struct Row<'a> {
-        /// The position; none for the others.
+        /// The position; none for the last row, of those that are not shown.
         at: Option<u64>,
         name: String,
         link: Option<&'a str>,
         counted: Option<&'a str>,
         value: String,
         share: Html,
-        /// Its part of the largest share.
-        bar: Pc,
+        bar: Html,
         compared: Html,
     }
     if rows.is_empty() {
         return no_rows(frame);
     }
     let shown = rows.get(..ranking.rows.min(ROWS)).unwrap_or(rows);
-    let sum = shown
-        .iter()
-        .fold(0_u64, |sum, row| sum.saturating_add(row.value));
-    let (whole, others) = match ranking.whole {
-        // a whole that was counted before its rows is never less than they are
-        Whole::Parts(whole) => (whole.max(sum), whole.saturating_sub(sum)),
-        Whole::Overlap(whole) => (whole, 0),
+    let sum = |rows: &[Rank<'_>]| {
+        rows.iter()
+            .fold(0_u64, |sum, row| sum.saturating_add(row.value))
     };
-    let values = shown.iter().map(|row| row.value);
-    let most = values.chain([others]).max().unwrap_or(0);
+    let more = rows.get(shown.len()..).unwrap_or_default();
+    let (whole, last) = match ranking.whole {
+        Whole::Parts([one, many]) => {
+            let words = if more.len() == 1 { one } else { many };
+            let name = format!(
+                "{} more {words}",
+                fmt::count(fmt::Whole::whole(&more.len()))
+            );
+            (sum(rows), (!more.is_empty()).then(|| (name, sum(more))))
+        }
+        Whole::Overlap(whole) => (whole, None),
+    };
     let row = |value: u64| Row {
         at: None,
-        name: "others".to_owned(),
+        name: String::new(),
         link: None,
         counted: None,
         value: fmt::count(value),
         share: fmt::share(fmt::ratio(value, whole)),
-        bar: Pc(fmt::ratio(value, most)),
+        bar: share_bar(fmt::ratio(value, whole)),
         compared: Html::default(),
     };
     let named = shown.iter().zip(1..).map(|(rank, at)| Row {
@@ -138,7 +157,9 @@ pub fn ranked_over(
             Compared::Position(period) => Some(("Moved since", period)),
             Compared::Value(period) => Some(("Change on", period)),
         },
-        rows: named.chain((others > 0).then(|| row(others))).collect(),
+        rows: named
+            .chain(last.map(|(name, value)| Row { name, ..row(value) }))
+            .collect(),
     };
     let under = if under.rows.is_empty() {
         Html::default()

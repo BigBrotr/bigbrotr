@@ -143,6 +143,8 @@ pub(crate) fn rows(page: &[Tag], id: &str) -> Vec<Vec<String>> {
                 rows.push(Vec::new());
                 is_cell = false;
             }
+            // a drawing repeats a number of its row
+            "td" if tag.is("barc") => is_cell = false,
             "td" => {
                 rows.last_mut().unwrap().push(tag.text.clone());
                 is_cell = true;
@@ -1195,21 +1197,33 @@ fn printed(item: &Value, at: &str) -> String {
 async fn a_comparison_is_that_of_the_document() {
     let db = a_year().await;
     let addr = open(&db).await;
-    // the page, the field of its number, the columns between it and the other period, and the kinds side by side
-    let pages: [(&str, &str, usize, &[u64]); 6] = [
-        ("/stats/events?period=month", "events", 0, &[]),
-        ("/stats/events?period=month&kinds=1,7", "events", 0, &[1, 7]),
-        ("/stats/authors?period=month", "authors", 0, &[]),
-        ("/stats/author-volume?kinds=1,7", "authors", 0, &[1, 7]),
+    // the page, the field that the change of its document is of, the columns of a kind and the places in them of that number,
+    // of the other period's and of the change, and the kinds side by side
+    let pages: [(&str, &str, [usize; 4], &[u64]); 6] = [
+        ("/stats/events?period=month", "events", [3, 0, 1, 2], &[]),
+        (
+            "/stats/events?period=month&kinds=1,7",
+            "events",
+            [3, 0, 1, 2],
+            &[1, 7],
+        ),
+        ("/stats/authors?period=month", "authors", [3, 0, 1, 2], &[]),
+        // the chart has the share of the most active keys, and the change is that of the keys
+        (
+            "/stats/author-volume?kinds=1,7",
+            "authors",
+            [6, 2, 3, 4],
+            &[1, 7],
+        ),
         (
             "/stats/replication?kinds=1,7",
             "one_relay_share",
-            3,
+            [6, 0, 4, 5],
             &[1, 7],
         ),
-        ("/stats/deletions", "requests", 0, &[5, 62]),
+        ("/stats/deletions", "requests", [3, 0, 1, 2], &[5, 62]),
     ];
-    for (path, field, between, kinds) in pages {
+    for (path, field, [columns, own, other, change], kinds) in pages {
         for compare in ["previous", "year"] {
             let sign = if path.contains('?') { '&' } else { '?' };
             let target = format!("{path}{sign}compare={compare}");
@@ -1222,13 +1236,20 @@ async fn a_comparison_is_that_of_the_document() {
                 [] => vec![None],
                 kinds => kinds.iter().map(Some).collect(),
             };
+            // where every change has the same words, they stand once above the table
+            let others = "not comparable";
+            let known = items.iter().filter(|item| !item["change"].is_null());
+            let is_once = known.clone().count() > 1
+                && known.clone().all(|item| item["coverage_changed"] == true);
+            let table = words(within(&page, "nums-over-time"));
+            assert_eq!(table.contains(&format!(": {others}")), is_once, "{target}");
             let mut compared = 0;
             for item in items {
                 let start = item["start"].as_str().or(item["month"].as_str()).unwrap();
                 let row = seen.iter().find(|row| row[0] == start[..7]).unwrap();
                 let line = lines.iter().position(|kind| is_of(item, *kind)).unwrap();
-                let at = 1 + line * (3 + between);
-                let number = row[at].split(' ').next().unwrap();
+                let of_line = &row[1 + line * columns..];
+                let number = of_line[own].split(' ').next().unwrap();
                 match field {
                     // the chart has it as a number of percent
                     "one_relay_share" => {
@@ -1241,22 +1262,30 @@ async fn a_comparison_is_that_of_the_document() {
                     _ => assert_eq!(number, count(&item[field]), "{target}: {row:?}"),
                 }
                 let then = &item["compared"];
-                let change = match &item["change"] {
+                let changed = match &item["change"] {
                     _ if item["change"].is_null() => String::new(),
-                    _ if item["coverage_changed"] == true => "not comparable".to_owned(),
+                    _ if is_once => "\u{2013}".to_owned(),
+                    _ if item["coverage_changed"] == true => others.to_owned(),
                     change => {
                         let percent = change.as_f64().unwrap() * 100.0;
                         format!("{percent:+.1} %")
                     }
                 };
-                let cells = [printed(then, field), change];
+                let cells = [printed(then, field), changed];
                 let zero = cells[1].replace(['+', '-'], "");
-                let shown = [&row[at + 1 + between], &row[at + 2 + between]];
+                let shown = [&of_line[other], &of_line[change]];
                 assert_eq!(*shown[0], cells[0], "{target}: {item}: {row:?}");
                 assert!(
                     *shown[1] == cells[1] || zero == *shown[1],
                     "{target}: {item}: {row:?}"
                 );
+                if field == "authors" && columns == 6 {
+                    let share = item["top100_share"].as_f64().unwrap() * 100.0;
+                    let drawn: f64 = of_line[0].split(' ').next().unwrap().parse().unwrap();
+                    assert!((drawn - share).abs() < 0.006, "{target}: {row:?}");
+                    assert_eq!(of_line[1], printed(then, "top100_share"), "{row:?}");
+                    assert_eq!(of_line[5], printed(item, "top10_share"), "{row:?}");
+                }
                 compared += usize::from(!then.is_null());
             }
             assert!(compared > 0, "{target}");
@@ -1365,7 +1394,7 @@ pub(crate) async fn ten_years() -> TempDb {
 // Property (`web::the_largest_address_has_its_budget`): no address of a question page is over 100 KB, on ten years with one
 // to six kinds, each month beside that of a year before: fewer kinds are not always fewer bytes, because a figure with
 // fewer periods has the words of each one under the pointer. A table that has no room for every period has the newest 24,
-// and names the file that has them all; and the answer is that of the last closed month also where the document of the
+// and links the document that has them all; and the answer is that of the last closed month also where the document of the
 // chart does not go so far. Source of truth: docs/spec/web.md#speed, and the documents over the same socket.
 #[tokio::test]
 async fn the_largest_address_has_its_budget() {
@@ -1447,19 +1476,22 @@ async fn the_largest_address_has_its_budget() {
             let shown = rows(&page, "nums-over-time");
             assert_eq!(
                 shown.len(),
-                if text.contains("The newest 24 of the") {
+                if text.contains("more days in the JSON") {
                     24
                 } else {
                     30
                 },
                 "{target}"
             );
-            let csv = links(table)
+            let json = links(table)
                 .into_iter()
-                .find(|href| href.contains("format=csv"));
-            if let Some(csv) = csv {
-                let file = asked(addr, csv, OPS).await;
-                assert!(file.text().lines().count() > 24, "{target}: {csv}");
+                .find(|href| href.starts_with("/v1/"));
+            if let Some(json) = json {
+                let doc = asked(addr, json, OPS).await.ok();
+                assert!(
+                    doc["items"].as_array().unwrap().len() > 24,
+                    "{target}: {json}"
+                );
             } else {
                 assert_eq!(shown.len(), 30, "{target}");
             }
@@ -1768,13 +1800,10 @@ async fn a_period_says_its_state() {
     };
 
     for (target, why) in [
-        (
-            "/stats/replication?kinds=4",
-            "This question never counts kind 4.",
-        ),
+        ("/stats/replication?kinds=4", "Kind 4 is not counted here"),
         (
             "/stats/author-volume?kinds=1059",
-            "This question never counts kind 1059.",
+            "Kind 1059 is not counted here",
         ),
     ] {
         let (rows, text) = cells(target).await;

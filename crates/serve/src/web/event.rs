@@ -16,8 +16,8 @@ use bigbrotr_core::policy::KindClass;
 use bigbrotr_core::time::{Time, created_day};
 use bigbrotr_core::url::escape;
 use bigbrotr_core::{EventId, Kind, Method, PubKey};
-use bigbrotr_query::missing::{self, Part as Origin, Reason};
-use bigbrotr_query::{FirstRelays, Query, ReadError};
+use bigbrotr_query::missing::{Part as Origin, Reason};
+use bigbrotr_query::{FirstRelays, ReadError};
 use serde_json::Value;
 
 use super::blocks::{Answer, First, Notice, Source, Title, or_unread};
@@ -162,7 +162,7 @@ async fn one(visit: &Visit, at_ms: Option<i64>, view: &View) -> Result<Html, Pro
             (p.counts.relays == 0).then(uncounted),
         ),
         (None, Some(unseen)) => (as_of_ms, Some(unseen)),
-        (None, None) => (as_of_ms, Some(unrecorded(q, &doc).await?)),
+        (None, None) => (as_of_ms, Some(unrecorded(visit, &doc).await?)),
     };
     let roles = q.collection().await?.roles;
     let known = Beside {
@@ -275,10 +275,11 @@ fn not_read(doc: &EventDoc) -> Option<MissingWord> {
 }
 
 /// Why the document has no presence.
-async fn unrecorded(q: &Query, doc: &EventDoc) -> Result<Html, ReadError> {
+async fn unrecorded(visit: &Visit, doc: &EventDoc) -> Result<Html, ReadError> {
     let word = doc.missing.0.iter().find(|(field, _)| field == "presence");
     let word = word.map_or(bigbrotr_core::doc::MissingWord::NotRecorded, |(_, w)| *w);
-    let why: Reason = missing::reason(word, Origin::Record, &q.collection().await?);
+    let here = visit.query().collection().await?;
+    let why = visit.context().why(word, Origin::Record, &here);
     Ok(state::block(Some("The relays that had it"), word, &why))
 }
 
@@ -932,9 +933,11 @@ impl<'a> EventPage<'a> {
             what: "When each relay had it first",
             is_narrow: false,
         };
-        // its axis is the time after the date: a time before it has no place there
-        let has_ahead = arrivals.iter().any(|a| a.delay_ms.is_some_and(is_ahead));
-        let timeline = (!arrivals.is_empty() && !has_ahead).then(|| {
+        // with one live sighting there is nothing to compare: its time stands in the answer and in the row of its relay; and
+        // the axis is the time after the date, which has no place for a time before it
+        let live: Vec<i64> = arrivals.iter().filter_map(|a| a.delay_ms).collect();
+        let is_drawn = live.len() > 1 && !live.iter().any(|ms| is_ahead(*ms));
+        let timeline = is_drawn.then(|| {
             let rest = Rest {
                 is_unread: !known.is_all,
                 json: relays_json.as_deref(),
@@ -1191,10 +1194,10 @@ fn answer(presence: &EventPresence, delay: Option<Html>) -> Html {
     let late = delay.map(|delay| (delay, "after its date, first seen live".to_owned()));
     let answer = Answer {
         // one that did not return it when asked again had it too
-        value: fmt::number(c.served + c.announced + c.gone),
+        value: fmt::number(c.served + c.announced + c.gone).into(),
         words: Html::text(&format!("of {} had it", fmt::counted(c.relays, "relay"))),
-        change: None,
         also: still.chain(late).collect(),
+        ..Answer::default()
     };
     answer.into()
 }
@@ -1541,9 +1544,12 @@ mod tests {
             item.sightings[0].access = access;
             let doc = include_str!("../../../core/tests/golden/event-1.json");
             let doc: EventDoc = serde_json::from_str(doc).unwrap();
+            // the chart begins with the second relay
+            let mut other = item.clone();
+            other.relay = "wss://other.example".to_owned();
             let known = Beside {
                 reads: true,
-                seen: std::slice::from_ref(&item),
+                seen: &[item.clone(), other],
                 is_all: true,
                 declared: &Declared::default(),
                 person: &Person::of(&doc.event.pubkey, None).unwrap(),
@@ -1559,7 +1565,7 @@ mod tests {
             let table = format!(r#"<td class="w" data-k="method"><span class="say">{says}</span>"#);
             assert!(page.as_str().contains(&table), "{table}: {page}");
             let numbers = page.as_str().matches(&format!(">{says}<")).count();
-            assert_eq!(numbers, 2, "the table and the numbers of the chart: {page}");
+            assert_eq!(numbers, 4, "the table and the numbers of the chart: {page}");
             let named = Named {
                 relay: item.relay.clone(),
                 item: Some(item.clone()),

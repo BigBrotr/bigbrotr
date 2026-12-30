@@ -3,11 +3,11 @@
 use std::net::SocketAddr;
 use std::sync::Arc;
 
-use bigbrotr_core::Level;
 use bigbrotr_core::doc::{Source, thousands};
-use bigbrotr_core::policy::KindPolicy;
+use bigbrotr_core::policy::{KindPolicy, Selector};
 use bigbrotr_core::time::created_month;
 use bigbrotr_core::url::{Network, canonical};
+use bigbrotr_core::{Kind, Level};
 use bigbrotr_query::{Collect, Query, Relays};
 use bigbrotr_serve::{http, web};
 use bigbrotr_store::chain::Wall;
@@ -474,8 +474,9 @@ async fn relay_page_of_each_state() {
 }
 
 // Property (`web::one_cause_of_no_events`): a relay that is not collected has one cause for it on its page, the one that is
-// true of this installation and of this relay, and none of the others. Source of truth: the configuration and the states
-// written here, docs/spec/web.md#relay.
+// true of this installation and of this relay, and none of the others; and so has one that is collected, where the record
+// does not know it as active yet or the notes are skipped. Source of truth: the configuration and the states written here,
+// docs/spec/web.md#relay.
 #[tokio::test]
 async fn one_cause_of_no_events() {
     let db = watched().await;
@@ -500,7 +501,41 @@ async fn one_cause_of_no_events() {
         "This installation collects from one relay, not this one",
         "It is none of the 2 relays that this installation collects from",
         "This installation runs only the census",
+        "The statistics do not know yet that this installation collects from the relay",
+        "This installation does not collect notes (kind 1)",
     ];
+    let full = KindPolicy::all(Level::Full);
+    let no_notes = [(Selector::Kind(Kind(1)), Level::Skip)];
+    let no_notes = KindPolicy::new(&no_notes, Level::Full).unwrap();
+    let texts = async |collect: Collect, kinds: KindPolicy, relay: &str| {
+        let operator = Query::new(
+            db.store_as(&db.reader().await).await,
+            Coordination::connect(&db.postgres_url()).await.unwrap(),
+            collect,
+            kinds,
+            Source::default(),
+        );
+        let app = private(&db, operator.await.unwrap()).await;
+        let addr = start(app, http::api(), web::with_api(web::pages())).await;
+        let target = format!("{relay}?view=collection");
+        words(within(&shown(addr, &target).await, "main"))
+    };
+    let says = |text: &str, cause: &str| {
+        let said: Vec<&str> = causes.into_iter().filter(|c| text.contains(c)).collect();
+        assert_eq!(said, [cause], "{text}");
+        assert!(text.contains("not collected"), "{text}");
+    };
+
+    // relay 2 is active in PostgreSQL alone, and then in the record too
+    let relay = "/relays/wss/r2.example";
+    says(&texts(all.clone(), full.clone(), relay).await, causes[6]);
+    let active = "INSERT INTO relay_state_log (relay, at, to_state, health) VALUES (2, '2026-01-01 00:00:00', 'active', 'up')";
+    crate::world::ch(&db, active).await;
+    // from the time in which this installation collected notes the relay has numbers, and they stand
+    let none = "ALTER TABLE deletion_compliance DELETE WHERE relay = 2 SETTINGS mutations_sync = 1";
+    crate::world::ch(&db, none).await;
+    says(&texts(all.clone(), no_notes, relay).await, causes[7]);
+
     for (collect, relay, cause) in [
         (all.clone(), "/relays/wss/r19.example", causes[0]),
         (all.clone(), "/relays/wss/r10.example", causes[1]),
@@ -531,20 +566,7 @@ async fn one_cause_of_no_events() {
             causes[5],
         ),
     ] {
-        let operator = Query::new(
-            db.store_as(&db.reader().await).await,
-            Coordination::connect(&db.postgres_url()).await.unwrap(),
-            collect,
-            KindPolicy::all(Level::Full),
-            Source::default(),
-        );
-        let app = private(&db, operator.await.unwrap()).await;
-        let addr = start(app, http::api(), web::with_api(web::pages())).await;
-        let target = format!("{relay}?view=collection");
-        let text = words(within(&shown(addr, &target).await, "main"));
-        let said: Vec<&str> = causes.into_iter().filter(|c| text.contains(c)).collect();
-        assert_eq!(said, [cause], "{target}: {text}");
-        assert!(text.contains("not collected"), "{target}: {text}");
+        says(&texts(collect, full.clone(), relay).await, cause);
     }
 }
 

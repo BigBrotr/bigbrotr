@@ -130,6 +130,8 @@ const RETRY_FIRST_RUN_S: u32 = 300;
 const RETRY_NEXT_CUT_S: u32 = 3_600;
 /// How long a client waits while the text index is built: a build takes minutes to hours (docs/spec/api.md#search).
 const RETRY_BUILDING_S: u32 = 60;
+/// The wait that a read of an engine that does not answer gets (start value): a normal restart of the engine ends before it.
+const RETRY_ENGINE_S: u32 = 60;
 
 /// What a caller without a token reads of an id with no event for it (docs/spec/api.md#without-a-token).
 pub const NOT_SHOWN: &str = "not stored here, or of a kind that is shown only with a token";
@@ -224,13 +226,18 @@ impl ReadError {
         match self {
             ReadError::InvalidFilter { errors } => {
                 let fields: Vec<String> = errors.iter().map(field_text).collect();
+                let names = errors.iter().map(|error| match error.field.as_str() {
+                    "" => "the filter",
+                    field => field,
+                });
+                let names: Vec<&str> = names.collect();
                 ProblemDoc {
                     errors: errors.clone(),
                     ..ProblemDoc::new(
                         ProblemType::InvalidFilter,
                         "The filter is not valid".to_owned(),
                         fields.join("; "),
-                        vec!["fix the fields shown".to_owned()],
+                        vec![format!("correct {}", names.join(", "))],
                     )
                 }
             }
@@ -519,12 +526,36 @@ impl ReadError {
                 "the ClickHouse user of the read lacks a grant that a migration gives".to_owned(),
                 vec!["bigbrotr migrate".to_owned()],
             ),
-            ReadError::Row { .. } | ReadError::Store(_) => ProblemDoc::new(
-                ProblemType::StoreUnavailable,
-                "The store did not answer".to_owned(),
-                "ClickHouse or PostgreSQL did not answer the read".to_owned(),
-                vec!["see bigbrotr status".to_owned()],
-            ),
+            ReadError::Row { .. } | ReadError::Store(_) => {
+                let engine = match self {
+                    ReadError::Store(e) => e.problem().engine,
+                    _ => None,
+                };
+                let (title, detail) = match engine.as_deref() {
+                    Some(name) if name == Service::Clickhouse.name() => (
+                        "ClickHouse does not answer",
+                        "ClickHouse, the database of the events and of the statistics, did not answer the read",
+                    ),
+                    Some(_) => (
+                        "PostgreSQL does not answer",
+                        "PostgreSQL, the database of the relays and of the status, did not answer the read",
+                    ),
+                    None => (
+                        "The store did not answer",
+                        "ClickHouse or PostgreSQL did not answer the read",
+                    ),
+                };
+                ProblemDoc {
+                    engine,
+                    retry_after_s: Some(RETRY_ENGINE_S),
+                    ..ProblemDoc::new(
+                        ProblemType::StoreUnavailable,
+                        title.to_owned(),
+                        detail.to_owned(),
+                        vec!["see bigbrotr status".to_owned()],
+                    )
+                }
+            }
         }
     }
 
@@ -778,7 +809,7 @@ mod tests {
         let long = problem(&format!(r#"{{"{}":1}}"#, "é".repeat(10_000)));
         let (cut, reason) = (
             "é".repeat(256),
-            "an unknown field; a tag is # and one letter, written %23 in a URL: %23t=bitcoin",
+            "there is no such field; a tag is # and one letter, written %23 in a URL: %23t=bitcoin",
         );
         assert_eq!(long.detail, format!("{cut}: {reason}"));
         assert_eq!(

@@ -558,7 +558,7 @@ fn ranked(context: &Context, kinds: &[Kept]) -> Html {
     let ranking = Ranking {
         things: "Kind",
         unit: "Events",
-        whole: Whole::Parts(rows.iter().map(|row| row.value).sum()),
+        whole: Whole::Parts(["kind", "kinds"]),
         rows: 10,
         compared: Compared::Nothing,
     };
@@ -690,10 +690,10 @@ fn answer(doc: &AuthorDoc) -> Option<Html> {
     });
     let also = had.into_iter().chain(declared);
     let answer = Answer {
-        value: fmt::number(events),
+        value: fmt::number(events).into(),
         words: Html::text(&words),
-        change: None,
         also: also.chain(alone).chain(elsewhere).collect(),
+        ..Answer::default()
     };
     Some(answer.into())
 }

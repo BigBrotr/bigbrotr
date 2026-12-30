@@ -12,7 +12,7 @@ use bigbrotr_core::doc::{
 use bigbrotr_core::policy::KindClass;
 use bigbrotr_core::time::Date;
 use bigbrotr_core::{Level, unix_ms};
-use bigbrotr_query::missing::{self, Part};
+use bigbrotr_query::missing::Part;
 use bigbrotr_query::stats::{
     self, AuthorVolumeAsk, DelayAsk, EventsAsk, GIFT_WRAP, GroupsAsk, Range, ReplicationAsk, Sort,
 };
@@ -140,7 +140,7 @@ pub(super) async fn kind(
             Ok(found) => match state::word("items", &found.events.missing) {
                 Some(word) => {
                     let here = visit.query().collection().await?;
-                    let why = missing::reason(word, Part::Record, &here);
+                    let why = visit.context().why(word, Part::Record, &here);
                     notices.push(state::block(Some(NUMBERS), word, &why));
                 }
                 None => read = Some(found),
@@ -372,10 +372,12 @@ fn shown(
     page.page.method = HOW.map(fmt::said).into_iter().chain([terms(of)]).collect();
     let span = own.span(&doc.range, Period::Month);
     let Some(month) = &read.month else {
+        let lead = format!("No event of kind {kind} seen");
+        let (lead, why) = periods.nothing(lead, own, Some(kind), span);
         notices.push(
             Notice {
-                lead: format!("No event of kind {kind} seen"),
-                lines: vec![fmt::said(&periods.why_none(own, Some(kind), span))],
+                lead,
+                lines: vec![fmt::said(&why)],
                 ..Notice::default()
             }
             .into(),
@@ -432,6 +434,7 @@ fn shown(
             ..Line::default()
         }],
         is_one_whole: false,
+        against: None,
         heads: Vec::new(),
     };
     let values = doc.items.iter().flatten();
@@ -439,7 +442,7 @@ fn shown(
     let values = values.map(|point| point.drawn()).collect();
     let events = one(periods, "Events seen", "events", values);
     let last = counted.last_day();
-    let (chart, _) = events.draw_as("events", last, false, None);
+    let (chart, ..) = events.draw_as("events", last, false, None);
     draw("events-by-month", "Events by month", chart);
     if let Ok(doc) = &read.keys {
         let periods = Volume::periods(doc);
@@ -450,7 +453,7 @@ fn shown(
         // a kind that the question leaves out has a tile that says so, and no month to draw
         if !values.is_empty() {
             let keys = one(periods, "Keys that signed an event", "keys", values);
-            let (chart, _) = keys.draw_as("keys", last, false, None);
+            let (chart, ..) = keys.draw_as("keys", last, false, None);
             draw("keys-by-month", "Keys by month", chart);
         }
     }

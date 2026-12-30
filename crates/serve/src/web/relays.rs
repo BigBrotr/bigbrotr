@@ -842,10 +842,10 @@ fn answer(doc: &RelaysDoc, asked: &Asked, health: Option<&RelayCountsDoc>) -> Ht
         ],
     };
     Answer {
-        value: fmt::number(n),
+        value: fmt::number(n).into(),
         words: Html::text(&words),
-        change: None,
         also,
+        ..Answer::default()
     }
     .into()
 }

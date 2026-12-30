@@ -635,7 +635,7 @@ async fn home_by_shape() {
         "{text}"
     );
     assert!(
-        text.contains("holds imported data and asks no relay"),
+        text.contains("asks no relay: it shows what was imported"),
         "{text}"
     );
     // collect is to run, and every event so far came by import
@@ -1149,7 +1149,7 @@ async fn reads_no_relay() {
     };
     let home = read("/").await;
     for says in [
-        "holds imported data and asks no relay",
+        "asks no relay: it shows what was imported",
         "kind 1 (short text note) 3",
         "bb.event",
     ] {
@@ -1183,10 +1183,7 @@ async fn reads_no_relay() {
 
     client.batch_execute(ROLES).await.unwrap();
     let census = read("/").await;
-    assert!(
-        census.contains("checks relays and collects no events"),
-        "{census}"
-    );
+    assert!(census.contains(" and collects no events."), "{census}");
     for page in [home, coverage, census, read("/coverage").await] {
         for promise in ["00:30", "come back", "opens its page"] {
             assert!(!page.contains(promise), "{promise}: {page}");

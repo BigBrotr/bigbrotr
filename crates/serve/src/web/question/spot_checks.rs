@@ -6,11 +6,11 @@ use bigbrotr_query::ReadError;
 use bigbrotr_query::stats::{self, SpotCheckSort, SpotChecksAsk};
 
 use super::one_month::{Found, RELAYS, found, months_of};
-use super::over_time::csv_of;
-use super::own::Own;
+use super::over_time::json_of;
+use super::own::{Own, relay_is};
 use super::periods::{Periods, months_failed};
 use super::table::{Cell, Head, Table, by_month};
-use super::{Asks, Block, Body, Counted, Question};
+use super::{Answered, Asks, Block, Body, Counted, Question};
 use crate::http::api::stats::spot_checks_of;
 use crate::http::params::Params;
 use crate::web::blocks::{Answer, Choice, Choices, Source};
@@ -108,12 +108,14 @@ impl Asks for Answers {
         let periods = periods(doc);
         let span = self.own.span(&doc.range, Period::Month);
         let mut question = Question {
-            nothing: Some((
+            nothing: Some(periods.nothing(
                 match self.ask.relay {
                     Some(_) => "The relay was not asked again by an id".to_owned(),
                     None => "No relay was asked again by an id".to_owned(),
                 },
-                periods.why_none(&self.own, None, span),
+                &self.own,
+                None,
+                span,
             )),
             silent: state::word("items", &doc.missing),
             how: HOW.map(fmt::said).into(),
@@ -130,9 +132,9 @@ impl Asks for Answers {
             let mut newest = newest.flat_map(|items| items.iter());
             let of_month = newest.find(|item| Some(&*item.month) == month);
             question.answer = of_month.map(|item| answer(&periods, item, least));
-            let csv = csv_of(&question.sources).map(str::to_owned);
+            let json = json_of(&question.sources).map(str::to_owned);
             let to = |month: &str| self.own.month_cell(month, periods.state_of(month));
-            let table = months(items(), least, to, csv.as_deref());
+            let table = months(items(), least, to, json.as_deref());
             question.parts.extend(table.map(|table| Block {
                 id: "months",
                 head: "Month by month".to_owned(),
@@ -216,7 +218,7 @@ pub(super) fn months<'a>(
     items: impl Iterator<Item = &'a SpotChecks>,
     least: u64,
     to: impl Fn(&str) -> Cell,
-    csv: Option<&str>,
+    json: Option<&str>,
 ) -> Option<Html> {
     let heads: Vec<Head> = [Head::Words("Month")].into_iter().chain(SHARES).collect();
     let mut rows: Vec<(String, Vec<Cell>)> = items
@@ -226,10 +228,10 @@ pub(super) fn months<'a>(
         })
         .collect();
     rows.sort_by(|(a, _), (b, _)| a.cmp(b));
-    (!rows.is_empty()).then(|| by_month("The answers of each month", &heads, rows, csv))
+    (!rows.is_empty()).then(|| by_month("The answers of each month", &heads, rows, json))
 }
 
-fn answer(periods: &Periods<'_>, item: &SpotChecks, least: u64) -> Html {
+fn answer(periods: &Periods<'_>, item: &SpotChecks, least: u64) -> Answered {
     let month = format!(
         "{}{}",
         month_said(&item.month),
@@ -237,16 +239,36 @@ fn answer(periods: &Periods<'_>, item: &SpotChecks, least: u64) -> Html {
     );
     let listed = &item.announced;
     let absent = &item.claimed_absent;
+    let of_listed = match listed.not_served_share {
+        Some(share) => Answer {
+            value: fmt::share(share).into(),
+            words: fmt::said(&format!(
+                "in {month}: the relay had listed the id, and did not give the event"
+            )),
+            ..Answer::default()
+        },
+        None => Answer {
+            words: fmt::said(&format!(
+                "{} in {month} about an id that the relay had listed: a share needs {}",
+                match listed
+                    .counts
+                    .served
+                    .saturating_add(listed.counts.not_served)
+                {
+                    0 => "No answer".to_owned(),
+                    n => format!("Only {}", fmt::counted(n, "answer")),
+                },
+                fmt::count(least)
+            )),
+            ..Answer::default()
+        },
+    };
     Answer {
-        value: share_of(listed.not_served_share, &listed.counts, least),
-        words: fmt::said(&format!(
-            "in {month}: the relay had listed the id, and did not give the event"
-        )),
-        change: None,
         also: vec![(
             share_of(absent.served_share, &absent.counts, least),
             "it had said that the id is absent, and gave the event".to_owned(),
         )],
+        ..of_listed
     }
     .into()
 }
@@ -300,8 +322,13 @@ impl Answers {
             None => self.own.document(&[], &[("limit", &*limit)]),
         };
         let (from, to) = self.own.span(&read.doc.range, Period::Month);
-        let of = self.ask.relay.as_ref();
-        let of = of.map(|url| format!(" AND relay = {}", fmt::sql_text(url.as_str())));
+        let first = read
+            .doc
+            .items
+            .as_ref()
+            .and_then(|items| items.iter().next());
+        let found = first.map(|item| &*item.relay);
+        let of = relay_is(self.ask.relay.as_ref(), found).map(|of| format!(" AND {of}"));
         let order = match self.ask.sort {
             _ if self.ask.relay.is_some() => "month",
             SpotCheckSort::NotServedShare => "announced_not_served_share DESC NULLS LAST",

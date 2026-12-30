@@ -116,7 +116,7 @@ impl Query {
     }
 
     /// Whether no event of `kinds` is stored, one of an import neither: each of them is at `skip`. No kind: of all.
-    pub(crate) fn skips(&self, kinds: &[u16]) -> bool {
+    pub fn skips(&self, kinds: &[u16]) -> bool {
         let is_skipped = |k: &u16| self.kinds.level(Kind(*k)) == Level::Skip;
         !kinds.is_empty() && kinds.iter().all(is_skipped)
     }

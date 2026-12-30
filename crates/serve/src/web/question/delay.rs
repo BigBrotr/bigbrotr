@@ -11,15 +11,15 @@ use super::author_volume::rest;
 use super::count::kind_said;
 use super::kinds::Kinds;
 use super::newest::{Newest, Room, newest};
-use super::over_time::{Earlier, csv_of};
+use super::over_time::{Earlier, json_of};
 use super::own::{Own, whole_of};
 use super::periods::{Periods, months_failed};
 use super::table::{Cell, Head, Table, by_month};
-use super::{Asks, Block, Body, Counted, Question};
+use super::{Answered, Asks, Block, Body, Counted, Question};
 use crate::http::api::stats::range;
 use crate::http::params::Params;
-use crate::web::blocks::{Answer, Choices, Source, failed};
-use crate::web::chart::{self, Axis, Chart, Frame, Plot, Series, Value};
+use crate::web::blocks::{Answer, CHART, Choices, Source, TABLE, failed};
+use crate::web::chart::{self, Axis, Chart, Frame, Looks, Plot, Series, Value};
 use crate::web::fmt;
 use crate::web::go_on::Go;
 use crate::web::head::{Context, Visit};
@@ -160,14 +160,16 @@ impl Asks for Delays {
         let first = items.iter().find(|item| item.kind == kind);
         let span = self.own.span(&doc.range, Period::Month);
         let has_events = doc.items.iter().flatten().any(|item| item.kind == kind);
-        let why = if has_events {
-            "The events of these months came from history or an import alone.".to_owned()
+        let lead = format!("No live arrival of {}", self.of_things());
+        let nothing = if has_events {
+            let why = "The events of these months came from history or an import alone.";
+            (lead, why.to_owned())
         } else {
-            periods.why_none(&self.own, Some(kind), span)
+            periods.nothing(lead, &self.own, Some(kind), span)
         };
         let mut question = Question {
             answer: first.and_then(|item| self.answer(&periods, item)),
-            nothing: Some((format!("No live arrival of {}", self.of_things()), why)),
+            nothing: Some(nothing),
             silent: state::word("items", &doc.missing),
             how: HOW.map(fmt::said).into(),
             sources: self.sources(context, read, counted.as_of_ms()),
@@ -192,10 +194,10 @@ impl Asks for Delays {
             ))
         }));
         if question.silent.is_none() {
-            let csv = csv_of(&question.sources).map(str::to_owned);
+            let json = json_of(&question.sources).map(str::to_owned);
             question
                 .parts
-                .extend(self.months(&periods, doc, csv.as_deref()));
+                .extend(self.months(&periods, doc, json.as_deref()));
         }
         if let Some((month, kinds)) = &read.month {
             question.parts.extend(self.each_kind(context, month, kinds));
@@ -323,7 +325,7 @@ fn histogram(items: &[&Delay]) -> Option<Chart> {
             name,
             values: events(first, &|of| of == late),
         });
-        return Some(chart::stacked(&frame, &plot, &classes));
+        return Some(chart::stacked(&frame, &plot, &classes, Looks::Data));
     }
     let names: Vec<String> = items.iter().map(|item| kind_said(item.kind)).collect();
     let kinds = names.iter().zip(items).map(|(name, item)| Series {
@@ -358,7 +360,7 @@ impl Delays {
         self.kinds.shown().into_iter().filter_map(of).collect()
     }
 
-    fn answer(&self, periods: &Periods<'_>, item: &Delay) -> Option<Html> {
+    fn answer(&self, periods: &Periods<'_>, item: &Delay) -> Option<Answered> {
         if item.events_live == 0 {
             return None;
         }
@@ -366,7 +368,7 @@ impl Delays {
         let is_before = item.p50_s.is_some_and(|step| step.to_s() == 0);
         let after = if is_before { "" } else { "after its date, " };
         let answer = Answer {
-            value: under(item.p50_s),
+            value: under(item.p50_s).into(),
             words: fmt::said(&format!(
                 "{after}half of {} of {}{} that came live had arrived here",
                 self.of_things(),
@@ -384,7 +386,7 @@ impl Delays {
         &self,
         periods: &Periods<'_>,
         doc: &StatsDelayDoc,
-        csv: Option<&str>,
+        json: Option<&str>,
     ) -> Option<Block> {
         // one kind stands in the row over the chart
         let is_one = self.ask.kinds.len() == 1;
@@ -432,7 +434,7 @@ impl Delays {
         let rows = rows
             .into_iter()
             .map(|(month, _, cells)| (month.to_owned(), cells));
-        let table = by_month("The delay of each month", &heads, rows.collect(), csv);
+        let table = by_month("The delay of each month", &heads, rows.collect(), json);
         Some(Block {
             id: "months",
             head: "Month by month".to_owned(),
@@ -496,10 +498,10 @@ impl Delays {
     }
 
     fn sources(&self, context: &Context, read: &Read, as_of_ms: i64) -> Vec<Source> {
-        let source = |json: String, sql: Option<String>| Source {
-            sql,
-            ..Source::new(&["bb.delay_summary", "bb.delay_first"], as_of_ms)
-                .of_list(context.json(json))
+        let views = ["bb.delay_summary", "bb.delay_first"];
+        let source = |of, read: Option<&StatsDelayDoc>, json: String| {
+            let source = Source::new(&views, as_of_ms).of_list(context.json(json));
+            source.of_part(of, read.map(|doc| &doc.citation))
         };
         let limit = self.own.limit(all().limit).to_string();
         let kinds = self.kinds.text();
@@ -514,9 +516,13 @@ impl Delays {
                 fmt::day(to)
             )
         });
-        let mut sources = vec![source(document, sql)];
-        if let Some((month, _)) = &read.month {
-            sources.push(source(self.own.of_month(month, &[("kinds", "")]), None));
+        let mut sources = vec![Source {
+            sql,
+            ..source(CHART, Some(&read.months), document)
+        }];
+        if let Some((month, kinds)) = &read.month {
+            let document = self.own.of_month(month, &[("kinds", "")]);
+            sources.push(source(TABLE, kinds.as_ref().ok(), document));
         }
         sources
     }

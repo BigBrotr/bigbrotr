@@ -1447,7 +1447,7 @@ fn a_wrong_value_is_shown() {
         "\"yesterday\" is not a day 2026-11-28"
     );
     assert_eq!(said("7", "more than 5"), "\"7\": more than 5");
-    assert_eq!(said("", "not a day"), "not a day");
+    assert_eq!(said("", "not a day"), "it is not a day");
     let shown = "x".repeat(40);
     assert_eq!(quoted(&shown), Some(format!("\"{shown}\"")));
     for hidden in [
@@ -1463,7 +1463,7 @@ fn a_wrong_value_is_shown() {
         "ws://localhost:7777/inbox",
     ] {
         assert_eq!(quoted(hidden), None, "{hidden}");
-        assert_eq!(said(hidden, "not a day"), "not a day");
+        assert_eq!(said(hidden, "not a day"), "it is not a day");
     }
     let control = quoted("a\u{1b}[31m\u{202e}\n").unwrap();
     assert!(!control.contains(['\u{1b}', '\u{202e}', '\n']), "{control}");

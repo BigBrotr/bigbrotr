@@ -6,11 +6,9 @@ of the last 30 days beside the families of the month, "What changed", the entry 
 document; the page computes nothing.
 
 Files: home-public.html (an anonymous reader, public mode), index.html (a token holder), home-low-coverage.html (the
-month is flagged low coverage), home-store-down.html (ClickHouse does not answer),
-home-monitor-only.html (the census without collect), home-first-start.html (before the first complete month).
+month is flagged low coverage), home-monitor-only.html (the census without collect), home-first-start.html (before the first complete month).
 """
 import random
-import re
 from datetime import datetime, timedelta, timezone
 
 import sample as S
@@ -55,8 +53,6 @@ CHARTS = {
     "home-small-up": {"form": "small", "data": {"what": "Relays that answered by day", "col_label": "Day", "none": "not recorded", "values": UP30,
                                                 "labels": [f"{day:%Y-%m-%d}" for day in DAYS["days"]]}},
 }
-CHARTS["home-events-day-stale"] = dict(CHARTS["home-events-day"], asof=datetime(2026, 12, 9, 10, 36, 39, tzinfo=UTC),
-                                      stale=True, api="home-events-day")
 API = {
     "home-events-day": ("/v1/stats/events?period=day&since=2026-11-09&until=2026-12-08",
                         "SELECT day, sum(events) AS events\nFROM bb.kind_day\nWHERE day >= '2026-11-09' AND day <= '2026-12-08'\n"
@@ -69,7 +65,6 @@ FAMILIES = [("Reactions", 7, 23_904_112), ("Notes", 1, 15_120_448), ("Profiles a
 OTHERS = S.COVERAGE_MONTH["events"] - sum(f[2] for f in FAMILIES)
 CM = S.COVERAGE_MONTH
 
-STALE = "2026-12-09 10:36:39Z"      # the store-down state: the as_of_ms of the last answers that serve keeps in memory
 # the documents the home is made from: the summary (the headline numbers and what changed), the relays by health, the
 # events of the month by family
 HOME_JSON = ["/v1/stats/summary", "/v1/relays/count?by=health", "/v1/stats/events?by=family&period=month&month=2026-11&sort=events"]
@@ -78,14 +73,14 @@ MONITOR_COUNTS = "/v1/relays/count?by=health&scope=known"
 TITLE = "The Nostr network as this installation sees it"
 
 
-def box_head(only=None, off=None):
-    """The title of the page and the box with its own label. only: what the box can still open in this state, said
-    under it (no collect). off: why the box opens nothing."""
-    hint = only or ("" if off else "Never paste a secret key (<code>nsec</code>).")
+def box_head(only=None, does=f"collects from {n(S.COLLECTED)} relays"):
+    """The title of the page, the line that says what this is, and the box with its own label. only: what the box can still open in this state, said
+    under it (no collect)."""
+    hint = only or "Never paste a secret key (<code>nsec</code>)."
     return (W.title(TITLE)
-            + W.ubox(disabled=off,
-                     label="Open an event, an author, a relay or a kind")
-            + (f'<p class="hint">{hint}</p>' if hint else ""))
+            + W.say(f"BigBrotr reads public Nostr relays, keeps their events and counts them. This installation {does}.")
+            + W.ubox(label="Open an event, an author, a relay or a kind")
+            + f'<p class="hint">{hint}</p>')
 
 
 def tile_relays(monitor=False):
@@ -124,16 +119,15 @@ def entry_points():
 def families(span=6):
     total = CM["events"]
     rows = [(a(f"/kinds?family={nm.lower().replace(' ', '-')}", nm), W.big(v), v / total, "") for nm, k, v in FAMILIES]
-    body = W.ranked(("Family", "Events", ""), rows, rest=("others", W.big(OTHERS), OTHERS / total, ""))
+    body = W.ranked(("Family", "Events", ""), rows, rest=(f"{d(5)} more families", W.big(OTHERS), OTHERS / total, ""))
     return W.block("by-family", f"Events by family of kinds, {W.month(S.MONTH)}", body, span=span,
                    source=W.src(["bb.kind_day"], json=HOME_JSON[2],
                                 sql="SELECT kind, sum(events) AS events\nFROM bb.kind_day\nWHERE day >= '2026-11-01' AND day < '2026-12-01'\n"
                                     "GROUP BY kind\nORDER BY events DESC;\n-- the family of each kind: GET /v1/kinds"))
 
 
-def per_day(stale=False, span=6):
-    chart = "home-events-day" + ("-stale" if stale else "")
-    return W.block("days", "Events seen by day", W.chart(chart), span=span)
+def per_day(span=6):
+    return W.block("days", "Events seen by day", W.chart("home-events-day"), span=span)
 
 
 METHOD = W.how([
@@ -142,27 +136,21 @@ METHOD = W.how([
     "A month with low coverage: under 80 % of the relays collected in it were read for the whole of it, so no change is printed against it."])
 
 
-def overview(stale=False, low=False):
-    """The home under the box. stale: ClickHouse does not answer; every number is the last value that serve read,
-    and no number links to a page that would answer 503 (web.md#states)."""
-    first = (tiles(low) + "\n" + W.grid(per_day(stale), families()) + "\n" + changed() + "\n")
+def overview(low=False):
+    """The home under the box."""
+    beside = ('<p class="cap">Low coverage: fewer than 8 in 10 relays, by number or by size, were read for the whole month, so a '
+              f'count can be too low. The past is still being read: {n(912)} of {n(S.COLLECTED)} relays done, {n(388)} begun.</p>\n')
+    first = (tiles(low) + "\n" + (beside if low else "") + W.grid(per_day(), families()) + "\n" + changed() + "\n")
     rest = '<div class="home-more">' + entry_points() + "</div>" + SUMMARY + METHOD
-    body = first + rest
-    if stale:
-        body = body.replace(f"as of {W.asof()}", f"last known, as of {W.at(STALE)}")
-        # a last known number is not a door to a live answer: only the status page and About stay links
-        body = re.sub(r'<a href="(?!/status|status\.html|about\.html|/v1/|https://)[^"]*">(.*?)</a>', r"\1", body, flags=re.S)
-    return body
+    return first + rest
 
 
 def overview_monitor():
-    """Monitor only: the census runs, collect does not (web.md#states). The tiles of events, keys and notes give way
-    to one notice; the relay tile and the lines of the census stay."""
+    """Monitor only: the census runs, collect does not (web.md#states). The line under the title says it; there are no
+    tiles of events, keys and notes, and the relay tile and the lines of the census stay."""
     return (W.tiles([tile_relays(monitor=True)])
-            + W.notice("note", "This installation checks relays and collects no events",
-                       f"Events, keys, coverage and every statistic of them are {W.unknown(W.MONITOR)}. "
-                       "Every kind is <code>skip</code> in <code>[collect]</code>; a level for <code>default</code> or for a "
-                       "kind starts collect. The counts start at its first complete insert day.")
+            + '\n<p class="cap">Every kind is <code>skip</code> in <code>[collect]</code> of the configuration, so no event is '
+              'collected. With a level for a kind it collects.</p>'
             + W.src(["bb.relay"], json=MONITOR_COUNTS,
                     sql="SELECT health, count() AS relays\nFROM bb.relay\nWHERE url = canonical_url\nGROUP BY health;")
             + '\n<div class="home-more">' + entry_points() + "</div>")
@@ -197,26 +185,13 @@ def pages():
         W.Page("home-low-coverage.html", "/", "Home", box_head() + "\n" + overview(low=True), home=True, operator=False,
                json=HOME_JSON, public=True, state="the last complete month is flagged low coverage: no change is printed across it", **share),
     ]
-    down = (box_head(off="Opens nothing while ClickHouse does not answer: every page it would open answers 503.") + "\n"
-            + W.notice("warn", "ClickHouse does not answer",
-                       f"These are the last numbers read, at {d('10:36:39Z')}: they are not current. Since "
-                       f"{W.at('2026-12-09 10:36:41Z')} ClickHouse refuses connections, and every page that reads it answers "
-                       f"{d(503)} <code>store-unavailable</code>.",
-                       f"The status, configuration and about pages still answer: they read PostgreSQL and the file. "
-                       f"{a('/status', 'Status')}",
-                       ways=["docker compose ps clickhouse", "docker compose logs clickhouse --tail 50", "bigbrotr doctor"])
-            + '\n<div class="last-known">' + overview(stale=True) + "</div>")
-    out.append(W.Page("home-store-down.html", "/", "Home", down, home=True, json=HOME_JSON, verdict="warn", verdict_reason="LiveLagHigh",
-                      store_down=True,
-                      as_of_words=f"last data as of {W.at(STALE)}{SEP}ClickHouse does not answer",
-                      state="a token holder, ClickHouse down"))
     out.append(W.Page("home-monitor-only.html", "/", "Home",
                       box_head(only="A relay URL or a host name opens its page. Events and authors are not collected: this "
-                                    "installation runs only the census.") + "\n" + overview_monitor(), home=True,
+                                    "installation runs only the census.", does=f"checks {n(S.COLLECTED)} relays and collects no events") + "\n" + overview_monitor(), home=True,
                       json=[MONITOR_COUNTS, "/v1/stats/summary"],
                       disabled=W.MONITOR_OFF,
                       state="a token holder, monitor only (census without collect)"))
-    out.append(W.Page("home-first-start.html", "/", "Home", box_head() + "\n" + first_day(), home=True, as_of=W.at("2026-12-09 14:20Z"),
+    out.append(W.Page("home-first-start.html", "/", "Home", box_head(does=f"collects from {n(50)} relays") + "\n" + first_day(), home=True, as_of=W.at("2026-12-09 14:20Z"),
                       json=["/v1/status", "/v1/relays/count?by=health"],
                       disabled={"Statistics": "the first day is counted after midnight UTC"},
                       state="a token holder, the first day: no month is complete"))

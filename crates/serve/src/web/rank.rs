@@ -9,13 +9,12 @@ use axum::extract::{RawQuery, State};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Redirect, Response};
 use bigbrotr_core::doc::{
-    Missing, ProblemDoc, ProblemField, ProblemType, RankDoc, RankEstimateDoc, RankOver, RankRun,
-    Sought,
+    Missing, ProblemDoc, ProblemType, RankDoc, RankEstimateDoc, RankOver, RankRun, Sought,
 };
 use bigbrotr_query::{MOST_ESTIMATED, RankAsk, ReadError};
 
 use super::address::Address;
-use super::blocks::{Choice, Choices, Field, Notice, Source, Title, Tone};
+use super::blocks::{Choice, Choices, Field, Notice, Source, Title, refused};
 use super::chart::Tables;
 use super::fmt::{self, To};
 use super::head::{Share, Visit};
@@ -91,7 +90,7 @@ pub(super) async fn rank(
         let ReadError::InvalidFilter { errors } = e else {
             return Err(e.into());
         };
-        shown.wrong(&errors);
+        shown.notices.push(refused(PATH, &address, &errors));
         return Ok(super::answer(StatusCode::BAD_REQUEST, Html::of(&shown)));
     }
     let (q, budget) = (visit.query(), visit.budget());
@@ -234,20 +233,6 @@ impl RankPage {
                 ..base
             },
         }
-    }
-
-    /// The values that cannot be read, a sentence each.
-    fn wrong(&mut self, errors: &[ProblemField]) {
-        let line = |error: &ProblemField| Html::text(&fmt::visible(&error.reason));
-        self.notices.push(
-            Notice {
-                tone: Tone::Error,
-                lead: "The request has a value that cannot be read".to_owned(),
-                lines: errors.iter().map(line).collect(),
-                ..Notice::default()
-            }
-            .into(),
-        );
     }
 
     /// Whether `problem` says that there is no rank, which is an answer of the page.

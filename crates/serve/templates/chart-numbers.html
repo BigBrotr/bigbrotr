@@ -1,4 +1,4 @@
-<div class="chart-nums" id="nums-{{ id }}"><h3>{{ what }}</h3><div class="scroll-x" tabindex="0"><table class="tbl dense"><thead><tr>
+<div class="chart-nums" id="nums-{{ id }}"><h3>{{ what }}</h3>{% if let Some(line) = once %}{{ line }}{% endif %}<div class="scroll-x" tabindex="0"><table class="tbl dense"><thead><tr>
 {%- for head in head -%}
 {%- match head -%}
 {%- when Head::Words(name) -%}<th>{{ name }}</th>

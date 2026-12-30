@@ -6,6 +6,7 @@
 mod analytics;
 mod author;
 mod chart;
+mod choices;
 mod cited;
 #[allow(dead_code)] // each test binary uses its part
 #[path = "../common/mod.rs"]

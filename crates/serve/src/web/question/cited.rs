@@ -9,7 +9,7 @@ use bigbrotr_query::ReadError;
 use bigbrotr_query::stats::{self, CitedAsk, Paging, insert_day};
 
 use super::own::Own;
-use super::{Asks, Block, Body, Counted, Question, said};
+use super::{Answered, Asks, Block, Body, Counted, Question, said};
 use crate::http::params::{self, Params};
 use crate::web::blocks::{Answer, Choice, Choices, Source};
 use crate::web::events::{Content, content, marks};
@@ -383,11 +383,11 @@ impl Cited {
     }
 
     /// The authors of the first event of the day.
-    fn answer(&self, doc: &CitedDoc) -> Option<Html> {
+    fn answer(&self, doc: &CitedDoc) -> Option<Answered> {
         let first = doc.items.as_ref()?.first()?;
         if self.own.page.after().is_some() {
             // the first one of a later page is no answer, and the page is there all the same
-            return Some(Html::default());
+            return Some(Html::default().into());
         }
         let who = match self.ask.reference {
             Reference::Zap => fmt::things(first.authors, "service"),
@@ -398,7 +398,7 @@ impl Cited {
             None => "the most cited event",
         };
         let answer = Answer {
-            value: fmt::number(first.authors),
+            value: fmt::number(first.authors).into(),
             words: fmt::said(&format!(
                 "{who} {} {which}, on {}",
                 self.verbs()[0],

@@ -162,18 +162,32 @@ impl Periods<'_> {
         }
     }
 
-    /// Why no period of the request has a number of `kind`, in one sentence. `span`: the first and the last day of its
-    /// periods.
-    pub(super) fn why_none(&self, own: &Own, kind: Option<u16>, (from, to): (i64, i64)) -> String {
+    /// What stands in the place of an answer where no period of the request has a number of `kind`: that there is nothing,
+    /// `lead`, or that the kind is not counted, and why, in one sentence. `span`: the first and the last day of its periods.
+    pub(super) fn nothing(
+        &self,
+        lead: String,
+        own: &Own,
+        kind: Option<u16>,
+        (from, to): (i64, i64),
+    ) -> (String, String) {
         let cut = Date::parse_day(self.as_of).map_or(0, Date::days);
         // by month the periods start after the request does, when it starts inside a month
         let since = own.given("since").and_then(fmt::first_of).unwrap_or(from);
         let until = own.given("until").and_then(fmt::last_day);
         let last = until.map_or(cut, |until| until.min(cut));
-        match (kind, self.none(kind, from)) {
-            (Some(kind), LEFT_OUT) => format!("This question never counts kind {kind}."),
+        let why = match (kind, self.none(kind, from)) {
+            (Some(kind), LEFT_OUT) => {
+                return (
+                    format!("Kind {kind} is not counted here"),
+                    "This question leaves it out: “How it is counted” says why.".to_owned(),
+                );
+            }
             (Some(kind), why) if why == MissingWord::NotCollected.label() => {
-                format!("Kind {kind} is not collected by this installation.")
+                return (
+                    format!("Kind {kind} is not collected by this installation"),
+                    "It asks no relay for it.".to_owned(),
+                );
             }
             _ if since > cut => format!("The numbers end on {}.", fmt::day_said(cut)),
             _ if from > last => {
@@ -201,7 +215,8 @@ impl Periods<'_> {
                     .collect::<Vec<_>>()
                     .join(" ")
             }
-        }
+        };
+        (lead, why)
     }
 }
 

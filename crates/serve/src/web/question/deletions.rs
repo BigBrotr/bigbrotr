@@ -6,16 +6,18 @@ use bigbrotr_core::time::Date;
 use bigbrotr_query::ReadError;
 use bigbrotr_query::stats::{self, DeletionsAsk, insert_day};
 
-use super::count::{AnswerMonth, Denominator, Said, Then, against, heads, reading, then_said};
+use super::count::{
+    AnswerMonth, Denominator, Said, Then, against, heads, reading, then_drawn, then_name, then_said,
+};
 use super::newest::{Newest, Room, newest};
 use super::over_time::{Earlier, Line, MOST_DAYS, OverTime};
 use super::own::{Own, whole_of};
 use super::periods::{Periods, State, months_failed};
 use super::table::{Cell, Head, Table};
-use super::{Asks, Block, Body, Counted, Question, Recipe};
+use super::{Answered, Asks, Block, Body, Counted, Question, Recipe};
 use crate::http::api::stats::range;
 use crate::http::params::{self, Params};
-use crate::web::blocks::{Choices, Source};
+use crate::web::blocks::{ANSWER, CHART, Choices, Source};
 use crate::web::fmt;
 use crate::web::go_on::Go;
 use crate::web::head::{Context, Visit};
@@ -137,9 +139,11 @@ impl Asks for Requests {
         let span = self.own.span(&doc.range, Period::Month);
         let mut question = Question {
             answer: self.answer(doc, read.month.as_ref()),
-            nothing: Some((
+            nothing: Some(periods(doc).nothing(
                 "No deletion request seen".to_owned(),
-                periods(doc).why_none(&self.own, Some(DELETION), span),
+                &self.own,
+                Some(DELETION),
+                span,
             )),
             silent: state::word("items", &doc.missing),
             how: HOW
@@ -203,12 +207,18 @@ impl Requests {
                 let cells = against(item.against.as_ref(), requests);
                 Some((Date::parse_day(&first_day(item))?.days(), cells))
             };
+            let then = |item: &Deletions| {
+                let requests = |then: &DeletionsThen| fmt::float(then.requests);
+                let then = then_drawn(item.against.as_ref(), requests)?;
+                Some((Date::parse_day(&first_day(item))?.days(), then))
+            };
             let points = own().filter_map(|item| periods.point(&first_day(item), item.requests));
             Line {
                 name: name.to_owned(),
                 kind: Some(kind),
                 values: points.map(|point| point.drawn()).collect(),
                 beside: own().filter_map(cells).collect(),
+                then: own().filter_map(then).collect(),
             }
         };
         let kinds = [(DELETION, "deletion requests"), (VANISH, "vanish requests")];
@@ -220,6 +230,7 @@ impl Requests {
             most_days: MOST_DAYS,
             lines: kinds.map(line).into(),
             is_one_whole: false,
+            against: self.ask.compare.map(then_name),
             heads: heads(self.ask.compare),
         }
     }
@@ -228,7 +239,7 @@ impl Requests {
         &self,
         doc: &DeletionsDoc,
         month: Option<&(String, Result<DeletionsDoc, ReadError>)>,
-    ) -> Option<Html> {
+    ) -> Option<Answered> {
         let known = |total: &DeletionsDoc| {
             let item = |kind| total.items.as_ref()?.iter().find(|item| item.kind == kind);
             (
@@ -356,10 +367,10 @@ impl Requests {
     }
 
     fn sources(&self, context: &Context, read: &Read, as_of_ms: i64) -> Vec<Source> {
-        let source = |json: String, sql: Option<String>| Source {
-            sql,
-            ..Source::new(&["bb.kind_day", "bb.deletion", "bb.current"], as_of_ms)
-                .of_list(context.json(json))
+        let views = ["bb.kind_day", "bb.deletion", "bb.current"];
+        let source = |of, read: Option<&DeletionsDoc>, json: String| {
+            let source = Source::new(&views, as_of_ms).of_list(context.json(json));
+            source.of_part(of, read.map(|doc| &doc.citation))
         };
         let limit = self.own.limit(all().limit).to_string();
         let (from, to) = self.own.span(&read.over_time.range, Period::Month);
@@ -371,17 +382,16 @@ impl Requests {
                 fmt::day(to)
             )
         });
-        let mut sources = vec![source(
-            self.own
-                .document_after(read.earlier.as_ref(), &[], &[("limit", &*limit)]),
+        let limit = [("limit", &*limit)];
+        let document = self.own.document_after(read.earlier.as_ref(), &[], &limit);
+        let mut sources = vec![Source {
             sql,
-        )];
-        if let Some((month, _)) = &read.month {
+            ..source(CHART, Some(&read.over_time), document)
+        }];
+        if let Some((month, total)) = &read.month {
             let compare = self.ask.compare.unwrap_or(Compare::Previous).as_str();
-            sources.push(source(
-                self.own.of_month(month, &[("compare", compare)]),
-                None,
-            ));
+            let document = self.own.of_month(month, &[("compare", compare)]);
+            sources.push(source(ANSWER, total.as_ref().ok(), document));
         }
         sources
     }

@@ -11,14 +11,14 @@ use bigbrotr_query::stats::{self, SelectiveAbsenceAsk, Sort};
 
 use super::kinds::Kinds;
 use super::one_month::{ByMonth, Found, RELAYS, found, months_of, not_recorded};
-use super::over_time::csv_of;
-use super::own::Own;
+use super::over_time::json_of;
+use super::own::{Own, relay_is};
 use super::periods::{Periods, months_failed};
 use super::table::{Cell, Head, Table, by_month};
-use super::{Asks, Block, Body, Counted, Question};
+use super::{Answered, Asks, Block, Body, Counted, Question};
 use crate::http::api::stats::selective_absence_of;
 use crate::http::params::Params;
-use crate::web::blocks::{Answer, Choices, Notice, Source};
+use crate::web::blocks::{Answer, Choices, Notice, Shown, Source};
 use crate::web::fmt;
 use crate::web::go_on::Go;
 use crate::web::head::{Context, Visit};
@@ -126,16 +126,17 @@ impl Asks for Expected {
             missing: &doc.missing,
         };
         let span = self.own.span(&doc.range, Period::Month);
-        let why = periods(doc).why_none(&self.own, Some(self.kinds.first()), span);
         let mut question = Question {
             notices: vec![other_causes(doc)],
-            nothing: Some((
+            nothing: Some(periods(doc).nothing(
                 format!(
                     "No {} was expected on {} relay",
                     self.kinds.things(1),
                     self.ask.relay.as_ref().map_or("a", |_| "the")
                 ),
-                why,
+                &self.own,
+                Some(self.kinds.first()),
+                span,
             )),
             silent: doc.silent(),
             how: HOW.map(fmt::said).into(),
@@ -148,10 +149,10 @@ impl Asks for Expected {
             question.next = self.own.next_of(None, doc.page.next.as_deref());
             question.what = Some("list of the months");
             question.answer = self.answer(items(read.of_answer()), month);
-            let csv = csv_of(&question.sources).map(str::to_owned);
+            let json = json_of(&question.sources).map(str::to_owned);
             let to = |month: &str| self.own.month_cell(month, periods(doc).state_of(month));
             let every = doc.items.iter().flat_map(|items| items.iter());
-            let table = months(every, has_kinds.then_some(context), to, csv.as_deref());
+            let table = months(every, has_kinds.then_some(context), to, json.as_deref());
             question.parts.extend(table.map(|table| Block {
                 id: "months",
                 head: "Month by month".to_owned(),
@@ -278,7 +279,7 @@ pub(super) fn months<'a>(
     items: impl Iterator<Item = &'a SelectiveAbsenceItem>,
     kinds: Option<&Context>,
     to: impl Fn(&str) -> Cell,
-    csv: Option<&str>,
+    json: Option<&str>,
 ) -> Option<Html> {
     let kind = kinds.map(|_| Head::Words("Kind"));
     let heads: Vec<Head> = [Head::Words("Month")]
@@ -298,7 +299,7 @@ pub(super) fn months<'a>(
     };
     let rows: Vec<(String, Vec<Cell>)> = items.map(row).collect();
     let name = "The events expected on the relay, month by month";
-    (!rows.is_empty()).then(|| by_month(name, &heads, rows, csv))
+    (!rows.is_empty()).then(|| by_month(name, &heads, rows, json))
 }
 
 /// The kinds of the month of the document of one relay; `href` leads to the events of one kind.
@@ -455,7 +456,7 @@ impl Expected {
         &self,
         mut items: impl Iterator<Item = &'a SelectiveAbsence>,
         month: Option<&str>,
-    ) -> Option<Html> {
+    ) -> Option<Answered> {
         let kind = self.kinds.first();
         let item = items.find(|item| item.kind == kind && Some(&*item.month) == month)?;
         if item.expected == 0 {
@@ -472,7 +473,10 @@ impl Expected {
             None => format!("none {expected} is known to be missing, and no audit looked for them"),
         };
         let answer = Answer {
-            value: missing(item),
+            value: match item.missing_share {
+                Some(_) => missing(item).into(),
+                None => Shown::Words(missing(item)),
+            },
             words: fmt::said(&words),
             change: None,
             also: vec![
@@ -505,8 +509,8 @@ impl Expected {
                 .document_after(read.earlier.as_ref(), &["sort"], &own),
         };
         let (from, to) = self.own.span(&read.doc.range, Period::Month);
-        let of = self.ask.relay.as_ref();
-        let of = of.map(|url| format!(" AND relay = {}", fmt::sql_text(url.as_str())));
+        let found = items(&read.doc).next().map(|item| &*item.relay);
+        let of = relay_is(self.ask.relay.as_ref(), found).map(|of| format!(" AND {of}"));
         let sql = format!(
             "SELECT month, relay, kind, expected, refused_or_never, removed, audited, missing_share\nFROM bb.selective_absence\nWHERE kind IN ({kinds}) AND month >= '{}' AND month <= '{}'{}\nORDER BY month, expected DESC",
             fmt::day(from),

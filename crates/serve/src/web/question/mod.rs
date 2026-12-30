@@ -42,18 +42,20 @@ use axum::http::StatusCode;
 use axum::response::{IntoResponse, Redirect, Response};
 use axum::routing::get;
 use bigbrotr_core::doc::{
-    self, Citation, Complete, FailedTable, Instead, METHODS, Missing, MissingWord, ProblemField,
-    QUESTIONS, Rebuilding, StatsQuestion, Theme,
+    self, Citation, Complete, FailedTable, Instead, METHODS, Missing, MissingWord, QUESTIONS,
+    Rebuilding, StatsQuestion, Theme,
 };
 use bigbrotr_core::time::Date;
 use bigbrotr_core::unix_ms;
 use bigbrotr_core::url::{RelayUrl, escape};
 use bigbrotr_net::site;
 use bigbrotr_query::ReadError;
-use bigbrotr_query::missing::{self, Part, Reason};
+use bigbrotr_query::missing::{Part, Reason};
 
 use super::address::Address;
-use super::blocks::{Choices, Field, Info, Notice, Source, Title, Tone, failed};
+use super::blocks::{
+    ANSWER, Answer, Choices, Field, Info, Notice, Source, Title, Tone, failed, refused,
+};
 use super::chart::{Chart, Tables};
 use super::fmt::{self, DAY_MS, To};
 use super::go_on::Go;
@@ -172,7 +174,7 @@ struct Question {
     /// The parameters of the question, for the values that no choice has.
     fields: Vec<Field>,
     /// The one large number; none where no period of the request has one.
-    answer: Option<Html>,
+    answer: Option<Answered>,
     /// Then these words are in its place: what there is none of, and why.
     nothing: Option<(String, String)>,
     /// The document has no list, and this word says why.
@@ -184,8 +186,10 @@ struct Question {
     chart: Option<Chart>,
     /// The numbers of small lines, which stand in a table.
     numbers: Vec<Html>,
-    /// The periods that the chart has no room for.
+    /// The periods before the first one of the chart, which have no room.
     earlier: Option<Earlier>,
+    /// That there are none, though the request begins before it.
+    nothing_before: Option<String>,
     /// The page of the periods after those of the chart.
     next: Option<String>,
     /// What ends where that page begins, where it is not the chart.
@@ -200,13 +204,39 @@ struct Question {
     sources: Vec<Source>,
 }
 
+/// The answer of a question, or what stands in its place.
+struct Answered {
+    shown: Html,
+    /// The number in full, for the line that cites it; none where there is no number.
+    in_full: Option<Html>,
+}
+
+impl From<Answer> for Answered {
+    fn from(answer: Answer) -> Answered {
+        Answered {
+            in_full: answer.in_full(),
+            shown: answer.into(),
+        }
+    }
+}
+
+/// Words in the place of a number.
+impl From<Html> for Answered {
+    fn from(shown: Html) -> Answered {
+        Answered {
+            shown,
+            in_full: None,
+        }
+    }
+}
+
 impl Question {
     /// `over_time` as the chart. `counted`: its numbers end there.
     fn draw(&mut self, over_time: OverTime<'_>, counted: &Counted<'_>, next: Option<String>) {
-        let (chart, earlier) = over_time.draw(
+        let (chart, earlier, nothing_before) = over_time.draw(
             counted.last_day(),
             next.is_some(),
-            over_time::csv_of(&self.sources),
+            over_time::json_of(&self.sources),
         );
         self.chart = Some(chart);
         // the document begins later than the request does, and the chart can begin later still
@@ -217,6 +247,7 @@ impl Question {
             }),
             (of_chart, of_page) => of_chart.or(of_page),
         };
+        self.nothing_before = nothing_before.filter(|_| self.earlier.is_none());
         self.next = next;
     }
 }
@@ -333,7 +364,7 @@ async fn answer<Q: Asks>(
             let mut here = None;
             if let Some(word) = question.silent {
                 let of = visit.query().collection().await?;
-                let why = missing::reason(word, Q::PART, &of);
+                let why = base.context.why(word, Q::PART, &of);
                 question
                     .notices
                     .push(state::block(Some(Q::NUMBERS), word, &why));
@@ -357,7 +388,7 @@ async fn answer<Q: Asks>(
                         Some(of) => of,
                         None => visit.query().collection().await?,
                     };
-                    let why = missing::reason(*word, Part::Record, &of);
+                    let why = base.context.why(*word, Part::Record, &of);
                     let words = state::block(None, *word, &why);
                     let lines = [Some(words), more.clone()].into_iter().flatten().collect();
                     block.body = Body::Html(Html::of(&Lines { lines }));
@@ -366,20 +397,21 @@ async fn answer<Q: Asks>(
             }
             let as_of_ms = Some(counted.as_of_ms());
             let base = Page { as_of_ms, ..base };
-            let page = page::<Q>(&visit, base, &own, question, Some(&counted), &[]);
+            let page = page::<Q>(&visit, base, &own, question, Some(&counted), None);
             return Ok(page.into_response());
         }
         Err(ReadError::InvalidFilter { errors }) => {
             // the form keeps what was written, and each link leads out of it
             let fields = asked.question().fields;
             let is_wrong = |name: &str| errors.iter().any(|error| error.field == name);
+            let refused = refused(Q::PATH, &own.address, &errors);
             own.address.0.retain(|(name, _)| !is_wrong(name));
             let right = Q::of(own.clone(), &mut Params::given(own.address.0.clone()));
             let question = Question {
                 fields,
                 ..right.question()
             };
-            let page = page::<Q>(&visit, base, &own, question, None, &errors);
+            let page = page::<Q>(&visit, base, &own, question, None, Some(refused));
             return Ok(super::answer(StatusCode::BAD_REQUEST, page));
         }
         Err(ref e @ (ReadError::NoRelay { .. } | ReadError::RelayWaits { .. })) => {
@@ -402,7 +434,7 @@ async fn answer<Q: Asks>(
                 notices: vec![notice.into()],
                 ..asked.question()
             };
-            let page = page::<Q>(&visit, base, &own, question, None, &[]);
+            let page = page::<Q>(&visit, base, &own, question, None, None);
             return Ok(super::answer(StatusCode::NOT_FOUND, page));
         }
         Err(ReadError::NoStatistics(first)) => not_yet(Some(Q::NUMBERS), &first),
@@ -412,7 +444,7 @@ async fn answer<Q: Asks>(
         notices: vec![notice],
         ..asked.question()
     };
-    Ok(page::<Q>(&visit, base, &own, question, None, &[]).into_response())
+    Ok(page::<Q>(&visit, base, &own, question, None, None).into_response())
 }
 
 /// One thing under the other.
@@ -473,6 +505,8 @@ struct QuestionPage<'a> {
     what: &'static str,
     /// What it has no room for, and the page that shows it.
     earlier: Option<(Earlier, String)>,
+    /// Where its numbers begin, when the request begins before them.
+    nothing_before: Option<String>,
     next: Option<String>,
     under: Vec<Html>,
     /// The blocks under the chart: those over the whole width, and those beside the pages to go on to.
@@ -480,15 +514,15 @@ struct QuestionPage<'a> {
     parts: Vec<Shown>,
 }
 
-/// The page of a question. `counted`: none while there is no number of it at all; `errors`: the values of the request that
-/// cannot be read.
+/// The page of a question. `counted`: none while there is no number of it at all; `refused`: the values of the request that
+/// cannot be read (`blocks::refused`).
 fn page<Q: Asks>(
     visit: &Visit,
     base: Page,
     own: &Own,
     question: Question,
     counted: Option<&Counted<'_>>,
-    errors: &[ProblemField],
+    refused: Option<Html>,
 ) -> Html {
     let Words {
         asks,
@@ -529,8 +563,12 @@ fn page<Q: Asks>(
         // the insert day holds the periods of a request with no start too
         let with = [("as_of", &*cut.as_of)];
         let is_kept = asked_at.is_some() || question.fields.iter().any(|f| f.name == "as_of");
+        // the number that the page opens with, where another document than that of the chart has it
+        let mut of_answer = question.sources.iter().filter(|source| source.of == ANSWER);
+        let of_answer = of_answer.find_map(|source| source.cite.clone());
         cited = Some(Cited {
-            line: counted.citation.cite.clone(),
+            answer: question.answer.as_ref().and_then(|of| of.in_full.clone()),
+            line: of_answer.unwrap_or(counted.citation.cite.clone()),
             link: is_kept.then(|| own.to(&["tables"], &with)),
             recipe: match of.map(doc::Question::instead) {
                 Some(Instead::Recipe(n)) if !is_kept => Some(Html::of(&Recipe {
@@ -547,9 +585,8 @@ fn page<Q: Asks>(
         how.push(Html::of(&Method { href: of.methods() }));
     }
     notices.extend(question.notices);
-    if !errors.is_empty() {
-        notices.push(wrong(errors));
-    }
+    let is_refused = refused.is_some();
+    notices.extend(refused);
     let own_numbers = question.chart.iter().map(|chart| chart.numbers.clone());
     let mut numbers: Vec<Html> = own_numbers.chain(question.numbers).collect();
     let (mut wide, mut parts) = (Vec::new(), Vec::new());
@@ -569,22 +606,27 @@ fn page<Q: Asks>(
             body,
         });
     }
+    // no line stands twice, and a long filter stands in one alone
+    let is_long = over_time::is_long(&own.address);
+    let is_other = |cite: &String| !is_long && cited.as_ref().is_none_or(|of| of.line != *cite);
+    let sources = question.sources.into_iter().map(|source| Source {
+        cite: source.cite.filter(is_other),
+        ..source
+    });
+    let sources = sources.collect();
     let page = Page {
         title: asks.to_owned(),
         place: Some(Place::Statistics),
         numbers,
         method: how,
         // the last part of the line is the command that repeats it, and a long one stands there alone
-        cli: cited
-            .as_ref()
-            .and_then(Cited::command)
-            .filter(|_| !over_time::is_long(&own.address)),
+        cli: cited.as_ref().and_then(Cited::command).filter(|_| !is_long),
         cited,
         share: Some(Share {
             path: Q::PATH.to_owned(),
             description: meaning.to_owned(),
         }),
-        sources: question.sources,
+        sources,
         ..base.going_on(&Q::GO_ON)
     };
     let groups = &question.choices.groups;
@@ -592,6 +634,13 @@ fn page<Q: Asks>(
         .iter()
         .all(|(_, values)| values.iter().any(|choice| choice.is_here));
     let is_field = |name: &str| question.fields.iter().any(|field| field.name == name);
+    let earlier = question.earlier.map(|earlier| {
+        let href = earlier.to(own);
+        (earlier, href)
+    });
+    // a later page of a document begins inside of the request
+    let is_first = !own.address.has("cursor");
+    let nothing_before = question.nothing_before.filter(|_| is_first);
     Html::of(&QuestionPage {
         index: context.to(INDEX, ""),
         theme,
@@ -611,7 +660,7 @@ fn page<Q: Asks>(
         }
         .into(),
         notices,
-        answer: question.answer.unwrap_or_default(),
+        answer: question.answer.map(|of| of.shown).unwrap_or_default(),
         path: Q::PATH,
         others: {
             let own = own.address.0.iter();
@@ -619,16 +668,14 @@ fn page<Q: Asks>(
                 .collect()
         },
         fields: question.fields.iter().map(Html::of).collect(),
-        is_open: !is_chosen || asked_at.is_some() || !errors.is_empty(),
+        is_open: !is_chosen || asked_at.is_some() || is_refused,
         choices: question.choices.into(),
         what: question
             .what
             .unwrap_or(question.chart.as_ref().map_or("table", |_| "chart")),
         chart: question.chart.map(|chart| chart.figure).unwrap_or_default(),
-        earlier: question.earlier.map(|earlier| {
-            let href = earlier.to(own);
-            (earlier, href)
-        }),
+        earlier,
+        nothing_before,
         next: question.next,
         under: question.under,
         wide,
@@ -665,21 +712,6 @@ fn words(theme: Theme) -> (&'static str, &'static str) {
 /// `8 December 2026`, from `2026-12-08`.
 pub(in crate::web) fn said(day: &str) -> String {
     Date::parse_day(day).map_or_else(|| day.to_owned(), |day| fmt::day_said(day.days()))
-}
-
-/// A sentence for each value that the request has wrong.
-fn wrong(errors: &[ProblemField]) -> Html {
-    let line = |error: &ProblemField| match error.field.as_str() {
-        "" => fmt::visible(&error.reason),
-        field => format!("{}: {}", fmt::visible(field), fmt::visible(&error.reason)),
-    };
-    Notice {
-        tone: Tone::Error,
-        lead: "The question has a value that cannot be read".to_owned(),
-        lines: errors.iter().map(|e| Html::text(&line(e))).collect(),
-        ..Notice::default()
-    }
-    .into()
 }
 
 /// What a table of the answer does not have yet: it is built again, or its last run failed, or nobody can say that now.

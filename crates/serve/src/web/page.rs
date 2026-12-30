@@ -4,7 +4,7 @@ use askama::Template;
 use bigbrotr_core::doc::METHODS;
 
 use super::assets;
-use super::blocks::Source;
+use super::blocks::{Source, command_of};
 use super::chart::Tables;
 use super::fmt;
 use super::go_on::Next;
@@ -189,7 +189,9 @@ pub struct Page {
 /// How to cite the numbers of a statistics page and how to keep them (docs/spec/web.md#stats-page).
 #[derive(Clone, Debug)]
 pub struct Cited {
-    /// The field `cite` of the document, unchanged.
+    /// The number that the page opens with, in full and with its words.
+    pub answer: Option<Html>,
+    /// The field `cite` of the document that has it, unchanged.
     pub line: String,
     /// The address that gives the same numbers later too; `None` for a table that keeps only its last state.
     pub link: Option<String>,
@@ -206,8 +208,7 @@ impl Cited {
 
     /// The command that gives the numbers again: the last part of the line.
     pub(super) fn command(&self) -> Option<String> {
-        let (_, command) = self.line.rsplit_once(" · ")?;
-        Some(command.to_owned())
+        command_of(&self.line).map(str::to_owned)
     }
 }
 

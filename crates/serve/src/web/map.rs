@@ -9,7 +9,7 @@ use bigbrotr_core::doc::{
     CensusFact, CollectionRole, CollectionScope, MissingWord, Network, RelayCensus, RelayCensusDoc,
     RelayCount, RelayCountsDoc, RelayScope, RelaysBy, ScopeCounts,
 };
-use bigbrotr_query::missing::{self, Part, Reason};
+use bigbrotr_query::missing::{Part, Reason};
 use bigbrotr_query::stats::{self, RelayCensusAsk};
 use bigbrotr_query::{ReadError, RelayFilter};
 
@@ -20,7 +20,7 @@ use super::chart::{
 };
 use super::country;
 use super::fmt;
-use super::head::{Share, Visit};
+use super::head::{Context, Share, Visit};
 use super::home::all;
 use super::html::Html;
 use super::page::{Page, Place};
@@ -82,7 +82,11 @@ pub(super) async fn map(
         runs: here.roles.contains(&CollectionRole::Census),
         has_geo: app.installation.about.geo,
     };
-    let per_day = PerDay::new(&here, stats::relay_census(q, &ask, all(), budget).await);
+    let per_day = PerDay::new(
+        visit.context(),
+        &here,
+        stats::relay_census(q, &ask, all(), budget).await,
+    );
     let base = visit.at(Place::Map);
     let page = MapPage::new(
         base,
@@ -112,14 +116,18 @@ struct PerDay {
 }
 
 impl PerDay {
-    fn new(here: &CollectionScope, read: Result<RelayCensusDoc, ReadError>) -> PerDay {
+    fn new(
+        context: &Context,
+        here: &CollectionScope,
+        read: Result<RelayCensusDoc, ReadError>,
+    ) -> PerDay {
         let (word, why) = match read {
             Ok(RelayCensusDoc {
                 items: Some(items), ..
             }) if !items.is_empty() => return PerDay::of(&items),
             Ok(doc) => {
                 let word = state::word("items", &doc.missing).unwrap_or(MissingWord::NotYet);
-                (word, missing::reason(word, Part::Census, here))
+                (word, context.why(word, Part::Census, here))
             }
             Err(ReadError::NoStatistics(first)) => {
                 let (text, fix) = (first.when(), None);
@@ -368,10 +376,10 @@ fn answer(
         ),
     };
     let answer = Answer {
-        value: fmt::number(value),
+        value: fmt::number(value).into(),
         words: Html::text(&words),
-        change: None,
         also: beside,
+        ..Answer::default()
     };
     answer.into()
 }
@@ -418,7 +426,7 @@ fn ranked(countries: &[&RelayCount], scope: &str) -> Chart {
     let ranking = Ranking {
         things: "Country",
         unit: "Relays",
-        whole: Whole::Parts(rows.iter().map(|row| row.value).sum()),
+        whole: Whole::Parts(["country", "countries"]),
         rows: COUNTRIES,
         compared: Compared::Nothing,
     };
@@ -499,10 +507,10 @@ mod tests {
         items.extend(more.map(|code| (Some(code), 20, 11, 0)));
         items.push((None, 33, 30, 0));
         let text = text(Ok(&counts("country", &items)), true);
-        // 402 + 291 + 10 × 20 = 893, and the last two of them are the others
+        // 402 + 291 + 10 × 20 = 893, and the last two of them share one row
         for words in [
             "1 United States (US) 402 45.0 % 2 Germany (DE) 291 32.6 %",
-            "10 Switzerland (CH) 20 2.2 % others 40 4.5 %",
+            "10 Switzerland (CH) 20 2.2 % 2 more countries 40 4.5 %",
             "United States (US) 402 340",
             "Austria (AT) 20 11",
             "33 relays have no place",

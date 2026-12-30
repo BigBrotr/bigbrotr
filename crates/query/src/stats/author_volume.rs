@@ -91,7 +91,7 @@ pub async fn author_volume(
             ("family", !groups.families.is_empty()),
         ];
         if let Some((field, _)) = some.iter().find(|(_, some)| *some && groups.by != By::Kind) {
-            let reason = "needs by=kind: the authors of a set of kinds are not counted together";
+            let reason = "it needs by=kind: the authors of a set of kinds are not counted together";
             return Err(bad(field, reason));
         }
         if ask.sort == Sort::Events {

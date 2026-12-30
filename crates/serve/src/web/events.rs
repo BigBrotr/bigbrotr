@@ -17,13 +17,13 @@ use bigbrotr_core::time::{created, created_day};
 use bigbrotr_core::url::escape;
 use bigbrotr_core::{EventId, Kind, shell_word};
 use bigbrotr_query::filter::DEFAULT_LIMIT;
-use bigbrotr_query::missing::{self, Part};
+use bigbrotr_query::missing::Part;
 use bigbrotr_query::resolve::is_secret;
 use bigbrotr_query::search::SearchNow;
 use bigbrotr_query::{Budget, EventSort, Filter, Newest, NoSearch, Query, ReadError, Wait};
 
 use super::address::Address;
-use super::blocks::{Add, Field, Notice, Source, Title, Tone};
+use super::blocks::{Add, Field, Notice, Source, Title, Tone, without};
 use super::event::{cut, level};
 use super::fmt::{self, To, Whole};
 use super::head::{Context, Share, Visit};
@@ -248,7 +248,9 @@ pub(super) async fn events(
         total,
         behind,
         later,
-        uncollected: here.as_ref().and_then(uncollected),
+        uncollected: here
+            .as_ref()
+            .and_then(|here| uncollected(visit.context(), here)),
     };
     let page = EventsPage::new(visit.at(Place::Events), &asked, form, &list);
     Ok(Html::of(&page).into_response())
@@ -766,10 +768,10 @@ struct Shown<'a> {
 }
 
 /// In an installation that reads no relay, no event comes: an empty list is not the absence of one.
-fn uncollected(here: &CollectionScope) -> Option<Html> {
+fn uncollected(context: &Context, here: &CollectionScope) -> Option<Html> {
     let word = MissingWord::NotCollected;
     let collects = here.roles.contains(&CollectionRole::Collect);
-    let why = missing::reason(word, Part::Record, here);
+    let why = context.why(word, Part::Record, here);
     (!collects).then(|| state::block(Some("Events"), word, &why))
 }
 
@@ -1140,7 +1142,10 @@ fn wrong(base: Page, address: &Address, errors: &[ProblemField]) -> Html {
     let notice = Notice {
         tone: Tone::Error,
         lead: "This filter cannot be read".to_owned(),
-        lines: errors.iter().map(|e| sentence(address, e)).collect(),
+        lines: {
+            let lines = errors.iter().map(|e| sentence(address, e));
+            lines.chain(without(PATH, address, errors)).collect()
+        },
         ..Notice::default()
     };
     Html::of(&Refused {
@@ -1197,12 +1202,13 @@ fn sentence(address: &Address, error: &ProblemField) -> Html {
         let value = at.parse().ok().and_then(|at: usize| values.get(at));
         Some((value.copied(), format!("is not {what}")))
     };
-    let (value, reason) = of_shown.or_else(of_place).unwrap_or_else(|| {
-        let of_value = error.reason.starts_with("not ");
-        let verb = if of_value { "is " } else { "" };
-        let value = values.first().copied().filter(|_| of_value);
-        (value, format!("{verb}{}", error.reason))
-    });
+    let of_field = || match error.reason.strip_prefix("it ") {
+        Some(rest) if rest.starts_with("is not ") && !values.is_empty() => {
+            (Some(values[0]), rest.to_owned())
+        }
+        _ => (None, error.reason.clone()),
+    };
+    let (value, reason) = of_shown.or_else(of_place).unwrap_or_else(of_field);
     let unknown = !field.is_empty() && !is_field(field);
     Html::of(&Sentence {
         href: is_there.then(|| format!("#f-{}", escape(field))),
@@ -1295,7 +1301,10 @@ fn refused(
         notice: notice.into(),
         status: doc.status,
         kind: doc.kind.rsplit('#').next().unwrap_or_default().to_owned(),
-        estimate: doc.estimate.map(|e| (thousands(e.rows), e.plan)),
+        estimate: doc
+            .estimate
+            .filter(|_| is_ops)
+            .map(|e| (thousands(e.rows), e.plan)),
         has_forms: matches!(e, ReadError::SearchUnavailable(NoSearch::Off)),
     })
 }
@@ -1592,7 +1601,8 @@ mod tests {
     }
 
     // Property (`web::refused_filter_keeps_the_form`): the page of a filter that nobody can read quotes each wrong value
-    // with what it must be, leads to its field, and the field has what the reader wrote. Source of truth:
+    // with what it must be, leads to its field and to the filter without it, and the field has what the reader wrote.
+    // Source of truth:
     // docs/spec/web.md#events, and the limits of docs/spec/api.md#query-core.
     #[test]
     fn a_wrong_value_is_quoted() {
@@ -1654,6 +1664,9 @@ mod tests {
                 assert!(page.contains(&kept), "{query}: {kept}: {page}");
             }
         }
+        let out = "<a href=\"/events?kinds=1\">The same page without <code>since</code></a>.";
+        let both = page("kinds=1&since=soon");
+        assert!(both.contains(out), "{both}");
         let hostile = page("kinds=%22%3E%3Cscript%3E&%3Cb%3E=1");
         assert!(
             !hostile.contains("<script>") && !hostile.contains("<b>="),

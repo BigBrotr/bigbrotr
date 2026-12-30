@@ -4,7 +4,6 @@
 use bigbrotr_core::doc::{
     CollectionScope, MissingWord, NoHolderLeft, NoHolderLeftDoc, NoHolderLeftItem, Period,
 };
-use bigbrotr_core::time::Date;
 use bigbrotr_query::ReadError;
 use bigbrotr_query::stats::{self, NoHolderLeftAsk, insert_day};
 
@@ -17,10 +16,10 @@ use super::over_time::{Earlier, Line, MOST_DAYS, OverTime};
 use super::own::{Own, whole_of};
 use super::periods::{Periods, State, months_failed};
 use super::table::{Cell, Head, Table};
-use super::{Asks, Block, Body, Counted, Question};
+use super::{Answered, Asks, Block, Body, Counted, Question};
 use crate::http::api::stats::range;
 use crate::http::params::Params;
-use crate::web::blocks::{Answer, Choices, Source, failed};
+use crate::web::blocks::{Answer, CHART, Choices, Shown, Source, TABLE, failed};
 use crate::web::chart::Value;
 use crate::web::fmt;
 use crate::web::go_on::Go;
@@ -151,12 +150,13 @@ impl Asks for NoneLeft {
             missing: &doc.missing,
         };
         let span = self.own.span(&doc.range, Period::Month);
-        let why = periods(doc).why_none(&self.own, Some(self.kinds.first()), span);
         let mut question = Question {
             answer: self.answer(read),
-            nothing: Some((
+            nothing: Some(periods(doc).nothing(
                 format!("No holder of a {} is known", self.kinds.things(1)),
-                why,
+                &self.own,
+                Some(self.kinds.first()),
+                span,
             )),
             silent: doc.silent(),
             how: HOW.map(fmt::said).into(),
@@ -216,10 +216,6 @@ fn periods(doc: &NoHolderLeftDoc) -> Periods<'_> {
     }
 }
 
-fn first_day(month: &str) -> Option<i64> {
-    Date::parse_day(&format!("{month}-01")).map(Date::days)
-}
-
 impl NoneLeft {
     /// `last`: a month that the next page has whole.
     fn over_time<'a>(&self, doc: &'a NoHolderLeftDoc, last: Option<&str>) -> OverTime<'a> {
@@ -234,7 +230,7 @@ impl NoneLeft {
                     true => State::Whole.drawn(fmt::float(item.none_left)),
                     false => Value::None(not_audited()),
                 };
-                Some((first_day(&item.month)?, value))
+                Some((fmt::first_of(&item.month)?, value))
             };
             let cells = |item: &NoHolderLeft| {
                 let [events, caused, unknown] =
@@ -244,13 +240,13 @@ impl NoneLeft {
                 } else {
                     not_audited().to_owned()
                 };
-                Some((first_day(&item.month)?, vec![events, caused, unknown]))
+                Some((fmt::first_of(&item.month)?, vec![events, caused, unknown]))
             };
             let items = doc.items.iter().flat_map(|items| items.iter());
             let off = items.filter_map(|item| match item {
                 NoHolderLeftItem::NotRecorded(item) if is_shown(&item.month) => {
                     let word = MissingWord::NotRecorded.label();
-                    Some((first_day(&item.month)?, Value::None(word)))
+                    Some((fmt::first_of(&item.month)?, Value::None(word)))
                 }
                 _ => None,
             });
@@ -261,6 +257,7 @@ impl NoneLeft {
                 kind: Some(kind),
                 values,
                 beside: own().filter_map(cells).collect(),
+                ..Line::default()
             }
         };
         OverTime {
@@ -271,6 +268,7 @@ impl NoneLeft {
             most_days: MOST_DAYS,
             lines: self.kinds.shown().into_iter().map(line).collect(),
             is_one_whole: false,
+            against: None,
             heads: ["events", "cause stated", not_audited()]
                 .map(str::to_owned)
                 .into(),
@@ -278,7 +276,7 @@ impl NoneLeft {
     }
 
     /// The events of the month of the answer that no holder has, and those of which nothing is known.
-    fn answer(&self, read: &Read) -> Option<Html> {
+    fn answer(&self, read: &Read) -> Option<Answered> {
         let (month, kinds) = read.month.as_ref()?;
         let kind = self.kinds.first();
         let is_own = |item: &&NoHolderLeft| item.kind == kind && item.month == *month;
@@ -289,7 +287,7 @@ impl NoneLeft {
         let things = |n| self.kinds.things(n);
         let answer = if is_audited(item) {
             Answer {
-                value: fmt::rounded(item.none_left),
+                value: Shown::Count(item.none_left),
                 words: fmt::said(&format!(
                     "{} of {month} that no audited holder still has",
                     things(item.none_left)
@@ -309,7 +307,7 @@ impl NoneLeft {
             }
         } else {
             Answer {
-                value: state::unknown(not_audited()),
+                value: Shown::Words(state::unknown(not_audited())),
                 words: fmt::said(&format!(
                     "each of the {} {} of {month} had a holder that no audit covered",
                     fmt::count(item.events),
@@ -379,9 +377,9 @@ impl NoneLeft {
     }
 
     fn sources(&self, context: &Context, read: &Read, as_of_ms: i64) -> Vec<Source> {
-        let source = |json: String, sql: Option<String>| Source {
-            sql,
-            ..Source::new(&["bb.no_holder_left"], as_of_ms).of_list(context.json(json))
+        let source = |of, read: Option<&NoHolderLeftDoc>, json: String| {
+            let source = Source::new(&["bb.no_holder_left"], as_of_ms).of_list(context.json(json));
+            source.of_part(of, read.map(|doc| &doc.citation))
         };
         let limit = self.own.limit(all().limit).to_string();
         let kinds = self.kinds.text();
@@ -393,9 +391,13 @@ impl NoneLeft {
             fmt::day(from),
             fmt::day(to)
         );
-        let mut sources = vec![source(document, Some(sql))];
-        if let Some((month, _)) = &read.month {
-            sources.push(source(self.own.of_month(month, &[("kinds", "")]), None));
+        let mut sources = vec![Source {
+            sql: Some(sql),
+            ..source(CHART, Some(&read.months), document)
+        }];
+        if let Some((month, kinds)) = &read.month {
+            let document = self.own.of_month(month, &[("kinds", "")]);
+            sources.push(source(TABLE, kinds.as_ref().ok(), document));
         }
         sources
     }

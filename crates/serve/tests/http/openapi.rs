@@ -223,10 +223,9 @@ async fn parameters_are_the_ones_read() {
             let unknown = errors.iter().any(|error| {
                 let reason = error["reason"].as_str().unwrap();
                 error["field"] == name.as_str()
-                    && (reason.starts_with("not a parameter")
-                        || reason.starts_with("an unknown field")
-                        || reason.starts_with("a field of the body")
-                        || reason.starts_with("a count has no"))
+                    && (reason.starts_with("there is no such")
+                        || reason.starts_with("it is not a parameter")
+                        || reason.starts_with("it is a field of the body"))
             });
             if unknown {
                 refused.insert(name.clone());

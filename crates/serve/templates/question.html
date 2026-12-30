@@ -13,6 +13,9 @@
 {%- if let Some((earlier, href)) = earlier %}
 <p class="more">The {{ what }} goes back {{ earlier.most }} at most. <a href="{{ href }}">Earlier ones{% if let Some(first) = earlier.first %}, from {{ first }} on{% endif %}</a></p>
 {%- endif %}
+{%- if let Some(words) = nothing_before %}
+<p class="denom">{{ words }}</p>
+{%- endif %}
 {#- the way to the rest stands after what it goes on from: the chart here, a list at the end of its block -#}
 {%- let is_of_chart = what == "chart" || wide.is_empty() %}
 {%- if let Some(next) = next && is_of_chart %}

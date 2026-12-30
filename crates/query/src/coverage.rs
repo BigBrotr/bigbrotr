@@ -103,7 +103,7 @@ impl CoverageFilter {
         if let (Some(since), Some(until)) = (self.since, self.until)
             && since > until
         {
-            refuse("since", "after until");
+            refuse("since", "it is after until");
         }
         if errors.is_empty() {
             Ok(())

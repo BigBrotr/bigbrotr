@@ -170,7 +170,7 @@ async fn the_amounts_are_claims_of_the_document() {
     assert!(
         wrong
             .text()
-            .contains("The question has a value that cannot be read")
+            .contains("The address has a value that cannot be read")
     );
 }
 

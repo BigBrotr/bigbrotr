@@ -156,17 +156,23 @@ fn every_field_named() {
     for (body, named) in [
         (
             r#"{"kinds":[1],"kinds":[2]}"#,
-            vec![("kinds", "given twice")],
+            vec![("kinds", "it is given twice")],
         ),
         (r#"{"limit":501,"limit":3}"#, vec![("limit", limit)]),
-        (r#"{"limit":3,"limit":501}"#, vec![("limit", "given twice")]),
+        (
+            r#"{"limit":3,"limit":501}"#,
+            vec![("limit", "it is given twice")],
+        ),
         (
             r#"{"limit":501,"limit":502,"limit":3}"#,
             vec![("limit", limit)],
         ),
         (
             r#"{"limit":3,"since":1,"limit":3,"limit":501,"since":-1}"#,
-            vec![("limit", "given twice"), ("since", "given twice")],
+            vec![
+                ("limit", "it is given twice"),
+                ("since", "it is given twice"),
+            ],
         ),
         (r#"{"tags":1,"tags":2}"#, vec![("tags", &unknown("tags"))]),
     ] {

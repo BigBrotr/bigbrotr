@@ -161,9 +161,10 @@ async fn clickhouse_down() {
         let rows = numbers(id);
         assert!(rows[k].contains(words), "{id}, {k}: {rows:?}");
     };
-    assert_eq!(numbers("nums-events").len(), events.len() - 1);
+    // the hours after the first one have one reason, so one row
+    assert_eq!(numbers("nums-events").len(), 2);
     has("nums-events", 0, "5,300");
-    has("nums-events", 2, "not recorded");
+    has("nums-events", 1, "not recorded");
     has("nums-delay", 0, "1.24");
     has("nums-delay", 1, "no live event");
     has("nums-free", 0, "903.4");

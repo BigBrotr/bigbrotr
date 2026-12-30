@@ -3,6 +3,7 @@
 
 use bigbrotr_core::doc::{AnswerRange, Compare, Period};
 use bigbrotr_core::time::Date;
+use bigbrotr_core::url::RelayUrl;
 use bigbrotr_query::ReadError;
 use bigbrotr_query::stats::{Paging, Range, Since, When};
 
@@ -18,6 +19,15 @@ use crate::web::home::{last_month, month_before};
 const TIMES: [&str; 4] = ["since", "until", "month", "cursor"];
 /// The start of a request for every period.
 const EVERY: &str = "all";
+
+/// The condition of a statement on the one relay that the reader asked for, where he did: by its name in the rows
+/// `found`, because he can give another of its addresses.
+pub(super) fn relay_is(asked: Option<&RelayUrl>, found: Option<&str>) -> Option<String> {
+    let name = found
+        .or(asked.map(RelayUrl::as_str))
+        .filter(|_| asked.is_some())?;
+    Some(format!("relay = {}", fmt::sql_text(name)))
+}
 
 #[derive(Clone)]
 pub(in crate::web) struct Own {
