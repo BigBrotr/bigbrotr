@@ -82,8 +82,9 @@ fn signed(change: &Value) -> String {
 
 // Property (`web::kinds_table`): each row is an item of the document of the month, in its order, the most events first,
 // with the name, the NIP, the family and the level of the registry and the keys of the document of the keys; a kind that
-// the keys leave out says so and has no 0; a family keeps the rows of its kinds; and the small lines have the months of
-// their document. Source of truth: the documents over the same socket.
+// the keys leave out says so and has no 0; a family keeps the rows of its kinds; the small lines have the months of their
+// document; and the words that every row has stand once above the table. Source of truth: the documents over the same
+// socket, and docs/spec/web.md#said-once.
 #[tokio::test]
 async fn kinds_table() {
     let db = a_year().await;
@@ -100,7 +101,7 @@ async fn kinds_table() {
             .iter()
             .map(|item| item["events"].as_u64().unwrap());
         assert!(most.is_sorted_by(|a, b| a >= b), "{doc}");
-        let wanted: Vec<Vec<String>> = items(&doc)
+        let mut wanted: Vec<Vec<String>> = items(&doc)
             .iter()
             .map(|item| {
                 let kind = &item["kind"];
@@ -135,6 +136,15 @@ async fn kinds_table() {
             .into_iter()
             .map(|row| row[..7].to_vec())
             .collect();
+        let list = words(within(&page, "list"));
+        let others = "read from other relays";
+        let said = wanted.iter().filter(|row| !row[5].is_empty());
+        let is_once = said.clone().count() > 1 && said.clone().all(|row| row[5] == others);
+        for row in wanted.iter_mut().filter(|row| is_once && row[5] == others) {
+            row[5] = "\u{2013}".to_owned();
+        }
+        let once = format!("On the month before: {others}");
+        assert_eq!(list.contains(&once), is_once, "{target}: {list}");
         assert_eq!(shown, wanted, "{target}");
         // the numbers of the small lines: a column for each row, and the month of the rows is the last one
         let months = rows(&page, "nums-months");

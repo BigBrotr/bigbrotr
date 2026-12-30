@@ -358,7 +358,7 @@ fn shown(
                 page.page.as_of_ms = Some(now_ms);
                 page.page.sources = vec![Source::new(&["bb.event"], now_ms)];
             }
-            page.table = so_far.map(Html::from);
+            page.table = so_far.map(|table| table.list());
             return Html::of(&page);
         }
     };
@@ -407,7 +407,7 @@ fn shown(
         }
         let lines = lines(&read, of, &periods);
         page.page.numbers.push(lines.numbers.clone());
-        page.table = Some(table(own, &read, of, &lines).into());
+        page.table = Some(table(own, &read, of, &lines).list());
         page.denominator = Denominator::of(&doc.coverage, &read.month).map(|of| of.line(context));
         let next = doc.page.next.as_deref();
         let first = own.page.after().map(|_| own.to(&["cursor"], &[]));
@@ -521,7 +521,7 @@ fn table(own: &Own, read: &Read, of: &OfKinds, lines: &Sparklines) -> Table<'sta
         Head::Number("Events"),
         Head::Number("On the month before"),
         Head::Number("Keys"),
-        Head::Words("13 months"),
+        Head::Drawing("13 months"),
     ];
     let keys = |kind: u16| match &of.keys {
         Ok(doc) => {

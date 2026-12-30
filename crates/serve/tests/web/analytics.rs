@@ -1038,7 +1038,11 @@ async fn a_relay_with_no_row_says_it_of_itself() {
 
     let told = page(addr, "/stats/deletion-compliance?relay=wss://r4.example").await;
     let last = rows(&told, "months").pop().unwrap();
-    assert_eq!(last[2..5], ["not audited"; 3], "{last:?}");
+    // every month of the relay has the same words, so they stand once above the table (docs/spec/web.md#said-once)
+    assert_eq!(last[2..5], ["\u{2013}"; 3], "{last:?}");
+    let once = "Still served, Still announced, Removed: not audited";
+    let text = words(within(&told, "months"));
+    assert!(text.contains(once), "{text}");
 
     let spread = rows(&page(addr, "/stats/arrival-spread").await, "kinds");
     assert_eq!((spread.len(), &*spread[0][0]), (12, "kind 249"));

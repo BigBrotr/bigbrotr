@@ -29,6 +29,7 @@ mod html;
 mod login;
 mod map;
 mod movement;
+mod once;
 mod page;
 mod person;
 mod question;

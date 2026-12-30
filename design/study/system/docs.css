@@ -200,6 +200,7 @@
 .docs .aidx li a { display: grid; grid-template-columns: 3.4em minmax(0, 1fr); padding: 3px var(--s-2) 3px var(--s-3); border-left: 2px solid transparent; color: var(--ink-2); text-decoration: none; font: 400 var(--text-sm)/var(--lh-sm) var(--font-mono); }
 .docs .aidx li a .m { color: var(--muted); font-size: var(--text-xs); line-height: var(--lh-sm); }
 .docs .aidx li a .p { overflow-wrap: anywhere; }
+.docs .aidx li a > .p:only-child { grid-column: 1 / -1; }   /* a row with no method: the word has the whole line */
 .docs .aidx li a.w { display: block; font-family: var(--font-text); }
 .docs .aidx li a:hover { color: var(--accent); }
 .docs .aidx li a[aria-current] { color: var(--ink); border-left-color: var(--accent); background: var(--accent-soft); }   /* the entry the URL names */
