@@ -135,6 +135,114 @@ async fn a_full_lane_stops_only_its_own_channel() {
     }
 }
 
+// Property: the `neg` sightings of a session whose samples passed go to the writer in parts: while its chain takes nothing
+// at most two parts wait in the queue, whatever number of ids the relay listed, the account of history holds the others,
+// and live goes on. A stop waits for them: each goes out once, then the final row, `ok`. So a kill between two parts leaves
+// the session open, and its row covers nothing. Source of truth: docs/spec/flow.md#hand; the ids that the test lists.
+#[tokio::test]
+async fn a_large_set_goes_in_parts() {
+    const IDS: u64 = 10 * 1_000 + 1;
+    let db = TempDb::new().await;
+    let a = RelayId(1);
+    let (rows, items) = chain::queues(&db.writers().await);
+    let (sinks, inbox) = Inbox::new(16);
+    // With no runner behind its checks the stage gives the samples itself.
+    let (hub, mut toward, _) = Hub::new();
+    let account = Account::default();
+    let hub = hub.with_account(account.clone());
+    let listed: Vec<KnownId> = (0..IDS).map(|n| testkit::known_id(n, 1 + n)).collect();
+    let ids: Vec<EventId> = listed.iter().map(KnownId::id).collect();
+    let admission = Admission {
+        hub: Some(hub.clone()),
+        listed: Arc::new(move |_, _| {
+            let listed = listed.clone();
+            Box::pin(async move { listed })
+        }),
+        ..bare()
+    };
+    let acks_tx = Lanes::each(|_| watch::Sender::new(None));
+    let acks = Lanes::each(|lane| acks_tx.of(lane).subscribe());
+    let (stop, stopping) = oneshot::channel();
+    let stage = tokio::spawn(stage(inbox, rows.clone(), acks, admission, stopping));
+
+    // The session names its ids, passes its samples and ends; the runner gives its final row.
+    let session = SessionId(7);
+    hub.run(session);
+    let history = &sinks.history;
+    history
+        .send(open(7, a, Method::Neg, "{}", 1_000))
+        .await
+        .unwrap();
+    let (list, took) = piece(7, ALL, IDS, &ids);
+    history.send(list).await.unwrap();
+    assert!(took.await.unwrap().taken);
+    let (reply, next) = oneshot::channel();
+    let bodies = Report::Bodies {
+        session,
+        asked: None,
+        compared: false,
+        reply,
+    };
+    history.send(bodies).await.unwrap();
+    assert!(matches!(next.await.unwrap(), Next::Done));
+    let (reply, given) = oneshot::channel();
+    let samples = Report::Samples {
+        session,
+        window: ALL,
+        reply,
+    };
+    history.send(samples).await.unwrap();
+    assert!(!given.await.unwrap().need.is_empty());
+    history
+        .send(Report::SessionEnd(neg_end(7, a, Status::Ok)))
+        .await
+        .unwrap();
+    let Some(Toward::End { end, .. }) = toward.recv().await else {
+        panic!("no end");
+    };
+    hub.end(session);
+    history.send(Report::SessionEnd(end)).await.unwrap();
+
+    // Nothing takes the rows of history. A live report that goes to its chain says that the stage went on.
+    for id in 100..200 {
+        let report = open(id, a, Method::Live, r#"{"limit":0}"#, 1_000);
+        sinks.live.send(report).await.unwrap();
+    }
+    while rows.queued(Lane::Live) < 100 {
+        tokio::task::yield_now().await;
+    }
+    let waits = u64::try_from(rows.queued(Lane::Bulk)).unwrap();
+    assert!((1_000..=2_002).contains(&waits), "{waits}");
+    let held = account.lists(Lists::Neg);
+    assert_eq!(held % (1_000 * memory::ANNOUNCED), 48, "whole parts went");
+    assert!(held >= (IDS - waits) * memory::ANNOUNCED, "{held}");
+
+    let _ = stop.send(());
+    drop(sinks);
+    let mut bulk = items.bulk;
+    let (mut seen, mut last) = (HashSet::new(), None);
+    while let Some(item) = futures_util::StreamExt::next(&mut bulk).await {
+        assert!(rows.queued(Lane::Bulk) <= 2_002);
+        match item {
+            Item::Announced { id, relay, .. } => {
+                assert_eq!((relay, last), (a, None));
+                assert!(seen.insert(id.id()));
+            }
+            Item::Session(row, ..) if row.status != Status::Open => {
+                last = Some((row.id, row.status));
+            }
+            _ => {}
+        }
+        if last.is_some() {
+            break;
+        }
+    }
+    assert_eq!(last, Some((session, Status::Ok)));
+    assert_eq!(seen, ids.into_iter().collect());
+    assert_eq!(account.lists(Lists::Neg), 0);
+    stage.await.unwrap();
+}
+
 // Property: W moves while the channel of live is never empty: it goes by the marks of the stage, each behind the
 // reports sent before it. Race: a sender that always has the next copy ready, as many relays at once have. Source of
 // truth: docs/spec/collect.md#start-stop-crash (W, "the receive time up to which every live row was sent").

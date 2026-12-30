@@ -338,7 +338,7 @@ mod tests {
                     Period::Day
                 },
                 as_of: "2026-12-09",
-                coverage: &[],
+                coverage: None,
                 is_after_end: false,
                 skipped: &[],
                 left_out: &[],

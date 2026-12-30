@@ -21,7 +21,8 @@
 //! answer past its reservation stops, and the session ends `no_credit` (docs/spec/collect.md#scheduler, "Budget"). Such
 //! an end, and a lost socket, covers nothing, but the actor keeps the place that the session had (`Course`): the next one
 //! asks what is left of the open piece, with no `COUNT` and no `NEG-OPEN` for it. The session ends `ok` with the stretch
-//! of the pieces that it finished: the asked window, or the newest part of it once it had the relay for `Limits::visit`.
+//! of the pieces that it finished: the asked window, or the newest part of it once it had the relay for `Limits::visit` or
+//! once collect holds as many of its ids as one session may (`Took::full`).
 
 use std::collections::VecDeque;
 use std::time::Duration;
@@ -322,6 +323,8 @@ pub(super) struct Course {
     checks: Option<Checks>,
     /// The start of the first session that worked on it, once that has ended.
     started_ms: Option<i64>,
+    /// `Took::full` of its last piece.
+    full: bool,
 }
 
 impl Course {
@@ -343,6 +346,7 @@ impl Course {
             remote_ids: 0,
             checks: None,
             started_ms: None,
+            full: false,
         }
     }
 
@@ -680,7 +684,7 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
             }
             let turn = self.ctx.shared.clock.now().saturating_sub(started);
             if c.stretch != before
-                && turn >= self.ctx.shared.limits.visit
+                && (c.full || turn >= self.ctx.shared.limits.visit)
                 && !c.todo.pieces.is_empty()
             {
                 break Ok(());
@@ -955,6 +959,7 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
                 return Err(status);
             }
         };
+        c.full = took.full;
         if !took.taken {
             // A second is not cut: the window goes to pages (docs/spec/collect.md#nip77, "Pieces").
             if p.length() == 1 {

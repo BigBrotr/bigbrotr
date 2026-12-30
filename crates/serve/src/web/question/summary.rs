@@ -12,7 +12,7 @@ use bigbrotr_query::stats::{self, Range, SummaryAsk, insert_day};
 use super::index::{number, with_unit};
 use super::over_time::{Earlier, NEWEST};
 use super::own::Own;
-use super::{Asks, Block, Body, Counted, Question, Words};
+use super::{Asks, Block, Body, Counted, Question, Words, is_low};
 use crate::http::api::stats::range;
 use crate::http::params::{self, Params};
 use crate::web::blocks::{Choices, Source};
@@ -357,7 +357,7 @@ fn value(item: Option<&SummaryItem>) -> Value {
     } else {
         last
     };
-    if item.coverage.as_ref().is_some_and(|of| of.low_coverage) {
+    if is_low(item.coverage.map(|of| of.low_coverage)) {
         Value::Low(last)
     } else {
         Value::Whole(last)
@@ -379,6 +379,6 @@ fn shown(context: &Context, item: &SummaryItem) -> Month {
         first: (item.first != item.last).then(|| of(&item.first)),
         last: of(&item.last),
         href,
-        is_low: item.coverage.as_ref().is_some_and(|of| of.low_coverage),
+        is_low: is_low(item.coverage.map(|of| of.low_coverage)),
     }
 }

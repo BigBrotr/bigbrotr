@@ -12,6 +12,7 @@ use bigbrotr_core::relay_state::Failing;
 
 use super::fmt::{self, To};
 use super::html::Html;
+use super::question;
 use super::state::{self, Lens};
 
 /// What the health word says, for a reader who has not met it.
@@ -146,9 +147,10 @@ pub(super) fn left_out(o: &OpenSuccess) -> Option<String> {
 pub(super) fn no_other(o: &SeenOnNoOther) -> Html {
     let split = no_other_split(o);
     let share = titled(fmt::share(o.share), split);
-    match o.low_coverage {
-        Some(true) => joined(&[share, low_coverage()]),
-        _ => share,
+    if question::is_low(o.low_coverage) {
+        joined(&[share, low_coverage()])
+    } else {
+        share
     }
 }
 

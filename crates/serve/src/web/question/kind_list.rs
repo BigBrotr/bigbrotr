@@ -370,7 +370,7 @@ fn shown(
     let periods = Periods {
         period: Period::Month,
         as_of: &doc.citation.cut.as_of,
-        coverage: &doc.coverage,
+        coverage: Some(&doc.coverage),
         is_after_end: false,
         skipped: &[],
         left_out: &[],
@@ -408,7 +408,9 @@ fn shown(
         let lines = lines(&read, of, &periods);
         page.page.numbers.push(lines.numbers.clone());
         page.table = Some(table(own, &read, of, &lines).into());
-        page.denominator = Denominator::of(&doc.coverage, &read.month).map(|of| of.line(context));
+        let has_number = items(doc).next().is_some();
+        let line = Denominator::of(&doc.coverage, &read.month, has_number);
+        page.denominator = line.map(|line| line.line(context));
         let next = doc.page.next.as_deref();
         let first = own.page.after().map(|_| own.to(&["cursor"], &[]));
         page.pager = (next.is_some() || first.is_some()).then(|| {
@@ -463,7 +465,7 @@ fn lines(read: &Read, of: &OfKinds, periods: &Periods<'_>) -> Sparklines {
         .flat_map(|doc| doc.coverage.iter().cloned())
         .collect();
     let periods = Periods {
-        coverage: &coverage,
+        coverage: Some(&coverage),
         ..*periods
     };
     let mut events: BTreeMap<(u16, i64), Value> = BTreeMap::new();

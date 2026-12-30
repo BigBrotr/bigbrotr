@@ -1071,15 +1071,25 @@ impl<'a> EventPage<'a> {
     }
 }
 
-/// How many of the relays that have a word on it had it, and how long it took to come here.
+/// How many of the relays that have a word on it had it, how many of them still do where some do not, and how long it
+/// took to come here.
 fn answer(presence: &EventPresence, delay: Option<Html>) -> Html {
     let c = &presence.counts;
+    let served = (c.served, ["still serves it", "still serve it"]);
+    let announced = (c.announced, ["still announces it", "still announce it"]);
+    let still = [Some(served), Some(announced).filter(|(n, _)| *n > 0)];
+    let still = still.into_iter().flatten().filter(|_| c.gone > 0);
+    let still = still.map(|(n, [one, many])| {
+        let words = if n == 1 { one } else { many };
+        (fmt::number(n), words.to_owned())
+    });
     let late = delay.map(|delay| (delay, "after its date, first seen live".to_owned()));
     let answer = Answer {
-        value: fmt::number(c.served + c.announced),
+        // one that did not return it when asked again had it too
+        value: fmt::number(c.served + c.announced + c.gone),
         words: Html::text(&format!("of {} had it", fmt::counted(c.relays, "relay"))),
         change: None,
-        also: late.into_iter().collect(),
+        also: still.chain(late).collect(),
     };
     answer.into()
 }
@@ -1110,7 +1120,8 @@ fn method(doc: &EventDoc) -> Vec<Html> {
             has_gone,
             "Not returned when asked again: an audit asked again over the time of the event, and the event was not \
              in the answer. The relay counts as absent from that moment. Whether it serves the event to another \
-             reader is not known, and it can come back.",
+             reader is not known, and it can come back. Had it: the relays that gave or announced it once, with these. \
+             Still: the others of them, which no audit since found without it.",
         ),
         (
             doc.write_relays.is_some(),
@@ -1212,13 +1223,22 @@ fn meter(presence: &EventPresence, reads: bool) -> Html {
 /// The sentence for another site: counts, a kind and dates, no byte of the event.
 fn description(doc: &EventDoc) -> String {
     match with_relays(doc) {
-        Some(p) => format!(
-            "Served by {} and announced by {} of {} at {}.",
-            fmt::count(p.counts.served),
-            fmt::count(p.counts.announced),
-            fmt::counted(p.counts.relays, "relay"),
-            fmt::day_of(p.at_ms)
-        ),
+        Some(p) => {
+            let gone = match p.counts.gone {
+                0 => String::new(),
+                n => format!(
+                    " {} did not return it when asked again.",
+                    fmt::counted(n, "relay")
+                ),
+            };
+            format!(
+                "Served by {} and announced by {} of {} at {}.{gone}",
+                fmt::count(p.counts.served),
+                fmt::count(p.counts.announced),
+                fmt::counted(p.counts.relays, "relay"),
+                fmt::day_of(p.at_ms)
+            )
+        }
         None => format!(
             "An event of kind {}, stored on {}. Which relays had it was not {}.",
             doc.event.kind,

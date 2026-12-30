@@ -5,7 +5,7 @@ use bigbrotr_core::doc::{LEFT_OUT, MissingWord, MonthCoverage, Period};
 use bigbrotr_core::time::Date;
 
 use super::own::{Own, month_of};
-use crate::web::chart::Value;
+use crate::web::chart::{PartOf, Value};
 use crate::web::fmt;
 use crate::web::home::{last_month, month_said};
 
@@ -13,19 +13,27 @@ use crate::web::home::{last_month, month_said};
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum State {
     Whole,
-    /// Few of the relays gave it.
+    /// Few of the relays gave it, or history asked none of them for it.
     Low,
     /// It has not ended.
-    Running,
+    Running {
+        /// So far few of the relays gave it.
+        is_low: bool,
+    },
 }
 
 impl State {
+    pub(super) fn is_running(self) -> bool {
+        matches!(self, State::Running { .. })
+    }
+
     /// After the name of the period.
     pub(super) fn words(self) -> &'static str {
         match self {
             State::Whole => "",
             State::Low => " (low coverage)",
-            State::Running => " so far",
+            State::Running { is_low: false } => " so far",
+            State::Running { is_low: true } => " so far (low coverage)",
         }
     }
 
@@ -33,7 +41,10 @@ impl State {
         match self {
             State::Whole => Value::Whole(value),
             State::Low => Value::Low(value),
-            State::Running => Value::so_far(value),
+            State::Running { is_low: false } => Value::so_far(value),
+            State::Running { is_low: true } => {
+                Value::Part(value, PartOf::Running("so far, low coverage".to_owned()))
+            }
         }
     }
 }
@@ -67,8 +78,8 @@ pub(super) struct Periods<'a> {
     pub period: Period,
     /// The last insert day of the numbers, `2026-12-09`.
     pub as_of: &'a str,
-    /// The coverage of the months; none in a document that has another one.
-    pub coverage: &'a [MonthCoverage],
+    /// The coverage of the months; `None` in a document that has another one, or none.
+    pub coverage: Option<&'a [MonthCoverage]>,
     /// The table has a month after its end alone.
     pub is_after_end: bool,
     pub skipped: &'a [u16],
@@ -96,7 +107,7 @@ impl Periods<'_> {
 
     pub(super) fn state(&self, start: &str, is_low: bool) -> State {
         match (self.is_closed(start), is_low) {
-            (false, _) => State::Running,
+            (false, is_low) => State::Running { is_low },
             (true, true) => State::Low,
             (true, false) => State::Whole,
         }
@@ -104,8 +115,9 @@ impl Periods<'_> {
 
     /// The state of the period of `start` by the coverage of its month.
     pub(super) fn state_of(&self, start: &str) -> State {
-        let of = coverage_of(self.coverage, start);
-        self.state(start, of.is_some_and(|of| of.low_coverage))
+        let of_month = |of| coverage_of(of, start).map(|of| of.low_coverage);
+        let is_low = self.coverage.is_some_and(|of| is_low(of_month(of)));
+        self.state(start, is_low)
     }
 
     /// The state of `month`, whatever the periods of the chart are.
@@ -183,7 +195,13 @@ impl Periods<'_> {
     }
 }
 
-/// How the month of `start` was read; `None`: not known.
+/// Whether a number is of few relays, by the `low_coverage` of its month in a document that says one of its months. No
+/// month is whole because it is missing there: history asked no relay for it, and its number is of what came by the way.
+pub(in crate::web) fn is_low(low_coverage: Option<bool>) -> bool {
+    low_coverage.unwrap_or(true)
+}
+
+/// How the month of `start` was read; `None`: history did not ask for it.
 pub(super) fn coverage_of<'a>(
     coverage: &'a [MonthCoverage],
     start: &str,
@@ -204,7 +222,7 @@ mod tests {
         let of = |as_of, is_after_end| Periods {
             period: Period::Month,
             as_of,
-            coverage: &[],
+            coverage: None,
             is_after_end,
             skipped: &[],
             left_out: &[],
