@@ -520,10 +520,11 @@ impl Pairs {
         }
         let of = doc.groups.months.first()?;
         let params = &doc.groups;
+        // a relay has the address that it is counted by
+        let first = items(doc).first();
         let relay = self.ask.relay.as_ref();
-        let is_of = |group: &&Vec<String>| {
-            relay.is_none_or(|url| group.iter().any(|of| of == url.as_str()))
-        };
+        let relay = relay.map(|url| first.map_or(url.as_str(), |pair| &pair.relay_a));
+        let is_of = |group: &&Vec<String>| relay.is_none_or(|url| group.iter().any(|of| of == url));
         let joined: Vec<&Vec<String>> = of.joined.iter().filter(is_of).collect();
         let (head, none) = match relay {
             None => (
