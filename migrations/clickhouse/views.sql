@@ -1,12 +1,13 @@
 -- All of ClickHouse that keeps no row (docs/spec/data.md#views-file): the dictionary of the relay map, the SQL users with
 -- their grants and row policies, the limits of the readers, the workloads, and the views. migrate runs this file whole,
 -- after the tables, on an installation that has it with other statements, so a change here keeps every row. What an earlier
--- content of this file made and this one does not name goes away then: the views, and the rights of the users.
+-- content of this file made and this one does not name goes away then: the views, the row policies, and the rights of the
+-- users.
 -- migrate puts the name of its database in place of every bigbrotr. of a statement, so the source query of the dictionary
 -- reads the table of its own database. The views go to bb, which in a test database D is D itself with the prefix bb_
 -- (D.bb_event), so that the drop of D removes them and their grants.
--- {password:String} is the password of the engine URL; the user step of migrate then sets the one of each secret
--- file ch_<user>. {reads_threads:UInt64} is half the cores of the ClickHouse host, {quarter_threads:UInt64} half of
+-- {password:String} is the password of the engine URL, which only a user that is new takes; the user step of migrate then
+-- sets the one of each secret file ch_<user>. {reads_threads:UInt64} is half the cores of the ClickHouse host, {quarter_threads:UInt64} half of
 -- that: migrate writes both into the text, because the engine takes no query parameter in a SETTINGS clause.
 -- Each statement is safe to run again. The users, the settings profiles, the resource and the workloads belong to the
 -- whole server, and every test database runs this file on the shared engines: each of their statements gives its
@@ -224,11 +225,10 @@ ALTER SETTINGS PROFILE bb_reader_modes SETTINGS
     join_overflow_mode = 'throw' CONST,
     transfer_overflow_mode = 'throw' CONST;
 
--- The CREATE names the password only, and leaves a reader that is already there as it is, with any password and any
--- number of them. The first ALTER sets the one password and nothing else, so the profile list is never short while
--- another test reads. The second ALTER is the one statement that sets the profile list, whole.
+-- The CREATE names the password only, and leaves a reader that is already there as it is: no statement of this file sets
+-- the password of a user that is there, so `status` logs in also after a run that stopped half way. The ALTER is the one
+-- statement that sets the profile list, whole.
 CREATE USER IF NOT EXISTS reader IDENTIFIED WITH sha256_password BY {password:String};
-ALTER USER reader IDENTIFIED WITH sha256_password BY {password:String};
 ALTER USER reader SETTINGS PROFILE 'bb_reader', PROFILE 'bb_reader_modes';
 
 -- The raw tables, the views, and the relay map that every view applies (docs/spec/data.md#canonical). Never *.*.

@@ -357,7 +357,8 @@ async fn objects(db: &TempDb) -> (u64, i64, i64) {
 // Property (docs/spec/data.md#earlier-database, "A backup"): `restore` and `backup verify` take a backup only when
 // its schema files are those of this binary. The manifest of a backup holds the fingerprints of both ledgers. A
 // manifest with another fingerprint of the PostgreSQL file, and one with no fingerprint (a build before the key),
-// are refused with exit 2 and a message that names the build of the backup and that no other build can restore it,
+// are refused with exit 2 and a message that names the build of the backup, the way back to it, for no other build can
+// restore it, and the command that makes a backup of this build,
 // before anything is written: the empty pair B has no table in either engine, and the proof on A leaves no scratch
 // schema and no proof row. Hostile: the pieces and the files of the backup are whole, and with its real manifest the
 // same backup restores, so only the fingerprint decides. Source of truth: the ledgers of A, the manifest at the
@@ -404,6 +405,8 @@ async fn backup_of_other_schema_files_is_refused() {
         reason.contains("other schema files")
             && reason.contains(concat!("bigbrotr ", env!("CARGO_PKG_VERSION")))
             && fix.contains("no other build can")
+            && fix.contains("compose.yaml.<version>, then: bigbrotr config env")
+            && fix.contains("bigbrotr backup run")
     };
     for case in ["another fingerprint", "no fingerprint"] {
         let mut m = written.clone();

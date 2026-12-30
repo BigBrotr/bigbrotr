@@ -1,6 +1,7 @@
 //! The file `views.sql`: what keeps no row runs again whole when it changed (docs/spec/data.md#views-file), and a
 //! sentence about a table is no other table (docs/spec/data.md#fingerprint).
 
+use std::path::Path;
 use std::time::Duration;
 
 use bigbrotr_store::coordination::Coordination;
@@ -9,7 +10,7 @@ use bigbrotr_store::migrations::{
     ViewsState, statements,
 };
 use bigbrotr_store::ops::doctor;
-use bigbrotr_store::testkit::{Manual, TempDb};
+use bigbrotr_store::testkit::{Manual, OwnClickHouse, TempDb};
 use bigbrotr_store::{Error, Store};
 
 /// `text` with `from`, which it has once, as `to`.
@@ -106,24 +107,42 @@ async fn record(db: &TempDb) {
 }
 
 // Property: a build with another `views.sql` keeps every row: `migrate` makes its views, takes away the view, the right
-// and the row policies that it does not name, and leaves a view that a person made. A role of either build finds that it
-// waits for `migrate`, never that its record is another one, and the build before goes back the same way. Source of
-// truth: the tables of the system before and after, and what `another` changed.
+// and the row policies that it does not name, and leaves the view and the row policy that a person made, so a user of
+// that person sees no row more. A role of either build finds that it waits for `migrate`, never that its record is
+// another one, and the build before goes back the same way. Source of truth: the tables of the system before and after,
+// what `another` changed, and the rows that the user of the person gets.
 #[tokio::test]
 async fn another_file_keeps_every_row() {
     let db = TempDb::unmigrated().await;
     migrations::migrate(db.store(), Mode::Apply).await.unwrap();
     record(&db).await;
-    ch(&db, "CREATE VIEW mine AS SELECT count() AS n FROM events").await;
+    let guest = db.own("guest");
+    for sql in [
+        "CREATE VIEW mine AS SELECT count() AS n FROM events".to_owned(),
+        format!(
+            "CREATE USER {guest} IDENTIFIED WITH sha256_password BY '{}'",
+            db.clickhouse_password()
+        ),
+        format!("GRANT SELECT ON {}.events TO {guest}", db.name()),
+        format!("CREATE ROW POLICY mine ON events USING kind != 1 TO {guest}"),
+    ] {
+        ch(&db, &sql).await;
+    }
+    let sees = async || -> u64 {
+        let events = db.clickhouse_as(&guest);
+        let events = events.query("SELECT count() FROM events").fetch_one();
+        events.await.unwrap()
+    };
     let (first, held) = (made(&db).await, rows(&db).await);
     assert!(held.contains(&("events".to_owned(), 1)), "{held:?}");
+    assert_eq!(sees().await, 0);
 
     let doc = run(db.store(), &another()).await.unwrap();
     assert!(
         doc.views == ViewsState::Applied && doc.applied.is_empty(),
         "{doc:?}"
     );
-    assert_eq!(rows(&db).await, held);
+    assert_eq!((rows(&db).await, sees().await), (held.clone(), 0));
     let second = made(&db).await;
     let of = |all: &[String], but: &[String]| -> Vec<String> {
         let only = all.iter().filter(|row| !but.contains(row));
@@ -148,17 +167,86 @@ async fn another_file_keeps_every_row() {
     );
     assert_eq!(of(&second, &first), ["of_another_build"]);
     assert!(second.iter().any(|row| row.starts_with("mine ")));
+    assert!(
+        !second
+            .iter()
+            .any(|row| row.starts_with("policy restricted"))
+    );
 
     let waits = migrations::migrate(db.store(), Mode::Check).await.unwrap();
     assert_eq!(waits, [Step::Views]);
     let back = migrations::migrate(db.store(), Mode::Apply).await.unwrap();
     assert_eq!(back, [Step::Views]);
     assert_eq!(made(&db).await, first);
-    assert_eq!(rows(&db).await, held);
+    assert_eq!((rows(&db).await, sees().await), (held, 0));
     assert_eq!(
         migrations::migrate(db.store(), Mode::Apply).await.unwrap(),
         []
     );
+}
+
+// Property: a run ends the wait also when the clock of the host was ahead at the run before and is right now. Source of
+// truth: the row of a day later, written here.
+#[tokio::test]
+async fn a_clock_set_back_ends_the_wait() {
+    let db = TempDb::unmigrated().await;
+    migrations::migrate(db.store(), Mode::Apply).await.unwrap();
+    let ahead = "INSERT INTO schema_views SELECT now64(6) + INTERVAL 1 DAY, 'of another build', []";
+    ch(&db, ahead).await;
+    let done = migrations::migrate(db.store(), Mode::Apply).await.unwrap();
+    assert_eq!(done, [Step::Views]);
+    let waits = migrations::migrate(db.store(), Mode::Check).await.unwrap();
+    assert_eq!(waits, []);
+}
+
+// Property: the first run takes the rights that it does not name too: on an installation of a build with no ledger of the
+// views, and on a new database whose first run stopped; there also the view. Source of truth: what `more` adds.
+#[tokio::test]
+async fn a_first_run_takes_what_was_there() {
+    let more = format!(
+        "{VIEWS}CREATE OR REPLACE VIEW of_another_build AS SELECT 7 AS n;\n\
+         GRANT SELECT ON bigbrotr.schema_migrations TO reader_public;\n"
+    );
+    let left = async |db: &TempDb| {
+        let of_more = |row: &String| {
+            row.starts_with("of_another_build ") || row.contains(" SELECT schema_migrations ")
+        };
+        made(db).await.into_iter().filter(of_more).count()
+    };
+    let db = TempDb::unmigrated().await;
+    run(db.store(), &more).await.unwrap();
+    assert_eq!(left(&db).await, 2);
+    ch(&db, "DROP TABLE schema_views SYNC").await;
+    migrations::migrate(db.store(), Mode::Apply).await.unwrap();
+    assert_eq!(left(&db).await, 1, "the view is in no row");
+
+    let db = TempDb::unmigrated().await;
+    let stops = format!("{more}SELECT throwIf(1)");
+    run(db.store(), &stops).await.unwrap_err();
+    assert_eq!(left(&db).await, 2);
+    migrations::migrate(db.store(), Mode::Apply).await.unwrap();
+    assert_eq!(left(&db).await, 0);
+}
+
+// Property: a stop behind the last statement leaves `reader` the password that the user step gave it, so `status`, which
+// logs in with it, says `bigbrotr migrate`. A server of the test's own: the users belong to the server. Source of truth:
+// the password set here.
+#[tokio::test]
+async fn a_stop_leaves_the_password_of_reader() {
+    let own = OwnClickHouse::start(Path::new(env!("CARGO_TARGET_TMPDIR")));
+    let db = TempDb::on_clickhouse(&own.url()).await;
+    let set = "ALTER USER reader IDENTIFIED WITH sha256_password BY 'secret'";
+    ch(&db, set).await;
+    let stops = format!("{VIEWS}SELECT throwIf(1)");
+    run(db.store(), &stops).await.unwrap_err();
+    let url = format!(
+        "http://reader:secret@{}/{}",
+        db.clickhouse_addr(),
+        db.name()
+    );
+    let c = Coordination::connect(&db.postgres_url()).await.unwrap();
+    let why = migrations::refused(&c, Some(&url)).await.unwrap();
+    assert_eq!(why.problem().fix, ["bigbrotr migrate"], "{why}");
 }
 
 // Property: a run that stops in the middle, after it took the rights, leaves an installation that says what to do:
