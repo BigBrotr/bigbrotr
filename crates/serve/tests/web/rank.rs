@@ -406,7 +406,7 @@ async fn a_run_that_failed_is_said() {
         assert!(text.contains(part), "{part}: {text}");
     }
     assert!(
-        !text.contains("changing") && rows(&none, "main").is_empty(),
+        !text.contains("still changed") && rows(&none, "main").is_empty(),
         "{text}"
     );
     let row = in_the_catalogue(addr).await;
