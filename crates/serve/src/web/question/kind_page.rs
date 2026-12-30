@@ -389,7 +389,6 @@ fn shown(
             ..Line::default()
         }],
         is_one_whole: false,
-        is_compared: false,
         heads: Vec::new(),
     };
     let values = doc.items.iter().flatten();

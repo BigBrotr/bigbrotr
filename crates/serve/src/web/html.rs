@@ -50,8 +50,7 @@ impl fmt::Display for Html {
 
 impl HtmlSafe for Html {}
 
-/// What a person reads of `markup`: its text, with no tag. For a test of a sentence that has links in it.
-#[cfg(test)]
+/// What a person reads of `markup`: its text, with no tag.
 pub(super) fn read(markup: &str) -> String {
     let parts = markup.split('<');
     parts

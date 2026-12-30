@@ -136,10 +136,7 @@ struct Key {
 
 impl Key {
     fn of(pubkey: &str, name: Option<&String>) -> (Option<Person>, Option<String>) {
-        (
-            Person::of(pubkey, None),
-            name.map(|name| fmt::visible(name)),
-        )
+        (Person::of(pubkey, None), name.map(|name| fmt::stated(name)))
     }
 }
 
@@ -337,7 +334,7 @@ impl RankPage {
                 .get(at)
                 .cloned()
                 .flatten()
-                .map(|name| fmt::visible(&name)),
+                .map(|name| fmt::stated(&name)),
         });
         self.run = Some(Run {
             seeds: seeds.collect(),

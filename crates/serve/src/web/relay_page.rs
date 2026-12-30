@@ -142,7 +142,7 @@ pub(super) async fn relay(
     Ok(Html::of(&RelayPage {
         title: Title {
             kind: "Relay".to_owned(),
-            id: Some(relay::name(&doc.url)),
+            id: Some(relay::title(&doc.url)),
             facts: head(visit.context(), &doc, now_ms),
             ..Title::default()
         }
@@ -237,7 +237,7 @@ impl AliasPage {
         AliasPage {
             title: Title {
                 kind: "Relay".to_owned(),
-                id: Some(relay::name(&doc.url)),
+                id: Some(relay::title(&doc.url)),
                 ..Title::default()
             }
             .into(),

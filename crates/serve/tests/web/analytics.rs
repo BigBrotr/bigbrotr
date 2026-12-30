@@ -616,19 +616,15 @@ async fn relays_of_each_day() {
     let many = has_the_form(&db, addr, "relay_census", target).await;
     let doc = document(addr, &many, 1).await;
     let seen = rows(&many, "values");
-    // values of 480 bytes: a page has the first of them that fit in the room of its fifty
-    assert_eq!((seen.len(), items(&doc).len()), (47, 100));
+    // values of 480 bytes: each is cut, so the page has its fifty rows
+    assert_eq!((seen.len(), items(&doc).len()), (50, 100));
     for (row, item) in seen.iter().zip(items(&doc)) {
         assert_eq!(item["day"], "2026-12-09");
         assert_eq!(row[1], count(&item["relays"]));
     }
     let text = words(&many);
-    for wanted in [
-        "too many values for a chart",
-        "Not every row has its room here: those with the most relays come first.",
-    ] {
-        assert!(text.contains(wanted), "{wanted}: {text}");
-    }
+    assert!(text.contains("too many values for a chart"), "{text}");
+    assert!(!text.contains("has its room here"), "{text}");
     assert!(
         !many
             .iter()
@@ -814,9 +810,9 @@ async fn events_of_one_group() {
     );
     assert!(links(within(&by, "groups")).contains(&"/relays/wss/r3.example"));
     let many = has_the_form(&db, addr, "one_group", "/stats/one-group?by=software").await;
-    assert_eq!(rows(&many, "groups").len(), 49);
-    let rest = "Not every row has its room here: those with the most events come first.";
-    assert!(words(&many).contains(rest));
+    // a name that a stranger states takes the room of a short one, so each group has its row
+    assert_eq!(rows(&many, "groups").len(), 50);
+    assert!(!words(&many).contains("has its room here"));
     // a software is a text also where it looks like the URL of a relay
     let seen = rows(&many, "groups");
     assert_eq!(
@@ -1038,7 +1034,11 @@ async fn a_relay_with_no_row_says_it_of_itself() {
 
     let told = page(addr, "/stats/deletion-compliance?relay=wss://r4.example").await;
     let last = rows(&told, "months").pop().unwrap();
-    assert_eq!(last[2..5], ["not audited"; 3], "{last:?}");
+    // every month of the relay has the same words, so they stand once above the table (docs/spec/web.md#said-once)
+    assert_eq!(last[2..5], ["\u{2013}"; 3], "{last:?}");
+    let once = "Still served, Still announced, Removed: not audited";
+    let text = words(within(&told, "months"));
+    assert!(text.contains(once), "{text}");
 
     let spread = rows(&page(addr, "/stats/arrival-spread").await, "kinds");
     assert_eq!((spread.len(), &*spread[0][0]), (12, "kind 249"));

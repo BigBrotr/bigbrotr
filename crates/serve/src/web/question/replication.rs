@@ -338,7 +338,6 @@ impl OnRelays {
             most_days: MOST_DAYS,
             lines: self.kinds.shown().into_iter().map(line).collect(),
             is_one_whole: false,
-            is_compared: self.ask.compare.is_some(),
             heads: of,
         };
         (over_time, next)

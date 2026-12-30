@@ -237,7 +237,10 @@ impl Page {
 
     pub fn is_cited(&self) -> bool {
         let is_known = self.instant.is_some() || self.cli.is_some() || self.cited.is_some();
-        is_known || !self.sources.is_empty() || !self.other_json().is_empty()
+        // a file, a statement, or a view that a reader can ask: the name of a table alone leads nowhere
+        let is_view = |s: &Source| s.views.iter().any(|name| name.starts_with("bb."));
+        let leads = |s: &Source| is_view(s) || s.json.is_some() || s.csv.is_some() || s.sql.is_some();
+        is_known || self.sources.iter().any(leads) || !self.other_json().is_empty()
     }
 
     pub fn is_at(&self, place: &Place) -> bool {

@@ -164,6 +164,11 @@ main.wrap { padding-top: var(--s-6); padding-bottom: var(--s-8); }
 .folds > details > summary > h2 { display: inline; font: inherit; margin: 0; }
 .folds > details[open] > summary { margin-bottom: var(--s-3); font-weight: 650; }
 .folds .chart-nums + .chart-nums { margin-top: var(--s-5); }
+/* the text on a wide screen has two columns, each no wider than a line that reads well; a paragraph stays whole */
+@media (min-width: 900px) {
+  .folds > details > .prose { max-width: calc(2 * var(--measure) + var(--s-7)); columns: 2; column-gap: var(--s-7); }
+  .folds > details > .prose > p { break-inside: avoid; }
+}
 .folds .src:first-of-type { border-top: 0; padding-top: 0; margin-top: 0; }
 .folds .src > pre { flex-basis: 100%; margin: var(--s-2) 0 0; padding: var(--s-2) var(--s-3); background: var(--well); color: var(--ink); border-radius: var(--radius); font-size: var(--text-xs); line-height: var(--lh-xs); white-space: pre-wrap; overflow-wrap: anywhere; }
 .folds .twin { max-width: 100%; margin-top: var(--s-2); font-size: var(--text-sm); line-height: var(--lh-sm); overflow-wrap: anywhere; }
@@ -191,6 +196,9 @@ main.wrap { padding-top: var(--s-6); padding-bottom: var(--s-8); }
 .nowrap > .state.w, .nowrap > a > .state.w { white-space: nowrap; }   /* a part that must stay whole stays whole */   /* a value, a date or a number with its unit never breaks */
 .inline > li + li::before { content: "\00B7"; position: absolute; left: -0.72em; color: var(--muted); }
 .inline .d { color: var(--ink); }
+/* the words that every row of a table has, once above it */
+.once { margin-bottom: var(--s-2); font-size: var(--text-sm); line-height: var(--lh-sm); }
+.once b { color: var(--ink); font-weight: 650; }
 .inline a .d, a .state { color: inherit; }   /* a value inside a link takes the link colour */
 .d { font-family: var(--font-mono); }
 
@@ -500,8 +508,6 @@ main > .notice + .ubox { max-width: min(calc((100% - var(--s-6)) / 2), calc(var(
   .only-narrow { display: none; } .only-wide { display: block; }
 }
 
-/* On a narrow screen an inline list of facts is one fact per line. */
-@media (max-width: 560px) { .inline { display: block; clip-path: none; } .inline > li { display: block; margin-right: 0; } .inline > li + li { margin-top: var(--s-1); } .inline > li + li::before { content: none; } }
 
 /* ====================================================================================================
    The pages of the routes. Each group of pages adds its own rules under its own heading; the shared rules
@@ -929,7 +935,6 @@ dl.facts.sheet li .d, dl.facts.sheet li .q { color: var(--ink); }
 /* preset links: a row of links above the filters; on a phone one row that scrolls */
 .presets { display: flex; flex-wrap: wrap; gap: var(--s-1) var(--s-5); margin-top: var(--s-4); font-size: var(--text-md); line-height: var(--lh-md); }
 .presets > a { padding: var(--s-1) 0; white-space: nowrap; }
-@media (max-width: 560px) { .presets { flex-wrap: nowrap; overflow-x: auto; } }
 .presets + .filters { margin-top: var(--s-3); }
 /* the filters of a list in two columns of rows on a wide page: the list starts higher */
 .filters.two { grid-template-columns: max-content minmax(0, 1fr) max-content minmax(0, 1fr); }
@@ -946,12 +951,12 @@ details.fold.fl > .fold-b { margin-left: 0; }
 /* "How it is counted", "What the columns count": a disclosure with reading text */
 details.fold.how { margin-top: var(--s-5); }
 .block details.fold.how { margin-top: var(--s-3); }
-details.fold > .fold-b > p, details.fold > .fold-b > dl > dd { max-width: var(--measure); color: var(--ink-2); }
+details.fold > .fold-b > p, details.fold > .fold-b > dl:not(.facts) > dd { max-width: var(--measure); color: var(--ink-2); }
 details.fold > .fold-b > p + p { margin-top: var(--s-2); }
-details.fold > .fold-b > dl { margin: 0; display: grid; grid-template-columns: minmax(0, 1fr); }
-details.fold > .fold-b > dl > dt { font-weight: 650; margin-top: var(--s-2); }
-details.fold > .fold-b > dl > dt:first-child { margin-top: 0; }
-details.fold > .fold-b > dl > dd { margin: 0; }
+details.fold > .fold-b > dl:not(.facts) { margin: 0; display: grid; grid-template-columns: minmax(0, 1fr); }
+details.fold > .fold-b > dl:not(.facts) > dt { font-weight: 650; margin-top: var(--s-2); }
+details.fold > .fold-b > dl:not(.facts) > dt:first-child { margin-top: 0; }
+details.fold > .fold-b > dl:not(.facts) > dd { margin: 0; }
 details.fold > .fold-b .more { margin-top: var(--s-3); }
 main > details.fold.how { border-top: var(--rule) solid var(--rule-ink); margin-top: var(--s-7); }
 main > details.fold.how > summary { font: 650 var(--text-lg)/var(--lh-lg) var(--font-text); padding: var(--s-3) 0; }
@@ -1186,6 +1191,8 @@ ul.inline.sub2 { margin-top: var(--s-1); font-size: var(--text-sm); line-height:
 /* the sentences of a pair of relays keep the measure in two columns, as the lines of "What changed" */
 .block .changes { margin-top: var(--s-1); }
 /* the list of kinds: the small series of 13 months in its cell */
-@container (max-width: 1079px) { .tbl.rows.xl td.spark { width: auto; } }   /* in the list form the label stands before the line */
+/* in the list form the label stands before the line */
+@container (max-width: 1079px) { .tbl.rows.xl td.spark { width: auto; } }
+@container (max-width: 959px) { .tbl.rows.wide td.spark { width: auto; } }
 .tbl.kinds td .chg { white-space: nowrap; }
 /* end of group new */

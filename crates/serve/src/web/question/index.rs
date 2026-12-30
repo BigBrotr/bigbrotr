@@ -561,7 +561,7 @@ async fn first_key(visit: &Visit) -> Result<Html, Silent> {
     let href = has_page.then(|| person.path());
     Ok(Html::of(&First {
         first: leads(Html::text(&person.short()), href, fmt::said(&words)),
-        name: name.map(fmt::visible),
+        name: name.map(fmt::stated),
     }))
 }
 
