@@ -10,7 +10,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::Duration;
 
-use super::{Target, fingerprint, statements};
+use super::{Target, fingerprint, restricted_kinds, statements};
 use crate::client::Client;
 use crate::disk::OF_A_STEP;
 use crate::ops::prune::statistics::copies;
@@ -28,53 +28,9 @@ const MARK: &str = "statistics.sql ";
 /// The wait for the last sessions of maintain, which has let go of the schema lock, to end.
 const LET_GO: Duration = Duration::from_secs(5);
 
-/// What the monthly tables read.
-const OF_A_MONTH: &[&str] = &["relay_day", "current", "deletion", "write_relay_span"];
-
-/// The tables that are made from other ones of the file, each with those that it reads: a table counted by another rule
-/// gives them other numbers. The steps of `crates/jobs` say the same, and a test there compares the two.
-pub const READS: [(&str, &[&str]); 19] = [
-    ("active_authors", &["author_day"]),
-    ("relay_removal_month", &["current", "deletion"]),
-    ("relay_lag", &["write_relay_span"]),
-    ("relay_first", &["write_relay_span"]),
-    ("zap_month", &["zap_invoice"]),
-    ("zap_signer_month", &["zap_invoice"]),
-    (
-        "relay_list_stats",
-        &["author_day", "current", "write_relay_span"],
-    ),
-    ("relay_declared", &["write_relay_span", "author_relay"]),
-    ("overlap", OF_A_MONTH),
-    ("seen_only_here", OF_A_MONTH),
-    (
-        "replication_month",
-        &[
-            "relay_day",
-            "current",
-            "deletion",
-            "write_relay_span",
-            "overlap",
-        ],
-    ),
-    ("holder_month", OF_A_MONTH),
-    ("author_volume_month", &["kind_day"]),
-    ("deletion_compliance", OF_A_MONTH),
-    ("no_holder_left", OF_A_MONTH),
-    ("selective_absence", OF_A_MONTH),
-    ("selective_absence_author", OF_A_MONTH),
-    ("author_cohort", &["author_day"]),
-    (
-        "author_dist",
-        &[
-            "author_kind",
-            "author_relay",
-            "list_span",
-            "current",
-            "author_counts",
-        ],
-    ),
-];
+/// The tables that are made from other ones of the file, each with those that it reads, as the steps that count them say
+/// it (`jobs::stats::rebuild::reads`).
+pub type Reads<'a> = &'a [(&'static str, &'static [&'static str])];
 
 /// A table as the file makes it.
 struct Table<'a> {
@@ -84,15 +40,16 @@ struct Table<'a> {
     columns: String,
 }
 
-/// The tables of `file`, by their names.
+/// The tables of `file`, by their names. A mark is of the statement that the engine gets, with the hidden kinds in it.
 fn wanted(file: &str) -> BTreeMap<&str, Table<'_>> {
     let mut tables = BTreeMap::new();
     for statement in statements(file) {
         let tokens = tokens(statement);
         if let Some(name) = tokens.iter().skip_while(|t| **t != "EXISTS").nth(1) {
+            let made = statement.replace("{restricted_kinds}", &restricted_kinds());
             let table = Table {
                 statement,
-                mark: format!("{MARK}{name} {}", fingerprint::of(statement)),
+                mark: format!("{MARK}{name} {}", fingerprint::of(&made)),
                 columns: columns(&tokens),
             };
             tables.insert(*name, table);
@@ -196,18 +153,26 @@ pub(super) async fn change(ch: &Client, file: &str) -> Result<Option<Change>, Er
     let wanted = wanted(file);
     let other = (wanted.iter()).filter(|(name, table)| marks.get(**name) != Some(&table.mark));
     let made: Vec<String> = other.map(|(name, _)| (*name).to_owned()).collect();
-    let is_marked = |name: &str, mark: &str| mark.starts_with(&format!("{MARK}{name} "));
-    let gone: Vec<String> = (marks.into_iter())
-        .filter(|(name, mark)| is_marked(name, mark) && !wanted.contains_key(name.as_str()))
-        .map(|(name, _)| name)
-        .collect();
+    // A copy of a table has its mark: that of a step goes with it, and that of a person is theirs.
+    let of = |(name, mark): (&String, &String)| {
+        // What a `CREATE OR REPLACE` leaves whose engine stopped.
+        if name.starts_with("_tmp_replace_") {
+            return Some(name.clone());
+        }
+        let table = mark.strip_prefix(MARK)?.split(' ').next()?;
+        let end = name.strip_prefix(table)?;
+        let is_ours = end.is_empty() || OF_A_STEP.contains(&end);
+        (is_ours && !wanted.contains_key(table)).then(|| table.to_owned())
+    };
+    let gone: BTreeSet<String> = marks.iter().filter_map(of).collect();
+    let gone: Vec<String> = gone.into_iter().collect();
     Ok((!made.is_empty() || !gone.is_empty()).then_some(Change { made, gone }))
 }
 
-/// `tables` and every table that is made from one of them.
-fn with_readers(mut tables: BTreeSet<String>) -> BTreeSet<String> {
+/// `tables` and every table that is made from one of them: it has other numbers when they are counted by another rule.
+fn with_readers(mut tables: BTreeSet<String>, reads: Reads<'_>) -> BTreeSet<String> {
     loop {
-        let more: Vec<&str> = READS
+        let more: Vec<&str> = reads
             .iter()
             .filter(|(name, reads)| {
                 !tables.contains(*name) && reads.iter().any(|read| tables.contains(*read))
@@ -227,6 +192,7 @@ fn with_readers(mut tables: BTreeSet<String>) -> BTreeSet<String> {
 pub(super) async fn check(
     store: &Store,
     file: &str,
+    reads: Reads<'_>,
     change: &Change,
 ) -> Result<Vec<String>, Error> {
     let wanted = wanted(file);
@@ -265,7 +231,7 @@ pub(super) async fn check(
         });
     }
     let changed = (change.made.iter().chain(&change.gone)).cloned().collect();
-    let changed = with_readers(changed);
+    let changed = with_readers(changed, reads);
     let mut names = derived::names(store.postgres()).await?;
     names.retain(|name| changed.contains(name) && !change.gone.contains(name));
     Ok(names)
@@ -277,6 +243,7 @@ pub(super) async fn check(
 pub(super) async fn apply(
     store: &Store,
     file: &str,
+    reads: Reads<'_>,
     target: &Target,
 ) -> Result<Vec<String>, Error> {
     let ch = store.clickhouse();
@@ -288,7 +255,7 @@ pub(super) async fn apply(
     let Some(change) = change(ch, file).await? else {
         return Ok(Vec::new());
     };
-    let counted_again = check(store, file, &change).await?;
+    let counted_again = check(store, file, reads, &change).await?;
     wait_for_count(store, &change, &counted_again).await?;
     let wanted = wanted(file);
     for name in &change.made {

@@ -43,7 +43,7 @@ pub use self::limits::{Machine, most_statements};
 pub(crate) use self::lock::SCHEMA;
 pub use self::lock::{SCHEMA_WAIT, SchemaLock, announcement};
 use self::statistics::Change;
-pub use self::statistics::{READS, STATISTICS};
+pub use self::statistics::{Reads, STATISTICS};
 pub(crate) use self::statistics::{columns_now as statistics_columns, kept_columns};
 pub use self::views::{VIEWS, view};
 use crate::chain::{Clock, Wall};
@@ -232,6 +232,8 @@ pub type TargetOf<'a> = dyn Fn() -> Result<BackupTarget, Error> + Sync + 'a;
 /// What one run of `migrate` does besides the engines.
 pub struct Options<'a> {
     pub files: Files<'a>,
+    /// The tables of the statistics that are counted again with those that they read; none: the database is new.
+    pub reads: Reads<'a>,
     /// The kind registry that the table `kinds` holds after the run.
     pub kinds: &'a [Line],
     /// `--dry-run`: read what is pending and print it; write nothing.
@@ -259,6 +261,7 @@ impl Options<'static> {
     pub fn new() -> Options<'static> {
         Options {
             files: Files::BINARY,
+            reads: &[],
             kinds: &LINES,
             dry_run: false,
             confirm: None,
@@ -326,10 +329,10 @@ impl Todo<'_> {
 
     /// Refuses what would lose a number that no count gives again (`statistics::check`), before anything is changed. A new
     /// database has none, nor the tables that say it.
-    async fn check(&mut self, store: &Store) -> Result<(), Error> {
+    async fn check(&mut self, store: &Store, reads: Reads<'_>) -> Result<(), Error> {
         let is_new = self.files.iter().any(|(_, m)| m.version == 1);
         if let Some((file, change)) = self.statistics.as_ref().filter(|_| !is_new) {
-            self.counted_again = statistics::check(store, file, change).await?;
+            self.counted_again = statistics::check(store, file, reads, change).await?;
         }
         Ok(())
     }
@@ -380,7 +383,7 @@ async fn locked<'a>(store: &Store, o: &Options<'a>) -> Result<Done<'a>, Error> {
     let mut todo = pending(store, o.files, On::Lock(store.postgres()))
         .await?
         .todo;
-    todo.check(store).await?;
+    todo.check(store, o.reads).await?;
     let confirm = o
         .confirm
         .map(|name| cmd::confirmed(o.files, name))
@@ -394,7 +397,7 @@ async fn locked<'a>(store: &Store, o: &Options<'a>) -> Result<Done<'a>, Error> {
         let applied = async {
             lock::exclusive(pg, o.wait, o.clock).await?;
             held = true;
-            apply(store, &mut todo).await?;
+            apply(store, &mut todo, o.reads).await?;
             // Before the lock goes: a role that waits for it starts at once, and refuses tables whose inserts nobody syncs.
             set_form(store).await
         }
@@ -640,7 +643,11 @@ fn check_fingerprints(files: Files<'_>, engine: Engine, rows: &[Row]) -> Result<
 }
 
 /// Runs what `todo` has, and asks nothing of an engine that has nothing there.
-pub(crate) async fn apply(store: &Store, todo: &mut Todo<'_>) -> Result<(), Error> {
+pub(crate) async fn apply(
+    store: &Store,
+    todo: &mut Todo<'_>,
+    reads: Reads<'_>,
+) -> Result<(), Error> {
     let of = |engine| todo.files.iter().any(|(e, _)| *e == engine);
     let mut target = Target {
         database: String::new(),
@@ -668,7 +675,7 @@ pub(crate) async fn apply(store: &Store, todo: &mut Todo<'_>) -> Result<(), Erro
         }
     }
     if let Some((file, _)) = &todo.statistics {
-        todo.counted_again = statistics::apply(store, file, &target).await?;
+        todo.counted_again = statistics::apply(store, file, reads, &target).await?;
     }
     match todo.views {
         Some(file) => views::apply(store, file, &target).await,

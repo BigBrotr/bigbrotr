@@ -231,7 +231,7 @@ impl TempDb {
             files: POSTGRES.iter().map(|m| (Engine::Postgres, m)).collect(),
             ..Todo::default()
         };
-        if let Err(e) = apply(&store, &mut todo).await {
+        if let Err(e) = apply(&store, &mut todo, &[]).await {
             panic!("the PostgreSQL files in {name}: {e}");
         }
         TempDb {

@@ -28,6 +28,9 @@ pub struct MigrateCmd {
     /// Apply without the backup pre-<version>; a rollback is then impossible
     #[arg(long)]
     pub no_backup: bool,
+    /// What the binary says of its jobs (`Options::reads`).
+    #[arg(skip)]
+    pub reads: Vec<(&'static str, &'static [&'static str])>,
 }
 
 impl MigrateCmd {
@@ -41,6 +44,7 @@ impl MigrateCmd {
             confirm: self.confirm.as_deref(),
             backup: (!url.is_empty()).then_some(target),
             no_backup: self.no_backup,
+            reads: &self.reads,
             ..Options::new()
         };
         let doc = super::run(store, &o).await?;
@@ -193,7 +197,7 @@ fn state(waited: bool, now: FileState) -> FileState {
 /// `--dry-run`: reads the ledgers, the backup and the size of each rewrite; writes nothing and takes no lock.
 pub(super) async fn plan(store: &Store, o: &Options<'_>) -> Result<MigrateDoc, Error> {
     let mut pending = super::pending(store, o.files, super::On::Any).await?;
-    pending.todo.check(store).await?;
+    pending.todo.check(store, o.reads).await?;
     let backup = backup_check(store, o, &pending.todo.files).await?;
     // Before the first PostgreSQL file there is no `governor` table.
     let governed = !pending

@@ -2171,6 +2171,7 @@ async fn migrate(rig: &Rig, file: &str) -> Result<MigrateDoc, bigbrotr_store::Er
             statistics: Some(file),
             ..Files::BINARY
         },
+        reads: &rebuild::reads().unwrap(),
         ..Options::new()
     };
     Box::pin(migrations::run(rig.db.store(), &o)).await

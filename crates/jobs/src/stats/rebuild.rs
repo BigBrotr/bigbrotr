@@ -255,6 +255,13 @@ pub fn names() -> Result<Vec<&'static str>, Error> {
     Ok(tables()?.into_iter().map(Table::name).collect())
 }
 
+/// The tables that are made from others that a rebuild can write, each with those that it reads.
+pub fn reads() -> Result<Vec<(&'static str, &'static [&'static str])>, Error> {
+    let tables = tables()?.into_iter();
+    let reads = tables.map(|table| (table.name(), table.after()));
+    Ok(reads.filter(|(_, after)| !after.is_empty()).collect())
+}
+
 /// What a rebuild of the table `name` takes away when it drops every removed month that the table still counts. It takes
 /// no lock, waits for no go-ahead and changes nothing.
 pub async fn leaving(job: Job<'_>, name: &str) -> Result<Leaving, Error> {
@@ -1570,7 +1577,7 @@ fn insert_day(day: Day) -> Result<u16, Error> {
 mod tests {
     #![allow(clippy::unwrap_used)]
 
-    use bigbrotr_store::migrations::{READS, STATISTICS};
+    use bigbrotr_store::migrations::STATISTICS;
     use bigbrotr_store::ops::prune::statistics::{Of, TABLES};
 
     use super::{FROM_SIGHTINGS, Table, tables};
@@ -1605,20 +1612,11 @@ mod tests {
         assert_eq!(copied, keep);
     }
 
-    // Property: the file of the statistics makes each table that a rebuild writes, and `migrate` counts a table again with
-    // the tables that it reads. Source of truth: the steps, the monthly tables and those of the month end.
+    // Property: the file of the statistics makes each table that a rebuild writes. Source of truth: the steps, the monthly
+    // tables and those of the month end.
     #[test]
-    fn migrate_knows_who_reads_a_table() {
-        let tables = tables().unwrap();
-        let mut reads: Vec<_> = (tables.iter())
-            .map(|table| (table.name(), table.after()))
-            .filter(|(_, after)| !after.is_empty())
-            .collect();
-        let mut known = READS.to_vec();
-        reads.sort_unstable();
-        known.sort_unstable();
-        assert_eq!(known, reads);
-        for table in tables {
+    fn the_file_makes_each_table_of_a_rebuild() {
+        for table in tables().unwrap() {
             let head = format!("CREATE TABLE IF NOT EXISTS {} (", table.name());
             assert_eq!(STATISTICS.matches(&head).count(), 1, "{head}");
         }

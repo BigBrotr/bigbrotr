@@ -3,6 +3,7 @@
 
 use std::time::Duration;
 
+use bigbrotr_core::kinds::RESTRICTED;
 use bigbrotr_store::coordination::Coordination;
 use bigbrotr_store::migrations::{
     self, FileState, Files, MigrateDoc, Mode, Options, STATISTICS, Step, statements,
@@ -41,6 +42,7 @@ async fn run(store: &Store, statistics: &str) -> Result<MigrateDoc, Error> {
             statistics: Some(statistics),
             ..Files::BINARY
         },
+        reads: &[("author_volume_month", &["kind_day"])],
         ..Options::new()
     };
     migrations::run(store, &o).await
@@ -232,50 +234,6 @@ async fn a_stop_in_the_middle_ends_in_a_count() {
     assert!(migrations::refused(&c, Some(&url)).await.is_none());
 }
 
-// Property: a copy of a table of the statistics that a person made in the same database, which has the comment of the
-// table, is no table of any build: this build and one with another statement both leave it as it is, and it keeps no role
-// from starting; a table of the build before that the file does not name goes, with the table of its step. Source of
-// truth: the rows of the copy, and the names in the engine.
-#[tokio::test]
-async fn a_copy_of_a_person_stays() {
-    let db = TempDb::new().await;
-    let odd = "CREATE TABLE IF NOT EXISTS odd (a UInt8) ENGINE = MergeTree ORDER BY a;";
-    run(db.store(), &format!("{STATISTICS}\n{odd}"))
-        .await
-        .unwrap();
-    for sql in [
-        "INSERT INTO kind_day (day, kind, ins, n) VALUES ('2026-11-20', 1, 20796, 5)",
-        "CREATE TABLE kept AS kind_day",
-        "INSERT INTO kept SELECT * FROM kind_day",
-        "CREATE TABLE odd_next AS odd",
-        "CREATE TABLE kept_odd AS odd",
-    ] {
-        ch(&db, sql).await;
-    }
-    let mine = async || -> (Vec<String>, u64) {
-        let names = "SELECT name FROM system.tables WHERE database = currentDatabase() \
-                     AND (startsWith(name, 'odd') OR startsWith(name, 'kept')) ORDER BY name";
-        let names = db.clickhouse().query(names).fetch_all().await.unwrap();
-        let rows = "SELECT count() FROM kept";
-        (
-            names,
-            db.clickhouse().query(rows).fetch_one().await.unwrap(),
-        )
-    };
-    let back = migrations::migrate(db.store(), Mode::Apply).await.unwrap();
-    assert_eq!(back, [Step::Statistics]);
-    let stay = ["kept", "kept_odd"].map(str::to_owned).to_vec();
-    assert_eq!(mine().await, (stay.clone(), 1));
-    assert_eq!(
-        migrations::migrate(db.store(), Mode::Check).await.unwrap(),
-        []
-    );
-    run(db.store(), &with("kind_day", KEY.0, KEY.1))
-        .await
-        .unwrap();
-    assert_eq!(mine().await, (stay, 1));
-}
-
 // Property: a first run that stopped leaves no table of its build to another one: the next build makes each table by its
 // own statement. Source of truth: the key of the table that the first run had made.
 #[tokio::test]
@@ -389,20 +347,23 @@ async fn a_count_by_hand_holds_the_tables_off() {
     assert_eq!(doc.statistics, FileState::Applied);
 }
 
-// Property: a table that the file has no more goes with the tables of its steps, its state and its job, and what was made
-// from it is counted again. Source of truth: the tables of the system and the rows of `derived` and `job`.
+// Property: a table that the file has no more goes with the tables of its steps, its state and its job, and with one that
+// the engine left when it stopped in a `CREATE OR REPLACE`; what was made from it is counted again. Source of truth: the
+// tables of the system and the rows of `derived` and `job`.
 #[tokio::test]
 async fn a_table_that_is_no_more_goes_with_its_state() {
     let db = TempDb::unmigrated().await;
     migrations::migrate(db.store(), Mode::Apply).await.unwrap();
     counted(&db).await;
     ch(&db, "CREATE TABLE kind_day_next AS kind_day").await;
+    ch(&db, "CREATE TABLE _tmp_replace_a1_b2 AS kind_day").await;
     let sql = "INSERT INTO job (name, args, state) VALUES ('rebuild:kind_day', '{}', 'queued')";
     db.postgres().batch_execute(sql).await.unwrap();
 
     let doc = run(db.store(), &without("kind_day")).await.unwrap();
     assert_eq!(doc.counted_again, ["author_volume_month"]);
-    let sql = "SELECT count() FROM system.tables WHERE database = currentDatabase() AND startsWith(name, 'kind_day')";
+    let sql = "SELECT count() FROM system.tables WHERE database = currentDatabase() \
+               AND (startsWith(name, 'kind_day') OR startsWith(name, '_tmp_'))";
     let left: u64 = db.clickhouse().query(sql).fetch_one().await.unwrap();
     assert_eq!(left, 0);
     let (after, jobs) = states(&db).await;
@@ -457,4 +418,47 @@ async fn the_numbers_of_a_removed_month_hold_their_columns() {
         .await
         .unwrap();
     assert_eq!(doc.statistics, FileState::Applied);
+}
+
+// Property: a copy of one of these tables that a person made is theirs, though the engine gives it the comment of the
+// table that it copies: no role waits for it, and no run takes it, also one of a build that makes the table new or has it
+// no more. Source of truth: the row that this test puts into the copy.
+#[tokio::test]
+async fn a_copy_of_a_person_stays() {
+    let db = TempDb::unmigrated().await;
+    migrations::migrate(db.store(), Mode::Apply).await.unwrap();
+    counted(&db).await;
+    ch(&db, "CREATE TABLE my_kind_day AS kind_day").await;
+    ch(&db, "INSERT INTO my_kind_day SELECT * FROM kind_day").await;
+    let waits = migrations::migrate(db.store(), Mode::Check).await.unwrap();
+    assert_eq!(waits, []);
+    for file in [with("kind_day", KEY.0, KEY.1), without("kind_day")] {
+        let doc = run(db.store(), &file).await.unwrap();
+        assert_eq!(doc.statistics, FileState::Applied);
+        let mine = ("my_kind_day".to_owned(), 1);
+        assert!(rows(&db).await.contains(&mine), "{:?}", rows(&db).await);
+        let again = run(db.store(), &file).await.unwrap();
+        assert_eq!(again.statistics, FileState::Current);
+    }
+}
+
+// Property: the mark names the statement that the engine got, in which the list of the hidden kinds of the binary stands:
+// with the same list written out a table is current, and with another one it is made new. Source of truth: `RESTRICTED`,
+// and what the engine says of a row of a kind that only the other list has.
+#[tokio::test]
+async fn another_list_of_hidden_kinds_is_another_table() {
+    let db = TempDb::unmigrated().await;
+    migrations::migrate(db.store(), Mode::Apply).await.unwrap();
+    let hidden = |kinds: &str| with("author_kind", "{restricted_kinds}", kinds);
+    let same = RESTRICTED.map(|kind| kind.0.to_string()).join(", ");
+    let doc = run(db.store(), &hidden(&same)).await.unwrap();
+    assert_eq!(doc.statistics, FileState::Current);
+    let doc = run(db.store(), &hidden(&format!("{same}, 9")))
+        .await
+        .unwrap();
+    assert_eq!(doc.statistics, FileState::Applied);
+    ch(&db, "INSERT INTO author_kind (kind) VALUES (9)").await;
+    let sql = "SELECT restricted FROM author_kind";
+    let is_hidden: u8 = db.clickhouse().query(sql).fetch_one().await.unwrap();
+    assert_eq!(is_hidden, 1);
 }

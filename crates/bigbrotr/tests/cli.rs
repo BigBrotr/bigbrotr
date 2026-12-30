@@ -291,6 +291,30 @@ async fn migrate_dry_run_applies_nothing() {
     assert_ne!(state().await, before);
 }
 
+// Property: `migrate` names with a table that it makes new each table that is made from it, and no other. Source of truth:
+// `author_volume_month`, whose monthly numbers are sums of `kind_day` (docs/spec/statistics.md#author-volume-rerun), and
+// `relay_day`, which reads the record alone.
+#[tokio::test]
+async fn migrate_names_what_is_made_from_a_table() {
+    let db = TempDb::new().await;
+    let rows = ["author_volume_month", "kind_day", "relay_day"]
+        .map(|name| format!("('{name}', 20796, 1, 1, 'ok', now())"));
+    let sql = "INSERT INTO derived (tbl, done_ins, epoch, canon, state, updated) VALUES";
+    let sql = format!("{sql} {}", rows.join(", "));
+    db.postgres().batch_execute(&sql).await.unwrap();
+    let sql = "ALTER TABLE kind_day MODIFY COMMENT 'statistics.sql of another build'";
+    db.clickhouse().query(sql).execute().await.unwrap();
+    let (ch, pg) = urls(&db);
+    let env = [
+        ("BIGBROTR_CLICKHOUSE_URL", ch.as_str()),
+        ("BIGBROTR_POSTGRES_URL", pg.as_str()),
+    ];
+    let out = bigbrotr(&["migrate", "--dry-run", "--json"], &env);
+    let doc: Value = serde_json::from_slice(&out.stdout).unwrap();
+    let again = ["author_volume_month", "kind_day"];
+    assert_eq!(doc["counted_again"], serde_json::json!(again), "{doc}");
+}
+
 /// Property: on empty engines the text of `migrate --dry-run` in a pipe names the first migration of each engine as
 /// pending, with its type, and applies nothing, so `migrate` then applies every migration of this binary and exits 0;
 /// a second run applies nothing and says so; `--json` prints `bigbrotr.migrate/1` with `ok`. Source of truth: the
