@@ -2,8 +2,7 @@
 # Versioned git hook: no push to main but the one of tools/promote.
 # Enable it once per clone (worktrees share the setting):
 #   git config core.hooksPath tools/hooks
-# It checks no file: a hosted try and the merge train run every check and test on the commit (docs/spec/code.md#ci), and
-# the same checks before each push cost 8 minutes in a new worktree, with others waiting behind (30 December 2026).
+# It checks no file: a try and the train do (docs/spec/code.md#ci).
 # A push to main passes only with PROMOTE=1, which tools/promote sets. This stops a mistake, not an attack: the ruleset
 # on main forbids force-push and deletion.
 while read -r _ _ ref _; do

@@ -156,7 +156,7 @@ The census follows `[collect] relays`. There is no separate key.
 <a id="url-rules"></a>
 ## URL rules v1
 
-A relay has one identity: a canonical URL and a numeric id in PostgreSQL that is never reused, not even after a restore. Each registry row stores `norm_version = 1`. From v1.0 a change of the rules is the next version, and the column says which rows to convert; before v1.0 a change edits the rules of version 1 ([README.md#no-trail](README.md#no-trail)). The rules are settled with the logical model at the tag `0.1.0` and freeze with it at v1.0 ([data.md#freeze](data.md#freeze)). They live in `core::url`.
+A relay has one identity: a canonical URL and a numeric id in PostgreSQL that is never reused, not even after a restore. Each registry row stores `norm_version = 1`. From v1.0 a change of the rules is the next version, and the column says which rows to convert; before v1.0 a change edits the rules of version 1 ([README.md#no-trail](README.md#no-trail)). The rules freeze with the logical model at `1.0.0` ([data.md#freeze](data.md#freeze)). They live in `core::url`.
 
 | Rule | Statement |
 |---|---|

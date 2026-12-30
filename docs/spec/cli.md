@@ -200,8 +200,8 @@ Marks: thirteen, one meaning each, the same set in the design (`design/study/SPE
 |---|---|---|
 | Counts | exact with separators in results (167,425,709); rounded in text with `k`, `M`, then "billion" (about 21 M events, 1.71 billion events); `G` only with bytes | integers |
 | Sizes | GB = 10^9, GiB = 2^30, as in the configuration file | whole bytes (`_bytes`) |
-| Ratios | percent with one decimal (19.6 %) | 0 to 1 (`*_share`): one suffix on every document but `bigbrotr.doctor/1`, settled at v0.1 |
-| Times | always UTC, always written with "UTC" or "Z" | `created_at` and `t_*` in seconds; an instant of this installation in whole milliseconds (`*_ms`); a day or a month as text; no RFC 3339 text in a document but `bigbrotr.doctor/1`, settled at v0.1 |
+| Ratios | percent with one decimal (19.6 %) | 0 to 1 (`*_share`): one suffix on every document but `bigbrotr.doctor/1` |
+| Times | always UTC, always written with "UTC" or "Z" | `created_at` and `t_*` in seconds; an instant of this installation in whole milliseconds (`*_ms`); a day or a month as text; no RFC 3339 text in a document but `bigbrotr.doctor/1` |
 | Durations | 2 h 21 min, 41 s, 1.8 s | seconds (`_s`) |
 | Ids | event ids in hex, authors as npub with the hex once in the author header; full ids in the view of one object, shortened (`5d1e40aa…a77c`) only in narrow columns | lowercase hex |
 | Not measured | `—` or a sentence ("7-day figure after 7 days") | `null`, never 0 and never a missing key |
@@ -226,7 +226,7 @@ Error messages have one form: what (one sentence, with the exact object), why (t
 - A command that reads a resource prints the document of that resource as [api.md#documents](api.md#documents) defines it, equal to the HTTP body (the comparison test is in [api.md#documents](api.md#documents)): `bigbrotr status --json` is the body of `/v1/status`, `bigbrotr event <ref> --json` the body of `/v1/events/{id}`, `bigbrotr relay list --json` a `bigbrotr.relays/1` page. `api.md` owns these shapes; this file shows the same examples. Before v0.6 the documents exist only in the CLI; their shapes are already those of `api.md`.
 - A command that is not a resource (`doctor`, `init`, `config check`, `config env`, `upgrade`, `key show`, a part of `status`, `scrub`, `sql`, `import`, `export`, `backup`, `restore`, `prune`, `refetch`, `migrate`) prints its own document, with `"format"` first and then `"ok"`. A document has the name of what it holds ([api.md#documents](api.md#documents)): a thing or a list (`bigbrotr.backups/1`, `bigbrotr.keys/1`, `bigbrotr.tokens/1`); a part of a family (`bigbrotr.status.census/1`); the report of an action (`bigbrotr.backup.run/1`, `bigbrotr.config.check/1`). A rename of a command never renames a document; the two documents that keep an older name are in [status](#status), "The document". A list form is a page as in the API: `{"format", "ok", "items", "next"}`.
 - Every document starts with `"format"`; one schema name per shape, the same in `openapi.json`, in `bigbrotr schema json` and in this file.
-- Inside a major version only additions: new keys, and new values of an enum documented as open. From v1.0, removing, renaming, changing a type or a meaning makes the next major version, and for two releases after it `--json-format <name>/1` still prints the form before. Before v1.0 the name stays `/1` and a plan pull request changes it with every consumer ([README.md#no-trail](README.md#no-trail)). Readers ignore unknown keys.
+- Inside a major version only additions: new keys, and new values of an enum documented as open. From v1.0, removing, renaming, changing a type or a meaning makes the next major version, and for two releases after it `--json-format <name>/1` still prints the form before. Before `1.0.0` the name stays `/1` ([api.md#documents](api.md#documents)). Readers ignore unknown keys.
 - Types: integers for counts, bytes and Nostr times; decimals only for ratios and speeds; and the three forms of [api.md#conventions](api.md#conventions), "Unknown is not zero": `null` (no value), an absent key (the schema marks it optional), `0` (a count).
 - A failed command with `--json` prints a `bigbrotr.problem/1` document on stdout, the same object as an API error ([api.md#errors](api.md#errors)), and the text for people on stderr; the exit code stays the one of the table.
 - `bigbrotr schema json <document>` prints the JSON Schema of a document (`schema json backups`, `schema json config.check`), and `bigbrotr schema json` the name of every document, one per line. The `schemars` crate generates it from the Rust type of the document. The gate generates every schema and checks each example document of this file and of [api.md](api.md) against it, and the release attaches the schemas ([code.md#ci](code.md#ci)).
@@ -238,7 +238,6 @@ Error messages have one form: what (one sentence, with the exact object), why (t
 | new key (`doctor` adds `census` and `parts` at v0.3) | `/1` stays |
 | new value of an open enum (`"health": "unknown"`) | `/1` stays |
 | key renamed or removed; type changed; meaning changed | from `1.0.0` the next major version; before it `/1` stays and changes |
-
 
 <a id="init"></a>
 ## init

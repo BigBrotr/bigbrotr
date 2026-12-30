@@ -1,5 +1,5 @@
 #!/bin/sh
-# The gate: the checks that a push and a merge require, run on this host.
+# The gate: the checks that a merge requires, run on this host.
 #
 #   tools/gate fast                  tier 1: the working tree as it is. Seconds, with a warm build cache.
 #   tools/gate full [commit]         tier 2: every check, in a clean checkout of the commit (default: HEAD
@@ -164,20 +164,19 @@ follow() {
   return "$rc"
 }
 
-# What the fast gate reads: the tree of the files as they are (untracked ones too, not the ignored) and origin/dev.
-state() {
+# The tree of the files as they are (untracked ones too, not the ignored).
+tree() {
   index=$(mktemp)
   cp -p "$(git rev-parse --git-path index)" "$index" 2>/dev/null || rm -f "$index"
-  GIT_INDEX_FILE=$index git add -A && tree=$(GIT_INDEX_FILE=$index git write-tree) || tree=unknown-$$
+  GIT_INDEX_FILE=$index git add -A && GIT_INDEX_FILE=$index git write-tree || echo "unknown-$$"
   rm -f "$index"
-  echo "$tree $(git rev-parse --verify --quiet refs/remotes/origin/dev || echo none)"
 }
 
 # True when no file that differs from the merge base with origin/dev is read by rustfmt or clippy: texts, the design, the
-# tools and the workflows alone, and none of them deleted or renamed (a crate can include one). The train proved that base. $1: the line of state.
+# tools and the workflows alone, and none of them deleted or renamed (a crate can include one). The train proved that base. $1: the tree of the files.
 texts_only() {
   base=$(git merge-base HEAD refs/remotes/origin/dev 2>/dev/null) || return 1
-  changed=$(git -c core.quotePath=false diff --no-renames --name-status "$base" "${1%% *}" 2>/dev/null) || return 1
+  changed=$(git -c core.quotePath=false diff --no-renames --name-status "$base" "$1" 2>/dev/null) || return 1
   if printf '%s\n' "$changed" | grep -q '^D'; then return 1; fi
   if printf '%s\n' "$changed" | cut -f2 | grep -qvE '^$|^(docs|design|tools|tests/acceptance|\.github|\.claude)/|^[^/]+\.md$'; then return 1; fi
 }
@@ -194,7 +193,7 @@ rust() {
   done
 }
 
-# $1: the line of state, from "tools/gate fast" alone. The train and hosted CI always run the whole of it.
+# $1: the tree of the files, from "tools/gate fast" alone. The train and hosted CI always run the whole of it.
 fast() {
   # The rule files, the agents and the host against tools/profile (0.1 s), before
   # the compiler: its lines show only when red.
@@ -1011,7 +1010,7 @@ out of b" ] && [ -e "$ws/ran-a" ] && [ -e "$ws/ran-c" ] || fail "17. the self-te
   ( cd "$ws"; unset GITHUB_ACTIONS GATE_TRAIN; git init -q .; mkdir -p tools docs crates/a design
     echo a > tools/x; echo a > docs/a.md; echo a > crates/a/a.rs; git add .
     ci() { git add -A; git -c user.name=t -c user.email=t@example.com commit -qm "$1"; }
-    rust() { echo ran; }; python3() { :; }; out() { fast "$(state)" 2> /dev/null | grep -qx ran; }
+    rust() { echo ran; }; python3() { :; }; out() { fast "$(tree)" 2> /dev/null | grep -qx ran; }
     ci base; out || exit 1
     git update-ref refs/remotes/origin/dev HEAD; echo b > tools/x; echo b > "docs/due à.md"
     if out; then exit 2; fi
@@ -1021,14 +1020,14 @@ out of b" ] && [ -e "$ws/ran-a" ] && [ -e "$ws/ran-c" ] || fail "17. the self-te
     echo b > crates/a/new.rs; out || exit 7; rm crates/a/new.rs; if out; then exit 8; fi
     rm docs/a.md; out || exit 9; git checkout -q docs/a.md
     mkdir -p design/x; echo a > design/x/a; git add design; ci design
-    drew() { rm -f drawn; ( python3() { case "$1" in study/*) echo drawn > "$ws/drawn" ;; esac; }; fast "$(state)" > /dev/null 2>&1 ); [ -e drawn ]; }
+    drew() { rm -f drawn; ( python3() { case "$1" in study/*) echo drawn > "$ws/drawn" ;; esac; }; fast "$(tree)" > /dev/null 2>&1 ); [ -e drawn ]; }
     drew || exit 10; git update-ref refs/remotes/origin/dev HEAD; git switch -q -c mine; if drew; then exit 11; fi
     git switch -q -c theirs; echo b > design/x/a; ci theirs; git update-ref refs/remotes/origin/dev HEAD; git branch dev-now; git switch -q mine
     if drew; then exit 12; fi
     git switch -q --orphan alone; git checkout -q dev-now -- . ; ci alone; if drew; then exit 13; fi  # no common commit, the same design
     echo c > design/x/a; drew || exit 14
     # A failed check of tools/profile stops fast before the compiler.
-    if said=$(python3() { return 1; }; fast "$(state)" 2>&1); then exit 15; fi; [ -z "$said" ] || exit 16 ) || fail "18. fast and a change of texts: case $?"
+    if said=$(python3() { return 1; }; fast "$(tree)" 2>&1); then exit 15; fi; [ -z "$said" ] || exit 16 ) || fail "18. fast and a change of texts: case $?"
   rm -rf "$ws"
   echo "self-test ok: 2 slots and a refusal, the slot of a killed gate is free, TERM and HUP remove the checkout, a dead checkout is removed, the hosted-only variables, each test unit in exactly one share, a test target in no unit fails, full fails on it, a target that opts out or an example or bench with test = true fails, a share and full run nextest with one retry and no default filter and then the doc tests, hosted CI gives nextest the hard limit of one test, the test count, the flaky tests and the test time of a log, the seconds of each unit, a nextest file with more than test groups fails, nice +10 but for the train and hosted CI, the self-tests at once with the output of a red one, the log on stdout only on hosted CI with the exit status kept, fast without clippy for a change of texts and tools alone"
 }
@@ -1038,7 +1037,7 @@ mode=${1:-}
 case "$mode" in
   fast)
     cd "$(git rev-parse --show-toplevel)"
-    fast "$(state)" ;;
+    fast "$(tree)" ;;
   __full)                      # internal: the checks, inside the clean checkout. $1: full, checks, or tests I/N
     case "$LIMIT" in none*) ;; *) [ -n "${CI:-}" ] || eval "$LIMIT" ;; esac
     if [ -z "${CI:-}" ] && [ -z "${GATE_PINNED:-}" ] && command -v taskset > /dev/null; then

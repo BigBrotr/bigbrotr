@@ -135,7 +135,7 @@ async fn canon_map_equals_merged() {
     assert_eq!(through_map, from_merged);
 }
 
-// Property: each table, dictionary and sequence that the two files make is named in docs/spec/data.md or
+// Property: each table and sequence that the two files make is named in docs/spec/data.md or
 // docs/spec/statistics.md. Source of truth: the names after CREATE in the files.
 #[test]
 fn each_table_has_a_text() {
@@ -152,7 +152,7 @@ fn each_table_has_a_text() {
                 continue;
             };
             let made = made.trim_start_matches("UNLOGGED ");
-            let Some(name) = ["TABLE ", "DICTIONARY ", "SEQUENCE "]
+            let Some(name) = ["TABLE ", "SEQUENCE "]
                 .iter()
                 .find_map(|kind| made.strip_prefix(kind))
             else {

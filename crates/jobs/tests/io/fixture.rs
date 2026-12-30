@@ -1070,13 +1070,6 @@ pub(crate) fn files(root: &Path) -> Vec<String> {
     out
 }
 
-/// DuckDB is there, on every machine that runs these tests: no test passes without it.
-pub(crate) fn has_duckdb() -> bool {
-    let found = Command::new("duckdb").arg("--version").output().is_ok();
-    assert!(found, "duckdb is missing");
-    found
-}
-
 /// The rows of `sql` in DuckDB, started in the folder `dir` as its reader starts it, after `views.sql`: one line per
 /// row, the cells joined by a comma, in the order in which DuckDB gives them.
 pub(crate) fn duckdb(dir: &Path, sql: &str) -> Vec<String> {
@@ -1094,7 +1087,7 @@ pub(crate) fn duckdb(dir: &Path, sql: &str) -> Vec<String> {
             sql,
         ])
         .output()
-        .unwrap();
+        .expect("duckdb is missing");
     let err = String::from_utf8_lossy(&out.stderr);
     assert!(
         out.status.success() && !err.contains("Error"),

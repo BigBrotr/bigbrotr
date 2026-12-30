@@ -917,7 +917,7 @@ What collect writes in each session row:
 | `unserved` | `neg`: the first 100 unserved ids |
 | `status` | one of the eleven values below |
 
-The status values, with their stored numbers ([data.md#sessions](data.md#sessions)): `open` 0, `ok` 1, `interrupted` 2, `saturated` 3, `refused_auth` 4, `refused_size` 5, `refused_age` 6, `refused` 7, `violation` 8, `no_credit` 9, `inconsistent` 10. Their meanings are settled with the logical model at the tag `0.1.0` and freeze with it at v1.0 ([data.md#freeze](data.md#freeze)).
+The status values, with their stored numbers ([data.md#sessions](data.md#sessions)): `open` 0, `ok` 1, `interrupted` 2, `saturated` 3, `refused_auth` 4, `refused_size` 5, `refused_age` 6, `refused` 7, `violation` 8, `no_credit` 9, `inconsistent` 10. Their meanings freeze with the logical model at `1.0.0` ([data.md#freeze](data.md#freeze)).
 
 | Status | When | Covers | Next |
 |---|---|---|---|

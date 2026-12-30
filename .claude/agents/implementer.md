@@ -21,8 +21,8 @@ subject, built one issue at a time, so that you read nothing twice:
 - Do not read ahead for a later issue: your context is full before the first
   edit, is compacted, and you read it all again.
 
-Do the worker loop of `AGENTS.md`. Before a push: `cargo fmt --all`, clippy of
-the crates that you changed with all targets, and whole each test module that you changed or that tests a function you
+Do the worker loop of `AGENTS.md`. Before a push: the two checks of its step 3,
+and whole each test module that you changed or that tests a function you
 changed, a list of single names never: `timeout 300 cargo nextest run -p
 <crate> --test <file> --locked --test-threads "$RUST_TEST_THREADS" -E
 'test(/^<module>::/)'`. `<crate>` is the name of the package
@@ -31,8 +31,9 @@ no `-E`; tests in `src`: `--lib`, with a path like `migrations::views`.
 Never `--workspace`, a crate or a plain `cargo test`. What has not run in
 these 5 minutes is not run here: name those modules in the pull request, and
 push. The train runs every test; a red one comes back as a fix, and holds
-the others of its train. For a large branch the coordinator can ask the
-owner for every test before the train (`docs/LOOP.md`, a try). After a merge
+the others of its train. Each commit that is ready
+for its read gets a hosted try (`docs/LOOP.md`): read the log of a red one and
+repair it before the next read. After a merge
 of `dev`: `cargo check --tests` and the tests of the files that had a
 conflict, no more.
 
@@ -42,7 +43,11 @@ conflict, no more.
    run `tools/status`: yours are claimed for you. One you cannot finish, and
    each that waits for it: no `Closes` line, `gh issue edit <N>
    --remove-assignee @me`, say why.
-2. Change what the best form of your issues needs, in any lane. When a part
+2. Before a mechanism with states of its own is written (an epoch, a session,
+   a count that is made again), give the coordinator half a page: what the
+   thing is, its states, who may do what, what a kill leaves. The owner
+   answers it.
+   Change what the best form of your issues needs, in any lane. When a part
    that you touch has the wrong form (`AGENTS.md`, "The best form of today"),
    write that part again here, with its callers. One that is much larger than
    your issue, or that another open PR changes: one line on the gaps issue of
@@ -100,7 +105,7 @@ Every push gets a review of its diff.
    repair for its callers, a restart, a second relay; a defect in your diff
    is fixed here, never a new issue. An open box: do it, or name its open
    leftover issue on the box line.
-5. Run clippy of the crates that you changed and the test that failed. Push once:
+5. Run the two checks of step 3 of `AGENTS.md` and the test that failed. Push once:
    `git push origin HEAD:<headRefName>`.
 6. The cause is outside the PR (a flaky test, the gate, the host): say so in
    one PR comment, then `git commit --allow-empty -m "Retry the gate"` and

@@ -62,9 +62,7 @@ the service of the owner starts it, since no agent may start a workflow: two at
 a time while no train runs, one beside a train. The author reads the log of a
 red one.
 
-Before a mechanism with states of its own is written (an epoch, a session, a
-count that is made again), its author gives half a page: what the thing is, its
-states, who may do what, what a kill leaves. The owner answers it.
+The half page of an author on a mechanism with states goes to the owner.
 
 Your judgement: the reason you give a fix, and the first
 line of a review comment. A subagent that ends on its model's usage limit

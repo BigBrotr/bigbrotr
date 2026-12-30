@@ -71,7 +71,7 @@ Rules that hold the model together:
 - **The record names addresses; reads name relays.** A sighting keeps the address that produced it, imports included; the canonical relay comes from the versioned relay map, applied by the day pass, the rebuilds and the views ([spec/data.md#canonical](spec/data.md#canonical)).
 - **Statistics per insert day, and they keep what they observed.** One job per closed insert day fills every statistics table; a re-run writes the same rows. `prune` and `keep` never remove counts ([spec/statistics.md#day-job](spec/statistics.md#day-job)).
 
-Full DDL: [spec/data.md](spec/data.md) and [spec/statistics.md](spec/statistics.md).
+The tables, for the reader: [spec/data.md](spec/data.md) and [spec/statistics.md](spec/statistics.md).
 
 ## Size budget
 
