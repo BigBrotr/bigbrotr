@@ -1135,6 +1135,8 @@ def train(repo, cars, local=False, far=False, note="", runs=()):
         car.get("draft") and run("gh", "pr", "ready", str(car["number"]))
         land(car)
     git("fetch", "--quiet", "origin", "dev", cwd=repo)
+    if git("rev-parse", "--abbrev-ref", "HEAD", cwd=repo) == "dev":  # the next train runs the tools of the new dev
+        run("git", "merge", "--quiet", "--ff-only", "origin/dev", cwd=repo, check=False)
     same = git("rev-parse", "origin/dev^{tree}", cwd=repo) == git("rev-parse", tip + "^{tree}", cwd=repo)
     cleanup(repo, {git("rev-parse", c["head"], cwd=repo) for c in kept})
     log(repo, "merged: %s; dev = %s%s" % (" ".join(c["name"] for c in kept), git("rev-parse", "--short", "origin/dev", cwd=repo),
@@ -1573,6 +1575,7 @@ def self_test():
         code = train(work, [{"name": "z%d" % n, "head": "origin/z%d" % n, "title": "z%d" % n} for n in range(1, 7)], local=True)
         text = open(os.path.join(work, ".git", "loop.log")).read().split("train: z1")[1]
         assert code == 0 and "merged: z1 z3 z4 z6" in text and "dropped z2" in text and "dropped z5" in text, text
+        assert git("rev-parse", "HEAD", cwd=work) == git("rev-parse", "origin/dev", cwd=work), "the clone of the train follows dev"
         print("--- 6. the lock: a second train prints train: running; checkouts of dead trains go")
         hold = locked(work)
         assert hold and locked(work) is None, "a second lock while the first is held"
