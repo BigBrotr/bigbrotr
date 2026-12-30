@@ -366,6 +366,11 @@ impl GoPage {
         fmt::created_at(*seconds)
     }
 
+    /// No engine gets a secret key, so no log of one has it.
+    fn is_secret(&self) -> bool {
+        matches!(self.answer, Answer::Secret)
+    }
+
     fn kind_name(&self, kind: &u16) -> &'static str {
         Kind(*kind).name()
     }

@@ -57,7 +57,7 @@ use super::blocks::{ANSWER, Answer, Choices, Field, Info, Notice, Source, Title,
 use super::chart::{Chart, Tables};
 use super::fmt::{self, DAY_MS, To};
 use super::head::{Context, Share, Visit};
-use super::home::all;
+use super::home::{all, month_said};
 use super::html::Html;
 use super::page::{Cited, Page, Place};
 use super::state;
@@ -844,7 +844,7 @@ pub(in crate::web) fn failure(context: &Context, of: &FailedTable, complete_to: 
         months => {
             let of = match months {
                 [month] => month_said(month),
-                months => format!("{} months", fmt::count(months.len())),
+                months => fmt::counted(months.len(), "month"),
             };
             let lack = "lacks what this count was to add; those of the other months are right.";
             let numbers = match months {
