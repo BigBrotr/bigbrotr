@@ -331,7 +331,7 @@ enum Trigger {
     Copy(EventId),
     /// The spot check of a stretch of a walk that holds this second.
     Check(u64),
-    /// The `n`-th question for the bodies of a piece: the bodies of the `n - 1` requests before it came.
+    /// The question that comes with the answer to the `n`-th request for bodies.
     Bodies(usize),
 }
 
@@ -420,8 +420,8 @@ struct Tapped {
     opened: Vec<(RelayId, u64)>,
     /// Those of them by NIP-77, in the order of their start.
     neg: BTreeSet<SessionId>,
-    /// The questions for the bodies of a piece (`Report::Bodies`) of each relay so far.
-    asked_bodies: HashMap<RelayId, usize>,
+    /// The answered requests for bodies of each relay so far.
+    answered_bodies: HashMap<RelayId, usize>,
     /// The end of each walk (`req`) that the tap gives the stage: its relay and the window that it covers.
     walked: Vec<(RelayId, Window)>,
     /// The relay of each end of a NEG session that the tap gave the stage.
@@ -514,8 +514,8 @@ impl Tapped {
                     (Trigger::Check(at), Report::Checkpoint { stretch, .. }) => {
                         stretch.contains(at)
                     }
-                    (Trigger::Bodies(n), Report::Bodies { .. }) => {
-                        self.asked_bodies.get(&relay).copied().unwrap_or(0) == n
+                    (Trigger::Bodies(n), Report::Bodies { asked: Some(_), .. }) => {
+                        self.answered_bodies.get(&relay) == Some(&n)
                     }
                     _ => false,
                 }
@@ -762,10 +762,14 @@ impl Role {
                     }
                     {
                         let mut t = tapped.lock().unwrap();
-                        if let Report::Bodies { session, .. } = &r
+                        if let Report::Bodies {
+                            session,
+                            asked: Some(_),
+                            ..
+                        } = &r
                             && let Some(relay) = t.relay_of.get(session).copied()
                         {
-                            *t.asked_bodies.entry(relay).or_default() += 1;
+                            *t.answered_bodies.entry(relay).or_default() += 1;
                         }
                         if let Some(relay) = t.holds(&r, &free) {
                             t.held_from.push((relay, r));
@@ -1872,20 +1876,24 @@ async fn sightings_of(db: &TempDb, id: &EventId) -> BTreeSet<(u32, String)> {
         .collect()
 }
 
-/// The NEG row of `relay` that covers 2023-11, as (status, found, missing, unserved ids in hex joined by commas), once
-/// it is in.
+/// The NEG row of `relay` that covers 2023-11 (`closed_neg`), once it is in.
 async fn november_neg(db: &TempDb, relay: RelayId) -> Option<(String, u64, u64, String)> {
-    db.clickhouse()
-        .query(
-            "SELECT toString(status), found, missing, arrayStringConcat(arrayMap(x -> lower(hex(x)), unserved), ',') FROM sessions FINAL \
-             WHERE relay = ? AND method = 'neg' AND status != 'open' AND t_from = ? AND t_to = ?",
-        )
-        .bind(relay.0)
-        .bind(NOV_1)
-        .bind(DEC_1)
-        .fetch_optional()
-        .await
-        .unwrap()
+    closed_neg(db, relay, "(t_from, t_to) = (?, ?)", (NOV_1, DEC_1)).await
+}
+
+/// The closed NEG row of `relay` whose `window` is `of`, as (status, found, missing, unserved ids in hex joined by commas).
+async fn closed_neg(
+    db: &TempDb,
+    relay: RelayId,
+    window: &str,
+    of: (u64, u64),
+) -> Option<(String, u64, u64, String)> {
+    let sql = format!(
+        "SELECT toString(status), found, missing, arrayStringConcat(arrayMap(x -> lower(hex(x)), unserved), ',') FROM sessions FINAL \
+         WHERE relay = ? AND method = 'neg' AND status != 'open' AND {window}"
+    );
+    let row = db.clickhouse().query(&sql).bind(relay.0);
+    row.bind(of.0).bind(of.1).fetch_optional().await.unwrap()
 }
 
 // neg::a_kill_in_a_piece (docs/spec/collect.md#nip77, "An open piece"). Property: a crash of the role with a piece open
@@ -1903,7 +1911,7 @@ async fn a_kill_in_a_piece() {
     let class = ReplayClass::Nip77(Nip77::default());
     let a = own.add(&db, &events, class, None).await;
     let wiring = Wiring {
-        hold_from: vec![(a, Trigger::Bodies(2))],
+        hold_from: vec![(a, Trigger::Bodies(1))],
         ..Wiring::default()
     };
     let mut first = Role::start_with(&db, &own.relays, NOV_1, wiring).await;
@@ -1971,10 +1979,12 @@ fn times_asked(net: &bigbrotr_replay::Handle, i: usize, id: &EventId) -> usize {
         .count()
 }
 
-// Hostile case of the body requests (docs/spec/collect.md#nip77, "Bodies"): only an id asked and served is served. Property: a body request answered with a valid event of another id counts the asked id as not
-// served: after 3 such answers the id is in `missing` and `unserved`. One NIP-77 replay relay announces one made-up
-// id of 2023-11 and holds nothing else (`Hostile::Advertise`, no `serve`); from before its first connection it answers
-// each `REQ` first with a signed event of another id (`Hostile::Huge`, a mode that the replay reads at each new
+// Hostile case of the body requests (docs/spec/collect.md#nip77, "Bodies"): only an id asked and served is served.
+// Property: a body request answered with a valid event of another id counts the asked id as not served: after 3 such
+// answers the id is in `missing` and `unserved`. The set does not name the other event, which the relay also gives to
+// the question after it, so it is not whole (#set-proof) and claims nothing. One NIP-77 replay relay announces one
+// made-up id of 2023-11 and holds nothing else (`Hostile::Advertise`, no `serve`); from before its first connection it
+// answers each `REQ` first with a signed event of another id (`Hostile::Huge`, a mode that the replay reads at each new
 // connection), so each body request gets that event and then `EOSE`. Oracles: the request log of the replay relay and
 // `sessions FINAL`, read with SQL of this test; the ids of the need list that the tap saw.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -2010,19 +2020,20 @@ async fn other_id_not_served() {
     })
     .await;
     role.hold_chain.send_replace(false);
+    // It covers nothing, so only its filter says what it asked.
+    let asked = "(JSONExtractUInt(filter, 'since'), JSONExtractUInt(filter, 'until')) = (?, ?)";
+    let row = || closed_neg(&db, relay, asked, (NOV_1, DEC_1 - 1));
     role.until("the final row of 2023-11", || async {
-        november_neg(&db, relay).await.is_some()
+        row().await.is_some()
     })
     .await;
     let made_up = made_up(&role.tapped, &[]);
     role.stop().await;
     assert_eq!(made_up.len(), 1, "{made_up:?}");
     let made_up = *made_up.first().unwrap();
-    let (status, found, missing, unserved) = november_neg(&db, relay).await.unwrap();
-    assert_eq!(
-        (status.as_str(), found, missing, unserved),
-        ("ok", 0, 1, hex::encode(made_up.0))
-    );
+    // The question brought the other event.
+    let want = ("refused_size".to_owned(), 1, 1, hex::encode(made_up.0));
+    assert_eq!(row().await, Some(want));
     assert_eq!(times_asked(&net, 0, &made_up), 3);
 }
 
