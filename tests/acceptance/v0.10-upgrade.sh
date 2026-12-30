@@ -7,18 +7,18 @@
 # - `migrate`, the Compose service `migrate` as `docker compose up -d` runs it (lib.sh run_migrate, at most 1,800 s),
 #   applies every migration to that empty database: exit 0;
 # - the ledger of each engine equals the migration files of the commit (docs/spec/data.md#migrations): one row per
-#   file, version and name from the file name, sha256 of the file bytes, no other row (lib.sh ledger_equal);
+#   file, version and name from the file name, sha256 the fingerprint of the file, no other row (lib.sh ledger_equal);
 # - after the fold (docs/spec/data.md#fold): the commit has one migration file per engine, and the ledger of each
 #   engine has one row (the script's own count of the files and of the ledger rows);
 # - then, with only the engines running, `doctor --json` exits 0 (docs/spec/cli.md#doctor: a role that is not running
 #   is a warning, never a problem) and prints a bigbrotr.doctor/N document.
 # The install folder stays in $ACC_WORK/v0.10-upgrade to read after a failure; its stack is stopped at the end.
-# Tools: docker compose, gh, git, jq, sha256sum, timeout.
+# Tools: docker compose, gh, git, jq, python3, sha256sum, timeout.
 set -eu
 ACC_NAME=v0.10-upgrade
 # shellcheck source=tests/acceptance/lib.sh
 . tests/acceptance/lib.sh
-need "docker compose" gh git jq sha256sum timeout
+need "docker compose" gh git jq python3 sha256sum timeout
 # shellcheck disable=SC2119 # no argument: the CI artefact `candidate` of the commit under test
 candidate
 trap down_all EXIT

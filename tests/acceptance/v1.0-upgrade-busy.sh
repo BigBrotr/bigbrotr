@@ -77,7 +77,7 @@ age=$(($(date +%s) - start / 1000))
 run_build "$a"
 under=$(sha) || exit 1
 git cat-file -e "$under:tests/upgrade/probe.sql" 2> /dev/null || acc_fail "the commit under test has no tests/upgrade/probe.sql (docs/spec/code.md#artefacts)"
-probe=$(git show "$under:tests/upgrade/probe.sql" | sha256sum | cut -c1-64)
+probe=$(git show "$under:tests/upgrade/probe.sql" | fingerprint)
 nx=$(artefact candidate-next) || exit 1
 candidate "$nx"
 echo "$IMAGE" | grep -q '@sha256:[0-9a-f]\{64\}$' || acc_fail "the candidate-next image $IMAGE is not pinned by digest"
@@ -90,7 +90,7 @@ files() {  # files ENGINE: "<version> <name> <sha256>" of each migration file of
   git -C "$repo" ls-tree --name-only "$under" "migrations/$1/" | while read -r f; do
     b=$(basename "$f" .sql)
     case $b in [0-9][0-9][0-9][0-9]_*) ;; *) continue ;; esac
-    printf '%d %s %s\n' "$(echo "${b%%_*}" | sed 's/^0*//; s/^$/0/')" "${b#*_}" "$(git -C "$repo" show "$under:$f" | sha256sum | cut -c1-64)"
+    printf '%d %s %s\n' "$(echo "${b%%_*}" | sed 's/^0*//; s/^$/0/')" "${b#*_}" "$(git -C "$repo" show "$under:$f" | fingerprint)"
   done | sort -n
 }
 ch_probe() { ch "$a" "SELECT count() FROM bigbrotr.schema_migrations WHERE sha256 = '$probe'"; }

@@ -21,19 +21,19 @@
 # and census stop before the backup and stay stopped (the operator's own compose.override.yaml puts them in a profile
 # that is never turned on), so the record does not change (the row's words: `ins` is a day and cannot cut inside it).
 # ACC_BACKUP: the backup folder, on another file system than ACC_WORK (docs/spec/deploy.md#backup).
-# Tools: docker, docker compose, jq, gh, git, sha256sum.
+# Tools: docker, docker compose, jq, gh, git, python3, sha256sum.
 set -eu
 ACC_NAME=v0.3-upgrade
 # shellcheck source=tests/acceptance/lib.sh
 . tests/acceptance/lib.sh
-need docker "docker compose" jq git sha256sum
+need docker "docker compose" jq git python3 sha256sum
 ACC_BACKUP=${ACC_BACKUP:-/var/tmp/bigbrotr-acceptance/upgrade}
 nx=$(artefact candidate-next)
 candidate "$nx"; next=$CANDIDATE; new=$VERSION; new_image=$IMAGE
 candidate ""; old=$VERSION; prev_image=$IMAGE
 s=$(sha)
 git cat-file -e "$s:tests/upgrade/probe.sql" 2> /dev/null || acc_fail "the commit under test has no tests/upgrade/probe.sql (docs/spec/code.md#artefacts)"
-probe=$(git show "$s:tests/upgrade/probe.sql" | sha256sum | cut -c1-64)
+probe=$(git show "$s:tests/upgrade/probe.sql" | fingerprint)
 [ "$new" != "$old" ] || acc_fail "the candidate-next build has the version of the candidate ($old)"
 trap down_all EXIT
 
