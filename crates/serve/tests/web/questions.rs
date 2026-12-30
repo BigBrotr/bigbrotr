@@ -1738,8 +1738,9 @@ async fn a_month_that_waits_is_no_failure() {
         }
         assert!(!text.contains("read this time"), "{target}: {text}");
         let rows = rows(&page, "nums-over-time");
-        let november = rows.iter().find(|row| row[0] == "2026-11");
-        assert_eq!(november.unwrap()[1], "not counted yet", "{target}");
+        // the two months that wait are one row
+        let last = &rows.last().unwrap()[..2];
+        assert_eq!(last, ["2026-11 to 2026-12", "not counted yet"], "{target}");
     }
 }
 
@@ -1825,11 +1826,13 @@ async fn a_period_says_its_state() {
         "/stats/replication?kinds=1,20001",
         "/stats/author-volume?kinds=1,20001",
     ] {
-        let (rows, _) = cells(target).await;
+        let (rows, text) = cells(target).await;
+        // once above the table where every month has the words, else in each month that ended
+        let is_said_once = text.contains("kind 20001: not collected");
         let skipped = |row: &Vec<String>| row.iter().any(|cell| cell == "not collected");
         let ended = rows.iter().filter(|row| row[0] != "2026-12");
         assert!(
-            ended.clone().count() > 0 && ended.clone().all(skipped),
+            ended.clone().count() > 0 && (is_said_once || ended.clone().all(skipped)),
             "{target}: {rows:?}"
         );
         assert!(
