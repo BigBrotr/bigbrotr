@@ -1,0 +1,271 @@
+//! The current version of a coordinate by the rule of docs/spec/data.md#current-state, read from the record. Every reader
+//! that asks for one gets it here: an address, a filter with `coordinates`, the profile and the lists of an author. The
+//! table `current` has the same answer up to the last closed day.
+
+use std::collections::HashMap;
+use std::fmt::Write as _;
+
+use bigbrotr_core::EventId;
+use bigbrotr_core::nip19::Coordinate;
+use bigbrotr_core::policy::KindClass;
+use serde::Deserialize;
+
+use super::evidence::DAY_MS;
+use super::{Door, LookupError, Reads};
+use crate::ch_error;
+use crate::pg::rows::marked_day::Locator;
+
+/// The most coordinates of one read: each takes up to 700 bytes of the text of a statement, which the engine takes up to
+/// 262,144 bytes long (`max_query_size`).
+pub const AT_ONCE: usize = 200;
+/// The most versions that serve holds of one read.
+const PAGE: usize = 8_192;
+/// The most arrivals of one statement: a key takes at most 99 bytes of its text.
+const ARRIVALS: usize = 1_000;
+/// A version whose `created_at` is more than this after its arrival does not compete.
+const FUTURE_MS: i128 = 86_400_000;
+/// A text over this many bytes goes into a statement as its first bytes and its hash: it can be longer than a statement.
+pub const WHOLE_TEXT: usize = 128;
+
+/// The stored versions of one coordinate.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Versions {
+    pub stored: u64,
+    /// `None` when none is stored, or none competes.
+    pub current: Option<Version>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Version {
+    pub created_at: u64,
+    pub id: EventId,
+}
+
+/// The way to the versions of a coordinate.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum By {
+    /// The key of `events`, for a kind without addresses.
+    Key,
+    /// The same, and the `d` of each event there.
+    Address,
+    /// The same at the times that the locator `tags` has for the `d`.
+    Times,
+}
+
+/// Kind, pubkey, and the hash of the `d`; zeros for a kind without addresses.
+type Key = (u16, [u8; 32], [u8; 32]);
+
+#[derive(clickhouse::Row, Deserialize)]
+struct Row {
+    kind: u16,
+    pubkey: [u8; 32],
+    address: [u8; 32],
+    created_at: u64,
+    id: [u8; 32],
+    /// The first insert day of its body.
+    day: u16,
+    /// The stored versions of its coordinate.
+    versions: u64,
+}
+
+/// The first of the sightings of one event, Unix ms.
+#[derive(clickhouse::Row, Deserialize)]
+struct Arrival {
+    id: [u8; 32],
+    ms: i64,
+}
+
+impl Row {
+    /// The future rule. `arrival_ms`: the first of its sightings; with none it is the end of its insert day.
+    fn competes(&self, arrival_ms: Option<i64>) -> bool {
+        let arrival_ms = arrival_ms.unwrap_or((i64::from(self.day) + 1) * DAY_MS);
+        i128::from(self.created_at) * 1_000 <= i128::from(arrival_ms) + FUTURE_MS
+    }
+}
+
+fn key(c: &Coordinate) -> Key {
+    let has_address = c.kind.class() == Some(KindClass::Addressable);
+    let address = match has_address {
+        true => *blake3::hash(c.d.as_bytes()).as_bytes(),
+        false => [0; 32],
+    };
+    (c.kind.0, c.pubkey.0, address)
+}
+
+fn unhex(bytes: &[u8]) -> String {
+    format!("unhex('{}')", hex::encode(bytes))
+}
+
+/// The hash that stands for a text in a statement, as `BLAKE3` of the engine gives it, lower-case hex.
+pub fn text_hash(text: &[u8]) -> String {
+    blake3::hash(text).to_hex().to_string()
+}
+
+/// The condition that `column`, the first of a key, is `text`: by its start, which the key reads, and by its hash where the
+/// text is longer. `head`: the length of what comes before the part that a stranger wrote.
+pub fn is_text(column: &str, text: &str, head: usize) -> String {
+    match text.as_bytes().get(..head + WHOLE_TEXT) {
+        Some(start) if start.len() < text.len() => format!(
+            "startsWith({column}, {}) AND BLAKE3({column}) = unhex('{}')",
+            unhex(start),
+            text_hash(text.as_bytes())
+        ),
+        _ => format!("{column} = {}", unhex(text.as_bytes())),
+    }
+}
+
+/// The versions `from` to `from + take` of each of `of`, the newest first, at equal `created_at` the lowest id first.
+fn newest(of: &[&Coordinate], by: By, until: Option<u64>, (from, take): (usize, usize)) -> String {
+    let list = |term: &dyn Fn(&Coordinate) -> String| {
+        let mut terms: Vec<String> = of.iter().map(|c| term(c)).collect();
+        terms.sort();
+        terms.dedup();
+        terms.join(", ")
+    };
+    // the short columns first: they leave few rows whose tags are read
+    let mut stored = format!(
+        "(kind, pubkey) IN ({})",
+        list(&|c| format!("({}, {})", c.kind.0, unhex(&c.pubkey.0)))
+    );
+    if let Some(until) = until {
+        let _ = write!(stored, " AND created_at <= {until}");
+    }
+    let address = match by {
+        By::Key => "toFixedString('', 32)",
+        By::Address | By::Times => "BLAKE3(arrayFirst(t -> t[1] = 'd', tags)[2])",
+    };
+    if by == By::Times {
+        let rows: Vec<String> = of
+            .iter()
+            .map(|c| {
+                let (pk4, d) = (unhex(&c.pubkey.0[..4]), is_text("value", &c.d, 0));
+                format!("(kind = {} AND pk4 = {pk4} AND {d})", c.kind.0)
+            })
+            .collect();
+        let _ = write!(
+            stored,
+            " AND created_at IN (SELECT created_at FROM bigbrotr.tags WHERE name = 'd' AND ({}))",
+            rows.join(" OR ")
+        );
+    }
+    if by != By::Key {
+        let of = list(&|c| {
+            let (kind, pubkey, address) = key(c);
+            format!("({kind}, {}, {})", unhex(&pubkey), unhex(&address))
+        });
+        let _ = write!(stored, " AND (kind, pubkey, address) IN ({of})");
+    }
+    format!(
+        "SELECT kind, pubkey, {address} AS address, created_at, id, min(ins) AS day, \
+                count() OVER (PARTITION BY kind, pubkey, address) AS versions \
+         FROM bigbrotr.events WHERE {stored} GROUP BY kind, pubkey, address, created_at, id \
+         ORDER BY kind, pubkey, address, created_at DESC, id LIMIT {from}, {take} BY kind, pubkey, address"
+    )
+}
+
+impl Door<'_> {
+    /// The versions of each of `of`, at most `AT_ONCE`, in their order, and the rows that the engine read for them.
+    pub async fn versions(self, of: &[Coordinate]) -> Result<(Vec<Versions>, u64), LookupError> {
+        self.within(async { Reads::of(self).await?.versions(of, None).await })
+            .await
+    }
+}
+
+impl Reads<'_> {
+    /// `Door::versions`; with `until` of the versions up to this `created_at` alone.
+    ///
+    /// One author can have millions of `d` tags of one kind, as a key that signs an assertion for each user: the locator
+    /// `tags` finds the times of the asked ones. It says nothing while it is not whole, and an event with no `d` tag has
+    /// the empty `d` and no row there: then the engine reads all events of the key and the kind.
+    pub(super) async fn versions(
+        &self,
+        of: &[Coordinate],
+        until: Option<u64>,
+    ) -> Result<(Vec<Versions>, u64), LookupError> {
+        let (mut found, mut read) = (HashMap::new(), 0);
+        let (mut keys, mut empty, mut named) = (Vec::new(), Vec::new(), Vec::new());
+        for c in of {
+            match c.kind.class() {
+                Some(KindClass::Addressable) if c.d.is_empty() => empty.push(c),
+                Some(KindClass::Addressable) => named.push(c),
+                _ => keys.push(c),
+            }
+        }
+        if !named.is_empty() {
+            let before = self.door.store.look(Locator::Tags).await?;
+            let is_found = before.complete().is_ok() && {
+                read += self.newest(&named, By::Times, until, &mut found).await?;
+                let after = self.door.store.look(Locator::Tags).await?;
+                before.proves_miss(&after).is_ok()
+            };
+            if !is_found {
+                found.clear();
+                empty.append(&mut named);
+            }
+        }
+        read += self.newest(&keys, By::Key, until, &mut found).await?;
+        read += self.newest(&empty, By::Address, until, &mut found).await?;
+        let of = of.iter().map(|c| found.get(&key(c)).cloned());
+        Ok((of.map(Option::unwrap_or_default).collect(), read))
+    }
+
+    /// Puts the versions of each of `of` into `found`, and gives the rows that the engine read. The newest version is the
+    /// current one but where it is dated ahead, which an author can do any number of times: then the next ones are read,
+    /// each time more of them.
+    async fn newest(
+        &self,
+        of: &[&Coordinate],
+        by: By,
+        until: Option<u64>,
+        found: &mut HashMap<Key, Versions>,
+    ) -> Result<u64, LookupError> {
+        let (mut open, mut read) = (of.to_vec(), 0);
+        let (mut from, mut take) = (0, 1);
+        while !open.is_empty() {
+            let (page, rows) = self
+                .query(&newest(&open, by, until, (from, take)))
+                .fetch_counted::<Row>()
+                .await
+                .map_err(ch_error("read the versions of a coordinate"))?;
+            read += rows;
+            let mut arrivals: HashMap<[u8; 32], i64> = HashMap::new();
+            for part in page.chunks(ARRIVALS) {
+                let keys = part
+                    .iter()
+                    .map(|v| format!("({}, {})", v.created_at, unhex(&v.id)));
+                let sql = format!(
+                    "SELECT id, toUnixTimestamp64Milli(min(first_seen)) AS ms FROM bigbrotr.sightings \
+                     WHERE (created_at, id) IN ({}) GROUP BY id",
+                    keys.collect::<Vec<_>>().join(", ")
+                );
+                let (part, rows) = self
+                    .query(&sql)
+                    .fetch_counted::<Arrival>()
+                    .await
+                    .map_err(ch_error("read the arrival of each version"))?;
+                arrivals.extend(part.into_iter().map(|a| (a.id, a.ms)));
+                read += rows;
+            }
+            for v in page {
+                let key = (v.kind, v.pubkey, v.address);
+                let versions = found.entry(key).or_insert(Versions {
+                    stored: v.versions,
+                    current: None,
+                });
+                if versions.current.is_none() && v.competes(arrivals.get(&v.id).copied()) {
+                    versions.current = Some(Version {
+                        created_at: v.created_at,
+                        id: EventId(v.id),
+                    });
+                }
+            }
+            from += take;
+            let has_more = |v: &Versions| {
+                v.current.is_none() && usize::try_from(v.stored).is_ok_and(|n| n > from)
+            };
+            open.retain(|c| found.get(&key(c)).is_some_and(has_more));
+            take = (take * 16).min(PAGE / open.len().max(1)).max(1);
+        }
+        Ok(read)
+    }
+}

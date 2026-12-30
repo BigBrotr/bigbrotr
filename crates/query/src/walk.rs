@@ -28,15 +28,13 @@ use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use bigbrotr_core::doc::{EventBody, EventItem, Marks, ProblemField, SeenOn, Stored};
+use bigbrotr_core::EventId;
+use bigbrotr_core::doc::{EventBody, EventItem, Marks, ProblemField, SeenOn, Sought, Stored};
 use bigbrotr_core::kinds::RESTRICTED;
-use bigbrotr_core::nip19::Coordinate;
-use bigbrotr_core::policy::KindClass;
 use bigbrotr_core::time::Partition;
 use bigbrotr_core::url::RelayUrl;
-use bigbrotr_core::{EventId, Kind};
 use bigbrotr_store::locator::Look;
-use bigbrotr_store::lookup::Limit;
+use bigbrotr_store::lookup::{AT_ONCE, Limit};
 use bigbrotr_store::pg::rows::marked_day::Locator;
 use serde::Deserialize;
 
@@ -44,13 +42,13 @@ use self::estimate::{Cost, of_keys};
 pub(crate) use self::marks::Asked;
 use self::marks::Versioned;
 use crate::cursor::Key;
-use crate::doors::USE_SQL;
+use crate::doors::{Rest, USE_SQL};
 use crate::filter::{Filter, coordinate_text, invalid};
 use crate::party::Share;
 use crate::plan::{self, BODY as OF_BODY, Path, SEEN as OF_SEEN, Table};
 use crate::search::Question;
 use crate::slice::{Slice, Slicer};
-use crate::{Budget, Estimate, Plan, Query, ReadError, TooBroad};
+use crate::{Budget, Estimate, Plan, Query, ReadError, TooBroad, from_lookup};
 
 /// The rows of one batch of a count, and of a statement of a sorted read after the first one of its request.
 const BATCH: usize = 500;
@@ -311,31 +309,6 @@ struct Seen {
     idp: String,
 }
 
-/// A stored version of a (kind, pubkey).
-#[derive(Clone, Debug, clickhouse::Row, Deserialize)]
-struct Version {
-    kind: u16,
-    /// Lower-case hex, whole.
-    pk: String,
-    created_at: u64,
-    /// Lower-case hex, whole.
-    id: String,
-    /// The insert day of the body.
-    ins: u16,
-    /// The first `d` tag value, `''` if none.
-    d: String,
-}
-
-/// A coordinate as a key (docs/spec/data.md#current-state): kind and pubkey (lower-case hex), and `d` for an
-/// addressable kind.
-type Coordinates = (u16, String, Option<String>);
-
-/// The key of an asked coordinate.
-fn coordinate(c: &Coordinate) -> Coordinates {
-    let d = matches!(c.kind.class(), Some(KindClass::Addressable)).then(|| c.d.clone());
-    (c.kind.0, hex::encode(c.pubkey.0), d)
-}
-
 /// What a filter asks for by name and one read did not find.
 #[derive(Default)]
 struct Absent {
@@ -352,56 +325,6 @@ struct Unfound {
     ids: HashSet<EventId>,
     /// The looks at the locators before the reads that did not find them.
     looks: Vec<Look>,
-}
-
-/// The current version of a coordinate, its whole id as `idp` of its key range.
-#[derive(Clone, Debug)]
-struct Current {
-    coordinate: Coordinates,
-    body: Loc,
-}
-
-impl Version {
-    fn coordinate(&self) -> Coordinates {
-        let d =
-            matches!(Kind(self.kind).class(), Some(KindClass::Addressable)).then(|| self.d.clone());
-        (self.kind, self.pk.clone(), d)
-    }
-
-    /// `competes`, with the arrivals by id.
-    fn competes(&self, arrivals: &HashMap<String, i64>) -> bool {
-        competes(self.created_at, self.ins, arrivals.get(&self.id).copied())
-    }
-}
-
-/// The future rule: a version of the insert day `ins` competes when its `created_at` is at most a day after its arrival,
-/// `min(first_seen)` of its sightings in ms, or the end of its insert day when it has none.
-pub(crate) fn competes(created_at: u64, ins: u16, arrival: Option<i64>) -> bool {
-    let arrival = arrival.unwrap_or((i64::from(ins) + 1) * DAY_MS);
-    i128::from(created_at) * 1000 <= i128::from(arrival) + FUTURE_MS
-}
-
-/// A version whose `created_at` is more than this after its arrival does not compete (docs/spec/data.md#current-state).
-const FUTURE_MS: i128 = 86_400_000;
-const DAY_MS: i64 = 86_400_000;
-
-/// The current version of each coordinate of `versions` (docs/spec/data.md#current-state): of the versions that
-/// compete, the highest `created_at`, at equal `created_at` the lowest id. The same rule as the direct path of
-/// `store::lookup` (the finding on #2113: one door of the store would keep one of the two).
-fn current<'v>(versions: &'v [Version], arrivals: &HashMap<String, i64>) -> Vec<&'v Version> {
-    let mut best: HashMap<Coordinates, &Version> = HashMap::new();
-    for v in versions.iter().filter(|v| v.competes(arrivals)) {
-        // ids are lower-case hex of one length: their text order is their byte order
-        let wins = |b: &Version| (v.created_at, Reverse(&v.id)) > (b.created_at, Reverse(&b.id));
-        best.entry(v.coordinate())
-            .and_modify(|b| {
-                if wins(b) {
-                    *b = v;
-                }
-            })
-            .or_insert(v);
-    }
-    best.into_values().collect()
 }
 
 /// Which bodies of the key ranges of a batch belong to it.
@@ -891,7 +814,7 @@ pub(crate) struct Reads<'q> {
     /// The addresses of the relay of the filter (the relay map), read once.
     relay: Vec<u32>,
     /// What `current_versions` found, read once.
-    current: Option<Vec<Current>>,
+    current: Option<Vec<Option<Loc>>>,
     /// What is known of the requests about the items so far.
     marked: Option<Asked>,
     /// The search of the filter.
@@ -1126,10 +1049,9 @@ impl<'q> Reads<'q> {
         }
         if !f.coordinates.is_empty() {
             let current = self.current_versions(f).await?;
-            let stored: HashSet<&Coordinates> = current.iter().map(|c| &c.coordinate).collect();
-            let of = f.coordinates.iter();
-            let of = of.filter(|c| !stored.contains(&coordinate(c)));
-            absent.coordinates = of.map(coordinate_text).collect();
+            let of = f.coordinates.iter().zip(current);
+            let of = of.filter(|(_, current)| current.is_none());
+            absent.coordinates = of.map(|(c, _)| coordinate_text(c)).collect();
         }
         Ok(Some(absent))
     }
@@ -1684,7 +1606,8 @@ impl<'q> Reads<'q> {
                 .current_versions(f)
                 .await?
                 .into_iter()
-                .map(|c| c.body.idp)
+                .flatten()
+                .map(|loc| loc.idp)
                 .collect();
             rows.retain(|r| current.contains(r.id()));
         }
@@ -1771,74 +1694,54 @@ impl<'q> Reads<'q> {
         page: Option<Key>,
     ) -> Result<Vec<T>, ReadError> {
         let current = self.current_versions(f).await?;
-        let locs: Vec<Loc> = current.into_iter().map(|c| c.body).collect();
+        let locs: Vec<Loc> = current.into_iter().flatten().collect();
         let ids: Vec<String> = locs.iter().map(|l| l.idp.clone()).collect();
         let rows = self.bodies(f, page, &locs, &Member::Ids(&ids)).await?;
         self.expect_seen(f, &rows).await?;
         self.seen_on_relay(f, rows).await
     }
 
-    /// The current version of each coordinate of `f`: the versions of
-    /// each (kind, pubkey) from the key of `events`, the arrival of each version of an asked coordinate from the key
-    /// of `sightings`, then the winner of each coordinate (docs/spec/data.md#current-state, future rule included). A
-    /// few statements for any number of coordinates, each bounded as every read of the path.
-    async fn current_versions(&mut self, f: &Filter) -> Result<Vec<Current>, ReadError> {
+    /// The current version of each coordinate of `f`, in their order, its whole id as `idp` of its key range: the read of
+    /// `store::lookup`, once for a request.
+    async fn current_versions(&mut self, f: &Filter) -> Result<Vec<Option<Loc>>, ReadError> {
         if let Some(current) = &self.current {
             return Ok(current.clone());
         }
-        let mut pairs: Vec<(u16, String)> = f
-            .coordinates
-            .iter()
-            .map(|c| (c.kind.0, hex::encode(c.pubkey.0)))
-            .collect();
-        pairs.sort();
-        pairs.dedup();
-        let mut versions: Vec<Version> = Vec::new();
-        for chunk in pairs.chunks(usize::from(TERMS)) {
-            let ranges: Vec<String> = chunk
-                .iter()
-                .map(|(kind, pk)| format!("(e.kind = {kind} AND e.pubkey = unhex('{pk}'))"))
-                .collect();
-            let sql = format!(
-                "SELECT e.kind AS kind, lower(hex(e.pubkey)) AS pk, e.created_at AS created_at, \
-                 lower(hex(e.id)) AS id, e.ins AS ins, \
-                 arrayFirst(t -> t[1] = 'd', e.tags)[2] AS d \
-                 FROM bigbrotr.events AS e FINAL WHERE {} {}",
-                ranges.join(" OR "),
-                self.q.settings(FINAL)
-            );
-            self.estimate(&sql, f).await?;
-            versions.extend(self.fetch::<Version>(&sql, f).await?);
-        }
-        let asked: HashSet<Coordinates> = f.coordinates.iter().map(coordinate).collect();
-        versions.retain(|v| asked.contains(&v.coordinate()));
-        let mut arrivals: HashMap<String, i64> = HashMap::new();
-        for chunk in versions.chunks(usize::from(TERMS)) {
-            let keys: Vec<String> = chunk
-                .iter()
-                .map(|v| format!("({}, unhex('{}'))", v.created_at, v.id))
-                .collect();
-            let sql = format!(
-                "SELECT lower(hex(id)), toUnixTimestamp64Milli(min(first_seen)) FROM bigbrotr.sightings \
-                 WHERE (created_at, id) IN ({}) GROUP BY id",
-                keys.join(", ")
-            );
-            let sql = [sql];
-            self.expect(&sql, f, of_keys(chunk.len(), OF_SEEN)).await?;
-            arrivals.extend(self.read::<(String, i64)>(&sql[0], f).await?);
-        }
-        let current: Vec<Current> = current(&versions, &arrivals)
-            .into_iter()
-            .map(|v| Current {
-                coordinate: v.coordinate(),
-                body: Loc {
-                    kind: v.kind,
+        let mut current = Vec::with_capacity(f.coordinates.len());
+        for part in f.coordinates.chunks(AT_ONCE) {
+            // the engine takes 0 for no limit
+            let room = (self.budget.max_rows_to_read - self.kept.0).saturating_sub(self.spent);
+            if room == 0 {
+                return Err(self.too_broad(TooBroad::Versions, fix(f)));
+            }
+            let rest = Rest::of(Budget {
+                max_rows_to_read: room,
+                max_time: self.remaining(f)?,
+            });
+            // on the heap: every read of the walk holds this one
+            let read = Box::pin(self.q.door(rest).versions(part)).await;
+            let (versions, read) = read.map_err(|e| {
+                let of = Some(self.rows(self.spent));
+                match e.limit() {
+                    Some(Limit::Rows) => self.too_broad(TooBroad::Versions, fix(f)),
+                    Some(Limit::Time) => self.too_broad(TooBroad::Time(of), fix(f)),
+                    Some(Limit::Memory) => self.too_broad(TooBroad::Memory(of), fix(f)),
+                    None => from_lookup(e, Sought::Coordinate),
+                }
+            })?;
+            self.spent = self.spent.saturating_add(read);
+            if !self.has_room(0) {
+                return Err(self.too_broad(TooBroad::Versions, fix(f)));
+            }
+            current.extend(part.iter().zip(versions).map(|(c, of)| {
+                of.current.map(|v| Loc {
+                    kind: c.kind.0,
                     created_at: v.created_at,
-                    pk: prefix(&v.pk),
-                    idp: v.id.clone(),
-                },
-            })
-            .collect();
+                    pk: hex::encode(&c.pubkey.0[..8]),
+                    idp: hex::encode(v.id.0),
+                })
+            }));
+        }
         self.current = Some(current.clone());
         Ok(current)
     }
@@ -2480,80 +2383,6 @@ mod tests {
         };
         f.tags.insert('t', values);
         f
-    }
-
-    fn version(kind: u16, created_at: u64, id: u8, d: &str) -> Version {
-        Version {
-            kind,
-            pk: "11".repeat(32),
-            created_at,
-            id: format!("{id:02x}").repeat(32),
-            ins: 20_785,
-            d: d.to_owned(),
-        }
-    }
-
-    fn coordinate(kind: u16, d: &str) -> Coordinate {
-        Coordinate {
-            kind: bigbrotr_core::Kind(kind),
-            pubkey: bigbrotr_core::PubKey([0x11; 32]),
-            d: d.to_owned(),
-        }
-    }
-
-    // Property: the current version of a coordinate is the highest `created_at` among the versions that compete, the
-    // lowest id at a tie; a version more than a day after its arrival does not compete, its arrival is its first
-    // sighting or else the end of its insert day; an addressable coordinate takes only the versions of its `d`, and
-    // a replaceable one takes every version, whatever its `d`. Source of truth: the table of
-    // docs/spec/data.md#current-state, applied by hand to the versions below.
-    #[test]
-    fn current_version() {
-        // the end of the insert day 20785 (2026-11-28) is 1,795,910,400 s
-        let end = 1_795_910_400;
-        let versions = [
-            version(0, end - 10, 1, ""),
-            version(0, end - 10, 2, "x"),
-            // from the future: more than a day after the end of its insert day, no sighting
-            version(0, end + 86_401, 3, ""),
-            // a day after its first sighting at most: competes, at the limit
-            version(0, end + 200_000, 4, ""),
-            version(30023, end - 5, 5, "a"),
-            version(30023, end - 1, 6, ""),
-            version(30023, end - 2, 7, "b"),
-        ];
-        let mut arrivals = HashMap::new();
-        arrivals.insert(
-            "04".repeat(32),
-            i64::try_from(end + 200_000 - 86_400).unwrap_or(0) * 1000,
-        );
-        // a sighting earlier than the end of its day: now from the future
-        arrivals.insert(
-            "07".repeat(32),
-            i64::try_from(end - 2 - 86_401).unwrap_or(0) * 1000,
-        );
-        let id = |arrivals: &HashMap<String, i64>, c: &Coordinate| {
-            let key = super::coordinate(c);
-            let of_c: Vec<Version> = versions
-                .iter()
-                .filter(|v| v.coordinate() == key)
-                .cloned()
-                .collect();
-            let won = current(&of_c, arrivals);
-            assert!(won.len() <= 1);
-            won.first().map(|v| v.id[..2].to_owned())
-        };
-        assert_eq!(id(&arrivals, &coordinate(0, "")), Some("04".to_owned()));
-        arrivals.remove(&"04".repeat(32));
-        // with no sighting, 4 is from the future too; 1 and 2 tie, the lowest id wins, whatever its `d`
-        assert_eq!(id(&arrivals, &coordinate(0, "")), Some("01".to_owned()));
-        assert_eq!(
-            id(&arrivals, &coordinate(30023, "a")),
-            Some("05".to_owned())
-        );
-        assert_eq!(id(&arrivals, &coordinate(30023, "b")), None);
-        assert_eq!(id(&arrivals, &coordinate(30023, "")), Some("06".to_owned()));
-        assert_eq!(id(&arrivals, &coordinate(30023, "c")), None);
-        assert_eq!(id(&arrivals, &coordinate(3, "")), None);
     }
 
     // Property: the size of a parameter is the length of the text that the `clickhouse` crate sends for it, and a tag

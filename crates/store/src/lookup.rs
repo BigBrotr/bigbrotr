@@ -11,6 +11,7 @@ mod candidates;
 mod check;
 mod choice;
 mod collection;
+mod current;
 pub(crate) mod cursor;
 mod door;
 mod event;
@@ -49,6 +50,7 @@ pub(crate) use candidates::DOCUMENT as CANDIDATES;
 pub use candidates::{Candidate, Candidates};
 pub use check::by_hand as checks_by_hand;
 pub use collection::{Collections, Part};
+pub use current::{AT_ONCE, Version, Versions, WHOLE_TEXT, is_text, text_hash};
 pub use cursor::RelayPlace;
 pub use door::{Door, Limit, Limits};
 pub use event::{Found, Head, Plan, Seen};
@@ -153,14 +155,10 @@ pub async fn current(
     door: impl Into<Door<'_>>,
     coordinate: &Coordinate,
 ) -> Result<EventId, LookupError> {
-    let door = door.into();
-    door.within(async {
-        let (body, _) = Reads::of(door).await?.current(coordinate).await?;
-        let mut id = EventId([0; 32]);
-        hex::decode_to_slice(&body.id, &mut id.0).map_err(|_| LookupError::NotFound)?;
-        Ok(id)
-    })
-    .await
+    let of = std::slice::from_ref(coordinate);
+    let (versions, _) = door.into().versions(of).await?;
+    let current = versions.into_iter().next().and_then(|of| of.current);
+    current.map(|v| v.id).ok_or(LookupError::NotFound)
 }
 
 /// `event` with the hook of a test, awaited once between the look at `id_index` and the first read through it.
@@ -197,7 +195,7 @@ pub async fn event_versions(
     head: &Head,
 ) -> Result<(Option<NonZeroU64>, bool), LookupError> {
     let door = door.into();
-    door.within(async { Reads::of(door).await?.versions(head).await })
+    door.within(async { Reads::of(door).await?.versions_and_mark(head).await })
         .await
 }
 
@@ -221,7 +219,7 @@ async fn event_in(
     hooks: Hooks<'_, ()>,
 ) -> Result<Found, LookupError> {
     let head = head_in(door, input, at_ms, now_ms, hooks).await?;
-    let versions = Reads::of(door).await?.versions(&head).await?;
+    let versions = Reads::of(door).await?.versions_and_mark(&head).await?;
     let (seen, _) = seen_in(door, &head, None).await?;
     let Head { mut doc, plan, .. } = head;
     (doc.versions, doc.marks.replaced) = versions;
@@ -287,7 +285,7 @@ pub async fn event_scan(store: &Store, id: &EventId, since: u64) -> Result<Found
     let body = reads.scan(id, since).await?;
     let d = event::d_tag(&body).to_owned();
     let mut doc = reads.bare(body, None).await?;
-    (doc.versions, doc.marks.replaced) = reads.coordinate(&doc.event, &d).await?;
+    (doc.versions, doc.marks.replaced) = reads.versions_of_event(&doc.event, &d).await?;
     let word = match doc.provenance {
         Provenance::Off => MissingWord::NotRecorded,
         Provenance::All => MissingWord::NotScanned,

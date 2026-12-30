@@ -45,6 +45,8 @@ pub enum TooBroad {
     /// ClickHouse counted a read over the row limit of the user: it refused to estimate the read, or stopped a lookup
     /// (`None`), or it stopped the read, after reads of this estimate.
     RowLimit(Option<Estimate>),
+    /// The rows to tell the current versions of the asked coordinates are more than the request has left.
+    Versions,
     /// The count has more groups than a document holds.
     Groups,
     /// The time of the request ended, after reads of this estimate; `None` for a lookup, which has no estimate.
@@ -57,7 +59,7 @@ pub enum TooBroad {
 impl TooBroad {
     fn estimate(&self) -> Option<Estimate> {
         match *self {
-            TooBroad::NoPath | TooBroad::Groups => None,
+            TooBroad::NoPath | TooBroad::Versions | TooBroad::Groups => None,
             TooBroad::OverBudget(e) | TooBroad::OverRest(e) | TooBroad::OverTime(e, _) => Some(e),
             TooBroad::RowLimit(e) | TooBroad::Time(e) | TooBroad::Memory(e) => e,
         }
@@ -99,9 +101,13 @@ impl fmt::Display for TooBroad {
             TooBroad::RowLimit(_) => {
                 f.write_str("ClickHouse counted more rows for one read than its row limit")
             }
+            TooBroad::Versions => f.write_str(
+                "to tell which version of each address is current takes more rows than this request has left for it (all \
+                 the reads of a request share its budget)",
+            ),
             TooBroad::Groups => f.write_str("the count has more than 5,000 groups"),
             TooBroad::Memory(_) => f.write_str(
-                "one read took more memory than ClickHouse gives one query of this user",
+                "one read, or its answer, took more memory than ClickHouse gives one query of this user",
             ),
             TooBroad::Time(None) => f.write_str("the time of the request ended"),
             TooBroad::Time(Some(e)) => write!(
@@ -952,9 +958,16 @@ mod tests {
                 time,
             ),
             (
+                TooBroad::Versions,
+                None,
+                "to tell which version of each address is current takes more rows than this request has left for it (all \
+                 the reads of a request share its budget)",
+                budget,
+            ),
+            (
                 TooBroad::Memory(Some(e(7))),
                 Some(7),
-                "one read took more memory than ClickHouse gives one query of this user",
+                "one read, or its answer, took more memory than ClickHouse gives one query of this user",
                 budget,
             ),
         ] {

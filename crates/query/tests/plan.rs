@@ -6,12 +6,13 @@
 
 mod common;
 
+use std::num::NonZeroU64;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, SystemTime};
 
-use bigbrotr_core::EventId;
 use bigbrotr_core::doc::EventsDoc;
-use bigbrotr_core::nip19::Input;
+use bigbrotr_core::nip19::{Coordinate, Input};
+use bigbrotr_core::{EventId, Kind, PubKey};
 use bigbrotr_query::{Budget, Cursor, Filter, Newest, Query, ReadError, plan};
 use bigbrotr_store::ops::{Hooks, repair};
 use bigbrotr_store::pg::rows::marked_day::{self, Locator};
@@ -559,6 +560,95 @@ async fn addresses_at_meta() {
         id_of(3)
     );
     assert_eq!(walk(&q, &filter(&json)).await.0, [id_of(3)]);
+}
+
+// Property: the current versions of a few addresses cost their own versions, whatever else their author wrote: a page of
+// them, by either order, and their count stay inside a budget that the 300,000 other addresses of the key pass five times
+// over; so for a `d` that is longer than a statement takes whole. Source of truth: docs/spec/data.md#current-state ("the
+// other addresses of the author cost nothing") and the two versions of each address written here.
+#[tokio::test]
+async fn an_address_among_many() {
+    let db = database().await;
+    let author = format!("unhex('{A5}')");
+    let at = |plus: &str| format!("{INS} * 86400 + number % 9000 + {plus}");
+    let others = "[['d', lower(hex(SHA256(toString(number))))]]";
+    bodies(&db, "o", 300_000, ["30382", &author, &at("0"), others]).await;
+    let long = "k".repeat(200);
+    let asked = format!("[['d', concat('{long}', toString(number))]]");
+    for (salt, plus) in [("a", "1"), ("b", "2")] {
+        bodies(&db, salt, 10, ["30382", &author, &at(plus), &asked]).await;
+    }
+    rebuild(&db, &ALL).await;
+    for table in ["events", "tags"] {
+        run(&db, &format!("OPTIMIZE TABLE {table} FINAL")).await;
+    }
+    let q = query(&db).await;
+    let newest: Vec<String> = db
+        .clickhouse()
+        .query(
+            "SELECT lower(hex(argMax(id, created_at))) AS newest FROM events WHERE startsWith(tags[1][2], 'kkk') \
+             GROUP BY tags[1][2] ORDER BY max(created_at) DESC",
+        )
+        .fetch_all()
+        .await
+        .unwrap();
+    assert_eq!(newest.len(), 10);
+    let list: Vec<String> = (0..10)
+        .map(|n| format!("\"30382:{A5}:{long}{n}\""))
+        .collect();
+    let f = filter(&format!(
+        r#"{{"coordinates": [{}], "limit": 500}}"#,
+        list.join(", ")
+    ));
+    let page = q.events(&f, Newest::OfAnyDate, None, budget(60_000)).await;
+    assert_eq!(ids_of(&page.unwrap()), newest);
+    let count = q.count(&f, None, budget(60_000)).await.unwrap();
+    assert_eq!(count.count, Some(10));
+}
+
+// Property: every door gives one current version of a coordinate: the filter `coordinates`, the address, and the profile of
+// the author. The newest version here is dated two days ahead, has no sighting, and its body is stored on its insert day and
+// again two days later: it arrived on the first of them, so it does not compete, and the older version is the current one.
+// Source of truth: docs/spec/data.md#current-state (the future rule) and the three rows written here.
+#[tokio::test]
+async fn every_door_has_one_current_version() {
+    let db = database().await;
+    run(&db, "SYSTEM STOP MERGES events").await;
+    let day = u64::try_from(INS).unwrap() * 86_400;
+    for (n, created_at, ins) in [
+        (1, day, INS),
+        (2, day + 2 * 86_400 + 100, INS),
+        (2, day + 2 * 86_400 + 100, INS + 2),
+    ] {
+        let id = id_of(n);
+        run(
+            &db,
+            &format!(
+                "INSERT INTO events (kind, pubkey, created_at, id, sig, tags, content, content_len, level, ins) VALUES \
+                 (0, unhex('{A1}'), {created_at}, unhex('{id}'), unhex(repeat('00', 64)), [], '{{}}', 2, 'full', {ins})"
+            ),
+        )
+        .await;
+    }
+    rebuild(&db, &ALL).await;
+    let q = query(&db).await;
+    let f = filter(&format!(r#"{{"coordinates": ["0:{A1}:"]}}"#));
+    let page = q.events(&f, Newest::OfAnyDate, None, ANSWER).await.unwrap();
+    let pubkey = PubKey(hex::decode(A1).unwrap().try_into().unwrap());
+    let address = Input::Address(Coordinate {
+        kind: Kind(0),
+        pubkey,
+        d: String::new(),
+    });
+    let event = q.event(&address, None, ANSWER).await.unwrap();
+    let author = q.author(&pubkey, ANSWER).await.unwrap();
+    let profile = author.profile.unwrap();
+    assert_eq!(
+        [ids_of(&page), vec![event.event.id], vec![profile.id]],
+        [[id_of(1)], [id_of(1)], [id_of(1)]]
+    );
+    assert_eq!(event.versions.map(NonZeroU64::get), Some(2));
+    assert_eq!(profile.versions.get(), 2);
 }
 
 // Property: each page item has the fields of its level, `as_of_ms` and `plan` are on every page, and the boundary

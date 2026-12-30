@@ -189,7 +189,7 @@ async fn other_addresses_cost_nothing() {
     };
     named().await;
     let asked = "SELECT read_rows FROM system.query_log WHERE type = 'QueryFinish' AND current_database = ? \
-                 AND query_kind = 'Select' AND query LIKE '%count() OVER ()%kind = 30382%' AND query NOT LIKE '%query_log%'";
+                 AND query_kind = 'Select' AND query LIKE '%count() OVER (PARTITION%30382%' AND query NOT LIKE '%query_log%'";
     // six ids and four addresses, each once
     let read: Vec<u64> = db.query_log(asked, 10).await;
     assert_eq!(read.len(), 10, "{read:?}");
@@ -213,8 +213,8 @@ async fn other_addresses_cost_nothing() {
     named().await;
 }
 
-// Property: with as many versions as one read of arrivals takes (500), one less, one more and two more, every version
-// has its own arrival: all but the oldest two do not compete, and one that missed its arrival would win. The two are a
+// Property: with as many versions as the reads take, the second one up to the 17th and the third up to the 273rd, one less,
+// one more and two more, every version has its own arrival: all but the oldest two do not compete, and one that missed its arrival would win. The two are a
 // tie, so the winner, the lower id, is the last version of a read or the first of the next. With no version that
 // competes the address is not found, and the version asked by its id is not replaced. Source of truth:
 // docs/spec/data.md#current-state against the rows below.
@@ -226,7 +226,7 @@ async fn each_version_has_its_arrival() {
         ..Rec::default()
     };
     let mut want = Vec::new();
-    for count in [499, 500, 501, 502_u64] {
+    for count in [16, 17, 18, 19, 272, 273, 274, 275_u64] {
         let author = hex_of(2, count);
         // n 0 and 1 have one `created_at`
         let versions: Vec<Ev> = (0..count)
@@ -248,7 +248,7 @@ async fn each_version_has_its_arrival() {
         rec.events.extend(versions);
     }
     let none = hex_of(2, 9);
-    let future: Vec<Ev> = (0..501)
+    let future: Vec<Ev> = (0..273)
         .map(|n| Ev::new(&hex_of(1, 9_000_000 + n), &none, 0, C0 + n))
         .collect();
     rec.sightings.extend(future.iter().map(early));
@@ -266,7 +266,77 @@ async fn each_version_has_its_arrival() {
     let doc = event(&store, &Input::Event(id(&future[0].id)))
         .await
         .unwrap();
-    assert_eq!(facts(&doc), (future[0].id.as_str(), Some(501), false));
+    assert_eq!(facts(&doc), (future[0].id.as_str(), Some(273), false));
+}
+
+// Property: one read gives the versions of each asked coordinate in the order of the question. Of those that compete the
+// highest `created_at` wins, at a tie the lowest id; a version more than a day after its arrival does not compete, its
+// arrival is its first sighting or else the end of its insert day; an addressable coordinate takes only the versions of its
+// `d`, also of one that shares its first 128 bytes, and a replaceable one takes every version, whatever its `d`. Source of
+// truth: the table of docs/spec/data.md#current-state, applied by hand to the versions below.
+#[tokio::test]
+async fn versions_of_many() {
+    let db = fixture::database().await;
+    let author = hex_of(2, 1);
+    let end = (u64::from(fixture::INS) + 1) * 86_400;
+    let of = |n: u64, kind: u16, created_at: u64, d: &str| {
+        let mut e = Ev::new(&hex_of(1, n), &author, kind, created_at);
+        e.tags = vec![vec!["d".to_owned(), d.to_owned()]];
+        e
+    };
+    let whole = "k".repeat(128);
+    let longer = format!("{whole}k");
+    let events = [
+        of(1, 0, end - 10, ""),
+        of(2, 0, end - 10, "x"),
+        // more than a day after the end of its insert day, no sighting
+        of(3, 0, end + 86_401, ""),
+        // a day after its first sighting, the last instant that competes
+        of(4, 3, end + 200_000, ""),
+        of(5, 30_023, end - 5, "a"),
+        of(6, 30_023, end - 1, ""),
+        // a second more than a day after its first sighting
+        of(7, 30_023, end - 2, "b"),
+        of(8, 30_023, end - 8, &whole),
+        of(9, 30_023, end - 7, &longer),
+        of(10, 30_023, end - 6, "a"),
+        of(11, 30_024, end - 4, "a"),
+    ];
+    let seen =
+        |n: usize, s: u64| Sg::of(&events[n - 1], 1, "live", i64::try_from(s).unwrap() * 1_000);
+    let rec = Rec {
+        relays: vec![super::relay(1)],
+        sightings: vec![seen(4, end + 200_000 - 86_400), seen(7, end - 2 - 86_401)],
+        events: events.to_vec(),
+        ..Rec::default()
+    };
+    rec.write(&db).await;
+    let store = db.store_as(&db.reader().await).await;
+    let asked = [
+        (30_023, "b", 1, None),
+        (0, "", 3, Some(1)),
+        (30_023, "a", 2, Some(10)),
+        (30_023, &whole, 1, Some(8)),
+        (3, "", 1, Some(4)),
+        (30_023, "none", 0, None),
+        (30_023, &longer, 1, Some(9)),
+        (30_023, "", 1, Some(6)),
+        (10_002, "", 0, None),
+        (30_024, "a", 1, Some(11)),
+    ];
+    let coordinates = asked.map(|(kind, d, ..)| Coordinate {
+        kind: Kind(kind),
+        pubkey: key(&author),
+        d: d.to_owned(),
+    });
+    let door = lookup::Door::from(&store);
+    let (versions, read) = door.versions(&coordinates).await.unwrap();
+    let got = versions
+        .iter()
+        .map(|v| (v.stored, v.current.map(|c| hex::encode(c.id.0))));
+    let want = asked.map(|(.., stored, n)| (stored, n.map(|n| hex_of(1, n))));
+    assert_eq!(got.collect::<Vec<_>>(), want);
+    assert!(read > 0);
 }
 
 // Property: for an author with 3,000 relay lists, the write relays of an event are those of the list that held at its
