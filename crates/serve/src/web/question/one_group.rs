@@ -27,7 +27,7 @@ use crate::web::{fmt, relay, state};
 /// The rows of the table of the groups, whose names strangers write; the document has them all.
 const ROWS: usize = 50;
 
-const HOW: [&str; 5] = [
+const HOW: [&str; 6] = [
     "An event is here when every relay on which this installation saw it has the same host, or the same address, AS, country, \
      network, operator or software: each is a count of its own, over the same events.",
     "The host and the network are in the URL of a relay. The address, its AS and its country are those of the newest check of \
@@ -36,6 +36,7 @@ const HOW: [&str; 5] = [
      in the number.",
     "On one relay: the event was seen on exactly one relay, so it is in one group whatever the group is.",
     "The date is the one that the author wrote in the event (created_at). A month is counted after its end.",
+    fmt::LOW,
 ];
 
 pub(super) struct Alone {
@@ -118,7 +119,8 @@ impl Asks for Alone {
             by: self.ask.by,
             ..of_month.clone()
         };
-        // the line that cites the number is of its month alone: that of the groups, where the request names a property
+        // a number of its month alone has a line of its own; the document of the months has it too, where the request names
+        // a property
         let is_apart = months.goes_on() || self.own.address.has("cursor") || self.ask.by.is_none();
         let read = |ask, is_read: bool| async move {
             match is_read {
@@ -371,6 +373,8 @@ impl Alone {
 
     fn answer(&self, read: &Read) -> Option<Answered> {
         let of = read.month.as_ref()?;
+        let doc = of.total.as_ref().and_then(|total| total.as_ref().ok());
+        let state = periods(doc.unwrap_or(&read.months)).state_of_month(&of.month);
         let month = month_said(&of.month);
         let items = match Self::of_month(read, of) {
             Ok(items) => items,
@@ -383,8 +387,9 @@ impl Alone {
             (Some(events), share) => Answer {
                 value: Shown::Count(events),
                 words: fmt::said(&format!(
-                    "{} of {month} seen {}",
+                    "{} of {month}{} seen {}",
                     fmt::things(events, "event"),
+                    state.words(),
                     words.only
                 )),
                 change: None,
@@ -488,8 +493,9 @@ impl Alone {
                 .document_after(read.earlier.as_ref(), &["by"], &[("limit", &*limit)]);
         let (from, to) = self.own.span(&read.months.range, Period::Month);
         let dim = self.by().as_str();
+        // a month with no row of the property has none here: it was not measured, which is no 0
         let sql = format!(
-            "SELECT month, sum(events) AS events, sum(on_one_relay) AS on_one_relay\nFROM bb.holder_month\nWHERE dim = 'no_other_{dim}' AND month >= '{}' AND month <= '{}'\nGROUP BY month\nORDER BY month",
+            "SELECT month, sumIf(h.events, dim != 'cover') AS events, sumIf(h.events, dim = 'cover') AS of_events,\n       sumIf(h.on_one_relay, dim != 'cover') AS on_one_relay\nFROM bb.holder_month AS h\nWHERE dim IN ('no_other_{dim}', 'cover') AND month >= '{}' AND month <= '{}'\nGROUP BY month\nHAVING countIf(dim != 'cover') > 0\nORDER BY month",
             fmt::day(from),
             fmt::day(to)
         );
@@ -508,10 +514,9 @@ impl Alone {
                     of.month
                 );
                 let document = self.own.of_month(&of.month, &[("by", by.as_str())]);
-                let part = if of.total.is_some() { TABLE } else { ANSWER };
                 sources.push(Source {
                     sql: Some(sql),
-                    ..source(part, groups.as_ref().ok(), document)
+                    ..source(TABLE, groups.as_ref().ok(), document)
                 });
             }
         }

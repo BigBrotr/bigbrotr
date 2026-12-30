@@ -404,6 +404,8 @@ impl OnRelays {
         let periods = self.periods(total, &total.citation.cut.as_of);
         let state = periods.state(&item.month, is_low);
         let then = |then: &ReplicationThen| (then.month.clone(), then.numbers.one_relay_share);
+        // a month that still runs has no change
+        let against = item.against.as_ref().filter(|_| !state.is_running());
         let n = &item.numbers;
         let unit = self.unit();
         let on_one = match self.ask.count_by {
@@ -416,7 +418,7 @@ impl OnRelays {
                 "{events} of {month} were {on_one}{}",
                 state.words()
             )),
-            change: share_then(item.against.as_ref(), self.ask.compare, then),
+            change: share_then(against, self.ask.compare, then),
             also: vec![
                 (
                     fmt::number_of(n.relays_p50, unit),

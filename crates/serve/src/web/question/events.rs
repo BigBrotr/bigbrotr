@@ -7,6 +7,7 @@ use bigbrotr_core::time::Date;
 use bigbrotr_query::ReadError;
 use bigbrotr_query::stats::{self, EventsAsk, GroupsAsk, Sort, insert_day};
 
+use super::author_volume::rest;
 use super::count::{
     AnswerMonth, Denominator, Said, Then, against, heads, kind_said, of_which, reading, then_drawn,
     then_name, then_said,
@@ -455,6 +456,21 @@ impl Events {
         Some((item.numbers.events, then))
     }
 
+    /// What makes the document of `parts` out of the request.
+    fn of_parts(&self) -> [(&'static str, &'static str); 4] {
+        let split = match self.parts {
+            By::Nip => "nip",
+            By::Family => "family",
+            By::Kind | By::All => "kind",
+        };
+        [
+            ("by", split),
+            ("period", "month"),
+            ("compare", ""),
+            ("sort", "events"),
+        ]
+    }
+
     /// The families or NIPs of the month, or the kinds, each with its share; nothing for one alone.
     fn parts(&self, context: &Context, of: &OfMonth) -> Option<Block> {
         let block = |body| Block {
@@ -522,14 +538,26 @@ impl Events {
             By::Family => ("Family of kinds", ["family", "families"]),
             By::Kind | By::All => ("Kind", ["kind", "kinds"]),
         };
+        // the document has the largest ones; where it goes on, its rows are not the whole month
+        let goes_on = parts.page.next.is_some();
+        let whole = match &of.total {
+            _ if !goes_on => Whole::Parts(more),
+            Ok(total) => Whole::Overlap(self.now(total).map_or(0, |(events, _)| events)),
+            Err(e) => return Some(block(Body::Html(failed(None, e)))),
+        };
         let ranking = Ranking {
             things,
             unit: "Events",
-            whole: Whole::Parts(more),
+            whole,
             rows: PARTS,
             compared: Compared::Nothing,
         };
         let mut chart = chart::ranked(&frame, &ranking, &rows);
+        if goes_on {
+            let document = self.own.of_month(&of.month, &self.of_parts());
+            let lines = vec![chart.figure, rest(context.json(document))];
+            chart.figure = Html::of(&super::Lines { lines });
+        }
         if !self.is_part() {
             let by = [("by family", ""), ("by NIP", "nip"), ("by kind", "kind")];
             let here = self.own.given("by").unwrap_or_default();
@@ -565,21 +593,10 @@ impl Events {
         // a long filter is not written once more for each of the others
         if let Some(of) = read.month.as_ref().filter(|_| !is_long(&self.own.address)) {
             let compare = self.ask.compare.unwrap_or(Compare::Previous).as_str();
-            let split = match self.parts {
-                By::Nip => "nip",
-                By::Family => "family",
-                By::Kind | By::All => "kind",
-            };
             let total = [("by", "all"), ("period", "month"), ("compare", compare)];
             let total = self.own.of_month(&of.month, &total);
             sources.push(source(ANSWER, of.total.as_ref().ok(), total));
-            let parts = [
-                ("by", split),
-                ("period", "month"),
-                ("compare", ""),
-                ("sort", "events"),
-            ];
-            let parts = self.own.of_month(&of.month, &parts);
+            let parts = self.own.of_month(&of.month, &self.of_parts());
             sources.push(source(TABLE, of.parts.as_ref().ok(), parts));
         }
         sources
@@ -628,8 +645,9 @@ impl Events {
         } else {
             ("day", "day")
         };
+        let kind = if self.is_side_by_side() { ", kind" } else { "" };
         Some(format!(
-            "SELECT {start}, sum(events) AS events\nFROM bb.kind_day\nWHERE {}\nGROUP BY {name}\nORDER BY {name}",
+            "SELECT {start}{kind}, sum(events) AS events\nFROM bb.kind_day\nWHERE {}\nGROUP BY {name}{kind}\nORDER BY {name}{kind}",
             parts.join(" AND ")
         ))
     }

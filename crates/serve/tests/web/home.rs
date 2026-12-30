@@ -397,6 +397,10 @@ async fn home_change_lines() {
         text.contains(line) && !text.contains("on October (56.0"),
         "{text}"
     );
+    // what the mark means stands once, and is what the other pages say
+    let means = "Low coverage: under 80 % of the collected relays gave the month";
+    assert_eq!(text.matches(means).count(), 1, "{text}");
+    assert_eq!(text.matches("Low coverage: ").count(), 1, "{text}");
 }
 
 // Property (`web::home_what_changed`): the sentences are those of the list of the document, in its order, six at most, each

@@ -341,7 +341,7 @@ impl Amounts {
         every.into_iter().chain(types).chain(one).collect()
     }
 
-    /// In the place of the amount where no month has one. `none`: of a time in which nobody asked for more.
+    /// In the place of the amount where no month has one.
     fn nothing(&self, doc: &ZapsDoc, periods: &Periods<'_>, span: (i64, i64)) -> (String, String) {
         let is_known = items(doc).all(|item| item.unknown == 0);
         let names = match (self.ask.target, is_known) {
@@ -628,9 +628,14 @@ impl Amounts {
             None => format!(
                 "SELECT month, sum(receipts) AS receipts, sum(msat) AS msat\nFROM bb.zap_month\nWHERE target_type = 'p' AND {months}\nGROUP BY month\nORDER BY month"
             ),
-            Some(target) => format!(
-                "SELECT month, target_type, receipts, msat, p50_msat\nFROM bb.zap_month\nWHERE target = '{target}' AND {months}\nORDER BY month, target_type"
-            ),
+            Some(target) => {
+                let of = self.ask.target_type.map_or(String::new(), |of| {
+                    format!(" AND target_type = '{}'", of.word())
+                });
+                format!(
+                    "SELECT month, target_type, receipts, msat, p50_msat\nFROM bb.zap_month\nWHERE target = '{target}'{of} AND {months}\nORDER BY month, target_type"
+                )
+            }
         };
         let over_time = Some(&read.over_time);
         let mut sources = vec![source(CHART, over_time, document, Some(sql))];

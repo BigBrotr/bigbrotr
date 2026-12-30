@@ -15,7 +15,8 @@ use serde_json::{Value, json};
 use crate::common::{OPS, asked, private, query_storing, start};
 use crate::markup::{Tag, within};
 use crate::questions::{
-    AT_ONCE, a_year, document, documents, has_cite, links, open, open_keeping, page, rows, words,
+    AT_ONCE, a_year, document, documents, has_cite, links, open, open_keeping, page, rows, whole,
+    words,
 };
 use crate::recorded::{AUTHOR, D};
 use crate::world::{self, R, ch};
@@ -858,6 +859,19 @@ async fn events_of_one_group() {
 
     let target = "/stats/one-group?by=country&since=2026-08";
     let by = has_the_form(&db, addr, "one_group", target).await;
+    // the line to cite is of a document that has the number of the page: that of the months, not that of the groups
+    let months = document(addr, &by, 0).await;
+    let of_month = |item: &&Value| item["month"] == "2026-11" && item["by"] == "country";
+    assert!(
+        items(&months).iter().any(|item| of_month(&item)),
+        "{months}"
+    );
+    let fold = within(&by, "cite");
+    let line = whole(
+        fold,
+        fold.iter().position(|tag| tag.name == "code").unwrap(),
+    );
+    assert!(line.ends_with(months["cite"].as_str().unwrap()), "{line}");
     let doc = document(addr, &by, 1).await;
     let seen = rows(&by, "groups");
     assert_eq!((seen.len(), items(&doc).len()), (3, 3));
@@ -1244,6 +1258,71 @@ async fn a_page_of_a_chart_says_nothing_of_the_other_pages() {
     }
 }
 
+// Property: an answer says no more than was counted: only the first page of a list knows the relay that shares the most, a
+// month of low coverage and one whose last count failed say so beside the number and in the chart, a share has the number
+// that it is of, and a month that still runs has no change. Source of truth: the rows written here, and
+// docs/spec/web.md#state-of-a-period.
+#[tokio::test]
+async fn an_answer_says_what_was_counted() {
+    let db = filled().await;
+    for table in ["no_holder_left", "overlap"] {
+        without(&db, table, "month = 202609").await;
+    }
+    let failed = "INSERT INTO role_status (role, at, state, since, fields) VALUES ('maintain', now(), 'running', now(), \
+                  '{\"failed\": [{\"table\": \"no_holder_left\", \"waits_for\": null, \"why\": \"memory\", \
+                      \"months\": [\"2026-09\", \"2026-10\"], \"tries\": 3, \"reason\": \"there was not enough memory for it\", \
+                      \"since_ms\": 1796785200000, \"tried_ms\": 1796792820000, \"next_ms\": 4076008200000}, \
+                     {\"table\": \"overlap\", \"waits_for\": null, \"why\": \"memory\", \
+                      \"months\": [\"2026-09\", \"2026-10\"], \"tries\": 3, \"reason\": \"there was not enough memory for it\", \
+                      \"since_ms\": 1796785200000, \"tried_ms\": 1796792820000, \"next_ms\": 4076008200000}]}') \
+                  ON CONFLICT (role) DO UPDATE SET fields = excluded.fields";
+    db.postgres().batch_execute(failed).await.unwrap();
+    let addr = open(&db).await;
+
+    let most = "no other relay had more of them";
+    let first = page(addr, "/stats/overlap?relay=wss://r7.example&limit=5").await;
+    assert!(words(&first).contains(most), "{}", words(&first));
+    let next = links(&first)
+        .into_iter()
+        .find(|href| href.contains("cursor="));
+    let second = page(addr, next.unwrap()).await;
+    assert_eq!(rows(&second, "pairs").len(), 5);
+    assert!(!words(&second).contains(most), "{}", words(&second));
+
+    for (target, line) in [
+        ("/stats/no-holder-left", 1),
+        (
+            "/stats/overlap?relay_a=wss://r1.example&relay_b=wss://r3.example",
+            1,
+        ),
+    ] {
+        let page = page(addr, target).await;
+        let table = rows(&page, "nums-over-time");
+        let of = |month: &str| table.iter().find(|row| row[0] == month).unwrap();
+        assert_eq!(of("2026-09")[line], "failed, tried again", "{table:?}");
+        let mark = "its last count failed";
+        assert!(of("2026-10").last().unwrap().contains(mark), "{table:?}");
+        assert!(!of("2026-11").last().unwrap().contains(mark), "{table:?}");
+    }
+
+    let low = words(&page(addr, "/stats/one-group?month=2026-03").await);
+    let says = "of March 2026 (low coverage) seen on one host only";
+    assert!(low.contains(says), "{low}");
+    let runs = words(&page(addr, "/stats/replication?month=2026-12").await);
+    assert!(
+        runs.contains("so far") && !runs.contains("November: "),
+        "{runs}"
+    );
+    let checks = "/stats/spot-checks?relay=wss://r1.example";
+    let page = page(addr, checks).await;
+    let doc = document(addr, &page, 0).await;
+    let last = items(&doc).last().unwrap();
+    let counts = &last["announced"];
+    let answers = counts["served"].as_u64().unwrap() + counts["not_served"].as_u64().unwrap();
+    let says = format!("of {} answers in November 2026", thousands(answers));
+    assert!(words(&page).contains(&says), "{says}: {}", words(&page));
+}
+
 // Property: a relay of which no event is known to be missing, and none was audited, has the words for that and no 0, in the
 // list and on its own; and in the first week of an installation the page of the arrivals says when the first numbers come,
 // not that the next count brings them. Source of truth: the rows written here, docs/spec/api.md#res-stats and
@@ -1286,7 +1365,7 @@ async fn what_is_not_known_is_no_zero() {
     ] {
         assert!(spread.contains(wanted), "{wanted}: {spread}");
     }
-    assert!(!spread.contains("after the next count"), "{spread}");
+    assert!(!spread.contains("not counted yet"), "{spread}");
 }
 
 // Property: while the last closed month waits for its count, a list of relays is of the month before it, also when the

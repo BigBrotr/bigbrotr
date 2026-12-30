@@ -4,14 +4,14 @@
 
 use std::collections::BTreeMap;
 
-use bigbrotr_core::doc::{CollectionScope, OverlapDoc, OverlapPair, Period};
+use bigbrotr_core::doc::{CollectionScope, Form, OverlapDoc, OverlapPair, Period};
 use bigbrotr_query::ReadError;
 use bigbrotr_query::stats::{self, OverlapAsk, Sort};
 
-use super::one_month::{Found, found, months_of, of_list};
+use super::one_month::{ByMonth, Found, found, months_of, of_list};
 use super::over_time::{Line, MOST_DAYS, OverTime};
 use super::own::Own;
-use super::periods::{Periods, months_failed};
+use super::periods::{Periods, months_failed, not_recorded};
 use super::table::{Cell, Head, Table};
 use super::{Answered, Asks, Block, Body, Counted, Question, Recipe};
 use crate::http::api::stats::overlap_of;
@@ -180,15 +180,7 @@ impl Asks for Pairs {
         };
         let span = self.own.span(&doc.range, Period::Month);
         let mut question = Question {
-            nothing: Some(periods(doc).nothing(
-                match self.ask.relay {
-                    Some(_) => "The relay shares no event with another one".to_owned(),
-                    None => "No two relays share an event".to_owned(),
-                },
-                &self.own,
-                None,
-                span,
-            )),
+            nothing: Some(self.nothing(doc, span)),
             silent: state::word("items", &doc.missing),
             how: HOW.map(fmt::said).into(),
             sources: self.sources(context, read, counted.as_of_ms()),
@@ -203,6 +195,8 @@ impl Asks for Pairs {
         question.next = self.own.next_of(month, doc.page.next.as_deref());
         question.what = Some("list of the pairs");
         question.answer = match &self.ask.relay {
+            // the first pair of a later page is no answer, and the page is there all the same
+            Some(_) if self.own.page.after().is_some() => Some(Html::default().into()),
             Some(_) => items(doc).first().map(of_the_first),
             None => answer(doc),
         };
@@ -296,7 +290,7 @@ fn of_the_first(pair: &OverlapPair) -> Answered {
     let answer = Answer {
         value: fmt::share(pair.a_in_b).into(),
         words: fmt::said(&format!(
-            "of the {} of {} of {} were also on {}, more than on any other relay",
+            "of the {} of {} of {} were also on {}: no other relay had more of them",
             fmt::counted(pair.events_a, "event"),
             month_said(&pair.month),
             fmt::visible(a),
@@ -354,6 +348,23 @@ fn matrix(month: &str, doc: &OverlapDoc) -> Option<chart::Chart> {
 }
 
 impl Pairs {
+    /// What stands in the place of an answer where the document has no pair.
+    fn nothing(&self, doc: &OverlapDoc, span: (i64, i64)) -> (String, String) {
+        let lead = match self.ask.relay {
+            Some(_) if !doc.not_stored.is_empty() => {
+                return (
+                    "The pairs of this relay are not counted".to_owned(),
+                    "It is not among the 1,000 relays with the most events of the month, and to count them now is too \
+                     much for one request."
+                        .to_owned(),
+                );
+            }
+            Some(_) => "The relay shares no event with another one",
+            None => "No two relays share an event",
+        };
+        periods(doc).nothing(lead.to_owned(), &self.own, None, span)
+    }
+
     fn question_of(&self, month: Option<&str>) -> Question {
         let own = &self.own;
         let mut fields = own.time_fields(false);
@@ -624,17 +635,23 @@ impl Pairs {
         if question.silent.is_some() {
             return;
         }
+        let span = self.own.span(&doc.range, Period::Month);
+        let of_page = (None, doc.goes_on());
+        let off = not_recorded(&self.own, &doc.not_recorded, span, of_page, doc.months());
         let line = |name: &str, share: &dyn Fn(&OverlapPair) -> f64| {
             let of = items(doc).iter();
             let of = of.filter_map(|pair| {
+                let state = periods(doc).state_of_month(&pair.month);
                 Some((
                     fmt::first_of(&pair.month)?,
-                    Value::Whole(percent(share(pair))),
+                    state.drawn(percent(share(pair))),
                 ))
             });
+            let mut values: Vec<(i64, Value)> = of.chain(off.iter().cloned()).collect();
+            values.sort_by_key(|(day, _)| *day);
             Line {
                 name: name.to_owned(),
-                values: of.collect(),
+                values,
                 ..Line::default()
             }
         };
@@ -642,7 +659,7 @@ impl Pairs {
             periods: periods(doc),
             what: "Events on both relays",
             unit: "% on both",
-            span: self.own.span(&doc.range, Period::Month),
+            span,
             most_days: MOST_DAYS,
             lines: vec![
                 line("A also on B", &|pair| pair.a_in_b),
@@ -690,9 +707,12 @@ impl Pairs {
         let sql = format!(
             "SELECT relay_a, relay_b, shared, a_in_b, b_in_a, jaccard\nFROM bb.overlap\nWHERE month = '{month}-01' AND {which}\nORDER BY shared DESC, relay_a, relay_b\nLIMIT {limit}"
         );
-        // the statement has the first page of the list, and the view does not say which relays are the largest: one that
-        // shares no event has no row
-        let is_there = !self.own.address.has("cursor") && self.ask.largest.is_none();
+        // the statement has the first page of the list; the view has the stored pairs alone, and does not say which relays
+        // are the largest: one that shares no event has no row
+        let is_stored = items(&read.pairs.doc)
+            .iter()
+            .all(|pair| pair.form == Form::Table);
+        let is_there = !self.own.address.has("cursor") && self.ask.largest.is_none() && is_stored;
         let document = of_month(&[("sort", "events"), ("limit", &*limit)]);
         let mut sources = vec![Source {
             sql: is_there.then_some(sql),
@@ -752,7 +772,39 @@ struct Under<'a> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::http::params::Page;
+    use crate::web::address::Address;
     use crate::web::html;
+
+    // Property: a relay whose pairs were not counted is not one that shares no event. Source of truth: `not_stored` of the
+    // document, "of one relay when the direct count did not fit the budget".
+    #[test]
+    fn pairs_that_were_not_counted_are_not_none() {
+        let doc = include_str!("../../../../core/tests/golden/stats.overlap-1.json");
+        let mut doc: OverlapDoc = serde_json::from_str(doc).unwrap();
+        doc.items = Some(Vec::new());
+        let asked = Pairs {
+            own: Own {
+                path: Pairs::PATH,
+                address: Address(Vec::new()),
+                today: 20_797,
+                page: Page::default(),
+            },
+            ask: OverlapAsk {
+                relay: Some(bigbrotr_core::url::canonical("wss://nos.lol").unwrap()),
+                ..OverlapAsk::default()
+            },
+        };
+        let of_month = |not_stored: serde_json::Value| {
+            let mut doc = doc.clone();
+            doc.not_stored = serde_json::from_value(not_stored).unwrap();
+            asked.nothing(&doc, (20_758, 20_787)).0
+        };
+        let month = serde_json::json!([{ "month": "2026-11", "recipe": 13 }]);
+        assert_eq!(of_month(month), "The pairs of this relay are not counted");
+        let none = "The relay shares no event with another one";
+        assert_eq!(of_month(serde_json::json!([])), none);
+    }
 
     // Property: two relays of one host whose paths a visitor does not see have one name and a row each, with their own events
     // and shares; a relay of two pairs has one row. Source of truth: the pairs written here.

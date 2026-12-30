@@ -263,12 +263,19 @@ pub(super) fn without(path: &str, given: &Address, errors: &[ProblemField]) -> O
     })
 }
 
+/// Whether a way forward is a command for the host: it stands on the pages of an operator alone (docs/spec/web.md#states).
+// Not a parser: the words are those of this program.
+pub(super) fn is_for_host(way: &str) -> bool {
+    way.contains("bigbrotr ") || way.starts_with("docker ")
+}
+
 /// In the place of a block whose read failed or was refused, so that the rest of the page answers: the words of the problem
 /// that a request for the document of the block would get.
 pub(super) fn failed(things: Option<&str>, e: &ReadError) -> Html {
     let doc = Problem::of(e).doc("");
     let mut lines = vec![Html::text(&fmt::visible(&doc.title))];
-    lines.extend(doc.fix.first().map(|fix| fmt::said(&fmt::visible(fix))));
+    let way = doc.fix.first().filter(|way| !is_for_host(way));
+    lines.extend(way.map(|way| fmt::said(&fmt::visible(way))));
     Notice {
         tone: Tone::Warning,
         lead: match things {
@@ -534,6 +541,29 @@ pub(super) fn more_in(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // Property: the notice of a block that was not read says what to do to every reader, and names no command for the host.
+    // Source of truth: docs/spec/web.md#states, "A command for the host", and the fixes of the two problems.
+    #[test]
+    fn a_failed_block_names_no_command() {
+        let of = |e: &ReadError| {
+            let fix = e.problem().fix[0].clone();
+            (failed(None, e).as_str().to_owned(), fix)
+        };
+        let (away, fix) = of(&ReadError::Row {
+            view: "bb.kind_day",
+            detail: String::new(),
+        });
+        assert!(
+            fix.contains("bigbrotr ") && !away.contains("bigbrotr "),
+            "{away}"
+        );
+        assert!(away.contains("The store did not answer"), "{away}");
+        let (none, fix) = of(&ReadError::SearchUnavailable(
+            bigbrotr_query::NoSearch::NoToken,
+        ));
+        assert!(none.contains(&fix), "{none}: {fix}");
+    }
 
     // Property: the rows stand in their order, a long one hides no small one before or after it, and the number of the rest
     // counts those that do not stand; with no room for any row the number alone is there. Source of truth: the rows here.

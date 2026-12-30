@@ -8,7 +8,7 @@ use bigbrotr_core::service::Service;
 use bigbrotr_query::status::roles::ENGINE_DOWN;
 
 use super::address::Address;
-use super::blocks::{Title, refused};
+use super::blocks::{Title, is_for_host, refused};
 use super::fmt::{self, To};
 use super::head::Context;
 use super::html::Html;
@@ -25,6 +25,8 @@ struct ErrorPage<'a> {
     doc: &'a ProblemDoc,
     /// The values of the address that cannot be read; `None` for another problem.
     refused: Option<Html>,
+    /// The ways forward that this reader can take.
+    ways: Vec<&'a String>,
     /// ClickHouse is the engine that does not answer, so what PostgreSQL has does.
     is_record_away: bool,
     /// A time before which it had stopped answering.
@@ -70,6 +72,8 @@ pub(crate) async fn page(app: &App, doc: &ProblemDoc, uri: &Uri, mut context: Co
     let given = params::pairs(uri.query().unwrap_or_default()).unwrap_or_default();
     let refused =
         (!doc.errors.is_empty()).then(|| refused(uri.path(), &Address::of(&given), &doc.errors));
+    let is_ops = context.reader.is_ops();
+    let ways = doc.fix.iter().filter(|way| is_ops || !is_for_host(way));
     let json = serde_json::to_string_pretty(doc).unwrap_or_default();
     Html::of(&ErrorPage {
         page: Page {
@@ -86,6 +90,7 @@ pub(crate) async fn page(app: &App, doc: &ProblemDoc, uri: &Uri, mut context: Co
         kind,
         doc,
         refused,
+        ways: ways.collect(),
         is_record_away,
         before: before.map(|ms| fmt::instant(ms, To::Minute)),
         json: fmt::visible_json(&json),

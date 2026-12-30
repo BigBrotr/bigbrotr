@@ -925,7 +925,7 @@ pub(crate) fn answer_of(stats: &[Tag], asks: &str) -> String {
     row.unwrap_or_else(|| panic!("{asks}"))[1].clone()
 }
 
-// Property: where each number was not comparable than the one before, the row of the changes says that, and not that
+// Property: where no number is comparable with the one before, the row of the changes says that, and not that
 // a month is still to come. Source of truth: `/v1/stats` over the same socket, and the coverage written here.
 #[tokio::test]
 async fn numbers_of_other_relays_give_no_change() {

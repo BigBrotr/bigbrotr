@@ -239,22 +239,23 @@ fn answer(periods: &Periods<'_>, item: &SpotChecks, least: u64) -> Answered {
     );
     let listed = &item.announced;
     let absent = &item.claimed_absent;
+    let answers = listed
+        .counts
+        .served
+        .saturating_add(listed.counts.not_served);
     let of_listed = match listed.not_served_share {
         Some(share) => Answer {
             value: fmt::share(share).into(),
             words: fmt::said(&format!(
-                "in {month}: the relay had listed the id, and did not give the event"
+                "of {} in {month}: the relay had listed the id, and did not give the event",
+                fmt::counted(answers, "answer")
             )),
             ..Answer::default()
         },
         None => Answer {
             words: fmt::said(&format!(
                 "{} in {month} about an id that the relay had listed: a share needs {}",
-                match listed
-                    .counts
-                    .served
-                    .saturating_add(listed.counts.not_served)
-                {
+                match answers {
                     0 => "No answer".to_owned(),
                     n => format!("Only {}", fmt::counted(n, "answer")),
                 },

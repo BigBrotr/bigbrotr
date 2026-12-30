@@ -30,9 +30,9 @@
 {% endif %}
 {% if page.context.leads("/go") %}{% call b::line() %}The box at the top opens an event, an author, a relay or a kind by its identifier.{% endcall %}{% endif %}
 </ul>{% endcall %}
-{% else if refused.is_none() && !doc.fix.is_empty() %}
+{% else if refused.is_none() && !ways.is_empty() %}
 {% call b::block("next", "Ways forward") %}<ul class="marks">
-{% for way in doc.fix %}{% call b::line() %}{{ fmt::visible(way) }}{% endcall %}{% endfor %}
+{% for way in ways %}{% call b::line() %}{{ fmt::visible(way) }}{% endcall %}{% endfor %}
 </ul>{% endcall %}
 {% endif %}
 {% call b::block("problem", "The same answer as JSON") %}<pre class="code" data-lang="json" tabindex="0">{{ json }}</pre>{% endcall %}

@@ -486,8 +486,11 @@ impl HomePage {
             ))
         });
         let low = known.has_low().then(|| match &known.past {
-            Some(past) => fmt::said(&format!("{LOW} The past is still being read: {past}.")),
-            None => fmt::said(LOW),
+            Some(past) => fmt::said(&format!(
+                "{} The past is still being read: {past}.",
+                fmt::LOW
+            )),
+            None => fmt::said(fmt::LOW),
         });
         // the setting is for who can change it
         let level = (known.only_checks && context.reader.is_ops()).then(|| fmt::said(LEVEL));
@@ -533,10 +536,6 @@ impl HomePage {
     }
 }
 
-/// What a mark of low coverage says of a number (docs/spec/statistics.md#coverage, `low_coverage_ratio`).
-const LOW: &str = "Low coverage: fewer than 8 in 10 relays, by number or by size, were read for the whole month, so a count \
-                   can be too low.";
-
 /// Why an installation that checks relays has no event.
 const LEVEL: &str = "Every kind is skip in [collect] of the configuration, so no event is collected. With a level for a kind \
                      it collects.";
@@ -545,15 +544,16 @@ const LEVEL: &str = "Every kind is skip in [collect] of the configuration, so no
 /// what this one does.
 fn does(known: &Known) -> String {
     let relays = known.up.as_ref().map(|doc| doc.total);
-    let said = |n: u64| fmt::counted(n, "relay");
     let here = match relays {
         _ if known.only_imports() => "asks no relay: it shows what was imported.".to_owned(),
         Some(0) if known.collects => "has found no relay yet.".to_owned(),
-        Some(relays) if known.collects => format!("collects from {}.", said(relays)),
+        Some(relays) if known.collects => {
+            format!("collects from {}.", fmt::counted(relays, "relay"))
+        }
         // the count could not be read
         None if known.collects => "collects from the relays that it finds.".to_owned(),
-        None | Some(0) => "checks relays and collects no events.".to_owned(),
-        Some(relays) => format!("checks {} and collects no events.", said(relays)),
+        // the registry has relays that the census never asks: an alias, a blocked one
+        _ => "checks relays and collects no events.".to_owned(),
     };
     format!(
         "BigBrotr reads public Nostr relays, keeps their events and counts them. This installation {here}"
@@ -576,6 +576,8 @@ fn method(known: &Known) -> Vec<Html> {
     if !known.collects {
         return vec![fmt::said(&line)];
     }
+    // where a number of the page has the mark, the line under the numbers says it
+    let low = (!known.has_low()).then(|| fmt::LOW.to_owned());
     let lines = [
         line,
         "Events seen: each event counts once, in the month or the day that its author wrote in it (created_at), however \
@@ -585,9 +587,9 @@ fn method(known: &Known) -> Vec<Html> {
          those of gift wraps do, are left out."
             .to_owned(),
         fmt::CHANGE.to_owned(),
-        fmt::LOW.to_owned(),
     ];
-    lines.iter().map(|line| fmt::said(line)).collect()
+    let lines = lines.into_iter().chain(low);
+    lines.map(|line| fmt::said(&line)).collect()
 }
 
 /// The address of the document of the same headlines.
@@ -1082,6 +1084,13 @@ mod tests {
         };
         assert_eq!(says(&reads), "collects from the relays that it finds.");
         assert_eq!(says(&checks), "checks relays and collects no events.");
+        // the relays of the registry: an alias and a blocked one, which nobody checks, are two of them
+        let counts = include_str!("../../../core/tests/golden/relay_counts-1.json");
+        let known = Known {
+            up: Some(serde_json::from_str(counts).unwrap()),
+            ..of(false, true)
+        };
+        assert_eq!(says(&known), says(&checks));
         assert_eq!(says(&imports), "asks no relay: it shows what was imported.");
         assert!(notice(&checks, 0).is_none() && notice(&imports, 0).is_none());
     }

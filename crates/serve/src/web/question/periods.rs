@@ -113,9 +113,14 @@ impl Periods<'_> {
         }
     }
 
-    pub(super) fn state(&self, start: &str, is_low: bool) -> State {
+    /// The last count of the month of `start` failed.
+    fn has_failed(&self, start: &str) -> bool {
         let month = start.get(..7).unwrap_or(start);
-        if self.failed.iter().any(|failed| failed == month) {
+        self.failed.iter().any(|failed| failed == month)
+    }
+
+    pub(super) fn state(&self, start: &str, is_low: bool) -> State {
+        if self.has_failed(start) {
             return State::Failed;
         }
         match (self.is_closed(start), is_low) {
@@ -157,6 +162,8 @@ impl Periods<'_> {
             LEFT_OUT
         } else if is_in(self.skipped) {
             MissingWord::NotCollected.label()
+        } else if self.has_failed(&fmt::day(start)) {
+            MissingWord::Failed.label()
         } else if self.is_after_end && !self.is_closed(&fmt::day(start)) {
             MissingWord::NotYet.label()
         } else {
@@ -311,6 +318,33 @@ mod tests {
             assert_eq!(periods.none(Some(1), november), none, "{as_of}");
             let last = last_month(&ended_by(as_of, is_after_end));
             assert_eq!(last.as_deref() == Some("2026-11"), is_closed, "{as_of}");
+        }
+    }
+
+    // Property: a month whose first count failed has no number because of that: it is not "none seen", also where its table
+    // has a later day, and the months beside it keep their words. Source of truth: docs/spec/web.md#states, "Statistic that
+    // failed".
+    #[test]
+    fn a_month_whose_count_failed_is_not_none_seen() {
+        let failed = ["2026-10".to_owned()];
+        let periods = Periods {
+            period: Period::Month,
+            as_of: "2026-12-09",
+            coverage: None,
+            failed: &failed,
+            is_after_end: true,
+            skipped: &[],
+            left_out: &[],
+            none: "no key seen",
+        };
+        for (month, word) in [
+            ("2026-09", "no key seen"),
+            ("2026-10", "failed, tried again"),
+            ("2026-11", "no key seen"),
+            ("2026-12", "not counted yet"),
+        ] {
+            let start = fmt::first_of(month).unwrap();
+            assert_eq!(periods.none(Some(1), start), word, "{month}");
         }
     }
 }

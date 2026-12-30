@@ -28,7 +28,7 @@ use crate::web::state;
 /// The rows of the table of a month; the document has them all.
 const ROWS: usize = 20;
 
-const HOW: [&str; 5] = [
+const HOW: [&str; 6] = [
     "A key counts once in each kind, NIP or family of a month, in the month that the author wrote in the event (created_at). \
      So the keys of a family are not the sum of its kinds. A month is counted after its end.",
     "In no other: the keys whose every event of the month is of that kind, NIP or family.",
@@ -36,6 +36,7 @@ const HOW: [&str; 5] = [
      that, it is 100 %.",
     "The kinds that one-time keys sign ({one_time}) are left out: each of their events has a key of its own.",
     fmt::CHANGE,
+    fmt::LOW,
 ];
 
 pub(super) struct Volume {
@@ -482,7 +483,7 @@ impl Volume {
             .document_after(read.earlier.as_ref(), &["by", "family"], &with);
         let (from, to) = self.own.span(&read.over_time.range, Period::Month);
         let sql = format!(
-            "SELECT month, kind, authors, events, in_no_other, top10 / events AS top10_share\nFROM bb.author_volume_month\nWHERE scope = 'kind' AND events_min IS NULL AND kind IN ({kinds}) AND month >= '{}' AND month <= '{}'\nORDER BY month, kind",
+            "SELECT month, kind, authors, events, in_no_other, top10 / events AS top10_share, top100 / events AS top100_share\nFROM bb.author_volume_month\nWHERE scope = 'kind' AND events_min IS NULL AND kind IN ({kinds}) AND month >= '{}' AND month <= '{}'\nORDER BY month, kind",
             fmt::day(from),
             fmt::day(to)
         );

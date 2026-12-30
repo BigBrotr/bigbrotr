@@ -1078,7 +1078,7 @@ async fn the_pages_of_the_questions() {
             "/stats/events?period=month&since=2026-01",
             &[
                 "The last count of March 2026 failed",
-                "The number of that month lacks what this count was to add; those of the other months are right.",
+                "A number of that month lacks what this count was to add; those of the other months are right.",
             ],
         )
         .await;

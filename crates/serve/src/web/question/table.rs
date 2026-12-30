@@ -153,8 +153,8 @@ pub(super) fn first(rows: Vec<Vec<Cell>>, most: usize) -> First<Vec<Cell>> {
 /// The rows of a table of months that a page has room for, with a row for each of 6 kinds (docs/spec/web.md#speed).
 const ROWS: usize = 96;
 
-/// A table whose rows have a month each, the oldest first: of many months the newest ones, and the way to the file `csv`
-/// with all of them.
+/// A table whose rows have a month each, the oldest first: of many months the newest ones, and the way to the
+/// document with all of them.
 pub(super) fn by_month(
     what: &str,
     heads: &[Head],

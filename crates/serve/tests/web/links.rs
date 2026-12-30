@@ -481,4 +481,21 @@ async fn a_visitor_gets_no_command() {
     let command = "bigbrotr relay add";
     assert!(operator.contains(command), "{operator}");
     assert!(!visitor.contains(command), "{visitor}");
+
+    let no_census = "DELETE FROM role_status WHERE role = 'census'";
+    db.postgres().batch_execute(no_census).await.unwrap();
+    let addr = start(crate::common::app(&db).await, http::api(), web::pages()).await;
+    let both = [
+        get(addr, "/relays").await,
+        asked(addr, "/relays", OPS).await,
+    ];
+    let [visitor, operator] = both.map(|answer| words(&tags(answer.text())));
+    let says = "The census does not run, so no relay is checked from here.";
+    assert!(
+        visitor.contains(says) && operator.contains(says),
+        "{visitor}"
+    );
+    let command = "docker compose";
+    assert!(operator.contains(command), "{operator}");
+    assert!(!visitor.contains(command), "{visitor}");
 }

@@ -348,7 +348,8 @@ impl Spread {
 
     /// The time of the band with the most events.
     fn answer(&self, periods: &Periods<'_>, bands: &[&ArrivalSpread]) -> Option<Answered> {
-        let item = bands.iter().max_by_key(|item| item.events)?;
+        // of two bands with as many the first one, as in the table
+        let item = bands.iter().rev().max_by_key(|item| item.events)?;
         let relays = format!("{} relays", relays(item.k_band));
         let answer = Answer {
             value: under(item.p50_ms).into(),
@@ -363,7 +364,7 @@ impl Spread {
                 (under(item.p95_ms), "for 95 % of them".to_owned()),
                 (
                     fmt::number(item.events),
-                    format!("came live from {relays}, more than from any other number"),
+                    format!("came live from {relays}: no other number had more"),
                 ),
             ],
         };

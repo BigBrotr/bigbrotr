@@ -138,8 +138,9 @@ METHOD = W.how([
 
 def overview(low=False):
     """The home under the box."""
-    beside = ('<p class="cap">Low coverage: fewer than 8 in 10 relays, by number or by size, were read for the whole month, so a '
-              f'count can be too low. The past is still being read: {n(912)} of {n(S.COLLECTED)} relays done, {n(388)} begun.</p>\n')
+    beside = ('<p class="cap">Low coverage: under 80 % of the collected relays gave the month, by their number or weighted by '
+              'their events of the three months before. The number can be low because this installation read less. '
+              f'The past is still being read: {n(912)} of {n(S.COLLECTED)} relays done, {n(388)} begun.</p>\n')
     first = (tiles(low) + "\n" + (beside if low else "") + W.grid(per_day(), families()) + "\n" + changed() + "\n")
     rest = '<div class="home-more">' + entry_points() + "</div>" + SUMMARY + METHOD
     return first + rest
@@ -187,7 +188,7 @@ def pages():
     ]
     out.append(W.Page("home-monitor-only.html", "/", "Home",
                       box_head(only="A relay URL or a host name opens its page. Events and authors are not collected: this "
-                                    "installation runs only the census.", does=f"checks {n(S.COLLECTED)} relays and collects no events") + "\n" + overview_monitor(), home=True,
+                                    "installation runs only the census.", does="checks relays and collects no events") + "\n" + overview_monitor(), home=True,
                       json=[MONITOR_COUNTS, "/v1/stats/summary"],
                       disabled=W.MONITOR_OFF,
                       state="a token holder, monitor only (census without collect)"))

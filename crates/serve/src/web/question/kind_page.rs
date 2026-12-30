@@ -41,13 +41,14 @@ use crate::web::state;
 
 pub(super) const PATH: &str = "/kinds/{kind}";
 
-const HOW: [&str; 5] = [
+const HOW: [&str; 6] = [
     "An event counts once, however many relays had it, in the month that its author wrote in it (created_at).",
     "Keys: the keys with an event of the kind in the month. One person can hold many keys. A month is counted after its end.",
     "Relays: those that this installation saw with the event at any time, for the median event of the month.",
     "First live arrival: the time from the date of the event to the moment when a relay sent it here while this \
      installation listened, by its step.",
     fmt::CHANGE,
+    fmt::LOW,
 ];
 
 /// The documents of the kind.

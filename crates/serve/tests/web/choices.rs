@@ -24,13 +24,22 @@ fn choices_of(question: &str, param: &Value) -> Vec<String> {
     }
     let value = match of {
         "family" => "note",
+        // beside each other a kind has a chart, and each row its kind; the spread has one kind a page
+        "kinds" if question != "arrival-spread" => {
+            return ["kinds=7", "kinds=1,7"].map(str::to_owned).into();
+        }
         "kinds" => "7",
         "relay" => "wss://r7.example",
         // the two relays of a pair go together
         "relay_a" => "wss://r1.example&relay_b=wss://r3.example",
         "relay_b" => return Vec::new(),
         "network" => "clearnet",
-        "target" => AUTHOR,
+        "target" => {
+            return vec![
+                format!("target={AUTHOR}"),
+                format!("target={AUTHOR}&target_type=p"),
+            ];
+        }
         "largest" | "min_answers" | "min_checks" => "3",
         "days" => "7",
         "group_min_shared" => "1000",

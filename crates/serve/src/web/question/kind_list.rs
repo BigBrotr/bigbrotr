@@ -45,7 +45,7 @@ const ROWS: u16 = 35;
 /// The months of a small line before the month of the rows.
 const BEFORE: i64 = 12;
 
-const HOW: [&str; 5] = [
+const HOW: [&str; 6] = [
     "An event counts once, however many relays had it, in the month that its author wrote in it (created_at).",
     "Keys: the keys with an event of the kind in the month. One person can hold many keys. The kinds that one-time keys \
      sign are left out: each of their events has a key of its own.",
@@ -53,6 +53,7 @@ const HOW: [&str; 5] = [
      hold has no name.",
     "A kind that this installation does not collect has no row. How much of an event it stores is on the page of the kind.",
     fmt::CHANGE,
+    fmt::LOW,
 ];
 
 /// The documents of the page.

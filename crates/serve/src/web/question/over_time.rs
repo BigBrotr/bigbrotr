@@ -162,7 +162,7 @@ impl OverTime<'_> {
 
     /// The chart, and what is before it. `cut`: the last day of the numbers. Up to it a period with no value had
     /// none, which is known; after it a period is there only with a value. `goes_on`: the document has a next page, so
-    /// nothing is known of the periods after its last one. `csv`: the file of the document.
+    /// nothing is known of the periods after its last one. `json`: the address of the document.
     pub(super) fn draw(
         self,
         cut: i64,

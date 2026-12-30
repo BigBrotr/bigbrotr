@@ -717,8 +717,8 @@ async fn a_tab_fails_alone() {
         let left = shown(addr, &target).await;
         let text = words(&left);
         assert!(text.contains(&lost), "{lost}: {text}");
-        // what was not read is not "not yet": no more waits for a count than before
-        let waits = |page: &[Tag]| words(page).matches("after the next count").count();
+        // what was not read is not "not counted yet": no more waits for a count than before
+        let waits = |page: &[Tag]| words(page).matches("not counted yet").count();
         assert_eq!(waits(&left), waits(&whole), "{text}");
         assert!(head(&left).contains("r1.example"), "{text}");
         // the answer of the summary is of its statistics

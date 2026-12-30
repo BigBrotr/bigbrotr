@@ -12,7 +12,7 @@ use super::newest::{Newest, Room, newest};
 use super::one_month::{ByMonth, if_counted, of_list};
 use super::over_time::{Earlier, Line, MOST_DAYS, OverTime};
 use super::own::{Own, whole_of};
-use super::periods::{Periods, State, months_failed, not_recorded};
+use super::periods::{Periods, months_failed, not_recorded};
 use super::table::{Cell, Head, Table};
 use super::{Answered, Asks, Block, Body, Counted, Question};
 use crate::http::api::stats::range;
@@ -216,7 +216,9 @@ impl NoneLeft {
             };
             let value = |item: &NoHolderLeft| {
                 let value = match is_audited(item) {
-                    true => State::Whole.drawn(fmt::float(item.none_left)),
+                    true => periods(doc)
+                        .state_of_month(&item.month)
+                        .drawn(fmt::float(item.none_left)),
                     false => Value::None(not_audited()),
                 };
                 Some((fmt::first_of(&item.month)?, value))

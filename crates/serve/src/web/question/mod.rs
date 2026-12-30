@@ -759,8 +759,8 @@ pub(in crate::web) fn failure(context: &Context, of: &FailedTable, complete_to: 
             };
             let lack = "lacks what this count was to add; those of the other months are right.";
             let numbers = match months {
-                [_] => format!("The number of that month {lack}"),
-                _ => format!("The number of each of these months {lack}"),
+                [_] => format!("A number of that month {lack}"),
+                _ => format!("A number of these months {lack}"),
             };
             (format!("The last count of {of} failed"), numbers)
         }

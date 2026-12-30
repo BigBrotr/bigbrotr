@@ -447,6 +447,25 @@ async fn a_month_whose_count_failed_is_marked() {
     }
 }
 
+// Property: the list of a month with more kinds than one page of the document has no number of the kinds that it does not
+// show, says where they are, and its shares are of every event of the month. Source of truth: the rows written here.
+#[tokio::test]
+async fn more_kinds_than_a_document_has() {
+    // 20,770 is 2026-11-13: 4,000 events of kind 1 and 10 of each of 600 other kinds
+    let db = world_with(&[format!(
+        "INSERT INTO kind_day (day, kind, ins, n, bytes, readded) \
+         SELECT 20770, if(number = 0, 1, 10000 + number), {D}, if(number = 0, 4000, 10), 1, 0 FROM numbers(601)"
+    )])
+    .await;
+    let addr = start(app(&db).await, http::api(), web::with_api(web::pages())).await;
+    let target = "/stats/events?by=kind&month=2026-11";
+    let page = tags(asked(addr, target, OPS).await.text());
+    let text = words(within(&page, "parts"));
+    assert!(text.contains("40.0 %"), "{text}");
+    assert!(!text.contains("more kinds"), "{text}");
+    assert!(text.contains("Not every row has its room here"), "{text}");
+}
+
 // Property (`web::a_question_ends_where_its_numbers_do`): the chart goes up to the last day of the numbers, of the request
 // or of `as_of`, and a day with no event says so, also when no day has one; a day of a month with low coverage has the
 // words beside its number; a month before the history has low coverage; and the statement of the page gives the
