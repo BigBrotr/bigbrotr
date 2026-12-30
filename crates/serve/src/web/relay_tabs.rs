@@ -14,11 +14,11 @@ use bigbrotr_core::session::Status;
 use bigbrotr_core::time::End;
 use bigbrotr_query::filter::{DEFAULT_LIMIT, MAX_LIMIT};
 use bigbrotr_query::stats::Range;
-use bigbrotr_query::{By, CheckFilter, CoverageFilter, SessionFilter};
+use bigbrotr_query::{By, CheckFilter, CoverageFilter, ReadError, SessionFilter};
 use serde_json::{Map, Value as Json};
 
 use super::address::Address;
-use super::blocks::{First, Pager, Source};
+use super::blocks::{First, Pager, Source, Unread, or_unread};
 use super::coverage;
 use super::filters::Filters;
 use super::fmt::{self, To};
@@ -28,7 +28,6 @@ use super::relay_cells as cells;
 use super::relay_facts as facts;
 use super::relay_page::{Of, Part, STATS, Tab, of_30_days, statistics, why};
 use super::state::{self, Lens};
-use crate::http::Problem;
 use crate::http::api::{clock, relays::hash};
 use crate::http::params::{self, Page, Params};
 
@@ -101,14 +100,19 @@ impl List {
 pub(super) enum Read {
     Summary(Option<Box<StatsRelayDoc>>),
     Checks(ChecksDoc),
-    Collection(Option<Box<StatsRelayDoc>>, CoverageDoc, Box<OfRelay>),
+    /// Each block of its own read.
+    Collection(
+        Result<Option<Box<StatsRelayDoc>>, Unread>,
+        Result<CoverageDoc, Unread>,
+        Box<OfRelay>,
+    ),
     /// Those of the last 7 days, and those of the list.
     Sessions(SessionsDoc, SessionsDoc),
     /// The versions, the current one and the one before it.
     Docs(Nip11VersionsDoc, Vec<Nip11VersionDoc>),
 }
 
-pub(super) async fn read(tab: Tab, of: &Of<'_>, list: &List) -> Result<Read, Problem> {
+pub(super) async fn read(tab: Tab, of: &Of<'_>, list: &List) -> Result<Read, ReadError> {
     let (q, budget, url) = (of.visit.query(), of.visit.budget(), of.url);
     let page = &list.page;
     Ok(match tab {
@@ -125,7 +129,12 @@ pub(super) async fn read(tab: Tab, of: &Of<'_>, list: &List) -> Result<Read, Pro
             let answered = of_relay::read(of.visit, url, yesterday);
             let then = async { (coverage.await, answered.await) };
             let (stats, (coverage, answered)) = of.visit.both(stats, then).await;
-            Read::Collection(stats?.map(Box::new), coverage?, Box::new(answered))
+            let stats = or_unread("Months of its removals and of its delay", stats)?;
+            Read::Collection(
+                stats.map(|stats| stats.map(Box::new)),
+                or_unread("Months of its history", coverage)?,
+                Box::new(answered),
+            )
         }
         Tab::Sessions => {
             let week = SessionFilter {
@@ -162,16 +171,11 @@ fn filter_of(of: &Of<'_>) -> CoverageFilter {
 pub(super) fn part(of: &Of<'_>, doc: &RelayDoc, read: &Read, list: &List) -> Part {
     match read {
         // the summary is a page of its own
-        Read::Summary(_) => Part {
-            body: Html::default(),
-            numbers: Vec::new(),
-            method: Vec::new(),
-            sources: Vec::new(),
-        },
+        Read::Summary(_) => Part::default(),
         Read::Checks(checks) => of_checks(of, doc, checks, list),
         Read::Collection(stats, coverage, answered) => {
             let answered = answered.blocks(of.visit.context(), of.url);
-            of_collection(of, doc, (stats.as_deref(), coverage), answered)
+            of_collection(of, doc, (stats, coverage), answered)
         }
         Read::Sessions(week, sessions) => of_sessions(of, doc, week, sessions, list),
         Read::Docs(versions, newest) => of_documents(of, doc, versions, newest),
@@ -501,6 +505,8 @@ struct Collection {
     delays: Vec<Delay>,
     vantage: Option<String>,
     bands: Option<Html>,
+    /// In the place of the months of its removals and of its delay, and of those of its history.
+    unread: [Option<Html>; 2],
     /// How far back it is read, in words.
     history: Html,
     is_asked: bool,
@@ -595,7 +601,10 @@ fn delays(buckets: &[ArrivalDelay]) -> Vec<Delay> {
 fn of_collection(
     of: &Of<'_>,
     doc: &RelayDoc,
-    (stats, coverage): (Option<&StatsRelayDoc>, &CoverageDoc),
+    (stats, coverage): (
+        &Result<Option<Box<StatsRelayDoc>>, Unread>,
+        &Result<CoverageDoc, Unread>,
+    ),
     mut answered: [Answered; 3],
 ) -> Part {
     let more = answered.each_mut().map(|block| block.source.take());
@@ -605,13 +614,16 @@ fn of_collection(
     let declared = nip11.and_then(|nip11| cells::retention(nip11.retention.as_deref()?));
     let declared = declared.map(|keeps| format!("The relay declares that it keeps {keeps}."));
     let filter = filter_of(of);
-    let bands = match (&coverage.items, &coverage.complete_to) {
+    let items = |coverage: &CoverageDoc| match (&coverage.items, &coverage.complete_to) {
         (CoverageItems::Relays(items), Some(to)) if !items.is_empty() => {
             let axis = coverage::axis(items, &filter, to);
             Some(coverage::relays(of.visit.context(), items, axis, true))
         }
         _ => None,
     };
+    let bands = coverage.as_ref().map_or(None, items);
+    let unread = [stats.as_ref().err(), coverage.as_ref().err()];
+    let stats = stats.as_ref().map_or(None, Option::as_deref);
     let word = MissingWord::NotCollected;
     let html = Html::of(&Collection {
         missing: (!doc.collected)
@@ -625,6 +637,7 @@ fn of_collection(
         ),
         vantage: cells::vantage(&doc.latency.vantage),
         bands,
+        unread: unread.map(|unread| unread.map(|unread| unread.notice.clone())),
         history: fmt::said(&history.map(|h| h.reach).unwrap_or_default().to_string()),
         is_asked: history.is_some_and(|h| h.reach.t_from.is_some()),
         answered: answered.into(),
@@ -648,7 +661,12 @@ fn of_collection(
         sources: stats
             .map(|_| of.source(STATS, doc.as_of_ms, of.stats()))
             .into_iter()
-            .chain([of.source("bigbrotr.coverage/1", coverage.page.as_of_ms, json)])
+            .chain(
+                coverage
+                    .as_ref()
+                    .ok()
+                    .map(|coverage| of.source("bigbrotr.coverage/1", coverage.page.as_of_ms, json)),
+            )
             .chain(more.into_iter().flatten().filter(|_| doc.collected))
             .collect(),
     }
@@ -1005,6 +1023,7 @@ mod tests {
             delays: delays(buckets),
             vantage: None,
             bands: None,
+            unread: [None, None],
             history: Html::default(),
             is_asked: false,
             answered: Vec::new(),

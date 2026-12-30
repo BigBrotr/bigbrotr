@@ -60,14 +60,20 @@ pub(super) fn read(markup: &str) -> String {
 }
 
 /// A page as an answer. The front layer adds the headers of every HTML answer (`web::secure`) and says how long it is
-/// kept.
+/// kept; a page that lacks a block is not: the next reader can get it whole.
 impl IntoResponse for Html {
     fn into_response(self) -> Response {
         let html = HeaderValue::from_static(super::HTML);
         let headers = [(header::CONTENT_TYPE, html), (header::ETAG, etag(&self.0))];
-        (headers, self.0).into_response()
+        let kept = self.0.contains(UNREAD);
+        let kept = kept.then(|| [(header::CACHE_CONTROL, HeaderValue::from_static("no-store"))]);
+        (kept, headers, self.0).into_response()
     }
 }
+
+/// The end of the tag of a `Notice` in the place of what was not read. No text of a stranger can hold it: a template
+/// escapes the `>`.
+const UNREAD: &str = " data-unread>";
 
 /// The start of the context line (`templates/context.html`).
 const CONTEXT: &str = r#"<section class="ctx""#;

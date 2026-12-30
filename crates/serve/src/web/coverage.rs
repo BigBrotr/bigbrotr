@@ -13,10 +13,10 @@ use bigbrotr_core::doc::{
 use bigbrotr_core::num;
 use bigbrotr_core::session::Status;
 use bigbrotr_core::time::{self, Axis, End, Time, created_day};
-use bigbrotr_query::{By, CoverageFilter, ReadError, missing};
+use bigbrotr_query::{By, CoverageFilter, missing};
 
 use super::address::Address;
-use super::blocks::{Answer, Source, Title, failed};
+use super::blocks::{Answer, Source, Title, or_unread};
 use super::chart::{
     self, Axis as Along, Band, Chart, Frame, Part, Period, Plot, Series, Share as Of, Tables,
     Value as Drawn,
@@ -102,15 +102,16 @@ pub(super) async fn coverage(
         list.await.map(Some)
     };
     let (months, relays) = visit.both(months, relays).await;
-    // Two lists beside each other: the one whose read failed has its notice while the other one is there. What the request has
-    // wrong is the answer of the page.
+    // Two lists beside each other: the one whose read failed has its notice while the other one is there.
     let (months, relays, failed) = match (months, relays) {
-        (Ok(Some(months)), Err(e)) if is_of_read(&e) => {
-            (Some(months), None, Some(failed("By relay", &e)))
-        }
-        (Err(e), Ok(Some(relays))) if is_of_read(&e) => {
-            (None, Some(relays), Some(failed("By month", &e)))
-        }
+        (Ok(Some(months)), relays) => match or_unread("By relay", relays)? {
+            Ok(relays) => (Some(months), relays, None),
+            Err(unread) => (Some(months), None, Some(unread.notice)),
+        },
+        (months, Ok(Some(relays))) => match or_unread("By month", months)? {
+            Ok(months) => (months, Some(relays), None),
+            Err(unread) => (None, Some(relays), Some(unread.notice)),
+        },
         (months, relays) => (months?, relays?, None),
     };
     let is_counted = |doc: &CoverageDoc| doc.complete_to.is_some();
@@ -140,11 +141,6 @@ pub(super) async fn coverage(
     Ok(Html::of(&CoveragePage::new(
         base, &address, &filter, &lists,
     )))
-}
-
-/// The read failed, and nothing of the request is wrong (`400`) or not there (`404`).
-fn is_of_read(e: &ReadError) -> bool {
-    e.problem().status > 404
 }
 
 /// The two lists of the page, each `None` on a page of the other one.

@@ -412,7 +412,7 @@ How it is counted · Cite, download, query
 - "cited by 14 notes · reactions · reposts · zaps" are the exact counts of `references` ([api.md#res-event](api.md#res-event)), through `tags` (`#e`). "Cited by notes" counts kind 1 events that tag the event: replies, mentions and quotes alike.
 - Content is plain escaped text. Links are visible as text and not followed. No remote images or avatars: the avatar is generated from the pubkey. Content over 4 KB, or over 8 KB in the HTML, is cut, with "show all" as a separate URL, and a signed event over 12 KB in the HTML stands there alone. NIP-05 is shown as written and never fetched.
 - The id stands in the title, whole, and in the signed event; the facts beside the content have what the title does not have. Its one source is in "Cite, download, query" ([#text](#text)).
-- The page finds the event first. Then two reads run side by side, never more: where the event was seen (its sightings, its presence and the first relays, from one read of each view), and beside it the marks, the references and the profile of the author. The second one takes a slot only while half of the slots of the caller's class stay free after it; else the two run one after the other ([api.md#budget](api.md#budget)). All parts of the event share the time of one request.
+- The page finds the event first. Then two reads run side by side, never more: where the event was seen (its sightings, its presence and the first relays, from one read of each view), and beside it the marks, the references and the profile of the author. The second one takes a slot only while half of the slots of the caller's class stay free after it; else the two run one after the other ([api.md#budget](api.md#budget)). All parts of the event share the time of one request. A read that fails takes its own part alone ([#speed](#speed)): without the relays no number and no word speaks of them, without the marks no line says which version it is, and without the profile the author line says "name not read".
 - The signed event block shows the event exactly as stored, as escaped JSON text, selected whole by one click ([#technology](#technology)). For `lean` and `meta` it says which fields were not kept.
 - A coordinate (`naddr1…` or `kind:pubkey:d`) shows the current version, with "current version of 30023:74b5…:my-post · 4 versions stored"; an older version opened by its id says "replaced by a newer version" with the link.
 - The author line shows the npub, and the name and NIP-05 from `/v1/authors/{pubkey}`.
@@ -879,7 +879,7 @@ The budget of one page, as start values:
 | HTML of one page | 100 KB, 15 KB compressed. The list of events and that of the relays open with 50 rows; a reader who asks for 500 rows gets them, about 400 KB of events with ordinary texts |
 | Requests | first view at most 9 (the page, the stylesheet, six font files, the icon); a later view 1; none to another host |
 | Core reads of one anonymous page view | at most 4; the kind page 5; the tab Collection of a relay 7, and 8 while the last closed month has no number; the comparison 5 for two relays and 14 for four, run at most 4 at a time. A page of one month ([#stats-by-relay](#stats-by-relay)) has one more for each later month without a number, 13 more at most. A page is one request against the limit of 4 requests at once per address, which counts HTTP requests ([api.md#access](api.md#access)); the rows of its reads count against the quota of the address. What a page shows of closed insert days comes from the answers that `serve` keeps ([api.md#kept](api.md#kept)) |
-| A block whose read fails or is refused | its notice in its place; the rest of the page answers |
+| A block whose read fails or is refused | its notice in its place; the rest of the page answers, with status 200. The page is an error where the request is wrong, where the thing that it is of is not there, or where the read of that thing fails |
 
 A chart has a wide and a narrow form, and the stylesheet shows the one that fits. A chart beside another one, the health of one relay and a chart of over 60 periods have the narrow form alone, because every mark of a form has its words with it.
 
@@ -892,7 +892,7 @@ The stylesheet of the design system gives the two faces fallback faces with matc
 | Response | Headers |
 |---|---|
 | a public page, anonymous | `etag` of the body without the context line; `cache-control: public, max-age=60`; the `vary` of every answer ([api.md#conventions](api.md#conventions)) |
-| any page with a session; `/status`, `/config` | `cache-control: no-store` |
+| any page with a session; `/status`, `/config`; a page with the notice of a block that was not read | `cache-control: no-store` |
 | the stylesheet, the fonts, the icon | a path that holds the version; `cache-control: public, max-age=31536000, immutable` |
 
 Release: v0.6.
