@@ -1726,7 +1726,7 @@ $ curl -s 'http://localhost:7070/v1/events?kinds=70000&limit=501'
 | `search-building` | 503 | a search of months whose text index is not built yet ([Text search](#search-building)); the field `progress` (v0.9) | ask with the `since` of `fix`, or wait for `retry_after_s` |
 | `rank-unavailable` | 503 | seeds are set and no ranking can be given yet; the field `state` says why: `no_converged_run`, `failed`, `over_memory_bound`, `computed_anew` ([Rank](#res-rank)) (v0.10) | wait for `retry_after_s` |
 | `statistics-unavailable` | 503 | a table that the statistics question needs has no complete insert day yet, or none of the months that it asks for is counted yet, or that count failed (then the title says so); `first_count` says when it has one, and what answers until then ([Citing a number](#first-count)) | wait for `retry_after_s` |
-| `busy` | 503 | the query queue of the caller's class is full, or the graph of an estimate is still being read ([Rank](#res-rank)) | wait for `retry_after_s` |
+| `busy` | 503 | the query queue of the caller's class or the line of its site is full ([Budget](#budget)), or the graph of an estimate is still being read ([Rank](#res-rank)) | wait for `retry_after_s` |
 | `store-unavailable` | 503 | ClickHouse does not answer | see `/v1/status` |
 | `store-refused` | 503 | ClickHouse answered the read with an error of its own: over a limit that all reads share, a full disk, a missing table; `detail` says it without the text of the engine | ask again later |
 

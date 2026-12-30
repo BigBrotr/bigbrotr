@@ -114,7 +114,7 @@ problem_types! {
         "No day is counted yet for this question; `first_count` says when, and what answers until then.",
         "Wait for `retry_after_s`.";
     Busy = "busy", 503,
-        "Too many reads of this class of readers run or wait.",
+        "Too many reads run or wait before this one.",
         "Wait for `retry_after_s`.";
     StoreUnavailable = "store-unavailable", 503,
         "ClickHouse or PostgreSQL does not answer.",

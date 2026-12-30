@@ -85,7 +85,6 @@ enum Payer {
 }
 
 /// The window of one payer: `Limits::window` from its first request.
-#[derive(Clone, Copy, Debug)]
 struct Window {
     ends: Instant,
     rows: u64,
