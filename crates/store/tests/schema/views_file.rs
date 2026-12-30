@@ -1,5 +1,5 @@
-//! The file `views.sql`: what keeps no row runs again whole when it changed (docs/spec/data.md#views-file), and a
-//! sentence about a table is no other table (docs/spec/data.md#fingerprint).
+//! The file `views.sql`: what keeps no row runs again whole when it changed (docs/spec/data.md#views-file), and what makes
+//! another table of the record, a sentence about it or a list of the hidden kinds (docs/spec/data.md#fingerprint).
 
 use std::path::Path;
 use std::time::Duration;
@@ -324,12 +324,21 @@ async fn a_role_holds_the_views_off() {
     assert_ne!(made(&db).await, first);
 }
 
-/// The one file of the tables with `sql` in its place.
-fn tables(sql: String) -> Vec<Migration> {
-    vec![Migration {
+/// `migrate --dry-run` of a build whose file of the tables is `sql`.
+async fn check(db: &TempDb, sql: String) -> Result<MigrateDoc, Error> {
+    let clickhouse = [Migration {
         sql: sql.leak(),
         ..CLICKHOUSE[0]
-    }]
+    }];
+    let o = Options {
+        files: Files {
+            clickhouse: &clickhouse,
+            ..Files::BINARY
+        },
+        dry_run: true,
+        ..Options::new()
+    };
+    migrations::run(db.store(), &o).await
 }
 
 // Property: another comment, another break of a line and another `COMMENT` of a column are no other schema, and another
@@ -338,18 +347,6 @@ fn tables(sql: String) -> Vec<Migration> {
 async fn a_sentence_is_no_other_table() {
     let db = TempDb::unmigrated().await;
     migrations::migrate(db.store(), Mode::Apply).await.unwrap();
-    let check = async |sql: String| {
-        let clickhouse = tables(sql);
-        let o = Options {
-            files: Files {
-                clickhouse: &clickhouse,
-                ..Files::BINARY
-            },
-            dry_run: true,
-            ..Options::new()
-        };
-        migrations::run(db.store(), &o).await
-    };
     let file = CLICKHOUSE[0].sql;
     let column = "  failed      UInt16           COMMENT 'Failed rounds.',";
     for (to, same) in [
@@ -362,7 +359,7 @@ async fn a_sentence_is_no_other_table() {
         ("  failed UInt32 COMMENT 'Failed rounds.',", false),
         ("  failures UInt16 COMMENT 'Failed rounds.',", false),
     ] {
-        match check(with(file, column, to)).await {
+        match check(&db, with(file, column, to)).await {
             Ok(doc) => assert!(
                 same && doc.pending.is_empty() && doc.views == FileState::Current,
                 "{to}"
@@ -370,4 +367,40 @@ async fn a_sentence_is_no_other_table() {
             Err(e) => assert!(!same && matches!(e, Error::Changed { .. }), "{to}: {e}"),
         }
     }
+}
+
+// Property: the list of the hidden kinds of the binary is a part of each file that has it: a build with the same list is
+// the one that made the database, and one that hides one kind more is refused, with what to do, because the tables of the
+// record were made with the list before; `views.sql` runs again and its row policies hide the kind. Source of truth: the
+// list of docs/spec/collect.md#restricted, written here, and the row policies of the engine.
+#[tokio::test]
+async fn one_more_hidden_kind_is_another_schema() {
+    let db = TempDb::unmigrated().await;
+    migrations::migrate(db.store(), Mode::Apply).await.unwrap();
+    let hides = |file: &str, kinds: &str| {
+        assert!(file.contains("({restricted_kinds})"));
+        file.replace("{restricted_kinds}", kinds)
+    };
+    let (same, more) = ("4, 78, 1059, 30078", "4, 78, 1059, 9000, 30078");
+    let record = CLICKHOUSE[0].sql;
+    let doc = check(&db, hides(record, same)).await.unwrap();
+    assert!(doc.pending.is_empty());
+    let e = check(&db, hides(record, more)).await.unwrap_err();
+    assert_eq!(e.exit_code(), 2);
+    let e = e.to_string();
+    for part in ["migrations/clickhouse/0001_record.sql", "BIGBROTR_DATA"] {
+        assert!(e.contains(part), "{e}");
+    }
+
+    let hidden = async || -> String {
+        let sql = "SELECT assumeNotNull(select_filter) FROM system.row_policies \
+                   WHERE database = currentDatabase() AND table = 'events'";
+        db.clickhouse().query(sql).fetch_one().await.unwrap()
+    };
+    let doc = run(db.store(), &hides(VIEWS, same)).await.unwrap();
+    assert_eq!(doc.views, FileState::Current);
+    assert_eq!(hidden().await, format!("kind NOT IN ({same})"));
+    let doc = run(db.store(), &hides(VIEWS, more)).await.unwrap();
+    assert_eq!(doc.views, FileState::Applied);
+    assert_eq!(hidden().await, format!("kind NOT IN ({more})"));
 }

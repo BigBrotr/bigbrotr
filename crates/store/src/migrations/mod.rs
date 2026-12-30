@@ -89,7 +89,7 @@ impl Migration {
         format!("{}.sql", self.full_name())
     }
 
-    /// The fingerprint of the ledger: the SHA-256 of the tokens of the file, lower-case hex.
+    /// The fingerprint of the ledger.
     pub fn sha256(&self) -> String {
         fingerprint::of(self.sql)
     }
@@ -680,9 +680,11 @@ pub(crate) async fn apply(
     }
 }
 
-/// The kinds of a row policy (docs/spec/security.md#public-mode).
-fn restricted_kinds() -> String {
-    RESTRICTED.map(|kind| kind.0.to_string()).join(", ")
+/// `sql` with what this build writes into it: the hidden kinds, `RESTRICTED`, because the engine takes no query parameter
+/// in a column or a row policy. Every fingerprint is of this text (docs/spec/data.md#fingerprint).
+fn filled(sql: &str) -> String {
+    let kinds = RESTRICTED.map(|kind| kind.0.to_string()).join(", ");
+    sql.replace("{restricted_kinds}", &kinds)
 }
 
 /// A quarter of the cores, at least 1, from the CPU slots of `reads`, which are half of them: the slots of the
@@ -722,14 +724,13 @@ impl Target {
     /// the file writes `bigbrotr.`, and a test database puts its own name in its place. The views of the database
     /// `bigbrotr` are in the database `bb`; a test database D has no `bb` of its own, so its views are in D with the
     /// prefix `bb_` (`bb.event` is `D.bb_event`, the database `bb` is D), and the drop of D removes them with their
-    /// grants. `{reads_threads:UInt64}` and `{quarter_threads:UInt64}` become the numbers, and `{restricted_kinds}` the
-    /// kinds of `RESTRICTED`: the engine takes no query parameter in `SETTINGS` nor in a row policy.
+    /// grants. `{reads_threads:UInt64}` and `{quarter_threads:UInt64}` become the numbers, because the engine takes no
+    /// query parameter in `SETTINGS`.
     pub fn statement(&self, statement: &str) -> String {
         let database = &self.database;
-        let text = statement
+        let text = filled(statement)
             .replace("bigbrotr.", &format!("{database}."))
             .replace("{reads_threads:UInt64}", &self.reads_threads.to_string())
-            .replace("{restricted_kinds}", &restricted_kinds())
             .replace(
                 "{quarter_threads:UInt64}",
                 &quarter_threads(self.reads_threads).to_string(),

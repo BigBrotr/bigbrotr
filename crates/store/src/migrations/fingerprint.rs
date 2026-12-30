@@ -1,11 +1,14 @@
-//! The fingerprint of a file of tables (docs/spec/data.md#fingerprint): the SHA-256 of its tokens, so white space, a
-//! comment or the `COMMENT` of a column makes no other schema.
+//! The fingerprint of a file of tables (docs/spec/data.md#fingerprint): the SHA-256 of its tokens, with the hidden kinds of
+//! this build in it, so another list of them makes another schema, and white space, a comment or the `COMMENT` of a column
+//! makes none.
 
 use sha2::{Digest, Sha256};
 
+use super::filled;
+
 /// The fingerprint of `sql`, lower-case hex.
 pub(super) fn of(sql: &str) -> String {
-    hex::encode(Sha256::digest(tokens(sql.as_bytes()).join(&b' ')))
+    hex::encode(Sha256::digest(tokens(filled(sql).as_bytes()).join(&b' ')))
 }
 
 /// The tokens of `sql`: a quoted text, a word, or any other byte that is no white space. No comment, and no `COMMENT`

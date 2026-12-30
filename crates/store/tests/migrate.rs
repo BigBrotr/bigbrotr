@@ -39,6 +39,9 @@ fn fingerprint(sql: &str) -> String {
     hex::encode(Sha256::digest(kept.join(&b' ')))
 }
 
+/// The restricted kinds of docs/spec/collect.md#restricted, as the engine gets them.
+const HIDDEN: &str = "4, 78, 1059, 30078";
+
 /// One numbered file of `migrations/<engine>/` as the ledger must record it: (version, name, fingerprint).
 /// Read from the folder here, not from the static list of the crate.
 fn files_in(engine: &str) -> Vec<(u32, String, String)> {
@@ -57,7 +60,9 @@ fn files_in(engine: &str) -> Vec<(u32, String, String)> {
             (
                 n.parse().unwrap(),
                 name.to_owned(),
-                fingerprint(&std::fs::read_to_string(&p).unwrap()),
+                fingerprint(
+                    &(std::fs::read_to_string(&p).unwrap()).replace("{restricted_kinds}", HIDDEN),
+                ),
             )
         })
         .collect();

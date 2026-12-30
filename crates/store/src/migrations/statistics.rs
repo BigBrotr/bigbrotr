@@ -10,7 +10,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::Duration;
 
-use super::{Target, fingerprint, restricted_kinds, statements};
+use super::{Target, fingerprint, statements};
 use crate::client::Client;
 use crate::disk::OF_A_STEP;
 use crate::ops::prune::statistics::copies;
@@ -40,16 +40,15 @@ struct Table<'a> {
     columns: String,
 }
 
-/// The tables of `file`, by their names. A mark is of the statement that the engine gets, with the hidden kinds in it.
+/// The tables of `file`, by their names.
 fn wanted(file: &str) -> BTreeMap<&str, Table<'_>> {
     let mut tables = BTreeMap::new();
     for statement in statements(file) {
         let tokens = tokens(statement);
         if let Some(name) = tokens.iter().skip_while(|t| **t != "EXISTS").nth(1) {
-            let made = statement.replace("{restricted_kinds}", &restricted_kinds());
             let table = Table {
                 statement,
-                mark: format!("{MARK}{name} {}", fingerprint::of(&made)),
+                mark: format!("{MARK}{name} {}", fingerprint::of(statement)),
                 columns: columns(&tokens),
             };
             tables.insert(*name, table);
