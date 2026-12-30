@@ -418,9 +418,13 @@ fn rewrite_plan(s: &mut Screen<'_>, doc: &PruneDoc, style: &Style) {
             "id, author, kind and time stay",
         ],
         Some(_) => &["content goes; id, author, time, tags and signature stay"],
-        None if doc.event.is_some() => &["the event goes, with its sightings and transitions"],
-        None if doc.author.is_some() => &["the events go, with their sightings and transitions;"],
-        None => &["the events go, with their sightings and transitions"],
+        None if doc.event.is_some() => {
+            &["the event goes, with its sightings, transitions and spot checks"]
+        }
+        None if doc.author.is_some() => {
+            &["the events go, with their sightings, transitions and spot checks;"]
+        }
+        None => &["the events go, with their sightings, transitions and spot checks"],
     };
     lines.extend(what.iter().map(|&line| vec![line.to_owned()]));
     if doc.author.is_some() {
