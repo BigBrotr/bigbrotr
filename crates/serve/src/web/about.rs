@@ -157,6 +157,7 @@ impl<'a> AboutPage<'a> {
             ),
             LevelRule::Level(level) => {
                 let of = match kinds.as_str() {
+                    "default" if now.levels.len() == 1 => "every kind".to_owned(),
                     "default" => "every other kind".to_owned(),
                     one if one.bytes().all(|b| b.is_ascii_digit()) => format!("kind {one}"),
                     range if range.starts_with(|c: char| c.is_ascii_digit()) => {
@@ -432,10 +433,11 @@ mod tests {
             "levels",
             &[
                 "encrypted kinds all but the content, which is encrypted",
-                "kinds 20000 to 29999 nothing: it is not collected every other kind the whole event",
+                "kinds 20000 to 29999 nothing: it is not collected",
+                "every other kind the whole event",
             ],
         );
-        says(&doc, "provenance", &["2026-01-02 now recorded"]);
+        says(&doc, "provenance", &["2026-01-02 now yes"]);
         says(&doc, "imports", &["1 export:staging 2027-01-12"]);
         says(&doc, "operators", &[AGENT, "CLOSED rate-limited:"]);
         says(
@@ -537,9 +539,9 @@ mod tests {
             &doc,
             "provenance",
             &[
-                "2026-01-02 2026-01-11 recorded",
+                "2026-01-02 2026-01-11 yes",
                 "2026-01-11 to 2026-01-22: not recorded",
-                "2026-01-22 now recorded",
+                "2026-01-22 now yes",
             ],
         );
         doc.imports = Some(Vec::<ImportRun>::new());

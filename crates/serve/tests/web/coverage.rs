@@ -107,7 +107,7 @@ async fn coverage_parts_add_up() {
         .collect();
     assert!(links.contains(&"/coverage?method=neg"), "{links:?}");
     let more = |page: &[Tag]| {
-        let fold = page.iter().find(|t| t.is("more")).unwrap();
+        let fold = page.iter().find(|t| t.is("others")).unwrap();
         fold.get("open").is_some()
     };
     assert!(!more(&page));
@@ -169,8 +169,9 @@ async fn one_row_per_relay() {
 
     let neg = asked(addr, "/coverage?method=neg", OPS).await;
     let shown = rows(&tags(neg.text()), "relays");
-    // a window that stopped, and the session that the relay refused
-    assert!(shown[0].last().unwrap().contains("refused"), "{shown:?}");
+    // its one window that stopped, and the band says why
+    assert_eq!(shown[0].last().unwrap(), "1", "{shown:?}");
+    assert!(shown[0][1].contains("neg · refused"), "{shown:?}");
 
     let own = asked(addr, "/relays/wss/r1.example?view=collection", OPS).await;
     let methods = rows(&tags(own.text()), "history");
@@ -241,6 +242,12 @@ async fn coverage_fits_a_page() {
         let months = rows(&found, "nums-months");
         assert_eq!(months.len(), 12);
         assert!(months[1][3..7].iter().all(|n| n != "0"), "{months:?}");
+        // eleven months in a row are one
+        let low = said(within(&found, "months"));
+        assert!(
+            low.contains("covered: January 2026 to November 2026"),
+            "{low}"
+        );
         let bytes = page.text().len();
         assert!(bytes < 100_000, "{days}: {bytes}");
     }

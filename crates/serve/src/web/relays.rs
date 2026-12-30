@@ -643,7 +643,7 @@ struct ListPage {
     /// Why this list has no column that a reader may look for.
     notices: Vec<Html>,
     /// The two views of the list.
-    views: Choices,
+    views: Html,
     presets: Vec<(&'static str, String)>,
     /// The scope and the filters in force, in words.
     in_force: String,
@@ -856,16 +856,17 @@ fn answer(doc: &RelaysDoc, asked: &Asked, health: Option<&RelayCountsDoc>) -> Ht
 }
 
 /// The two views, each under the name of its table.
-fn views(asked: &Asked) -> Choices {
+fn views(asked: &Asked) -> Html {
     let view = |view: View| Choice {
         text: asked.name(view).to_owned(),
         // each view has an order of its own
         href: (asked.address).to(PATH, &["cursor", "sort"], &[("view", view.word())]),
         is_here: view == asked.view,
     };
-    Choices {
-        groups: vec![("View", vec![view(View::Directory), view(View::Collection)])],
-    }
+    let views = vec![view(View::Directory), view(View::Collection)];
+    Html::of(&Choices {
+        groups: vec![("View", views)],
+    })
 }
 
 /// What the registry has beside the relays of the list, for the closed part "The numbers".

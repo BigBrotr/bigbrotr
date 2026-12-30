@@ -257,6 +257,20 @@ fn answer(items: &[MonthRelays], complete_to: &str) -> Option<Html> {
     Some(answer.into())
 }
 
+/// The months of low coverage of `months`, the newest first, and those in a row as one: "January 2026 to March 2026".
+fn low_months<'a>(months: impl Iterator<Item = &'a MonthRelays>) -> Vec<String> {
+    let months: Vec<&MonthRelays> = months.collect();
+    let runs = months.chunk_by(|a, b| a.low_coverage == b.low_coverage);
+    let low = runs.filter_map(|run| {
+        let (last, first) = (run.first()?, run.last()?);
+        last.low_coverage.then(|| match first.month == last.month {
+            true => month_said(&last.month),
+            false => format!("{} to {}", month_said(&first.month), month_said(&last.month)),
+        })
+    });
+    low.collect()
+}
+
 /// The relays of each month as a column of five parts, the oldest month first, and their table.
 fn of_months(items: &[MonthRelays], address: &Address, complete_to: &str) -> Option<Chart> {
     let (year, first) = items.last()?.month.split_once('-')?;
@@ -354,7 +368,7 @@ struct StoppedWindows {
 /// The stopped windows of a relay: how many, with the way to its sessions, which say what stopped each.
 #[derive(Template)]
 #[template(
-    source = r#"{% if windows == 0 && refused == 0 %}<span class="muted">none</span>{% else %}{% if let Some(href) = sessions %}<a href="{{ href }}">{{ fmt::number(windows) }}</a>{% else %}{{ fmt::number(windows) }}{% endif %}{% if all.is_some() || refused > 0 %} <span class="under">{% if let Some(all) = all %}{{ all }} in all{% endif %}{% if refused > 0 %}{% if all.is_some() %}&nbsp;· {% endif %}{{ fmt::number(refused) }} refused {{ fmt::things(refused, "session") }}{% endif %}</span>{% endif %}{% endif %}"#,
+    source = r#"{% if windows == 0 && refused == 0 %}<span class="words muted">none</span>{% else %}{% if let Some(href) = sessions %}<a href="{{ href }}">{{ fmt::number(windows) }}</a>{% else %}{{ fmt::number(windows) }}{% endif %}{% if all.is_some() || refused > 0 %} <span class="under">{% if let Some(all) = all %}{{ all }} in all{% endif %}{% if refused > 0 %}{% if all.is_some() %}&nbsp;· {% endif %}{{ fmt::number(refused) }} refused {{ fmt::things(refused, "session") }}{% endif %}</span>{% endif %}{% endif %}"#,
     ext = "html"
 )]
 struct StoppedOf {
@@ -645,9 +659,8 @@ impl CoveragePage {
         let chart = months.and_then(|items| of_months(items, address, day));
         // the month that still runs has the sessions of its first days alone
         let closed = super::home::last_month(day).unwrap_or_default();
-        let low = months.unwrap_or_default().iter();
-        let low = low.filter(|m| m.low_coverage && m.month <= closed);
-        let low: Vec<String> = low.map(|m| month_said(&m.month)).collect();
+        let shown = months.unwrap_or_default().iter();
+        let low: Vec<String> = low_months(shown.filter(|m| m.month <= closed));
         let earlier = lists
             .months
             .as_ref()

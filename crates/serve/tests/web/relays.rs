@@ -166,7 +166,7 @@ async fn relay_list_fields() {
         let cdn = format!("{of}_cdn");
         let edges = if n(&cdn) == 1 { "address" } else { "addresses" };
         let line = format!(
-            "{of} {} relays on {} {addresses} and {} CDN {edges}",
+            "{of}{} relays on {} {addresses} and {} CDN {edges}",
             c[of],
             n(of),
             n(&cdn)
@@ -174,18 +174,18 @@ async fn relay_list_fields() {
         assert!(numbers.contains(&line), "{line}: {numbers}");
     }
     for (name, count) in [
-        ("aliases", format!("{} another address", c["aliases"])),
+        ("aliases", format!("{}another address", c["aliases"])),
         (
             "candidates",
-            format!("{} addresses that were", c["candidates"]),
+            format!("{}addresses that were", c["candidates"]),
         ),
         (
             "waiting (rate limit)",
-            format!("{} relay it asked", c["paused"]),
+            format!("{} relayit asked", c["paused"]),
         ),
-        ("refusing", format!("{} relay it refuses", c["refusing"])),
+        ("refusing", format!("{} relayit refuses", c["refusing"])),
     ] {
-        let line = format!("{name} {count}");
+        let line = format!("{name}{count}");
         assert!(numbers.contains(&line), "{line}: {numbers}");
     }
     assert!(has_link(
@@ -222,7 +222,7 @@ async fn the_answer_is_of_the_scope() {
         assert!(up > 0 && down > 0 && unknown > 0, "{doc}");
         let says = words(within(&found, "main"));
         let answer = format!(
-            "{} relays are {scope} {up} up{down} down, {unknown} not checked yet or not sure",
+            "{} relays are {scope}{up} up{down} down, {unknown} not checked yet or not sure",
             counts[scope]
         );
         assert!(says.contains(&answer), "{answer}: {says}");
@@ -231,7 +231,7 @@ async fn the_answer_is_of_the_scope() {
     let unjudged = page(&asked(serve(&db).await, "/relays", OPS).await);
     let says = words(within(&unjudged, "main"));
     let n = &counts["collected"];
-    let answer = format!("{n} relays are collected {n} not checked yet or not sure");
+    let answer = format!("{n} relays are collected{n} not checked yet or not sure");
     assert!(says.contains(&answer), "{says}");
 }
 

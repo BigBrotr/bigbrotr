@@ -17,7 +17,7 @@
     <li><b>unknown</b>: no proof either way. It is never zero.</li>
     <li><b>kind</b>: the number in an event that says what it is: 1 is a text note, 7 a reaction.</li>
     <li><b>family</b>: kinds that belong together, such as those of a profile, a list or a payment.</li>
-    <li><b>key</b>: the public key that signs an event, written as npub1…. One person can have many keys, so keys are not people.</li>
+    <li><b>key</b>: the public key that signs an event, written as an npub. One person can have many keys, so keys are not people.</li>
   </ul>
   {%- if page.context.leads("/coverage") || page.context.leads("/stats") %}
   <p class="cap">{% if page.context.leads("/coverage") %}What was asked of each relay, and what was not: <a href="/coverage">Coverage</a>. {% endif %}{% if page.context.leads("/stats") %}How one statistic is counted: “How it is counted” on its page (<a href="/stats">Statistics</a>).{% endif %}</p>
@@ -51,7 +51,7 @@
   <div class="head"><h3 id="h-scope">Relays</h3></div>
   <dl class="facts"><dt>relays</dt><dd class="w">
   {%- if self.of_registry() %}every active relay that it knows of{% else if let Some(n) = doc.collection.relays %}{{ fmt::relays(n) }} of a list{% else %}the relays of a list{% endif -%}
-  <span class="note">{% if !self.of_registry() %}those that its operator chose {% endif %}(<a href="/relays">Relays</a>)</span></dd>
+  <span class="note">{% if self.of_registry() %}the list{% else %}those that its operator chose{% endif %}: <a href="/relays">Relays</a></span></dd>
   {%- if let Some(now) = now && !now.networks.is_empty() %}<dt>networks</dt><dd class="w">{% for network in now.networks %}{% if !loop.first %}, {% endif %}{{ network.as_str() }}{% endfor %}</dd>{% endif -%}
   <dt>it does</dt><dd class="w">{% if self.collects() && self.checks() %}it collects events and it checks relays{% else if self.collects() %}it collects events and checks no relay{% else if self.checks() %}it checks relays and collects no event{% else %}it asks no relay: the record holds what was imported{% endif %}</dd>
   {%- if let Some(now) = now %}<dt>history</dt><dd class="w">{% if now.since == "none" %}only what relays send from now on{% else if now.since == "all" %}every event that a relay gives{% else %}events from <span class="d nowrap">{{ now.since }}</span> on{% endif %}</dd>{% endif -%}
@@ -65,7 +65,7 @@
 <section class="block c-6" id="levels" aria-labelledby="h-levels">
   <div class="head"><h3 id="h-levels">What is kept of each kind</h3></div>
   {%- if now.is_some() %}
-  <table class="tbl own dense"><thead><tr><th>Of</th><th>It keeps</th></tr></thead><tbody>{% for (kinds, kept) in self.levels() %}<tr><td>{{ fmt::said(kinds) }}</td> <td class="w"><span class="say">{{ kept }}</span></td></tr>{% endfor %}</tbody></table>
+  <table class="tbl own dense"><thead><tr><th>Kinds</th><th>What is kept</th></tr></thead><tbody>{% for (kinds, kept) in self.levels() %}<tr><td class="w"><span class="say">{{ fmt::said(kinds) }}</span></td> <td class="w"><span class="say">{{ kept }}</span></td></tr>{% endfor %}</tbody></table>
   {%- else %}
   <p class="say">{% if doc.collect.is_some() %}No event was collected yet.{% else %}{{ self.unknown("not known now") }}: the record does not answer.{% endif %}</p>
   {%- endif %}
@@ -73,10 +73,10 @@
 <section class="block c-6" id="provenance" aria-labelledby="h-provenance">
   <div class="head"><h3 id="h-provenance">Which relays had each event, and when</h3></div>
   {%- if !periods.is_empty() %}
-  <table class="tbl own dense"><thead><tr><th>From</th><th>To</th><th>It is</th></tr></thead><tbody>
+  <table class="tbl own dense"><thead><tr><th>From</th><th>To</th><th>Recorded</th></tr></thead><tbody>
   {%- for p in periods -%}
   {%- match p.provenance -%}
-  {%- when Provenance::All %}<tr><td><span class="d nowrap">{{ p.from }}</span></td> <td>{% if let Some(to) = p.to %}<span class="d nowrap">{{ to }}</span>{% else %}now{% endif %}</td> <td>recorded</td></tr>
+  {%- when Provenance::All %}<tr><td><span class="d nowrap">{{ p.from }}</span></td> <td>{% if let Some(to) = p.to %}<span class="d nowrap">{{ to }}</span>{% else %}now{% endif %}</td> <td class="w">yes</td></tr>
   {%- when Provenance::Off %}<tr class="unrec"><td colspan="3" class="hatch"><span class="on-hatch"><span class="d nowrap">{{ p.from }}</span> to {% if let Some(to) = p.to %}<span class="d nowrap">{{ to }}</span>{% else %}now{% endif %}: not recorded</span></td></tr>
   {%- endmatch -%}
   {%- endfor -%}
