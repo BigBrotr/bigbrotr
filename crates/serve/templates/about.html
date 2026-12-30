@@ -26,7 +26,7 @@
 <section class="block c-6" id="scope" aria-labelledby="h-scope">
   <div class="head"><h3 id="h-scope">Relays</h3></div>
   <dl class="facts"><dt>relays</dt><dd class="w">
-  {%- if self.of_registry() %}every active relay of the registry{% else if let Some(n) = doc.collection.relays %}{{ fmt::relays(n) }} of a list{% else %}the relays of a list{% endif -%}
+  {%- if self.of_registry() %}every active relay of the registry{% else if let Some(n) = doc.collection.relays %}{{ fmt::relays(n) }} of a list{% endif -%}
   <span class="note">{% if self.of_registry() %}scope <code>registry</code> {% else %}scope <code>list</code>: those that the configuration names{% endif %} (<a href="/relays">Relays</a>)</span></dd>
   {%- if let Some(now) = now && !now.networks.is_empty() %}<dt>networks</dt><dd class="w">{% for network in now.networks %}{% if !loop.first %}, {% endif %}<code>{{ network.as_str() }}</code>{% endfor %}</dd>{% endif -%}
   <dt>roles</dt><dd class="w">{% if self.collects() %}<code>collect</code>{% endif %}{% if self.collects() && self.checks() %}, {% endif %}{% if self.checks() %}<code>census</code>{% endif %}{% if doc.collection.roles.is_empty() %}none{% endif %}<span class="note">{% if self.collects() && self.checks() %}it collects events and it checks relays{% else if self.collects() %}it collects events and checks no relay{% else if self.checks() %}it checks relays and collects no event{% else %}it asks no relay: the record holds what was imported{% endif %}</span></dd>
@@ -89,7 +89,7 @@
 </section>
 <section class="block c-6" id="reuse" aria-labelledby="h-reuse">
   <div class="head"><h2 id="h-reuse">How to cite and reuse</h2></div>
-  <dl class="facts">{% if page.context.leads("/stats") %}<dt>cite</dt><dd class="w">each statistic prints its line in “Use these numbers”<span class="note">it names the last day in it, so the same number can be read again (<a href="/stats">Statistics</a>)</span></dd>{% endif %}
+  <dl class="facts">{% if page.context.leads("/stats") %}<dt>cite</dt><dd class="w">each statistic prints its line in “Cite, download, query”<span class="note">it names the last day in it, so the same number can be read again (<a href="/stats">Statistics</a>)</span></dd>{% endif %}
   {%- if page.context.leads("/docs") %}<dt>API</dt><dd class="w"><a href="/docs">API reference</a>&nbsp;· <a href="/openapi.json"><code>/openapi.json</code></a><span class="note">every page has its JSON twin under <code>/v1/</code>; the address is in its footer</span></dd>{% endif %}
   <dt>SQL</dt><dd class="w">the <code>bb.*</code> views<span class="note">a list prints its query in its source line; the views are open to the operator of an installation, never to an anonymous reader</span></dd>
   <dt>export</dt><dd class="w"><code class="nowrap">bigbrotr export --public</code><span class="note">Parquet or JSONL with a manifest: ask the operator of this installation</span></dd>

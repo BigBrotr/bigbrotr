@@ -1,7 +1,7 @@
 //! What is known of a period of a question (docs/spec/web.md#state-of-a-period): one rule for its charts, its tables and
 //! its answer, so that nothing but a counted 0 reads as "none seen".
 
-use bigbrotr_core::doc::{LEFT_OUT, MissingWord, MonthCoverage, Period};
+use bigbrotr_core::doc::{Complete, LEFT_OUT, MissingWord, MonthCoverage, Period, SummaryItem};
 use bigbrotr_core::time::Date;
 
 use super::own::{Own, month_of};
@@ -15,6 +15,8 @@ pub(super) enum State {
     Whole,
     /// Few of the relays gave it, or history asked none of them for it.
     Low,
+    /// Its last count failed: the number has what the counts before it had.
+    Failed,
     /// It has not ended.
     Running {
         /// So far few of the relays gave it.
@@ -32,6 +34,7 @@ impl State {
         match self {
             State::Whole => "",
             State::Low => " (low coverage)",
+            State::Failed => " (its last count failed)",
             State::Running { is_low: false } => " so far",
             State::Running { is_low: true } => " so far (low coverage)",
         }
@@ -41,6 +44,7 @@ impl State {
         match self {
             State::Whole => Value::Whole(value),
             State::Low => Value::Low(value),
+            State::Failed => Value::Part(value, PartOf::Ended("its last count failed".to_owned())),
             State::Running { is_low: false } => Value::so_far(value),
             State::Running { is_low: true } => {
                 Value::Part(value, PartOf::Running("so far, low coverage".to_owned()))
@@ -80,6 +84,8 @@ pub(super) struct Periods<'a> {
     pub as_of: &'a str,
     /// The coverage of the months; `None` in a document that has another one, or none.
     pub coverage: Option<&'a [MonthCoverage]>,
+    /// The months whose last count failed (`months_failed`).
+    pub failed: &'a [String],
     /// The table has a month after its end alone.
     pub is_after_end: bool,
     pub skipped: &'a [u16],
@@ -106,6 +112,10 @@ impl Periods<'_> {
     }
 
     pub(super) fn state(&self, start: &str, is_low: bool) -> State {
+        let month = start.get(..7).unwrap_or(start);
+        if self.failed.iter().any(|failed| failed == month) {
+            return State::Failed;
+        }
         match (self.is_closed(start), is_low) {
             (false, is_low) => State::Running { is_low },
             (true, true) => State::Low,
@@ -195,10 +205,21 @@ impl Periods<'_> {
     }
 }
 
+/// The months that the last count of a table of a document did not make.
+pub(super) fn months_failed(complete: &Complete) -> &[String] {
+    let failed = complete.failed.as_ref();
+    failed.map_or(&[], |failed| &failed.months)
+}
+
 /// Whether a number is of few relays, by the `low_coverage` of its month in a document that says one of its months. No
 /// month is whole because it is missing there: history asked no relay for it, and its number is of what came by the way.
 pub(in crate::web) fn is_low(low_coverage: Option<bool>) -> bool {
     low_coverage.unwrap_or(true)
+}
+
+/// `is_low` of a number of the headline log.
+pub(in crate::web) fn is_low_number(item: &SummaryItem) -> bool {
+    item.name.has_coverage() && is_low(item.coverage.map(|of| of.low_coverage))
 }
 
 /// How the month of `start` was read; `None`: history did not ask for it.
@@ -223,6 +244,7 @@ mod tests {
             period: Period::Month,
             as_of,
             coverage: None,
+            failed: &[],
             is_after_end,
             skipped: &[],
             left_out: &[],

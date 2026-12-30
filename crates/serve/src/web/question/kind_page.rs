@@ -24,7 +24,7 @@ use super::delay::under;
 use super::kind_list::{self, kept};
 use super::over_time::{Line, MOST_DAYS, OverTime};
 use super::own::Own;
-use super::periods::{Periods, State, is_low};
+use super::periods::{Periods, State, is_low, months_failed};
 use super::{Counted, behind, no_document, not_yet, unfinished, unread};
 use crate::http::Problem;
 use crate::http::params::{self, Params};
@@ -271,6 +271,7 @@ fn events_by_month(doc: &StatsEventsDoc) -> Periods<'_> {
         period: Period::Month,
         as_of: &doc.citation.cut.as_of,
         coverage: Some(&doc.coverage),
+        failed: months_failed(&doc.complete),
         is_after_end: false,
         skipped: &doc.skipped_kinds,
         left_out: &[],
@@ -327,7 +328,7 @@ fn shown(
         citation: &doc.citation,
     };
     let periods = events_by_month(doc);
-    notices.extend(unfinished(&doc.complete));
+    notices.extend(unfinished(context, &doc.complete));
     notices.extend(behind(
         &doc.complete.complete_to,
         unix_ms(SystemTime::now()),

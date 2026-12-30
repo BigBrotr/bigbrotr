@@ -2,7 +2,7 @@
 //! `templates/blocks.html`.
 
 use askama::Template;
-use bigbrotr_core::doc::Citation;
+use bigbrotr_core::doc::{Citation, MissingWord};
 use bigbrotr_query::ReadError;
 
 use super::fmt::{self, To};
@@ -146,7 +146,7 @@ pub struct Add {
 /// What happened, in one bold line, then why, then what to change, then the commands that lead on.
 #[derive(Clone, Debug, Default, Template)]
 #[template(
-    source = r##"<div class="notice{% if let Some((class, _)) = tone.mark() %} {{ class }}{% endif %}">
+    source = r##"<div class="notice{% if let Some((class, _)) = tone.mark() %} {{ class }}{% endif %}"{% if is_unread %} data-unread{% endif %}>
   {%- if let Some((class, word)) = tone.mark() -%}
   <svg class="mark sign {{ class }}" viewBox="0 0 12 12" width="12" height="12" aria-hidden="true" focusable="false"><use href="#s-mark-{{ class }}"/></svg><span class="sr">{{ word }}: </span>
   {%- endif -%}
@@ -162,6 +162,8 @@ pub struct Notice {
     pub lines: Vec<Html>,
     pub adds: Vec<Add>,
     pub ways: Vec<String>,
+    /// In the place of what was not read: nobody keeps a page that has it (`Html::into_response`).
+    pub is_unread: bool,
 }
 
 /// In the place of a block whose read failed or was refused, so that the rest of the page answers: the words of the problem
@@ -174,9 +176,34 @@ pub(super) fn failed(of: &str, e: &ReadError) -> Html {
         tone: Tone::Warning,
         lead: format!("{of}: not read this time"),
         lines,
+        is_unread: true,
         ..Notice::default()
     }
     .into()
+}
+
+/// A block whose read failed: the word of its fields, and what stands in its place.
+pub(super) struct Unread {
+    pub(super) word: MissingWord,
+    pub(super) notice: Html,
+}
+
+/// What the read of the block `of` gave, or that it was not read: then the rest of the page answers. What the request has
+/// wrong (`400`), or names and is not there (`404`), is the answer of the page.
+pub(super) fn or_unread<T>(
+    of: &str,
+    read: Result<T, ReadError>,
+) -> Result<Result<T, Unread>, ReadError> {
+    match read {
+        Err(e) if e.problem().status > 404 => Ok(Err(Unread {
+            word: match e {
+                ReadError::QueryTooBroad { .. } => MissingWord::OverBudget,
+                _ => MissingWord::NotRead,
+            },
+            notice: failed(of, &e),
+        })),
+        read => read.map(Ok),
+    }
 }
 
 /// Where the numbers of a page come from: the views, "as of", and the same numbers as JSON, as a file and as SQL, where

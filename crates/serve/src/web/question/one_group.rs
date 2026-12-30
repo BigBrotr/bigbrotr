@@ -14,7 +14,7 @@ use super::newest::{Newest, Room, newest};
 use super::one_month::{ByMonth, if_counted, of_list};
 use super::over_time::{Earlier, Line, MOST_DAYS, OverTime};
 use super::own::Own;
-use super::periods::Periods;
+use super::periods::{Periods, months_failed};
 use super::table::{self, Cell, Head, Table};
 use super::{Answered, Asks, Block, Body, Counted, Question};
 use crate::http::api::stats::one_group_of;
@@ -306,6 +306,7 @@ fn periods(doc: &OneGroupDoc) -> Periods<'_> {
         period: Period::Month,
         as_of: &doc.citation.cut.as_of,
         coverage: Some(&doc.coverage),
+        failed: months_failed(&doc.complete),
         is_after_end: true,
         skipped: &[],
         left_out: &[],

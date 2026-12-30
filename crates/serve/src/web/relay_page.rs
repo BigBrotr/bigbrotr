@@ -6,6 +6,7 @@ use std::sync::Arc;
 
 use askama::Template;
 use axum::extract::{RawQuery, State};
+use axum::response::{IntoResponse, Response};
 use bigbrotr_core::doc::{
     CollectionRole, DayEvents, Health, HealthDay, MissingWord, Received, RelayAlert, RelayDoc,
     RelayState, SeenOnNoOther, StatsRelayDoc,
@@ -19,14 +20,14 @@ use bigbrotr_query::{ReadError, missing};
 use serde::Deserialize;
 
 use super::address::Address;
-use super::blocks::{Answer, Source, Title};
+use super::blocks::{Answer, Source, Title, or_unread};
 use super::chart::{self, Axis, Chart, Frame, Plot, Tables, Value};
 use super::head::{Context, Share, Visit};
 use super::html::Html;
 use super::page::{Page, Place};
 use super::relay_cells as cells;
 use super::relay_facts::{self, Fact};
-use super::{about, events, fmt, question, relay, relay_tabs, state};
+use super::{about, events, fmt, go, question, relay, relay_tabs, state};
 use crate::http::api::now_ms;
 use crate::http::params::{self, Params};
 use crate::http::{App, Problem, Relay, link};
@@ -59,9 +60,21 @@ impl Tab {
         (Tab::Sessions, "sessions", "Sessions"),
         (Tab::Docs, "docs", "Documents"),
     ];
+
+    /// What the tab reads beside the document of the relay.
+    fn reads(self) -> &'static str {
+        match self {
+            Tab::Summary => "Statistics of 30 days",
+            Tab::Checks => "Checks",
+            Tab::Collection => "Collection",
+            Tab::Sessions => "Sessions",
+            Tab::Docs => "Documents",
+        }
+    }
 }
 
 /// What a tab has of its own: its blocks, and what they give to the frame of the page.
+#[derive(Default)]
 pub(super) struct Part {
     pub body: Html,
     pub numbers: Vec<Html>,
@@ -126,7 +139,7 @@ pub(super) async fn relay(
     RawQuery(query): RawQuery,
     tables: Tables,
     mut p: Params,
-) -> Result<Html, Problem> {
+) -> Result<Response, Problem> {
     p.one("tables", params::word::<String>);
     let tab: Tab = p.one("view", params::word).unwrap_or_default();
     let list = relay_tabs::List::of(tab, &mut p);
@@ -143,24 +156,29 @@ pub(super) async fn relay(
     let (q, budget) = (visit.query(), visit.budget());
     let read = relay_tabs::read(tab, &of, &list);
     let (doc, read) = visit.both(q.relay(&url, budget), read).await;
-    let doc = doc?;
+    let doc = match doc {
+        Ok(doc) => doc,
+        Err(e) => return go::no_relay(&visit, &e).ok_or_else(|| e.into()),
+    };
     let base = page(visit.page(format!("{} · relay", url.host())), &url, &doc);
     if doc.state == RelayState::Alias {
-        return Ok(Html::of(&AliasPage::new(base, &of, &doc)));
+        return Ok(Html::of(&AliasPage::new(base, &of, &doc)).into_response());
     }
-    let read = read?;
+    let read = or_unread(tab.reads(), read)?;
     let not_collected = not_collected(&visit, &doc).await;
     let of = Of {
         not_collected: &not_collected,
         ..of
     };
-    let part = match &read {
-        relay_tabs::Read::Summary(stats) => summary(&of, &app, &doc, stats.as_deref()),
-        read => relay_tabs::part(&of, &doc, read, &list),
+    let stats = match &read {
+        Ok(relay_tabs::Read::Summary(stats)) => stats.as_deref(),
+        _ => None,
     };
-    let (stats, answer) = match &read {
-        relay_tabs::Read::Summary(stats) => (stats.as_deref(), answer(&doc, stats.as_deref())),
-        _ => (None, None),
+    let (part, answer) = match (&read, tab) {
+        // the summary has more than its statistics
+        (_, Tab::Summary) => (summary(&of, &app, &doc, stats), answer(&doc, stats)),
+        (Ok(read), _) => (relay_tabs::part(&of, &doc, read, &list), None),
+        (Err(_), _) => (Part::default(), None),
     };
     let mut sources = vec![of.source(RELAY, doc.as_of_ms, of.document(None))];
     sources.extend(part.sources);
@@ -175,6 +193,7 @@ pub(super) async fn relay(
         lines: lines(&doc, now_ms),
         answer,
         tabs: tabs(&of, tab),
+        unread: read.as_ref().err().map(|unread| unread.notice.clone()),
         body: part.body,
         page: Page {
             as_of_ms: Some(doc.as_of_ms),
@@ -188,12 +207,13 @@ pub(super) async fn relay(
             sources,
             ..base
         },
-    }))
+    })
+    .into_response())
 }
 
 /// The statistics of a relay that the summary reads: of the last 30 days, so that they do not count the overlap of every
 /// month. The reach has a window of its own.
-pub(super) async fn of_30_days(of: &Of<'_>) -> Result<Option<StatsRelayDoc>, Problem> {
+pub(super) async fn of_30_days(of: &Of<'_>) -> Result<Option<StatsRelayDoc>, ReadError> {
     let since = When::parse(&since_30_days(of.now_ms));
     let since = since.map_or(Since::Recent, Since::At);
     statistics(of, Range { since, until: None }).await
@@ -203,7 +223,7 @@ pub(super) async fn of_30_days(of: &Of<'_>) -> Result<Option<StatsRelayDoc>, Pro
 pub(super) async fn statistics(
     of: &Of<'_>,
     range: Range,
-) -> Result<Option<StatsRelayDoc>, Problem> {
+) -> Result<Option<StatsRelayDoc>, ReadError> {
     let ask = RelayAsk {
         url: of.url.clone(),
         range,
@@ -211,7 +231,7 @@ pub(super) async fn statistics(
     };
     match stats::relay(of.visit.query(), &ask, of.visit.budget()).await {
         Err(ReadError::NoStatistics { .. }) => Ok(None),
-        doc => Ok(Some(doc?)),
+        doc => doc.map(Some),
     }
 }
 
@@ -288,6 +308,8 @@ struct RelayPage {
     lines: Vec<Html>,
     answer: Option<Html>,
     tabs: Vec<(&'static str, String, bool)>,
+    /// In the place of what the tab reads.
+    unread: Option<Html>,
     body: Html,
 }
 

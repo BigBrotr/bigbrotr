@@ -230,8 +230,22 @@ fn plan_of<'a>(
     }
 }
 
+/// Restores into `b`. The relay map is loaded then, with the rows of the backup and before any read of it: the migrations of
+/// the restore make the dictionary while its table has no row.
 async fn restore_into(b: &TempDb, target: &Target, r: &Restore<'_>) -> RestoreDoc {
-    restore::run(b.store(), target, r).await.unwrap()
+    let doc = restore::run(b.store(), target, r).await.unwrap();
+    let one = async |sql: &str| -> String {
+        let row = b.clickhouse().query(sql).fetch_one();
+        row.await.unwrap()
+    };
+    let state = "SELECT toString(status) FROM system.dictionaries \
+                 WHERE database = currentDatabase() AND name = 'canon'";
+    assert_eq!(one(state).await, "LOADED");
+    let loaded = "SELECT toString(arraySort(groupArray((relay, canonical)))) FROM canon";
+    let written = "SELECT toString(arraySort(groupArray((r, c)))) FROM \
+                   (SELECT toUInt64(relay) AS r, argMax(canonical, version) AS c FROM relay_canon GROUP BY r)";
+    assert_eq!(one(loaded).await, one(written).await);
+    doc
 }
 
 /// A store of the pair of `b` whose PostgreSQL user is `user`.
@@ -657,6 +671,41 @@ async fn backup_verify_restores_counts() {
     clean(&target).await;
 }
 
+// Property: after a restore an alias counts with its canonical relay at the first read, before any change of the map. Source of
+// truth: the two addresses, their sessions and the row of the map that the test writes into A.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_alias_counts_with_its_relay() {
+    let a = seeded().await;
+    for sql in [
+        "INSERT INTO sessions (id, relay, started, ended, status) SELECT number, number, now64(3), now64(3), 'ok' \
+         FROM numbers(4000000001, 2)",
+        "INSERT INTO relay_canon (relay, canonical, version) VALUES (4000000002, 4000000001, 4294967295)",
+    ] {
+        a.clickhouse().query(sql).execute().await.unwrap();
+    }
+    let target = target(&a).await;
+    let backup = run(a.store(), &target, plan(start())).await.unwrap();
+    let b = TempDb::unmigrated().await;
+    let (secrets, out) = (
+        Folder::new(&format!("{}_secrets", b.name())),
+        Folder::new(&format!("{}_out", b.name())),
+    );
+    let user = User::new(&b, &secrets);
+    let users = [user.name.as_str()];
+    let toml = out.0.join("bigbrotr.toml.restored");
+    restore_into(&b, &target, &plan_of(&backup.id, &secrets, &users, &toml)).await;
+    let relays: Vec<(u32, u64)> = b
+        .clickhouse()
+        .query(
+            "SELECT dictGetOrDefault(canon, 'canonical', toUInt64(relay), relay) AS r, count() FROM sessions \
+             WHERE relay > 4000000000 GROUP BY r ORDER BY r",
+        )
+        .fetch_all()
+        .await
+        .unwrap();
+    assert!(relays.contains(&(4_000_000_001, 2)), "{relays:?}");
+}
+
 // Property (test `restore::refuses_non_empty`): ClickHouse with a row, or PostgreSQL with a row, is exit 2 and the
 // engines are as before; a backup of a newer schema than this binary (the files of this binary and one more) is exit
 // 2 and changes nothing. Engines that `migrate` alone has filled count as empty: a restore stopped after its
@@ -670,6 +719,7 @@ async fn refuses_non_empty() {
     let target = target(&a).await;
     let backup = run(a.store(), &target, plan(start())).await.unwrap();
     let b = TempDb::new().await;
+    canon_loader(&b).await;
     let (secrets, out) = (
         Folder::new(&format!("{}_secrets", b.name())),
         Folder::new(&format!("{}_out", b.name())),
@@ -1770,6 +1820,7 @@ async fn ledger_whole_while_restoring() {
     let target = target(&a).await;
     let backup = run(a.store(), &target, plan(start())).await.unwrap();
     let b = TempDb::new().await;
+    canon_loader(&b).await;
     let of_a: Vec<(u32, String, String, i64)> =
         a.clickhouse().query(ledger).fetch_all().await.unwrap();
     let of_b: Vec<(u32, String, String, i64)> =

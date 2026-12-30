@@ -22,7 +22,7 @@ use bigbrotr_query::{KindsAsk, ReadError};
 use super::author_volume::Volume;
 use super::count::{Denominator, against, kind_said};
 use super::own::{Own, month_of};
-use super::periods::Periods;
+use super::periods::{Periods, months_failed};
 use super::table::{Cell, Head, Table};
 use super::{Counted, INDEX, behind, no_document, not_yet, unread};
 use crate::http::Problem;
@@ -371,6 +371,7 @@ fn shown(
         period: Period::Month,
         as_of: &doc.citation.cut.as_of,
         coverage: Some(&doc.coverage),
+        failed: months_failed(&doc.complete),
         is_after_end: false,
         skipped: &[],
         left_out: &[],
@@ -379,7 +380,8 @@ fn shown(
     let month = month_said(&read.month);
     let state = periods.state_of_month(&read.month).words();
     page.head = format!("The kinds of {month}{state}");
-    page.notices.extend(super::unfinished(&doc.complete));
+    page.notices
+        .extend(super::unfinished(context, &doc.complete));
     page.notices.extend(behind(
         &doc.complete.complete_to,
         unix_ms(SystemTime::now()),
