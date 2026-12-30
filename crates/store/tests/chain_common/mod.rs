@@ -775,6 +775,40 @@ async fn hold_locked(db: &TempDb, table: String) -> tokio::sync::oneshot::Sender
     release
 }
 
+/// Holds each insert into `table` after it has read its rows and before one of them lands, from here until the returned
+/// sender goes: a constraint asks a dictionary for each block, and the dictionary asks a PostgreSQL table that a session
+/// of this test holds locked. A row of the insert is there after the hold, whatever a removal took meanwhile.
+/// `key` (SQL): a number of a row.
+pub(crate) async fn hold_landing(
+    db: &TempDb,
+    table: &str,
+    key: &str,
+) -> tokio::sync::oneshot::Sender<()> {
+    let pg: tokio_postgres::Config = db.postgres_url().parse().unwrap();
+    let password = String::from_utf8(pg.get_password().unwrap().to_vec()).unwrap();
+    let (name, user) = (db.name(), pg.get_user().unwrap());
+    let release = hold_locked(db, format!("{table}_hold")).await;
+    for sql in [
+        format!(
+            "CREATE DICTIONARY {table}_hold (n UInt64, one UInt8 EXPRESSION 1) PRIMARY KEY n \
+             SOURCE(POSTGRESQL(HOST 'postgres' PORT 5432 USER '{user}' PASSWORD '{password}' DB '{name}' \
+             TABLE '{table}_hold')) LAYOUT(DIRECT())"
+        ),
+        format!(
+            "GRANT dictGet ON {name}.{table}_hold TO {}",
+            db.user("collect")
+        ),
+        // Of the row, so the engine asks for each block; true for any answer.
+        format!(
+            "ALTER TABLE {table} ADD CONSTRAINT held \
+             CHECK dictHas('{name}.{table}_hold', toUInt64({key})) >= 0"
+        ),
+    ] {
+        db.clickhouse().query(&sql).execute().await.unwrap();
+    }
+    release
+}
+
 /// Holds each insert into `table` that has a row with `rows` (SQL), from here until the returned sender goes: a view of
 /// the table writes into a PostgreSQL table that a session of this test holds locked, so the insert waits on that lock,
 /// never on a clock (an insert delay of the table runs out under load, and KILL does not end it).

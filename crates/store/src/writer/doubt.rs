@@ -5,12 +5,12 @@
 
 use std::collections::BTreeMap;
 
-use tokio_postgres::GenericClient;
-
+use super::{ImportIds, Writer};
 use crate::client::{Client, Query};
 use crate::dedupe::fallback::{self, Key};
 use crate::disk_sync::DiskSync;
-use crate::pg::rows::open_epoch::{self, BodyWriter};
+use crate::pg::lock::JobLock;
+use crate::pg::rows::open_epoch;
 use crate::{Error, Store, ch_error};
 
 /// The tables that a start of collect trusts and that collect alone writes: the sessions give the windows that history
@@ -27,10 +27,46 @@ pub(crate) const OF_CENSUS: [&str; 3] = ["docs", "certs", "ip_info"];
 /// no partition id here has a `_`. ClickHouse reads no part that the filter leaves out.
 pub(crate) const DOUBT: &str = "(splitByChar('_', _part)[2] = splitByChar('_', _part)[3])";
 
+/// Who sends the INSERT … SELECT of a rewrite. It reads its rows at its start and writes them at its end, and ClickHouse
+/// goes on with it when its client has died: beside a removal it brings back what the removal took. So one that a removal
+/// waits for carries the id by which the removal finds it (docs/spec/data.md#writer-stopped).
+pub(crate) enum Sender<'a> {
+    /// One that no removal waits for: the census, whose rows none takes, a restore, or the removal itself.
+    Plain,
+    /// The start of collect, with its chain ids.
+    Collect(&'a Writer),
+    /// The blocks of an import run, each insert after an answer on the session of the lock that keeps a prune out.
+    Import(&'a JobLock, &'a ImportIds),
+}
+
+impl Sender<'_> {
+    async fn send(&self, table: &'static str, query: Query) -> Result<(), Error> {
+        let at = format!("write the rows of {table} again");
+        let query = in_one_go(query);
+        match self {
+            Sender::Plain => query.execute().await.map_err(ch_error(at)),
+            Sender::Collect(writer) => {
+                let send = |id| query.clone().with_setting("query_id", id).execute();
+                writer.chain_send(table, &at, send).await
+            }
+            Sender::Import(lock, ids) => {
+                lock.prove("prove the lock that keeps a prune out").await?;
+                let query = query.with_setting("query_id", ids.next());
+                query.execute().await.map_err(|e| ids.error(&at, e))
+            }
+        }
+    }
+}
+
 /// Whether `table` has a row that `filter` keeps, which is then in the table twice: as it was, and in a part that the
 /// next call covers. The two have one key, so a merge takes one away; no plain MergeTree may come here. `DISTINCT`: what
 /// an earlier try wrote goes in once, so each try adds one copy, however many failed before it.
-pub(crate) async fn again(ch: &Client, table: &str, filter: &str) -> Result<bool, Error> {
+pub(crate) async fn again(
+    ch: &Client,
+    by: &Sender<'_>,
+    table: &'static str,
+    filter: &str,
+) -> Result<bool, Error> {
     let rows: u64 = ch
         .query(&format!("SELECT count() FROM {table} WHERE {filter}"))
         .fetch_one()
@@ -44,16 +80,17 @@ pub(crate) async fn again(ch: &Client, table: &str, filter: &str) -> Result<bool
         rows,
         "rows that can be missing on the disk are written again"
     );
-    insert(ch.query(&format!(
-        "INSERT INTO {table} SELECT DISTINCT * FROM {table} WHERE {filter}"
-    )))
-    .await
-    .map_err(ch_error(format!("write the rows of {table} again")))?;
+    let sql = format!("INSERT INTO {table} SELECT DISTINCT * FROM {table} WHERE {filter}");
+    by.send(table, ch.query(&sql)).await?;
     Ok(true)
 }
 
 /// `again` of the bodies of `keys`. Returns the rows in doubt, by partition.
-pub(super) async fn bodies(ch: &Client, keys: &[Key]) -> Result<BTreeMap<i32, u64>, Error> {
+pub(super) async fn bodies(
+    ch: &Client,
+    by: &Sender<'_>,
+    keys: &[Key],
+) -> Result<BTreeMap<i32, u64>, Error> {
     let mut again = BTreeMap::new();
     for batch in keys.chunks(fallback::BATCH) {
         let (rows, fields) = fallback::of_keys(batch, 0);
@@ -66,9 +103,8 @@ pub(super) async fn bodies(ch: &Client, keys: &[Key]) -> Result<BTreeMap<i32, u6
             continue;
         }
         let sql = format!("INSERT INTO events SELECT DISTINCT * {rows} AND {DOUBT}");
-        insert(fallback::with_fields(ch.query(&sql), &fields))
-            .await
-            .map_err(ch_error("write the bodies in doubt again"))?;
+        by.send("events", fallback::with_fields(ch.query(&sql), &fields))
+            .await?;
         for (partition, n) in found {
             *again.entry(partition).or_default() += n;
         }
@@ -78,21 +114,24 @@ pub(super) async fn bodies(ch: &Client, keys: &[Key]) -> Result<BTreeMap<i32, u6
 
 /// An INSERT … SELECT is acknowledged after its parts are there, and a table has more partitions than one insert may
 /// write by default.
-pub(crate) async fn insert(query: Query) -> Result<(), clickhouse::error::Error> {
+fn in_one_go(query: Query) -> Query {
     query
         .with_setting("async_insert", "0")
         .with_setting("max_partitions_per_insert_block", "0")
-        .execute()
-        .await
 }
 
 /// Every row in doubt of `tables`, which the caller alone writes, again and onto the disk. A merge of the two copies ends
 /// the doubt, so a start writes what came since the last merge.
-pub(crate) async fn whole(ch: &Client, disk: &DiskSync, tables: &[&str]) -> Result<(), Error> {
+pub(crate) async fn whole(
+    ch: &Client,
+    by: &Sender<'_>,
+    disk: &DiskSync,
+    tables: &[&'static str],
+) -> Result<(), Error> {
     let since = disk.since();
     let mut wrote = false;
     for table in tables {
-        wrote |= again(ch, table, DOUBT).await?;
+        wrote |= again(ch, by, table, DOUBT).await?;
     }
     match wrote {
         true => disk.sync(since).await,
@@ -102,15 +141,18 @@ pub(crate) async fn whole(ch: &Client, disk: &DiskSync, tables: &[&str]) -> Resu
 
 /// The bodies and the `by_arrival` rows of each block that a stopped import left open, before its numbers are freed: from
 /// then on nothing tells that nobody acknowledged them. The `by_arrival` rows of a block go first, so they name each body
-/// of it, also one that made a stored row richer. Returns the numbers. The caller makes the call.
+/// of it, also one that made a stored row richer. Returns the numbers. The caller makes the call. It holds `lock`, which
+/// keeps a prune out, and has read under it that no session holds `prune_pause`.
 pub(crate) async fn blocks(
     ch: &Client,
-    pg: &impl GenericClient,
-    import: BodyWriter,
+    lock: &JobLock,
+    ids: &ImportIds,
 ) -> Result<Vec<i64>, Error> {
-    let open = open_epoch::of_writer(pg, import).await?;
+    let open = open_epoch::of_writer(&lock.pg, ids.writer()).await?;
+    let by = Sender::Import(lock, ids);
     for (number, days) in &open {
-        again(ch, "by_arrival", &format!("{DOUBT} AND epoch = {number}")).await?;
+        let arrivals = format!("{DOUBT} AND epoch = {number}");
+        again(ch, &by, "by_arrival", &arrivals).await?;
         // The days narrow the read, as the keys of `by_arrival` are not those of `events`. With no day it has no body.
         let days: Vec<String> = days.iter().map(i32::to_string).collect();
         if days.is_empty() {
@@ -122,7 +164,7 @@ pub(crate) async fn blocks(
              (SELECT kind, created_at, id8, pk4 FROM by_arrival WHERE epoch = {number})",
             days.join(", ")
         );
-        again(ch, "events", &filter).await?;
+        again(ch, &by, "events", &filter).await?;
     }
     Ok(open.into_iter().map(|(number, _)| number).collect())
 }
@@ -144,9 +186,7 @@ pub(crate) async fn merge_restored(store: &Store) -> Result<(), Error> {
             let row = format!(
                 "INSERT INTO {table} SELECT * FROM {table} WHERE _partition_id = ? LIMIT 1"
             );
-            insert(ch.query(&row).bind(&p))
-                .await
-                .map_err(ch_error(format!("write a row of {table} again")))?;
+            Sender::Plain.send(table, ch.query(&row).bind(&p)).await?;
             ch.query(&format!("OPTIMIZE TABLE {table} PARTITION ID '{p}' FINAL"))
                 .execute()
                 .await

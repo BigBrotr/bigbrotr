@@ -24,7 +24,8 @@ mod chain {
 
     use bigbrotr_store::chain::{COLD_QUOTA_MAX, Inputs, Item};
     use bigbrotr_store::dedupe::Recent;
-    use bigbrotr_store::ops::LOCATORS;
+    use bigbrotr_store::ops::prune::{self, History, Month};
+    use bigbrotr_store::ops::{Hooks, LOCATORS};
     use bigbrotr_store::pg::rows::marked_day;
     use bigbrotr_store::pg::rows::open_epoch::{self, BodyWriter};
     use bigbrotr_store::testkit::Manual;
@@ -404,6 +405,44 @@ mod chain {
             let rows = format!("SELECT count() FROM {table} FINAL");
             assert_eq!(ch_count(&db, &rows).await, 4 * 10, "{table}");
         }
+    }
+
+    // Property (race): a start of collect that dies while it writes the bodies of a cut epoch again leaves an insert that
+    // ClickHouse goes on with, and the collect lock is free. The insert has the chain id, so a prune waits for it, and no
+    // removed event comes back. Source of truth: the insert that this test holds, and `events` by SQL.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_prune_waits_for_the_insert_of_a_dead_start() {
+        let db = TempDb::without_fsync().await;
+        let relays = relays(&db, 1).await;
+        refuse(&db, "batch").await;
+        let epoch = walk(1, &synthetic(4), &relays, 1);
+        assert!(db.writer().await.commit(&epoch).await.is_err());
+        let hold = hold_landing(&db, "events", "kind").await;
+        let mut writer = db.writer().await;
+        let mut start = tokio::spawn(async move { writer.complete_journal().await.map(drop) });
+        tokio::select! {
+            _ = waiting(&db) => {}
+            ended = &mut start => panic!("the start wrote no body again: {ended:?}"),
+        }
+        start.abort();
+        assert!(start.await.unwrap_err().is_cancelled());
+        let id = chain_id(&db, "events", &token(&db).await);
+        assert_eq!(running(&db, &id).await, 1);
+        let remove = async |hooks| {
+            let month = Month::parse("2024-01").unwrap();
+            prune::before_with(db.store(), month, History::LiveOnly, hooks).await
+        };
+        assert_eq!(
+            remove(Hooks::bounded(Duration::ZERO))
+                .await
+                .unwrap_err()
+                .to_string(),
+            "collect did not stop in 0 s: its lock is free and 1 of its inserts still run in ClickHouse; the prune \
+             removed nothing more"
+        );
+        drop(hold);
+        assert!(remove(Hooks::default()).await.unwrap().rows >= 4);
+        assert_eq!(ch_count(&db, "SELECT count() FROM events").await, 0);
     }
 
     // Property: a kill between the journal and the acknowledgement (the `batch` INSERT refused, then the writer
