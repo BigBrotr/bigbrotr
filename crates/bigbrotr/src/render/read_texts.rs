@@ -1442,6 +1442,31 @@ fn author_counts_say_their_time() {
     );
 }
 
+// Property (docs/spec/api.md#res-coverage): the list says after its last insert day that a table of its items failed, why and
+// for which relay, and when it is tried again; that nobody knows it, when it was not read; and no such line when none
+// failed. Source of truth: the failure written here.
+#[test]
+fn a_failed_coverage_is_said() {
+    let failed = |doc: &mut Value| {
+        doc["failed"] = json!({ "table": "coverage_month", "waits_for": null, "why": "memory", "months": [],
+            "reason": "there was not enough memory for relay 1 alone", "since_ms": 1_796_785_200_000_i64, "tries": 2,
+            "tried_ms": 1_796_785_200_000_i64, "next_ms": null });
+    };
+    let whole = of_coverage(&changed("coverage", |_| ()), &TTY);
+    let said = of_coverage(&changed("coverage", failed), &TTY);
+    let added: Vec<&str> = said.lines().filter(|line| !whole.contains(line)).collect();
+    assert_eq!(added.len(), 2, "{said}");
+    assert!(added[0].starts_with("coverage_month failed"), "{said}");
+    assert!(added[0].contains("relay 1 alone"), "{said}");
+    let in_doubt = |doc: &mut Value| doc["missing"] = json!({ "failed": "not_read" });
+    let said = of_coverage(&changed("coverage", in_doubt), &TTY);
+    let added: Vec<&str> = said.lines().filter(|line| !whole.contains(line)).collect();
+    assert_eq!(
+        added,
+        ["missing a count that failed: unknown: PostgreSQL did not give it"]
+    );
+}
+
 // Property: no line of a text is wider than 80 columns, with a relay URL of 200 characters, an author with 30 write
 // relays, counts of 13 digits, and a month of 49,995 relays and 99.99 billion events. Source of truth:
 // docs/spec/cli.md#first-screen, rule 1.

@@ -14,7 +14,9 @@
       "events": 58200000
     }
   ],
+  "missing": {},
   "complete_to": "2026-12-09",
+  "failed": null,
   "first_count": null,
   "next": null,
   "plan": "coverage",
