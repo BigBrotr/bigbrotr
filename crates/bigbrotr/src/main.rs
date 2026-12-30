@@ -1156,7 +1156,7 @@ mod tests {
             assert!(exits(row[3]).contains(&exit), "{kind}: {exit}, {}", row[3]);
             seen += 1;
         }
-        assert_eq!(seen, 34);
+        assert_eq!(seen, 35);
     }
 
     // Property: a refused word of the command line that is or holds a secret key comes back cut to its prefix, in

@@ -73,15 +73,19 @@ async fn one_sync_from_migrate_to_the_clean_stop() {
         [
             "alias_tests",
             "by_arrival",
+            "by_author",
+            "by_time",
             "checks",
             "events",
             "hosts",
+            "id_index",
             "relay_state_log",
             "relays",
             "rounds",
             "samples",
             "sessions",
             "sightings",
+            "tags",
             "transitions",
         ]
     );

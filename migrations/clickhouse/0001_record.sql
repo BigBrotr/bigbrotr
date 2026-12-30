@@ -186,7 +186,7 @@ CREATE TABLE IF NOT EXISTS id_index (
 PARTITION BY restricted
 ORDER BY (id8, created_at, kind, pk4)
 SETTINGS index_granularity = 256, min_compress_block_size = 4096,  -- a block for each granule, not for 32
-         min_rows_to_fsync_after_merge = 1, storage_policy = 'derived';
+         fsync_after_insert = 1, fsync_part_directory = 1, min_rows_to_fsync_after_merge = 1, storage_policy = 'derived';
 
 CREATE TABLE IF NOT EXISTS tags (                     -- single-letter tags only (NIP-01)
   name       FixedString(1) CODEC(ZSTD(3)),
@@ -199,7 +199,7 @@ CREATE TABLE IF NOT EXISTS tags (                     -- single-letter tags only
 ) ENGINE = ReplacingMergeTree
 PARTITION BY restricted
 ORDER BY (name, value, created_at, kind, pk4, id4)
-SETTINGS min_rows_to_fsync_after_merge = 1, storage_policy = 'derived',
+SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, min_rows_to_fsync_after_merge = 1, storage_policy = 'derived',
          primary_key_ratio_of_unique_prefix_values_to_skip_suffix_columns = 1;   -- else the index has no created_at
 
 -- The feed locators by_time and by_author, the arrival locator by_arrival, the relay map relay_canon with its
@@ -213,7 +213,8 @@ CREATE TABLE IF NOT EXISTS by_time (                  -- feed of a kind, newest 
   pk4        FixedString(4) CODEC(ZSTD(3))
 ) ENGINE = ReplacingMergeTree
 ORDER BY (kind, created_at, id8, pk4)
-SETTINGS index_granularity = 1024, min_rows_to_fsync_after_merge = 1, storage_policy = 'derived';
+SETTINGS index_granularity = 1024, fsync_after_insert = 1, fsync_part_directory = 1, min_rows_to_fsync_after_merge = 1,
+         storage_policy = 'derived';
 
 CREATE TABLE IF NOT EXISTS by_author (                -- everything of an author, newest first
   pk8        FixedString(8) CODEC(ZSTD(3)),
@@ -224,7 +225,8 @@ CREATE TABLE IF NOT EXISTS by_author (                -- everything of an author
 ) ENGINE = ReplacingMergeTree
 PARTITION BY restricted
 ORDER BY (pk8, created_at, kind, id8)
-SETTINGS index_granularity = 1024, min_compress_block_size = 16384, min_rows_to_fsync_after_merge = 1, storage_policy = 'derived',
+SETTINGS index_granularity = 1024, min_compress_block_size = 16384,
+         fsync_after_insert = 1, fsync_part_directory = 1, min_rows_to_fsync_after_merge = 1, storage_policy = 'derived',
          primary_key_ratio_of_unique_prefix_values_to_skip_suffix_columns = 1;
 
 -- Body rows in acknowledged order: written in the step of events, so synced like a record table. A partition is a week
@@ -457,7 +459,7 @@ SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, min_rows_to_fsync_aft
 -- The first and the last time that collect read each address, by its sessions and by the connections that it tried, and
 -- its newest session on each of its two sockets, which says whether collect reads it now. The row that a restore writes
 -- for a lost month is no read. The two views write it at each insert, with the rights of no user, so no writer has INSERT
--- on it; a repair computes it again with their SELECT (docs/spec/data.md#collect-span). No fsync, as the locators.
+-- on it; a repair computes it again with their SELECT (docs/spec/data.md#collect-span), so no insert is synced.
 CREATE TABLE IF NOT EXISTS collect_span (
   relay    UInt32                                       CODEC(LZ4), -- the address asked, as sessions.relay
   first_at SimpleAggregateFunction(min, DateTime64(3))  CODEC(LZ4),

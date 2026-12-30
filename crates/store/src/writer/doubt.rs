@@ -54,7 +54,7 @@ pub(crate) async fn again(door: &CopyDoor, table: &str, filter: &str) -> Result<
     Ok(true)
 }
 
-/// `again` of the bodies of `keys`. Returns the rows in doubt, by partition.
+/// `again` of the bodies of `keys`. Returns how many of them were in doubt, by partition.
 pub(super) async fn bodies(door: &CopyDoor, keys: &[Key]) -> Result<BTreeMap<u32, u64>, Error> {
     let mut again = BTreeMap::new();
     let mut months = fallback::by_month(keys);
@@ -70,7 +70,9 @@ pub(super) async fn bodies(door: &CopyDoor, keys: &[Key]) -> Result<BTreeMap<u32
 
 async fn of_month(door: &CopyDoor, of: &OfMonth) -> Result<u64, Error> {
     let (filter, fields) = of.filter();
-    let sql = format!("SELECT count() FROM events {filter} AND {DOUBT}");
+    let sql = format!(
+        "SELECT uniqExact((kind, pubkey, created_at, id)) FROM events {filter} AND {DOUBT}"
+    );
     let rows: u64 = fallback::with_fields(door.ch().query(&sql), &fields)
         .fetch_one()
         .await
