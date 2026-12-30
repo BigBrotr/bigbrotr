@@ -15,6 +15,7 @@
 //! the row of the relay unless a collect uses it (`in_use`). No `checks` row: a check counts for the health of a relay
 //! only in a round of the census.
 
+use std::collections::HashMap;
 use std::future::Future;
 use std::hash::{BuildHasher, RandomState};
 use std::net::IpAddr;
@@ -2035,7 +2036,8 @@ pub(crate) mod tests {
         let copies: Vec<(&Event, RelayId)> = of_own.chain(of_other).collect();
         sightings_by_writer(&db, &copies).await;
         let store = db.store_as("collect").await;
-        let ids = StepIds::default().of(&store, Some(relays[0]), SystemTime::now(), 7);
+        let step = StepIds::default();
+        let ids = step.of(&store, Some(relays[0]), SystemTime::now(), 7);
         let ids = ids.await.unwrap();
         let newest = versions[3].id;
 

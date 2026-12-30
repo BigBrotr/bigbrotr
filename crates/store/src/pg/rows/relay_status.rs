@@ -372,7 +372,7 @@ pub async fn upsert_counted(
         let a = asked.get(&RelayId(u32::try_from(t.relay).ok()?));
         a.filter(today(at))
     };
-    let params: [&(dyn ToSql + Sync); 36] = [
+    let params: [&(dyn ToSql + Sync); 37] = [
         &rows.iter().map(|(at, _)| *at).collect::<Vec<_>>(),
         &column(&rows, |t| t.relay),
         &column(&rows, |t| t.socket.as_str()),
@@ -393,6 +393,7 @@ pub async fn upsert_counted(
         &column(&rows, |t| t.live_rate),
         &column(&rows, |t| t.live_event_at),
         &column(&rows, |t| t.live_filter.map(ReqFilter::as_str)),
+        &column(&rows, |t| t.given_at),
         &column(&rows, |t| t.bucket),
         &column(&rows, |t| t.read_pause_ms),
         &column(&rows, |t| t.credit_bytes),
@@ -523,19 +524,20 @@ fn decode(r: &Row, at: &str) -> Result<Listed, Error> {
         live_rate: get(r, t(15), at)?,
         live_event_at: get(r, t(16), at)?,
         live_filter: get(r, t(17), at)?,
-        bucket: get(r, t(18), at)?,
-        read_pause_ms: get(r, t(19), at)?,
-        credit_bytes: get(r, t(20), at)?,
-        served_today: get(r, t(21), at)?,
-        cold_bytes: get(r, t(22), at)?,
-        pinned: get(r, t(23), at)?,
-        wanted: get(r, t(24), at)?,
-        invalid: json(r, t(25), at)?,
-        silence_closes: get(r, t(26), at)?,
-        seen_on_no_other: get(r, t(27), at)?,
-        no_live: get(r, t(28), at)?,
-        history: history(get(r, t(29), at)?),
-        open_found: json(r, t(30), at)?,
+        given_at: get(r, t(18), at)?,
+        bucket: get(r, t(19), at)?,
+        read_pause_ms: get(r, t(20), at)?,
+        credit_bytes: get(r, t(21), at)?,
+        served_today: get(r, t(22), at)?,
+        cold_bytes: get(r, t(23), at)?,
+        pinned: get(r, t(24), at)?,
+        wanted: get(r, t(25), at)?,
+        invalid: json(r, t(26), at)?,
+        silence_closes: get(r, t(27), at)?,
+        seen_on_no_other: get(r, t(28), at)?,
+        no_live: get(r, t(29), at)?,
+        history: history(get(r, t(30), at)?),
+        open_found: json(r, t(31), at)?,
     };
     Ok(Listed {
         url: get(r, 1, at)?,

@@ -1823,6 +1823,7 @@ pub(super) mod tests {
                 revisit: reason,
                 history: None,
                 found: None,
+                given: None,
                 no_other: None,
             };
             let status = Status {
@@ -1897,6 +1898,7 @@ pub(super) mod tests {
                 revisit: None,
                 history: None,
                 found: None,
+                given: None,
                 no_other: None,
             };
             let t = tick(7, Some(&base), &no_attempt, ours);
