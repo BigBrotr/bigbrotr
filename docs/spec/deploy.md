@@ -422,19 +422,23 @@ services:
   postgres:
     command: [postgres, -c, shared_buffers=32MB, -c, work_mem=1024kB, …]   # from its part of memory
   migrate:                           # reads the target: the backup before an upgrade (#upgrade)
-    environment: {BIGBROTR_BACKUP_URL: "file:///mnt/usb/bigbrotr-backups"}
+    environment: {BIGBROTR_BACKUP_URL: "file:///mnt/usb/bigbrotr-backups",
+                  BIGBROTR_FILE_OF_ROLE: "migrate:/etc/bigbrotr/bigbrotr.toml"}   # config.md#in-a-role
     volumes:
       - {<<: *file, source: ./deploy/roles/migrate.0c94e1b7a25d3f68.toml}
       - {type: bind, source: "/mnt/usb/bigbrotr-backups", target: "/backups", bind: {create_host_path: true}}
   collect:
     cpus: 3.75
+    environment: {BIGBROTR_FILE_OF_ROLE: "collect:/etc/bigbrotr/bigbrotr.toml"}
     volumes: [{<<: *file, source: ./deploy/roles/collect.5be091c2d7a4e630.toml}]
   census:
     secrets: [identity_key]          # [census.publish] enabled = true
-    environment: {BIGBROTR_IDENTITY_KEY_FILE: /run/secrets/identity_key}
+    environment: {BIGBROTR_FILE_OF_ROLE: "census:/etc/bigbrotr/bigbrotr.toml",
+                  BIGBROTR_IDENTITY_KEY_FILE: /run/secrets/identity_key}
     volumes: [{<<: *file, source: ./deploy/roles/census.a81f3c5e09b7d264.toml}]
   maintain:
-    environment: {BIGBROTR_BACKUP_URL: "file:///mnt/usb/bigbrotr-backups", BIGBROTR_INSTANCE: "bigbrotr"}
+    environment: {BIGBROTR_BACKUP_URL: "file:///mnt/usb/bigbrotr-backups", BIGBROTR_INSTANCE: "bigbrotr",
+                  BIGBROTR_FILE_OF_ROLE: "maintain:/etc/bigbrotr/bigbrotr.toml"}
     volumes:
       - {<<: *file, source: ./deploy/roles/maintain.63d7b0a9f1c2e845.toml}
       - {<<: *file, source: ./deploy/config, target: /etc/bigbrotr/install}   # what a backup copies
@@ -443,6 +447,7 @@ services:
     environment: {BIGBROTR_BACKUP_URL: "file:///mnt/usb/bigbrotr-backups", BIGBROTR_INSTANCE: "bigbrotr",
                   BIGBROTR_ROLES: "migrate:0c94e1b7… collect:5be091c2… census:a81f3c5e… maintain:63d7b0a9…"}   # each hash in full
   serve:                             # v0.6
+    environment: {BIGBROTR_FILE_OF_ROLE: "serve:/etc/bigbrotr/bigbrotr.toml"}
     volumes: [{<<: *file, source: ./deploy/roles/serve.7a1d0e4b93c65f12.toml}]
   cli:
     environment: {BIGBROTR_BACKUP_URL: "file:///mnt/usb/bigbrotr-backups", BIGBROTR_INSTANCE: "bigbrotr"}
@@ -1143,7 +1148,7 @@ What happens, step by step (test `install::upgrade`):
 4. `docker compose up -d`: Compose pulls the new images, `migrate` applies the migrations, the roles start on the new schema.
 5. `doctor` proves the result.
 
-**An installation with no `deploy/roles/`** (made by a build that had no file for each role, or with the folder deleted) needs no step of its own. Step 2 writes `deploy/roles/`, `deploy/config/` and the mounts, and step 4 makes every role again. Where step 2 is left out, the new `compose.yaml` gives a role no file: `migrate` prints that there is no file at its path, with the fix `bigbrotr config env && docker compose up -d`, and exits 2; Compose, which has made the container of every role again by then, starts none (measured with Compose v5.8.1), and `status` says `generated files stale`; the two commands then start everything. An installation that has the folder starts without step 2 on the files of the release before, and a key that a role reads only from the new release has its default; `status` says `generated files stale`, because the block records the version, until the two commands have run. A rollback ([Restore](#restore)) runs the `config env` of the old `compose.yaml`: it writes `deploy/compose.yaml` again, with the files of its own table, or with no role file for a build that had none, whose `compose.yaml` mounts `bigbrotr.toml` itself. The files of the newer build stay in `deploy/roles/` and `deploy/config/`, a few KB that nothing names, and the next upgrade writes its own.
+**An installation with no `deploy/roles/`** (made by a build that had no file for each role, or with the folder deleted) needs no step of its own. Step 2 writes `deploy/roles/`, `deploy/config/` and the mounts, and step 4 makes every role again. Where step 2 is left out, the new `compose.yaml` gives a role no file: `migrate` prints that there is no file at its path, with the fix `bigbrotr config env && docker compose up -d`, and exits 2; Compose, which has made the container of every role again by then, starts none (measured with Compose v5.8.1), and `status` says `generated files stale`; the two commands then start everything. An installation that has the folder starts without step 2 on the files of the release before, and a key that a role reads only from the new release has its default; `status` says `generated files stale`, because the block records the version, until the two commands have run. The same holds for the variable that names the file of a role ([config.md#in-a-role](config.md#in-a-role)): in an installation whose `deploy/compose.yaml` is older than it, every role runs, and a command in the container of a role takes the file for a whole one, so it can show a default as the setting. The two commands add it and make the containers of the roles again; no data is touched, and with step 2 there is nothing more to do. A rollback ([Restore](#restore)) runs the `config env` of the old `compose.yaml`: it writes `deploy/compose.yaml` again, with the files of its own table, or with no role file for a build that had none, whose `compose.yaml` mounts `bigbrotr.toml` itself. The files of the newer build stay in `deploy/roles/` and `deploy/config/`, a few KB that nothing names, and the next upgrade writes its own.
 
 **Two versions never write at the same time.** The rule lives in the binary, not in the order in which Compose recreates services. Every role holds the PostgreSQL schema advisory lock in shared mode while it runs and reads the table `migration_announce` at each governor tick (10 s) ([data.md#postgresql](data.md#postgresql)). `migrate` compares the migrations applied in each engine with its own list, and the hash of `views.sql` with that of the newest run ([data.md#views-file](data.md#views-file)); another `views.sql` is pending work as a migration is. With nothing pending it exits 0 at once: it announces nothing, takes no schema lock and changes no schema, so a plain `docker compose up -d`, which starts the exited `migrate` again, never pauses collect. Four steps still run at such a start: the user step ([Secrets](#secrets)); from v0.4, the write of the table `kinds`, only when its rows are not those of the file of this build ([data.md#kind-registry](data.md#kind-registry)), and the mark of a database where collect never ran ([data.md#postgresql](data.md#postgresql), "Clean stop"), which writes only on such a database; and from v0.10, the `done` row of a heavy migration whose tables hold no part ([cli.md#migrate](cli.md#migrate)). With a migration pending:
 
@@ -1318,7 +1323,7 @@ What comes from relays (bad signatures, slow relays, closed sockets, refusals) i
 | Disk full: live paused | `status`: collect paused at the collection guard | as above, and nobody acted | free space or move the data ([Move](#move-clickhouse)); collection resumes within 60 s by itself. To free space now: `prune --before <month>` drops whole months at once; other prune forms rewrite partitions and free space only above the history guard ([cli.md#prune](cli.md#prune)). To stay within the disk: `keep = "<size>"` (v0.4), a size that counts all ClickHouse data and leaves the history guard free ([config.md#keep](config.md#keep)) |
 | History stopped for hours | `HistoryCreditZero` with `history speed 0 %` | parts above 300, merges saturated, or disk below the history guard | `bigbrotr status history`; often waiting for merges is enough |
 | Falling behind | `status collect` says what limits collect, and with `-v` it names the bottleneck; the `history` line of `status` and `relay show` show what is not yet covered; `coverage` per month from v0.4 | history bandwidth, merges, or relays beyond the live budget | the bottleneck line says what limits; relays beyond the live budget get the daily `req` revisit; raise `memory` to give them live sockets |
-| High live lag | `LiveLagHigh`, and above 30 min `LiveStopped`; `status`: live lag > 5 s | slow chain: slow disk (fsync) | when the chain takes seconds the disk cannot keep up; move the data to an SSD |
+| High live lag | `LiveLagHigh`, and above 30 min `LiveStopped`; `status`: live lag > 5 s | the value of the alert and `status collect` say it: mostly the database on a slow disk (fsync) | when the chain takes seconds the disk cannot keep up; move the data to an SSD, and `bigbrotr doctor --probe` measures the one that it has |
 | No sync of the disk | `DiskSyncLate`; `docker compose logs collect`: `the disk did not take every row` | a disk that hangs or fails, or a program that writes without an end on it | `sudo dmesg --level err,warn`. No event is lost: PostgreSQL keeps those of live until a sync ends well ([flow.md#one-sync](flow.md#one-sync)); do not empty its data folder |
 | One relay floods | `SeenOnNoOtherHigh`; `bigbrotr relay show <url>` | one relay alone gives more than 25 % of the bodies that live made new in the last 24 h | with free space above `DiskLow` nothing urgent: you decide to keep it, ask for fewer kinds, or `relay block`. Nothing closes one relay for its size ([flow.md#give-up-order](flow.md#give-up-order)) |
 | Relays time out that another host reaches at once | `bigbrotr relay show <url>`: `timeout` at each attempt | `BIGBROTR_MTU` in `.env` above the MTU of the host's path to the internet (`ip route get 1.1.1.1` names the device, `ip link show <device>` its MTU), or a path below 1280 | remove the line (MTU 1280); for a path below 1280, `BIGBROTR_IPV6=false` and `BIGBROTR_MTU` of that path; then `bigbrotr config check`, `bigbrotr config env` and `docker compose up -d` ([config.md#reload](config.md#reload)); `up -d` makes the network again and restarts the stack ([The network](#network)) |

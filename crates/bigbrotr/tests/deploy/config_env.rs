@@ -370,14 +370,19 @@ services:
   migrate:
     environment:
       BIGBROTR_BACKUP_URL: "file://{backups}"
+      BIGBROTR_FILE_OF_ROLE: "migrate:/etc/bigbrotr/bigbrotr.toml"
     volumes:
       - {{<<: *file, source: ./{migrate}}}
       - {{type: bind, source: "{backups}", target: "/backups", bind: {{create_host_path: true}}}}
   collect:
     cpus: 0.50
+    environment:
+      BIGBROTR_FILE_OF_ROLE: "collect:/etc/bigbrotr/bigbrotr.toml"
     volumes:
       - {{<<: *file, source: ./{collect}}}
   census:
+    environment:
+      BIGBROTR_FILE_OF_ROLE: "census:/etc/bigbrotr/bigbrotr.toml"
     volumes:
       - {{<<: *file, source: ./{census}}}
   maintain:
@@ -386,6 +391,7 @@ services:
       BIGBROTR_INSTANCE: "attic"
       BIGBROTR_NOTIFY_URL_FILE: /run/secrets/notify_url
       BIGBROTR_HEARTBEAT_URL_FILE: /run/secrets/heartbeat_url
+      BIGBROTR_FILE_OF_ROLE: "maintain:/etc/bigbrotr/bigbrotr.toml"
     secrets:
       - notify_url
       - heartbeat_url
@@ -394,6 +400,8 @@ services:
       - {{<<: *file, source: ./deploy/config, target: /etc/bigbrotr/install}}
       - {{type: bind, source: "{backups}", target: "/backups", bind: {{create_host_path: true}}}}
   serve:
+    environment:
+      BIGBROTR_FILE_OF_ROLE: "serve:/etc/bigbrotr/bigbrotr.toml"
     volumes:
       - {{<<: *file, source: ./{serve}}}
   reader:
