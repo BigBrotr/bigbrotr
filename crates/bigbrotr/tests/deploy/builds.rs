@@ -130,6 +130,67 @@ fn days_ago(days: u32) -> String {
     text(&out, "date").trim_end().to_owned()
 }
 
+/// Runs `script` with programs of the test before those of the computer: `docker` answers its call N as `answers` says at
+/// N, and `sleep` waits for nothing. Gives what the script did, and its calls as they were: "sleep 5".
+fn with_docker(script: &str, args: &[&str], answers: &[&str]) -> (Output, Vec<String>) {
+    let (at, _removed) = folder();
+    let (log, rows) = (at.join("log"), answers.iter().enumerate());
+    let rows: String = rows
+        .map(|(n, says)| format!("{}) {says} ;;\n", n + 1))
+        .collect();
+    let docker = "n=$(grep -c ^docker \"$LOG\")\ncase $n in\n".to_owned()
+        + &rows
+        + "*) echo no answer is left >&2; exit 1 ;;\nesac\n";
+    for (name, then) in [("docker", &docker[..]), ("sleep", "")] {
+        let program = at.join(name);
+        let text = format!("#!/bin/sh\necho {name} \"$@\" >> \"$LOG\"\n{then}");
+        fs::write(&program, text).unwrap();
+        fs::set_permissions(&program, fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    let path = format!("{}:{}", at.display(), std::env::var("PATH").unwrap());
+    let mut run = Command::new(root().join("crates/bigbrotr").join(script));
+    let out = run.args(args).env("PATH", path).env("LOG", &log).output();
+    let calls = fs::read_to_string(&log).unwrap();
+    (out.unwrap(), calls.lines().map(str::to_owned).collect())
+}
+
+/// Property: `release-publish` asks the registry again while it does not have the tag that it just took, for a minute at
+/// most; another digest ends it at once, and so does a copy that failed. Source of truth: the answers of `docker`, a
+/// program of the test, and its calls.
+#[test]
+fn release_publish_waits_for_a_late_registry() {
+    const NO: &str = "echo 'ERROR: not found' >&2; exit 1";
+    let publish = |answers: &[&str]| {
+        let args = ["127.0.0.1:5000/b", "ghcr.io/b", "dev-1"];
+        let (out, calls) = with_docker("src/deploy/release-publish", &args, answers);
+        let slept = calls.iter().filter(|call| *call == "sleep 5").count();
+        let error = String::from_utf8(out.stderr).unwrap();
+        (
+            out.status.code().unwrap(),
+            slept,
+            calls.len() - slept,
+            error,
+        )
+    };
+    // of each of the two names: its digest here, the copy, its digest there
+    let late = [
+        "echo A", "true", NO, NO, "echo A", "echo B", "true", "echo B",
+    ];
+    let (code, slept, asked, error) = publish(&late);
+    assert_eq!((code, slept, asked), (0, 2, 8), "{error}");
+    let (code, slept, asked, error) = publish(&["echo A", "true", NO, "echo C"]);
+    assert_eq!((code, slept, asked), (1, 1, 4), "{error}");
+    assert!(
+        error.contains("ghcr.io/b:dev-1-runtime has the digest C, not A"),
+        "{error}"
+    );
+    let (code, slept, asked, _) = publish(&["echo A", NO]);
+    assert_eq!((code, slept, asked), (1, 0, 2));
+    let never: Vec<&str> = ["echo A", "true"].into_iter().chain([NO; 60]).collect();
+    let (code, slept, asked, error) = publish(&never);
+    assert_eq!((code, slept, asked), (1, 11, 14), "{error}");
+}
+
 /// Property: `release-check` passes for a commit with a green push run and two lists of at most 60 days with one URL per
 /// host, and names each rule that does not hold: a commit that is not green, no answer of GitHub, a list that is missing,
 /// has no date, a date after today or is 61 days old, a second URL on one host in each form that is the same host, and a

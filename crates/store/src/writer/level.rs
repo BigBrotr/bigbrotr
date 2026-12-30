@@ -90,17 +90,13 @@ async fn copy_rows(
     filter: &str,
     at: String,
 ) -> Result<(), Error> {
-    store
-        .clickhouse()
-        .query(&format!(
-            "INSERT INTO events (kind, pubkey, created_at, id, sig, tags, content, content_len, level, ins, lowered) \
-             SELECT kind, pubkey, created_at, id, {}, content_len, {level}, ins, {lowered} FROM events FINAL \
-             WHERE {filter} {PER_PARTITION}",
-            poorer_columns(to)
-        ))
-        .execute()
-        .await
-        .map_err(ch_error(at))
+    let copy = store.clickhouse().query(&format!(
+        "INSERT INTO events (kind, pubkey, created_at, id, sig, tags, content, content_len, level, ins, lowered) \
+         SELECT kind, pubkey, created_at, id, {}, content_len, {level}, ins, {lowered} FROM events FINAL \
+         WHERE {filter} {PER_PARTITION}",
+        poorer_columns(to)
+    ));
+    store.copy_door().await?.send(&at, copy).await
 }
 
 /// The end of a filter of copies: none where those in doubt count too (docs/spec/flow.md#doubt).

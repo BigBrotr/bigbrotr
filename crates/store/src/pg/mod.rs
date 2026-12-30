@@ -845,6 +845,11 @@ impl Connection {
         }
     }
 
+    /// For a session beside this one.
+    pub(crate) fn config(&self) -> &tokio_postgres::Config {
+        &self.config
+    }
+
     /// A connection without the collect lock, on the session that `reach::postgres` opened.
     pub(crate) fn opened(
         config: tokio_postgres::Config,
