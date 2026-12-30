@@ -4,15 +4,14 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use bigbrotr_core::doc::{
-    Common, Missing, MissingWord, OneGroup, OneGroupDoc, OneGroupFormat, OneGroupItem,
-    OneGroupMeaning, OneGroupParams, Period, Question, share,
+    Common, Missing, MissingWord, OneGroup, OneGroupDoc, OneGroupFormat, OneGroupMeaning,
+    OneGroupParams, Period, Question, share,
 };
 use clickhouse::Row as ChRow;
 use serde::Deserialize;
 
 use super::ask::{Filter, Paging, Range, first_day};
 use super::frame::{ByRun, Frame, OF_PAIRS, Origin, Reads, Start, Tables, kept_months, of_months};
-use super::months::{Row, list, not_recorded};
 use crate::cost::answered;
 use crate::denominator::month_name;
 use crate::error::date;
@@ -29,7 +28,6 @@ pub(super) const TABLES: Tables = Tables {
     }),
     origin: Origin::Sightings,
 };
-const VIEW: &str = "bb.holder_month";
 
 #[derive(Clone, Debug, Default)]
 pub struct OneGroupAsk {
@@ -91,7 +89,7 @@ pub async fn one_group(
         let start = Start::Page(ask.as_of, page);
         let frame: Frame<3> = Frame::open(r, Question::OneGroup, filter, &TABLES, start).await?;
         let totals = totals(r, &frame).await?;
-        let found = match ask.by {
+        let mut found = match ask.by {
             Some(by) => groups(r, &frame, by).await?,
             None => properties(r, &frame, &totals).await?,
         };
@@ -108,47 +106,43 @@ pub async fn one_group(
             Some(_) => [h.month.into(), h.events, h.place],
             None => [h.month.into(), h.place, 0],
         };
-        let (rows, next) = frame.with_unknown(&frame.not_recorded, found, frame.limit, key);
+        let has_next = found.len() > frame.limit;
+        found.truncate(frame.limit);
+        let next = found.last().filter(|_| has_next);
+        let next = next.map(|h| frame.next(key(h)));
 
         let last = totals.keys().next_back().copied();
-        let counted = rows.iter().filter_map(|row| match row {
-            Row::Counted(h) => Some(h.month),
-            Row::Unknown(_) => None,
-        });
-        let months: BTreeSet<u32> = counted.collect();
+        let months: BTreeSet<u32> = found.iter().map(|h| h.month).collect();
         let coverage = of_months(r, months, last, frame.day).await?;
         let mut runs = BTreeMap::new();
-        let items = rows.into_iter().filter_map(|row| match row {
-            Row::Unknown(month) => Some(OneGroupItem::NotRecorded(not_recorded(month))),
-            Row::Counted(h) => {
-                let run = *frame.runs.get(&h.month)?;
-                runs.insert(h.month, run);
-                let of_events = totals.get(&h.month).copied().unwrap_or_default();
-                let is_known = ask.by.is_some() || is_known(&h);
-                let has_notes = h.notes > 0 || !q.skips(&[NOTES]);
-                let words = [
-                    ("events", is_known, MissingWord::NotMeasured),
-                    ("notes", has_notes, MissingWord::NotCollected),
-                    ("notes", is_known || !has_notes, MissingWord::NotMeasured),
-                    ("share", is_known, MissingWord::NotMeasured),
-                ];
-                let words = words.into_iter().filter(|(_, has, _)| !has);
-                Some(OneGroupItem::Counted(OneGroup {
-                    month: month_name(h.month),
-                    as_of: date(run.into()),
-                    by: Common::EVERY.into_iter().find(|by| dim(*by) == h.dim)?,
-                    name: Some(h.name).filter(|name| !name.is_empty()),
-                    events: is_known.then_some(h.events),
-                    notes: (is_known && has_notes).then_some(h.notes),
-                    on_one_relay: h.on_one_relay,
-                    not_known: h.not_known,
-                    of_events,
-                    share: share(h.events, of_events).filter(|_| is_known),
-                    missing: Missing(words.map(|(of, _, word)| (of.to_owned(), word)).collect()),
-                }))
-            }
-        });
-        let items: Vec<OneGroupItem> = items.collect();
+        let item = |h: Held| {
+            let run = *frame.runs.get(&h.month)?;
+            runs.insert(h.month, run);
+            let of_events = totals.get(&h.month).copied().unwrap_or_default();
+            let is_known = ask.by.is_some() || is_known(&h);
+            let has_notes = h.notes > 0 || !q.skips(&[NOTES]);
+            let words = [
+                ("events", is_known, MissingWord::NotMeasured),
+                ("notes", has_notes, MissingWord::NotCollected),
+                ("notes", is_known || !has_notes, MissingWord::NotMeasured),
+                ("share", is_known, MissingWord::NotMeasured),
+            ];
+            let words = words.into_iter().filter(|(_, has, _)| !has);
+            Some(OneGroup {
+                month: month_name(h.month),
+                as_of: date(run.into()),
+                by: Common::EVERY.into_iter().find(|by| dim(*by) == h.dim)?,
+                name: Some(h.name).filter(|name| !name.is_empty()),
+                events: is_known.then_some(h.events),
+                notes: (is_known && has_notes).then_some(h.notes),
+                on_one_relay: h.on_one_relay,
+                not_known: h.not_known,
+                of_events,
+                share: share(h.events, of_events).filter(|_| is_known),
+                missing: Missing(words.map(|(of, _, word)| (of.to_owned(), word)).collect()),
+            })
+        };
+        let items: Vec<OneGroup> = found.into_iter().filter_map(item).collect();
         let mut missing = Missing::default();
         missing.0.extend(coverage.missing("coverage"));
         let mut items = frame.known(q, items, ("items", &[]), &mut missing)?;
@@ -165,7 +159,8 @@ pub async fn one_group(
             meaning: OneGroupMeaning::Sentence,
             params: OneGroupParams { by: ask.by },
             range: frame.range(),
-            items: list(VIEW, items)?,
+            not_recorded: frame.months_not_recorded(),
+            items,
             coverage: coverage.months,
             missing,
             complete,

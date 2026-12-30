@@ -8,7 +8,8 @@ use super::draw::{
 };
 use super::hit::draw_hits;
 use super::{
-    Chart, Column, Frame, Plot, Series, Value, draw_gaps, named, nothing, number, numbers, plotted,
+    Chart, Column, Frame, Plot, Series, Value, alone, named, nothing, number, numbers, plotted,
+    say_gaps,
 };
 
 /// The class of each part, from the floor up, and its form in the key: the data colours in their order, as many as a
@@ -32,17 +33,20 @@ pub fn stacked(frame: &Frame<'_>, plot: &Plot<'_>, parts: &[Series<'_>]) -> Char
     }
     let parts = folded(parts, n);
     let all = ("All".to_owned(), wholes(&parts, n));
+    let columns: Vec<Column> = parts.iter().chain([&all]).cloned().collect();
+    let numbers = numbers(frame, plot, n, &columns);
+    // of one part, the whole says the same a second time
+    let said = columns.get(usize::from(parts.len() == 1)..);
+    if let Some(alone) = alone(frame, plot, said.unwrap_or_default(), &numbers) {
+        return alone;
+    }
     let forms = [false, true].map(|narrow| draw(plot, &parts, &all, n, narrow));
     let names = parts.iter().map(|(name, _)| name.clone());
     let key = PARTS
         .iter()
         .zip(names)
         .map(|((_, form), name)| (*form, name));
-    let key = key.collect();
-    let mut columns = parts;
-    columns.push(all);
-    let numbers = numbers(frame, plot, n, &columns);
-    plotted(frame, plot, key, forms, numbers)
+    plotted(frame, plot, key.collect(), forms, numbers)
 }
 
 /// The parts, with the last ones as one where there are more than a chart has colours.
@@ -168,7 +172,7 @@ fn draw(plot: &Plot<'_>, parts: &[Column], all: &Column, n: usize, narrow: bool)
             });
         }
     }
-    draw_gaps(&mut drawing, whole, n, (top, scale.height));
+    say_gaps(&mut drawing, whole, n, (top, scale.height));
     label_marks(&mut drawing, &scale, plot, wholes);
     label_largest(&mut drawing, &scale, &known, newest, n);
     plot.x.draw(&mut drawing, n, scale.floor());

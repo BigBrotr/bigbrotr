@@ -31,7 +31,7 @@ impl Answer for ZapsDoc {
 
     fn facts(&self, style: &Style) -> Vec<Fact> {
         let mut months: Vec<(&str, u64)> = Vec::new();
-        for item in self.items.iter().flat_map(|items| items.iter()) {
+        for item in self.items.iter().flatten() {
             if item.unknown > 0 && months.last().is_none_or(|(month, _)| *month != item.month) {
                 months.push((&item.month, item.unknown));
             }
@@ -96,7 +96,7 @@ impl Paged for ZapsDoc {
     }
 
     fn rows(&self, s: &mut String, style: &Style, listing: &mut Listing) {
-        let items = || self.items.iter().flat_map(|items| items.iter());
+        let items = || self.items.iter().flatten();
         // a pipe has every column, whatever was asked
         let has_targets =
             !style.tty || items().any(|i| i.target_type.is_some() || i.target.is_some());

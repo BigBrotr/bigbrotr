@@ -90,8 +90,10 @@ async fn keep_bounds_history() {
     let mut removed = Vec::new();
     for now in [START_S, START_S + 86_400] {
         let now = UNIX_EPOCH + Duration::from_secs(now);
-        let round = keep::round(job, &months(3), now).await.unwrap().unwrap();
-        removed.extend(round.removed.map(|(month, _)| month.to_string()));
+        let keep::Round::Done(done) = keep::round(job, &months(3), now).await.unwrap() else {
+            panic!("a removal waits")
+        };
+        removed.extend(done.removed.map(|(month, _)| month.to_string()));
     }
     assert_eq!(removed, ["2023-08"]);
 

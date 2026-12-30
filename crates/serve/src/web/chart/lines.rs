@@ -1,14 +1,16 @@
-//! Lines over time: the values of a period stand at its middle, a line joins two neighbours and never crosses a gap.
+//! Lines over time: the values of a period stand at its middle, a line joins two neighbours and never crosses a gap. The
+//! months of low coverage are a hatched band under the lines, which go on over it.
 
 use super::axis::{centre, index};
 use super::draw::{
-    Across, Anchor, Drawing, FIELD, Mark, Part, Path, Pc, Px, Scale, Text, cut, spread, width,
+    Across, Anchor, Drawing, FIELD, Hatch, Mark, Part, Path, Pc, Px, Scale, Text, cut, spread,
+    width,
 };
 use super::hit::draw_hits;
 use super::stacked::PARTS;
 use super::{
-    Chart, Column, Frame, Plot, Series, Value, alone, draw_gaps, named, nothing, number, numbers,
-    plotted, silent,
+    Chart, Column, Frame, Plot, Series, Value, alone, low_runs, named, nothing, number, numbers,
+    plotted, say_gaps, silent,
 };
 
 /// Lines from 0, each with its last, its largest and its smallest value beside it: at most four in one drawing
@@ -27,9 +29,7 @@ pub fn series(frame: &Frame<'_>, plot: &Plot<'_>, lines: &[Series<'_>]) -> Chart
             .collect(),
     };
     let numbers = numbers(frame, plot, n, &columns);
-    if let [(_, values)] = lines.as_slice()
-        && let Some(alone) = alone(frame, plot, values, &numbers)
-    {
+    if let Some(alone) = alone(frame, plot, &lines, &numbers) {
         return alone;
     }
     let forms = [false, true].map(|narrow| draw(plot, &lines, n, narrow, 0.0));
@@ -110,17 +110,21 @@ pub(super) fn draw(
     drawing.scale = scale.words();
     scale.grid(&mut drawing);
 
-    draw_gaps(&mut drawing, lines, n, (TOP, scale.height));
-    for (_, values) in lines {
-        for (k, value) in values.iter().enumerate() {
-            if let Value::Low(v) = value {
-                drawing.low(
-                    Across::Share(Pc(index(k) / index(n)), Pc(1.0 / index(n))),
-                    &scale,
-                    *v,
-                );
-            }
-        }
+    say_gaps(&mut drawing, lines, n, (TOP, scale.height));
+    let bands = low_runs(lines, n);
+    let bands = bands.into_iter().map(|(first, last, _)| Hatch {
+        x: Across::Share(
+            Pc(index(first) / index(n)),
+            Pc(index(last + 1 - first) / index(n)),
+        ),
+        y: Px(TOP),
+        height: Px(scale.height),
+        title: String::new(),
+    });
+    let bands: Vec<Hatch> = bands.collect();
+    if !bands.is_empty() {
+        drawing.has_low = true;
+        drawing.marks.push(Mark::Hatches("hatchbox lowband", bands));
     }
     let mut paths = Vec::new();
     for (i, points) in points.iter().enumerate() {

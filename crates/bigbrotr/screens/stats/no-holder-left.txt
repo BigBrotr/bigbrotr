@@ -1,6 +1,5 @@
 $ bigbrotr stats no-holder-left --since 2026-09 --until 2026-11
 MONTH    KIND  EVENTS      NO HOLDER LEFT  CAUSE STATED  NOT AUDITED
-2026-09     —           —               —             —            —
 2026-10     1   8,810,204             388        19,802    5,904,113
 2026-11     1   9,104,331             412        20,410    6,120,044
 2026-11     7  15,220,456           1,033         2,210    9,800,120

@@ -29,6 +29,7 @@
     "the relay may admit writes per author (payment, allow lists, proof of work, NIP-70 protected events, size, rate or clock limits)",
     "a removal can have a cause that no event records"
   ],
+  "not_recorded": [],
   "items": [
     {
       "month": "2026-11",

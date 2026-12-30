@@ -243,7 +243,7 @@ CREATE TABLE invariant_day (             -- the invariant checks of one closed i
 );
 
 CREATE TABLE repeats (                   -- harm counters per record partition (data.md#compaction)
-  tbl   text,                            -- 'events' | 'sightings' | 'transitions'
+  tbl   text,                            -- 'events' | 'sightings' | 'transitions' | 'samples'
   part  integer,                         -- the partition value: YYYYMM, 0 or 1
   rows  bigint NOT NULL DEFAULT 0,       -- rows known to repeat a stored key; added in the epoch transaction
   pruned_at timestamptz,                 -- last prune action whose space returns with a rewrite of the partition; NULL when none

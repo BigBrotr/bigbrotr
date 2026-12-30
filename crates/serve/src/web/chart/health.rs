@@ -10,8 +10,8 @@ use super::draw::{
 use super::hit::{Hit, Tip};
 use super::strips::{names, strips};
 use super::{
-    Axis, Cell, Chart, Column, Frame, Head, Panel, Plot, Value, both, figure, gaps, hatches, key,
-    lines, no_rows, run, table,
+    Axis, Cell, Chart, Column, Frame, Head, Panel, Plot, Value, both, empty, figure, gaps, key,
+    lines, low, no_rows, run, say, table,
 };
 use crate::web::fmt;
 use crate::web::html::Html;
@@ -78,7 +78,7 @@ pub struct Health<'a> {
 }
 
 /// The `n` UTC days from `first` (days since 1970-01-01) of each relay as a strip, under each other on one time axis:
-/// a day is a column of its rounds by outcome, and a day with no round is the hatch. One relay has the daily medians
+/// a day is a column of its rounds by outcome, and a day with no round is an empty place. One relay has the daily medians
 /// of its open and read checks under its strip. The numbers of a day are in the table, and the drawing does not repeat
 /// them, so that four relays leave the page its room (docs/spec/web.md#speed).
 pub fn health_strip(frame: &Frame<'_>, first: i64, n: usize, relays: &[Health<'_>]) -> Chart {
@@ -101,12 +101,27 @@ pub fn health_strip(frame: &Frame<'_>, first: i64, n: usize, relays: &[Health<'_
             (0..n).map(of).collect()
         })
         .collect();
+    let numbers = numbers(frame, &plot, relays, &days);
+    // one relay with one day, or no relay with a day: nothing stands beside another one
+    let few = match days.as_slice() {
+        [days] => Some(days),
+        many => many
+            .first()
+            .filter(|_| many.iter().flatten().all(Option::is_none)),
+    };
+    let in_words = few.and_then(|days| {
+        let plot = Plot {
+            unit: "rounds",
+            ..plot.clone()
+        };
+        super::alone(frame, &plot, &by_outcome(days), &numbers)
+    });
+    if let Some(in_words) = in_words {
+        return in_words;
+    }
     let outcomes = OUTCOMES.map(|(name, _, _, form)| (form, name.to_owned()));
     let key = |drawings: &mut dyn Iterator<Item = &Drawing>| {
-        key(
-            frame,
-            outcomes.into_iter().chain(hatches(drawings)).collect(),
-        )
+        key(frame, outcomes.into_iter().chain(low(drawings)).collect())
     };
     let below = plot.x.words(plot.period);
     let (key, body) = if let [days] = days.as_slice() {
@@ -123,10 +138,24 @@ pub fn health_strip(frame: &Frame<'_>, first: i64, n: usize, relays: &[Health<'_
             (above(Some(name), latest(&plot, days).as_ref()), svg)
         });
         let axis = names(&plot.x.ticks(n, SMALLEST), SMALLEST);
-        let body = strips(rows.collect(), axis, below);
+        let body = strips(rows.collect(), axis, (below, empty(&plot, &drawings)));
         (key(&mut drawings.iter()), body)
     };
-    figure(key, body, numbers(frame, &plot, relays, &days))
+    figure(key, body, numbers)
+}
+
+/// The rounds of the days as numbers: an outcome that no round had is left out.
+fn by_outcome(days: &[Option<&Day<'_>>]) -> Vec<Column> {
+    let of = |(i, (name, ..)): (usize, &(&str, &str, f64, Form))| -> Column {
+        let value = |day: &Option<&Day<'_>>| match day {
+            None => Value::None(STOPPED),
+            Some(day) => Value::Whole(day.rounds().get(i).copied().unwrap_or(0).into()),
+        };
+        ((*name).to_owned(), days.iter().map(value).collect())
+    };
+    let had_none = |values: &[Value]| values.contains(&Value::Whole(0.0));
+    let columns = OUTCOMES.iter().enumerate().map(of);
+    columns.filter(|(_, values)| !had_none(values)).collect()
 }
 
 /// One relay: its strip, and the medians under it.
@@ -143,7 +172,12 @@ fn alone(
     let widest = widest.map(|label| width(label)).fold(0.0, f64::max);
     let room = if narrow { 0.0 } else { widest + 12.0 };
     let n = days.len();
-    let under = medians(days).map(|medians| lines::draw(plot, &medians, n, narrow, room));
+    let under = medians(days).map(|medians| {
+        let mut drawing = lines::draw(plot, &medians, n, narrow, room);
+        // the strip over it says why these days are empty
+        drawing.unsaid.retain(|(.., why)| *why != STOPPED);
+        drawing
+    });
     // one place for a day in both drawings
     let (left, right) = under
         .as_ref()
@@ -162,11 +196,13 @@ fn alone(
     let strip = Panel {
         what: format!("{}: rounds per day by outcome", frame.what),
         above: above(None, label.as_ref().filter(|_| narrow)),
+        empty: empty(plot, [&drawing]),
         drawing,
     };
     let under = under.map(|drawing| Panel {
         what: format!("{}: open and read, median per day", frame.what),
         above: drawing.above("open and read, median per day, in ms"),
+        empty: empty(plot, [&drawing]),
         drawing,
     });
     [strip].into_iter().chain(under).collect()
@@ -198,7 +234,7 @@ fn hits(drawing: &mut Drawing, plot: &Plot<'_>, days: &[Option<&Day<'_>>]) {
     }
 }
 
-/// The strip of a relay under others: the words of a gap stand in the key.
+/// The strip of a relay under others.
 fn small(plot: &Plot<'_>, days: &[Option<&Day<'_>>]) -> Drawing {
     const TOP: f64 = 2.0;
     let mut drawing = Drawing::bare("ch-rh", SMALLEST, TOP + STRIP + 2.0);
@@ -276,12 +312,8 @@ fn strip(drawing: &mut Drawing, plot: &Plot<'_>, days: &[Option<&Day<'_>>], top:
         (centre(k, n) - half, centre(k, n) + half)
     };
     let mut hatched = Vec::new();
-    for (first, last, words) in gaps(n, |k| days.get(k)?.is_none().then_some(STOPPED)) {
-        let across = (index(first) / index(n), index(last + 1) / index(n));
-        let title = format!("{words} · {}", run(plot, first, last));
-        hatched.extend(drawing.hatch(across, (top, STRIP), title));
-        drawing.name_gap(across, top, words);
-    }
+    let stopped = gaps(n, |k| days.get(k)?.is_none().then_some(STOPPED));
+    say(drawing, stopped, n, (top, STRIP));
 
     let mut paths = OUTCOMES.map(|(name, class, ..)| Path {
         class: class.to_owned(),
