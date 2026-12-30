@@ -150,7 +150,7 @@ pub async fn known_ids(
 
 /// Whether the read of `sightings` in `window` costs less than that of `ids` ids by the locator. Both are known before the
 /// read: the rows of the granules of the window; and for each id a granule in each part of `id_index`, then one in each
-/// part of `sightings` that the window has.
+/// part of `sightings` of its month, which has the mean of the parts of the months of the window.
 async fn is_short(store: &Store, window: Window, ids: usize) -> Result<bool, Error> {
     if window.is_empty() {
         return Ok(false);
@@ -167,6 +167,8 @@ async fn is_short(store: &Store, window: Window, ids: usize) -> Result<bool, Err
     let (parts, rows) = tables.iter().fold((0_u64, 0_u64), |(parts, rows), t| {
         (parts.saturating_add(t.2), rows.saturating_add(t.3))
     });
+    // An id is in one month alone: with the parts of all of them, a few ids would have a range of many months read whole.
+    let parts = parts.div_ceil(u64::from(window.month_count()).max(1));
     let ids = count(ids);
     let second = ids.saturating_mul(parts).saturating_mul(SIGHTINGS_GRANULE);
     let of_part = ids.saturating_mul(GRANULE);

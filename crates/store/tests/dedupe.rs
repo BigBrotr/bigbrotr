@@ -984,6 +984,53 @@ async fn a_need_list_has_one_answer_for_every_piece() {
     assert_eq!(ask(window, &ids).await, [(ids[0], (*at, *kind))]);
 }
 
+// Property: the read of a need list of a piece of many months costs its ids, not the piece, also where every month has a
+// part of its own: an id is in one month alone. Source of truth: the rows that ClickHouse says it read, against those of
+// the piece.
+#[tokio::test]
+async fn a_need_list_reads_no_range_of_many_months() {
+    // 16 months from 2025-08, 12,500 ids in each.
+    const FROM: u64 = 1_754_006_400;
+    let db = TempDb::new().await;
+    let at =
+        "toUInt64(toUnixTimestamp(addMonths(toDateTime(1754006400, 'UTC'), number % 16)) + number)";
+    for (table, row) in [
+        (
+            "sightings (created_at, id, relay, method, src, first_seen, ins, kind)",
+            "SHA256(toString(number)), 1, 'req', 0, now64(3), 20796, 1",
+        ),
+        (
+            "id_index (created_at, id8, kind, pk4)",
+            "substring(SHA256(toString(number)), 1, 8), 1, 'abcd'",
+        ),
+    ] {
+        let sql = format!("INSERT INTO {table} SELECT {at}, {row} FROM numbers(200000)");
+        db.clickhouse().query(&sql).execute().await.unwrap();
+    }
+    let ids: Vec<String> = db
+        .clickhouse()
+        .query("SELECT hex(SHA256(toString(number))) FROM numbers(8)")
+        .fetch_all()
+        .await
+        .unwrap();
+    let mut ids: Vec<EventId> = ids.iter().map(|id| event_id(id)).collect();
+    let window = Window {
+        t_from: FROM,
+        t_to: FROM + 487 * 86_400,
+    };
+    let collect = db.store_as("collect").await;
+    let got = known_ids(&collect, Provenance::All, window, &ids).await;
+    let mut got: Vec<EventId> = got.unwrap().iter().map(|k| k.id()).collect();
+    got.sort_unstable();
+    ids.sort_unstable();
+    assert_eq!(got, ids);
+    let reads = list_reads(&db, 1).await;
+    assert!(
+        reads.iter().all(|(by, rows)| !by && *rows < 60_000),
+        "{reads:?} rows of 200,000"
+    );
+}
+
 async fn pairs(db: &TempDb, sql: &str) -> Vec<(u64, EventId)> {
     let rows: Vec<(u64, String)> = db.clickhouse().query(sql).fetch_all().await.unwrap();
     rows.into_iter().map(|(c, id)| (c, event_id(&id))).collect()
