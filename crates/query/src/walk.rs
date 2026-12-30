@@ -1540,25 +1540,34 @@ impl<'q> Reads<'q> {
             Batch::Locs(locs) => {
                 let member = Member::Prefix(way.source.main.bytes);
                 let words = self.words(f, way.path.main == Table::Text);
+                let relay = self.relay.clone();
+                let has_open_relay = way.path.has_open_relay;
+                let seen = |n: usize| has_open_relay.then(|| sightings(&relay, &groups[..n]));
+                let of_seen = if has_open_relay { OF_SEEN } else { 0 };
+                let bodies = |locs: &[Loc], run: usize| {
+                    body_reads::<T>(f, after, &words, (locs, run), &member, room)
+                };
+                // both fit before one of them is made: the sightings alone could leave no room for the first body
+                let (n, run) = self
+                    .fitting(
+                        f,
+                        groups,
+                        (RUN, of_keys(groups.len(), OF_BODY + of_seen)),
+                        |n, run| bodies(&locs[..n], run).into_iter().chain(seen(n)).collect(),
+                    )
+                    .await?;
                 // the relay can have few of the events of another field: it is asked before their bodies
-                let (n, seen) = match way.path.has_open_relay {
-                    true => self.ids_on_relay(f, groups).await?,
-                    false => (groups.len(), None),
+                let seen: Option<HashSet<String>> = match seen(n) {
+                    Some(sql) => Some(self.read::<String>(&sql, f).await?.into_iter().collect()),
+                    None => None,
                 };
                 let hex = 2 * way.source.main.bytes;
                 let prefixes: Option<HashSet<&str>> = (seen.as_ref())
                     .map(|seen| seen.iter().map(|id| &id[..hex.min(id.len())]).collect());
                 let has_body =
                     |l: &&Loc| (prefixes.as_ref()).is_none_or(|p| p.contains(l.idp.as_str()));
-                let wanted = locs[..n].iter().filter(has_body).count();
-                let bodies = |n: usize, run: usize| {
-                    let locs: Vec<Loc> = locs[..n].iter().filter(has_body).cloned().collect();
-                    body_reads::<T>(f, after, &words, (&locs, run), &member, room)
-                };
-                let (n, run) = self
-                    .fitting(f, &groups[..n], (RUN, of_keys(wanted, OF_BODY)), bodies)
-                    .await?;
-                let fetched: Fetched<T> = self.fetch_bodies(f, &bodies(n, run), room).await?;
+                let wanted: Vec<Loc> = locs[..n].iter().filter(has_body).cloned().collect();
+                let fetched: Fetched<T> = self.fetch_bodies(f, &bodies(&wanted, run), room).await?;
                 let mut decided = Decided::of(fetched, &groups[..n])?;
                 // two ids can have the bytes that a locator holds, and the relay had one of them
                 if let Some(seen) = &seen {
@@ -1919,23 +1928,6 @@ impl<'q> Reads<'q> {
     /// Whether `rows` are filtered by `seen_on_relay`: a `relay` condition on a path that is not the relay's own.
     fn relay_is_condition(&self, f: &Filter) -> bool {
         f.relay.is_some() && self.plan != Plan::RelaySightings
-    }
-
-    /// The ids of `groups`, whole ones or prefixes, that were seen on the relay of `f`, for as many of the first groups as
-    /// fit.
-    async fn ids_on_relay(
-        &mut self,
-        f: &Filter,
-        groups: &[Group],
-    ) -> Result<(usize, Option<HashSet<String>>), ReadError> {
-        let relay = self.relay.clone();
-        let read = |n: usize| sightings(&relay, &groups[..n]);
-        let rows = of_keys(groups.len(), OF_SEEN);
-        let (n, _) = self
-            .fitting(f, groups, (TERMS.into(), rows), |n, _| vec![read(n)])
-            .await?;
-        let seen: Vec<String> = self.read(&read(n), f).await?;
-        Ok((n, Some(seen.into_iter().collect())))
     }
 
     /// Lets the read of `seen_on_relay` for `rows` through.

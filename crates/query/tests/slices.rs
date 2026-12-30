@@ -434,15 +434,14 @@ async fn a_busy_author_on_a_quiet_relay_opens_no_month_in_vain() {
 
 // Property: a relay with an author of few events reads the bodies of those that the relay had, and no other: 20 of 300.
 // Of two ids with one second and the same first 8 bytes the list has the one that the relay had, and a reader with no token
-// gets no event of a restricted kind, with no body read for one. Source of truth: a direct query over `events` and
-// `sightings`, and `system.query_log`, as admin, with the granule of 256 rows of the DDL of `events`.
+// gets no event of a restricted kind. Source of truth: a direct query over `events` and `sightings`, and for the operator the
+// rows of each answer in `system.query_log`, as admin.
 #[tokio::test]
 async fn an_author_of_few_events_is_asked_at_the_relay_first() {
     let db = database().await;
     let author = format!("unhex('{A1}')");
     let at = format!("{} - number * 400000", now() - 60);
     bodies(&db, "few", 300, ["1", &author, &at, "[]"]).await;
-    // so many of others that the relay is the dearer way
     let others = format!("{} - number * 1200", now() - 60);
     let of_others = "SHA256(toString(number % 500))";
     bodies(&db, "others", 100_000, ["1", of_others, &others, "[]"]).await;
@@ -479,6 +478,8 @@ async fn an_author_of_few_events_is_asked_at_the_relay_first() {
     let f = filter(&format!(
         r#"{{"relay": "wss://r2.example.com", "authors": ["{A1}"], "limit": 100}}"#
     ));
+    // by rows the relay can be the cheaper way of a small record
+    let path = path_of(&f, Table::ByAuthor);
     let on_relay =
         format!("id IN (SELECT id FROM sightings WHERE relay = 2) AND pubkey = {author}");
     let (all, open) = (
@@ -490,9 +491,10 @@ async fn an_author_of_few_events_is_asked_at_the_relay_first() {
         let reads = Reads::from_now(&db).await;
         let count = RowCount::new(ANSWER.max_rows_to_read);
         let page = count
-            .over(q.events(&f, Newest::OfAnyDate, None, ANSWER))
+            .over(q.events_by(&f, Newest::OfAnyDate, None, path.clone(), ANSWER))
             .await
             .unwrap();
+        assert_eq!(page.page.plan, Plan::ByAuthor.as_str());
         assert_eq!(ids_of(&page), expected);
         let sent = reads.all_so_far(&db).await;
         // the statements of a reader with no token have no name in the log
@@ -502,15 +504,66 @@ async fn an_author_of_few_events_is_asked_at_the_relay_first() {
         let bodies: u64 = sent
             .iter()
             .filter(|r| r.reads("events"))
-            .map(|r| r.rows)
+            .map(|r| r.gives)
             .sum();
-        let most = 2 * 256 * u64::try_from(expected.len()).unwrap();
-        assert!(sent.iter().any(|r| r.reads("by_author")), "{sent:?}");
-        assert!(
-            bodies > 0 && bodies <= most,
-            "{bodies} rows for {} bodies",
-            expected.len()
-        );
+        // and the twin that the relay had not: only the body has its whole id
+        assert_eq!(bodies, u64::try_from(expected.len() + 1).unwrap());
+    }
+    // a relay that had none of them: the walk goes on to its end
+    let sql = "INSERT INTO relays (id, url, network, host, discovered_at, discovered_source) VALUES \
+               (3, 'wss://r3.example.com', 'clearnet', 3, now64(3), 'test')";
+    run(&db, sql).await;
+    for n in [1, 100] {
+        let f = filter(&format!(
+            r#"{{"relay": "wss://r3.example.com", "authors": ["{A1}"], "limit": {n}}}"#
+        ));
+        let q = query(&db).await;
+        let page = q.events_by(&f, Newest::OfAnyDate, None, path.clone(), ANSWER);
+        let page = page.await.unwrap();
+        assert!(ids_of(&page).is_empty() && page.page.next.is_none());
+    }
+}
+
+// Property: a relay with an author gives the newest 2 events at every budget that holds their sightings and their bodies: the
+// sightings are read first and never take the room of the bodies, also in a month with more parts than a read of a few keys
+// is taken for (`PARTS`). Source of truth: a direct query over `events`; the budgets are around 3 granules of 2,048 rows
+// in each of 20 parts of `sightings`.
+#[tokio::test]
+async fn the_sightings_of_a_page_leave_room_for_its_bodies() {
+    let db = database().await;
+    run(&db, &format!("SYSTEM STOP MERGES {}.sightings", db.name())).await;
+    let author = format!("unhex('{A1}')");
+    bodies(
+        &db,
+        "few",
+        10,
+        ["1", &author, &format!("{T0} - number * 36000"), "[]"],
+    )
+    .await;
+    seen_on_one_relay(&db).await;
+    for part in 0..19 {
+        run(
+            &db,
+            &format!(
+                "INSERT INTO sightings (created_at, id, relay, method, src, first_seen, ins, kind) \
+                 SELECT {T0} - number * 13, SHA256(concat('{part} ', toString(number))), 1, 'live', 0, now64(3), {INS}, 1 \
+                 FROM numbers(28000)"
+            ),
+        )
+        .await;
+    }
+    rebuild(&db, &ALL).await;
+    merge(&db, &["events", "by_author", "by_time"]).await;
+    let expected = direct(&db, "1").await;
+    let q = query(&db).await;
+    let f = filter(&format!(
+        r#"{{"relay": "wss://r1.example.com", "authors": ["{A1}"], "limit": 2}}"#
+    ));
+    for rows in (100_000..=160_000).step_by(2_000) {
+        let page = q.events(&f, Newest::OfAnyDate, None, budget(rows)).await;
+        let page = page.unwrap_or_else(|e| panic!("{rows} rows: {e:?}"));
+        assert_eq!(page.page.plan, Plan::ByAuthor.as_str());
+        assert_eq!(ids_of(&page), expected[..2], "{rows} rows");
     }
 }
 
