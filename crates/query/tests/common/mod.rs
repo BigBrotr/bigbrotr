@@ -347,6 +347,13 @@ impl Reads {
         sent.into_iter().map(|(_, r)| r).collect()
     }
 
+    /// The statements so far of `anonymous`, which sends no setting and so no name with them.
+    pub(crate) async fn of_visitor(&self, db: &TempDb) -> Vec<Read> {
+        let named = format!("user = '{}'", db.reader_public().await);
+        let sent = self.timed(db, &named).await;
+        sent.into_iter().map(|(_, r)| r).collect()
+    }
+
     /// The reads so far that started after each value of `starts`, up to the next one.
     pub(crate) async fn of_each(&self, db: &TempDb, starts: &[Reads]) -> Vec<Vec<Read>> {
         self.each(db, "endsWith(log_comment, ' read')", starts)

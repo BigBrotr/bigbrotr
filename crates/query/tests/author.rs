@@ -2758,3 +2758,62 @@ async fn a_key_with_many_versions() {
     assert_eq!(profile.versions.get(), 100_000);
     assert_eq!(doc.relay_list.unwrap().len(), 1);
 }
+
+// Property: an author with an event of nearly every kind has its page, with the level of each kind and the outbox check of
+// its newest events. Anybody can sign such events in one month, and the text of a statement ends at 262,144 bytes. Source of
+// truth: the events written here.
+#[tokio::test]
+async fn an_author_of_every_kind() {
+    const KINDS: usize = 45_000;
+    let db = database().await;
+    relays(&db, [1]).await;
+    notes(&db, A, (0xe1, 80), 0, 0).await;
+    // none of a relay list, and none of a restricted kind
+    let events = format!(
+        "INSERT INTO events (kind, pubkey, created_at, id, content, level, ins) \
+         SELECT 2000 + number AS k, unhex('{}'), {} + number, SHA256(toString(number)), 'x', 'full', {D} \
+         FROM numbers({KINDS}) WHERE k NOT IN (10002, 30078)",
+        hex::encode(A),
+        ago(3)
+    );
+    run(&db, &events).await;
+    sessions(&db, vec![walk(1, 1, (0, start(0) + DAY), D)]).await;
+    located(&db).await;
+    close(&db, D).await;
+    let doc = author(&query(&db).await, A).await;
+    assert_eq!(outbox(&doc), ["r1 0/1000"]);
+    let kinds = doc.kinds.unwrap();
+    let of_full = kinds.iter().filter(|k| k.level == Some(Stored::Full));
+    assert_eq!((kinds.len(), of_full.count()), (KINDS - 1, KINDS - 1));
+}
+
+// Property: what a visitor's page of an author costs says nothing of the hidden events of that person: every statement reads
+// the same rows with none and with 20,000 of them. Source of truth: docs/spec/api.md#restricted-cost; `system.query_log`.
+#[tokio::test]
+async fn hidden_events_cost_a_visitor_nothing() {
+    let db = database().await;
+    relays(&db, [1]).await;
+    // more than the outbox check takes, so that it looks for the newest ones
+    notes(&db, A, (1, 80), 1_100, u64::MAX).await;
+    located(&db).await;
+    close(&db, D).await;
+    let visitor = anonymous(&db).await;
+    let mut read = Vec::new();
+    for hidden in [0, 20_000] {
+        let sql = format!(
+            "INSERT INTO by_author SELECT unhex('{}'), {} - number, 4, substring(SHA256(toString(number)), 1, 8) \
+             FROM numbers({hidden})",
+            hex::encode(&A[..8]),
+            ago(3)
+        );
+        run(&db, &sql).await;
+        let reads = Reads::from_now(&db).await;
+        let doc = author(&visitor, A).await;
+        assert!(doc.checked_from.is_some());
+        let sent = reads.of_visitor(&db).await.into_iter();
+        let of_author = sent.filter(|r| r.reads("by_author"));
+        read.push(of_author.map(|r| r.rows).collect::<Vec<_>>());
+    }
+    assert!(!read[0].is_empty());
+    assert_eq!(read[0], read[1]);
+}

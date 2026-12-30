@@ -87,10 +87,9 @@ async fn no_chart_reads_raw_events() {
         ("/stats/relay-census?by=software", 3),
         ("/stats/one-group", 11),
         ("/stats/one-group?by=country", 21),
-        // one of them is the months that the author has, so that the others open no other one, and one asks the arrivals that
-        // `by_author` can lack for a profile, the follows and a relay list, which this author does not have
-        (author.as_str(), 14),
-        (document.as_str(), 10),
+        // one of them is the months that the author has, so that the others open no other one
+        (author.as_str(), 13),
+        (document.as_str(), 9),
         (latest.as_str(), 4),
     ];
     let mark = "SELECT 'the next page'";

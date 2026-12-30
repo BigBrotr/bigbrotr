@@ -151,11 +151,12 @@ fn times(locator: Locator, of: &[&Coordinate]) -> String {
     )
 }
 
-/// The versions `from` to `from + take` of each of `of`, the newest first, at equal `created_at` the lowest id first: those
-/// at the times of `locator`, or all.
+/// The versions `from` to `from + take` of each of `of`, the newest first, at equal `created_at` the lowest id first: all, or
+/// with the look `before` at a locator those at its times. It can lack the rows of the epochs that are not acknowledged:
+/// their times come from `by_arrival`, which names each body before it is stored.
 fn newest(
     of: &[&Coordinate],
-    (by, locator): (By, Option<Locator>),
+    (by, before): (By, Option<&Look>),
     until: Option<u64>,
     (from, take): (usize, usize),
 ) -> String {
@@ -168,8 +169,15 @@ fn newest(
         By::Key => "toFixedString('', 32)",
         By::Address => "BLAKE3(arrayFirst(t -> t[1] = 'd', tags)[2])",
     };
-    if let Some(locator) = locator {
-        let _ = write!(stored, " AND created_at IN ({})", times(locator, of));
+    if let Some(before) = before {
+        let author = |c: &Coordinate| format!("({}, {})", c.kind.0, unhex(&c.pubkey.0[..4]));
+        let _ = write!(
+            stored,
+            " AND created_at IN ({} UNION ALL SELECT created_at FROM bigbrotr.by_arrival WHERE {} AND (kind, pk4) IN ({}))",
+            times(before.locator, of),
+            before.epochs(),
+            list(of, author)
+        );
     }
     if by == By::Address {
         let of = list(of, |c| {
@@ -253,23 +261,10 @@ impl Reads<'_> {
         if before.complete().is_err() || !self.is_least(of, locator).await? {
             return Ok((None, 0));
         }
-        let (found, read) = self.newest(of, (by, Some(locator)), until).await?;
-        let is_absent = |c: &&Coordinate| !found.contains_key(&key(c));
-        let absent: Vec<_> = of.iter().copied().filter(is_absent).collect();
-        let is_whole = self.is_whole(&before, &absent).await?;
+        let (found, read) = self.newest(of, (by, Some(&before)), until).await?;
+        let later = self.door.store.look_again(locator).await?;
+        let is_whole = before.proves_absence(&later, false).is_ok();
         Ok((is_whole.then_some(found), read))
-    }
-
-    /// Whether a read through a locator since the look `before` missed nothing. It found nothing of `absent`: the record has
-    /// none of them only where no epoch that is not acknowledged has a body of the author and the kind.
-    async fn is_whole(&self, before: &Look, absent: &[&Coordinate]) -> Result<bool, LookupError> {
-        if absent.is_empty() {
-            let later = self.door.store.look(before.locator).await?;
-            return Ok(before.proves_miss(&later).is_ok());
-        }
-        let author = |c: &Coordinate| format!("({}, {})", c.kind.0, unhex(&c.pubkey.0[..4]));
-        let of = format!("(kind, pk4) IN ({})", list(absent, author));
-        Ok(self.lacks(before, &of).await?.is_ok())
     }
 
     /// Whether the times of `locator` are the cheaper way to `of`. A row of `by_author` is two small columns, so all of an
@@ -307,7 +302,7 @@ impl Reads<'_> {
     async fn newest(
         &self,
         of: &[&Coordinate],
-        by: (By, Option<Locator>),
+        by: (By, Option<&Look>),
         until: Option<u64>,
     ) -> Result<Found, LookupError> {
         let (mut found, mut read) = (HashMap::<Key, Versions>::new(), 0);
