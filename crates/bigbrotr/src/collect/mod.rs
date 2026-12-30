@@ -586,7 +586,7 @@ impl Inputs<'_> {
                 bottom,
                 hub,
                 toward,
-                stage: sinks.history.clone(),
+                stage: sinks.clone(),
                 actors: Arc::clone(&actors),
                 board,
                 spawn: {
