@@ -115,7 +115,8 @@ impl Periods<'_> {
 
     /// The state of the period of `start` by the coverage of its month.
     pub(super) fn state_of(&self, start: &str) -> State {
-        let is_low = self.coverage.is_some_and(|of| is_low(of, start));
+        let of_month = |of| coverage_of(of, start).map(|of| of.low_coverage);
+        let is_low = self.coverage.is_some_and(|of| is_low(of_month(of)));
         self.state(start, is_low)
     }
 
@@ -194,10 +195,10 @@ impl Periods<'_> {
     }
 }
 
-/// Whether few of the relays gave the month of `start`. A document has the coverage of each month of its answer that
-/// history asked for: a month that is not in it was asked of no relay, so its number is of what came by the way.
-pub(super) fn is_low(coverage: &[MonthCoverage], start: &str) -> bool {
-    coverage_of(coverage, start).is_none_or(|of| of.low_coverage)
+/// Whether a number is of few relays, by the `low_coverage` of its month in a document that says one of its months. No
+/// month is whole because it is missing there: history asked no relay for it, and its number is of what came by the way.
+pub(in crate::web) fn is_low(low_coverage: Option<bool>) -> bool {
+    low_coverage.unwrap_or(true)
 }
 
 /// How the month of `start` was read; `None`: history did not ask for it.

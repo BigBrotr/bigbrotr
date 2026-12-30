@@ -66,6 +66,7 @@ use crate::http::{Pages, Problem};
 use over_time::{Earlier, OverTime};
 pub(in crate::web) use over_time::{NEWEST, TWO_FORMS};
 use own::Own;
+pub(in crate::web) use periods::is_low;
 pub(in crate::web) use replication::Bars;
 
 /// The page of the catalogue of the questions.

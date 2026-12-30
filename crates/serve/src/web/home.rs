@@ -531,9 +531,9 @@ fn start(item: &SummaryItem) -> Option<i64> {
     Date::parse_day(item.start.as_deref()?).map(|day| day.days())
 }
 
-/// Whether few of the relays gave the month of `item`; its coverage is null when none was asked for it.
+/// Whether few of the relays gave the month of `item`.
 fn is_low(item: &SummaryItem) -> bool {
-    item.coverage.is_none_or(|of| of.low_coverage)
+    question::is_low(item.coverage.map(|of| of.low_coverage))
 }
 
 /// A value of the log as a chart draws it.
