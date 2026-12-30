@@ -640,7 +640,8 @@ fn of_collection(
                 .unwrap_or_default(),
         ),
         vantage: cells::vantage(&doc.latency.vantage),
-        failed: coverage.as_ref().ok().and_then(coverage::not_counted),
+        failed: (coverage.as_ref().ok())
+            .and_then(|coverage| coverage::not_counted(of.visit.context(), coverage)),
         bands,
         unread: unread.map(|unread| unread.map(|unread| unread.notice.clone())),
         history: fmt::said(&reach.to_string()),

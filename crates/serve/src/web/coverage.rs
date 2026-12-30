@@ -145,9 +145,9 @@ pub(super) async fn coverage(
 }
 
 /// The last count of the numbers of `doc` failed, or nobody can say whether it did.
-pub(super) fn not_counted(doc: &CoverageDoc) -> Option<Html> {
+pub(super) fn not_counted(context: &Context, doc: &CoverageDoc) -> Option<Html> {
     let to = doc.complete_to.as_deref()?;
-    let failed = doc.failed.as_ref().map(|of| failure(of, to));
+    let failed = doc.failed.as_ref().map(|of| failure(context, of, to));
     failed.or_else(|| in_doubt(&doc.missing, to))
 }
 
@@ -663,7 +663,8 @@ impl CoveragePage {
     fn new(base: Page, address: &Address, filter: &CoverageFilter, lists: &Lists) -> CoveragePage {
         let doc = lists.months.as_ref().or(lists.relays.as_ref());
         let docs = lists.months.iter().chain(&lists.relays);
-        let mut uncounted: Vec<Html> = docs.filter_map(not_counted).collect();
+        let docs = docs.filter_map(|doc| not_counted(&base.context, doc));
+        let mut uncounted: Vec<Html> = docs.collect();
         // what nobody knows of the one list nobody knows of the other one
         uncounted.dedup();
         let as_of_ms = doc.map_or(0, |doc| doc.page.as_of_ms);
