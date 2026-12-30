@@ -235,9 +235,11 @@ impl Reads<'_> {
         Ok(rows)
     }
 
-    /// An old `since` with which the estimate of the count of `whole`, which does not fit, is at most `most` rows, as the
-    /// estimates of its halves say it. A range with no event is passed over, as the time after the last import: with its
-    /// `since` the count would fit, and be 0.
+    /// An old `since` with which the estimate of the count of `whole`, which does not fit, is at most `most` rows, and that
+    /// count is not 0, as it is for the time after the last import: a halving of `whole` finds a range that fits, and while
+    /// it holds no event one between it and the last that did not fit. Each is estimated whole, up to the end of `whole`, as
+    /// the count reads it: two ranges beside each other share a granule in each part, so their sum says too much. `None`: no
+    /// range that fits holds one.
     pub(super) async fn since_of(
         &self,
         source: &Source,
@@ -247,20 +249,26 @@ impl Reads<'_> {
         most: u64,
     ) -> Result<Option<u64>, ReadError> {
         let room = self.budget.max_rows_to_read.saturating_sub(self.spent);
-        let (mut next, mut passed, mut left) = (slicer.halved(&whole), 0u64, LOOKED.min(room));
-        while let Some(slice) = next {
+        let mut left = LOOKED.min(room);
+        // the shortest range that does not fit, and the longest that is known to hold no event, with its rows
+        let (mut over, mut empty) = (whole, None::<(Slice, u64)>);
+        while let Some(slice) = match &empty {
+            None => slicer.halved(&over),
+            Some((empty, _)) => slicer.between(&over, empty),
+        } {
             let rows = sum(&self.rows_of(source, f, &slice).await?);
-            let Some(rows) = rows.filter(|rows| passed.saturating_add(*rows) <= most) else {
-                next = slicer.halved(&slice);
+            let Some(rows) = rows.filter(|rows| *rows <= most) else {
+                over = slice;
                 continue;
             };
+            let more = empty.map_or(rows, |(_, known)| rows.saturating_sub(known));
+            let part = empty.map_or(slice, |(empty, _)| slicer.older(&slice, &empty));
             // with an estimate of 0 no granule can hold a row
-            if rows > left || rows > 0 && self.has_event(source, f, &slice).await? {
+            if more > left || rows > 0 && self.has_event(source, f, &part).await? {
                 return Ok(Some(slice.from));
             }
-            left -= rows;
-            passed += rows;
-            next = slicer.before(&slice);
+            left -= more;
+            empty = Some((slice, rows));
         }
         Ok(None)
     }
