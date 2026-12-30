@@ -595,9 +595,9 @@ async fn the_about_page() {
             &[
                 "the identity key signs the exports of this installation",
                 "the place that every latency and every “does not answer” is a fact of",
-                "scope list: those that the configuration names",
-                "events from this day on",
-                "The sightings of an import carry its",
+                "those that its operator chose: Relays",
+                "events from 2026-11-01 on",
+                "What an import says of a relay stands apart: it never counts as seen by this installation.",
                 "a search reads the kinds",
             ],
         )
