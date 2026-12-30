@@ -47,8 +47,10 @@ conflict, no more.
    write that part again here, with its callers. One that is much larger than
    your issue, or that another open PR changes: one line on the gaps issue of
    its lane, with the form that you would give it, and its name in the PR body.
-   A file under a lock (`ROADMAP.md`) that no issue of yours names, or a choice
-   that would make another product: the `Spec conflict:` line of `AGENTS.md`;
+   A file under a lock (`ROADMAP.md`) that no issue of yours names, but the
+   specification and the rows that your change makes untrue; a decision marked
+   "(the owner)"; a choice that would make another product: the
+   `Spec conflict:` line of `AGENTS.md`;
    push what you have first; the reason has numbers or a failing case. A RED
    issue (`... failed`) with no `Lane:` line: its lane is that of the path its
    fix touches.
@@ -74,7 +76,8 @@ one line each in the state file: what you ran or read, and the answer.
    decides its size, and what happens when it does not fit?
 7. What stops half way (a limit, credit, a restart, a lost answer): which code
    takes it up again? None: the data is lost.
-8. The page and its links as a visitor with no token.
+8. The page and its links as a visitor with no token; its picture before and
+   after is in the PR.
 9. Is each sentence true? `git grep` the names and numbers that you changed;
    run each command that the product prints.
 10. Take the change out once: is the test red?

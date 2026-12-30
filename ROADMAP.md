@@ -37,18 +37,18 @@ v0.1 to v0.10 are build stages; v1.0 "validate" is the harden phase and ends wit
 
 The code, its tests, its tables and its texts are written again, each part in the best form that is known now (`AGENTS.md`). A fault of a part is repaired in the new form, not in the old one before; only false or lost data, a stop or a hole for a stranger is repaired at once. A row goes when its part is in `dev`.
 
-| Part | Holds |
-|---|---|
-| 1 | A session, from its order to its row; the live subscription as one state |
-| 2 | The epoch and what writes beside it: import, prune, the start after a stop |
-| 3 | Reads: one current version, one cursor, one time for a request; the walk of a query |
-| 4 | Statistics: what a step says once; what is counted again, and when |
-| 5 | The census: the one rule of the aliases, one budget of connections, one verdict |
-| 6 | The documents of the API, settings |
-| 7 | Import and export files, doctor, backup and restore |
-| 8 | Pages: words, names, one skeleton, tables |
-| 9 | Pages: charts and home |
-| 10 | Pages: event, author, relay; failed and unknown answers |
+| Part | Issue | Holds |
+|---|---|---|
+| 1 | #2655 | A session, from its order to its row; the live subscription as one state |
+| 2 | #3066 | The epoch and what writes beside it: what an import writes, prune, the start after a stop |
+| 3 | #2947 | Reads: one current version, one cursor, one time for a request; the walk of a query |
+| 4 | #3063 | Statistics: what a step says once; what is counted again, and when |
+| 5 | #3055 | The census: the one rule of the aliases, one budget of connections, one verdict |
+| 6 | #3064 | The documents of the API, settings |
+| 7 | #3067 | The files of export and import, doctor, backup and restore |
+| 8 | #3068 | Pages: words, names, one skeleton, tables |
+| 9 | #3069 | Pages: charts and home |
+| 10 | #3070 | Pages: event, author, relay; failed and unknown answers |
 
 Then fresh readers read everything again, and what they prove is written again.
 
