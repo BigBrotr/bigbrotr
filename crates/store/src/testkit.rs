@@ -29,7 +29,7 @@ use crate::client::{Client, Places};
 use crate::dedupe::fallback::Key;
 use crate::dedupe::known::stored;
 use crate::disk_sync::DiskSync;
-use crate::migrations::{CLICKHOUSE, Mode, POSTGRES, Target, apply, migrate, statements};
+use crate::migrations::{Mode, POSTGRES, Target, Todo, VIEWS, apply, migrate, statements};
 use crate::ops::prune::Poorer;
 use crate::ops::text_index::ON_INSERT;
 use crate::pg::Connection;
@@ -123,7 +123,7 @@ enum Holds {
 impl TempDb {
     /// A pair with every migration of this binary applied.
     pub async fn new() -> TempDb {
-        TempDb::on_the_shared_pair().await.migrate().await
+        TempDb::unmigrated().await.migrate().await
     }
 
     /// A pair with every migration of this binary applied, whose PostgreSQL database is on the server of `pg_url`, an
@@ -224,8 +224,11 @@ impl TempDb {
         let store = Store::unasked(clickhouse_client(&ch), &ch, &pg_db)
             .await
             .expect("connect to the test database");
-        let files: Vec<_> = POSTGRES.iter().map(|m| (Engine::Postgres, m)).collect();
-        if let Err(e) = apply(&store, &files).await {
+        let todo = Todo {
+            files: POSTGRES.iter().map(|m| (Engine::Postgres, m)).collect(),
+            views: None,
+        };
+        if let Err(e) = apply(&store, &todo).await {
             panic!("the PostgreSQL files in {name}: {e}");
         }
         TempDb {
@@ -242,11 +245,12 @@ impl TempDb {
         }
     }
 
-    /// An empty pair, for the tests of `migrate` itself and of a restore, which loads the relay map: `canon_loader` is the
-    /// user that the dictionary logs in as, which an installation has in `deploy/clickhouse/users.d`.
+    /// An empty pair, for the tests of `migrate` itself and of a restore. It has `canon_loader`, the user as which the relay
+    /// map loads, as each installation has it in `deploy/clickhouse/users.d`.
     pub async fn unmigrated() -> TempDb {
         // Boxed: this future is part of the future of each such test.
-        let db = Box::pin(TempDb::on_the_shared_pair()).await;
+        let mut db = Box::pin(TempDb::unmigrated_on(clickhouse_admin(), postgres_url())).await;
+        db.shares = Shares::Both;
         for sql in [
             "CREATE USER IF NOT EXISTS canon_loader IDENTIFIED WITH no_password HOST IP '127.0.0.1', IP '::1'".to_owned(),
             format!("GRANT SELECT ON {}.relay_canon TO canon_loader", db.name),
@@ -254,12 +258,6 @@ impl TempDb {
             let made = db.clickhouse().query_raw(&sql).execute().await;
             made.unwrap_or_else(|e| panic!("{sql}: {e}"));
         }
-        db
-    }
-
-    async fn on_the_shared_pair() -> TempDb {
-        let mut db = TempDb::unmigrated_on(clickhouse_admin(), postgres_url()).await;
-        db.shares = Shares::Both;
         db
     }
 
@@ -588,8 +586,8 @@ impl TempDb {
         );
     }
 
-    /// Makes the user `TempDb::own(name)` by the statements of the ClickHouse migrations that make the user `role`, in
-    /// the order of the files, with its name in the place of `role`, as `migrate` runs them in this database. Grants
+    /// Makes the user `TempDb::own(name)` by the statements of `views.sql` that make the user `role`, in the order of the
+    /// file, with its name in the place of `role`, as `migrate` runs them in this database. Grants
     /// that follow each other go in one statement: the engine runs the access statements of all tests one by one.
     async fn make_user(&self, role: &str, name: &str) -> String {
         let user = self.own(name);
@@ -599,7 +597,7 @@ impl TempDb {
             .expect("the database and the cores of ClickHouse");
         let to = format!(" TO {user}");
         let mut sqls: Vec<String> = Vec::new();
-        for statement in CLICKHOUSE.iter().flat_map(|m| statements(m.parts().0)) {
+        for statement in statements(VIEWS) {
             // The word `reader`, not the profile `bb_reader`; the comment lines before a statement are no code.
             let code: Vec<&str> = statement
                 .lines()
@@ -631,10 +629,7 @@ impl TempDb {
                 _ => sqls.push(sql),
             }
         }
-        assert!(
-            !sqls.is_empty(),
-            "no statement of the migrations makes {role}"
-        );
+        assert!(!sqls.is_empty(), "no statement of views.sql makes {role}");
         for sql in sqls {
             ch.query_raw(&sql)
                 .param("password", self.clickhouse_password())

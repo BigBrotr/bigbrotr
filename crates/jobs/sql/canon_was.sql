@@ -1,5 +1,5 @@
 -- The relay map of an earlier version beside the loaded one (docs/spec/statistics.md#moved), made as `canon` in
--- migrations/clickhouse/0001_record.sql. No parameter reaches the query of a source, so the job writes the version and
+-- migrations/clickhouse/views.sql. No parameter reaches the query of a source, so the job writes the version and
 -- its database here.
 CREATE OR REPLACE DICTIONARY canon_was (relay UInt64, canonical UInt32)
 PRIMARY KEY relay

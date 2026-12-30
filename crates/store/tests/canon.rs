@@ -572,10 +572,16 @@ async fn a_map_that_failed_is_loaded_again() {
     .await;
     run(format!("REVOKE SELECT ON {map} FROM canon_loader")).await;
     let named = async || -> Vec<(String, bool)> {
-        let args = doctor::Args::waiting(Duration::ZERO);
-        let doc = doctor::run_with(store, args).await.unwrap();
-        let of_map = doc.findings.iter().filter(|f| f.key == "relay_map");
-        of_map.map(|f| (f.detail.clone(), doc.ok)).collect()
+        // the owner, and the user of the collect service, where a person runs it
+        let of = async |store: &bigbrotr_store::Store| -> Vec<(String, bool)> {
+            let args = doctor::Args::waiting(Duration::ZERO);
+            let doc = doctor::run_with(store, args).await.unwrap();
+            let of_map = doc.findings.iter().filter(|f| f.key == "relay_map");
+            of_map.map(|f| (f.detail.clone(), doc.ok)).collect()
+        };
+        let owner = of(store).await;
+        assert_eq!(of(&db.store_as("collect").await).await, owner);
+        owner
     };
 
     canon::load_again(store).await.unwrap_err();

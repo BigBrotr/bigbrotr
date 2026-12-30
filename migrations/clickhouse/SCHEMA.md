@@ -73,7 +73,7 @@ SELECT month, key, authors FROM bb.author_cohort WHERE class = 'flow' ORDER BY m
 
 Statistics view.
 
-What the record counts for each key: its notes and replies, the reactions and reports of others, its reports. A kind stored at meta counts only in first_created_at.
+What the record counts for each key: its notes and replies, the reactions and reports of others, its reports. A kind stored at meta counts only in first_created_at. A removed month leaves it at the next rebuild.
 
 Answers: How many notes and replies did a key sign, and how many reactions and reports did it get?
 
@@ -1263,7 +1263,7 @@ SELECT day, events FROM bb.relay_day(relay = 'wss://relay.damus.io') WHERE day >
 
 Statistics view.
 
-How many of the events and authors seen on each canonical relay come from authors who list it in their current kind 10002 (NIP-65).
+How many of the events and authors seen on each canonical relay come from authors who list it in their current kind 10002 (NIP-65). A removed month leaves it at the next rebuild.
 
 Answers: How many of the events on a relay come from authors who list it?
 

@@ -17,7 +17,7 @@ use bigbrotr_store::dedupe::Seen;
 use bigbrotr_store::disk::{DiskFreeMin, apply_engine_setting};
 use bigbrotr_store::lookup::{self, LookupError, Plan as ReadPath};
 use bigbrotr_store::migrations::{
-    self, BackupResult, CLICKHOUSE, Files, Migration, Mode, Options, POSTGRES, migrate,
+    self, BackupResult, CLICKHOUSE, Files, Migration, Mode, Options, migrate,
 };
 use bigbrotr_store::ops::backup::manifest::Manifest;
 use bigbrotr_store::ops::backup::target::Target;
@@ -371,7 +371,9 @@ async fn objects(db: &TempDb) -> (u64, i64, i64) {
 // Property (docs/spec/data.md#earlier-database, "A backup"): `restore` and `backup verify` take a backup only when
 // its schema files are those of this binary. The manifest of a backup holds the fingerprints of both ledgers. A
 // manifest with another fingerprint of the PostgreSQL file, and one with no fingerprint (a build before the key),
-// are refused with exit 2 and a message that names the build of the backup and that no other build can restore it,
+// are refused with exit 2 and a message that names the build of the backup and the command that makes one of this build;
+// that of `restore` also names the way back to that build, for no other one can restore it, and that of `backup verify`
+// does not, for that build refuses the record of this one,
 // before anything is written: the empty pair B has no table in either engine, and the proof on A leaves no scratch
 // schema and no proof row. Hostile: the pieces and the files of the backup are whole, and with its real manifest the
 // same backup restores, so only the fingerprint decides. Source of truth: the ledgers of A, the manifest at the
@@ -417,7 +419,11 @@ async fn backup_of_other_schema_files_is_refused() {
     let says = |reason: &str, fix: &str| {
         reason.contains("other schema files")
             && reason.contains(concat!("bigbrotr ", env!("CARGO_PKG_VERSION")))
-            && fix.contains("no other build can")
+            && fix.contains("bigbrotr backup run")
+    };
+    let of_its_build = |fix: &str| {
+        fix.contains("no other build can")
+            && fix.contains("compose.yaml.<version>, then: bigbrotr config env")
     };
     for case in ["another fingerprint", "no fingerprint"] {
         let mut m = written.clone();
@@ -444,7 +450,7 @@ async fn backup_of_other_schema_files_is_refused() {
         )
         .await
         .unwrap_err();
-        let refused = matches!(&e, Error::RestoreRefused { reason, fix } if says(reason, fix));
+        let refused = matches!(&e, Error::RestoreRefused { reason, fix } if says(reason, fix) && of_its_build(fix));
         assert!(refused && e.exit_code() == 2, "{case}: restore: {e}");
         assert_eq!(objects(&b).await, (0, 0, 0), "{case}: restore wrote");
         assert!(!toml.exists(), "{case}: restore wrote the configuration");
@@ -460,7 +466,7 @@ async fn backup_of_other_schema_files_is_refused() {
             .await
             .map(|_| ())
             .unwrap_err();
-        let refused = matches!(&e, Error::BackupRefused { reason, fix } if says(reason, fix));
+        let refused = matches!(&e, Error::BackupRefused { reason, fix } if says(reason, fix) && !fix.contains("compose.yaml"));
         assert!(refused && e.exit_code() == 2, "{case}: backup verify: {e}");
         assert_eq!(objects(&a).await, a_before, "{case}: backup verify wrote");
         assert_eq!(proofs().await, proofs_before, "{case}");
@@ -620,7 +626,7 @@ async fn backup_verify_restores_counts() {
         &Options {
             files: Files {
                 clickhouse: &clickhouse,
-                postgres: POSTGRES,
+                ..Files::BINARY
             },
             dry_run: true,
             backup: Some(&unread),
@@ -732,7 +738,7 @@ async fn refuses_non_empty() {
         .clickhouse()
         .query(
             "SELECT toUInt64(coalesce(sum(total_rows), 0)) FROM system.tables \
-             WHERE database = currentDatabase() AND name NOT IN ('schema_migrations', 'kinds')",
+             WHERE database = currentDatabase() AND name NOT IN ('schema_migrations', 'schema_views', 'kinds')",
         )
         .fetch_one()
         .await

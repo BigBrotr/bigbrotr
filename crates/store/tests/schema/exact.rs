@@ -528,8 +528,11 @@ fn repeats(root: &Path) -> BTreeMap<(String, &'static str), Vec<usize>> {
             texts.push((path, text));
         }
     }
-    let record = root.join("migrations/clickhouse/0001_record.sql");
-    texts.extend(std::fs::read_to_string(&record).map(|text| (record, text)));
+    for file in ["0001_record.sql", "views.sql"] {
+        let path = root.join("migrations/clickhouse").join(file);
+        let text = std::fs::read_to_string(&path).unwrap();
+        texts.push((path, text));
+    }
     let mut out: BTreeMap<_, Vec<usize>> = BTreeMap::new();
     for (path, text) in texts {
         let sql = path.extension().is_some_and(|x| x == "sql");

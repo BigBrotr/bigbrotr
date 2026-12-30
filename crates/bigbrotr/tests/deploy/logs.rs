@@ -424,7 +424,7 @@ fn release_roles_read_no_system_log() {
     let install = generated();
     let project = Project::new(&format!(
         "{}  postgres: {{ports: !override ['127.0.0.1::5432']}}\n",
-        clickhouse(&install, "", "'127.0.0.1::8123'")
+        released(&install, "'127.0.0.1::8123'")
     ));
     project.up(&["clickhouse", "postgres"]);
     // The secret files of the user step of migrate (docs/spec/deploy.md#secrets): a copy of those of compose.yaml.

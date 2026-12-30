@@ -14,13 +14,12 @@ use bigbrotr_store::Store;
 use bigbrotr_store::census_reads::CensusRelay;
 use bigbrotr_store::chain;
 use bigbrotr_store::writer::{CertRow, CheckKind, CheckRow, DocRow, IpInfoRow};
-use tokio::sync::Semaphore;
 
 use crate::Error;
 use crate::canary::tor::Tor;
 use crate::canary::{self, Canary, Probe};
 pub use crate::checks::Counts;
-use crate::checks::{Checks, GETS, NO_ROW, PARALLEL};
+use crate::checks::{Checks, NO_ROW};
 use crate::monitor;
 
 /// The checks in the order in which they are shown.
@@ -103,9 +102,8 @@ impl<R: Resolve + Sync> Checks<'_, R> {
             recheck_at: None,
             refused_since: None,
         };
-        let places = [PARALLEL, GETS].map(Semaphore::new);
         let started = clock.now_ms();
-        let mut checked = self.every(&relay, clock, &places).await;
+        let mut checked = self.every(&relay, clock).await;
         let asks_others = !canary.is_off();
         let probe = match (is_reached(&checked.rows), asks_others) {
             (true, _) => None,
