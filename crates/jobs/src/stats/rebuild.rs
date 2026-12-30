@@ -327,8 +327,26 @@ fn losing_with(table: Table) -> Result<Vec<&'static str>, Error> {
     Ok(lose)
 }
 
-/// The months of `gone` that rows of `table` count, and how many rows do.
+/// The months of `gone` that `table` counts, and in how many rows. Those that it has not yet, because it waits for its
+/// count, stand in their copies.
 async fn counted(job: Job<'_>, table: Table, gone: &[u32]) -> Result<(Vec<u32>, u64), Error> {
+    let (mut months, mut rows) = in_rows(job, table, gone).await?;
+    let mut copies = statistics::copies(job.store, table.name()).await?;
+    if matches!(table, Table::Day(step) if step.of_samples()) {
+        let copied = copied_samples(job).await?;
+        copies.retain(|copy| copied.contains(&copy.month));
+    } else {
+        copies.retain(|copy| gone.contains(&copy.month));
+    }
+    copies.retain(|copy| !months.contains(&copy.month));
+    months.extend(copies.iter().map(|copy| copy.month));
+    months.sort_unstable();
+    rows += copies.iter().map(|copy| copy.rows).sum::<u64>();
+    Ok((months, rows))
+}
+
+/// The months of `gone` that rows of `table` count, and how many rows do.
+async fn in_rows(job: Job<'_>, table: Table, gone: &[u32]) -> Result<(Vec<u32>, u64), Error> {
     if matches!(table, Table::Day(step) if step.of_samples()) {
         return samples_gone(job).await;
     }

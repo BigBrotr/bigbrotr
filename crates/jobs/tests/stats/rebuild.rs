@@ -2194,7 +2194,8 @@ fn another(tables: &[&str], from: &str, to: &str) -> String {
 // Property: the tables that a newer build made new, and those made from them, have after the next run of maintain the
 // rows that they had, those of a month that `prune --before` removed too; no other table is counted. A build with other
 // columns of a table with such a month is refused, and goes on once `rebuild --drop-removed` gave the month up in this one
-// table. Source of truth: the rows of the jobs before.
+// table; the plan of that command is the same while the table waits for its count. Source of truth: the rows of the jobs
+// and the plans before.
 #[tokio::test]
 async fn a_table_made_new_has_its_numbers_again() {
     let (rig, _) = Box::pin(days_and_months()).await;
@@ -2211,10 +2212,20 @@ async fn a_table_made_new_has_its_numbers_again() {
     let marks: Vec<(String, String)> = marks.await.unwrap();
     let sync = "min_rows_to_fsync_after_merge = 1";
     let file = another(&made, sync, &format!("{sync}, merge_max_block_size = 4096"));
+    let leaving = async || {
+        let mut plans = Vec::new();
+        for table in made {
+            plans.push(rebuild::leaving(rig.job(), table).await.unwrap());
+        }
+        plans
+    };
+    let plans = leaving().await;
+    assert!(plans.iter().all(|plan| plan.rows > 0), "{plans:?}");
     let doc = migrate(&rig, &file).await.unwrap();
     for table in made {
         assert_eq!(rows(&rig, table).await, Vec::<String>::new(), "{table}");
     }
+    assert_eq!(leaving().await, plans);
     let of = |rig: &BTreeMap<String, String>| -> BTreeMap<String, String> {
         let epoch = |at: &String| at.split(' ').next().unwrap().to_owned();
         rig.iter()
