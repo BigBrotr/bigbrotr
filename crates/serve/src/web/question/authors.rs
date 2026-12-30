@@ -179,7 +179,8 @@ impl Asks for Authors {
             question.draw(self.over_time(doc, &points), &counted, next);
         }
         if let Some((month, Ok(total))) = &read.month {
-            let line = Denominator::of(&total.coverage, month);
+            let has_number = total.items.iter().flatten().next().is_some();
+            let line = Denominator::of(&total.coverage, month, has_number);
             question.under.extend(line.map(|line| line.line(context)));
         }
         question.under.extend(one_time(doc));
@@ -207,7 +208,7 @@ impl Authors {
         Periods {
             period: self.period(),
             as_of: &doc.citation.cut.as_of,
-            coverage: &doc.coverage,
+            coverage: Some(&doc.coverage),
             is_after_end: false,
             skipped: &[],
             left_out: &[],

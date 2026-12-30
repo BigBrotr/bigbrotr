@@ -587,8 +587,14 @@ fn answer(item: &IndexItem, now: &Now) -> Html {
         value: number(now.unit, now.value.0),
         label,
         month: fmt::said(&month_said(now.start.get(..7).unwrap_or(&now.start))),
-        is_low: now.low_coverage == Some(true),
+        is_low: is_low(item, now),
     })
+}
+
+/// Whether few of the relays gave the month of the number. A question whose months have a coverage says nothing of one
+/// that history asked no relay for.
+fn is_low(item: &IndexItem, now: &Now) -> bool {
+    now.low_coverage.unwrap_or(item.denominator.is_some())
 }
 
 /// A value of the log in the form of its unit.
@@ -660,7 +666,7 @@ fn page(
     let series: Vec<Series<'_>> = with_line
         .iter()
         .zip(&names)
-        .map(|((_, now, at), name)| {
+        .map(|((item, now, at), name)| {
             let after = months_to(*at);
             let before = n.saturating_sub(now.series.len() + after);
             let own = now.series.iter().enumerate().map(|(k, value)| {
@@ -669,7 +675,7 @@ fn page(
                 let value = value.map(|v| if share { v.0 * 100.0 } else { v.0 });
                 match value {
                     None => Value::None("not shown"),
-                    Some(v) if is_last && now.low_coverage == Some(true) => Value::Low(v),
+                    Some(v) if is_last && is_low(item, now) => Value::Low(v),
                     Some(v) => Value::Whole(v),
                 }
             });

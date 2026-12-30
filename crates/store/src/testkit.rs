@@ -26,6 +26,7 @@ use tokio::task::JoinHandle;
 use crate::chain::queue::{self, Items};
 use crate::chain::{self, Clock, Item, Rows};
 use crate::client::{Client, Places};
+use crate::dedupe::KnownId;
 use crate::dedupe::fallback::Key;
 use crate::dedupe::known::stored;
 use crate::disk_sync::DiskSync;
@@ -1102,6 +1103,14 @@ pub fn chains(writers: Lanes<Writer>) -> Chains {
         acked,
         run: tokio::spawn(chain::run(items, writers, acks, told)),
     }
+}
+
+/// The id `n` of a large set at `created_at`, as a read of the record would give it, with no body behind it.
+pub fn known_id(n: u64, created_at: u64) -> KnownId {
+    let mut id = [0xAB; 32];
+    // The first bytes differ, as those of real ids do.
+    id[..8].copy_from_slice(&n.wrapping_mul(0x9e37_79b9_7f4a_7c15).to_be_bytes());
+    KnownId::of(EventId(id), created_at, Kind(1))
 }
 
 /// What a producer sends to the chains of both lanes, with no chain and no engine, in the order of its sends.

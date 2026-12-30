@@ -1050,6 +1050,7 @@ impl Role {
             hot: wiring.hot,
             cold_quota: share.cold_quota.clone(),
             clock: Arc::clone(wiring.clock.of(lane)),
+            ..store_chain::Inputs::default()
         };
         let mut writers = db.writers_on(&store).await;
         writers.live = writers.live.with_inputs(inputs(Lane::Live));

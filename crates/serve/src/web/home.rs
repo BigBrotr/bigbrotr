@@ -531,14 +531,20 @@ fn start(item: &SummaryItem) -> Option<i64> {
     Date::parse_day(item.start.as_deref()?).map(|day| day.days())
 }
 
+/// Whether few of the relays gave the month of `item`; its coverage is null when none was asked for it.
+fn is_low(item: &SummaryItem) -> bool {
+    item.coverage.is_none_or(|of| of.low_coverage)
+}
+
 /// A value of the log as a chart draws it.
 fn value(item: Option<&&SummaryItem>) -> Value {
     let Some(item) = item else {
         return Value::None(MissingWord::NotRecorded.label());
     };
-    match item.coverage {
-        Some(coverage) if coverage.low_coverage => Value::Low(item.last.value.0),
-        _ => Value::Whole(item.last.value.0),
+    if is_low(item) {
+        Value::Low(item.last.value.0)
+    } else {
+        Value::Whole(item.last.value.0)
     }
 }
 
@@ -574,7 +580,6 @@ fn headline(
         is_narrow: false,
     };
     let chart = chart::small(&frame, &plot, &values.collect::<Vec<_>>());
-    let is_low = |item: &SummaryItem| item.coverage.is_some_and(|of| of.low_coverage);
     let low = if is_low(last) { " (low coverage)" } else { "" };
     let count = fmt::whole(last.last.value.0);
     let change = last.compared.as_ref().map(|before| {

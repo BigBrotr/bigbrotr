@@ -13,8 +13,9 @@
 //! `KnownId` values here, or wait for their body in its open piece (docs/spec/collect.md#nip77, "Bodies"): the stage
 //! gives them to the actor one request at a time, and takes what came of each. It answers the samples of the session
 //! from what it holds, and at the end that its actor reports hands the held ids to the writer as `neg` sightings when
-//! the samples passed, else drops them (docs/spec/collect.md#spot-checks, `spot::Claims`). What a session leaves that a
-//! pause stopped stays in the hub, and the next session of the relay goes on with it (`Parked`).
+//! the samples passed, a part at a time (`Stage::hand`), else drops them (docs/spec/collect.md#spot-checks,
+//! `spot::Claims`). What a session leaves that a pause stopped stays in the hub, and the next session of the relay goes on
+//! with it (`Parked`).
 //!
 //! No report waits for a read of the record: a need list waits for its known read in a line of its own (`NeedList`).
 
@@ -64,6 +65,8 @@ use super::spot::{self, AskedKinds, Claims, Named, Sampled, Stretch, Targets};
 use super::stages::{self, Decided};
 use crate::metrics::{SpotKind, SpotResult};
 
+/// The `neg` sightings that a session gives the writer at once (start value): as many as the queue of a lane holds.
+const PART: usize = 1_000;
 /// How often the stage moves W.
 const WATERMARK_EVERY: Duration = Duration::from_millis(500);
 /// W stays this far behind the time of the mark that came back: an actor stamps a frame, admits it on the verify pool
@@ -268,6 +271,9 @@ struct HubState {
     /// The months of the ids that the relay served to the checks of each session (`Hub::take_holes`).
     holes: HashMap<SessionId, BTreeSet<Partition>>,
     settling: Vec<Settling>,
+    /// The last W before the last `neg` sighting that a session of each relay handed over (`Stage::hand`): an epoch with a
+    /// higher one has it, or came after it.
+    handed: HashMap<RelayId, i64>,
 }
 
 impl HubState {
@@ -585,6 +591,11 @@ impl Hub {
             told,
         });
         wait
+    }
+
+    /// The last `neg` sighting of a session of `relay` went to the chain after the W `w_ms`.
+    fn handed(&self, relay: RelayId, w_ms: i64) {
+        self.state().handed.insert(relay, w_ms);
     }
 
     /// The key of the order of the samples of deletion requests, for the read of what came before this process.
@@ -918,7 +929,7 @@ pub(super) async fn stage(
         if list.is_none() {
             list = s.next_list();
         }
-        if !open && read.is_none() && list.is_none() {
+        if !open && read.is_none() && list.is_none() && s.handing.is_empty() {
             break;
         }
         let done = tokio::select! {
@@ -971,6 +982,8 @@ pub(super) async fn stage(
                     Ok(())
                 }
             },
+            // Before what history reports: it gives memory back.
+            () = rows.room(Lane::Bulk), if !s.handing.is_empty() => s.hand().await,
             report = async { rows.room(Lane::Bulk).await; history.recv().await }, if history_open => match report {
                 Some(r) => s.take(r).await,
                 None => {
@@ -1089,13 +1102,23 @@ struct Open {
     /// its last spot check, at most the pages between two checks (`net::walk::CHECK_EVERY`). `None` for any other
     /// session.
     walked: Option<Vec<(u64, u64)>>,
-    /// What `claims`, `walked` and `samples` take in RAM, but for the part of `walked` that the runner charged at the
-    /// start (`memory::WALK`).
+    /// The `neg` sightings of a session whose samples passed, on their way to the writer: its final row waits for the last
+    /// of them (`Stage::hand`).
+    handing: Option<Handing>,
+    /// What `claims`, `handing`, `walked` and `samples` take in RAM, but for the part of `walked` that the runner charged at
+    /// the start (`memory::WALK`).
     charge: Charge,
     /// The rows of its spot checks, which go out with its final row (docs/spec/data.md#samples).
     samples: Vec<SampleRow>,
     /// What it proves of the ids that its relay gave before, which goes out with its final row too.
     proved: Option<Proved>,
+}
+
+/// The ids whose relay announced them at `recv_ms`, with the access of the session then.
+struct Handing {
+    ids: Vec<KnownId>,
+    access: Access,
+    recv_ms: i64,
 }
 
 impl Open {
@@ -1118,6 +1141,7 @@ impl Open {
             found: 0,
             claims: None,
             walked: None,
+            handing: None,
             charge: Charge::default(),
             samples: Vec::new(),
             proved: None,
@@ -1130,10 +1154,12 @@ impl Open {
         // The runner charged the first ids at the start of the session.
         let claims = self.claims.as_ref().map_or(0, Claims::bytes);
         let bytes = |n: usize, each: u64| u64::try_from(n).unwrap_or(u64::MAX).saturating_mul(each);
+        let handing = self.handing.as_ref().map_or(0, |h| h.ids.len());
         self.charge.set(
             bytes(walked, memory::WALKED)
                 .saturating_sub(memory::WALK)
                 .saturating_add(claims.saturating_sub(memory::FIRST))
+                .saturating_add(bytes(handing, memory::ANNOUNCED))
                 .saturating_add(bytes(self.samples.capacity(), memory::SAMPLE)),
         );
     }
@@ -1160,6 +1186,8 @@ struct Stage {
     /// The room of the `gone` rows that the chain holds, each with the last W before them: an epoch that carries a higher
     /// one has them or came after them.
     written: Vec<(i64, Charge)>,
+    /// The sessions whose `Open::handing` has ids, in the order of their ends.
+    handing: VecDeque<SessionId>,
     last_end_ms: i64,
     map: SharedMap,
     /// The tags of the new ids that no acknowledgement has confirmed yet (`Stage::confirm`), each with the receive
@@ -1213,6 +1241,7 @@ impl Stage {
             w_ms: 0,
             held: Vec::new(),
             written: Vec::new(),
+            handing: VecDeque::new(),
             last_end_ms: 0,
             map: admission.map,
             tags: BTreeMap::new(),
@@ -1506,7 +1535,7 @@ impl Stage {
                 if let Some(from) = e.gap_from_ms {
                     self.board.gap(e.relay, from);
                 }
-                let unserved = e.method == Method::Neg && self.ended(&mut e).await?;
+                let unserved = e.method == Method::Neg && self.ended(&mut e);
                 // A history session of the runner: it writes the final row.
                 let e = match &self.hub {
                     Some(hub) => match hub.ended(e, unserved) {
@@ -1630,6 +1659,7 @@ impl Stage {
             .hub
             .as_ref()
             .map_or(u64::MAX, |h| h.account().of_piece());
+        let hub = self.hub.as_ref();
         let open = self.sessions.get_mut(&session)?;
         let claims = open.claims.as_mut()?;
         let mut ids = std::mem::take(&mut list.ids);
@@ -1658,7 +1688,10 @@ impl Stage {
             }
         }
         let wanted = count(wait.len());
-        let taken = again || wanted <= room.min(most);
+        // A second is not cut for the ids that are here: pages would bring them all again.
+        let fits = window.t_to.saturating_sub(window.t_from) <= 1
+            || hub.is_none_or(|h| h.account().has_room(count(known.len())));
+        let taken = again || (fits && wanted <= room.min(most));
         if again {
             if let Some(piece) = claims.piece.as_mut() {
                 piece.add(wait);
@@ -1685,11 +1718,13 @@ impl Stage {
                 shared.into_iter().for_each(|at| audited.holds(at));
             }
         }
+        let full = hub.is_some_and(|h| h.account().is_full(claims.bytes()));
         open.weigh();
         Some(Took {
             taken,
             wanted,
             room,
+            full,
         })
     }
 
@@ -1972,19 +2007,19 @@ impl Stage {
 
     /// The end of a NIP-77 session as its actor reported it. A session that a pause, credit 0 or a lost connection
     /// stopped leaves what it holds to the next one (`Hub::park`); its row says nothing of the set of the relay, which
-    /// that one tells. Any other gives its `neg` sightings to the writer before its final row, so in the epoch of that
-    /// row or an earlier one, when its samples passed.
+    /// that one tells. Any other hands its `neg` sightings to the writer before its final row, so in the epoch of that
+    /// row or an earlier one, when its samples passed (`hand`).
     ///
     /// An `ok` end is judged by its unserved ids first (docs/spec/collect.md#nip77, "Unserved ids"): too many of them
     /// end it `interrupted` the first time, which this returns, and `violation` the next. Then one that did not reach
     /// the end of its window becomes `no_credit`, with its stretch.
-    async fn ended(&mut self, e: &mut SessionEnd) -> Result<bool, Closed> {
+    fn ended(&mut self, e: &mut SessionEnd) -> bool {
         let Some(open) = self.sessions.get_mut(&e.session) else {
-            return Ok(false);
+            return false;
         };
         // Its second end, from the runner, finds none.
         let Some(mut claims) = open.claims.take() else {
-            return Ok(false);
+            return false;
         };
         if let Some(piece) = &claims.piece {
             landed(&mut self.flies, piece.given());
@@ -2002,7 +2037,7 @@ impl Stage {
             let of = (e.session, open.started_ms);
             hub.park((e.relay, open.asked.note.is_some()), of, (claims, charge));
             e.remote_ids = 0;
-            return Ok(false);
+            return false;
         }
         // The ids of a check still held here: the actor got them, and no request of it went out.
         if self
@@ -2061,21 +2096,56 @@ impl Stage {
             false => Status::Ok,
             true => e.status,
         };
-        let (sightings, audited) = claims.ends(proved);
+        let (ids, audited) = claims.ends(proved);
+        if !ids.is_empty() {
+            open.handing = Some(Handing {
+                ids,
+                access: e.access,
+                recv_ms: e.ended_ms,
+            });
+            self.handing.push_back(e.session);
+        }
         open.weigh();
         if let (Some(hub), Some(audited)) = (&self.hub, audited) {
             hub.audited(e.session, audited);
         }
-        for id in sightings {
+        first
+    }
+
+    /// Gives the writer the next `PART` `neg` sightings of the first session that has some, and after its last one the
+    /// final rows that waited for them. The loop calls it only when the queue of history has room, and the chain takes from
+    /// that queue only what its open epoch has room for, while one epoch is in flight. So whatever number of ids the
+    /// relay listed, no more of them are rows at a time than two epochs hold (docs/spec/flow.md#hand).
+    async fn hand(&mut self) -> Result<(), Closed> {
+        let open = self.handing.front().and_then(|s| self.sessions.get_mut(s));
+        let Some((open, mut left)) = open.and_then(|o| o.handing.take().map(|left| (o, left)))
+        else {
+            self.handing.pop_front();
+            return Ok(());
+        };
+        let (relay, access, recv_ms) = (open.relay, left.access, left.recv_ms);
+        let part = left.ids.split_off(left.ids.len().saturating_sub(PART));
+        left.ids.shrink_to_fit();
+        let is_last = left.ids.is_empty();
+        open.handing = (!is_last).then_some(left);
+        open.weigh();
+        for id in part {
             let item = Item::Announced {
                 id,
-                relay: e.relay,
-                access: e.access,
-                recv_ms: e.ended_ms,
+                relay,
+                access,
+                recv_ms,
             };
             self.send(item).await?;
         }
-        Ok(first)
+        if is_last {
+            self.handing.pop_front();
+            if let Some(hub) = &self.hub {
+                hub.handed(relay, self.w_ms);
+            }
+            self.release().await?;
+        }
+        Ok(())
     }
 
     /// The claims of the NIP-77 session `session`.
@@ -2352,10 +2422,19 @@ impl Stage {
         let gone = write_map(&self.map).turn(open);
         drop(gone);
         if let Some(hub) = &self.hub {
+            // What a session still hands over is in no epoch.
+            let of = |session| Some(self.sessions.get(session)?.relay);
+            let hands: HashSet<RelayId> = self.handing.iter().filter_map(of).collect();
             let mut s = hub.state();
-            let over =
-                |w: &mut Settling| w.lane == lane && w.at_ms < w_ms && out(&w.relay, w.at_ms);
-            let settled: Vec<Settling> = s.settling.extract_if(.., over).collect();
+            let HubState {
+                settling, handed, ..
+            } = &mut *s;
+            let over = |w: &mut Settling| {
+                let at_ms = handed.get(&w.relay).map_or(w.at_ms, |at| w.at_ms.max(*at));
+                let is_out = !hands.contains(&w.relay) && out(&w.relay, at_ms);
+                w.lane == lane && at_ms < w_ms && is_out
+            };
+            let settled: Vec<Settling> = settling.extract_if(.., over).collect();
             for mut wait in settled {
                 match lane {
                     Lane::Live => {
@@ -2423,11 +2502,11 @@ impl Stage {
         self.release().await
     }
 
-    /// Sends each held final row that W covers and whose session has no copy waiting; one that changes the live `pos` of
-    /// its relay waits behind an earlier held one that does. That wait keeps the report order of the changes: the
-    /// pause limit ends a live session in the past, so a later row can have the earlier `ended`
-    /// (docs/spec/flow.md#move-order). A row of history waits for the copies of the sessions of its relay before it too:
-    /// it covers the pieces of those that it goes on for (`Parked`).
+    /// Sends each held final row that W covers and whose session has no copy waiting and no `neg` sighting left to hand
+    /// (`hand`); one that changes the live `pos` of its relay waits behind an earlier held one that does. That wait keeps
+    /// the report order of the changes: the pause limit ends a live session in the past, so a later row can have the earlier
+    /// `ended` (docs/spec/flow.md#move-order). A row of history waits for the copies of the sessions of its relay before it
+    /// too: it covers the pieces of those that it goes on for (`Parked`).
     async fn release(&mut self) -> Result<(), Closed> {
         // The first session of history of each relay with a copy that waits.
         let mut reading: HashMap<RelayId, SessionId> = HashMap::new();
@@ -2447,7 +2526,8 @@ impl Stage {
             let moves = pos != Change::Keep;
             if !(moves && waiting.contains(&row.relay))
                 && row.ended_ms <= self.w_ms
-                && (self.sessions.get(&row.id)).is_none_or(|o| !reads(row.id, o))
+                && (self.sessions.get(&row.id))
+                    .is_none_or(|o| o.handing.is_none() && !reads(row.id, o))
             {
                 ready.push((row, pos));
             } else {

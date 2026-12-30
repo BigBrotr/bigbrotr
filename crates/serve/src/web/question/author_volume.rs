@@ -226,7 +226,10 @@ impl Asks for Volume {
         }
         if let Some(of) = &read.month {
             let line = of.total.as_ref().ok();
-            let line = line.and_then(|total| Denominator::of(&total.coverage, &of.month));
+            let line = line.and_then(|total| {
+                let has_number = total.items.iter().flatten().next().is_some();
+                Denominator::of(&total.coverage, &of.month, has_number)
+            });
             question.under.extend(line.map(|line| line.line(context)));
             question.parts.extend(self.parts(context, of));
         }
@@ -239,7 +242,7 @@ impl Volume {
         Periods {
             period: Period::Month,
             as_of: &doc.complete.complete_to,
-            coverage: &doc.coverage,
+            coverage: Some(&doc.coverage),
             is_after_end: true,
             skipped: &doc.skipped_kinds,
             left_out: &doc.left_out_kinds,

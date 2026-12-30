@@ -192,6 +192,8 @@ mod sync {
         again: Vec<BTreeSet<EventId>>,
         /// The credit goes to 0 with the first body that comes.
         dry: bool,
+        /// It holds as many ids as one session may, with each piece.
+        full: bool,
     }
 
     impl Stage {
@@ -209,6 +211,7 @@ mod sync {
                 compares: false,
                 again: Vec::new(),
                 dry: false,
+                full: false,
             }
         }
 
@@ -281,6 +284,7 @@ mod sync {
                     taken: true,
                     wanted: 0,
                     room: self.room,
+                    full: self.full,
                 };
             }
             self.named += ids.len();
@@ -297,6 +301,7 @@ mod sync {
                 taken,
                 wanted,
                 room: self.room,
+                full: self.full,
             }
         }
 
@@ -669,31 +674,39 @@ mod sync {
         assert!((1..=30).contains(&quiet), "{:?}", stage.took);
     }
 
-    /// Property: a session that had its relay for `Limits::visit` ends `ok` after the piece that it is in, with the stretch
-    /// of the pieces that it finished, and the next one goes on right below. Source of truth: a limit of 0, with which
-    /// every session has one piece; the events that the relay holds.
+    /// Property: a session that had its relay for `Limits::visit`, or of which collect holds as many ids as it may, ends `ok`
+    /// after the piece that it is in, with the stretch of the pieces that it finished, and the next one goes on right below.
+    /// Source of truth: a limit of 0, and a collect that says so with each piece, with which every session has one; the
+    /// events that the relay holds.
     #[tokio::test(start_paused = true)]
     async fn a_visit_ends_after_its_piece() {
-        let (events, mut left) = signed(1_500);
-        let all = ids_of(&events);
-        let limits = Limits {
-            piece_first: 500,
-            visit: Duration::ZERO,
-            ..limits()
-        };
-        let (_net, _tap, mut run) = tapped_with(events, 1_000_000, Play::pass(), limits).await;
-        let mut stage = Stage::new(u64::MAX);
-        let mut n = 0;
-        while !left.is_empty() {
-            let (end, resumes) = stage.session(&mut run, 101 + n, left).await;
-            assert_eq!((end.status, end.window.t_to), (Status::Ok, left.t_to));
-            assert_eq!((end.parked, resumes), (false, false));
-            left.t_to = end.window.t_from;
-            n += 1;
-            assert_eq!(u64::try_from(stage.took.len()).unwrap(), n);
+        for full in [false, true] {
+            let (events, mut left) = signed(1_500);
+            let all = ids_of(&events);
+            let visit = match full {
+                true => limits().visit,
+                false => Duration::ZERO,
+            };
+            let limits = Limits {
+                piece_first: 500,
+                visit,
+                ..limits()
+            };
+            let (_net, _tap, mut run) = tapped_with(events, 1_000_000, Play::pass(), limits).await;
+            let mut stage = Stage::new(u64::MAX);
+            stage.full = full;
+            let mut n = 0;
+            while !left.is_empty() {
+                let (end, resumes) = stage.session(&mut run, 101 + n, left).await;
+                assert_eq!((end.status, end.window.t_to), (Status::Ok, left.t_to));
+                assert_eq!((end.parked, resumes), (false, false));
+                left.t_to = end.window.t_from;
+                n += 1;
+                assert_eq!(u64::try_from(stage.took.len()).unwrap(), n, "{full}");
+            }
+            assert!(n > 2, "{full}: {n} sessions");
+            assert_eq!(stage.bodies, all);
         }
-        assert!(n > 2, "{n} sessions");
-        assert_eq!(stage.bodies, all);
     }
 
     /// Property: an audit that its visit ends is whole: its final row asked the stretch that it finished and nothing below,

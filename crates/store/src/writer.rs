@@ -46,7 +46,7 @@ pub(crate) use chain_id::{ChainIds, Form, ImportIds};
 pub use cold::{Cold, ColdBytes, Hot};
 pub use import::{Block, BlockAck, Checkpoint, ImportSighting, ImportWriter, Turn};
 pub(crate) use lane::Bodies;
-pub use lane::{Lane, Lanes};
+pub use lane::{Lane, Lanes, Most};
 pub(crate) use level::{Lowering, REQUESTS, Rewrite};
 #[cfg(feature = "testkit")]
 pub(crate) use level::{lower, lower_to};
@@ -75,10 +75,6 @@ use crate::pg::rows::open_epoch::{self, BodyWriter};
 use crate::pg::rows::{live_journal, repeats, seen};
 use crate::{Error, ch_error, count, pg, pg_error};
 
-/// The bytes of `events` rows and the rows of one buffer at which the epochs of the two lanes are full together
-/// (docs/spec/flow.md#epoch): `Lane::full_at` gives each its part.
-const EPOCH_BYTES: u64 = 128_000_000;
-const EPOCH_ROWS: u64 = 1_000_000;
 /// The time limit of the PostgreSQL transaction of an epoch follows its measured time (docs/spec/flow.md#commit-limit):
 /// `COMMIT_FACTOR` × the p99 of the last `COMMIT_WINDOW` attempts, between `COMMIT_FLOOR` and `COMMIT_CEILING`. A
 /// transaction that does not answer in it does not confirm its epoch, and the epoch is sent again (at least once).
@@ -498,9 +494,8 @@ impl Epoch {
         }
     }
 
-    /// The open epoch of `lane` takes no more rows and must be sealed (`Lane::full_at`).
-    pub(crate) fn full(&self, lane: Lane) -> bool {
-        let (bytes, rows) = lane.full_at();
+    /// It has `bytes` of `events` rows, or `rows` of one table (`Cold::is_full`).
+    fn is_over(&self, bytes: u64, rows: usize) -> bool {
         count(self.body_bytes) >= bytes
             || self.bodies.len() >= rows
             || self.sightings.len() >= rows

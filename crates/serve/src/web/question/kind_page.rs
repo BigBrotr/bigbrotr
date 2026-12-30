@@ -270,7 +270,7 @@ fn events_by_month(doc: &StatsEventsDoc) -> Periods<'_> {
     Periods {
         period: Period::Month,
         as_of: &doc.citation.cut.as_of,
-        coverage: &doc.coverage,
+        coverage: Some(&doc.coverage),
         is_after_end: false,
         skipped: &doc.skipped_kinds,
         left_out: &[],
@@ -371,7 +371,10 @@ fn shown(
         }
         .into(),
     );
-    page.denominator = Denominator::of(&doc.coverage, &month.month).map(|of| of.line(context));
+    let mut items = doc.items.iter().flatten();
+    let has_number = items.any(|item| item.start.starts_with(&month.month));
+    let line = Denominator::of(&doc.coverage, &month.month, has_number);
+    page.denominator = line.map(|line| line.line(context));
     let mut draw = |id, head, chart: Chart| {
         page.page.numbers.push(chart.numbers);
         page.charts.push(Block {
@@ -474,7 +477,7 @@ fn tiles(context: &Context, kind: u16, read: &Read, of: &OfMonth) -> Vec<Tile> {
     };
     let change = |now: u64, then: Option<Then>, state: State| {
         // a month that runs has fewer days than the one before
-        let then = then.filter(|_| state != State::Running)?;
+        let then = then.filter(|_| !state.is_running())?;
         Some(fmt::against(now, then.value, &then.month, then.reading))
     };
 
@@ -560,7 +563,7 @@ fn tiles(context: &Context, kind: u16, read: &Read, of: &OfMonth) -> Vec<Tile> {
                 // its coverage is that of the kind
                 let of = doc.coverage.iter().find(|of| of.month == month);
                 let state = events_by_month(&read.events)
-                    .state(&start, of.is_some_and(|of| of.low_coverage));
+                    .state(&start, of.is_none_or(|of| of.low_coverage));
                 Tile {
                     lines: vec![line],
                     ..tile(words, state, fmt::number(n.relays_p50), "replication")

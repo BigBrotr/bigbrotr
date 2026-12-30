@@ -21,7 +21,7 @@
 <section class="block" id="alone" aria-labelledby="h-alone">
   <div class="head"><h2 id="h-alone">On no other relay, <span class="d">{{ o.month }}</span></h2></div>
   <p class="ans"><b class="ans-n">{{ o.share }}</b> <span class="ans-w">of its events of the month, {{ o.events }}, were seen on no other relay here</span></p>
-  <p class="say">{% if let Some(among) = o.among %}Among {{ fmt::number(among) }} {% if *among == 1 %}relay{% else %}relays{% endif %} that covered <span class="d">{{ o.month }}</span>{% if o.is_low %}: low coverage, so the share is too high{% endif %}. {% endif %}The author declares this relay as a write relay for {{ o.declared[0] }}, does not for {{ o.declared[1] }}; for {{ o.declared[2] }} no stored relay list tells. An event on a relay that is not collected counts here.{% if o.is_old %} Other relays may have held these events before their retention.{% endif %}</p>
+  <p class="say">{% if let Some(among) = o.among %}Among {{ fmt::number(among) }} {% if *among == 1 %}relay{% else %}relays{% endif %} that covered <span class="d">{{ o.month }}</span>{% if o.is_low %}: low coverage, so the share is too high{% endif %}. {% else %}No relay was asked for the history of <span class="d">{{ o.month }}</span>: low coverage, so the share is too high. {% endif %}The author declares this relay as a write relay for {{ o.declared[0] }}, does not for {{ o.declared[1] }}; for {{ o.declared[2] }} no stored relay list tells. An event on a relay that is not collected counts here.{% if o.is_old %} Other relays may have held these events before their retention.{% endif %}</p>
 </section>
 {%- endif %}
 <section class="block" id="operator" aria-labelledby="h-operator">

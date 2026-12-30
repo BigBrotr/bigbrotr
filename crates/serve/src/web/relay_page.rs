@@ -532,7 +532,7 @@ impl NoOther {
             share: fmt::share(o.share),
             events: fmt::number(o.events),
             among: o.relays_covered,
-            is_low: o.low_coverage == Some(true),
+            is_low: o.low_coverage != Some(false),
             declared: [d.yes, d.no, d.unknown].map(fmt::number),
             is_old: end.is_some_and(|end| now_ms / fmt::DAY_MS - end > 30),
         }

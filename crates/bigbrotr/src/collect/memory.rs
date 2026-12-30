@@ -149,11 +149,30 @@ impl Account {
         usize::try_from(most / LOCAL_ID).unwrap_or(usize::MAX)
     }
 
+    /// A NIP-77 session that holds `bytes` ends with the piece that it has, and the next one asks the rest of its window: a
+    /// quarter of the part, as a local set (start value). The relay decides how many ids it lists, so a session that held those
+    /// of its whole window would hold any number. With all of them above their part each ends so, once it has what `FIRST`
+    /// takes.
+    pub(super) fn is_full(&self, bytes: u64) -> bool {
+        let part = self.part(Lists::Neg);
+        let most = match self.lists(Lists::Neg) > part {
+            true => FIRST,
+            false => (part / 4).max(FIRST),
+        };
+        bytes >= most
+    }
+
     /// The most ids of the next piece of a NIP-77 session (docs/spec/collect.md#nip77, "Pieces"): a fifth of what the
     /// sessions leave of the part, so a relay that gives no body leaves room to each one after it, and `FIRST` in any
     /// case.
     pub(super) fn of_piece(&self) -> u64 {
         (self.free() / 5).max(FIRST) / WAITING
+    }
+
+    /// `ids` more held `neg` sightings of a session have room: in what the sessions leave of the part, or in what `FIRST`
+    /// takes.
+    pub(super) fn has_room(&self, ids: u64) -> bool {
+        ids.saturating_mul(ANNOUNCED) <= self.free().max(FIRST)
     }
 
     fn free(&self) -> u64 {
