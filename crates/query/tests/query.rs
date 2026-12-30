@@ -789,9 +789,8 @@ async fn read_over_a_limit_of_its_user() {
     }
 
     limit("max_memory_usage = 0, max_result_bytes = 10").await;
-    let f = filter(r#"{"kinds": [1]}"#);
-    let events = q.events(&f, Newest::OfAnyDate, None, ANSWER).await;
-    let e = events.unwrap_err();
+    let relay = q.relay(&url("wss://k.example.com"), ANSWER).await;
+    let e = relay.unwrap_err();
     too_broad(&e);
     let why = format!("{memory}; the budget is 200,000,000 rows or 3600 s");
     assert_eq!((e.to_string(), e.exit_code()), (why, 2));

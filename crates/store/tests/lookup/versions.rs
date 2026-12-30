@@ -314,8 +314,9 @@ async fn versions_of_many() {
     let store = db.store_as(&db.reader().await).await;
     let asked = [
         (30_023, "b", 1, None),
-        (0, "", 3, Some(1)),
-        (30_023, "a", 2, Some(10)),
+        // of two at one instant the id of the second is the lower one: 3c… and 9e…
+        (0, "", 3, Some(2)),
+        (30_023, "a", 2, Some(5)),
         (30_023, &whole, 1, Some(8)),
         (3, "", 1, Some(4)),
         (30_023, "none", 0, None),
