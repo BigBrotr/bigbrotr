@@ -2635,7 +2635,7 @@ Release: v0.1; one file of tables per engine and `views.sql` v0.2
 
 | At this place | Take | Token |
 |---|---|---|
-| a blank, a tab or a line end | that byte | none |
+| a blank, a tab, a form feed or a line end | that byte | none |
 | `--` | the bytes up to the end of the line | none |
 | `/*` | the bytes up to the next `*/`, with it | none |
 | `COMMENT` in capitals, then white space, then a text in `'` | the word, the white space and the text | none |

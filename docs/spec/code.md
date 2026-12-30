@@ -911,7 +911,7 @@ Release: v0.1; `core::rank` v0.10.
 
 Every parser of outside bytes has a fuzz target. The targets run every Sunday in hosted CI, 25 minutes each, and by hand on a branch. A crash opens an issue with the minimized input, which becomes a unit test. The cargo-fuzz projects are outside the workspace (`crates/<crate>/fuzz`) and build with the nightly toolchain only in that job.
 
-The `fuzz` job of `ci.yml` is one job per target found under `crates/*/fuzz/fuzz_targets/`, each with its own timeout, so one slow target never stops the others; with no target it runs nothing. Each job keeps its corpus directory (`crates/<crate>/fuzz/corpus/<target>`) between runs: it restores the newest cache of its target and saves its own, also after a crash (`actions/cache`, key per target and run, restore by prefix). An issue that adds a fuzz target adds only the target and the check of rule 3 "fuzzed" ([Dependency rules](#dependency-rules)); it never edits `ci.yml`, so it needs no owner merge.
+The `fuzz` job of `ci.yml` is one job per target found under `crates/*/fuzz/fuzz_targets/`, each with its own timeout, so one slow target never stops the others; with no target it runs nothing. Each job keeps its corpus directory (`crates/<crate>/fuzz/corpus/<target>`) between runs: it reads the newest artifact of its target that a run on `dev` left and leaves its own for 30 days, also after a crash. (A cache would be gone: GitHub removes one that nothing read for 7 days.) An issue that adds a fuzz target adds only the target and the check of rule 3 "fuzzed" ([Dependency rules](#dependency-rules)); it never edits `ci.yml`, so it needs no owner merge.
 
 | Target | Crate | Property | Release |
 |---|---|---|---|
