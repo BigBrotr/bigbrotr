@@ -175,7 +175,7 @@ pub(super) fn part(of: &Of<'_>, doc: &RelayDoc, read: &Read, list: &List) -> Par
         Read::Checks(checks) => of_checks(of, doc, checks, list),
         Read::Collection(stats, coverage, answered) => {
             let answered = answered.blocks(of.visit.context(), of.url);
-            of_collection(of, doc, (stats, coverage), answered)
+            of_collection(of, doc, stats, coverage, answered)
         }
         Read::Sessions(week, sessions) => of_sessions(of, doc, week, sessions, list),
         Read::Docs(versions, newest) => of_documents(of, doc, versions, newest),
@@ -601,10 +601,8 @@ fn delays(buckets: &[ArrivalDelay]) -> Vec<Delay> {
 fn of_collection(
     of: &Of<'_>,
     doc: &RelayDoc,
-    (stats, coverage): (
-        &Result<Option<Box<StatsRelayDoc>>, Unread>,
-        &Result<CoverageDoc, Unread>,
-    ),
+    stats: &Result<Option<Box<StatsRelayDoc>>, Unread>,
+    coverage: &Result<CoverageDoc, Unread>,
     mut answered: [Answered; 3],
 ) -> Part {
     let more = answered.each_mut().map(|block| block.source.take());
