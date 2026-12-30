@@ -1221,10 +1221,8 @@ async fn lookup_views_same_on_both() {
     for (call, columns, cells, want) in calls {
         let got = read(&rig, &format!("SELECT {columns} FROM bb.{call}")).await;
         assert_eq!(got, want, "{call}");
-        if in_duckdb {
-            let got = duck(&folder, "UTC", &macro_of(&call), cells);
-            assert_eq!(got, want, "{call} in DuckDB");
-        }
+        let got = duck(&folder, "UTC", &macro_of(&call), cells);
+        assert_eq!(got, want, "{call} in DuckDB");
     }
 }
 

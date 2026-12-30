@@ -3619,10 +3619,8 @@ async fn requests_of_its_marks() {
     let both = "SELECT concat(id, ' ', deletion_requested, ' ', vanish_requested) FROM bb.event";
     let mut expected: Vec<String> = events.map(marks).to_vec();
     expected.push(marks(&late));
-    if read {
-        let found = over(&dir.join("delta"), &["../base", "."], both);
-        assert_eq!(sorted(found), sorted(expected));
-    }
+    let found = over(&dir.join("delta"), &["../base", "."], both);
+    assert_eq!(sorted(found), sorted(expected));
 }
 
 // Property: the manifest, the plan and `README.md` say what the installation removed on purpose from the rows of the
