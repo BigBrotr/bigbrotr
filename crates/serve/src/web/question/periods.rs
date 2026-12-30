@@ -183,6 +183,16 @@ impl Periods<'_> {
     }
 }
 
+/// The months of `list` that begin on the days `from` to `to`, as a chart draws a month that is not recorded.
+pub(super) fn not_recorded(
+    list: &[String],
+    (from, to): (i64, i64),
+) -> impl Iterator<Item = (i64, Value)> {
+    let days = list.iter().filter_map(|month| fmt::first_of(month));
+    let days = days.filter(move |day| (from..=to).contains(day));
+    days.map(|day| (day, Value::None(MissingWord::NotRecorded.label())))
+}
+
 /// How the month of `start` was read; `None`: not known.
 pub(super) fn coverage_of<'a>(
     coverage: &'a [MonthCoverage],

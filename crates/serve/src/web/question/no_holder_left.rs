@@ -1,9 +1,7 @@
 //! `/stats/no-holder-left`: the events of each month that no audited holder still has (`bigbrotr.stats.no_holder_left/1`). It
 //! says nothing of the relays that this installation does not read.
 
-use bigbrotr_core::doc::{
-    CollectionScope, MissingWord, NoHolderLeft, NoHolderLeftDoc, NoHolderLeftItem, Period,
-};
+use bigbrotr_core::doc::{CollectionScope, MissingWord, NoHolderLeft, NoHolderLeftDoc, Period};
 use bigbrotr_core::time::Date;
 use bigbrotr_query::ReadError;
 use bigbrotr_query::stats::{self, NoHolderLeftAsk, insert_day};
@@ -14,7 +12,7 @@ use super::kinds::Kinds;
 use super::one_month::{ByMonth, if_counted, of_list};
 use super::over_time::{Line, MOST_DAYS, OverTime};
 use super::own::Own;
-use super::periods::{Periods, State};
+use super::periods::{Periods, State, not_recorded};
 use super::table::{Cell, Head, Table};
 use super::{Asks, Block, Body, Counted, Question};
 use crate::http::api::stats::range;
@@ -154,8 +152,7 @@ impl Asks for NoneLeft {
             ..self.question()
         };
         if question.silent.is_none() {
-            let starts = doc.items.iter().flat_map(|items| items.iter());
-            let (last, next) = self.own.cut(doc.page.next.as_deref(), starts.map(month_of));
+            let (last, next) = self.own.cut(doc.page.next.as_deref(), doc.months());
             question.draw(self.over_time(doc, last), &counted, next);
             question.under.extend(of_list(&read.scope));
             let line = "Relays outside this installation may still hold these events";
@@ -169,18 +166,7 @@ impl Asks for NoneLeft {
 }
 
 fn counted(doc: &NoHolderLeftDoc) -> impl Iterator<Item = &NoHolderLeft> {
-    let items = doc.items.iter().flat_map(|items| items.iter());
-    items.filter_map(|item| match item {
-        NoHolderLeftItem::Counted(item) => Some(item),
-        NoHolderLeftItem::NotRecorded(_) => None,
-    })
-}
-
-fn month_of(item: &NoHolderLeftItem) -> &str {
-    match item {
-        NoHolderLeftItem::Counted(item) => &item.month,
-        NoHolderLeftItem::NotRecorded(item) => &item.month,
-    }
+    doc.items.iter().flatten()
 }
 
 /// Every holder of one of the events was audited: with none such, no number says whether they are gone.
@@ -212,6 +198,8 @@ impl NoneLeft {
     /// `last`: a month that the next page has whole.
     fn over_time<'a>(&self, doc: &'a NoHolderLeftDoc, last: Option<&str>) -> OverTime<'a> {
         let is_shown = |month: &str| Some(month) != last;
+        let span = self.own.span(&doc.range, Period::Month);
+        let to = last.and_then(first_day).map_or(span.1, |day| day - 1);
         let line = |kind: u16| {
             let own = || {
                 let of_kind = counted(doc).filter(move |item| item.kind == kind);
@@ -234,14 +222,7 @@ impl NoneLeft {
                 };
                 Some((first_day(&item.month)?, vec![events, caused, unknown]))
             };
-            let items = doc.items.iter().flat_map(|items| items.iter());
-            let off = items.filter_map(|item| match item {
-                NoHolderLeftItem::NotRecorded(item) if is_shown(&item.month) => {
-                    let word = MissingWord::NotRecorded.label();
-                    Some((first_day(&item.month)?, Value::None(word)))
-                }
-                _ => None,
-            });
+            let off = not_recorded(&doc.not_recorded, (span.0, to));
             let mut values: Vec<(i64, Value)> = own().filter_map(value).chain(off).collect();
             values.sort_by_key(|(day, _)| *day);
             Line {
@@ -255,7 +236,7 @@ impl NoneLeft {
             periods: periods(doc),
             what: "Events that no audited holder still has",
             unit: "events with no holder left",
-            span: self.own.span(&doc.range, Period::Month),
+            span,
             most_days: MOST_DAYS,
             lines: self.kinds.shown().into_iter().map(line).collect(),
             is_one_whole: false,

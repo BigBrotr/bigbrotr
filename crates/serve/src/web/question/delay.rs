@@ -10,6 +10,7 @@ use bigbrotr_query::stats::{self, DelayAsk, insert_day};
 use super::author_volume::rest;
 use super::count::kind_said;
 use super::kinds::Kinds;
+use super::one_month::with_not_recorded;
 use super::over_time::csv_of;
 use super::own::Own;
 use super::periods::Periods;
@@ -386,7 +387,7 @@ impl Delays {
                 Some(href),
             )
         };
-        let mut rows: Vec<(&str, u16, Vec<Cell>)> = doc
+        let rows: Vec<(String, Vec<Cell>)> = doc
             .items
             .iter()
             .flatten()
@@ -399,23 +400,15 @@ impl Delays {
                 ];
                 let cells = [to(&item.month)].into_iter().chain(kind(item.kind));
                 let cells = cells.chain(numbers.map(Cell::from));
-                (&*item.month, item.kind, cells.collect())
+                (item.month.clone(), cells.collect())
             })
             .collect();
-        rows.extend(doc.not_recorded.iter().map(|month| {
-            let words = state::unknown("not recorded").into();
-            let mut cells = vec![Cell::name(month, None), words];
-            cells.resize_with(heads.len(), || Cell::from(Html::default()));
-            (&**month, 0, cells)
-        }));
+        let goes_on = doc.page.next.is_some();
+        let rows = with_not_recorded(rows, &doc.not_recorded, goes_on, heads.len());
         if rows.is_empty() {
             return None;
         }
-        rows.sort_by_key(|(month, kind, _)| (*month, *kind));
-        let rows = rows
-            .into_iter()
-            .map(|(month, _, cells)| (month.to_owned(), cells));
-        let table = by_month("The delay of each month", &heads, rows.collect(), csv);
+        let table = by_month("The delay of each month", &heads, rows, csv);
         Some(Block {
             id: "months",
             head: "Month by month".to_owned(),

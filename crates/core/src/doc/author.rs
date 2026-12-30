@@ -2,9 +2,7 @@
 //! check, the relays where its events are found, its rank and the measured counts beside it. The rank, the counts and
 //! the follows gained and lost have their source from v0.10 and are `null` before it.
 
-use std::fmt;
 use std::num::NonZeroU64;
-use std::ops::Deref;
 
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -392,7 +390,7 @@ pub enum OutboxReason {
 /// One relay of the current relay list of the author. A null count, a count of 0 and a null share each come with their
 /// reason.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
-pub struct DeclaredRelayFields {
+pub struct DeclaredRelay {
     pub relay: String,
     pub marker: Marker,
     /// The events of `expected` with a sighting on the relay, at the time of the request.
@@ -408,110 +406,3 @@ pub struct DeclaredRelayFields {
     /// (`write_relay_span`); null for a relay of the `read` marker, which that table does not hold.
     pub declared_since: Option<u64>,
 }
-
-// docs/spec/api.md#res-author.
-/// One relay of the current relay list of the author. A null count, a count of 0 and a null share each come with their
-/// reason.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
-#[serde(try_from = "DeclaredRelayFields", into = "DeclaredRelayFields")]
-pub struct DeclaredRelay(DeclaredRelayFields);
-
-impl DeclaredRelay {
-    /// The URL is in no rule of the counts, so it can change alone.
-    pub(super) fn relay_mut(&mut self) -> &mut String {
-        &mut self.0.relay
-    }
-}
-
-impl Deref for DeclaredRelay {
-    type Target = DeclaredRelayFields;
-
-    fn deref(&self) -> &DeclaredRelayFields {
-        &self.0
-    }
-}
-
-impl From<DeclaredRelay> for DeclaredRelayFields {
-    fn from(d: DeclaredRelay) -> DeclaredRelayFields {
-        d.0
-    }
-}
-
-impl TryFrom<DeclaredRelayFields> for DeclaredRelay {
-    type Error = OutboxError;
-
-    fn try_from(f: DeclaredRelayFields) -> Result<DeclaredRelay, OutboxError> {
-        let bad = |why: &'static str| {
-            Err(OutboxError {
-                relay: f.relay.clone(),
-                reason: f.reason,
-                why,
-            })
-        };
-        // Order 1: a `read` relay is never counted, and only a `read` relay has this reason.
-        if (f.marker == Marker::Read) != (f.reason == Some(OutboxReason::NotDeclaredForWrites)) {
-            return bad(
-                "the reason not_declared_for_writes goes with the marker read, and only with it",
-            );
-        }
-        match f.reason {
-            Some(
-                OutboxReason::NotDeclaredForWrites
-                | OutboxReason::NotCollected
-                | OutboxReason::NotYet
-                | OutboxReason::OverBudget,
-            ) => {
-                if f.seen.is_some() || f.expected.is_some() || f.share.is_some() {
-                    return bad("the counts and the share are null");
-                }
-            }
-            Some(
-                OutboxReason::NoEvents
-                | OutboxReason::NotRecorded
-                | OutboxReason::Removed
-                | OutboxReason::NotCovered
-                | OutboxReason::BelowRetention,
-            ) => {
-                if f.seen != Some(0) || f.expected != Some(0) || f.share.is_some() {
-                    return bad("the counts are 0 and the share is null");
-                }
-            }
-            None => match (f.seen, f.expected, f.share) {
-                (Some(seen), Some(expected), Some(share))
-                    if expected > 0 && seen <= expected && (0.0..=1.0).contains(&share) => {}
-                _ => {
-                    return bad("expected is above 0, seen at most it, and the share from 0 to 1");
-                }
-            },
-        }
-        Ok(DeclaredRelay(f))
-    }
-}
-
-/// An outbox check whose counts do not fit its reason.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct OutboxError {
-    pub relay: String,
-    pub reason: Option<OutboxReason>,
-    pub why: &'static str,
-}
-
-impl fmt::Display for OutboxError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let reason = match self.reason {
-            None => "null",
-            Some(OutboxReason::NotDeclaredForWrites) => "not_declared_for_writes",
-            Some(OutboxReason::NotCollected) => "not_collected",
-            Some(OutboxReason::NoEvents) => "no_events",
-            Some(OutboxReason::NotRecorded) => "not_recorded",
-            Some(OutboxReason::Removed) => "removed",
-            Some(OutboxReason::NotCovered) => "not_covered",
-            Some(OutboxReason::BelowRetention) => "below_retention",
-            Some(OutboxReason::NotYet) => "not_yet",
-            Some(OutboxReason::OverBudget) => "over_budget",
-        };
-        write!(f, "{}: with the reason {reason}, {}", self.relay, self.why)
-    }
-}
-
-impl std::error::Error for OutboxError {}
