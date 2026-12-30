@@ -674,6 +674,35 @@ async fn a_record_of_imports_alone() {
     is_of_now("no import after it", true).await;
     common::acknowledge(&db, &[near - 1]).await;
     is_of_now("an epoch of collect that nobody has counted", false).await;
+    let none = "DELETE FROM batch WHERE writer = 'live'";
+    db.postgres().batch_execute(none).await.unwrap();
+    is_of_now("no epoch of collect", true).await;
+
+    // an import that stopped in its first block of the next day: its bodies are stored, and no epoch will ever say so
+    let stopped = format!(
+        "INSERT INTO events (kind, pubkey, created_at, id, sig, tags, content, content_len, level, ins) \
+         SELECT 1, SHA256('a'), {NOV} + number * 97, SHA256(concat('stopped', toString(number))), \
+         unhex(repeat('00', 64)), [], 'x', 1, 'full', {INS} + 1 FROM numbers(500)"
+    );
+    run(&db, &stopped).await;
+    let of_run = "INSERT INTO job (name, state, started) VALUES ('import:2', 'running', now())";
+    db.postgres().batch_execute(of_run).await.unwrap();
+    assert_eq!(direct(&db, "kind = 1").await.len(), 3_500);
+    is_of_now("an import stopped inside a block", false).await;
+    let ended = "UPDATE job SET state = 'done', ended = now()";
+    db.postgres().batch_execute(ended).await.unwrap();
+    is_of_now("no import runs", true).await;
+
+    // the same beside a collect that stopped on the day
+    let none = format!("DELETE FROM batch WHERE epoch = {near}");
+    db.postgres().batch_execute(&none).await.unwrap();
+    common::acknowledge(&db, &[epoch(INS) + 10]).await;
+    seen(&db, Lane::Live, INS, 0).await;
+    is_of_now("collect stopped on the day", true).await;
+    let again = "UPDATE job SET state = 'running', ended = NULL";
+    db.postgres().batch_execute(again).await.unwrap();
+    is_of_now("an import stopped after it", false).await;
+
     let none = "DELETE FROM batch";
     db.postgres().batch_execute(none).await.unwrap();
     is_of_now("no writer has said anything", false).await;

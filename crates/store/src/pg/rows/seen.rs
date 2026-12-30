@@ -128,6 +128,8 @@ pub struct Acknowledged {
     /// An import wrote in the last hour of the day (start value). Collect asks the record for each id that it does not know,
     /// and one that this import had not yet written then has come again after midnight, as a new one.
     is_import_near: bool,
+    /// An import has not ended. It can have stopped inside a block: the bodies are stored then, and no epoch says so.
+    is_import_open: bool,
     /// A lane of collect has acknowledged an epoch, whatever `lanes` say.
     has_collected: bool,
     /// The row of each lane: its newest insert day, and the new events of that day and of the day before it.
@@ -137,11 +139,14 @@ pub struct Acknowledged {
 impl Acknowledged {
     /// The new events of the insert days after `day`, as collect has counted them; `None` when a lane has come further than
     /// its row tells, when an import wrote near the end of the day, and when nobody has counted them. A record that only
-    /// imports have written has none while none of their epochs is after the day.
+    /// imports have written has none while each of them has ended and none of their epochs is after the day.
     pub fn new_after(&self, day: u16) -> Option<u64> {
+        // the number of an epoch is the millisecond of its seal
+        let end = (u64::from(day) + 1) * 86_400_000;
+        if self.is_import_open && self.last < end {
+            return None;
+        }
         if self.lanes.is_empty() {
-            // the number of an epoch is the millisecond of its seal
-            let end = (u64::from(day) + 1) * 86_400_000;
             let is_whole = !self.has_collected && (1..end).contains(&self.last);
             return is_whole.then_some(0);
         }
@@ -173,7 +178,8 @@ pub async fn acknowledged(c: &impl GenericClient, day: u16) -> Result<Acknowledg
                ARRAY(SELECT ins FROM seen ORDER BY lane), ARRAY(SELECT events_ins FROM seen ORDER BY lane), \
                ARRAY(SELECT events_before FROM seen ORDER BY lane), \
                EXISTS (SELECT 1 FROM batch WHERE epoch BETWEEN $1 AND $2 AND starts_with(writer, 'import:')), \
-               EXISTS (SELECT 1 FROM batch WHERE writer IN ('live', 'bulk'))",
+               EXISTS (SELECT 1 FROM batch WHERE writer IN ('live', 'bulk')), \
+               EXISTS (SELECT 1 FROM job WHERE starts_with(name, 'import:') AND state = 'running')",
             &[&(end - 3_600_000), &end],
         )
         .await
@@ -188,6 +194,7 @@ pub async fn acknowledged(c: &impl GenericClient, day: u16) -> Result<Acknowledg
         open: open.into_iter().map(number).collect(),
         is_import_near: get(&row, 5, at)?,
         has_collected: get(&row, 6, at)?,
+        is_import_open: get(&row, 7, at)?,
         lanes: lanes.map(|((ins, of), before)| (ins, of, before)).collect(),
     })
 }
