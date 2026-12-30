@@ -433,7 +433,7 @@ fn reason(why: Option<OutboxReason>) -> &'static str {
         Some(OutboxReason::NoEvents) => "no event of the 90 days that this relay has to hold",
         Some(OutboxReason::NotRecorded) => "not recorded",
         Some(OutboxReason::Removed) => "removed",
-        Some(OutboxReason::NotCovered) => "not covered",
+        Some(OutboxReason::NotCovered) => "not asked",
         Some(OutboxReason::BelowRetention) => "below retention",
         Some(OutboxReason::NotYet) => MissingWord::NotYet.label(),
         Some(OutboxReason::OverBudget) => MissingWord::OverBudget.label(),
@@ -1326,7 +1326,7 @@ mod tests {
             &[
                 "wss:// relay.damus.io none 2023-01-01 54 of 61",
                 "inbox.example.org read – a read relay",
-                "paid.example.net write 2026-06-01 not covered",
+                "paid.example.net write 2026-06-01 not asked",
                 "last 90 days",
                 "Seen of expected, 90 d",
             ],

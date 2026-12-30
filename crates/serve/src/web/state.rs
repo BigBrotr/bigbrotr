@@ -3,6 +3,7 @@
 
 use askama::Template;
 use bigbrotr_core::doc::{Missing, MissingWord, VerdictState};
+use bigbrotr_core::{Method, session::Status};
 use bigbrotr_query::missing::Reason;
 
 use super::fmt;
@@ -54,7 +55,34 @@ impl Lens {
     }
 }
 
-/// A word of a closed list, as stored, beside its lens.
+/// How an event or a session came, in the words of the pages (docs/spec/web.md#words).
+pub fn method(method: Method) -> &'static str {
+    match method {
+        Method::Live => "live",
+        Method::Req => "history",
+        Method::Neg => "comparison of ids",
+        Method::Import => "import",
+    }
+}
+
+/// How a session ended, in the words of the pages (docs/spec/web.md#words).
+pub fn session(status: Status) -> &'static str {
+    match status {
+        Status::Open => "still running",
+        Status::Ok => "ok",
+        Status::Interrupted => "interrupted",
+        Status::Saturated => "the relay sent its most",
+        Status::RefusedAuth => "refused: login",
+        Status::RefusedSize => "refused: size",
+        Status::RefusedAge => "refused: age",
+        Status::Refused => "refused",
+        Status::Violation => "violation",
+        Status::NoCredit => "no credit given",
+        Status::Inconsistent => "inconsistent",
+    }
+}
+
+/// A word of a closed list beside its lens.
 pub fn lens(lens: Lens, word: &str) -> Html {
     #[derive(Template)]
     #[template(

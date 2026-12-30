@@ -1,5 +1,5 @@
-//! What this installation is (docs/spec/web.md#about): who runs it, how a number is counted here, what it collects and
-//! what a relay operator can do, from `/v1/meta`.
+//! What this installation is (docs/spec/web.md#about): how a number is read here, who runs it, what a relay operator can
+//! do and what it collects, from `/v1/meta`.
 
 use std::sync::Arc;
 
@@ -94,7 +94,7 @@ impl<'a> AboutPage<'a> {
                 cli: Some("bigbrotr meta".to_owned()),
                 share: Some(Share {
                     path: PATH.to_owned(),
-                    description: "Who runs this installation, how a number is counted here, and \
+                    description: "How to read a number here, who runs this installation, and \
                                   what a relay operator can do."
                         .to_owned(),
                 }),
@@ -137,36 +137,40 @@ impl<'a> AboutPage<'a> {
         contact_href(self.doc.identity.contact.as_deref()?)
     }
 
-    /// The levels: the default first, then the encrypted kinds, then the others and the limit of a large content.
-    fn levels(&self) -> Vec<(&'a str, &'a str, String)> {
+    /// What is kept of each kind, in words: the encrypted kinds first, then the others and the limit of a large content,
+    /// and last the kinds that no rule names.
+    fn levels(&self) -> Vec<(String, String)> {
         let Some(now) = self.now else {
             return Vec::new();
         };
-        let mut levels: Vec<_> = now
-            .levels
-            .iter()
-            .map(|(kinds, rule)| {
-                let level = match rule {
-                    LevelRule::Level(level) => level.as_str(),
-                    LevelRule::Bytes(_) => {
-                        let kept = format!(
-                            "a content above {rule} is not kept, of a kind that people do not read"
-                        );
-                        return (kinds.as_str(), "lean", kept);
+        let mut rules: Vec<_> = now.levels.iter().collect();
+        rules.sort_by_key(|(kinds, _)| (*kinds == "default", *kinds != "encrypted"));
+        let said = |(kinds, rule): (&String, &LevelRule)| match rule {
+            LevelRule::Bytes(_) => (
+                format!("a content above {rule}"),
+                "all but the content, where people do not read the kind".to_owned(),
+            ),
+            LevelRule::Level(level) => {
+                let of = match kinds.as_str() {
+                    "default" if now.levels.len() == 1 => "every kind".to_owned(),
+                    "default" => "every other kind".to_owned(),
+                    one if one.bytes().all(|b| b.is_ascii_digit()) => format!("kind {one}"),
+                    range if range.starts_with(|c: char| c.is_ascii_digit()) => {
+                        format!("kinds {}", range.replace('-', " to "))
                     }
+                    class => format!("{class} kinds"),
                 };
-                let kept = match (level, kinds.as_str()) {
+                let kept = match (level.as_str(), kinds.as_str()) {
                     ("full", _) => "the whole event",
-                    ("lean", "encrypted") => "kept without content: the ciphertext is not stored",
-                    ("lean", _) => "kept without content",
-                    ("meta", _) => "kept: id, author, kind, time and a few tags",
-                    _ => "not kept: not collected",
+                    ("lean", "encrypted") => "all but the content, which is encrypted",
+                    ("lean", _) => "all but the content",
+                    ("meta", _) => "the id, the author, the kind, the time and a few tags",
+                    _ => "nothing: it is not collected",
                 };
-                (kinds.as_str(), level, kept.to_owned())
-            })
-            .collect();
-        levels.sort_by_key(|(kinds, ..)| (*kinds != "default", *kinds != "encrypted"));
-        levels
+                (of, kept.to_owned())
+            }
+        };
+        rules.into_iter().map(said).collect()
     }
 
     fn milliseconds(&self) -> Html {
@@ -260,8 +264,8 @@ fn surfaces(doc: &MetaDoc) -> Vec<Surface> {
         flag(
             "geo",
             s.geo,
-            "the country and the network of each address, from the database of the operator",
-            "no database, so no country and no network",
+            "the country and the provider of each address, from the database of the operator",
+            "no database, so no country and no provider of an address",
         ),
         flag(
             "relay",
@@ -356,6 +360,44 @@ mod tests {
         }
     }
 
+    // Property: the page begins with how to read a number, with one line for each word that every page uses, and what is
+    // closed is under one summary. Source of truth: docs/spec/web.md#about.
+    #[test]
+    fn a_reader_who_has_just_come_reads_the_words_first() {
+        let doc = golden();
+        let html = Html::of(&AboutPage::new(Page::default(), &doc, AGENT)).to_string();
+        let ids = [
+            "numbers",
+            "who",
+            "operators",
+            "collects",
+            "reuse",
+            "surfaces",
+        ];
+        let at = ids.map(|id| html.find(&format!("id=\"{id}\"")).unwrap());
+        assert!(at.is_sorted(), "{at:?}");
+        let words = [
+            "collected",
+            "seen",
+            "covered",
+            "low coverage",
+            "audit",
+            "absent",
+            "unknown",
+            "kind",
+            "family",
+            "key",
+        ];
+        let part = part(&doc, "numbers");
+        let at = words.map(|word| {
+            part.find(&format!(" {word}: "))
+                .unwrap_or_else(|| panic!("{word}: {part}"))
+        });
+        assert!(at.is_sorted(), "{at:?}");
+        let fold = html.find("<summary><h2>Surfaces and limits</h2></summary>");
+        assert!(fold.is_some_and(|fold| html[..fold].ends_with("<details>")));
+    }
+
     // Property (`web::about_page`): each field of `bigbrotr.meta/1` is on the page in its part, and each surface that is
     // off is named with its state. Source of truth: the document of the core, its values written by hand.
     #[test]
@@ -368,8 +410,6 @@ mod tests {
                 "Example Observatory",
                 "ops@example.org",
                 "npub12tezvedxpsfd9zgctk2sa6ypxcy3vmmtzy730rtvplfeq8lj8xssnchqsj",
-                "version 0.6.0 · commit 3f9c2ab",
-                "ClickHouse 9, PostgreSQL 6",
                 "AS 24940, area u0, IPv4 and IPv6",
                 "public",
             ],
@@ -378,9 +418,9 @@ mod tests {
             &doc,
             "scope",
             &[
-                "every active relay of the registry",
+                "every active relay that it knows of",
                 "clearnet",
-                "collect, census",
+                "it collects events and it checks relays",
                 "every event that a relay gives",
                 "2026-01-02 to 2026-12-09",
                 "2026-01 to 2026-11",
@@ -389,15 +429,15 @@ mod tests {
         says(
             &doc,
             "levels",
-            &["default full", "encrypted lean", "20000-29999 skip"],
+            &[
+                "encrypted kinds all but the content, which is encrypted",
+                "kinds 20000 to 29999 nothing: it is not collected",
+                "every other kind the whole event",
+            ],
         );
-        says(&doc, "provenance", &["2026-01-02 now all"]);
+        says(&doc, "provenance", &["2026-01-02 now yes"]);
         says(&doc, "imports", &["1 export:staging 2027-01-12"]);
-        says(
-            &doc,
-            "operators",
-            &[AGENT, "ops@example.org", "CLOSED rate-limited:"],
-        );
+        says(&doc, "operators", &[AGENT, "CLOSED rate-limited:"]);
         says(
             &doc,
             "surface-list",
@@ -420,6 +460,8 @@ mod tests {
             &doc,
             "state",
             &[
+                "version 0.6.0 · commit 3f9c2ab",
+                "ClickHouse 9, PostgreSQL 6",
                 "complete to 2026-12-09",
                 "disabled",
                 "20 M rows read · 5 s",
@@ -459,7 +501,7 @@ mod tests {
             ],
         );
         let who = part(&doc, "who");
-        for words in ["contact", "as the operator wrote it"] {
+        for words in ["contact", "the operator gives"] {
             assert!(!who.contains(words), "{who}");
         }
         let operators = part(&doc, "operators");
@@ -495,9 +537,9 @@ mod tests {
             &doc,
             "provenance",
             &[
-                "2026-01-02 2026-01-11 all",
-                "2026-01-11 to 2026-01-22: off, not recorded",
-                "2026-01-22 now all",
+                "2026-01-02 2026-01-11 yes",
+                "2026-01-11 to 2026-01-22: not recorded",
+                "2026-01-22 now yes",
             ],
         );
         doc.imports = Some(Vec::<ImportRun>::new());
@@ -506,7 +548,8 @@ mod tests {
         let now = doc.collect.as_mut().unwrap().last_mut().unwrap();
         now.levels
             .insert("content_max".to_owned(), LevelRule::Bytes(16_384));
-        let row = "content_max lean a content above 16,384 bytes is not kept, of a kind that people do not read";
+        let row =
+            "a content above 16,384 bytes all but the content, where people do not read the kind";
         says(&doc, "levels", &[row]);
 
         let mut down: Value = serde_json::from_str(DOC).unwrap();

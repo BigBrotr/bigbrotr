@@ -158,6 +158,8 @@ main.wrap { padding-top: var(--s-6); padding-bottom: var(--s-8); }
 
 /* ---------- the end of a page: what is asked for, and never needed to read it ---------- */
 .folds { margin-top: var(--s-7); border-bottom: var(--hair) solid var(--line); }
+.folds + .folds { margin-top: 0; }   /* the closed part of a page, over those of every page */
+.folds + .folds > details:first-child { border-top: 0; }
 .folds > details { border-top: var(--hair) solid var(--line); padding: var(--s-3) 0; }
 .folds > details > summary { cursor: pointer; width: max-content; }
 .folds > details > summary:hover { color: var(--accent); }
@@ -445,8 +447,12 @@ td > .sign.ok, td > .sign.warn, td > .sign.err, dd > .sign.ok, dd > .sign.warn, 
 .filters { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: var(--s-1) var(--s-4); margin-top: var(--s-5); font-size: var(--text-md); }
 /* The selected filter is drawn as a selected tab: ink words and a violet line of 2 px; no fill, no weight change. */
 .filters > dt { color: var(--muted); padding: var(--s-1) 0; }
-.filters > dd { margin: 0; display: flex; flex-wrap: wrap; gap: 0 var(--s-4); }
-.filters + .chart-key { margin-top: var(--s-5); }   /* the key of a table under its filters: apart from them */
+.filters > dd { margin: 0; display: flex; flex-wrap: wrap; align-content: flex-start; gap: 0 var(--s-4); }
+:is(.filters, details.others) + :is(.chart-key, .say) { margin-top: var(--s-5); }   /* the table under its filters, or its words: apart from them */
+.filters > dd > .cap { flex-basis: 100%; font-size: var(--text-sm); line-height: var(--lh-sm); color: var(--muted); }   /* what the values mean */
+details.fold.others { border-top: 0; margin-top: var(--s-2); }
+details.fold.others > summary { font-size: var(--text-md); line-height: var(--lh-md); }
+details.fold.others > .filters { margin: 0; }
 .filters a { padding: var(--s-1) 0; text-decoration: none; color: var(--ink-2); white-space: nowrap; border-bottom: 2px solid transparent; }
 .filters a .d { color: var(--muted); font-size: var(--text-sm); margin-left: var(--s-1); }
 .filters a .fv { font-family: var(--font-mono); font-size: var(--text-sm); }
@@ -886,6 +892,7 @@ dd ul.seeds { margin-top: var(--s-1); list-style: none; padding: 0; }
 /* what changed: one sentence a line */
 .changes { list-style: none; padding: 0; margin: 0; display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--s-3) var(--s-6); }
 .changes > li { max-width: var(--measure); }
+:is(.sub, .notice, .prose-b) + .changes { margin-top: var(--s-4); }
 @media (max-width: 900px) {
   .changes { grid-template-columns: minmax(0, 1fr); row-gap: 0; }
   .changes > li { padding: var(--s-2) 0; }

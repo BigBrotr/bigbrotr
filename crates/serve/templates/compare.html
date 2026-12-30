@@ -3,6 +3,7 @@
 {{ title }}
 {% include "relays-tabs.html" %}
 <ul class="inline sub"><li>{{ fmt::number(columns.len()) }} relays side by side</li><li>each number keeps its own base</li><li><a href="{{ list }}">tick other relays in the list</a></li></ul>
+{% include "compare-unknown.html" %}
 <section class="block" id="facts" aria-labelledby="h-facts">
   <div class="head"><h2 id="h-facts">Side by side</h2></div>
   <div class="scroll-x" tabindex="0"><table class="tbl dense cmp" aria-label="The relays side by side"><thead><tr><th>Fact</th>{% for column in columns %}<th>{{ column.name }}</th>{% endfor %}</tr></thead>
@@ -18,13 +19,6 @@
   {%- endfor -%}
   </table></div>
 </section>
-{%- let unknown = self.unknown() %}
-{%- if !unknown.is_empty() %}
-<section class="block" id="unknown" aria-labelledby="h-unknown">
-  <div class="head"><h2 id="h-unknown">Not known here</h2></div>
-  <ul class="changes">{% for (column, unknown) in unknown %}<li>{{ column.name }}: {% if let Some(why) = unknown.why %}the URL rules refuse it: {{ why }}{% else %}{{ unknown.words }}{% if !unknown.rules.is_empty() %}. The URL rules that applied: {% for rule in unknown.rules %}{% if !loop.first %}; {% endif %}{{ rule.what }}{% if !rule.name.is_empty() %} ({{ rule.name }}){% endif %}{% endfor %}{% endif %}{% endif %}.</li>{% endfor %}</ul>
-</section>
-{%- endif %}
 {%- if !pairs.is_empty() %}
 <section class="block" id="overlap" aria-labelledby="h-overlap">
   <div class="head"><h2 id="h-overlap">The same events, <span class="d">{{ month }}</span></h2><span class="aside">by the date of the events</span></div>

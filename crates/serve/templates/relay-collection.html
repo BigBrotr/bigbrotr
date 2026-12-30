@@ -30,7 +30,7 @@
   <p class="say">The past of this relay: {{ history }}.{% if bands.is_none() && is_asked %} The months are drawn after the next count.{% endif %}</p>
   {%- if let Some(bands) = bands %}
   {{ bands }}
-  <p class="cap">A gap was never asked for: unknown, not empty.</p>
+  <p class="cap">Not asked: nobody knows here what the relay has of this time.</p>
   {%- endif %}
 </section>
 {%- for block in answered %}

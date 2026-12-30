@@ -105,7 +105,7 @@ async fn author_blocks_equal_document() {
     let why = |reason: &str| match reason {
         "not_declared_for_writes" => "a read relay",
         "not_collected" => "not collected",
-        "not_covered" => "not covered",
+        "not_covered" => "not asked",
         "below_retention" => "below retention",
         other => panic!("{other}: {doc}"),
     };

@@ -640,8 +640,8 @@ fn of_collection(
                  Retention, a newer version, a deletion and expiry are causes that the NIPs allow.",
             ),
             Html::text(
-                "Covered: history sessions asked for that part of the past and passed their spot checks. A part that was \
-                 never asked for is unknown, and not empty. All of it is all that the relay gave: a relay can drop old \
+                "Covered: history sessions asked for that part of the past and passed their spot checks. What a \
+                 relay has of a part that was not asked for, nobody knows here. All of it is all that the relay gave: a relay can drop old \
                  events and not say so.",
             ),
         ],
@@ -651,23 +651,6 @@ fn of_collection(
             .chain([of.source("bigbrotr.coverage/1", coverage.page.as_of_ms, json)])
             .chain(more.into_iter().flatten().filter(|_| doc.collected))
             .collect(),
-    }
-}
-
-/// What a status says of the window of its session.
-fn covers(status: Status) -> &'static str {
-    match status {
-        Status::Ok => "the whole window; every spot check passed",
-        Status::Open => "it runs now",
-        Status::Interrupted => "a part: from its start to the last event that was read",
-        Status::Saturated => "all but one second that holds more events than a page",
-        Status::Refused => "a part, until the relay refused more requests",
-        Status::NoCredit => "a part, until this installation took its room away",
-        Status::RefusedAuth => "nothing: the relay asked for a login",
-        Status::RefusedSize => "nothing: the relay refused to compare even one hour",
-        Status::RefusedAge => "nothing: the relay refuses dates past an age",
-        Status::Violation => "nothing: more than 1 % of the ids were wrong or not served",
-        Status::Inconsistent => "nothing: a spot check found an event that the relay had left out",
     }
 }
 
@@ -686,7 +669,7 @@ struct Sessions {
 
 impl Sessions {
     fn methods(&self) -> [&'static str; 3] {
-        METHODS.map(Method::as_str)
+        METHODS.map(state::method)
     }
 }
 
@@ -730,7 +713,7 @@ impl Session {
         Session {
             id: s.id,
             status: coverage::status(s.status),
-            method: s.method.as_str(),
+            method: state::method(s.method),
             access: s.access.as_str(),
             window,
             ran: fmt::said(&ran),
@@ -756,12 +739,20 @@ fn of_sessions(
     };
     let by_status = Status::ALL.into_iter().map(|status| {
         let counts = METHODS.map(|method| count(status, method)).to_vec();
-        (coverage::status(status), counts, covers(status))
+        (coverage::status(status), counts, coverage::covers(status))
     });
     let path = of.path();
     let mut filters = Filters::new(of.address, &path, &["cursor"]);
-    filters.one("method", &METHODS.map(Method::as_str));
-    filters.one("status", &Status::ALL.map(Status::as_str));
+    filters.named(
+        "method",
+        "method",
+        &METHODS.map(|m| (m.as_str(), state::method(m))),
+    );
+    filters.named(
+        "status",
+        "status",
+        &Status::ALL.map(|s| (s.as_str(), state::session(s))),
+    );
     if list.sessions.until.is_none() {
         filters.named("since", "since", &SINCE);
     }
