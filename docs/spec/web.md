@@ -828,7 +828,7 @@ The words that only a page prints, with no field:
 | context line | the line of a page that says whose view this is and the time of the data | "banner", "header" |
 | Directory · Collection | the two views of the relay list; Collection is also a tab of the relay page | "Record" (the record is the fact tables) |
 | How it is counted | the block with `meaning`, the time axis and what is left out | "Methodology", "Caveats" |
-| Use these numbers | the block with the cite line, the permalink, JSON, CSV, SQL and the command; the line keeps its name, `cite` | "Cite this" for the whole block |
+| Cite, download, query | the block with the cite line, the permalink, JSON, CSV, SQL and the command; the line keeps its name, `cite` | "Cite this" for the whole block |
 | The numbers | the table of a chart | "Data", "Table" |
 | now counts 56.0 M, 1.2 % more than a week ago | the same period at a later cut | "revised", "corrected" |
 | operator login · log out | the token session | "sign in": no account exists |

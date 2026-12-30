@@ -262,8 +262,8 @@ fn surfaces(doc: &MetaDoc) -> Vec<Surface> {
         flag(
             "geo",
             s.geo,
-            "the country and the network of each address, from the database of the operator",
-            "no database, so no country and no network",
+            "the country of each address and the name of its network, from the database of the operator",
+            "no database, so no country of an address and no name of its network",
         ),
         flag(
             "relay",
