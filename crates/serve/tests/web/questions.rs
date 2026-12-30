@@ -1483,7 +1483,7 @@ async fn the_largest_address_has_its_budget() {
             let shown = rows(&page, "nums-over-time");
             assert_eq!(
                 shown.len(),
-                if text.contains("more days in the JSON") {
+                if text.contains(" in the JSON") {
                     24
                 } else {
                     30
@@ -1916,7 +1916,7 @@ async fn the_answer_goes_past_the_page() {
         ),
         (
             "/stats/author-volume?kinds=6,7&since=2025-01&limit=1",
-            "in September 2025",
+            "of the events of kind 6 repost of September 2025",
         ),
         (
             "/stats/delay?kinds=8,9&since=2024-01&limit=1",
