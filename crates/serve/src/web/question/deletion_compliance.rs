@@ -1,14 +1,12 @@
 //! `/stats/deletion-compliance`: what each relay did with the events that a deletion request of their author names, when the
 //! request reached it (`bigbrotr.stats.deletion_compliance/1`).
 
-use bigbrotr_core::doc::{
-    DeletionCompliance, DeletionComplianceDoc, DeletionComplianceItem, MissingWord, Period,
-};
+use bigbrotr_core::doc::{DeletionCompliance, DeletionComplianceDoc, MissingWord, Period};
 use bigbrotr_query::ReadError;
 use bigbrotr_query::stats::{self, DeletionComplianceAsk, Sort};
 
 use super::kinds::Kinds;
-use super::one_month::{ByMonth, Found, RELAYS, found, months_of, not_recorded};
+use super::one_month::{ByMonth, Found, RELAYS, found, months_of, with_not_recorded};
 use super::over_time::csv_of;
 use super::own::Own;
 use super::periods::Periods;
@@ -137,8 +135,7 @@ impl Asks for Targets {
             question.answer = self.answer(items(read.of_answer()), month);
             let csv = csv_of(&question.sources).map(str::to_owned);
             let to = |month: &str| self.own.month_cell(month, periods(doc).state_of(month));
-            let every = doc.items.iter().flat_map(|items| items.iter());
-            let table = months(every, has_kinds.then_some(context), to, csv.as_deref());
+            let table = months(doc, has_kinds.then_some(context), to, csv.as_deref());
             question.parts.extend(table.map(|table| Block {
                 id: "months",
                 head: "Month by month".to_owned(),
@@ -179,11 +176,7 @@ impl Asks for Targets {
 }
 
 fn items(doc: &DeletionComplianceDoc) -> impl Iterator<Item = &DeletionCompliance> {
-    let items = doc.items.iter().flat_map(|items| items.iter());
-    items.filter_map(|item| match item {
-        DeletionComplianceItem::Counted(item) => Some(item),
-        DeletionComplianceItem::NotRecorded(_) => None,
-    })
+    doc.items.iter().flatten()
 }
 
 fn periods(doc: &DeletionComplianceDoc) -> Periods<'_> {
@@ -222,8 +215,8 @@ fn what(item: &DeletionCompliance) -> [Cell; 5] {
 
 /// The months of one relay, the oldest first, with the kinds of each where there is a context for their links: on this page and
 /// on the page of the relay.
-pub(super) fn months<'a>(
-    items: impl Iterator<Item = &'a DeletionComplianceItem>,
+pub(super) fn months(
+    doc: &DeletionComplianceDoc,
     kinds: Option<&Context>,
     to: impl Fn(&str) -> Cell,
     csv: Option<&str>,
@@ -234,17 +227,13 @@ pub(super) fn months<'a>(
         .chain(kind)
         .chain(WHAT)
         .collect();
-    let row = |item: &DeletionComplianceItem| match item {
-        DeletionComplianceItem::Counted(item) => {
-            let kind = kinds.map(|context| Cell::kind(context, item.kind));
-            let cells = [to(&item.month)].into_iter().chain(kind).chain(what(item));
-            (item.month.clone(), cells.collect())
-        }
-        DeletionComplianceItem::NotRecorded(item) => {
-            (item.month.clone(), not_recorded(&item.month, heads.len()))
-        }
+    let row = |item: &DeletionCompliance| {
+        let kind = kinds.map(|context| Cell::kind(context, item.kind));
+        let cells = [to(&item.month)].into_iter().chain(kind).chain(what(item));
+        (item.month.clone(), cells.collect())
     };
-    let rows: Vec<(String, Vec<Cell>)> = items.map(row).collect();
+    let rows = items(doc).map(row).collect();
+    let rows = with_not_recorded(rows, &doc.not_recorded, doc.goes_on(), heads.len());
     let name = "What the relay did, month by month";
     (!rows.is_empty()).then(|| by_month(name, &heads, rows, csv))
 }

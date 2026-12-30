@@ -8,26 +8,10 @@
     "wider": null
   },
   "first_day": null,
+  "not_recorded": [
+    "2026-10"
+  ],
   "items": [
-    {
-      "month": "2026-10",
-      "kind": null,
-      "k_band": null,
-      "events": null,
-      "p50_ms": null,
-      "p95_ms": null,
-      "max_ms": null,
-      "buckets": null,
-      "missing": {
-        "kind": "not_recorded",
-        "k_band": "not_recorded",
-        "events": "not_recorded",
-        "p50_ms": "not_recorded",
-        "p95_ms": "not_recorded",
-        "max_ms": "not_recorded",
-        "buckets": "not_recorded"
-      }
-    },
     {
       "month": "2026-11",
       "kind": 1,
@@ -76,8 +60,7 @@
           "to_ms": 536870912,
           "events": 331
         }
-      ],
-      "missing": {}
+      ]
     },
     {
       "month": "2026-11",
@@ -132,8 +115,7 @@
           "to_ms": 1073741824,
           "events": 112
         }
-      ],
-      "missing": {}
+      ]
     },
     {
       "month": "2026-11",
@@ -178,8 +160,7 @@
           "to_ms": 2097152,
           "events": 12
         }
-      ],
-      "missing": {}
+      ]
     }
   ],
   "missing": {},

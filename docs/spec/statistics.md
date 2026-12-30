@@ -380,7 +380,7 @@ Measured replay tests:
 | r2: bucket 03 inserted a second time as insert day 20636 (101.5 M sightings, 10.47 M events) | the job finds 0 new pairs and 0 new events; all fingerprints unchanged; pass 21.7 + 3.6 s |
 | r3: 300,000 late sightings in an old month | exact counts ([#new](#new)) |
 
-Replay tests of the harden phase (not run yet), each against a rebuild:
+Replay tests before `1.0.0` (not run yet), each against a rebuild:
 
 | Test | Case |
 |---|---|

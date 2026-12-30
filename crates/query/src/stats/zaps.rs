@@ -8,7 +8,7 @@ use std::collections::BTreeSet;
 
 use bigbrotr_core::doc::{
     Missing, MissingWord, NoParams, Period, Question, Unverified, ZapClass, ZapTarget, Zaps,
-    ZapsDoc, ZapsDocFields, ZapsFormat, ZapsMeaning, share,
+    ZapsDoc, ZapsFormat, ZapsMeaning, share,
 };
 use bigbrotr_core::nip19::{Input, decode, encode};
 use bigbrotr_core::{EventId, PubKey};
@@ -18,7 +18,6 @@ use serde::Deserialize;
 
 use super::ask::{Filter, Paging, Range};
 use super::frame::{Frame, Origin, Reads, Start, Tables, bad};
-use super::months::{Row as PageRow, broken, list};
 use crate::cost::{answered, costed};
 use crate::denominator::month_name;
 use crate::{Budget, Query, ReadError};
@@ -30,7 +29,6 @@ pub(super) const TABLES: Tables = Tables {
     by_run: None,
     origin: Origin::Record,
 };
-const VIEW: &str = "bb.zap_month";
 
 const ZAP_RECEIPT: u16 = 9735;
 
@@ -228,20 +226,19 @@ pub async fn zaps(
         let params = NoParams {};
         let complete = frame.complete(&mut missing);
         let page = frame.page(next);
-        let doc = ZapsDoc::try_from(ZapsDocFields {
+        Ok(ZapsDoc {
             format: ZapsFormat::V1,
             meaning: ZapsMeaning::Sentence,
             params,
             range: frame.range(),
             top10_signer_share: share,
             verified: Unverified,
-            items: list(VIEW, items)?,
+            items,
             missing,
             complete,
             citation: frame.citation_with(&params)?,
             page,
-        });
-        doc.map_err(broken(VIEW))
+        })
     };
     if has_targets {
         // the items hold the public keys of persons: no later reader gets this answer
@@ -379,21 +376,32 @@ async fn named(
         of.map_or(0, |m| m.unknown)
     };
     let with_target: BTreeSet<u32> = found.iter().map(|n| n.month).collect();
-    let others = months.iter().filter(|m| m.unknown > 0).map(|m| m.month);
-    let others = others.filter(|month| !with_target.contains(month));
-    let (rows, next) = frame.with_unknown(&others.collect(), found, frame.limit, Named::place);
+    let after = frame.key.as_ref().map(|[month, ..]| *month);
+    let is_alone = |m: &&Signed| {
+        let is_left = after.is_none_or(|after| u64::from(m.month) > after);
+        m.unknown > 0 && is_left && !with_target.contains(&m.month)
+    };
     let asked = ask.target.map(|t| hex::encode(t.bytes()));
-    let items = rows.into_iter().map(|row| match row {
-        PageRow::Counted(n) => {
-            let unknown = unknown(n.month);
-            n.item(unknown)
-        }
-        PageRow::Unknown(month) => {
-            let asked = (ask.target_type, asked.clone());
-            Zaps::not_measured(month_name(month), asked, unknown(month))
-        }
+    let alone = months.iter().filter(is_alone).map(|m| {
+        let asked = (ask.target_type, asked.clone());
+        let place = [m.month.into(), 0, 0, 0, 0, 0, 0];
+        (
+            place,
+            Zaps::not_measured(month_name(m.month), asked, m.unknown),
+        )
     });
-    Ok((items.collect(), next))
+    let counted = found.into_iter().map(|n| {
+        let unknown = unknown(n.month);
+        (n.place(), n.item(unknown))
+    });
+    // `found` is in order, and a month that stands alone has no row in it
+    let mut rows: Vec<(Place, Zaps)> = counted.chain(alone).collect();
+    rows.sort_by_key(|([month, ..], _)| *month);
+    let has_next = rows.len() > frame.limit;
+    rows.truncate(frame.limit);
+    let next = rows.last().filter(|_| has_next);
+    let next = next.map(|(place, _)| frame.next(*place));
+    Ok((rows.into_iter().map(|(_, item)| item).collect(), next))
 }
 
 /// The first month of the page after the item at the place `key`, and the condition of the groups that come after it.
