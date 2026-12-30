@@ -12,6 +12,9 @@
 {%- if let Some(answer) = answer %}
 {{ answer }}
 {%- endif %}
+{%- for failure in not_counted %}
+{{ failure }}
+{%- endfor %}
 {%- if let Some(failed) = failed %}
 {{ failed }}
 {%- endif %}

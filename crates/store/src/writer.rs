@@ -8,6 +8,7 @@
 mod census;
 mod chain_id;
 mod cold;
+mod copies;
 pub(crate) mod doubt;
 mod import;
 mod lane;
@@ -44,6 +45,7 @@ pub use census::{
 use census::{CheckRecord, HostRecord};
 pub(crate) use chain_id::{ChainIds, Form, ImportIds};
 pub use cold::{Cold, ColdBytes, Hot};
+pub(crate) use copies::{CopyDoor, RemovalDoor};
 pub use import::{Block, BlockAck, Checkpoint, ImportSighting, ImportWriter, Turn};
 pub(crate) use lane::Bodies;
 pub use lane::{Lane, Lanes, Most};
@@ -1134,7 +1136,9 @@ impl Writer {
     pub async fn complete_journal(&mut self) -> Result<Vec<Completed>, Error> {
         self.stop_earlier_inserts().await?;
         // First: which windows history asks again, and which samples are written, is read from the sessions.
-        doubt::whole(&self.ch, &self.disk, &doubt::OF_COLLECT).await?;
+        let door = self.copy_door().await?;
+        doubt::whole(&door, &self.disk, &doubt::OF_COLLECT).await?;
+        drop(door);
         let epochs = epoch_journal::each(self.pg.lock().await.client().await?, |_| ()).await?;
         let mut done = Vec::with_capacity(epochs.len());
         for epoch in epochs {
@@ -1146,6 +1150,12 @@ impl Writer {
             open_epoch::release(pg.client().await?, BodyWriter::Collect(lane)).await?;
         }
         Ok(done)
+    }
+
+    /// The door for the copies of a start.
+    async fn copy_door(&self) -> Result<CopyDoor, Error> {
+        let config = self.pg.lock().await.config().clone();
+        CopyDoor::hold(&config, &self.ch).await
     }
 
     /// The disk did not take every row, so each copy of a relay and of a host is written again before the next row that
@@ -1171,12 +1181,14 @@ impl Writer {
         let mut days = BTreeSet::new();
         let mut again = BTreeMap::new();
         // Each body that is there goes onto the disk before the first row that says so, as in the chain.
+        let door = self.copy_door().await?;
         for parts in in_turns(&held) {
             let row = self.journal_rows(&held, parts).await?;
-            for (part, rows) in doubt::bodies(&self.ch, &journal_keys(&row)).await? {
+            for (part, rows) in doubt::bodies(&door, &journal_keys(&row)).await? {
                 *again.entry(part).or_default() += rows;
             }
         }
+        drop(door);
         self.disk.sync(since).await?;
         for parts in in_turns(&held) {
             let row = self.journal_rows(&held, parts).await?;
