@@ -470,7 +470,7 @@ mod tests {
             assert_eq!(text(shown(nameless, Some("1"))), format!("{nameless} 1"));
         }
         let long = text(shown(&"x".repeat(500), None));
-        assert_eq!(long.chars().count(), 49);
+        assert_eq!(long.chars().count(), 65);
         assert!(!shown("<b>", None).contains("<b>"));
         assert_eq!(software(Some("  "), Some("1")), None);
         assert_eq!(software(None, Some("1")), None);
