@@ -1,9 +1,6 @@
 //! What a page of a question gives its reader to cite, to run and to download is what the page shows
 //! (docs/spec/web.md#stats-page, part 6): with each choice that a question has. Over a socket.
 
-use std::collections::BTreeSet;
-
-use bigbrotr_core::doc::{Built, Param, QUESTIONS, StatsQuestion, Value as Default};
 use bigbrotr_store::testkit::TempDb;
 use futures_util::{StreamExt, stream};
 use serde_json::Value;
@@ -16,48 +13,50 @@ use crate::questions::{AT_ONCE, open_keeping, words};
 use crate::recorded::AUTHOR;
 use crate::zaps::receipts;
 
-/// The pages of `name` with each value of `param`, one after the other. A parameter that a question gets later stops the
-/// test here until it has a value.
-fn choices(name: &str, param: &Param) -> Vec<String> {
-    let value = match (param.values, param.name) {
-        (Some(words), of) => return words.iter().map(|word| format!("{of}={word}")).collect(),
-        (None, "family") => "note",
-        (None, "kinds") => "7",
-        (None, "relay") => "wss://r7.example",
+/// The page of `question` with each value of `param`, one after the other. A parameter that a question gets later stops
+/// the test here until it has a value.
+fn choices_of(question: &str, param: &Value) -> Vec<String> {
+    let of = param["name"].as_str().unwrap();
+    if let Some(words) = param["values"].as_array() {
+        let page = |word: &Value| format!("{of}={}", word.as_str().unwrap());
+        return words.iter().map(page).collect();
+    }
+    let value = match of {
+        "family" => "note",
+        "kinds" => "7",
+        "relay" => "wss://r7.example",
         // the two relays of a pair go together
-        (None, "relay_a") => "wss://r1.example&relay_b=wss://r3.example",
-        (None, "relay_b") => return Vec::new(),
-        (None, "network") => "clearnet",
-        (None, "target") => AUTHOR,
-        (None, "largest" | "min_answers" | "min_checks") => "3",
-        (None, "days") => "7",
-        (None, "group_min_shared") => "1000",
-        (None, "group_containment" | "author_share" | "relay_share") => "0.5",
-        (None, of) => panic!("{name}: a value for the parameter {of}"),
+        "relay_a" => "wss://r1.example&relay_b=wss://r3.example",
+        "relay_b" => return Vec::new(),
+        "network" => "clearnet",
+        "target" => AUTHOR,
+        "largest" | "min_answers" | "min_checks" => "3",
+        "days" => "7",
+        "group_min_shared" => "1000",
+        "group_containment" | "author_share" | "relay_share" => "0.5",
+        _ => panic!("{question}: a value for the parameter {of}"),
     };
-    vec![format!("{}={value}", param.name)]
+    vec![format!("{of}={value}")]
 }
 
-/// The arguments of a command, `--kinds 7`, without those that say nothing: the value that the question has by itself.
-fn said(command: &str, built: &Built) -> BTreeSet<(String, String)> {
+/// The arguments of a command, `--kinds 7`, by their names.
+fn arguments(command: &str) -> Vec<(String, String)> {
     let words: Vec<&str> = command.split(' ').collect();
     let pairs = words.windows(2).filter(|pair| pair[0].starts_with("--"));
     let pairs = pairs.map(|pair| {
         let value = pair[1].trim_matches('\'');
         (pair[0][2..].replace('-', "_"), value.to_owned())
     });
-    pairs
-        .filter(|(name, value)| !is_default(built, name, value))
-        .collect()
+    pairs.collect()
 }
 
-fn is_default(built: &Built, name: &str, value: &str) -> bool {
-    let of = built.params.iter().find(|param| param.name == name);
-    match of.and_then(|param| param.default) {
-        Some(Default::Word(word)) => word == value,
-        Some(Default::Count(n)) => value.parse() == Ok(n),
-        Some(Default::Share(share)) => value.parse() == Ok(share),
-        None => false,
+/// Whether `value` is what the question has with no such parameter, so that no command says it.
+fn is_default(params: &[Value], name: &str, value: &str) -> bool {
+    let of = params.iter().find(|param| param["name"] == name).unwrap();
+    match &of["default"] {
+        Value::String(word) => word == value,
+        Value::Number(n) => value.parse().ok() == n.as_f64(),
+        _ => false,
     }
 }
 
@@ -130,25 +129,25 @@ fn is_of(row: &Value, item: &Value) -> Option<bool> {
     has_measure.then_some(true)
 }
 
-/// Every choice of the questions `names` on their pages over `db`.
-async fn cites_what_it_shows(db: &TempDb, is_here: impl Fn(&str) -> bool) {
+/// Every choice of the questions that `is_here` names, on their pages over `db`: the program lists them in `/v1/stats`.
+async fn cites_what_it_shows(db: &TempDb, is_here: impl Fn(&Value) -> bool) {
     let addr = open_keeping(db).await;
-    let every = QUESTIONS.iter().filter_map(|of| {
-        let built = of.built.as_ref()?;
-        // the question of one relay is the page of the relay
-        (of.name != "relay" && is_here(of.name)).then_some((of, built))
+    let list = asked(addr, "/v1/stats", OPS).await.ok();
+    let params = |question: &Value| question["params"].as_array().unwrap().clone();
+    let every = list["items"].as_array().unwrap().iter();
+    // the question of one relay is the page of the relay
+    let every = every.filter(|of| of["question"] != "relay" && is_here(&of["question"]));
+    let every = every.flat_map(|of| {
+        let question = of["question"].as_str().unwrap();
+        let choices = params(of);
+        let choices = choices.iter().flat_map(|param| choices_of(question, param));
+        let choices: Vec<String> = std::iter::once(String::new()).chain(choices).collect();
+        choices
+            .into_iter()
+            .map(move |choice| (question, params(of), choice))
     });
-    let every = every.flat_map(|(of, built)| {
-        let choices = built
-            .params
-            .iter()
-            .flat_map(|param| choices(of.name, param));
-        let choices = std::iter::once(String::new()).chain(choices);
-        choices.map(move |choice| (of, built, choice))
-    });
-    let check = |(of, built, choice): (&'static StatsQuestion, &'static Built, String)| async move {
-        let path = format!("/stats/{}", of.name.replace('_', "-"));
-        let target = format!("{path}?{choice}");
+    let check = |(question, params, choice): (&str, Vec<Value>, String)| async move {
+        let target = format!("/stats/{question}?{choice}");
         let answer = asked(addr, &target, OPS).await;
         assert_eq!(answer.status, 200, "{target}: {}", answer.text());
         let page = tags(answer.text());
@@ -170,7 +169,7 @@ async fn cites_what_it_shows(db: &TempDb, is_here: impl Fn(&str) -> bool) {
                 .chain(&first)
                 .any(|code| code == command);
             assert!(is_there, "{target}: {command}");
-            commands.push(said(command, built));
+            commands.push(arguments(command));
 
             let Some(sql) = &source.sql else {
                 continue;
@@ -201,7 +200,7 @@ async fn cites_what_it_shows(db: &TempDb, is_here: impl Fn(&str) -> bool) {
                     .any(|(flag, given)| flag == name && given.contains(value))
             });
             assert!(
-                is_said || is_default(built, name, value),
+                is_said || is_default(&params, name, value),
                 "{target}: no command has {part}: {commands:?}"
             );
         }
@@ -212,23 +211,24 @@ async fn cites_what_it_shows(db: &TempDb, is_here: impl Fn(&str) -> bool) {
 }
 
 /// The questions with a list of the relays or of what they have in common, whose pages have the most choices.
-fn is_by_relay(name: &str) -> bool {
+fn is_by_relay(question: &Value) -> bool {
     [
         "overlap",
-        "spot_checks",
-        "deletion_compliance",
-        "selective_absence",
-        "relay_reach",
-        "relay_census",
-        "one_group",
+        "spot-checks",
+        "deletion-compliance",
+        "selective-absence",
+        "relay-reach",
+        "relay-census",
+        "one-group",
     ]
-    .contains(&name)
+    .iter()
+    .any(|of| question == of)
 }
 
 // Property (`web::no_choice_is_lost`, and the two after it): with each value of each parameter of a question, taken from the
-// table of the questions, the page cites the documents that it was read from, byte for byte; the commands that stand there
+// list of the questions, the page cites the documents that it was read from, byte for byte; the commands that stand there
 // have the choice; and each statement gives rows of the document beside it. Source of truth: the parameters in
-// `QUESTIONS`, the documents over the same socket, and the views of the engine.
+// `/v1/stats`, the documents over the same socket, and the views of the engine.
 #[tokio::test]
 async fn no_choice_is_lost() {
     let db = filled().await;
