@@ -157,7 +157,7 @@ async fn sighted(store: &Store, keys: &[(u64, EventId)]) -> Result<Vec<Sighted>,
         data.extend_from_slice(&created_at.to_le_bytes());
         data.extend_from_slice(&id.0);
     }
-    let (bytes, fields) = bytes_of(&data);
+    let (bytes, fields) = bytes_of(&data, 0);
     let of = |part: &str| {
         format!(
             "{bytes} SELECT {part} FROM (SELECT arrayJoin(range(intDiv(length(bytes), 40))) AS n)"
