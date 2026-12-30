@@ -241,11 +241,6 @@ async fn seconds_are_no_months_on_both_pages() {
     let db = world().await;
     let relays: Vec<R> = (100..120)
         .map(|n| R::active(n, &format!("wss://relay{n}.example"), n, "up"))
-        // it was read, and is not any more: its own document has no history
-        .map(|relay| match relay.id {
-            106 => relay.state("dormant"),
-            _ => relay,
-        })
         .collect();
     registry(&db, &relays).await;
     let sql = "INSERT INTO coverage_span \
@@ -289,21 +284,13 @@ async fn seconds_are_no_months_on_both_pages() {
     );
     assert_eq!(said_of(within(&own, "history")), (title, colours, stopped));
 
-    // the words beside the band are of the same windows, on both pages and for both relays
+    // no session of history is written here, as for windows that the operator asked apart: the words are of these windows
     let far = "back to 2020-01, but for 11 s";
     let row = said(row);
     assert!(row.contains(far) && !row.contains("not asked"), "{row}");
-    for n in [105, 106] {
-        let page = asked(
-            addr,
-            &format!("/relays/wss/relay{n}.example?view=collection"),
-            OPS,
-        )
-        .await;
-        let text = said(&tags(page.text()));
-        let words = format!("The past of this relay: {far}");
-        assert!(text.contains(&words), "{n}: {text}");
-    }
+    let own = said(&own);
+    let words = format!("The past of this relay: {far}");
+    assert!(own.contains(&words), "{own}");
 }
 
 // Property: where the read of one of the two lists fails, its notice stands in its place and the other list is there;

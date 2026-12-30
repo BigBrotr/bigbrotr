@@ -604,7 +604,7 @@ fn of_collection(
     let declared = nip11.and_then(|nip11| cells::retention(nip11.retention.as_deref()?));
     let declared = declared.map(|keeps| format!("The relay declares that it keeps {keeps}."));
     let filter = filter_of(of);
-    // the document of a relay that is not collected now has no history, and the band has what was read before
+    // before the first closed day there is no band, and the document of the relay has the words
     let (bands, reach) = match (&coverage.items, &coverage.complete_to) {
         (CoverageItems::Relays(items), Some(to)) if !items.is_empty() => {
             let axis = coverage::axis(items, &filter, to);

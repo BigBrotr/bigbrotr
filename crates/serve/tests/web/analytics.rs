@@ -1412,6 +1412,7 @@ async fn a_long_time_ends_at_the_newest_month() {
         .map(|n| format!("{}-{:02}", n / 12, n % 12 + 1))
         .collect();
     let six = "kinds=1,3,6,7,10002,30023";
+    // under a chart stands a table of its newest months, and a list of the months is one itself
     for (target, id) in [
         (format!("/stats/author-volume?{six}"), "nums-over-time"),
         (format!("/stats/replication?{six}"), "nums-over-time"),
@@ -1432,30 +1433,38 @@ async fn a_long_time_ends_at_the_newest_month() {
         let mut found: Vec<String> = Vec::new();
         for part in 0.. {
             let of = page(addr, &at).await;
-            // the month of a row that has a number: one that has none has words alone
-            let mut months: Vec<String> = rows(&of, id)
-                .into_iter()
-                .filter(|row| row[1..].iter().any(|cell| cell.contains(char::is_numeric)))
-                .map(|row| row[0].chars().take(7).collect())
-                .collect();
+            // the document that the page links has what the page shows
+            let doc = document(addr, &of, 0).await;
+            assert_eq!(doc["next"], Value::Null, "{at}");
+            let months = items(&doc)
+                .iter()
+                .map(|item| item["month"].as_str().unwrap());
+            let mut months: Vec<String> = months.map(str::to_owned).collect();
             months.dedup();
+            let has_number = |row: &Vec<String>| {
+                let mut cells = row[1..].iter();
+                cells.any(|cell| cell.contains(char::is_numeric))
+            };
+            let table = rows(&of, id);
+            let last = table.iter().rfind(|row| has_number(row)).unwrap();
+            assert_eq!(
+                last[0].get(..7),
+                months.last().map(|month| &**month),
+                "{at}"
+            );
             if part == 0 {
                 assert_eq!(months.last().unwrap(), "2026-11", "{target}");
                 assert!(months.len() < 100, "{target}: not one page more");
-                let doc = document(addr, &of, 0).await;
-                assert_eq!(doc["next"], Value::Null, "{target}");
-                assert_eq!(items(&doc).last().unwrap()["month"], "2026-11", "{target}");
-                assert_eq!(items(&doc)[0]["month"], *months[0], "{target}");
                 let text = words(&of);
                 assert!(
                     text.contains("Earlier ones, from August 2018 on"),
                     "{target}: {text}"
                 );
                 // the list of the authors has room for some months alone: the newest ones, the newest first
-                let mut authors = rows(&of, "authors").into_iter().map(|row| row[2].clone());
                 if target.contains("absence") {
-                    assert_eq!(authors.next().unwrap(), "2026-11");
-                    assert_eq!(authors.next().unwrap(), "2026-10");
+                    let authors = rows(&of, "authors");
+                    let months = [&*authors[0][2], &*authors[1][2]];
+                    assert_eq!(months, ["2026-11", "2026-10"]);
                 }
             }
             months.append(&mut found);
