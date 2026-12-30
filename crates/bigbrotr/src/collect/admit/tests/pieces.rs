@@ -659,6 +659,103 @@ async fn a_session_ends_with_a_quarter_of_the_part() {
     assert_eq!((took.taken, took.full), (true, true));
 }
 
+// Property: the final row of a session goes to the chain after the last part of its `neg` sightings, also when W is past
+// its end between two parts: with it before them a kill would leave coverage of ids that no row says. Race: the runner
+// gives the final row and W moves while the session hands over. Source of truth: docs/spec/flow.md#hand; the items that
+// this test reads off the chain's channel.
+#[tokio::test]
+async fn a_final_row_waits_for_the_last_part() {
+    let known: Vec<KnownId> = (0..1_500).map(|n| testkit::known_id(n, 9)).collect();
+    let ids: Vec<EventId> = known.iter().map(KnownId::id).collect();
+    let (hub, mut toward, _) = Hub::new();
+    let (items, mut chain) = testkit::rows();
+    let admission = Admission {
+        hub: Some(hub.clone()),
+        listed: Arc::new(move |_| {
+            let known = known.clone();
+            Box::pin(async move { known })
+        }),
+        ..bare()
+    };
+    let mut s = Stage::new(items, admission);
+    neg_session(&mut s, &hub, 7, A, false).await;
+    assert!(need_of(&mut s, 7, ALL, &ids).await.taken);
+    assert_eq!(bodies(&mut s, 7, None, true).await, Next::Done);
+    samples_of(&mut s, 7).await;
+    let end = Report::SessionEnd(neg_end(7, A, Status::Ok));
+    assert!(s.take(end).await.is_ok());
+    let end = to_runner(&mut toward).0;
+    let ended = end.ended_ms;
+    hub.end(SessionId(7));
+    assert!(s.take(Report::SessionEnd(end)).await.is_ok());
+    // The sightings and the final rows that went since the last call.
+    let mut went = async || {
+        let (mut sightings, mut finals) = (0, Vec::new());
+        // A task of tokio gets some hundred items of a channel, then none until it yields.
+        for _ in 0..100 {
+            tokio::task::yield_now().await;
+            while let Some(item) = chain.try_recv() {
+                match item {
+                    Item::Announced { .. } => sightings += 1,
+                    Item::Session(row, ..) if row.status != Status::Open => finals.push(row.status),
+                    _ => {}
+                }
+            }
+        }
+        (sightings, finals)
+    };
+    assert!(s.hand().await.is_ok());
+    assert!(s.advance(ended + 1_000).await.is_ok());
+    assert_eq!(went().await, (1_000, Vec::new()));
+    assert!(s.hand().await.is_ok());
+    assert_eq!(went().await, (500, vec![Status::Ok]));
+}
+
+// Property: the read of what an audit proves gone waits for each `neg` sighting of the audit, also while the session still
+// hands them over: an epoch whose W is past the end of the audit has only the parts that went before it. Race: W passes the
+// end between two parts, and the last part goes while that epoch is in flight. Source of truth:
+// docs/spec/collect.md#audit ("what came from the relay before its end is in the record"), docs/spec/flow.md#hand.
+#[tokio::test]
+async fn a_read_after_an_audit_waits_for_every_part() {
+    let known: Vec<KnownId> = (0..1_500).map(|n| testkit::known_id(n, 9)).collect();
+    let ids: Vec<EventId> = known.iter().map(KnownId::id).collect();
+    let (hub, _toward, _) = Hub::new();
+    let (items, _chain) = testkit::rows();
+    let admission = Admission {
+        hub: Some(hub.clone()),
+        listed: Arc::new(move |_| {
+            let known = known.clone();
+            Box::pin(async move { known })
+        }),
+        ..bare()
+    };
+    let mut s = Stage::new(items, admission);
+    neg_session(&mut s, &hub, 7, A, false).await;
+    assert!(need_of(&mut s, 7, ALL, &ids).await.taken);
+    assert_eq!(bodies(&mut s, 7, None, true).await, Next::Done);
+    samples_of(&mut s, 7).await;
+    let end = neg_end(7, A, Status::Ok);
+    let ended = end.ended_ms;
+    assert!(s.take(Report::SessionEnd(end)).await.is_ok());
+    let mut read = hub.in_the_record(A, ended);
+    let mut other = hub.in_the_record(B, ended);
+    let mut is_told = async |s: &mut Stage, w_ms: i64| {
+        s.confirm(Lane::Live, w_ms);
+        s.confirm(Lane::Bulk, w_ms);
+        read.try_recv().is_ok()
+    };
+    assert!(s.hand().await.is_ok());
+    assert!(s.advance(ended + 1_000).await.is_ok());
+    assert!(!is_told(&mut s, ended + 1_000).await, "a part is here");
+    assert!(other.try_recv().is_ok(), "another relay waits for nothing");
+    assert!(s.hand().await.is_ok());
+    assert!(s.handing.is_empty());
+    let first = is_told(&mut s, ended + 1_000).await;
+    assert!(!first, "that epoch was sealed before the last part");
+    assert!(s.advance(ended + 2_000).await.is_ok());
+    assert!(is_told(&mut s, ended + 2_000).await);
+}
+
 // Property: the set of the relay counts a known id once over the pieces of a session, in that of its `created_at`, and
 // so do its sighting and the need sample. An id of the set that is in no list, as both sides have it, counts where the
 // relay named the size of its set. Hostile: a relay that names each of its ids again in every piece, and twice in one.

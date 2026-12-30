@@ -270,6 +270,9 @@ struct HubState {
     /// The months of the ids that the relay served to the checks of each session (`Hub::take_holes`).
     holes: HashMap<SessionId, BTreeSet<Partition>>,
     settling: Vec<Settling>,
+    /// The last W before the last `neg` sighting that a session of each relay handed over (`Stage::hand`): an epoch with a
+    /// higher one has it, or came after it.
+    handed: HashMap<RelayId, i64>,
 }
 
 impl HubState {
@@ -587,6 +590,11 @@ impl Hub {
             told,
         });
         wait
+    }
+
+    /// The last `neg` sighting of a session of `relay` went to the chain after the W `w_ms`.
+    fn handed(&self, relay: RelayId, w_ms: i64) {
+        self.state().handed.insert(relay, w_ms);
     }
 
     /// The key of the order of the samples of deletion requests, for the read of what came before this process.
@@ -2131,6 +2139,9 @@ impl Stage {
         }
         if is_last {
             self.handing.pop_front();
+            if let Some(hub) = &self.hub {
+                hub.handed(relay, self.w_ms);
+            }
             self.release().await?;
         }
         Ok(())
@@ -2410,10 +2421,19 @@ impl Stage {
         let gone = write_map(&self.map).turn(open);
         drop(gone);
         if let Some(hub) = &self.hub {
+            // What a session still hands over is in no epoch.
+            let of = |session| Some(self.sessions.get(session)?.relay);
+            let hands: HashSet<RelayId> = self.handing.iter().filter_map(of).collect();
             let mut s = hub.state();
-            let over =
-                |w: &mut Settling| w.lane == lane && w.at_ms < w_ms && out(&w.relay, w.at_ms);
-            let settled: Vec<Settling> = s.settling.extract_if(.., over).collect();
+            let HubState {
+                settling, handed, ..
+            } = &mut *s;
+            let over = |w: &mut Settling| {
+                let at_ms = handed.get(&w.relay).map_or(w.at_ms, |at| w.at_ms.max(*at));
+                let is_out = !hands.contains(&w.relay) && out(&w.relay, at_ms);
+                w.lane == lane && at_ms < w_ms && is_out
+            };
+            let settled: Vec<Settling> = settling.extract_if(.., over).collect();
             for mut wait in settled {
                 match lane {
                     Lane::Live => {

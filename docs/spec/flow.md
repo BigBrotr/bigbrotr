@@ -368,10 +368,11 @@ The hold ends when the total is below 3/4 of the quota (start value). `status hi
 
 - When the samples passed, the ids stay with the session, in the account. The stage gives the writer 1,000 of them at a time (start value), only while the queue of history has fewer than 1,000 rows, and the bytes leave the account with each part. The chain takes from the queue what its open epoch has room for. So a chain that is behind makes the session wait, and the ids do not become rows meanwhile. Live has a queue of its own and does not wait.
 - The final row goes after the last part. A crash between two parts leaves sightings with a session that is open: it covers nothing, the next start closes it `interrupted`, and its window is asked again. The ids that are in the record are in the local set of the next session then, and one that comes again is the same row by its key.
+- What an audit proves gone is read from the record after the epoch that has the last part ([collect.md#audit](collect.md#audit)): before it, the newer version of an event can still be on its way.
 - A clean stop, an upgrade and the pause for a prune hand over what is left before the last epoch, in the same parts. When the time of a stop is over first, it is as a crash.
 - The `gone` rows of an audit go out in one epoch, that of its final row: a part of them would say that the others are still there. They are at most the ids of its local set, which rule 4 bounds.
 
-Test: `live::a_large_set_goes_in_parts`.
+Tests: `live::a_large_set_goes_in_parts`, `pieces::a_final_row_waits_for_the_last_part`, `pieces::a_read_after_an_audit_waits_for_every_part`, `chain::a_kill_between_two_parts_covers_nothing`.
 
 Why no smaller parts: at `"7GB"` the share is 112 MB. A quarter of it holds 34 walks at once, and 34 hosts at 18 requests of 500 events a minute give 306,000 events a minute, more than `bandwidth` takes (120,000 of 2,500 B at 5 MB/s).
 

@@ -1754,11 +1754,12 @@ mod chain {
     }
 
     // Property: no epoch has more rows than its lane may have and one cold month more, whoever brings them: the ids of one
-    // old month, those of more old months than an epoch takes parts of, with room in the cold quota and with none, also at
-    // the close, where every buffer goes out; and each id is written once. While an epoch is in flight the chain takes no
-    // more rows with nothing behind them than two epochs have: no permit and no quota counts them. Hostile: a set of any
-    // size, as a relay that lists what other relays gave decides it. Source of truth: `rows` of `batch`, the ids sent here,
-    // and docs/spec/flow.md#epoch; the bound is made small, 700 rows for the lane of history.
+    // old month, those of many whose buffers are full together, those of more old months than an epoch takes parts of, with
+    // room in the cold quota and with none, also at the close, where every buffer goes out; and each id is written once.
+    // While an epoch is in flight the chain takes no more rows with nothing behind them than two epochs have: no permit and
+    // no quota counts them. Hostile: a set of any size, as a relay that lists what other relays gave decides it. Source of
+    // truth: `rows` of `batch`, the ids sent here, and docs/spec/flow.md#epoch; the bound is made small, 700 rows for the
+    // lane of history.
     #[tokio::test]
     async fn no_epoch_is_above_its_bound() {
         const MOST: Most = Most {
@@ -1771,6 +1772,8 @@ mod chain {
         let (mut n, mut batches) = (0, 0);
         for (months, each, quota) in [
             (1, 3_000, COLD_QUOTA_MAX),
+            // Each month has a buffer that is full, so all of them go out with one epoch.
+            (20, 150, COLD_QUOTA_MAX),
             (60, 50, COLD_QUOTA_MAX),
             (30, 40, 0),
         ] {
