@@ -104,17 +104,17 @@ class Check(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         # A root of its own, with a copy of the check and scripts written here: no fixture reads the text or the
-        # mode of a held-out script of the repository, so a change there never fails these tests.
+        # mode of a script of tests/acceptance, so a change there never fails these tests.
         cls.root = Path(tempfile.mkdtemp(prefix="guide-check-"))
         own = cls.root / "docs/guide"
         shutil.copytree(GUIDE / "tests", own / "tests")
         for name in ("check", "guide.py"):
             shutil.copy2(GUIDE / name, own / name)
         cls.fixtures = own / "tests/fixtures"
-        cls.held = cls.root / "tests/acceptance/v9.9-held.sh"
-        files = {"tests/acceptance/v9.9-held.sh": 0o644, "tests/acceptance/lib.sh": 0o755,
-                 "tests/acceptance/run": 0o755, "tests/acceptance/sub/v9.9-held.sh": 0o755,
-                 "tests/acceptance/v9.9-dir.sh/held.sh": 0o755, "tests/load/v9.9-load.sh": 0o755,
+        cls.held = cls.root / "tests/acceptance/held.sh"
+        files = {"tests/acceptance/held.sh": 0o644, "tests/acceptance/lib.sh": 0o755,
+                 "tests/acceptance/run-it": 0o755, "tests/acceptance/sub/held.sh": 0o755,
+                 "tests/acceptance/dir.sh/held.sh": 0o755, "tests/load/load.sh": 0o755,
                  "docs/guide/index.md": 0o644}
         for name, mode in files.items():
             path = cls.root / name
@@ -148,8 +148,8 @@ class Check(unittest.TestCase):
         # The source of truth: the rule each fixture breaks, written here, not read from the check.
         cases = {
             "no-test": "names no test",
-            "script-lacks": "the test script v9.9-held.sh does not hold the command: ./bigbrotr config check --strict",
-            "script-comment": "the test script v9.9-held.sh does not hold the command: bigbrotr export --out",
+            "script-lacks": "the test script held.sh does not hold the command: ./bigbrotr config check --strict",
+            "script-comment": "the test script held.sh does not hold the command: bigbrotr export --out",
             "hidden": "a \"$ \" line in a text block",
             "unsafe": "unsafe markup",
             "include": "unsafe markup '{{#'",
@@ -163,28 +163,28 @@ class Check(unittest.TestCase):
                 self.assertEqual(r.returncode, 1, r.stderr)
                 self.assertIn(reason, r.stderr)
 
-    def test_a_held_out_script_is_a_test_script_whatever_its_mode(self):
-        # The source of truth: tests/acceptance/run runs sh "$check", so a script needs no executable bit.
+    def test_an_acceptance_script_is_a_test_script_whatever_its_mode(self):
+        # The source of truth: docs/EXIT.md runs each script with sh, so a script needs no executable bit.
         for mode in (0o755, 0o644):
             with self.subTest(oct(mode)):
                 self.held.chmod(mode)
-                r = self.page("v9.9-held.sh")
+                r = self.page("held.sh")
                 self.assertEqual(r.returncode, 0, r.stderr)
 
-    def test_a_file_that_the_runner_does_not_run_is_no_test_script(self):
-        # The source of truth: tests/acceptance/run takes "$1/$2"-*.sh, the files vX.Y-*.sh of its own folder, and
-        # no other. Each name but the last three is a file of the root that holds the command, and each script
+    def test_a_file_that_is_no_acceptance_script_is_no_test_script(self):
+        # The source of truth: docs/EXIT.md runs the files <name>.sh of the folder itself, and no other; lib.sh
+        # holds functions only. Each name but the last three is a file of the root that holds the command, and each script
         # is executable: only the name refuses it.
-        markers = ("lib.sh", "run", "sub/v9.9-held.sh", "tests/load/v9.9-load.sh", "../load/v9.9-load.sh",
+        markers = ("lib.sh", "run-it", "sub/held.sh", "tests/load/load.sh", "../load/load.sh",
                    "docs/guide/index.md", "../../docs/guide/index.md", "docs/guide/tests/fixtures/ok/page.md",
-                   "v9.9-dir.sh", "v0.0-no-such-script.sh", "../../etc/passwd")
+                   "dir.sh", "nosuch.sh", "../../etc/passwd")
         for marker in markers:
             with self.subTest(marker):
                 r = self.page(marker)
                 self.assertEqual(r.returncode, 1, r.stderr)
-                self.assertIn("the test script %s is no held-out script" % marker, r.stderr)
+                self.assertIn("the test script %s is no acceptance script" % marker, r.stderr)
         # One name for each script: its file name, never a path.
-        self.assertEqual(self.page("tests/acceptance/v9.9-held.sh").returncode, 1)
+        self.assertEqual(self.page("tests/acceptance/held.sh").returncode, 1)
 
     def test_unsafe_markup_names_the_script_and_the_event_attribute(self):
         r = self.fixture("unsafe")
@@ -860,10 +860,10 @@ class Build(unittest.TestCase):
         subprocess.run(git + ["add", "Cargo.toml", "config"], check=True)
         subprocess.run(git + ["commit", "-qm", "before the site"], check=True)
         subprocess.run(git + ["tag", "v0.2.0"], check=True)
-        # v0.3.0: its page ties a command to a held-out script that the head removes after the tag.
-        index, held = repo / "docs/guide/index.md", repo / "tests/acceptance/v9.9-held.sh"
+        # v0.3.0: its page ties a command to an acceptance script that the head removes after the tag.
+        index, held = repo / "docs/guide/index.md", repo / "tests/acceptance/held.sh"
         head = index.read_text().replace("# Documents", "# Documents of the head")
-        index.write_text(index.read_text() + "\nHeld at the tag:\n\n<!-- test: v9.9-held.sh -->\n```sh\nbigbrotr --version\n```\n")
+        index.write_text(index.read_text() + "\nHeld at the tag:\n\n<!-- test: held.sh -->\n```sh\nbigbrotr --version\n```\n")
         held.write_text(HELD)
         # Its guide.py reads a file that only the tag has, and that no list of the head can name.
         own, code = repo / "docs/guide/guide.py", (GUIDE / "guide.py").read_text()

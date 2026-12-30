@@ -1,4 +1,4 @@
-//! The scale test, one step (docs/spec/code.md#load-test, row "Scale"; docs/EXIT.md#v0.3 row 2): collect with the
+//! The scale test, one step (docs/spec/code.md#load-test, row "Scale"; docs/EXIT.md#release): collect with the
 //! computed `memory` and `connections = "auto"` against 5,000 registered relays at 1 × live. 2,500 replay relays
 //! answer; of the 2,500 silent ones half refuse TCP (an address with no listener) and half accept and never answer,
 //! like the silent part of a real registry. Each group has loopback addresses of its own, 32 relays to an address,

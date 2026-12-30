@@ -10,7 +10,7 @@ bigbrotr schema json \
   status
 ```
 
-<!-- test: v9.9-held.sh -->
+<!-- test: held.sh -->
 
 ```console
 $ ./bigbrotr config check > /dev/null

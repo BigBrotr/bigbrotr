@@ -1023,7 +1023,7 @@ mod host {
     // end of the hour the census has had its part again. In any time the stored census `open` and `nip11` rows and the connections of collect are at most 12 to a relay and one
     // more each 5 min, and 60 to the host and one more each minute, and together they are the count of the budget rows.
     // Source of truth: docs/spec/census.md#pace, rules 2 and 6 (the connections counted from `checks` are those of the
-    // budget) and #host-part (the part of 10), docs/spec/collect.md#limits, docs/EXIT.md#v0.3 row 11; the `checks` rows
+    // budget) and #host-part (the part of 10), docs/spec/collect.md#limits; the `checks` rows
     // read with SQL, the counts of `relay_status` read with `Coordination::host`, and the upgrades that the replay relays
     // counted.
     #[tokio::test]
