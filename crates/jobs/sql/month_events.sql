@@ -35,10 +35,10 @@ WITH
             AND ins <= {d:UInt16} AND (created_at, id) IN (
               SELECT created_at, id FROM month_bodies
               WHERE created_at BETWEEN {a:UInt64} AND {b:UInt64} AND id BETWEEN unhex({i:String}) AND unhex({j:String})
-                AND pubkey IN (SELECT author FROM month_vanished_part WHERE relay != 0))) AS p
+                AND pubkey IN (SELECT author FROM month_vanished_part WHERE relay != 0 AND author IN (SELECT pubkey FROM authors)))) AS p
     INNER JOIN (SELECT DISTINCT created_at, id, pubkey FROM month_bodies
                 WHERE created_at BETWEEN {a:UInt64} AND {b:UInt64} AND id BETWEEN unhex({i:String}) AND unhex({j:String})
-                  AND pubkey IN (SELECT author FROM month_vanished_part WHERE relay != 0)) AS e
+                  AND pubkey IN (SELECT author FROM month_vanished_part WHERE relay != 0 AND author IN (SELECT pubkey FROM authors))) AS e
       ON e.created_at = p.created_at AND e.id = p.id
     INNER JOIN (SELECT author, relay, until_ca FROM month_vanished_part
                 WHERE relay != 0 AND author IN (SELECT pubkey FROM authors)) AS v ON v.author = e.pubkey AND v.relay = p.r

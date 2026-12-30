@@ -136,14 +136,15 @@ fn no_inline_group_by_in_jobs() {
 }
 
 /// The ranges of windows, which have no ids: those that begin in the slice, those that meet it, `ok_windows` and the views
-/// of the horizons.
-const WINDOWS: [&str; 6] = [
+/// of the horizons; and the requests to vanish after a slice, which count as one at its end.
+const WINDOWS: [&str; 7] = [
     "t_from BETWEEN {a:UInt64} AND {b:UInt64}",
     "t_from <= {b:UInt64}",
     "ok_windows(a = {a:UInt64}, b = {b:UInt64}",
     "horizon_kinds(a = {a:UInt64}, b = {b:UInt64}",
     "horizon_ranges(a = {a:UInt64}, b = {b:UInt64}",
     "horizon_steps(a = {a:UInt64}, b = {b:UInt64}",
+    "least(until_ca, {b:UInt64})",
 ];
 
 /// The set of the hours of a slice, which needs no ids: it writes no row, and the hour of a cut second is the same in each

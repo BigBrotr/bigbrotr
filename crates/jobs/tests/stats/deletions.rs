@@ -6,7 +6,7 @@ use bigbrotr_jobs::stats::run::Session;
 use crate::horizons::STATEMENT;
 use crate::overlap::{MONTH, START, monthly_rows, run, table};
 use crate::rig::{D, DAY, Ev, ONE, Rig, T, hex32, month};
-use crate::run::{limited, memory};
+use crate::run::{limited, memory, over_memory, sent};
 
 const HOUR: u64 = 3_600;
 /// The first sighting of each request on each relay that has it.
@@ -604,4 +604,120 @@ async fn a_long_address_on_many_relays_fits() {
         .unwrap();
     let told = "SELECT kind, count(), sum(told) FROM deletion_compliance GROUP BY kind";
     assert_eq!(rig.read(told).await, ["30023 6000 6000"]);
+}
+
+/// Runs the month of `deletion_compliance` under the memory of the smallest installation; the refusals of its statements.
+async fn compliance_at_the_least_memory(rig: &Rig) -> Vec<String> {
+    rig.checkpoint("relay_day", D + 9, "ok").await;
+    let store = limited(rig, &memory(STATEMENT)).await;
+    let session = Session::open(rig.job()).await.unwrap();
+    let table = table("deletion_compliance");
+    month(rig.job_on(&store), &session, table, MONTH, ONE)
+        .await
+        .unwrap();
+    over_memory(rig, STATEMENT).await
+}
+
+// Property: beside 150,000 other authors of the month who asked 20 relays each to forget them, the note of one author is
+// counted, and no statement is refused, at the memory of the smallest installation: a slice holds the requests of its own
+// authors. Source of truth: the note written here, and `system.query_log`.
+#[tokio::test]
+async fn the_requests_of_others_hold_no_slice() {
+    let rig = Rig::new().await;
+    monthly_rows(&rig).await;
+    relays(&rig, 30).await;
+    let (author, asked) = (hex32(0xa0, 1), START + DAY);
+    let note = Ev::new(1, &author, START, &hex32(0xe0, 1), D);
+    let request = Ev::new(5, &author, asked, &hex32(0xe0, 2), D).tag(&["e", &hex32(0xe0, 1)]);
+    rig.write(&[
+        note.unseen().seen(20, "live", T, D),
+        request.unseen().seen(20, "live", ASKED, D),
+    ])
+    .await;
+    rig.ch(&format!(
+        "INSERT INTO deletion (tk, target, author, scope, del_ca) VALUES ('e', unhex('{}'), unhex('{author}'), '', {asked})",
+        hex32(0xe0, 1)
+    ))
+    .await;
+    let (key, id) = (
+        "toFixedString(concat(sipHash128(number), sipHash128(number, 1)), 32)",
+        "toFixedString(concat(sipHash128(number, 2), sipHash128(number, 3)), 32)",
+    );
+    for sql in [
+        format!(
+            "INSERT INTO events (kind, pubkey, created_at, id, tags, level, ins) \
+             SELECT 62, {key}, {START} + number, {id}, [['relay', 'ALL_RELAYS']], 'full', {D} FROM numbers(150000)"
+        ),
+        format!(
+            "INSERT INTO sightings (created_at, id, relay, method, src, first_seen, ins, kind) \
+             SELECT {START} + number, {id}, arrayJoin(range(10, 30)), 'live', 0, toDateTime64({T}, 3), {D}, 62 \
+             FROM numbers(150000)"
+        ),
+        format!(
+            "INSERT INTO deletion (tk, target, author, scope, del_ca, last) \
+             SELECT 'v', substring({key}, 1, 32), {key}, '', {START} + number, ({START} + number, {id}) FROM numbers(150000)"
+        ),
+    ] {
+        rig.ch(&sql).await;
+    }
+    let refused = compliance_at_the_least_memory(&rig).await;
+    assert_eq!(refused, Vec::<String>::new());
+    assert_eq!(rig.read(ROWS).await, ["20 1 1 0 0 0"]);
+}
+
+// Property: 1,000 versions of one address, and 1,000 requests of one second that name it, make one row for each relay that
+// gave one of these requests, not one for each version and request: the table grows with what was written, not with the
+// product. Source of truth: the four relays written here, and `system.query_log`.
+#[tokio::test]
+async fn an_address_asked_for_many_times_stands_once() {
+    let rig = Rig::new().await;
+    monthly_rows(&rig).await;
+    relays(&rig, 30).await;
+    let (author, asked) = (hex32(0xa0, 1), START + DAY);
+    let address = format!("30023:{author}:x");
+    for (kind, group, at, tags, seen) in [
+        (
+            30_023,
+            1,
+            "+ number".to_owned(),
+            "[['d', 'x']]".to_owned(),
+            T,
+        ),
+        (
+            5,
+            2,
+            format!("+ {DAY}"),
+            format!("[['a', '{address}']]"),
+            ASKED,
+        ),
+    ] {
+        let id = format!("unhex(concat('0{group}', leftPad(hex(number), 62, '0')))");
+        rig.ch(&format!(
+            "INSERT INTO events (kind, pubkey, created_at, id, tags, level, ins) \
+             SELECT {kind}, unhex('{author}'), {START} {at}, {id}, {tags}, 'full', {D} FROM numbers(1000)"
+        ))
+        .await;
+        rig.ch(&format!(
+            "INSERT INTO sightings (created_at, id, relay, method, src, first_seen, ins, kind) \
+             SELECT {START} {at}, {id}, arrayJoin(range(20, 24)), 'live', 0, toDateTime64({seen}, 3), {D}, {kind} \
+             FROM numbers(1000)"
+        ))
+        .await;
+    }
+    rig.ch(&format!(
+        "INSERT INTO deletion (tk, target, author, scope, del_ca) VALUES ('a', '{address}', unhex('{author}'), '', {asked})"
+    ))
+    .await;
+    let refused = compliance_at_the_least_memory(&rig).await;
+    assert_eq!(refused, Vec::<String>::new());
+    let left = "SELECT name FROM system.tables WHERE database = currentDatabase() \
+                AND match(name, '^(deletion_(hits|asked|vanished|checked)|month_(lists|vanished))_')";
+    assert_eq!(rig.read(left).await, Vec::<String>::new());
+    let told = [20, 21, 22, 23].map(|relay| format!("{relay} 30023 1000 0 0 0"));
+    assert_eq!(rig.read(ROWS).await, told);
+    let sent = sent(&rig, "deletion_asked", 1).await;
+    let filled: Vec<u64> = (sent.iter().filter(|s| s.query.contains("INSERT INTO")))
+        .map(|s| s.rows)
+        .collect();
+    assert_eq!(filled, [4]);
 }

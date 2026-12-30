@@ -78,12 +78,12 @@ const OF_REQUESTS: [OfRun; 4] = [
     (
         "deletion_hits",
         "(created_at UInt64, id FixedString(32), author FixedString(32), tk LowCardinality(String), \
-         target FixedString(16), until_ca UInt64) ENGINE = MergeTree ORDER BY id",
+         target FixedString(16), until_ca UInt64) ENGINE = MergeTree ORDER BY (created_at, id)",
     ),
     (
         "deletion_asked",
-        "(created_at UInt64, id FixedString(32), relay UInt32, at DateTime64(3, 'UTC')) \
-         ENGINE = MergeTree ORDER BY (created_at, id, relay)",
+        "(author FixedString(32), until_ca UInt64, tk LowCardinality(String), target FixedString(16), relay UInt32, \
+         at DateTime64(3, 'UTC')) ENGINE = MergeTree ORDER BY (author, until_ca, tk, target, relay)",
     ),
     (
         "deletion_vanished",
@@ -561,6 +561,8 @@ async fn months_of(
     }
     for (table, _) in OF_AUTHORS.into_iter().chain(OF_REQUESTS) {
         place::drop_part(job.store, table).await?;
+        // The rows of its last statement, which can be all.
+        place::drop_slice(job.store, session, table).await?;
     }
     Ok(())
 }

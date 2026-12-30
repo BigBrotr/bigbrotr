@@ -11,18 +11,27 @@ WITH
     FROM month_events ARRAY JOIN arrayZip(copies.relay, copies.own, copies.open) AS copy
     WHERE created_at BETWEEN {a:UInt64} AND {b:UInt64} AND id BETWEEN unhex({i:String}) AND unhex({j:String})
       AND NOT restricted AND (deleted OR notEmpty(vanished)) AND notEmpty(copy.2)),
+  hits AS (
+    SELECT created_at, id, author, until_ca, tk, target FROM deletion_hits_part
+    WHERE created_at BETWEEN {a:UInt64} AND {b:UInt64} AND id BETWEEN unhex({i:String}) AND unhex({j:String})),
   -- the first time that the relay gave a request of the target; the request came after a copy
   held AS (
     SELECT s.created_at AS created_at, s.id AS id, s.kind AS kind, s.r AS r, s.seen AS seen, s.superseded AS superseded,
            s.open AS open, least(if(q.hit = 1, q.at, never), if(v.hit = 1, v.at, never)) AS t_req
     FROM copies AS s
-    LEFT JOIN (SELECT created_at, id, relay, min(at) AS at, 1 AS hit FROM deletion_asked_part
-               WHERE created_at BETWEEN {a:UInt64} AND {b:UInt64} AND id BETWEEN unhex({i:String}) AND unhex({j:String})
+    LEFT JOIN (SELECT h.created_at AS created_at, h.id AS id, a.relay AS relay, min(a.at) AS at, 1 AS hit
+               FROM hits AS h
+               INNER JOIN (SELECT * FROM deletion_asked_part
+                           WHERE (author, until_ca, tk, target) IN (SELECT author, until_ca, tk, target FROM hits)) AS a
+                 ON a.author = h.author AND a.until_ca = h.until_ca AND a.tk = h.tk AND a.target = h.target
                GROUP BY created_at, id, relay) AS q ON q.created_at = s.created_at AND q.id = s.id AND q.relay = s.r
-    -- of the requests to vanish at or after the target the one that came first
-    ASOF LEFT JOIN (SELECT author, relay, until_ca, min(at) OVER (PARTITION BY author, relay ORDER BY until_ca DESC) AS at, 1 AS hit
-                    FROM deletion_vanished_part) AS v
-      ON v.author = s.pubkey AND v.relay = s.r AND v.until_ca >= s.created_at
+    -- of the requests to vanish at or after the target the one that came first. Those after the slice count as one: an
+    -- author can have many
+    ASOF LEFT JOIN (SELECT author, relay, up_to, min(first) OVER (PARTITION BY author, relay ORDER BY up_to DESC) AS at, 1 AS hit
+                    FROM (SELECT author, relay, least(until_ca, {b:UInt64}) AS up_to, min(at) AS first FROM deletion_vanished_part
+                          WHERE until_ca >= {a:UInt64} AND author IN (SELECT pubkey FROM copies)
+                          GROUP BY author, relay, up_to)) AS v
+      ON v.author = s.pubkey AND v.relay = s.r AND v.up_to >= s.created_at
     WHERE t_req < never AND arrayMin(s.seen) < t_req),
   -- served: the relay gave the event to the session, in its pages or by its id
   moves AS (

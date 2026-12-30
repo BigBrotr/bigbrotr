@@ -14,6 +14,6 @@ WITH refs AS (
 SELECT t.created_at, t.id, t.pubkey, t.tk, sipHash128(t.target), d.until_ca
 FROM refs AS t
 INNER JOIN (SELECT toString(tk) AS tk, target, author, max(del_ca) AS until_ca FROM deletion
-            WHERE (tk, target) IN (SELECT tk, target FROM refs) GROUP BY tk, target, author) AS d
+            WHERE (tk, target, author) IN (SELECT tk, target, pubkey FROM refs) GROUP BY tk, target, author) AS d
   ON d.tk = t.tk AND d.target = t.target AND d.author = t.pubkey
 WHERE t.tk = 'e' OR d.until_ca >= t.created_at
