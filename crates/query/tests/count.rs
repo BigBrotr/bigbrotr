@@ -631,6 +631,142 @@ async fn days_that_are_not_of_now() {
     assert!(doc.count.is_some_and(|n| n < 4_200), "{fits}: {doc:?}");
 }
 
+// Property: the bodies of a writer that stopped before the acknowledgement are stored and in no number, so with them the
+// number of `kind_day` and the arrivals is not the one of now: while the number of the block stands open, after it is
+// freed, and when collect goes on. An epoch of collect that is open now is only not counted yet. Source of truth: a direct
+// query over `events`, docs/spec/data.md#import ("A block is an epoch": the arrivals first), and docs/spec/api.md#counts.
+#[tokio::test]
+async fn a_block_that_nobody_acknowledged() {
+    let db = day_and_since().await;
+    let q = query(&db).await;
+    let f = filter(r#"{"kinds": [1]}"#);
+    let pg = async |sql: String| db.postgres().batch_execute(&sql).await.unwrap();
+    // above every acknowledged epoch: collect stopped on the same day, before the import
+    let block = epoch(INS + 1) + 200;
+    bodies(
+        &db,
+        "stopped",
+        300,
+        ["1", "SHA256('s')", &NOV.to_string(), "[]"],
+    )
+    .await;
+    let arrived = format!(
+        "INSERT INTO by_arrival SELECT {block}, substring(id, 1, 8), kind, created_at, substring(pubkey, 1, 4) \
+         FROM events WHERE pubkey = SHA256('s')"
+    );
+    run(&db, &arrived).await;
+    let open = |writer: &str| {
+        format!("INSERT INTO open_epoch (epoch, writer) VALUES ({block}, '{writer}')")
+    };
+    let freed = "DELETE FROM open_epoch".to_owned();
+    assert_eq!(direct(&db, "kind = 1").await.len(), 5_500);
+
+    pg(open("live")).await;
+    assert_eq!(
+        q.count_days(&f, ANSWER).await.unwrap(),
+        Some(5_200),
+        "collect holds it open"
+    );
+    pg(freed.clone()).await;
+    pg(open("import:1")).await;
+    assert_eq!(
+        q.count_days(&f, ANSWER).await.unwrap(),
+        None,
+        "an import holds it open"
+    );
+    pg(freed).await;
+    assert_eq!(
+        q.count_days(&f, ANSWER).await.unwrap(),
+        None,
+        "its number is free"
+    );
+    common::acknowledge(&db, &[block + 1]).await;
+    assert_eq!(
+        q.count_days(&f, ANSWER).await.unwrap(),
+        None,
+        "collect goes on"
+    );
+}
+
+// Property: of a record that only imports have written the number of `kind_day` is the one of now while no import has an
+// epoch after its last insert day, also with one in the last hour of that day. An import after it ends that, whatever the
+// arrivals say; so does an epoch of collect that nobody has counted, also one of the day; and so does no epoch at all.
+// Source of truth: docs/spec/api.md#counts, and the rows written here.
+#[tokio::test]
+async fn a_record_of_imports_alone() {
+    let db = database().await;
+    let at = format!("{NOV} + number * 97");
+    bodies(&db, "a", 3_000, ["1", "SHA256('a')", &at, "[]"]).await;
+    let days = "INSERT INTO kind_day (day, kind, ins, n, bytes, readded) \
+                SELECT toDate(toUInt16(intDiv(created_at, 86400))) AS day, kind, ins, uniqExact(id), 0, 0 \
+                FROM events GROUP BY day, kind, ins";
+    run(&db, days).await;
+    rebuild(&db, &ALL).await;
+    done(&db, "kind_day", INS, "ok").await;
+    arrive(&db, &format!("{} + created_at % 5", epoch(INS)), "1").await;
+    let imported = "UPDATE batch SET writer = 'import:1'";
+    db.postgres().batch_execute(imported).await.unwrap();
+    let q = query(&db).await;
+    let f = filter(r#"{"kinds": [1]}"#);
+    let is_of_now = async |why: &str, of_now: bool| {
+        let days = q.count_days(&f, ANSWER).await.unwrap();
+        assert_eq!(days, of_now.then_some(3_000), "{why}");
+        let doc = q.count(&f, None, budget(1_000)).await.unwrap();
+        let last = (!of_now).then(|| "2026-11-28".to_owned());
+        assert_eq!((doc.count, doc.complete_to), (Some(3_000), last), "{why}");
+        assert_eq!(doc.cut.is_none(), of_now, "{why}");
+    };
+    is_of_now("nothing arrived since", true).await;
+    let near = epoch(INS + 1) - 1_000;
+    common::acknowledge_of(&db, "import:1", &[near]).await;
+    is_of_now("no collect stored an event of it again", true).await;
+
+    // its arrivals can be gone from their window, so none of them proves nothing
+    let later = epoch(INS + 1) + 70;
+    common::acknowledge_of(&db, "import:2", &[later]).await;
+    is_of_now("an import came after the day", false).await;
+    let none = format!("DELETE FROM batch WHERE epoch = {later}");
+    db.postgres().batch_execute(&none).await.unwrap();
+    is_of_now("no import after it", true).await;
+    common::acknowledge(&db, &[near - 1]).await;
+    is_of_now("an epoch of collect that nobody has counted", false).await;
+    let none = "DELETE FROM batch WHERE writer = 'live'";
+    db.postgres().batch_execute(none).await.unwrap();
+    is_of_now("no epoch of collect", true).await;
+
+    // an import that stopped in its first block of the next day: its bodies are stored, and no epoch will ever say so
+    let stopped = format!(
+        "INSERT INTO events (kind, pubkey, created_at, id, sig, tags, content, content_len, level, ins) \
+         SELECT 1, SHA256('a'), {NOV} + number * 97, SHA256(concat('stopped', toString(number))), \
+         unhex(repeat('00', 64)), [], 'x', 1, 'full', {INS} + 1 FROM numbers(500)"
+    );
+    run(&db, &stopped).await;
+    let of_run = "INSERT INTO job (name, state, started) VALUES ('import:2', 'running', now())";
+    db.postgres().batch_execute(of_run).await.unwrap();
+    assert_eq!(direct(&db, "kind = 1").await.len(), 3_500);
+    is_of_now("an import stopped inside a block", false).await;
+    let set_back = "UPDATE job SET state = 'failed'";
+    db.postgres().batch_execute(set_back).await.unwrap();
+    is_of_now("a prune set it back to its start", false).await;
+    let ended = "UPDATE job SET state = 'done', ended = now()";
+    db.postgres().batch_execute(ended).await.unwrap();
+    is_of_now("no import runs", true).await;
+
+    // the same beside a collect that stopped on the day
+    let none = format!("DELETE FROM batch WHERE epoch = {near}");
+    db.postgres().batch_execute(&none).await.unwrap();
+    common::acknowledge(&db, &[epoch(INS) + 10]).await;
+    seen(&db, Lane::Live, INS, 0).await;
+    is_of_now("collect stopped on the day", true).await;
+    let again = "UPDATE job SET state = 'running', ended = NULL";
+    db.postgres().batch_execute(again).await.unwrap();
+    is_of_now("an import stopped after it", false).await;
+
+    let none = "DELETE FROM batch";
+    db.postgres().batch_execute(none).await.unwrap();
+    is_of_now("no writer has said anything", false).await;
+}
+
 mod problem {
     use std::time::Duration;
 

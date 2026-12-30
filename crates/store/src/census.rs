@@ -57,7 +57,8 @@ impl CensusLock {
     /// The documents, certificates and addresses that an earlier census left in doubt, onto the disk with the call of
     /// `store` (docs/spec/flow.md#doubt): before the census reads which of them it has.
     pub async fn on_disk(&self, store: &Store) -> Result<(), Error> {
-        doubt::whole(store.clickhouse(), store.disk(), &doubt::OF_CENSUS).await
+        let (ch, by) = (store.clickhouse(), doubt::Sender::Plain);
+        doubt::whole(ch, &by, store.disk(), &doubt::OF_CENSUS).await
     }
 
     /// The session of the lock, for a write of `alias`.
@@ -231,8 +232,6 @@ pub struct CensusStatus {
     pub newest_round: Option<StoredRound>,
     /// The stored rounds with status `unknown`.
     pub rounds_unknown: u64,
-    /// The rows of `checks`, of the census and of collect.
-    pub checks_rows: u64,
     /// The newest `at` of an `open` or `read` of `relay_latest`, which holds census rows only; `None` before the first.
     pub last_check_ms: Option<i64>,
 }
@@ -339,7 +338,7 @@ impl Store {
     /// The rows of `status census` at `at` of a census that measures `relays` on `networks`, which is the caller with
     /// `itself`: in one REPEATABLE READ READ ONLY transaction of PostgreSQL the relays by state, health and network, the candidates
     /// by status and the session that holds the census lock; from ClickHouse the newest `rounds` row, the `unknown`
-    /// rounds, the `checks` rows and the newest census `open` or `read` of `relay_latest`.
+    /// rounds and the newest census `open` or `read` of `relay_latest`.
     pub async fn census_status(
         &self,
         relays: &Relays,
@@ -364,7 +363,6 @@ impl Store {
             holder: registry.holder,
             newest_round,
             rounds_unknown: record.rounds_unknown,
-            checks_rows: record.checks_rows,
             last_check_ms: record.last_check,
         })
     }
@@ -399,10 +397,8 @@ impl Store {
         let record: Record = self
             .ch
             .query(
-                "SELECT r.unknown AS rounds_unknown, c.rows AS checks_rows, \
-                   toUnixTimestamp64Milli(l.newest) AS last_check FROM \
+                "SELECT r.unknown AS rounds_unknown, toUnixTimestamp64Milli(l.newest) AS last_check FROM \
                    (SELECT uniqExactIf(round, status = 'unknown') AS unknown FROM rounds) AS r, \
-                   (SELECT count() AS rows FROM checks) AS c, \
                    (SELECT maxOrNull(at) AS newest FROM relay_latest WHERE type IN ('open', 'read')) AS l",
             )
             .fetch_one()
@@ -588,6 +584,5 @@ impl From<RoundRecord> for StoredRound {
 #[derive(clickhouse::Row, Deserialize)]
 struct Record {
     rounds_unknown: u64,
-    checks_rows: u64,
     last_check: Option<i64>,
 }

@@ -65,7 +65,7 @@ use crate::chain::Inputs;
 use crate::client::Client;
 use crate::coverage::{self, Closed};
 use crate::dedupe::fallback::{self, Key, Stored};
-use crate::dedupe::{KnownId, Seen};
+use crate::dedupe::{KnownId, Seen, known};
 use crate::disk_sync::{DiskSync, Ended, Since};
 use crate::governor::ChainTimes;
 use crate::locator::Locator;
@@ -149,7 +149,7 @@ pub struct Epoch {
 struct Body {
     row: EventRow,
     stored: Option<u16>,
-    /// A copy of it came `Seen::Unsure`: no read decided whether `events` holds its key, so the chain reads that key
+    /// A copy of it came `Seen::Unsure`: no read decided whether `events` holds its key, so the chain asks the record
     /// before the `events` step (`Writer::unsure_found`).
     unsure: bool,
 }
@@ -211,7 +211,7 @@ impl Epoch {
 
     /// An admitted copy: its body at the level of its kind when the dedupe map does not know the id, and its
     /// sighting. A known id writes only its sighting (docs/spec/data.md#events); with provenance `off` it is only
-    /// counted (`push_copy`). The chain reads the key of the body of an `Unsure` copy first: when `events` holds it at
+    /// counted (`push_copy`). The chain asks the record for the body of an `Unsure` copy first: when `events` holds it at
     /// the same level or a richer one, the body leaves the epoch and the copy is a sighting (`written`); a richer body
     /// takes the first insert day of the id.
     pub fn push(&mut self, a: Admitted, seen: Seen) {
@@ -1111,7 +1111,8 @@ impl Writer {
     pub async fn complete_journal(&mut self) -> Result<Vec<Completed>, Error> {
         self.stop_earlier_inserts().await?;
         // First: which windows history asks again, and which samples are written, is read from the sessions.
-        doubt::whole(&self.ch, &self.disk, &doubt::OF_COLLECT).await?;
+        let by = doubt::Sender::Collect(self);
+        doubt::whole(&self.ch, &by, &self.disk, &doubt::OF_COLLECT).await?;
         let epochs = epoch_journal::each(self.pg.lock().await.client().await?, |_| ()).await?;
         let mut done = Vec::with_capacity(epochs.len());
         for epoch in epochs {
@@ -1148,7 +1149,8 @@ impl Writer {
         // Each body that is there goes onto the disk before the first row that says so, as in the chain.
         for parts in in_turns(&held) {
             let row = self.journal_rows(&held, parts).await?;
-            for (part, rows) in doubt::bodies(&self.ch, &journal_keys(&row)).await? {
+            let by = doubt::Sender::Collect(self);
+            for (part, rows) in doubt::bodies(&self.ch, &by, &journal_keys(&row)).await? {
                 *again.entry(part).or_default() += rows;
             }
         }
@@ -1223,7 +1225,8 @@ impl Writer {
             .map(|e| by_arrival_row(row.epoch, &e.id, e.kind, e.created_at, &e.pubkey))
             .collect();
         self.insert_chain("by_arrival", arrived.iter()).await?;
-        rebuild::of_bodies(&self.ch, &bodies).await?;
+        let by = doubt::Sender::Collect(self);
+        rebuild::of_bodies(&self.ch, &by, &bodies).await?;
         known.extend(
             row.entries
                 .iter()
@@ -1892,21 +1895,28 @@ impl Writer {
     }
 
     /// Before the number and its journal row: what the store holds of the `events` keys of the `Unsure` bodies of the
-    /// epoch, by the fallback read as this writer. No body of the epoch is sent yet, so a key that the read finds was
-    /// written before it: the body repeats that key. A lane runs one epoch at a time, so the epoch before has written
-    /// its bodies, also those of a copy that came first; the dedupe map gives a body to one lane alone. No read, and no
-    /// time in the step `unsure` of `bb_store_chain_seconds`, for an epoch with no `Unsure` body.
+    /// epoch, as this writer. `sightings` says first which of them it can hold (`known::possible`): almost every one is
+    /// new, and each has another place in the key of `events`. No body of the epoch is sent yet, so a key that the read
+    /// finds was written before it: the body repeats that key. A lane runs one epoch at a time, so the epoch before has
+    /// written its bodies and their sightings, also those of a copy that came first; the dedupe map gives a body to one
+    /// lane alone. No read, and no time in the step `unsure` of `bb_store_chain_seconds`, for an epoch with no `Unsure`
+    /// body.
     async fn unsure_found(&self, epoch: &Epoch, m: &StoreMetrics) -> Result<Found, Error> {
         let keys = epoch.unsure_keys();
         if keys.is_empty() {
             return Ok(Found::new());
         }
-        let found = timed(
-            m,
-            self.lane.as_str(),
-            "unsure",
-            fallback::stored(&self.ch, &keys),
-        )
+        let found = timed(m, self.lane.as_str(), "unsure", async {
+            let keys = match epoch.provenance {
+                Provenance::Off => keys,
+                Provenance::All => {
+                    let importing = known::importing(self.pg.lock().await.client().await?).await?;
+                    let (known, loose) = known::possible(&self.ch, importing, &keys).await?;
+                    [known, loose].concat()
+                }
+            };
+            fallback::stored(&self.ch, &keys).await
+        })
         .await?;
         let mut found: Found = found.into_iter().map(|s| (s.id, s)).collect();
         if self.lane == Lane::Live && self.disk.is_one_call() && !found.is_empty() {
@@ -2005,11 +2015,13 @@ impl Writer {
         if rows.is_empty() {
             return Ok(0);
         }
-        self.chain_send(table, &rows).await?;
+        let insert = |id| send(&self.ch, table, &rows, id);
+        self.chain_send(table, &format!("insert {table}"), insert)
+            .await?;
         Ok(count(rows.len()))
     }
 
-    /// One INSERT of `rows` into `table` with the chain id of `table`
+    /// One INSERT into `table` that `send` makes with the chain id of `table`, at the step `at`
     /// (docs/spec/data.md#writer-stopped). The server lists a query until a moment after its answer (#1518), so the
     /// insert can get code 216 from this writer's own ended request with that id (#1834). When every earlier request
     /// with that id was answered, code 216 waits until the server lists the id no more (`ChainIds::unlisted`), proves
@@ -2017,14 +2029,14 @@ impl Writer {
     /// a query: a live insert of another writer keeps its id, this writer fails with code 216 when that insert outlasts
     /// the wait, and after the wait it sends only on a session that holds the collect lock, so a writer that lost its
     /// lock to another one goes no further.
-    async fn chain_send<T: clickhouse::RowOwned + clickhouse::RowWrite>(
+    async fn chain_send<F: Future<Output = Result<(), clickhouse::error::Error>>>(
         &self,
         table: &'static str,
-        rows: &[&T],
+        at: &str,
+        send: impl Fn(String) -> F,
     ) -> Result<(), Error> {
-        let at = format!("insert {table}");
         let answered = self.chain.sent(table);
-        let e = match send(&self.ch, table, rows, self.chain.id(table)).await {
+        let e = match send(self.chain.id(table)).await {
             Ok(()) => {
                 self.chain.answered(table);
                 return Ok(());
@@ -2032,7 +2044,7 @@ impl Writer {
             Err(e) => e,
         };
         if !(answered && ChainIds::held(&e) && self.chain.unlisted(&self.ch, table).await?) {
-            return Err(self.chain.error(table, &at, e));
+            return Err(self.chain.error(table, at, e));
         }
         let mut connection = self.pg.lock().await;
         let proof = async {
@@ -2047,9 +2059,9 @@ impl Writer {
         // A failed request, as a failed transaction: the next try opens a new connection, which takes the lock.
         proof.inspect_err(|_| connection.reset())?;
         drop(connection);
-        send(&self.ch, table, rows, self.chain.id(table))
+        send(self.chain.id(table))
             .await
-            .map_err(|e| self.chain.error(table, &at, e))?;
+            .map_err(|e| self.chain.error(table, at, e))?;
         self.chain.answered(table);
         Ok(())
     }

@@ -39,6 +39,9 @@ impl Key {
     pub(crate) const PRUNE: Key = Key::new("prune", "hashtext('prune')::bigint");
     /// Collect pauses while a session holds it (docs/spec/collect.md#prune-pause).
     pub(crate) const PRUNE_PAUSE: Key = Key::new("prune_pause", "hashtext('prune_pause')::bigint");
+    /// maintain holds it while it writes the blocks of a stopped import again: a prune waits for it, and maintain does
+    /// not begin while a session holds `PRUNE_PAUSE` (docs/spec/data.md#postgresql, "The release and the prune").
+    pub(crate) const RELEASE: Key = Key::new("release", "hashtext('release')::bigint");
     /// A collect that waits for a prune holds it in shared mode, and nothing waits for it: the session says that the
     /// process lives (`prune::Waiting`).
     pub(crate) const PRUNE_WAITS: Key = Key::new("prune_waits", "hashtext('prune_waits')::bigint");

@@ -1594,7 +1594,8 @@ async fn finish_locked(
             // Its selection is not made again: the run ends with the keys that it has (docs/spec/data.md#marked-level), and
             // the call of the log puts them onto the disk.
             let keys = format!("{DOUBT} AND run = {}", run.id);
-            doubt::again(store.clickhouse(), "prune_keys", &keys).await?;
+            let by = doubt::Sender::Plain;
+            doubt::again(store.clickhouse(), &by, "prune_keys", &keys).await?;
             run.step = 1;
             run.log(store, lock, "running").await?;
         }
@@ -1677,9 +1678,9 @@ impl Pause {
             .map(Some)
     }
 
-    /// Takes `prune_pause`, replaces the token of the collect fence, then waits until collect and the imports have
-    /// stopped. At `bound`, or at an error after the take, it frees the lock and returns the error: no step has run.
-    /// The caller holds the job lock of the import run `held`.
+    /// Takes `prune_pause`, replaces the token of the collect fence, then waits until collect, the imports and the release
+    /// of a stopped import have stopped. At `bound`, or at an error after the take, it frees the lock and returns the
+    /// error: no step has run. The caller holds the job lock of the import run `held`.
     async fn take(
         store: &Store,
         bound: Duration,
@@ -1748,28 +1749,32 @@ async fn no_epoch_comes_back(store: &Store) -> Result<(), Error> {
     })
 }
 
-/// Waits until every writer of bodies has stopped: collect, then each import with a `running` job row
-/// (docs/spec/data.md#writer-stopped). A writer that has stopped stays so while the pause is held: one that starts
-/// reads `prune_pause` under its lock before it writes, and its earlier process has nothing left that runs. Writers that
-/// have stopped at the call pass also with a `bound` of 0. Each read has the bound `STOP_WAIT` whatever `bound` is, so a
-/// hung read never hangs the prune. At `bound`: `Err(CollectNotStopped)`, exit 1, which names a writer and what still
-/// ran of it. The caller holds the job lock of the import run `held`.
+/// Waits until every writer of bodies has stopped: collect, the release of the blocks of a stopped import, then each
+/// import (docs/spec/data.md#writer-stopped). The lock of the release before the inserts of the imports, as its last one
+/// can run after the lock has gone. A writer that has stopped stays so while the pause is held: one that starts reads
+/// `prune_pause` under its lock before it writes, and its earlier process has nothing left that runs. Writers that have
+/// stopped at the call pass also with a `bound` of 0. Each read has the bound `STOP_WAIT` whatever `bound` is, so a hung
+/// read never hangs the prune. At `bound`: `Err(CollectNotStopped)`, exit 1, which names a writer and what still ran of
+/// it. The caller holds the job lock of the import run `held`.
 async fn writers_stopped(
     store: &Store,
     bound: Duration,
     held: Option<NonZeroU16>,
 ) -> Result<(), Error> {
     let called = tokio::time::Instant::now();
+    let mut said = false;
     loop {
         let read = async {
-            match store.collect_writer_runs().await? {
-                Runs::Nothing => {
-                    let live = store.live_imports(held).await?;
-                    let first = live.first().copied();
-                    Ok(first.map(|(run, runs)| (Some(run), runs)))
-                }
-                runs => Ok::<_, Error>(Some((None, runs))),
+            let of_collect = store.collect_writer_runs().await?;
+            if of_collect != Runs::Nothing {
+                return Ok(Some((Writes::Collect, of_collect)));
             }
+            if store.release_runs().await? {
+                return Ok(Some((Writes::Release, Runs::Lock)));
+            }
+            let live = store.live_imports(held).await?;
+            let first = live.first().copied();
+            Ok::<_, Error>(first.map(|(run, runs)| (Writes::Import(run), runs)))
         };
         let live = tokio::time::timeout(STOP_WAIT, read).await.map_err(|_| {
             Error::CollectNotStopped {
@@ -1780,34 +1785,50 @@ async fn writers_stopped(
                 fix: "bigbrotr doctor, then run the prune again".to_owned(),
             }
         })??;
-        let Some((run, runs)) = live else {
+        let Some((writer, runs)) = live else {
             return Ok(());
         };
         let waited = called.elapsed();
         if waited >= bound {
-            return Err(not_stopped(run, runs, waited.as_secs()));
+            return Err(not_stopped(writer, runs, waited.as_secs()));
+        }
+        if !said {
+            tracing::info!("the prune waits: {writer} has not stopped");
+            said = true;
         }
         tokio::time::sleep(STOP_POLL.min(bound - waited)).await;
     }
 }
 
-/// The error of a prune that gave up after `waited` seconds, while `runs` was left of the import `run`, or of collect
-/// with none.
-fn not_stopped(run: Option<NonZeroU16>, runs: Runs, waited: u64) -> Error {
-    let (name, fix) = match run {
-        None => (
-            "collect".to_owned(),
-            "run the prune again; if collect does not stop again: docker compose logs collect --tail 50"
-                .to_owned(),
-        ),
-        Some(run) => (
-            format!("import {run}"),
-            format!(
-                "run the prune again; if import {run} does not stop again: stop it with Ctrl-C, and run the same \
-                 import again after the prune"
-            ),
-        ),
+/// A writer of bodies that a prune waits for.
+#[derive(Clone, Copy, Debug)]
+enum Writes {
+    Collect,
+    /// maintain, which writes the blocks of a stopped import again.
+    Release,
+    Import(NonZeroU16),
+}
+
+impl std::fmt::Display for Writes {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Writes::Collect => f.write_str("collect"),
+            Writes::Release => f.write_str("the release of a stopped import, in maintain,"),
+            Writes::Import(run) => write!(f, "import {run}"),
+        }
+    }
+}
+
+/// The error of a prune that gave up after `waited` seconds, while `runs` was left of `writer`.
+fn not_stopped(writer: Writes, runs: Runs, waited: u64) -> Error {
+    let again = match writer {
+        Writes::Collect => "docker compose logs collect --tail 50".to_owned(),
+        Writes::Release => "docker compose logs maintain --tail 50".to_owned(),
+        Writes::Import(run) => {
+            format!("stop import {run} with Ctrl-C, and run the same import again after the prune")
+        }
     };
+    let fix = format!("run the prune again; if it gives up again: {again}");
     let left = match runs {
         Runs::Inserts(n) => {
             format!("its lock is free and {n} of its inserts still run in ClickHouse")
@@ -1815,7 +1836,7 @@ fn not_stopped(run: Option<NonZeroU16>, runs: Runs, waited: u64) -> Error {
         Runs::Lock | Runs::Nothing => "it still holds its lock".to_owned(),
     };
     Error::CollectNotStopped {
-        detail: format!("{name} did not stop in {waited} s: {left}"),
+        detail: format!("{writer} did not stop in {waited} s: {left}"),
         fix,
     }
 }

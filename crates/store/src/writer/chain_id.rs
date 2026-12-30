@@ -1,8 +1,8 @@
 //! The query ids of the writers of the record (docs/spec/data.md#writer-stopped): the chain ids of collect,
 //! `chain:<database>:<table>:<lane>:<token>`, the census ids, `census:<database>:<table>:<token>`, and the import ids,
-//! `import:<database>:<run>:<n>:<token>`. The one code that builds them, stops the inserts that carry one, and counts
-//! those that run. The token is the PostgreSQL row `chain_token`,
-//! which no ClickHouse user can read, so no other user can hold an id and stop a writer.
+//! `import:<database>:<run>:<n>:<token>`, with `release:<n>` in the place of `<n>` when maintain sends it. The one code
+//! that builds them, stops the inserts that carry one, and counts those that run. The token is the PostgreSQL row
+//! `chain_token`, which no ClickHouse user can read, so no other user can hold an id and stop a writer.
 
 use std::num::NonZeroU16;
 use std::sync::Arc;
@@ -137,6 +137,8 @@ pub(crate) struct ImportIds {
     /// The inserts of this process that have an id: each gets its own, so its parallel streams and its next insert never
     /// meet an id that the server still lists.
     given: AtomicU64,
+    /// Before the number: `release:` for maintain, so it and a process that goes on with the run never send one id.
+    word: &'static str,
 }
 
 impl ImportIds {
@@ -150,13 +152,27 @@ impl ImportIds {
             run,
             installation: Installation::read(ch, pg).await?,
             given: AtomicU64::new(0),
+            word: "",
         })
+    }
+
+    /// The same ids for maintain, which writes the open blocks of the stopped run again.
+    pub(crate) fn of_release(self) -> ImportIds {
+        ImportIds {
+            word: "release:",
+            ..self
+        }
     }
 
     /// The id of the next insert of the run.
     pub(crate) fn next(&self) -> String {
         let n = self.given.fetch_add(1, Ordering::Relaxed);
-        format!("{}{n}{}", self.start(), self.installation.end())
+        format!(
+            "{}{}{n}{}",
+            self.start(),
+            self.word,
+            self.installation.end()
+        )
     }
 
     /// `import:<database>:<run>:`, the start of every id of the run.

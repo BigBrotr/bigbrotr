@@ -457,7 +457,7 @@ impl Writer {
 }
 pub mod dedupe {
     pub enum Seen { New, Known { sig8: Option<[u8; 8]> }, Unsure }  // New: the record holds no body of it (collect.md#known-read);
-                                                              // Unsure: a live miss, which the chain reads by its key;
+                                                              // Unsure: a live miss, for which the chain asks the record;
                                                               // sig8 None: loaded from the record, full check first
     pub struct KnownId(/* private */);                        // only the map builds it: the body is stored or in this epoch
 }

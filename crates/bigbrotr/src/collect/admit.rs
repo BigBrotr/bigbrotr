@@ -54,6 +54,7 @@ use super::evidence::Evidence;
 use super::flow::{New, Shares, changed};
 use super::memory::{self, Account, Charge, Lists};
 use super::metrics::AdmitMetrics;
+use super::months::Months;
 use super::removals::{Audited, Proved};
 use super::requests::Requests;
 use super::rows::Board;
@@ -222,6 +223,7 @@ pub(super) struct Hub {
     state: Arc<Mutex<HubState>>,
     /// The memory of the sessions, of the stage and of the runner (docs/spec/flow.md#history-memory).
     account: Account,
+    months: Arc<Months>,
 }
 
 #[derive(Default)]
@@ -293,6 +295,7 @@ impl Hub {
             checks: checks_tx,
             state: Arc::default(),
             account: Account::default(),
+            months: Arc::default(),
         };
         (hub, toward, checks)
     }
@@ -586,6 +589,11 @@ impl Hub {
     /// The key of the order of the samples of deletion requests, for the read of what came before this process.
     pub(super) fn request_seed(&self) -> u64 {
         self.state().requests.seed()
+    }
+
+    /// The months of which each relay gave an id: what a read of its sightings can find.
+    pub(super) fn months(&self) -> &Months {
+        &self.months
     }
 
     /// The deletion requests that the record had before this process (`Requests::before`).
@@ -1036,7 +1044,7 @@ enum By {
     Read,
     /// The known read of its batch found no body: it is new, or an earlier copy of the batch entered it.
     Absent,
-    /// A copy of live, or of a recovery, of an id that the map lacks: no read, and the chain reads its key.
+    /// A copy of live, or of a recovery, of an id that the map lacks: no read, and the chain asks the record.
     Unchecked,
 }
 
@@ -1528,7 +1536,7 @@ impl Stage {
 
     /// One admitted copy: outside its session's filter it is counted and dropped; an id that the map knows goes to the
     /// chain at once. Any other copy with bytes of the live pool, of a live subscription or of a recovery, waits for no
-    /// read: it goes to the chain as `Seen::Unsure`, which reads its key before the bodies of its epoch. A copy of history
+    /// read: it goes to the chain as `Seen::Unsure`, which asks the record before the bodies of its epoch. A copy of history
     /// waits for the known read.
     async fn copy(&mut self, copy: Admitted, permit: Permit) -> Result<(), Closed> {
         let now = self.clock.now_ms();
@@ -2495,7 +2503,7 @@ impl Stage {
     /// Sends `item`. With provenance `off` a `neg` sighting or a sample is not sent: the writer keeps no relay link of any
     /// kind, and its chain ends at such an item (docs/spec/config.md#provenance).
     async fn send(&self, item: Item) -> Result<(), Closed> {
-        let request = match &item {
+        let given = match &item {
             Item::Copy(a, ..) | Item::Raised(a, ..) => {
                 let e = a.event();
                 let given = Given {
@@ -2503,10 +2511,9 @@ impl Stage {
                     id: e.id,
                     at_ms: a.recv_ms(),
                 };
-                let names_none = || names_none(&read_map(&self.map), e);
-                REQUESTS
-                    .contains(&e.kind.0)
-                    .then(|| (a.relay(), given, names_none()))
+                let is_request = REQUESTS.contains(&e.kind.0);
+                let names_none = is_request.then(|| names_none(&read_map(&self.map), e));
+                Some((a.relay(), given, names_none))
             }
             Item::Announced {
                 id, relay, recv_ms, ..
@@ -2517,12 +2524,19 @@ impl Stage {
                     at_ms: *recv_ms,
                 };
                 // Its tags are not at hand.
-                REQUESTS
-                    .contains(&id.kind().0)
-                    .then_some((*relay, given, false))
+                let names_none = REQUESTS.contains(&id.kind().0).then_some(false);
+                Some((*relay, given, names_none))
             }
             _ => None,
         };
+        // Without provenance no row says which relay gave an id, and nobody asks what it did with a deleted event.
+        let given = given.zip(self.hub.as_ref().filter(|_| self.provenance));
+        // Before its row can be read.
+        if let Some(((relay, given, _), hub)) = &given {
+            hub.months()
+                .given()
+                .gave(*relay, given.created_at, given.at_ms);
+        }
         let linked = matches!(
             item,
             Item::Announced { .. } | Item::Sample(_) | Item::Transition(_) | Item::Retention(_)
@@ -2530,10 +2544,7 @@ impl Stage {
         if self.provenance || !linked {
             self.chains.send(item).map_err(|_| Closed)?;
         }
-        // Without provenance nobody asks what a relay did with a deleted event.
-        if let (Some((relay, given, names_none)), Some(hub)) = (request, &self.hub)
-            && self.provenance
-        {
+        if let Some(((relay, given, Some(names_none)), hub)) = given {
             hub.gave(relay, given, names_none);
         }
         Ok(())

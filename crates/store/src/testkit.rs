@@ -1611,7 +1611,9 @@ fn unix_s() -> u64 {
 pub async fn locate(store: &Store, locators: &[Locator], filter: &str) {
     for &locator in locators {
         let insert = rebuild::Rows::of_chain(locator).insert(filter);
-        doubt::insert(store.clickhouse().query(&insert))
+        let insert = store.clickhouse().query(&insert);
+        doubt::Sender::Plain
+            .send(locator.as_str(), insert)
             .await
             .expect("the locator rows");
     }

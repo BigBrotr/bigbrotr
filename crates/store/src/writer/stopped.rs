@@ -1,18 +1,19 @@
 //! The rule that a writer of bodies has stopped (docs/spec/data.md#writer-stopped), and what it allows: the release of
 //! the epoch numbers that a stopped writer left open (docs/spec/flow.md#epoch-number, rule 3).
 
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::num::NonZeroU16;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, SystemTime};
 
 use tokio_postgres::GenericClient;
 
-use super::doubt::Blocks;
+use super::doubt::{Blocks, Sender};
 use super::{ChainIds, Form, ImportIds, Lane};
 use crate::disk_sync::{Ended, Rows, Since};
 use crate::ops::bulk;
 use crate::pg::Again;
-use crate::pg::lock::{self, Key};
+use crate::pg::lock::{self, JobLock, Key};
 use crate::pg::rows::open_epoch::{self, BodyWriter};
 use crate::pg::rows::{collect_fence, job};
 use crate::{Error, Store, pg_error};
@@ -35,7 +36,11 @@ const SLICES: usize = 5;
 
 /// By import, how far the release of its numbers is.
 #[derive(Default)]
-pub(crate) struct Leaving(tokio::sync::Mutex<HashMap<BodyWriter, Left>>);
+pub(crate) struct Leaving {
+    left: tokio::sync::Mutex<HashMap<BodyWriter, Left>>,
+    /// Whether the last release waited for a prune: the log says so once for a wait of many ticks.
+    waits: AtomicBool,
+}
 
 struct Left {
     blocks: Blocks,
@@ -129,18 +134,27 @@ impl Store {
         .await
     }
 
-    /// The import runs with a `running` job row that have not stopped, each with what still runs of it, in the order of
-    /// their ids. It reads `system.processes`, as `admin`, only for a run whose process went before its end. The caller
-    /// holds the job lock of the run `held`, so no process of that one does.
+    /// The import runs that have not stopped, each with what still runs of it, in the order of their ids: those with a
+    /// `running` job row, and those with an open number, whose block maintain writes again also when a prune of another
+    /// run has ended the job. It reads `system.processes`, as `admin`, only for a run whose process went before its end. The
+    /// caller holds the job lock of the run `held`, so no process of that one does.
     pub(crate) async fn live_imports(
         &self,
         held: Option<NonZeroU16>,
     ) -> Result<Vec<(NonZeroU16, Runs)>, Error> {
         let mut live = Vec::new();
-        for run in self
-            .postgres_run(Again::Always, job::running_imports)
-            .await?
-        {
+        let runs = self
+            .postgres_run(Again::Always, |pg| async move {
+                let mut runs = BTreeSet::from_iter(job::running_imports(pg).await?);
+                for writer in open_epoch::writers(pg).await? {
+                    if let BodyWriter::Import(run) = writer {
+                        runs.insert(run);
+                    }
+                }
+                Ok(runs)
+            })
+            .await?;
+        for run in runs {
             let writer = BodyWriter::Import(run);
             let runs = if held == Some(run) {
                 self.inserts_of(writer).await?
@@ -189,7 +203,7 @@ impl Store {
     /// steps, under the limits of a job, also while bulk work waits.
     async fn free_import(&self, run: NonZeroU16, now: SystemTime) -> Result<u64, Error> {
         let writer = BodyWriter::Import(run);
-        let mut leaving = self.leaving.0.lock().await;
+        let mut leaving = self.leaving.left.lock().await;
         let mut wait = AGAIN_FIRST;
         if let Some(left) = leaving.get(&writer)
             && let Some((ended, next)) = left.ended
@@ -208,9 +222,10 @@ impl Store {
         if !self.writer_stopped(writer).await? {
             return Ok(0);
         }
-        let blocks = self
-            .postgres_run(Again::Always, |pg| Blocks::of(pg, run))
-            .await?;
+        let Some(lock) = self.release_lock(run).await? else {
+            return Ok(0);
+        };
+        let blocks = Blocks::of(&lock.pg, run).await?;
         let mut left = match leaving.remove(&writer) {
             // Not those of a run that went on since the last tick and has stopped again.
             Some(left) if left.ended.is_none() && left.blocks.numbers == blocks.numbers => left,
@@ -222,15 +237,16 @@ impl Store {
             },
         };
         let ch = bulk::limited(self.clickhouse());
+        let ids = ImportIds::read(&ch, &lock.pg, run).await?.of_release();
+        let by = Sender::Import(&lock, &ids);
         let mut written = Ok(());
         for _ in 0..SLICES {
             if written.is_ok() && !left.blocks.is_done() {
-                let authors = |number| {
-                    self.postgres_run(Again::Always, move |pg| open_epoch::authors(pg, number))
-                };
-                written = left.blocks.next(&ch, authors).await;
+                let authors = |number| open_epoch::authors(&lock.pg, number);
+                written = left.blocks.next(&ch, &by, authors).await;
             }
         }
+        lock.release("free the lock of the release").await?;
         if left.blocks.is_done() {
             let ended = self.disk.ended(left.since);
             if self.disk.rows(ended) == Rows::OnDisk {
@@ -240,6 +256,32 @@ impl Store {
         }
         leaving.insert(writer, left);
         written.map(|()| 0)
+    }
+
+    /// The lock under which the blocks of the stopped run `run` are written again; `None` while a prune holds
+    /// `prune_pause`, or another process the lock. The lock first: a prune takes its pause and then reads this lock, so
+    /// one of the two sees the other.
+    async fn release_lock(&self, run: NonZeroU16) -> Result<Option<JobLock>, Error> {
+        let Some(lock) = JobLock::try_take(self, Key::RELEASE).await? else {
+            return Ok(None);
+        };
+        let waits = lock::held(&lock.pg, &Key::PRUNE_PAUSE).await?;
+        if waits && !self.leaving.waits.load(Ordering::Relaxed) {
+            tracing::info!(
+                run,
+                "the release of a stopped import waits: a prune holds prune_pause"
+            );
+        }
+        self.leaving.waits.store(waits, Ordering::Relaxed);
+        Ok((!waits).then_some(lock))
+    }
+
+    /// Whether a process writes the blocks of a stopped import again.
+    pub(crate) async fn release_runs(&self) -> Result<bool, Error> {
+        self.postgres_run(Again::Always, |pg| async move {
+            lock::held(pg, &Key::RELEASE).await
+        })
+        .await
     }
 
     /// The transaction of `free_stopped_writers` for `writer`; 0 when it has not stopped, or when it has other numbers than

@@ -1791,8 +1791,8 @@ mod chain {
     // Property: a copy that came `Unsure` of an id that `events` holds at the same level or a richer one adds its
     // sighting and no row of a body, in `events` or in a table that has a row for each body, so no second arrival; one
     // that is richer than the stored row is written with the first insert day, and arrives again. The chain gives the totals since it started in `Ack::unsure`.
-    // `Unsure` bodies of 3 stored keys and of 2 new ones, the two kinds in one epoch too. An epoch with no `Unsure` body
-    // sends no read, each other one read. Source of truth: the copies sent here, the rows by SQL with the merges of
+    // `Unsure` bodies of 3 stored keys and of 2 new ones, the two kinds in one epoch too. `events` gets one read of an
+    // epoch with an `Unsure` body that is stored, and none of another one. Source of truth: the copies sent here, the rows by SQL with the merges of
     // `events` stopped, and ClickHouse's own `system.query_log`.
     #[tokio::test]
     async fn stored_body_becomes_a_sighting() {
@@ -1822,7 +1822,7 @@ mod chain {
             (vec![(&new[1], Seen::Unsure)], 5, 3),
             (vec![(&events[5], Seen::New)], 6, 3),
         ];
-        let (mut reads, mut asked) = (0, 0);
+        let (mut reads, mut asked, mut found) = (0, 0, 0);
         for (n, (copies, bodies, known)) in epochs.into_iter().enumerate() {
             let unsure = copies.iter().filter(|(_, s)| *s == Seen::Unsure).count();
             for (e, seen) in copies {
@@ -1844,7 +1844,8 @@ mod chain {
             let sightings = ch_count(&db, "SELECT count() FROM sightings").await;
             assert_eq!(sightings, bodies + known, "epoch {n}");
             assert_eq!(events_repeats(&db).await, 0, "epoch {n}");
-            reads += usize::from(unsure > 0);
+            reads += usize::from(known > found);
+            found = known;
             assert_eq!(key_reads(&db, reads).await, reads, "epoch {n}");
         }
         // Richer than the stored row: the body is written over it.
@@ -1852,7 +1853,7 @@ mod chain {
         run.epoch().await;
         run.send(item(&events[6], 1, Level::Full, Seen::Unsure))
             .await;
-        // The read of a later epoch is in the log: the epochs with no `Unsure` body logged none before it.
+        // The read of a later epoch is in the log: the epochs with no stored body logged none before it.
         let ack = run.epoch().await;
         assert_eq!((ack.unsure.known, ack.unsure.repeated), (3, 1));
         assert_eq!(repeated_rows(&db).await, 1);
