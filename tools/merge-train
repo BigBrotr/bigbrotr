@@ -409,9 +409,10 @@ def passed_run(runs, tree):
     with a run of the train: each share and checks ran and are green (train_green), as GitHub gives success also to a run
     that skipped them. And no test was flaky: a run on train/try-* opens no issue of a flaky test, the train does."""
     for number, _ in [r for r in runs if r[1] == tree]:
-        if train_green((gh_json("run", "view", str(number), "--json", "jobs") or {}).get("jobs")):
-            counts = share_counts(number)
-            if counts and not any(flaky for _, _, flaky in counts):
+        jobs = (gh_json("run", "view", str(number), "--json", "jobs") or {}).get("jobs")
+        if train_green(jobs):
+            counts = share_counts(number)  # one line for each of these jobs: with one missing, a flaky test could be in it
+            if len(counts) == sum(j["name"].split()[0] in TRAIN_JOBS for j in jobs) and not any(flaky for _, _, flaky in counts):
                 return number, sum(int(n) for n, _, _ in counts), sum(int(t or 0) for _, t, _ in counts)
     return None
 
@@ -1663,15 +1664,18 @@ def self_test():
         branches(("g1", "g1.txt"), ("g2", "g2.txt"), ("g3", "g3.txt"))
         tree = lambda b: git("merge-tree", "--write-tree", "origin/dev", "origin/" + b, cwd=work)
         g, old = [{"name": b, "head": "origin/" + b, "title": b} for b in ("g1", "g2", "g3")], [[901, tree("g1")], [900, tree("g2")]]
-        def ended(number, shares="success", flaky=""):  # the jobs and the log of a full run
+        def ended(number, shares="success", flaky="", lines=3):  # the jobs and the log of a full run
             jobs = [{"name": n, "conclusion": shares} for n in ("tests 1/2", "tests 2/2")] + [{"name": "checks", "conclusion": "success"}]
-            os.environ["FAKE_DEV"] = json.dumps({"trees": old, "jobs": {number: jobs, 901: []}, "logs": {number: [["gate/tests 1/2 success for abc in 3s, 7 tests, 42 test-s" + flaky]]}})
+            os.environ["FAKE_DEV"] = json.dumps({"trees": old, "jobs": {number: jobs, 901: []}, "logs": {number: [["gate/%s success for abc in 3s, %d tests%s" % (n, k, more) for n, k, more in (
+                                                    ("tests 1/2", 4, ", 24 test-s"), ("tests 2/2", 3, ", 18 test-s" + flaky), ("checks", 0, ""))][:lines]]}})
         ended(900)
         assert full_runs() == old and passed_run(old, old[1][1]) == (900, 7, 42) and passed_run(old, "no tree") is None
         ended(900, shares="skipped")
         assert passed_run(old, old[1][1]) is None, "a green run that skipped its shares is no gate"
         ended(900, flaky=", 1 flaky")
         assert passed_run(old, old[1][1]) is None, "a flaky test: the train runs and opens its issue"
+        ended(900, lines=1)
+        assert passed_run(old, old[1][1]) is None, "the log lacks a share"
         os.environ["FAKE_DEV"] = json.dumps({"trees": None})
         assert full_runs() == [], "gh does not answer: the train runs"
         ended(900)
