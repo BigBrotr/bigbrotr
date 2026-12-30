@@ -9,7 +9,7 @@ use bigbrotr_core::doc::{
     questions_of_the_build,
 };
 
-use super::ask::Range;
+use super::ask::{Range, next_month};
 use super::frame::{ByRun, Origin, Reads, Tables, first_off, runs, states, written};
 use super::headline::Log;
 use super::{
@@ -22,6 +22,9 @@ use crate::failed;
 use crate::kept::Rests;
 use crate::provenance::Days;
 use crate::{Budget, Query, ReadError};
+
+/// A month that no row has: a list of SQL has one item at least, and 0 stands for the months before 2020.
+const NO_MONTH: &str = "999999";
 
 /// The questions that the build answers, each with a route of its own.
 pub fn questions() -> impl Iterator<Item = (&'static StatsQuestion, &'static Built)> {
@@ -70,16 +73,14 @@ async fn read(r: Reads<'_>) -> Result<StatsIndexDoc, ReadError> {
     let last_day = days.filter(|day| *day > 0).max();
     let of_week = first_spread.filter(|first| last_day.is_some_and(|last| *first > last));
     // why there is no number of `kinds` from `source`, as `Frame::known` says it, with the word of its wait; `None`: it is
-    // known that none exists
-    let cause = |source: &Source, kinds: &[u16], wait: Option<MissingWord>| {
+    // known that none exists. `is_lost`: a month that the document asks for is not recorded
+    let cause = |source: &Source, kinds: &[u16], wait: Option<MissingWord>, is_lost: bool| {
         if source.tables.origin == Origin::Census {
             (!has_census).then_some(MissingWord::NotMeasured)
         } else if q.skips(kinds) || !q.collect.runs && wait.is_none() {
             Some(MissingWord::NotCollected)
         } else {
-            let can_lack = source.tables.origin == Origin::Sightings && !source.names_the_month;
-            let lacks = can_lack && !written.is_empty();
-            lacks.then_some(MissingWord::NotRecorded).or(wait)
+            is_lost.then_some(MissingWord::NotRecorded).or(wait)
         }
     };
     // the same of what a question needs beside its kinds: the references and the targets are in the tags of their events,
@@ -92,13 +93,26 @@ async fn read(r: Reads<'_>) -> Result<StatsIndexDoc, ReadError> {
         _ => None,
     };
     let can_be_empty = |(_, built, source): &&(_, &Built, Source)| {
-        cause(source, source.kinds, None).is_some() || lacks(built.question).is_some()
+        let can_lack = source.tables.origin == Origin::Sightings && !off.is_empty();
+        cause(source, source.kinds, None, can_lack).is_some() || lacks(built.question).is_some()
     };
     let mut can_have = Vec::new();
+    let mut lost = BTreeSet::new();
     for (_, built, source) in of.iter().filter(can_be_empty) {
+        let word = built.question.word();
         let newest = source.tables.newest(built.question, written, done);
-        let months = not_recorded(r, source, &off, newest).await?;
-        can_have.push((built.question.word(), source.item.replace("{off}", &months)));
+        let (first, last) = recent(newest);
+        let off = not_recorded(r, source, &off, (first, last), newest).await?;
+        let months = std::iter::successors(Some(first), |month| Some(next_month(*month)));
+        let months = months.take_while(|month| *month <= last);
+        let recorded = months.filter(|month| !off.contains(month));
+        let recorded = recorded.map(|month| month.to_string());
+        let recorded: Vec<String> = recorded.chain([NO_MONTH.to_owned()]).collect();
+        can_have.push((
+            word,
+            source.item.replace("{recorded}", &recorded.join(", ")),
+        ));
+        lost.extend((!off.is_empty()).then_some(word));
     }
     let with_items = with_items(r, &can_have).await?;
     // a question with no parameter asks for the recent months
@@ -109,8 +123,7 @@ async fn read(r: Reads<'_>) -> Result<StatsIndexDoc, ReadError> {
             continue;
         };
         let day = state.done_ins;
-        let asked = Range::default().with_its_start(Period::Month, day);
-        let asked = asked.months(day);
+        let asked = recent(day);
         if day == 0 || !runs(r, (table, by.month), asked).await?.is_empty() {
             continue;
         }
@@ -134,7 +147,9 @@ async fn read(r: Reads<'_>) -> Result<StatsIndexDoc, ReadError> {
         let newest = needed.all(|table| done(table) > 0).then_some(newest);
         let of_census = source.tables.origin == Origin::Census;
         let wait = uncounted.get(word).copied();
-        let (cause_of_kinds, lacks) = (cause(source, source.kinds, wait), lacks(built.question));
+        let is_lost = lost.contains(word);
+        let cause_of_kinds = cause(source, source.kinds, wait, is_lost);
+        let lacks = lacks(built.question);
         let has_items = with_items.contains(word) && !of_census;
         let why = match built.question {
             _ if newest.is_none() => {
@@ -151,7 +166,8 @@ async fn read(r: Reads<'_>) -> Result<StatsIndexDoc, ReadError> {
         // The number of a question that cannot be answered is missing with it.
         let no_now = built.headline.filter(|_| now.is_none() && why.is_none());
         let no_now = no_now.and_then(|(name, args)| {
-            let word = cause(source, &kinds_of(args), None).or(lacking.get(&name).copied())?;
+            let word = cause(source, &kinds_of(args), None, is_lost);
+            let word = word.or(lacking.get(&name).copied())?;
             Some((format!("{}.now", built.question.word()), word))
         });
         let links = QuestionLinks {
@@ -202,13 +218,11 @@ async fn read(r: Reads<'_>) -> Result<StatsIndexDoc, ReadError> {
 struct Source {
     tables: &'static Tables,
     /// A `FROM` that has a row when the question, asked with no filter, has an item. The rows of a table that grows with
-    /// the days or the pairs of the relays do not fit a request, so it reads a part that is enough. `{off}`: the months
-    /// that have no number of sightings.
+    /// the days or the pairs of the relays do not fit a request, so it reads a part that is enough. `{recorded}`: the months
+    /// of such a request that have their number of sightings.
     item: &'static str,
     /// The kinds that it counts; empty for every kind.
     kinds: &'static [u16],
-    /// A month that is not recorded is an item of its document, so the list is always known.
-    names_the_month: bool,
 }
 
 impl Source {
@@ -218,17 +232,12 @@ impl Source {
             tables,
             item,
             kinds: &[],
-            names_the_month: false,
-        };
-        let by_month = |tables, item| Source {
-            names_the_month: true,
-            ..of(tables, item)
         };
         Some(match question {
             Question::Events => of(&events::TABLES, "bigbrotr.kind_day WHERE n > 0"),
             Question::Replication(_) => of(
                 &replication::SEEN,
-                "(SELECT delta FROM bigbrotr.replication WHERE month NOT IN ({off}) LIMIT 1000000) WHERE delta > 0",
+                "(SELECT delta FROM bigbrotr.replication WHERE month IN ({recorded}) LIMIT 1000000) WHERE delta > 0",
             ),
             Question::Authors => of(&authors::TABLES, "bigbrotr.active_authors WHERE n > 0"),
             Question::AuthorVolume => of(&author_volume::TABLES, "bigbrotr.author_volume_month"),
@@ -238,7 +247,7 @@ impl Source {
             },
             Question::Delay => of(
                 &delay::TABLES,
-                "bigbrotr.kind_day WHERE n > 0 AND kind != 1059 AND toYYYYMM(day) NOT IN ({off})",
+                "bigbrotr.kind_day WHERE n > 0 AND kind != 1059 AND toYYYYMM(day) IN ({recorded})",
             ),
             Question::Deletions => Source {
                 kinds: &deletions::KINDS,
@@ -250,13 +259,13 @@ impl Source {
             // a relay has one row with itself for each month: of a million rows some are pairs
             Question::Overlap => of(
                 &overlap::TABLES,
-                "(SELECT r1, r2, n FROM bigbrotr.overlap WHERE month NOT IN ({off}) LIMIT 1000000) \
+                "(SELECT r1, r2, n FROM bigbrotr.overlap WHERE month IN ({recorded}) LIMIT 1000000) \
                  WHERE r1 != r2 AND n > 0",
             ),
             Question::Relay => of(&relay::TABLES, "bigbrotr.relay_span"),
-            Question::ArrivalSpread => by_month(
+            Question::ArrivalSpread => of(
                 &arrival_spread::TABLES,
-                "bigbrotr.arrival_spread WHERE n > 0",
+                "bigbrotr.arrival_spread WHERE n > 0 AND month IN ({recorded})",
             ),
             Question::SpotChecks => of(
                 &spot_checks::TABLES,
@@ -264,17 +273,24 @@ impl Source {
             ),
             Question::DeletionCompliance => Source {
                 kinds: &deletions::KINDS,
-                ..by_month(&deletion_compliance::TABLES, "bigbrotr.deletion_compliance")
+                ..of(
+                    &deletion_compliance::TABLES,
+                    "bigbrotr.deletion_compliance WHERE month IN ({recorded})",
+                )
             },
-            Question::NoHolderLeft => by_month(&no_holder_left::TABLES, "bigbrotr.no_holder_left"),
-            Question::SelectiveAbsence => {
-                by_month(&selective_absence::TABLES, "bigbrotr.selective_absence")
-            }
+            Question::NoHolderLeft => of(
+                &no_holder_left::TABLES,
+                "bigbrotr.no_holder_left WHERE month IN ({recorded})",
+            ),
+            Question::SelectiveAbsence => of(
+                &selective_absence::TABLES,
+                "bigbrotr.selective_absence WHERE month IN ({recorded})",
+            ),
             Question::RelayReach => of(&relay_reach::TABLES, "bigbrotr.relay_reach"),
             Question::RelayCensus => of(&relay_census::TABLES, "bigbrotr.relay_census_day"),
-            Question::OneGroup => by_month(
+            Question::OneGroup => of(
                 &one_group::TABLES,
-                "bigbrotr.holder_month WHERE dim = 'cover'",
+                "bigbrotr.holder_month WHERE dim = 'cover' AND toYYYYMM(month) IN ({recorded})",
             ),
             Question::Zaps => Source {
                 kinds: Reference::Zap.kinds(),
@@ -292,29 +308,32 @@ fn kinds_of(args: &[(&str, &str)]) -> Vec<u16> {
     kinds.filter_map(|kind| kind.parse().ok()).collect()
 }
 
-/// The months that the document of the question of `source` leaves out as not recorded, for a list of SQL; a list of no
-/// month when there is none.
+/// The first and the last month of a question that is asked with no parameter, when its last insert day is `newest`.
+fn recent(newest: u16) -> (u32, u32) {
+    Range::default()
+        .with_its_start(Period::Month, newest)
+        .months(newest)
+}
+
+/// Of the months `asked`, those that the document of the question of `source` leaves out as not recorded.
 async fn not_recorded(
     r: Reads<'_>,
     source: &Source,
     off: &[Days],
+    asked: (u32, u32),
     newest: u16,
-) -> Result<String, ReadError> {
-    const EVERY: (u32, u32) = (0, 999_912);
-    const NO_MONTH: u32 = 0;
-    if !source.item.contains("{off}") {
-        return Ok(NO_MONTH.to_string());
-    }
-    let mut months = first_off(r, off, EVERY, newest).await?;
+) -> Result<BTreeSet<u32>, ReadError> {
     let tables = source.tables;
+    if tables.origin != Origin::Sightings {
+        return Ok(BTreeSet::new());
+    }
+    let mut months = first_off(r, off, asked, newest).await?;
     if let Some(ByRun { month, .. }) = tables.by_run {
         // a run has the events of its month up to its own day
-        let runs = runs(r, (tables.needed[0], month), EVERY).await?;
+        let runs = runs(r, (tables.needed[0], month), asked).await?;
         months.retain(|month, day| *day <= *runs.get(month).unwrap_or(&newest));
     }
-    let months = [NO_MONTH].into_iter().chain(months.into_keys());
-    let months: Vec<String> = months.map(|month| month.to_string()).collect();
-    Ok(months.join(", "))
+    Ok(months.into_keys().collect())
 }
 
 /// Of the questions `of`, each with the `FROM` of its items, the words of those that have an item.

@@ -1,7 +1,7 @@
 -- online
 -- The whole PostgreSQL schema (docs/spec/data.md#fold, docs/spec/data.md#postgresql): the registry, the cursors, the
 -- epochs and their journal, the jobs, the coordination and status rows, and the fence of the batch row. Until the tag
--- 0.1.0 a schema change edits this file in place, with the DDL of docs/spec/: no second file, and no ALTER TABLE,
+-- 1.0.0 a schema change edits this file in place: no second file, and no ALTER TABLE,
 -- DROP or RENAME. migrate refuses a database that an earlier content of this file made, and it is built again.
 -- The file and its ledger row commit in one transaction. It changes only objects of the search path, and takes no
 -- advisory lock: step 3 of backup verify runs it again in a scratch schema of the live database
@@ -61,7 +61,13 @@ CREATE INDEX batch_ins ON batch (writer, ins);  -- for the last insert day of a 
 CREATE TABLE open_epoch (                -- one row per epoch number that is taken and not acknowledged: the walk by arrival ends below the lowest
   epoch    bigint PRIMARY KEY,           -- the millisecond of the seal, or 1 above the highest number of batch and open_epoch when that is higher
   writer   text NOT NULL,                -- live | bulk (the lanes of collect) | import:<id>
-  days     integer[] NOT NULL DEFAULT '{}' -- insert days of the bodies of an import block: marked_day gets them when its writer stopped
+  bodies   integer NOT NULL DEFAULT 0    -- of an import: how many bodies its block writes; open_body holds their keys
+);
+CREATE TABLE open_body (                 -- the bodies of each open block of an import, by their whole keys, written before the first of them is sent: nothing else names each of them once the writer has stopped; they go with the number
+  epoch    bigint NOT NULL REFERENCES open_epoch (epoch) ON DELETE CASCADE DEFERRABLE INITIALLY DEFERRED,
+  part     integer NOT NULL,             -- the place of the row among those of its block, from 0
+  keys     bytea STORAGE EXTERNAL NOT NULL, -- at most 10,000 keys of 74 B: kind 2, pubkey 32, created_at 8, id 32; little-endian
+  PRIMARY KEY (epoch, part)
 );
 
 CREATE TABLE job (                      -- jobs and positions, e.g. 'discover:event', 'rebuild:relay_day', 'import:<id>'
@@ -84,14 +90,6 @@ CREATE TABLE refetch (                   -- the stored ids that a refetch asks a
   id     bytea,
   relays integer[] NOT NULL,             -- relay.id of those that can hold it, the last that gave it first
   PRIMARY KEY (job, id)
-);
-
-CREATE TABLE marked_day (                -- an insert day whose locator rows were skipped or may be lost
-  tbl   text,
-  ins   integer,
-  since timestamptz NOT NULL,
-  taken boolean DEFAULT false,           -- a rebuild has it: a skip from then on writes a row of its own
-  PRIMARY KEY (tbl, ins, taken)
 );
 
 CREATE TABLE governor (                  -- one row, upserted every 10 s by collect
@@ -245,7 +243,7 @@ CREATE TABLE invariant_day (             -- the invariant checks of one closed i
 );
 
 CREATE TABLE repeats (                   -- harm counters per record partition (data.md#compaction)
-  tbl   text,                            -- 'events' | 'sightings' | 'transitions'
+  tbl   text,                            -- 'events' | 'sightings' | 'transitions' | 'samples'
   part  integer,                         -- the partition value: YYYYMM, 0 or 1
   rows  bigint NOT NULL DEFAULT 0,       -- rows known to repeat a stored key; added in the epoch transaction
   pruned_at timestamptz,                 -- last prune action whose space returns with a rewrite of the partition; NULL when none

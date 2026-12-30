@@ -10,12 +10,12 @@ use bigbrotr_core::{Kind, Level};
 use bigbrotr_serve::{http, web};
 use bigbrotr_store::testkit::TempDb;
 use futures_util::{StreamExt, stream};
-use serde_json::Value;
+use serde_json::{Value, json};
 
 use crate::common::{OPS, asked, private, query_storing, start};
 use crate::markup::{Tag, within};
 use crate::questions::{
-    AT_ONCE, a_year, document, documents, links, open, open_keeping, page, rows, words,
+    AT_ONCE, a_year, document, documents, has_cite, links, open, open_keeping, page, rows, words,
 };
 use crate::recorded::{AUTHOR, D};
 use crate::world::{self, R, ch};
@@ -242,8 +242,7 @@ async fn has_the_form(db: &TempDb, addr: SocketAddr, name: &str, target: &str) -
         .as_str()
         .unwrap()
         .to_owned();
-    let is_shown = page.iter().any(|t| t.name == "code" && t.text == cite);
-    assert!(is_shown, "{target}: {cite}: {text}");
+    assert!(has_cite(&page, &cite), "{target}: {cite}: {text}");
     let command = cite.rsplit_once(" · ").unwrap().1;
     let command = format!("in a terminal: {command}");
     assert!(text.contains(&command), "{target}: {command}: {text}");
@@ -1044,6 +1043,10 @@ async fn without(db: &TempDb, table: &str, what: &str) {
     ch(db, &sql).await;
 }
 
+/// Collect reads each relay but the one with the id 19.
+const ACTIVE: &str = "INSERT INTO relay_state_log (relay, at, to_state, health) \
+                      SELECT number, '2026-01-01 00:00:00', 'active', 'up' FROM numbers(1, 18)";
+
 // Property: a relay with no row says so of itself, and not of every relay; a relay or a kind that is not collected now has
 // the last month in which it has numbers; a relay of which nothing is known after the requests has no 0; and the kinds of a
 // month begin with the one that has the most events, however many there are. Source of truth: the rows written here,
@@ -1051,9 +1054,7 @@ async fn without(db: &TempDb, table: &str, what: &str) {
 #[tokio::test]
 async fn a_relay_with_no_row_says_it_of_itself() {
     let db = filled().await;
-    let active = "INSERT INTO relay_state_log (relay, at, to_state, health) \
-                  SELECT number, '2026-01-01 00:00:00', 'active', 'up' FROM numbers(1, 18)";
-    ch(&db, active).await;
+    ch(&db, ACTIVE).await;
     for (table, relays) in [
         ("overlap", "r1 = 7 OR r2 = 7"),
         ("id_checks", "relay = 7"),
@@ -1122,8 +1123,9 @@ async fn a_relay_with_no_row_says_it_of_itself() {
     assert!(!text.contains("no census round"), "{text}");
 }
 
-// Property: where the relays of the events were not recorded a page says so, and never that there is none. Source of truth:
-// docs/spec/web.md#states, "Provenance off for the period".
+// Property: where the relays of the events were not recorded a page says so, and never that there is none, also of the
+// months of one table alone. Source of truth: docs/spec/web.md#states, "Provenance off for the period" and "Provenance
+// off, then on".
 #[tokio::test]
 async fn months_not_recorded_are_no_answer() {
     let db = filled().await;
@@ -1139,6 +1141,18 @@ async fn months_not_recorded_are_no_answer() {
         ch(&db, sql).await;
     }
     let addr = open(&db).await;
+    // a relay that collect does not read has no number of any month, and its months keep their word
+    let one = page(addr, "/stats/deletion-compliance?relay=wss://r1.example").await;
+    let text = words(within(&one, "main"));
+    assert!(text.contains(": not collected"), "{text}");
+    let seen = rows(&one, "months");
+    assert!(
+        !seen.is_empty() && seen.iter().all(|row| row[1] == "not recorded"),
+        "{seen:?}"
+    );
+
+    ch(&db, ACTIVE).await;
+    let addr = open(&db).await;
     for path in [
         "overlap",
         "arrival-spread",
@@ -1146,11 +1160,81 @@ async fn months_not_recorded_are_no_answer() {
         "deletion-compliance?relay=wss://r1.example",
         "no-holder-left",
         "selective-absence",
+        "one-group",
     ] {
         let page = page(addr, &format!("/stats/{path}")).await;
         let text = words(within(&page, "main"));
         assert!(text.contains("are not recorded"), "{path}: {text}");
         assert!(!text.contains("None has a date"), "{path}: {text}");
+    }
+
+    // on again since August: the months before have the word, and the later ones their numbers
+    let on = "INSERT INTO config_log (at, provenance, levels, since) VALUES ('2026-08-01 00:00:00', 'all', '{\"default\":\"full\"}', 0)";
+    ch(&db, on).await;
+    let addr = open(&db).await;
+    let months: Vec<String> = (1..=7).map(|month| format!("2026-{month:02}")).collect();
+    for (path, table) in [
+        ("arrival-spread", "months"),
+        ("no-holder-left", "nums-over-time"),
+        ("one-group", "nums-over-time"),
+        ("deletion-compliance?relay=wss://r1.example", "months"),
+        ("selective-absence?relay=wss://r1.example", "months"),
+    ] {
+        let page = page(addr, &format!("/stats/{path}")).await;
+        let doc = document(addr, &page, 0).await;
+        assert_eq!(doc["not_recorded"], json!(months), "{path}");
+        let seen = rows(&page, table);
+        assert!(seen.len() > months.len(), "{path}: {seen:?}");
+        for row in &seen {
+            let says_so = row[1..].iter().any(|cell| cell.contains("not recorded"));
+            let is_off = months.iter().any(|month| row[0].starts_with(month));
+            assert_eq!(says_so, is_off, "{path}: {row:?}");
+        }
+    }
+}
+
+// Property: a chart of one month a page says nothing of the months of the other pages, also where months between them are not
+// recorded: these stand right before the month after them, and no month is "no event seen". Source of truth: every month of
+// the rows written here has events; docs/spec/web.md#states, "Provenance off, then on".
+#[tokio::test]
+async fn a_page_of_a_chart_says_nothing_of_the_other_pages() {
+    let db = filled().await;
+    for sql in [
+        "TRUNCATE TABLE config_log",
+        "INSERT INTO config_log (at, provenance, levels, since) VALUES \
+         ('2025-12-01 00:00:00', 'all', '{\"default\":\"full\"}', 0), \
+         ('2026-03-01 00:00:00', 'off', '{\"default\":\"full\"}', 0), \
+         ('2026-05-01 00:00:00', 'all', '{\"default\":\"full\"}', 0)",
+        "INSERT INTO kind_day (day, kind, ins, n, bytes, readded) \
+         SELECT toDate('2026-01-15') + number * 30, 1, toUInt16(toDate('2026-01-16') + number * 30), 50, 1, 0 FROM numbers(11)",
+        "INSERT INTO seen_day (ins, month, events) \
+         SELECT toUInt16(toDate('2026-01-16') + number * 30), toStartOfMonth(toDate('2026-01-15') + number * 30), 50 \
+         FROM numbers(11)",
+    ] {
+        ch(&db, sql).await;
+    }
+    let addr = open(&db).await;
+    for path in [
+        "/stats/no-holder-left",
+        "/stats/one-group",
+        "/stats/replication",
+    ] {
+        let mut target = format!("{path}?limit=1");
+        for n in 1..=4 {
+            let page = page(addr, &target).await;
+            let doc = document(addr, &page, 0).await;
+            let month = &items(&doc)[0]["month"];
+            let text = words(within(&page, "main"));
+            assert!(!text.contains("no event seen"), "{target}, {month}: {text}");
+            let seen = rows(&page, "nums-over-time");
+            let off = seen.iter().filter(|row| row[1] == "not recorded");
+            let off: Vec<&str> = off.map(|row| &*row[0]).collect();
+            let wanted: &[&str] = if n == 3 { &["2026-03", "2026-04"] } else { &[] };
+            assert_eq!(off, wanted, "{target}, {month}: {seen:?}");
+            let next = doc["next"].as_str().unwrap();
+            let next = links(&page).into_iter().find(|href| href.contains(next));
+            target = next.unwrap().to_owned();
+        }
     }
 }
 

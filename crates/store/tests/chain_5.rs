@@ -22,7 +22,6 @@ mod chain {
     use bigbrotr_store::dedupe::Recent;
     use bigbrotr_store::metrics::StoreMetrics;
     use bigbrotr_store::pg::rows::epoch_journal::{AT_ONCE, PART};
-    use bigbrotr_store::pg::rows::marked_day::Locator;
     use bigbrotr_store::pg::rows::open_epoch;
     use bigbrotr_store::writer::{Acked, Hot, Most, Writer};
     use tokio::sync::{mpsc, watch};
@@ -204,8 +203,7 @@ mod chain {
     // Property: a chain of the bulk lane that is held, first in ClickHouse before its bodies and then in PostgreSQL
     // inside its transaction, holds no epoch of the live lane: for 30 s on the clock of the live lane each of its
     // epochs is acknowledged with its rows, under a number above the held one, and the walk by arrival ends below the
-    // held number; a row that both transactions write, the mark of a skipped locator, is no wait either. The bulk epoch
-    // is acknowledged when the holds end, and the walk goes on. With one chain for both lanes no live epoch is
+    // held number. The bulk epoch is acknowledged when the holds end, and the walk goes on. With one chain for both lanes no live epoch is
     // acknowledged before the first hold ends. Source of truth: the locks that this test holds, the rows of both
     // engines by SQL, docs/spec/flow.md#lanes and docs/spec/flow.md#epoch-number (rule 4).
     #[tokio::test]
@@ -246,9 +244,7 @@ mod chain {
         }
         assert!(!sighted(&db, of_bulk, relays[0]).await);
 
-        // The transaction of the bulk epoch waits for its journal row, after the rows that are its alone. Each lane
-        // marks the insert day of `id_index`, which it skips: the bulk one holds no mark while it waits.
-        above_300_parts(&db, Locator::IdIndex).await;
+        // The transaction of the bulk epoch waits for its journal row, after the rows that are its alone.
         let (holder, connection) =
             tokio_postgres::connect(&db.postgres_url(), tokio_postgres::NoTls)
                 .await
@@ -262,18 +258,9 @@ mod chain {
             .unwrap();
         release.send(()).unwrap();
         waiting(&db).await;
-        // The limit of the bulk transaction would end such a wait, so its end alone tells nothing.
-        let marks_wait = async || {
-            let sql = "SELECT count(*) FROM pg_stat_activity WHERE datname = current_database() \
-                       AND wait_event_type = 'Lock' AND query LIKE 'INSERT INTO marked_day%'";
-            while pg_count(&db, sql).await == 0 {}
-        };
         let mut last = 0;
         for e in second {
-            last = tokio::select! {
-                epoch = live(&mut both, e) => epoch,
-                () = marks_wait() => panic!("live waits for a mark of the bulk lane"),
-            };
+            last = live(&mut both, e).await;
         }
 
         let mut acks = both.acks.bulk.clone();
@@ -928,32 +915,31 @@ mod chain {
             }
             both.epoch(Lane::Live).await;
 
-            refuse(&db, "by_arrival").await;
-            if !landed {
-                refuse(&db, "events").await;
-            }
+            let refused = if landed { "sightings" } else { "events" };
+            refuse(&db, refused).await;
             for e in &events {
                 let permit = permit_of(Lane::Live);
                 let again = copy_at(e, relay, Level::Full);
                 both.send(Item::Copy(again, Seen::Unsure, permit));
             }
-            // Both inserts have their answer: a kill ends none that is under way, and it lands once the right is back.
-            both.ends(Lane::Live, &["by_arrival", "events"]).await;
+            // Each insert has its answer: a kill ends none that is under way, and it lands once the right is back.
+            both.ends(Lane::Live, &["events", refused]).await;
             both.kill().await;
-            allow(&db, "by_arrival").await;
-            allow(&db, "events").await;
+            allow(&db, refused).await;
+            // The epoch named its bodies before they landed. What is there from here on is of the completion.
+            let truncate = "TRUNCATE TABLE by_arrival";
+            db.clickhouse().query(truncate).execute().await.unwrap();
 
             let mut live = db.writers().await.live;
             assert_eq!(live.complete_journal().await.unwrap().len(), 1);
             let mut arrivals = Vec::new();
             for e in [same, richer, new] {
                 let id = hex::encode(e.id.0);
-                let of = format!(
-                    "SELECT uniqExact(epoch) FROM by_arrival WHERE id8 = unhex(left('{id}', 16))"
-                );
+                let of =
+                    format!("SELECT count() FROM by_arrival WHERE id8 = unhex(left('{id}', 16))");
                 arrivals.push(ch_count(&db, &of).await);
             }
-            let want = if landed { [1, 2, 1] } else { [1, 1, 0] };
+            let want = if landed { [0, 1, 1] } else { [0, 0, 0] };
             assert_eq!(arrivals, want, "landed: {landed}");
             db.known_by_the_rule().await;
         }
@@ -1092,15 +1078,16 @@ mod chain {
 mod one_sync {
     use std::sync::atomic::{AtomicU32, Ordering};
     use std::sync::{Arc, mpsc};
-    use std::time::Duration;
+    use std::time::{Duration, UNIX_EPOCH};
 
     use bigbrotr_core::doc::TransitionState;
+    use bigbrotr_core::nip19::Input;
     use bigbrotr_store::Error;
     use bigbrotr_store::chain::Item;
     use bigbrotr_store::disk_sync;
+    use bigbrotr_store::lookup::{self, LookupError};
     use bigbrotr_store::ops::doctor::broken_parts;
-    use bigbrotr_store::ops::{Hooks, repair};
-    use bigbrotr_store::pg::rows::marked_day::Locator;
+    use bigbrotr_store::ops::repair;
     use bigbrotr_store::writer::{Claim, Epoch, SampleOutcome, SampleRow, whole_journal};
 
     use super::*;
@@ -1772,6 +1759,64 @@ mod one_sync {
         assert_eq!(pg_count(&db, BATCHES).await, 5);
     }
 
+    // Property: while a journal of collect holds an epoch, an id of it that `id_index` lacks is answered "index incomplete",
+    // never "not found", with no open number too: a power cut took the row of an acknowledged epoch of live, and maintain
+    // freed the number of an epoch of history that a collect left before its locators. An import took later numbers. After
+    // the next start each id is found, and one that nobody sent is not. Source of truth: the events of this test.
+    #[tokio::test]
+    async fn a_miss_in_an_epoch_of_a_journal_is_index_incomplete() {
+        let (db, disk, relays) = setup().await;
+        canon_loader(&db).await;
+        let events = synthetic(21);
+        let answer = async |e: &Event| {
+            let got = lookup::event(db.store(), &Input::Event(e.id), None, SEAL_MS).await;
+            got.map(|_| ())
+        };
+        let Lanes { mut live, mut bulk } = db.writers().await;
+        let mut of_live = walk(0, &events[..10], &relays, 1_000);
+        testkit::commit(&mut live, &mut of_live).await.unwrap();
+        refuse(&db, "id_index").await;
+        disk.answers(Ok(()));
+        let mut of_history = walk(0, &events[10..20], &relays, 2_000);
+        assert!(testkit::commit(&mut bulk, &mut of_history).await.is_err());
+        drop((live, bulk));
+        allow(&db, "id_index").await;
+        let cut = "TRUNCATE TABLE id_index";
+        db.clickhouse().query(cut).execute().await.unwrap();
+        // The session of the writer that was dropped ends a moment later.
+        let freed = loop {
+            let freed = db.store().free_stopped_writers(UNIX_EPOCH).await.unwrap();
+            if !freed.is_empty() {
+                break freed;
+            }
+        };
+        assert!(matches!(freed[..], [(_, Ok(1))]), "{freed:?}");
+        let later = format!(
+            "INSERT INTO batch (epoch, writer, w, ins, rows, chain_ms) \
+             VALUES ({SEAL_MS} + 60000, 'import:1', now(), 20796, 1, 1)"
+        );
+        db.postgres().batch_execute(&later).await.unwrap();
+
+        for e in [&events[0], &events[10]] {
+            let got = answer(e).await;
+            assert!(
+                matches!(&got, Err(LookupError::IndexIncomplete(gap)) if gap.progress.is_none()),
+                "{got:?}"
+            );
+        }
+        for _ in 0..4 {
+            disk.takes_an_epoch();
+        }
+        let Lanes { mut live, bulk: _ } = db.writers().await;
+        assert_eq!(live.complete_journal().await.unwrap().len(), 2);
+        for e in [&events[0], &events[10]] {
+            let got = answer(e).await;
+            assert!(got.is_ok(), "{got:?}");
+        }
+        let got = answer(&events[20]).await;
+        assert!(matches!(got, Err(LookupError::NotFound)), "{got:?}");
+    }
+
     // Property: the epochs of a journal that a run with the call left are sent again, and the journal is empty, also by a
     // start that has no call: the data moved to a disk that no folder is on. Source of truth: the rows before the cut,
     // and `live_journal`.
@@ -1850,35 +1895,6 @@ mod one_sync {
         .await
         .unwrap();
         assert_eq!(pg_count(&db, BATCHES).await, 3);
-    }
-
-    // Property: while the rebuild of a marked day waits for a disk that does not answer, an epoch of live that skips the
-    // same locator of that day is acknowledged, and its day stays marked after the rebuild. Source of truth: `batch` and
-    // `marked_day` by SQL.
-    #[tokio::test]
-    async fn a_rebuild_that_waits_for_the_disk_holds_no_live() {
-        let (db, disk, relays) = setup().await;
-        let events = synthetic(20);
-        above_300_parts(&db, Locator::IdIndex).await;
-        let mut live = db.writer().await;
-        let mut first = walk(0, &events[..10], &relays, 1_000);
-        testkit::commit(&mut live, &mut first).await.unwrap();
-        let marks = "SELECT count(*) FROM marked_day";
-        assert_eq!(pg_count(&db, marks).await, 1);
-        let beside = async {
-            while disk.calls() == 0 {
-                tokio::task::yield_now().await;
-            }
-            let mut second = walk(0, &events[10..], &relays, 2_000);
-            testkit::commit(&mut live, &mut second).await.unwrap();
-            assert_eq!(pg_count(&db, BATCHES).await, 2);
-            assert_eq!(pg_count(&db, marks).await, 2);
-            disk.answers(Ok(()));
-        };
-        let rebuild = repair::rebuild_marked_with(db.store(), None, Hooks::default());
-        let (done, ()) = tokio::join!(rebuild, beside);
-        assert_eq!(done.unwrap().len(), 1);
-        assert_eq!(pg_count(&db, marks).await, 1);
     }
 
     // Property: at the bound of the journal the next epoch of live waits for a call, and goes on after it. Source of

@@ -3,8 +3,8 @@
 use std::collections::BTreeMap;
 
 use bigbrotr_core::doc::{
-    Missing, NoHolderLeft, NoHolderLeftDoc, NoHolderLeftFields, NoHolderLeftFormat,
-    NoHolderLeftItem, NoHolderLeftMeaning, NoParams, Period, Question,
+    Missing, NoHolderLeft, NoHolderLeftDoc, NoHolderLeftFormat, NoHolderLeftMeaning, NoParams,
+    Period, Question,
 };
 use clickhouse::Row as ChRow;
 use serde::Deserialize;
@@ -12,7 +12,6 @@ use serde::Deserialize;
 use super::ask::{Filter, Paging, Range, unrestricted};
 use super::events::of_kinds;
 use super::frame::{Frame, OF_PAIRS, Origin, Reads, Start, Tables, kept_months};
-use super::months::{Row, broken, list, not_recorded};
 use crate::cost::answered;
 use crate::denominator::month_name;
 use crate::error::date;
@@ -25,7 +24,6 @@ pub(super) const TABLES: Tables = Tables {
     by_run: Some(OF_PAIRS),
     origin: Origin::Sightings,
 };
-const VIEW: &str = "bb.no_holder_left";
 
 #[derive(Clone, Debug, Default)]
 pub struct NoHolderLeftAsk {
@@ -80,30 +78,23 @@ pub async fn no_holder_left(
         after = after.unwrap_or_default(),
         limit = frame.limit + 1,
     );
-    let found: Vec<Holders> = r.rows("events with no holder left", &sql, &[]).await?;
-    let key = |h: &Holders| [h.month.into(), h.kind.into()];
-    let (rows, next) = frame.with_unknown(&frame.not_recorded, found, usize::MAX, key);
+    let mut found: Vec<Holders> = r.rows("events with no holder left", &sql, &[]).await?;
+    let has_next = found.len() > frame.limit;
+    found.truncate(frame.limit);
+    let next = found.last().filter(|_| has_next);
+    let next = next.map(|h| frame.next([h.month.into(), h.kind.into()]));
 
-    let mut runs = BTreeMap::new();
-    let item = |row: Row<Holders>| match row {
-        Row::Unknown(month) => Ok(NoHolderLeftItem::NotRecorded(not_recorded(month))),
-        Row::Counted(h) => {
-            runs.insert(h.month, h.run);
-            NoHolderLeft::try_from(NoHolderLeftFields {
-                month: month_name(h.month),
-                as_of: date(h.run.into()),
-                kind: h.kind,
-                events: h.events,
-                none_left: h.none_left,
-                caused: h.caused,
-                not_audited: h.not_audited,
-                missing: Missing::default(),
-            })
-            .map(NoHolderLeftItem::Counted)
-        }
+    let runs: BTreeMap<u32, u16> = found.iter().map(|h| (h.month, h.run)).collect();
+    let item = |h: Holders| NoHolderLeft {
+        month: month_name(h.month),
+        as_of: date(h.run.into()),
+        kind: h.kind,
+        events: h.events,
+        none_left: h.none_left,
+        caused: h.caused,
+        not_audited: h.not_audited,
     };
-    let items = rows.into_iter().map(item).collect::<Result<Vec<_>, _>>();
-    let items = items.map_err(broken(VIEW))?;
+    let items = found.into_iter().map(item).collect();
     let mut missing = Missing::default();
     let items = frame.known(q, items, ("items", &kinds), &mut missing)?;
     let params = NoParams {};
@@ -114,7 +105,8 @@ pub async fn no_holder_left(
         meaning: NoHolderLeftMeaning::Sentence,
         params,
         range: frame.range(),
-        items: list(VIEW, items)?,
+        not_recorded: frame.months_not_recorded(),
+        items,
         missing,
         complete,
         kept: kept_months(frame.kept("no_holder_left", &runs)),

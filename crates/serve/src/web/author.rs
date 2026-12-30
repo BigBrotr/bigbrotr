@@ -895,7 +895,7 @@ fn about(profile: &Profile) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use bigbrotr_core::doc::{
-        DeclaredRelayFields, KindEvents, Missing, MissingWord, MonthEvents, RankState, Verdict,
+        DeclaredRelay, KindEvents, Missing, MissingWord, MonthEvents, RankState, Verdict,
         VerdictState,
     };
 
@@ -989,11 +989,10 @@ mod tests {
         let list = doc.relay_list.take().unwrap();
         let read = |n: usize| {
             let relay = format!("wss://a{n:02}.example.org");
-            let fields = DeclaredRelayFields {
+            DeclaredRelay {
                 relay,
-                ..list[1].clone().into()
-            };
-            fields.try_into().unwrap()
+                ..list[1].clone()
+            }
         };
         let reads = (0..30).map(read);
         doc.relay_list = Some(reads.chain([list[0].clone()]).collect());
@@ -1142,11 +1141,10 @@ mod tests {
                 1 => format!("wss://a.example/{}", "&".repeat(2_032)),
                 n => longest(n),
             };
-            let fields = DeclaredRelayFields {
+            DeclaredRelay {
                 relay,
-                ..one.clone().into()
-            };
-            fields.try_into().unwrap()
+                ..one.clone()
+            }
         };
         doc.relay_list = Some((0..1_100).map(named).collect());
         let one = doc.found_on.as_ref().unwrap()[0].clone();

@@ -4107,7 +4107,7 @@ fn months_look_like_the_bands() {
         boxes.filter_map(|t| t.get("class")).collect::<Vec<&str>>()
     };
     for (name, words) in [
-        ("covered", "ok: covered"),
+        ("covered", "covered"),
         ("partly", "covered up to a point"),
         ("refused", "covers nothing"),
         ("not asked", NEVER),

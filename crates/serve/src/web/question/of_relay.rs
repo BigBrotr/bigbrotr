@@ -2,9 +2,7 @@
 //! checks, what it did with the deletion requests, and the events that it was expected to hold. Each is the table that the
 //! page of its question has for one relay.
 
-use bigbrotr_core::doc::{
-    DeletionComplianceDoc, MissingWord, SelectiveAbsenceDoc, SelectiveAbsenceItem, SpotChecksDoc,
-};
+use bigbrotr_core::doc::{DeletionComplianceDoc, MissingWord, SelectiveAbsenceDoc, SpotChecksDoc};
 use bigbrotr_core::url::RelayUrl;
 use bigbrotr_query::ReadError;
 use bigbrotr_query::missing::{Part, Reason};
@@ -279,9 +277,8 @@ fn of_deletions(
                     state::block(None, word, &why)
                 }
                 None => {
-                    let items = doc.items.iter().flat_map(|items| items.iter());
                     let to = |month: &str| request.month::<Page>(month);
-                    let table = deletion_compliance::months(items, None, to, None);
+                    let table = deletion_compliance::months(doc, None, to, None);
                     let foot = Foot {
                         none: table.is_none().then_some(
                             "No deletion request from this relay named a note of the last 12 months that it held.",
@@ -333,20 +330,9 @@ fn of_absence(
                         request.page::<Page>(&[("month", &**month), ("kinds", &*kind)])
                     };
                     let table = selective_absence::by_kind(request.context, doc, of_kind);
-                    let is_off = doc
-                        .items
-                        .iter()
-                        .flat_map(|items| items.iter())
-                        .any(|item| matches!(item, SelectiveAbsenceItem::NotRecorded(_)));
-                    let none = match (&table, is_off) {
-                        (Some(_), _) => None,
-                        (None, true) => {
-                            Some("The relays of an event were not recorded in this month.")
-                        }
-                        (None, false) => Some("No event of the month was expected on the relay."),
-                    };
+                    let none = "No event of the month was expected on the relay.";
                     let foot = Foot {
-                        none,
+                        none: table.is_none().then_some(none),
                         what: "The kinds with the most expected events come first.",
                         href: request.page::<Page>(&[]),
                         more: "Month by month",

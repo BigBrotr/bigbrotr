@@ -1,11 +1,10 @@
 //! The documents for a reader who sees no secret relay path (docs/spec/api.md#access): every caller of serve without an
 //! `ops` token. What an event holds stays as its author signed it.
 
-use super::stats::Items;
 use super::{
     AuthorDoc, ChecksDoc, CoverageItems, DeletionComplianceDoc, EventRelay, EventRelaysDoc,
-    EventsDoc, Nip11VersionDoc, Nip11VersionsDoc, OneGroupDoc, OneGroupItem, OverlapDoc, RelayDoc,
-    RelayReachDoc, RelaysDoc, SelectiveAbsenceDoc, SessionsDoc, SpotChecksDoc, StatsRelayDoc,
+    EventsDoc, Nip11VersionDoc, Nip11VersionsDoc, OneGroupDoc, OverlapDoc, RelayDoc, RelayReachDoc,
+    RelaysDoc, SelectiveAbsenceDoc, SessionsDoc, SpotChecksDoc, StatsRelayDoc,
 };
 use crate::url::canonical;
 
@@ -114,7 +113,7 @@ impl NamesRelays for AuthorDoc {
     fn hide_paths(&mut self) {
         // The order of `relay_list` stays: the list itself is an event, which everybody reads.
         let list = self.relay_list.iter_mut().flatten();
-        hide_all(list.map(|declared| declared.relay_mut()));
+        hide_all(list.map(|declared| &mut declared.relay));
         hide_all(self.found_on.iter_mut().flatten().map(|f| &mut f.relay));
     }
 }
@@ -179,10 +178,7 @@ impl NamesRelays for RelayReachDoc {
 /// A relay of which the property is not known is a group of its own, under its URL.
 impl NamesRelays for OneGroupDoc {
     fn hide_paths(&mut self) {
-        let items = self.items.iter_mut().flat_map(Items::iter_mut);
-        hide_all(items.filter_map(|item| match item {
-            OneGroupItem::Counted(group) => group.name.as_mut(),
-            OneGroupItem::NotRecorded(_) => None,
-        }));
+        let items = self.items.iter_mut().flatten();
+        hide_all(items.filter_map(|group| group.name.as_mut()));
     }
 }

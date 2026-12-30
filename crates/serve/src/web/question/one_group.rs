@@ -1,9 +1,7 @@
 //! `/stats/one-group`: the events of each month that were seen on the relays of one host, one country or one software alone
 //! (`bigbrotr.stats.one_group/1`). It says where they were seen, never that no other relay has them.
 
-use bigbrotr_core::doc::{
-    CollectionScope, Common, MissingWord, OneGroup, OneGroupDoc, OneGroupItem, Period,
-};
+use bigbrotr_core::doc::{CollectionScope, Common, MissingWord, OneGroup, OneGroupDoc, Period};
 use bigbrotr_query::ReadError;
 use bigbrotr_query::stats::{self, OneGroupAsk};
 
@@ -13,7 +11,7 @@ use super::newest::{Newest, Room, newest};
 use super::one_month::{ByMonth, if_counted, of_list};
 use super::over_time::{Earlier, Line, MOST_DAYS, OverTime};
 use super::own::Own;
-use super::periods::{Periods, months_failed};
+use super::periods::{Periods, months_failed, not_recorded};
 use super::table::{self, Cell, Head, Table};
 use super::{Answered, Asks, Block, Body, Counted, Question};
 use crate::http::api::stats::one_group_of;
@@ -193,8 +191,7 @@ impl Asks for Alone {
             ..self.question()
         };
         if question.silent.is_none() {
-            let starts = doc.items.iter().flat_map(|items| items.iter());
-            let (last, next) = self.own.cut(doc.page.next.as_deref(), starts.map(month_of));
+            let (last, next) = self.own.cut(doc.page.next.as_deref(), doc.months());
             question.draw(self.over_time(doc, last), &counted, next);
             question.under.extend(of_list(&read.scope));
             let line = "Seen on: a relay outside this installation can hold these events too";
@@ -285,18 +282,7 @@ fn words(by: Common) -> Words {
 }
 
 fn counted(doc: &OneGroupDoc) -> impl Iterator<Item = &OneGroup> {
-    let items = doc.items.iter().flat_map(|items| items.iter());
-    items.filter_map(|item| match item {
-        OneGroupItem::Counted(item) => Some(item),
-        OneGroupItem::NotRecorded(_) => None,
-    })
-}
-
-fn month_of(item: &OneGroupItem) -> &str {
-    match item {
-        OneGroupItem::Counted(item) => &item.month,
-        OneGroupItem::NotRecorded(item) => &item.month,
-    }
+    doc.items.iter().flatten()
 }
 
 fn periods(doc: &OneGroupDoc) -> Periods<'_> {
@@ -350,21 +336,16 @@ impl Alone {
             let cells = [events].into_iter().chain(others).collect();
             Some((fmt::first_of(&item.month)?, cells))
         };
-        let items = doc.items.iter().flat_map(|items| items.iter());
-        let off = items.filter_map(|item| match item {
-            OneGroupItem::NotRecorded(item) if is_shown(&item.month) => {
-                let word = MissingWord::NotRecorded.label();
-                Some((fmt::first_of(&item.month)?, Value::None(word)))
-            }
-            _ => None,
-        });
+        let span = self.own.span(&doc.range, Period::Month);
+        let of_page = (last, doc.goes_on());
+        let off = not_recorded(&self.own, &doc.not_recorded, span, of_page, doc.months());
         let mut values: Vec<(i64, Value)> = own().filter_map(value).chain(off).collect();
         values.sort_by_key(|(day, _)| *day);
         OverTime {
             periods,
             what: of.what,
             unit: of.unit,
-            span: self.own.span(&doc.range, Period::Month),
+            span,
             most_days: MOST_DAYS,
             lines: vec![Line {
                 values,

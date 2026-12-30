@@ -8,8 +8,8 @@ use bigbrotr_core::doc::{
     AuthorRankRun, CitedDoc, CitedEvent, CitedFormat, CitedMeaning, CitedParams, Denominator,
     EventItem, Missing, MissingWord, Only, Period, Question, Reference,
 };
+use bigbrotr_store::locator::Locator;
 use bigbrotr_store::periods::Periods;
-use bigbrotr_store::pg::rows::marked_day::Locator;
 use clickhouse::Row;
 use serde::Deserialize;
 

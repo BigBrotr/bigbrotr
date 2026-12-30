@@ -1,13 +1,12 @@
 //! What the requests to delete and to vanish ask for, counted once at the end of each closed insert day
 //! (docs/spec/statistics.md#deletion-log).
 
-use std::time::SystemTime;
-
 use bigbrotr_jobs::Error;
 use bigbrotr_jobs::stats::day;
 use bigbrotr_jobs::stats::rebuild::{self, Removed};
 use bigbrotr_query::stats::{self, DeletionsAsk, Paging};
-use bigbrotr_store::pg::rows::marked_day::{self, Locator};
+use bigbrotr_store::locator::Locator;
+use bigbrotr_store::testkit;
 use serde_json::{Value, json};
 
 use crate::query::{ANSWER, query};
@@ -234,9 +233,7 @@ async fn a_day_waits_for_the_index() {
     let note = Ev::new(1, &author(1), T, &hex32(1, 1), D);
     let request = Ev::new(5, &author(1), T + 1, &hex32(1, 2), D);
     rig.write(&[note, request.tag(&["e", &hex32(1, 1)])]).await;
-    marked_day::mark(rig.db.postgres(), Locator::IdIndex, D, SystemTime::now())
-        .await
-        .unwrap();
+    testkit::is_whole(rig.db.postgres(), Locator::IdIndex, false).await;
     let report = rig.run_k(D, ONE).await;
     let [failure] = &report.failed[..] else {
         panic!("{:?}", report.failed);
@@ -246,7 +243,7 @@ async fn a_day_waits_for_the_index() {
     assert!(log(&rig).await.is_empty());
 
     rig.ch(LOCATE).await;
-    rig.pg("DELETE FROM marked_day").await;
+    testkit::is_whole(rig.db.postgres(), Locator::IdIndex, true).await;
     assert!(day::due(rig.job(), after(D)).await.unwrap());
     let report = day::run(rig.job(), after(D), ONE).await.unwrap().unwrap();
     assert!(report.failed.is_empty(), "{:?}", report.failed);

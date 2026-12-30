@@ -1,5 +1,5 @@
 //! The census epoch and its chain on the engines of compose.yaml (docs/spec/census.md#storage, docs/spec/code.md#roles,
-//! docs/spec/flow.md#path step 12). The writer connects as the user `census`; a fault is a right revoked from that
+//! docs/spec/flow.md#path step 11). The writer connects as the user `census`; a fault is a right revoked from that
 //! user for real. The checks are SQL written here from the rules of docs/spec/data.md, never read from the writer.
 #![allow(clippy::unwrap_used, clippy::panic)]
 

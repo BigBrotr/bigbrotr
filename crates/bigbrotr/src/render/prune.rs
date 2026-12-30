@@ -249,14 +249,16 @@ fn drop_plan(s: &mut Screen<'_>, doc: &PruneDoc, style: &Style) {
         s.row(
             "wait",
             &[
-                vec![format!("{tables} not built yet {}", style.attention())],
+                vec![format!(
+                    "{tables} behind or not built {}",
+                    style.attention()
+                )],
                 vec![inert(&few(
                     doc.not_counted_by.iter().map(String::as_str),
                     3,
                 ))],
                 vec![
-                    "what goes now, no statistic will count: let maintain build them first"
-                        .to_owned(),
+                    "what they lack goes now, uncounted: let maintain finish them first".to_owned(),
                 ],
             ],
         );
@@ -418,9 +420,13 @@ fn rewrite_plan(s: &mut Screen<'_>, doc: &PruneDoc, style: &Style) {
             "id, author, kind and time stay",
         ],
         Some(_) => &["content goes; id, author, time, tags and signature stay"],
-        None if doc.event.is_some() => &["the event goes, with its sightings and transitions"],
-        None if doc.author.is_some() => &["the events go, with their sightings and transitions;"],
-        None => &["the events go, with their sightings and transitions"],
+        None if doc.event.is_some() => {
+            &["the event goes, with its sightings, transitions and spot checks"]
+        }
+        None if doc.author.is_some() => {
+            &["the events go, with their sightings, transitions and spot checks;"]
+        }
+        None => &["the events go, with their sightings, transitions and spot checks"],
     };
     lines.extend(what.iter().map(|&line| vec![line.to_owned()]));
     if doc.author.is_some() {

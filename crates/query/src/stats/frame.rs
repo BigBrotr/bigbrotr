@@ -8,7 +8,7 @@ use std::time::SystemTime;
 use bigbrotr_core::doc::{
     AnswerRange, AvailableDays, Citation, Cited, Complete, Cost, Cut, Denominator, FailedTable,
     KeptMonth, Link, Missing, MissingWord, MonthCoverage, MonthKindCoverage, ProblemField,
-    Question, Rebuilding, Sought, StatsLinks, StatsPage,
+    Question, Rebuilding, Sought, StatsLinks, StatsPage, params_slot,
 };
 use bigbrotr_core::unix_ms;
 use bigbrotr_core::url::RelayUrl;
@@ -17,7 +17,7 @@ use bigbrotr_store::lookup::LookupError;
 use bigbrotr_store::migrations;
 use bigbrotr_store::periods::{PeriodRow, Periods};
 use clickhouse::{Row, RowOwned, RowRead};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 
 use super::ask::{Filter, Paging, Range, first_day, next_month};
 use super::compare::Months;
@@ -559,6 +559,15 @@ impl<const N: usize> Frame<N> {
     pub(super) fn range(&self) -> AnswerRange {
         self.filter
             .answer_range(self.question, self.range, self.day)
+    }
+
+    /// The citation of an answer whose numbers stand beside their denominators: it names the `params` of the answer.
+    pub(super) fn citation_with(self, params: &impl Serialize) -> Result<Citation, ReadError> {
+        let slot = params_slot(params).map_err(|e| ReadError::Row {
+            view: "params",
+            detail: e.to_string(),
+        })?;
+        Ok(self.citation(Denominator::Params(&slot)))
     }
 
     pub(super) fn citation(self, denominator: Denominator<'_>) -> Citation {

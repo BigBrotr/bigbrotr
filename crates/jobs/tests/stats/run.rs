@@ -329,7 +329,7 @@ async fn a_day_of_many_authors_is_cut() {
     rig.ch(&format!(
         "INSERT INTO events (kind, pubkey, created_at, id, tags, content_len, level, ins) \
          SELECT 30023, SHA256(toString(number)), {T} + number % 7200, SHA256(concat('id', toString(number))), \
-                [['d', hex(SHA256(toString(number)))]], 1, 'full', {D} FROM numbers(200000)"
+                [['d', hex(SHA256(toString(number)))]], 1, 'full', {D} FROM numbers(120000)"
     ))
     .await;
     rig.ch(&format!(
@@ -359,10 +359,12 @@ async fn a_day_of_many_authors_is_cut() {
         // With this mark it is counted over all authors again.
         let is_marked = table == "relay_declared";
         let state = if is_marked { "failed" } else { "ok" };
-        rig.checkpoint(table, D - 1, state).await;
+        // the tables of the other steps have the day
+        let done = if STEPS.contains(&table) { D - 1 } else { D };
+        rig.checkpoint(table, done, state).await;
     }
     rig.ch("TRUNCATE TABLE day_new").await;
-    let limit = "max_memory_usage = 64000000, max_bytes_before_external_group_by = 0, \
+    let limit = "max_memory_usage = 40000000, max_bytes_before_external_group_by = 0, \
                  max_bytes_ratio_before_external_group_by = 0";
     let store = limited(&rig, limit).await;
     let report = day::run(rig.job_on(&store), after(D), ONE).await;

@@ -17,7 +17,7 @@ use serde::{Deserialize, Serialize};
 
 use super::kept;
 use super::keys::{self, PARTITION, Rows};
-use super::{Form, Lock, POINTERS, Plan, Stop, freed, parts, room, window};
+use super::{Form, Lock, POINTERS, Plan, SAMPLES, Stop, freed, room, window};
 use crate::calendar::{date, day};
 use crate::ops::{OFF_DAYS, PER_PARTITION, bulk, rebuild};
 use crate::pg::lock::{JobLock, Key};
@@ -223,8 +223,9 @@ async fn others(store: &Store, run: NonZeroU16) -> Result<Vec<u16>, Error> {
     Ok(others)
 }
 
-/// What goes with the run `run`: its sightings, the events that only it brought and their transitions, per partition,
-/// and an estimate of the space that the compaction of those partitions frees. Refused while a process writes the run.
+/// What goes with the run `run`: its sightings, the events that only it brought, their transitions and their samples,
+/// per partition, and an estimate of the space that the compaction of those partitions frees. Refused while a process
+/// writes the run.
 pub(super) async fn plan(store: &Store, run: NonZeroU16) -> Result<Plan, Error> {
     if store.what_runs(BodyWriter::Import(run)).await? == Runs::Lock {
         return Err(runs_now(run));
@@ -232,9 +233,9 @@ pub(super) async fn plan(store: &Store, run: NonZeroU16) -> Result<Plan, Error> 
     let start_over = others(store, run).await?;
     let named = named(store, run).await?;
     let undo = Undo::of(store, run).await?;
-    let audited = parts(store, &["transitions"]).await?;
     let ch = bulk::limited(store.clickhouse());
-    let (mut events, mut sightings, mut transitions) = (Vec::new(), Vec::new(), Vec::new());
+    let (mut events, mut sightings) = (Vec::new(), Vec::new());
+    let mut pointers = [POINTERS[1], SAMPLES].map(|(table, key)| (table.as_str(), key, Vec::new()));
     let at = "count the rows of the import";
     let mut kept = 0;
     for p in partitions(store, &undo).await? {
@@ -261,25 +262,28 @@ pub(super) async fn plan(store: &Store, run: NonZeroU16) -> Result<Plan, Error> 
         sightings.push((p, seen));
         events.push((p, n));
         kept += stay;
-        if n > 0 && audited.iter().any(|part| part.value == p) {
-            let (table, key) = POINTERS[1];
-            let n: u64 = ch
+        for (table, key, found) in pointers.iter_mut().filter(|_| n > 0) {
+            let of_month: Vec<(u32, u64)> = ch
                 .query(&format!(
-                    "SELECT uniqExact({key}) FROM {} WHERE {} AND (created_at, id) IN ({}) {IN_ORDER}",
-                    table.as_str(),
+                    "SELECT toUInt32(_partition_id) AS part, uniqExact({key}) FROM {table} \
+                     WHERE {} AND (created_at, id) IN ({}) GROUP BY part {IN_ORDER}",
                     window(p),
                     keys_sql(&undo, p, false)
                 ))
-                .fetch_one()
+                .fetch_all()
                 .await
                 .map_err(ch_error(at))?;
-            transitions.push((p, n));
+            found.extend(of_month);
         }
     }
     let of = |rows: &[(u32, u64)]| rows.iter().map(|(_, n)| n).sum::<u64>();
-    let bytes = freed(store, "events", &[], &events).await?
-        + freed(store, "sightings", &[], &sightings).await?
-        + freed(store, "transitions", &[], &transitions).await?;
+    let mut rows = of(&events) + of(&sightings);
+    let mut bytes = freed(store, "events", &[], &events).await?
+        + freed(store, "sightings", &[], &sightings).await?;
+    for (table, _, found) in &pointers {
+        rows += of(found);
+        bytes += freed(store, table, &[], found).await?;
+    }
     let months: Vec<u32> = events
         .iter()
         .zip(&sightings)
@@ -292,7 +296,7 @@ pub(super) async fn plan(store: &Store, run: NonZeroU16) -> Result<Plan, Error> 
     Ok(Plan {
         form: (source.is_some() || !months.is_empty()).then_some(Form::Import(undo)),
         months,
-        rows: of(&events) + of(&sightings) + of(&transitions),
+        rows,
         bytes,
         events: Some(of(&events)),
         import: Some(ImportDoc {
@@ -339,32 +343,37 @@ pub(super) async fn write(store: &Store, lock: &Lock, id: u64, undo: &Undo) -> R
     Ok(())
 }
 
-/// The rows of `table` that belong to a key of `id` with no sighting left. `local` is asked again: collect can have run
-/// with provenance `off` since step 1, when the action stopped in the middle.
-fn gone(id: u64, months: &[u32], table: Table, key: &'static str) -> Rows {
-    Rows::new(table, key, months, |p| {
-        let (window, keys) = (window(p), keys::keys(id, p));
-        format!(
-            "{keys} AND (created_at, id) NOT IN (SELECT created_at, id FROM sightings WHERE {window} AND {keys}) \
-             AND (created_at, id) NOT IN (SELECT created_at, id FROM events WHERE {window} AND {keys} AND {local})",
-            local = local(p),
-        )
-    })
+/// The keys of `id` of the partition `p` with no sighting left, as a filter of what goes with them. `local` is asked
+/// again: collect can have run with provenance `off` since step 1, when the action stopped in the middle.
+fn gone(id: u64, p: u32) -> String {
+    let (window, keys) = (window(p), keys::keys(id, p));
+    format!(
+        "{keys} AND (created_at, id) NOT IN (SELECT created_at, id FROM sightings WHERE {window} AND {keys}) \
+         AND (created_at, id) NOT IN (SELECT created_at, id FROM events WHERE {window} AND {keys} AND {local})",
+        local = local(p),
+    )
 }
 
-/// The rows of `POINTERS` that go: the sightings of the run first, as the transitions are those of the keys that have
-/// none left.
+/// The events that go.
+fn event_rows(id: u64, months: &[u32]) -> Rows {
+    Rows::new(Table::Events, "id", months, |p| gone(id, p))
+}
+
+/// The rows that go and point to an event: the sightings of the run first, as the others are those of the keys that
+/// have none left.
 async fn pointer_rows(
     store: &Store,
     id: u64,
     run: NonZeroU16,
     months: &[u32],
-) -> Result<[Rows; 2], Error> {
+) -> Result<[Rows; 3], Error> {
     let [(sightings, sighting), (transitions, transition)] = POINTERS;
     let sighted = sighted(store, run).await?;
+    let of_month = |p: u32| format!("{} AND {}", window(p), gone(id, p));
     Ok([
         Rows::new(sightings, sighting, &sighted, |_| format!("src = {run}")),
-        gone(id, months, transitions, transition),
+        Rows::new(transitions, transition, months, |p| gone(id, p)),
+        keys::samples(store, months.iter().map(|&p| of_month(p)).collect()).await?,
     ])
 }
 
@@ -388,7 +397,7 @@ pub(super) async fn pointers(
 /// writer counted again. Returns the events removed, each id once.
 pub(super) async fn events(store: &Store, lock: &Lock, id: u64) -> Result<u64, Stop> {
     let pg = store.postgres();
-    let of = |p: u32| gone(id, &[p], Table::Events, "id");
+    let of = |p: u32| event_rows(id, &[p]);
     if let Some(job::Going { p, n, absent, top }) = job::going(pg, id).await? {
         // With no event left to delete, each came back or stayed: their writers saw them again, or they are `local` now.
         let ran = went(store, id, p).await? > absent
@@ -444,14 +453,8 @@ pub(super) async fn next(
         return Ok(first.first().map(|&p| ("events", p)));
     }
     let months = keys::months(store, id).await?;
-    let [sightings, transitions] = pointer_rows(store, id, undo.import, &months).await?;
-    let events = gone(id, &months, Table::Events, "id");
-    let steps = match step {
-        1 => vec![sightings, transitions, events],
-        2 => vec![events, sightings, transitions],
-        _ => vec![sightings, transitions],
-    };
-    keys::first_left(store, &steps).await
+    let pointers = pointer_rows(store, id, undo.import, &months).await?;
+    keys::first_left(store, step, pointers, event_rows(id, &months)).await
 }
 
 /// Puts into `undo` the kinds of which the record holds an event at `meta` now, of those that the `imports` row of the

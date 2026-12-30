@@ -1,13 +1,12 @@
 //! The first answers (docs/spec/api.md#res-index): the index of the routes and the resolver, over a socket.
 
 use std::collections::BTreeSet;
-use std::time::SystemTime;
 
 use bigbrotr_core::nip19::{Input, decode, encode};
 use bigbrotr_serve::http::{self, Limits, Pages, Trust};
-use bigbrotr_store::ops::{Hooks, repair};
+use bigbrotr_store::locator::Locator;
 use bigbrotr_store::pg::rows::governor;
-use bigbrotr_store::pg::rows::marked_day::{self, Locator};
+use bigbrotr_store::testkit;
 use serde_json::{Value, json};
 
 use crate::api::{answer_to, in_time};
@@ -124,12 +123,7 @@ async fn resolve_over_http() {
         id(1)
     );
     db.clickhouse().query(&sql).execute().await.unwrap();
-    for l in [Locator::IdIndex, Locator::ByAuthor] {
-        let marked = marked_day::mark(db.postgres(), l, D.into(), SystemTime::now());
-        marked.await.unwrap();
-    }
-    let rebuilt = repair::rebuild_marked_with(db.store(), None, Hooks::default());
-    rebuilt.await.unwrap();
+    testkit::locate(db.store(), &[Locator::IdIndex, Locator::ByAuthor], "1").await;
     let addr = start(app(&db).await, http::api(), Pages::default()).await;
     let resolved = async |input: &str| {
         let input = input

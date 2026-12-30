@@ -371,14 +371,6 @@ pub struct ProblemDoc {
     #[schemars(with = "FirstCount")]
     pub first_count: Option<FirstCount>,
     // docs/spec/api.md#errors.
-    /// `index-incomplete`: the insert days whose rows are written again, `YYYY-MM-DD`; `[]` for a whole table.
-    #[serde(
-        default,
-        skip_serializing_if = "Option::is_none",
-        deserialize_with = "present"
-    )]
-    #[schemars(with = "Vec<String>")]
-    pub insert_days: Option<Vec<String>>,
     /// `index-incomplete`, `search-building`: how much of the table or of the text index is built, 0 to 100.
     #[serde(
         default,
@@ -436,8 +428,10 @@ pub struct ProblemDoc {
     pub request_id: Option<String>,
 }
 
-/// The wait of `index-incomplete`: a marked day takes seconds, a month of a whole table some minutes.
+/// The wait of `index-incomplete`: a month of a table takes some minutes.
 const INDEX_RETRY_S: u32 = 60;
+/// The same for what is being stored: an epoch takes about a second.
+const ARRIVAL_RETRY_S: u32 = 5;
 /// The wait of `busy`: about the time that one anonymous statement may take.
 const BUSY_RETRY_S: u32 = 5;
 
@@ -464,7 +458,6 @@ impl ProblemDoc {
             needs: None,
             quota: None,
             first_count: None,
-            insert_days: None,
             progress: None,
             state: None,
             last: None,
@@ -484,19 +477,20 @@ impl ProblemDoc {
         }
     }
 
-    /// `index-incomplete`: a table that finds events is written again, whole or for `insert_days`, and `progress` percent
-    /// of it is there.
+    /// `index-incomplete`: a table that finds events is written again, and `progress` percent of it is there; `None`: what
+    /// was asked is being stored.
     pub fn index_incomplete(
         title: String,
         detail: String,
         fix: Vec<String>,
-        insert_days: Vec<String>,
-        progress: u8,
+        progress: Option<u8>,
     ) -> ProblemDoc {
         ProblemDoc {
-            insert_days: Some(insert_days),
-            progress: Some(progress),
-            retry_after_s: Some(INDEX_RETRY_S),
+            progress,
+            retry_after_s: Some(match progress {
+                Some(_) => INDEX_RETRY_S,
+                None => ARRIVAL_RETRY_S,
+            }),
             ..ProblemDoc::new(ProblemType::IndexIncomplete, title, detail, fix)
         }
     }

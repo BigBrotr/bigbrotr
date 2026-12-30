@@ -8,7 +8,7 @@ use std::path::Path;
 
 use bigbrotr_store::coverage;
 
-use crate::fixture::{Dir, command, duckdb, export_at, has_duckdb, sorted};
+use crate::fixture::{Dir, command, duckdb, export_at, sorted};
 use crate::rig::{A, B, D, DAY, Ev, Rig, T, hex32};
 use crate::views::{
     AS_OF, DEC, LAST, NEXT, NOV, author, direct, events, id, marked, read_in_order, record_of,
@@ -334,7 +334,6 @@ async fn run_on_both_engines() {
     assert!(want["17"].len() > 1, "{want:?}");
 
     let page = page("sql-recipes.md");
-    let duck = has_duckdb();
     let mut only_here = Vec::new();
     for (n, text) in &page {
         if text.lines().next().unwrap().ends_with("ClickHouse only") {
@@ -349,21 +348,19 @@ async fn run_on_both_engines() {
             let want: Vec<String> = want.iter().map(|row| cells(row)).collect();
             assert_eq!(here, want, "recipe {n}");
         }
-        if duck {
-            // the brackets of a view alone hold a `name = '`
-            let macros = ["id", "author", "name", "value", "kinds"];
-            let there = sql.lines().map(|line| {
-                let is_view = line.starts_with("FROM bb.") && line.contains('(');
-                let names = macros.iter().filter(|_| is_view);
-                names.fold(line.to_owned(), |line, name| {
-                    line.replace(&format!("{name} = "), &format!("{name} := "))
-                })
-            });
-            let there: Vec<String> = there.collect();
-            let got = duckdb(&folder, &there.join("\n"));
-            let got: Vec<String> = got.iter().map(|row| cells(row)).collect();
-            assert_eq!(got, here, "recipe {n} in DuckDB");
-        }
+        // the brackets of a view alone hold a `name = '`
+        let macros = ["id", "author", "name", "value", "kinds"];
+        let there = sql.lines().map(|line| {
+            let is_view = line.starts_with("FROM bb.") && line.contains('(');
+            let names = macros.iter().filter(|_| is_view);
+            names.fold(line.to_owned(), |line, name| {
+                line.replace(&format!("{name} = "), &format!("{name} := "))
+            })
+        });
+        let there: Vec<String> = there.collect();
+        let got = duckdb(&folder, &there.join("\n"));
+        let got: Vec<String> = got.iter().map(|row| cells(row)).collect();
+        assert_eq!(got, here, "recipe {n} in DuckDB");
     }
     assert_eq!(only_here, ["3", "8", "9"]);
 }
@@ -473,16 +470,12 @@ async fn reference_analyses_run() {
     let mut names: Vec<&str> = want.keys().copied().collect();
     names.insert(6, "A06, DuckDB form");
     assert_eq!(page.keys().collect::<Vec<_>>(), names);
-    let duck = has_duckdb();
     for (name, rows_of) in &want {
         assert!(!rows_of.is_empty(), "{name}");
         let values = [("1796813892", &*CUT_END.to_string())];
         let values = if *name == "A08" { &values[..] } else { &[] };
         let sql = query(&page[*name], values);
         assert_eq!(read_in_order(&rig, &sql).await, *rows_of, "{name}");
-        if !duck {
-            continue;
-        }
         let form = format!("{name}, DuckDB form");
         let sql = page.get(&form).map_or(sql, |text| query(text, &[]));
         let got = duckdb(&folder, &sql);

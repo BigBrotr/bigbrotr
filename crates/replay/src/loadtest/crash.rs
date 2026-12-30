@@ -1,7 +1,7 @@
 //! The crash drill (docs/spec/code.md#crash-drill): the load test stack with the ClickHouse data folder on LazyFS
 //! (tests/load/crash.yaml), cycles of 10 × live, each ended by `kill -9` of collect and of ClickHouse and a drop of
 //! every write that no fsync reached. After each cycle it checks, as v0.2 asks: every acknowledged epoch is present,
-//! every locator gap is inside a marked insert day, and `doctor` shows 0 in every invariant. It writes the
+//! no locator row is missing, and `doctor` shows 0 in every invariant. It writes the
 //! `crash-drill/1` report and prints `acked_epochs_checked <n>` last.
 //!
 //! The sources of truth, all outside LazyFS:
@@ -40,11 +40,9 @@
 //! shows. During the load the drill reads `bb_store_cold_bytes` of collect every 10 s and keeps the largest: a cycle
 //! with no cold byte held did not test the rule.
 //!
-//! The locator gaps and `doctor` are read after the start of collect, which ends the epoch in flight and marks the insert
-//! days of its bodies. An event of the start repair counts as acknowledged there when its copy was received up to the last
-//! W; a body that the epoch in flight wrote has its insert day, a marked one, so its gap is no failure. Each locator
-//! insert that the writer skipped logs a line in the span of its epoch (`crates/store/src/writer.rs`); the skip of an
-//! acknowledged epoch needs the `marked_day` row of its table and insert day, which the epoch transaction writes.
+//! The locator gaps and `doctor` are read after the start of collect, which ends the epoch in flight and gives the
+//! locators the rows of its bodies. An event of the start repair counts as acknowledged there when its copy was received
+//! up to the last W.
 //!
 //! The drill exits 1 when a cycle does not pass, after the report: the `tools/longrun` job `crash` then opens its
 //! issue. The held-out script `tests/acceptance/v0.2-crash.sh` judges the values of the report itself.
@@ -75,9 +73,6 @@ const CLICKHOUSE_BACK: Duration = Duration::from_secs(600);
 const COLD_EVERY: Duration = Duration::from_secs(10);
 /// The cold bytes of the chain on `/metrics` of collect.
 const COLD_BYTES: &str = "bb_store_cold_bytes";
-/// The line of the writer for a skipped locator insert, in the span of its epoch (`crates/store/src/writer.rs`).
-const SKIP_LINE: &str = "locator insert skipped; its insert day is marked";
-
 #[derive(clap::Args, Clone, Debug)]
 pub struct Args {
     /// The cycles: each 10 × live, then a loss of the page cache.
@@ -286,42 +281,29 @@ pub fn windows_hold_epochs(acked: &[Acked], before: &BTreeMap<i64, Print>) -> io
 }
 
 /// The locator gaps: each acknowledged event (a body with a live sighting of this installation received up to
-/// `w_ms`, the W of the last acknowledged epoch) with no `id_index` row, counted by the insert day of its first body
-/// row, the day whose locator insert wrote it.
-pub fn gaps(ch: &Ch, db: &str, w_ms: i64) -> io::Result<BTreeMap<u32, u64>> {
+/// `w_ms`, the W of the last acknowledged epoch) that lacks its row in `id_index`, `by_time` or `by_author`, or the one
+/// of a single-letter tag in `tags`.
+pub fn gaps(ch: &Ch, db: &str, w_ms: i64) -> io::Result<u64> {
     let text = ch.query(&format!(
-        "SELECT e.ins, count() FROM \
-         (SELECT id, created_at, kind, pubkey, min(ins) AS ins FROM {db}.events \
-          WHERE id IN (SELECT id FROM {db}.sightings WHERE src = 0 AND method = 'live' \
-                       AND first_seen <= fromUnixTimestamp64Milli({w_ms})) \
-          GROUP BY id, created_at, kind, pubkey) AS e \
-         LEFT ANTI JOIN {db}.id_index AS x ON x.id8 = toFixedString(substring(e.id, 1, 8), 8) \
-           AND x.created_at = e.created_at AND x.kind = e.kind AND x.pk4 = toFixedString(substring(e.pubkey, 1, 4), 4) \
-         GROUP BY e.ins ORDER BY e.ins"
+        "WITH e AS (SELECT DISTINCT id, created_at, kind, tags, toFixedString(substring(id, 1, 8), 8) AS id8, \
+                      toFixedString(substring(id, 1, 4), 4) AS id4, toFixedString(substring(pubkey, 1, 8), 8) AS pk8, \
+                      toFixedString(substring(pubkey, 1, 4), 4) AS pk4 \
+                    FROM {db}.events WHERE id IN (SELECT id FROM {db}.sightings WHERE src = 0 AND method = 'live' \
+                                                  AND first_seen <= fromUnixTimestamp64Milli({w_ms}))) \
+         SELECT uniqExact(id) FROM \
+         (SELECT id FROM e WHERE (id8, created_at, kind, pk4) NOT IN (SELECT id8, created_at, kind, pk4 FROM {db}.id_index) \
+            OR (kind, created_at, id8, pk4) NOT IN (SELECT kind, created_at, id8, pk4 FROM {db}.by_time) \
+            OR (pk8, created_at, kind, id8) NOT IN (SELECT pk8, created_at, kind, id8 FROM {db}.by_author) \
+          UNION ALL SELECT id FROM e ARRAY JOIN tags AS tag \
+            WHERE length(tag) >= 2 AND match(tag[1], '^[A-Za-z]$') \
+              AND (toFixedString(substring(tag[1], 1, 1), 1), tag[2], created_at, kind, pk4, id4) \
+                NOT IN (SELECT name, value, created_at, kind, pk4, id4 FROM {db}.tags))"
     ))?;
-    text.lines()
-        .map(|l| match l.split_once('\t') {
-            Some((d, n)) => Ok((
-                d.parse().map_err(|_| bad(l))?,
-                n.parse().map_err(|_| bad(l))?,
-            )),
-            None => Err(bad(l)),
-        })
-        .collect()
-}
-
-/// The gaps on a day that `marked` does not hold.
-pub fn outside(gaps: &BTreeMap<u32, u64>, marked: &BTreeSet<u32>) -> u64 {
-    gaps.iter()
-        .filter(|(d, _)| !marked.contains(d))
-        .map(|(_, n)| n)
-        .sum()
+    text.trim().parse().map_err(|_| bad(&text))
 }
 
 /// The `pinned` time of each cursor that has one, in PostgreSQL.
 pub const PINNED_SQL: &str = "SELECT relay, pinned FROM cursor WHERE pinned IS NOT NULL";
-/// The marked insert days of every locator, in PostgreSQL.
-pub const MARKED_SQL: &str = "SELECT tbl, ins FROM marked_day";
 
 /// The rows of `PINNED_SQL` (`relay TAB pinned`).
 pub fn pinned_of(rows: &str) -> io::Result<Pinned> {
@@ -334,55 +316,6 @@ pub fn pinned_of(rows: &str) -> io::Result<Pinned> {
             None => Err(bad(l)),
         })
         .collect()
-}
-
-/// The rows of `MARKED_SQL` (`table TAB insert day`).
-pub fn marked_of(rows: &str) -> io::Result<BTreeSet<(String, u32)>> {
-    rows.lines()
-        .map(|l| match l.split_once('\t') {
-            Some((t, d)) => Ok((t.to_owned(), d.parse().map_err(|_| bad(l))?)),
-            None => Err(bad(l)),
-        })
-        .collect()
-}
-
-/// The locator inserts that the writer skipped for an acknowledged epoch, and those of them whose table and insert
-/// day have no `marked_day` row.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct Skipped {
-    pub inserts: u64,
-    pub outside_marked: u64,
-}
-
-/// The skip lines (`SKIP_LINE`) of a log of collect whose `epoch.id` is an epoch of `acked`, each skip
-/// `(epoch, table, insert day)` once: a retry of the ClickHouse steps of an epoch logs its skip again. A skip whose
-/// `(table, day)` is not in `marked` counts in `outside_marked`. The skip of an epoch that was not acknowledged counts
-/// in neither: its transaction, which marks the day, never committed. A line that is no JSON or lacks a field (a
-/// line cut by the kill) is no skip.
-pub fn skipped(log: &str, acked: &[Acked], marked: &BTreeSet<(String, u32)>) -> Skipped {
-    let epochs: BTreeSet<u64> = acked.iter().map(|a| a.epoch).collect();
-    let skips: BTreeSet<(u64, String, u32)> = log
-        .lines()
-        .filter_map(|l| serde_json::from_str::<Value>(l.trim()).ok())
-        .filter(|v| v["msg"] == SKIP_LINE)
-        .filter_map(|v| {
-            let ins = u32::try_from(v["ins"].as_u64()?).ok()?;
-            Some((
-                v["epoch.id"].as_u64()?,
-                v["table"].as_str()?.to_owned(),
-                ins,
-            ))
-        })
-        .filter(|(epoch, _, _)| epochs.contains(epoch))
-        .collect();
-    let outside = skips
-        .iter()
-        .filter(|(_, table, ins)| !marked.contains(&(table.clone(), *ins)))
-        .count();
-    Skipped {
-        inserts: u64::try_from(skips.len()).unwrap_or(u64::MAX),
-        outside_marked: u64::try_from(outside).unwrap_or(u64::MAX),
-    }
 }
 
 /// Runs `load` to its end and calls `read` at its start and then every `every` while it runs; returns what `load`
@@ -430,10 +363,6 @@ pub struct Cycle {
     /// The relays whose cursor had a `pinned` time at the kill.
     pub pinned_relays: u64,
     pub locator_gaps: u64,
-    pub locator_gaps_outside_marked: u64,
-    pub skipped_inserts: u64,
-    pub skipped_outside_marked: u64,
-    pub marked_days: Vec<u32>,
     /// `None`: no `doctor/1` document; `why` says why.
     pub invariants: Option<u64>,
     pub why: Option<String>,
@@ -446,8 +375,7 @@ impl Cycle {
         self.lost_unsynced_bytes > 0
             && self.cold_bytes_max.is_some_and(|b| b > 0)
             && self.present_epochs == self.acked_epochs
-            && self.locator_gaps_outside_marked == 0
-            && self.skipped_outside_marked == 0
+            && self.locator_gaps == 0
             && self.invariants == Some(0)
     }
 
@@ -462,12 +390,7 @@ impl Cycle {
             "cold_bytes_max": self.cold_bytes_max,
             "pinned_relays": self.pinned_relays,
             "locator_gaps": self.locator_gaps,
-            "locator_gaps_outside_marked": self.locator_gaps_outside_marked,
-            "skipped_inserts": self.skipped_inserts,
-            "skipped_outside_marked": self.skipped_outside_marked,
-            "marked_days": self.marked_days,
-            // v0.3 (maintain's repair) and v0.4 (by_arrival, the statistics): null before their stage.
-            "repaired_days": null,
+            // v0.4 (by_arrival, the statistics): null before its stage.
             "by_arrival_gaps": null,
             "statistics_differences": null,
             "invariants": self.invariants,
@@ -485,19 +408,15 @@ pub fn render(build: &str, cycles_asked: u32, cycles: &[Cycle]) -> String {
     let _ = writeln!(
         md,
         "cycle  load        acked epochs  lost unsynced  cold held  pinned  present after restart  \
-         id_index                         invariants"
+         locators    invariants"
     );
     let mark = |ok: bool| if ok { "✓" } else { "✗" };
     for c in cycles {
-        let id_index = if c.locator_gaps_outside_marked == 0 && c.skipped_outside_marked == 0 {
-            "gaps and skips in marked days ✓".to_owned()
-        } else {
-            format!(
-                "{} gaps · {} skips outside marked ✗",
-                thousands(c.locator_gaps_outside_marked),
-                thousands(c.skipped_outside_marked)
-            )
-        };
+        let locators = format!(
+            "{} gaps {}",
+            thousands(c.locator_gaps),
+            mark(c.locator_gaps == 0)
+        );
         let cold = c.cold_bytes_max.map_or_else(
             || "none ✗".to_owned(),
             |b| format!("{} {}", megabytes(b), mark(b > 0)),
@@ -513,7 +432,7 @@ pub fn render(build: &str, cycles_asked: u32, cycles: &[Cycle]) -> String {
         );
         let _ = writeln!(
             md,
-            "{:<6} {:<11} {:>12}  {:>13}  {:>9}  {:>6}  {:>21}  {:<31}  {invariants}",
+            "{:<6} {:<11} {:>12}  {:>13}  {:>9}  {:>6}  {:>21}  {:<10}  {invariants}",
             c.cycle,
             format!("{} min {:02}", c.load_s / 60, c.load_s % 60),
             thousands(c.acked_epochs),
@@ -530,7 +449,7 @@ pub fn render(build: &str, cycles_asked: u32, cycles: &[Cycle]) -> String {
                 thousands(c.acked_epochs),
                 mark(c.present_epochs == c.acked_epochs)
             ),
-            id_index,
+            locators,
         );
     }
     let passed = cycles.iter().filter(|c| c.passes()).count();
@@ -539,21 +458,18 @@ pub fn render(build: &str, cycles_asked: u32, cycles: &[Cycle]) -> String {
         .iter()
         .map(|c| c.acked_epochs - c.present_epochs)
         .sum();
-    let outside: u64 = cycles.iter().map(|c| c.locator_gaps_outside_marked).sum();
-    let skips: u64 = cycles.iter().map(|c| c.skipped_outside_marked).sum();
+    let gaps: u64 = cycles.iter().map(|c| c.locator_gaps).sum();
     // A cycle with no doctor document counts as one: no check that did not run passes.
     let violations: u64 = cycles.iter().map(|c| c.invariants.unwrap_or(1)).sum();
     let _ = writeln!(
         md,
         "{} {passed} of {cycles_asked} cycles · {} acknowledged epochs · {} lost · {} pinned relays at the kills · \
-         {} locator gaps outside marked days · {} skipped locator inserts outside marked days · {} invariant \
-         violations",
+         {} locator gaps · {} invariant violations",
         mark(all),
         thousands(checked(cycles)),
         thousands(lost),
         thousands(pinned(cycles)),
-        thousands(outside),
-        thousands(skips),
+        thousands(gaps),
         thousands(violations),
     );
     md
@@ -827,12 +743,6 @@ async fn cycles(
         )?;
         let w_last = windows(&acked).last().copied().unwrap_or(0);
         let gaps = gaps(&ch, RECORD, w_last)?;
-        let marked = marked_of(&psql(stack, MARKED_SQL)?)?;
-        let skipped = skipped(&log, &acked, &marked);
-        let marked: BTreeSet<u32> = marked
-            .into_iter()
-            .filter_map(|(table, ins)| (table == "id_index").then_some(ins))
-            .collect();
         let (invariants, why) = if journal.trim() == "0" {
             let doctor = stack
                 .command(&[
@@ -874,11 +784,7 @@ async fn cycles(
             // A gauge of bytes: a whole number, never negative.
             cold_bytes_max: cold.map(|b| format!("{b:.0}").parse().unwrap_or(0)),
             pinned_relays: u64::try_from(pinned.len()).unwrap_or(u64::MAX),
-            locator_gaps: gaps.values().sum(),
-            locator_gaps_outside_marked: outside(&gaps, &marked),
-            skipped_inserts: skipped.inserts,
-            skipped_outside_marked: skipped.outside_marked,
-            marked_days: marked.into_iter().collect(),
+            locator_gaps: gaps,
             invariants,
             why,
         };
@@ -980,7 +886,7 @@ mod tests {
         let doc = Cycle::default().to_json();
         let keys: BTreeSet<String> = doc.as_object().unwrap().keys().cloned().collect();
         assert_eq!(keys, names);
-        for later in ["repaired_days", "by_arrival_gaps", "statistics_differences"] {
+        for later in ["by_arrival_gaps", "statistics_differences"] {
             assert_eq!(doc[later], Value::Null, "{later}");
         }
     }
@@ -1006,9 +912,9 @@ mod tests {
         assert_eq!(invariants(""), None);
     }
 
-    // Property: report.md has the table of docs/spec/code.md#crash-drill with the v0.2 id_index column, the cold
+    // Property: report.md has the table of docs/spec/code.md#crash-drill with the column of the locators, the cold
     // bytes held and the pinned relays, and the summary line; a cycle with no dropped byte, no cold byte held (or no
-    // reading), a lost epoch, a gap or a skipped insert outside a marked day, or no doctor document fails, and the
+    // reading), a lost epoch, a locator gap, or no doctor document fails, and the
     // summary counts it; a drill with no pinned relay at any kill fails though each cycle passes. Source of truth:
     // the lines of the spec.
     #[test]
@@ -1022,11 +928,7 @@ mod tests {
             lost_unsynced_bytes: 2_100_000,
             cold_bytes_max: Some(48_000_000),
             pinned_relays: 12,
-            locator_gaps: 4,
-            locator_gaps_outside_marked: 0,
-            skipped_inserts: 1,
-            skipped_outside_marked: 0,
-            marked_days: vec![20_804],
+            locator_gaps: 0,
             invariants: Some(0),
             why: None,
         };
@@ -1041,18 +943,17 @@ mod tests {
         assert!(md.starts_with("crash drill · bigbrotr dev-91c07ab · 2 cycles at 10× live · lazyfs on /var/lib/clickhouse\n"), "{md}");
         assert!(md.contains("3 min 12"), "{md}");
         assert!(md.contains("48.0 MB ✓"), "{md}");
-        assert!(md.contains("gaps and skips in marked days ✓"), "{md}");
+        assert!(md.contains("0 gaps ✓"), "{md}");
         assert!(md.ends_with(
             "✓ 2 of 2 cycles · 190 acknowledged epochs · 0 lost · 24 pinned relays at the kills · 0 locator gaps \
-             outside marked days · 0 skipped locator inserts outside marked days · 0 invariant violations\n"
+             · 0 invariant violations\n"
         ), "{md}");
 
         let bad = Cycle {
             cycle: 2,
             acked_epochs: 190,
             present_epochs: 189,
-            locator_gaps_outside_marked: 1,
-            skipped_outside_marked: 2,
+            locator_gaps: 1,
             lost_unsynced_bytes: 0,
             invariants: None,
             why: Some("doctor exited 1".into()),
@@ -1061,17 +962,17 @@ mod tests {
         let md = two(&good, &bad);
         assert!(md.ends_with(
             "✗ 1 of 2 cycles · 190 acknowledged epochs · 1 lost · 24 pinned relays at the kills · 1 locator gaps \
-             outside marked days · 2 skipped locator inserts outside marked days · 1 invariant violations\n"
+             · 1 invariant violations\n"
         ), "{md}");
         assert!(md.contains("189 / 190 ✗"), "{md}");
-        assert!(md.contains("1 gaps · 2 skips outside marked ✗"), "{md}");
+        assert!(md.contains("1 gaps ✗"), "{md}");
         assert!(md.contains("none ✗ (doctor exited 1)"), "{md}");
-        // A skipped insert outside a marked day alone fails its cycle.
-        let skip = Cycle {
-            skipped_outside_marked: 1,
+        // A locator gap alone fails its cycle.
+        let gap = Cycle {
+            locator_gaps: 1,
             ..second.clone()
         };
-        assert!(two(&good, &skip).contains("✗ 1 of 2 cycles"));
+        assert!(two(&good, &gap).contains("✗ 1 of 2 cycles"));
         // No cold byte held, or no reading of the cold bytes: the cycle did not test the pinned rule.
         for cold in [Some(0), None] {
             let md = two(
@@ -1107,54 +1008,10 @@ mod tests {
         assert!(md.contains("✗ 1 of 20 cycles"), "{md}");
     }
 
-    // Property: a skip line of the writer counts when its epoch is acknowledged (logged or with its batch row), once
-    // per epoch, table and day; in `outside_marked` when that table and day have no `marked_day` row; a skip of an
-    // epoch that was not acknowledged counts in neither; a line cut by the kill, of another message or without a
-    // field is no skip. Source of truth: the lines written here in the form of crates/bigbrotr/src/logs.rs, the
-    // fields of the `tracing::warn!` of crates/store/src/writer.rs in the span `epoch`.
-    #[test]
-    fn skip_lines_count_by_acknowledged_epoch() {
-        let line = |epoch: u64, table: &str, ins: u32| {
-            format!(
-                "{{\"ts\":\"t\",\"level\":\"WARN\",\"msg\":\"{SKIP_LINE}\",\"table\":\"{table}\",\"ins\":{ins},\
-                 \"epoch.id\":{epoch}}}\n"
-            )
-        };
-        let log = [
-            line(1, "id_index", 20_800),
-            line(1, "id_index", 20_800),
-            line(1, "tags", 20_800),
-            line(2, "id_index", 20_801),
-            line(9, "id_index", 20_801),
-            "{\"msg\":\"locator insert skipped; its insert day is marked\",\"table\":\"tags\",\"epoch.id\":2}\n".into(),
-            "{\"msg\":\"locator insert skipped; its ins".into(),
-        ]
-        .concat();
-        let acked = acked(&BTreeMap::from([(1, 5)]), &[(1, 1000), (2, 2000)]);
-        let marked = BTreeSet::from([("id_index".to_owned(), 20_800), ("tags".to_owned(), 20_801)]);
-        let s = skipped(&log, &acked, &marked);
-        assert_eq!(
-            s,
-            Skipped {
-                inserts: 3,
-                outside_marked: 2
-            },
-            "tags 20800 and id_index 20801 unmarked"
-        );
-        let all = BTreeSet::from([
-            ("id_index".to_owned(), 20_800),
-            ("id_index".to_owned(), 20_801),
-            ("tags".to_owned(), 20_800),
-        ]);
-        assert_eq!(skipped(&log, &acked, &all).outside_marked, 0);
-        assert_eq!(skipped(&log, &[], &BTreeSet::new()), Skipped::default());
-    }
-
-    // Property: the rows of PostgreSQL parse to the pinned time of each relay and to the marked days by table; a row
-    // that is no pair of numbers (or of a name and a number) is an error, never a value left out. Source of truth: the
+    // Property: the rows of PostgreSQL parse to the pinned time of each relay; a row that is no pair of numbers is an error, never a value left out. Source of truth: the
     // `psql -AtF TAB` lines written here.
     #[test]
-    fn pinned_and_marked_rows_parse() {
+    fn pinned_rows_parse() {
         assert_eq!(
             pinned_of("7\t1796811422000\n12\t1796811423001\n").unwrap(),
             BTreeMap::from([(7, 1_796_811_422_000), (12, 1_796_811_423_001)])
@@ -1162,11 +1019,6 @@ mod tests {
         assert_eq!(pinned_of("").unwrap(), BTreeMap::new());
         assert!(pinned_of("7\t\n").is_err());
         assert!(pinned_of("7 1796811422000\n").is_err());
-        assert_eq!(
-            marked_of("id_index\t20800\ntags\t20801\n").unwrap(),
-            BTreeSet::from([("id_index".to_owned(), 20_800), ("tags".to_owned(), 20_801)])
-        );
-        assert!(marked_of("id_index\tday\n").is_err());
     }
 
     // Property: the peak is the largest value read while the load runs, a read that gave none left out; the reads

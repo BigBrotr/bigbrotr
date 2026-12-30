@@ -164,8 +164,6 @@ pub(crate) struct Behind {
     pub(crate) statistics_ms: i64,
     /// The tables and read indexes that are not whole, each for how long, the oldest first.
     pub(crate) incomplete: Vec<(String, i64)>,
-    /// Since the oldest mark of an insert day whose rows a read index can lack; 0 with none.
-    pub(crate) marked_ms: i64,
     /// The job of the statistics that began most often since a run of it ended, and how often; `None`: none runs, and
     /// none was cut.
     pub(crate) cut: Option<(&'static str, i64)>,
@@ -629,7 +627,7 @@ pub(crate) const RULES: &[Rule] = &[
         tells: &[],
         when: "at once when maintain was killed 2 times in a row in the same job of the statistics; else a closed insert \
                day that the statistics lack ended more than 24 h ago, or a table of them or a read index is not whole for \
-               more than 24 h, or a marked day of a read index waits longer, for 60 min",
+               more than 24 h, for 60 min",
         condition: |i| {
             let behind = i.behind.as_ref()?;
             let is_late = |ms: i64| ms > DERIVED_MS;
@@ -646,10 +644,6 @@ pub(crate) const RULES: &[Rule] = &[
             if let Some((_, oldest)) = late.first() {
                 let named = few(late.iter().map(|(table, _)| *table), TABLES_NAMED);
                 facts.push(format!("{named} not whole for {}", for_ms(*oldest)));
-            }
-            if is_late(behind.marked_ms) {
-                let waits = for_ms(behind.marked_ms);
-                facts.push(format!("marked days of a read index wait for {waits}"));
             }
             (!facts.is_empty()).then(|| facts.join(", "))
         },

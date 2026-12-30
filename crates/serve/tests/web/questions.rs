@@ -197,6 +197,16 @@ pub(crate) async fn document(addr: SocketAddr, page: &[Tag], which: usize) -> Va
     asked(addr, &documents[which], OPS).await.ok()
 }
 
+/// Whether one line of `page` is `cite`, byte for byte: that of the answer has the number and its words before it.
+pub(crate) fn has_cite(page: &[Tag], cite: &str) -> bool {
+    let is_it = |text: &str| {
+        let before = text.strip_suffix(cite);
+        before.is_some_and(|before| before.is_empty() || before.ends_with(" · "))
+    };
+    page.iter()
+        .any(|tag| tag.name == "code" && is_it(&tag.text))
+}
+
 /// The pages of the questions that this serve has, each with the parameters of a second request.
 const PAGES: [(&str, &str, &str); 9] = [
     (
@@ -278,10 +288,7 @@ async fn has_the_form(db: &TempDb, addr: SocketAddr, name: &str, path: &str, tar
     }
     let first = document(addr, &page, 0).await;
     let cite = first["cite"].as_str().unwrap();
-    let shown = page
-        .iter()
-        .any(|tag| tag.name == "code" && tag.text == cite);
-    assert!(shown, "{target}: {cite}: {text}");
+    assert!(has_cite(&page, cite), "{target}: {cite}: {text}");
     let command = cite.rsplit_once(" · ").unwrap().1;
     assert!(
         text.contains(&format!("in a terminal: {command}")),

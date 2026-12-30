@@ -17,42 +17,57 @@ async fn hidden(db: &TempDb) -> (Value, String) {
 }
 
 /// Property (`problem::wait_is_in_the_body`): an id that the record can hold while its index is rebuilt exits 1 with
-/// `index-incomplete`, and the document says how long to wait, which insert days are written again and how much of the
-/// table is there: both marked days and 0 while two days wait, no day and the months done while the whole table is
-/// written, also with a day still marked. Source of truth: docs/spec/api.md#errors, and the marks and the position of the
-/// rebuild written here with SQL.
+/// `index-incomplete`, and the document says how long to wait and how much of the table is there: 0 before the rebuild
+/// starts, then the months done. An id whose body is being stored exits 1 too, with a short wait and no share. Source of
+/// truth: docs/spec/api.md#errors, and the state, the position of the rebuild and the open epoch written here with SQL.
 #[tokio::test]
 async fn wait_is_in_the_body() {
     let db = record::database().await;
-    // 2026-12-08 and 2026-12-09
-    let marks = [20_796, 20_795].map(|ins| format!("('id_index', {ins}, now())"));
-    let marks = marks.join(", ");
+    let stored = record::hex_of(9, 9);
     record::pg(
         &db,
-        &format!("INSERT INTO marked_day (tbl, ins, since) VALUES {marks}"),
+        "INSERT INTO open_epoch (epoch, writer) VALUES (1796860800000, 'live')",
+    )
+    .await;
+    let arrival = format!(
+        "INSERT INTO by_arrival (epoch, id8, created_at, kind, pk4) \
+         VALUES (1796860800000, left(unhex('{stored}'), 8), 1, 1, 'abcd')"
+    );
+    db.clickhouse().query(&arrival).execute().await.unwrap();
+    let (doc, said) = hidden(&db).await;
+    assert_eq!(doc["type"], "/docs/problems#index-incomplete");
+    assert_eq!(
+        json!([doc.get("progress"), doc["retry_after_s"]]),
+        json!([null, 5])
+    );
+    assert!(said.contains("being stored"), "{said}");
+    record::pg(&db, "DELETE FROM open_epoch").await;
+
+    record::pg(
+        &db,
+        "INSERT INTO derived (tbl, done_ins, state, since, updated) \
+         VALUES ('id_index', 0, 'rebuilding', now(), now())",
     )
     .await;
     let waits = |doc: &Value| {
         assert_eq!(doc["type"], "/docs/problems#index-incomplete");
         assert_eq!(doc["retry_after_s"], 60);
-        json!([doc["insert_days"], doc["progress"]])
+        doc["progress"].clone()
     };
     let (doc, said) = hidden(&db).await;
-    assert_eq!(waits(&doc), json!([["2026-12-08", "2026-12-09"], 0]));
+    assert_eq!(waits(&doc), json!(0));
     assert!(said.contains("\nretry in 1 min\n"), "{said}");
     assert!(said.contains("the id index is being rebuilt"), "{said}");
 
     record::pg(
         &db,
-        "DELETE FROM marked_day WHERE ins = 20795; \
-         INSERT INTO derived (tbl, done_ins, state, since, updated) VALUES ('id_index', 0, 'rebuilding', now(), now()); \
-         INSERT INTO job (name, state, started, checkpoint) VALUES \
+        "INSERT INTO job (name, state, started, checkpoint) VALUES \
            ('rebuild:id_index', 'done', now(), '{\"progress\": 100}'), \
            ('rebuild:id_index', 'running', now(), '{\"progress\": 62}'), ('rebuild:id_index', 'queued', NULL, NULL)",
     )
     .await;
     let (doc, _) = hidden(&db).await;
-    assert_eq!(waits(&doc), json!([[], 62]));
+    assert_eq!(waits(&doc), json!(62));
 }
 
 // Property: a refused field has its right form in its reason, and no way forward that only says so stands under it; the
