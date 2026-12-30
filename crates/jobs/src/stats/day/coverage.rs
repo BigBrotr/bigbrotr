@@ -168,42 +168,46 @@ fn around(left: &Left, (lo, hi): (u32, u32)) -> Vec<(u32, u32)> {
 /// One relay that does not fit on one insert day.
 struct TooLarge {
     relay: u32,
-    /// That day: the relay lacks no day before it.
+    /// The first day of its part: the relay lacks no day before it.
     day: u16,
     /// The last relay of its part.
     hi: u32,
 }
 
-/// The two halves of `part` where it does not fit: its relays, and for one relay its insert days with a session, the earlier
-/// ones first, because the rows of the later ones are made from theirs. None: there is no relay, or one relay on one day,
-/// which cannot be cut.
+/// The two halves of `part` where it does not fit: its relays, and for one relay its insert days, between the first and the
+/// last one with a session, the earlier ones first, because the rows of the later ones are made from theirs. None: there is
+/// no relay, or one relay with a session on one day at most, which cannot be cut.
 async fn cut_relays(job: Job<'_>, part: Relays) -> Result<(Vec<Relays>, Option<TooLarge>), Error> {
     const FILE: &str = "coverage_relays";
-    let found: Vec<(u32, u32, u16, u16)> =
-        run::rows(job, sql::load(FILE)?, &part.bounds(), FILE).await?;
-    let (middle, relay, first, last) = found.first().copied().unwrap_or_default();
+    let found = run::rows(job, sql::load(FILE)?, &part.bounds(), FILE).await?;
+    Ok(halves(part, found.first().copied().unwrap_or_default()))
+}
+
+/// `cut_relays` at what its statement found: the relay in the middle, the last one, and the first and the last day with a
+/// session. The halves have each day of `part`, also one with no session: a removal of months on it makes the row again.
+fn halves(
+    part: Relays,
+    (middle, relay, first, last): (u32, u32, u16, u16),
+) -> (Vec<Relays>, Option<TooLarge>) {
     if middle < relay {
         let lo = middle + 1;
-        return Ok((
+        return (
             vec![Relays { hi: middle, ..part }, Relays { lo, ..part }],
             None,
-        ));
+        );
     }
+    let (d1, d2) = part.days;
     if first < last {
-        // The last half goes to the end of the part: its rows say up to which day they are read.
         let middle = first.midpoint(last);
         let of = |days| Relays { days, ..part };
-        return Ok((
-            vec![of((first, middle)), of((middle + 1, part.days.1))],
-            None,
-        ));
+        return (vec![of((d1, middle)), of((middle + 1, d2))], None);
     }
     let one = (relay > 0).then_some(TooLarge {
         relay,
-        day: first.max(part.days.0),
+        day: d1,
         hi: part.hi,
     });
-    Ok((Vec::new(), one))
+    (Vec::new(), one)
 }
 
 /// The ranges of the insert days `d1` to `d2`, each with at most `k` history sessions or of one day; one range when
@@ -247,5 +251,30 @@ mod tests {
         assert_eq!(around(&left(&[0, u32::MAX]), all), [(1, u32::MAX - 1)]);
         assert_eq!(around(&left(&[5]), (5, 5)), []);
         assert_eq!(around(&left(&[5]), (6, 6)), [(6, 6)]);
+    }
+
+    // Property: the halves of a part hold each of its relays and each of its days, also the days before the first session and
+    // after the last one, and a relay that cannot be cut lacks its days from the first one of the part on: a removal of months
+    // can be on a day with no session. Source of truth: the parts written here; docs/spec/statistics.md#left-out.
+    #[test]
+    fn a_cut_leaves_out_no_day() {
+        let part = Relays {
+            days: (10, 20),
+            lo: 5,
+            hi: 9,
+        };
+        let cut = |found| {
+            let (halves, one) = halves(part, found);
+            let halves = halves.iter().map(|of| (of.days, of.lo, of.hi)).collect();
+            (halves, one.map(|one| (one.relay, one.day, one.hi)))
+        };
+        let of = |halves: &[((u16, u16), u32, u32)], one| (halves.to_vec(), one);
+        let by_relay = [((10, 20), 5, 7), ((10, 20), 8, 9)];
+        assert_eq!(cut((7, 8, 12, 15)), of(&by_relay, None));
+        let by_day = [((10, 13), 5, 9), ((14, 20), 5, 9)];
+        assert_eq!(cut((8, 8, 12, 15)), of(&by_day, None));
+        assert_eq!(cut((8, 8, 12, 12)), of(&[], Some((8, 10, 9))));
+        assert_eq!(cut((8, 8, 0, 0)), of(&[], Some((8, 10, 9))));
+        assert_eq!(cut((0, 0, 0, 0)), of(&[], None));
     }
 }
