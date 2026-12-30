@@ -380,7 +380,7 @@ async fn event_presence_line() {
         let text = words(list);
         let proof = match word {
             "absent" => {
-                "session 13 req anon, window 2026-11-01 00:00:00 UTC to 2026-11-30 12:00:01 UTC, ended ok"
+                "session 13 (history), window 2026-11-01 00:00:00 UTC to 2026-11-30 12:00:01 UTC, ended ok"
             }
             "unknown" => {
                 "unknown: refused: the sessions over that time ended with a refusal of the relay"

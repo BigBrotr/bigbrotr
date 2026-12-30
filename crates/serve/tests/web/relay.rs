@@ -262,6 +262,7 @@ async fn relay_page_blocks() {
         assert_eq!(cell(row, "missing"), item["missing"].to_string());
         assert!(cell(row, "ran").contains(&second(&item["started_ms"])));
         let ended = match item["status"].as_str().unwrap() {
+            "open" => "still running",
             "saturated" => "the relay sent its most",
             status => status,
         };

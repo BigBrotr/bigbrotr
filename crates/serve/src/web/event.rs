@@ -397,7 +397,7 @@ fn sighted(context: &Context, seen: &[EventRelay]) -> First<Sighted> {
             rows.push(Sighted {
                 relay: relay::link(context, &item.relay),
                 word: word(item.presence),
-                method: fmt::way(s),
+                method: fmt::way(s.method, s.access),
                 import_id: s.import_id,
                 first_seen: Html::text(&fmt::moment(s.first_seen_ms, To::Milli)),
                 after: match (s.delay_ms, s.method) {
@@ -513,7 +513,7 @@ struct Off<'a> {
 #[derive(Template)]
 #[template(
     source = r#"{%- match proof -%}
-{%- when Known::Seen(at, method) %}first seen {{ at }}, <code>{{ method }}</code>
+{%- when Known::Seen(at, way) %}first seen {{ at }}, {{ way }}
 {%- when Known::Absent(at) %}absent as of {{ at }}
 {%- when Known::Not(words) %}{{ words }}
 {%- endmatch -%}"#,
@@ -548,7 +548,10 @@ fn write(context: &Context, named: &Named) -> Write {
         ),
         (PresenceWord::Served | PresenceWord::Announced, _, Some(s)) => (
             word(presence),
-            Known::Seen(fmt::instant(s.first_seen_ms, To::Milli), fmt::way(s)),
+            Known::Seen(
+                fmt::instant(s.first_seen_ms, To::Milli),
+                fmt::way(s.method, s.access),
+            ),
         ),
         _ => (state::words(Lens::Unknown, why), Known::Not(why)),
     };
@@ -919,7 +922,7 @@ impl<'a> EventPage<'a> {
                 relay: &item.relay,
                 presence: item.presence.as_str(),
                 method: s.method,
-                way: fmt::way(s),
+                way: fmt::way(s.method, s.access),
                 first_seen_ms: s.first_seen_ms,
                 delay_ms: s.delay_ms,
             })
@@ -1531,7 +1534,10 @@ mod tests {
         item.presence = PresenceWord::Served;
         item.absent_as_of_ms = None;
         item.proof = None;
-        for (access, says) in [(Access::Anon, "live"), (Access::Auth, "live auth")] {
+        for (access, says) in [
+            (Access::Anon, "live"),
+            (Access::Auth, "live, after a login"),
+        ] {
             item.sightings[0].access = access;
             let doc = include_str!("../../../core/tests/golden/event-1.json");
             let doc: EventDoc = serde_json::from_str(doc).unwrap();
@@ -1550,7 +1556,7 @@ mod tests {
                 tables: Tables::Closed,
             };
             let page = Html::of(&EventPage::new(Page::default(), &doc, &view, known));
-            let table = format!(r#"<td data-k="method"><span class="d">{says}</span>"#);
+            let table = format!(r#"<td class="w" data-k="method"><span class="say">{says}</span>"#);
             assert!(page.as_str().contains(&table), "{table}: {page}");
             let numbers = page.as_str().matches(&format!(">{says}<")).count();
             assert_eq!(numbers, 2, "the table and the numbers of the chart: {page}");
@@ -1560,10 +1566,9 @@ mod tests {
                 is_secret: false,
             };
             let proof = write(&Context::default(), &named).proof;
-            let words = format!("<code>{says}</code>");
-            assert!(proof.as_str().ends_with(&words), "{proof}");
+            assert!(proof.as_str().ends_with(&format!(", {says}")), "{proof}");
             let why = super::super::event_relays::why_of(&item);
-            assert!(why.as_str().starts_with(&words), "{why}");
+            assert!(why.as_str().starts_with(says), "{why}");
         }
     }
 

@@ -1,7 +1,6 @@
 //! One form for each value of a page (docs/spec/web.md#conventions). A function that gives `Html` writes the markup of
 //! the design system: digits in the mono face, their unit in the text face, an exact value in the title.
 
-use bigbrotr_core::doc::RelaySighting;
 use bigbrotr_core::num;
 pub(super) use bigbrotr_core::num::float;
 pub(super) use bigbrotr_core::visible_json;
@@ -10,17 +9,17 @@ use std::fmt::Write;
 
 use askama::Template;
 use bigbrotr_core::time::{self, DayOrMonth};
-use bigbrotr_core::{Access, is_hidden};
+use bigbrotr_core::{Access, Method, is_hidden};
 
 use super::html::{self, Html};
+use super::state;
 
-/// How a sighting came: its method, with `auth` when the relay gave the event only after a login, as `bigbrotr event`
-/// says it.
-pub(super) fn way(seen: &RelaySighting) -> String {
-    let method = seen.method.as_str();
-    match seen.access {
+/// How an event or an id came, in words.
+pub(super) fn way(method: Method, access: Access) -> String {
+    let method = state::method(method);
+    match access {
         Access::Anon => method.to_owned(),
-        Access::Auth => format!("{method} {}", Access::Auth.as_str()),
+        Access::Auth => format!("{method}, after a login"),
     }
 }
 
