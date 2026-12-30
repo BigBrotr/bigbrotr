@@ -1457,7 +1457,10 @@ async fn the_largest_address_has_its_budget() {
                 .find(|href| href.starts_with("/v1/"));
             if let Some(json) = json {
                 let doc = asked(addr, json, OPS).await.ok();
-                assert!(items(&doc).len() > 24, "{target}: {json}");
+                assert!(
+                    doc["items"].as_array().unwrap().len() > 24,
+                    "{target}: {json}"
+                );
             } else {
                 assert_eq!(shown.len(), 30, "{target}");
             }

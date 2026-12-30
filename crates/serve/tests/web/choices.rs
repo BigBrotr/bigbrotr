@@ -144,9 +144,9 @@ async fn cites_what_it_shows(db: &TempDb, is_here: impl Fn(&Value) -> bool) {
         let choices: Vec<String> = std::iter::once(String::new()).chain(choices).collect();
         choices
             .into_iter()
-            .map(move |choice| (question, params(of), choice))
+            .map(move |choice| (question.to_owned(), params(of), choice))
     });
-    let check = |(question, params, choice): (&str, Vec<Value>, String)| async move {
+    let check = |(question, params, choice): (String, Vec<Value>, String)| async move {
         let target = format!("/stats/{question}?{choice}");
         let answer = asked(addr, &target, OPS).await;
         assert_eq!(answer.status, 200, "{target}: {}", answer.text());
