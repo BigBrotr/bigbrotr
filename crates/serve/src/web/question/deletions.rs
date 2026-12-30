@@ -140,9 +140,11 @@ impl Asks for Requests {
         let span = self.own.span(&doc.range, Period::Month);
         let mut question = Question {
             answer: self.answer(doc, read.month.as_ref()),
-            nothing: Some((
+            nothing: Some(periods(doc).nothing(
                 "No deletion request seen".to_owned(),
-                periods(doc).why_none(&self.own, Some(DELETION), span),
+                &self.own,
+                Some(DELETION),
+                span,
             )),
             silent: state::word("items", &doc.missing),
             how: HOW

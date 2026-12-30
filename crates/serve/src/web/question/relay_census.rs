@@ -203,13 +203,7 @@ impl Asks for Census {
         let span = self.own.span(&doc.range, Period::Day);
         let mut question = Question {
             answer: self.answer(read),
-            nothing: Some((
-                match self.ask.by {
-                    CensusFact::All => "No relay is counted".to_owned(),
-                    by => format!("No relay has a value here: {}", name(by)),
-                },
-                self.why_none(doc, span),
-            )),
+            nothing: Some(self.nothing(doc, span)),
             silent: state::word("items", &doc.missing),
             how: HOW.map(fmt::said).into(),
             sources: self.sources(context, read, counted.as_of_ms()),
@@ -325,21 +319,26 @@ impl Census {
         }
     }
 
-    /// Why no day of the request, from the first to the last of `span`, has a number.
-    fn why_none(&self, doc: &RelayCensusDoc, (from, to): (i64, i64)) -> String {
+    /// That no day of the request, from the first to the last of `span`, has a number, and why.
+    fn nothing(&self, doc: &RelayCensusDoc, (from, to): (i64, i64)) -> (String, String) {
+        let lead = match self.ask.by {
+            CensusFact::All => "No relay is counted".to_owned(),
+            by => format!("No relay has a value here: {}", name(by)),
+        };
         let cut = Date::parse_day(&doc.citation.cut.as_of).map_or(to, Date::days);
         let to = to.min(cut);
         if from > to {
-            return periods(doc).why_none(&self.own, None, (from, to));
+            return periods(doc).nothing(lead, &self.own, None, (from, to));
         }
         let what = match self.ask.by {
             CensusFact::All => "The census has no number",
             _ => "None has one",
         };
-        match (fmt::day_said(from), fmt::day_said(to)) {
+        let why = match (fmt::day_said(from), fmt::day_said(to)) {
             (from, to) if from == to => format!("{what} on {to}."),
             (from, to) => format!("{what} from {from} to {to}."),
-        }
+        };
+        (lead, why)
     }
 
     /// The last day of the request on which the census counted, and the range of it alone, where `doc` can end before it:

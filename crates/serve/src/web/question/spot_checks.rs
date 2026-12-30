@@ -108,12 +108,14 @@ impl Asks for Answers {
         let periods = periods(doc);
         let span = self.own.span(&doc.range, Period::Month);
         let mut question = Question {
-            nothing: Some((
+            nothing: Some(periods.nothing(
                 match self.ask.relay {
                     Some(_) => "The relay was not asked again by an id".to_owned(),
                     None => "No relay was asked again by an id".to_owned(),
                 },
-                periods.why_none(&self.own, None, span),
+                &self.own,
+                None,
+                span,
             )),
             silent: state::word("items", &doc.missing),
             how: HOW.map(fmt::said).into(),

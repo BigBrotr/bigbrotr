@@ -114,9 +114,8 @@ impl Asks for Targets {
             citation: &doc.citation,
         };
         let span = self.own.span(&doc.range, Period::Month);
-        let why = periods(doc).why_none(&self.own, Some(self.kinds.first()), span);
         let mut question = Question {
-            nothing: Some((
+            nothing: Some(periods(doc).nothing(
                 format!(
                     "{} {} as the deletion request for it came",
                     match self.ask.relay {
@@ -125,7 +124,9 @@ impl Asks for Targets {
                     },
                     self.kinds.things(1)
                 ),
-                why,
+                &self.own,
+                Some(self.kinds.first()),
+                span,
             )),
             silent: doc.silent(),
             how: HOW.map(fmt::said).into(),

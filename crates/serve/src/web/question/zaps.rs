@@ -178,7 +178,7 @@ impl Asks for Amounts {
         let span = self.own.span(&doc.range, Period::Month);
         let mut question = Question {
             answer: self.answer(&periods, read),
-            nothing: Some(self.nothing(doc, periods.why_none(&self.own, None, span))),
+            nothing: Some(self.nothing(doc, &periods, span)),
             silent: state::word("items", &doc.missing),
             notices: vec![claim(doc.top10_signer_share)],
             how: HOW.map(fmt::said).into(),
@@ -345,7 +345,7 @@ impl Amounts {
     }
 
     /// In the place of the amount where no month has one. `none`: of a time in which nobody asked for more.
-    fn nothing(&self, doc: &ZapsDoc, none: String) -> (String, String) {
+    fn nothing(&self, doc: &ZapsDoc, periods: &Periods<'_>, span: (i64, i64)) -> (String, String) {
         let is_known = items(doc).all(|item| item.unknown == 0);
         let names = match (self.ask.target, is_known) {
             (None, true) => "",
@@ -357,12 +357,12 @@ impl Amounts {
             (Some(Zapped::Event(_)), false) => " is known to name this event",
             (Some(Zapped::Hex(_)), false) => " is known to name this id",
         };
-        let why = match is_known {
-            true => none,
-            false => "Receipts of this time are stored without their tags: whom they name and what they state is not known."
-                .to_owned(),
-        };
-        (format!("No zap receipt that counts{names}"), why)
+        let lead = format!("No zap receipt that counts{names}");
+        if is_known {
+            return periods.nothing(lead, &self.own, None, span);
+        }
+        let why = "Receipts of this time are stored without their tags: whom they name and what they state is not known.";
+        (lead, why.to_owned())
     }
 
     /// The amount of the month of the answer. A key can be the receiver and the sender: the first of them that has a number.

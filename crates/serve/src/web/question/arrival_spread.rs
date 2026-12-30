@@ -154,7 +154,6 @@ impl Asks for Spread {
         let periods = periods(read);
         let bands = self.bands(read);
         let span = self.own.span(&doc.range, Period::Month);
-        let why = periods.why_none(&self.own, Some(self.kinds.first()), span);
         let next = doc.page.next.as_deref();
         let silent = doc.silent();
         // in the first week no count brings a number, so the word of a month that waits is not said
@@ -169,9 +168,11 @@ impl Asks for Spread {
                         "The first ones are those of {day}, and come after the end of that day."
                     ),
                 ),
-                None => (
+                None => periods.nothing(
                     format!("No {} came live from two relays", self.kinds.things(1)),
-                    why,
+                    &self.own,
+                    Some(self.kinds.first()),
+                    span,
                 ),
             }),
             silent: silent.filter(|_| first.is_none()),

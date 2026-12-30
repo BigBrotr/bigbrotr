@@ -337,10 +337,12 @@ fn shown(
     page.page.method = HOW.map(fmt::said).into();
     let span = own.span(&doc.range, Period::Month);
     let Some(month) = &read.month else {
+        let lead = format!("No event of kind {kind} seen");
+        let (lead, why) = periods.nothing(lead, own, Some(kind), span);
         notices.push(
             Notice {
-                lead: format!("No event of kind {kind} seen"),
-                lines: vec![fmt::said(&periods.why_none(own, Some(kind), span))],
+                lead,
+                lines: vec![fmt::said(&why)],
                 ..Notice::default()
             }
             .into(),

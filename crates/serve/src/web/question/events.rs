@@ -226,9 +226,11 @@ impl Asks for Events {
         let month = read.month.as_ref();
         let mut question = Question {
             answer: self.answer(&points, month),
-            nothing: Some((
+            nothing: Some(periods.nothing(
                 format!("No {} seen", self.what(0)),
-                periods.why_none(&self.own, one, span),
+                &self.own,
+                one,
+                span,
             )),
             silent: state::word("items", &doc.missing),
             how: HOW.map(fmt::said).into(),

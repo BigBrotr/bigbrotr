@@ -208,9 +208,11 @@ impl Asks for Volume {
         let span = self.own.span(&doc.range, Period::Month);
         let mut question = Question {
             answer: self.answer(doc, read.month.as_ref()),
-            nothing: Some((
+            nothing: Some(Self::counted(doc, &read.counted_to).nothing(
                 format!("No {} seen", self.what(0)),
-                Self::counted(doc, &read.counted_to).why_none(&self.own, Some(kind), span),
+                &self.own,
+                Some(kind),
+                span,
             )),
             silent: state::word("items", &doc.missing),
             how: HOW

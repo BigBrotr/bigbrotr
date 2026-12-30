@@ -181,12 +181,14 @@ impl Asks for Pairs {
         };
         let span = self.own.span(&doc.range, Period::Month);
         let mut question = Question {
-            nothing: Some((
+            nothing: Some(periods(doc).nothing(
                 match self.ask.relay {
                     Some(_) => "The relay shares no event with another one".to_owned(),
                     None => "No two relays share an event".to_owned(),
                 },
-                periods(doc).why_none(&self.own, None, span),
+                &self.own,
+                None,
+                span,
             )),
             silent: state::word("items", &doc.missing),
             how: HOW.map(fmt::said).into(),

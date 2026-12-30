@@ -1764,13 +1764,10 @@ async fn a_period_says_its_state() {
     };
 
     for (target, why) in [
-        (
-            "/stats/replication?kinds=4",
-            "The question never counts the kind 4.",
-        ),
+        ("/stats/replication?kinds=4", "Kind 4 is not counted here"),
         (
             "/stats/author-volume?kinds=1059",
-            "The question never counts the kind 1059.",
+            "Kind 1059 is not counted here",
         ),
     ] {
         let (rows, text) = cells(target).await;

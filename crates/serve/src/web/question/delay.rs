@@ -164,14 +164,16 @@ impl Asks for Delays {
         let first = items.iter().find(|item| item.kind == kind);
         let span = self.own.span(&doc.range, Period::Month);
         let has_events = doc.items.iter().flatten().any(|item| item.kind == kind);
-        let why = if has_events {
-            "The events of these months came from history or an import alone.".to_owned()
+        let lead = format!("No live arrival of {}", self.of_things());
+        let nothing = if has_events {
+            let why = "The events of these months came from history or an import alone.";
+            (lead, why.to_owned())
         } else {
-            periods.why_none(&self.own, Some(kind), span)
+            periods.nothing(lead, &self.own, Some(kind), span)
         };
         let mut question = Question {
             answer: first.and_then(|item| self.answer(&periods, item)),
-            nothing: Some((format!("No live arrival of {}", self.of_things()), why)),
+            nothing: Some(nothing),
             silent: state::word("items", &doc.missing),
             how: HOW.map(fmt::said).into(),
             sources: self.sources(context, read, counted.as_of_ms()),

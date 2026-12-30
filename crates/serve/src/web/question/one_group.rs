@@ -180,9 +180,11 @@ impl Asks for Alone {
         let span = self.own.span(&doc.range, Period::Month);
         let mut question = Question {
             answer: self.answer(read),
-            nothing: Some((
+            nothing: Some(periods(doc).nothing(
                 "No event was seen on a relay".to_owned(),
-                periods(doc).why_none(&self.own, None, span),
+                &self.own,
+                None,
+                span,
             )),
             silent: doc.silent(),
             how: HOW.map(fmt::said).into(),

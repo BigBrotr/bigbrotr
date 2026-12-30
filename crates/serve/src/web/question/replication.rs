@@ -223,10 +223,11 @@ impl Asks for OnRelays {
         let kind = self.kinds.first();
         let mut question = Question {
             answer: read.month.as_ref().and_then(|of| self.answer(of)),
-            nothing: Some((
+            nothing: Some(self.periods(doc, &read.counted_to).nothing(
                 format!("No {}", self.kinds.things(0)),
-                self.periods(doc, &read.counted_to)
-                    .why_none(&self.own, Some(kind), span),
+                &self.own,
+                Some(kind),
+                span,
             )),
             silent: state::word("items", &doc.missing),
             how: std::iter::once(match self.ask.count_by {

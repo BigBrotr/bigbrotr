@@ -156,12 +156,13 @@ impl Asks for NoneLeft {
             citation: &doc.citation,
         };
         let span = self.own.span(&doc.range, Period::Month);
-        let why = periods(doc).why_none(&self.own, Some(self.kinds.first()), span);
         let mut question = Question {
             answer: self.answer(read),
-            nothing: Some((
+            nothing: Some(periods(doc).nothing(
                 format!("No holder of a {} is known", self.kinds.things(1)),
-                why,
+                &self.own,
+                Some(self.kinds.first()),
+                span,
             )),
             silent: doc.silent(),
             how: HOW.map(fmt::said).into(),

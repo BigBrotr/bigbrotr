@@ -163,9 +163,11 @@ impl Asks for Authors {
             .collect();
         let mut question = Question {
             answer: self.answer(&points, read.month.as_ref()),
-            nothing: Some((
+            nothing: Some(periods.nothing(
                 "No key that signed an event".to_owned(),
-                periods.why_none(&self.own, None, span),
+                &self.own,
+                None,
+                span,
             )),
             silent: state::word("items", &doc.missing),
             how: HOW.map(fmt::said).into(),

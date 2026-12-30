@@ -126,16 +126,17 @@ impl Asks for Expected {
             citation: &doc.citation,
         };
         let span = self.own.span(&doc.range, Period::Month);
-        let why = periods(doc).why_none(&self.own, Some(self.kinds.first()), span);
         let mut question = Question {
             notices: vec![other_causes(doc)],
-            nothing: Some((
+            nothing: Some(periods(doc).nothing(
                 format!(
                     "No {} was expected on {} relay",
                     self.kinds.things(1),
                     self.ask.relay.as_ref().map_or("a", |_| "the")
                 ),
-                why,
+                &self.own,
+                Some(self.kinds.first()),
+                span,
             )),
             silent: doc.silent(),
             how: HOW.map(fmt::said).into(),
