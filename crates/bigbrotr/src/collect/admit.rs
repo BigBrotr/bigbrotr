@@ -60,7 +60,7 @@ use super::requests::Requests;
 use super::rows::Board;
 use super::scheduler::piece::{Knows, Piece};
 use super::scheduler::unserved::Excuses;
-use super::spot::{self, AskedKinds, Claims, Named, Sampled, Stretch, Targets};
+use super::spot::{self, AskedKinds, Claims, Last, Named, Sampled, Stretch, Targets};
 use super::stages::{self, Decided};
 use crate::metrics::{SpotKind, SpotResult};
 
@@ -1297,6 +1297,17 @@ impl Stage {
             }
             // The answer to its `Need` counted it.
             Report::Piece { .. } => Ok(()),
+            Report::Cut {
+                session,
+                window,
+                ids,
+                local,
+            } => {
+                if let Some(claims) = self.claims(session) {
+                    claims.unsaid(window, ids, local);
+                }
+                Ok(())
+            }
             Report::Fetched {
                 session,
                 relay,
@@ -1568,10 +1579,13 @@ impl Stage {
             }
         }
         // A body of the open piece: the relay holds the event.
-        if let Some(claims) = open.claims.as_mut().filter(|c| c.piece.is_some())
-            && let Some(audited) = &mut claims.audited
+        if let Some(claims) = open.claims.as_mut()
+            && let Some(piece) = claims.piece.as_mut()
         {
-            audited.needs(copy.event().kind, copy.event().created_at);
+            piece.lists(copy.event().created_at, copy.event().id);
+            if let Some(audited) = &mut claims.audited {
+                audited.needs(copy.event().kind, copy.event().created_at);
+            }
         }
         if copy.method() == Method::Live {
             self.tally.live(copy.recv_ms());
@@ -1601,6 +1615,9 @@ impl Stage {
     /// A copy of a stored kind at `skip`: its id enters the map as skipped when it is the SHA-256 of its content, so the
     /// need split of a NIP-77 session counts it as present (docs/spec/collect.md#skipped-id). Its permit drops here.
     fn skipped(&mut self, k: &Skipped) {
+        if let Some(piece) = self.claims(k.session).and_then(|c| c.piece.as_mut()) {
+            piece.lists(k.event.created_at, k.event.id);
+        }
         if write_map(&self.map).skip(&k.event)
             && let Some(hub) = self.hub.as_ref().filter(|h| h.refetches(k.session))
         {
@@ -1644,6 +1661,10 @@ impl Stage {
             claims.not_asked(&mut ids);
         }
         let twice = count(named - ids.len());
+        let mut oldest = None;
+        if claims.goes_below && !again {
+            oldest = claims.last.takes(&mut ids);
+        }
         let (mut known, mut wait) = (Vec::new(), Vec::new());
         {
             let map = read_map(&self.map);
@@ -1670,6 +1691,12 @@ impl Stage {
                 self.shares
                     .copy(open.relay, &k.id(), Method::Neg, None, now);
             }
+            let mut piece = Piece::new(window, 0, wait, now);
+            piece.oldest = oldest;
+            claims.goes_below = false;
+            known
+                .iter()
+                .for_each(|k| piece.lists(k.created_at(), k.id()));
             claims.need(known, outside > 0);
             // The set of the relay in the piece counts each id once: not a known id outside the piece of its
             // `created_at`.
@@ -1678,7 +1705,8 @@ impl Stage {
                 .saturating_sub(twice)
                 .saturating_sub(outside);
             claims.tally.remote(remote);
-            claims.piece = Some(Piece::new(window, remote, wait, now));
+            piece.remote = remote;
+            claims.piece = Some(piece);
             if let Some(audited) = &mut claims.audited {
                 audited.compared = audited.compared.saturating_add(local);
                 shared.into_iter().for_each(|at| audited.holds(at));
@@ -1733,7 +1761,7 @@ impl Stage {
         };
         let Some(piece) = claims.piece.as_mut() else {
             // It is done: the actor lost the answer that said so.
-            let _ = reply.send(Next::Done);
+            let _ = reply.send(Next::Done(None));
             return;
         };
         if let Some(Missed { missed, unsent }) = asked {
@@ -1771,19 +1799,25 @@ impl Stage {
                 },
             )
         };
+        known
+            .iter()
+            .for_each(|k| piece.lists(k.created_at(), k.id()));
         let next = if !ids.is_empty() {
             Next::Ask(ids.clone())
         } else if !compared && piece.suspect() {
             Next::Again
         } else {
-            Next::Done
+            Next::Done(piece.oldest.clone())
         };
-        let done = next == Next::Done;
+        let done = matches!(next, Next::Done(_));
         if reply.send(next).is_err() {
             piece.back();
         } else if done {
-            if let Some(piece) = claims.piece.take() {
-                claims.tally.unserved(piece.unserved());
+            if let Some(mut piece) = claims.piece.take() {
+                let oldest = piece.oldest.take();
+                let unserved = piece.unserved();
+                claims.last = Last::of(oldest, &unserved);
+                claims.tally.unserved(unserved);
             }
         } else {
             for id in &ids {

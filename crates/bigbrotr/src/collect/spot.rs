@@ -15,7 +15,7 @@ use bigbrotr_core::policy::BELOW_SINCE;
 use bigbrotr_core::session::Status;
 use bigbrotr_core::time::Partition;
 use bigbrotr_core::{EventId, Kind, RelayId, SessionId, Window};
-use bigbrotr_net::actor::{CheckedId, IdOutcome, Samples};
+use bigbrotr_net::actor::{CheckedId, IdOutcome, Oldest, Samples};
 use bigbrotr_store::coverage::Held;
 use bigbrotr_store::dedupe::KnownId;
 use bigbrotr_store::writer::{Claim, SampleOutcome, SampleRow};
@@ -33,6 +33,8 @@ const SETTLED_S: u64 = 3_600;
 
 /// This many need ids of a sample that the relay does not serve give the verdict at once (start value).
 const MANY: usize = 10;
+/// The unserved ids of a piece that the rest below its cut does not ask again (start value).
+const FAILED: usize = 1_000;
 /// The most need ids that a session asks after its sample: 10 requests of 500 (start value).
 const MORE: usize = 5_000;
 
@@ -91,6 +93,9 @@ pub(super) struct Claims {
     hash: RandomState,
     /// The piece whose bodies it asks (docs/spec/collect.md#nip77, "Bodies"); `None` between two pieces.
     pub(super) piece: Option<Piece>,
+    /// The end of the last piece, and whether the next one names these ids again (`unsaid`).
+    pub(super) last: Last,
+    pub(super) goes_below: bool,
     pub(super) tally: Tally,
     have: Haves,
     seed: u64,
@@ -103,6 +108,41 @@ pub(super) struct Claims {
     needs: Needs,
     /// Of an audit: what its reconciliation says of the ids that the relay gave before.
     pub(super) audited: Option<Audited>,
+}
+
+/// The ids of a piece that the next one can name again, when a cut leaves its oldest second to it: the session counted each
+/// and asked it as often as it asks one (docs/spec/collect.md#neg-cut).
+#[derive(Debug, Default)]
+pub(super) struct Last {
+    pub(super) oldest: Option<Oldest>,
+    /// At most `FAILED`: the relay decides how many it does not serve, and one above these is asked again.
+    unserved: HashSet<EventId>,
+}
+
+impl Last {
+    pub(super) fn of(oldest: Option<Oldest>, unserved: &[EventId]) -> Last {
+        Last {
+            oldest,
+            unserved: unserved.iter().take(FAILED).copied().collect(),
+        }
+    }
+
+    /// Takes its ids out of `ids`, and returns the oldest second of those that the relay names again.
+    pub(super) fn takes(&self, ids: &mut Vec<EventId>) -> Option<Oldest> {
+        let mut again = None;
+        ids.retain(|id| {
+            let there = self.oldest.as_ref().filter(|o| o.ids.contains(id));
+            if let Some(o) = there {
+                Oldest::holds(&mut again, o.at, *id);
+            }
+            there.is_none() && !self.unserved.contains(id)
+        });
+        again
+    }
+
+    fn len(&self) -> usize {
+        self.oldest.as_ref().map_or(0, |o| o.ids.len()) + self.unserved.len()
+    }
 }
 
 /// What came of the need ids whose body is known and that the session asked (docs/spec/collect.md#nip77, "Unserved
@@ -142,6 +182,8 @@ impl Claims {
             bodies: Arc::default(),
             hash,
             piece: None,
+            last: Last::default(),
+            goes_below: false,
             tally: Tally::default(),
             have: Haves::of(seed),
             seed,
@@ -253,7 +295,7 @@ impl Claims {
             of(self.announced.len(), memory::ANNOUNCED),
             of(self.bodies.len(), memory::ASKED),
             of(self.piece.as_ref().map_or(0, Piece::len), memory::WAITING),
-            of(self.tally.len(), memory::UNSERVED),
+            of(self.tally.len() + self.last.len(), memory::UNSERVED),
         ]
         .into_iter()
         .fold(0, u64::saturating_add)
@@ -264,6 +306,17 @@ impl Claims {
         self.have.offer(created_at, id);
         if let Some(audited) = &mut self.audited {
             audited.have(created_at, id);
+        }
+    }
+
+    /// What the lists of the last piece said of `window` is no answer (`Report::Cut`): the next piece names `ids` of it
+    /// again, and the local set has `local` there.
+    pub(super) fn unsaid(&mut self, window: Window, ids: u64, local: u64) {
+        self.goes_below = ids > 0;
+        self.tally.again(ids);
+        self.have.unsaid(window);
+        if let Some(audited) = &mut self.audited {
+            audited.unsaid(window, local);
         }
     }
 
@@ -486,6 +539,13 @@ impl Haves {
         let month = self.months.entry(Partition::of(created_at));
         let month = month.or_insert_with(|| Reservoir::of(samples::SAMPLE, self.seed));
         month.offer((created_at, id));
+    }
+
+    /// None of `window` stays.
+    fn unsaid(&mut self, window: Window) {
+        let stays = |(at, _): &(u64, EventId)| !window.contains(*at);
+        self.all.retain(stays);
+        self.months.values_mut().for_each(|m| m.retain(stays));
     }
 
     /// Each id once.

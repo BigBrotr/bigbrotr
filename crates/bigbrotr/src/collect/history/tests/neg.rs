@@ -1086,6 +1086,124 @@ async fn cut_session_covers_its_pieces() {
     }
 }
 
+/// The `created_at` ranges that a closed history session of `relay` covers, by method.
+async fn covers(db: &TempDb, relay: RelayId, method: &str) -> Vec<(String, u64, u64)> {
+    db.clickhouse()
+        .query(
+            "SELECT toString(status), t_from, t_to FROM sessions FINAL \
+             WHERE relay = ? AND toString(method) = ? AND status != 'open' ORDER BY id",
+        )
+        .bind(relay.0)
+        .bind(method)
+        .fetch_all()
+        .await
+        .unwrap()
+}
+
+// neg::a_cut_relay_is_read_whole (docs/spec/collect.md#neg-cut). Property: a relay that compares its newest 500 events
+// alone, and says nothing of it, gives every event of 2023-11 before a session covers the month; a relay with the same
+// events and whole sets does so with the same rows of its events. The audits of a day later find nothing gone on either.
+// Source of truth: the 1,800 ids of the corpus; the set, cut by the replay relay; `sessions FINAL`, `sightings` and
+// `transitions`, read with SQL.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_cut_relay_is_read_whole() {
+    let events = synthetic(1_800);
+    let db = TempDb::new().await;
+    let mut own = own::Own::default();
+    let mut relays = Vec::new();
+    for newest in [500, usize::MAX] {
+        let class = ReplayClass::Nip77(Nip77 {
+            newest,
+            ..Nip77::default()
+        });
+        relays.push(own.add(&db, &events, class, None).await);
+    }
+    let mut role = Role::start_with(&db, &own.relays, NOV_1, audit::on_the_plan()).await;
+    let audited = async |relay: RelayId| {
+        db.clickhouse()
+            .query(
+                "SELECT count() FROM sessions FINAL WHERE relay = ? AND method = 'neg' AND status = 'ok' \
+                 AND JSONExtractBool(filter, 'audit') AND t_from <= ? AND t_to > ?",
+            )
+            .bind(relay.0)
+            .bind(NOV_1)
+            .bind(events[0].created_at)
+            .fetch_one::<u64>()
+            .await
+            .unwrap()
+            > 0
+    };
+    role.until("an audit of 2023-11 on both", || async {
+        audited(relays[0]).await && audited(relays[1]).await
+    })
+    .await;
+    role.stop().await;
+    for relay in relays {
+        let mut seen = own::seen(&db, relay, "req").await;
+        seen.extend(own::seen(&db, relay, "neg").await);
+        assert_eq!(seen, hex_ids(&events), "{relay:?}");
+        let covered = covers(&db, relay, "neg").await;
+        assert!(
+            covered.iter().all(|(status, ..)| status != "inconsistent"),
+            "{covered:?}"
+        );
+        let gone: u64 = db
+            .clickhouse()
+            .query("SELECT count() FROM transitions WHERE relay = ? AND state = 'gone'")
+            .bind(relay.0)
+            .fetch_one()
+            .await
+            .unwrap();
+        assert_eq!(gone, 0, "{relay:?}");
+    }
+}
+
+// neg::short_sets_leave_the_months_to_pages (docs/spec/collect.md#neg-cut). Property: a relay whose sets have 100 events
+// covers nothing by them: its sessions end `inconsistent`, and after three in a row its class is `paged` and its months are
+// covered by walks, with every event; no session asks its sets again before the next probe. Source of truth: the ids of the
+// corpus; `sessions FINAL`, `sightings` and the class in `relay_status`.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn short_sets_leave_the_months_to_pages() {
+    let events = synthetic(1_800);
+    let db = TempDb::new().await;
+    let mut own = own::Own::default();
+    let class = ReplayClass::Nip77(Nip77 {
+        newest: 100,
+        ..Nip77::default()
+    });
+    let relay = own.add(&db, &events, class, None).await;
+    let mut role = Role::start(&db, &own.relays, NOV_1).await;
+    role.until("2023-11 by pages", || async {
+        let walks = covers(&db, relay, "req").await;
+        walks
+            .iter()
+            .any(|(status, from, to)| status == "ok" && *from <= NOV_1 && *to >= DEC_1)
+    })
+    .await;
+    role.stop().await;
+    let of_set = covers(&db, relay, "neg").await;
+    let failed: Vec<_> = of_set
+        .iter()
+        .filter(|(s, ..)| s == "inconsistent")
+        .collect();
+    // A range of several months that fails says nothing of one of them, and does not count (docs/spec/collect.md#ranges).
+    let of_a_month: u64 = db
+        .clickhouse()
+        .query(
+            "SELECT count() FROM sessions FINAL WHERE relay = ? AND method = 'neg' AND status = 'inconsistent' \
+             AND asked_to - asked_from < 31 * 86400",
+        )
+        .bind(relay.0)
+        .fetch_one()
+        .await
+        .unwrap();
+    assert_eq!(of_a_month, 3, "{of_set:?}");
+    assert!(failed.iter().all(|(_, from, to)| from == to), "{of_set:?}");
+    assert_eq!(own::seen(&db, relay, "req").await, hex_ids(&events));
+    let (class, _) = probe_row(&db, relay).await.unwrap();
+    assert_eq!(class.as_deref(), Some("paged"));
+}
+
 // neg::closed_socket_keeps_the_window (docs/spec/collect.md#nip77, "An open piece"). Property: a relay that closes each
 // connection after 300 bodies, so the connections of its budget give fewer bodies than a piece has, comes to the end of
 // the window all the same. A session whose relay has no connection left covers nothing, and the next one goes on with
@@ -1160,7 +1278,8 @@ async fn closed_socket_keeps_the_window() {
 // neg::bodies_of_one_connection_at_a_time (docs/spec/collect.md#nip77, "An open piece"). Property: a relay
 // that closes each connection after 100 bodies gets, after its first 6 connections of history, one at a time, and comes
 // to the end of its window all the same: no connection goes for nothing but the live one and one for each session, and no
-// body comes twice but the samples of a check. Source of truth: the 2,000 ids of the corpus, so 20 connections; the
+// body comes twice but the samples of a check and the oldest event of a piece, once more, as the question below the set
+// begins with it (docs/spec/collect.md#neg-cut). Source of truth: the 2,000 ids of the corpus, so 20 connections; the
 // connections and the bodies that the relay counted; the rows of `sessions FINAL` and `samples`.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn bodies_of_one_connection_at_a_time() {
@@ -1192,6 +1311,7 @@ async fn bodies_of_one_connection_at_a_time() {
         lowest(&november(&db, relay).await) == Some(NOV_1)
     })
     .await;
+    let pieces = role.tapped.lock().unwrap().pieces.len();
     role.stop().await;
     let connections = net.counters(0).upgrades.len();
 
@@ -1225,7 +1345,10 @@ async fn bodies_of_one_connection_at_a_time() {
         }
     }
     times.retain(|_, n| *n > 1);
-    assert!(times.is_empty(), "asked again: {times:?}");
+    assert!(
+        times.len() <= pieces && times.values().all(|n| *n == 2),
+        "asked again: {times:?} in {pieces} pieces"
+    );
 }
 
 /// The ids that the relays named in the need lists of `role`.

@@ -10,6 +10,7 @@
 use std::collections::{HashSet, VecDeque};
 
 use bigbrotr_core::{EventId, Window};
+use bigbrotr_net::actor::Oldest;
 
 use super::unserved;
 
@@ -37,7 +38,7 @@ pub(crate) struct Piece {
     /// When the stage took it, Unix milliseconds.
     pub(crate) since_ms: i64,
     /// The size of the relay's set in it.
-    remote: u64,
+    pub(crate) remote: u64,
     /// The ids to ask, each with the answers that did not have it.
     left: VecDeque<(EventId, u8)>,
     /// Those that another session asked when their turn came: they go after `left`.
@@ -45,6 +46,8 @@ pub(crate) struct Piece {
     /// Those of the request in flight.
     given: Vec<(EventId, u8)>,
     unserved: Vec<EventId>,
+    /// The oldest ids that the relay lists in it, of those whose `created_at` is known.
+    pub(crate) oldest: Option<Oldest>,
 }
 
 /// What came of a request (`Piece::came`).
@@ -65,6 +68,14 @@ impl Piece {
             last: VecDeque::new(),
             given: Vec::new(),
             unserved: Vec::new(),
+            oldest: None,
+        }
+    }
+
+    /// The relay lists `id` in it, an event of `created_at`.
+    pub(crate) fn lists(&mut self, created_at: u64, id: EventId) {
+        if self.window.contains(created_at) {
+            Oldest::holds(&mut self.oldest, created_at, id);
         }
     }
 

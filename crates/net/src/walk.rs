@@ -86,6 +86,16 @@ pub struct Gap {
     pub kinds: Vec<Kind>,
 }
 
+impl Gap {
+    /// `second` with no kind that fills it alone.
+    pub(crate) fn whole(second: u64) -> Gap {
+        Gap {
+            second,
+            kinds: Vec::new(),
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Outcome {
     /// `ok`, `interrupted`, `saturated`, `refused`, `refused_auth`, `violation`, `no_credit` or `inconsistent`.

@@ -10,6 +10,7 @@ use std::sync::Arc;
 use bigbrotr_core::{EventId, Kind, Window};
 use negentropy::{Bound, Id, Item, Negentropy, NegentropyStorageBase};
 
+use crate::actor::Oldest;
 use crate::msg::{ClientMsg, Filter, Malformed, RelayMsg};
 
 mod room;
@@ -109,12 +110,24 @@ impl Local {
         below(w.t_from)..below(w.t_to)
     }
 
-    /// The `created_at` of the oldest id inside `w` that is not in `have`, the list of a reconciliation of `w`, which has
-    /// the order of the set: the oldest one that both sides hold.
-    pub(crate) fn oldest_beside(&self, w: Window, have: &[(EventId, u64)]) -> Option<u64> {
+    /// The oldest ids inside `w` that are not in `have`, the list of a reconciliation of `w`, which has the order of the
+    /// set: the oldest ones that both sides hold.
+    pub(crate) fn oldest_beside(&self, w: Window, have: &[(EventId, u64)]) -> Option<Oldest> {
         let ids = self.0.get(self.within(w)).unwrap_or_default();
         let lost = ids.iter().zip(have).take_while(|((_, a), (b, _))| a == b);
-        ids.get(lost.count()).map(|(at, _)| *at)
+        let lost = lost.count();
+        let (first, _) = *ids.get(lost)?;
+        let lost_there: HashSet<&EventId> = (have.iter().skip(lost))
+            .take_while(|(_, at)| *at == first)
+            .map(|(id, _)| id)
+            .collect();
+        let mut oldest = None;
+        for (at, id) in (ids.iter().skip(lost)).take_while(|(at, _)| *at == first) {
+            if !lost_there.contains(id) {
+                Oldest::holds(&mut oldest, *at, *id);
+            }
+        }
+        oldest
     }
 }
 

@@ -93,6 +93,15 @@ impl<T> Reservoir<T> {
         }
     }
 
+    /// Takes out the ids that `stays` does not hold for, and their share of the ones offered.
+    pub(crate) fn retain(&mut self, stays: impl Fn(&T) -> bool) {
+        let count = |ids: &[T]| u64::try_from(ids.len()).unwrap_or(u64::MAX);
+        let before = count(&self.ids).max(1);
+        self.ids.retain(stays);
+        let left = u128::from(self.offered) * u128::from(count(&self.ids)) / u128::from(before);
+        self.offered = u64::try_from(left).unwrap_or(u64::MAX);
+    }
+
     pub(crate) fn ids(self) -> Vec<T> {
         self.ids
     }

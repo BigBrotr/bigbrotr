@@ -528,6 +528,7 @@ fn relay_of(r: &Report, sessions: &HashMap<SessionId, RelayId>) -> Option<RelayI
         | Report::Have { session, .. }
         | Report::Bodies { session, .. }
         | Report::Piece { session, .. }
+        | Report::Cut { session, .. }
         | Report::Asked { session }
         | Report::Checkpoint { session, .. }
         | Report::Checked { session, .. }

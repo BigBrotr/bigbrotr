@@ -58,6 +58,11 @@ impl Tally {
         self.remote = self.remote.saturating_add(n);
     }
 
+    /// `n` ids of the last piece are named again by the next one.
+    pub(crate) fn again(&mut self, n: u64) {
+        self.remote = self.remote.saturating_sub(n);
+    }
+
     /// The unserved ids of a finished piece.
     pub(crate) fn unserved(&mut self, ids: Vec<EventId>) {
         let room = KEPT.saturating_sub(self.unserved.len());

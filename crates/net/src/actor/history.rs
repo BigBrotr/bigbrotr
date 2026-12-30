@@ -108,6 +108,8 @@ pub(super) struct History<R> {
     samples: Standing,
     /// What the last NIP-77 session of history, and the last revisit, left when it was stopped (`sync::Course`).
     courses: [Option<sync::Course>; 2],
+    /// The largest `COUNT`, not approximate, that the relay gave: one below it is below a limit of the relay's own.
+    counted: u64,
     /// Collect did not know the NIP-77 session that runs: it holds no ids of it for a next one.
     unanswered: bool,
     /// What the history socket received in the bucket that runs (`Report::Delivered`), shared with `report_ends`.
@@ -329,6 +331,7 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
             frame_limit: FRAME_START,
             samples: Standing::default(),
             courses: [None, None],
+            counted: 0,
             unanswered: false,
             delivered: Arc::default(),
             nip42: Nip42::default(),

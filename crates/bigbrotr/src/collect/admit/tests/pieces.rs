@@ -66,7 +66,10 @@ async fn sightings_wait_for_the_samples() {
         known(&map, &events[1..2]);
         let next = bodies(&mut s, 7, None, false).await;
         assert_eq!(asked(next), [events[2].id]);
-        assert_eq!(bodies(&mut s, 7, Some(&[]), false).await, Next::Done);
+        assert!(matches!(
+            bodies(&mut s, 7, Some(&[]), false).await,
+            Next::Done(_)
+        ));
         if samples {
             assert_eq!(samples_of(&mut s, 7).await, ids(&events[..2]));
         }
@@ -96,7 +99,10 @@ async fn each_sighting_tells_the_months() {
         known(&map, &events[..2]);
         neg_session(&mut s, &hub, 7, A, false).await;
         assert!(need_of(&mut s, 7, ALL, &ids(&events[..1])).await.taken);
-        assert_eq!(bodies(&mut s, 7, None, false).await, Next::Done);
+        assert!(matches!(
+            bodies(&mut s, 7, None, false).await,
+            Next::Done(_)
+        ));
         samples_of(&mut s, 7).await;
         let end = Report::SessionEnd(neg_end(7, A, Status::Ok));
         assert!(s.take(end).await.is_ok());
@@ -168,7 +174,10 @@ async fn an_id_is_asked_by_one_session_first() {
     let copy = copy(&events[0], B, 8, Method::Req, now_ms());
     assert!(s.take(copy).await.is_ok());
     assert_eq!(s.metrics.repeated_bytes.get(), 1);
-    assert_eq!(bodies(&mut s, 8, Some(&[]), false).await, Next::Done);
+    assert!(matches!(
+        bodies(&mut s, 8, Some(&[]), false).await,
+        Next::Done(_)
+    ));
     // Nobody asks an id for a session that is over.
     assert_eq!(s.flies.len(), 2);
     let end = Report::SessionEnd(neg_end(7, A, Status::Interrupted));
@@ -230,7 +239,10 @@ async fn an_open_piece_outlives_a_pause() {
     assert!(s.flies.is_empty());
     neg_session(&mut s, &hub, 9, A, true).await;
     assert_eq!(asked(bodies(&mut s, 9, None, false).await), all[1..]);
-    assert_eq!(bodies(&mut s, 9, Some(&[]), false).await, Next::Done);
+    assert!(matches!(
+        bodies(&mut s, 9, Some(&[]), false).await,
+        Next::Done(_)
+    ));
     assert_eq!(samples_of(&mut s, 9).await, [events[0].id]);
     let end = Report::SessionEnd(neg_end(9, A, Status::Ok));
     assert!(s.take(end).await.is_ok());
@@ -525,7 +537,7 @@ async fn expired_ids_say_nothing() {
     let took = need_of(s, 1, ALL, &now).await;
     assert_eq!((took.taken, took.wanted), (true, 1));
     assert_eq!(asked(bodies(s, 1, None, true).await), [events[0].id]);
-    assert_eq!(bodies(s, 1, Some(&[]), true).await, Next::Done);
+    assert!(matches!(bodies(s, 1, Some(&[]), true).await, Next::Done(_)));
     samples_of(s, 1).await;
     let end = Report::SessionEnd(neg_end(1, A, Status::Ok));
     assert!(s.take(end).await.is_ok());
@@ -631,7 +643,10 @@ async fn a_known_id_of_two_pieces_counts_once() {
         assert!(s.take(need).await.is_ok());
         lists(&mut s).await;
         assert!(took.await.unwrap().taken);
-        assert_eq!(bodies(&mut s, 7, None, false).await, Next::Done);
+        assert!(matches!(
+            bodies(&mut s, 7, None, false).await,
+            Next::Done(_)
+        ));
     }
     assert_eq!(samples_of(&mut s, 7).await, ids(&events));
     let end = Report::SessionEnd(neg_end(7, A, Status::Ok));
@@ -676,7 +691,10 @@ async fn a_row_waits_for_the_copies_of_the_stopped_session() {
     assert!(s.take(Report::SessionEnd(first)).await.is_ok());
 
     neg_session(&mut s, &hub, 8, A, true).await;
-    assert_eq!(bodies(&mut s, 8, None, false).await, Next::Done);
+    assert!(matches!(
+        bodies(&mut s, 8, None, false).await,
+        Next::Done(_)
+    ));
     samples_of(&mut s, 8).await;
     let end = Report::SessionEnd(neg_end(8, A, Status::Ok));
     assert!(s.take(end).await.is_ok());
@@ -763,7 +781,7 @@ async fn an_unserved_id_is_not_back() {
     while let Next::Ask(_) = next {
         next = bodies(&mut s, 2, Some(&[events[2].id]), false).await;
     }
-    assert_eq!(next, Next::Done);
+    assert!(matches!(next, Next::Done(_)), "{next:?}");
     samples_of(&mut s, 2).await;
     let end = Report::SessionEnd(neg_end(2, A, Status::Ok));
     assert!(s.take(end).await.is_ok());
@@ -824,7 +842,7 @@ async fn an_audit_shares_no_piece() {
             lists(&mut s).await;
             assert_eq!(took.await.unwrap().taken, taken);
             if listed.len() == events.len() {
-                assert_eq!(bodies(&mut s, n, None, true).await, Next::Done);
+                assert!(matches!(bodies(&mut s, n, None, true).await, Next::Done(_)));
             } else if taken {
                 let first = asked(bodies(&mut s, n, None, false).await);
                 assert_eq!(first.len(), listed.len());
@@ -863,6 +881,115 @@ async fn an_audit_shares_no_piece() {
     assert!(s.take(goes_on).await.is_ok());
     assert!(hub.state().parked.is_empty());
     bodies(&mut s, 4, None, false).await;
+}
+
+// pieces::a_cut_takes_back_its_lists (docs/spec/collect.md#neg-cut). Property: at the end of a piece the actor gets the
+// oldest second of the ids that the relay listed, with each id of it, of a body that came now and of one that was here. What
+// the lists of the piece said of the part that a cut leaves is no answer: its have ids are in no list of the audit but when
+// the next piece names them again, and the local set is counted once. Source of truth: the four events and the made-up
+// have ids, by hand.
+#[tokio::test]
+async fn a_cut_takes_back_its_lists() {
+    let key = &bigbrotr_replay::fixtures::keys()[0];
+    let at = |t: u64, n: u32| {
+        bigbrotr_replay::fixtures::signed(key, t, Kind(1), Vec::new(), format!("{t} {n}"))
+    };
+    let events = [at(1_000, 0), at(1_000, 1), at(2_000, 0), at(3_000, 0)];
+    let map: SharedMap = Arc::default();
+    let (mut s, _chain, hub, _toward) = hub_stage(&map);
+    hub.run(SessionId(1));
+    let audit = open(1, A, Method::Neg, r#"{"audit":true}"#, now_ms());
+    assert!(s.take(audit).await.is_ok());
+    let have = |ids: &[(u8, u64)]| Report::Have {
+        session: SessionId(1),
+        ids: ids.iter().map(|(n, at)| (made_up(*n), *at)).collect(),
+        room: bigbrotr_net::neg::ListPermit::default(),
+    };
+    let window = |t_to| Window { t_from: 0, t_to };
+
+    let list = |t_to, local, ids: &[EventId]| {
+        let (list, took) = piece(1, window(t_to), u64::try_from(ids.len()).unwrap(), ids);
+        let Report::Need {
+            session,
+            window,
+            remote_ids,
+            shared,
+            ids,
+            most,
+            room,
+            reply,
+            ..
+        } = list
+        else {
+            panic!("no list");
+        };
+        let list = Report::Need {
+            session,
+            window,
+            remote_ids,
+            local,
+            shared,
+            ids,
+            most,
+            room,
+            reply,
+        };
+        (list, took)
+    };
+    let (first, took) = list(4_000, 5, &ids(&events));
+    assert!(s.take(first).await.is_ok());
+    lists(&mut s).await;
+    assert!(took.await.unwrap().taken);
+    asked(bodies(&mut s, 1, None, false).await);
+    for e in &events {
+        assert!(s.take(copy(e, A, 1, Method::Req, now_ms())).await.is_ok());
+    }
+    let oldest = |next: Next| match next {
+        Next::Done(oldest) => oldest.map(|o| (o.at, o.ids)),
+        other => panic!("want the end of the piece, got {other:?}"),
+    };
+    let both = || Some((1_000, ids(&events[..2]).into_iter().collect()));
+    assert_eq!(oldest(bodies(&mut s, 1, Some(&[]), false).await), both());
+    assert!(
+        s.take(have(&[(1, 900), (2, 1_000), (3, 1_001)]))
+            .await
+            .is_ok()
+    );
+    let cut = Report::Cut {
+        session: SessionId(1),
+        window: window(1_001),
+        ids: 2,
+        local: 3,
+    };
+    assert!(s.take(cut).await.is_ok());
+
+    // Its rest: the two events are here now, and the relay lists an older one.
+    let older = at(500, 0);
+    let (rest, took) = list(
+        1_001,
+        3,
+        &ids(&[events[0].clone(), events[1].clone(), older.clone()]),
+    );
+    assert!(s.take(rest).await.is_ok());
+    lists(&mut s).await;
+    assert_eq!(took.await.unwrap().wanted, 1);
+    assert_eq!(asked(bodies(&mut s, 1, None, false).await), [older.id]);
+    assert!(
+        s.take(copy(&older, A, 1, Method::Req, now_ms()))
+            .await
+            .is_ok()
+    );
+    let alone = Some((500, [older.id].into()));
+    assert_eq!(oldest(bodies(&mut s, 1, Some(&[]), false).await), alone);
+    assert!(s.take(have(&[(2, 1_000)])).await.is_ok());
+
+    samples_of(&mut s, 1).await;
+    let end = Report::SessionEnd(neg_end(1, A, Status::Ok));
+    assert!(s.take(end).await.is_ok());
+    let mut audited = hub.take_audited(SessionId(1)).unwrap();
+    audited.have.sort_unstable();
+    let want = vec![(1_000, made_up(2)), (1_001, made_up(3))];
+    assert_eq!((audited.compared, audited.have), (5, want));
 }
 
 // Property: the spot checks of a session that goes on ask no id created later than 1 h before the start of the session

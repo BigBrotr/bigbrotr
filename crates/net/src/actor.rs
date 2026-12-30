@@ -23,7 +23,7 @@ mod live;
 mod own;
 pub mod status;
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::future::Future;
 use std::net::SocketAddr;
 use std::pin::Pin;
@@ -301,7 +301,7 @@ pub enum Report {
     },
     /// NIP-77: the piece `window` of `session` is reconciled. The relay has `ids` and we did not see them there; NIP-77
     /// sends ids only, so no `created_at`. `remote_ids`: the size of the relay's set in the piece; `local`: that of the
-    /// local set; `shared`: the `created_at` of the oldest id that both hold. Collect takes the piece whole or not at all,
+    /// local set; `shared`: the `created_at` of the oldest ids that both hold. Collect takes the piece whole or not at all,
     /// at most `most` ids whose body is not known, and says so on `reply`: the session waits for it, and one dropped
     /// unanswered ends it `interrupted`. `room`: their room in the share of the lists (docs/spec/flow.md#neg-lists), which
     /// travels with the ids and is free when collect has read them. A second list of the piece whose bodies the session
@@ -332,6 +332,15 @@ pub enum Report {
         session: SessionId,
         ids: Vec<(EventId, u64)>,
         room: ListPermit,
+    },
+    /// NIP-77: what the lists of the last piece of `session` said of `window` is no answer: the set of the relay is cut in
+    /// it, or can be (docs/spec/collect.md#neg-cut). The session compares it again, but for one second that no request
+    /// holds. `ids`: the ids of the relay's set that it names again; `local`: those of the local set in `window`.
+    Cut {
+        session: SessionId,
+        window: Window,
+        ids: u64,
+        local: u64,
     },
     /// NIP-77: collect took one piece of the window of `session`; its `Need` and `Have` came before it. `window` is
     /// its bounds `[t_from, t_to)` on `created_at`; `count` the relay's `COUNT` of it, `None` when the session asked
@@ -489,6 +498,49 @@ pub struct Missed {
     pub unsent: Vec<EventId>,
 }
 
+/// The oldest second in which a set holds an id, and its ids of that second, up to `OLDEST_MAX`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Oldest {
+    pub at: u64,
+    pub ids: HashSet<EventId>,
+}
+
+/// The events that the request below a NIP-77 set asks beside the ids of its oldest second (start value): events that
+/// prove nothing, as those of a restricted kind, can come first (docs/spec/collect.md#neg-cut).
+const BELOW: usize = 100;
+/// A request for the ids of one second and for `BELOW` events more is one page.
+const OLDEST_MAX: usize = PAGE_START - BELOW;
+
+impl Oldest {
+    /// The set of `oldest` holds `id` of the second `at` too.
+    pub fn holds(oldest: &mut Option<Oldest>, at: u64, id: EventId) {
+        match oldest {
+            Some(o) if o.at < at => {}
+            Some(o) if o.at == at => {
+                if !o.is_full() {
+                    o.ids.insert(id);
+                }
+            }
+            _ => {
+                *oldest = Some(Oldest {
+                    at,
+                    ids: HashSet::from([id]),
+                });
+            }
+        }
+    }
+
+    /// It can have more ids than it holds.
+    pub(crate) fn is_full(&self) -> bool {
+        self.ids.len() >= OLDEST_MAX
+    }
+
+    /// How many ids it holds.
+    pub(crate) fn len(&self) -> u64 {
+        u64::try_from(self.ids.len()).unwrap_or(u64::MAX)
+    }
+}
+
 /// What a NIP-77 session does next with its piece (`Report::Bodies`).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Next {
@@ -497,8 +549,11 @@ pub enum Next {
     /// The relay did not serve too many of them: the piece is compared again, and an id that the relay lists no more says
     /// nothing against it (docs/spec/collect.md#nip77, "Unserved ids").
     Again,
-    /// Each id of the piece has its body or was asked three times: the piece is finished.
-    Done,
+    /// Each id of the piece has its body or was asked three times: the piece is finished. With the oldest ids that the
+    /// relay lists in it, of those whose `created_at` collect knows.
+    Done(Option<Oldest>),
+    /// The caller wants the lists alone and no body: the piece is finished, and nobody asks whether its set is whole.
+    Listed,
 }
 
 /// The verdict of collect on the need sample of a NIP-77 session (docs/spec/collect.md#nip77, "Unserved ids").

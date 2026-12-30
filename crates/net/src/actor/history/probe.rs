@@ -378,13 +378,10 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
     /// when the `NEG-OPEN` did not go out.
     async fn nip77(&mut self, now: u64, tries: &[ReqFilter]) -> Result<Option<Step>, NoResult> {
         self.ready(&mut None).await?;
-        let piece = Piece {
-            w: Window {
-                t_from: now.saturating_sub(HOUR),
-                t_to: now,
-            },
-            count: None,
-        };
+        let piece = Piece::of(Window {
+            t_from: now.saturating_sub(HOUR),
+            t_to: now,
+        });
         let mut s = self.measure(Method::Neg);
         let asks = form(tries, Access::Anon);
         s.kinds = self.ctx.history.of(asks.filter).kinds;

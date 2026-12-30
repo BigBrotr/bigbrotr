@@ -823,7 +823,10 @@ async fn skipped_forged_id_not_held() {
         bodies(&mut s, 8, None, false).await,
         Next::Ask(vec![kept.id])
     );
-    assert_eq!(bodies(&mut s, 8, Some(&[]), false).await, Next::Done);
+    assert!(matches!(
+        bodies(&mut s, 8, Some(&[]), false).await,
+        Next::Done(_)
+    ));
     assert!(samples_of(&mut s, 8).await.is_empty());
     let end = Report::SessionEnd(neg_end(8, d, Status::Ok));
     assert!(s.take(end).await.is_ok());
@@ -1501,7 +1504,10 @@ async fn no_other_counts_dropped_and_needed_copies() {
     assert_eq!(of_a(), [0.75; 2], "the copy out of B's filter");
 
     // C asks nothing: the body is here.
-    assert_eq!(bodies(&mut s, 3, None, false).await, Next::Done);
+    assert!(matches!(
+        bodies(&mut s, 3, None, false).await,
+        Next::Done(_)
+    ));
     assert_eq!(of_a(), [0.5; 2], "the piece of C once the body came");
     let took = need_of(&mut s, 3, w(needed.created_at), &[needed.id]).await;
     assert_eq!((took.taken, took.wanted), (true, 0));
@@ -2313,7 +2319,10 @@ async fn need_split() {
     let mut want = vec![unknown, made_up];
     want.sort_unstable();
     assert_eq!(asked, want);
-    assert_eq!(bodies(&mut s, 3, Some(&[]), false).await, Next::Done);
+    assert!(matches!(
+        bodies(&mut s, 3, Some(&[]), false).await,
+        Next::Done(_)
+    ));
     // No `neg` sighting before the samples: the need sample asks the held ids.
     let need = samples_of(&mut s, 3).await;
     let mut held = vec![stored.id, fresh.id];

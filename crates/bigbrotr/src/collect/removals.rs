@@ -112,6 +112,12 @@ impl Audited {
         }
     }
 
+    /// Its lists say nothing of `window`, in which its local set has `local` ids.
+    pub(super) fn unsaid(&mut self, window: Window, local: u64) {
+        self.compared = self.compared.saturating_sub(local);
+        self.have.retain(|(at, _)| !window.contains(*at));
+    }
+
     /// What `came` of the targets of deletion requests, which are in no sample of its have ids: its list says nothing of
     /// them. The relay holds one that it served, one that it did not serve is gone, and nothing tells of the others.
     /// Returns whether it proves one gone.

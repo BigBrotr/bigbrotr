@@ -750,10 +750,12 @@ async fn an_audit_waits_for_the_rows_of_the_one_above() {
         };
         assert_eq!(asked.t_from, DEC_1);
         let mut end = loop {
-            if let Report::SessionEnd(e) = asks::next_report(&mut reports).await
-                && e.session == session
-            {
-                break e;
+            match asks::next_report(&mut reports).await {
+                Report::Bodies { reply, .. } => {
+                    let _ = reply.send(actor::Next::Listed);
+                }
+                Report::SessionEnd(e) if e.session == session => break e,
+                _ => {}
             }
         };
         assert_eq!((end.status, end.window), (Status::Ok, asked));
