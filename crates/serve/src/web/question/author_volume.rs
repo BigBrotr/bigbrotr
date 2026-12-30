@@ -11,10 +11,11 @@ use super::count::{
     AnswerMonth, Denominator, Said, Then, against, heads, kind_said, reading, then_said,
 };
 use super::kinds::{Kinds, NOTE, listed};
+use super::newest::{Newest, Room, newest};
 use super::one_month::both_if_counted;
-use super::over_time::{Line, MOST_DAYS, OverTime};
+use super::over_time::{Earlier, Line, MOST_DAYS, OverTime};
 use super::own::{Own, whole_of};
-use super::periods::{Periods, Point, State, ended_by};
+use super::periods::{Periods, Point, State, ended_by, months_failed};
 use super::table::{Cell, Head, Table};
 use super::{Asks, Block, Body, Counted, Question};
 use crate::http::api::stats::range;
@@ -48,6 +49,8 @@ pub(super) struct Volume {
 
 pub(super) struct Read {
     over_time: AuthorVolumeDoc,
+    /// The months that have no room on the page.
+    earlier: Option<Earlier>,
     month: Option<OfMonth>,
     /// The last insert day of the months that are counted.
     counted_to: String,
@@ -107,7 +110,18 @@ impl Asks for Volume {
             ..self.ask.clone()
         };
         let paging = self.own.paging(all().limit);
-        let over_time = stats::author_volume(q, &of_kinds, paging, budget).await?;
+        let read = |range| {
+            let ask = AuthorVolumeAsk {
+                range,
+                ..of_kinds.clone()
+            };
+            async move { stats::author_volume(q, &ask, paging, budget).await }
+        };
+        let rows = of_kinds.groups.kinds.len();
+        let Newest {
+            doc: over_time,
+            earlier,
+        } = newest(&self.own, self.ask.range, Room::of_months(rows), read).await?;
         let kind = self.kinds.first();
         let ask = AuthorVolumeAsk {
             groups: GroupsAsk {
@@ -129,6 +143,7 @@ impl Asks for Volume {
         let Some((month, range)) = self.own.month_of_answer(&as_of, docs, counted) else {
             return Ok(Read {
                 over_time,
+                earlier,
                 month: None,
                 counted_to,
             });
@@ -152,6 +167,7 @@ impl Asks for Volume {
         };
         Ok(Read {
             over_time,
+            earlier,
             month: numbers.map(|(total, parts)| OfMonth {
                 month,
                 total,
@@ -197,6 +213,7 @@ impl Asks for Volume {
                 .map(|line| fmt::said(&line.replace("{one_time}", &listed(&ONE_TIME_KEY))))
                 .into(),
             sources: self.sources(context, read, counted.as_of_ms()),
+            earlier: read.earlier.clone(),
             ..self.question()
         };
         if question.silent.is_none() {
@@ -205,7 +222,10 @@ impl Asks for Volume {
         }
         if let Some(of) = &read.month {
             let line = of.total.as_ref().ok();
-            let line = line.and_then(|total| Denominator::of(&total.coverage, &of.month));
+            let line = line.and_then(|total| {
+                let has_number = total.items.iter().flatten().next().is_some();
+                Denominator::of(&total.coverage, &of.month, has_number)
+            });
             question.under.extend(line.map(|line| line.line(context)));
             question.parts.extend(self.parts(context, of));
         }
@@ -218,7 +238,8 @@ impl Volume {
         Periods {
             period: Period::Month,
             as_of: &doc.complete.complete_to,
-            coverage: &doc.coverage,
+            coverage: Some(&doc.coverage),
+            failed: months_failed(&doc.complete),
             is_after_end: true,
             skipped: &doc.skipped_kinds,
             left_out: &doc.left_out_kinds,
@@ -453,7 +474,9 @@ impl Volume {
         let limit = self.own.limit(all().limit).to_string();
         let kinds = self.kinds.text();
         let with = [("kinds", &*kinds), ("limit", &*limit)];
-        let document = self.own.document(&["by", "family"], &with);
+        let document = self
+            .own
+            .document_after(read.earlier.as_ref(), &["by", "family"], &with);
         let (from, to) = self.own.span(&read.over_time.range, Period::Month);
         let sql = format!(
             "SELECT month, kind, authors, events, in_no_other, top10 / events AS top10_share\nFROM bb.author_volume_month\nWHERE scope = 'kind' AND events_min IS NULL AND kind IN ({kinds}) AND month >= '{}' AND month <= '{}'\nORDER BY month, kind",

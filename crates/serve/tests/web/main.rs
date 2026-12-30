@@ -34,6 +34,7 @@ mod recorded;
 mod relay;
 mod relays;
 mod search;
+mod states;
 mod status;
 mod story;
 mod watched;

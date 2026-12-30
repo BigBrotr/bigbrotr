@@ -1,6 +1,9 @@
 {%- if let Some(missing) = missing %}
 {{ missing }}
 {%- else %}
+{%- if let Some(unread) = unread[0] %}
+{{ unread }}
+{%- endif %}
 <section class="block" id="removals" aria-labelledby="h-removals">
   <div class="head"><h2 id="h-removals">Gone, by cause</h2><span class="aside">after an audit</span></div>
   {%- if removals.is_empty() %}
@@ -27,7 +30,10 @@
 {%- endif %}
 <section class="block" id="history" aria-labelledby="h-history">
   <div class="head"><h2 id="h-history">History</h2><span class="aside">by the date of the events</span></div>
-  <p class="say">The past of this relay: {{ history }}.{% if bands.is_none() && is_asked %} The months are drawn after the next count.{% endif %}</p>
+  <p class="say">The past of this relay: {{ history }}.{% if bands.is_none() && is_asked && unread[1].is_none() %} The months are drawn after the next count.{% endif %}</p>
+  {%- if let Some(unread) = unread[1] %}
+  {{ unread }}
+  {%- endif %}
   {%- if let Some(bands) = bands %}
   {{ bands }}
   <p class="cap">Not asked: nobody knows here what the relay has of this time.</p>

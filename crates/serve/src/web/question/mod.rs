@@ -16,6 +16,7 @@ mod index;
 mod kind_list;
 mod kind_page;
 mod kinds;
+mod newest;
 mod no_holder_left;
 pub(super) mod of_relay;
 mod one_group;
@@ -42,7 +43,7 @@ use axum::response::{IntoResponse, Redirect, Response};
 use axum::routing::get;
 use bigbrotr_core::doc::{
     self, Citation, Complete, FailedTable, Instead, METHODS, MissingWord, ProblemField, QUESTIONS,
-    Rebuilding, Sought, StatsQuestion, Theme,
+    Rebuilding, StatsQuestion, Theme,
 };
 use bigbrotr_core::time::Date;
 use bigbrotr_core::unix_ms;
@@ -57,7 +58,7 @@ use super::chart::{Chart, Tables};
 use super::fmt::{self, DAY_MS, To};
 use super::go_on::Go;
 use super::head::{Context, Share, Visit};
-use super::home::all;
+use super::home::{all, month_said};
 use super::html::Html;
 use super::page::{Cited, Page, Place};
 use super::state;
@@ -67,6 +68,7 @@ use crate::http::{Pages, Problem};
 use over_time::{Earlier, OverTime};
 pub(in crate::web) use over_time::{NEWEST, TWO_FORMS};
 use own::Own;
+pub(in crate::web) use periods::{is_low, is_low_number};
 pub(in crate::web) use replication::Bars;
 
 /// The page of the catalogue of the questions.
@@ -207,7 +209,14 @@ impl Question {
             over_time::csv_of(&self.sources),
         );
         self.chart = Some(chart);
-        self.earlier = earlier;
+        // the document begins later than the request does, and the chart can begin later still
+        self.earlier = match (earlier, self.earlier.take()) {
+            (Some(of_chart), Some(of_page)) => Some(Earlier {
+                first: of_page.first,
+                ..of_chart
+            }),
+            (of_chart, of_page) => of_chart.or(of_page),
+        };
         self.next = next;
     }
 }
@@ -362,14 +371,20 @@ async fn answer<Q: Asks>(
             let page = page::<Q>(&visit, base, &own, question, None, &errors);
             return Ok(super::answer(StatusCode::BAD_REQUEST, page));
         }
-        Err(ReadError::NotFound {
-            what: Sought::Relay,
-        }) => {
-            let notice = Notice {
-                lead: "This installation knows no relay with this URL".to_owned(),
-                lines: vec![Html::text(
+        Err(ref e @ (ReadError::NoRelay { .. } | ReadError::RelayWaits { .. })) => {
+            let (lead, line) = match e {
+                ReadError::RelayWaits { .. } => (
+                    "The census has not checked this relay yet",
+                    "It waits for its first check, and it is read after it.",
+                ),
+                _ => (
+                    "This installation knows no relay with this URL",
                     "The form has it. Each relay that the census found is on the page of the relays.",
-                )],
+                ),
+            };
+            let notice = Notice {
+                lead: lead.to_owned(),
+                lines: vec![Html::text(line)],
                 ..Notice::default()
             };
             let question = Question {
@@ -493,7 +508,7 @@ fn page<Q: Asks>(
                 }
             )));
         }
-        notices.extend(unfinished(counted.complete));
+        notices.extend(unfinished(context, counted.complete));
         notices.extend(behind(day, now_ms));
         let line = format!(
             "The numbers are counted once a day, and complete to {}.",
@@ -637,7 +652,7 @@ fn words(theme: Theme) -> (&'static str, &'static str) {
 }
 
 /// `8 December 2026`, from `2026-12-08`.
-fn said(day: &str) -> String {
+pub(in crate::web) fn said(day: &str) -> String {
     Date::parse_day(day).map_or_else(|| day.to_owned(), |day| fmt::day_said(day.days()))
 }
 
@@ -657,32 +672,49 @@ fn wrong(errors: &[ProblemField]) -> Html {
 }
 
 /// What a table of the answer does not have yet: it is built again, or its last run failed.
-fn unfinished(complete: &Complete) -> impl Iterator<Item = Html> {
+fn unfinished(context: &Context, complete: &Complete) -> impl Iterator<Item = Html> {
     let rebuilt = complete.rebuilding.as_ref().map(rebuilt);
     // the rebuild that failed is the one that the first notice tells of
     let failed = complete
         .failed
         .as_ref()
-        .map(|of| failure(of, &complete.complete_to));
+        .map(|of| failure(context, of, &complete.complete_to));
     failed.or(rebuilt).into_iter()
 }
 
-/// The last run of a table failed: the numbers are those of the runs before it.
-pub(in crate::web) fn failure(of: &FailedTable, complete_to: &str) -> Html {
-    let numbers = match of.months.is_empty() {
-        true => format!("The numbers here are complete to {}.", said(complete_to)),
-        false => "The numbers of the other months are right.".to_owned(),
+/// The last run of a table failed: the numbers are those of the runs before it. The name of the table is for the one who
+/// runs this installation.
+pub(in crate::web) fn failure(context: &Context, of: &FailedTable, complete_to: &str) -> Html {
+    let (lead, numbers) = match of.months.as_slice() {
+        [] => (
+            "The last count of these numbers failed".to_owned(),
+            format!("The numbers here are complete to {}.", said(complete_to)),
+        ),
+        months => {
+            let of = match months {
+                [month] => month_said(month),
+                months => fmt::counted(months.len(), "month"),
+            };
+            let lack = "lacks what this count was to add; those of the other months are right.";
+            let numbers = match months {
+                [_] => format!("The number of that month {lack}"),
+                _ => format!("The number of each of these months {lack}"),
+            };
+            (format!("The last count of {of} failed"), numbers)
+        }
     };
+    let mut lines = vec![fmt::said(&format!(
+        "The cause: {}. {}; {}.",
+        of.reason,
+        of.tried(),
+        of.next_try(unix_ms(SystemTime::now()))
+    ))];
+    lines.push(fmt::said(&numbers));
+    lines.extend((context.reader.is_ops()).then(|| fmt::said(&format!("{}.", of.says()))));
     Notice {
-        lead: "The last count of these numbers failed".to_owned(),
-        lines: vec![
-            fmt::said(&format!("{}.", of.says())),
-            fmt::said(&format!(
-                "{}; {}. {numbers}",
-                of.tried(),
-                of.next_try(unix_ms(SystemTime::now()))
-            )),
-        ],
+        tone: Tone::Warning,
+        lead,
+        lines,
         ..Notice::default()
     }
     .into()

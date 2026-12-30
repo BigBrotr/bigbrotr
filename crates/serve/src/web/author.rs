@@ -19,7 +19,7 @@ use bigbrotr_query::{Filter, Newest, missing};
 use serde_json::Value as Json;
 
 use super::address::Address;
-use super::blocks::{Answer, First, Source, Title, more_in};
+use super::blocks::{Answer, First, Source, Title, more_in, or_unread};
 use super::chart::{
     self, Axis, Chart, Compared, Frame, Part, Plot, Rank, Ranking, Share as Of, Tables, Value,
     Whole,
@@ -79,7 +79,8 @@ pub(super) async fn author(
             q.events(&filter, Newest::ToNow(now_ms()), None, budget),
         )
         .await;
-    let (doc, latest) = (doc?, latest?);
+    let doc = doc?;
+    let latest = or_unread("Its latest events", latest)?.map_err(|unread| unread.notice);
     let person = Person::of(&doc.pubkey, doc.profile.as_ref()).ok_or_else(Problem::internal)?;
     let installation = &app.installation;
     let operator = Operator {
@@ -92,7 +93,7 @@ pub(super) async fn author(
         Go::Question("author_volume"),
         Go::Place(Place::Ranking),
     ]);
-    let page = AuthorPage::new(base, &doc, &latest, person, operator, tables);
+    let page = AuthorPage::new(base, &doc, latest.as_ref(), person, operator, tables);
     Ok(Html::of(&page).into_response())
 }
 
@@ -171,8 +172,8 @@ struct AuthorPage<'a> {
     json: Option<String>,
     /// What this page has nothing of, in sentences.
     absent: Vec<String>,
-    latest: Html,
-    has_latest: bool,
+    /// `None`: no event of the key is dated up to now.
+    latest: Option<Html>,
     all_events: String,
     about: Option<String>,
     operator: Operator,
@@ -182,7 +183,7 @@ impl<'a> AuthorPage<'a> {
     fn new(
         base: Page,
         doc: &'a AuthorDoc,
-        latest: &EventsDoc,
+        latest: Result<&EventsDoc, &Html>,
         person: Person,
         operator: Operator,
         tables: Tables,
@@ -269,8 +270,11 @@ impl<'a> AuthorPage<'a> {
             asked: First::of(asked.into_iter(), TARGETS, |_| 0),
             seeds: First::of(seeds.iter(), SEEDS, |_| 0),
             json,
-            has_latest: latest.items.as_ref().is_some_and(|items| !items.is_empty()),
-            latest: events::latest(&context, latest.items.as_deref().unwrap_or_default()),
+            latest: match latest.map(|latest| latest.items.as_deref().unwrap_or_default()) {
+                Ok([]) => None,
+                Ok(items) => Some(events::latest(&context, items)),
+                Err(unread) => Some(unread.clone()),
+            },
             all_events: address(&[]),
             about: doc.profile.as_ref().and_then(about),
             operator,
@@ -912,7 +916,12 @@ mod tests {
         let person = Person::of(&doc.pubkey, doc.profile.as_ref()).unwrap();
         let (base, tables) = (Page::default(), Tables::Closed);
         let html = Html::of(&AuthorPage::new(
-            base, doc, &latest, person, operator, tables,
+            base,
+            doc,
+            Ok(&latest),
+            person,
+            operator,
+            tables,
         ))
         .to_string();
         let Some(id) = id else {
@@ -1003,7 +1012,7 @@ mod tests {
         let person = Person::of(&doc.pubkey, doc.profile.as_ref()).unwrap();
         let (base, tables) = (Page::default(), Tables::Closed);
         let operator = Operator::default();
-        let page = AuthorPage::new(base, &doc, &latest, person, operator, tables);
+        let page = AuthorPage::new(base, &doc, Ok(&latest), person, operator, tables);
         let page = Html::of(&page).to_string();
         assert!(
             page.contains("No event of this key is dated up to now"),
@@ -1212,7 +1221,7 @@ mod tests {
                 name: Some("Example Observatory".to_owned()),
                 contact: Some("ops@example.org".to_owned()),
             };
-            let page = AuthorPage::new(base, &doc, &latest, person, operator, Tables::Closed);
+            let page = AuthorPage::new(base, &doc, Ok(&latest), person, operator, Tables::Closed);
             let page = Html::of(&page).to_string();
             assert!(page.contains(r#"<a href="/v1/authors/"#), "{page}");
             assert!(!page.contains("&#38;&#38;"), "{page}");

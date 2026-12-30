@@ -39,14 +39,23 @@ pub(crate) fn id(n: u32) -> String {
     format!("{n:016x}{n:048x}")
 }
 
-fn event(n: u32, kind: u16, at: u64, tags: &str, content: &str, level: &str) -> String {
+/// The row of the event `n` of `key`.
+pub(crate) fn event(
+    key: &str,
+    n: u32,
+    kind: u16,
+    at: u64,
+    tags: &str,
+    content: &str,
+    level: &str,
+) -> String {
     let content = content.replace('\\', "\\\\").replace('\'', "\\'");
     // the clickhouse crate reads a `?` as a place of a value
     let content = content.replace('?', "??");
     let tags = tags.replace('?', "??");
     format!(
         "INSERT INTO events (kind, pubkey, created_at, id, sig, tags, content, content_len, level, ins) VALUES \
-         ({kind}, unhex('{AUTHOR}'), {at}, unhex('{}'), unhex(repeat('00', 64)), {tags}, '{content}', 9, '{level}', {D})",
+         ({kind}, unhex('{key}'), {at}, unhex('{}'), unhex(repeat('00', 64)), {tags}, '{content}', 9, '{level}', {D})",
         id(n)
     )
 }
@@ -75,18 +84,18 @@ pub(crate) async fn story(name: &str, content: &str) -> TempDb {
     let both = format!("[['e', '{}'], ['e', '{}']]", id(DELETED), id(LOWERED));
     let article = format!("[['d', '{ARTICLE}']]");
     let mut rows = vec![
-        event(NOTE, 1, MADE, "[['t', 'nostr']]", "Ran the numbers again.", "full"),
-        event(LIST, 10_002, MADE - 86_400, &list, "", "full"),
-        event(PROFILE, 0, MADE - 86_400, "[]", &profile, "full"),
-        event(REACTION, 7, MADE + 60, &cites(NOTE), "", "lean"),
-        event(REPLY, 1, MADE + 90, &cites(NOTE), "a reply", "full"),
-        event(MESSAGE, 4, MADE + 120, "[]", "", "lean"),
-        event(DELETED, 1, MADE + 180, "[]", "a mistake", "full"),
-        event(LOWERED, 1, MADE + 240, "[]", "", "lean"),
-        event(REQUEST, 5, ASKED, &both, "", "full"),
-        event(WRITTEN, 1, MADE + 300, &tags, content, "full"),
-        event(FIRST, 30_023, MADE, &article, "a first version", "full"),
-        event(VERSION, 30_023, MADE + 600, &article, "a second version", "full"),
+        event(AUTHOR, NOTE, 1, MADE, "[['t', 'nostr']]", "Ran the numbers again.", "full"),
+        event(AUTHOR, LIST, 10_002, MADE - 86_400, &list, "", "full"),
+        event(AUTHOR, PROFILE, 0, MADE - 86_400, "[]", &profile, "full"),
+        event(AUTHOR, REACTION, 7, MADE + 60, &cites(NOTE), "", "lean"),
+        event(AUTHOR, REPLY, 1, MADE + 90, &cites(NOTE), "a reply", "full"),
+        event(AUTHOR, MESSAGE, 4, MADE + 120, "[]", "", "lean"),
+        event(AUTHOR, DELETED, 1, MADE + 180, "[]", "a mistake", "full"),
+        event(AUTHOR, LOWERED, 1, MADE + 240, "[]", "", "lean"),
+        event(AUTHOR, REQUEST, 5, ASKED, &both, "", "full"),
+        event(AUTHOR, WRITTEN, 1, MADE + 300, &tags, content, "full"),
+        event(AUTHOR, FIRST, 30_023, MADE, &article, "a first version", "full"),
+        event(AUTHOR, VERSION, 30_023, MADE + 600, &article, "a second version", "full"),
         format!(
             "INSERT INTO sightings (created_at, id, relay, method, src, first_seen, ins, kind) VALUES {}",
             [

@@ -339,8 +339,6 @@ pub(super) enum Reading {
     LowNow,
     /// Other parts of the relays gave the two.
     Apart,
-    /// Which relays gave one of the two is not known: a time before the history that was asked for, or an import.
-    Unknown,
 }
 
 impl Reading {
@@ -373,7 +371,6 @@ pub(super) fn against(now: u64, before: u64, period: &str, reading: Reading) -> 
         Reading::LowBefore => ", low coverage",
         Reading::LowNow => "",
         Reading::Apart => return said(&format!("{period}: {}, {APART}", count(before))),
-        Reading::Unknown => ", coverage not known",
     };
     said(&format!("{period}: {}{why}", count(before)))
 }

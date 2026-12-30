@@ -307,6 +307,14 @@ async fn seconds_are_no_months_on_both_pages() {
         months.ends_with("8 more\u{a0}· 11 seconds in all"),
         "{months}"
     );
+
+    // no session of history is written here, as for windows that the operator asked apart: the words are of these windows
+    let far = "back to 2020-01, but for 11 s";
+    let row = said(row);
+    assert!(row.contains(far) && !row.contains("not asked"), "{row}");
+    let own = said(&own);
+    let words = format!("The past of this relay: {far}");
+    assert!(own.contains(&words), "{own}");
 }
 
 // Property: where the read of one of the two lists fails, its notice stands in its place and the other list is there;

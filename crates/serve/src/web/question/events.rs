@@ -10,9 +10,10 @@ use bigbrotr_query::stats::{self, EventsAsk, GroupsAsk, Sort, insert_day};
 use super::count::{
     AnswerMonth, Denominator, Said, Then, against, heads, kind_said, of_which, reading, then_said,
 };
-use super::over_time::{Line, MOST_DAYS, OverTime, is_long, most_days};
+use super::newest::{Newest, Room, newest};
+use super::over_time::{Earlier, Line, MOST_DAYS, OverTime, is_long, most_days};
 use super::own::{Own, whole_of, word};
-use super::periods::{Periods, Point, State};
+use super::periods::{Periods, Point, State, months_failed};
 use super::{Asks, Block, Body, Counted, Question};
 use crate::http::api::stats::range;
 use crate::http::params::{self, Params};
@@ -54,6 +55,8 @@ pub(super) struct Events {
 /// The documents of the page.
 pub(super) struct Read {
     over_time: StatsEventsDoc,
+    /// The days or months that have no room on the page.
+    earlier: Option<Earlier>,
     month: Option<OfMonth>,
 }
 
@@ -131,8 +134,25 @@ impl Asks for Events {
     async fn read(&self, visit: &Visit) -> Result<Read, ReadError> {
         let (q, budget) = (visit.query(), visit.budget());
         let paging = self.own.paging(self.rows());
-        let ask = self.with(self.split());
-        let over_time = stats::events(q, &ask, paging, budget).await?;
+        let read = |range| {
+            let ask = EventsAsk {
+                range,
+                ..self.with(self.split())
+            };
+            async move { stats::events(q, &ask, paging, budget).await }
+        };
+        let room = Room {
+            period: self.period(),
+            rows: match self.split() {
+                By::Kind => self.ask.groups.kinds.len(),
+                _ => 1,
+            },
+            page: self.rows(),
+        };
+        let Newest {
+            doc: over_time,
+            earlier,
+        } = newest(&self.own, self.ask.range, room, read).await?;
         let ask = EventsAsk {
             period: Some(Period::Month),
             compare: None,
@@ -144,6 +164,7 @@ impl Asks for Events {
         let Some((month, range)) = self.own.month_of_answer(as_of, docs, months_with_events) else {
             return Ok(Read {
                 over_time,
+                earlier,
                 month: None,
             });
         };
@@ -165,6 +186,7 @@ impl Asks for Events {
         let (total, parts) = visit.both(total, parts).await;
         Ok(Read {
             over_time,
+            earlier,
             month: Some(OfMonth {
                 month,
                 total,
@@ -210,6 +232,7 @@ impl Asks for Events {
             silent: state::word("items", &doc.missing),
             how: HOW.map(fmt::said).into(),
             sources: self.sources(context, read, span, counted.as_of_ms()),
+            earlier: read.earlier.clone(),
             ..self.question()
         };
         if question.silent.is_none() {
@@ -221,7 +244,10 @@ impl Asks for Events {
         }
         if let Some(of) = month {
             let total = of.total.as_ref().ok();
-            let line = total.and_then(|doc| Denominator::of(&doc.coverage, &of.month));
+            let line = total.and_then(|doc| {
+                let has_number = doc.items.iter().flatten().next().is_some();
+                Denominator::of(&doc.coverage, &of.month, has_number)
+            });
             question.under = line.map(|line| line.line(context)).into_iter().collect();
             question.parts = self.parts(context, of).into_iter().collect();
         }
@@ -306,7 +332,8 @@ impl Events {
         Periods {
             period: self.period(),
             as_of: &doc.citation.cut.as_of,
-            coverage: &doc.coverage,
+            coverage: Some(&doc.coverage),
+            failed: months_failed(&doc.complete),
             is_after_end: false,
             skipped: &doc.skipped_kinds,
             left_out: &[],
@@ -517,7 +544,7 @@ impl Events {
             sql,
             ..Source::new(&views, as_of_ms).of_list(context.json(json))
         };
-        let mut sources = vec![source(self.document(), self.sql(span))];
+        let mut sources = vec![source(self.document(read.earlier.as_ref()), self.sql(span))];
         // a long filter is not written once more for each of the others
         if let Some(of) = read.month.as_ref().filter(|_| !is_long(&self.own.address)) {
             let compare = self.ask.compare.unwrap_or(Compare::Previous).as_str();
@@ -543,7 +570,7 @@ impl Events {
     }
 
     /// The address of the document of the chart.
-    fn document(&self) -> String {
+    fn document(&self, earlier: Option<&Earlier>) -> String {
         let by = if self.is_side_by_side() {
             "kind"
         } else {
@@ -553,10 +580,9 @@ impl Events {
         let with = [
             ("by", by),
             ("period", word(self.period())),
-            ("since", self.own.given("since").unwrap_or_default()),
             ("limit", &*limit),
         ];
-        self.own.document(&[], &with)
+        self.own.document_after(earlier, &[], &with)
     }
 
     /// The statement over the documented view that gives the periods of the document. It names their end: the view has the
@@ -632,7 +658,7 @@ mod tests {
         let answer = asked.answer(&[day], Some(&of)).unwrap();
         let answer = answer.as_str();
         assert!(
-            answer.contains("The events of November 2026: not read this time"),
+            answer.contains("The events of November 2026 could not be read this time."),
             "{answer}"
         );
         assert!(!answer.contains("9 December"), "{answer}");
@@ -644,7 +670,7 @@ mod tests {
         assert!(
             parts
                 .as_str()
-                .contains("What they were: not read this time"),
+                .contains("Not read this time."),
             "{parts}"
         );
     }

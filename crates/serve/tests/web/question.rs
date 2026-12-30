@@ -67,7 +67,7 @@ async fn a_question_has_one_form() {
             .find(|href| href.starts_with(start) && !href.contains("format="));
         (*link.unwrap_or_else(|| panic!("no {start}: {links:?}"))).to_owned()
     };
-    let over_time = of("/v1/stats/events?by=all&period=month&since=2026-10&limit=400");
+    let over_time = of("/v1/stats/events?since=2026-10&by=all&period=month&limit=400");
     let month = of("/v1/stats/events?month=2026-11&by=all&period=month&compare=previous");
     let families = of("/v1/stats/events?month=2026-11&by=family&period=month&sort=events");
     // each document is a file too
@@ -125,6 +125,7 @@ async fn a_question_has_one_form() {
         .map(|item| {
             let start = item["start"].as_str().unwrap();
             let note = match start {
+                "2026-12-01" if low(start) => "so far, low coverage",
                 "2026-12-01" => "so far",
                 start if low(start) => "low coverage",
                 _ => "",
@@ -183,7 +184,7 @@ async fn a_question_changes_by_links() {
     let wanted = [
         ["2026-10", "5", ""],
         ["2026-11", "", ""],
-        ["2026-12", "2", "so far"],
+        ["2026-12", "2", "so far, low coverage"],
     ];
     let read = rows(&page, "nums-over-time");
     assert_eq!(read[0][..2], wanted[0][..2]);
@@ -376,9 +377,76 @@ async fn a_question_with_no_number_says_why() {
     );
 }
 
+// Property (`web::an_unknown_relay_keeps_the_form`): a question about a relay that this installation does not know answers
+// `404` with its own page: what is wrong, and the form with the address as it was written. Source of truth:
+// docs/spec/web.md#states, and no relay of this name in the rows of the world.
+#[tokio::test]
+async fn an_unknown_relay_keeps_the_form() {
+    let db = world_with(&[]).await;
+    let addr = start(app(&db).await, http::api(), web::with_api(web::pages())).await;
+    for question in [
+        "overlap",
+        "spot-checks",
+        "deletion-compliance",
+        "selective-absence",
+        "relay-reach",
+    ] {
+        let target = format!("/stats/{question}?relay=wss://nobody.example");
+        let answer = asked(addr, &target, OPS).await;
+        assert_eq!(answer.status, 404, "{target}: {}", answer.text());
+        let page = tags(answer.text());
+        let text = words(within(&page, "main"));
+        assert!(
+            text.contains("This installation knows no relay with this URL"),
+            "{target}: {text}"
+        );
+        let has_it = |tag: &Tag| {
+            tag.get("name") == Some("relay") && tag.get("value") == Some("wss://nobody.example")
+        };
+        assert!(page.iter().any(has_it), "{target}: {text}");
+    }
+}
+
+// Property (`web::a_month_whose_count_failed_is_marked`): a warning over the answer names the month and why its count
+// failed, and the month has a mark on the chart and beside its number, and no other month; the name of the table is for
+// the operator alone. Source of truth: the row of maintain written here, docs/spec/web.md#state-of-a-period.
+#[tokio::test]
+async fn a_month_whose_count_failed_is_marked() {
+    let db = world_with(&months()).await;
+    let failed = "INSERT INTO role_status (role, at, state, since, fields) VALUES ('maintain', now(), 'running', now(), \
+                  '{\"failed\": [{\"table\": \"kind_day\", \"waits_for\": null, \"why\": \"memory\", \
+                      \"months\": [\"2026-10\"], \"tries\": 3, \"reason\": \"there was not enough memory for it\", \
+                      \"since_ms\": 1796785200000, \"tried_ms\": 1796792820000, \"next_ms\": 4076008200000}]}') \
+                  ON CONFLICT (role) DO UPDATE SET fields = excluded.fields";
+    db.postgres().batch_execute(failed).await.unwrap();
+    let addr = start(app(&db).await, http::api(), web::with_api(web::pages())).await;
+    let target = "/stats/events?period=month&since=2026-10&family=reaction";
+    let of_operator = asked(addr, target, OPS).await;
+    let of_visitor = get(addr, target).await;
+    for (answer, is_operator) in [(of_operator, true), (of_visitor, false)] {
+        assert_eq!(answer.status, 200, "{}", answer.text());
+        let page = tags(answer.text());
+        let text = words(within(&page, "main"));
+        for part in [
+            "The last count of October 2026 failed",
+            "The cause: there was not enough memory for it.",
+            "those of the other months are right",
+        ] {
+            assert!(text.contains(part), "{part}: {text}");
+        }
+        assert_eq!(text.contains("kind_day failed"), is_operator, "{text}");
+        let table = rows(&page, "nums-over-time");
+        let is_marked = |row: &&Vec<String>| row[2].contains("its last count failed");
+        let marked: Vec<&str> = table.iter().filter(is_marked).map(|row| &*row[0]).collect();
+        assert_eq!(marked, ["2026-10"], "{table:?}");
+        let chart = words(within(&page, "over-time"));
+        assert!(chart.contains("its last count failed"), "{chart}");
+    }
+}
+
 // Property (`web::a_question_ends_where_its_numbers_do`): the chart goes up to the last day of the numbers, of the request
 // or of `as_of`, and a day with no event says so, also when no day has one; a day of a month with low coverage has the
-// words beside its number; a coverage that is not known is no other coverage; and the statement of the page gives the
+// words beside its number; a month before the history has low coverage; and the statement of the page gives the
 // periods of the page alone. Source of truth: the rows written here, and docs/spec/web.md#stats-page.
 #[tokio::test]
 async fn a_question_ends_where_its_numbers_do() {
@@ -403,7 +471,7 @@ async fn a_question_ends_where_its_numbers_do() {
     let (text, table, _) = read("since=2026-11-28&kinds=9999").await;
     assert!(
         text.contains(
-            "10 events of kind 9999 seen in December 2026 so far6 on 3 December 2026 (low coverage)"
+            "10 events of kind 9999 seen in December 2026 so far (low coverage)6 on 3 December 2026 (low coverage)"
         ),
         "{text}"
     );
@@ -466,10 +534,12 @@ async fn a_question_ends_where_its_numbers_do() {
         assert!(!text.contains("seen in"), "{query}: {text}");
         assert!(!text.contains("No period to draw"), "{query}: {text}");
     }
-    // a day after the numbers is in a month of which nothing says how it was read
+    // a day after the numbers is in a month that no relay could give yet
     let (text, _, _) = read("since=2027-01&until=2027-01&kinds=1").await;
     assert!(
-        text.contains("9 events of kind 1 seen in January 2027 so far6 on 22 January 2027"),
+        text.contains(
+            "9 events of kind 1 seen in January 2027 so far (low coverage)6 on 22 January 2027 (low coverage)"
+        ),
         "{text}"
     );
 
@@ -479,7 +549,7 @@ async fn a_question_ends_where_its_numbers_do() {
         text.contains("as counted on 10 September 2026, not the newest numbers"),
         "{text}"
     );
-    assert!(text.contains("July: 40, coverage not known"), "{text}");
+    assert!(text.contains("July: 40, low coverage"), "{text}");
     let ends = [&table[0], &table[table.len() - 1]].map(|row| row[0].as_str());
     assert_eq!(ends, ["2026-08-25", "2026-09-10"]);
     let (text, _, _) = read("since=2026-11-28&as_of=2026-12-09").await;
@@ -592,8 +662,12 @@ async fn a_question_with_absurd_dates_is_one_page() {
         // sixty days, the most with a wide and a narrow chart
         ("since=2026-10-11", 60, ""),
         ("since=2025-12", 400, ""),
-        // each day has low coverage, and its words
-        ("since=2020-12", 400, ""),
+        // each day has low coverage, and its words; they are more days than the document has on a page
+        (
+            "since=2020-12",
+            400,
+            "back 400 days at most. Earlier ones, from 4 December 2020 on",
+        ),
     ] {
         let page = asked(addr, &format!("/stats/events?{query}"), OPS).await;
         assert_eq!(page.status, 200, "{query}");
@@ -614,8 +688,8 @@ async fn a_question_with_absurd_dates_is_one_page() {
         assert!(bytes < most, "{query}: {bytes}");
     }
     // a filter that is short without its cursor has the same row of choices on each page
-    let near = kinds(1..=170).replace("2025-12", "2020-12");
-    let mut at = format!("/stats/events?{near}");
+    let near = kinds(1..=167).replace("2025-12", "2020-12");
+    let mut at = format!("/stats/events?{near}&limit=399");
     for _ in 0..2 {
         let page = asked(addr, &at, OPS).await;
         let page = tags(page.text());

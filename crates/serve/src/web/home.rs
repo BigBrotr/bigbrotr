@@ -26,7 +26,7 @@ use super::head::{Context, Share, Visit};
 use super::html::Html;
 use super::movement;
 use super::page::{Page, Place};
-use super::question;
+use super::question::{self, is_low_number};
 use super::relay_cells as cells;
 use super::state::{self, Lens};
 use crate::http::params::{self, Params};
@@ -277,6 +277,13 @@ impl Known {
         Some(&doc.complete.complete_to)
     }
 
+    /// `9 December 2026`: the last day of the numbers, where the events by day end before it.
+    fn ended(&self) -> Option<String> {
+        let to = self.day()?;
+        let last = self.of(Headline::EventsDay).pop()?.start.as_deref()?;
+        (last < to).then(|| question::said(to))
+    }
+
     /// What the page shows as it was a day before, because the job of the last day has not counted it yet.
     fn to_come(&self) -> Vec<&'static str> {
         let docs = self.months.iter().chain(&self.days);
@@ -460,7 +467,12 @@ impl HomePage {
             }),
             so_far,
             hours: by_hour.map(|(head, chart)| (head, chart.figure)),
-            days: by_day.map(|chart| chart.figure),
+            days: by_day.map(|chart| {
+                Html::of(&Days {
+                    figure: chart.figure,
+                    ended: known.ended(),
+                })
+            }),
             families,
             changes: sentences(context, changes),
             notices: notice(known, now_ms)
@@ -548,9 +560,10 @@ fn value(item: Option<&&SummaryItem>) -> Value {
     let Some(item) = item else {
         return Value::None(MissingWord::NotRecorded.label());
     };
-    match item.coverage {
-        Some(coverage) if coverage.low_coverage => Value::Low(item.last.value.0),
-        _ => Value::Whole(item.last.value.0),
+    if is_low_number(item) {
+        Value::Low(item.last.value.0)
+    } else {
+        Value::Whole(item.last.value.0)
     }
 }
 
@@ -586,8 +599,11 @@ fn headline(
         is_narrow: false,
     };
     let chart = chart::small(&frame, &plot, &values.collect::<Vec<_>>());
-    let is_low = |item: &SummaryItem| item.coverage.is_some_and(|of| of.low_coverage);
-    let low = if is_low(last) { " (low coverage)" } else { "" };
+    let low = if is_low_number(last) {
+        " (low coverage)"
+    } else {
+        ""
+    };
     let count = fmt::whole(last.last.value.0);
     let change = last.compared.as_ref().map(|before| {
         let day = Date::parse_day(&before.start).map(|day| fmt::civil(day.days()));
@@ -596,9 +612,9 @@ fn headline(
         let low_before = items
             .iter()
             .find(is_before)
-            .is_some_and(|item| is_low(item));
+            .is_some_and(|item| is_low_number(item));
         let has_changed = last.coverage_changed == Some(true);
-        let reading = Reading::of((low_before, is_low(last)), has_changed);
+        let reading = Reading::of((low_before, is_low_number(last)), has_changed);
         fmt::against(count, fmt::whole(before.value.0), month, reading)
     });
     let tile = Tile {
@@ -627,6 +643,17 @@ fn days(items: &[&SummaryItem]) -> Option<(Plot<'static>, Vec<Value>)> {
         unit: "events",
     };
     Some((plot, values.collect()))
+}
+
+/// The chart of the days, and why it ends before the day that the page names as its last one.
+#[derive(Template)]
+#[template(
+    source = r#"{{ figure }}{% if let Some(day) = ended %}<p class="cap">The events of {{ day }} are not counted here yet.</p>{% endif %}"#,
+    ext = "html"
+)]
+struct Days {
+    figure: Html,
+    ended: Option<String>,
 }
 
 /// The families of the month with their part of its events.

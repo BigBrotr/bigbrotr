@@ -12,7 +12,7 @@ use bigbrotr_query::stats::{self, Zapped, ZapsAsk, insert_day};
 
 use super::over_time::{Line, MOST_DAYS, NEWEST, OverTime, csv_of, newest};
 use super::own::{Own, whole_of};
-use super::periods::{Periods, State};
+use super::periods::{Periods, months_failed};
 use super::table::{Cell, Head, Table};
 use super::{Asks, Block, Body, Counted, Lines, Question};
 use crate::http::api::stats::range;
@@ -225,7 +225,8 @@ fn periods(doc: &ZapsDoc) -> Periods<'_> {
     Periods {
         period: Period::Month,
         as_of: &doc.citation.cut.as_of,
-        coverage: &[],
+        coverage: None,
+        failed: months_failed(&doc.complete),
         is_after_end: false,
         skipped: &[],
         left_out: &[],
@@ -475,7 +476,7 @@ impl Amounts {
             .collect();
         let row = |item: &&Zaps| {
             let state = match periods.state_of_month(&item.month) {
-                State::Running => State::Running.words(),
+                state if state.is_running() => state.words(),
                 _ => "",
             };
             let of = item.target_type.filter(|_| has_types);

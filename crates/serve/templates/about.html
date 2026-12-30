@@ -50,7 +50,7 @@
 <section class="block c-6" id="scope" aria-labelledby="h-scope">
   <div class="head"><h3 id="h-scope">Relays</h3></div>
   <dl class="facts"><dt>relays</dt><dd class="w">
-  {%- if self.of_registry() %}every active relay that it knows of{% else if let Some(n) = doc.collection.relays %}{{ fmt::relays(n) }} of a list{% else %}the relays of a list{% endif -%}
+  {%- if self.of_registry() %}every active relay that it knows of{% else if let Some(n) = doc.collection.relays %}{{ fmt::relays(n) }} of a list{% endif -%}
   <span class="note">{% if self.of_registry() %}the list{% else %}those that its operator chose{% endif %}: {{ Place::Relays.link() }}</span></dd>
   {%- if let Some(now) = now && !now.networks.is_empty() %}<dt>networks</dt><dd class="w">{% for network in now.networks %}{% if !loop.first %}, {% endif %}{{ network.as_str() }}{% endfor %}</dd>{% endif -%}
   <dt>it does</dt><dd class="w">{% if self.collects() && self.checks() %}it collects events and it checks relays{% else if self.collects() %}it collects events and checks no relay{% else if self.checks() %}it checks relays and collects no event{% else %}it asks no relay: the record holds what was imported{% endif %}</dd>

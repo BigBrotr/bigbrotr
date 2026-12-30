@@ -71,5 +71,7 @@
 {%- endif %}
 {% include "go-forms.html" %}
 {%- endmatch %}
+{%- if !self.is_secret() %}
 <p class="cap">The log of the site holds no word that was typed into the box. The database logs what it is asked, so it keeps the words of a search for 14 days.</p>
+{%- endif %}
 {% endblock %}

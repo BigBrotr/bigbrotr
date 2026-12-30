@@ -12,9 +12,10 @@ use bigbrotr_query::missing::Part;
 use bigbrotr_query::stats::{self, Range, RelayCensusAsk, Since, When};
 
 use super::author_volume::rest_of;
-use super::over_time::{Line, MOST_DAYS, OverTime};
+use super::newest::{Newest, Room, newest};
+use super::over_time::{Earlier, Line, MOST_DAYS, OverTime};
 use super::own::{Own, of_one};
-use super::periods::Periods;
+use super::periods::{Periods, months_failed};
 use super::table::{self, Cell, Head, Table};
 use super::{Asks, Block, Body, Counted, Question, said};
 use crate::http::api::stats::relay_census_of;
@@ -54,6 +55,8 @@ pub(super) struct Census {
 
 pub(super) struct Read {
     days: RelayCensusDoc,
+    /// The days that have no room on the page.
+    earlier: Option<Earlier>,
     last: Option<Last>,
 }
 
@@ -87,7 +90,28 @@ impl Asks for Census {
     async fn read(&self, visit: &Visit) -> Result<Read, ReadError> {
         let (q, budget) = (visit.query(), visit.budget());
         let paging = self.own.paging(all().limit);
-        let days = stats::relay_census(q, &self.ask, paging, budget).await?;
+        let read = |range| {
+            let ask = RelayCensusAsk {
+                range,
+                ..self.ask.clone()
+            };
+            async move { stats::relay_census(q, &ask, paging, budget).await }
+        };
+        // nobody knows how many values a day has; those of the last day are a read of their own
+        let Newest { doc: days, earlier } = match self.ask.by {
+            CensusFact::All => {
+                let room = Room {
+                    period: Period::Day,
+                    rows: 1,
+                    page: all().limit,
+                };
+                newest(&self.own, self.ask.range, room, read).await?
+            }
+            _ => Newest {
+                doc: read(self.ask.range).await?,
+                earlier: None,
+            },
+        };
         let last = if self.goes_on(&days) {
             self.last_counted(visit, &days).await?
         } else {
@@ -95,7 +119,11 @@ impl Asks for Census {
         };
         let last = last.or_else(|| of_one(&items(&days).last()?.day));
         let Some((day, range)) = last else {
-            return Ok(Read { days, last: None });
+            return Ok(Read {
+                days,
+                earlier,
+                last: None,
+            });
         };
         let ask = RelayCensusAsk {
             range,
@@ -118,6 +146,7 @@ impl Asks for Census {
         }
         Ok(Read {
             days,
+            earlier,
             last: Some(last),
         })
     }
@@ -182,6 +211,7 @@ impl Asks for Census {
             silent: state::word("items", &doc.missing),
             how: HOW.map(fmt::said).into(),
             sources: self.sources(context, read, counted.as_of_ms()),
+            earlier: read.earlier.clone(),
             ..self.question()
         };
         let next = doc.page.next.as_deref();
@@ -268,7 +298,8 @@ fn periods(doc: &RelayCensusDoc) -> Periods<'_> {
     Periods {
         period: Period::Day,
         as_of: &doc.citation.cut.as_of,
-        coverage: &[],
+        coverage: None,
+        failed: months_failed(&doc.complete),
         is_after_end: false,
         skipped: &[],
         left_out: &[],
@@ -558,7 +589,9 @@ impl Census {
             ..Source::new(&["bb.relay_census_day"], as_of_ms).of_list(context.json(json))
         };
         let limit = self.own.limit(all().limit).to_string();
-        let document = self.own.document(&[], &[("limit", &*limit)]);
+        let document = self
+            .own
+            .document_after(read.earlier.as_ref(), &[], &[("limit", &*limit)]);
         let (from, to) = self.own.span(&read.days.range, Period::Day);
         let of_values = match self.ask.by {
             CensusFact::All => "",

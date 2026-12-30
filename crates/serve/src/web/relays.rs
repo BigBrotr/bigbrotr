@@ -678,7 +678,7 @@ impl ListPage {
         let mut notices = notices(asked);
         let health = match health {
             Some(Err(e)) => {
-                notices.push(failed("Relays up", &e));
+                notices.push(failed(Some("The relays that are up"), &e));
                 None
             }
             Some(Ok(doc)) => Some(doc),

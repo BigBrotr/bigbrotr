@@ -13,10 +13,10 @@ use bigbrotr_core::doc::{
 use bigbrotr_core::session::Status;
 use bigbrotr_core::time::{self, Axis, End, Time, created_day};
 use bigbrotr_core::{Method, num};
-use bigbrotr_query::{By, CoverageFilter, ReadError};
+use bigbrotr_query::{By, CoverageFilter};
 
 use super::address::Address;
-use super::blocks::{Answer, Source, Title, failed};
+use super::blocks::{Answer, Source, Title, or_unread};
 use super::chart::{
     self, Axis as Along, Band, Chart, Frame, Part, Period, Plot, Series, Share as Of, Tables,
     Value as Drawn,
@@ -102,17 +102,16 @@ pub(super) async fn coverage(
         list.await.map(Some)
     };
     let (months, relays) = visit.both(months, relays).await;
-    // Two lists beside each other: the one whose read failed has its notice while the other one is there. What the request has
-    // wrong is the answer of the page.
+    // Two lists beside each other: the one whose read failed has its notice while the other one is there.
     let (months, relays, failed) = match (months, relays) {
-        (Ok(Some(months)), Err(e)) if is_of_read(&e) => (
-            Some(months),
-            None,
-            Some(failed(Some("The windows of each relay"), &e)),
-        ),
-        (Err(e), Ok(Some(relays))) if is_of_read(&e) => {
-            (None, Some(relays), Some(failed(Some("The months"), &e)))
-        }
+        (Ok(Some(months)), relays) => match or_unread("The windows of each relay", relays)? {
+            Ok(relays) => (Some(months), relays, None),
+            Err(unread) => (Some(months), None, Some(unread.notice)),
+        },
+        (months, Ok(Some(relays))) => match or_unread("The months", months)? {
+            Ok(months) => (months, Some(relays), None),
+            Err(unread) => (None, Some(relays), Some(unread.notice)),
+        },
         (months, relays) => (months?, relays?, None),
     };
     let is_counted = |doc: &CoverageDoc| doc.complete_to.is_some();
@@ -142,11 +141,6 @@ pub(super) async fn coverage(
     Ok(Html::of(&CoveragePage::new(
         base, &address, &filter, &lists,
     )))
-}
-
-/// The read failed, and nothing of the request is wrong (`400`) or not there (`404`).
-fn is_of_read(e: &ReadError) -> bool {
-    e.problem().status > 404
 }
 
 /// The two lists of the page, each `None` on a page of the other one.
@@ -454,6 +448,24 @@ struct Bands {
     is_one: bool,
 }
 
+/// How far back the relay `of` is, for the words beside its band. Its history does not count a window that the operator
+/// asked apart from it (docs/spec/api.md#history): with nothing else, the words are of the windows that the band has.
+pub(super) fn reach(of: &RelayCoverage, axis: Period) -> HistoryReach {
+    let covered = || of.windows.iter().filter(|w| w.status == Status::Ok);
+    match covered().map(|w| w.t_from).min() {
+        Some(first) if of.history.t_from.is_none() => {
+            let read: u64 = covered().map(|w| w.t_to.saturating_sub(w.t_from)).sum();
+            let since = axis.to.saturating_sub(first);
+            HistoryReach {
+                t_from: Some(first),
+                uncovered_s: Some(since.saturating_sub(read)),
+                ..of.history
+            }
+        }
+        _ => of.history,
+    }
+}
+
 /// The table of the relays with their bands: a row for each relay, whatever the method, or, with `is_one` on the page of
 /// the one relay that they are of, for each of its methods.
 pub(super) fn relays(
@@ -466,17 +478,17 @@ pub(super) fn relays(
         band: Band<'a>,
         relay: &'a RelayCoverage,
         method: &'static str,
-        history: Option<&'a HistoryReach>,
+        history: Option<HistoryReach>,
         windows: &'a [Window],
         covered: Option<f64>,
         refused: u64,
     }
-    fn of_relay(relay: &RelayCoverage) -> Row<'_> {
+    fn of_relay(relay: &RelayCoverage, axis: Period) -> Row<'_> {
         Row {
             band: Band::of_relay(relay),
             relay,
             method: "",
-            history: Some(&relay.history),
+            history: Some(reach(relay, axis)),
             windows: &relay.windows,
             covered: relay.covered_of_asked,
             refused: relay.refused,
@@ -501,7 +513,7 @@ pub(super) fn relays(
     let rows: Vec<Row<'_>> = if is_one {
         items.iter().flat_map(of_methods).collect()
     } else {
-        items.iter().map(of_relay).collect()
+        items.iter().map(|relay| of_relay(relay, axis)).collect()
     };
     let frame = Frame {
         id: "bands",

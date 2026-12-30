@@ -11,7 +11,7 @@
   {%- else %}
   <div class="head"><h2 id="h-list">Events</h2><span class="aside">newest first</span></div>
   {%- endif %}
-  {%- if let Some(total) = total %}
+  {%- if let Some(total) = self.said_total() %}
   <p class="say">
   {%- match total %}
   {%- when Total::Is(n) %}{{ fmt::number(n) }} {% if *n == 1 %}event{% if is_filtered %} matches{% endif %}{% else %}events{% if is_filtered %} match{% endif %}{% endif %}
@@ -32,7 +32,7 @@
   {%- endif %}
   {%- endfor %}
   {%- if *rows == 0 %}
-  <p class="say">{% if is_at_end %}No new event since this cursor.{% else if next.is_some() %}No event on this page, and the list is not complete: one request reads only so much. The next page goes on from there{% if let Some(faster) = self.faster() %}; to get to an event in fewer pages: {{ faster }}{% endif %}.{% else if is_first && !is_filtered %}No {% if later.is_some() %}other {% endif %}event is stored here.{% else %}No {% if list.searched_from.is_some() %}event of the months searched so far{% else if is_search %}event that the search reads{% else %}stored event{% endif %}{% if !is_first %} is left in{% else %} matches{% endif %} this filter.{% endif %}</p>
+  <p class="say">{% if is_at_end %}No new event since this cursor.{% else if next.is_some() %}No event on this page, and the list is not complete: one request reads only so much. The next page goes on from there{% if let Some(faster) = self.faster() %}; to get to an event in fewer pages: {{ faster }}{% endif %}.{% else if is_first && !is_filtered %}No {% if later.is_some() %}other {% endif %}event is stored here.{% else %}No {% if list.searched_from.is_some() %}event of the months searched so far{% else if is_search %}event that the search reads{% else if !list.restricted_kinds.is_empty() %}event that is shown without a token{% else %}stored event{% endif %}{% if !is_first %} is left in{% else %} matches{% endif %} this filter.{% endif %}</p>
   {%- if let Some(why) = uncollected %}
   {{ why }}
   {%- endif %}

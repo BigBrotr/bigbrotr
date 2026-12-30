@@ -24,7 +24,7 @@ use crate::web::fmt;
 use crate::web::head::{Context, Visit};
 use crate::web::home::{all, last_month, month_before, month_said};
 use crate::web::html::Html;
-use crate::web::relay_page::why;
+use crate::web::relay_page::Of;
 use crate::web::state;
 
 /// The months of a table, the running one with them.
@@ -53,6 +53,7 @@ pub(in crate::web) struct Answered {
 
 /// The parameters of the block `Q` for the relay `url`.
 struct Request<'a> {
+    of: &'a Of<'a>,
     context: &'a Context,
     address: Address,
 }
@@ -153,10 +154,11 @@ async fn absence(
 }
 
 impl OfRelay {
-    pub(in crate::web) fn blocks(&self, context: &Context, url: &RelayUrl) -> [Answered; 3] {
+    pub(in crate::web) fn blocks(&self, of: &Of<'_>) -> [Answered; 3] {
         let request = Request {
-            context,
-            address: Address(vec![("relay".to_owned(), url.as_str().to_owned())]),
+            of,
+            context: of.visit.context(),
+            address: Address(vec![("relay".to_owned(), of.url.as_str().to_owned())]),
         };
         [
             of_checks(&request, &self.checks, &self.since),
@@ -176,11 +178,11 @@ fn end_ms(complete: &Complete, citation: &Citation) -> i64 {
 }
 
 /// What stands in the place of numbers that are not there.
-fn no_numbers(e: &ReadError) -> Html {
+fn no_numbers(of: &Of<'_>, e: &ReadError) -> Html {
     match e {
         ReadError::NoStatistics(first) if first.failed.is_some() => super::not_yet(None, first),
         ReadError::NoStatistics(_) => {
-            state::block(None, MissingWord::NotYet, &why(MissingWord::NotYet))
+            state::block(None, MissingWord::NotYet, &of.why(MissingWord::NotYet))
         }
         e => failed(None, e),
     }
@@ -221,13 +223,13 @@ fn of_checks(
     type Page = spot_checks::Answers;
     let head = "Answers to the spot checks";
     let (body, source) = match doc {
-        Err(e) => (no_numbers(e), None),
+        Err(e) => (no_numbers(request.of, e), None),
         Ok(doc) => {
             let as_of_ms = end_ms(&doc.complete, &doc.citation);
             let with = [("since", since), ("sort", "relay")];
             let source = request.source::<Page>("bb.id_checks", as_of_ms, &with);
             let body = match state::word("items", &doc.missing) {
-                Some(word) => state::block(None, word, &why(word)),
+                Some(word) => state::block(None, word, &request.of.why(word)),
                 None => {
                     let items = doc.items.iter().flat_map(|items| items.iter());
                     let to = |month: &str| request.month::<Page>(month);
@@ -264,7 +266,7 @@ fn of_deletions(
     type Page = deletion_compliance::Targets;
     let head = "Notes that their authors asked to delete";
     let (body, source) = match doc {
-        Err(e) => (no_numbers(e), None),
+        Err(e) => (no_numbers(request.of, e), None),
         Ok(doc) => {
             let as_of_ms = end_ms(&doc.complete, &doc.citation);
             let note = NOTE.to_string();
@@ -272,7 +274,8 @@ fn of_deletions(
             let source = request.source::<Page>("bb.deletion_compliance", as_of_ms, &with);
             let body = match state::word("items", &doc.missing) {
                 Some(word) => {
-                    let why = none.cloned().unwrap_or_else(|| why(word));
+                    let of_kinds = none.filter(|_| word != MissingWord::NotCollected);
+                    let why = of_kinds.cloned().unwrap_or_else(|| request.of.why(word));
                     state::block(None, word, &why)
                 }
                 None => {
@@ -314,16 +317,16 @@ fn of_absence(
     let (body, source) = match absence {
         None => {
             let word = MissingWord::NotYet;
-            (state::block(None, word, &why(word)), None)
+            (state::block(None, word, &request.of.why(word)), None)
         }
-        Some((_, Err(e))) => (no_numbers(e), None),
+        Some((_, Err(e))) => (no_numbers(request.of, e), None),
         Some((month, Ok(doc))) => {
             let as_of_ms = end_ms(&doc.complete, &doc.citation);
             let limit = KINDS.to_string();
             let with = [("month", &**month), ("sort", "events"), ("limit", &*limit)];
             let source = request.source::<Page>("bb.selective_absence", as_of_ms, &with);
             let body = match state::word("items", &doc.missing) {
-                Some(word) => state::block(None, word, &why(word)),
+                Some(word) => state::block(None, word, &request.of.why(word)),
                 None => {
                     let of_kind = |kind: u16| {
                         let kind = kind.to_string();
