@@ -482,12 +482,12 @@ async fn key_read_refused_is_an_error() {
     assert_eq!(err.exit_code(), 1);
 }
 
-/// Writes the body of `e` with `ins` and no sighting, as collect does with provenance `off`.
-async fn store_body_only(db: &TempDb, e: &Event, ins: u16) {
+/// Writes the body of `e` at `level` with `ins` and no sighting, as collect does with provenance `off`.
+async fn store_body_only(db: &TempDb, e: &Event, level: &str, ins: u16) {
     db.clickhouse()
         .query(
             "INSERT INTO events (kind, pubkey, created_at, id, sig, tags, content, content_len, level, ins) \
-             SELECT ?, unhex(?), ?, unhex(?), unhex(?), ?, ?, ?, 'full', ?",
+             SELECT ?, unhex(?), ?, unhex(?), unhex(?), ?, ?, ?, ?, ?",
         )
         .bind(e.kind.0)
         .bind(hex::encode(e.pubkey.0))
@@ -497,6 +497,7 @@ async fn store_body_only(db: &TempDb, e: &Event, ins: u16) {
         .bind(&e.tags)
         .bind(&e.content)
         .bind(u32::try_from(e.content.len()).unwrap())
+        .bind(level)
         .bind(ins)
         .execute()
         .await
@@ -553,7 +554,7 @@ async fn stored_id_is_never_new() {
         let db = TempDb::new().await;
         stop_merges(&db).await;
         let relays = relays(&db, 1).await;
-        store_body_only(&db, old, 20_000).await;
+        store_body_only(&db, old, "full", 20_000).await;
         unsighted(&db, case, old).await;
         let collect = db.store_as("collect").await;
         let mut w = db.writer().await;
@@ -590,6 +591,54 @@ async fn stored_id_is_never_new() {
     let off = stored(&collect, Provenance::Off, &keys).await;
     assert_eq!(off.unwrap(), HashSet::from([old.id]));
     assert_eq!(key_reads(&db, 1).await, 1);
+}
+
+// Property: a live copy, which the chain alone judges, of an event whose body is stored with no sighting is no new event:
+// it writes no second body, and a richer one keeps the insert day of the stored row. So in each loose month, and in an
+// epoch with provenance `off`, which has no sighting to ask. Source of truth: docs/spec/collect.md#dedupe-map ("Loose
+// months"), and the body rows with merges stopped.
+#[tokio::test]
+async fn a_live_copy_of_a_body_with_no_sighting_is_no_new_event() {
+    const OFF: &str = "provenance off";
+    let events = synthetic(3);
+    let today = u16::try_from(SEAL_MS / 86_400_000).unwrap();
+    for case in UNSIGHTED.into_iter().chain([OFF]) {
+        let db = TempDb::new().await;
+        stop_merges(&db).await;
+        let relay = relays(&db, 1).await[0];
+        store_body_only(&db, &events[0], "full", 20_000).await;
+        store_body_only(&db, &events[1], "lean", 20_000).await;
+        let mut epoch = testkit::epoch(1);
+        if case == OFF {
+            testkit::provenance_off(&mut epoch);
+        } else {
+            unsighted(&db, case, &events[0]).await;
+        }
+        for e in &events {
+            let a = admit_by(&Recent::default(), e, relay, NOW_MS).unwrap();
+            epoch.push(a, Seen::Unsure);
+        }
+        let ack = db.writer().await.commit(&sealed(epoch)).await.unwrap();
+        let unsure = (ack.unsure.asked, ack.unsure.known, ack.unsure.repeated);
+        assert_eq!(unsure, (3, 1, 1), "{case}");
+        for (e, rows) in events.iter().zip([
+            vec![("full", 20_000)],
+            vec![("full", 20_000), ("lean", 20_000)],
+            vec![("full", today)],
+        ]) {
+            let stored: Vec<(String, u16)> = db
+                .clickhouse()
+                .query(
+                    "SELECT toString(level) AS l, ins FROM events WHERE id = unhex(?) ORDER BY l",
+                )
+                .bind(hex::encode(e.id.0))
+                .fetch_all()
+                .await
+                .unwrap();
+            let stored: Vec<_> = stored.iter().map(|(l, ins)| (l.as_str(), *ins)).collect();
+            assert_eq!(stored, rows, "{case}");
+        }
+    }
 }
 
 // Property: the known read names exactly the ids whose sighting is at the second of the key, each once, whatever the
@@ -758,7 +807,7 @@ async fn local_set_equals_the_record() {
     w.commit(&sealed(epoch)).await.unwrap();
     // Event 0 only from an import (src 5) by relay 0: its body is stored, it is no answer of relay 0 to us.
     let imported = &events[0];
-    store_body_only(&db, imported, 20_000).await;
+    store_body_only(&db, imported, "full", 20_000).await;
     db.clickhouse()
         .query(
             "INSERT INTO sightings (created_at, id, relay, method, src, first_seen, ins, kind) \
@@ -826,7 +875,7 @@ async fn local_set_is_the_newest_part() {
                 created_at: second,
                 ..synthetic(1).remove(0)
             };
-            store_body_only(&db, &e, 20_000).await;
+            store_body_only(&db, &e, "full", 20_000).await;
         }
     }
     all.sort_unstable();
