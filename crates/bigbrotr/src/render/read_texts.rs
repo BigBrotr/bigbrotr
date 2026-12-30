@@ -1437,7 +1437,7 @@ fn author_counts_say_their_time() {
     let mut doc: AuthorDoc = golden("author");
     doc.checked_from = Some(1_796_083_200);
     let cut = of_author(&doc);
-    let of_newest = "seen 54 of 61 in its newest 10,000 since 2026-12-01 (89 %)";
+    let of_newest = "seen 54 of 61 in its newest 1,000 since 2026-12-01 (89 %)";
     assert!(
         cut.contains(of_newest) && !cut.contains("61 in 90 d"),
         "{cut}"

@@ -6,6 +6,7 @@
 
 mod graph;
 mod holders;
+mod written;
 
 use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet};
@@ -13,18 +14,19 @@ use std::num::NonZeroU64;
 
 use bigbrotr_core::doc::{
     AuthorDoc, AuthorEvents, AuthorFormat, AuthorMarked, CHECKED_EVENTS, DeclaredRelay, FoundOn,
-    KindEvents, Link, Marker, Missing, MissingWord, MonthEvents, OutboxReason, Profile, Sought,
-    Stored, share,
+    KindEvents, Link, Marker, Missing, MissingWord, OutboxReason, Profile, Sought, Stored, share,
 };
 use bigbrotr_core::nip19::Coordinate;
 use bigbrotr_core::policy::RESTRICTED;
+use bigbrotr_core::time::Partition;
 use bigbrotr_core::{Kind, Level, PubKey, url};
 use bigbrotr_store::locator::{Locator, Look};
 use bigbrotr_store::lookup::{LookupError, RelayPlace};
 use clickhouse::Row;
 use serde::Deserialize;
+use tokio::sync::OnceCell;
 
-use crate::denominator::month_name;
+use crate::author::written::Written;
 use crate::doors::{Rest, USE_SQL, refused};
 use crate::error::date;
 use crate::presence::{DELETION, VANISH};
@@ -61,8 +63,31 @@ struct Checked {
     declared_since: Option<u64>,
 }
 
+/// A relay where events of the author are.
+#[derive(Debug, Row, Deserialize)]
+struct Held {
+    id: u32,
+    url: String,
+    events: u64,
+    declared: Option<bool>,
+    declared_share: Option<f64>,
+    /// The first insert day.
+    first: u16,
+}
+
 /// The kinds that a key has stored events of, each with the level of the newest one up to the last closed day.
 type StoredKinds = BTreeMap<u16, Option<Stored>>;
+
+/// The kinds of an author whose newest event is in one month.
+type OfMonth = Vec<KindRow>;
+
+/// The months of one statement for the levels (start value): `events` is opened for each, so the time of the request ends
+/// between two statements with the levels of those before.
+const STEP: usize = 4;
+
+/// The most events of an author whose marks are counted (start value): the count reads the tags of each, so of more of them
+/// it would only take the time of the parts that come after it.
+const MARKED: u64 = 500_000;
 
 /// The current version of a kind of the author.
 #[derive(Debug, Row, Deserialize)]
@@ -88,6 +113,8 @@ struct Author<'a> {
     /// Its first 8 bytes, the author of `by_author` and `author_relay`, as SQL.
     pk8: String,
     rest: Rest,
+    by_kind: OnceCell<Vec<KindRow>>,
+    written: OnceCell<Written>,
 }
 
 impl Query {
@@ -99,16 +126,16 @@ impl Query {
         let author = Author::of(self, pubkey, rest);
         let refused = |e| refused(e, Sought::Author, Some(budget), vec![USE_SQL.to_owned()]);
         let doc = rest.within(author.document(hex::encode(pubkey.0), as_of_ms));
-        let (mut doc, day) = doc.await.map_err(refused)?;
+        let (mut doc, day, unread) = doc.await.map_err(refused)?;
         let place = author.place(day, &doc, refused).await?;
         place.into_document(&mut doc);
-        // Last, so that a count that takes the time of the request takes it from no other part.
         match author.months(doc.one_time_key).await.map_err(refused)? {
             Ok(months) => doc.months = Some(months),
             Err(word) => doc.missing.0.push(("months".to_owned(), word)),
         }
-        let day = day.filter(|_| doc.events.is_some());
-        let marked = author.marked(day, doc.one_time_key).await;
+        let counted = day.zip(doc.events.as_ref().map(|events| events.total));
+        let day = counted.map(|(day, _)| day);
+        let marked = author.marked(counted, doc.one_time_key).await;
         let (marked, words) = marked.map_err(refused)?;
         doc.marked = marked;
         let words = words.into_iter().map(|(field, w)| (field.to_owned(), w));
@@ -129,6 +156,10 @@ impl Query {
         }
         let asked = author.deletions().await.map_err(refused)?;
         doc.deletions = asked.map_err(|word| absent("deletions", word)).ok();
+        author
+            .add_levels(&unread, &mut doc)
+            .await
+            .map_err(refused)?;
         Ok(self.give(doc))
     }
 
@@ -141,7 +172,7 @@ impl Query {
         let rest = Rest::of(budget);
         let author = Author::of(self, pubkey, rest);
         let one = async {
-            let mut winners = author.winners(&[PROFILE]).await?;
+            let (mut winners, _) = author.winners(&[PROFILE]).await?;
             winners.remove(&PROFILE).map(profile).transpose()
         };
         let fix = vec![USE_SQL.to_owned()];
@@ -153,7 +184,8 @@ impl Query {
     /// Whether an event of `pubkey` is stored; `503 index-incomplete` when a miss would prove nothing.
     pub(crate) async fn has_author(&self, pubkey: &PubKey, rest: Rest) -> Result<bool, ReadError> {
         let author = Author::of(self, pubkey, rest);
-        match rest.within(author.stored()).await {
+        let stored = author.stored();
+        match rest.within(stored).await {
             Ok(_) => Ok(true),
             Err(LookupError::NotFound) => Ok(false),
             Err(e) => Err(refused(
@@ -170,15 +202,22 @@ impl Query {
 type Oldest = (u64, u16, String);
 
 /// The events of one kind of the author, as the daily job counted them.
-#[derive(Debug, Row, Deserialize)]
+#[derive(Clone, Copy, Debug, Row, Deserialize)]
 struct KindRow {
     kind: u16,
     events: u64,
     /// The first and the last `created_at`.
     first: u64,
     last: u64,
-    /// A key that has other kinds is counted without its events of the one-time kinds (docs/spec/README.md#vocabulary).
-    is_of_others: bool,
+    is_one_time: bool,
+}
+
+/// The kinds of `by_kind` by the month of their newest event, the newest month first.
+fn newest_first(by_kind: &[KindRow]) -> Vec<OfMonth> {
+    let mut kinds = by_kind.to_vec();
+    kinds.sort_unstable_by_key(|k| Reverse(k.last));
+    let months = kinds.chunk_by(|a, b| Partition::of(a.last) == Partition::of(b.last));
+    months.map(<[KindRow]>::to_vec).collect()
 }
 
 impl<'a> Author<'a> {
@@ -190,24 +229,34 @@ impl<'a> Author<'a> {
             key: format!("unhex('{hex}')"),
             pk8: format!("unhex('{}')", hex.get(..16).unwrap_or_default()),
             rest,
+            by_kind: OnceCell::new(),
+            written: OnceCell::new(),
         }
     }
 
-    /// The document without `months`, `marked`, the parts of the graph (`place`) and those of `holders`, and its last closed
-    /// insert day.
+    /// The document without `months`, `marked`, the parts of the graph (`place`) and those of `holders`, its last closed
+    /// insert day, and the kinds whose level it does not have yet.
     async fn document(
         &self,
         pubkey: String,
         as_of_ms: i64,
-    ) -> Result<(AuthorDoc, Option<u16>), LookupError> {
-        let stored = self.stored().await?;
-        let one_time_key = stored.keys().all(|kind| Kind(*kind).has_one_time_key());
+    ) -> Result<(AuthorDoc, Option<u16>, Vec<OfMonth>), LookupError> {
+        let by_kind = self.kinds().await?;
+        let (mut winners, seen) = self.winners(&[PROFILE, FOLLOWS, RELAY_LIST]).await?;
+        // a version of these is stored, so the key is none with one-time events alone
+        let (stored, unread) = match seen.is_empty() {
+            true => self.stored().await?,
+            false => (StoredKinds::new(), newest_first(by_kind)),
+        };
+        let one_time_key =
+            seen.is_empty() && stored.keys().all(|kind| Kind(*kind).has_one_time_key());
         let day = self.q.last_day(&TABLES, self.rest).await?.ok();
         let off = self.q.unrecorded_days(self.rest).await?;
         let mut missing = Vec::new();
 
-        let by_kind = self.kinds(one_time_key).await?;
-        let kinds = by_kind.iter().filter(|k| !k.is_of_others).map(|k| {
+        // a key that has other kinds is counted without its events of the one-time kinds (docs/spec/README.md#vocabulary)
+        let kinds = by_kind.iter().filter(|k| one_time_key || !k.is_one_time);
+        let kinds = kinds.map(|k| {
             let of = KindEvents {
                 kind: k.kind,
                 events: k.events,
@@ -231,11 +280,10 @@ impl<'a> Author<'a> {
             missing.push(("kinds", MissingWord::NotYet));
         }
 
-        let mut winners = self.winners(&[PROFILE, FOLLOWS, RELAY_LIST]).await?;
         let profile = match winners.remove(&PROFILE) {
             Some(w) => Some(profile(w)?),
             None => {
-                missing.extend(self.absent("profile", PROFILE, &stored));
+                missing.extend(self.absent("profile", PROFILE, &seen));
                 None
             }
         };
@@ -246,7 +294,7 @@ impl<'a> Author<'a> {
                 None
             }
             None => {
-                missing.extend(self.absent(field, kind, &stored));
+                missing.extend(self.absent(field, kind, &seen));
                 None
             }
         };
@@ -255,7 +303,7 @@ impl<'a> Author<'a> {
         let relay_list = match with_tags("relay_list", RELAY_LIST) {
             Some(list) => {
                 let (checked, why) = match day {
-                    Some(day) => match self.outbox(day, &off, &by_kind).await? {
+                    Some(day) => match self.outbox(day, &off, by_kind).await? {
                         Some((checked, from)) => {
                             checked_from = from;
                             (checked, OutboxReason::NotYet)
@@ -284,6 +332,15 @@ impl<'a> Author<'a> {
         let found_on = found_on
             .map_err(|word| missing.push(("found_on", word)))
             .ok();
+        if found_on.iter().flatten().any(|f| f.declared.is_none()) {
+            let of_list = missing.iter().find(|(field, _)| *field == "relay_list");
+            let word = match of_list {
+                Some((_, word)) => Some(*word),
+                // a list that came after the last closed day
+                None => relay_list.as_ref().map(|_| MissingWord::NotYet),
+            };
+            missing.extend(word.map(|word| ("found_on.declared", word)));
+        }
 
         let link = Link::to(format!("/v1/authors/{pubkey}"));
         let doc = AuthorDoc {
@@ -317,7 +374,7 @@ impl<'a> Author<'a> {
             as_of_ms,
             links: link.into(),
         };
-        Ok((doc, day))
+        Ok((doc, day, unread))
     }
 
     /// Why no current version of `kind` is known, for `missing`; none when the author has none.
@@ -325,11 +382,10 @@ impl<'a> Author<'a> {
         &self,
         field: &'static str,
         kind: u16,
-        stored: &StoredKinds,
+        seen: &BTreeSet<u16>,
     ) -> Option<(&'static str, MissingWord)> {
-        // with a stored one, each is dated ahead, and such a version is not the current one
         let is_skipped = self.q.kinds.level(Kind(kind)) == Level::Skip;
-        (is_skipped && !stored.contains_key(&kind)).then_some((field, MissingWord::NotCollected))
+        (is_skipped && !seen.contains(&kind)).then_some((field, MissingWord::NotCollected))
     }
 
     async fn look(&self) -> Result<Look, LookupError> {
@@ -343,40 +399,28 @@ impl<'a> Author<'a> {
         look.map_err(LookupError::Store)
     }
 
-    /// Kinds of the stored events, by the full key: 0, 3 and 10002 whenever one is stored, and enough of the others to
-    /// tell a one-time key from every other one. `NotFound` for a key with no stored event. The newest event of a kind is
-    /// read here and nowhere else: each read of its granule is a granule more or less by where a merge ended one.
-    async fn stored(&self) -> Result<StoredKinds, LookupError> {
+    /// Kinds of the stored events, by the full key: of those up to the last closed day, and of the later ones enough to tell
+    /// a one-time key from every other one, with the levels that this read has; and the kinds that it did not come to.
+    /// `NotFound` for a key with no stored event.
+    async fn stored(&self) -> Result<(StoredKinds, Vec<OfMonth>), LookupError> {
         let (key, pk8) = (&self.key, &self.pk8);
-        // The newest event of each kind up to the last closed day: few rows, however many events the author has.
-        let newest = format!(
-            "SELECT DISTINCT kind, '' AS level FROM bigbrotr.events \
-             WHERE pubkey = {key} AND kind IN ({PROFILE}, {FOLLOWS}, {RELAY_LIST}) \
-             UNION ALL SELECT kind, toString(argMax(level, (ver, id))) AS level FROM bigbrotr.events \
-             WHERE pubkey = {key} AND (kind, created_at) IN ( \
-               SELECT kind, max(last_ca) FROM bigbrotr.author_kind WHERE pubkey = {key} GROUP BY kind) \
-             GROUP BY kind"
-        );
-        let rows: Vec<(u16, String)> = self
-            .q
-            .read(&newest, "newest kinds of the author", self.rest)
-            .await?;
         let mut stored = StoredKinds::new();
-        for (kind, level) in rows {
-            let known = stored.entry(kind).or_default();
-            if !level.is_empty() {
-                *known = Some(level_of(&level)?);
+        let mut unread = newest_first(self.kinds().await?);
+        while !unread.is_empty() {
+            let step = unread.drain(..unread.len().min(STEP));
+            stored.extend(self.levels(step.as_slice()).await?);
+            drop(step);
+            if stored.keys().any(|kind| !Kind(*kind).has_one_time_key()) {
+                return Ok((stored, unread));
             }
-        }
-        if stored.keys().any(|kind| !Kind(*kind).has_one_time_key()) {
-            return Ok(stored);
         }
         // Nothing yet, or events of one-time keys alone: every event of the key decides.
         let before = self.look().await?;
         let every = format!(
             "SELECT DISTINCT kind FROM bigbrotr.events WHERE pubkey = {key} AND kind IN ( \
                SELECT kind FROM bigbrotr.by_author WHERE pk8 = {pk8} \
-               UNION DISTINCT SELECT kind FROM bigbrotr.author_kind WHERE pubkey = {key})"
+               UNION DISTINCT SELECT kind FROM bigbrotr.author_kind WHERE pubkey = {key}){}",
+            self.written().await?.in_months()
         );
         let kinds: Vec<u16> = self
             .q
@@ -390,14 +434,64 @@ impl<'a> Author<'a> {
         for kind in kinds {
             stored.entry(kind).or_default();
         }
-        Ok(stored)
+        Ok((stored, unread))
     }
 
-    /// The events per kind, the most first.
-    async fn kinds(&self, one_time_key: bool) -> Result<Vec<KindRow>, LookupError> {
+    /// The level of the newest event of each kind of `months` that is stored. A part of any month is read for each kind that
+    /// is asked with those of the month, as the key of `events` has the time after the author: so each kind is asked in
+    /// its own month alone.
+    async fn levels(&self, months: &[OfMonth]) -> Result<StoredKinds, LookupError> {
+        let months = months.iter().map(|month| {
+            let keys = month.iter();
+            let keys = keys.map(|k| format!("({}, {}, {})", k.kind, self.key, k.last));
+            format!(
+                "SELECT kind, ver, id, level FROM bigbrotr.events WHERE (kind, pubkey, created_at) IN ({})",
+                Vec::from_iter(keys).join(", ")
+            )
+        });
+        let sql = format!(
+            "SELECT kind, toString(argMax(level, (ver, id))) AS level FROM ({}) GROUP BY kind",
+            Vec::from_iter(months).join(" UNION ALL ")
+        );
+        let what = "newest kinds of the author";
+        let rows: Vec<(u16, String)> = self.q.read(&sql, what, self.rest).await?;
+        let rows = rows.into_iter();
+        let levels = rows.map(|(kind, level)| Ok((kind, Some(level_of(&level)?))));
+        levels.collect()
+    }
+
+    /// Adds the levels of the kinds of `unread` to `doc`, in the time that all its other parts left.
+    async fn add_levels(&self, unread: &[OfMonth], doc: &mut AuthorDoc) -> Result<(), LookupError> {
+        let kinds = &mut doc.kinds;
+        let read = async {
+            for step in unread.chunks(STEP) {
+                let levels = self.levels(step).await?;
+                for of in kinds.iter_mut().flatten() {
+                    of.level = levels.get(&of.kind).copied().unwrap_or(of.level);
+                }
+            }
+            Ok(())
+        };
+        match self.rest.within(read).await {
+            Err(e) if e.limit().is_some() => {
+                let word = ("kinds.level".to_owned(), MissingWord::OverBudget);
+                doc.missing.0.push(word);
+                Ok(())
+            }
+            read => read,
+        }
+    }
+
+    /// The events per kind up to the last closed day, the most first.
+    async fn kinds(&self) -> Result<&[KindRow], LookupError> {
+        let kinds = self.by_kind.get_or_try_init(|| self.kinds_read()).await?;
+        Ok(kinds)
+    }
+
+    async fn kinds_read(&self) -> Result<Vec<KindRow>, LookupError> {
         let sql = format!(
             "SELECT kind, sum(n) AS events, min(first_ca) AS first, max(last_ca) AS last, \
-                    toBool(kind IN bigbrotr.one_time_kinds AND NOT {one_time_key}) AS is_of_others \
+                    toBool(kind IN bigbrotr.one_time_kinds) AS is_one_time \
              FROM bigbrotr.author_kind WHERE pubkey = {} \
              GROUP BY kind HAVING events > 0 ORDER BY events DESC, kind",
             self.key
@@ -406,8 +500,12 @@ impl<'a> Author<'a> {
     }
 
     /// The current version of each of `kinds`, replaceable ones, by the rule of docs/spec/data.md#current-state, with the
-    /// parts of it that the document reads. A follow is a `p` tag that `follows` takes (docs/spec/statistics.md#follows).
-    async fn winners(&self, kinds: &[u16]) -> Result<BTreeMap<u16, Winner>, LookupError> {
+    /// parts of it that the document reads, and which of them have a version at all: one that is dated ahead is not the
+    /// current one. A follow is a `p` tag that `follows` takes (docs/spec/statistics.md#follows).
+    async fn winners(
+        &self,
+        kinds: &[u16],
+    ) -> Result<(BTreeMap<u16, Winner>, BTreeSet<u16>), LookupError> {
         let of = kinds.iter().map(|kind| Coordinate {
             kind: Kind(*kind),
             pubkey: self.pubkey,
@@ -415,8 +513,11 @@ impl<'a> Author<'a> {
         });
         let of: Vec<Coordinate> = of.collect();
         let (versions, _) = self.q.door(self.rest).versions(&of).await?;
-        let (mut keys, mut profiles) = (Vec::new(), 0);
+        let (mut keys, mut seen, mut profiles) = (Vec::new(), BTreeSet::new(), 0);
         for (kind, of) in kinds.iter().zip(versions) {
+            if of.stored > 0 {
+                seen.insert(*kind);
+            }
             if let Some(v) = of.current {
                 let id = hex::encode(v.id.0);
                 keys.push(format!("({kind}, {}, unhex('{id}'))", v.created_at));
@@ -426,7 +527,7 @@ impl<'a> Author<'a> {
             }
         }
         if keys.is_empty() {
-            return Ok(BTreeMap::new());
+            return Ok((BTreeMap::new(), seen));
         }
         let key = &self.key;
         let sql = format!(
@@ -438,14 +539,14 @@ impl<'a> Author<'a> {
                            AND t[2] != repeat('0', 64) AND t[2] != lower(hex(pubkey)), tags))))) AS follows, \
                     arrayMap(t -> (t[2], t[3]), arrayFilter(t -> t[1] = 'r' AND length(t) >= 2, tags)) AS relays \
              FROM bigbrotr.events AS e FINAL \
-             WHERE pubkey = {key} AND (kind, created_at, e.id) IN ({})",
+             PREWHERE pubkey = {key} AND (kind, created_at, e.id) IN ({})",
             keys.join(", ")
         );
         let rows: Vec<Winner> = self
             .q
             .read(&sql, "current versions of the author", self.rest)
             .await?;
-        Ok(rows.into_iter().map(|w| (w.kind, w)).collect())
+        Ok((rows.into_iter().map(|w| (w.kind, w)).collect(), seen))
     }
 
     /// The relays of the current list, each with its outbox check at the end of the insert day `day`, and the `created_at`
@@ -545,35 +646,32 @@ impl<'a> Author<'a> {
         Ok(rows.into_iter().map(declared_relay).collect())
     }
 
-    /// The relays where the events are, the most first, then by place (`RelayPlace`).
+    /// The relays where the events are, the most first, then by place (`RelayPlace`). `write_relay_span` has a row of each
+    /// list itself, also of one that names no relay.
     async fn found_on(&self, day: u16) -> Result<Vec<FoundOn>, LookupError> {
         let sql = format!(
             "WITH listed AS ( \
                SELECT dictGetOrDefault('bigbrotr.canon', 'canonical', toUInt64(id), id) FROM bigbrotr.relays FINAL \
                WHERE url IN (SELECT url FROM bigbrotr.relay_list WHERE pubkey = {})) \
-             SELECT a.relay, r.url, a.events, a.relay IN (SELECT * FROM listed), \
-                    if(d.events > 0, d.declared / d.events, NULL), a.first \
+             SELECT a.relay AS id, r.url AS url, a.events AS events, \
+                    if((SELECT max(tags_known) FROM bigbrotr.write_relay_span FINAL \
+                        WHERE pubkey = {} AND t_to = 18446744073709551615) = 1, id IN (SELECT * FROM listed), NULL) AS declared, \
+                    if(d.events > 0, d.declared / d.events, NULL) AS declared_share, a.first AS first \
              FROM (SELECT relay, sum(n) AS events, min(ins) AS first FROM bigbrotr.author_relay FINAL \
                    WHERE pk8 = {} AND ins <= {day} GROUP BY relay HAVING events > 0) AS a \
              INNER JOIN (SELECT id, url FROM bigbrotr.relays FINAL) AS r ON r.id = a.relay \
              LEFT JOIN bigbrotr.relay_declared AS d ON d.relay = a.relay",
-            self.key, self.pk8
+            self.key, self.key, self.pk8
         );
-        let mut rows: Vec<(u32, String, u64, bool, Option<f64>, u16)> =
-            self.q.read(&sql, "relays of the author", self.rest).await?;
-        rows.sort_by_cached_key(|(id, url, events, ..)| {
-            (Reverse(*events), RelayPlace::of(url, *id))
+        let mut rows: Vec<Held> = self.q.read(&sql, "relays of the author", self.rest).await?;
+        rows.sort_by_cached_key(|held| (Reverse(held.events), RelayPlace::of(&held.url, held.id)));
+        let rows = rows.into_iter().map(|held| FoundOn {
+            relay: held.url,
+            events: held.events,
+            declared: held.declared,
+            declared_share: held.declared_share,
+            first_insert_day: date(held.first.into()),
         });
-        let rows =
-            rows.into_iter().map(
-                |(_, relay, events, declared, declared_share, first)| FoundOn {
-                    relay,
-                    events,
-                    declared,
-                    declared_share,
-                    first_insert_day: date(first.into()),
-                },
-            );
         Ok(rows.collect())
     }
 
@@ -587,9 +685,10 @@ impl<'a> Author<'a> {
             "SELECT kind FROM bigbrotr.events WHERE (kind, pubkey, created_at, id) IN ( \
                SELECT kind, pubkey, created_at, id FROM bigbrotr.events \
                WHERE kind IN (SELECT kind FROM bigbrotr.author_kind WHERE pubkey = {key} AND kind NOT IN bigbrotr.one_time_kinds) \
-                 AND pubkey = {key} AND ins <= {day} AND {}) \
+                 AND pubkey = {key} AND ins <= {day} AND {}{}) \
              GROUP BY kind, created_at, id HAVING {} LIMIT 1",
             is_in("ins", off),
+            self.written().await?.in_months(),
             is_in("min(ins)", off),
             key = self.key
         );
@@ -604,22 +703,30 @@ impl<'a> Author<'a> {
     /// the budget of the request, or where the requests of a kind were stored with no tags.
     async fn marked(
         &self,
-        day: Option<u16>,
+        counted: Option<(u16, u64)>,
         one_time_key: bool,
     ) -> Result<(Option<AuthorMarked>, Vec<(&'static str, MissingWord)>), LookupError> {
-        let Some(day) = day else {
-            return Ok((None, vec![("marked", MissingWord::NotYet)]));
+        let day = match counted {
+            None => return Ok((None, vec![("marked", MissingWord::NotYet)])),
+            Some((_, events)) if events > MARKED => {
+                return Ok((None, vec![("marked", MissingWord::OverBudget)]));
+            }
+            Some((day, _)) => day,
         };
+        let written = self.written().await?;
         let sql = include_str!("../sql/author_marks.sql")
+            .replace("{MONTHS}", &written.in_months())
+            .replace("{REQUESTS}", &written.with_deletions())
             .replace("{P}", &self.key)
             .replace("{T}", &day.to_string())
             .replace("{W}", if one_time_key { "1" } else { "0" });
+        let rest = self.rest.half();
         let reads = async {
             let rows: Vec<(u64, u64, u64, u64)> =
-                self.q.read(&sql, "marks of the author", self.rest).await?;
-            Ok((rows, self.q.periods(self.rest).await?))
+                self.q.read(&sql, "marks of the author", rest).await?;
+            Ok((rows, self.q.periods(rest).await?))
         };
-        let (rows, periods) = match self.rest.within(reads).await {
+        let (rows, periods) = match rest.within(reads).await {
             Err(e) if e.limit().is_some() => {
                 return Ok((None, vec![("marked", MissingWord::OverBudget)]));
             }
@@ -640,37 +747,6 @@ impl<'a> Author<'a> {
             replaced,
         };
         Ok((Some(marked), words))
-    }
-
-    /// The events per month of `created_at`, or why no count would be exact: it does not fit the request, or
-    /// `by_author` can lack rows (docs/spec/api.md#read-paths).
-    async fn months(
-        &self,
-        one_time_key: bool,
-    ) -> Result<Result<Vec<MonthEvents>, MissingWord>, LookupError> {
-        let sql = format!(
-            "SELECT toYYYYMM(toDateTime(least(created_at, 4294967295), 'UTC')) AS month, uniqExact(created_at, kind, id8) \
-             FROM bigbrotr.by_author WHERE pk8 = {} AND (kind NOT IN bigbrotr.one_time_kinds OR {one_time_key}) \
-             GROUP BY month ORDER BY month",
-            self.pk8
-        );
-        let month = |(month, events): (u32, u64)| MonthEvents {
-            month: month_name(month),
-            events,
-        };
-        let count = async {
-            let before = self.look().await?;
-            let rows: Vec<(u32, u64)> =
-                self.q.read(&sql, "months of the author", self.rest).await?;
-            if before.proves_miss(&self.look().await?).is_err() {
-                return Ok(Err(MissingWord::NotMeasured));
-            }
-            Ok(Ok(rows.into_iter().map(month).collect()))
-        };
-        match self.rest.within(count).await {
-            Err(e) if e.limit().is_some() => Ok(Err(MissingWord::OverBudget)),
-            count => count,
-        }
     }
 }
 
@@ -789,7 +865,7 @@ mod tests {
 
     use std::time::Duration;
 
-    use bigbrotr_core::doc::Source;
+    use bigbrotr_core::doc::{MonthEvents, Source};
     use bigbrotr_core::policy::KindPolicy;
     use bigbrotr_store::coordination::Coordination;
     use bigbrotr_store::testkit::TempDb;
@@ -833,7 +909,8 @@ mod tests {
                 ..Budget::OPERATOR
             });
             let author = Author::of(&q, &PubKey([b'a'; 32]), rest);
-            assert_eq!(author.months(false).await.unwrap(), want, "{seconds} s");
+            let months = author.months(false).await.unwrap();
+            assert_eq!(months, want, "{seconds} s");
         }
     }
 }
