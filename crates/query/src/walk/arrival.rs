@@ -346,7 +346,7 @@ impl Reads<'_> {
             None
         } else {
             let current = self.current_versions(f).await?;
-            Some(current.into_iter().map(|c| c.body.idp).collect())
+            Some(current.into_iter().flatten().map(|loc| loc.idp).collect())
         };
         let c = Conditions::new(f, closed, current);
         // the slices share what the lists left, so that a quarter of it stays for the bodies and the marks

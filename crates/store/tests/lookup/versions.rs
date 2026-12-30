@@ -191,7 +191,7 @@ async fn other_addresses_cost_nothing() {
     };
     named().await;
     let asked = "SELECT read_rows FROM system.query_log WHERE type = 'QueryFinish' AND current_database = ? \
-                 AND query_kind = 'Select' AND query LIKE '%count() OVER ()%kind = 30382%' AND query NOT LIKE '%query_log%'";
+                 AND query_kind = 'Select' AND query LIKE '%count() OVER (PARTITION%30382%' AND query NOT LIKE '%query_log%'";
     // six ids and four addresses, each once
     let read: Vec<u64> = db.query_log(asked, 10).await;
     assert_eq!(read.len(), 10, "{read:?}");
@@ -209,8 +209,122 @@ async fn other_addresses_cost_nothing() {
     named().await;
 }
 
-// Property: with as many versions as one read of arrivals takes (500), one less, one more and two more, every version
-// has its own arrival: all but the oldest two do not compete, and one that missed its arrival would win. The two are a
+// Property: an address whose `d` is one that everybody uses, as `general` of NIP-38, costs the events of its own author and
+// not the 300,000 of the others: alone, and beside another address in one read. Source of truth: the rows below, and
+// `read_rows` of ClickHouse's own `system.query_log`.
+#[tokio::test]
+async fn a_d_that_everybody_uses_costs_nothing() {
+    let db = fixture::database().await;
+    let of = |n: u64, author: u64, created_at: u64| {
+        let mut e = Ev::new(&hex_of(1, n), &hex_of(2, author), 30_315, created_at);
+        e.tags = vec![vec!["d".to_owned(), "general".to_owned()]];
+        e
+    };
+    let events = [of(1, 1, C0), of(2, 1, C0 + 9_000), of(3, 2, C0 + 1)];
+    let rec = Rec {
+        relays: vec![super::relay(1)],
+        sightings: events.iter().map(|e| Sg::of(e, 1, "live", S0)).collect(),
+        events: events.to_vec(),
+        ..Rec::default()
+    };
+    rec.write(&db).await;
+    for sql in [
+        format!(
+            "INSERT INTO events (kind, pubkey, created_at, id, sig, tags, content, content_len, level, ins) \
+             SELECT 30315, SHA256(toString(number)), {C0} + number % 9000, SHA256(concat('s', toString(number))), \
+                    toFixedString('', 64), [['d', 'general']], '', 0, 'full', 20000 \
+             FROM numbers(300000)"
+        ),
+        "INSERT INTO tags SELECT 'd', tags[1][2], created_at, kind, substring(pubkey, 1, 4), substring(id, 1, 4) \
+         FROM events WHERE ins = 20000"
+            .to_owned(),
+        "OPTIMIZE TABLE events FINAL".to_owned(),
+        "OPTIMIZE TABLE tags FINAL".to_owned(),
+    ] {
+        db.clickhouse().query(&sql).execute().await.unwrap();
+    }
+    let store = db.store_as(&db.reader().await).await;
+    let door = lookup::Door::from(&store);
+    let of = |author: u64| Coordinate {
+        kind: Kind(30_315),
+        pubkey: key(&hex_of(2, author)),
+        d: "general".to_owned(),
+    };
+    let mut read = Vec::new();
+    for (asked, want) in [
+        (vec![of(1)], vec![(2, 2)]),
+        (vec![of(2), of(1)], vec![(1, 3), (2, 2)]),
+    ] {
+        let (versions, rows) = door.versions(&asked).await.unwrap();
+        let got = versions
+            .iter()
+            .map(|v| (v.stored, v.current.map(|c| hex::encode(c.id.0))));
+        let want = want.iter().map(|(n, e)| (*n, Some(hex_of(1, *e))));
+        assert_eq!(got.collect::<Vec<_>>(), want.collect::<Vec<_>>());
+        read.push(rows);
+    }
+    assert!(read.iter().all(|rows| *rows < 60_000), "{read:?}");
+}
+
+// Property: a version that an epoch has stored and not acknowledged, so that `tags` has no row of it yet, does not leave its
+// address out, alone or beside one that is there. An address that nobody wrote is absent all the while. Source of truth:
+// docs/spec/flow.md#epoch (the order of the steps), the rows written here; with the epoch acknowledged and still no row,
+// a state that collect never leaves, the address is missed, so the read did go through `tags`.
+#[tokio::test]
+async fn an_address_that_is_being_stored_is_there() {
+    const NUMBER: u64 = 1_000;
+    let db = fixture::database().await;
+    let author = hex_of(2, 1);
+    let late = hex_of(1, 1);
+    for sql in [
+        format!(
+            "INSERT INTO events (kind, pubkey, created_at, id, sig, tags, content, content_len, level, ins) \
+             SELECT 30382, unhex('{author}'), {C0} + number, SHA256(toString(number)), toFixedString('', 64), \
+                    [['d', concat('d', toString(number))]], '', 0, 'full', 20000 FROM numbers(30000)"
+        ),
+        "INSERT INTO tags SELECT 'd', tags[1][2], created_at, kind, substring(pubkey, 1, 4), substring(id, 1, 4) FROM events"
+            .to_owned(),
+        format!(
+            "INSERT INTO events (kind, pubkey, created_at, id, sig, tags, content, content_len, level, ins) \
+             VALUES (30382, unhex('{author}'), {C0}, unhex('{late}'), unhex(repeat('00', 64)), [['d', 'late']], '', 0, 'full', 20000)"
+        ),
+        format!(
+            "INSERT INTO by_arrival SELECT {NUMBER}, substring(id, 1, 8), kind, created_at, substring(pubkey, 1, 4) \
+             FROM events WHERE id = unhex('{late}')"
+        ),
+    ] {
+        db.clickhouse().query(&sql).execute().await.unwrap();
+    }
+    let store = db.store_as(&db.reader().await).await;
+    let asked = ["late", "d7", "nobody"].map(|d| Coordinate {
+        kind: Kind(30_382),
+        pubkey: key(&author),
+        d: d.to_owned(),
+    });
+    let stored = async |of: &[Coordinate]| {
+        let (versions, _) = lookup::Door::from(&store).versions(of).await.unwrap();
+        versions.iter().map(|v| v.stored).collect::<Vec<_>>()
+    };
+    let pg = async |sql: String| db.postgres().batch_execute(&sql).await.unwrap();
+    pg(format!(
+        "INSERT INTO open_epoch (epoch, writer) VALUES ({NUMBER}, 'live')"
+    ))
+    .await;
+    for state in ["open", "taken after the look"] {
+        assert_eq!(stored(&asked[..1]).await, [1], "{state}");
+        assert_eq!(stored(&asked).await, [1, 1, 0], "{state}");
+        pg("DELETE FROM open_epoch".to_owned()).await;
+    }
+    pg(format!(
+        "INSERT INTO batch (epoch, writer, w, ins, rows, chain_ms) VALUES ({NUMBER}, 'live', now(), 20000, 1, 1)"
+    ))
+    .await;
+    assert_eq!(stored(&asked).await, [0, 1, 0]);
+}
+
+// Property: with as many versions as the reads take, the second one up to the 17th and the third up to the 273rd, and of the
+// fourth one as many as a statement of arrivals takes, one less, one more and two more, every version has its own arrival:
+// all but the oldest two do not compete, and one that missed its arrival would win. The two are a
 // tie, so the winner, the lower id, is the last version of a read or the first of the next. With no version that
 // competes the address is not found, and the version asked by its id is not replaced. Source of truth:
 // docs/spec/data.md#current-state against the rows below.
@@ -222,11 +336,13 @@ async fn each_version_has_its_arrival() {
         ..Rec::default()
     };
     let mut want = Vec::new();
-    for count in [499, 500, 501, 502_u64] {
+    for count in [
+        16, 17, 18, 19, 272, 273, 274, 275, 1_272, 1_273, 1_274, 1_275_u64,
+    ] {
         let author = hex_of(2, count);
         // n 0 and 1 have one `created_at`
         let versions: Vec<Ev> = (0..count)
-            .map(|n| Ev::new(&hex_of(1, count * 1_000 + n), &author, 0, C0 + n.max(1)))
+            .map(|n| Ev::new(&hex_of(1, count * 10_000 + n), &author, 0, C0 + n.max(1)))
             .collect();
         rec.sightings
             .extend(versions.iter().enumerate().map(|(n, e)| {
@@ -244,7 +360,7 @@ async fn each_version_has_its_arrival() {
         rec.events.extend(versions);
     }
     let none = hex_of(2, 9);
-    let future: Vec<Ev> = (0..501)
+    let future: Vec<Ev> = (0..273)
         .map(|n| Ev::new(&hex_of(1, 9_000_000 + n), &none, 0, C0 + n))
         .collect();
     rec.sightings.extend(future.iter().map(early));
@@ -262,7 +378,78 @@ async fn each_version_has_its_arrival() {
     let doc = event(&store, &Input::Event(id(&future[0].id)))
         .await
         .unwrap();
-    assert_eq!(facts(&doc), (future[0].id.as_str(), Some(501), false));
+    assert_eq!(facts(&doc), (future[0].id.as_str(), Some(273), false));
+}
+
+// Property: one read gives the versions of each asked coordinate in the order of the question. Of those that compete the
+// highest `created_at` wins, at a tie the lowest id; a version more than a day after its arrival does not compete, its
+// arrival is its first sighting or else the end of its insert day; an addressable coordinate takes only the versions of its
+// `d`, also of one that shares its first 128 bytes, and a replaceable one takes every version, whatever its `d`. Source of
+// truth: the table of docs/spec/data.md#current-state, applied by hand to the versions below.
+#[tokio::test]
+async fn versions_of_many() {
+    let db = fixture::database().await;
+    let author = hex_of(2, 1);
+    let end = (u64::from(fixture::INS) + 1) * 86_400;
+    let of = |n: u64, kind: u16, created_at: u64, d: &str| {
+        let mut e = Ev::new(&hex_of(1, n), &author, kind, created_at);
+        e.tags = vec![vec!["d".to_owned(), d.to_owned()]];
+        e
+    };
+    let whole = "k".repeat(128);
+    let longer = format!("{whole}k");
+    let events = [
+        of(1, 0, end - 10, ""),
+        of(2, 0, end - 10, "x"),
+        // more than a day after the end of its insert day, no sighting
+        of(3, 0, end + 86_401, ""),
+        // a day after its first sighting, the last instant that competes
+        of(4, 3, end + 200_000, ""),
+        of(5, 30_023, end - 5, "a"),
+        of(6, 30_023, end - 1, ""),
+        // a second more than a day after its first sighting
+        of(7, 30_023, end - 2, "b"),
+        of(8, 30_023, end - 8, &whole),
+        of(9, 30_023, end - 7, &longer),
+        of(10, 30_023, end - 6, "a"),
+        of(11, 30_024, end - 4, "a"),
+    ];
+    let seen =
+        |n: usize, s: u64| Sg::of(&events[n - 1], 1, "live", i64::try_from(s).unwrap() * 1_000);
+    let rec = Rec {
+        relays: vec![super::relay(1)],
+        sightings: vec![seen(4, end + 200_000 - 86_400), seen(7, end - 2 - 86_401)],
+        events: events.to_vec(),
+        ..Rec::default()
+    };
+    rec.write(&db).await;
+    let store = db.store_as(&db.reader().await).await;
+    let asked = [
+        (30_023, "b", 1, None),
+        // of two at one instant the id of the second is the lower one: 3c… and 9e…
+        (0, "", 3, Some(2)),
+        (30_023, "a", 2, Some(5)),
+        (30_023, &whole, 1, Some(8)),
+        (3, "", 1, Some(4)),
+        (30_023, "none", 0, None),
+        (30_023, &longer, 1, Some(9)),
+        (30_023, "", 1, Some(6)),
+        (10_002, "", 0, None),
+        (30_024, "a", 1, Some(11)),
+    ];
+    let coordinates = asked.map(|(kind, d, ..)| Coordinate {
+        kind: Kind(kind),
+        pubkey: key(&author),
+        d: d.to_owned(),
+    });
+    let door = lookup::Door::from(&store);
+    let (versions, read) = door.versions(&coordinates).await.unwrap();
+    let got = versions
+        .iter()
+        .map(|v| (v.stored, v.current.map(|c| hex::encode(c.id.0))));
+    let want = asked.map(|(.., stored, n)| (stored, n.map(|n| hex_of(1, n))));
+    assert_eq!(got.collect::<Vec<_>>(), want);
+    assert!(read > 0);
 }
 
 // Property: for an author with 3,000 relay lists, the write relays of an event are those of the list that held at its

@@ -27,7 +27,7 @@ pub struct Limits {
 pub enum Limit {
     Rows,
     Time,
-    /// The memory of one query of the ClickHouse user.
+    /// The memory of one query of the ClickHouse user, or the bytes of its answer.
     Memory,
 }
 
@@ -46,6 +46,8 @@ impl Limit {
             // ("User memory limit exceeded", "(total) memory limit exceeded") the queries beside this one count too:
             // the same read can pass later.
             Engine::BadResponse(text) if text.starts_with(QUERY_MEMORY) => Some(Limit::Memory),
+            // TOO_MANY_ROWS_OR_BYTES, of `max_result_bytes`
+            Engine::BadResponse(text) if text.starts_with("Code: 396.") => Some(Limit::Memory),
             _ => None,
         }
     }
