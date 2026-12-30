@@ -1126,7 +1126,7 @@ At start each role compares the last migration applied in each engine, the finge
 **The promise to installers**, from v1.0:
 
 - An upgrade from the release before never loses data: migrations go forward only, and the backup before them is taken by `upgrade` and checked by `migrate`.
-- `bigbrotr.toml`: keys are only added. A renamed or removed key is an error that names the new key; it is never ignored ([config.md](config.md)).
+- `bigbrotr.toml`: keys are only added. A renamed or removed key is an error that names the new key; it is never ignored ([config.md](config.md)). Each release tests that the file of the release before passes `config check`.
 - `--json`: the `format` field changes version when a field is renamed, removed or changes meaning ([cli.md#json-contract](cli.md#json-contract)).
 - Everything else (commands, metrics, pages) can change; the release notes say what changed.
 

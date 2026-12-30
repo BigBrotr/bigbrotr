@@ -11,7 +11,7 @@ The census arrives in two steps. v0.3 ships the minimal loop that every installa
 
 | Part | Release |
 |---|---|
-| URL rules v1 and the dial guard. Relay identity (URL rules v1) is settled with the logical model at the tag `0.1.0`; frozen at v1.0 | v0.1 |
+| URL rules v1 and the dial guard. Relay identity (URL rules v1) freezes with the logical model at `1.0.0` | v0.1 |
 | The minimal census loop: the registry, the seed list, `relay add` / `block` / `unblock`, validation steps 1 to 3, the `open` + `read` check on a fresh connection every 30 min, collect's connection rows in `checks`, the canary, health and the life cycle with one evidence and one executor, the dormant re-check, the `refused` class, the `User-Agent` and the operators page; the canonical mapping (the identity map until aliases exist) | v0.3 |
 | The alias states that `import` brings from another installation, as aliases of the canonical mapping ([data.md#import](data.md#import)); `relay alias`, the user's alias decision | v0.4 |
 | The full census: discovery from the record and from other monitors, validation step 4 (the alias test) and the re-test per endpoint, the checks `nip11`, `http`, `dns`, `ssl`, `net`, `geo`, the write probe, NIP-66 publication, Tor, the probe key and the use of the identity key, the keys `contact` and `nip05` of the `[identity]` table, the monitor-only installation | v0.5 |
