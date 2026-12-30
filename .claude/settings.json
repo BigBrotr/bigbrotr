@@ -149,7 +149,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "touch \"${CLAUDE_PROJECT_DIR}/.git/loop.beat\" 2>/dev/null || :"
+            "command": "{ f=\"${CLAUDE_PROJECT_DIR}/.git/loop\"; touch \"$f.beat\"; [ -z \"$BB_LOOP\" ] || [ -z \"$CLAUDE_CODE_SESSION_ID\" ] || echo \"$CLAUDE_CODE_SESSION_ID\" > \"$f.session\"; } 2>/dev/null || :"
           }
         ]
       },
