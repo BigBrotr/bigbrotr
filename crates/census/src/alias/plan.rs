@@ -45,6 +45,15 @@ pub struct Memory {
     /// The hosts of which a NIP-11 document changed, with the time of the pass that learned it: a test made before it
     /// moves forward.
     pub changed: HashMap<u32, i64>,
+    /// The aliases with no document of their target (`Store::unproven_aliases`), with the time from which the own test of
+    /// each is due: a day after its last test, also of the run before. `None`: not read yet.
+    pub unproven: Option<HashMap<RelayId, i64>>,
+}
+
+impl Memory {
+    fn unproven(&self, relay: RelayId) -> Option<i64> {
+        self.unproven.as_ref()?.get(&relay).copied()
+    }
 }
 
 /// The validation attempts of an alias that a test found separate (docs/spec/census.md#validation).
@@ -143,11 +152,27 @@ impl<'r> View<'r> {
 /// can move the reference of an endpoint, then the endpoint tests, which can spare the path aliases a test, then the
 /// own tests, those of bot words first.
 pub fn next(view: &View<'_>, memory: &Memory, now_ms: i64, done: &[Task]) -> Option<Task> {
+    // While a root is such an alias, its paths wait for its test: its target is no reference for them.
+    let roots: HashSet<_> = view
+        .registry
+        .relays()
+        .iter()
+        .filter(|r| r.relay.state == State::Alias && !r.alias.operator && is_root(r))
+        .filter(|r| memory.unproven(r.relay.id).is_some())
+        .filter_map(on)
+        .collect();
+    let waits = |r: &RelayEndpoint| {
+        r.relay.state == State::Alias
+            && !is_root(r)
+            && on(r).is_some_and(|endpoint| roots.contains(&endpoint))
+            && !view.pair_alias(r)
+    };
     let due: Vec<&RelayEndpoint> = view
         .registry
         .relays()
         .iter()
         .filter(|r| !done.contains(&Task::Relay(r.relay.id)) && relay_due(view, memory, r, now_ms))
+        .filter(|r| !waits(r))
         .collect();
     let pair = due.iter().find(|r| view.pair_of(r).is_some());
     if let Some(r) = pair {
@@ -165,6 +190,15 @@ pub fn next(view: &View<'_>, memory: &Memory, now_ms: i64, done: &[Task]) -> Opt
             .min_by_key(|r| (turn_of(&r.relay.url), r.relay.id))
             .map(|r| Task::Relay(r.relay.id))
     })
+}
+
+fn is_root(r: &RelayEndpoint) -> bool {
+    turn_of(&r.relay.url) == 0
+}
+
+/// The endpoint of `r` on its host.
+fn on(r: &RelayEndpoint) -> Option<(&'static str, i32)> {
+    r.key.as_ref().map(|k| (k.scheme.as_str(), k.port))
 }
 
 /// The endpoint tests of a host: for each endpoint with a reference one at the root, and one in each other parent path
@@ -267,7 +301,10 @@ fn relay_due(view: &View<'_>, memory: &Memory, r: &RelayEndpoint, now_ms: i64) -
         },
         (State::Alias, _) => {
             let own = memory.own.contains(key) || view.one_document(key, now_ms).is_some();
-            reference.is_some() && ((own && ready) || mentioned())
+            // A path only with a step 1 of today, whose document rule can hold; its root keeps the paths waiting.
+            let unproven = memory.unproven(r.relay.id).is_some_and(|at| at <= now_ms)
+                && (is_root(r) || !is_due(view.rows.get(key), now_ms));
+            reference.is_some() && ((own && ready) || unproven || mentioned())
         }
         (State::Dormant | State::Blocked, _) => false,
     }
@@ -388,7 +425,8 @@ mod tests {
     // Property: an alias of a relay that is `down` gets its own test when a discovery pass found it after its last one,
     // at most once a day, and none while its target is not `down`. An alias that a test found separate and that failed
     // its validation is due at the next step of its ladder and not before. An endpoint test with no result waits, also
-    // when an alias there is due. Source of truth: the triggers, "Result separate" and "No result" of
+    // when an alias there is due. An alias with no document of its target is due from its time on, after the root of its
+    // endpoint while that is one too. Source of truth: the triggers, "Result separate" and "No result" of
     // docs/spec/census.md#alias-retest; the times written out here.
     #[test]
     fn what_moves_an_alias() {
@@ -424,6 +462,37 @@ mod tests {
         memory.ladders.insert(RelayId(2), ladder);
         assert_eq!(pass(&relays, &memory, T - 1), Vec::<String>::new());
         assert_eq!(pass(&relays, &memory, T), ["2"]);
+
+        // An alias with no document of its target: from its time on, the paths of an endpoint after the root there.
+        let unproven = [
+            relay(1, "wss://h.example/inbox", State::Active, None),
+            relay(2, ROOT, State::Alias, Some(1)),
+            relay(3, "wss://h.example/x", State::Alias, Some(1)),
+            relay(4, "wss://h.example:444/x", State::Alias, Some(5)),
+            relay(5, "wss://h.example:444/inbox", State::Active, None),
+        ];
+        let of = |due: &[(u32, i64)]| Memory {
+            unproven: Some(due.iter().map(|(id, at)| (RelayId(*id), *at)).collect()),
+            ..Memory::default()
+        };
+        assert_eq!(pass(&unproven, &of(&[]), T), Vec::<String>::new());
+        assert_eq!(
+            pass(&unproven, &of(&[(2, 0), (3, 0), (4, 0)]), T),
+            ["2", "4"]
+        );
+        assert_eq!(
+            pass(&unproven, &of(&[(2, T + 1), (3, 0)]), T),
+            Vec::<String>::new()
+        );
+        assert_eq!(pass(&unproven, &of(&[(3, T)]), T - 1), Vec::<String>::new());
+        assert_eq!(pass(&unproven, &of(&[(3, T)]), T), ["3"]);
+        // Step 1 is of 31 days ago: it comes first, and a root waits for no result of it.
+        let late = T + 21 * DAY;
+        assert_eq!(pass(&unproven, &of(&[(3, 0)]), late), ["e", "e"]);
+        assert_eq!(
+            pass(&unproven, &of(&[(2, 0), (3, 0)]), late),
+            ["e", "e", "2"]
+        );
 
         relays[1].alias.recheck_ms = Some(T);
         let key = relays[0].key.clone().unwrap();

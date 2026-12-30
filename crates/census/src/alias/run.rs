@@ -213,6 +213,7 @@ impl<'a, A: Asks> Tester<'a, A> {
         }
         let (relays, rows) = store.alias_registry(None).await.map_err(Error::Store)?;
         let separate = self.separate.lock().await.read(store).await?.clone();
+        self.read_unproven(store, &relays).await?;
         let mut by_host: BTreeMap<u32, Vec<RelayEndpoint>> = BTreeMap::new();
         for r in relays {
             by_host.entry(r.relay.host).or_default().push(r);
@@ -251,6 +252,30 @@ impl<'a, A: Asks> Tester<'a, A> {
             dropped = tally.dropped,
             "a pass of the alias tests ended"
         );
+        Ok(())
+    }
+
+    /// Reads once a run which aliases of `relays` have no document of their target.
+    async fn read_unproven(&self, store: &Store, relays: &[RelayEndpoint]) -> Result<(), Error> {
+        if self.memory().unproven.is_some() {
+            return Ok(());
+        }
+        let tested = store.unproven_aliases().await.map_err(Error::Store)?;
+        let unproven: HashMap<RelayId, i64> = relays
+            .iter()
+            .filter(|r| r.relay.state == State::Alias)
+            .filter_map(|r| {
+                let last = tested.get(&r.relay.url)?;
+                Some((r.relay.id, last.saturating_add(NO_RESULT_MS)))
+            })
+            .collect();
+        if !unproven.is_empty() {
+            tracing::info!(
+                aliases = unproven.len(),
+                "aliases by the document of a random path that their target never gave: each gets a test"
+            );
+        }
+        self.memory().unproven = Some(unproven);
         Ok(())
     }
 
@@ -305,8 +330,8 @@ impl<'a, A: Asks> Tester<'a, A> {
     }
 
     /// The first question to the candidate `url` at `at_ms`, before its validation: one `GET` of its NIP-11 document. The
-    /// document of the random path of a catch-all endpoint, on a host of which no test said separate, makes it an alias
-    /// with no connection more (docs/spec/census.md#one-document).
+    /// document of the random path of a catch-all endpoint, which the reference gives too, on a host of which no test
+    /// said separate, makes it an alias with no socket (docs/spec/census.md#one-document).
     pub(crate) async fn first(
         &self,
         store: &Store,
@@ -336,15 +361,16 @@ impl<'a, A: Asks> Tester<'a, A> {
             return Ok(First::Full(None));
         };
         let ended = match self
-            .by_document(&mut who, reference, of_random, at_ms)
+            .by_document(store, &mut who, reference, of_random, at_ms)
             .await
         {
             Ok(Some(ended)) => ended,
             Ok(None) => return Ok(First::Full(who.doc_norm)),
-            Err(held) => {
+            Err(Stop::Held(held)) => {
                 let until = system_time(held.until_ms(at_ms));
                 return Ok(First::Ended(Entry::Held(until)));
             }
+            Err(Stop::Failed(e)) => return Err(e),
         };
         let decision = decision(vec![ended]);
         self.said(&decision.tests).await;
@@ -352,21 +378,27 @@ impl<'a, A: Asks> Tester<'a, A> {
         Ok(First::Ended(wrote.map_err(Error::Store)?.into()))
     }
 
-    /// Asks `who` for its document: the end of its test when that is `of_random`, else `who` keeps it for the full one.
+    /// Asks `who` for its document: the end of its test when that is `of_random` and the one of `reference`, else `who`
+    /// keeps it for the full one.
     async fn by_document(
         &self,
+        store: &Store,
         who: &mut Who,
         reference: &RelayEndpoint,
         of_random: [u8; 32],
         at_ms: i64,
-    ) -> Result<Option<Ended>, Held> {
+    ) -> Result<Option<Ended>, Stop> {
         let doc_norm = self.asks.document(&who.url).await?;
         who.doc_norm = Some(doc_norm);
-        Ok((doc_norm == Some(of_random)).then(|| Ended {
+        if doc_norm != Some(of_random) {
+            return Ok(None);
+        }
+        let doc_norm_ref = self.document_of(store, reference).await?;
+        Ok((doc_norm_ref == doc_norm).then(|| Ended {
             row: AliasTest {
                 step: Step::OneDocument,
                 catch_all: Some(true),
-                doc_norms: [doc_norm, None],
+                doc_norms: [doc_norm, doc_norm_ref],
                 verdict: Verdict::Alias,
                 ..empty(who, reference.relay.id, at_ms)
             },
@@ -554,9 +586,9 @@ impl<'a, A: Asks> Tester<'a, A> {
     ) -> Result<Ended, Stop> {
         let url = canonical(&reference.relay.url).map_err(|_| Held::Late)?;
         let id = reference.relay.id;
-        let doc_norm_ref = match self.stored(store, Some(id), reference.relay.host).await? {
-            None if doc_norm.is_some() => self.asks.document(&url).await?,
-            found => found,
+        let doc_norm_ref = match doc_norm {
+            Some(_) => self.document_of(store, reference).await?,
+            None => self.stored(store, Some(id), reference.relay.host).await?,
         };
         let sides = [
             Side {
@@ -595,6 +627,20 @@ impl<'a, A: Asks> Tester<'a, A> {
             recheck_ms: at_ms.saturating_add(wait),
             answered,
         })
+    }
+
+    /// The `doc_norm` of the document of `reference`: the stored one, or one `GET` with none stored.
+    async fn document_of(
+        &self,
+        store: &Store,
+        reference: &RelayEndpoint,
+    ) -> Result<Option<[u8; 32]>, Stop> {
+        let of = &reference.relay;
+        if let Some(stored) = self.stored(store, Some(of.id), of.host).await? {
+            return Ok(Some(stored));
+        }
+        let url = canonical(&of.url).map_err(|_| Held::Late)?;
+        Ok(self.asks.document(&url).await?)
     }
 
     /// The `doc_norm` of the stored document of `relay`, a relay of `host`.
@@ -648,7 +694,7 @@ impl<'a, A: Asks> Tester<'a, A> {
         let reference = view.path_reference(who.relay(), &who.key);
         let by_document = match reference.zip(of_random) {
             Some((reference, of_random)) => {
-                self.by_document(&mut who, reference, of_random, at_ms)
+                self.by_document(store, &mut who, reference, of_random, at_ms)
                     .await
             }
             None => Ok(None),
@@ -656,7 +702,8 @@ impl<'a, A: Asks> Tester<'a, A> {
         let (ended, held) = match by_document {
             Ok(Some(ended)) => (vec![ended], None),
             Ok(None) => self.tests(store, view, &who, order, at_ms).await?,
-            Err(held) => (Vec::new(), Some(held)),
+            Err(Stop::Held(held)) => (Vec::new(), Some(held)),
+            Err(Stop::Failed(e)) => return Err(e),
         };
         if let Some(held) = held {
             self.keep(lock, &rows_of(ended)).await?;
@@ -708,7 +755,14 @@ impl<'a, A: Asks> Tester<'a, A> {
         if wrote != Wrote::Written {
             return Ok(Ran::Dropped);
         }
-        self.memory().ladders.remove(&r.relay.id);
+        let mut memory = self.memory();
+        memory.ladders.remove(&r.relay.id);
+        if let Some(unproven) = &mut memory.unproven
+            && unproven.remove(&r.relay.id).is_some()
+            && unanswered
+        {
+            unproven.insert(r.relay.id, at_ms.saturating_add(NO_RESULT_MS));
+        }
         Ok(Ran::Ended(verdict))
     }
 

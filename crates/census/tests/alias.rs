@@ -27,7 +27,7 @@ use bigbrotr_net::validate::Failure;
 use bigbrotr_replay::{
     At, Config, Handle, Hostile, Pair, Rate, Redirect, Refusal, Server, fixtures,
 };
-use bigbrotr_store::alias::Verdict;
+use bigbrotr_store::alias::{AliasTest, Step, Verdict};
 use bigbrotr_store::canon::{self, Daily};
 use bigbrotr_store::census::CensusLock;
 use bigbrotr_store::coordination::Coordination;
@@ -1974,10 +1974,11 @@ async fn document_rule() {
 }
 
 // Property: on an endpoint known as catch-all, on a host of which no test said separate, one `GET` of a candidate that
-// gives the document of the random path ends its test: an alias of the reference with `step = 'one-document'` and no
-// socket. Each other case takes the full test, and asks for no document twice: another document, none, a random path
-// with none, a step 1 of 31 days ago, one verdict separate on the host, by an event of a path or by a path that is
-// refused. The same `GET` tests the alias again after 30 days, and another document then brings its own test. Source of
+// gives the document of the random path and of the reference ends its test: an alias of the reference with
+// `step = 'one-document'` and no socket; the row has both documents, also when none of the reference is stored and one
+// more `GET` asks for it. Each other case takes the full test, and asks for no document of a candidate twice: another
+// document, none, a random path with none, a reference with another or none, a step 1 of 31 days ago, one verdict
+// separate on the host, by an event of a path or by a path that is refused. The same `GET` tests the alias again after 30 days, and another document then brings its own test. Source of
 // truth: docs/spec/census.md#one-document; what the test asked, in order, and the rows read with SQL.
 #[tokio::test]
 async fn same_document_ends_the_test() {
@@ -2000,18 +2001,26 @@ async fn same_document_ends_the_test() {
         *all = rest;
         of
     };
-    // The host, the document of its random path, of its `/y`, and of a `/x` that is separate there first.
+    // The host, the document of its random path, of its `/y`, of its root, and whether a `/x` is separate there first.
     let hosts = [
-        ("same.test", one, one, false),
-        ("another.test", one, other, false),
-        ("none.test", one, None, false),
-        ("silent.test", None, one, false),
-        ("separate.test", one, one, true),
+        ("same.test", one, one, one, false),
+        ("asked.test", one, one, one, false),
+        ("another.test", one, other, one, false),
+        ("none.test", one, None, one, false),
+        ("silent.test", None, one, one, false),
+        ("root.test", one, one, other, false),
+        ("bare.test", one, one, None, false),
+        ("separate.test", one, one, one, true),
     ];
     let mut roots = HashMap::new();
-    for (host, random, of_y, separate) in hosts {
+    for (host, random, of_y, of_root, separate) in hosts {
         let root = format!("wss://{host}");
-        roots.insert(host, c.put(active(&root)).await);
+        let id = c.put(active(&root)).await;
+        roots.insert(host, id);
+        match of_root {
+            Some(doc) if host != "asked.test" => c.stored_document(id, doc).await,
+            found => asks.documents.put(&root, vec![found]),
+        }
         asks.random.put(host, step1(random));
         for path in ["/x", "/y"] {
             let own = if separate { overlap(4) } else { overlap(10) };
@@ -2037,7 +2046,7 @@ async fn same_document_ends_the_test() {
     c.candidates(&second.iter().map(String::as_str).collect::<Vec<_>>())
         .await;
     c.validate(&tester, T0 + HOUR).await;
-    for (host, _, of_y, separate) in hosts {
+    for (host, _, of_y, _, separate) in hosts {
         let y = format!("wss://{host}/y");
         let rows = c.tests(&y).await;
         let [row] = &rows[..] else {
@@ -2045,18 +2054,20 @@ async fn same_document_ends_the_test() {
         };
         let state = c.state(&y).await.unwrap();
         let asked = asked(host);
-        if host == "same.test" {
-            assert_eq!(asked, [format!("document {y}")]);
+        if ["same.test", "asked.test"].contains(&host) {
+            let mut wanted = vec![format!("document {y}")];
+            if host == "asked.test" {
+                wanted.push(format!("document wss://{host}"));
+            }
+            assert_eq!(asked, wanted);
             assert_eq!(state, ("alias".into(), Some(roots[host])));
             assert_eq!(
                 (row.step.as_str(), row.verdict.as_str()),
                 ("one-document", "alias")
             );
             assert_eq!((row.catch_all, row.n), (Some(1), (0, 0)));
-            assert_eq!(
-                (row.doc_relay.as_deref(), &row.doc_ref),
-                (Some(&*"01".repeat(32)), &None)
-            );
+            assert_eq!(row.doc_relay.as_deref(), Some(&*"01".repeat(32)));
+            assert_eq!(row.doc_ref, row.doc_relay);
             continue;
         }
         assert_eq!(row.step, "content", "{host}");
@@ -2097,9 +2108,11 @@ async fn same_document_ends_the_test() {
     let old = c.put(active("wss://old.test")).await;
     for (host, known) in [("old.test", T0), ("part.test", T0 + 2 * MONTH)] {
         let root = format!("wss://{host}");
-        if host != "old.test" {
-            c.put(active(&root)).await;
-        }
+        let id = match host {
+            "old.test" => old,
+            _ => c.put(active(&root)).await,
+        };
+        c.stored_document(id, [1; 32]).await;
         c.catch_all(&root, true, known).await;
         let doc = "UPDATE endpoint SET random_doc_norm = decode(repeat('01', 32), 'hex')";
         c.sql(doc).await;
@@ -2123,7 +2136,7 @@ async fn same_document_ends_the_test() {
 }
 
 // Property: the candidate of a catch-all replay relay that gives the document of the random path costs the relay one
-// `GET` and no upgrade. Source of truth: docs/spec/census.md#one-document; the requests that the replay relay counted.
+// `GET` and no upgrade, and one `GET` of the reference while no document of that is stored. Source of truth: docs/spec/census.md#one-document; the requests that the replay relay counted.
 #[tokio::test]
 async fn same_document_is_one_connection() {
     let c = Census::new().await;
@@ -2136,14 +2149,211 @@ async fn same_document_is_one_connection() {
     let [x, y] = ["x", "y"].map(|p| format!("{root}/{p}"));
     c.candidates(&[&x]).await;
     c.validate(&tester, T0).await;
-    let before = net.counters(0).upgrades.len();
+    let before = net.counters(0);
     c.candidates(&[&y]).await;
     c.validate(&tester, T0 + HOUR).await;
     assert_eq!(c.state(&y).await, Some(("alias".into(), Some(of))));
     let counters = net.counters(0);
-    assert_eq!(counters.upgrades.len(), before);
-    let asked = counters.http.iter().filter(|r| r.path == "/y").count();
-    assert_eq!(asked, 1);
+    assert_eq!(counters.upgrades.len(), before.upgrades.len());
+    let asked: Vec<&str> = counters.http[before.http.len()..]
+        .iter()
+        .map(|r| r.path.as_str())
+        .collect();
+    assert_eq!(asked, ["/y", "/"]);
+}
+
+// Property: on a server whose root and made-up paths are one relay and whose `/inbox` is another, `/inbox` is the first
+// address that the registry knows, so it is the reference. Neither a made-up path nor the root is an alias of it, though
+// each gives the document of the random path: the events decide, and a made-up path that comes after the root is an
+// alias of the root. Source of truth: docs/spec/census.md#one-document ("and the reference gives it too"); what the test
+// asked, and the rows read with SQL.
+#[tokio::test]
+async fn the_reference_gives_the_document_too() {
+    let c = Census::new().await;
+    let asks = Recorded::new(&c.db);
+    let tester = Tester::new(&asks);
+    let inbox = c.put(active("wss://two.test/inbox")).await;
+    c.stored_document(inbox, [2; 32]).await;
+    c.catch_all("wss://two.test", true, T0 - DAY).await;
+    c.sql("UPDATE endpoint SET random_doc_norm = decode(repeat('01', 32), 'hex')")
+        .await;
+    let [early, root, late] = ["/xray", "", "/yankee"].map(|p| format!("wss://two.test{p}"));
+    for (url, tenths) in [(&early, 4), (&root, 4), (&late, 10)] {
+        asks.documents.put(url, vec![Some([1; 32])]);
+        asks.content.put(url, vec![overlap(tenths)]);
+    }
+    for (hour, url) in [&early, &root, &late].into_iter().enumerate() {
+        c.candidates(&[url]).await;
+        c.validate(&tester, T0 + i64::try_from(hour).unwrap() * HOUR)
+            .await;
+    }
+    let of_root = c.relay(&root).await.unwrap().0;
+    let relay = Some(("active".to_owned(), None));
+    assert_eq!(c.state(&early).await, relay);
+    assert_eq!(c.state(&root).await, relay);
+    assert_eq!(
+        c.state(&late).await,
+        Some(("alias".to_owned(), Some(of_root)))
+    );
+    let asked = asks.asked("two.test");
+    for (url, reference) in [
+        (&early, "wss://two.test/inbox"),
+        (&root, "wss://two.test/inbox"),
+        (&late, "wss://two.test"),
+    ] {
+        let content = format!("content {url} {reference}");
+        assert!(asked.contains(&content), "{asked:?}");
+    }
+}
+
+/// The verdict of a version that asked no document of the reference: `path` an alias of `of` by the document `[1; 32]`
+/// of the random path.
+fn with_no_proof(path: &str, of: RelayId) -> AliasTest {
+    AliasTest {
+        relay: None,
+        url: url(path),
+        reference: of,
+        at_ms: T0 - DAY,
+        step: Step::OneDocument,
+        catch_all: Some(true),
+        doc_norms: [Some([1; 32]), None],
+        events: [0, 0],
+        overlap: 0.0,
+        access: [String::new(), String::new()],
+        verdict: Verdict::Alias,
+    }
+}
+
+// Property: an alias by the document of a random path, whose target never gave that document, is tested again in the
+// first passes of a census, long before its time, and neither a stop nor a held test loses one or asks one twice. On each
+// host the root, another relay than its target `/inbox`, is `active` again, and its paths, asked after it, are aliases of
+// the root. `two.test` does it in one pass, and `/inbox`, no reference any more, gets its own test there. On `cut.test`
+// the test of `/y` is held, and the census that starts after it asks `/y` alone. On `held.test` the root gives no answer:
+// its paths wait, and it is asked again a day later, also after the restart, not before. What a person decided stays, with
+// no test, and so does an alias whose target gave the document in a check, in an endpoint test or in the test of the
+// alias. Source of truth: docs/spec/census.md#alias-retest; the rows as the earlier version wrote them, what the tests
+// asked, in order, and the states read with SQL.
+#[tokio::test]
+async fn an_alias_with_no_proof_is_tested_again() {
+    let c = Census::new().await;
+    let asks = Recorded::new(&c.db);
+    let decided = |by| Some((by, T0 - DAY, T0 + 29 * DAY));
+    let mut ids = HashMap::new();
+    for host in ["two.test", "cut.test", "held.test", "user.test"] {
+        let [inbox, root, x, y] = ["/inbox", "", "/x", "/y"].map(|p| format!("wss://{host}{p}"));
+        let of = Row {
+            decided: decided("live-v1").filter(|_| host != "two.test"),
+            ..active(&inbox)
+        };
+        let of = c.put(of).await;
+        c.stored_document(of, [2; 32]).await;
+        ids.insert(inbox.clone(), of);
+        let by = if host == "user.test" {
+            "operator"
+        } else {
+            "live-v1"
+        };
+        for path in [&x, &y, &root] {
+            let alias = Row {
+                decided: decided(by),
+                ..alias_of(path, of)
+            };
+            ids.insert(path.clone(), c.put(alias).await);
+            asks.documents.put(path, vec![Some([1; 32])]);
+            asks.content.put(path, same());
+        }
+        asks.content.put(&root, vec![overlap(4)]);
+        c.catch_all(&root, true, T0 - DAY).await;
+        let rows = [&x, &y, &root].map(|path| with_no_proof(path, of));
+        c.lock.alias_tests(&rows).await.unwrap();
+        if host == "two.test" {
+            c.round_end().await;
+        }
+    }
+    asks.content
+        .put("wss://held.test", vec![Ok(None), overlap(4)]);
+    let held = Err(Held::Later(at(T0 + MIN)));
+    asks.content
+        .put("wss://cut.test/y", vec![held, overlap(10)]);
+    // The target gave the document in a check, in the endpoint test, and in the test of the alias.
+    for host in ["check.test", "random.test", "row.test"] {
+        let root = format!("wss://{host}");
+        let of = c.put(active(&root)).await;
+        let path = format!("{root}/x");
+        let alias = Row {
+            decided: decided("live-v1"),
+            ..alias_of(&path, of)
+        };
+        c.put(alias).await;
+        c.catch_all(&root, true, T0 - DAY).await;
+        let mut rows = vec![with_no_proof(&path, of)];
+        let both = [Some([1; 32]); 2];
+        match host {
+            "check.test" => c.stored_document(of, [1; 32]).await,
+            "random.test" => rows.push(AliasTest {
+                step: Step::Document,
+                doc_norms: both,
+                ..with_no_proof(&format!("{root}/bb-0"), of)
+            }),
+            _ => rows[0].doc_norms = both,
+        }
+        c.lock.alias_tests(&rows).await.unwrap();
+    }
+    c.sql("UPDATE endpoint SET random_doc_norm = decode(repeat('01', 32), 'hex')")
+        .await;
+    let of_root = |host: &str| {
+        let content = format!("content wss://{host} wss://{host}/inbox");
+        vec![content.clone(), content, format!("attempt wss://{host}")]
+    };
+    let of_path = |host: &str, path: &str| format!("content wss://{host}{path} wss://{host}");
+    let relay = async |host: &str| {
+        let state = c.state(&format!("wss://{host}")).await;
+        assert_eq!(state, Some(("active".to_owned(), None)), "{host}");
+    };
+    let alias = async |host: &str, path: &str, of: &str| {
+        let state = c.state(&format!("wss://{host}{path}")).await;
+        let of = ids[&format!("wss://{host}{of}")];
+        assert_eq!(state, Some(("alias".to_owned(), Some(of))), "{host}{path}");
+    };
+
+    c.retest(&Tester::new(&asks), T0).await;
+    let mut two = of_root("two.test");
+    two.extend(["/inbox", "/inbox", "/x", "/y"].map(|p| of_path("two.test", p)));
+    assert_eq!(asks.asked("two.test"), two);
+    let mut cut = of_root("cut.test");
+    cut.extend(["/x", "/y"].map(|p| of_path("cut.test", p)));
+    assert_eq!(asks.asked("cut.test"), cut);
+    assert_eq!(asks.asked("held.test"), of_root("held.test")[..1]);
+    relay("cut.test").await;
+    alias("cut.test", "/y", "/inbox").await;
+    for path in ["", "/x", "/y"] {
+        alias("held.test", path, "/inbox").await;
+    }
+
+    let tester = Tester::new(&asks);
+    c.retest(&tester, T0 + HOUR).await;
+    assert_eq!(asks.asked("cut.test"), [of_path("cut.test", "/y")]);
+    for host in ["two.test", "held.test"] {
+        assert_eq!(asks.asked(host), Vec::<String>::new(), "{host}");
+    }
+    c.retest(&tester, T0 + DAY).await;
+    let mut held = of_root("held.test");
+    held.extend(["/x", "/y"].map(|p| of_path("held.test", p)));
+    assert_eq!(asks.asked("held.test"), held);
+    for host in ["two.test", "cut.test", "held.test"] {
+        relay(host).await;
+        for path in ["/x", "/y"] {
+            alias(host, path, "").await;
+        }
+    }
+
+    c.round_end().await;
+    c.retest(&Tester::new(&asks), T0 + DAY + HOUR).await;
+    // With the documents, of every host and every pass.
+    assert_eq!(*asks.asked.lock().unwrap(), Vec::<String>::new());
+    for path in ["", "/x", "/y"] {
+        alias("user.test", path, "/inbox").await;
+    }
 }
 
 // Property: the endpoint test uses the rule too, where the tested URL is the random path, so its answer in step 1, an
@@ -2287,6 +2497,7 @@ async fn a_verdict_before_the_round_ends_counts_after_a_stop() {
     let asks = Recorded::new(&c.db);
     let one = Some([1; 32]);
     let root = c.put(active("wss://stop.test")).await;
+    c.stored_document(root, [1; 32]).await;
     c.put(alias_of("wss://stop.test/x", root)).await;
     c.catch_all("wss://stop.test", true, T0 - DAY).await;
     c.sql("UPDATE endpoint SET random_doc_norm = decode(repeat('01', 32), 'hex')")
@@ -2320,6 +2531,7 @@ async fn a_verdict_of_the_pass_counts_in_it() {
     let tester = Tester::new(&asks);
     let one = Some([1; 32]);
     let root = c.put(active("wss://two.test")).await;
+    c.stored_document(root, [1; 32]).await;
     for (path, of_path, days) in [("/x", None, 2), ("/y", one, 1)] {
         let url = format!("wss://two.test{path}");
         c.put(Row {
@@ -2335,6 +2547,7 @@ async fn a_verdict_of_the_pass_counts_in_it() {
     asks.content.put("wss://two.test/y", same());
 
     let root = c.put(active("wss://part.test")).await;
+    c.stored_document(root, [1; 32]).await;
     c.put(alias_of("wss://part.test/x", root)).await;
     c.put(alias_of("wss://part.test/a/y", root)).await;
     c.sql(
@@ -2371,7 +2584,8 @@ async fn a_verdict_with_no_commit_counts() {
     let c = Census::new().await;
     let asks = Recorded::new(&c.db);
     let tester = Tester::new(&asks);
-    c.put(active("wss://cut.test")).await;
+    let root = c.put(active("wss://cut.test")).await;
+    c.stored_document(root, [1; 32]).await;
     c.catch_all("wss://cut.test", true, T0 - DAY).await;
     c.sql(
         "UPDATE endpoint SET random_doc_norm = decode(repeat('01', 32), 'hex'); \
@@ -2461,7 +2675,7 @@ async fn document_rule_replay() {
             (step, verdict, n),
             "{path}"
         );
-        assert_eq!(row.doc_relay == row.doc_ref, step == "document", "{path}");
+        assert_eq!(row.doc_relay == row.doc_ref, state == "alias", "{path}");
     }
 
     let later = at(T0 + 8 * DAY);

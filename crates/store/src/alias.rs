@@ -48,7 +48,7 @@ pub enum Step {
     /// The document rule.
     Document,
     Content,
-    /// The document of the tested URL is that of the random path: no other step ran.
+    /// The document of the tested URL is that of the random path and of the reference: no other step ran.
     OneDocument,
 }
 
@@ -227,15 +227,38 @@ pub(crate) struct TestRow {
     verdict: i8,
 }
 
+const ALIAS: i8 = 1;
 const SEPARATE: i8 = 2;
 const NO_STEP: i8 = 0;
+const ONE_DOCUMENT: i8 = 4;
 
 impl TestRow {
     /// `AliasTest::separates` of the test.
     fn separates(&self) -> bool {
         self.verdict == SEPARATE && self.step != NO_STEP
     }
+
+    /// The reference and the document of an alias verdict by one document with none of the reference.
+    fn unproven(&self) -> Option<Given> {
+        let alone =
+            self.verdict == ALIAS && self.step == ONE_DOCUMENT && self.doc_norm_ref.is_none();
+        Some(Given {
+            relay: self.reference,
+            doc_norm: self.doc_norm_relay.filter(|_| alone)?,
+        })
+    }
 }
+
+/// A relay and the `doc_norm` of a document of it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, clickhouse::Row, Deserialize)]
+struct Given {
+    relay: u32,
+    doc_norm: [u8; 32],
+}
+
+/// The most documents in one statement, whose text the engine takes up to 262,144 bytes (`max_query_size`): one takes at
+/// most 92 bytes.
+const GIVEN: usize = 2_048;
 
 impl From<&AliasTest> for TestRow {
     fn from(t: &AliasTest) -> TestRow {
@@ -251,7 +274,7 @@ impl From<&AliasTest> for TestRow {
                 Step::RandomPath => 1,
                 Step::Document => 2,
                 Step::Content => 3,
-                Step::OneDocument => 4,
+                Step::OneDocument => ONE_DOCUMENT,
             },
             catch_all: t.catch_all.map(u8::from),
             doc_norm_relay: t.doc_norms[0],
@@ -262,7 +285,7 @@ impl From<&AliasTest> for TestRow {
             access_relay,
             access_ref,
             verdict: match t.verdict {
-                Verdict::Alias => 1,
+                Verdict::Alias => ALIAS,
                 Verdict::Separate => SEPARATE,
                 Verdict::Inconclusive => 3,
             },
@@ -281,13 +304,9 @@ impl Store {
     /// (docs/spec/census.md#one-document): `AliasTest::separates` says the same of one test.
     pub async fn separate_from(&self) -> Result<HashSet<RelayId>, Error> {
         // The journal first: a row leaves it once it is in ClickHouse.
-        let waiting = self
-            .postgres_run(Again::Always, |pg| async move {
-                alias_journal::oldest(&*pg, usize::MAX).await
-            })
-            .await?;
-        let waiting = waiting.iter().map(|(_, test)| test);
-        let waiting = waiting.filter(|t| t.separates()).map(|t| t.reference);
+        let waiting = self.waiting_tests().await?;
+        let waiting = waiting.iter().filter(|t| t.separates());
+        let waiting = waiting.map(|t| t.reference);
         let found: Vec<u32> = self
             .clickhouse()
             .query(
@@ -297,6 +316,103 @@ impl Store {
             .await
             .map_err(ch_error("read the hosts with separate paths"))?;
         Ok(found.into_iter().chain(waiting).map(RelayId).collect())
+    }
+
+    /// The rows of `alias_journal`, the oldest first.
+    async fn waiting_tests(&self) -> Result<Vec<TestRow>, Error> {
+        let waiting = self
+            .postgres_run(Again::Always, |pg| async move {
+                alias_journal::oldest(&*pg, usize::MAX).await
+            })
+            .await?;
+        Ok(waiting.into_iter().map(|(_, test)| test).collect())
+    }
+
+    /// The URLs whose last alias verdict stands on the document of the random path alone: its row has no document of the
+    /// reference, and no check and no test ever had that one from the reference (docs/spec/census.md#alias-retest). Each with
+    /// the time in ms of its last test. The census writes no such verdict: only those of an earlier version are read here.
+    pub async fn unproven_aliases(&self) -> Result<HashMap<String, i64>, Error> {
+        #[derive(clickhouse::Row, Deserialize)]
+        struct R {
+            url: String,
+            reference: u32,
+            doc_norm: [u8; 32],
+            tested: i64,
+        }
+        let at = "read the aliases with no document of their reference";
+        // The journal first: a row leaves it once it is in ClickHouse.
+        let waiting = self.waiting_tests().await?;
+        let rows: Vec<R> = self
+            .clickhouse()
+            .query(
+                "SELECT url, last.3 AS reference, assumeNotNull(last.4) AS doc_norm, tested FROM ( \
+                   SELECT url, toUnixTimestamp64Milli(max(at)) AS tested, \
+                     argMaxIf(tuple(step = 'one-document', isNull(doc_norm_ref), reference, doc_norm_relay), at, \
+                       verdict = 'alias') AS last \
+                   FROM alias_tests WHERE url IN ( \
+                     SELECT url FROM alias_tests WHERE step = 'one-document' AND doc_norm_ref IS NULL) \
+                   GROUP BY url) \
+                 WHERE last.1 AND last.2 AND isNotNull(last.4)",
+            )
+            .fetch_all()
+            .await
+            .map_err(ch_error(at))?;
+        let mut found: HashMap<String, (Given, i64)> = rows
+            .into_iter()
+            .map(|r| {
+                let of = Given {
+                    relay: r.reference,
+                    doc_norm: r.doc_norm,
+                };
+                (r.url, (of, r.tested))
+            })
+            .collect();
+        let mut given: HashSet<Given> = waiting
+            .iter()
+            .filter_map(|t| {
+                Some(Given {
+                    relay: t.reference,
+                    doc_norm: t.doc_norm_ref?,
+                })
+            })
+            .collect();
+        for test in waiting {
+            if let Some(of) = test.unproven() {
+                found.insert(test.url, (of, test.at));
+            } else if test.verdict == ALIAS {
+                found.remove(&test.url);
+            } else if let Some((_, tested)) = found.get_mut(&test.url) {
+                *tested = test.at;
+            }
+        }
+        let asked: HashSet<Given> = found.values().map(|(of, _)| *of).collect();
+        let asked: Vec<Given> = asked.into_iter().collect();
+        for part in asked.chunks(GIVEN) {
+            let of: Vec<String> = part
+                .iter()
+                .map(|g| format!("({}, unhex('{}'))", g.relay, hex::encode(g.doc_norm)))
+                .collect();
+            let rows: Vec<Given> = self
+                .clickhouse()
+                .query(&format!(
+                    "SELECT DISTINCT relay, doc AS doc_norm FROM ( \
+                       SELECT relay, assumeNotNull(doc_norm) AS doc FROM checks \
+                       WHERE type = 'nip11' AND doc_norm IS NOT NULL \
+                       UNION ALL \
+                       SELECT reference, assumeNotNull(doc_norm_ref) FROM alias_tests WHERE doc_norm_ref IS NOT NULL) \
+                     WHERE (relay, doc) IN ({})",
+                    of.join(", ")
+                ))
+                .fetch_all()
+                .await
+                .map_err(ch_error(at))?;
+            given.extend(rows);
+        }
+        found.retain(|_, (of, _)| !given.contains(of));
+        Ok(found
+            .into_iter()
+            .map(|(url, (_, tested))| (url, tested))
+            .collect())
     }
 }
 
