@@ -244,16 +244,21 @@ same_build() {
   [ "$r" = "$s" ] || acc_fail "$2 in $1 runs the build of '${r:-no revision label}', not of the commit under test $s"
 }
 
+# fingerprint: the fingerprint of the file of tables on stdin (docs/spec/data.md#fingerprint), by the script's own reader
+# of that rule. The path is taken here, because a script can change its folder.
+ACC_FINGERPRINT=$(pwd)/tests/acceptance/oracle/fingerprint.py
+fingerprint() { python3 "$ACC_FINGERPRINT"; }
+
 # ledger_equal DIR: the migration ledger of each engine equals the migration files of the commit under test
-# (docs/spec/data.md#migrations): one row per file, version and name from the file name NNNN_name.sql, sha256 of the
-# file bytes, and no other row. Fails with one line that names the first difference.
+# (docs/spec/data.md#migrations): one row per file, version and name from the file name NNNN_name.sql, sha256 the
+# fingerprint of the file, and no other row. Fails with one line that names the first difference.
 ledger_equal() {
   s=$(sha) || exit 1
   for e in clickhouse postgres; do
     want=$(git ls-tree --name-only "$s" "migrations/$e/" | while read -r f; do
       b=$(basename "$f" .sql)
       case $b in [0-9][0-9][0-9][0-9]_*) ;; *) continue ;; esac
-      printf '%d %s %s\n' "$(echo "${b%%_*}" | sed 's/^0*//; s/^$/0/')" "${b#*_}" "$(git show "$s:$f" | sha256sum | cut -c1-64)"
+      printf '%d %s %s\n' "$(echo "${b%%_*}" | sed 's/^0*//; s/^$/0/')" "${b#*_}" "$(git show "$s:$f" | fingerprint)"
     done | sort -n)
     [ -n "$want" ] || acc_fail "the commit $s has no file in migrations/$e/"
     if [ "$e" = clickhouse ]; then

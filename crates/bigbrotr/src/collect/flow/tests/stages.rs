@@ -3,6 +3,7 @@
 //! of this file.
 
 use std::io::BufRead;
+use std::sync::atomic::AtomicUsize;
 
 use bigbrotr_core::doc::{CollectRelays, NoLiveRelays};
 use bigbrotr_core::pace::OwnHosts;
@@ -591,8 +592,8 @@ async fn bottleneck(db: &TempDb, at: SystemTime, calm: u64) -> Option<(String, u
 
 // stages::rule_values_from_state (#1874). Property: `status` answers from the state of collect, with history work left:
 // `sockets` while nothing keeps a request from going out; `hosts` while the walk of a due window waits for the request
-// ceiling of its host, with that one relay in `waits.host_pace`; and `admission`, which is further down the path, while the
-// threads of the verify pool have checks without a pause, then `hosts` again. Source of truth: docs/spec/flow.md#status
+// ceiling of its host, with that one relay in `waits.host_pace`; and `admission`, which is further down the path, while each
+// thread of the verify pool is in a check, then `hosts` again. Source of truth: docs/spec/flow.md#status
 // (the bottleneck rule, steps 2 and 3); the requests that the replay relay counts; the slots of the minute, which does
 // not end, and the checks that this test takes. Race: the ticks come while the actor waits. The two answers by a host
 // pause and by a slow relay are those of the process, in `tests/collect/flow.rs`.
@@ -635,13 +636,16 @@ async fn rule_values_from_state() {
         left: BTreeMap::from([(relay, Wait::Asked)]),
         ..Progress::default()
     });
-    let mut at = SystemTime::now();
-    let mut tick = async |role: &mut Role| {
+    let at = std::cell::Cell::new(SystemTime::now());
+    let once = async |role: &mut Role| {
+        at.set(at.get() + Duration::from_secs(10));
+        role.tick(at.get()).await;
+        bottleneck(&db, at.get(), credit).await
+    };
+    let tick = async |role: &mut Role| {
         let first = tokio::time::Instant::now();
         loop {
-            at += Duration::from_secs(10);
-            role.tick(at).await;
-            if let Some(answer) = bottleneck(&db, at, credit).await {
+            if let Some(answer) = once(role).await {
                 return answer;
             }
             assert!(first.elapsed() < DEADLINE, "every tick saw another test");
@@ -671,29 +675,45 @@ async fn rule_values_from_state() {
     .await;
     assert_eq!(tick(&mut role).await, ("hosts".to_owned(), 1));
 
-    // Checks of 5 ms from 64 callers for each thread: those that wait last 0.3 s, longer than a loaded host takes to wake
-    // the callers, so a copy always waits for a thread.
-    let busy = Arc::new(std::sync::atomic::AtomicBool::new(true));
+    // One check in each thread of the pool, from before two ticks until just before the third reads the pool: a reading
+    // before the threads have begun would leave their start in the span, which a slow host makes long. The pool counts a
+    // check when it ends, so the time of these is above that between the last two readings.
     let verify = role.shared.verify.clone();
-    let callers: Vec<_> = (0..64 * verify.threads())
-        .map(|_| {
-            let (busy, verify) = (Arc::clone(&busy), verify.clone());
-            tokio::spawn(async move {
-                while busy.load(Ordering::Relaxed) {
-                    verify
-                        .run(|| std::thread::sleep(Duration::from_millis(5)))
-                        .await;
-                }
+    let first = tokio::time::Instant::now();
+    let busy = loop {
+        let inside = Arc::new(AtomicUsize::new(0));
+        let held: Vec<_> = (0..verify.threads())
+            .map(|_| {
+                let (hold, end) = std::sync::mpsc::channel::<()>();
+                let (verify, inside) = (verify.clone(), Arc::clone(&inside));
+                tokio::spawn(async move {
+                    let check = move || {
+                        inside.fetch_add(1, Ordering::Relaxed);
+                        // Until `held` goes.
+                        let _ = end.recv();
+                    };
+                    verify.run(check).await;
+                });
+                hold
             })
+            .collect();
+        reached("a check in each thread of the pool", || async {
+            inside.load(Ordering::Relaxed) == verify.threads()
         })
-        .collect();
-    tick(&mut role).await;
-    assert_eq!(tick(&mut role).await, ("admission".to_owned(), 1));
-    busy.store(false, Ordering::Relaxed);
-    for c in callers {
-        c.await.unwrap();
-    }
-    tick(&mut role).await;
+        .await;
+        for _ in 0..2 {
+            tick(&mut role).await;
+        }
+        drop(held);
+        while !verify.idle() {
+            tokio::task::yield_now().await;
+        }
+        if let Some(answer) = once(&mut role).await {
+            break answer;
+        }
+        assert!(first.elapsed() < DEADLINE, "every tick saw another test");
+    };
+    assert_eq!(busy, ("admission".to_owned(), 1));
     assert_eq!(tick(&mut role).await, ("hosts".to_owned(), 1));
     assert_eq!(net.counters(0).requests.len(), asked, "no walk went out");
     role.stop().await;

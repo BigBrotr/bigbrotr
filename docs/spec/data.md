@@ -725,6 +725,18 @@ SOURCE(CLICKHOUSE(USER 'canon_loader'
 LAYOUT(HASHED()) LIFETIME(0);               -- never reloads by itself
 ```
 
+<a id="map-load"></a>**When the map is loaded.** ClickHouse does not hold a statement that loads a dictionary at its first use to its memory limit (measured on 26.8.73.10: a statement with a limit of 100 MiB took 1,024 MiB and ended well; with the dictionary loaded before, it was refused at 97 MiB). So no statement should load it:
+
+| When | Who loads it |
+|---|---|
+| it is made (`migrate`), or made again (a job makes `canon_was`, the map of an earlier version, for each count of moved relays) | ClickHouse, in the `CREATE`, which fails when it cannot |
+| ClickHouse starts | ClickHouse. When it cannot read the table (it is missing or damaged, or `canon_loader` may not read it), it starts all the same and the map is `FAILED`. ClickHouse tries again by itself, after waits that grow (measured: 10, 20, 30, 40, 55 and 90 seconds after the start) |
+| the map is not loaded, or `FAILED` | `maintain`, at each tick, so within 10 seconds once the cause is gone |
+| the map changes | [the reload](#canonical), below |
+| a restore | `restore`, once the rows of `relay_canon` are back: its migrations made the dictionary, and loaded it, while the table was empty |
+
+While it is `FAILED`, each read of the map ends with the error of ClickHouse that names the cause. No number is wrong: `dictGetOrDefault` gives its default for an address with no row, never for a map that is not there. So `serve` answers a page that counts relays with an error, a statistic of relays fails and is tried again ([statistics.md#failed](statistics.md#failed)), `census` goes on, for it never reads the map, and `collect` goes on, but asks no target of a deletion request, and an audit that needs the map ends `interrupted`, until the map is back. `doctor` names it as a problem, with the error code, and the log of `maintain` has the whole error. Loading at the start and in the `CREATE` is the setting `dictionaries_lazy_load` = false of ClickHouse. The shared engine of the tests does not have it: there the user `canon_loader` does not exist yet when a migration makes the dictionary. Tests: `a_first_use_of_the_relay_map_keeps_its_limit`, `a_map_that_failed_is_loaded_again`, and each test that restores.
+
 Every read applies it the same way: `dictGetOrDefault('bigbrotr.canon', 'canonical', toUInt64(relay), relay)`. The `reader` user has `dictGet` on `bigbrotr.canon` ([api.md#sql](api.md#sql)). The map at an earlier version V is `argMax(canonical, version)` over the rows with `version ≤ V`: `relay_canon` is a plain `MergeTree`, so a merge keeps every version (measured on the probe: 4 rows of 4 after `OPTIMIZE FINAL`; with `ReplacingMergeTree(version)` 3 versions of one address became 1 row).
 
 **The source user.** The dictionary loads its rows as `canon_loader`, a ClickHouse user that the generated `users.d` defines ([security.md#secrets](security.md#secrets)): no password, allowed only from the ClickHouse container itself (`::1` and `127.0.0.1`), `SELECT` on `bigbrotr.relay_canon` only. Why no password: the table is not secret, and no other container can log in as the user. Why a named user: the installation removes the `default` user, and a source without `USER` logs in as `default`. Measured on ClickHouse 26.8.59.11 with `default` removed: `dictGet` through `canon_loader` returns the map; the same source without `USER` fails with code 516 (`AUTHENTICATION_FAILED`); `canon_loader` from another container fails with code 516; `canon_loader` on another table fails with code 497 (`ACCESS_DENIED`); a `reader` with only `dictGet` reads the map.
@@ -2636,7 +2648,7 @@ Release: v0.1; one file of tables per engine and `views.sql` v0.2
 
 | At this place | Take | Token |
 |---|---|---|
-| a blank, a tab or a line end | that byte | none |
+| a blank, a tab, a form feed or a line end | that byte | none |
 | `--` | the bytes up to the end of the line | none |
 | `/*` | the bytes up to the next `*/`, with it | none |
 | `COMMENT` in capitals, then white space, then a text in `'` | the word, the white space and the text | none |

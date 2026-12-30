@@ -1,9 +1,9 @@
 $ bigbrotr status collect
-Collect is behind: a new event is stored 31 s after it arrives. The database
-writes too slowly, mostly because of a slow disk or too little memory, and
-history slows down by itself. If it lasts: a higher memory under [resources] in
-bigbrotr.toml, once the file is applied.
-fix: bigbrotr config env && docker compose up -d
+Collect is behind: a new event is stored 31 s after it arrives. The writes of
+the database take too long. Mostly the disk is slow, and history slows down by
+itself. If it lasts: the data needs a faster disk, an SSD. The probe measures
+this one.
+more: bigbrotr doctor --probe
 collect   ● running   up 6 d 3 h · last tick 3 s ago
 relays    1,642 of 1,812 relays answer · 3 connect now · 155 do not connect now
           9 wait · 3 refuse

@@ -1103,6 +1103,7 @@ pub(super) async fn next_report(reports: &mut mpsc::Receiver<Report>) -> Report 
                 taken: true,
                 wanted: u64::try_from(ids.len()).unwrap(),
                 room: u64::MAX,
+                full: false,
             });
         }
         Report::Checked { reply, .. } => {

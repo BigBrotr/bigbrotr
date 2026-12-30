@@ -612,7 +612,7 @@ async fn a_target_that_is_back_is_asked_until_an_ok_end() {
         // The end of the actor, then the final one of the runner.
         for _ in 0..2 {
             let end = Report::SessionEnd(neg_end(n, relay, status));
-            assert!(s.take(end).await.is_ok());
+            hands_over(s, end).await;
             hub.end(SessionId(n));
         }
         hub.requests_due(relay, i64::MAX).unwrap()
@@ -746,6 +746,15 @@ fn neg_end(n: u64, relay: RelayId, status: Status) -> SessionEnd {
     }
 }
 
+/// The end of a session, and the `neg` sightings that it hands to the writer, as the loop of the stage does while the
+/// queue has room.
+async fn hands_over(s: &mut Stage, end: Report) {
+    assert!(s.take(end).await.is_ok());
+    while !s.handing.is_empty() {
+        assert!(s.hand().await.is_ok());
+    }
+}
+
 /// The `neg` sightings that went to the chain, with each id as its place in `events`: `neg R n`.
 fn seen(chain: &mut testkit::Sent, events: &[Event]) -> Vec<String> {
     let name = |id: &EventId| events.iter().position(|e| e.id == *id).unwrap();
@@ -826,7 +835,7 @@ async fn skipped_forged_id_not_held() {
     assert_eq!(bodies(&mut s, 8, Some(&[]), false).await, Next::Done);
     assert!(samples_of(&mut s, 8).await.is_empty());
     let end = Report::SessionEnd(neg_end(8, d, Status::Ok));
-    assert!(s.take(end).await.is_ok());
+    hands_over(&mut s, end).await;
     assert_eq!(seen(&mut chain, &names), Vec::<String>::new());
 }
 
@@ -880,7 +889,7 @@ async fn final_rows_wait_for_w() {
 
 /// The read of a need list in a stage with no engine: no body of it is stored.
 fn none_listed() -> Listed {
-    Arc::new(|_| Box::pin(async { Vec::new() }))
+    Arc::new(|_, _| Box::pin(async { Vec::new() }))
 }
 
 /// The admission of a stage with no engine: every known read finds nothing.
@@ -2332,7 +2341,7 @@ async fn need_split() {
         ended_ms: now + 1,
         ..neg_end(3, a, Status::Ok)
     };
-    assert!(s.take(Report::SessionEnd(ended)).await.is_ok());
+    hands_over(&mut s, Report::SessionEnd(ended)).await;
     drop(s);
     while let Some(item) = rows.recv().await {
         sent.push(item);

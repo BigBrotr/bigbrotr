@@ -49,7 +49,7 @@ use roles::{
     CAUSES, COLLECT, COLLECTION_PAUSED, Life, MAINTAIN, ROLE_DOWN, ROLE_LATE, RoleRow, down_fix,
     of_part,
 };
-use stages::{Collect, Inputs, LIVE_LAG_S, Limit, at_bandwidth};
+use stages::{Collect, Cut, Inputs, LIVE_LAG_S, Limit, at_bandwidth};
 
 /// The roles that the file of an installation runs (`runs`) and whose process does not live, by the sessions of one read.
 /// While a `migrate` lives they wait for it.
@@ -714,6 +714,8 @@ pub struct GovernorRow {
     pub disk_free_min_bytes: u64,
     /// What the governor adds to the sizes when it knows it; each `None` when the row does not hold it.
     pub credit_zero_since_ms: Option<i64>,
+    /// What lowered the credit last, while it is below its cap (docs/spec/flow.md#credit-cut).
+    pub credit_cut: Option<Cut>,
     pub largest_partition: Option<PartitionBytes>,
     pub most_parts: Option<PartitionName>,
     pub months: Option<MonthsRow>,
@@ -1099,6 +1101,7 @@ fn governor_row(g: &Governor, limits: &Limits, now_ms: i64) -> Result<GovernorRo
         tables_bytes: size("tables_bytes")?,
         disk_free_min_bytes: size("disk_free_min_bytes")?,
         credit_zero_since_ms: read_part(&g.stages, "store", "credit_zero_since_ms"),
+        credit_cut: read_part(&g.stages, "store", "credit_cut"),
         largest_partition: read_part(&g.stages, "store", "largest_partition"),
         most_parts: read_part(&g.stages, "store", "most_parts"),
         months: read_part(&g.stages, "store", "months"),
@@ -1168,7 +1171,7 @@ pub fn build(rows: &Rows, limits: &Limits, now_ms: i64) -> Result<View, Unread> 
         };
         let left = work_left(&c.relays, &governor_doc);
         let of_file = (limits, transfer, now_ms);
-        let rule = inputs(c, state, governor, lag.chain_s, of_file, left);
+        let rule = inputs(c, state, governor, &lag, of_file, left);
         CollectStatus {
             state,
             config_applied: None,
@@ -1379,7 +1382,7 @@ fn inputs(
     c: &Collect,
     state: RoleState,
     g: &GovernorRow,
-    live_chain_s: Option<f64>,
+    lag: &Lag,
     (limits, transfer, now_ms): (&Limits, Option<MonthCount>, i64),
     work_left: bool,
 ) -> Inputs {
@@ -1399,7 +1402,8 @@ fn inputs(
         merges: g.merges,
         delayed: g.delayed,
         chain: g.chain,
-        live_chain_s,
+        live_chain_s: lag.chain_s,
+        live_late: stages::above(lag.live_p95_s, LIVE_LAG_S),
         cold_holds: c.stages.writer.cold_holds,
         waiting: u64::from(c.stages.dedupe.waiting),
         verify_busy: c.stages.admission.verify_busy_share,
@@ -1410,6 +1414,7 @@ fn inputs(
         history_bytes: c.stages.permits.history_bytes,
         credit: (state != RoleState::Stale).then_some(g.credit),
         credit_cap: g.cap,
+        credit_cut: g.credit_cut,
         stopped: stops
             .into_iter()
             .find_map(|(limit, holds)| holds.then_some(limit)),
@@ -1464,7 +1469,7 @@ impl View {
             c,
             role.state,
             self.governor.as_ref()?,
-            self.doc.lag.chain_s,
+            &self.doc.lag,
             (&self.limits, self.transfer, self.doc.as_of_ms),
             work_left(&role.relays, &role.governor),
         ))

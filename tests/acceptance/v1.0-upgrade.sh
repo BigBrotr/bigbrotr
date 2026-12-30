@@ -67,7 +67,7 @@ candidate ""; old=$VERSION; old_image=$IMAGE
 nx=$(artefact candidate-next) || exit 1
 candidate "$nx"; new=$VERSION
 git cat-file -e "$COMMIT:tests/upgrade/probe.sql" 2> /dev/null || acc_fail "$COMMIT has no tests/upgrade/probe.sql (docs/spec/code.md#artefacts)"
-probe=$(git show "$COMMIT:tests/upgrade/probe.sql" | sha256sum | cut -c1-64)
+probe=$(git show "$COMMIT:tests/upgrade/probe.sql" | fingerprint)
 echo "$IMAGE" | grep -q '@sha256:[0-9a-f]\{64\}$' || acc_fail "the candidate-next image $IMAGE is not pinned by digest"
 [ "$new" != "$old" ] || acc_fail "candidate-next has the version of candidate ($old)"
 echo "$ACC_NAME: $old -> $new, $IMAGE (commit $COMMIT)"
