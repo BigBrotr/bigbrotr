@@ -336,7 +336,7 @@ HTTP 429, a status of 500 or more or no answer says nothing of a document. The d
 
 <a id="kept-answers"></a>**An address costs one connection.** What the made-up path and its relay answered serves every test of the endpoint for two hours, in memory (start value). An address then costs its own connection, and one `GET` where events prove nothing; an alias needs no [validation](#validation).
 
-**Nothing is asked twice.** What a test learned stays until it ends, or until nobody used it for two hours. So a test that finds no [room](#alias-room) goes on with its next question, and so does one whose validation waits: each connection that it gets brings it one step on, and it ends whatever else takes the budget of its relay (tests `a_held_test_asks_nothing_twice`, `names_on_a_host_hold_no_relay_back`).
+**Nothing is asked twice.** What a test learned stays until it ends, or until nobody used it for two hours. So a test that finds no [room](#alias-room) goes on with its next question, and so does one whose validation waits: each connection that it gets brings it one step on, and it ends beside anything that leaves its relay that room now and then (tests `a_held_test_asks_nothing_twice`, `names_on_a_host_hold_no_relay_back`).
 
 **One window.** The later of two answers is asked up to the moment at which the kept one was, so what a relay got since is in neither, and two looks hours apart compare the same time (test `looks_hours_apart_compare_one_window`). A relay that replaced older events since then can still differ: the second look asks both now.
 
