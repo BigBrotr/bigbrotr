@@ -1191,6 +1191,24 @@ async fn says_how_complete() {
     done(&db, "coverage_span", u16::try_from(day).unwrap(), "ok").await;
     let doc = of(&month, None).await;
     assert_eq!(doc.coverage, Some(coverage(NOV, (2, 3), true)));
+    // the day of a removal of months writes each row again; one that it left out still has them, and says nothing
+    let removal = format!(
+        "INSERT INTO prune_log (id, at, what, arg, state, updated) VALUES (1, {}, 'keep', '[202511]', 'done', now64(3))",
+        day * DAY + 60
+    );
+    run(&db, &removal).await;
+    let left_out = span(2).replace(&format!("{day})"), &format!("{})", day - 1));
+    for (second, covered) in [(span(2), 2), (left_out, 1), (span(2), 2)] {
+        run(&db, "TRUNCATE TABLE coverage_span").await;
+        run(
+            &db,
+            &format!("INSERT INTO coverage_span VALUES {}, {second}", span(1)),
+        )
+        .await;
+        let doc = of(&month, None).await;
+        assert_eq!(doc.coverage, Some(coverage(NOV, (covered, 3), true)));
+    }
+    run(&db, "TRUNCATE TABLE prune_log").await;
     run(&db, "TRUNCATE TABLE relay_span").await;
     run(
         &db,

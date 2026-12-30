@@ -399,6 +399,7 @@ impl Maintain<'_> {
             }
         }
         engine.of(self.jobs.start(self.store, now)).await;
+        engine.of(self.jobs.tell_spills(self.store)).await;
     }
 
     /// The state of the rules after `e`, and a line of the log for each change.

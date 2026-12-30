@@ -15,6 +15,7 @@ use bigbrotr_core::url::canonical;
 use bigbrotr_core::verify::admit;
 use bigbrotr_core::{Event, EventId, Kind, Level, Method, PubKey, Received, RelayId, SessionId};
 use bigbrotr_query::{Budget, Cursor, Filter, Newest, Query, ReadError};
+use bigbrotr_store::chain::{Clock, Wall};
 use bigbrotr_store::dedupe::Seen;
 use bigbrotr_store::ops::rebuild::trim_arrivals;
 use bigbrotr_store::pg::rows::open_epoch::{self, BodyWriter};
@@ -1382,6 +1383,41 @@ async fn the_tail_waits_for_no_other_writer() {
     for at in [empty, old] {
         assert_eq!(tail(at, 1).await, new);
     }
+}
+
+// Property: the tail says up to when it has given every event of its lane: the number of an epoch at its end, 1 before it in
+// its middle; with nothing after it the time, or 1 before the number that the lane holds open, and never past that; the number
+// of another writer does not hold it. Source of truth: docs/spec/flow.md#epoch-number (a number is taken before the first row
+// is sent), and the epochs written here.
+#[tokio::test]
+async fn an_idle_tail_moves_with_the_time() {
+    let db = database().await;
+    let q = query(&db).await;
+    let tail = async |at, bytes| {
+        let budget = budget(1_000_000);
+        let read = q.arrived(Lane::Live, || None, at, bytes, budget).await;
+        let read = read.unwrap();
+        (read.events.len(), read.at, read.whole_ms)
+    };
+    let open = async |sql: String| db.postgres().batch_execute(&sql).await.unwrap();
+    let from_now = Wall.now_ms().cast_unsigned();
+    let start = q.arrivals_end(Lane::Live).await.unwrap();
+    let (n, at, whole_ms) = tail(start, 1 << 20).await;
+    assert_eq!((n, at), (0, start));
+    assert!(whole_ms >= from_now, "{whole_ms}");
+
+    epoch_of(&db, "live", E0, 2).await;
+    let (n, middle, whole_ms) = tail(start, 1).await;
+    assert_eq!((n, whole_ms), (1, E0 - 1));
+    let (n, end, whole_ms) = tail(middle, 1 << 20).await;
+    assert_eq!((n, whole_ms), (1, E0));
+    open(format!(
+        "INSERT INTO open_epoch VALUES ({E0} + 1, 'import:7'), ({E0} + 2, 'bulk')"
+    ))
+    .await;
+    assert!(tail(end, 1).await.2 >= from_now);
+    open(format!("INSERT INTO open_epoch VALUES ({E0} + 3, 'live')")).await;
+    assert_eq!(tail(end, 1).await, (0, end, E0 + 2));
 }
 
 /// The second `created_at` of row `number` of a page over many months: the first second of each of 58 months from 2020-01

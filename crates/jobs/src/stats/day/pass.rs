@@ -16,8 +16,8 @@ use crate::Error;
 use crate::stats::rebuild::loaded;
 use crate::stats::run::place::{self, Target};
 use crate::stats::run::{
-    self, Cell, FROM_EVENTS, FROM_SIGHTINGS, Job, Session, Sliced, copied, count, each_sliced,
-    pieces, removed, slices,
+    self, Cell, Counted, FROM_EVENTS, FROM_SIGHTINGS, Job, Session, Sliced, copied, count,
+    each_sliced, pieces, removed, slices,
 };
 use crate::stats::sql;
 
@@ -64,8 +64,8 @@ impl Source {
     }
 
     /// The tables whose rows the slices of a pass count.
-    pub(in crate::stats) fn counted(self) -> [&'static str; 2] {
-        [self.sightings, BODIES]
+    pub(in crate::stats) fn counted(self) -> [Counted<'static>; 2] {
+        [(self.sightings, 1), (BODIES, 1)]
     }
 }
 
@@ -88,7 +88,7 @@ pub(in crate::stats) const KNOWN_SLICES: u64 = 8;
 const STREAMED_SLICES: u64 = 4;
 /// The rows of their first slice: they write most of the bytes of a pass, so one of all their rows can take minutes
 /// (docs/spec/statistics.md#slice-time, start value).
-const FIRST: u64 = 500_000;
+pub(in crate::stats) const FIRST: u64 = 500_000;
 
 /// What the working tables hold since the pass of the days that filled them last (docs/spec/statistics.md#pass-kept). It
 /// is the position of the job `day_pass`.
@@ -165,7 +165,7 @@ pub(super) async fn kept(
 }
 
 /// Those of the tables `counted` whose rows the cells of a pass that fills `wanted` count.
-fn of_pass<'a>(counted: &'a [&'a str; 2], wanted: &[&str]) -> &'a [&'a str] {
+fn of_pass<'a>(counted: &'a [Counted<'a>; 2], wanted: &[&str]) -> &'a [Counted<'a>] {
     if wanted.contains(&PAIRS) || wanted.contains(&FAULTS) {
         counted
     } else {
@@ -261,7 +261,7 @@ pub(in crate::stats) async fn fill(
             target: Target::Working(BODIES),
             sql: sql::load(BODIES)?,
             params: &params,
-            tables: &[wanted.source.events],
+            tables: &[(wanted.source.events, 1)],
             days,
         };
         copied(job, session, fill, &pieces).await?;

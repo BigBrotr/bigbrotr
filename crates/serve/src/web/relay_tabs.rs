@@ -500,6 +500,8 @@ struct Collection {
     declared: Option<String>,
     delays: Vec<Delay>,
     vantage: Option<String>,
+    /// The count of the bands failed, for this relay or for every one, or nobody can say it.
+    failed: Option<Html>,
     bands: Option<Html>,
     /// How far back it is read, in words.
     history: Html,
@@ -624,6 +626,7 @@ fn of_collection(
                 .unwrap_or_default(),
         ),
         vantage: cells::vantage(&doc.latency.vantage),
+        failed: coverage::not_counted(coverage),
         bands,
         history: fmt::said(&history.map(|h| h.reach).unwrap_or_default().to_string()),
         is_asked: history.is_some_and(|h| h.reach.t_from.is_some()),
@@ -651,23 +654,6 @@ fn of_collection(
             .chain([of.source("bigbrotr.coverage/1", coverage.page.as_of_ms, json)])
             .chain(more.into_iter().flatten().filter(|_| doc.collected))
             .collect(),
-    }
-}
-
-/// What a status says of the window of its session.
-fn covers(status: Status) -> &'static str {
-    match status {
-        Status::Ok => "the whole window; every spot check passed",
-        Status::Open => "it runs now",
-        Status::Interrupted => "a part: from its start to the last event that was read",
-        Status::Saturated => "all but one second that holds more events than a page",
-        Status::Refused => "a part, until the relay refused more requests",
-        Status::NoCredit => "a part, until this installation took its room away",
-        Status::RefusedAuth => "nothing: the relay asked for a login",
-        Status::RefusedSize => "nothing: the relay refused to compare even one hour",
-        Status::RefusedAge => "nothing: the relay refuses dates past an age",
-        Status::Violation => "nothing: more than 1 % of the ids were wrong or not served",
-        Status::Inconsistent => "nothing: a spot check found an event that the relay had left out",
     }
 }
 
@@ -756,7 +742,7 @@ fn of_sessions(
     };
     let by_status = Status::ALL.into_iter().map(|status| {
         let counts = METHODS.map(|method| count(status, method)).to_vec();
-        (coverage::status(status), counts, covers(status))
+        (coverage::status(status), counts, coverage::covers(status))
     });
     let path = of.path();
     let mut filters = Filters::new(of.address, &path, &["cursor"]);
@@ -1004,6 +990,7 @@ mod tests {
             declared: None,
             delays: delays(buckets),
             vantage: None,
+            failed: None,
             bands: None,
             history: Html::default(),
             is_asked: false,
