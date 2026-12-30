@@ -18,6 +18,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use bigbrotr_census::alias::{Answer, Asks, Document, Held, Path, Side, Tester, compare};
 use bigbrotr_census::checks::Net;
 use bigbrotr_census::validate::{self, Outcome};
+use bigbrotr_core::pace::RELAY_CONNS;
 use bigbrotr_core::relay_state::CheckReason;
 use bigbrotr_core::url::{Network, RelayUrl, canonical};
 use bigbrotr_core::{Event, Kind, RelayId};
@@ -539,7 +540,7 @@ impl Asks for Recorded<'_> {
         self.attempts.next(url.as_str()).unwrap_or(Outcome::Passed)
     }
 
-    async fn room(&self, _: &RelayUrl) -> Result<(), Held> {
+    async fn room(&self, _: &RelayUrl, _: usize) -> Result<(), Held> {
         Ok(())
     }
 
@@ -590,7 +591,6 @@ fn answer(access: &str, range: Range<u16>) -> Answer {
     Answer {
         access: access.to_owned(),
         ids: ids.collect(),
-        shuffles: false,
     }
 }
 
@@ -602,18 +602,14 @@ fn overlap(tenths: u16) -> Answer {
 }
 
 // Property: other access answers are another relay; with 10 events or more on both sides an overlap of 0.9 is an alias,
-// one under 0.5 another relay, and one between them undecided. With fewer events on a side, or against a reference that
-// does not agree with itself, the documents decide: with equal ids in the first case; and with a document that did not
-// come nothing is said. What says no alias is asked again where the two gave other answers. Source of truth: "The
-// comparison" and "Where events prove nothing" of docs/spec/census.md#alias-test; the overlaps counted by hand.
+// one under 0.5 another relay, whatever the documents say, and one between them undecided. With fewer events on a side and
+// equal ids the documents decide, and with one that did not come nothing is said. What says no alias is asked again where
+// the two gave other answers. Source of truth: "The comparison" and "Where events prove nothing" of
+// docs/spec/census.md#alias-test; the overlaps counted by hand.
 #[test]
 fn what_two_answers_say() {
     use Verdict::{Alias, Inconclusive, Separate};
     let root = || answer("", 0..20);
-    let shuffles = || Answer {
-        shuffles: true,
-        ..root()
-    };
     let (same, other) = (Some(true), Some(false));
     for (url, reference, documents, want, again) in [
         (answer("auth", 0..20), root(), same, Separate, true),
@@ -622,6 +618,7 @@ fn what_two_answers_say() {
         (answer("", 0..17), root(), other, Inconclusive, true),
         (answer("", 0..10), root(), other, Inconclusive, true),
         (answer("", 10..30), root(), other, Separate, true),
+        (answer("", 40..60), root(), same, Separate, true),
         (answer("", 0..9), answer("", 0..9), same, Alias, false),
         (
             answer("", 0..9),
@@ -645,10 +642,6 @@ fn what_two_answers_say() {
             Inconclusive,
             true,
         ),
-        (answer("", 40..60), shuffles(), same, Alias, false),
-        (answer("", 40..60), shuffles(), other, Inconclusive, true),
-        (answer("", 0..19), shuffles(), other, Alias, false),
-        (answer("auth", 40..60), shuffles(), same, Separate, true),
     ] {
         let got = compare(&url, &reference, documents);
         let what = format!("{} {} of {}", url.access, got.events[0], got.events[1]);
@@ -723,9 +716,8 @@ async fn a_second_look_decides() {
 
 // Property: where events prove nothing the access answer and the documents decide: an alias has the document of the
 // made-up path and of its relay, or none, by an answer of the host, where the made-up path has none and the relay has
-// one. One that does not come decides nothing. A reference that answers the same question with other events is such a
-// case, whatever the events of the URL. Source of truth: docs/spec/census.md#document-rule; the cases built by hand and
-// the rows read with SQL.
+// one. One that does not come decides nothing. Where each of the three shows other events, one document of all three
+// makes no alias. Source of truth: docs/spec/census.md#document-rule; the cases built by hand and the rows read with SQL.
 #[tokio::test]
 async fn documents_where_events_prove_nothing() {
     use Document::{None as Without, Of, Unknown};
@@ -735,10 +727,6 @@ async fn documents_where_events_prove_nothing() {
     let tester = Tester::new(&asks);
     let (one, other) = (Of([1; 32]), Of([2; 32]));
     let closed = || answer(CLOSED, 0..0);
-    let shuffles = || Answer {
-        shuffles: true,
-        ..answer("", 0..20)
-    };
     let (alias, open) = (("document", "alias"), ("content", "inconclusive"));
     // What the made-up path shows, the root and the URL; the document of each.
     let cases = [
@@ -754,9 +742,9 @@ async fn documents_where_events_prove_nothing() {
             alias,
         ),
         (
-            [answer("", 0..20), shuffles(), answer("", 40..60)],
+            [answer("", 20..40), answer("", 0..20), answer("", 40..60)],
             [one; 3],
-            alias,
+            ("random-path", "separate"),
         ),
         ([closed(), closed(), closed()], [one, one, other], open),
         ([closed(), closed(), closed()], [one, one, Without], open),
@@ -765,11 +753,6 @@ async fn documents_where_events_prove_nothing() {
         (
             [closed(), closed(), closed()],
             [Without, one, Unknown],
-            open,
-        ),
-        (
-            [answer("", 0..20), shuffles(), answer("", 40..60)],
-            [one, one, other],
             open,
         ),
         (
@@ -911,12 +894,12 @@ async fn empty_addresses_are_one_relay() {
     }
 }
 
-// Property: what a made-up path and its relay answered serves the tests of the endpoint for an hour, those of the
-// candidates and the re-tests: 6 URLs of a host cost 2 connections and one each, and after the hour both are asked
+// Property: what a made-up path and its relay answered serves the tests of the endpoint for two hours, those of the
+// candidates and the re-tests: 6 URLs of a host cost 2 connections and one each, and after that time both are asked
 // again. Real names go before those of bot words. Source of truth: docs/spec/census.md#kept-answers; what the recorded
 // relays were asked.
 #[tokio::test]
-async fn answers_are_kept_for_an_hour() {
+async fn answers_are_kept_for_two_hours() {
     let c = Census::new().await;
     let asks = Recorded::new(&c.db);
     let tester = Tester::new(&asks);
@@ -940,7 +923,7 @@ async fn answers_are_kept_for_an_hour() {
     c.retest(&tester, T0 + 5 * MIN).await;
     assert_eq!(asks.asked("kept.test"), [one("old"), one("older")]);
     c.candidates(&paths[5..]).await;
-    c.validate(&tester, T0 + HOUR).await;
+    c.validate(&tester, T0 + 2 * HOUR).await;
     assert_eq!(
         asks.asked("kept.test"),
         [&both[..], &[one("late")]].concat()
@@ -1111,7 +1094,6 @@ async fn doubtful_verdicts_of_before_heal() {
 #[derive(Deserialize)]
 struct Endpoint {
     root: (String, String),
-    shuffles: bool,
     made_up: (String, String),
     made_up_root: (String, String),
     #[serde(default)]
@@ -1138,7 +1120,7 @@ async fn the_records_of_the_live_run() {
     let asks = Recorded::new(&c.db);
     let tester = Tester::new(&asks);
     let ends: Vec<Endpoint> = serde_json::from_str(include_str!("alias/records.json")).unwrap();
-    let shown = |(access, ids): &(String, String), shuffles: bool| {
+    let shown = |(access, ids): &(String, String)| {
         let ids = ids.split_whitespace().flat_map(|part| {
             let (from, to) = part.split_once('-').unwrap_or((part, part));
             from.parse::<u16>().unwrap()..to.parse::<u16>().unwrap() + 1
@@ -1147,7 +1129,7 @@ async fn the_records_of_the_live_run() {
         for n in ids {
             shown.ids.extend(answer("", n..n + 1).ids);
         }
-        Ok(Some(Answer { shuffles, ..shown }))
+        Ok(Some(shown))
     };
     let document = |doc: Option<u8>| match doc {
         None => Document::Unknown,
@@ -1162,14 +1144,13 @@ async fn the_records_of_the_live_run() {
         let [of_root, of_made_up] = end.docs.unwrap_or_default().map(document);
         asks.doc(&root, of_root);
         asks.doc(&made_up, of_made_up);
-        asks.shows.put(&root, vec![shown(&end.root, end.shuffles)]);
-        asks.shows.put(&made_up, vec![shown(&end.made_up, false)]);
-        asks.beside
-            .put(&made_up, vec![shown(&end.made_up_root, end.shuffles)]);
+        asks.shows.put(&root, vec![shown(&end.root)]);
+        asks.shows.put(&made_up, vec![shown(&end.made_up)]);
+        asks.beside.put(&made_up, vec![shown(&end.made_up_root)]);
         for (n, p) in end.paths.iter().enumerate() {
             let url = format!("{root}/p{n}");
-            asks.shows.put(&url, vec![shown(&p.path, false)]);
-            asks.beside.put(&url, vec![shown(&p.root, end.shuffles)]);
+            asks.shows.put(&url, vec![shown(&p.path)]);
+            asks.beside.put(&url, vec![shown(&p.root)]);
             asks.doc(&url, document(p.doc));
             paths.push((url, p.is.clone()));
         }
@@ -1753,11 +1734,7 @@ async fn a_comparison_with_no_room_costs_nothing() {
     let set = "UPDATE host SET conns_full = $2 WHERE id = (SELECT host FROM relay WHERE id = $1)";
     assert_eq!(db.execute(set, &[&relay, &full]).await.unwrap(), 1);
     let [url, reference] = [format!("{root}/x"), root].map(|u| canonical(&u).unwrap());
-    let sides = [(&url, None), (&reference, Some(of))].map(|(url, relay)| Side {
-        url,
-        relay,
-        twice: false,
-    });
+    let sides = [(&url, None), (&reference, Some(of))].map(|(url, relay)| Side { url, relay });
     let held = dialer.content(sides, T0 / 1_000).await;
     assert!(matches!(held, Err(Held::Late)), "{held:?}");
     dialer.write_asks().await;
@@ -2151,8 +2128,8 @@ impl Asks for Listeners<'_> {
         self.net.attempt(&self.of[url.as_str()], at_ms).await
     }
 
-    async fn room(&self, url: &RelayUrl) -> Result<(), Held> {
-        self.net.room(&self.of[url.as_str()]).await
+    async fn room(&self, url: &RelayUrl, conns: usize) -> Result<(), Held> {
+        self.net.room(&self.of[url.as_str()], conns).await
     }
 
     async fn random(&self, url: &RelayUrl, _: i64) -> Result<Path, Held> {
@@ -2289,11 +2266,9 @@ async fn comparisons_share_an_address() {
         sides.push([(url(&format!("{root}/a")), None), (url(&root), Some(relay))]);
     }
     let comparisons = sides.iter().map(|sides| {
-        let sides = sides.each_ref().map(|(url, relay)| Side {
-            url,
-            relay: *relay,
-            twice: false,
-        });
+        let sides = sides
+            .each_ref()
+            .map(|(url, relay)| Side { url, relay: *relay });
         dialer.content(sides, T0 / 1_000)
     });
     let all = futures_util::future::join_all(comparisons);
@@ -2428,9 +2403,9 @@ async fn document_rule_replay() {
         usize::try_from(requests).unwrap(),
         http.iter().filter(to_root).count()
     );
-    // What found no room in the first hour.
-    for hour in 1..4 {
-        c.validate(&tester, T0 + hour * HOUR).await;
+    // Each test waits until the root has the connections that it needs.
+    for pass in 1..=8 {
+        c.validate(&tester, T0 + pass * 15 * MIN).await;
     }
 
     let [x, inbox, below] = &paths;
@@ -2482,42 +2457,36 @@ async fn document_rule_replay() {
     }
 }
 
-// Property: a relay that gives other events to the same `REQ` is no proof of a difference: `/x`, which reaches it, is its
-// alias by the document, though the two answers have no event in common, and the root gets its `REQ` twice on one
-// connection to see that. `/private`, a relay there with another document, is undecided, so it is a relay. Source of
-// truth: "Where events prove nothing" of docs/spec/census.md#document-rule, the case of nostr.overpay.com; the third
-// of the events that `Hostile::Shuffles` gives to each `REQ`, the rows read with SQL.
+// Property: other events are never an alias, whatever the documents say. The relay of this host gives other events at each
+// request; `/x` reaches it, and `/private` is another relay there with events of its own. All give one document. Both
+// enter as relays and stay so at their next tests, and nobody loses `/private` to a document that it shares. Source of
+// truth: "A document alone never decides" of docs/spec/census.md#alias-test; the answers made here; rows by SQL.
 #[tokio::test]
-async fn a_relay_that_does_not_agree_with_itself() {
+async fn other_events_are_never_an_alias() {
     let c = Census::new().await;
-    let config = Config {
-        relays: 1,
-        ..config(vec![Hostile::Shuffles])
-    };
-    let ports = vec![(At::Exact("/private".into()), 0), (At::Default, 1)];
-    let net = Server::spawn_with_paths(config, vec![ports]).await.unwrap();
-    net.set_nip11(0, Some(serde_json::json!({"name": "private"})));
-    net.set_nip11(1, Some(serde_json::json!({"name": "shuffles"})));
-    let root = format!("ws://shuffles.test:{}", net.addr(0).port());
-    let dialer = c.net(&["shuffles.test"]).await;
-    let tester = Tester::new(&dialer);
-    let of = c.put(active(&root)).await;
-    let [x, private] = ["/x", "/private"].map(|p| format!("{root}{p}"));
-
-    c.candidates(&[&x]).await;
+    let asks = Recorded::new(&c.db);
+    let tester = Tester::new(&asks);
+    let root = "wss://changes.test";
+    let [x, private, made_up] = ["/x", "/private", "/bb-"].map(|p| format!("{root}{p}"));
+    for (n, url) in (0_u16..).zip([root, &made_up, &x]) {
+        let events = |request: u16| 1_000 * n + 20 * request..1_000 * n + 20 * (request + 1);
+        let each = (0..50).map(|request| Ok(Some(answer("", events(request)))));
+        asks.shows.put(url, each.collect());
+    }
+    asks.show(&private, answer("", 5_000..5_020));
+    for url in [root, &made_up, &x, &private] {
+        asks.doc(url, Document::Of([1; 32]));
+    }
+    c.put(active(root)).await;
+    c.candidates(&[&x, &private]).await;
     c.validate(&tester, T0).await;
-    let upgrades = net.counters(1).upgrades.len();
-    assert_eq!((upgrades, reqs(&net, 1)), (3, 4), "made-up, root twice, x");
-    assert_eq!(c.state(&x).await, Some(("alias".into(), Some(of))));
-    let rows = c.tests(&x).await;
-    let [row] = &rows[..] else { panic!("{rows:?}") };
-    assert_eq!((row.step.as_str(), row.overlap), ("document", 0.0));
-    assert!(row.n.0 >= 10 && row.n.1 >= 10, "{row:?}");
-
-    c.candidates(&[&private]).await;
-    c.validate(&tester, T0 + HOUR).await;
-    assert_eq!(c.state(&private).await, Some(("active".into(), None)));
-    assert_eq!(said(&c, &private).await.1, "inconclusive");
+    for month in 0..3 {
+        c.retest(&tester, T0 + 5 * MIN + month * MONTH).await;
+        for url in [root, &x, &private] {
+            assert_eq!(c.state(url).await, Some(("active".into(), None)), "{url}");
+        }
+    }
+    assert_eq!(said(&c, &private).await.1, "separate");
 }
 
 // Property: two relays of one host with one document, as two of one program have it, are two relays when their events
@@ -2552,6 +2521,118 @@ async fn one_document_is_no_proof() {
         let x = c.state(&format!("{root}/x")).await;
         assert_eq!(x, Some(("alias".into(), Some(of))), "{host}");
     }
+}
+
+// Property: one look that fails of the relay that a made-up path reaches makes no second relay of it. The root has events of
+// its own; the made-up paths reach `/main`, which has an alias there. At the first test `/main` gives no answer, or other
+// events once; from then on it answers as ever. Source of truth: "The relay that it reaches" of
+// docs/spec/census.md#alias-test; rows by SQL.
+#[tokio::test]
+async fn one_failed_look_makes_no_second_relay() {
+    let c = Census::new().await;
+    let asks = Recorded::new(&c.db);
+    let tester = Tester::new(&asks);
+    let mut hosts = Vec::new();
+    for (host, first) in [("silent", Ok(None)), ("moved", Ok(Some(overlap(7))))] {
+        let root = format!("wss://{host}.test");
+        let [main, old, copy] = ["/main", "/old", "/copy"].map(|p| format!("{root}{p}"));
+        c.put(active(&root)).await;
+        asks.show(&root, answer("", 500..520));
+        let of = c.put(active(&main)).await;
+        asks.shows
+            .put(&main, vec![first, Ok(Some(answer("", 0..20)))]);
+        c.put(alias_of(&old, of)).await;
+        asks.copies(&[&old, &copy]);
+        c.candidates(&[&copy]).await;
+        hosts.push((of, [main, old, copy]));
+    }
+    c.validate(&tester, T0).await;
+    for day in 0..3 {
+        c.retest(&tester, T0 + 5 * MIN + day * DAY).await;
+    }
+    for (of, [main, old, copy]) in hosts {
+        assert_eq!(c.state(&main).await, Some(("active".into(), None)));
+        for url in [old, copy] {
+            assert_eq!(
+                c.state(&url).await,
+                Some(("alias".into(), Some(of))),
+                "{url}"
+            );
+        }
+    }
+}
+
+// Property: the document of a made-up path is that of today. The made-up paths of the host had the document of the root;
+// from the next month on they have another one, and `/private` has that of the root. All refuse a reader. Source of truth:
+// docs/spec/census.md#document-rule ("each by an answer of the host") and #kept-answers; rows by SQL.
+#[tokio::test]
+async fn the_document_of_a_made_up_path_is_that_of_today() {
+    let c = Census::new().await;
+    let asks = Recorded::new(&c.db);
+    let tester = Tester::new(&asks);
+    let host = "wss://changed.test";
+    let [early, private, made_up] = ["/early", "/private", "/bb-"].map(|p| format!("{host}{p}"));
+    c.put(active(host)).await;
+    for url in [host, &early, &private, &made_up] {
+        asks.show(url, answer("auth-required", 0..0));
+        asks.doc(url, Document::Of([1; 32]));
+    }
+    c.candidates(&[&early]).await;
+    c.validate(&tester, T0).await;
+    assert_eq!(c.state(&early).await.unwrap().0, "alias");
+    asks.doc(&made_up, Document::Of([2; 32]));
+    c.retest(&tester, T0 + MONTH).await;
+    c.candidates(&[&private]).await;
+    c.validate(&tester, T0 + MONTH + DAY).await;
+    assert_eq!(c.state(&private).await, Some(("active".into(), None)));
+}
+
+// Property: beside a collect that uses the budget of the root, a path with events of its own is a relay within hours, also
+// where no known relay is what a made-up path reaches, so that its test and its validation do not fit in one budget: the
+// answers of the made-up path are still there when the test comes back. In each hour the others take 2 checks, 1
+// connection of live and up to 4 of history. Source of truth: docs/spec/census.md#kept-answers, docs/spec/collect.md#limits
+// (12 connections, one back each 5 min; 4 dials of history an hour); the state read with SQL.
+#[tokio::test]
+async fn a_relay_of_its_own_enters_beside_a_busy_root() {
+    let c = Census::new().await;
+    let ports = [At::Default, At::Exact("/".into()), At::Exact("/a".into())];
+    let ports = ports.into_iter().enumerate().map(|(i, at)| (at, i));
+    let net = on_paths(0, ports.collect()).await;
+    for (relay, events) in notes(60).chunks(30).enumerate() {
+        for event in events {
+            net.publish(relay + 1, event.clone());
+        }
+    }
+    let root = format!("ws://busy.test:{}", net.addr(0).port());
+    let dialer = c.net(&["busy.test"]).await.beside_live(true);
+    let tester = Tester::new(&dialer);
+    let of = c.put(active(&root)).await;
+    let a = format!("{root}/a");
+    c.candidates(&[&a]).await;
+    let others = Coordination::connect(&c.db.postgres_url()).await.unwrap();
+    let mut entered = None;
+    for pass in 0..12 * 12 {
+        let now = T0 + pass * 5 * MIN;
+        let spent: Option<SystemTime> =
+            c.db.postgres()
+                .query_opt(
+                    "SELECT conns_full FROM relay_status WHERE relay = $1",
+                    &[&of.0.cast_signed()],
+                )
+                .await
+                .unwrap()
+                .and_then(|r| r.get(0));
+        let history = pass % 3 == 0 && RELAY_CONNS.room_at(spent, at(now), 6).is_ok();
+        if history || [1, 5, 7].contains(&(pass % 12)) {
+            others.count_connection(of, at(now)).await.unwrap();
+        }
+        c.validate(&tester, now).await;
+        if c.state(&a).await.is_some() {
+            entered = Some(now - T0);
+            break;
+        }
+    }
+    assert!(entered.is_some_and(|ms| ms <= 4 * HOUR), "{entered:?}");
 }
 
 // Property: on a host that answers 404 at the root and one relay on every path below `/relay`, the made-up path of
@@ -2618,10 +2699,13 @@ async fn retest_parent_path() {
     let id = c.put(alias_of(&x, of)).await;
     c.put(alias_of(&y, of)).await;
 
-    // What found no room in the first hour.
-    for hour in 0..2 {
-        c.retest(&tester, T0 + hour * HOUR).await;
-    }
+    // Each test waits until the relay has the connections that it needs.
+    let retests = async |from: i64| {
+        for pass in 0..=8 {
+            c.retest(&tester, from + pass * 15 * MIN).await;
+        }
+    };
+    retests(T0).await;
     let alias = Some(("alias".to_owned(), Some(of)));
     for path in [&x, &y] {
         assert_eq!(c.state(path).await, alias, "{path}");
@@ -2636,9 +2720,7 @@ async fn retest_parent_path() {
         headers: Vec::new(),
     });
     net.set_hostile(1, Some(not_found)).unwrap();
-    for hour in 0..3 {
-        c.retest(&tester, T0 + MONTH + hour * HOUR).await;
-    }
+    retests(T0 + MONTH).await;
     let step1 = c.step1(&relay, "/relay").await.unwrap();
     assert_eq!(step1.0, Some(false), "it routes by path now");
     let (now, decided) = c.relay(&x).await.unwrap();

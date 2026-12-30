@@ -19,7 +19,7 @@ use bigbrotr_net::validate::{self as steps, Validation};
 use bigbrotr_store::pg::rows::endpoint::Step1;
 use tokio::time::timeout;
 
-use super::{Answer, Asks, Document, EVENTS, Held, LIMIT, Path, Side, alike, shared};
+use super::{Answer, Asks, Document, Held, LIMIT, Path, Side};
 use crate::catch_all::{access, reading};
 use crate::checks::{CLOSE_WAIT, Net, ask, document, system_time};
 use crate::monitor::{self, MESSAGE_MAX, NoDocument, Open, Read, ReadEnd, Reader, SUB};
@@ -35,17 +35,14 @@ impl<R: Resolve + Sync> Asks for Net<R> {
         validate::attempt(self, url, at_ms).await
     }
 
-    async fn room(&self, url: &RelayUrl) -> Result<(), Held> {
+    async fn room(&self, url: &RelayUrl, conns: usize) -> Result<(), Held> {
         let at = system_time(self.clock.unix_ms());
-        held(validate::room(self, url, at, (LIVE_PER_RELAY, LIVE_PER_HOST)).await)
+        let kept = (LIVE_PER_RELAY + conns, LIVE_PER_HOST);
+        held(validate::room(self, url, at, kept).await)
     }
 
     async fn random(&self, url: &RelayUrl, until: i64) -> Result<Path, Held> {
-        let side = Side {
-            url,
-            relay: None,
-            twice: false,
-        };
+        let side = Side { url, relay: None };
         let (open, asked) = match self.one(side, until).await? {
             Ok(asked) => (Open::default(), Some(asked)),
             Err(failed) => {
@@ -69,7 +66,6 @@ impl<R: Resolve + Sync> Asks for Net<R> {
                 Path::CatchAll(Answer {
                     access: random.access,
                     ids: asked.ids,
-                    shuffles: false,
                 })
             }
             (Step1::ByPath, _) => Path::ByPath,
@@ -146,14 +142,17 @@ impl<R: Resolve + Sync> Asks for Net<R> {
 struct Asked {
     read: Read,
     ids: BTreeSet<[u8; 32]>,
-    shuffles: bool,
 }
 
 impl<R: Resolve + Sync> Net<R> {
     /// The budget of one dial to `url`, counted now.
     async fn counted(&self, url: &RelayUrl) -> Result<(), Held> {
         let at = system_time(self.clock.unix_ms());
-        held(validate::budget(self, url, at, Share::Unit).await)
+        match validate::budget(self, url, at, Share::Unit).await {
+            // The test takes more than it had at its start: the time of the next connection says nothing of it.
+            Budget::Late(_) => Err(Held::Late),
+            budget => held(budget),
+        }
     }
 
     /// The end of a test that the pause of the host of `url` stopped.
@@ -192,15 +191,13 @@ impl<R: Resolve + Sync> Net<R> {
             Err(_) => Asked {
                 read: Reader::default().read(ReadEnd::Paused),
                 ids: BTreeSet::new(),
-                shuffles: false,
             },
         };
         closed(&mut socket).await;
         Ok(Ok(asked))
     }
 
-    /// The `REQ` of a comparison to `side` with its request `slot`, and the second one that says whether it shuffles. The
-    /// first answer counts whatever comes of the second.
+    /// The `REQ` of a comparison to `side`, with its request `slot`.
     async fn ask_side(
         &self,
         side: Side<'_>,
@@ -218,26 +215,11 @@ impl<R: Resolve + Sync> Net<R> {
             }
         };
         let mut reader = Reader::keeping(SUB, LIMIT);
-        let read = ask(socket, slot, filter.clone(), &mut reader, sent).await;
-        let mut asked = Asked {
+        let read = ask(socket, slot, filter, &mut reader, sent).await;
+        Asked {
             read,
             ids: reader.into_ids(),
-            shuffles: false,
-        };
-        if side.twice
-            && asked.read.end == ReadEnd::Eose
-            && asked.ids.len() >= EVENTS
-            && let Ok(slot) = self.table.request(side.url).await
-        {
-            let mut reader = Reader::keeping(SUB, LIMIT);
-            let read = ask(socket, slot, filter, &mut reader, sent).await;
-            if let Some(refused) = monitor::read_refusal(&read, self.clock.unix_ms()) {
-                self.refused_by(side, refused).await;
-            }
-            let ids = reader.into_ids();
-            asked.shuffles = ids.len() >= EVENTS && !alike(shared(&asked.ids, &ids));
         }
-        asked
     }
 
     /// What `side` answered; `None`: no valid answer. A refused one holds the test.
@@ -253,7 +235,6 @@ impl<R: Resolve + Sync> Net<R> {
             Answer {
                 access: access.to_owned(),
                 ids: asked.ids,
-                shuffles: asked.shuffles,
             }
         }))
     }
@@ -329,8 +310,8 @@ impl<R: Resolve + Sync> Net<R> {
 fn held(budget: Budget) -> Result<(), Held> {
     match budget {
         Budget::Dial => Ok(()),
-        Budget::Paused(until) => Err(Held::Later(until)),
-        Budget::Late => Err(Held::Late),
+        Budget::Paused(until) | Budget::Late(Some(until)) => Err(Held::Later(until)),
+        Budget::Late(None) => Err(Held::Late),
     }
 }
 

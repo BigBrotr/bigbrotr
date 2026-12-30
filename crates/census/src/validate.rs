@@ -88,7 +88,7 @@ pub async fn attempt<R: Resolve + Sync>(net: &Net<R>, url: &RelayUrl, at_ms: i64
     match budget_beside(net, url, at, Share::Unit, (kept, 0)).await {
         Budget::Dial => {}
         Budget::Paused(until) => return Outcome::Later(until),
-        Budget::Late => return Outcome::Late,
+        Budget::Late(_) => return Outcome::Late,
     }
     // The attempt is one open of the census to its host: it holds the turn of the host to its end. On the heap: the
     // future of a dial is large, and each caller would hold it.
@@ -115,8 +115,9 @@ pub(crate) enum Budget {
     Dial,
     /// The pause of the host runs to this time: no dial.
     Paused(SystemTime),
-    /// No dial: the budget of the host is spent, or was not read or counted, or nothing counts it beside a check by hand.
-    Late,
+    /// No dial: the budget of the relay or of its host is spent, and has the room at this time. `None`: it was not read or
+    /// counted, or nothing counts the dial beside a check by hand.
+    Late(Option<SystemTime>),
 }
 
 /// The budget of one dial to `url` at `at`: its room (`room`), then its count, in the part of the census with `share`
@@ -146,11 +147,11 @@ pub(crate) async fn budget_beside<R>(
     net.parts
         .count(url.host(), share, bigbrotr_core::unix_ms(at));
     match net.coordination.count_url(url, at).await {
-        Ok(false) if !net.asks_uncounted() => Budget::Late,
+        Ok(false) if !net.asks_uncounted() => Budget::Late(None),
         Ok(_) => Budget::Dial,
         Err(e) => {
             tracing::warn!(error = %e, "a connection is not counted: the dial waits");
-            Budget::Late
+            Budget::Late(None)
         }
     }
 }
@@ -170,7 +171,7 @@ pub(crate) async fn room<R>(
     let (row, host) = match net.coordination.url_host(url, at).await {
         Err(e) => {
             tracing::warn!(error = %e, "the budget of a host is not read: the dial waits");
-            return Budget::Late;
+            return Budget::Late(None);
         }
         Ok(None) => return Budget::Dial,
         Ok(Some(found)) => found,
@@ -184,13 +185,14 @@ pub(crate) async fn room<R>(
         .conns_full
         .filter(|_| row.url == url.as_str() || kept.0 > 0);
     // A host of the user has no budget of its own: the part of the census bounds the attempts there (`part::Parts`).
-    let host_spent = HOST_CONNS.room_at(host.conns_full, at, kept.1).is_err();
-    if (host_spent && !net.table.is_own_host(url))
-        || RELAY_CONNS.room_at(of_relay, at, kept.0).is_err()
-    {
-        return Budget::Late;
+    let of_host = match net.table.is_own_host(url) {
+        true => None,
+        false => HOST_CONNS.room_at(host.conns_full, at, kept.1).err(),
+    };
+    match of_host.max(RELAY_CONNS.room_at(of_relay, at, kept.0).err()) {
+        Some(back) => Budget::Late(Some(back)),
+        None => Budget::Dial,
     }
-    Budget::Dial
 }
 
 /// Writes the pause that the table of the process holds for the host of `url` into the rows of that host in
@@ -280,8 +282,8 @@ pub fn seeds(urls: &[RelayUrl], at_ms: i64) -> Vec<Candidate> {
 /// the URLs of one host one after the other in the order of `alias::turn_of`, each in the turn of the host, at
 /// most `PARALLEL` hosts at once, and `TOR_HOSTS` on Tor beside them; no attempt starts `PASS_MS` after the pass. The
 /// pass reads past the candidates of a host whose part of the hour is spent (`Asks::full`). An attempt is a unit of that
-/// part (`Asks::unit`): steps 1 to 3, then the
-/// alias test where one applies (`Tester::entry`). Each outcome is written as soon as its attempt ends, with the time
+/// part (`Asks::unit`): the alias test where one applies (`Tester::candidate`), then steps 1 to 3 of a URL that is no
+/// alias. Each outcome is written as soon as its attempt ends, with the time
 /// of `clock` at the start of the attempt. A candidate that another writer took meanwhile (a `relay block`, a listed
 /// URL), or whose count another attempt changed meanwhile, gets no write (`CensusLock::validated`). Returns the tally
 /// of the pass, which its log line gives; `Err` at the first read or write that fails.

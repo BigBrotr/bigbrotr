@@ -34,12 +34,23 @@ use crate::validate::{LADDER_MS, Outcome};
 /// host with thousands of paths takes minutes for each, and the hosts of the next pass wait for this one.
 pub const PASS_MS: i64 = 300_000;
 /// What a made-up path and its relay answered serves the tests of the endpoint this long (start value,
-/// docs/spec/census.md#kept-answers): the budget of a relay gives a host a few connections at once and then one each 5 min.
-const KEPT_MS: i64 = 3_600_000;
+/// docs/spec/census.md#kept-answers). A test with no room waits an hour at most (`Held::until_ms`), so it finds them when
+/// it comes back.
+const KEPT_MS: i64 = 7_200_000;
 /// The endpoints with kept answers, at most (start value): 5 MB.
 const KEPT: usize = 1_000;
+/// The connections of the relay that a path test takes: one to the URL, and two for a second look.
+const PATH_CONNS: usize = 3;
+/// Those of one that asks a made-up path and its relay first. With the 7 of the validation after it they are the whole
+/// budget: so a test that finds no kept answers can end in one go, however often they are lost.
+const ASK_CONNS: usize = 2 + PATH_CONNS;
+/// Those of a pair test, whose looks are two each.
+const PAIR_CONNS: usize = 4;
 /// The relays of an endpoint that a made-up path is compared with, at most (start value).
 const ASKED: usize = 4;
+/// Those of them that get a second look when none shows the same, at most (start value): the reference, and the relay with
+/// aliases there.
+const SECOND: usize = 2;
 
 /// The alias tests of a census run, and what the run keeps of them.
 pub struct Tester<'a, A> {
@@ -58,8 +69,6 @@ struct Shows {
     answer: Answer,
     /// `None`: no test needed it yet.
     document: Option<Document>,
-    /// `document` is what the made-up path before this one gave: that of today only where another URL has the same.
-    before: bool,
 }
 
 /// What a made-up path of an endpoint and parent path shows, and the relay that it reaches: kept, so that a URL is
@@ -79,6 +88,8 @@ enum Says {
     /// The host refuses them, known since this time: it routes by path.
     ByPath(i64),
     Nothing,
+    Kept(Box<Shown>),
+    /// Asked in this test, which goes on with the room that it began with.
     Shows(Box<Shown>),
 }
 
@@ -87,7 +98,7 @@ enum Reached {
     Relay(Box<Shows>),
     /// None of those that were asked.
     None,
-    /// The one that it most often reaches says nothing now, so nobody can say that it is another.
+    /// One of them says nothing now, so nobody can say that it is another.
     Silent,
 }
 
@@ -149,21 +160,19 @@ impl Shows {
             checked: of.is_some_and(|r| r.relay.state == State::Active),
             answer: Answer::default(),
             document: None,
-            before: false,
         }
     }
 
-    fn side(&self, twice: bool) -> Side<'_> {
+    fn side(&self) -> Side<'_> {
         Side {
             url: &self.url,
             relay: self.relay,
-            twice,
         }
     }
 
     fn doc_norm(&self) -> Option<[u8; 32]> {
         match self.document {
-            Some(Document::Of(doc)) if !self.before => Some(doc),
+            Some(Document::Of(doc)) => Some(doc),
             _ => None,
         }
     }
@@ -240,8 +249,8 @@ fn until(at_ms: i64) -> i64 {
 }
 
 impl Held {
-    /// When a test that was held at `at_ms` can run: after the pause, or once the budget of a relay is back, with the
-    /// part of live that a test leaves.
+    /// When a test that was held at `at_ms` runs again. One that ran out on its way took more than others do, and nothing
+    /// says how much: the whole budget of a relay can be back then.
     fn until_ms(self, at_ms: i64) -> i64 {
         match self {
             Held::Later(until) => unix_ms(until),
@@ -484,7 +493,7 @@ impl<'a, A: Asks> Tester<'a, A> {
         at_ms: i64,
     ) -> Result<Ended, Stop> {
         let url = canonical(&twin.relay.url).map_err(|_| Held::Late)?;
-        self.asks.room(&url).await?;
+        self.asks.room(&url, PAIR_CONNS).await?;
         let mut other = Shows::new(url, Some(twin));
         let mut looks = Vec::new();
         for _ in 0..2 {
@@ -512,7 +521,7 @@ impl<'a, A: Asks> Tester<'a, A> {
         reference: RelayId,
         at_ms: i64,
     ) -> Result<Ended, Stop> {
-        let mut shown = match self.says(store, lock, view, &who.key, at_ms).await? {
+        let (mut shown, kept) = match self.says(store, lock, view, &who.key, at_ms).await? {
             Says::ByPath(since) => {
                 return Ok(Ended {
                     row: who.shows.row_at(reference, &Step1::ByPath, at_ms),
@@ -524,7 +533,8 @@ impl<'a, A: Asks> Tester<'a, A> {
                 let row = who.shows.row_at(reference, &Step1::NoResult, at_ms);
                 return Ok(who.ended(row, &[]));
             }
-            Says::Shows(shown) => shown,
+            Says::Kept(shown) => (shown, true),
+            Says::Shows(shown) => (shown, false),
         };
         let Shown {
             until: at_until,
@@ -543,7 +553,10 @@ impl<'a, A: Asks> Tester<'a, A> {
                 answered: true,
             });
         }
-        self.room(view, reached.unwrap_or(reference)).await?;
+        if kept {
+            self.room(view, reached.unwrap_or(reference), PATH_CONNS)
+                .await?;
+        }
         let mut looks = Vec::new();
         for asked in [Asked::Url, Asked::Both] {
             if asked == Asked::Both {
@@ -594,7 +607,7 @@ impl<'a, A: Asks> Tester<'a, A> {
             return Ok(Says::Nothing);
         }
         if let Some(shown) = self.shown(view, key, at_ms) {
-            return Ok(Says::Shows(Box::new(shown)));
+            return Ok(Says::Kept(Box::new(shown)));
         }
         Ok(match self.ask(store, lock, view, key, at_ms).await? {
             Some((says, _)) => says,
@@ -657,7 +670,7 @@ impl<'a, A: Asks> Tester<'a, A> {
             wait(NO_RESULT_MS);
             return Ok(None);
         };
-        self.room(view, first).await?;
+        self.room(view, first, ASK_CONNS).await?;
         let mut random = Shows::new(url, None);
         let until = until(at_ms);
         let asked = self.asks.random(&random.url, until).await?;
@@ -674,22 +687,17 @@ impl<'a, A: Asks> Tester<'a, A> {
                 (Says::Nothing, row)
             }
             Path::CatchAll(answer) => {
-                let known = match view.rows.get(key).map(|e| &e.step1) {
-                    Some(Step1::CatchAll(before)) => before.doc_norm,
-                    _ => None,
-                };
                 random.answer = answer;
-                (random.document, random.before) = (known.map(Document::Of), true);
-                write_step1(store, key, random.step1(known), at_ms).await?;
+                write_step1(store, key, random.step1(), at_ms).await?;
                 let (relay, row) = self
                     .reaches(store, key.host, &mut random, &relays, until, at_ms)
                     .await?;
-                if !random.before && random.doc_norm() != known {
-                    write_step1(store, key, random.step1(random.doc_norm()), at_ms).await?;
+                if random.doc_norm().is_some() {
+                    write_step1(store, key, random.step1(), at_ms).await?;
                 }
                 let says = match relay {
                     Reached::Silent => {
-                        wait(KEPT_MS);
+                        wait(RELAY_CONNS.whole_ms());
                         Says::Nothing
                     }
                     Reached::None | Reached::Relay(_) => {
@@ -728,7 +736,8 @@ impl<'a, A: Asks> Tester<'a, A> {
             catch_all: Some(true),
             ..random.row_of(other, RelayId(0), looks, at_ms)
         };
-        let mut first: Option<(Shows, Vec<Comparison>)> = None;
+        let mut looked: Vec<(Shows, Vec<Comparison>)> = Vec::new();
+        let mut silent = false;
         for r in relays {
             // No key of an endpoint without a URL that reads.
             let url = canonical(&r.relay.url).map_err(|_| Held::Late)?;
@@ -742,43 +751,42 @@ impl<'a, A: Asks> Tester<'a, A> {
                 let row = row(random, &other, &looks);
                 return Ok((Reached::Relay(Box::new(other)), row));
             }
-            if first.is_none() {
-                let silent = looks.last().is_none_or(|c| c.open && !c.again);
-                if silent && !r.alias.down {
-                    let row = row(random, &other, &looks);
-                    return Ok((Reached::Silent, row));
-                }
-                first = Some((other, looks));
+            silent |= !r.alias.down && looks.last().is_none_or(|c| c.open && !c.again);
+            looked.push((other, looks));
+            // With a silent reference the others cannot say more.
+            if silent && looked.len() == 1 {
+                break;
             }
         }
-        let Some((mut other, mut looks)) = first else {
-            return Err(Held::Late.into());
-        };
-        let mut silent = false;
-        if looks.last().is_some_and(|c| c.again) {
-            let (sides, made) = ([&mut *random, &mut other], &mut Made::Itself);
+        let differs = |l: &&mut (Shows, Vec<Comparison>)| l.1.last().is_some_and(|c| c.again);
+        for (other, looks) in looked.iter_mut().filter(differs).take(SECOND) {
+            let (sides, made) = ([&mut *random, &mut *other], &mut Made::Itself);
             let look = self
                 .look(store, host, sides, made, Asked::Both, until)
                 .await?;
-            silent = look.as_ref().is_none_or(|c| c.open);
+            silent |= look.as_ref().is_none_or(|c| c.open);
             looks.extend(look);
+            if verdict(looks) == Verdict::Alias {
+                let row = row(random, other, looks);
+                return Ok((Reached::Relay(Box::new(other.clone())), row));
+            }
         }
-        let row = row(random, &other, &looks);
-        Ok(match row.verdict {
-            Verdict::Alias => (Reached::Relay(Box::new(other)), row),
-            _ if silent => (Reached::Silent, row),
-            _ => (Reached::None, row),
-        })
+        let (other, looks) = looked.first().ok_or(Held::Late)?;
+        let reached = match silent {
+            true => Reached::Silent,
+            false => Reached::None,
+        };
+        Ok((reached, row(random, other, looks)))
     }
 
-    /// Whether a test on the host of `relay` may start.
-    async fn room(&self, view: &View<'_>, relay: RelayId) -> Result<(), Held> {
+    /// Whether a test of `conns` connections on the host of `relay` may start.
+    async fn room(&self, view: &View<'_>, relay: RelayId, conns: usize) -> Result<(), Held> {
         // A stored URL that the URL rules refuse has no endpoint, so no test asks for it.
         let url = view
             .registry
             .relay(relay)
             .and_then(|r| canonical(&r.relay.url).ok());
-        self.asks.room(&url.ok_or(Held::Late)?).await
+        self.asks.room(&url.ok_or(Held::Late)?, conns).await
     }
 
     /// One comparison of a URL with another at `until`. The documents are asked for only where they decide
@@ -794,15 +802,15 @@ impl<'a, A: Asks> Tester<'a, A> {
     ) -> Result<Option<Comparison>, Stop> {
         let answers = match asked {
             Asked::Url => {
-                let answer = self.asks.answer(url.side(false), until).await?;
+                let answer = self.asks.answer(url.side(), until).await?;
                 answer.map(|a| [a, other.answer.clone()])
             }
             Asked::Other => {
-                let answer = self.asks.answer(other.side(true), until).await?;
+                let answer = self.asks.answer(other.side(), until).await?;
                 answer.map(|a| [url.answer.clone(), a])
             }
             Asked::Both => {
-                let sides = [url.side(false), other.side(true)];
+                let sides = [url.side(), other.side()];
                 self.asks.content(sides, until).await?
             }
         };
@@ -813,11 +821,11 @@ impl<'a, A: Asks> Tester<'a, A> {
         if !by_document(&url.answer, &other.answer) {
             return Ok(Some(compare(&url.answer, &other.answer, Some(false))));
         }
-        let of_other = self.document(store, host, other, None).await?;
+        let of_other = self.document(store, host, other).await?;
         let mut same = match of_other {
             Document::Unknown => None,
             Document::None => Some(false),
-            Document::Of(_) => match self.document(store, host, url, Some(of_other)).await? {
+            Document::Of(_) => match self.document(store, host, url).await? {
                 Document::Unknown => None,
                 // A server can give its document at the root alone: then the made-up path has none, too.
                 Document::None => Some(!matches!(made, Made::No)),
@@ -825,7 +833,7 @@ impl<'a, A: Asks> Tester<'a, A> {
             },
         };
         if let (Some(true), Made::Path(random)) = (same, made) {
-            same = match self.document(store, host, random, url.document).await? {
+            same = match self.document(store, host, random).await? {
                 Document::Unknown => None,
                 found => Some(Some(found) == url.document),
             };
@@ -833,16 +841,9 @@ impl<'a, A: Asks> Tester<'a, A> {
         Ok(Some(compare(&url.answer, &other.answer, same)))
     }
 
-    /// The document of `of`: that of its checks, else by one `GET`. `like`: the one that it is set beside.
-    async fn document(
-        &self,
-        store: &Store,
-        host: i32,
-        of: &mut Shows,
-        like: Option<Document>,
-    ) -> Result<Document, Stop> {
-        if let Some(known) = of.document.filter(|d| !of.before || like == Some(*d)) {
-            of.before = false;
+    /// The document of `of`: that of its checks, else by one `GET`.
+    async fn document(&self, store: &Store, host: i32, of: &mut Shows) -> Result<Document, Stop> {
+        if let Some(known) = of.document {
             return Ok(known);
         }
         let mut document = None;
@@ -855,7 +856,7 @@ impl<'a, A: Asks> Tester<'a, A> {
             Some(stored) => stored,
             None => self.asks.document(&of.url).await?,
         };
-        (of.document, of.before) = (Some(document), false);
+        of.document = Some(document);
         Ok(document)
     }
 
@@ -967,11 +968,11 @@ async fn keep(lock: &CensusLock, rows: &[AliasTest]) -> Result<(), Error> {
 
 impl Shows {
     /// What a made-up path that answered so says of its endpoint.
-    fn step1(&self, doc_norm: Option<[u8; 32]>) -> Step1 {
+    fn step1(&self) -> Step1 {
         Step1::CatchAll(Random {
             access: self.answer.access.clone(),
             event: !self.answer.ids.is_empty(),
-            doc_norm,
+            doc_norm: self.doc_norm(),
         })
     }
 }

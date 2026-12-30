@@ -36,8 +36,6 @@ pub struct Answer {
     /// The access answer: `""`, `"auth"`, or the word of the `CLOSED` prefix.
     pub access: String,
     pub ids: BTreeSet<[u8; 32]>,
-    /// The same `REQ`, sent again on the same connection, gave other events (`Side::twice`).
-    pub shuffles: bool,
 }
 
 /// What a path that cannot exist answered (docs/spec/census.md#alias-test, the made-up path).
@@ -63,9 +61,9 @@ pub enum Document {
 /// Why a test ends without a verdict: it runs again, and the attempt of a candidate does not count.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Held {
-    /// A `refused` answer, or a pause of the host, which runs to this time.
+    /// To this time: a `refused` answer, a pause of the host, or no room for the test in the budget before it.
     Later(SystemTime),
-    /// The budget let no connection go.
+    /// The budget had no room for a connection on the way of the test.
     Late,
 }
 
@@ -74,8 +72,6 @@ pub enum Held {
 pub struct Side<'a> {
     pub url: &'a RelayUrl,
     pub relay: Option<RelayId>,
-    /// The `REQ` goes out a second time on its connection, to see whether the relay agrees with itself.
-    pub twice: bool,
 }
 
 /// What the tests ask of the relays: the census dials (`checks::Net`), and a test of the rules gives recorded answers.
@@ -86,9 +82,9 @@ pub trait Asks: Sync {
     /// Steps 1 to 3 of the validation of `url` (`validate::attempt`).
     fn attempt(&self, url: &RelayUrl, at_ms: i64) -> impl Future<Output = Outcome> + Send;
 
-    /// Whether a test on the host of the relay `url` may start: it leaves the live sockets there their part of the hour. A
-    /// test that started ends.
-    fn room(&self, url: &RelayUrl) -> impl Future<Output = Result<(), Held>> + Send;
+    /// Whether a test on the host of the relay `url` may start: the budget has its `conns` connections and those that the
+    /// validation after it asks for, and the live sockets there keep their part of the hour.
+    fn room(&self, url: &RelayUrl, conns: usize) -> impl Future<Output = Result<(), Held>> + Send;
 
     /// The `REQ` of a comparison with `until` to the made-up path `url`.
     fn random(&self, url: &RelayUrl, until: i64)
@@ -125,16 +121,6 @@ pub trait Asks: Sync {
     fn changed(&self) -> HashSet<u32>;
 }
 
-/// The overlap of two answers, as the ids of both and the ids of either.
-pub(crate) fn shared(one: &BTreeSet<[u8; 32]>, other: &BTreeSet<[u8; 32]>) -> [usize; 2] {
-    [one.intersection(other).count(), one.union(other).count()]
-}
-
-/// Whether two answers give the same events: an overlap of 0.9 or more, between two URLs and between two answers of one.
-pub(crate) fn alike([both, all]: [usize; 2]) -> bool {
-    both * 10 >= all * 9
-}
-
 /// One comparison of two answers, the tested URL first.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Comparison {
@@ -145,22 +131,16 @@ pub struct Comparison {
     /// The Jaccard overlap of the two sets of ids; 0 for two empty ones.
     pub overlap: f32,
     pub access: [String; 2],
-    /// It does not say alias, and another look can: the two sides gave other answers. A relay that shuffles too can give
-    /// both the same at one moment.
+    /// It does not say alias, and another look can: the two sides gave other answers.
     pub again: bool,
     /// A document that decides did not come: it says nothing.
     pub open: bool,
 }
 
-/// Whether the events of the two answers prove nothing, so that the access and the document decide
-/// (docs/spec/census.md#document-rule): the same few on both sides, or others of a reference that does not agree with
-/// itself.
+/// Whether the events of the two answers prove nothing, so that the documents decide: the same few on both sides, with
+/// the same access answer (docs/spec/census.md#document-rule).
 pub fn by_document(url: &Answer, reference: &Answer) -> bool {
-    url.access == reference.access
-        && match few(url, reference) {
-            true => url.ids == reference.ids,
-            false => reference.shuffles && !alike(shared(&url.ids, &reference.ids)),
-        }
+    url.access == reference.access && few(url, reference) && url.ids == reference.ids
 }
 
 fn few(url: &Answer, reference: &Answer) -> bool {
@@ -170,7 +150,8 @@ fn few(url: &Answer, reference: &Answer) -> bool {
 /// Compares the answers of a URL and of its reference (docs/spec/census.md#alias-test, the comparison). `same_document`:
 /// what the documents say, asked only where they decide (`by_document`); `None`: one of them did not come.
 pub fn compare(url: &Answer, reference: &Answer, same_document: Option<bool>) -> Comparison {
-    let [both, all] = shared(&url.ids, &reference.ids);
+    let both = url.ids.intersection(&reference.ids).count();
+    let all = url.ids.union(&reference.ids).count();
     let by_document = by_document(url, reference);
     let (step, verdict) = if url.access != reference.access {
         (Step::Content, Verdict::Separate)
@@ -181,7 +162,7 @@ pub fn compare(url: &Answer, reference: &Answer, same_document: Option<bool>) ->
         }
     } else if few(url, reference) {
         (Step::Content, Verdict::Inconclusive)
-    } else if alike([both, all]) {
+    } else if both * 10 >= all * 9 {
         (Step::Content, Verdict::Alias)
     } else if both * 2 < all {
         (Step::Content, Verdict::Separate)
@@ -198,7 +179,7 @@ pub fn compare(url: &Answer, reference: &Answer, same_document: Option<bool>) ->
             all => f32::from(n(both)) / f32::from(all),
         },
         access: [url.access.clone(), reference.access.clone()],
-        again: verdict != Verdict::Alias && !(by_document && few(url, reference)),
+        again: verdict != Verdict::Alias && !by_document,
         open: by_document && same_document.is_none(),
     }
 }
