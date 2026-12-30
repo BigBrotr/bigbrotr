@@ -480,7 +480,10 @@ async fn a_question_ends_where_its_numbers_do() {
     );
     // days side by side with one reason are one row
     let days: Vec<&str> = table.iter().map(|row| &*row[0]).collect();
-    assert_eq!(days, ["2026-12-02", "2026-12-03", "2026-12-04 to 2026-12-09"]);
+    assert_eq!(
+        days,
+        ["2026-12-02", "2026-12-03", "2026-12-04 to 2026-12-09"]
+    );
     assert!(table[2][1].contains("no event seen"), "{table:?}");
 
     let (text, table, _) = read("since=2026-12&kinds=12345").await;
