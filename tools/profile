@@ -122,7 +122,7 @@ MATRIX = {  # parameter -> row -> one cell per value, in the order of VALUES
         "Done adds, critical lanes": ("-", "oracle or differential check; nightly fuzz per parser; fault injection for durable writes"),
         "Close pass adds": ("-", "mutants on critical paths changed since the previous tag; a full audit before a release that freezes a format")}}
 FIXED = {"coordinator": "opus/high", "coordinator_fallback": "opus/high"}
-ROLE = {"implementer": "workers", "sweeper": "sweeper", "planner": "deep", "reviewer": "review"}
+ROLE = {"implementer": "workers", "reviewer": "review"}
 IN_FORCE = {"Deep roles: planner, reviewer plan and milestone modes, escalation": "deep", "Workers: implementer (also fixes), sweeper": "workers",
             "Light issue: no lane, only the locks docs or plan": "light", "Reviewer PR mode": "review"}  # matrix row -> its role
 CLOSE = {"small": ["simplify"], "medium": ["dogfood", "simplify", "tests"], "large": ["dogfood", "simplify", "tests", "ci"]}
@@ -752,10 +752,10 @@ def self_test():
         assert p["models"] == {"coordinator": "opus/high", "coordinator_fallback": "opus/high", "deep": "opus/xhigh", "workers": "opus/high", "light": "opus/medium", "review": "opus/xhigh",
                                "critical": "opus/high", "sweeper": "opus/high", "escalation": "opus/xhigh"}, "no models key: the matrix"
         p = dict(p, models=dict(p["models"], workers="sonnet/high", sweeper="sonnet/high"))
-        print("--- check before --apply: a missing AGENTS.md, four front matters and the settings fail")
-        assert check(root, p, offline=True) == 6
+        print("--- check before --apply: a missing AGENTS.md, two front matters and the settings fail")
+        assert check(root, p, offline=True) == 4
         apply(root, p)
-        assert "model: sonnet\neffort: high" in open(os.path.join(root, ".claude", "agents", "sweeper.md")).read()
+        assert "model: sonnet\neffort: high" in open(os.path.join(root, ".claude", "agents", "implementer.md")).read()
         assert json.load(open(os.path.join(root, ".claude", "settings.json"))) == {"model": "opus", "effortLevel": "high"}
         open(os.path.join(root, "AGENTS.md"), "w").write("word\n"); open(os.path.join(root, "ROADMAP.md"), "a").write("x\n")
         print("--- check after --apply"); assert check(root, p, offline=True) == 0
@@ -811,7 +811,7 @@ def self_test():
         p = profile(root, log="", now=now)
         assert p["models"] == {"coordinator": "opus/high", "coordinator_fallback": "opus/high", "deep": "opus/high", "review": "opus/high", "workers": "opus/medium",
                                "light": "opus/medium", "critical": "opus/medium", "sweeper": "opus/medium", "escalation": "fable/high"}, p["models"]
-        assert p["review"] == "every" and p["close"] == ["dogfood", "simplify", "tests", "ci"] and wanted(p)["sweeper"] == "opus/medium"
+        assert p["review"] == "every" and p["close"] == ["dogfood", "simplify", "tests", "ci"] and wanted(p) == {"implementer": "opus/medium", "reviewer": "opus/high"}
         assert p["lane_cap"] == {"default": 1} and "Reviewer PR mode: opus/high (matrix opus/xhigh)" in report(p), "the model in force, not the matrix"
         for cap, want in ((2, {"default": 2}), ({"default": 2, "store-schema": 1}, {"default": 2, "store-schema": 1}), ({"web": 3}, {"default": 1, "web": 3})):
             open(os.path.join(root, "tools", "project.json"), "w").write(json.dumps(dict(own, lane_cap=cap)))

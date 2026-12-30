@@ -4,9 +4,8 @@
 use std::collections::BTreeMap;
 
 use bigbrotr_core::doc::{
-    DeletionCompliance, DeletionComplianceDoc, DeletionComplianceFields, DeletionComplianceFormat,
-    DeletionComplianceItem, DeletionComplianceMeaning, Missing, MissingWord, NoParams, Period,
-    Question,
+    DeletionCompliance, DeletionComplianceDoc, DeletionComplianceFormat, DeletionComplianceMeaning,
+    Missing, MissingWord, NoParams, Period, Question,
 };
 use bigbrotr_core::url::RelayUrl;
 use bigbrotr_store::periods::Periods;
@@ -18,7 +17,6 @@ use super::deletions::KINDS as REQUESTS;
 use super::events::{of_kinds, one_period};
 use super::frame::{Frame, OF_PAIRS, Origin, Reads, Start, Tables, canonical, kept_months};
 use super::groups::Sort;
-use super::months::{Row, broken, list, not_recorded};
 use super::place::{ADDRESSES, after_relay, urls};
 use super::relay::{and_relay, is_collected};
 use crate::cost::answered;
@@ -33,7 +31,6 @@ pub(super) const TABLES: Tables = Tables {
     by_run: Some(OF_PAIRS),
     origin: Origin::Sightings,
 };
-const VIEW: &str = "bb.deletion_compliance";
 
 #[derive(Clone, Debug, Default)]
 pub struct DeletionComplianceAsk {
@@ -94,7 +91,7 @@ pub async fn deletion_compliance(
             None => None,
         };
         let of = format!("{}{}", of_kinds(&kinds), and_relay(relay));
-        let found = targets(r, &frame, &of, ask.sort).await?;
+        let mut found = targets(r, &frame, &of, ask.sort).await?;
         if let Some(id) = relay.filter(|_| found.is_empty()) {
             frame.is_collected = is_collected(r, id).await?;
         }
@@ -105,34 +102,31 @@ pub async fn deletion_compliance(
             };
             [first, t.relay.into(), t.kind.into()]
         };
-        let (rows, next) = frame.with_unknown(&frame.not_recorded, found, usize::MAX, key);
+        let has_next = found.len() > frame.limit;
+        found.truncate(frame.limit);
+        let next = found.last().filter(|_| has_next);
+        let next = next.map(|t| frame.next(key(t)));
 
-        let mut runs = BTreeMap::new();
-        let item = |row: Row<Targets>| match row {
-            Row::Unknown(month) => Ok(DeletionComplianceItem::NotRecorded(not_recorded(month))),
-            Row::Counted(t) => {
-                runs.insert(t.month, t.run);
-                let is_measured = t.is_checked || t.still_served > 0;
-                let word = (!is_measured).then_some(MissingWord::NotMeasured);
-                let missing = word.map(|word| ("still_served".to_owned(), word));
-                let said = t.still_served + t.still_announced + t.removed;
-                DeletionCompliance::try_from(DeletionComplianceFields {
-                    month: month_name(t.month),
-                    as_of: date(t.run.into()),
-                    relay: t.url,
-                    kind: t.kind,
-                    told: t.told,
-                    still_served: is_measured.then_some(t.still_served),
-                    still_announced: t.still_announced,
-                    removed: t.removed,
-                    unknown: t.told.saturating_sub(said),
-                    missing: Missing(missing.into_iter().collect()),
-                })
-                .map(DeletionComplianceItem::Counted)
+        let runs: BTreeMap<u32, u16> = found.iter().map(|t| (t.month, t.run)).collect();
+        let item = |t: Targets| {
+            let is_measured = t.is_checked || t.still_served > 0;
+            let word = (!is_measured).then_some(MissingWord::NotMeasured);
+            let missing = word.map(|word| ("still_served".to_owned(), word));
+            let said = t.still_served + t.still_announced + t.removed;
+            DeletionCompliance {
+                month: month_name(t.month),
+                as_of: date(t.run.into()),
+                relay: t.url,
+                kind: t.kind,
+                told: t.told,
+                still_served: is_measured.then_some(t.still_served),
+                still_announced: t.still_announced,
+                removed: t.removed,
+                unknown: t.told.saturating_sub(said),
+                missing: Missing(missing.into_iter().collect()),
             }
         };
-        let items = rows.into_iter().map(item).collect::<Result<Vec<_>, _>>();
-        let items = items.map_err(broken(VIEW))?;
+        let items: Vec<DeletionCompliance> = found.into_iter().map(item).collect();
         let mut missing = Missing::default();
         // a request with no tags names no target, and with none stored there is none, whatever its kind: that none is
         // found says nothing then, and the targets of the other requests stand
@@ -152,7 +146,8 @@ pub async fn deletion_compliance(
             meaning: DeletionComplianceMeaning::Sentence,
             params,
             range: frame.range(),
-            items: list(VIEW, items)?,
+            not_recorded: frame.months_not_recorded(),
+            items,
             missing,
             complete,
             kept: kept_months(frame.kept("deletion_compliance", &runs)),

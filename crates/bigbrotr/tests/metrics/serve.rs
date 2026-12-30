@@ -426,7 +426,6 @@ fn handles_reach_the_role() {
             inserts_delayed_total,
             inserts_rejected_total,
             wanted_ids,
-            days_marked,
             cold_bytes,
             disk_free_ratio,
             disk_free_min_bytes,
@@ -452,7 +451,6 @@ fn handles_reach_the_role() {
         inserts_delayed_total.inc_by(24);
         inserts_rejected_total.inc_by(25);
         wanted_ids.set(26);
-        days_marked.set(27);
         cold_bytes.set(28);
         disk_free_ratio.set(0.75);
         disk_free_min_bytes.set(29);
@@ -554,7 +552,6 @@ fn handles_reach_the_role() {
             ("bb_store_inserts_delayed_total", 24.0),
             ("bb_store_inserts_rejected_total", 25.0),
             ("bb_store_wanted_ids", 26.0),
-            ("bb_store_days_marked", 27.0),
             ("bb_store_cold_bytes", 28.0),
             ("bb_store_disk_free_ratio", 0.75),
             ("bb_store_disk_free_min_bytes", 29.0),

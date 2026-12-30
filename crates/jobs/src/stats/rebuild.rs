@@ -18,6 +18,7 @@ use bigbrotr_store::pg::rows::derived::{self, Derived, State};
 use bigbrotr_store::pg::rows::job;
 
 use crate::Error;
+use crate::stats::day::coverage;
 use crate::stats::day::pass::{Source, Wanted};
 use crate::stats::day::step::{self, Place, Rows, STEPS, Step, ZAPS, census_days};
 use crate::stats::day::{self, Failure, LOCK, last_closed, pass};
@@ -1512,6 +1513,11 @@ impl Rebuild<'_> {
         // The job row ends with the table and not with the run: one that still runs asks for its table again.
         let rows = self.rows.get(name).map_or(&[][..], Vec::as_slice);
         failed::settle_all(self.session, name).await?;
+        if let Table::Day(step) = table
+            && step.leaves_out()
+        {
+            coverage::settle(self.session, name).await?;
+        }
         self.session
             .change_with(self.job, name, rows, |row| {
                 row.done_ins = read.done;
@@ -1584,12 +1590,13 @@ fn insert_day(day: Day) -> Result<u16, Error> {
 mod tests {
     #![allow(clippy::unwrap_used)]
 
-    use bigbrotr_store::ops::prune::statistics::{Of, TABLES};
+    use bigbrotr_store::ops::prune::statistics::{By, Of, TABLES};
 
     use super::{FROM_SIGHTINGS, Table, tables};
 
     // Property: a removal copies the rows of exactly those tables whose months a rebuild takes from the copies, by the same
-    // month of a row and for the same removals. Source of truth: the steps and the monthly tables.
+    // month of a row, for the same removals and after the days of the same job. Source of truth: the steps and the monthly
+    // tables.
     #[test]
     fn a_removal_copies_each_table_that_keeps_its_months() {
         let mut keep: Vec<_> = (tables().unwrap().into_iter())
@@ -1600,7 +1607,8 @@ mod tests {
                     _ if table.removals() == FROM_SIGHTINGS => "sightings",
                     _ => "events",
                 };
-                (table.name(), table.of_months().unwrap().0, of)
+                let is_monthly = !matches!(table, Table::Day(_));
+                (table.name(), table.of_months().unwrap().0, of, is_monthly)
             })
             .collect();
         let mut copied: Vec<_> = (TABLES.iter())
@@ -1610,7 +1618,7 @@ mod tests {
                     Of::Sightings => "sightings",
                     Of::Samples => "samples",
                 };
-                (table.table, table.month, of)
+                (table.table, table.month, of, table.by == By::Month)
             })
             .collect();
         keep.sort_unstable();

@@ -10,7 +10,7 @@ use serde::{Deserialize, Serialize};
 use super::files;
 use super::manifest::{Manifest, TableEntry};
 use super::manifest_of;
-use super::target::{Target, s3_tries, safe_segment};
+use super::target::{Target, safe_segment};
 use crate::client::Client;
 use crate::ops::bulk::{self, Ids};
 use crate::ops::thousands;
@@ -213,8 +213,6 @@ pub(crate) struct Bring<'a> {
     pub(crate) kind: &'static str,
     pub(crate) target: &'a Target,
     pub(crate) m: &'a Manifest,
-    /// How often a `RESTORE` asks a target that does not answer.
-    pub(crate) tries: u32,
     /// The end of the error of a target that does not answer, or no longer has the backup: what that leaves, and the way
     /// on.
     pub(crate) left: &'a str,
@@ -311,8 +309,7 @@ impl Bring<'_> {
 
     /// The first step of `prove`, which writes nothing: every file that a `RESTORE` of `e` reads, against its checksum.
     pub(crate) async fn files(&self, e: &TableEntry) -> Result<Option<String>, Error> {
-        let target = self.target.patient(self.tries);
-        let Some(what) = files::damage(&target, self.m, e).await? else {
+        let Some(what) = files::damage(self.target, self.m, e).await? else {
             return Ok(None);
         };
         still_there(self.target, self.m, (self.left, self.fix)).await?;
@@ -331,7 +328,7 @@ impl Bring<'_> {
             self.m.database, e.table
         );
         let from = self.target.clickhouse(&e.piece);
-        let tries = s3_tries(self.tries);
+        let tries = self.target.tries();
         if make {
             let sql =
                 format!("RESTORE TABLE {of} FROM {from} SETTINGS structure_only = 1, {tries}");

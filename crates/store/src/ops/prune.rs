@@ -4,8 +4,8 @@
 //! from `samples` (this module), but for the newest versions that say how a person stands now (`present`);
 //! `--provenance --before` drops the months of `sightings` and `transitions` only
 //! (`provenance`); `--kinds`, `--author` and `--id` delete the events that they find by their keys, with their
-//! sightings and transitions (`keys`); `--import` deletes the sightings of one import run and the events that only it
-//! brought (`import`); `--kinds --to lean|meta` writes the rows of each kind again at a poorer level
+//! sightings, transitions and samples (`keys`); `--import` deletes the sightings of one import run and the events that
+//! only it brought, with the same (`import`); `--kinds --to lean|meta` writes the rows of each kind again at a poorer level
 //! (`level`), and `--marked --to` a lowered row for each event that is deleted, expired or vanished (`marked`). A list
 //! of kinds is one action per kind, in the order typed, under one plan and one question. `keep` drops one whole month
 //! by the same steps, for the key `keep` of the file (docs/spec/config.md#keep). The `prune_log` row is written first,
@@ -30,6 +30,7 @@ pub mod statistics;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write;
 use std::num::NonZeroU16;
+use std::pin::Pin;
 use std::sync::PoisonError;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -46,14 +47,14 @@ use super::{APPLY, Hooks, LOCATORS, bulk};
 use crate::calendar::{BEFORE_2020, FROM_2040, date, partition_name};
 use crate::disk_sync::Since;
 use crate::locator::Incomplete;
+use crate::locator::Locator;
 use crate::pg::Again;
 use crate::pg::lock::{self, JobLock, Key};
-use crate::pg::rows::marked_day::Locator;
 use crate::pg::rows::part_snapshot;
 use crate::pg::rows::repeats::{self, Table};
-use crate::pg::rows::{job, live_journal};
+use crate::pg::rows::{epoch_journal, job};
 use crate::writer::doubt::{self, DOUBT};
-use crate::writer::{Lowering, Rewrite, Runs};
+use crate::writer::{Lowering, RemovalDoor, Rewrite, Runs};
 use crate::{Error, Store, ch_error, pg_error, postgres_client};
 
 pub use self::import::ImportDoc;
@@ -166,8 +167,8 @@ pub struct Args {
     /// With --before: drop only the sightings and transitions of those months; the events stay
     #[arg(long, requires = "before", conflicts_with_all = ["kinds", "author", "id"])]
     pub provenance: bool,
-    /// Remove the stored rows of these kinds, with their sightings and transitions: numbers and closed ranges,
-    /// 4,1059,30000-30099
+    /// Remove the stored rows of these kinds, with their sightings, transitions and spot checks: numbers and closed
+    /// ranges, 4,1059,30000-30099
     #[arg(long, value_name = "LIST", value_parser = KindList::parse, conflicts_with_all = ["author", "id"])]
     pub kinds: Option<KindList>,
     /// Lower for good the events that are deleted, expired or vanished up to the last closed day: --to says how far
@@ -176,10 +177,11 @@ pub struct Args {
     /// With --kinds or --marked: keep their rows at this poorer level in place of removing them
     #[arg(long, value_name = "LEVEL", value_enum, requires = "lowered")]
     pub to: Option<Poorer>,
-    /// Remove every stored event of one author, with their sightings and transitions: hex, npub1… or nprofile1…
+    /// Remove every stored event of one author, with their sightings, transitions and spot checks: hex, npub1… or
+    /// nprofile1…
     #[arg(long, value_name = "PUBKEY", conflicts_with_all = ["before", "id"])]
     pub author: Option<String>,
-    /// Remove one stored event, with its sightings and transitions: hex, note1… or nevent1…
+    /// Remove one stored event, with its sightings, transitions and spot checks: hex, note1… or nevent1…
     #[arg(long, value_name = "REF", conflicts_with = "before")]
     pub id: Option<String>,
     /// Print the plan and change nothing
@@ -456,8 +458,9 @@ pub struct PruneDoc {
     pub bytes: u64,
     /// The backup that still holds what goes; `null` with no complete backup: it is gone for good.
     pub held: Option<HeldDoc>,
-    /// The statistics tables that are not built, as before their first rebuild and after a restore, when the plan removes
-    /// whole months: they never count what goes now. Empty for another form.
+    /// The statistics tables that never count some of what goes now, when the plan removes whole months: they are not
+    /// built, as before their first rebuild and after a restore, or lack an insert day that has ended. Empty for another
+    /// form.
     pub not_counted_by: Vec<String>,
     /// The `prune_log` id of this action; `null` in a dry run, with nothing to do, with no `created_at` month to
     /// drop (a drop of `samples` alone needs no marker), and for `--kinds`, where each kind has an id of its own.
@@ -523,8 +526,8 @@ pub struct KindDoc {
     pub months: Vec<u32>,
     /// The events that it removes or rewrites, each id once.
     pub events: u64,
-    /// The rows of these events, of their sightings and of their transitions that it removes, each key once; with
-    /// `--to` the richer rows.
+    /// The rows of these events, of their sightings, transitions and samples that it removes, each key once; with `--to`
+    /// the richer rows.
     pub rows: u64,
     /// The bytes that the compaction of its partitions frees, an estimate.
     pub bytes: u64,
@@ -545,8 +548,11 @@ const POINTERS: [(Table, &str); 2] = [
     (Table::Sightings, "created_at, id, relay, method, src"),
     (Table::Transitions, "created_at, id, relay, at"),
 ];
-/// The tables that `--before` drops from, in the order of the steps: the rows that point to an event (step 2), then the
-/// events (step 3).
+/// `samples` points to an event by the same columns, and its partitions are the months of the checks. So a form by
+/// partition drops its months (`TABLES`), and a form by key deletes the rows of its events (`keys::samples`).
+const SAMPLES: (Table, &str) = (Table::Samples, "relay, session, id");
+/// The tables that a form which removes events takes rows from, in the order of the steps: the rows that point to an
+/// event (step 2), then the events (step 3).
 const TABLES: [&str; 4] = ["sightings", "transitions", "samples", "events"];
 /// Every statement that removes a partition passes the engine's drop limits (docs/spec/data.md#drop-limits).
 const NO_DROP_LIMIT: &str = "SETTINGS max_partition_size_to_drop = 0, max_table_size_to_drop = 0";
@@ -632,7 +638,7 @@ async fn act(
         return Ok(action.doc(plans, held, not_counted_by, true, Vec::new(), None));
     }
     can_drop(store).await?;
-    let lock = Lock::take(store).await?;
+    let lock = Lock::take(store, hooks.bound).await?;
     let is_of_months = matches!(action, Action::Before { .. } | Action::Provenance { .. });
     let alone = match is_of_months {
         true => Some(statistics::alone(store).await?),
@@ -658,7 +664,7 @@ async fn act(
     Ok(action.doc(plans, held, not_counted_by, false, finished, free))
 }
 
-/// The statistics tables that lose what `plans` remove, because they are not built.
+/// The statistics tables that never count some of what `plans` remove.
 async fn not_counted_by(store: &Store, plans: &[Plan]) -> Result<Vec<String>, Error> {
     let of: Vec<_> = plans
         .iter()
@@ -667,13 +673,13 @@ async fn not_counted_by(store: &Store, plans: &[Plan]) -> Result<Vec<String>, Er
     if of.is_empty() {
         return Ok(Vec::new());
     }
-    let mut waiting = statistics::not_whole(store).await?;
-    waiting.retain(|name| {
+    let mut lacking = statistics::lacking(store, SystemTime::now()).await?;
+    lacking.retain(|name| {
         statistics::TABLES
             .iter()
             .any(|t| t.table == *name && of.contains(&t.of))
     });
-    Ok(waiting.into_iter().map(str::to_owned).collect())
+    Ok(lacking.into_iter().map(str::to_owned).collect())
 }
 
 /// What `keep` removed.
@@ -721,7 +727,7 @@ async fn keep_hooked(store: &Store, month: Month, mut hooks: Hooks<'_, u8>) -> R
         });
     }
     can_drop(store).await?;
-    let lock = Lock::take(store).await?;
+    let lock = Lock::take(store, hooks.bound).await?;
     let finished = finish_earlier(store, &lock, hooks.bound, true).await?;
     let mut plans = [Plan::keep(store, month).await?];
     // A drop runs under every guard, so it never stops for room.
@@ -898,9 +904,13 @@ impl Stopped {
             Stopped::NoRoom(stopped) => stopped.error(action),
             Stopped::IndexIncomplete(run, lacks) => Error::PruneIndexIncomplete {
                 detail: format!(
-                    "prune {} waits for id_index: the index is being rebuilt and hides the event. Nothing is removed, \
-                     and the event is still stored; its prune_log row {} stays running at step {} of 3",
+                    "prune {} waits: {}. Nothing is removed, and the event is still stored; its prune_log row {} stays \
+                     running at step {} of 3",
                     run.form.describe(),
+                    match lacks.progress {
+                        Some(_) => "id_index is being rebuilt and hides the event",
+                        None => "the event is being stored now",
+                    },
                     run.id,
                     run.step
                 ),
@@ -909,7 +919,6 @@ impl Stopped {
                      stopped: bigbrotr prune {}",
                     action.flags()
                 ),
-                days: lacks.days.clone(),
                 progress: lacks.progress,
             },
         }
@@ -1454,14 +1463,22 @@ async fn freed(
 /// ends the session and frees it. So do a PostgreSQL restart and a terminated backend while the action runs: then a
 /// second action can take it, and this one must stop: each function that changes the record, the row or the job
 /// queue takes the lock and calls `prove` before its statement, so no caller can leave the proof out.
-struct Lock(JobLock);
+struct Lock {
+    session: JobLock,
+    removals: RemovalDoor,
+}
 
 impl Lock {
     /// `Err(PruneRunning)` while another process holds it, which names each `running` row: a rewrite with no room waits,
     /// and so does an `--id` whose event the index hides, and no process runs them (docs/spec/data.md#prune-restart).
-    async fn take(store: &Store) -> Result<Lock, Error> {
-        if let Some(lock) = JobLock::try_take(store, Key::PRUNE).await? {
-            return Ok(Lock(lock));
+    /// Under the lock it waits for the copies that run, at most `bound` in place of `STOP_WAIT`: also for one of an action
+    /// that died, and before anything is removed.
+    async fn take(store: &Store, bound: Option<Duration>) -> Result<Lock, Error> {
+        if let Some(session) = JobLock::try_take(store, Key::PRUNE).await? {
+            let removals = RemovalDoor::open(store, bound.unwrap_or(STOP_WAIT)).await?;
+            let lock = Lock { session, removals };
+            lock.remove(async { Ok(()) }).await?;
+            return Ok(lock);
         }
         let mut named = Vec::new();
         let mut runs = false;
@@ -1483,19 +1500,31 @@ impl Lock {
         })
     }
 
+    /// Runs the statement `removal`, which removes rows of the record, while nothing writes stored rows again
+    /// (`writer::copies`), and under a proof of the lock. Boxed: every step has its future inside its own.
+    fn remove<'a, T: Send + 'a>(
+        &'a self,
+        removal: impl Future<Output = Result<T, Error>> + Send + 'a,
+    ) -> Pin<Box<dyn Future<Output = Result<T, Error>> + Send + 'a>> {
+        Box::pin(self.removals.alone(async {
+            self.prove().await?;
+            removal.await
+        }))
+    }
+
     /// Proves that the lock is still held (docs/spec/data.md#prune-restart). The client never connects again and
     /// only `release` frees the lock on its session, so an answer proves that the session has held the lock since
     /// `take`. With no answer (a PostgreSQL restart, a terminated backend) another action can hold the lock now, so
     /// this one stops with exit 1 and leaves the row as logged: the next start finishes it.
     async fn prove(&self) -> Result<(), Error> {
-        self.0
+        self.session
             .prove("prove the prune lock: its session ended, so another action can run; this one stopped")
             .await
     }
 
     /// Frees the lock before the session ends, so that the next action of this process takes it at once.
     async fn release(self) -> Result<(), Error> {
-        self.0.release("free the prune lock").await
+        self.session.release("free the prune lock").await
     }
 }
 
@@ -1527,7 +1556,7 @@ pub async fn finish_running_with(
     }
     // A user that may not drop changes nothing, the pause and the fence token included.
     can_drop(store).await?;
-    let lock = Lock::take(store).await?;
+    let lock = Lock::take(store, hooks.bound).await?;
     let finished = finish_locked(store, &lock, false, &mut hooks).await?;
     lock.release().await?;
     Ok(finished)
@@ -1591,7 +1620,7 @@ async fn finish_locked(
             // Its selection is not made again: the run ends with the keys that it has (docs/spec/data.md#marked-level), and
             // the call of the log puts them onto the disk.
             let keys = format!("{DOUBT} AND run = {}", run.id);
-            doubt::again(store.clickhouse(), "prune_keys", &keys).await?;
+            doubt::again(&store.copy_door().await?, "prune_keys", &keys).await?;
             run.step = 1;
             run.log(store, lock, "running").await?;
         }
@@ -1660,35 +1689,37 @@ impl Waiting {
 struct Pause(JobLock);
 
 impl Pause {
-    /// The pause for the steps of `form`: `None` for a form that removes no event. `bound` in place of `STOP_WAIT`.
+    /// The pause for the steps of `form`: `None` for a form that removes no event. `bound` in place of `STOP_WAIT`. A
+    /// `--to` is refused as a form with a pause while a collect that was killed left epochs with bodies: they hold their
+    /// events at the level of their time.
     async fn of(
         store: &Store,
         form: &Form,
         bound: Option<Duration>,
     ) -> Result<Option<Pause>, Error> {
         if !form.removes_events() {
+            let lowers = matches!(form, Form::Level(_));
+            if lowers && store.collect_writer_runs().await? != Runs::Lock {
+                no_epoch_comes_back(store, form).await?;
+            }
             return Ok(None);
         }
-        Pause::take(store, bound.unwrap_or(STOP_WAIT), form.import())
+        Pause::take(store, bound.unwrap_or(STOP_WAIT), form)
             .await
             .map(Some)
     }
 
-    /// Takes `prune_pause`, replaces the token of the collect fence, then waits until collect and the imports have
-    /// stopped. At `bound`, or at an error after the take, it frees the lock and returns the error: no step has run.
-    /// The caller holds the job lock of the import run `held`.
-    async fn take(
-        store: &Store,
-        bound: Duration,
-        held: Option<NonZeroU16>,
-    ) -> Result<Pause, Error> {
+    /// Takes `prune_pause`, replaces the token of the collect fence, then waits until collect and the imports have stopped.
+    /// At `bound`, or at an error after the take, it frees the lock and returns the error: no step has run. The caller holds
+    /// the job lock of the import run of `form`.
+    async fn take(store: &Store, bound: Duration, form: &Form) -> Result<Pause, Error> {
         let pause = Pause(JobLock::take(store, Key::PRUNE_PAUSE).await?);
         // The token before the first read of the collect lock: a writer that takes its lock after that read finds
         // the new token, and one that took it before is the holder that the wait sees (docs/spec/collect.md#collect-fence).
         let stopped = async {
             store.fence_collect().await?;
-            writers_stopped(store, bound, held).await?;
-            no_epoch_comes_back(store).await
+            writers_stopped(store, bound, form.import()).await?;
+            no_epoch_comes_back(store, form).await
         };
         match stopped.await {
             Ok(()) => Ok(pause),
@@ -1729,44 +1760,43 @@ async fn free(pause: Option<Pause>) {
     }
 }
 
-/// `Err(CollectNotStopped)` while `live_journal` holds epochs of a collect that did not end its chain: its next start
-/// writes them again, also the events that this prune removes.
-async fn no_epoch_comes_back(store: &Store) -> Result<(), Error> {
-    let held = live_journal::list(store.postgres()).await?;
-    if held.is_empty() {
+/// `Err(CollectNotStopped)` while the journals hold epochs of a collect that did not end its chain, which its next start
+/// writes again with what `form` takes: bodies, and for a form that removes events their samples too.
+async fn no_epoch_comes_back(store: &Store, form: &Form) -> Result<(), Error> {
+    let epochs = epoch_journal::come_again(store.postgres(), form.removes_events()).await?;
+    if epochs == 0 {
         return Ok(());
     }
     Err(Error::CollectNotStopped {
         detail: format!(
-            "collect stopped in the middle of its work, and its next start writes its last {} epochs again",
-            held.len()
+            "collect stopped in the middle of its work, and its next start writes its last {epochs} epochs again"
         ),
         fix: format!("{}, then run the prune again", Service::Collect.start()),
     })
 }
 
-/// Waits until every writer of bodies has stopped: collect, then each import with a `running` job row
-/// (docs/spec/data.md#writer-stopped). A writer that has stopped stays so while the pause is held: one that starts
-/// reads `prune_pause` under its lock before it writes, and its earlier process has nothing left that runs. Writers that
-/// have stopped at the call pass also with a `bound` of 0. Each read has the bound `STOP_WAIT` whatever `bound` is, so a
-/// hung read never hangs the prune. At `bound`: `Err(CollectNotStopped)`, exit 1, which names a writer and what still
-/// ran of it. The caller holds the job lock of the import run `held`.
+/// Waits until every writer of new bodies has stopped: collect, then each import (docs/spec/data.md#writer-stopped). A
+/// writer that has stopped stays so while the pause is held: one that starts reads `prune_pause` under its lock before it
+/// writes, and its earlier process has nothing left that runs. Writers that have stopped at the call pass also with a
+/// `bound` of 0. Each read has the bound `STOP_WAIT` whatever `bound` is, so a hung read never hangs the prune. At `bound`:
+/// `Err(CollectNotStopped)`, exit 1, which names a writer and what still ran of it. The caller holds the job lock of the
+/// import run `held`.
 async fn writers_stopped(
     store: &Store,
     bound: Duration,
     held: Option<NonZeroU16>,
 ) -> Result<(), Error> {
     let called = tokio::time::Instant::now();
+    let mut said = None;
     loop {
         let read = async {
-            match store.collect_writer_runs().await? {
-                Runs::Nothing => {
-                    let live = store.live_imports(held).await?;
-                    let first = live.first().copied();
-                    Ok(first.map(|(run, runs)| (Some(run), runs)))
-                }
-                runs => Ok::<_, Error>(Some((None, runs))),
+            let of_collect = store.collect_writer_runs().await?;
+            if of_collect != Runs::Nothing {
+                return Ok(Some((Writes::Collect, of_collect)));
             }
+            let live = store.live_imports(held).await?;
+            let first = live.first().copied();
+            Ok::<_, Error>(first.map(|(run, runs)| (Writes::Import(run), runs)))
         };
         let live = tokio::time::timeout(STOP_WAIT, read).await.map_err(|_| {
             Error::CollectNotStopped {
@@ -1777,34 +1807,58 @@ async fn writers_stopped(
                 fix: "bigbrotr doctor, then run the prune again".to_owned(),
             }
         })??;
-        let Some((run, runs)) = live else {
+        let Some((writer, runs)) = live else {
             return Ok(());
         };
         let waited = called.elapsed();
         if waited >= bound {
-            return Err(not_stopped(run, runs, waited.as_secs()));
+            return Err(not_stopped(writer, runs, bound));
+        }
+        if said != Some(writer) {
+            match writer {
+                // The plan says that collect stands still, and it stops at its next tick.
+                Writes::Collect => tracing::info!("the prune waits: {writer} has not stopped"),
+                // A command shows its warnings.
+                _ => tracing::warn!(
+                    "the prune waits, at most {} s: {writer} has not stopped; nothing is removed yet",
+                    bound.as_secs()
+                ),
+            }
+            said = Some(writer);
         }
         tokio::time::sleep(STOP_POLL.min(bound - waited)).await;
     }
 }
 
-/// The error of a prune that gave up after `waited` seconds, while `runs` was left of the import `run`, or of collect
-/// with none.
-fn not_stopped(run: Option<NonZeroU16>, runs: Runs, waited: u64) -> Error {
-    let (name, fix) = match run {
-        None => (
-            "collect".to_owned(),
-            "run the prune again; if collect does not stop again: docker compose logs collect --tail 50"
-                .to_owned(),
-        ),
-        Some(run) => (
-            format!("import {run}"),
-            format!(
-                "run the prune again; if import {run} does not stop again: stop it with Ctrl-C, and run the same \
-                 import again after the prune"
-            ),
-        ),
+/// A writer of bodies that a prune waits for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Writes {
+    Collect,
+    Import(NonZeroU16),
+}
+
+impl std::fmt::Display for Writes {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Writes::Collect => f.write_str("collect"),
+            Writes::Import(run) => write!(f, "import {run}"),
+        }
+    }
+}
+
+/// The error of a prune that gave up at its `bound`, while `runs` was left of `writer`.
+fn not_stopped(writer: Writes, runs: Runs, bound: Duration) -> Error {
+    let again = match writer {
+        Writes::Collect => "docker compose logs collect --tail 50".to_owned(),
+        // No process of it that a person can stop.
+        Writes::Import(_) if matches!(runs, Runs::Inserts(_)) => {
+            "bigbrotr doctor; an insert of a process that ended goes on in ClickHouse to its own end".to_owned()
+        }
+        Writes::Import(run) => {
+            format!("stop import {run} with Ctrl-C, and run the same import again after the prune")
+        }
     };
+    let fix = format!("run the prune again; if it gives up again: {again}");
     let left = match runs {
         Runs::Inserts(n) => {
             format!("its lock is free and {n} of its inserts still run in ClickHouse")
@@ -1812,7 +1866,7 @@ fn not_stopped(run: Option<NonZeroU16>, runs: Runs, waited: u64) -> Error {
         Runs::Lock | Runs::Nothing => "it still holds its lock".to_owned(),
     };
     Error::CollectNotStopped {
-        detail: format!("{name} did not stop in {waited} s: {left}"),
+        detail: format!("{writer} did not stop in {} s: {left}", bound.as_secs()),
         fix,
     }
 }
@@ -1881,11 +1935,9 @@ impl Form {
 
     /// The tables whose rows the steps remove or write.
     fn tables(&self) -> Vec<&'static str> {
-        let pointers = POINTERS.map(|(table, _)| table.as_str());
         match self {
-            Form::Months(_) | Form::Keep(_) => TABLES.to_vec(),
-            Form::Provenance(_) => pointers.to_vec(),
-            Form::Keys(_) | Form::Import(_) => [&pointers[..], &["events"]].concat(),
+            Form::Months(_) | Form::Keep(_) | Form::Keys(_) | Form::Import(_) => TABLES.to_vec(),
+            Form::Provenance(_) => POINTERS.map(|(table, _)| table.as_str()).to_vec(),
             Form::Level(_) | Form::Marked(_) => vec!["events"],
         }
     }
@@ -2367,16 +2419,15 @@ async fn drop_partitions(
         .iter()
         .map(|v| format!("DROP PARTITION ID '{v}'"))
         .collect();
-    lock.prove().await?;
-    store
-        .clickhouse()
-        .query(&format!(
-            "ALTER TABLE `{table}` {} {NO_DROP_LIMIT}",
-            commands.join(", ")
-        ))
-        .execute()
-        .await
-        .map_err(ch_error(format!("drop the partitions of {table}")))?;
+    let drop = store.clickhouse().query(&format!(
+        "ALTER TABLE `{table}` {} {NO_DROP_LIMIT}",
+        commands.join(", ")
+    ));
+    lock.remove(async {
+        let sent = drop.execute().await;
+        sent.map_err(ch_error(format!("drop the partitions of {table}")))
+    })
+    .await?;
     Ok(rows)
 }
 
@@ -2430,11 +2481,12 @@ async fn delete_marked(
     if per_partition.is_empty() {
         return Ok(0);
     }
-    lock.prove().await?;
-    ch.query(&format!("DELETE FROM {name} WHERE {filter}"))
-        .execute()
-        .await
-        .map_err(ch_error(format!("delete the rows of {name}")))?;
+    let delete = ch.query(&format!("DELETE FROM {name} WHERE {filter}"));
+    lock.remove(async {
+        let sent = delete.execute().await;
+        sent.map_err(ch_error(format!("delete the rows of {name}")))
+    })
+    .await?;
     // A lightweight delete frees its space when maintain compacts the partition. The marks follow their delete with
     // no proof of their own: they name only the partitions that this delete touched.
     let at = SystemTime::now();

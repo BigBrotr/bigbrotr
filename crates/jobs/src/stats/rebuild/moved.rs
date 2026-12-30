@@ -22,8 +22,8 @@ use crate::stats::failed::{self, Piece};
 use crate::stats::monthly::{self, marks};
 use crate::stats::run::place::{self, Settled, Target};
 use crate::stats::run::{
-    self, FROM_EVENTS, FROM_SIGHTINGS, Job, Limits, Session, Sliced, count, is_over_memory,
-    removed, sliced, slices,
+    self, FROM_EVENTS, FROM_SIGHTINGS, Job, Limits, Session, Sliced, count, each_sliced,
+    is_over_memory, removed,
 };
 use crate::stats::sql;
 
@@ -45,8 +45,6 @@ const SPAN: &str = "relay_span";
 /// With more than one event of this many a whole rebuild costs less (start value): each event is counted twice, and the
 /// record is read for its other sightings and its body.
 const SHARE: u64 = 4;
-/// The rows of the record that one event brings, for the slices (start value).
-const ROWS_OF_AN_EVENT: u64 = 8;
 
 /// The tables that the repair makes for itself, `<name>_part`, and what follows the name in their `CREATE TABLE`.
 const MAP: (&str, &str) = (
@@ -426,19 +424,20 @@ impl Group<'_> {
     }
 
     /// Copies the sightings and the bodies of the events of `moved_part`, so that the two counts read no more of the
-    /// record.
+    /// record. A statement holds the ids of its slice and no copy, so the time of the one before it says how many events
+    /// the next one takes, whatever number of copies they have.
     async fn copy(&self) -> Result<(), Error> {
-        let (days, tables) = ((0, 0), ["moved_part"]);
-        let k = (self.limits.k / ROWS_OF_AN_EVENT).max(1);
-        let counts = count(self.job, &tables, days, 0..=u64::MAX, k).await?;
-        // The bodies are found by 8 bytes of an id, so one statement takes more events, and each month is read fewer times.
-        for ((table, form), file, k) in [
-            (SIGHTINGS, "moved_sightings", k),
-            (
-                EVENTS,
-                "moved_bodies",
-                k.saturating_mul(pass::KNOWN_SLICES * ROWS_OF_AN_EVENT),
-            ),
+        let (days, tables) = ((0, 0), [("moved_part", 1)]);
+        let k = self.limits.k;
+        let cells = count(self.job, &tables, days, 0..=u64::MAX, k)
+            .await?
+            .cells(k);
+        // The bodies are found by 8 bytes of an id, so one statement takes more events, and it begins with all that fit: it
+        // reads its month whole whatever its slice.
+        let bodies = k.saturating_mul(pass::KNOWN_SLICES);
+        for ((table, form), file, sizes) in [
+            (SIGHTINGS, "moved_sightings", (k, pass::FIRST)),
+            (EVENTS, "moved_bodies", (bodies, bodies)),
         ] {
             place::part(self.job.store, table, form).await?;
             let fill = Sliced {
@@ -448,9 +447,7 @@ impl Group<'_> {
                 tables: &tables,
                 days,
             };
-            for slice in slices(&counts.cells(k), k) {
-                sliced(self.job, self.session, fill, slice).await?;
-            }
+            each_sliced(self.job, self.session, fill, &cells, sizes).await?;
         }
         Ok(())
     }

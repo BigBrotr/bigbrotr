@@ -60,7 +60,7 @@ fn changed<D: Serialize + DeserializeOwned>(name: &str, change: impl FnOnce(&mut
 fn first_spread() -> ArrivalSpreadDoc {
     changed("stats.arrival_spread", |doc| {
         (doc["items"], doc["missing"]) = (Value::Null, json!({ "items": "not_yet" }));
-        doc["first_day"] = "2026-12-17".into();
+        (doc["first_day"], doc["not_recorded"]) = ("2026-12-17".into(), json!([]));
     })
 }
 
@@ -684,6 +684,7 @@ pub(crate) fn references() -> Vec<Reference> {
         (doc["rank"], doc["rank_state"]) = (Value::Null, "no_seeds".into());
     });
     let one_spread: ArrivalSpreadDoc = changed("stats.arrival_spread", |doc| {
+        doc["not_recorded"] = json!([]);
         let items = doc["items"].as_array_mut().unwrap();
         items.retain(|item| item["k_band"] == 50);
         let cite = doc["cite"].as_str().unwrap();
@@ -705,6 +706,7 @@ pub(crate) fn references() -> Vec<Reference> {
         doc["cite"] = cite.replace(" --by software", "").into();
     });
     let one_country: OneGroupDoc = changed("stats.one_group", |doc| {
+        doc["not_recorded"] = json!([]);
         doc["params"]["by"] = "country".into();
         let items = doc["items"].as_array_mut().unwrap();
         items.retain(|item| item["month"] == "2026-11" && item["by"] == "country");
@@ -1439,6 +1441,31 @@ fn author_counts_say_their_time() {
     assert!(
         cut.contains(of_newest) && !cut.contains("61 in 90 d"),
         "{cut}"
+    );
+}
+
+// Property (docs/spec/api.md#res-coverage): the list says after its last insert day that a table of its items failed, why and
+// for which relay, and when it is tried again; that nobody knows it, when it was not read; and no such line when none
+// failed. Source of truth: the failure written here.
+#[test]
+fn a_failed_coverage_is_said() {
+    let failed = |doc: &mut Value| {
+        doc["failed"] = json!({ "table": "coverage_month", "waits_for": null, "why": "memory", "months": [],
+            "reason": "there was not enough memory for relay 1 alone", "since_ms": 1_796_785_200_000_i64, "tries": 2,
+            "tried_ms": 1_796_785_200_000_i64, "next_ms": null });
+    };
+    let whole = of_coverage(&changed("coverage", |_| ()), &TTY);
+    let said = of_coverage(&changed("coverage", failed), &TTY);
+    let added: Vec<&str> = said.lines().filter(|line| !whole.contains(line)).collect();
+    assert_eq!(added.len(), 2, "{said}");
+    assert!(added[0].starts_with("coverage_month failed"), "{said}");
+    assert!(added[0].contains("relay 1 alone"), "{said}");
+    let in_doubt = |doc: &mut Value| doc["missing"] = json!({ "failed": "not_read" });
+    let said = of_coverage(&changed("coverage", in_doubt), &TTY);
+    let added: Vec<&str> = said.lines().filter(|line| !whole.contains(line)).collect();
+    assert_eq!(
+        added,
+        ["missing a count that failed: unknown: PostgreSQL did not give it"]
     );
 }
 

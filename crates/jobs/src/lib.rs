@@ -77,6 +77,11 @@ pub enum Error {
     NoRoom(NoRoom),
     /// A job of maintain ended at the history guard, and nothing of its step is in place.
     HistoryGuard,
+    /// Each of these canonical relays has more in a coverage table than a statement holds, so it has its row of an earlier
+    /// day, or none, while the others go on.
+    LeftOut {
+        relays: Vec<u32>,
+    },
     /// Another relay map was loaded while the rows of `table` were counted, so they can count by both.
     MapMoved {
         table: String,
@@ -144,6 +149,7 @@ impl std::fmt::Display for Error {
                 )
             }
             Error::HistoryGuard => f.write_str("the disk is past the history guard"),
+            Error::LeftOut { relays } => left_out(relays, f),
             Error::MapMoved { table } => write!(
                 f,
                 "another relay map was loaded while {table} was counted: it is counted again"
@@ -160,6 +166,24 @@ impl std::fmt::Display for Error {
     }
 }
 
+/// `there was not enough memory for relay 7 alone: it has its numbers up to an earlier day, or none, and the others go on`. Every
+/// reader can see it, so it has the ids and no address: each of them, for nothing else says which relays these are.
+fn left_out(relays: &[u32], f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+    let named: Vec<String> = relays.iter().map(u32::to_string).collect();
+    let named = named.join(", ");
+    let (relays, have) = match relays.len() {
+        1 => (format!("relay {named} alone"), "it has its"),
+        n => (
+            format!("{n} relays, each alone ({named})"),
+            "they have their",
+        ),
+    };
+    write!(
+        f,
+        "there was not enough memory for {relays}: {have} numbers up to an earlier day, or none, and the others go on"
+    )
+}
+
 impl std::error::Error for Error {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
@@ -170,6 +194,7 @@ impl std::error::Error for Error {
             | Error::NoInsertDay { .. }
             | Error::NoClosedDay
             | Error::NoRound
+            | Error::LeftOut { .. }
             | Error::NoMonth { .. }
             | Error::NoOverlap { .. }
             | Error::NoSql { .. }
@@ -198,7 +223,7 @@ mod tests {
 
     use clap::{CommandFactory, Parser};
 
-    use super::{JobsCmd, io::IoCmd};
+    use super::{Error, JobsCmd, io::IoCmd};
 
     #[derive(Parser, Debug)]
     struct Jobs {
@@ -226,5 +251,21 @@ mod tests {
         }
         assert_eq!(names::<Jobs>(), names::<Io>());
         assert!(Jobs::try_parse_from(["bigbrotr", "io"]).is_err());
+    }
+
+    // Property: the words of the relays that were left out name each of them: nothing else says which they are, so a relay with no
+    // name here reads as one of the others. Source of truth: the relays written here; docs/spec/statistics.md#left-out.
+    #[test]
+    fn each_relay_left_out_is_named() {
+        for n in [1, 4, 16] {
+            let relays: Vec<u32> = (101..101 + n).collect();
+            let says = Error::LeftOut {
+                relays: relays.clone(),
+            }
+            .to_string();
+            for relay in relays {
+                assert!(says.contains(&relay.to_string()), "{relay}: {says}");
+            }
+        }
     }
 }

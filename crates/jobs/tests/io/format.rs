@@ -12,7 +12,7 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
 use crate::fixture::{
-    self, Dir, EVENT_LINE, command, duckdb, export, files, has_duckdb, rows, sorted, sums_hold,
+    self, Dir, EVENT_LINE, command, duckdb, export, files, rows, sorted, sums_hold,
 };
 use crate::schema;
 
@@ -175,9 +175,6 @@ fn not_in_a_folder() -> BTreeSet<String> {
 // in a folder" of docs/spec/data.md#views.
 #[test]
 fn folder_has_the_views_of_the_schema() {
-    if !has_duckdb() {
-        return;
-    }
     let reference = reference();
     for form in FORMS {
         let folder = golden(form);
@@ -298,9 +295,6 @@ async fn no_column_is_left_out_in_silence() {
 // says; `sig` is 128 hex characters in the files, zeros at `meta`, where the view gives NULL. Source of truth: DuckDB.
 #[test]
 fn duckdb_reads_golden() {
-    if !has_duckdb() {
-        return;
-    }
     for form in FORMS {
         let folder = golden(form);
         let manifest = manifest(&folder);
@@ -423,9 +417,6 @@ fn copy(from: &Path, to: &Path) {
 // applicable"), on copies of the rows of the golden folder.
 #[test]
 fn an_ssl_check_is_of_its_port() {
-    if !has_duckdb() {
-        return;
-    }
     let folder = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("ssl-{}", std::process::id()));
     copy(&golden("parquet"), &folder);
     let relays = "(VALUES ('wss://p.example:8443', 'p', 'clearnet'), ('wss://p.example', 'p', 'clearnet'), \
@@ -489,9 +480,6 @@ fn an_ssl_check_is_of_its_port() {
 // (`relay_latest`), on copies of the rows of the golden folder.
 #[test]
 fn a_check_held_back_is_not_the_latest() {
-    if !has_duckdb() {
-        return;
-    }
     let folder =
         Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("held-{}", std::process::id()));
     copy(&golden("parquet"), &folder);
@@ -520,9 +508,6 @@ fn a_check_held_back_is_not_the_latest() {
 // DuckDB, `DESCRIBE` over each file.
 #[test]
 fn dictionary_is_the_files() {
-    if !has_duckdb() {
-        return;
-    }
     for form in FORMS {
         let folder = golden(form);
         let text = std::fs::read_to_string(folder.join("SCHEMA.md")).unwrap();
@@ -881,9 +866,6 @@ fn another_release_writes_the_same_folder() {
 // that no check asked. Source of truth: the checks and the documents of `fixture`, written by hand.
 #[test]
 fn relays_state_their_software() {
-    if !has_duckdb() {
-        return;
-    }
     for form in FORMS {
         let stated = duckdb(
             &golden(form),
@@ -899,9 +881,6 @@ fn relays_state_their_software() {
 // truth: the fixture, whose values and marks are written by hand.
 #[test]
 fn golden_is_the_record() {
-    if !has_duckdb() {
-        return;
-    }
     let folder = golden("parquet");
     let events = fixture::events();
     let mut lines: Vec<String> = events

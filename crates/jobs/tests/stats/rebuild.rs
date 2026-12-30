@@ -458,9 +458,9 @@ async fn month_in_slices() {
     let one = every_row(&rig).await;
     let filled = async |table: &str| crate::run::sent(&rig, table, 1).await.len();
     let before = [filled("day_pairs").await, filled("day_tags").await];
-    // A slice of a month has 8 times fewer events than K.
     run(&rig, &TABLES, Removed::Keep, D, 1_000).await;
     let of_months: Vec<_> = MONTHLY.into_iter().chain(OF_AUTHORS).collect();
+    // In a slice of a month an event is eight rows and each of its copies more.
     run(&rig, &of_months, Removed::Keep, D, 8 * 1_000).await;
     assert_eq!(every_row(&rig).await, one);
     // 5,000 events and their sightings, with at most 1,000 rows of both in a slice, and 4,000 in one of the pairs.

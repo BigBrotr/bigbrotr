@@ -19,13 +19,13 @@ use serde::{Deserialize, Serialize};
 
 pub use self::cut::{Cut, Place};
 use crate::client::Query;
+use crate::locator::Locator;
 use crate::locator::Look;
 use crate::ops::doctor::Day;
 use crate::pg::Again;
 use crate::pg::lock::{JobLock, Key};
 use crate::pg::rows::candidate::Candidate;
 use crate::pg::rows::job::Failure;
-use crate::pg::rows::marked_day::Locator;
 use crate::pg::rows::{batch, get, job, open_epoch, registry as rows};
 use crate::writer::COLLECT_METHOD;
 use crate::{Error, Store, ch_error, pg_error};

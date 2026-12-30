@@ -13,10 +13,10 @@ use bigbrotr_replay::fixtures::synthetic_at;
 use bigbrotr_store::Store;
 use bigbrotr_store::dedupe::Seen;
 use bigbrotr_store::governor::{Bulk, Disk, Turns};
+use bigbrotr_store::locator::Locator;
 use bigbrotr_store::ops::prune::{Month, Poorer};
-use bigbrotr_store::ops::rebuild::{self, Lacking, MonthDone, Rebuild, RebuildDoc, Step};
+use bigbrotr_store::ops::rebuild::{self, MonthDone, Rebuild, RebuildDoc, Step};
 use bigbrotr_store::ops::{Hooks, LOCATORS, REBUILT};
-use bigbrotr_store::pg::rows::marked_day::{self, Locator};
 use bigbrotr_store::testkit::{self, TempDb};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::watch;
@@ -24,7 +24,6 @@ use tokio::sync::watch;
 use super::compact::ROOM;
 use super::doctor::within;
 use super::governor::{Held, with_go_ahead};
-use super::repair::clear_marks;
 use super::{copy, relays};
 
 const DAY_MS: i64 = 86_400_000;
@@ -379,6 +378,37 @@ async fn locator_equals_events() {
     }
 }
 
+// Property: a month of `tags` whose insert does not fit the memory of a job is cut by id, and the locator gets the same
+// rows. Source of truth: the rows of the rebuild with no such limit, and the codes in `system.query_log`.
+#[tokio::test]
+async fn a_month_of_tags_that_does_not_fit_is_cut() {
+    let db = TempDb::new().await;
+    let events = format!(
+        "INSERT INTO events (kind, pubkey, created_at, id, tags, content_len, level, ins) \
+         SELECT 1, toFixedString(unhex(hex(sipHash128(number, 1))), 32), {} + number, \
+                toFixedString(unhex(hex(sipHash128(number))), 32), \
+                arrayMap(i -> ['p', lower(hex(sipHash128(number, i, 2)))], range(20)), 0, 'full', 20797 \
+         FROM numbers(40000)",
+        month_start("2024-12")
+    );
+    db.clickhouse().query(&events).execute().await.unwrap();
+    let rows = async || -> (u64, u64) {
+        let sql = "SELECT count(), sum(cityHash64(*)) FROM tags FINAL";
+        db.clickhouse().query(sql).fetch_one().await.unwrap()
+    };
+    rebuild_on(db.store(), Locator::Tags, Hooks::default()).await;
+    let whole = rows().await;
+    assert_eq!(whole.0, 800_000);
+
+    let small = "max_threads = 2, max_untracked_memory = 0, max_memory_usage = 100000000";
+    let store = db.store_limited(small).await;
+    rebuild_on(&store, Locator::Tags, Hooks::default()).await;
+    assert_eq!(rows().await, whole);
+    let refused = "SELECT exception_code FROM system.query_log WHERE type != 'QueryStart' AND current_database = ? \
+                   AND exception_code IN (241, 734) AND match(query_id, '^bulk:[^:]+:rebuild[.]')";
+    assert!(!db.query_log::<i32>(refused, 1).await.is_empty());
+}
+
 // rebuild::tags_reads_winner. Property: after `--marked --to meta` a rebuild of `tags` leaves of a lowered event the
 // row of its
 // `d` alone, and none of an event of a kind that is not addressable, although the old rows are still in `events`; the
@@ -416,55 +446,9 @@ async fn tags_reads_winner() {
     assert_eq!(rows().await, want);
 }
 
-// Property: a whole rebuild of a locator closes the marks of that locator, and of no other, before it reads `events`:
-// it gives the rows of every day. A skip of the chain while the rebuild runs marks its day again, also a day marked
-// before the rebuild: that mark stays open after it, as the rows of the skipped insert can be in a month that was read
-// before them. Source of truth: docs/spec/data.md#locators ("Written in the chain"), docs/spec/statistics.md#rebuild,
-// the marks written here with the function of the chain.
-#[tokio::test]
-async fn whole_rebuild_closes_its_marks() {
-    let db = TempDb::new().await;
-    let collect = db.store().collect_lock().await.unwrap();
-    record(&db).await;
-    // The writer marks a day of its own when a loaded engine takes more than the deadline of a locator insert.
-    clear_marks(&db).await;
-    let mark = async |tbl: Locator, ins: i32| {
-        marked_day::mark(db.postgres(), tbl, ins, std::time::SystemTime::now())
-            .await
-            .unwrap()
-    };
-    let marks = async || -> Vec<(Locator, i32)> {
-        let marks = marked_day::list(db.postgres()).await.unwrap();
-        marks.into_iter().map(|m| (m.tbl, m.ins)).collect()
-    };
-    for (tbl, ins) in [
-        (Locator::IdIndex, 20_796),
-        (Locator::IdIndex, 20_797),
-        (Locator::Tags, 20_797),
-    ] {
-        assert!(mark(tbl, ins).await);
-    }
-    let skip = async {
-        assert_eq!(marks().await, [(Locator::Tags, 20_797)]);
-        assert!(mark(Locator::IdIndex, 20_797).await);
-    };
-    let run = rebuild_on(
-        db.store(),
-        Locator::IdIndex,
-        Hooks::awaiting(Step::Month(2), skip),
-    );
-    with_go_ahead(&db, &collect, run).await;
-    assert_eq!(states(&db, Locator::IdIndex).await, ok("ok"));
-    assert_eq!(
-        marks().await,
-        [(Locator::IdIndex, 20_797), (Locator::Tags, 20_797)]
-    );
-}
-
 // Property: what the locators lack is each locator whose `state` is not `ok` and each one whose newest job row
-// `rebuild:<locator>` is `queued` or `running`, in the order of `REBUILT`, and whether a day of another locator is
-// marked; a row that ended, the state `ok`, and the rows of another table or job count for nothing. Source of truth:
-// docs/spec/code.md#maintain-jobs (the jobs `locators` and `marked_days`), the rows written here.
+// `rebuild:<locator>` is `queued` or `running`, in the order of `REBUILT`; a row that ended, the state `ok`, and the rows of another table or job count for nothing. Source of truth:
+// docs/spec/code.md#maintain-jobs (the job `locators`), the rows written here.
 #[tokio::test]
 async fn lacking_names_each_open_locator() {
     let db = TempDb::new().await;
@@ -478,20 +462,9 @@ async fn lacking_names_each_open_locator() {
            VALUES ('id_index', 0, 1, 0, 0, 'ok', now()), ('relay_day', 0, 1, 0, 0, 'rebuilding', now())",
     )
     .await;
-    assert_eq!(lacking().await, Lacking::default());
-    marked_day::mark(
-        db.postgres(),
-        Locator::ByTime,
-        20_797,
-        std::time::SystemTime::now(),
-    )
-    .await
-    .unwrap();
-    let whole = Vec::new();
-    assert_eq!(lacking().await, Lacking { whole, days: true });
+    assert_eq!(lacking().await, []);
     write("INSERT INTO job (name, state) VALUES ('rebuild:by_time', 'queued')").await;
-    let whole = vec![Locator::ByTime];
-    assert_eq!(lacking().await, Lacking { whole, days: false });
+    assert_eq!(lacking().await, [Locator::ByTime]);
     write(
         "INSERT INTO job (name, state) VALUES ('rebuild:tags', 'running'), ('rebuild:id_index', 'queued'); \
          INSERT INTO derived (tbl, done_ins, epoch, canon, rolled, state, updated) \
@@ -499,7 +472,7 @@ async fn lacking_names_each_open_locator() {
              ('by_arrival', 0, 1, 0, 0, 'rebuilding', now())",
     )
     .await;
-    assert_eq!(lacking().await.whole, REBUILT);
+    assert_eq!(lacking().await, REBUILT);
 }
 
 // Property: a rebuild killed between two months leaves `state` `rebuilding` (a miss answers "index incomplete") and its

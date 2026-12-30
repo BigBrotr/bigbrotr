@@ -7,7 +7,7 @@ use crate::chart::{marks, seen_at};
 use crate::common::{OPS, app, asked, start};
 use crate::markup::{Tag, said, tags, within};
 use crate::recorded::world;
-use crate::world::{R, ch, registry};
+use crate::world::{R, ch, pg, registry};
 
 /// The words of the cells of each row of the table in `block`.
 fn rows(page: &[Tag], block: &str) -> Vec<Vec<String>> {
@@ -99,13 +99,25 @@ async fn coverage_parts_add_up() {
         assert_eq!(cells[0], item["relay"].as_str().unwrap());
     }
 
-    // one filter is one link away, and the parameters are those of the document
+    // one filter is one link away, and the parameters are those of the document; what a session is of stands closed until
+    // the request has it
     let links: Vec<&str> = within(&page, "relays")
         .iter()
         .filter_map(|t| t.get("href"))
         .collect();
     assert!(links.contains(&"/coverage?method=neg"), "{links:?}");
+    let more = |page: &[Tag]| {
+        let fold = page.iter().find(|t| t.is("others")).unwrap();
+        fold.get("open").is_some()
+    };
+    assert!(!more(&page));
     let neg = asked(addr, "/coverage?method=neg", OPS).await;
+    assert!(more(&tags(neg.text())));
+    for query in ["network=clearnet", "status=refused"] {
+        let page = asked(addr, &format!("/coverage?{query}"), OPS).await;
+        let is_more = query.starts_with("status");
+        assert_eq!(more(&tags(page.text())), is_more, "{query}");
+    }
     let doc = asked(addr, "/v1/coverage?method=neg", OPS).await.ok();
     assert_eq!(
         rows(&tags(neg.text()), "relays").len(),
@@ -157,12 +169,55 @@ async fn one_row_per_relay() {
 
     let neg = asked(addr, "/coverage?method=neg", OPS).await;
     let shown = rows(&tags(neg.text()), "relays");
-    assert!(shown[0].last().unwrap().contains("refused"), "{shown:?}");
+    // its one window that stopped, and the band says why
+    assert_eq!(shown[0].last().unwrap(), "1", "{shown:?}");
+    assert!(shown[0][1].contains("neg · refused"), "{shown:?}");
 
     let own = asked(addr, "/relays/wss/r1.example?view=collection", OPS).await;
     let methods = rows(&tags(own.text()), "history");
     let methods: Vec<&str> = methods.iter().map(|row| row[0].as_str()).collect();
     assert_eq!(methods, ["neg", "req"]);
+}
+
+// Property (docs/spec/web.md, "Statistic that failed"): the page and the relay page say that the last count of the windows
+// failed, also for one relay alone, with the reason and how far the numbers go; once that nobody knows it, while maintain has
+// not read the state of its jobs; and nothing when no count failed. Source of truth: the failure written here.
+#[tokio::test]
+async fn a_failed_count_is_said() {
+    const IN_DOUBT: &str = "It is not known now whether the last count of these numbers failed";
+    let db = world().await;
+    let reason = "there was not enough memory for relay 1 alone";
+    let failed = serde_json::json!([{ "table": "coverage_span", "waits_for": null, "why": "memory", "months": [],
+        "reason": reason, "since_ms": 1_796_785_200_000_i64, "tries": 1, "tried_ms": 1_796_785_200_000_i64, "next_ms": null }]);
+    for (failed, is_said) in [(serde_json::json!([]), false), (failed, true)] {
+        let state = format!(
+            "INSERT INTO role_status (role, at, state, since, fields) VALUES \
+             ('maintain', now(), 'running', now(), jsonb_build_object('failed', '{failed}'::jsonb)) \
+             ON CONFLICT (role) DO UPDATE SET fields = EXCLUDED.fields"
+        );
+        pg(&db, &state).await;
+        let addr = start(app(&db).await, http::api(), web::pages()).await;
+        for path in ["/coverage", "/relays/wss/r1.example?view=collection"] {
+            let page = asked(addr, path, OPS).await;
+            assert_eq!(page.status, 200, "{path}");
+            let words = said(&tags(page.text()));
+            for wanted in ["The last count of these numbers failed", reason] {
+                assert_eq!(words.contains(wanted), is_said, "{path}, {wanted}: {words}");
+            }
+            assert!(!words.contains(IN_DOUBT), "{path}: {words}");
+        }
+    }
+    pg(
+        &db,
+        "UPDATE role_status SET fields = fields - 'failed' WHERE role = 'maintain'",
+    )
+    .await;
+    let addr = start(app(&db).await, http::api(), web::pages()).await;
+    for path in ["/coverage", "/relays/wss/r1.example?view=collection"] {
+        let page = asked(addr, path, OPS).await;
+        let words = said(&tags(page.text()));
+        assert_eq!(words.matches(IN_DOUBT).count(), 1, "{path}: {words}");
+    }
 }
 
 // Property: a page of twelve months and of 20 relays with long addresses keeps its budget, with 13 windows and 6 gaps for
@@ -228,14 +283,41 @@ async fn coverage_fits_a_page() {
         let months = rows(&found, "nums-months");
         assert_eq!(months.len(), 12);
         assert!(months[1][3..7].iter().all(|n| n != "0"), "{months:?}");
+        // eleven months in a row are one
+        let low = said(within(&found, "months"));
+        assert!(
+            low.contains("covered: January 2026 to November 2026"),
+            "{low}"
+        );
         let bytes = page.text().len();
         assert!(bytes < 100_000, "{days}: {bytes}");
     }
 }
 
+// Property: the page says of a covered month what the count takes for one: nine tenths of it, not all. Source of truth: the
+// rows written here, a month read to 92 % on one relay and to 89 % on the other.
+#[tokio::test]
+async fn a_covered_month_is_nine_tenths_read() {
+    let db = world().await;
+    ch(
+        &db,
+        "INSERT INTO coverage_month (relay, month, access, method, covered_s, window_s, kinds_skipped, as_of) VALUES \
+         (1, 202611, 'anon', 'req', 2384640, 2592000, [], 20796), (2, 202611, 'anon', 'req', 2306880, 2592000, [], 20796)",
+    )
+    .await;
+    let addr = start(app(&db).await, http::api(), web::pages()).await;
+    let page = asked(addr, "/coverage", OPS).await;
+    let page = tags(page.text());
+    let months = rows(&page, "nums-months");
+    let november = months.iter().find(|r| r[0].starts_with("2026-11")).unwrap();
+    // the collected relays, then covered and partly
+    assert_eq!(november[2..4], ["1", "1"], "{november:?}");
+    assert!(said(&page).contains("at least 90 % of the month"));
+}
+
 // Property: the list and the page of a relay say the same of its band. Eleven seconds that were read up to a point, in years
-// that are covered, colour no pixel; their time stands in the title of the band and beside the months of the windows. Source
-// of truth: the rows written here, eleven windows of one second.
+// that are covered, colour no pixel; their time stands in the title of the band and beside the stopped windows. Source
+// of truth: the rows written here, eleven windows of one second. In the list their number leads to the sessions.
 #[tokio::test]
 async fn seconds_are_no_months_on_both_pages() {
     let db = world().await;
@@ -278,11 +360,15 @@ async fn seconds_are_no_months_on_both_pages() {
         colours.iter().all(|class| class == "cell-full"),
         "{colours:?}"
     );
+    assert_eq!(stopped.trim(), "11 11 seconds in all");
+    let sessions = |t: &Tag| t.get("href") == Some("/relays/wss/relay105.example?view=sessions");
+    assert!(row.iter().any(sessions));
+    let (own_title, own_colours, months) = said_of(within(&own, "history"));
+    assert_eq!((own_title, own_colours), (title, colours));
     assert!(
-        stopped.ends_with("8 more\u{a0}· 11 seconds in all"),
-        "{stopped}"
+        months.ends_with("8 more\u{a0}· 11 seconds in all"),
+        "{months}"
     );
-    assert_eq!(said_of(within(&own, "history")), (title, colours, stopped));
 }
 
 // Property: where the read of one of the two lists fails, its notice stands in its place and the other list is there;

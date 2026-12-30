@@ -16,8 +16,7 @@ use bigbrotr_core::verify::{Admitted, admit};
 use bigbrotr_core::{Access, Event, KindPolicy, Level, Method, Received, RelayId, SessionId};
 use bigbrotr_store::chain::{Inputs, Item, Quota};
 use bigbrotr_store::dedupe::Seen;
-use bigbrotr_store::ops::doctor;
-use bigbrotr_store::pg::rows::marked_day::Locator;
+use bigbrotr_store::ops::{LOCATORS, doctor};
 use bigbrotr_store::testkit::{self, Manual, TempDb};
 use bigbrotr_store::writer::{
     Ack, Acked, Change, Cold, ColdBytes, CursorMove, Epoch, Hot, Most, Retention, SessionMethod,
@@ -311,35 +310,32 @@ pub(crate) async fn allow(db: &TempDb, step: &str) {
     }
 }
 
+/// From now on ClickHouse takes each insert into the locator `table` and keeps no row of it, until `keep` puts the table
+/// back.
+pub(crate) async fn swallow(db: &TempDb, table: &str) {
+    for sql in [
+        format!("RENAME TABLE {table} TO {table}_own"),
+        format!("CREATE TABLE {table} AS {table}_own ENGINE = Null"),
+    ] {
+        db.clickhouse().query(&sql).execute().await.unwrap();
+    }
+}
+
+pub(crate) async fn keep(db: &TempDb, table: &str) {
+    for sql in [
+        format!("DROP TABLE {table}"),
+        format!("RENAME TABLE {table}_own TO {table}"),
+    ] {
+        db.clickhouse().query(&sql).execute().await.unwrap();
+    }
+}
+
 pub(crate) async fn ch_count(db: &TempDb, sql: &str) -> u64 {
     db.clickhouse().query(sql).fetch_one().await.unwrap()
 }
 
 pub(crate) async fn pg_count(db: &TempDb, sql: &str) -> i64 {
     db.postgres().query_one(sql, &[]).await.unwrap().get(0)
-}
-
-/// Stops the merges of `table` and gives it 301 parts in one partition, one per insert block.
-pub(crate) async fn above_300_parts(db: &TempDb, table: Locator) {
-    let ch = db.clickhouse();
-    let table = table.as_str();
-    ch.query(&format!("SYSTEM STOP MERGES {table}"))
-        .execute()
-        .await
-        .unwrap();
-    let columns = match table {
-        "id_index" => "'zzzzzzzz', number, 1, 'zzzz'",
-        "tags" => "'z', toString(number), number, 1, 'zzzz', 'zzzz'",
-        "by_time" => "1, number, 'zzzzzzzz', 'zzzz'",
-        _ => "'zzzzzzzz', number, 1, 'zzzzzzzz'",
-    };
-    ch.query(&format!(
-        "INSERT INTO {table} SELECT {columns} FROM numbers(301) SETTINGS max_block_size = 1, \
-         max_insert_block_size = 1, min_insert_block_size_rows = 1, min_insert_block_size_bytes = 0"
-    ))
-    .execute()
-    .await
-    .unwrap();
 }
 
 /// `sightings_without_event`: a sighting whose id has no body (docs/spec/data.md#write-chain).
@@ -709,6 +705,99 @@ pub(crate) async fn token(db: &TempDb) -> String {
         .get(0)
 }
 
+/// The user of the dictionary `canon` (docs/spec/security.md#secrets), which an installation has from its files, for the
+/// answers that read sightings.
+pub(crate) async fn canon_loader(db: &TempDb) {
+    let user = "CREATE USER IF NOT EXISTS canon_loader IDENTIFIED WITH no_password HOST IP '127.0.0.1', IP '::1'";
+    let grant = format!("GRANT SELECT ON {}.relay_canon TO canon_loader", db.name());
+    for sql in [user, &grant] {
+        db.clickhouse().query_raw(sql).execute().await.unwrap();
+    }
+}
+
+/// Every row of the four locators, as TSV.
+pub(crate) async fn locators(db: &TempDb) -> [Vec<u8>; 4] {
+    let mut out = LOCATORS.map(|_| Vec::new());
+    for (rows, locator) in out.iter_mut().zip(LOCATORS) {
+        let sql = format!("SELECT * FROM {} FINAL ORDER BY ALL", locator.as_str());
+        let mut bytes = db.clickhouse().query(&sql).fetch_bytes("TSV").unwrap();
+        *rows = bytes.collect().await.unwrap().to_vec();
+    }
+    out
+}
+
+/// 240,000 events of 5,000 authors in 12 months, the last of them the month of second 1,790,000,000, in one part a month.
+pub(crate) async fn a_year_of_others(db: &TempDb) {
+    let sql = "INSERT INTO events (kind, pubkey, created_at, id, sig, tags, content, content_len, level, ins) \
+               SELECT 1, SHA256(toString(number % 5000)), 1760000000 + number % 12 * 2678400, SHA256(toString(number)), \
+                 toFixedString('', 64), [['t', 'other']], '', 0, 'full', 1 FROM numbers(240000)";
+    db.clickhouse().query(sql).execute().await.unwrap();
+}
+
+/// The time of ClickHouse, for `marks_of_events`.
+pub(crate) async fn clock_us(db: &TempDb) -> i64 {
+    let sql = "SELECT toUnixTimestamp64Micro(now64(6))";
+    db.clickhouse().query(sql).fetch_one().await.unwrap()
+}
+
+/// The most granules that one statement since `from_us` opened, of those that read `events`; the granules of the largest
+/// month of `events`; and those of all months.
+pub(crate) async fn marks_of_events(db: &TempDb, from_us: i64) -> (u64, u64, u64) {
+    let read: Vec<u64> = db
+        .query_log(
+            &format!(
+                "SELECT ProfileEvents['SelectedMarks'] FROM system.query_log WHERE current_database = ? \
+                 AND type = 'QueryFinish' AND has(tables, concat(current_database, '.events')) \
+                 AND event_time_microseconds >= fromUnixTimestamp64Micro({from_us}) AND query_kind IN ('Select', 'Insert')"
+            ),
+            1,
+        )
+        .await;
+    let (month, all) = db
+        .clickhouse()
+        .query(
+            "SELECT max(marks), sum(marks) FROM (SELECT sum(marks) AS marks FROM system.parts \
+             WHERE database = currentDatabase() AND table = 'events' AND active GROUP BY partition_id)",
+        )
+        .fetch_one()
+        .await
+        .unwrap();
+    (read.into_iter().max().unwrap(), month, all)
+}
+
+/// Four small events of one author, one kind and one tag, a few seconds apart: `large_neighbours` lie between them.
+pub(crate) fn small_events() -> Vec<Event> {
+    let mut events = bigbrotr_replay::fixtures::synthetic(4);
+    let (pubkey, kind, first) = (events[0].pubkey, events[0].kind, events[0].created_at);
+    for (e, n) in events.iter_mut().zip(0..) {
+        (e.pubkey, e.kind, e.created_at) = (pubkey, kind, first + 3 * n);
+        e.tags = vec![vec!["t".to_owned(), "own".to_owned()]];
+        e.id = e.computed_id();
+    }
+    events
+}
+
+/// 20 events of others beside `e` in the order of the key of `events`, each with more than 1 MB of tags.
+pub(crate) async fn large_neighbours(db: &TempDb, e: &Event) {
+    let sql = format!(
+        "INSERT INTO events (kind, pubkey, created_at, id, tags, content_len, level, ins) \
+         SELECT {}, unhex('{}'), {} - 10 + number, toFixedString(unhex(hex(sipHash128(number))), 32), \
+                arrayMap(i -> ['p', lower(hex(sipHash128(number, i, 1))) || lower(hex(sipHash128(number, i, 2)))], \
+                         range(16000)), 0, 'full', {SEAL_DAY} FROM numbers(20)",
+        e.kind.0,
+        hex::encode(e.pubkey.0),
+        e.created_at,
+    );
+    db.clickhouse().query(&sql).execute().await.unwrap();
+}
+
+/// The most bytes that a statement read which made rows of `tags` from `events`.
+pub(crate) async fn read_for_tags(db: &TempDb) -> u64 {
+    let sql = "SELECT max(read_bytes) FROM system.query_log WHERE type = 'QueryFinish' AND current_database = ? \
+               AND startsWith(query, 'INSERT INTO tags (name')";
+    db.query_log::<u64>(sql, 1).await[0]
+}
+
 /// The chain id of `table` in the live lane, in the form of docs/spec/data.md#writer-stopped, built here.
 pub(crate) fn chain_id(db: &TempDb, table: &str, token: &str) -> String {
     format!("chain:{}:{table}:live:{token}", db.name())
@@ -785,6 +874,40 @@ async fn hold_locked(db: &TempDb, table: String) -> tokio::sync::oneshot::Sender
     is_locked
         .await
         .unwrap_or_else(|_| panic!("the lock session ended before its lock"));
+    release
+}
+
+/// Holds each insert into `table` after it has read its rows and before one of them lands, from here until the returned
+/// sender goes: a constraint asks a dictionary for each block, and the dictionary asks a PostgreSQL table that a session
+/// of this test holds locked. A row of the insert is there after the hold, whatever a removal took meanwhile.
+/// `key` (SQL): a number of a row.
+pub(crate) async fn hold_landing(
+    db: &TempDb,
+    table: &str,
+    key: &str,
+) -> tokio::sync::oneshot::Sender<()> {
+    let pg: tokio_postgres::Config = db.postgres_url().parse().unwrap();
+    let password = String::from_utf8(pg.get_password().unwrap().to_vec()).unwrap();
+    let (name, user) = (db.name(), pg.get_user().unwrap());
+    let release = hold_locked(db, format!("{table}_hold")).await;
+    for sql in [
+        format!(
+            "CREATE DICTIONARY {table}_hold (n UInt64, one UInt8 EXPRESSION 1) PRIMARY KEY n \
+             SOURCE(POSTGRESQL(HOST 'postgres' PORT 5432 USER '{user}' PASSWORD '{password}' DB '{name}' \
+             TABLE '{table}_hold')) LAYOUT(DIRECT())"
+        ),
+        format!(
+            "GRANT dictGet ON {name}.{table}_hold TO {}",
+            db.user("collect")
+        ),
+        // Of the row, so the engine asks for each block; true for any answer.
+        format!(
+            "ALTER TABLE {table} ADD CONSTRAINT held \
+             CHECK dictHas('{name}.{table}_hold', toUInt64({key})) >= 0"
+        ),
+    ] {
+        db.clickhouse().query(&sql).execute().await.unwrap();
+    }
     release
 }
 

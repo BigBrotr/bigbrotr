@@ -116,7 +116,7 @@ pub fn pace(p: &Pace, form: &Form) -> Option<String> {
 mod tests {
     #![allow(clippy::unwrap_used)]
 
-    use crate::doc::{LimitedAnswer, LimitedRounds, PaceFields, RefusedAnswer, RefusedBy};
+    use crate::doc::{LimitedAnswer, RefusedAnswer, RefusedBy};
     use crate::relay_state::CheckReason;
 
     use super::*;
@@ -232,12 +232,12 @@ mod tests {
                 http_status,
                 retry_after: retry.map(str::to_owned),
             });
-            let l = Limited::try_from(LimitedRounds {
+            let l = Limited {
                 last: "24h".into(),
                 count,
                 answer,
-            });
-            limited(&l.unwrap(), &FORM)
+            };
+            limited(&l, &FORM)
         };
         let http = CheckReason::Http;
         let spec = lines("limited");
@@ -254,15 +254,15 @@ mod tests {
         assert_eq!(rounds(0, http, None, None), None);
 
         let paced = |interval_s, stretched| {
-            let p = Pace::try_from(PaceFields {
+            let p = Pace {
                 interval_s,
                 base_interval_s: 1_800,
                 stretched,
                 host: "relay.example.com".into(),
                 host_active_relays: 40,
                 host_ceiling_per_h: 10,
-            });
-            pace(&p.unwrap(), &FORM)
+            };
+            pace(&p, &FORM)
         };
         let spec = lines("pace");
         assert_eq!(spec.len(), 1, "{spec:?}");

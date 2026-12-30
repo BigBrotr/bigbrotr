@@ -1,8 +1,8 @@
 //! The bulk statements of the operations in the engine, and their cancel when a `migrate` is announced
 //! (docs/spec/deploy.md#upgrade, step 2; docs/spec/flow.md#give-up-order, step 3). Each statement that copies or reads
 //! the record in bulk carries a query id of its record database (`Ids`): the `BACKUP` of each piece and the `RESTORE`s
-//! that count its rows, the `RESTORE`s and the `CHECK TABLE` of a verify step, the inserts of a rebuild and of the
-//! repair of a marked day, the reads of a scrub, those of a discovery pass (`Store::mentions`), and each statement of
+//! that count its rows, the `RESTORE`s and the `CHECK TABLE` of a verify step, the inserts of a rebuild,
+//! the reads of a scrub, those of a discovery pass (`Store::mentions`), and each statement of
 //! `crates/jobs` (`Store::job_query` and `Store::job_insert`, the bulk door). The `OPTIMIZE`s of compaction have their
 //! ids of docs/spec/data.md#compaction (`compact::query_ids`). The engine goes on with a statement whose client went (a
 //! killed maintain), so only an id finds each one.
@@ -10,6 +10,7 @@
 use std::collections::BTreeSet;
 use std::hash::{BuildHasher, RandomState};
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use clickhouse::insert_formatted::InsertFormatted;
 
@@ -83,7 +84,50 @@ impl Ids {
     }
 }
 
+/// The statements of one step of the jobs that wrote to the disk what their memory did not hold.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Deserialize, clickhouse::Row)]
+pub struct Spill {
+    /// The kind of their ids.
+    pub step: String,
+    pub statements: u64,
+    /// All the statements of the step in the same time.
+    pub of: u64,
+    /// What they wrote, compressed.
+    pub bytes: u64,
+}
+
 impl Store {
+    /// The steps with a spill among the bulk statements that ended from `from` to before `to`, by the clock of the
+    /// engine, the largest first. A cut that is too large does not fail when it spills, so nothing else tells of it.
+    pub async fn spills(&self, from: SystemTime, to: SystemTime) -> Result<Vec<Spill>, Error> {
+        let failed = || ch_error("read the spills of the jobs");
+        let ch = self.clickhouse();
+        // The log is written some seconds late.
+        let flush = ch.query("SYSTEM FLUSH LOGS query_log").execute().await;
+        flush.map_err(failed())?;
+        let prefix = Ids::new(self.job_database()?).prefix();
+        let [from, to] = [from, to].map(|at| {
+            let at = at.duration_since(UNIX_EPOCH).unwrap_or_default();
+            i64::try_from(at.as_micros()).unwrap_or(i64::MAX)
+        });
+        ch.query(
+            "SELECT substring(query_id, length({prefix:String}) + 1, length(query_id) - length({prefix:String}) - 17) AS step, \
+             countIf(spilled > 0) AS statements, count() AS of, sum(ProfileEvents['ExternalProcessingCompressedBytesTotal'] AS spilled) AS bytes \
+             FROM system.query_log \
+             WHERE event_date >= toDate(fromUnixTimestamp64Micro({from:Int64})) \
+               AND event_time_microseconds >= fromUnixTimestamp64Micro({from:Int64}) \
+               AND event_time_microseconds < fromUnixTimestamp64Micro({to:Int64}) \
+               AND type != 'QueryStart' AND startsWith(query_id, {prefix:String}) \
+             GROUP BY step HAVING bytes > 0 ORDER BY bytes DESC, step",
+        )
+        .param("prefix", &prefix)
+        .param("from", from)
+        .param("to", to)
+        .fetch_all()
+        .await
+        .map_err(failed())
+    }
+
     /// The bulk door of `crates/jobs`, its one path to ClickHouse (docs/spec/flow.md#jobs-limits,
     /// docs/spec/code.md#dependency-rules rule 7): the statement `sql` under the limits of a job, with a new bulk id of
     /// `kind`, `bulk:<database>:<kind>.<16 hex digits>`, so `bulk::cancel` finds it when a `migrate` is announced. The
@@ -166,8 +210,8 @@ pub(crate) fn cancelled(e: &clickhouse::error::Error) -> bool {
 /// of that user included, and returns when none runs: the number of statements cancelled. Each round is one
 /// `KILL QUERY ... SYNC`, which waits until each statement it finds has ended; a statement whose request was on its way
 /// at the kill is cancelled by the next round, and a round that finds none ends the cancel. The run of a cancelled
-/// statement gets the engine's code 394, and the jobs `locators` and `marked_days` then go on with the next table or
-/// day: the caller stops its jobs first, and starts none until this returns (docs/spec/deploy.md#upgrade). maintain and
+/// statement gets the engine's code 394, and the job `locators` then goes on with the next table: the
+/// caller stops its jobs first, and starts none until this returns (docs/spec/deploy.md#upgrade). maintain and
 /// the backup commands are the one user `admin`, so a `bigbrotr backup run` on the same database is cancelled too. A
 /// statement of another user never is: a user that can choose a query id can neither make this kill its statements nor
 /// keep it running. It needs `SELECT` on `system.processes`, which `admin` has; another user gets the engine's

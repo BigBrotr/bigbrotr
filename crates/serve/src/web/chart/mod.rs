@@ -57,10 +57,10 @@ pub enum Value {
     /// Counted for a part of its period: a column is an outline, and beside a line it is a ring that the line does not
     /// reach.
     Part(f64, PartOf),
-    /// Counted with low coverage: a hatched column with its height, and no point of a line, because the step to it is
+    /// Counted with low coverage: a hatched column with its height; under a line a hatched band, because the step to it is
     /// mostly the collector.
     Low(f64),
-    /// No value, and the words that say why (`MissingWord::label`): a hatched band with no height, never a zero.
+    /// No value, and the words that say why (`MissingWord::label`): an empty place with these words, never a zero.
     None(&'static str),
 }
 
@@ -100,11 +100,11 @@ impl Value {
         }
     }
 
-    /// The number of a point that a line may go through: a step to another one is mostly of what was counted.
+    /// The number of a point that a line goes through: of a whole period.
     fn point(&self) -> Option<f64> {
         match self {
-            Value::Whole(v) => Some(*v),
-            Value::Part(..) | Value::Low(_) | Value::None(_) => None,
+            Value::Whole(v) | Value::Low(v) => Some(*v),
+            Value::Part(..) | Value::None(_) => None,
         }
     }
 
@@ -194,6 +194,9 @@ pub struct Series<'a> {
 /// A series as a chart draws it and as its numbers print it: its name, and one value for each period.
 type Column = (String, Vec<Value>);
 
+/// Periods beside each other with no value, `first..=last`, and their one reason.
+type Run = (usize, usize, &'static str);
+
 /// The columns of `series`, and their periods: as many as the longest one has.
 fn named(series: &[Series<'_>]) -> (Vec<Column>, usize) {
     let n = series.iter().map(|s| s.values.len()).max().unwrap_or(0);
@@ -240,12 +243,8 @@ enum Cell {
     /// In the place of a number: why there is none.
     Missing(&'static str),
     Note(String),
-    /// The hatch over so many columns, and its words.
+    /// The same for so many columns, which have one reason.
     Gap(usize, &'static str),
-}
-
-fn unrecorded(row: &[Cell]) -> bool {
-    row.iter().any(|cell| matches!(cell, Cell::Gap(..)))
 }
 
 fn table(frame: &Frame<'_>, head: Vec<Head>, rows: Vec<Vec<Cell>>) -> Html {
@@ -375,22 +374,54 @@ fn key(frame: &Frame<'_>, parts: Vec<(Form, String)>) -> Html {
     })
 }
 
-/// The hatches of `drawings` that no words in a drawing name, each once, as parts of a key.
-fn hatches<'a>(drawings: impl IntoIterator<Item = &'a Drawing>) -> Vec<(Form, String)> {
-    let mut words: Vec<&'static str> = Vec::new();
-    for unnamed in drawings.into_iter().flat_map(|d| &d.unnamed) {
-        if !words.contains(unnamed) {
-            words.push(unnamed);
-        }
-    }
-    words.iter().map(|w| (HATCH, (*w).to_owned())).collect()
+/// The hatch of `drawings` as a part of a key: low coverage, and nothing else.
+fn low<'a>(drawings: impl IntoIterator<Item = &'a Drawing>) -> Option<(Form, String)> {
+    let has_low = drawings.into_iter().any(|drawing| drawing.has_low);
+    has_low.then(|| (HATCH, LOW.to_owned()))
 }
 
-/// A drawing, its name, and the words over it: what its y axis counts.
+/// Why `drawings` on one axis have empty places, where a drawing has no room for the words: "No number: 8 December 2026
+/// (not recorded)". Drawings with other empty places than the first have their reasons alone: their names and the numbers
+/// say which has which.
+fn empty<'a>(plot: &Plot<'_>, drawings: impl IntoIterator<Item = &'a Drawing>) -> Option<String> {
+    /// The places that a reason has in words at most (start value).
+    const PLACES: usize = 3;
+    let mut unsaid = drawings.into_iter().map(|drawing| &drawing.unsaid);
+    let first = unsaid.next()?;
+    let others: Vec<&Vec<Run>> = unsaid.filter(|runs| *runs != first).collect();
+    let is_one = others.is_empty();
+    let mut reasons: Vec<(&str, Vec<String>)> = Vec::new();
+    for (from, to, why) in first.iter().chain(others.into_iter().flatten()) {
+        let place = said(plot, *from, *to);
+        match reasons.iter_mut().find(|(words, _)| words == why) {
+            Some((_, places)) => places.push(place),
+            None => reasons.push((why, vec![place])),
+        }
+    }
+    let reasons = reasons.into_iter().map(|(why, places)| {
+        let more = places.len().saturating_sub(PLACES);
+        let places: Vec<String> = places.into_iter().take(PLACES).collect();
+        match more {
+            _ if !is_one => why.to_owned(),
+            0 => format!("{} ({why})", places.join(", ")),
+            more => format!("{} and {more} more ({why})", places.join(", ")),
+        }
+    });
+    let reasons = reasons.collect::<Vec<_>>().join("; ");
+    let lead = if is_one {
+        "No number"
+    } else {
+        "An empty place has no number"
+    };
+    (!reasons.is_empty()).then(|| format!("{lead}: {reasons}"))
+}
+
+/// A drawing, its name, the words over it, what its y axis counts, and those under it: why it has empty places.
 struct Panel {
     what: String,
     above: Html,
     drawing: Drawing,
+    empty: Option<String>,
 }
 
 /// A form of a chart with one drawing, which has the name of the chart.
@@ -399,6 +430,7 @@ fn single(frame: &Frame<'_>, above: Html, drawing: Drawing) -> Vec<Panel> {
         what: frame.what.to_owned(),
         above,
         drawing,
+        empty: None,
     }]
 }
 
@@ -407,17 +439,29 @@ fn both(frame: &Frame<'_>, [wide, narrow]: [Vec<Panel>; 2], below: &Html) -> Htm
     #[derive(Template)]
     #[template(path = "chart-forms.html")]
     struct Forms<'a> {
-        /// The class of the form, and the words and the SVG of each drawing.
-        forms: Vec<(&'static str, Vec<(Html, Html)>)>,
+        forms: Vec<OneForm>,
         below: &'a Html,
     }
+    struct OneForm {
+        class: &'static str,
+        /// The words over each drawing, and its SVG.
+        drawings: Vec<(Html, Html)>,
+        /// Why the drawings have empty places.
+        empty: Vec<String>,
+    }
     let form = |class, side: &str, panels: Vec<Panel>| {
+        let mut empty = Vec::new();
         let drawings = panels.into_iter().enumerate().map(|(i, panel)| {
+            empty.extend(panel.empty.filter(|words| !empty.contains(words)));
             let id = format!("{}{side}{i}", frame.id);
             let svg = panel.drawing.svg(frame, &id, &panel.what);
             (panel.above, svg)
         });
-        (class, drawings.collect())
+        OneForm {
+            class,
+            drawings: drawings.collect(),
+            empty,
+        }
     };
     let forms = if frame.is_narrow {
         vec![form("", "n", narrow)]
@@ -427,7 +471,7 @@ fn both(frame: &Frame<'_>, [wide, narrow]: [Vec<Panel>; 2], below: &Html) -> Htm
     Html::of(&Forms { forms, below })
 }
 
-/// The figure of a chart on two axes. `parts` is the start of its key, before the hatches.
+/// The figure of a chart on two axes. `parts` is the start of its key, before the hatch.
 fn plotted(
     frame: &Frame<'_>,
     plot: &Plot<'_>,
@@ -435,8 +479,15 @@ fn plotted(
     forms: [Drawing; 2],
     numbers: Html,
 ) -> Chart {
-    parts.extend(hatches(&forms));
-    let forms = forms.map(|drawing| single(frame, drawing.above(plot.unit), drawing));
+    parts.extend(low(&forms));
+    let forms = forms.map(|drawing| {
+        vec![Panel {
+            what: frame.what.to_owned(),
+            above: drawing.above(plot.unit),
+            empty: empty(plot, [&drawing]),
+            drawing,
+        }]
+    });
     let below = plot.x.words(plot.period);
     figure(key(frame, parts), both(frame, forms, &below), numbers)
 }
@@ -455,9 +506,9 @@ fn message(lead: &str, words: &str) -> Html {
     Html::of(&Message { lead, words })
 }
 
-/// In place of a chart over time with one value (docs/spec/web.md#one-point): the number with its period, for one mark in half
-/// a page says less. With one period and no value the reason stands there. `None`: there is something to compare.
-fn alone(frame: &Frame<'_>, plot: &Plot<'_>, values: &[Value], numbers: &Html) -> Option<Chart> {
+/// In place of a chart whose numbers are all of one period (docs/spec/web.md#one-point): these with their period, for one mark
+/// in half a page says less. With no number at all the reasons stand there. `None`: there is something to compare.
+fn alone(frame: &Frame<'_>, plot: &Plot<'_>, columns: &[Column], numbers: &Html) -> Option<Chart> {
     #[derive(Template)]
     #[template(
         source = r#"<p class="also"><span><span class="sr">{{ what }}: </span><b>{{ value }}</b> {{ words }}</span></p>"#,
@@ -468,27 +519,39 @@ fn alone(frame: &Frame<'_>, plot: &Plot<'_>, values: &[Value], numbers: &Html) -
         value: Html,
         words: Html,
     }
-    if !plot.x.has_newest() {
+    let n = columns.iter().map(|(_, values)| values.len()).max()?;
+    let of = |k: usize| columns.iter().filter_map(move |(_, values)| values.get(k));
+    let mut known = (0..n).filter(|k| of(*k).any(|value| value.number().is_some()));
+    let (one, more) = (known.next(), known.next());
+    if more.is_some() {
         return None;
     }
-    let mut known = (values.iter().enumerate()).filter_map(|(k, v)| Some((k, v, v.number()?)));
-    let (value, words) = match (known.next(), known.next()) {
-        (Some((k, value, v)), None) => {
-            let mut why: Vec<&str> = Vec::new();
-            for none in values.iter().filter(|v| v.number().is_none()) {
-                why.extend(none.note().filter(|words| !why.contains(words)));
+    let why = reasons((0..n).filter(|k| Some(*k) != one).flat_map(of));
+    let (value, words) = if let Some(k) = one {
+        let values = columns.iter().zip(of(k)).map(|((name, _), value)| {
+            let said = match value.number() {
+                Some(v) => format!("{} {}", number(v), plot.unit_of(v)),
+                None => value.note().unwrap_or(NO_NUMBER).to_owned(),
+            };
+            match columns {
+                [_] => said,
+                _ => format!("{name}: {said}"),
             }
-            let rest = (!why.is_empty()).then(|| format!("the rest: {}", why.join(", ")));
-            let words = [plot.x.said(k)].into_iter();
-            let words = words.chain(value.note().map(str::to_owned)).chain(rest);
-            let value = fmt::said(&format!("{} {}", number(v), plot.unit_of(v)));
-            (value, words.collect::<Vec<_>>().join(" · "))
+        });
+        let values = values.collect::<Vec<_>>().join("; ");
+        let mut words = vec![plot.x.said(k)];
+        for note in of(k)
+            .filter(|value| value.number().is_some())
+            .filter_map(Value::note)
+        {
+            if !words.iter().any(|said| said == note) {
+                words.push(note.to_owned());
+            }
         }
-        (None, _) if let [none] = values => {
-            let why = none.note().unwrap_or(NO_NUMBER);
-            (state::unknown(why), plot.x.said(0))
-        }
-        _ => return None,
+        words.extend((!why.is_empty()).then(|| format!("the rest: {why}")));
+        (fmt::said(&values), words.join(" · "))
+    } else {
+        (state::unknown(&why), said(plot, 0, n.saturating_sub(1)))
     };
     let figure = Html::of(&Alone {
         what: frame.what,
@@ -499,6 +562,15 @@ fn alone(frame: &Frame<'_>, plot: &Plot<'_>, values: &[Value], numbers: &Html) -
         figure,
         numbers: numbers.clone(),
     })
+}
+
+/// Why these values are no numbers: each reason once.
+fn reasons<'a>(values: impl Iterator<Item = &'a Value>) -> String {
+    let mut why: Vec<&str> = Vec::new();
+    for value in values {
+        why.extend(value.note().filter(|words| !why.contains(words)));
+    }
+    why.join("; ")
 }
 
 /// In place of a chart of no period at all.
@@ -547,12 +619,9 @@ fn number(v: f64) -> String {
     }
 }
 
-/// The runs of periods with no value, `first..=last`, each with its one reason.
-fn gaps(
-    n: usize,
-    reason: impl Fn(usize) -> Option<&'static str>,
-) -> Vec<(usize, usize, &'static str)> {
-    let mut runs: Vec<(usize, usize, &'static str)> = Vec::new();
+/// The runs of periods that `reason` has words for, each with its one reason.
+fn gaps(n: usize, reason: impl Fn(usize) -> Option<&'static str>) -> Vec<Run> {
+    let mut runs: Vec<Run> = Vec::new();
     for k in 0..n {
         let Some(why) = reason(k) else { continue };
         match runs.last_mut() {
@@ -563,19 +632,53 @@ fn gaps(
     runs
 }
 
-/// Draws the runs of periods in which no column has a value, from `top` on.
-fn draw_gaps(drawing: &mut Drawing, columns: &[Column], n: usize, (top, height): (f64, f64)) {
-    for (first, last, words) in gaps(n, |k| silent(columns, k)) {
-        let span = (index(first) / index(n), index(last + 1) / index(n));
-        drawing.gap(span, top, height, words);
-    }
+/// The runs of periods in which a column has low coverage: the hatched bands under a line.
+fn low_runs(columns: &[Column], n: usize) -> Vec<Run> {
+    let is_low = |k: usize| {
+        let mut values = columns.iter().filter_map(|(_, values)| values.get(k));
+        values.any(|value| matches!(value, Value::Low(_)))
+    };
+    gaps(n, |k| is_low(k).then_some(LOW))
 }
 
-/// The periods `first..=last` in words.
+/// Says why the periods are empty in which no column has a value, in a plot of `n` periods from the pixel `top` on.
+fn say_gaps(drawing: &mut Drawing, columns: &[Column], n: usize, field: (f64, f64)) {
+    say(drawing, gaps(n, |k| silent(columns, k)), n, field);
+}
+
+/// Says why the periods of `runs` are empty: the widest one first, and each reason a few times. The runs with no words in
+/// the drawing have them under it (`empty`).
+fn say(drawing: &mut Drawing, mut runs: Vec<Run>, n: usize, field: (f64, f64)) {
+    /// So often a drawing says one reason (start value).
+    const TIMES: usize = 3;
+    runs.sort_by_key(|(first, last, _)| std::cmp::Reverse(last - first));
+    let mut said: Vec<&str> = Vec::new();
+    for (first, last, why) in runs {
+        let span = (index(first) / index(n), index(last + 1) / index(n));
+        let is_known = said.iter().filter(|words| **words == why).count() >= TIMES;
+        if !is_known && drawing.say_empty(span, field, why) {
+            said.push(why);
+        } else {
+            drawing.unsaid.push((first, last, why));
+        }
+    }
+    drawing.unsaid.sort_by_key(|(first, ..)| *first);
+}
+
+/// The periods `first..=last` as the numbers write them.
 fn run(plot: &Plot<'_>, first: usize, last: usize) -> String {
     if first == last {
         plot.x.key(first)
     } else {
         format!("{} to {}", plot.x.key(first), plot.x.key(last))
+    }
+}
+
+/// The same in the words of a page.
+fn said(plot: &Plot<'_>, first: usize, last: usize) -> String {
+    if first == last {
+        plot.x.said(first)
+    } else {
+        format!("{} to {}", plot.x.said(first), plot.x.said(last))
     }
 }

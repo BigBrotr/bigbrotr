@@ -3,7 +3,7 @@
 
 use bigbrotr_core::doc::{
     AnnouncedAnswers, ClaimedAbsentAnswers, MIN_ANSWERS, Missing, Period, Question, SpotChecks,
-    SpotChecksDoc, SpotChecksDocFields, SpotChecksFormat, SpotChecksMeaning, SpotChecksParams,
+    SpotChecksDoc, SpotChecksFormat, SpotChecksMeaning, SpotChecksParams,
 };
 use bigbrotr_core::url::RelayUrl;
 use clickhouse::Row;
@@ -12,7 +12,6 @@ use serde::Deserialize;
 
 use super::ask::{Filter, Paging, Range};
 use super::frame::{Frame, Origin, Reads, Start, Tables, canonical};
-use super::months::{broken, list};
 use super::place::{ADDRESSES, Place, of_relays, place_of, urls};
 use super::relay::is_collected;
 use crate::cost::answered;
@@ -26,7 +25,6 @@ pub(super) const TABLES: Tables = Tables {
     by_run: None,
     origin: Origin::Record,
 };
-const VIEW: &str = "bb.id_checks";
 
 /// The order of the items of a page. A share that is null comes last, and two items with one share are in the order of
 /// their relays, then of their months.
@@ -136,18 +134,17 @@ pub async fn spot_checks(
         let params = SpotChecksParams { min_answers: min };
         let complete = frame.complete(&mut missing);
         let page = frame.page(next);
-        let doc = SpotChecksDoc::try_from(SpotChecksDocFields {
+        Ok(q.give(SpotChecksDoc {
             format: SpotChecksFormat::V1,
             meaning: SpotChecksMeaning::Sentence,
             params,
             range: frame.range(),
-            items: list(VIEW, items)?,
+            items,
             missing,
             complete,
             citation: frame.citation_with(&params)?,
             page,
-        });
-        Ok(q.give(doc.map_err(broken(VIEW))?))
+        }))
     })
     .await
 }

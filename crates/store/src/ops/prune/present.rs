@@ -213,8 +213,9 @@ async fn replace(
     };
     // ClickHouse removes the replaced parts at once.
     store.disk().sync(since).await?;
-    lock.prove().await?;
-    run(format!("ALTER TABLE {table} {change} {NO_DROP_LIMIT}")).await?;
+    let change = ch.query(&format!("ALTER TABLE {table} {change} {NO_DROP_LIMIT}"));
+    let at = format!("leave the newest versions in {table}");
+    lock.remove(lock.removals.send(&at, change)).await?;
     if let (true, Ok(part)) = (stays > 0, i32::try_from(p)) {
         // As after a compaction: the next backup copies the partition whole, so what went leaves the target with the
         // backups from before (docs/spec/deploy.md#backup). The repeated rows of what stays are still there.

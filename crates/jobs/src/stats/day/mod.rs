@@ -3,6 +3,7 @@
 //! A run makes one pass, for as many days as fit, so another heavy job can go between two, and at its end writes the
 //! headline values of the last day of the pass.
 
+pub(super) mod coverage;
 mod lists;
 pub(super) mod pass;
 pub(super) mod step;
@@ -139,6 +140,21 @@ pub async fn due(job: Job<'_>, now: SystemTime) -> Result<bool, Error> {
     let waits = tables.next_day().is_some() || !tables.whole().is_empty();
     let mark = Mark::read(&session).await?;
     Ok(waits || mark.is_due(job, &session).await? || deletion_log::due(&session).await?)
+}
+
+/// Whether a next run brings one of the tables `names` a day at `now`. Not one whose last run failed, which can fail each
+/// time, nor one that reads it.
+pub async fn brings(job: Job<'_>, now: SystemTime, names: &[&str]) -> Result<bool, Error> {
+    let session = Session::open(job).await?;
+    let mut tables = tables(job, &session, now, &[]).await?;
+    for (table, at) in &mut tables.at {
+        at.runs &= !failed::is_failed(&session, table).await?;
+    }
+    let comes = |(step, at): (&Step, At)| {
+        let day = at.next().filter(|_| names.contains(&step.table));
+        day.is_some_and(|day| tables.reaches(step.table, day))
+    };
+    Ok(tables.by_day().any(comes))
 }
 
 /// A rebuild that brought its tables to the closed insert day `day` ends, under the job lock of the working tables: gives

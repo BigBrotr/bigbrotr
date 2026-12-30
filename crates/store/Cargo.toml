@@ -45,6 +45,8 @@ nostr.workspace = true  # the reference of scrub's test only, never a normal dep
 proptest.workspace = true
 # schema::no_trail reads its patterns from the specification, and every file of the product.
 regex = { workspace = true, features = ["perf", "unicode"] }
+# test-util: the paused clock of the test of a backup target that gives no answer.
+tokio = { workspace = true, features = ["test-util"] }
 
 [features]
 # TempDb for the tests of other crates, as a dev-dependency (docs/spec/code.md#integration).
