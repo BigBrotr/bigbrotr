@@ -444,6 +444,7 @@ impl Amounts {
                 kind: None,
                 values,
                 beside,
+                then: Vec::new(),
             }
         };
         let lines = if types.is_empty() {
@@ -459,6 +460,7 @@ impl Amounts {
             most_days: MOST_DAYS,
             lines,
             is_one_whole: false,
+            against: None,
             heads: vec!["receipts that count".to_owned(), "median, sats".to_owned()],
         }
     }

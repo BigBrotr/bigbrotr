@@ -6,7 +6,9 @@ use bigbrotr_core::time::Date;
 use bigbrotr_query::ReadError;
 use bigbrotr_query::stats::{self, AuthorsAsk, insert_day};
 
-use super::count::{AnswerMonth, Denominator, Said, Then, against, heads, reading, then_said};
+use super::count::{
+    AnswerMonth, Denominator, Said, Then, against, heads, reading, then_drawn, then_name, then_said,
+};
 use super::newest::{Newest, Room, newest};
 use super::over_time::{Earlier, Line, MOST_DAYS, OverTime};
 use super::own::{Own, month_of, whole_of, word};
@@ -220,9 +222,15 @@ impl Authors {
             let cells = against(item.against.as_ref(), authors);
             Some((Date::parse_day(&item.start)?.days(), cells))
         };
+        let then = |item: &AuthorsPerPeriod| {
+            let authors = |then: &AuthorsThen| fmt::float(then.authors);
+            let then = then_drawn(item.against.as_ref(), authors)?;
+            Some((Date::parse_day(&item.start)?.days(), then))
+        };
         let mut lines = vec![Line {
             values: points.iter().map(Point::drawn).collect(),
             beside: items().filter_map(cells).collect(),
+            then: items().filter_map(then).collect(),
             ..Line::default()
         }];
         let has_two_days = items().any(|item| item.two_days.is_some());
@@ -251,6 +259,7 @@ impl Authors {
             most_days: MOST_DAYS,
             lines,
             is_one_whole: true,
+            against: self.ask.compare.map(then_name),
             heads: heads(self.ask.compare),
         }
     }

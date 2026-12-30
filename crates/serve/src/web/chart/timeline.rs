@@ -8,7 +8,7 @@ use super::axis::{self, Tick, index};
 use super::draw::{
     Across, Anchor, Drawing, FIELD, Mark, NAME, Part, Path, Pc, Px, Text, cut, width,
 };
-use super::{Cell, Chart, Frame, Head, both, figure, message, no_rows, single, table};
+use super::{Cell, Chart, Frame, Head, both, figure, no_rows, single, table};
 use crate::web::blocks::{First, more_in};
 use crate::web::fmt::{self, To};
 use crate::web::html::Html;
@@ -49,28 +49,21 @@ pub fn timeline(
     sightings: &[Arrival<'_>],
     rest: Rest<'_>,
 ) -> Chart {
-    if sightings.is_empty() {
-        return no_rows(frame);
-    }
     let live: Vec<(&Arrival<'_>, i64)> = sightings
         .iter()
         .filter(|s| s.method == Method::Live)
         .filter_map(|s| Some((s, s.delay_ms?)))
         .collect();
-    let body = if live.is_empty() {
-        message(
-            "No live sighting to draw.",
-            "The time of a history sighting says when this installation asked, not when the event came.",
-        )
-    } else {
-        let forms = [false, true].map(|narrow| {
-            let above = Html::text(
-                "live sightings; under 2 s is one value: the date of an event has whole seconds",
-            );
-            single(frame, above, draw(&live, rest.is_unread, narrow))
-        });
-        both(frame, forms, &below(created_at))
-    };
+    if live.is_empty() {
+        return no_rows(frame);
+    }
+    let forms = [false, true].map(|narrow| {
+        let above = Html::text(
+            "live sightings; under 2 s is one value: the date of an event has whole seconds",
+        );
+        single(frame, above, draw(&live, rest.is_unread, narrow))
+    });
+    let body = both(frame, forms, &below(created_at));
     let shown = First::of(sightings.iter(), ROWS, |s| s.relay.len());
     let things = ["sighting", "sightings"];
     let more = more_in(shown.more, rest.is_unread, &things, rest.json);

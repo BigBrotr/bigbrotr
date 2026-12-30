@@ -423,7 +423,7 @@ fn ranked(countries: &[&RelayCount], scope: &str) -> Chart {
     let ranking = Ranking {
         things: "Country",
         unit: "Relays",
-        whole: Whole::Parts(rows.iter().map(|row| row.value).sum()),
+        whole: Whole::Parts(["country", "countries"]),
         rows: COUNTRIES,
         compared: Compared::Nothing,
     };
@@ -509,10 +509,10 @@ mod tests {
         items.extend(more.map(|code| (Some(code), 20, 11, 0)));
         items.push((None, 33, 30, 0));
         let text = text(Ok(&counts("country", &items)), true);
-        // 402 + 291 + 10 × 20 = 893, and the last two of them are the others
+        // 402 + 291 + 10 × 20 = 893, and the last two of them share one row
         for words in [
             "1 US 402 45.0 % 2 DE 291 32.6 %",
-            "10 CH 20 2.2 % others 40 4.5 %",
+            "10 CH 20 2.2 % 2 more countries 40 4.5 %",
             "US 402 340",
             "AT 20 11",
             "33 relays have no place",

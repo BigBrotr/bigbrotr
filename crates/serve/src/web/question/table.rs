@@ -19,6 +19,8 @@ pub(super) enum Head {
     Number(&'static str),
     /// A small chart of the row.
     Drawing(&'static str),
+    /// A bar of the numbers of the row, which stand beside it or under a key over the table.
+    Bar,
 }
 
 pub(super) struct Cell {
@@ -73,7 +75,7 @@ impl Cell {
 
 #[derive(Template)]
 #[template(
-    source = r#"{% if let Some(line) = once.line() %}{{ line }}{% endif %}{% if is_list %}<table class="tbl rows wide dense" aria-label="{{ table.what }}">{% else %}<div class="scroll-x" tabindex="0" role="region" aria-label="{{ table.what }}"><table class="tbl dense">{% endif %}<thead><tr>{% for head in table.heads %}{% match head %}{% when Head::Words(words) | Head::Drawing(words) %}<th>{{ words }}</th>{% when Head::Number(words) %}<th class="num">{{ words }}</th>{% endmatch %}{% endfor %}</tr></thead><tbody>{% for row in table.rows %}<tr>{% for cell in row %}<td class="{{ self.class(loop.index0) }}"{% if let Some(label) = self.label(loop.index0, cell) %} data-k="{{ label }}"{% endif %}>{% if once.holds(*loop.index0) && !cell.of.as_str().is_empty() %}–{% else if let Some(href) = cell.href %}<a href="{{ href }}">{{ cell.of }}</a>{% else %}{{ cell.of }}{% endif %}</td>{% endfor %}</tr>{% endfor %}</tbody></table>{% if !is_list %}</div>{% endif %}"#,
+    source = r#"{% if let Some(line) = once.line() %}{{ line }}{% endif %}{% if is_list %}<table class="tbl rows wide dense" aria-label="{{ table.what }}">{% else %}<div class="scroll-x" tabindex="0" role="region" aria-label="{{ table.what }}"><table class="tbl dense">{% endif %}<thead><tr>{% for head in table.heads %}{% match head %}{% when Head::Words(words) | Head::Drawing(words) %}<th>{{ words }}</th>{% when Head::Number(words) %}<th class="num">{{ words }}</th>{% when Head::Bar %}<th class="barc"></th>{% endmatch %}{% endfor %}</tr></thead><tbody>{% for row in table.rows %}<tr>{% for cell in row %}<td class="{{ self.class(loop.index0) }}"{% if let Some(label) = self.label(loop.index0, cell) %} data-k="{{ label }}"{% endif %}>{% if once.holds(*loop.index0) && !cell.of.as_str().is_empty() %}–{% else if let Some(href) = cell.href %}<a href="{{ href }}">{{ cell.of }}</a>{% else %}{{ cell.of }}{% endif %}</td>{% endfor %}</tr>{% endfor %}</tbody></table>{% if !is_list %}</div>{% endif %}"#,
     ext = "html"
 )]
 struct Drawn<'a> {
@@ -87,6 +89,7 @@ impl Drawn<'_> {
         match self.table.heads.get(*column) {
             Some(Head::Number(_)) => "num",
             Some(Head::Drawing(_)) => "spark",
+            Some(Head::Bar) => "barc",
             // a list has a name of any length in its first column, and words of a closed list in the others
             _ if self.is_list && *column > 0 => "w",
             _ => "w wrap",
@@ -96,8 +99,10 @@ impl Drawn<'_> {
     /// The name of a column beside its value where a row is a small list; the first cell is the name of the row, and an
     /// empty one has nothing to name.
     fn label(&self, column: &usize, cell: &Cell) -> Option<String> {
-        let (Head::Words(name) | Head::Number(name) | Head::Drawing(name)) =
-            self.table.heads.get(*column)?;
+        let name = match self.table.heads.get(*column)? {
+            Head::Words(name) | Head::Number(name) | Head::Drawing(name) => name,
+            Head::Bar => return None,
+        };
         let is_named = self.is_list && *column > 0 && !cell.of.as_str().is_empty();
         let mut rest = name.chars();
         let first = rest.next().filter(|_| is_named)?;
@@ -126,7 +131,7 @@ impl Table<'_> {
             .enumerate()
             .filter_map(|(at, head)| match head {
                 Head::Number(name) => Some((at, *name)),
-                Head::Words(_) | Head::Drawing(_) => None,
+                Head::Words(_) | Head::Drawing(_) | Head::Bar => None,
             });
         let cells = |at: usize| (self.rows.iter()).filter_map(move |row| Some(&row.get(at)?.of));
         Html::of(&Drawn {

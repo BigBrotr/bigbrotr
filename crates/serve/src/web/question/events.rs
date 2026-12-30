@@ -8,7 +8,8 @@ use bigbrotr_query::ReadError;
 use bigbrotr_query::stats::{self, EventsAsk, GroupsAsk, Sort, insert_day};
 
 use super::count::{
-    AnswerMonth, Denominator, Said, Then, against, heads, kind_said, of_which, reading, then_said,
+    AnswerMonth, Denominator, Said, Then, against, heads, kind_said, of_which, reading, then_drawn,
+    then_name, then_said,
 };
 use super::newest::{Newest, Room, newest};
 use super::over_time::{Earlier, Line, MOST_DAYS, OverTime, is_long, most_days};
@@ -38,7 +39,7 @@ const HOW: [&str; 4] = [
     "Seen: this installation received it from a relay or from an import. An event that was deleted or removed later \
      stays in the count. A kind that the configuration skips has none.",
     "Low coverage: fewer than 0.8 of the collected relays gave the month, by their number or weighted by their events. \
-     Its columns are hatched: they can be low because this installation read less.",
+     A chart hatches it: its numbers can be low because this installation read less.",
     "A change is between two closed months. It has no percent when the two were read from different parts of the relays.",
 ];
 
@@ -372,6 +373,11 @@ impl Events {
             let cells = against(item.against.as_ref(), events);
             Some((Date::parse_day(&item.start)?.days(), cells))
         };
+        let then = |item: &EventsPerPeriod| {
+            let events = |then: &EventsThen| fmt::float(then.numbers.events);
+            let then = then_drawn(item.against.as_ref(), events)?;
+            Some((Date::parse_day(&item.start)?.days(), then))
+        };
         let mut over_time = OverTime {
             periods,
             what: "Events seen",
@@ -380,6 +386,7 @@ impl Events {
             most_days: self.days,
             lines: Vec::new(),
             is_one_whole: false,
+            against: self.ask.compare.map(then_name),
             heads: heads(self.ask.compare),
         };
         if !self.is_side_by_side() {
@@ -391,6 +398,7 @@ impl Events {
                 },
                 values: points.iter().map(Point::drawn).collect(),
                 beside: items().filter_map(cells).collect(),
+                then: items().filter_map(then).collect(),
             }];
             let next = next.map(|next| self.own.to(&[], &[("cursor", next)]));
             return (over_time, next);
@@ -405,6 +413,7 @@ impl Events {
                 kind: Some(*kind),
                 values: points.map(|point| point.drawn()).collect(),
                 beside: own().filter_map(cells).collect(),
+                then: own().filter_map(then).collect(),
             }
         };
         over_time.lines = self.ask.groups.kinds.iter().map(of_kind).collect();
@@ -508,14 +517,15 @@ impl Events {
             what: "What the events are",
             is_narrow: false,
         };
+        let (things, more) = match self.parts {
+            By::Nip => ("NIP that defines the kind", ["NIP", "NIPs"]),
+            By::Family => ("Family of kinds", ["family", "families"]),
+            By::Kind | By::All => ("Kind", ["kind", "kinds"]),
+        };
         let ranking = Ranking {
-            things: match self.parts {
-                By::Nip => "NIP that defines the kind",
-                By::Family => "Family of kinds",
-                By::Kind | By::All => "Kind",
-            },
+            things,
             unit: "Events",
-            whole: Whole::Parts(rows.iter().map(|row| row.value).sum()),
+            whole: Whole::Parts(more),
             rows: PARTS,
             compared: Compared::Nothing,
         };

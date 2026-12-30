@@ -20,6 +20,30 @@ use crate::questions::{
 use crate::recorded::{AUTHOR, D};
 use crate::world::{self, R, ch};
 
+/// The drawing in each row of the table in the element `id`.
+fn drawings<'a>(page: &'a [Tag], id: &str) -> Vec<&'a [Tag]> {
+    let mut cells = within(page, id).split(|t| t.name == "td" && t.is("barc"));
+    cells.next();
+    let drawing = |cell: &'a [Tag]| cell.split(|t| t.name == "/td").next().unwrap();
+    cells.map(drawing).collect()
+}
+
+/// Asserts that the bar in each row of the table in the element `id` is the share of its item on a ground of 100 %, and that
+/// a share that is not known has none.
+fn bars_are_shares(page: &[Tag], id: &str, items: &[Value]) {
+    let drawings = drawings(page, id);
+    assert_eq!(drawings.len(), items.len());
+    for (drawing, item) in drawings.iter().zip(items) {
+        let bar = drawing.iter().find(|t| t.is("bar"));
+        let wide = bar.map(|t| t.get("width").unwrap().strip_suffix('%').unwrap());
+        let wide: Option<f64> = wide.map(|wide| wide.parse().unwrap());
+        let share = item["share"].as_f64().map(|share| share * 100.0);
+        assert_eq!(wide.is_some(), share.is_some(), "{item}");
+        let apart = wide.unwrap_or(0.0) - share.unwrap_or(0.0);
+        assert!(apart.abs() < 0.01, "{wide:?}: {item}");
+    }
+}
+
 /// The rows of these questions for so many `months` that end with 2026-11, over the relays 1 to `relays`. The relays 1 and
 /// 2 have one content; the relay 3 states a limit; nothing looked at what the relay 4 did with the deletion requests.
 pub(crate) async fn fill(db: &TempDb, months: u32, relays: u32) {
@@ -287,7 +311,8 @@ async fn analytics_pages_from_documents() {
         .iter()
         .filter(|item| item["month"] == "2026-11")
         .collect();
-    let bands = rows(&spread, "relays");
+    // the chart has a row for each number of relays, with the same times as its numbers
+    let bands = rows(&spread, "nums-spread");
     assert_eq!(bands.len(), 6);
     assert_eq!(
         bands.iter().map(|row| &*row[0]).collect::<Vec<_>>(),
@@ -297,7 +322,7 @@ async fn analytics_pages_from_documents() {
             "5 to 9 relays",
             "10 to 19 relays",
             "20 to 49 relays",
-            "50 relays or more"
+            "50 or more relays"
         ]
     );
     for (row, item) in bands.iter().zip(&last) {
@@ -400,6 +425,28 @@ async fn analytics_pages_from_documents() {
     }
     // the relay that was told the most is first
     assert_eq!(seen[0][0], "wss://r1.example");
+    // each relay has one line of what it did, with the numbers of its row, and the key names the parts
+    let drawn = drawings(&told, "relays");
+    assert_eq!(drawn.len(), seen.len());
+    for (line, item) in drawn.iter().zip(items(&doc)) {
+        let parts = [
+            ("still served", "still_served"),
+            ("still announced", "still_announced"),
+            ("removed", "removed"),
+            ("not known", "unknown"),
+        ];
+        let parts = parts.map(|(name, of)| (name, item[of].as_u64().unwrap_or(0)));
+        let wanted = parts.iter().filter(|(_, n)| *n > 0);
+        let wanted: Vec<String> = wanted
+            .map(|(name, n)| format!("{name} {}", thousands(*n)))
+            .collect();
+        let titles: Vec<&str> = line.iter().filter_map(|t| t.get("title")).collect();
+        assert_eq!(titles, wanted, "{item}");
+    }
+    let key = within(&told, "relays");
+    for name in ["still served", "still announced", "removed", "not known"] {
+        assert!(key.iter().any(|t| t.text == name), "{name}");
+    }
     let one = "/stats/deletion-compliance?relay=wss%3A%2F%2Fr2.example&kinds=1,7";
     let one = has_the_form(&db, addr, "deletion_compliance", one).await;
     assert_eq!(rows(&one, "months").len(), 22);
@@ -432,7 +479,8 @@ async fn analytics_pages_from_documents() {
     let unknown = "/stats/no-holder-left?kinds=6";
     let unknown = has_the_form(&db, addr, "no_holder_left", unknown).await;
     let seen = rows(&unknown, "nums-over-time");
-    assert_eq!(seen[10][1], "not audited", "{:?}", seen[10]);
+    // eleven months with one reason are one row
+    assert_eq!(seen[0], ["2026-01 to 2026-11", "not audited"]);
     let kinds = rows(&unknown, "kinds");
     let six = kinds
         .iter()
@@ -589,6 +637,7 @@ async fn relays_of_each_day() {
         ];
         assert_eq!(*row, wanted);
     }
+    bars_are_shares(&by, "values", &on("2026-12-09"));
     assert!(
         by.iter()
             .all(|tag| tag.name != "script" || !tag.text.contains("alert"))
@@ -787,6 +836,7 @@ async fn events_of_one_group() {
     for (row, item) in seen.iter().zip(&own) {
         assert_eq!(row[1..6], cells(item), "{row:?}");
     }
+    bars_are_shares(&every, "groups", &own);
     // the census knew the AS of no relay, and operators, but none of them alone
     let silent = seen.iter().filter(|row| row[1] == not_known).count();
     assert_eq!(

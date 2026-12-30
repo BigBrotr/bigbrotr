@@ -558,7 +558,7 @@ fn ranked(context: &Context, kinds: &[Kept]) -> Html {
     let ranking = Ranking {
         things: "Kind",
         unit: "Events",
-        whole: Whole::Parts(rows.iter().map(|row| row.value).sum()),
+        whole: Whole::Parts(["kind", "kinds"]),
         rows: 10,
         compared: Compared::Nothing,
     };

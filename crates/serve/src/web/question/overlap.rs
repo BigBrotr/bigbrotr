@@ -5,7 +5,6 @@
 use std::collections::BTreeMap;
 
 use bigbrotr_core::doc::{CollectionScope, OverlapDoc, OverlapPair, Period};
-use bigbrotr_core::time::Date;
 use bigbrotr_query::ReadError;
 use bigbrotr_query::stats::{self, OverlapAsk, Sort};
 
@@ -615,11 +614,14 @@ impl Pairs {
         if question.silent.is_some() {
             return;
         }
-        let day = |month: &str| Date::parse_day(&format!("{month}-01")).map(Date::days);
         let line = |name: &str, share: &dyn Fn(&OverlapPair) -> f64| {
             let of = items(doc).iter();
-            let of =
-                of.filter_map(|pair| Some((day(&pair.month)?, Value::Whole(percent(share(pair))))));
+            let of = of.filter_map(|pair| {
+                Some((
+                    fmt::first_of(&pair.month)?,
+                    Value::Whole(percent(share(pair))),
+                ))
+            });
             Line {
                 name: name.to_owned(),
                 values: of.collect(),
@@ -637,6 +639,7 @@ impl Pairs {
                 line("B also on A", &|pair| pair.b_in_a),
             ],
             is_one_whole: true,
+            against: None,
             heads: Vec::new(),
         };
         let next = doc.page.next.as_deref();

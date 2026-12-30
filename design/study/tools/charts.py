@@ -693,14 +693,23 @@ def hatch(uid):
     return f"url(#pat-{uid})"
 
 
-def svg(inner, h, pad=(0, 0), cls="", label="", uid="", above="", below=""):
+COLUMN = 48          # the widest that a column gets, px: a few of them over a whole page are blocks
+
+
+def own_width(n, wide, pad=(0, 0)):
+    """The widest that a chart of n columns gets, each `wide` of its period: room for the names of two periods at least."""
+    return max(math.ceil(sum(pad) + COLUMN / wide * n), 144)
+
+
+def svg(inner, h, pad=(0, 0), cls="", label="", uid="", above="", below="", most=None):
     """The SVG of one form, with the words over it (above) and under it (below) as HTML, so that they wrap. The
-    padding that holds the labels is two classes of charts.css (pl-N, pr-N: N px, in steps of 4)."""
+    padding that holds the labels is two classes of charts.css (pl-N, pr-N: N px, in steps of 4). `most`: the widest
+    that it gets, in px; none: as wide as its box."""
     pl, pr = pad
     if pl % PAD_STEP or pr % PAD_STEP or pl > PAD_MAX[0] or pr > PAD_MAX[1]:
         raise ValueError(f"chart {cls!r}: the padding {pad} has no class in charts.css: steps of {PAD_STEP} px up to {PAD_MAX} px (up4())")
     pads = (f" pl-{pl}" if pl else "") + (f" pr-{pr}" if pr else "")
-    s = (f'<svg class="ch {cls}{pads}" width="100%" height="{num(h)}"' +
+    s = (f'<svg class="ch {cls}{pads}" width="{most or "100%"}" height="{num(h)}"' +
          f' role="{"group" if "<a " in inner else "img"}" aria-label="{esc(label)}">' + pattern(uid) + inner + "</svg>")
     return (f'<p class="chart-y">{above}</p>' if above else "") + s + (f'<p class="chart-x">{below}</p>' if below else "")
 
@@ -1566,7 +1575,8 @@ def columns(d, uid, narrow):
     out.append(axis_time(day_ticks(days, pmin, 7 if not narrow else 14), base))
     return svg("".join(out), base + 22, (PL, PR), "ch-cols" + (" n" if narrow else ""), d.get("what", "Events per insert day"), uid,
                above=d.get("above", "millions of events (M)"),
-               below=rich_html(" · ".join([d.get("below", "insert day (UTC), 2027 · outlined: a part of a day; the last day is the one so far")] + [empty] * bool(empty))))
+               below=rich_html(" · ".join([d.get("below", "insert day (UTC), 2027 · outlined: a part of a day; the last day is the one so far")] + [empty] * bool(empty))),
+               most=own_width(nd, .62, (PL, PR)))
 
 
 def columns_parts(d):
@@ -2852,8 +2862,9 @@ def stacked(d, uid, narrow):
             y1, y0 = sy(acc + v), sy(acc)
             if v:
                 tip = f"{m} · {name} {v:,} of {totals[i]:,}"
+                look = stack_looks(d)[k]
                 out.append(T("rect", title(tip), x=bx, y=num(y1 + (.5 if k else 0)), width=bw, height=num(max(y0 - y1 - (.5 if k else 0), .5)),
-                             cls=f"band cp-{k + 1}"))
+                             cls=look, fill=hatch(uid) if look == "hatchbox" else None))
             if i == nm - 1:
                 mids.append((y0 + y1) / 2)
             acc += v
@@ -2866,14 +2877,29 @@ def stacked(d, uid, narrow):
     ticks = [((i + .5) / nm, m, tick_anchor((i + .5) / nm, m, pmin, PL, PR)) for i, m in enumerate(months) if (nm - 1 - i) % every == 0]
     out.append(axis_time(ticks, base))
     return svg("".join(out), base + 22, (PL, PR), "ch-stack" + (" n" if narrow else ""), d["what"], uid,
-               above=rich_html(d.get("above", "events")), below=rich_html(d.get("below", "month (UTC)")))
+               above=rich_html(d.get("above", "events")), below=rich_html(d.get("below", "month (UTC)")),
+               most=own_width(nm, .62, (PL, PR)))
+
+
+def stack_looks(d):
+    """The class of each part: the data colours in their order, or the looks that the page has for the same words (d["looks"])."""
+    return d.get("looks") or [f"band cp-{k + 1}" for k in range(len(d["parts"]))]
 
 
 def stacked_parts(d, uid):
     months, parts = d["months"], d["parts"]
+
+    def sw(k, look):
+        if look == "hatchbox":
+            box = f'{pattern(f"{uid}k{k}")}<rect width="12" height="12" class="hatchbox" fill="{hatch(f"{uid}k{k}")}"/>'
+        elif look == "cell-ring":
+            box = '<rect x=".75" y=".75" width="10.5" height="10.5" class="cell-ring"/>'
+        else:
+            box = f'<rect width="12" height="12" class="{look}"/>'
+        return f'<svg class="ch ch-key" width="12" height="12" aria-hidden="true">{box}</svg>'
     key = '<p class="chart-key">' + "".join(
-        f'<span class="kp"><svg class="ch ch-key" width="12" height="12" aria-hidden="true"><rect width="12" height="12" class="band cp-{k + 1}"/></svg>'
-        f"{esc(name)}</span>" for k, (name, _) in enumerate(parts)) + "</p>"
+        f'<span class="kp">{sw(k, look)}{esc(name)}</span>'
+        for k, (look, (name, _)) in enumerate(zip(stack_looks(d), parts))) + "</p>"
     rows = [[m] + [n(vals[i]) for _, vals in parts] + [n(sum(vals[i] for _, vals in parts))] for i, m in enumerate(months)]
     return {"key": key,
             "table": d.get("table") or table([d.get("col_label", "Month")] + [esc(name) for name, _ in parts] + [d.get("col_total", "All")], rows,
@@ -2969,12 +2995,13 @@ def multiples_html(d, uid):
             else:
                 bars.append(T("rect", tip, x=x, y=num(H - h), width=w, height=num(h), cls="bar"))
         bars.append(hline(H + .5, "0", "100%", "axis"))
-        fig = (f'<svg class="ch ch-mult" width="100%" height="{H + 1}" role="img" aria-label="{esc(name)}: {esc(d["what"])}">'
+        for end, at, anchor in ((months[0], 0, None), (months[-1], "100%", "end")):
+            bars.append(T("text", esc(str(end)), x=at, y=num(H + 15), text_anchor=anchor, cls="word"))
+        fig = (f'<svg class="ch ch-mult" width="{own_width(nm, .72)}" height="{H + 20}" role="img" aria-label="{esc(name)}: {esc(d["what"])}">'
                + pattern(f"{uid}m{k}") + "".join(bars) + "</svg>")
         peak = months[vals.index(top)]
         cells.append(f'<div class="mult"><p class="mult-h"><b>{esc(name)}</b> <span class="d">{vals[-1]:,}</span></p>'
-                     f'<p class="mult-x"><span>largest <span class="d">{top:,}</span> in <span class="d">{peak}</span></span></p>{fig}'
-                     f'<p class="mult-x"><span class="d">{months[0]}</span><span class="d">{months[-1]}</span></p></div>')
+                     f'<p class="mult-x"><span>largest <span class="d">{top:,}</span> in <span class="d">{peak}</span></span></p>{fig}</div>')
     head = [d.get("col_label", "Month")] + [esc(name) for name, _ in d["series"]] + ["Note"]
     rows = [[m] + [n(vals[i]) for _, vals in d["series"]] + [("low coverage" if i in low else "", "w muted")] for i, m in enumerate(months)]
     tbl = table(head, rows, num_cols=tuple(range(1, len(d["series"]) + 1)))
@@ -3185,7 +3212,7 @@ def duplicate_ids(text):
 # =====================================================================================
 TEXT_FACE = {"word", "note", "axt", "msg", "u"}
 MONO_FACE = {"v", "val", "tick", "lab", "meth", "lab-more"}
-SVG_RE = re.compile(r'<svg class="ch ([^"]*)" width="100%" height="([\d.]+)"[^>]*>(.*?)</svg>(?=<p|</div>|<svg class="ch |$)', re.S)
+SVG_RE = re.compile(r'<svg class="ch ([^"]*)" width="(?:100%|\d+)" height="([\d.]+)"[^>]*>(.*?)</svg>(?=<p|</div>|<svg class="ch |$)', re.S)
 PAD_RE = {side: re.compile(rf"(?:^| )p{side}-(\d+)(?= |$)") for side in "lr"}
 MOVE_RE = re.compile(r"translate\(([-\d.]+) 0\)")
 

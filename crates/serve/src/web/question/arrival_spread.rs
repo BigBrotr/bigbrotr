@@ -179,14 +179,13 @@ impl Asks for Spread {
             earlier: read.earlier.clone(),
             next: next.map(|next| self.own.to(&[], &[("cursor", next)])),
             what: Some("list of the months"),
-            chart: charts(&bands),
+            chart: chart_of(&periods, &bands),
             ..self.question()
         };
         if question.chart.is_some() {
             let line = "Live arrivals at this host only";
             question.under.push(Html::text(line));
         }
-        question.parts.extend(by_relays(&periods, &bands));
         if question.silent.is_none() {
             let json = json_of(&question.sources).map(str::to_owned);
             question
@@ -221,15 +220,19 @@ fn periods(read: &Read) -> Periods<'_> {
     }
 }
 
-/// `2 relays`, `3 to 4 relays`, `50 relays or more`.
-fn relays(band: KBand) -> String {
-    let least = u8::from(band);
-    let next = KBand::ALL.into_iter().map(u8::from).find(|b| *b > least);
-    match next.map(|next| next - 1) {
-        None => format!("{least} relays or more"),
-        Some(most) if most == least => format!("{least} relays"),
-        Some(most) => format!("{least} to {most} relays"),
-    }
+/// The numbers of relays of the bands, in their order.
+const BANDS: [&str; 6] = [
+    "2",
+    "3 to 4",
+    "5 to 9",
+    "10 to 19",
+    "20 to 49",
+    "50 or more",
+];
+
+fn relays(band: KBand) -> &'static str {
+    let at = KBand::ALL.iter().position(|of| *of == band);
+    at.and_then(|at| BANDS.get(at)).unwrap_or(&BANDS[0])
 }
 
 /// `under 512 ms`: the end of the step.
@@ -251,9 +254,34 @@ fn step(bucket: SpreadBucket) -> String {
     }
 }
 
+/// The bands of the month of the answer, a row for each with two marks; under its numbers the events of each band by their
+/// time.
+fn chart_of(periods: &Periods<'_>, bands: &[&ArrivalSpread]) -> Option<Chart> {
+    let month = &bands.first()?.month;
+    let state = periods.state_of(month).words();
+    let what = format!("How fast the events of {}{state} spread", month_said(month));
+    let frame = Frame {
+        id: "spread",
+        what: &what,
+        is_narrow: false,
+    };
+    let row = |item: &&ArrivalSpread| chart::Spread {
+        relays: relays(item.k_band),
+        events: item.events,
+        within: [item.p50_ms, item.p95_ms, item.max_ms].map(|of| (of.to_ms, under(of))),
+    };
+    let rows: Vec<chart::Spread> = bands.iter().map(row).collect();
+    let mut chart = chart::spread(&frame, &rows);
+    let steps = histograms(month, bands).map(|steps| [steps.figure, steps.numbers]);
+    let lines = std::iter::once(chart.numbers).chain(steps.into_iter().flatten());
+    chart.numbers = Html::of(&super::Lines {
+        lines: lines.collect(),
+    });
+    Some(chart)
+}
+
 /// A small chart for each band: the events by their time, on one axis from the first step to the last one of all of them.
-fn charts(bands: &[&ArrivalSpread]) -> Option<Chart> {
-    let first = bands.first()?;
+fn histograms(month: &str, bands: &[&ArrivalSpread]) -> Option<Chart> {
     let buckets = || {
         let buckets = bands.iter().flat_map(|band| &band.buckets);
         buckets.map(|bucket| bucket.bounds.to_ms)
@@ -273,16 +301,16 @@ fn charts(bands: &[&ArrivalSpread]) -> Option<Chart> {
     };
     let what = format!(
         "Events of {} by the time between their arrivals",
-        month_said(&first.month)
+        month_said(month)
     );
     let frame = Frame {
-        id: "spread",
+        id: "spread-steps",
         what: &what,
         is_narrow: false,
     };
     let names: Vec<String> = bands
         .iter()
-        .map(|band| format!("from {}", relays(band.k_band)))
+        .map(|band| format!("{} relays", relays(band.k_band)))
         .collect();
     let series = names.iter().zip(bands).map(|(name, band)| {
         let events: BTreeMap<u64, u64> = band
@@ -298,57 +326,6 @@ fn charts(bands: &[&ArrivalSpread]) -> Option<Chart> {
         }
     });
     Some(chart::multiples(&frame, &plot, &series.collect::<Vec<_>>()))
-}
-
-/// The columns of the bands, in their order.
-const BANDS: [&str; 6] = [
-    "2 relays",
-    "3 to 4",
-    "5 to 9",
-    "10 to 19",
-    "20 to 49",
-    "50 or more",
-];
-
-const TIMES: [Head; 4] = [
-    Head::Number("Events"),
-    Head::Number("Half within"),
-    Head::Number("95 % within"),
-    Head::Number("All within"),
-];
-
-fn times(item: &ArrivalSpread) -> [Cell; 4] {
-    [
-        fmt::number(item.events).into(),
-        under(item.p50_ms).into(),
-        under(item.p95_ms).into(),
-        under(item.max_ms).into(),
-    ]
-}
-
-/// The bands of the month of the answer.
-fn by_relays(periods: &Periods<'_>, bands: &[&ArrivalSpread]) -> Option<Block> {
-    let month = &bands.first()?.month;
-    let heads: Vec<Head> = [Head::Words("Live from")]
-        .into_iter()
-        .chain(TIMES)
-        .collect();
-    let row = |item: &&ArrivalSpread| {
-        let name = Cell::name(&relays(item.k_band), None);
-        [name].into_iter().chain(times(item)).collect()
-    };
-    let table = Table {
-        what: "The time between the arrivals, by the number of relays",
-        heads: &heads,
-        rows: bands.iter().map(row).collect(),
-    };
-    let state = periods.state_of(month).words();
-    Some(Block {
-        id: "relays",
-        head: format!("By the number of relays, {}{state}", month_said(month)),
-        body: Body::Html(table.into()),
-        is_wide: true,
-    })
 }
 
 impl Spread {
@@ -376,7 +353,7 @@ impl Spread {
     /// The time of the band with the most events.
     fn answer(&self, periods: &Periods<'_>, bands: &[&ArrivalSpread]) -> Option<Answered> {
         let item = bands.iter().max_by_key(|item| item.events)?;
-        let relays = relays(item.k_band);
+        let relays = format!("{} relays", relays(item.k_band));
         let answer = Answer {
             value: under(item.p50_ms).into(),
             words: fmt::said(&format!(
@@ -492,7 +469,7 @@ impl Spread {
             let href = self.own.to(&["cursor"], &[("kinds", &kind)]);
             vec![
                 Cell::kind(context, item.kind),
-                Cell::name(&relays(item.k_band), None),
+                Cell::name(&format!("{} relays", relays(item.k_band)), None),
                 Cell::counted(fmt::number(item.events), href),
                 under(item.p50_ms).into(),
                 under(item.p95_ms).into(),

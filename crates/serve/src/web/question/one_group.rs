@@ -4,7 +4,6 @@
 use bigbrotr_core::doc::{
     CollectionScope, Common, MissingWord, OneGroup, OneGroupDoc, OneGroupItem, Period,
 };
-use bigbrotr_core::time::Date;
 use bigbrotr_query::ReadError;
 use bigbrotr_query::stats::{self, OneGroupAsk};
 
@@ -20,7 +19,7 @@ use super::{Answered, Asks, Block, Body, Counted, Question};
 use crate::http::api::stats::one_group_of;
 use crate::http::params::Params;
 use crate::web::blocks::{ANSWER, Answer, CHART, Choice, Choices, Shown, Source, TABLE, failed};
-use crate::web::chart::Value;
+use crate::web::chart::{Value, share_bar};
 use crate::web::go_on::Go;
 use crate::web::head::{Context, Visit};
 use crate::web::home::{all, month_said};
@@ -300,10 +299,6 @@ fn month_of(item: &OneGroupItem) -> &str {
     }
 }
 
-fn first_day(month: &str) -> Option<i64> {
-    Date::parse_day(&format!("{month}-01")).map(Date::days)
-}
-
 fn periods(doc: &OneGroupDoc) -> Periods<'_> {
     Periods {
         period: Period::Month,
@@ -347,19 +342,19 @@ impl Alone {
                 None if item.of_events == 0 => Value::None(periods.none),
                 None => Value::None(MissingWord::NotMeasured.label()),
             };
-            Some((first_day(&item.month)?, value))
+            Some((fmt::first_of(&item.month)?, value))
         };
         let beside = |item: &OneGroup| {
             let events = item.events.map(fmt::count).unwrap_or_default();
             let others = [item.of_events, item.on_one_relay, item.not_known].map(fmt::count);
             let cells = [events].into_iter().chain(others).collect();
-            Some((first_day(&item.month)?, cells))
+            Some((fmt::first_of(&item.month)?, cells))
         };
         let items = doc.items.iter().flat_map(|items| items.iter());
         let off = items.filter_map(|item| match item {
             OneGroupItem::NotRecorded(item) if is_shown(&item.month) => {
                 let word = MissingWord::NotRecorded.label();
-                Some((first_day(&item.month)?, Value::None(word)))
+                Some((fmt::first_of(&item.month)?, Value::None(word)))
             }
             _ => None,
         });
@@ -377,6 +372,7 @@ impl Alone {
                 ..Line::default()
             }],
             is_one_whole: false,
+            against: None,
             heads: ["events", "of events", "on one relay", "not known"]
                 .map(str::to_owned)
                 .into(),
@@ -455,12 +451,15 @@ impl Alone {
             Head::Words(first),
             Head::Number("Events"),
             Head::Number("Share"),
+            Head::Bar,
             Head::Number("Notes"),
             Head::Number("On one relay"),
             Head::Number("Not known"),
         ];
         let row = |(name, item): (Cell, &OneGroup)| {
-            let cells = cells(item).map(Cell::from);
+            let [events, share, notes, on_one, unknown] = cells(item);
+            let bar = item.share.map(share_bar).unwrap_or_default();
+            let cells = [events, share, bar, notes, on_one, unknown].map(Cell::from);
             [name].into_iter().chain(cells).collect()
         };
         let (rows, more): (Vec<Vec<Cell>>, _) = match (&of.groups, self.ask.by) {

@@ -130,6 +130,19 @@ pub fn meter_bar(what: &str, parts: &[Part]) -> Html {
     })
 }
 
+/// The key of the lines of `meter_bar` in a list: the form of each part with its name.
+pub fn meter_key(parts: &[(Share, &str)]) -> Html {
+    #[derive(Template)]
+    #[template(
+        source = r##"<p class="chart-key meter-key">{% for (share, name) in parts %}<span class="kp"><span class="state {{ share.class() }} w"><svg class="sign lens" viewBox="0 0 12 12" width="12" height="12" aria-hidden="true" focusable="false"><use href="#s-lens-{{ share.lens() }}"/></svg>{{ name }}</span></span>{% endfor %}</p>"##,
+        ext = "html"
+    )]
+    struct Key<'a> {
+        parts: &'a [(Share, &'a str)],
+    }
+    Html::of(&Key { parts })
+}
+
 /// The parts for a box of `box_px` pixels.
 fn drawn(parts: &[Part], box_px: u64) -> Vec<Drawn> {
     let whole = parts

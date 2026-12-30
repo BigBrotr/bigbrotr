@@ -1,13 +1,16 @@
-//! Small multiples: one small column chart for each series on one x axis, each with a scale of its own.
+//! Small multiples: one small chart for each series on one x axis, each with a scale of its own. Its columns are a line
+//! where they would be too thin.
 
 use askama::Template;
 
-use super::columns::{bars, lit};
-use super::draw::{Drawing, Mark, Px, Scale};
-use super::hit::{draw_hits, have_targets};
+use super::axis::{centre, index};
+use super::columns::{bars, lit, marks_of_then, numbers_of};
+use super::draw::{Across, Anchor, Drawing, Mark, Pc, Px, Scale, Text};
+use super::hit::{LEAST, draw_hits, have_targets};
+use super::lines;
 use super::{
-    Chart, Column, Frame, LOW, Plot, Series, Value, alone, empty, figure, key, low, named, nothing,
-    number, numbers, reasons, say_gaps,
+    Chart, Column, Frame, LOW, Plot, Series, THEN, Then, Value, alone, empty, figure, key, low,
+    named, nothing, number, numbers, reasons, say_gaps,
 };
 use crate::web::fmt;
 use crate::web::html::Html;
@@ -17,17 +20,27 @@ const BAR: f64 = 0.72;
 const HEIGHT: f64 = 48.0;
 /// The smallest box of a small chart: the least column of the grid of the stylesheet.
 const SMALLEST: f64 = 200.0;
+/// The narrowest period with a column: under a pointer it is as narrow.
+const COLUMN: f64 = LEAST;
 
 /// One small chart for each series, with its last and its largest value in words. A stack would show the trend of its
 /// lowest part only.
 pub fn multiples(frame: &Frame<'_>, plot: &Plot<'_>, series: &[Series<'_>]) -> Chart {
+    multiples_against(frame, plot, series, None)
+}
+
+/// `multiples` with the numbers of another period.
+pub fn multiples_against(
+    frame: &Frame<'_>,
+    plot: &Plot<'_>,
+    series: &[Series<'_>],
+    then: Option<&Then<'_>>,
+) -> Chart {
     #[derive(Template)]
     #[template(path = "chart-multiples.html")]
     struct Multiples<'a> {
         unit: &'a str,
         charts: Vec<Multiple<'a>>,
-        /// The first and the last period of every chart.
-        ends: (String, String),
         /// What the one axis of all of them is.
         below: Html,
         empty: Option<String>,
@@ -49,7 +62,11 @@ pub fn multiples(frame: &Frame<'_>, plot: &Plot<'_>, series: &[Series<'_>]) -> C
     }
     let drawings: Vec<Drawing> = columns
         .iter()
-        .map(|c| draw(plot, c, n, have_targets(columns.len(), n)))
+        .enumerate()
+        .map(|(i, c)| {
+            let then = then.and_then(|then| then.column(i));
+            draw(plot, (c, then.as_ref()), n, have_targets(columns.len(), n))
+        })
         .collect();
     let charts = columns.iter().zip(&drawings).enumerate();
     let charts = charts.map(|(i, ((name, values), drawing))| {
@@ -80,27 +97,25 @@ pub fn multiples(frame: &Frame<'_>, plot: &Plot<'_>, series: &[Series<'_>]) -> C
     let body = Html::of(&Multiples {
         unit: plot.unit,
         charts: charts.collect(),
-        ends: (plot.x.short(0), plot.x.short(n - 1)),
         below: plot.x.words(plot.period),
         empty,
     });
-    let key = key(frame, low(&drawings).into_iter().collect());
+    let then = then.map(|then| (THEN, then.name.to_owned()));
+    let key = key(frame, then.into_iter().chain(low(&drawings)).collect());
     figure(key, body, numbers)
 }
 
-/// One small chart with the first and the last of its periods under it, for a place where its name and its last value
+/// One small chart, for a place where its name and its last value
 /// stand already: a headline number. Its values are under the pointer and in the numbers. With one value or none there is
 /// nothing to draw: the headline has it.
 pub fn small(frame: &Frame<'_>, plot: &Plot<'_>, values: &[Value]) -> Chart {
     #[derive(Template)]
     #[template(
-        source = r#"{{ svg }}<p class="mult-x"><span>{{ first }}</span><span>{{ last }}</span></p>{% if let Some(words) = empty %}<p class="chart-x">{{ words }}</p>{% endif %}"#,
+        source = r#"{{ svg }}{% if let Some(words) = empty %}<p class="chart-x">{{ words }}</p>{% endif %}"#,
         ext = "html"
     )]
     struct Small {
         svg: Html,
-        first: String,
-        last: String,
         empty: Option<String>,
     }
     let series = Series {
@@ -118,11 +133,9 @@ pub fn small(frame: &Frame<'_>, plot: &Plot<'_>, values: &[Value]) -> Chart {
             ..Chart::default()
         };
     }
-    let drawing = draw(plot, column, n, true);
+    let drawing = draw(plot, (column, None), n, true);
     let body = Html::of(&Small {
         svg: drawing.svg(frame, frame.id, frame.what),
-        first: plot.x.short(0),
-        last: plot.x.short(n - 1),
         empty: empty(plot, [&drawing]),
     });
     let key = key(frame, low([&drawing]).into_iter().collect());
@@ -155,23 +168,58 @@ fn has_number(values: &[Value]) -> bool {
     values.iter().any(|value| value.number().is_some())
 }
 
-fn draw(plot: &Plot<'_>, column: &Column, n: usize, is_pointed: bool) -> Drawing {
+/// The columns, or a line, with the first and the last period under them.
+fn draw(
+    plot: &Plot<'_>,
+    (column, then): (&Column, Option<&Column>),
+    n: usize,
+    is_pointed: bool,
+) -> Drawing {
     let (_, values) = column;
-    let most = values.iter().filter_map(Value::number).fold(0.0, f64::max);
+    let known = values.iter().filter_map(Value::number);
+    let most = known.chain(numbers_of(then)).fold(0.0, f64::max);
     let scale = Scale::to(most, 2.0, HEIGHT - 2.0);
-    let mut drawing = Drawing::bare("ch-mult", SMALLEST, HEIGHT + 1.0);
-    let column = std::slice::from_ref(column);
-    if has_number(values) {
-        say_gaps(&mut drawing, column, n, (2.0, HEIGHT - 2.0));
+    let mut drawing = Drawing::bare("ch-mult", SMALLEST, HEIGHT + 20.0);
+    let is_line = COLUMN * index(n) > SMALLEST;
+    if !is_line {
+        drawing.keep_to_columns(n, BAR);
     }
-    bars(&mut drawing, &scale, values, BAR);
+    let one = std::slice::from_ref(column);
+    if has_number(values) {
+        say_gaps(&mut drawing, one, n, (2.0, HEIGHT - 2.0));
+    }
+    if is_line {
+        lines::small(&mut drawing, &scale, column, then);
+    } else {
+        bars(&mut drawing, &scale, values, BAR);
+        if let Some((_, then)) = then {
+            marks_of_then(&mut drawing, &scale, then, BAR);
+        }
+    }
     drawing.marks.push(Mark::Horizontal {
         y: Px(HEIGHT + 0.5),
         class: "axis",
     });
-    let lit = lit(&scale, values, BAR);
+    for (k, at, anchor) in [(0, 0.0, Anchor::Start), (n - 1, 1.0, Anchor::End)] {
+        drawing.write_if_free(Text {
+            x: Pc(at),
+            dx: Px(0.0),
+            y: Px(HEIGHT + 15.0),
+            anchor,
+            class: "word",
+            parts: vec![("", plot.x.short(k))],
+        });
+    }
     if is_pointed {
-        draw_hits(&mut drawing, plot, (column, n), (2.0, HEIGHT), lit);
+        let column = lit(&scale, values, BAR);
+        // on a line a rule at the period, as in a large chart
+        let rule = |k| Across::Pixels(Pc(centre(k, n)), Px(1.0), Anchor::Middle);
+        let lit = |k| match column(k)? {
+            _ if is_line => Some((rule(k), 2.0, HEIGHT - 2.0)),
+            column => Some(column),
+        };
+        let columns: Vec<Column> = one.iter().chain(then).cloned().collect();
+        draw_hits(&mut drawing, plot, (&columns, n), (2.0, HEIGHT), lit);
     }
     drawing
 }

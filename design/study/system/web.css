@@ -129,6 +129,10 @@ main.wrap { padding-top: var(--s-6); padding-bottom: var(--s-8); }
   border: var(--hair) solid var(--line-strong); border-radius: 50%; background: none; color: var(--ink-2); cursor: pointer;
   font: 650 var(--text-xs)/1 var(--font-text); vertical-align: 2px; }
 .info::after { content: ""; position: absolute; inset: -3px; }
+/* it stands behind the last word of a title, on its line */
+.title:has(> .info) { display: block; }
+.title:has(> .info) > :is(h1, h2, h3) { display: inline; }
+.title:has(> .info) > :is(h1, h2, h3)::after { content: "\00A0"; }
 .info:hover, .info.is-hover { color: var(--accent); border-color: var(--accent); }
 .pop { max-width: min(340px, calc(100vw - 2 * var(--s-4))); padding: var(--s-3) var(--s-4); border: var(--hair) solid var(--line-strong);
   border-radius: var(--radius); background: var(--surface); color: var(--ink); font: 400 var(--text-md)/var(--lh-md) var(--font-text); }
@@ -728,7 +732,8 @@ form.form[method="post"] { max-width: var(--measure); }
 .ubox + .lede, .ubox + .notice { margin-top: var(--s-5); }
 .notice + .lede { margin-top: var(--s-4); }
 .block > .lede + .tbl, .block > .lede + .scroll-x { margin-top: var(--s-4); }   /* a table under its lede: apart from it */
-main > .cap { margin-top: var(--s-4); }
+main > .cap { margin-top: var(--s-4); max-width: var(--measure); }
+main > .cap + .cap { margin-top: var(--s-1); }
 
 
 /* ---------- pages: statistics ---------- */
@@ -911,7 +916,7 @@ dd ul.seeds { margin-top: var(--s-1); list-style: none; padding: 0; }
 }
 /* the ranked list: the position before the name, a bar of the share; the bar leaves in the list form */
 .tbl.ranked .pos { display: inline-block; min-width: 2ch; margin-right: var(--s-2); color: var(--muted); text-align: right; }
-.tbl.ranked td.barc { width: 30%; min-width: 72px; vertical-align: middle; }
+.tbl td.barc { width: 30%; min-width: 72px; vertical-align: middle; }
 .ch-rankbar { display: block; }
 /* the fact sheet: groups of facts; the name of a group is the key, its lines are the value (dl.facts) */
 dl.facts.sheet { --facts-label: 96px; }

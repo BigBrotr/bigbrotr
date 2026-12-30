@@ -3,8 +3,8 @@
 use super::axis::{centre, index};
 use super::columns::{BAR, known, label_largest, label_last, label_marks, last, lit, slot, top};
 use super::draw::{
-    Anchor, Drawing, Form, Mark, Part, Path, Pc, Px, Scale, Text, block, cut, portions, spread,
-    width,
+    Anchor, Drawing, Form, HATCH, Mark, Part, Path, Pc, Px, Scale, Text, block, cut, portions,
+    spread, width,
 };
 use super::hit::draw_hits;
 use super::{
@@ -23,15 +23,41 @@ pub(super) const PARTS: [(&str, Form); 6] = [
     ("band cp-6", &[("band cp-6", 0.0, 14.0)]),
 ];
 
+/// What the parts of a stack are, which gives them their looks.
+#[derive(Clone, Copy, Debug)]
+pub enum Looks {
+    /// Things side by side: the data colours in their order.
+    Data,
+    /// How the relays covered a month, in the looks that the bands of the same page have: covered, partly, refused, paused
+    /// and not asked, the hatch.
+    Coverage,
+}
+
+impl Looks {
+    fn parts(self) -> &'static [(&'static str, Form)] {
+        match self {
+            Looks::Data => &PARTS,
+            Looks::Coverage => &[
+                ("cell-full", &[("cell-full", 0.0, 14.0)]),
+                ("cell-halffill", &[("cell-halffill", 0.0, 14.0)]),
+                ("cell-ring", &[("cell-ring", 0.75, 12.5)]),
+                ("bar", &[("bar", 0.0, 14.0)]),
+                ("hatchbox", HATCH),
+            ],
+        }
+    }
+}
+
 /// Columns from 0, each made of its parts, which are all of the whole. More parts than a chart has colours are one last
 /// part, "others". A period in which a part has no value has no whole, so it is a gap; a period with low coverage is
 /// one hatch as high as its whole, and one that still runs has an outline and "so far".
-pub fn stacked(frame: &Frame<'_>, plot: &Plot<'_>, parts: &[Series<'_>]) -> Chart {
+pub fn stacked(frame: &Frame<'_>, plot: &Plot<'_>, parts: &[Series<'_>], looks: Looks) -> Chart {
     let (parts, n) = named(parts);
     if n == 0 {
         return nothing(frame);
     }
-    let parts = folded(parts, n);
+    let looks = looks.parts();
+    let parts = folded(parts, n, looks.len());
     let all = ("All".to_owned(), wholes(&parts, n));
     let columns: Vec<Column> = parts.iter().chain([&all]).cloned().collect();
     let numbers = numbers(frame, plot, n, &columns);
@@ -40,9 +66,9 @@ pub fn stacked(frame: &Frame<'_>, plot: &Plot<'_>, parts: &[Series<'_>]) -> Char
     if let Some(alone) = alone(frame, plot, said.unwrap_or_default(), &numbers) {
         return alone;
     }
-    let forms = [false, true].map(|narrow| draw(plot, &parts, &all, n, narrow));
+    let forms = [false, true].map(|narrow| draw(plot, &parts, looks, &all, n, narrow));
     let names = parts.iter().map(|(name, _)| name.clone());
-    let key = PARTS
+    let key = looks
         .iter()
         .zip(names)
         .map(|((_, form), name)| (*form, name));
@@ -50,9 +76,9 @@ pub fn stacked(frame: &Frame<'_>, plot: &Plot<'_>, parts: &[Series<'_>]) -> Char
 }
 
 /// The parts, with the last ones as one where there are more than a chart has colours.
-fn folded(mut parts: Vec<Column>, n: usize) -> Vec<Column> {
-    if parts.len() > PARTS.len() {
-        let others = parts.split_off(PARTS.len() - 1);
+fn folded(mut parts: Vec<Column>, n: usize, most: usize) -> Vec<Column> {
+    if parts.len() > most {
+        let others = parts.split_off(most - 1);
         parts.push((format!("{} others", others.len()), wholes(&others, n)));
     }
     parts
@@ -79,17 +105,21 @@ fn wholes(parts: &[Column], n: usize) -> Vec<Value> {
     (0..n).map(whole).collect()
 }
 
-fn draw(plot: &Plot<'_>, parts: &[Column], all: &Column, n: usize, narrow: bool) -> Drawing {
+fn draw(
+    plot: &Plot<'_>,
+    parts: &[Column],
+    looks: &[(&'static str, Form)],
+    all: &Column,
+    n: usize,
+    narrow: bool,
+) -> Drawing {
     let (_, wholes) = all;
     let whole = std::slice::from_ref(all);
     let known = known(wholes);
     let top = top(whole, n, narrow || !plot.x.marks().is_empty());
-    let scale = Scale::over(
-        known.iter().map(|(_, v)| *v),
-        3.0,
-        top,
-        if narrow { 132.0 } else { 168.0 },
-    );
+    let height = if narrow { 132.0 } else { 168.0 };
+    let largest = known.iter().map(|(_, v)| *v);
+    let scale = Scale::over(plot.unit, largest, 3.0, (top, height));
     let last = last(plot, wholes, n);
     // in a wide box the last column has its parts and its whole beside it, each with its name
     let mut beside: Vec<Vec<Part>> = Vec::new();
@@ -112,11 +142,13 @@ fn draw(plot: &Plot<'_>, parts: &[Column], all: &Column, n: usize, narrow: bool)
     };
     let class = if narrow { "ch-stack n" } else { "ch-stack" };
     let mut drawing = Drawing::new(narrow, class, scale.room().max(44.0), right);
+    drawing.keep_to_columns(n, BAR);
     drawing.scale = scale.words();
     scale.grid(&mut drawing);
 
     let mut places = Vec::new();
-    let mut paths = PARTS.map(|(class, _)| Path::line(class.to_owned(), String::new()));
+    let path = |(class, _): &(&'static str, Form)| Path::line((*class).to_owned(), String::new());
+    let mut paths: Vec<Path> = looks.iter().map(path).collect();
     for (k, whole) in wholes.iter().enumerate() {
         let Some(sum) = whole.number() else { continue };
         if let Value::Low(_) = whole {
@@ -147,7 +179,15 @@ fn draw(plot: &Plot<'_>, parts: &[Column], all: &Column, n: usize, narrow: bool)
             let under = floor;
             floor -= height;
             places.push(floor + height / 2.0);
-            if height > 0.0 {
+            if height > 0.0 && path.class == "hatchbox" {
+                // a path is stretched with its plot, and its hatch would be too
+                drawing.marks.push(Mark::Rect {
+                    x: slot(k, n, wide),
+                    y: Px(floor),
+                    height: Px(height),
+                    class: "hatchbox",
+                });
+            } else if height > 0.0 {
                 path.d.push_str(&block(across, (down(floor), down(under))));
             }
         }

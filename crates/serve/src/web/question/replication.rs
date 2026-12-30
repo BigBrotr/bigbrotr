@@ -5,12 +5,13 @@ use bigbrotr_core::doc::{
     ReplicationDoc, ReplicationThen,
 };
 use bigbrotr_core::kinds::RESTRICTED;
-use bigbrotr_core::time::Date;
 use bigbrotr_query::ReadError;
 use bigbrotr_query::stats::{self, ReplicationAsk, insert_day};
 
 use super::author_volume::rest;
-use super::count::{Denominator, against, heads, kind_said, then_said};
+use super::count::{
+    Denominator, against, heads_of_share, kind_said, percent, share_then, then_drawn, then_name,
+};
 use super::kinds::{Kinds, listed};
 use super::newest::{Newest, Room, newest};
 use super::one_month::{both_if_counted, of_list};
@@ -268,10 +269,6 @@ fn coverage_of<'a>(
         .find(|of| of.month == month && of.kind == kind)
 }
 
-fn day_of(month: &str) -> Option<i64> {
-    Date::parse_day(&format!("{month}-01")).map(Date::days)
-}
-
 impl OnRelays {
     /// "relay", or what stands in its place.
     fn unit(&self) -> &'static str {
@@ -313,7 +310,7 @@ impl OnRelays {
         let span = self.own.span(&doc.range, Period::Month);
         // nothing is known of the months after the last one of a document that goes on
         let end = next.as_ref().and_then(|_| last.or(starts().next_back()));
-        let end = end.and_then(day_of).map_or(span.1, |day| day - 1);
+        let end = end.and_then(fmt::first_of).map_or(span.1, |day| day - 1);
         let line = |kind: u16| {
             let own = || {
                 let of_kind = items().filter(move |item| item.kind == kind);
@@ -326,10 +323,13 @@ impl OnRelays {
                 periods.state(&item.month, is_low).drawn(share)
             };
             let mut values: Vec<(i64, Value)> = own()
-                .filter_map(|item| Some((day_of(&item.month)?, value(item))))
+                .filter_map(|item| Some((fmt::first_of(&item.month)?, value(item))))
                 .collect();
             // with `compare` the list has the months that those of the request stand against too
-            let off = doc.not_recorded.iter().filter_map(|month| day_of(month));
+            let off = doc
+                .not_recorded
+                .iter()
+                .filter_map(|month| fmt::first_of(month));
             let off = off.filter(|day| (span.0..=span.1.min(end)).contains(day));
             values.extend(off.map(|day| (day, Value::None(NOT_RECORDED))));
             values.sort_by_key(|(day, _)| *day);
@@ -342,21 +342,24 @@ impl OnRelays {
                 ];
                 let share = |then: &ReplicationThen| percent(then.numbers.one_relay_share);
                 cells.extend(against(item.against.as_ref(), share));
-                Some((day_of(&item.month)?, cells))
+                Some((fmt::first_of(&item.month)?, cells))
+            };
+            let then = |item: &Replication| {
+                let share = |then: &ReplicationThen| then.numbers.one_relay_share * 100.0;
+                Some((
+                    fmt::first_of(&item.month)?,
+                    then_drawn(item.against.as_ref(), share)?,
+                ))
             };
             Line {
                 name: kind_said(kind),
                 kind: Some(kind),
                 values,
                 beside: own().filter_map(cells).collect(),
+                then: own().filter_map(then).collect(),
             }
         };
         let of = ["events", "relays, median", "relays, 90 %"].map(str::to_owned);
-        let mut of: Vec<String> = of.into_iter().chain(heads(self.ask.compare)).collect();
-        if let Some(change) = of.last_mut().filter(|_| self.ask.compare.is_some()) {
-            // of a share it would read as points
-            "relative change".clone_into(change);
-        }
         let over_time = OverTime {
             periods,
             what: "Events on one relay",
@@ -365,7 +368,11 @@ impl OnRelays {
             most_days: MOST_DAYS,
             lines: self.kinds.shown().into_iter().map(line).collect(),
             is_one_whole: false,
-            heads: of,
+            against: self.ask.compare.map(then_name),
+            heads: of
+                .into_iter()
+                .chain(heads_of_share(self.ask.compare))
+                .collect(),
         };
         (over_time, next)
     }
@@ -401,19 +408,7 @@ impl OnRelays {
         let is_low = is_low(of_month.map(|of| of.low_coverage));
         let periods = self.periods(total, &total.citation.cut.as_of);
         let state = periods.state(&item.month, is_low);
-        let then = item.against.as_ref().and_then(|against| {
-            let then = against.compared.as_ref()?;
-            let month = then_said(&format!("{}-01", then.month), self.ask.compare);
-            let why = if against.coverage_changed {
-                ", read from other relays"
-            } else {
-                ""
-            };
-            Some(fmt::said(&format!(
-                "{month}: {}{why}",
-                percent(then.numbers.one_relay_share)
-            )))
-        });
+        let then = |then: &ReplicationThen| (then.month.clone(), then.numbers.one_relay_share);
         let n = &item.numbers;
         let unit = self.unit();
         let on_one = match self.ask.count_by {
@@ -426,7 +421,7 @@ impl OnRelays {
                 "{events} of {month} were {on_one}{}",
                 state.words()
             )),
-            change: then,
+            change: share_then(item.against.as_ref(), self.ask.compare, then),
             also: vec![
                 (
                     fmt::number_of(n.relays_p50, unit),
@@ -621,11 +616,6 @@ impl OnRelays {
         }
         sources
     }
-}
-
-/// `30.6 %`.
-fn percent(share: f64) -> String {
-    fmt::percent(share).map_or_else(String::new, |share| format!("{share} %"))
 }
 
 /// The columns of a histogram of events by the number of their relays, on every page that has one.

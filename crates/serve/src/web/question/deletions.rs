@@ -6,7 +6,9 @@ use bigbrotr_core::time::Date;
 use bigbrotr_query::ReadError;
 use bigbrotr_query::stats::{self, DeletionsAsk, insert_day};
 
-use super::count::{AnswerMonth, Denominator, Said, Then, against, heads, reading, then_said};
+use super::count::{
+    AnswerMonth, Denominator, Said, Then, against, heads, reading, then_drawn, then_name, then_said,
+};
 use super::newest::{Newest, Room, newest};
 use super::over_time::{Earlier, Line, MOST_DAYS, OverTime};
 use super::own::{Own, whole_of};
@@ -204,12 +206,18 @@ impl Requests {
                 let cells = against(item.against.as_ref(), requests);
                 Some((Date::parse_day(&first_day(item))?.days(), cells))
             };
+            let then = |item: &Deletions| {
+                let requests = |then: &DeletionsThen| fmt::float(then.requests);
+                let then = then_drawn(item.against.as_ref(), requests)?;
+                Some((Date::parse_day(&first_day(item))?.days(), then))
+            };
             let points = own().filter_map(|item| periods.point(&first_day(item), item.requests));
             Line {
                 name: name.to_owned(),
                 kind: Some(kind),
                 values: points.map(|point| point.drawn()).collect(),
                 beside: own().filter_map(cells).collect(),
+                then: own().filter_map(then).collect(),
             }
         };
         let kinds = [(DELETION, "deletion requests"), (VANISH, "vanish requests")];
@@ -221,6 +229,7 @@ impl Requests {
             most_days: MOST_DAYS,
             lines: kinds.map(line).into(),
             is_one_whole: false,
+            against: self.ask.compare.map(then_name),
             heads: heads(self.ask.compare),
         }
     }

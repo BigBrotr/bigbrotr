@@ -2,6 +2,6 @@
 {%- for chart in charts -%}
 <div class="mult"><p class="mult-h"><b class="strip-l">{{ chart.name }}</b> <span>{{ chart.last }}</span></p><p class="mult-x"><span>
 {%- if let Some((most, period)) = chart.largest -%}largest {{ most }}, <span class="nowrap">{{ period }}</span>{%- else -%}&nbsp;{%- endif -%}
-</span></p>{{ chart.svg }}<p class="mult-x"><span>{{ ends.0 }}</span><span>{{ ends.1 }}</span></p></div>
+</span></p>{{ chart.svg }}</div>
 {%- endfor -%}
 </div>{% if !below.as_str().is_empty() %}<p class="chart-x">{{ below }}</p>{% endif %}{% if let Some(words) = empty %}<p class="chart-x">{{ words }}</p>{% endif %}

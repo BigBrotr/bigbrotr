@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::process::Command;
 
 use axum::routing::get as on_get;
@@ -8,9 +8,9 @@ use bigbrotr_core::session::Status;
 
 use bigbrotr_serve::http::{Pages, Routes};
 use bigbrotr_serve::web::chart::{
-    self, Arrival, Axis, Band, Chart, Compared, Cover, Curve, Day, Frame, Health, Part, PartOf,
-    Period, Plot, Rank, Ranking, Rest, Series, Share, Tables, Value, Whole, band_lines, meter_bar,
-    sparklines,
+    self, Arrival, Axis, Band, Chart, Compared, Cover, Curve, Day, Frame, Health, Looks, Part,
+    PartOf, Period, Plot, Rank, Ranking, Rest, Series, Share, Spread, Tables, Then, Value, Whole,
+    band_lines, meter_bar, sparklines,
 };
 use bigbrotr_serve::web::{Html, fmt};
 use bigbrotr_store::testkit::TempDb;
@@ -41,7 +41,12 @@ with_numbers! {
     ranked(frame: &Frame<'_>, ranking: &Ranking<'_>, rows: &[Rank<'_>]);
     series(frame: &Frame<'_>, plot: &Plot<'_>, lines: &[Series<'_>]);
     small(frame: &Frame<'_>, plot: &Plot<'_>, values: &[Value]);
-    stacked(frame: &Frame<'_>, plot: &Plot<'_>, parts: &[Series<'_>]);
+}
+
+/// A stack of things side by side, with its numbers.
+fn stacked(frame: &Frame<'_>, plot: &Plot<'_>, parts: &[Series<'_>]) -> String {
+    let drawn = chart::stacked(frame, plot, parts, Looks::Data);
+    format!("{}{}", drawn.figure.as_str(), drawn.numbers.as_str())
 }
 
 /// The timeline of a page that read every sighting, with its numbers.
@@ -58,6 +63,14 @@ impl Tag {
         classes
             .find_map(|c| c.strip_prefix(side))
             .map_or(0, |v| v.parse().unwrap())
+    }
+
+    /// The width of a drawing in a box of `width` pixels: one of a few columns has a width of its own.
+    pub(crate) fn wide(&self, width: f64) -> f64 {
+        match self.get("width") {
+            Some(own) if !own.ends_with('%') => width.min(self.px("width")),
+            _ => width,
+        }
     }
 
     /// A length in pixels.
@@ -249,7 +262,7 @@ pub(crate) fn marks(tags: &[Tag], form: &str, width: f64) -> Vec<Mark> {
                         };
                         let plot = match tag.get("viewbox") {
                             Some(_) => tag.px("width"),
-                            None => width - padding("pl-") - padding("pr-"),
+                            None => tag.wide(width) - padding("pl-") - padding("pr-"),
                         };
                         (plot, 0.0, 0.0, 1.0, 1.0)
                     }
@@ -452,7 +465,8 @@ fn key(tags: &[Tag]) -> Vec<(String, String)> {
     parts
         .map(|(i, _)| {
             let mut part = tags[i..].iter();
-            let form = part.find(|t| t.name == "rect").unwrap();
+            let form = part.find(|t| ["rect", "circle"].contains(&&*t.name));
+            let form = form.unwrap();
             let words = part.find(|t| t.name == "/svg").unwrap();
             (form.get("class").unwrap().to_owned(), words.text.clone())
         })
@@ -566,7 +580,7 @@ fn table_twin_equals_marks() {
         let alone = marks.iter().find(|m| m.class.contains("alone")).unwrap();
         let unit = (floor - line.iter().map(|p| p.1).fold(f64::MAX, f64::min)) / 10_425_010.0;
         let svg = &svgs(of_form(&found, form))[0][0];
-        let plot = width - f64::from(svg.padding("pl-") + svg.padding("pr-"));
+        let plot = svg.wide(width) - f64::from(svg.padding("pl-") + svg.padding("pr-"));
         let mut points = line.iter();
         for (k, row) in rows.iter().enumerate().filter(|(_, r)| r.len() == 3) {
             let k = f64::from(u32::try_from(k).unwrap());
@@ -1109,7 +1123,7 @@ fn same_marks_as_reference() {
     let theirs = html("families-months");
     let (ours, theirs) = (small_charts(&ours), small_charts(&theirs));
     assert_eq!((ours.len(), theirs.len()), (families.len(), families.len()));
-    for (((_, ours, _), (_, theirs, _)), family) in ours.iter().zip(&theirs).zip(&families) {
+    for (((_, ours), (_, theirs)), family) in ours.iter().zip(&theirs).zip(&families) {
         same(
             family.name,
             &marks(ours, "", 240.0),
@@ -1213,7 +1227,7 @@ fn a_gap_is_an_empty_place() {
     let (_, end, text) = label.unwrap();
     let svg = &svgs(of_form(&found, "chart-w"))[0][0];
     let [left, right] = ["pl-", "pr-"].map(|side| f64::from(svg.padding(side)));
-    let from = left + 0.8 * (720.0 - left - right);
+    let from = left + 0.8 * (svg.wide(720.0) - left - right);
     assert!(*end <= from + 0.5, "{text}: {end} over {from}");
 
     let months = Plot {
@@ -1266,7 +1280,7 @@ fn a_missing_day_hides_no_other() {
         ("chart-n", 719.0),
     ] {
         let svg = &svgs(of_form(&found, form))[0][0];
-        let plot = width - f64::from(svg.padding("pl-") + svg.padding("pr-"));
+        let plot = svg.wide(width) - f64::from(svg.padding("pl-") + svg.padding("pr-"));
         let marks = marks(&found, form, width);
         let over = |day: f64| {
             let (from, to) = (day / 70.0 * plot, (day + 1.0) / 70.0 * plot);
@@ -1407,7 +1421,7 @@ fn texts(tags: &[Tag], form: &str, width: f64) -> Vec<(f64, f64, String)> {
     let mut out = Vec::new();
     for svg in svgs(form) {
         let [left, right] = ["pl-", "pr-"].map(|side| f64::from(svg[0].padding(side)));
-        let plot = width - left - right;
+        let plot = svg[0].wide(width) - left - right;
         assert!(plot > 0.0);
         for (i, text) in svg.iter().enumerate().filter(|(_, t)| t.name == "text") {
             let (mut words, mut wide) = (String::new(), 0.0);
@@ -1443,6 +1457,7 @@ fn tips_stay_inside(form: &[Tag], width: f64) {
     let mut tips = 0;
     for svg in svgs(form) {
         let [left, right] = ["pl-", "pr-"].map(|side| f64::from(svg[0].padding(side)));
+        let width = svg[0].wide(width);
         for hit in hits(svg) {
             let from = left + along(hit.tip, "x", width - left - right) + hit.plate.px("x");
             let to = from + hit.plate.px("width");
@@ -1575,7 +1590,7 @@ fn columns_of_many_periods() {
         3 => Value::Low(60.0),
         of => Value::Whole(f64::from(of + 1) * 10.0),
     };
-    let values: Vec<Value> = (0..120).map(value).collect();
+    let values: Vec<Value> = (0..100).map(value).collect();
     let narrow = Frame {
         is_narrow: true,
         ..frame("m")
@@ -1606,7 +1621,7 @@ fn columns_of_many_periods() {
     let is_group = |t: &Tag| t.name == "g" && t.is("hatchbox");
     let from = found.iter().position(is_group).unwrap();
     let hatches = found[from + 1..].iter().take_while(|t| t.name == "rect");
-    assert_eq!(hatches.count(), 12);
+    assert_eq!(hatches.count(), 10);
     assert!(words(&found).contains("low coverage"));
 }
 
@@ -1697,6 +1712,11 @@ fn values_have_labels() {
 
 /// Every form with every kind of value, and the charts that have nothing or next to nothing to draw.
 fn every_form() -> Vec<(&'static str, String)> {
+    let spread = Spread {
+        relays: "10 to 19",
+        events: 7,
+        within: [1, 604_800_000, 604_800_000].map(|ms| (ms, Html::text("under 7 d"))),
+    };
     let mixed = vec![
         Value::Whole(5.0),
         Value::None("not recorded"),
@@ -1714,7 +1734,8 @@ fn every_form() -> Vec<(&'static str, String)> {
         ("no value", all_gaps),
         ("two years", whole(&[1e9; 731])),
     ];
-    let mut out = Vec::new();
+    let spread = chart::spread(&frame("p"), &[spread.clone(), spread]);
+    let mut out = vec![("spread", format!("{}{}", spread.figure, spread.numbers))];
     for (name, values) in inputs {
         let two = [
             Series {
@@ -1727,6 +1748,15 @@ fn every_form() -> Vec<(&'static str, String)> {
             },
         ];
         out.push((name, columns(&frame("c"), &days(20_785), &values)));
+        let then = Then {
+            name: "a year before",
+            values: vec![vec![Some(9.0); values.len()]; 2],
+        };
+        let against = |chart: Chart| format!("{}{}", chart.figure, chart.numbers);
+        let lone = chart::columns_against(&frame("d"), &days(20_785), &values, Some(&then));
+        out.push((name, against(lone)));
+        let both = chart::multiples_against(&frame("e"), &days(20_785), &two, Some(&then));
+        out.push((name, against(both)));
         out.push((name, series(&frame("s"), &days(20_785), &two[..1])));
         out.push((name, series(&frame("t"), &days(20_785), &two)));
         out.push((name, small(&frame("t"), &days(20_785), &two[0].values)));
@@ -1840,7 +1870,7 @@ fn own_forms() -> Vec<(&'static str, String)> {
             "ranked",
             ranked(
                 &frame("r"),
-                &ranking(Whole::Parts(u64::MAX)),
+                &ranking(Whole::Parts(["relay", "relays"])),
                 &[rank(u64::MAX), rank(u64::MAX)],
             ),
         ),
@@ -1964,13 +1994,10 @@ fn odd_values_are_named() {
     let drawn = marks(&found, "chart-w", 720.0);
     assert!(drawn.iter().all(|m| m.class != "hatchbox"));
     assert!(words(of_form(&found, "chart-w")).contains("no value"));
+    // the three days with no number have one reason, so they are one row
     let rows = table(&found);
-    assert!(
-        rows[1..4]
-            .iter()
-            .all(|row| row.len() == 2 && row[1].contains("no value")),
-        "{rows:?}"
-    );
+    assert_eq!(rows.len(), 3);
+    assert!(rows[1][0].contains(" to ") && rows[1][1] == "no value");
 }
 
 // Property: the numbers of all charts of a page stand in one fold; with `tables=open` it is open, and with no such
@@ -2010,7 +2037,7 @@ async fn tables_open() {
             chart::series(&frame("b"), &days(20_785), &lines),
             chart::meter(&frame("d"), &parts),
             chart::multiples(&frame("e"), &days(20_785), &lines),
-            chart::stacked(&frame("f"), &days(20_785), &lines),
+            chart::stacked(&frame("f"), &days(20_785), &lines, Looks::Data),
             chart::health_strip(
                 &frame("g"),
                 20_785,
@@ -2714,10 +2741,8 @@ fn timeline_of_odd_delays() {
     assert_eq!(table(&found).len(), 10);
 
     let found = draw(&[arrival("wss://a.example", Method::Req, 0)]);
-    assert!(found.iter().any(|t| t.text == "No live sighting to draw."));
+    assert!(found.iter().any(|t| t.text == "Nothing to draw."));
     assert!(found.iter().all(|t| t.name != "circle"));
-    assert_eq!(table(&found).len(), 1);
-    assert!(draw(&[]).iter().any(|t| t.text == "Nothing to draw."));
 }
 
 fn day(day: &str, counts: [u32; 5], medians: Option<(u64, u64)>) -> Day<'_> {
@@ -2993,13 +3018,14 @@ fn health_of_odd_relays() {
     let days = days.iter().find(|svg| svg[0].is("ch-yticks")).unwrap();
     assert!(days.iter().any(|t| t.text == "28 Nov"));
     let rows = table(&found);
-    assert_eq!(rows.len(), 21);
+    // the seven days of the relay with no round have one reason, so they are one row
+    assert_eq!(rows.len(), 15);
     assert_eq!(rows[7][0], ONION);
     assert_eq!(
-        rows[20],
+        rows[14],
         [
             "wss://none.example",
-            "2026-12-04",
+            "2026-11-28 to 2026-12-04",
             "census stopped: unknown"
         ]
     );
@@ -3141,7 +3167,7 @@ fn list(html: &str) -> Vec<Vec<String>> {
     rows
 }
 
-// Property: a ranking of 25 shows 20 rows and one row "others", whose shares add up to the whole; a row says how many
+// Property: a ranking of 25 shows 20 rows and one row "5 more families", whose shares add up to the whole; a row says how many
 // places it moved, and a new one says so. Source of truth: the row "a ranking" of docs/spec/web.md#charts, and the sums
 // of the fixture: 25 values from 2,500 down by 100, together 32,500.
 #[test]
@@ -3167,7 +3193,7 @@ fn ranked_list() {
     let ranking = Ranking {
         things: "Family",
         unit: "Events",
-        whole: Whole::Parts(32_500),
+        whole: Whole::Parts(["family", "families"]),
         rows: 20,
         compared: Compared::Position("2026-10"),
     };
@@ -3178,14 +3204,17 @@ fn ranked_list() {
     let moved: Vec<&str> = found.iter().take(6).map(|row| row[4].as_str()).collect();
     assert_eq!(moved, ["same", "+1", "+2", "new", "−3", "same"]);
     // the last five: 500 + 400 + 300 + 200 + 100
-    assert_eq!(found[20], [" others", "1,500", "4.6\u{a0}%", "", ""]);
+    assert_eq!(
+        found[20],
+        [" 5 more families", "1,500", "4.6\u{a0}%", "", ""]
+    );
     let events: f64 = found.iter().map(|row| number(&row[1])).sum();
     let shares: f64 = found.iter().map(|row| number(&row[2])).sum();
     assert!(
         near(events, 32_500.0, 0.5) && near(shares, 100.0, 21.0 * 0.05),
         "{shares}"
     );
-    // the bar of each row is its part of the largest one
+    // the bar of each row is its share, on a ground of 100 %
     let found = tags(html.as_str());
     let bars: Vec<f64> = found
         .iter()
@@ -3193,7 +3222,10 @@ fn ranked_list() {
         .map(|t| along(t, "width", 1.0))
         .collect();
     assert_eq!(bars.len(), 21);
-    assert!(near(bars[0], 1.0, 1e-6) && near(bars[3], 0.88, 1e-6) && near(bars[20], 0.6, 1e-6));
+    let share = |value: f64| value / 32_500.0;
+    assert!(near(bars[0], share(2_500.0), 1e-4) && near(bars[20], share(1_500.0), 1e-4));
+    let grounds = found.iter().filter(|t| t.is("track-r"));
+    assert!(grounds.map(|t| t.get("width")).all(|w| w == Some("100%")));
     assert!(
         found
             .iter()
@@ -3229,25 +3261,41 @@ fn ranked_list() {
     let found = list(&ranked(&frame("r"), &ranking, &rows));
     assert_eq!((found.len(), found[0].len()), (20, 4));
     assert_eq!(found[0][2], "50.0\u{a0}%");
-    // a whole that its rows have passed since it was counted, and one of nothing
-    for (whole, value, share, len) in [
-        (0, 0, "0\u{a0}%", 1),
-        (3, 4, "100.0\u{a0}%", 1),
-        (8, 4, "50.0\u{a0}%", 2),
-        (16, 4, "25.0\u{a0}%", 2),
+    // one row of nothing, one that is all, and lists of one row with more of them behind it
+    for (values, share, last) in [
+        (vec![0], "0\u{a0}%", None),
+        (vec![4], "100.0\u{a0}%", None),
+        (vec![4, 4], "50.0\u{a0}%", Some([" 1 more family", "4"])),
+        (vec![4, 0], "100.0\u{a0}%", Some([" 1 more family", "0"])),
+        // the rows that are not shown can be more than the first one
+        (
+            vec![4, 6, 6],
+            "25.0\u{a0}%",
+            Some([" 2 more families", "12"]),
+        ),
     ] {
         let ranking = Ranking {
-            whole: Whole::Parts(whole),
+            whole: Whole::Parts(["family", "families"]),
+            rows: 1,
             ..ranking
         };
-        let row = Rank { value, ..rows[0] };
-        let html = ranked(&frame("r"), &ranking, &[row]);
+        let of = |value: &u64| Rank {
+            value: *value,
+            ..rows[0]
+        };
+        let all: Vec<Rank<'_>> = values.iter().map(of).collect();
+        let html = ranked(&frame("r"), &ranking, &all);
         let found = list(&html);
-        assert_eq!((found[0][2].as_str(), found.len()), (share, len));
-        // the others can be more than the first row
+        assert_eq!(found[0][2], share);
+        let after = found.get(1).map(|row| [row[0].as_str(), row[1].as_str()]);
+        assert_eq!(after, last);
+        assert!(found.len() <= 2, "{found:?}");
         let found = tags(html.as_str());
         let mut bars = found.iter().filter(|t| t.is("bar"));
-        assert!(bars.all(|bar| along(bar, "width", 1.0) <= 1.0), "{whole}");
+        assert!(
+            bars.all(|bar| along(bar, "width", 1.0) <= 1.0),
+            "{values:?}"
+        );
     }
     let none = ranked(&frame("r"), &ranking, &[]);
     assert!(none.as_str().contains("Nothing to draw."));
@@ -3473,8 +3521,8 @@ fn months() -> Plot<'static> {
     }
 }
 
-/// The small charts of a figure: the text over each, its SVG, and the text under it.
-fn small_charts(tags: &[Tag]) -> Vec<(String, &[Tag], String)> {
+/// The small charts of a figure: the text over each, and its SVG.
+fn small_charts(tags: &[Tag]) -> Vec<(String, &[Tag])> {
     let starts = tags.iter().enumerate().filter(|(_, t)| t.is("mult"));
     starts
         .map(|(from, _)| {
@@ -3482,11 +3530,7 @@ fn small_charts(tags: &[Tag]) -> Vec<(String, &[Tag], String)> {
             let chart = &tags[from..end];
             let svg = svgs(chart)[0];
             let at = chart.iter().position(|t| t.name == "svg").unwrap();
-            (
-                words(&chart[..at]),
-                svg,
-                words(&chart[at + svg.len() - 1..]),
-            )
+            (words(&chart[..at]), svg)
         })
         .collect()
 }
@@ -3509,11 +3553,11 @@ fn multiples_share_x() {
     let charts = small_charts(&found);
     assert_eq!(charts.len(), 6);
     let mut first: Option<Vec<(f64, f64)>> = None;
-    for (((over, svg, under), values), name) in charts.iter().zip(&given).zip(names) {
+    for (((over, svg), values), name) in charts.iter().zip(&given).zip(names) {
         let count = |v: f64| fmt::count(format!("{v}").parse().unwrap());
         let [last, largest] = [values[3], values[1]].map(count);
         assert_eq!(*over, format!("{name} {last}largest {largest}, Feb 2027"));
-        assert_eq!(*under, "Jan 2027Apr 2027");
+        assert!(words(svg).contains("Jan 2027Apr 2027"));
         let bars = said(svg, 240.0);
         let across: Vec<(f64, f64)> = bars.iter().map(|b| (b.at[0].0, b.at[1].0)).collect();
         assert_eq!(first.get_or_insert_with(|| across.clone()), &across);
@@ -3547,6 +3591,326 @@ fn multiples_share_x() {
     assert!(shown.contains("Delay\u{a0}· log scale"), "{shown}");
 }
 
+/// A share by month, in percent.
+fn shares() -> Plot<'static> {
+    Plot {
+        unit: "% on one relay",
+        ..months()
+    }
+}
+
+// Property: the axis of a share ends at 100, whatever its values are, so 50 % is half of the plot in every chart; the axis
+// of a count ends over its largest value. Source of truth: the rules of docs/spec/web.md#charts; the values by hand.
+#[test]
+fn a_share_ends_at_100() {
+    for values in [[20.5, 50.0, 100.0], [0.2, 50.0, 0.4]] {
+        let line = [one("notes", whole(&values)), one("events", whole(&values))];
+        let bars = columns(&frame("c"), &shares(), &whole(&values));
+        for html in [bars, series(&frame("l"), &shares(), &line)] {
+            let found = tags(html.as_str());
+            for form in ["chart-w", "chart-n"] {
+                let labels = labels(&found, form);
+                let last = labels[labels.len() - 1];
+                assert!(near(labels[0].0, 0.0, 1e-9) && near(last.0, 100.0, 1e-9));
+            }
+        }
+        let found = tags(columns(&frame("c"), &shares(), &whole(&values)).as_str());
+        let bars = marks(&found, "chart-w", 720.0);
+        let half = bars.iter().filter(|m| m.class == "bar").nth(1).unwrap();
+        assert!(near(half.at[1].1 - half.at[0].1, 75.0, 0.6), "{half:?}");
+    }
+    let count = tags(columns(&frame("c"), &months(), &whole(&[20.5, 50.0])).as_str());
+    assert!(labels(&count, "chart-w").iter().all(|(v, _)| *v < 99.0));
+}
+
+// Property: a column is 48 px wide at most, in every box, and those of many periods take the room that there is. Source of
+// truth: the rules of docs/spec/web.md#charts.
+#[test]
+fn a_column_is_no_block() {
+    let widest = |html: &str, form: &str, width: f64| {
+        let marks = marks(&tags(html), form, width);
+        let bars = marks.iter().filter(|m| m.class.starts_with("ba"));
+        let wide = bars.map(|m| m.at[m.at.len() - 1].0 - m.at[0].0);
+        wide.map(f64::abs).fold(0.0, f64::max)
+    };
+    for n in [2, 3, 7, 12, 30] {
+        let values = whole(&vec![5.0; n]);
+        let lone = columns(&frame("c"), &months(), &values);
+        let parts = [one("a", values.clone()), one("b", values.clone())];
+        let parts = stacked(&frame("s"), &months(), &parts);
+        for (form, width) in [("chart-w", 1_200.0), ("chart-n", 236.0), ("chart-n", 719.0)] {
+            for html in [&lone, &parts] {
+                let wide = widest(html.as_str(), form, width);
+                assert!(wide > 2.0 && wide < 49.0, "{n}, {form}, {width}: {wide}");
+            }
+        }
+    }
+    let many = columns(&frame("c"), &months(), &whole(&[5.0; 30]));
+    assert!(widest(many.as_str(), "chart-w", 1_200.0) > 18.0);
+}
+
+// Property: 100 periods are columns, and one more makes a line of the same values. Source of truth: docs/spec/web.md#charts.
+#[test]
+fn many_periods_are_a_line() {
+    let of = |n: usize| {
+        let values: Vec<f64> = (0..n)
+            .map(|k| if k == 40 { 900.0 } else { 300.0 })
+            .collect();
+        let html = columns(&frame("c"), &days(20_000), &whole(&values));
+        let found = tags(html.as_str());
+        let has = |class: &str| found.iter().any(|t| t.is(class));
+        (has("bar"), has("line"), table(&found).len())
+    };
+    assert_eq!((of(100), of(101)), ((true, false, 100), (false, true, 101)));
+}
+
+// Property: a number of another period is a mark over the column that stands against it, at its height on the same axis,
+// which holds it too; a period with no such number has no mark; the key names it and the words under the pointer have it.
+// Source of truth: the values of the fixture and the labels of the axis.
+#[test]
+fn another_period_is_a_mark() {
+    let then = [Some(80.0), None, Some(20.0)];
+    let against = |series: usize| Then {
+        name: "a year before",
+        values: vec![then.to_vec(); series],
+    };
+    let now = whole(&[40.0, 60.0, 50.0]);
+    let lone = chart::columns_against(&frame("c"), &months(), &now, Some(&against(1)));
+    let found = tags(lone.figure.as_str());
+    assert_eq!(key(&found), pairs_of(&[("then", "a year before")]));
+    for (form, width) in [("chart-w", 720.0), ("chart-n", 236.0)] {
+        let labels = labels(&found, form);
+        let (floor, last) = (labels[0], labels[labels.len() - 1]);
+        let unit = (floor.1 - last.1) / last.0;
+        let marks = marks(&found, form, width);
+        let bars: Vec<&Mark> = marks.iter().filter(|m| m.class == "bar").collect();
+        let marks: Vec<&Mark> = marks.iter().filter(|m| m.class == "then").collect();
+        let wanted = [(bars[0], 80.0), (bars[2], 20.0)];
+        assert_eq!(marks.len(), wanted.len());
+        for (mark, (bar, value)) in marks.iter().zip(wanted) {
+            let ends = |m: &Mark, of: fn(&(f64, f64)) -> f64| {
+                let of = m.at.iter().map(of);
+                of.fold((f64::MAX, f64::MIN), |(a, b), v| (a.min(v), b.max(v)))
+            };
+            let (top, under) = ends(mark, |p| p.1);
+            let bottom = ends(bar, |p| p.1).1;
+            assert!(
+                near(bottom - f64::midpoint(top, under), value * unit, 0.6),
+                "{mark:?}"
+            );
+            let (left, right) = ends(mark, |p| p.0);
+            let (from, to) = ends(bar, |p| p.0);
+            assert!(left < from && right > to, "{mark:?} over {bar:?}");
+        }
+    }
+    let words = words(&found);
+    assert!(
+        words.contains("a year before") && words.contains("80"),
+        "{words}"
+    );
+    let two = [one("kind 1", now.clone()), one("kind 7", now)];
+    let two = chart::multiples_against(&frame("m"), &months(), &two, Some(&against(2)));
+    let found = tags(two.figure.as_str());
+    assert_eq!(key(&found), pairs_of(&[("then", "a year before")]));
+    for (_, svg) in small_charts(&found) {
+        let marks = marks(svg, "", 240.0);
+        assert_eq!(marks.iter().filter(|m| m.class == "then").count(), 2);
+    }
+}
+
+// Property: on a phone each line has its name at the line, where it covers no line; on a wide box the way from the last
+// point of a line to its label is drawn where a period stands between them. Source of truth: docs/spec/web.md#charts, "a
+// colour never works alone".
+#[test]
+fn a_line_has_its_name() {
+    let far = [
+        one("signed an event", whole(&[32.0, 34.0, 36.0, 38.0, 40.0])),
+        one(
+            "on two days or more",
+            [
+                whole(&[12.0, 13.0, 14.0, 15.0]),
+                vec![Value::None("not yet")],
+            ]
+            .concat(),
+        ),
+    ];
+    let found = tags(series(&frame("l"), &months(), &far).as_str());
+    let named = texts(&at_rest(found.clone()), "chart-n", 236.0);
+    for name in ["signed an event", "on two days or more"] {
+        assert!(
+            named.iter().any(|(.., text)| text == name),
+            "{name}: {named:?}"
+        );
+    }
+    let marks = marks(&found, "chart-w", 720.0);
+    let way: Vec<&Mark> = marks.iter().filter(|m| m.class == "lead-r").collect();
+    let line = marks.iter().find(|m| m.class == "line cp-2").unwrap();
+    let last = line.at.last().unwrap().0;
+    assert!(
+        way.len() == 1 && near(way[0].at[0].0, last, 0.6),
+        "{way:?} {line:?}"
+    );
+    // two lines on one place have no room for two names
+    let near_lines = [
+        one("first", whole(&[30.0, 31.0, 30.0])),
+        one("second", whole(&[31.0, 30.0, 31.0])),
+    ];
+    let found = tags(series(&frame("l"), &months(), &near_lines).as_str());
+    assert_eq!(key(&found).len(), 2);
+}
+
+// Property: each number of relays has a row with a full mark at the time of half of its events and a ring at that of 95 %,
+// on one log axis from the first arrival, whose end has both; the two times stand in the row, and the numbers have them
+// with the events. Source of truth: the times of the fixture; the axis `log10(1 + ms)` by hand.
+#[test]
+fn spread_has_two_marks() {
+    let row = |relays, events, within: [u64; 3]| Spread {
+        relays,
+        events,
+        within: within.map(|ms| (ms, Html::text(&format!("under {ms} ms")))),
+    };
+    let rows = [
+        row("2", 900, [16, 64, 128]),
+        row("3 to 4", 500, [512, 8_192, 65_536]),
+        row("50 or more", 1, [4_096, 4_096, 4_096]),
+    ];
+    let html = chart::spread(&frame("s"), &rows);
+    let found = tags(html.figure.as_str());
+    assert_eq!(
+        key(&found),
+        pairs_of(&[("mk", "half of the events"), ("band-out", "95 % of them")])
+    );
+    let at = |ms: f64| (1.0 + ms).log10() / 10_001_f64.log10();
+    for (form, width) in [("chart-w", 720.0), ("chart-n", 236.0)] {
+        let svg = &svgs(of_form(&found, form))[0][0];
+        let plot = width - f64::from(svg.padding("pl-") + svg.padding("pr-"));
+        let marks = marks(&found, form, width);
+        let of = |class: &str| -> Vec<f64> {
+            let marks = marks.iter().filter(|m| m.class == class);
+            marks.map(|m| m.at[0].0 / plot).collect()
+        };
+        for (class, times) in [
+            ("mk", [16.0, 512.0, 4_096.0]),
+            ("band-out", [64.0, 8_192.0, 4_096.0]),
+        ] {
+            let found = of(class);
+            assert_eq!(found.len(), 3, "{class}");
+            for (found, ms) in found.into_iter().zip(times) {
+                assert!(near(found, at(ms), 0.002), "{class}, {ms}: {found}");
+            }
+        }
+        let said = texts(&found, form, width);
+        for wanted in ["3 to 4 relays", "half 512 ms, 95 % ≈8 s"] {
+            assert!(said.iter().any(|(.., text)| text == wanted), "{said:?}");
+        }
+    }
+    let rows = table(&tags(html.numbers.as_str()));
+    assert_eq!(
+        rows[0],
+        [
+            "2 relays",
+            "900",
+            "under 16 ms",
+            "under 64 ms",
+            "under 128 ms"
+        ]
+    );
+    assert!(
+        chart::spread(&frame("s"), &[])
+            .figure
+            .as_str()
+            .contains("the document counts nothing")
+    );
+}
+
+// Property: in the table of a chart the words that every cell of a column has stand once, above the table with the name of
+// the column, and its cells have a dash; where another column of that name has a number, each cell keeps its words. Source of
+// truth: docs/spec/web.md#said-once.
+#[test]
+fn words_of_every_row_stand_once() {
+    let two = [
+        one("kind 1", whole(&[3.0, 4.0])),
+        one("kind 7", vec![Value::None("not audited"); 2]),
+    ];
+    let table_of = |of: [&str; 2]| {
+        let heads = ["change".to_owned()];
+        let kinds = [["read from other relays"; 2], of];
+        let cells = kinds.map(|kind| kind.map(|cell| vec![cell.to_owned()]).to_vec());
+        let html = chart::numbers_beside(&frame("n"), &months(), &two, (&heads, &cells));
+        tags(html.as_str())
+    };
+    let found = table_of(["", "read from other relays"]);
+    assert!(words(&found).contains("change: read from other relays"));
+    assert!(words(&found).contains("kind 7: not audited"));
+    let [first, second] = &table(&found)[..] else {
+        panic!("two rows");
+    };
+    assert_eq!(first[1..], ["3", "–", "–", ""]);
+    assert_eq!(second[1..], ["4", "–", "–", "–"]);
+    // the change of the kind 7 is known
+    let found = table_of(["", "+2 %"]);
+    assert_eq!(
+        table(&found)[1][1..],
+        ["4", "read from other relays", "–", "+2 %"]
+    );
+}
+
+// Property: a small chart has a column for each period while a period is 4 px wide in its smallest box, of 200 px; with one
+// period more it is a line through every whole value, under it one band for the months of low coverage side by side, the
+// other period as a line in the colour of its marks, and the value of the running month a ring. Source of truth: 200 / 4,
+// and the values.
+#[test]
+fn small_charts_of_many_periods_are_lines() {
+    let of = |n: u32| {
+        let value = |k: u32| match k {
+            10..=19 => Value::Low(f64::from(k + 1)),
+            k if k + 1 == n => Value::so_far(5.0),
+            k => Value::Whole(f64::from(k + 1)),
+        };
+        let values: Vec<Value> = (0..n).map(value).collect();
+        let then = Then {
+            name: "a year before",
+            values: vec![(0..n).map(|k| Some(f64::from(n - k))).collect(); 2],
+        };
+        let two = [one("kind 1", values.clone()), one("kind 7", values)];
+        let two = chart::multiples_against(&frame("m"), &months(), &two, Some(&then));
+        tags(two.figure.as_str())
+    };
+    let found = of(50);
+    for (_, svg) in small_charts(&found) {
+        let marks = marks(svg, "", 200.0);
+        let count = |class: &str| marks.iter().filter(|m| m.class == class).count();
+        // 39 whole ones, 10 of low coverage and the outline of the running month
+        assert_eq!((count("bar"), count("then")), (39, 50));
+        assert_eq!((count("hatchbox lowbar"), count("bar-part")), (10, 1));
+        assert!(!svg.iter().any(|t| t.is("line")));
+    }
+    let found = of(51);
+    assert_eq!(
+        key(&found),
+        pairs_of(&[("then", "a year before"), ("hatchbox", "low coverage")])
+    );
+    for (_, svg) in small_charts(&found) {
+        let marks = marks(svg, "", 200.0);
+        let of =
+            |class: &str| -> Vec<&Mark> { marks.iter().filter(|m| m.class == class).collect() };
+        assert!(of("bar").is_empty() && of("then").is_empty());
+        let (own, then) = (of("line c-ink"), of("line cp-2"));
+        assert_eq!((own.len(), then.len()), (1, 1));
+        assert_eq!((own[0].at.len(), then[0].at.len()), (50, 51));
+        // where both have one value the own line is seen
+        let place = |of: &str| marks.iter().position(|m| m.class == of);
+        assert!(place("line c-ink") > place("line cp-2"));
+        // the own line rises to 50 of 51, the other one falls from 51
+        assert!(own[0].at[0].1 > own[0].at[49].1 && then[0].at[0].1 < then[0].at[50].1);
+        let low = of("hatchbox lowband");
+        assert_eq!(low.len(), 1);
+        let (from, to) = (low[0].at[0].0, low[0].at[1].0);
+        assert!(near(from, 200.0 * 10.0 / 51.0, 0.1) && near(to, 200.0 * 20.0 / 51.0, 0.1));
+        assert_eq!(svg.iter().filter(|t| t.name == "circle").count(), 1);
+    }
+}
+
 // Property: with 80 series each has its chart, its column in the table and a hatch of its own; a series with no value,
 // with zeros only or shorter than the others is no chart of another shape. Source of truth: the count of the series, and
 // "unknown is not zero" (docs/spec/web.md#states).
@@ -3571,8 +3935,9 @@ fn multiples_of_many() {
     );
     assert!(charts[0].0.contains("largest 0,"));
     assert!(marks(charts[1].1, "", 240.0).is_empty());
+    // why it is empty stands beside its name, and its place has the ends of the time alone
     assert_eq!(charts[1].0.trim(), "kind 1 not recorded");
-    assert_eq!(words(charts[1].1), "");
+    assert_eq!(words(charts[1].1), "Jan 2027Mar 2027");
     let short = marks(charts[2].1, "", 240.0);
     assert!(short.len() == 1 && short[0].class == "bar", "{short:?}");
     assert!(charts[2].0.contains("no value"));
@@ -3660,6 +4025,76 @@ fn stacked_parts_add_up() {
                         "{mark:?}"
                     );
                 }
+            }
+        }
+    }
+}
+
+// Property: the months of the coverage have the looks that the bands of the same page have for the same words: what a relay
+// covered, covered in part or refused has the look of such a time, and what nobody asked for is the hatch, as high as its
+// number; the key names each, and nothing there is low coverage. Source of truth: the key of the bands, the rule of
+// docs/spec/web.md#coverage, and the numbers written here.
+#[test]
+fn months_look_like_the_bands() {
+    let names = ["covered", "partly", "refused", "paused", "not asked"];
+    let given = [
+        [50.0, 60.0],
+        [20.0, 10.0],
+        [10.0, 5.0],
+        [5.0, 5.0],
+        [15.0, 20.0],
+    ];
+    let parts: Vec<Series<'_>> = names
+        .iter()
+        .zip(given)
+        .map(|(name, v)| one(name, whole(&v)))
+        .collect();
+    let plot = Plot {
+        unit: "relays",
+        ..months()
+    };
+    let drawn = chart::stacked(&frame("m"), &plot, &parts, Looks::Coverage);
+    let found = tags(drawn.figure.as_str());
+    let looks: HashMap<String, String> = key(&found)
+        .into_iter()
+        .map(|(look, name)| (name, look))
+        .collect();
+    assert_eq!(looks.len(), names.len(), "{looks:?}");
+    assert!(
+        names.iter().all(|name| looks.contains_key(*name)),
+        "{looks:?}"
+    );
+    let bands = tags(year_of_bands().as_str());
+    let of_band = |words: &str| {
+        let mut parts = bands.split(|t| t.is("kp"));
+        let is_it = |part: &&[Tag]| part.iter().any(|t| t.name == "/svg" && t.text == words);
+        let boxes = parts.find(is_it).unwrap().iter();
+        let boxes = boxes
+            .take_while(|t| t.name != "/svg")
+            .filter(|t| t.name == "rect");
+        boxes.filter_map(|t| t.get("class")).collect::<Vec<&str>>()
+    };
+    for (name, words) in [
+        ("covered", "ok: covered"),
+        ("partly", "covered up to a point"),
+        ("refused", "covers nothing"),
+        ("not asked", NEVER),
+    ] {
+        assert!(of_band(words).contains(&looks[name].as_str()), "{name}");
+    }
+    let each: BTreeSet<&String> = looks.values().collect();
+    assert_eq!(each.len(), names.len(), "two parts look the same");
+    for (form, width) in [("chart-w", 720.0), ("chart-n", 236.0)] {
+        let marks = marks(&found, form, width);
+        let high = |class: &str, k: usize| {
+            let mark = marks.iter().filter(|m| m.class == class).nth(k).unwrap();
+            (mark.at[1].1 - mark.at[0].1).abs()
+        };
+        for k in 0..2 {
+            let one = high("cell-full", k) / given[0][k];
+            for (name, part) in names.iter().zip(given) {
+                let high = high(&looks[*name], k);
+                assert!(near(high, part[k] * one, 1.01), "{form} {name} {k}: {high}");
             }
         }
     }
@@ -3909,6 +4344,7 @@ fn a_chart_begins_with_its_second_point() {
                 &frame("one"),
                 &of(hours(), "events"),
                 &[one("live", whole(&[3.0])), one("asked", whole(&[1.0]))],
+                Looks::Data,
             ),
             "Events per insert day: live: 3 events; asked: 1 event; All: 4 events 2026-12-08 05:00 UTC",
         ),

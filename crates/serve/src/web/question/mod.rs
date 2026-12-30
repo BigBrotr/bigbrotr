@@ -186,8 +186,10 @@ struct Question {
     chart: Option<Chart>,
     /// The numbers of small lines, which stand in a table.
     numbers: Vec<Html>,
-    /// The periods that the chart has no room for.
+    /// The periods before the first one of the chart, which have no room.
     earlier: Option<Earlier>,
+    /// That there are none, though the request begins before it.
+    nothing_before: Option<String>,
     /// The page of the periods after those of the chart.
     next: Option<String>,
     /// What ends where that page begins, where it is not the chart.
@@ -231,7 +233,7 @@ impl From<Html> for Answered {
 impl Question {
     /// `over_time` as the chart. `counted`: its numbers end there.
     fn draw(&mut self, over_time: OverTime<'_>, counted: &Counted<'_>, next: Option<String>) {
-        let (chart, earlier) = over_time.draw(
+        let (chart, earlier, nothing_before) = over_time.draw(
             counted.last_day(),
             next.is_some(),
             over_time::json_of(&self.sources),
@@ -245,6 +247,7 @@ impl Question {
             }),
             (of_chart, of_page) => of_chart.or(of_page),
         };
+        self.nothing_before = nothing_before.filter(|_| self.earlier.is_none());
         self.next = next;
     }
 }
@@ -500,6 +503,8 @@ struct QuestionPage<'a> {
     what: &'static str,
     /// What it has no room for, and the page that shows it.
     earlier: Option<(Earlier, String)>,
+    /// Where its numbers begin, when the request begins before them.
+    nothing_before: Option<String>,
     next: Option<String>,
     under: Vec<Html>,
     /// The blocks under the chart: those over the whole width, and those beside the pages to go on to.
@@ -627,6 +632,13 @@ fn page<Q: Asks>(
         .iter()
         .all(|(_, values)| values.iter().any(|choice| choice.is_here));
     let is_field = |name: &str| question.fields.iter().any(|field| field.name == name);
+    let earlier = question.earlier.map(|earlier| {
+        let href = earlier.to(own);
+        (earlier, href)
+    });
+    // a later page of a document begins inside of the request
+    let is_first = !own.address.has("cursor");
+    let nothing_before = question.nothing_before.filter(|_| is_first);
     Html::of(&QuestionPage {
         index: context.to(INDEX, ""),
         theme,
@@ -660,10 +672,8 @@ fn page<Q: Asks>(
             .what
             .unwrap_or(question.chart.as_ref().map_or("table", |_| "chart")),
         chart: question.chart.map(|chart| chart.figure).unwrap_or_default(),
-        earlier: question.earlier.map(|earlier| {
-            let href = earlier.to(own);
-            (earlier, href)
-        }),
+        earlier,
+        nothing_before,
         next: question.next,
         under: question.under,
         wide,
