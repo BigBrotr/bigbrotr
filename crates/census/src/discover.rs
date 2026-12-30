@@ -831,7 +831,7 @@ pub(crate) struct Discoverer<'a, R> {
     pub(crate) listed: Option<&'a [RelayUrl]>,
 }
 
-/// What the subscription heard since the last pass.
+/// What the subscription heard and no pass wrote yet.
 #[derive(Default)]
 struct Heard {
     /// The URL texts, at most `READ_URLS`, each with its source and its first event.
@@ -840,6 +840,28 @@ struct Heard {
     bytes: usize,
     capped: Vec<EventId>,
     left: LeftOut,
+}
+
+impl Heard {
+    /// The texts of `source`.
+    fn of(&self, source: &str) -> Vec<Mention> {
+        let of_source = self.urls.iter().filter(|(_, (of, _))| *of == source);
+        of_source
+            .map(|(text, (_, from))| Mention {
+                text: text.clone(),
+                from: Some(*from),
+            })
+            .collect()
+    }
+
+    /// Gives back the room of `part`, which a pass wrote.
+    fn written(&mut self, part: &[Mention]) {
+        for m in part {
+            if self.urls.remove(&m.text).is_some() {
+                self.bytes -= m.text.len();
+            }
+        }
+    }
 }
 
 /// The URL texts that the subscription heard and did not keep, each time it heard them.
@@ -949,17 +971,14 @@ impl<R: Resolve + Sync> Discoverer<'_, R> {
         let read = self.sources(&mut sorter, heard, at_ms).await;
         // What a cut pass counted holds: its parts are written.
         sorter.counted.count(self.metrics);
-        let report = &sorter.report;
-        let (read, left) = match read {
-            Ok(left) => (Ok(()), left),
-            Err(e) => (Err(e), LeftOut::default()),
-        };
         let ended = self.clock.now_ms();
         let said = sorter.outcome(&read, ended, wait_ms).await;
         read.and(said)?;
         if let Some(error) = &sorter.refused {
             tracing::warn!(error = %error, "ClickHouse refused reads of a discovery pass: the next one tries them again");
         }
+        let report = &sorter.report;
+        let left = std::mem::take(&mut lock(heard).left);
         tracing::info!(
             accepted = report.accepted,
             rejected = report.rejected.values().sum::<u64>(),
@@ -976,34 +995,26 @@ impl<R: Resolve + Sync> Discoverer<'_, R> {
         queue.close().await.map_err(Error::Store)
     }
 
-    /// Returns what the subscription left out since the last pass.
     async fn sources(
         &self,
         sorter: &mut Sorter<'_>,
         heard: &Mutex<Heard>,
         at_ms: i64,
-    ) -> Result<LeftOut, Error> {
+    ) -> Result<(), Error> {
         stored(sorter, None, at_ms).await?;
-        let live = std::mem::take(&mut *lock(heard));
-        sorter.capped(&live.capped);
+        sorter.capped(&std::mem::take(&mut lock(heard).capped));
         for source in ["event", "nip66"] {
-            let urls: Vec<Mention> = live
-                .urls
-                .iter()
-                .filter(|(_, (of, _))| *of == source)
-                .map(|(text, (_, from))| Mention {
-                    text: text.clone(),
-                    from: Some(*from),
-                })
-                .collect();
+            let urls = lock(heard).of(source);
             for part in urls.chunks(PART) {
                 sorter.take(source, part.to_vec()).await?;
+                // Not before its write: a relay sends an event once, so nothing brings a lost text back.
+                lock(heard).written(part);
             }
         }
         for directory in &self.options.directories {
             self.directory(sorter, directory, at_ms).await?;
         }
-        Ok(live.left)
+        Ok(())
     }
 
     /// The daily `GET` of `directory`, when it is due and its host lets it go. An answer that gives no list is a line in
@@ -1052,16 +1063,16 @@ impl<R: Resolve + Sync> Discoverer<'_, R> {
     }
 
     /// The body of a `GET` of `url` and of the redirects that it follows, each connection through the dial guard, in the
-    /// turn of its host and in its budget. `None`: the first connection may not go now.
+    /// turn of its host and in its budget. `None`: one of them may not go now.
     async fn get(&self, url: &HttpUrl) -> Option<Result<Vec<u8>, String>> {
         let net = self.net;
         let mut get = Fetch::new(url.clone(), JSON, DIRECTORY_MAX);
-        let mut first = true;
+        let mut unit = None;
         loop {
             let to = get.url().relay().clone();
             let turn = net.host_turn(&to).await;
             let now = net.clock.unix_ms();
-            let unit = net.parts.unit(to.host(), Use::Discovery, now);
+            unit = net.parts.goes_on(unit, to.host(), Use::Discovery, now);
             let room = unit.is_some()
                 && validate::budget(net, &to, system_time(now), Share::Unit).await == Budget::Dial;
             let step = match room {
@@ -1071,19 +1082,11 @@ impl<R: Resolve + Sync> Discoverer<'_, R> {
                 }
                 false => None,
             };
-            drop(unit);
-            match step {
-                None if first => return None,
-                None => {
-                    return Some(Err(
-                        "the host of its redirect takes no connection now".into()
-                    ));
-                }
-                Some(Ok(Step::Done(fetched))) => return Some(Ok(fetched.body)),
-                Some(Ok(Step::Redirect { to, .. })) => get = to,
-                Some(Err(e)) => return Some(Err(e.to_string())),
+            match step? {
+                Ok(Step::Done(fetched)) => return Some(Ok(fetched.body)),
+                Ok(Step::Redirect { to, .. }) => get = to,
+                Err(e) => return Some(Err(e.to_string())),
             }
-            first = false;
         }
     }
 
@@ -1458,7 +1461,7 @@ mod tests {
 
     // Property: what the subscription heard between two passes has one bound in bytes, whatever relays send: here
     // 12,000 different URLs of the longest size, of which 16 MiB hold 8,192. A text that is heard again takes no room
-    // twice, the ones with no room are counted, and a pass gives the room back. Source of truth:
+    // twice, the ones with no room are counted, and a pass gives the room of what it wrote back. Source of truth:
     // docs/spec/census.md#sources (cap per read).
     #[test]
     fn heard_texts_have_one_room() {
@@ -1485,10 +1488,10 @@ mod tests {
             no_room: 12_000 - 8_192,
         };
         assert_eq!(heard.left, left);
-        // As a pass takes it.
-        drop(std::mem::take(&mut heard));
-        note(&mut heard, &events[1]);
-        assert_eq!(size(&heard), 100 * LONGEST);
-        assert_eq!(heard.left, LeftOut::default());
+        let all = heard.of("event");
+        heard.written(&all[..100]);
+        note(&mut heard, &events[119]);
+        assert_eq!(size(&heard), full);
+        assert_eq!(heard.left, left);
     }
 }

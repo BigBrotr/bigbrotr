@@ -312,7 +312,6 @@ pub(crate) async fn in_parts<'a, P: Copy>(
     bounds: impl Fn(P) -> Vec<(&'static str, Value)>,
     cut: impl Fn(P) -> Cut<'a, P>,
 ) -> Result<Went, Error> {
-    let kind = statement.target.table();
     // Each part with the number of its cuts. The next one is the last, so the parts of a part go in its place.
     let mut parts = vec![(whole, 0)];
     let mut went = Went {
@@ -320,15 +319,11 @@ pub(crate) async fn in_parts<'a, P: Copy>(
         took: Duration::ZERO,
     };
     while let Some((part, cuts)) = parts.pop() {
-        session.prove().await?;
-        place::slice(job.store, session, statement.target).await?;
-        let params = [statement.params, &bounds(part)].concat();
-        let query = BLOCKS.iter().fold(
-            open(job.store, statement.sql, &params, kind)?,
-            |query, (name, value)| query.with_setting(*name, *value),
-        );
-        match send(job, session, query, kind).await {
-            Ok(took) => went.took = took,
+        match in_one(job, session, statement, &bounds(part)).await {
+            Ok(took) => {
+                went.took = took;
+                went.cuts = went.cuts.min(cuts);
+            }
             Err(error) => {
                 let smaller = if is_over_memory(&error) {
                     cut(part).await?
@@ -339,14 +334,32 @@ pub(crate) async fn in_parts<'a, P: Copy>(
                     return Err(error);
                 }
                 parts.extend(smaller.into_iter().rev().map(|part| (part, cuts + 1)));
-                continue;
             }
         }
-        session.prove().await?;
-        place::add_slice(job.store, session, statement.target).await?;
-        went.cuts = went.cuts.min(cuts);
     }
     Ok(went)
+}
+
+/// Puts the rows of the one part that `bounds` names in the target of `statement`, by one statement, and gives how long the
+/// engine worked on it. One that fails puts no row there.
+pub(crate) async fn in_one(
+    job: Job<'_>,
+    session: &Session,
+    statement: Statement<'_>,
+    bounds: Params<'_>,
+) -> Result<Duration, Error> {
+    let kind = statement.target.table();
+    session.prove().await?;
+    place::slice(job.store, session, statement.target).await?;
+    let params = [statement.params, bounds].concat();
+    let query = BLOCKS.iter().fold(
+        open(job.store, statement.sql, &params, kind)?,
+        |query, (name, value)| query.with_setting(*name, *value),
+    );
+    let took = send(job, session, query, kind).await?;
+    session.prove().await?;
+    place::add_slice(job.store, session, statement.target).await?;
+    Ok(took)
 }
 
 /// The parts of `slice`, in order, which hold each counted row of it once: the range packed again with half of its rows

@@ -12,6 +12,10 @@ use crate::pg::rows::repeats::Table;
 use crate::writer::Rewrite;
 use crate::{Error, Store, ch_error};
 
+/// The most times that a run looks for richer rows after its delete: a collect that still stores the kind above the target
+/// adds one at any time.
+const ROUNDS: u8 = 5;
+
 /// The `arg` of a `level` row: the kind list, the target level, and the month of `--before` as its partition value.
 #[derive(Serialize, Deserialize)]
 struct LevelArg {
@@ -179,9 +183,23 @@ pub(super) async fn insert(
 }
 
 /// Step 3: the richer rows, one partition at a time, smallest first, each under a check of its room. A richer row
-/// goes only when its poorer copy is there, so a row that a writer adds after step 2 is never lost. Returns the rows
-/// deleted, each id once.
+/// goes only when its poorer copy is there, so a row that a writer adds after step 2 is never lost. A merge between the
+/// steps keeps the richer row and not its poorer copy: then it takes both steps again. Returns the rows deleted.
 pub(super) async fn delete(store: &Store, lock: &Lock, rewrite: Rewrite) -> Result<u64, Stop> {
+    let mut deleted = delete_copied(store, lock, rewrite).await?;
+    for _ in 0..ROUNDS {
+        if !any(store, &rewrite.rows(rewrite.richer())).await? {
+            break;
+        }
+        let since = store.disk().since();
+        insert(store, lock, rewrite, &mut Copied::All).await?;
+        store.disk().sync(since).await?;
+        deleted += delete_copied(store, lock, rewrite).await?;
+    }
+    Ok(deleted)
+}
+
+async fn delete_copied(store: &Store, lock: &Lock, rewrite: Rewrite) -> Result<u64, Stop> {
     let mut deleted = 0;
     for p in left(store, rewrite, |p| rewrite.copied(&window(p))).await? {
         room::check(store, "events", p, None).await?;

@@ -7,9 +7,14 @@ set -eu
 [ $# -eq 3 ] || { echo "usage: release-publish STORE REPOSITORY TAG" >&2; exit 2; }
 store=$1 repository=$2 tag=$3
 digest() { docker buildx imagetools inspect --format '{{.Manifest.Digest}}' "$1"; }
+# A registry can say "not found" for some seconds after it took a tag, so it is asked for a minute.
+published() {
+  for _ in 1 2 3 4 5 6 7 8 9 10 11; do digest "$1" && return; sleep 5; done
+  digest "$1"
+}
 for name in "$tag-runtime" "$tag"; do
   here=$(digest "$store:$name")
   docker buildx imagetools create --progress quiet --tag "$repository:$name" "$store@$here"
-  there=$(digest "$repository:$name")
+  there=$(published "$repository:$name")
   [ "$there" = "$here" ] || { echo "release-publish: $repository:$name has the digest $there, not $here" >&2; exit 1; }
 done

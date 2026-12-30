@@ -1196,6 +1196,65 @@ mod nip11 {
         }
     }
 
+    // Property: a redirect that makes no connection takes none of the census at the host that it leads to, when the
+    // relay there has no room and when PostgreSQL refuses the count of its connection: after 12 of them, where the
+    // census has 10 connections of a host in an hour, another relay of the host has its check in the same hour. Source
+    // of truth: docs/spec/census.md#host-part; the connections that the server counted.
+    #[tokio::test]
+    async fn a_redirect_with_no_room_takes_no_part() {
+        for uncounted in [false, true] {
+            let mut w = World::new().await;
+            let net = dialer(&w.db, &w.time, w.hosts.clone()).await;
+            w.net = net.in_role(true);
+            let (addr, opened) = site(|_| answer(OK, "{}"), false).await;
+            let full = w.relay("full", addr, "dormant", "down").await;
+            w.beside(full, "/beside", "dormant", "down").await;
+            let url = format!("http://full.test:{}/", addr.port());
+            for i in 0..12 {
+                let from = fixed(to("302 Found", &url)).await;
+                w.relay(&format!("from{i}"), from, "active", "unknown")
+                    .await;
+            }
+            let others = Coordination::connect(&w.db.postgres_url()).await.unwrap();
+            let now = UNIX_EPOCH + Duration::from_millis(T0.unsigned_abs());
+            others.count_connection(full, now).await.unwrap();
+            let due = format!(
+                "UPDATE relay SET recheck_at = to_timestamp({0} + 86400) WHERE id = {1}; \
+                 UPDATE relay SET recheck_at = to_timestamp({0} + 1800) WHERE url LIKE '%/beside'",
+                T0 / 1_000,
+                full.0
+            );
+            w.db.postgres().batch_execute(&due).await.unwrap();
+            let spent = format!(
+                "DROP TRIGGER IF EXISTS refuse_count ON relay_status; \
+                 UPDATE relay_status SET conns_full = to_timestamp({} + 7200) WHERE relay = {}",
+                T0 / 1_000,
+                full.0
+            );
+            let refused = format!(
+                "CREATE FUNCTION refuse_count() RETURNS trigger LANGUAGE plpgsql AS \
+                 $$BEGIN RAISE EXCEPTION 'count refused by the test'; END$$; \
+                 CREATE TRIGGER refuse_count BEFORE UPDATE ON relay_status FOR EACH ROW WHEN (NEW.relay = {}) \
+                 EXECUTE FUNCTION refuse_count()",
+                full.0
+            );
+            let first = if uncounted { &refused } else { &spent };
+            w.db.postgres().batch_execute(first).await.unwrap();
+
+            let mut checks = w.checks();
+            w.round(&mut checks, T0).await;
+            assert!(opened.lock().unwrap().is_empty());
+            // No redirect holds the turn of `/beside` in its round.
+            w.db.postgres().batch_execute(&spent).await.unwrap();
+            w.round(&mut checks, T0 + HALF).await;
+            assert_eq!(
+                opened.lock().unwrap().clone(),
+                ["upgrade"],
+                "uncounted: {uncounted}"
+            );
+        }
+    }
+
     // Property: a redirect to the URL of a relay that is `blocked` or an alias makes no connection, on another host, in
     // a pause of that host and on the host of the check: the row of the check is `fail` `http` with the status of the
     // redirect, and the check was made, so the next one has no `GET`. The URL of an `expired` candidate is followed.
