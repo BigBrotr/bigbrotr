@@ -445,8 +445,9 @@ async fn looks(db: &TempDb) -> i64 {
 
 // Property (race): a rebuild that begins after the first look of a request, and a whole one that runs between two looks,
 // give `503 index-incomplete` for a walk, its count and a miss, never a page that lacks events and never `404`. A walk
-// looks twice, a request that finds every asked id once, and one that reads no locator only once at each locator that
-// could have been its path. The document of an event that is found looks four times more at `tags`, twice for the request
+// looks twice, a request that finds every asked id once, one that misses an id twice at the locator and once at
+// `by_arrival`, and one that reads no locator only once at each locator that could have been its path. The document of
+// an event that is found looks four times more at `tags`, twice for the request
 // to delete it and twice for its `references`, and does not say either then. A view in place of the table `derived` plays
 // the rebuild: it counts the looks, and the state or the time that a rebuild writes changes from one look to the next.
 // Source of truth: docs/spec/statistics.md#rebuild (the state is written before the table is emptied, and after its last
@@ -488,7 +489,7 @@ async fn rebuild_during_a_request() {
         // each read with its locator and its looks when that holds every stored event
         let lists = [
             (Locator::IdIndex, list(new), 1),
-            (Locator::IdIndex, list(MISSING), 2),
+            (Locator::IdIndex, list(MISSING), 3),
         ];
         let walks = walks().map(|(of, json, _)| {
             (
@@ -499,7 +500,7 @@ async fn rebuild_during_a_request() {
         });
         for (of, json, n) in walks.into_iter().chain(lists) {
             let gap = || Err((of.as_str().to_owned(), true));
-            let want = if is_rebuilt && n == 2 { gap() } else { Ok(()) };
+            let want = if is_rebuilt && n >= 2 { gap() } else { Ok(()) };
             let got = page(&q, &json).await.map(|_| ());
             assert_eq!(
                 (got, looks(&db).await),
@@ -551,6 +552,6 @@ async fn rebuild_during_a_request() {
             .problem()
             .status;
         assert_eq!(status, if is_rebuilt { 503 } else { 404 }, "{state}");
-        assert_eq!(looks(&db).await, 2, "a miss");
+        assert_eq!(looks(&db).await, 3, "a miss");
     }
 }
