@@ -6,7 +6,7 @@ use super::draw::{
 };
 use super::hit::draw_hits;
 use super::{
-    Chart, Column, Frame, LOW, Plot, Value, alone, draw_gaps, nothing, number, numbers, plotted,
+    Chart, Column, Frame, LOW, Plot, Value, alone, nothing, number, numbers, plotted, say_gaps,
     shown, silent,
 };
 
@@ -22,7 +22,7 @@ pub fn columns(frame: &Frame<'_>, plot: &Plot<'_>, values: &[Value]) -> Chart {
     }
     let column = [(plot.unit.to_owned(), shown(values, n))];
     let numbers = numbers(frame, plot, n, &column);
-    if let Some(alone) = alone(frame, plot, &column[0].1, &numbers) {
+    if let Some(alone) = alone(frame, plot, &column, &numbers) {
         return alone;
     }
     let forms = [false, true].map(|narrow| draw(plot, &column, n, narrow));
@@ -57,8 +57,8 @@ fn draw(plot: &Plot<'_>, column: &[Column; 1], n: usize, narrow: bool) -> Drawin
     if let Some(last) = last {
         label_last(&mut drawing, &scale, top, n, narrow, last);
     }
-    // the words of a gap that find that label in their place stand in the key
-    draw_gaps(&mut drawing, column, n, (top, scale.height));
+    // after that label, which has its place first
+    say_gaps(&mut drawing, column, n, (top, scale.height));
     label_marks(&mut drawing, &scale, plot, values);
     label_largest(&mut drawing, &scale, &known, newest, n);
     plot.x.draw(&mut drawing, n, scale.floor());
@@ -91,7 +91,8 @@ pub(super) fn label_last(
     narrow: bool,
     (k, v, label): Last,
 ) {
-    // before a gap it stands over its own column and those before it: beside the plot, or over the hatch, it would name that
+    // before a gap it stands over its own column and those before it: beside the plot, or in the empty place, it would name
+    // that
     let over = !narrow
         && k + 1 < n
         && drawing.write_if_free(Text {
@@ -219,7 +220,7 @@ pub(super) fn bars(drawing: &mut Drawing, scale: &Scale, values: &[Value], wide:
         }
     }
     if !low.is_empty() {
-        drawing.unnamed.push(LOW);
+        drawing.has_low = true;
         drawing.marks.push(Mark::Hatches("hatchbox lowbar", low));
     }
     let field = (scale.floor() - scale.height, scale.height);
