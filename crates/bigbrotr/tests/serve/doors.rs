@@ -364,7 +364,8 @@ fn questions(a: &Asked) -> Vec<Question> {
 }
 
 /// Property: twelve questions of a person have one answer, the same number and the same word, by the command, the API, SQL
-/// and the page. Source of truth: the rows written here, counted by hand.
+/// and the page, also when each row of the tables that can have one twice is there twice. Source of truth: the rows
+/// written here, counted by hand; docs/spec/data.md#equal-rows.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn same_answer_by_each_door() {
     let db = record::database().await;
@@ -375,36 +376,54 @@ async fn same_answer_by_each_door() {
     let mut wrong = Vec::new();
     let questions = questions(&a);
     assert_eq!(questions.len(), 12);
-    for q in &questions {
-        let mut found = BTreeMap::new();
-        let args: Vec<&str> = q.cli.iter().map(String::as_str).chain(["--json"]).collect();
-        let (exit, out, err) = a.folder.run(&args, &env);
-        assert_eq!(exit, Some(0), "{}: {out}{err}", q.asks);
-        found.insert("cli", answer(&parsed(&out), q.at));
-        let (status, _, body) = page(addr, &q.api, &[&bearer]);
-        assert_eq!(status, 200, "{}: {body}", q.asks);
-        found.insert("api", answer(&parsed(&body), q.at));
-        if !q.sql.is_empty() {
-            let (exit, out, err) = a.sql(&q.sql, &env);
-            assert_eq!(exit, Some(0), "{}: {out}{err}", q.asks);
-            // a pipe has a JSON object for each row
-            let row = parsed(&out);
-            let value = row.as_object().unwrap().values().next().unwrap();
-            found.insert("sql", text(value));
-        }
-        for (door, got) in found {
-            if got != q.want {
-                wrong.push(format!("{}: {door} says {got}, not {}", q.asks, q.want));
+    for rows in ["once", "twice"] {
+        if rows == "twice" {
+            for table in [
+                "checks",
+                "rounds",
+                "relay_state_log",
+                "retention",
+                "sessions",
+                "transitions",
+                "samples",
+            ] {
+                record::ch(&db, &format!("INSERT INTO {table} SELECT * FROM {table}")).await;
             }
         }
-        if let Some((path, says)) = &q.page {
-            let (status, _, body) = page(addr, path, &[&bearer, "Accept: text/html"]);
-            let words = words_of(&body);
-            if status != 200 || !words.contains(says) {
-                wrong.push(format!(
-                    "{}: {path} ({status}) lacks {says}: {words}",
-                    q.asks
-                ));
+        for q in &questions {
+            let mut found = BTreeMap::new();
+            let args: Vec<&str> = q.cli.iter().map(String::as_str).chain(["--json"]).collect();
+            let (exit, out, err) = a.folder.run(&args, &env);
+            assert_eq!(exit, Some(0), "{}: {out}{err}", q.asks);
+            found.insert("cli", answer(&parsed(&out), q.at));
+            let (status, _, body) = page(addr, &q.api, &[&bearer]);
+            assert_eq!(status, 200, "{}: {body}", q.asks);
+            found.insert("api", answer(&parsed(&body), q.at));
+            if !q.sql.is_empty() {
+                let (exit, out, err) = a.sql(&q.sql, &env);
+                assert_eq!(exit, Some(0), "{}: {out}{err}", q.asks);
+                // a pipe has a JSON object for each row
+                let row = parsed(&out);
+                let value = row.as_object().unwrap().values().next().unwrap();
+                found.insert("sql", text(value));
+            }
+            for (door, got) in found {
+                if got != q.want {
+                    wrong.push(format!(
+                        "{}, rows {rows}: {door} says {got}, not {}",
+                        q.asks, q.want
+                    ));
+                }
+            }
+            if let Some((path, says)) = &q.page {
+                let (status, _, body) = page(addr, path, &[&bearer, "Accept: text/html"]);
+                let words = words_of(&body);
+                if status != 200 || !words.contains(says) {
+                    wrong.push(format!(
+                        "{}, rows {rows}: {path} ({status}) lacks {says}: {words}",
+                        q.asks
+                    ));
+                }
             }
         }
     }

@@ -23,6 +23,7 @@ use std::time::SystemTime;
 
 use bigbrotr_core::policy::{RESTRICTED, Removed};
 use bigbrotr_core::session::Status;
+use bigbrotr_core::time::Partition;
 pub(crate) use bigbrotr_core::unix_ms;
 use bigbrotr_core::{Access, EventId, Kind, Method, RelayId, Window};
 use serde::Deserialize;
@@ -223,6 +224,25 @@ impl Store {
             .await
             .map_err(ch_error("read the newest id of a relay"))?;
         Ok(row.map(|r| EventId(r.id)))
+    }
+
+    /// The relays that gave this installation an id (`src = 0`) of each of `months`, of any kind and to any session. It
+    /// reads two narrow columns of these partitions, as no statistic has this by the address that gave the id.
+    pub async fn given_in(&self, months: &[Partition]) -> Result<Vec<(RelayId, Partition)>, Error> {
+        let of: BTreeMap<u32, Partition> = months.iter().map(|m| (m.value(), *m)).collect();
+        let ids: Vec<String> = of.keys().map(u32::to_string).collect();
+        let rows: Vec<(u32, u32)> = self
+            .clickhouse()
+            .query(
+                "SELECT relay, toUInt32(_partition_id) AS month FROM sightings WHERE src = 0 AND _partition_id IN ? \
+                 GROUP BY relay, month",
+            )
+            .bind(ids)
+            .fetch_all()
+            .await
+            .map_err(ch_error("read which relays gave something of a month"))?;
+        let month = |(relay, month)| Some((RelayId(relay), *of.get(&month)?));
+        Ok(rows.into_iter().filter_map(month).collect())
     }
 
     /// The ids of `sightings` with `created_at` in `window` that this installation got (`src = 0`) from other relays and

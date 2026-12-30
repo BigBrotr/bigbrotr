@@ -61,7 +61,7 @@ pub(super) enum Decided {
     Read,
     /// A new body: the known read found none.
     New,
-    /// A live copy of an id that the map lacks: the chain reads its key, and its acknowledgement says whether it was a
+    /// A live copy of an id that the map lacks: the chain asks the record, and its acknowledgement says whether it was a
     /// body or a copy of a stored one (`Ack::unsure`).
     Unsure,
 }

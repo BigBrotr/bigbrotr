@@ -155,6 +155,17 @@ impl Step {
         matches!(self.fill, Fill::Range { .. }) || self.pass.contains(&PAIRS)
     }
 
+    /// Whether the rows count what the audits say, also of a month of which the record holds no event.
+    pub(in crate::stats) fn of_audits(&self) -> bool {
+        matches!(
+            self.fill,
+            Fill::Range {
+                windows: Some(_),
+                ..
+            }
+        )
+    }
+
     /// Whether the months of the table wait for a table that is filled by months itself: `relay_removal_month`, whose
     /// causes read the whole of `current` and `deletion`, and the counts of zap receipts, whose invoice can have its
     /// first receipt in any month.

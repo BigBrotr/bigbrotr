@@ -1656,6 +1656,76 @@ async fn probe_writes_class() {
     );
 }
 
+// history::a_probe_with_no_id_is_made_again (docs/spec/collect.md#probe-ids). Property: a relay that is probed before the
+// record has an id is asked step 4 once it has some, an hour of the plan's clock after its probe and not a week, and then
+// its flag is measured and it is probed no more; with provenance off, when there is never an id, the week holds. The relay
+// answers a filter without `ids` with an empty `EOSE` and serves by id (`Hostile::EmptyAnswer`); the first event of the
+// record comes by the history of another relay, so after both probes. That one, whose step 3 passed, keeps its first probe. Oracle: the probe fields.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_probe_with_no_id_is_made_again() {
+    for provenance in [true, false] {
+        let db = TempDb::new().await;
+        let net = bigbrotr_replay::Server::spawn(Config {
+            corpus: synthetic_at(1, START_S - 4 * 3_600),
+            relays: 1,
+            rate: Rate::off(),
+            hostile: vec![Hostile::EmptyAnswer],
+            classes: vec![ReplayClass::Paged],
+            served_log: None,
+        })
+        .await
+        .unwrap();
+        let relays = relays(&db, &net).await;
+        let [plain, refusing] = [relays[0].0, relays[1].0];
+        let wiring = Wiring {
+            provenance,
+            ..Wiring::default()
+        };
+        let mut role = Role::start_with(&db, &relays, DEC_1, wiring).await;
+        let steps = Arc::clone(&role.steps);
+        let fields = |r: RelayId| {
+            let db = &db;
+            async move {
+                db.postgres()
+                    .query_opt(
+                        "SELECT broad_filters_refused, extract(epoch FROM probed_at)::bigint \
+                         FROM relay_status WHERE relay = $1 AND class IS NOT NULL",
+                        &[&i32::try_from(r.0).unwrap()],
+                    )
+                    .await
+                    .unwrap()
+                    .map(|r| (r.get::<_, Option<bool>>(0), r.get::<_, i64>(1)))
+            }
+        };
+        role.until("the first probes", || async {
+            fields(plain).await.is_some() && fields(refusing).await.is_some()
+        })
+        .await;
+        let (first, of_plain) = (fields(refusing).await.unwrap(), fields(plain).await);
+        assert_eq!((first.0, of_plain.unwrap().0), (None, Some(false)));
+
+        if provenance {
+            role.until("step 4 asks the id", || async {
+                fields(refusing).await.unwrap().0 == Some(true)
+            })
+            .await;
+            let again = fields(refusing).await.unwrap().1;
+            assert!(again - first.1 >= 3_600, "{first:?} {again}");
+        }
+        let (last, of_refusing) = (steps.load(Ordering::SeqCst), fields(refusing).await);
+        role.until("two hours more", || async {
+            steps.load(Ordering::SeqCst) > last + 2 * 3_600 / STEP_S
+        })
+        .await;
+        assert_eq!(fields(refusing).await, of_refusing);
+        assert_eq!(fields(plain).await, of_plain);
+        if !provenance {
+            assert_eq!(of_refusing, Some(first));
+        }
+        role.stop().await;
+    }
+}
+
 // neg::local_set_own_sightings_only. Property: the local set of a NIP-77 session holds the ids that its relay gave to
 // this installation and no other: not a sighting of another relay. A NIP-77 replay relay A holds 3 events of
 // 2023-11; the record holds a sighting of the first on A and of the second on another relay B, both `src` 0, written
