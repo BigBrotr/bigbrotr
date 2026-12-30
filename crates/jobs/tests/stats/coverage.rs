@@ -1029,6 +1029,43 @@ async fn a_rebuild_leaves_out_a_relay_that_does_not_fit() {
     of.kept_the_limits().await;
 }
 
+// Property: a relay is left out only where its own days do not fit: one whose first row was made earlier in the same run, and
+// that has no session of the later days, has its row of these days too, on which months were removed. Source of truth: the
+// relays, the days and the limit as written here; docs/spec/statistics.md#left-out.
+#[tokio::test]
+async fn a_relay_beside_one_that_does_not_fit_has_every_day() {
+    let of = TooLarge::with(9_000, 3).await;
+    let day = |day: i32| u64::try_from(day).unwrap() * DAY + HOUR;
+    // the relays with a little on the day before, the large one on D, and nothing after it
+    for sql in [
+        format!(
+            "INSERT INTO sessions (id, relay, access, method, filter, t_from, t_to, started, ended, status) \
+             SELECT id + 1000000, relay, access, method, filter, t_from, t_to, {0}, {0}, status FROM sessions \
+             WHERE relay != 1 AND id < 100000",
+            day(D - 1)
+        ),
+        "ALTER TABLE sessions DELETE WHERE id < 1000000 AND (relay != 1 OR id > 100000) SETTINGS mutations_sync = 2"
+            .to_owned(),
+    ] {
+        of.rig.ch(&sql).await;
+    }
+    an_event(&of.rig, D - 1).await;
+    of.rig
+        .ch(&format!(
+            "INSERT INTO prune_log (id, at, what, arg, tables, state, step, rows, updated) VALUES \
+             (1, {at}, 'months', '[202503]', ['events'], 'done', 3, 0, {at})",
+            at = day(D)
+        ))
+        .await;
+    let store = limited(&of.rig, &memory(TooLarge::SMALL)).await;
+    let run = rebuild::run(of.rig.job_on(&store), &COVERAGE[..1], Removed::Keep, after(D), 100);
+    let failed = Box::pin(run).await.unwrap().unwrap().failed;
+    let rows = of.rig.read("SELECT relay, as_of FROM coverage_span FINAL ORDER BY relay").await;
+    let days = of.rig.read("SELECT toString(ins), count() FROM sessions GROUP BY ins ORDER BY ins").await;
+    println!("failed {failed:?}; rows {rows:?}; days {days:?}; said {:?}", of.said().await);
+    assert_eq!(rows, [5, 6, 7].map(|relay| format!("{relay} {D}")));
+}
+
 // Property: with too little memory for any relay a rebuild fails whole, once one relay more than the 16 of
 // docs/spec/statistics.md#left-out has failed alone: no relay is named, and every row stays. Source of truth: the rows before
 // it, the relays and the limit as written here.

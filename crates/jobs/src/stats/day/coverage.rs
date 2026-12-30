@@ -62,6 +62,7 @@ pub(super) async fn fill(
     let mut filling = Filling {
         job,
         session,
+        table,
         statement: Statement {
             target: Target::Next(table),
             sql: sql::load(file)?,
@@ -101,6 +102,7 @@ pub(in crate::stats) async fn settle(session: &Session, table: &str) -> Result<(
 struct Filling<'a> {
     job: Job<'a>,
     session: &'a Session,
+    table: &'static str,
     statement: Statement<'a>,
     k: u64,
     left: Left,
@@ -117,35 +119,39 @@ impl Filling<'_> {
         Ok(())
     }
 
-    /// The rows of `part`. A relay that does not fit alone for one insert day is left out from that day on, and the ones after
-    /// it follow.
+    /// The rows of `part`. Each of its relays has each of its days in one statement, or is left out from a day on and stands
+    /// in `left`, or this fails: a relay is left out by a statement that had this one alone (docs/spec/statistics.md#left-out).
     async fn relays(&mut self, mut part: Relays) -> Result<(), Error> {
         let (job, session, statement) = (self.job, self.session, self.statement);
+        let tables = (self.table, &*format!("{}_next", self.table));
         loop {
-            let too_large: Mutex<Option<TooLarge>> = Mutex::new(None);
-            let of = &too_large;
+            let alone: Mutex<Option<Relays>> = Mutex::new(None);
+            let of = &alone;
             let cut = |part| -> Cut<'_, Relays> {
                 Box::pin(async move {
-                    let (halves, one) = cut_relays(job, part).await?;
-                    if one.is_some() {
-                        *of.lock().unwrap_or_else(PoisonError::into_inner) = one;
+                    let seen = seen(job, tables, part).await?;
+                    let smaller = smaller(part, seen);
+                    if smaller.is_empty() && part.lo == part.hi && seen.last > 0 {
+                        *of.lock().unwrap_or_else(PoisonError::into_inner) = Some(part);
                     }
-                    Ok(halves)
+                    Ok(smaller)
                 })
             };
             let ran = in_parts(job, session, statement, part, Relays::bounds, cut).await;
             let Err(error) = ran else { return Ok(()) };
-            let too_large = too_large
-                .into_inner()
-                .unwrap_or_else(PoisonError::into_inner);
-            let Some(TooLarge { relay, day, hi }) = too_large else {
+            let alone = alone.into_inner().unwrap_or_else(PoisonError::into_inner);
+            // the relays before it have their rows, and it has those of its days before this part
+            let Some(Relays {
+                days, lo: relay, ..
+            }) = alone
+            else {
                 return Err(error);
             };
-            self.left.insert(relay, day);
+            self.left.insert(relay, days.0);
             if self.left.len() > MOST {
                 return Err(error);
             }
-            match hi.checked_add(1).filter(|&next| next <= part.hi) {
+            match relay.checked_add(1).filter(|&next| next <= part.hi) {
                 Some(next) => part.lo = next,
                 None => return Ok(()),
             }
@@ -165,49 +171,80 @@ fn around(left: &Left, (lo, hi): (u32, u32)) -> Vec<(u32, u32)> {
     ranges
 }
 
-/// One relay that does not fit on one insert day.
-struct TooLarge {
-    relay: u32,
-    /// The first day of its part: the relay lacks no day before it.
-    day: u16,
-    /// The last relay of its part.
-    hi: u32,
+/// The relays of a part with a row or a history session, and its days with such a session, 0 with none.
+#[derive(Clone, Copy, Debug, Default)]
+struct Seen {
+    middle: u32,
+    last: u32,
+    from: u16,
+    to: u16,
 }
 
-/// The two halves of `part` where it does not fit: its relays, and for one relay its insert days, between the first and the
-/// last one with a session, the earlier ones first, because the rows of the later ones are made from theirs. None: there is
-/// no relay, or one relay with a session on one day at most, which cannot be cut.
-async fn cut_relays(job: Job<'_>, part: Relays) -> Result<(Vec<Relays>, Option<TooLarge>), Error> {
+async fn seen(job: Job<'_>, (table, next): (&str, &str), part: Relays) -> Result<Seen, Error> {
     const FILE: &str = "coverage_relays";
-    let found = run::rows(job, sql::load(FILE)?, &part.bounds(), FILE).await?;
-    Ok(halves(part, found.first().copied().unwrap_or_default()))
+    let params = [
+        &part.bounds()[..],
+        &[("tbl", table.into()), ("next", next.into())],
+    ]
+    .concat();
+    let found = run::rows(job, sql::load(FILE)?, &params, FILE).await?;
+    let (middle, last, from, to) = found.first().copied().unwrap_or_default();
+    Ok(Seen {
+        middle,
+        last,
+        from,
+        to,
+    })
 }
 
-/// `cut_relays` at what its statement found: the relay in the middle, the last one, and the first and the last day with a
-/// session. The halves have each day of `part`, also one with no session: a removal of months on it makes the row again.
-fn halves(
-    part: Relays,
-    (middle, relay, first, last): (u32, u32, u16, u16),
-) -> (Vec<Relays>, Option<TooLarge>) {
-    if middle < relay {
-        let lo = middle + 1;
-        return (
-            vec![Relays { hi: middle, ..part }, Relays { lo, ..part }],
-            None,
-        );
+/// The parts that `part` is cut into where it does not fit. Together they hold each of its relays on each of its days once,
+/// whatever was `seen`, which says only where to cut: first between its relays, and one relay between its days with a
+/// session, the earlier ones first, because the rows of the later ones are made from theirs. None: it cannot be cut, as one
+/// relay with sessions on one day, or no relay is there.
+fn smaller(part: Relays, seen: Seen) -> Vec<Relays> {
+    let Relays {
+        days: (d1, d2),
+        lo,
+        hi,
+    } = part;
+    if lo == hi {
+        let at = seen.from.midpoint(seen.to);
+        if seen.from < seen.to && (d1..d2).contains(&at) {
+            return vec![
+                Relays {
+                    days: (d1, at),
+                    ..part
+                },
+                Relays {
+                    days: (at + 1, d2),
+                    ..part
+                },
+            ];
+        }
+        return Vec::new();
     }
-    let (d1, d2) = part.days;
-    if first < last {
-        let middle = first.midpoint(last);
-        let of = |days| Relays { days, ..part };
-        return (vec![of((d1, middle)), of((middle + 1, d2))], None);
+    // a relay that is the only one seen stands alone, between the ids before it and those after it
+    let ends = if seen.middle < seen.last {
+        [Some(seen.middle), None]
+    } else {
+        [seen.last.checked_sub(1), Some(seen.last)]
+    };
+    let mut parts = Vec::new();
+    let mut from = lo;
+    for end in ends.into_iter().flatten().filter(|_| seen.last > 0) {
+        if (from..hi).contains(&end) {
+            parts.push(Relays {
+                lo: from,
+                hi: end,
+                ..part
+            });
+            from = end + 1;
+        }
     }
-    let one = (relay > 0).then_some(TooLarge {
-        relay,
-        day: d1,
-        hi: part.hi,
-    });
-    (Vec::new(), one)
+    if from > lo {
+        parts.push(Relays { lo: from, ..part });
+    }
+    parts
 }
 
 /// The ranges of the insert days `d1` to `d2`, each with at most `k` history sessions or of one day; one range when
@@ -235,6 +272,8 @@ async fn session_days(
 
 #[cfg(test)]
 mod tests {
+    use std::collections::BTreeSet;
+
     use super::*;
 
     // Property: the ranges hold every relay of `lo` to `hi` but those left out, each once, also at both ends of the ids.
@@ -253,28 +292,181 @@ mod tests {
         assert_eq!(around(&left(&[5]), (6, 6)), [(6, 6)]);
     }
 
-    // Property: the halves of a part hold each of its relays and each of its days, also the days before the first session and
-    // after the last one, and a relay that cannot be cut lacks its days from the first one of the part on: a removal of months
-    // can be on a day with no session. Source of truth: the parts written here; docs/spec/statistics.md#left-out.
+    /// Numbers that are the same at each run (xorshift).
+    struct Dice(u64);
+
+    impl Dice {
+        fn below(&mut self, n: u32) -> u32 {
+            for (left, by) in [(true, 13), (false, 7), (true, 17)] {
+                self.0 ^= if left { self.0 << by } else { self.0 >> by };
+            }
+            u32::try_from(self.0 % u64::from(n)).unwrap()
+        }
+    }
+
+    fn holds(part: Relays, (relay, day): (u32, u16)) -> bool {
+        (part.lo..=part.hi).contains(&relay) && (part.days.0..=part.days.1).contains(&day)
+    }
+
+    /// A step over made relays and days: how large each relay is on each day, and what the cut sees of it.
+    struct World {
+        size: BTreeMap<(u32, u16), u32>,
+        /// With a row, in place or made by this run.
+        rows: BTreeSet<u32>,
+        sessions: BTreeSet<(u32, u16)>,
+        limit: u32,
+    }
+
+    impl World {
+        fn fits(&self, part: Relays) -> bool {
+            let size = self.size.iter().filter(|(at, _)| holds(part, **at));
+            size.map(|(_, n)| n).sum::<u32>() <= self.limit
+        }
+
+        fn seen(&self, part: Relays) -> Seen {
+            let sessions = self.sessions.iter().filter(|at| holds(part, **at));
+            let rows = self.rows.iter().copied();
+            let mut relays: BTreeSet<u32> =
+                rows.filter(|r| (part.lo..=part.hi).contains(r)).collect();
+            relays.extend(sessions.clone().map(|(relay, _)| *relay));
+            let relays = Vec::from_iter(relays);
+            let days = sessions.map(|(_, day)| *day);
+            Seen {
+                middle: relays
+                    .get(relays.len().saturating_sub(1) / 2)
+                    .copied()
+                    .unwrap_or(0),
+                last: relays.last().copied().unwrap_or(0),
+                from: days.clone().min().unwrap_or(0),
+                to: days.max().unwrap_or(0),
+            }
+        }
+
+        /// The parts that were made and the relays that were left out, each from a day on, in the order of `in_parts` and
+        /// of `Filling::relays`; `None`: the step fails whole.
+        fn step(&self, mut whole: Relays) -> Option<(Vec<Relays>, Left)> {
+            let (mut made, mut left) = (Vec::new(), Left::new());
+            'relays: loop {
+                let mut parts = vec![whole];
+                while let Some(part) = parts.pop() {
+                    if self.fits(part) {
+                        made.push(part);
+                        continue;
+                    }
+                    let seen = self.seen(part);
+                    let cut = smaller(part, seen);
+                    if cut.is_empty() {
+                        if part.lo < part.hi || seen.last == 0 {
+                            return None;
+                        }
+                        assert!(left.insert(part.lo, part.days.0).is_none());
+                        if part.lo == whole.hi {
+                            break 'relays;
+                        }
+                        whole.lo = part.lo + 1;
+                        continue 'relays;
+                    }
+                    parts.extend(cut.into_iter().rev());
+                }
+                break;
+            }
+            Some((made, left))
+        }
+    }
+
+    // Property: every relay and every day of a step stands in one part, which is made, or is one relay that is left out from
+    // that day on and named, or the step fails whole. So it is also where the cut does not see each relay. Where it sees them
+    // all, by a row or by a session, no step fails, whatever is on a day with no session. Source of truth: the relays and the
+    // days of each made step, counted one by one; docs/spec/statistics.md#left-out.
     #[test]
-    fn a_cut_leaves_out_no_day() {
-        let part = Relays {
-            days: (10, 20),
-            lo: 5,
-            hi: 9,
+    fn a_step_accounts_for_each_relay_and_day() {
+        let mut dice = Dice(0x2545_f491_4f6c_dd1d);
+        let (mut failed, mut left_out) = (0, 0);
+        for n in 0..20_000 {
+            let sees_all = n % 2 == 0;
+            let lo = dice.below(3);
+            let whole = Relays {
+                days: (10, 10 + u16::try_from(dice.below(6)).unwrap()),
+                lo,
+                hi: lo + dice.below(12),
+            };
+            let mut world = World {
+                size: BTreeMap::new(),
+                rows: BTreeSet::new(),
+                sessions: BTreeSet::new(),
+                limit: 6 + dice.below(20),
+            };
+            let days = whole.days.0..=whole.days.1;
+            let every = || (whole.lo..=whole.hi).flat_map(|r| days.clone().map(move |d| (r, d)));
+            for at in every().filter(|(relay, _)| *relay > 0) {
+                if dice.below(3) > 0 {
+                    world.size.insert(at, 1 + dice.below(10));
+                    // a removal of months makes a row again on a day with no session
+                    match dice.below(3) {
+                        0 if sees_all || dice.below(2) > 0 => drop(world.rows.insert(at.0)),
+                        0 => {}
+                        _ => drop(world.sessions.insert(at)),
+                    }
+                }
+            }
+            let Some((made, left)) = world.step(whole) else {
+                assert!(!sees_all, "{whole:?} {:?}", world.size);
+                failed += 1;
+                continue;
+            };
+            left_out += left.len();
+            for at in every() {
+                let made = made.iter().filter(|part| holds(**part, at)).count();
+                let is_left = left.get(&at.0).is_some_and(|&from| from <= at.1);
+                assert_eq!(
+                    made + usize::from(is_left),
+                    1,
+                    "{at:?} of {whole:?}: {left:?}"
+                );
+            }
+        }
+        assert!(failed > 100 && left_out > 100, "{failed} {left_out}");
+    }
+
+    // Property: the ends of the ids and of the days are cut as any other, and nothing is cut that has one relay with a
+    // session on one day, or no relay. Source of truth: the parts written here.
+    #[test]
+    fn the_ends_are_cut_too() {
+        let cut = |(d1, d2), (lo, hi), (middle, last, from, to)| -> Vec<((u16, u16), u32, u32)> {
+            let part = Relays {
+                days: (d1, d2),
+                lo,
+                hi,
+            };
+            let parts = smaller(
+                part,
+                Seen {
+                    middle,
+                    last,
+                    from,
+                    to,
+                },
+            );
+            parts.iter().map(|of| (of.days, of.lo, of.hi)).collect()
         };
-        let cut = |found| {
-            let (halves, one) = halves(part, found);
-            let halves = halves.iter().map(|of| (of.days, of.lo, of.hi)).collect();
-            (halves, one.map(|one| (one.relay, one.day, one.hi)))
-        };
-        let of = |halves: &[((u16, u16), u32, u32)], one| (halves.to_vec(), one);
-        let by_relay = [((10, 20), 5, 7), ((10, 20), 8, 9)];
-        assert_eq!(cut((7, 8, 12, 15)), of(&by_relay, None));
-        let by_day = [((10, 13), 5, 9), ((14, 20), 5, 9)];
-        assert_eq!(cut((8, 8, 12, 15)), of(&by_day, None));
-        assert_eq!(cut((8, 8, 12, 12)), of(&[], Some((8, 10, 9))));
-        assert_eq!(cut((8, 8, 0, 0)), of(&[], Some((8, 10, 9))));
-        assert_eq!(cut((0, 0, 0, 0)), of(&[], None));
+        let d = (10, 20);
+        let max = u32::MAX;
+        assert_eq!(cut(d, (0, max), (7, 9, 12, 15)), [(d, 0, 7), (d, 8, max)]);
+        assert_eq!(
+            cut(d, (0, max), (8, 8, 12, 15)),
+            [(d, 0, 7), (d, 8, 8), (d, 9, max)]
+        );
+        assert_eq!(cut(d, (8, max), (8, 8, 0, 0)), [(d, 8, 8), (d, 9, max)]);
+        assert_eq!(
+            cut(d, (0, max), (max, max, 0, 0)),
+            [(d, 0, max - 1), (d, max, max)]
+        );
+        assert_eq!(
+            cut(d, (8, 8), (8, 8, 12, 15)),
+            [((10, 13), 8, 8), ((14, 20), 8, 8)]
+        );
+        assert_eq!(cut(d, (8, 8), (8, 8, 12, 12)), []);
+        assert_eq!(cut(d, (8, 8), (8, 8, 0, 0)), []);
+        assert_eq!(cut(d, (0, max), (0, 0, 0, 0)), []);
     }
 }
