@@ -13,7 +13,8 @@ use bigbrotr_core::{Access, Event, Kind, KindPolicy, Level, Method, Received, Re
 use bigbrotr_jobs::io::export::ExportCmd;
 use bigbrotr_jobs::io::folder::Manifest;
 use bigbrotr_jobs::io::keep::{self, Done, Keep, Limit, Plan, Removal, Round, Stays};
-use bigbrotr_jobs::stats::run::Job;
+use bigbrotr_jobs::stats::monthly;
+use bigbrotr_jobs::stats::run::{Job, Session};
 use bigbrotr_replay::fixtures::{keys, signed, synthetic_at};
 use bigbrotr_store::dedupe::fallback::{Key, resolve};
 use bigbrotr_store::dedupe::{Recent, Seen};
@@ -1597,6 +1598,47 @@ async fn waits_for_the_statistics() {
     };
     assert_eq!(round.removed.unwrap().0, month("2026-02"));
     assert_eq!(round.not_counted_by, ["relay_day"]);
+}
+
+// Property: the month that a round announces is due in the monthly tables once it has 1% more than at its last run, though
+// that was days ago, so what came since is counted before the next round takes the month; a month that no round announced
+// waits its 30 days. Source of truth: docs/spec/statistics.md#monthly-hold, and the counts written here.
+#[tokio::test]
+async fn an_announced_month_is_counted_once_more() {
+    let rig = Rig::new().await;
+    let keep = months(4);
+    let counted = async |ins: u32, n: u32| {
+        let days =
+            ["2026-01-05", "2026-02-05"].map(|day| format!("('{day}', 1, {ins}, {n}, 0, 0)"));
+        rig.ch(&format!("INSERT INTO kind_day VALUES {}", days.join(", ")))
+            .await;
+        built(&rig.db, "kind_day", &format!("{ins}, 1, 0, 0, 'ok'")).await;
+    };
+    // The runs that the monthly job of maintain makes now.
+    let runs = async || {
+        let session = Session::open(rig.job()).await.unwrap();
+        let mut months = Vec::new();
+        for (month, tables) in monthly::waiting(rig.job(), &session).await.unwrap() {
+            let names: Vec<&str> = tables.iter().map(|table| table.name).collect();
+            assert_eq!(names, ["author_volume_month"]);
+            let ran = Box::pin(monthly::run(rig.job(), &session, &tables, month, 1_000)).await;
+            assert_eq!(ran.unwrap().failed.len(), 0);
+            months.push(month);
+        }
+        months
+    };
+    counted(20_795, 100).await;
+    assert_eq!(runs().await, [202_601, 202_602]);
+    counted(20_800, 1).await;
+    assert!(runs().await.is_empty());
+    rig.quiet(&keep, JULY).await;
+    assert_eq!(
+        rig.announced().await,
+        announced("2026-01", JULY + DAY, &keep)
+    );
+    assert_eq!(runs().await, [202_601]);
+    assert!(runs().await.is_empty());
+    rig.removes(&keep, JULY + DAY, "2026-01").await;
 }
 
 // Property (restricted: a full disk): past the history guard, where the day job goes on, a removal waits for the insert day
