@@ -16,7 +16,7 @@ use serde_json::Value;
 
 use crate::common::{AGENT, OPS, app, asked, get, private, start};
 use crate::first_day::first_hour;
-use crate::markup::{Tag, within};
+use crate::markup::{Tag, tags, within};
 use crate::watched::{
     ALIAS, ONION, TWIN, cell, chosen, hrefs, page, percent, rows, serve, watched, words,
 };
@@ -449,7 +449,7 @@ async fn relay_page_of_each_state() {
     // an address that is no relay here has the answer of the box, with the ways forward
     let block = async |target: &str| {
         let page = tags(asked(addr, target, OPS).await.text());
-        said(within(&page, "next"))
+        words(within(&page, "next"))
     };
     let next = block("/relays/wss/nowhere.example").await;
     assert!(next.contains("The known relays with this host"), "{next}");
