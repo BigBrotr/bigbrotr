@@ -62,9 +62,22 @@ impl Trust {
 }
 
 fn network(address: IpAddr) -> IpAddr {
+    block(address, 64)
+}
+
+/// The site of a client: its IPv4 address, or the /48 of its IPv6 address. One customer of a provider can have a /48: 65,536 networks.
+pub(super) fn site(address: IpAddr) -> IpAddr {
+    block(address, 48)
+}
+
+/// An IPv4 address, or the first `bits` of an IPv6 address.
+fn block(address: IpAddr, bits: u32) -> IpAddr {
     match address {
         IpAddr::V4(_) => address,
-        IpAddr::V6(a) => Ipv6Addr::from(u128::from(a) >> 64 << 64).into(),
+        IpAddr::V6(a) => {
+            let rest = 128 - bits;
+            Ipv6Addr::from(u128::from(a) >> rest << rest).into()
+        }
     }
 }
 

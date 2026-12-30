@@ -1180,9 +1180,10 @@ async fn quota_counts_rows() {
 static HELD: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(0);
 
 // Property: the two classes wait apart. With the anonymous slot taken and its queue full, the request of one more address
-// gets `503 busy` with `Retry-After`, and a token request answers; the one that waited answers once the slot is free,
-// and a client that goes away gives its place back. A client that sends its body slowly holds no slot. Source of truth:
-// docs/spec/api.md#budget ("separate queues in `serve`").
+// gets `503 busy` with `Retry-After`, and the operator is not shut out: a request with the token answers, a browser logs
+// in, and the page that it opens then answers; the one that waited answers once the slot is free, and a client that goes
+// away gives its place back. A client that sends its body slowly holds no slot. Source of truth: docs/spec/api.md#budget
+// ("separate queues in `serve`").
 #[tokio::test]
 async fn queues_apart() {
     #[utoipa::path(method(get, post), path = "/v1/probe/hold")]
@@ -1202,7 +1203,7 @@ async fn queues_apart() {
     let addr = start(
         app,
         Routes::default().public(__path_hold, hold),
-        Pages::default(),
+        web::pages().ops("/probe/ops", page(async |_: Caller| "the operator")),
     )
     .await;
 
@@ -1232,6 +1233,9 @@ async fn queues_apart() {
     assert_eq!(problem(&refused).0, "busy");
     assert_eq!(refused.header("retry-after"), Some("5"));
     assert_eq!(asked(addr, "/v1/probe/hold", OPS).await.ok()["ops"], true);
+    let login = get(addr, &format!("/login?token={OPS}")).await;
+    let opened = send(addr, "GET", "/probe/ops", &[&cookie(&login)], "").await;
+    assert_eq!((opened.status, opened.text()), (200, "the operator"));
 
     // One client goes away: its place is free, so the next request waits and is not refused.
     asked_for.pop().unwrap().abort();
