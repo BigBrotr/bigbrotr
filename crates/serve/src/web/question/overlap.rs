@@ -54,7 +54,7 @@ pub(super) struct Pairs {
 pub(super) struct Read {
     /// The pairs with the most shared events, or the months of the one pair.
     pairs: Found<OverlapDoc>,
-    /// The largest relays against each other.
+    /// The largest relays against each other; none for one relay or one pair.
     largest: Option<Result<OverlapDoc, ReadError>>,
     /// The relays that share the most events with one relay.
     of_one: Option<Result<OverlapDoc, ReadError>>,
@@ -137,12 +137,14 @@ impl Asks for Pairs {
             largest: Some(LARGEST),
             ..of_month.clone()
         };
-        let largest = stats::overlap(q, &largest, all(), budget).await;
-        // with no relay asked for, the one with the most events
-        let one = match (&self.ask.relay, &largest) {
-            (Some(url), _) => Some(url.clone()),
-            (None, Ok(doc)) => relays(doc).first().and_then(|(url, _)| relay::whole(url)),
-            (None, Err(_)) => None,
+        let (largest, one) = if let Some(url) = &self.ask.relay {
+            (None, Some(url.clone()))
+        } else {
+            let largest = stats::overlap(q, &largest, all(), budget).await;
+            // with no relay asked for, the one with the most events
+            let one = largest.as_ref().ok();
+            let one = one.and_then(|doc| relay::whole(relays(doc).first()?.0));
+            (Some(largest), one)
         };
         let of_one = match one {
             Some(url) => {
@@ -161,7 +163,7 @@ impl Asks for Pairs {
         };
         Ok(Read {
             pairs,
-            largest: Some(largest),
+            largest,
             of_one,
             scope,
         })
@@ -199,7 +201,10 @@ impl Asks for Pairs {
         }
         question.next = self.own.next_of(month, doc.page.next.as_deref());
         question.what = Some("list of the pairs");
-        question.answer = answer(doc);
+        question.answer = match &self.ask.relay {
+            Some(_) => items(doc).first().map(of_the_first),
+            None => answer(doc),
+        };
         if let (Some(month), Some(largest)) = (month, &read.largest) {
             match largest {
                 Ok(largest) => question.chart = matrix(month, largest),
@@ -274,6 +279,28 @@ fn answer(doc: &OverlapDoc) -> Option<Answered> {
         )],
     };
     Some(answer.into())
+}
+
+/// What one relay shares with the one that has the most of its events: the first pair of its list.
+fn of_the_first(pair: &OverlapPair) -> Answered {
+    let (a, b) = (short(&pair.relay_a), short(&pair.relay_b));
+    let answer = Answer {
+        value: fmt::share(pair.a_in_b),
+        exact: Some(fmt::share(pair.a_in_b)),
+        words: fmt::said(&format!(
+            "of the {} of {} of {} were also on {}, more than on any other relay",
+            fmt::counted(pair.events_a, "event"),
+            month_said(&pair.month),
+            fmt::visible(a),
+            fmt::visible(b)
+        )),
+        change: None,
+        also: vec![(
+            fmt::number(pair.shared),
+            format!("{} on both", fmt::things(pair.shared, "event")),
+        )],
+    };
+    answer.into()
 }
 
 /// The largest relays against each other.
@@ -493,13 +520,25 @@ impl Pairs {
         }
         let of = doc.groups.months.first()?;
         let params = &doc.groups;
-        let head = "Relays with one content".to_owned();
-        let html = if of.joined.is_empty() {
-            Html::of(&Under {
-                text: "No two relays of the month have one content by the two numbers of the form.",
-            })
+        let relay = self.ask.relay.as_ref();
+        let is_of = |group: &&Vec<String>| {
+            relay.is_none_or(|url| group.iter().any(|of| of == url.as_str()))
+        };
+        let joined: Vec<&Vec<String>> = of.joined.iter().filter(is_of).collect();
+        let (head, none) = match relay {
+            None => (
+                "Relays with one content",
+                "No two relays of the month have one content by the two numbers of the form.",
+            ),
+            Some(_) => (
+                "Relays with the same content as this one",
+                "No other relay of the month has the content of this one by the two numbers of the form.",
+            ),
+        };
+        let html = if joined.is_empty() {
+            Html::of(&Under { text: none })
         } else {
-            let group = |relays: &Vec<String>| Group {
+            let group = |relays: &&Vec<String>| Group {
                 relays: relays
                     .iter()
                     .take(NAMED)
@@ -508,8 +547,8 @@ impl Pairs {
                 more: relays.len().saturating_sub(NAMED),
             };
             Html::of(&Groups {
-                groups: of.joined.iter().take(GROUPS).map(group).collect(),
-                more: of.joined.len().saturating_sub(GROUPS),
+                groups: joined.iter().take(GROUPS).map(group).collect(),
+                more: joined.len().saturating_sub(GROUPS),
             })
         };
         let rule = format!(
@@ -520,7 +559,7 @@ impl Pairs {
         let lines = vec![html, Html::of(&Under { text: &rule })];
         Some(Block {
             id: "groups",
-            head,
+            head: head.to_owned(),
             body: Body::Html(Html::of(&super::Lines { lines })),
             is_wide: false,
         })
@@ -629,12 +668,21 @@ impl Pairs {
                 .collect();
             self.own.document(&["since", "until"], &with)
         };
+        // the view has each pair in both orders, and a relay by the address that it is counted by
+        let of_relay = items(&read.pairs.doc).first();
+        let which = match of_relay.filter(|_| self.ask.relay.is_some()) {
+            Some(pair) => format!("relay_a = {}", fmt::sql_text(&pair.relay_a)),
+            None => "relay_a < relay_b".to_owned(),
+        };
         let sql = format!(
-            "SELECT relay_a, relay_b, shared, a_in_b, b_in_a, jaccard\nFROM bb.overlap\nWHERE month = '{month}-01' AND relay_a < relay_b\nORDER BY shared DESC\nLIMIT {limit}"
+            "SELECT relay_a, relay_b, shared, a_in_b, b_in_a, jaccard\nFROM bb.overlap\nWHERE month = '{month}-01' AND {which}\nORDER BY shared DESC, relay_a, relay_b\nLIMIT {limit}"
         );
+        // the statement has the first page of the list, and the view does not say which relays are the largest: one that
+        // shares no event has no row
+        let is_there = !self.own.address.has("cursor") && self.ask.largest.is_none();
         let document = of_month(&[("sort", "events"), ("limit", &*limit)]);
         let mut sources = vec![Source {
-            sql: Some(sql),
+            sql: is_there.then_some(sql),
             ..source(TABLE, pairs, document)
         }];
         if let Some(doc) = &read.largest {
