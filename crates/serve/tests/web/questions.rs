@@ -741,7 +741,7 @@ async fn the_catalogue_is_the_list() {
     let kinds = rows(&page(addr, "/kinds").await, "list");
     let first = format!(
         "{} has the most: {} events, November 2026",
-        kinds[0][0], kinds[0][4]
+        kinds[0][0], kinds[0][3]
     );
     assert_eq!(of("Kinds: which are in use"), first);
     let relays = asked(addr, "/v1/relays/count?by=network", OPS).await.ok();
