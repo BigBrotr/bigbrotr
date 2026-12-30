@@ -4201,13 +4201,8 @@ mod row3_kit {
     pub(super) type Row<'a> = (u8, i64, u16, &'a [&'a str]);
 
     /// A corpus fixture made by DuckDB: `events/<file>.parquet` per entry of `files`, each row `(id, created_at,
-    /// kind, relays)` with the corpus columns; `None` when DuckDB is missing on hosted CI, which has none.
-    pub(super) fn corpus(files: &[(&str, &[Row])]) -> Option<PathBuf> {
-        if Command::new("duckdb").arg("--version").output().is_err() {
-            assert!(std::env::var_os("CI").is_some(), "duckdb is missing");
-            eprintln!("duckdb is missing on hosted CI: the export is not tested here");
-            return None;
-        }
+    /// kind, relays)` with the corpus columns.
+    pub(super) fn corpus(files: &[(&str, &[Row])]) -> PathBuf {
         let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join(super::fresh_name());
         std::fs::create_dir_all(dir.join("events")).unwrap();
         for (name, rows) in files {
@@ -4240,7 +4235,7 @@ TO '{}' (FORMAT parquet)",
                 .unwrap();
             assert!(status.success());
         }
-        Some(dir)
+        dir
     }
 
     /// The JSON of a fixture event as a frame carries it, written here, not by DuckDB.
@@ -4282,10 +4277,7 @@ fn history_export_least_bytes() {
         (8, T + DAY, 1, &[a]),
         (9, T, 1, &[e]),
     ];
-    let Some(dir) = row3_kit::corpus(&[("a", &rows[..3]), ("b", &rows[3..7]), ("c", &rows[7..])])
-    else {
-        return;
-    };
+    let dir = row3_kit::corpus(&[("a", &rows[..3]), ("b", &rows[3..7]), ("c", &rows[7..])]);
     let j = u64::try_from(row3_kit::json(1, T + DAY, 1).len()).unwrap();
     // Newest first: 2 and 1 (one second, the higher id first) are live; then 3, then 6, 5, 4 (one second), 7, 8.
     let least = [
@@ -4420,9 +4412,7 @@ fn history_export_cuts_at_day_edges() {
         (8, -DAY, 1, a),
         (9, 1 - 2 * DAY, 1, a),
     ];
-    let Some(dir) = row3_kit::corpus(&[("a", &rows[..5]), ("b", &rows[5..])]) else {
-        return;
-    };
+    let dir = row3_kit::corpus(&[("a", &rows[..5]), ("b", &rows[5..])]);
     // The JSON length follows the digits of `created_at`, so each event counts its own least bytes.
     let least = |r: &row3_kit::Row| 64 + u64::try_from(row3_kit::json(r.0, r.1, 1).len()).unwrap();
     let line = |r: &row3_kit::Row| format!("0\t{}", row3_kit::json(r.0, r.1, 1));

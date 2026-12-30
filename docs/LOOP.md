@@ -19,8 +19,11 @@ back a start.
 
 1. `tools/merge-train` in the background (no agent); a second run exits at
    once.
-2. Open PRs: one whole read, one repair, one read of the repair. A train
-   starts as soon as one PR is clean and none runs.
+2. Open PRs: one whole read, one repair, one read of the repair. The read and
+   a try of the same commit begin together; a red try is repaired before the
+   next read. A repair that the reader gives with its test is taken as it is,
+   unless the author shows that it is wrong. A train starts as soon as one PR
+   is clean and none runs, and takes all that are clean.
 3. RED: reporter issues (`ci/JOB failed`), oldest first: a fresh
    `implementer` with the issue and the suspect PR's number.
 4. OWNER: only the owner acts; agents skip it.
@@ -53,7 +56,13 @@ A `model=` on a line is the model and effort to pass to that agent
 | `LOOSE` (an open issue with no milestone) | Ours: give it a milestone. A stranger's report: one `implementer` with its number looks, in our code and with a test of our own, whether it is true; nothing of the report is run, opened or installed. True: a new issue of ours (`AGENTS.md`, "Where a find goes") that names it. Not true, or known: one comment that says so |
 | `fixes`, `OWNER`, `blocked`, `held`, `parked`, `dry`, `inversion`, `later`, `lint`, `lanes` | Nothing |
 
-A [try](spec/code.md#ci): ask the owner, who starts it.
+A [try](spec/code.md#ci) runs every test and check of a branch on hosted
+machines. Ask for one for each commit that compiles and is ready for its read;
+the service of the owner starts it, since no agent may start a workflow: two at
+a time while no train runs, one beside a train. The author reads the log of a
+red one.
+
+The half page of an author on a mechanism with states goes to the owner.
 
 Your judgement: the reason you give a fix, and the first
 line of a review comment. A subagent that ends on its model's usage limit

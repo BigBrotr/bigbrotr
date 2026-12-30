@@ -176,7 +176,10 @@ impl Store {
         }
         let since = self.disk.since();
         let writer = BodyWriter::Import(run);
-        if !doubt::blocks(&ch, &lock.pg, writer).await?.is_empty() {
+        let door = self.copy_door().await?;
+        let written = doubt::blocks(&door, writer).await?;
+        drop(door);
+        if !written.is_empty() {
             self.disk.sync(since).await?;
         }
         let freed = open_epoch::release(&lock.pg, writer).await?;
@@ -555,9 +558,10 @@ impl ImportWriter {
         // Alone once the blocks in flight have ended.
         let alone = self.gate.write().await;
         while self.prune_pause().await? {
-            tracing::info!(
+            // A command shows its warnings.
+            tracing::warn!(
                 run = self.run,
-                "the import waits: a prune holds prune_pause"
+                "the import waits for a prune, and goes on when it ends"
             );
             self.wait_unlocked().await?;
         }

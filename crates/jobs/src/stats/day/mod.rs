@@ -3,6 +3,7 @@
 //! A run makes one pass, for as many days as fit, so another heavy job can go between two, and at its end writes the
 //! headline values of the last day of the pass.
 
+pub(super) mod coverage;
 mod lists;
 pub(super) mod pass;
 pub(super) mod step;

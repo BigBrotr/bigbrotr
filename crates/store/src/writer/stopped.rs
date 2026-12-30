@@ -3,11 +3,12 @@
 
 use std::collections::HashMap;
 use std::num::NonZeroU16;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, SystemTime};
 
 use tokio_postgres::GenericClient;
 
-use super::{ChainIds, Form, ImportIds, Lane, doubt};
+use super::{ChainIds, CopyDoor, Form, ImportIds, Lane, doubt};
 use crate::disk_sync::{Ended, Rows};
 use crate::pg::Again;
 use crate::pg::lock::{self, Key};
@@ -29,7 +30,11 @@ const AGAIN_MOST: Duration = Duration::from_secs(3_600);
 
 /// By import, what was written again of it and waits for a call.
 #[derive(Default)]
-pub(crate) struct Leaving(tokio::sync::Mutex<HashMap<BodyWriter, Left>>);
+pub(crate) struct Leaving {
+    left: tokio::sync::Mutex<HashMap<BodyWriter, Left>>,
+    /// Whether the last release waited for a prune: the log says so once for a wait of many ticks.
+    waits: AtomicBool,
+}
 
 struct Left {
     blocks: Vec<i64>,
@@ -177,7 +182,7 @@ impl Store {
     }
 
     async fn free_import(&self, writer: BodyWriter, now: SystemTime) -> Result<u64, Error> {
-        let mut leaving = self.leaving.0.lock().await;
+        let mut leaving = self.leaving.left.lock().await;
         let mut wait = AGAIN_FIRST;
         if let Some(left) = leaving.get(&writer) {
             match self.disk.rows(left.ended) {
@@ -195,11 +200,15 @@ impl Store {
             return Ok(0);
         }
         let since = self.disk.since();
-        let blocks = self
-            .postgres_run(Again::Always, |pg| async move {
-                doubt::blocks(self.clickhouse(), pg, writer).await
-            })
-            .await?;
+        let Some(door) = CopyDoor::try_hold(self).await? else {
+            if !self.leaving.waits.swap(true, Ordering::Relaxed) {
+                tracing::info!(%writer, "the release of a stopped import waits for a prune");
+            }
+            return Ok(0);
+        };
+        self.leaving.waits.store(false, Ordering::Relaxed);
+        let blocks = doubt::blocks(&door, writer).await?;
+        drop(door);
         let ended = self.disk.ended(since);
         if self.disk.rows(ended) == Rows::OnDisk {
             return self.free(writer, now, Some(&blocks)).await;
