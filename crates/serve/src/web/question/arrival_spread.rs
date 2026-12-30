@@ -78,23 +78,14 @@ impl Asks for Spread {
         Spread { own, ask, kinds }
     }
 
-    fn own(&self) -> &Own {
-        &self.own
-    }
-
-    fn own_mut(&mut self) -> &mut Own {
-        &mut self.own
-    }
-
     async fn read(&self, visit: &Visit) -> Result<Read, ReadError> {
         let (q, budget) = (visit.query(), visit.budget());
         let paging = self.own.paging(all().limit);
         let months = stats::arrival_spread(q, &self.ask, paging, budget).await?;
         let last = Date::parse_day(&months.citation.cut.as_of).map_or(0, Date::days);
         let counted_to = fmt::day(last - COUNTED_AFTER);
-        let counted = counted(&months).map(|item| &*item.month);
-        let goes_on = months.page.next.is_some();
-        let month = match self.own.month_of_answer(&counted_to, counted, goes_on) {
+        let of = |doc: &ArrivalSpreadDoc| counted(doc).map(|item| item.month.clone()).collect();
+        let month = match self.own.month_of_answer(&counted_to, (&months, None), of) {
             Some((month, range)) => {
                 let ask = ArrivalSpreadAsk {
                     range,

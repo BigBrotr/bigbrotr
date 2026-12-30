@@ -8,7 +8,7 @@ use bigbrotr_query::stats::{self, AuthorsAsk, insert_day};
 
 use super::count::{AnswerMonth, Denominator, Said, Then, against, heads, reading, then_said};
 use super::over_time::{Line, MOST_DAYS, OverTime};
-use super::own::{Own, month_of, word};
+use super::own::{Own, month_of, whole_of, word};
 use super::periods::{Periods, Point, State};
 use super::{Asks, Counted, Question};
 use crate::http::api::stats::range;
@@ -59,39 +59,22 @@ impl Asks for Authors {
         Authors { own, ask }
     }
 
-    fn own(&self) -> &Own {
-        &self.own
-    }
-
-    fn own_mut(&mut self) -> &mut Own {
-        &mut self.own
-    }
-
     async fn read(&self, visit: &Visit) -> Result<Read, ReadError> {
         let (q, budget) = (visit.query(), visit.budget());
         let over_time = stats::authors(q, &self.ask, self.own.paging(MOST_DAYS), budget).await?;
         let as_of = &over_time.citation.cut.as_of;
-        let months = if over_time.page.next.is_some() {
-            let ask = AuthorsAsk {
-                period: Some(Period::Month),
-                compare: None,
-                ..self.ask.clone()
-            };
-            Some(stats::authors(q, &ask, all(), budget).await?)
-        } else {
-            None
+        let ask = AuthorsAsk {
+            period: Some(Period::Month),
+            compare: None,
+            ..self.ask.clone()
         };
-        let counted: Vec<String> = over_time
-            .items
-            .iter()
-            .flatten()
-            .filter_map(|item| self.month(&item.start, as_of))
-            .collect();
-        let of_months = months.iter().flat_map(|doc| doc.items.iter().flatten());
-        let of_months = of_months.filter_map(|item| item.start.get(..7));
-        let counted = counted.iter().map(String::as_str).chain(of_months);
-        let goes_on = months.as_ref().is_some_and(|doc| doc.page.next.is_some());
-        let month = match self.own.month_of_answer(as_of, counted, goes_on) {
+        let whole = whole_of(&over_time, stats::authors(q, &ask, all(), budget)).await?;
+        let counted = |doc: &AuthorsDoc| {
+            let items = doc.items.iter().flatten();
+            items.filter_map(|item| self.month(&item.start, as_of)).collect()
+        };
+        let docs = (&over_time, whole.as_ref());
+        let month = match self.own.month_of_answer(as_of, docs, counted) {
             Some((month, range)) => {
                 let ask = AuthorsAsk {
                     range,

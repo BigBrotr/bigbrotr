@@ -128,14 +128,6 @@ impl Asks for Cited {
         Cited { own, ask }
     }
 
-    fn own(&self) -> &Own {
-        &self.own
-    }
-
-    fn own_mut(&mut self) -> &mut Own {
-        &mut self.own
-    }
-
     async fn read(&self, visit: &Visit) -> Result<Read, ReadError> {
         let (q, budget) = (visit.query(), visit.budget());
         let doc = stats::cited(q, &self.ask, self.own.paging(MOST), budget).await?;

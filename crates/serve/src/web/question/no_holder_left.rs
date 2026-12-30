@@ -13,7 +13,7 @@ use super::count::kind_said;
 use super::kinds::Kinds;
 use super::one_month::{ByMonth, if_counted, of_list};
 use super::over_time::{Line, MOST_DAYS, OverTime};
-use super::own::Own;
+use super::own::{Own, whole_of};
 use super::periods::{Periods, State};
 use super::table::{Cell, Head, Table};
 use super::{Asks, Block, Body, Counted, Question};
@@ -69,36 +69,24 @@ impl Asks for NoneLeft {
         NoneLeft { own, ask, kinds }
     }
 
-    fn own(&self) -> &Own {
-        &self.own
-    }
-
-    fn own_mut(&mut self) -> &mut Own {
-        &mut self.own
-    }
-
     async fn read(&self, visit: &Visit) -> Result<Read, ReadError> {
         let (q, budget) = (visit.query(), visit.budget());
         let scope = q.collection().await?;
         let paging = self.own.paging(all().limit);
         let months = stats::no_holder_left(q, &self.ask, paging, budget).await?;
-        // the chart can end before the month of the answer: then the months of the first kind alone
         let kind = self.kinds.first();
-        let alone = if months.page.next.is_some() {
-            let ask = NoHolderLeftAsk {
-                kinds: vec![kind],
-                ..self.ask.clone()
-            };
-            Some(stats::no_holder_left(q, &ask, all(), budget).await?)
-        } else {
-            None
+        let ask = NoHolderLeftAsk {
+            kinds: vec![kind],
+            ..self.ask.clone()
         };
-        let own = [Some(&months), alone.as_ref()].into_iter().flatten();
-        let own = own.flat_map(|doc| counted(doc).filter(|item| item.kind == kind));
-        let own = own.map(|item| &*item.month);
-        let goes_on = alone.as_ref().is_some_and(|doc| doc.page.next.is_some());
+        let whole = whole_of(&months, stats::no_holder_left(q, &ask, all(), budget)).await?;
+        let of = |doc: &NoHolderLeftDoc| {
+            let items = counted(doc).filter(|item| item.kind == kind);
+            items.map(|item| item.month.clone()).collect()
+        };
         let as_of = &months.citation.cut.as_of;
-        let month = match self.own.month_of_answer(as_of, own, goes_on) {
+        let docs = (&months, whole.as_ref());
+        let month = match self.own.month_of_answer(as_of, docs, of) {
             Some((month, range)) => {
                 let ask = NoHolderLeftAsk {
                     range,

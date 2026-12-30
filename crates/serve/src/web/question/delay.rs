@@ -11,7 +11,7 @@ use super::author_volume::rest;
 use super::count::kind_said;
 use super::kinds::Kinds;
 use super::over_time::csv_of;
-use super::own::Own;
+use super::own::{Own, whole_of};
 use super::periods::Periods;
 use super::table::{Cell, Head, Table, by_month};
 use super::{Asks, Block, Body, Counted, Question};
@@ -76,34 +76,23 @@ impl Asks for Delays {
         Delays { own, ask, kinds }
     }
 
-    fn own(&self) -> &Own {
-        &self.own
-    }
-
-    fn own_mut(&mut self) -> &mut Own {
-        &mut self.own
-    }
-
     async fn read(&self, visit: &Visit) -> Result<Read, ReadError> {
         let (q, budget) = (visit.query(), visit.budget());
         let months = stats::delay(q, &self.ask, self.own.paging(all().limit), budget).await?;
-        let alone = if months.page.next.is_some() {
-            let ask = DelayAsk {
-                kinds: vec![self.kinds.first()],
-                ..self.ask.clone()
-            };
-            Some(stats::delay(q, &ask, all(), budget).await?)
-        } else {
-            None
+        let kind = self.kinds.first();
+        let ask = DelayAsk {
+            kinds: vec![kind],
+            ..self.ask.clone()
         };
-        let counted = [Some(&months), alone.as_ref()].into_iter().flatten();
-        let counted = counted.flat_map(|doc| doc.items.iter().flatten());
-        let counted =
-            counted.filter(|item| item.kind == self.kinds.first() && item.events_live > 0);
-        let counted = counted.map(|item| &*item.month);
-        let goes_on = alone.as_ref().is_some_and(|doc| doc.page.next.is_some());
+        let whole = whole_of(&months, stats::delay(q, &ask, all(), budget)).await?;
+        let counted = |doc: &StatsDelayDoc| {
+            let items = doc.items.iter().flatten();
+            let items = items.filter(|item| item.kind == kind && item.events_live > 0);
+            items.map(|item| item.month.clone()).collect()
+        };
         let as_of = &months.citation.cut.as_of;
-        let month = match self.own.month_of_answer(as_of, counted, goes_on) {
+        let docs = (&months, whole.as_ref());
+        let month = match self.own.month_of_answer(as_of, docs, counted) {
             Some((month, range)) => {
                 let ask = DelayAsk {
                     range,

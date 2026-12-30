@@ -21,6 +21,7 @@ use bigbrotr_query::{KindsAsk, ReadError};
 
 use super::author_volume::Volume;
 use super::count::{Denominator, against, kind_said};
+use super::events::months_with_events;
 use super::own::{Own, month_of};
 use super::periods::Periods;
 use super::table::{Cell, Head, Table};
@@ -222,10 +223,8 @@ async fn read(visit: &Visit, own: &Own, families: &[Family]) -> Result<Option<Re
     };
     // the month of the rows is that of the answer of every question
     let months = stats::events(q, &by_month, all(), budget).await?;
-    let counted = months.items.iter().flatten();
-    let counted = counted.map(|item| item.start.get(..7).unwrap_or(&item.start));
     let as_of = &months.citation.cut.as_of;
-    let month = own.month_of_answer(as_of, counted, false);
+    let month = own.month_of_answer(as_of, (&months, None), months_with_events);
     let Some((month, range)) = month else {
         return Ok(None);
     };

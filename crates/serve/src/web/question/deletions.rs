@@ -8,7 +8,7 @@ use bigbrotr_query::stats::{self, DeletionsAsk, insert_day};
 
 use super::count::{AnswerMonth, Denominator, Said, Then, against, heads, reading, then_said};
 use super::over_time::{Line, MOST_DAYS, OverTime};
-use super::own::Own;
+use super::own::{Own, whole_of};
 use super::periods::{Periods, State};
 use super::table::{Cell, Head, Table};
 use super::{Asks, Block, Body, Counted, Question, Recipe};
@@ -58,34 +58,23 @@ impl Asks for Requests {
         Requests { own, ask }
     }
 
-    fn own(&self) -> &Own {
-        &self.own
-    }
-
-    fn own_mut(&mut self) -> &mut Own {
-        &mut self.own
-    }
-
     async fn read(&self, visit: &Visit) -> Result<Read, ReadError> {
         let (q, budget) = (visit.query(), visit.budget());
         let over_time =
             stats::deletions(q, &self.ask, self.own.paging(all().limit), budget).await?;
-        let months = if over_time.page.next.is_some() {
-            let ask = DeletionsAsk {
-                compare: None,
-                ..self.ask.clone()
-            };
-            Some(stats::deletions(q, &ask, all(), budget).await?)
-        } else {
-            None
+        let ask = DeletionsAsk {
+            compare: None,
+            ..self.ask.clone()
         };
-        let counted = [Some(&over_time), months.as_ref()].into_iter().flatten();
-        let counted = counted.flat_map(|doc| doc.items.iter().flatten());
-        let counted = counted.filter(|item| item.kind == DELETION);
-        let counted = counted.map(|item| &*item.month);
-        let goes_on = months.as_ref().is_some_and(|doc| doc.page.next.is_some());
+        let whole = whole_of(&over_time, stats::deletions(q, &ask, all(), budget)).await?;
+        let counted = |doc: &DeletionsDoc| {
+            let items = doc.items.iter().flatten();
+            let items = items.filter(|item| item.kind == DELETION);
+            items.map(|item| item.month.clone()).collect()
+        };
         let as_of = &over_time.citation.cut.as_of;
-        let month = match self.own.month_of_answer(as_of, counted, goes_on) {
+        let docs = (&over_time, whole.as_ref());
+        let month = match self.own.month_of_answer(as_of, docs, counted) {
             Some((month, range)) => {
                 let ask = DeletionsAsk {
                     range,

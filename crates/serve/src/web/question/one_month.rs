@@ -10,7 +10,7 @@ use bigbrotr_core::doc::{
 use bigbrotr_query::ReadError;
 use bigbrotr_query::stats::Range;
 
-use super::own::{Own, month_of, of_one};
+use super::own::{GoesOn, Own, month_of, of_one};
 use super::periods::State;
 use super::table::Cell;
 use crate::web::blocks::Choice;
@@ -29,9 +29,8 @@ const TRIES: usize = 3;
 const MOST_TRIES: usize = 12;
 
 /// A document that has rows for each month.
-pub(super) trait ByMonth {
+pub(super) trait ByMonth: GoesOn {
     fn as_of(&self) -> &str;
-    fn goes_on(&self) -> bool;
     /// The months that have a number, one for each item.
     fn months(&self) -> impl Iterator<Item = &str>;
     /// The word in the place of its numbers, also where each month of it is not recorded.
@@ -43,10 +42,6 @@ macro_rules! by_month {
         impl ByMonth for $doc {
             fn as_of(&self) -> &str {
                 &self.citation.cut.as_of
-            }
-
-            fn goes_on(&self) -> bool {
-                self.page.next.is_some()
             }
 
             fn months(&self) -> impl Iterator<Item = &str> {
@@ -187,7 +182,8 @@ pub(super) async fn months_of<D: ByMonth, F: Future<Output = Result<D, ReadError
 ) -> Result<Found<D>, ReadError> {
     let doc = read(asked, false).await?;
     if !doc.goes_on() {
-        let of = own.month_of_answer(doc.as_of(), doc.months(), false);
+        let counted = |doc: &D| doc.months().map(str::to_owned).collect();
+        let of = own.month_of_answer(doc.as_of(), (&doc, None), counted);
         let month = of.map(|(month, _)| month);
         return Ok(Found {
             month,

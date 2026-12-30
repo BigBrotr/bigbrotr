@@ -11,7 +11,7 @@ use bigbrotr_query::ReadError;
 use bigbrotr_query::stats::{self, Zapped, ZapsAsk, insert_day};
 
 use super::over_time::{Line, MOST_DAYS, NEWEST, OverTime, csv_of, newest};
-use super::own::Own;
+use super::own::{Own, whole_of};
 use super::periods::{Periods, State};
 use super::table::{Cell, Head, Table};
 use super::{Asks, Block, Body, Counted, Lines, Question};
@@ -100,14 +100,6 @@ impl Asks for Amounts {
         Amounts { own, ask }
     }
 
-    fn own(&self) -> &Own {
-        &self.own
-    }
-
-    fn own_mut(&mut self) -> &mut Own {
-        &mut self.own
-    }
-
     async fn read(&self, visit: &Visit) -> Result<Read, ReadError> {
         let (q, budget) = (visit.query(), visit.budget());
         let listed = self.listed();
@@ -121,16 +113,14 @@ impl Asks for Amounts {
             ..self.ask.clone()
         };
         let over_time = stats::zaps(q, &ask, page, budget).await?;
-        let whole = match over_time.page.next {
-            Some(_) => Some(stats::zaps(q, &ask, all(), budget).await?),
-            None => None,
-        };
+        let whole = whole_of(&over_time, stats::zaps(q, &ask, all(), budget)).await?;
         let as_of = &over_time.citation.cut.as_of;
-        let goes_on = whole.as_ref().is_some_and(|doc| doc.page.next.is_some());
-        let counted = items(&over_time).chain(whole.iter().flat_map(items));
-        let counted = counted.filter(|item| item.receipts.is_some());
-        let counted = counted.map(|item| &*item.month);
-        let month = self.own.month_of_answer(as_of, counted, goes_on);
+        let counted = |doc: &ZapsDoc| {
+            let items = items(doc).filter(|item| item.receipts.is_some());
+            items.map(|item| item.month.clone()).collect()
+        };
+        let docs = (&over_time, whole.as_ref());
+        let month = self.own.month_of_answer(as_of, docs, counted);
         let list = match (&month, listed) {
             (Some((_, range)), Some(target_type)) => {
                 let ask = ZapsAsk {

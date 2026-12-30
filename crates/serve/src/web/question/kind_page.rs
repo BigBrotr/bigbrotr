@@ -23,6 +23,7 @@ use super::count::{Denominator, Then, reading, then_said};
 use super::delay::under;
 use super::kind_list::{self, kept};
 use super::over_time::{Line, MOST_DAYS, OverTime};
+use super::events::months_with_events;
 use super::own::Own;
 use super::periods::{Periods, State};
 use super::{Counted, behind, no_document, not_yet, unfinished, unread};
@@ -180,14 +181,10 @@ async fn read(visit: &Visit, own: &Own, kind: u16) -> Result<Read, ReadError> {
     let keys = stats::author_volume(q, &keys, all(), budget);
     let (events, keys) = visit.both(events, keys).await;
     let events = events?;
-    let counted = events.items.iter().flatten();
-    let counted: Vec<&str> = counted
-        .map(|item| item.start.get(..7).unwrap_or(&item.start))
-        .collect();
     let as_of = &events.citation.cut.as_of;
-    let month = own.month_of_answer(as_of, counted.iter().copied(), false);
+    let month = own.month_of_answer(as_of, (&events, None), months_with_events);
     // with no event in any month there is nothing to ask of one
-    let month = match month.filter(|_| !counted.is_empty()) {
+    let month = match month.filter(|_| !months_with_events(&events).is_empty()) {
         Some((month, range)) => {
             let relays = ReplicationAsk {
                 range,

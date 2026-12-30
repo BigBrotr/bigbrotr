@@ -118,6 +118,10 @@ trait Asks: Sized + Send + Sync + 'static {
     fn rows(&self) -> u16 {
         all().limit
     }
+    /// The items of a page of its document at least: fewer leave out a part of a month.
+    fn least() -> u16 {
+        0
+    }
     type Read: Send + Sync;
 
     /// What it asks, as the list of the questions says it.
@@ -133,8 +137,6 @@ trait Asks: Sized + Send + Sync + 'static {
 
     /// The parameters that the question has beside `limit`, `cursor` and `tables`.
     fn of(own: Own, p: &mut Params) -> Self;
-    fn own(&self) -> &Own;
-    fn own_mut(&mut self) -> &mut Own;
     fn read(&self, visit: &Visit) -> impl Future<Output = Result<Self::Read, ReadError>> + Send;
     /// What can be asked, and no number.
     fn question(&self) -> Question;
@@ -279,13 +281,15 @@ async fn answer<Q: Asks>(
         return Ok(Redirect::to(&address.to(Q::PATH, &[], &[])).into_response());
     }
     p.one("tables", params::word::<String>);
-    let own = Own {
+    let mut rows = p.page();
+    rows.limit = rows.limit.max(Q::least());
+    let mut own = Own {
         path: Q::PATH,
         address,
         today: unix_ms(SystemTime::now()).div_euclid(DAY_MS),
-        page: p.page(),
+        page: rows,
     };
-    let mut asked = Q::of(own, &mut p);
+    let asked = Q::of(own.clone(), &mut p);
     let read = match p.read() {
         Ok(()) => asked.read(&visit).await,
         Err(e) => Err(e),
@@ -299,8 +303,8 @@ async fn answer<Q: Asks>(
             let (mut question, counted) = asked.shown(&base.context, &read);
             if let (Some(next), Some(chart)) = (&question.next, question.sources.first_mut()) {
                 // the link under the chart has it already
-                let is_long = over_time::is_long(&asked.own().address);
-                let rows = asked.own().limit(asked.rows());
+                let is_long = over_time::is_long(&own.address);
+                let rows = own.limit(asked.rows());
                 chart.rest = Some((rows, (!is_long).then(|| next.clone())));
             }
             let mut here = None;
@@ -337,20 +341,20 @@ async fn answer<Q: Asks>(
             }
             let as_of_ms = Some(counted.as_of_ms());
             let base = Page { as_of_ms, ..base };
-            let page = page::<Q>(&visit, base, asked.own(), question, Some(&counted), &[]);
+            let page = page::<Q>(&visit, base, &own, question, Some(&counted), &[]);
             return Ok(page.into_response());
         }
         Err(ReadError::InvalidFilter { errors }) => {
             // the form keeps what was written, and each link leads out of it
             let fields = asked.question().fields;
             let is_wrong = |name: &str| errors.iter().any(|error| error.field == name);
-            let own = asked.own_mut();
             own.address.0.retain(|(name, _)| !is_wrong(name));
+            let right = Q::of(own.clone(), &mut Params::given(own.address.0.clone()));
             let question = Question {
                 fields,
-                ..asked.question()
+                ..right.question()
             };
-            let page = page::<Q>(&visit, base, asked.own(), question, None, &errors);
+            let page = page::<Q>(&visit, base, &own, question, None, &errors);
             return Ok(super::answer(StatusCode::BAD_REQUEST, page));
         }
         Err(ReadError::NotFound {
@@ -367,7 +371,7 @@ async fn answer<Q: Asks>(
                 notices: vec![notice.into()],
                 ..asked.question()
             };
-            let page = page::<Q>(&visit, base, asked.own(), question, None, &[]);
+            let page = page::<Q>(&visit, base, &own, question, None, &[]);
             return Ok(super::answer(StatusCode::NOT_FOUND, page));
         }
         Err(ReadError::NoStatistics(first)) => not_yet(Q::NUMBERS, &first),
@@ -377,7 +381,7 @@ async fn answer<Q: Asks>(
         notices: vec![notice],
         ..asked.question()
     };
-    Ok(page::<Q>(&visit, base, asked.own(), question, None, &[]).into_response())
+    Ok(page::<Q>(&visit, base, &own, question, None, &[]).into_response())
 }
 
 /// One thing under the other.

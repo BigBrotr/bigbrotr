@@ -14,7 +14,7 @@ use super::count::{Denominator, against, heads, kind_said, then_said};
 use super::kinds::{Kinds, listed};
 use super::one_month::{both_if_counted, of_list};
 use super::over_time::{Line, MOST_DAYS, OverTime};
-use super::own::Own;
+use super::own::{Own, whole_of};
 use super::periods::{Periods, State, ended_by};
 use super::table::{Cell, Head, Table};
 use super::{Asks, Block, Body, Counted, Question};
@@ -92,37 +92,27 @@ impl Asks for OnRelays {
         OnRelays { own, ask, kinds }
     }
 
-    fn own(&self) -> &Own {
-        &self.own
-    }
-
-    fn own_mut(&mut self) -> &mut Own {
-        &mut self.own
-    }
-
     async fn read(&self, visit: &Visit) -> Result<Read, ReadError> {
         let (q, budget) = (visit.query(), visit.budget());
         let scope = q.collection().await?;
         let paging = self.own.paging(all().limit);
         let over_time = stats::replication(q, &self.ask, paging, budget).await?;
-        let months = if over_time.page.next.is_some() {
-            let ask = ReplicationAsk {
-                kinds: vec![self.kinds.first()],
-                compare: None,
-                ..self.ask.clone()
-            };
-            Some(stats::replication(q, &ask, all(), budget).await?)
-        } else {
-            None
+        let kind = self.kinds.first();
+        let ask = ReplicationAsk {
+            kinds: vec![kind],
+            compare: None,
+            ..self.ask.clone()
         };
-        let counted = [Some(&over_time), months.as_ref()].into_iter().flatten();
-        let counted = counted.flat_map(|doc| doc.items.iter().flatten());
-        let counted = counted.filter(|item| item.kind == self.kinds.first());
-        let counted = counted.map(|item| &*item.month);
-        let goes_on = months.as_ref().is_some_and(|doc| doc.page.next.is_some());
+        let whole = whole_of(&over_time, stats::replication(q, &ask, all(), budget)).await?;
+        let counted = |doc: &ReplicationDoc| {
+            let items = doc.items.iter().flatten();
+            let items = items.filter(|item| item.kind == kind);
+            items.map(|item| item.month.clone()).collect()
+        };
         let counted_to = over_time.citation.cut.as_of.clone();
         let as_of = ended_by(&counted_to, self.is_after_end());
-        let Some((month, range)) = self.own.month_of_answer(&as_of, counted, goes_on) else {
+        let docs = (&over_time, whole.as_ref());
+        let Some((month, range)) = self.own.month_of_answer(&as_of, docs, counted) else {
             return Ok(Read {
                 over_time,
                 month: None,

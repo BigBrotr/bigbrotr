@@ -13,7 +13,7 @@ use super::count::{
 use super::kinds::{Kinds, NOTE, listed};
 use super::one_month::both_if_counted;
 use super::over_time::{Line, MOST_DAYS, OverTime};
-use super::own::Own;
+use super::own::{Own, whole_of};
 use super::periods::{Periods, Point, State, ended_by};
 use super::table::{Cell, Head, Table};
 use super::{Asks, Block, Body, Counted, Question};
@@ -88,14 +88,6 @@ impl Asks for Volume {
         Volume { own, ask, kinds }
     }
 
-    fn own(&self) -> &Own {
-        &self.own
-    }
-
-    fn own_mut(&mut self) -> &mut Own {
-        &mut self.own
-    }
-
     async fn read(&self, visit: &Visit) -> Result<Read, ReadError> {
         let (q, budget) = (visit.query(), visit.budget());
         let of_kinds = AuthorVolumeAsk {
@@ -109,28 +101,25 @@ impl Asks for Volume {
         };
         let paging = self.own.paging(all().limit);
         let over_time = stats::author_volume(q, &of_kinds, paging, budget).await?;
-        let months = if over_time.page.next.is_some() {
-            let ask = AuthorVolumeAsk {
-                groups: GroupsAsk {
-                    kinds: vec![self.kinds.first()],
-                    ..of_kinds.groups.clone()
-                },
-                compare: None,
-                ..of_kinds.clone()
-            };
-            Some(stats::author_volume(q, &ask, all(), budget).await?)
-        } else {
-            None
+        let kind = self.kinds.first();
+        let ask = AuthorVolumeAsk {
+            groups: GroupsAsk {
+                kinds: vec![kind],
+                ..of_kinds.groups.clone()
+            },
+            compare: None,
+            ..of_kinds.clone()
         };
-        let kind = Some(self.kinds.first());
-        let counted = [Some(&over_time), months.as_ref()].into_iter().flatten();
-        let counted = counted.flat_map(|doc| doc.items.iter().flatten());
-        let counted = counted.filter(|item| item.group.kind == kind);
-        let counted = counted.map(|item| &*item.month);
-        let goes_on = months.as_ref().is_some_and(|doc| doc.page.next.is_some());
+        let whole = whole_of(&over_time, stats::author_volume(q, &ask, all(), budget)).await?;
+        let counted = |doc: &AuthorVolumeDoc| {
+            let items = doc.items.iter().flatten();
+            let items = items.filter(|item| item.group.kind == Some(kind));
+            items.map(|item| item.month.clone()).collect()
+        };
         let counted_to = over_time.complete.complete_to.clone();
         let as_of = ended_by(&counted_to, true);
-        let Some((month, range)) = self.own.month_of_answer(&as_of, counted, goes_on) else {
+        let docs = (&over_time, whole.as_ref());
+        let Some((month, range)) = self.own.month_of_answer(&as_of, docs, counted) else {
             return Ok(Read {
                 over_time,
                 month: None,

@@ -12,7 +12,7 @@ use super::author_volume::rest_of;
 use super::count::Denominator;
 use super::one_month::{ByMonth, if_counted, of_list};
 use super::over_time::{Line, MOST_DAYS, OverTime};
-use super::own::Own;
+use super::own::{GoesOn, Own};
 use super::periods::Periods;
 use super::table::{self, Cell, Head, Table};
 use super::{Asks, Block, Body, Counted, Question};
@@ -66,20 +66,14 @@ impl Asks for Alone {
     const NUMBERS: &'static str = "The events on the relays of one group";
     type Read = Read;
 
-    fn of(mut own: Own, p: &mut Params) -> Alone {
+    /// A month has a row for each property, and fewer rows would leave out that of the chart.
+    fn least() -> u16 {
+        u16::try_from(Common::EVERY.len()).unwrap_or_default()
+    }
+
+    fn of(own: Own, p: &mut Params) -> Alone {
         let ask = one_group_of(p);
-        // a month has a row for each property, and fewer rows would leave out that of the chart
-        let of_a_month = u16::try_from(Common::EVERY.len()).unwrap_or_default();
-        own.page.limit = own.page.limit.max(of_a_month);
         Alone { own, ask }
-    }
-
-    fn own(&self) -> &Own {
-        &self.own
-    }
-
-    fn own_mut(&mut self) -> &mut Own {
-        &mut self.own
     }
 
     async fn read(&self, visit: &Visit) -> Result<Read, ReadError> {
@@ -91,10 +85,10 @@ impl Asks for Alone {
         };
         let paging = self.own.paging(all().limit);
         let months = stats::one_group(q, &every, paging, budget).await?;
-        let goes_on = months.page.next.is_some();
-        let of = months.months();
         let as_of = &months.citation.cut.as_of;
-        let Some((month, range)) = self.own.month_of_answer(as_of, of, goes_on) else {
+        let counted = |doc: &OneGroupDoc| doc.months().map(str::to_owned).collect();
+        let month = self.own.month_of_answer(as_of, (&months, None), counted);
+        let Some((month, range)) = month else {
             return Ok(Read {
                 months,
                 month: None,
@@ -106,7 +100,7 @@ impl Asks for Alone {
             by: self.ask.by,
             ..of_month.clone()
         };
-        let is_cut = goes_on || self.own.address.has("cursor");
+        let is_cut = months.goes_on() || self.own.address.has("cursor");
         let read = |ask, is_read: bool| async move {
             match is_read {
                 true => if_counted(stats::one_group(q, ask, all(), budget))

@@ -141,14 +141,6 @@ impl Asks for Summary {
         Summary { own, ask }
     }
 
-    fn own(&self) -> &Own {
-        &self.own
-    }
-
-    fn own_mut(&mut self) -> &mut Own {
-        &mut self.own
-    }
-
     async fn read(&self, visit: &Visit) -> Result<Read, ReadError> {
         let range = self.ask.range;
         let counted_to = visit.query().counted_to(visit.budget()).await?;
