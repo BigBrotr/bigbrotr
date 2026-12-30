@@ -264,7 +264,7 @@ async fn a_clock_set_back_ends_the_wait() {
 }
 
 // Property: a rebuild or a prune that a person started, which holds no schema lock, holds the tables off: `migrate` says
-// so and changes nothing, and goes on when it has ended. Source of truth: the two locks of these commands
+// so and changes nothing, and goes on when it has ended. Source of truth: the locks of these commands
 // (docs/spec/statistics.md#rebuild, docs/spec/data.md#prune-stats), held here by their names.
 #[tokio::test]
 async fn a_count_by_hand_holds_the_tables_off() {
@@ -274,7 +274,7 @@ async fn a_count_by_hand_holds_the_tables_off() {
     let (held, before) = (rows(&db).await, states(&db).await);
     let other = with("kind_day", KEY.0, KEY.1);
     let pg = db.postgres();
-    for lock in ["day_job", "day_pass"] {
+    for lock in ["prune", "day_job", "day_pass"] {
         let of = |what: &str| format!("SELECT pg_advisory_{what}(hashtext('{lock}')::bigint)");
         pg.batch_execute(&of("lock")).await.unwrap();
         let e = run(db.store(), &other).await.unwrap_err();

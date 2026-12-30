@@ -467,6 +467,9 @@ async fn told(
         tell(Said::Waits);
         session.lock(LOCK).await?;
     }
+    if asked.is_some() {
+        bigbrotr_store::ops::unmigrated(job.store).await?;
+    }
     let day = last_closed(job.store, &session, now).await?;
     if day.is_none() && wanted.iter().any(|table| !table.of_census()) {
         return Err(Error::NoClosedDay);

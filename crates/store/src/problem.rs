@@ -191,7 +191,7 @@ impl Error {
             ),
             Error::Behind { .. } => (
                 ProblemType::SchemaMismatch,
-                "the schema is older than this binary",
+                "the schema is not the one of this binary",
                 "bigbrotr migrate",
             ),
             Error::Changed { .. } | Error::Newer { .. } => (
@@ -858,7 +858,7 @@ mod errors {
                     details: vec![text()],
                 },
                 ("schema-mismatch", 409, 3),
-                "the schema is older than this binary",
+                "the schema is not the one of this binary",
                 own,
                 &["bigbrotr migrate"],
             ),

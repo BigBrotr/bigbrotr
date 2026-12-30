@@ -15,7 +15,10 @@ name what changes for you.
    with the tag `pre-0.2.0`, and keeps the old file as `compose.yaml.0.1.0`. Then `config env` runs in the new version: it
    writes what this version needs, and names a key of `bigbrotr.toml` that it does not know. The installation runs on as
    before.
-2. The rest is what it prints at its end:
+2. Did you start a `./bigbrotr rebuild` or a `./bigbrotr prune` that still runs? Let it end first: beside it the next step can
+   stop, and then no relay is read until you type it again. `docker compose --profile cli top cli` shows such a command, and
+   nothing when none runs.
+3. The rest is what `upgrade` prints at its end:
 
 <!-- test: run:install -->
 ```sh
@@ -39,8 +42,11 @@ With no [backup target](setup.md#backup) there is no way back, and `upgrade` ask
 
 ## When it goes wrong
 
-- `docker compose up -d` stops at `migrate`, with roles that still hold the schema: a long backup was running. The old
-  roles go on. Type the same command again some minutes later.
+- `docker compose up -d` stops at `migrate`, with roles that still hold the schema: a long backup was running. Type the same
+  command again some minutes later: no relay is read until it passes.
+- `docker compose up -d` stops at `migrate`, because a rebuild or a prune writes the statistics: let that command end, or end it
+  with Ctrl-C, then type `docker compose up -d` again. Nothing was changed, but no relay is read until then, and nothing starts
+  by itself.
 - `status` says `SchemaBehind`: `migrate` did not run, or it stopped in the middle. Type `docker compose up -d` again; no event
   is lost.
 - `migrate` is refused with `other columns in tables of the statistics`: you removed old months with `prune` or `keep`, and

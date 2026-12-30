@@ -2037,7 +2037,7 @@ async fn scrub_and_reconcile_before_migrate_are_problems() {
     assert_eq!(details.len(), 2, "{doctor}");
     let detail = format!("{}; nothing was changed", details.join("; "));
     let text = format!(
-        "error: the schema is older than this binary\n{detail}\nways forward:\n    bigbrotr migrate\n"
+        "error: the schema is not the one of this binary\n{detail}\nways forward:\n    bigbrotr migrate\n"
     );
     for command in [&["scrub"][..], &["scrub", "--sample", "1"], &["reconcile"]] {
         let out = bigbrotr(&[command, &["--json"][..]].concat(), &env);

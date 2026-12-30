@@ -524,8 +524,9 @@ pub(crate) async fn open_postgres(store: &Store) -> Result<&tokio_postgres::Clie
 
 /// `Ok` when the ledgers hold every migration of this binary; else `Error::Behind` with the detail of each engine
 /// behind it, the text of `doctor`. A ledger that differs or is newer is `Err`, as in every command
-/// (docs/spec/data.md#migrations).
-async fn unmigrated(store: &Store) -> Result<(), Error> {
+/// (docs/spec/data.md#migrations). A command that a person started holds no schema lock, so one that writes statistics asks
+/// again under the lock that `migrate` takes too.
+pub async fn unmigrated(store: &Store) -> Result<(), Error> {
     let pending = migrations::migrate(store, Mode::Check).await?;
     let details: Vec<String> = doctor::Schemas::of(&pending)
         .findings()

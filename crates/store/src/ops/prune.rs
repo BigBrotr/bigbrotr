@@ -633,6 +633,7 @@ async fn act(
     }
     can_drop(store).await?;
     let lock = Lock::take(store).await?;
+    super::unmigrated(store).await?;
     let is_of_months = matches!(action, Action::Before { .. } | Action::Provenance { .. });
     let alone = match is_of_months {
         true => Some(statistics::alone(store).await?),
@@ -1476,7 +1477,10 @@ impl Lock {
             }
         }
         if !runs {
-            named.insert(0, "another process holds the prune lock".to_owned());
+            named.insert(
+                0,
+                "another process, which can be migrate, holds the prune lock".to_owned(),
+            );
         }
         Err(Error::PruneRunning {
             detail: named.join("; "),

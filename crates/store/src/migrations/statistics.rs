@@ -322,7 +322,8 @@ pub(super) async fn apply(
     // To the end of the run; on a new database nobody counts.
     let mut locks = Vec::new();
     if let Some(mut open) = there {
-        for key in [Key::DAY_JOB, Key::DAY_PASS] {
+        // The one of a prune first: it can wait for the others.
+        for key in [Key::PRUNE, Key::DAY_JOB, Key::DAY_PASS] {
             locks.push(no_count_beside(store, key).await?);
         }
         let made = change.made.iter().map(|(name, _)| *name);
@@ -351,16 +352,18 @@ pub(super) async fn apply(
     write(ch, wanted.iter().map(|(name, (_, form))| (*name, form))).await
 }
 
-/// The job lock `key`, one of the two of which a rebuild and a prune hold one or both while they write statistics. No
-/// role holds one here, but a command that a person started holds no schema lock, and would put a table of the build
-/// before in the place of the new one.
+/// The job lock `key`, one of those that a rebuild or a prune holds while it writes or copies statistics. No role holds
+/// one here, but a command that a person started holds no schema lock: a rebuild would put a table of the build before in
+/// the place of the new one, and a prune copy an empty table as the numbers of the month that it removes.
 async fn no_count_beside(store: &Store, key: Key) -> Result<JobLock, Error> {
     let lock = JobLock::take_within(store, key, LET_GO).await?;
     lock.ok_or_else(|| Error::MigrateRefused {
         reason: "a rebuild or a prune that a person started writes the statistics, and this release makes tables of them \
                  new"
         .to_owned(),
-        fix: "let that command end, or end it with Ctrl-C, then: docker compose up -d".to_owned(),
+        fix: "end that command with Ctrl-C, or let it end, then: docker compose up -d; the roles of this release do not \
+              start before"
+            .to_owned(),
     })
 }
 

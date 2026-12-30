@@ -2112,25 +2112,54 @@ async fn waits_or_changes_nothing() {
         tokio::task::yield_now().await;
     }
     let waiting = async {
-        let sql = "SELECT count(*) FROM pg_locks WHERE locktype = 'advisory' AND NOT granted \
-                   AND database = (SELECT oid FROM pg_database WHERE datname = current_database())";
-        while rig
-            .db
-            .postgres()
-            .query_one(sql, &[])
-            .await
-            .unwrap()
-            .get::<_, i64>(0)
-            == 0
-        {
-            tokio::task::yield_now().await;
-        }
+        one_waits(&rig).await;
         assert_eq!(checkpoints(&rig).await, start);
         other.unlock("day_pass").await.unwrap();
     };
     let ((_, said), ()) = tokio::join!(asked(&rig, "kind_day", &[], D), waiting);
     assert_eq!(said[0], Said::Waits);
     assert_eq!(rebuilt(&rig).await, ["kind_day"]);
+}
+
+/// Until a session waits for an advisory lock of the database.
+async fn one_waits(rig: &Rig) {
+    let sql = "SELECT count(*) FROM pg_locks WHERE locktype = 'advisory' AND NOT granted \
+               AND database = (SELECT oid FROM pg_database WHERE datname = current_database())";
+    let waits = async || -> i64 {
+        let row = rig.db.postgres().query_one(sql, &[]).await;
+        row.unwrap().get(0)
+    };
+    while waits().await == 0 {
+        tokio::task::yield_now().await;
+    }
+}
+
+// Property (race): a rebuild that a person started and that waited while `migrate` of another build made a table new
+// changes nothing: it would count with the statements of its own build. Source of truth: the lock that `migrate` holds
+// (docs/spec/data.md#statistics-file) and the ledger that it writes, both made here by hand; the checkpoints.
+#[tokio::test]
+async fn a_rebuild_that_waited_for_another_build_changes_nothing() {
+    let rig = rig().await;
+    rig.write(&[Ev::new(1, &hex32(1, 1), T, &hex32(1, 1), D)])
+        .await;
+    let other = Session::open(rig.job()).await.unwrap();
+    assert!(other.try_lock("day_pass").await.unwrap());
+    let start = checkpoints(&rig).await;
+    let migrates = async {
+        one_waits(&rig).await;
+        let sql = "INSERT INTO schema_statistics \
+                   SELECT applied + INTERVAL 1 SECOND, name, if(name = 'kind_day', 'other', sha256), columns \
+                   FROM schema_statistics WHERE applied = (SELECT max(applied) FROM schema_statistics)";
+        let written = rig.db.clickhouse().query(sql).execute().await;
+        written.unwrap();
+        other.unlock("day_pass").await.unwrap();
+    };
+    let asked = rebuild::asked(rig.job(), "kind_day", &[], after(D), ONE, &|_| {});
+    let (ran, ()) = tokio::join!(asked, migrates);
+    let e = ran.unwrap_err();
+    let behind = matches!(e, Error::Store(bigbrotr_store::Error::Behind { .. }));
+    assert!(behind, "{e}");
+    assert_eq!(checkpoints(&rig).await, start);
 }
 
 // stats::the_first_month (the jobs). Property: the first rebuild of an installation gives each table of the months its last
@@ -2241,6 +2270,13 @@ async fn a_table_made_new_has_its_numbers_again() {
         .collect();
     assert_eq!(counted, doc.counted_again.iter().collect::<Vec<_>>());
 
+    // The build of this test, which rebuilds only its own tables, is that of the first run: the tables differ from it in a
+    // setting of the merges.
+    let sql = "INSERT INTO schema_statistics \
+               SELECT (SELECT max(applied) + INTERVAL 1 SECOND FROM schema_statistics), name, sha256, columns \
+               FROM schema_statistics WHERE applied = (SELECT min(applied) FROM schema_statistics WHERE sha256 != '')";
+    let first = rig.db.clickhouse().query(sql).execute().await;
+    first.unwrap();
     let more = another(&["kind_day"], ") ENGINE", ", more UInt8) ENGINE");
     let e = migrate(&rig, &more).await.unwrap_err();
     assert!(
