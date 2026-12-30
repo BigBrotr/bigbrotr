@@ -23,7 +23,7 @@ use super::table::{Cell, Head, Table, by_month};
 use super::{Answered, Asks, Block, Body, Counted, Question};
 use crate::http::api::stats::range;
 use crate::http::params::Params;
-use crate::web::blocks::{Answer, Choices, Source, failed};
+use crate::web::blocks::{Answer, CHART, Choices, Source, TABLE, failed};
 use crate::web::chart::{self, Axis, Chart, Frame, Plot, Series, Value};
 use crate::web::fmt;
 use crate::web::head::{Context, Visit};
@@ -379,6 +379,7 @@ impl Spread {
         let relays = relays(item.k_band);
         let answer = Answer {
             value: under(item.p50_ms),
+            exact: Some(under(item.p50_ms)),
             words: fmt::said(&format!(
                 "from the first to the last live arrival, for half of the {} of {}{} that came live from {relays}",
                 self.kinds.things(2),
@@ -511,9 +512,9 @@ impl Spread {
     }
 
     fn sources(&self, context: &Context, read: &Read, as_of_ms: i64) -> Vec<Source> {
-        let source = |json: String, sql: Option<String>| Source {
-            sql,
-            ..Source::new(&["bb.arrival_spread"], as_of_ms).of_list(context.json(json))
+        let source = |of, read: Option<&ArrivalSpreadDoc>, json: String| {
+            let source = Source::new(&["bb.arrival_spread"], as_of_ms).of_list(context.json(json));
+            source.of_part(of, read.map(|doc| &doc.citation))
         };
         let limit = self.own.limit(all().limit).to_string();
         let kinds = self.kinds.text();
@@ -528,9 +529,13 @@ impl Spread {
                 fmt::day(to)
             )
         });
-        let mut sources = vec![source(document, sql)];
-        if let Some((month, _)) = &read.month {
-            sources.push(source(self.own.of_month(month, &EVERY), None));
+        let mut sources = vec![Source {
+            sql,
+            ..source(CHART, Some(&read.months), document)
+        }];
+        if let Some((month, kinds)) = &read.month {
+            let document = self.own.of_month(month, &EVERY);
+            sources.push(source(TABLE, kinds.as_ref().ok(), document));
         }
         sources
     }

@@ -18,7 +18,7 @@ use super::table::{Cell, Head, Table, by_month};
 use super::{Answered, Asks, Block, Body, Counted, Question};
 use crate::http::api::stats::range;
 use crate::http::params::Params;
-use crate::web::blocks::{Answer, Choices, Source, failed};
+use crate::web::blocks::{Answer, CHART, Choices, Source, TABLE, failed};
 use crate::web::chart::{self, Axis, Chart, Frame, Plot, Series, Value};
 use crate::web::fmt;
 use crate::web::head::{Context, Visit};
@@ -370,6 +370,7 @@ impl Delays {
         let after = if is_before { "" } else { "after its date, " };
         let answer = Answer {
             value: under(item.p50_s),
+            exact: Some(under(item.p50_s)),
             words: fmt::said(&format!(
                 "{after}half of {} of {}{} that came live had arrived here",
                 self.of_things(),
@@ -499,10 +500,10 @@ impl Delays {
     }
 
     fn sources(&self, context: &Context, read: &Read, as_of_ms: i64) -> Vec<Source> {
-        let source = |json: String, sql: Option<String>| Source {
-            sql,
-            ..Source::new(&["bb.delay_summary", "bb.delay_first"], as_of_ms)
-                .of_list(context.json(json))
+        let views = ["bb.delay_summary", "bb.delay_first"];
+        let source = |of, read: Option<&StatsDelayDoc>, json: String| {
+            let source = Source::new(&views, as_of_ms).of_list(context.json(json));
+            source.of_part(of, read.map(|doc| &doc.citation))
         };
         let limit = self.own.limit(all().limit).to_string();
         let kinds = self.kinds.text();
@@ -517,9 +518,13 @@ impl Delays {
                 fmt::day(to)
             )
         });
-        let mut sources = vec![source(document, sql)];
-        if let Some((month, _)) = &read.month {
-            sources.push(source(self.own.of_month(month, &[("kinds", "")]), None));
+        let mut sources = vec![Source {
+            sql,
+            ..source(CHART, Some(&read.months), document)
+        }];
+        if let Some((month, kinds)) = &read.month {
+            let document = self.own.of_month(month, &[("kinds", "")]);
+            sources.push(source(TABLE, kinds.as_ref().ok(), document));
         }
         sources
     }

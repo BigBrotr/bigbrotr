@@ -399,6 +399,7 @@ impl Cited {
         };
         let answer = Answer {
             value: fmt::number(first.authors),
+            exact: Some(fmt::number(first.authors)),
             words: fmt::said(&format!(
                 "{who} {} {which}, on {}",
                 self.verbs()[0],

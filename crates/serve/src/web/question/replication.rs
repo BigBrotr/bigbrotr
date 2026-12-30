@@ -21,7 +21,7 @@ use super::table::{Cell, Head, Table};
 use super::{Answered, Asks, Block, Body, Counted, Question};
 use crate::http::api::stats::range;
 use crate::http::params::{self, Params};
-use crate::web::blocks::{Answer, Choice, Choices, Source, failed};
+use crate::web::blocks::{ANSWER, Answer, CHART, Choice, Choices, Source, TABLE, failed};
 use crate::web::chart::{self, Axis, Chart, Frame, Plot, Series, Value};
 use crate::web::fmt;
 use crate::web::head::{Context, Visit};
@@ -392,7 +392,9 @@ impl OnRelays {
         let month = month_said(&of.month);
         let total = match &of.total {
             Ok(total) => total,
-            Err(e) => return Some(failed(&format!("The relays of the events of {month}"), e).into()),
+            Err(e) => {
+                return Some(failed(&format!("The relays of the events of {month}"), e).into());
+            }
         };
         let item = self.item(total)?;
         let events = format!("of the {}", self.kinds.things(2));
@@ -421,6 +423,7 @@ impl OnRelays {
         };
         let answer = Answer {
             value: fmt::share(n.one_relay_share),
+            exact: Some(fmt::share(n.one_relay_share)),
             words: fmt::said(&format!(
                 "{events} of {month} were {on_one}{}",
                 state.words()
@@ -584,9 +587,9 @@ impl OnRelays {
         } else {
             "bb.replication_month"
         };
-        let source = |json: String, sql: Option<String>| Source {
-            sql,
-            ..Source::new(&[view], as_of_ms).of_list(context.json(json))
+        let source = |of, read: Option<&ReplicationDoc>, json: String| {
+            let source = Source::new(&[view], as_of_ms).of_list(context.json(json));
+            source.of_part(of, read.map(|doc| &doc.citation))
         };
         let limit = self.own.limit(all().limit).to_string();
         let kinds = self.kinds.text();
@@ -606,12 +609,17 @@ impl OnRelays {
                 fmt::day(to)
             )
         });
-        let mut sources = vec![source(document, sql)];
+        let mut sources = vec![Source {
+            sql,
+            ..source(CHART, Some(&read.over_time), document)
+        }];
         if let Some(of) = &read.month {
             let compare = self.ask.compare.unwrap_or(Compare::Previous).as_str();
             let with = [("kinds", &*kinds), ("compare", compare)];
-            sources.push(source(self.own.of_month(&of.month, &with), None));
-            sources.push(source(self.of_kinds(&of.month), None));
+            let document = self.own.of_month(&of.month, &with);
+            sources.push(source(ANSWER, of.total.as_ref().ok(), document));
+            let document = self.of_kinds(&of.month);
+            sources.push(source(TABLE, of.parts.as_ref().ok(), document));
         }
         sources
     }

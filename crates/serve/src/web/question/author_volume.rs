@@ -20,7 +20,7 @@ use super::table::{Cell, Head, Table};
 use super::{Answered, Asks, Block, Body, Counted, Question};
 use crate::http::api::stats::range;
 use crate::http::params::{self, Params};
-use crate::web::blocks::{Choice, Choices, Source, failed};
+use crate::web::blocks::{ANSWER, CHART, Choice, Choices, Source, TABLE, failed};
 use crate::web::fmt;
 use crate::web::head::{Context, Visit};
 use crate::web::home::{all, month_said};
@@ -471,9 +471,9 @@ impl Volume {
 
     fn sources(&self, context: &Context, read: &Read, as_of_ms: i64) -> Vec<Source> {
         let views = ["bb.author_volume_month", "bb.coverage_month"];
-        let source = |json: String, sql: Option<String>| Source {
-            sql,
-            ..Source::new(&views, as_of_ms).of_list(context.json(json))
+        let source = |of, read: Option<&AuthorVolumeDoc>, json: String| {
+            let source = Source::new(&views, as_of_ms).of_list(context.json(json));
+            source.of_part(of, read.map(|doc| &doc.citation))
         };
         let limit = self.own.limit(all().limit).to_string();
         let kinds = self.kinds.text();
@@ -487,7 +487,10 @@ impl Volume {
             fmt::day(from),
             fmt::day(to)
         );
-        let mut sources = vec![source(document, Some(sql))];
+        let mut sources = vec![Source {
+            sql: Some(sql),
+            ..source(CHART, Some(&read.over_time), document)
+        }];
         if let Some(of) = &read.month {
             let compare = self.ask.compare.unwrap_or(Compare::Previous).as_str();
             let with = [
@@ -496,8 +499,10 @@ impl Volume {
                 ("kinds", &*kinds),
                 ("compare", compare),
             ];
-            sources.push(source(self.own.of_month(&of.month, &with), None));
-            sources.push(source(self.of_parts(&of.month), None));
+            let document = self.own.of_month(&of.month, &with);
+            sources.push(source(ANSWER, of.total.as_ref().ok(), document));
+            let document = self.of_parts(&of.month);
+            sources.push(source(TABLE, of.parts.as_ref().ok(), document));
         }
         sources
     }

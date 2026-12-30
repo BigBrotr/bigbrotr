@@ -15,7 +15,7 @@ use super::table::{Cell, Head, Table};
 use super::{Answered, Asks, Block, Body, Counted, Question, Recipe};
 use crate::http::api::stats::range;
 use crate::http::params::{self, Params};
-use crate::web::blocks::{Choices, Source};
+use crate::web::blocks::{ANSWER, CHART, Choices, Source};
 use crate::web::fmt;
 use crate::web::head::{Context, Visit};
 use crate::web::home::all;
@@ -359,10 +359,10 @@ impl Requests {
     }
 
     fn sources(&self, context: &Context, read: &Read, as_of_ms: i64) -> Vec<Source> {
-        let source = |json: String, sql: Option<String>| Source {
-            sql,
-            ..Source::new(&["bb.kind_day", "bb.deletion", "bb.current"], as_of_ms)
-                .of_list(context.json(json))
+        let views = ["bb.kind_day", "bb.deletion", "bb.current"];
+        let source = |of, read: Option<&DeletionsDoc>, json: String| {
+            let source = Source::new(&views, as_of_ms).of_list(context.json(json));
+            source.of_part(of, read.map(|doc| &doc.citation))
         };
         let limit = self.own.limit(all().limit).to_string();
         let (from, to) = self.own.span(&read.over_time.range, Period::Month);
@@ -374,17 +374,16 @@ impl Requests {
                 fmt::day(to)
             )
         });
-        let mut sources = vec![source(
-            self.own
-                .document_after(read.earlier.as_ref(), &[], &[("limit", &*limit)]),
+        let limit = [("limit", &*limit)];
+        let document = self.own.document_after(read.earlier.as_ref(), &[], &limit);
+        let mut sources = vec![Source {
             sql,
-        )];
-        if let Some((month, _)) = &read.month {
+            ..source(CHART, Some(&read.over_time), document)
+        }];
+        if let Some((month, total)) = &read.month {
             let compare = self.ask.compare.unwrap_or(Compare::Previous).as_str();
-            sources.push(source(
-                self.own.of_month(month, &[("compare", compare)]),
-                None,
-            ));
+            let document = self.own.of_month(month, &[("compare", compare)]);
+            sources.push(source(ANSWER, total.as_ref().ok(), document));
         }
         sources
     }

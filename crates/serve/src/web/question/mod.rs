@@ -53,7 +53,7 @@ use bigbrotr_query::ReadError;
 use bigbrotr_query::missing::{self, Part, Reason};
 
 use super::address::Address;
-use super::blocks::{Answer, Choices, Field, Info, Notice, Source, Title, Tone, failed};
+use super::blocks::{ANSWER, Answer, Choices, Field, Info, Notice, Source, Title, Tone, failed};
 use super::chart::{Chart, Tables};
 use super::fmt::{self, DAY_MS, To};
 use super::head::{Context, Share, Visit};
@@ -168,8 +168,6 @@ struct Question {
     fields: Vec<Field>,
     /// The one large number; none where no period of the request has one.
     answer: Option<Answered>,
-    /// The field `cite` of the document that has it, where it is another one than that of the chart.
-    cited: Option<String>,
     /// Then these words are in its place: what there is none of, and why.
     nothing: Option<(String, String)>,
     /// The document has no list, and this word says why.
@@ -207,7 +205,7 @@ struct Answered {
 impl From<Answer> for Answered {
     fn from(answer: Answer) -> Answered {
         Answered {
-            in_full: Some(answer.in_full()),
+            in_full: answer.in_full(),
             shown: answer.into(),
         }
     }
@@ -538,9 +536,12 @@ fn page<Q: Asks>(
         // the insert day holds the periods of a request with no start too
         let with = [("as_of", &*cut.as_of)];
         let is_kept = asked_at.is_some() || question.fields.iter().any(|f| f.name == "as_of");
+        // the number that the page opens with, where another document than that of the chart has it
+        let mut of_answer = question.sources.iter().filter(|source| source.of == ANSWER);
+        let of_answer = of_answer.find_map(|source| source.cite.clone());
         cited = Some(Cited {
             answer: question.answer.as_ref().and_then(|of| of.in_full.clone()),
-            line: question.cited.unwrap_or(counted.citation.cite.clone()),
+            line: of_answer.unwrap_or(counted.citation.cite.clone()),
             link: is_kept.then(|| own.to(&["tables"], &with)),
             recipe: match of.map(doc::Question::instead) {
                 Some(Instead::Recipe(n)) if !is_kept => Some(Html::of(&Recipe {
@@ -593,10 +594,7 @@ fn page<Q: Asks>(
         numbers,
         method: how,
         // the last part of the line is the command that repeats it, and a long one stands there alone
-        cli: cited
-            .as_ref()
-            .and_then(Cited::command)
-            .filter(|_| !is_long),
+        cli: cited.as_ref().and_then(Cited::command).filter(|_| !is_long),
         cited,
         share: Some(Share {
             path: Q::PATH.to_owned(),

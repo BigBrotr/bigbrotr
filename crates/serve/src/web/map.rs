@@ -373,8 +373,8 @@ fn answer(
     let answer = Answer {
         value: fmt::number(value),
         words: Html::text(&words),
-        change: None,
         also: beside,
+        ..Answer::default()
     };
     answer.into()
 }

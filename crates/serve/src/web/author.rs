@@ -682,8 +682,8 @@ fn answer(doc: &AuthorDoc) -> Option<Html> {
     let answer = Answer {
         value: fmt::number(events),
         words: Html::text(&words),
-        change: None,
         also: also.chain(alone).chain(elsewhere).collect(),
+        ..Answer::default()
     };
     Some(answer.into())
 }

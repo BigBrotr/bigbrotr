@@ -1078,8 +1078,8 @@ fn answer(presence: &EventPresence, delay: Option<Html>) -> Html {
     let answer = Answer {
         value: fmt::number(c.served + c.announced),
         words: Html::text(&format!("of {} had it", fmt::counted(c.relays, "relay"))),
-        change: None,
         also: late.into_iter().collect(),
+        ..Answer::default()
     };
     answer.into()
 }

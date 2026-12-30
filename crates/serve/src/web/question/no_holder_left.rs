@@ -20,7 +20,7 @@ use super::table::{Cell, Head, Table};
 use super::{Answered, Asks, Block, Body, Counted, Question};
 use crate::http::api::stats::range;
 use crate::http::params::Params;
-use crate::web::blocks::{Answer, Choices, Source, failed};
+use crate::web::blocks::{Answer, CHART, Choices, Source, TABLE, failed};
 use crate::web::chart::Value;
 use crate::web::fmt;
 use crate::web::head::{Context, Visit};
@@ -295,6 +295,7 @@ impl NoneLeft {
         let answer = if is_audited(item) {
             Answer {
                 value: fmt::rounded(item.none_left),
+                exact: Some(fmt::number(item.none_left)),
                 words: fmt::said(&format!(
                     "{} of {month} that no audited holder still has",
                     things(item.none_left)
@@ -383,9 +384,9 @@ impl NoneLeft {
     }
 
     fn sources(&self, context: &Context, read: &Read, as_of_ms: i64) -> Vec<Source> {
-        let source = |json: String, sql: Option<String>| Source {
-            sql,
-            ..Source::new(&["bb.no_holder_left"], as_of_ms).of_list(context.json(json))
+        let source = |of, read: Option<&NoHolderLeftDoc>, json: String| {
+            let source = Source::new(&["bb.no_holder_left"], as_of_ms).of_list(context.json(json));
+            source.of_part(of, read.map(|doc| &doc.citation))
         };
         let limit = self.own.limit(all().limit).to_string();
         let kinds = self.kinds.text();
@@ -397,9 +398,13 @@ impl NoneLeft {
             fmt::day(from),
             fmt::day(to)
         );
-        let mut sources = vec![source(document, Some(sql))];
-        if let Some((month, _)) = &read.month {
-            sources.push(source(self.own.of_month(month, &[("kinds", "")]), None));
+        let mut sources = vec![Source {
+            sql: Some(sql),
+            ..source(CHART, Some(&read.months), document)
+        }];
+        if let Some((month, kinds)) = &read.month {
+            let document = self.own.of_month(month, &[("kinds", "")]);
+            sources.push(source(TABLE, kinds.as_ref().ok(), document));
         }
         sources
     }

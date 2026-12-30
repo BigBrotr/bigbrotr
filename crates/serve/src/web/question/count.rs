@@ -7,6 +7,7 @@ use bigbrotr_core::doc::{Against, Compare, MonthCoverage, Period};
 use bigbrotr_core::time::Date;
 use bigbrotr_query::ReadError;
 
+use super::Answered;
 use super::own::{Own, month_of};
 use super::periods::{Point, State, coverage_of, is_low};
 use crate::web::blocks::{Answer, failed};
@@ -69,7 +70,11 @@ pub(super) struct Said<'a> {
 impl Said<'_> {
     /// The number of the month `of`, with that of the period that ended last or still runs beside it. `points`: those of
     /// the chart.
-    pub(super) fn answer(&self, points: &[Point], of: Option<&AnswerMonth<'_>>) -> Option<Answered> {
+    pub(super) fn answer(
+        &self,
+        points: &[Point],
+        of: Option<&AnswerMonth<'_>>,
+    ) -> Option<Answered> {
         let of = of?;
         let (value, then) = match &of.now {
             Ok(now) => now.as_ref()?,
@@ -95,6 +100,7 @@ impl Said<'_> {
         let change = then.as_ref().filter(|_| !of.state.is_running());
         let answer = Answer {
             value: fmt::rounded(*value),
+            exact: Some(fmt::number(*value)),
             words: fmt::said(&format!(
                 "{} in {}{}",
                 (self.what)(*value),

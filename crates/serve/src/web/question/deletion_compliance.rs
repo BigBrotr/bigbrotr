@@ -290,6 +290,7 @@ impl Targets {
         } else {
             Answer {
                 value: fmt::rounded(item.removed),
+                exact: Some(fmt::number(item.removed)),
                 words: fmt::said(&format!("removed by the relay, {told}")),
                 change: None,
                 also: vec![

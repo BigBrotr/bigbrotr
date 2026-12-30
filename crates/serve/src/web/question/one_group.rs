@@ -19,7 +19,7 @@ use super::table::{self, Cell, Head, Table};
 use super::{Answered, Asks, Block, Body, Counted, Question};
 use crate::http::api::stats::one_group_of;
 use crate::http::params::Params;
-use crate::web::blocks::{Answer, Choice, Choices, Source, failed};
+use crate::web::blocks::{ANSWER, Answer, CHART, Choice, Choices, Source, TABLE, failed};
 use crate::web::chart::Value;
 use crate::web::head::{Context, Visit};
 use crate::web::home::{all, month_said};
@@ -121,7 +121,8 @@ impl Asks for Alone {
             by: self.ask.by,
             ..of_month.clone()
         };
-        let is_cut = goes_on || self.own.address.has("cursor");
+        // the line that cites the number is of its month alone: that of the groups, where the request names a property
+        let is_apart = goes_on || self.own.address.has("cursor") || self.ask.by.is_none();
         let read = |ask, is_read: bool| async move {
             match is_read {
                 true => if_counted(stats::one_group(q, ask, all(), budget))
@@ -130,7 +131,7 @@ impl Asks for Alone {
                 false => None,
             }
         };
-        let total = read(&of_month, is_cut);
+        let total = read(&of_month, is_apart);
         let groups = read(&of_groups, self.ask.by.is_some());
         let (total, groups) = visit.both(total, groups).await;
         Ok(Read {
@@ -401,6 +402,7 @@ impl Alone {
         let answer = match (item.events, item.share) {
             (Some(events), share) => Answer {
                 value: fmt::rounded(events),
+                exact: Some(fmt::number(events)),
                 words: fmt::said(&format!(
                     "{} of {month} seen {}",
                     fmt::things(events, "event"),
@@ -494,9 +496,9 @@ impl Alone {
 
     fn sources(&self, context: &Context, read: &Read, as_of_ms: i64) -> Vec<Source> {
         let views = ["bb.holder_month", "bb.coverage_month"];
-        let source = |json: String, sql: Option<String>| Source {
-            sql,
-            ..Source::new(&views, as_of_ms).of_list(context.json(json))
+        let source = |of, read: Option<&OneGroupDoc>, json: String| {
+            let source = Source::new(&views, as_of_ms).of_list(context.json(json));
+            source.of_part(of, read.map(|doc| &doc.citation))
         };
         let limit = self.own.limit(all().limit).to_string();
         let document =
@@ -509,18 +511,26 @@ impl Alone {
             fmt::day(from),
             fmt::day(to)
         );
-        let mut sources = vec![source(document, Some(sql))];
+        let mut sources = vec![Source {
+            sql: Some(sql),
+            ..source(CHART, Some(&read.months), document)
+        }];
         if let Some(of) = &read.month {
-            if of.total.is_some() {
-                sources.push(source(self.own.of_month(&of.month, &[("by", "")]), None));
+            if let Some(total) = &of.total {
+                let document = self.own.of_month(&of.month, &[("by", "")]);
+                sources.push(source(ANSWER, total.as_ref().ok(), document));
             }
-            if let (Some(_), Some(by)) = (&of.groups, self.ask.by) {
+            if let (Some(groups), Some(by)) = (&of.groups, self.ask.by) {
                 let sql = format!(
                     "SELECT key, events, notes, on_one_relay\nFROM bb.holder_month\nWHERE dim = 'no_other_{dim}' AND month = '{}-01'\nORDER BY events DESC, key",
                     of.month
                 );
                 let document = self.own.of_month(&of.month, &[("by", by.as_str())]);
-                sources.push(source(document, Some(sql)));
+                let part = if of.total.is_some() { TABLE } else { ANSWER };
+                sources.push(Source {
+                    sql: Some(sql),
+                    ..source(part, groups.as_ref().ok(), document)
+                });
             }
         }
         sources

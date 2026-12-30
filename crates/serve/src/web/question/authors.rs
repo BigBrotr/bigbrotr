@@ -14,7 +14,7 @@ use super::periods::{Periods, Point, State};
 use super::{Answered, Asks, Counted, Question};
 use crate::http::api::stats::range;
 use crate::http::params::{self, Params};
-use crate::web::blocks::{Choices, Source};
+use crate::web::blocks::{ANSWER, CHART, Choices, Source};
 use crate::web::chart::Value;
 use crate::web::fmt;
 use crate::web::head::{Context, Visit};
@@ -302,9 +302,9 @@ impl Authors {
 
     fn sources(&self, context: &Context, read: &Read, as_of_ms: i64) -> Vec<Source> {
         let views = ["bb.active_authors", "bb.coverage_month"];
-        let source = |json: String, sql: Option<String>| Source {
-            sql,
-            ..Source::new(&views, as_of_ms).of_list(context.json(json))
+        let source = |of, read: Option<&AuthorsDoc>, json: String| {
+            let source = Source::new(&views, as_of_ms).of_list(context.json(json));
+            source.of_part(of, read.map(|doc| &doc.citation))
         };
         let period = word(self.period());
         let limit = self.own.limit(MOST_DAYS).to_string();
@@ -316,11 +316,15 @@ impl Authors {
             fmt::day(from),
             fmt::day(to)
         );
-        let mut sources = vec![source(document, Some(sql))];
-        if let Some((month, _)) = &read.month {
+        let mut sources = vec![Source {
+            sql: Some(sql),
+            ..source(CHART, Some(&read.over_time), document)
+        }];
+        if let Some((month, total)) = &read.month {
             let compare = self.ask.compare.unwrap_or(Compare::Previous).as_str();
             let with = [("period", "month"), ("compare", compare)];
-            sources.push(source(self.own.of_month(month, &with), None));
+            let document = self.own.of_month(month, &with);
+            sources.push(source(ANSWER, total.as_ref().ok(), document));
         }
         sources
     }

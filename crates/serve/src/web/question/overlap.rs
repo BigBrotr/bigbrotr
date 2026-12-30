@@ -17,7 +17,7 @@ use super::table::{Cell, Head, Table};
 use super::{Answered, Asks, Block, Body, Counted, Question, Recipe};
 use crate::http::api::stats::overlap_of;
 use crate::http::params::Params;
-use crate::web::blocks::{Answer, Choice, Choices, Source, failed};
+use crate::web::blocks::{Answer, CHART, Choice, Choices, Source, TABLE, failed};
 use crate::web::chart::{self, Compared, Frame, Rank, Ranking, Value, Whole};
 use crate::web::fmt;
 use crate::web::head::{Context, Visit};
@@ -257,6 +257,7 @@ fn answer(doc: &OverlapDoc) -> Option<Answered> {
     let relays = (of.distinct_content_groups + in_groups).saturating_sub(joined);
     let answer = Answer {
         value: fmt::number(of.distinct_content_groups),
+        exact: Some(fmt::number(of.distinct_content_groups)),
         words: fmt::said(&format!(
             "different contents on the {} with the most events of {}",
             fmt::counted(relays, "relay"),
@@ -539,6 +540,7 @@ impl Pairs {
         question.answer = own.map(|pair| {
             let answer = Answer {
                 value: fmt::share(pair.a_in_b),
+                exact: Some(fmt::share(pair.a_in_b)),
                 words: fmt::said(&format!(
                     "of the events of A of {} were also on B",
                     month_said(&pair.month)
@@ -604,10 +606,11 @@ impl Pairs {
     }
 
     fn sources(&self, context: &Context, read: &Read, as_of_ms: i64) -> Vec<Source> {
-        let source = |json: String, sql: Option<String>| Source {
-            sql,
-            ..Source::new(&["bb.overlap"], as_of_ms).of_list(context.json(json))
+        let source = |of, read: Option<&OverlapDoc>, json: String| {
+            let source = Source::new(&["bb.overlap"], as_of_ms).of_list(context.json(json));
+            source.of_part(of, read.map(|doc| &doc.citation))
         };
+        let pairs = Some(&read.pairs.doc);
         let limit = self.own.limit(self.rows()).to_string();
         let Some(month) = read
             .pairs
@@ -617,7 +620,7 @@ impl Pairs {
         else {
             let earlier = read.pairs.earlier.as_ref();
             let document = self.own.document_after(earlier, &[], &[("limit", &*limit)]);
-            return vec![source(document, None)];
+            return vec![source("", pairs, document)];
         };
         let of_month = |with: &[(&str, &str)]| {
             let with: Vec<(&str, &str)> = [("month", month)]
@@ -629,11 +632,12 @@ impl Pairs {
         let sql = format!(
             "SELECT relay_a, relay_b, shared, a_in_b, b_in_a, jaccard\nFROM bb.overlap\nWHERE month = '{month}-01' AND relay_a < relay_b\nORDER BY shared DESC\nLIMIT {limit}"
         );
-        let mut sources = vec![source(
-            of_month(&[("sort", "events"), ("limit", &*limit)]),
-            Some(sql),
-        )];
-        if read.largest.is_some() {
+        let document = of_month(&[("sort", "events"), ("limit", &*limit)]);
+        let mut sources = vec![Source {
+            sql: Some(sql),
+            ..source(TABLE, pairs, document)
+        }];
+        if let Some(doc) = &read.largest {
             let (largest, every) = (LARGEST.to_string(), all().limit.to_string());
             let with = [
                 ("largest", &*largest),
@@ -642,7 +646,7 @@ impl Pairs {
                 ("cursor", ""),
                 ("sort", ""),
             ];
-            sources.push(source(of_month(&with), None));
+            sources.push(source(CHART, doc.as_ref().ok(), of_month(&with)));
         }
         if let Some(Ok(doc)) = &read.of_one
             && let Some(first) = items(doc).first()
@@ -655,7 +659,7 @@ impl Pairs {
                 ("largest", ""),
                 ("cursor", ""),
             ];
-            sources.push(source(of_month(&with), None));
+            sources.push(source("The largest shares", Some(doc), of_month(&with)));
         }
         sources
     }

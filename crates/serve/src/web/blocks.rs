@@ -35,7 +35,7 @@ pub struct Info {
 )]
 pub struct Answer {
     pub value: Html,
-    /// The count in full, where `value` is a rounded one.
+    /// The number in full, for the line that cites it (`in_full`); `None` where words stand in its place.
     pub exact: Option<Html>,
     pub words: Html,
     pub change: Option<Html>,
@@ -44,17 +44,17 @@ pub struct Answer {
 
 impl Answer {
     /// The number and its words, as a line that cites them has them: "2,276,365 events seen in November 2026".
-    pub(super) fn in_full(&self) -> Html {
+    pub(super) fn in_full(&self) -> Option<Html> {
         #[derive(Template)]
         #[template(source = "{{ value }} {{ words }}", ext = "html")]
         struct InFull<'a> {
             value: &'a Html,
             words: &'a Html,
         }
-        Html::of(&InFull {
-            value: self.exact.as_ref().unwrap_or(&self.value),
+        Some(Html::of(&InFull {
+            value: self.exact.as_ref()?,
             words: &self.words,
-        })
+        }))
     }
 }
 
@@ -242,6 +242,12 @@ impl Source {
         }
     }
 }
+
+/// The parts of a page that more than one document gives (`Source::of`).
+pub(super) const ANSWER: &str = "The number";
+pub(super) const CHART: &str = "The chart";
+pub(super) const TABLE: &str = "The table";
+pub(super) const BESIDE: &str = "The number beside it";
 
 /// The command that gives the numbers of `cite` again: its last part.
 pub(super) fn command_of(cite: &str) -> Option<&str> {

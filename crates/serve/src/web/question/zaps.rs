@@ -17,7 +17,7 @@ use super::table::{Cell, Head, Table};
 use super::{Answered, Asks, Block, Body, Counted, Lines, Question};
 use crate::http::api::stats::range;
 use crate::http::params::{self, Params};
-use crate::web::blocks::{Answer, Choice, Choices, Notice, Source, failed};
+use crate::web::blocks::{Answer, CHART, Choice, Choices, Notice, Source, TABLE, failed};
 use crate::web::chart::Value;
 use crate::web::fmt;
 use crate::web::head::{Context, Visit};
@@ -392,6 +392,10 @@ impl Amounts {
                 1..1_000 => fmt::said(&sats(msat)),
                 _ => fmt::rounded(msat / 1_000),
             },
+            exact: Some(match msat {
+                1..1_000 => fmt::said(&sats(msat)),
+                _ => fmt::number(msat / 1_000),
+            }),
             words: fmt::said(&format!(
                 "sats stated in {}{}",
                 month_said(&item.month),
@@ -600,10 +604,13 @@ impl Amounts {
     }
 
     fn sources(&self, context: &Context, read: &Read, as_of_ms: i64) -> Vec<Source> {
-        let source = |json: String, sql: Option<String>| Source {
-            sql: sql.filter(|_| self.ask.as_of.is_none()),
-            ..Source::new(&["bb.zap_month", "bb.zap_signer_month"], as_of_ms)
-                .of_list(context.json(json))
+        let views = ["bb.zap_month", "bb.zap_signer_month"];
+        let source = |of, read: Option<&ZapsDoc>, json: String, sql: Option<String>| {
+            let source = Source {
+                sql: sql.filter(|_| self.ask.as_of.is_none()),
+                ..Source::new(&views, as_of_ms).of_list(context.json(json))
+            };
+            source.of_part(of, read.map(|doc| &doc.citation))
         };
         let (from, to) = self.own.span(&read.over_time.range, Period::Month);
         let months = format!(
@@ -630,8 +637,9 @@ impl Amounts {
                 "SELECT month, target_type, receipts, msat, p50_msat\nFROM bb.zap_month\nWHERE target = '{target}' AND {months}\nORDER BY month, target_type"
             ),
         };
-        let mut sources = vec![source(document, Some(sql))];
-        if let (Some(target_type), Some(month), Some(_)) = (listed, &read.month, &read.list) {
+        let over_time = Some(&read.over_time);
+        let mut sources = vec![source(CHART, over_time, document, Some(sql))];
+        if let (Some(target_type), Some(month), Some(list)) = (listed, &read.month, &read.list) {
             let limit = self.own.limit(TARGETS).to_string();
             let with = [("month", &**month), ("limit", &*limit)];
             let document = self.own.document(&["since", "until"], &with);
@@ -641,7 +649,8 @@ impl Amounts {
             );
             // the statement has the first page of the list
             let is_first = !self.own.address.has("cursor");
-            sources.push(source(document, is_first.then_some(sql)));
+            let sql = is_first.then_some(sql);
+            sources.push(source(TABLE, list.as_ref().ok(), document, sql));
         }
         sources
     }

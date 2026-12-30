@@ -427,8 +427,8 @@ fn answer(doc: &RelayDoc, stats: Option<&StatsRelayDoc>) -> Option<Html> {
     let answer = Answer {
         value,
         words,
-        change: None,
         also: open.into_iter().chain(events).collect(),
+        ..Answer::default()
     };
     Some(answer.into())
 }

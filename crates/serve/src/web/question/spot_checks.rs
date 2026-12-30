@@ -238,6 +238,7 @@ fn answer(periods: &Periods<'_>, item: &SpotChecks, least: u64) -> Answered {
     let absent = &item.claimed_absent;
     Answer {
         value: share_of(listed.not_served_share, &listed.counts, least),
+        exact: listed.not_served_share.map(fmt::share),
         words: fmt::said(&format!(
             "in {month}: the relay had listed the id, and did not give the event"
         )),

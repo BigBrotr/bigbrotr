@@ -17,7 +17,7 @@ use super::periods::{Periods, Point, State};
 use super::{Answered, Asks, Block, Body, Counted, Question};
 use crate::http::api::stats::range;
 use crate::http::params::{self, Params};
-use crate::web::blocks::{Choice, Choices, Source, failed};
+use crate::web::blocks::{ANSWER, CHART, Choice, Choices, Source, TABLE, failed};
 use crate::web::chart::{self, Compared, Frame, Rank, Ranking, Whole};
 use crate::web::fmt;
 use crate::web::head::{Context, Visit};
@@ -541,31 +541,34 @@ impl Events {
         as_of_ms: i64,
     ) -> Vec<Source> {
         let views = ["bb.kind_day", "bb.coverage_month"];
-        let source = |json: String, sql: Option<String>| Source {
-            sql,
-            ..Source::new(&views, as_of_ms).of_list(context.json(json))
+        let source = |of, read: Option<&StatsEventsDoc>, json: String| {
+            let source = Source::new(&views, as_of_ms).of_list(context.json(json));
+            source.of_part(of, read.map(|doc| &doc.citation))
         };
-        let mut sources = vec![source(self.document(read.earlier.as_ref()), self.sql(span))];
+        let document = self.document(read.earlier.as_ref());
+        let mut sources = vec![Source {
+            sql: self.sql(span),
+            ..source(CHART, Some(&read.over_time), document)
+        }];
         // a long filter is not written once more for each of the others
         if let Some(of) = read.month.as_ref().filter(|_| !is_long(&self.own.address)) {
             let compare = self.ask.compare.unwrap_or(Compare::Previous).as_str();
-            let of_month = |by, last| {
-                let with = [("by", by), ("period", "month"), last];
-                source(self.own.of_month(&of.month, &with), None)
-            };
             let split = match self.parts {
                 By::Nip => "nip",
                 By::Family => "family",
                 By::Kind | By::All => "kind",
             };
-            sources.push(of_month("all", ("compare", compare)));
+            let total = [("by", "all"), ("period", "month"), ("compare", compare)];
+            let total = self.own.of_month(&of.month, &total);
+            sources.push(source(ANSWER, of.total.as_ref().ok(), total));
             let parts = [
                 ("by", split),
                 ("period", "month"),
                 ("compare", ""),
                 ("sort", "events"),
             ];
-            sources.push(source(self.own.of_month(&of.month, &parts), None));
+            let parts = self.own.of_month(&of.month, &parts);
+            sources.push(source(TABLE, of.parts.as_ref().ok(), parts));
         }
         sources
     }

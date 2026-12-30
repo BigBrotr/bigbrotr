@@ -472,6 +472,7 @@ impl Expected {
         };
         let answer = Answer {
             value: missing(item),
+            exact: item.missing_share.map(fmt::share),
             words: fmt::said(&words),
             change: None,
             also: vec![

@@ -20,7 +20,7 @@ use super::table::{self, Cell, Head, Table};
 use super::{Answered, Asks, Block, Body, Counted, Question, said};
 use crate::http::api::stats::relay_census_of;
 use crate::http::params::Params;
-use crate::web::blocks::{Answer, Choice, Choices, Source, failed};
+use crate::web::blocks::{ANSWER, Answer, BESIDE, CHART, Choice, Choices, Source, failed};
 use crate::web::chart::Value;
 use crate::web::fmt;
 use crate::web::head::{Context, Visit};
@@ -482,6 +482,7 @@ impl Census {
             let addresses = (fmt::number(first.addresses), addresses.to_owned());
             Answer {
                 value: fmt::rounded(first.relays),
+                exact: Some(fmt::number(first.relays)),
                 words: fmt::said(&words),
                 change: None,
                 also: other
@@ -500,6 +501,7 @@ impl Census {
             });
             Answer {
                 value: fmt::rounded(first.relays),
+                exact: Some(fmt::number(first.relays)),
                 words: fmt::said(&format!(
                     "{relays} on {day}: {} {}",
                     name(self.ask.by),
@@ -589,9 +591,10 @@ impl Census {
     }
 
     fn sources(&self, context: &Context, read: &Read, as_of_ms: i64) -> Vec<Source> {
-        let source = |json: String, sql: Option<String>| Source {
-            sql,
-            ..Source::new(&["bb.relay_census_day"], as_of_ms).of_list(context.json(json))
+        let source = |of, read: Option<&RelayCensusDoc>, json: String| {
+            let source =
+                Source::new(&["bb.relay_census_day"], as_of_ms).of_list(context.json(json));
+            source.of_part(of, read.map(|doc| &doc.citation))
         };
         let limit = self.own.limit(all().limit).to_string();
         let document = self
@@ -609,19 +612,23 @@ impl Census {
             fmt::day(from),
             fmt::day(to)
         );
-        let mut sources = vec![source(document, Some(sql))];
+        let mut sources = vec![Source {
+            sql: Some(sql),
+            ..source(CHART, Some(&read.days), document)
+        }];
         if let Some(last) = &read.last {
-            if last.values.is_some() {
-                sources.push(source(self.of_day(&last.day), None));
+            if let Some(values) = &last.values {
+                let document = self.of_day(&last.day);
+                sources.push(source(ANSWER, values.as_ref().ok(), document));
             }
-            if last.other.is_some() {
+            if let Some(other) = &last.other {
                 let scope = [
                     ("since", &*last.day),
                     ("until", &*last.day),
                     ("scope", self.other().as_str()),
                 ];
                 let document = self.own.document(&["month", "limit", "cursor"], &scope);
-                sources.push(source(document, None));
+                sources.push(source(BESIDE, other.as_ref().ok(), document));
             }
         }
         sources

@@ -802,8 +802,8 @@ fn answer(doc: &RelaysDoc, asked: &Asked) -> Html {
         Answer {
             value: fmt::number(c.collected),
             words: fmt::said(&format!("collected, {collected}")),
-            change: None,
             also: vec![(fmt::number(c.known), format!("known, {known}"))],
+            ..Answer::default()
         }
     } else {
         let checked = if asked.runs(CollectionRole::Census) {
