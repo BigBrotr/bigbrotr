@@ -100,11 +100,10 @@ impl Asks for Spread {
             async move { stats::arrival_spread(q, &ask, paging, budget).await }
         };
         let rows = self.ask.kinds.len() * KBand::ALL.len();
-        let months = newest(&self.own, self.ask.range, Room::of_months(rows), read).await?;
         let Newest {
             doc: months,
             earlier,
-        } = months;
+        } = newest(&self.own, self.ask.range, Room::of_months(rows), read).await?;
         let last = Date::parse_day(&months.citation.cut.as_of).map_or(0, Date::days);
         let counted_to = fmt::day(last - COUNTED_AFTER);
         let counted = counted(&months).map(|item| &*item.month);
@@ -519,9 +518,7 @@ impl Spread {
         let limit = self.own.limit(all().limit).to_string();
         let kinds = self.kinds.text();
         let with = [("kinds", &*kinds), ("limit", &*limit)];
-        let since = Earlier::since(read.earlier.as_ref());
-        let with: Vec<(&str, &str)> = with.into_iter().chain(since).collect();
-        let document = self.own.document(&[], &with);
+        let document = self.own.document_after(read.earlier.as_ref(), &[], &with);
         let (from, to) = self.own.span(&read.months.range, Period::Month);
         // the view has the newest numbers alone
         let sql = self.ask.as_of.is_none().then(|| {

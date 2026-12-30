@@ -92,11 +92,10 @@ impl Asks for NoneLeft {
             async move { stats::no_holder_left(q, &ask, paging, budget).await }
         };
         let rows = self.ask.kinds.len();
-        let months = newest(&self.own, self.ask.range, Room::of_months(rows), read).await?;
         let Newest {
             doc: months,
             earlier,
-        } = months;
+        } = newest(&self.own, self.ask.range, Room::of_months(rows), read).await?;
         // the chart can end before the month of the answer: then the months of the first kind alone
         let kind = self.kinds.first();
         let alone = if months.page.next.is_some() {
@@ -391,9 +390,7 @@ impl NoneLeft {
         let limit = self.own.limit(all().limit).to_string();
         let kinds = self.kinds.text();
         let with = [("kinds", &*kinds), ("limit", &*limit)];
-        let since = Earlier::since(read.earlier.as_ref());
-        let with: Vec<(&str, &str)> = with.into_iter().chain(since).collect();
-        let document = self.own.document(&[], &with);
+        let document = self.own.document_after(read.earlier.as_ref(), &[], &with);
         let (from, to) = self.own.span(&read.months.range, Period::Month);
         let sql = format!(
             "SELECT month, kind, events, none_left, caused, not_audited\nFROM bb.no_holder_left\nWHERE kind IN ({kinds}) AND month >= '{}' AND month <= '{}'\nORDER BY month, kind",

@@ -308,9 +308,7 @@ impl Authors {
         let period = word(self.period());
         let limit = self.own.limit(MOST_DAYS).to_string();
         let with = [("period", period), ("limit", &*limit)];
-        let since = Earlier::since(read.earlier.as_ref());
-        let with: Vec<(&str, &str)> = with.into_iter().chain(since).collect();
-        let document = self.own.document(&[], &with);
+        let document = self.own.document_after(read.earlier.as_ref(), &[], &with);
         let (from, to) = self.own.span(&read.over_time.range, self.period());
         let sql = format!(
             "SELECT start, authors\nFROM bb.active_authors\nWHERE period = '{period}' AND start >= '{}' AND start <= '{}'\nORDER BY start",

@@ -11,7 +11,7 @@ use bigbrotr_query::stats::{self, SelectiveAbsenceAsk, Sort};
 
 use super::kinds::Kinds;
 use super::one_month::{ByMonth, Found, RELAYS, found, months_of, not_recorded};
-use super::over_time::{Earlier, csv_of};
+use super::over_time::csv_of;
 use super::own::Own;
 use super::periods::Periods;
 use super::table::{Cell, Head, Table, by_month};
@@ -499,11 +499,9 @@ impl Expected {
                 let with: Vec<(&str, &str)> = with.into_iter().chain(own).collect();
                 self.own.document(&["since", "until"], &with)
             }
-            None => {
-                let since = Earlier::since(read.earlier.as_ref());
-                let with: Vec<(&str, &str)> = own.into_iter().chain(since).collect();
-                self.own.document(&["sort"], &with)
-            }
+            None => self
+                .own
+                .document_after(read.earlier.as_ref(), &["sort"], &own),
         };
         let (from, to) = self.own.span(&read.doc.range, Period::Month);
         let of = self.ask.relay.as_ref();

@@ -101,11 +101,10 @@ impl Asks for Alone {
             async move { stats::one_group(q, &ask, paging, budget).await }
         };
         let rows = Common::EVERY.len();
-        let months = newest(&self.own, self.ask.range, Room::of_months(rows), read).await?;
         let Newest {
             doc: months,
             earlier,
-        } = months;
+        } = newest(&self.own, self.ask.range, Room::of_months(rows), read).await?;
         let goes_on = months.page.next.is_some();
         let of = months.months();
         let as_of = &months.citation.cut.as_of;
@@ -499,9 +498,9 @@ impl Alone {
             ..Source::new(&views, as_of_ms).of_list(context.json(json))
         };
         let limit = self.own.limit(all().limit).to_string();
-        let since = Earlier::since(read.earlier.as_ref());
-        let with: Vec<(&str, &str)> = [("limit", &*limit)].into_iter().chain(since).collect();
-        let document = self.own.document(&["by"], &with);
+        let document =
+            self.own
+                .document_after(read.earlier.as_ref(), &["by"], &[("limit", &*limit)]);
         let (from, to) = self.own.span(&read.months.range, Period::Month);
         let dim = self.by().as_str();
         let sql = format!(

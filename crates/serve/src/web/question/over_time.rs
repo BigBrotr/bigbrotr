@@ -140,11 +140,6 @@ impl Earlier {
     pub(super) fn to(&self, own: &Own) -> String {
         own.to(&["cursor"], &[("until", &self.until)])
     }
-
-    /// The start of the document of a page that leaves out `earlier`, as its parameter.
-    pub(super) fn since(earlier: Option<&Earlier>) -> Option<(&'static str, &str)> {
-        Some(("since", earlier?.from.as_deref()?))
-    }
 }
 
 impl OverTime<'_> {

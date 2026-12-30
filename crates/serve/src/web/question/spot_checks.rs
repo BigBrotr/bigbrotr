@@ -6,7 +6,7 @@ use bigbrotr_query::ReadError;
 use bigbrotr_query::stats::{self, SpotCheckSort, SpotChecksAsk};
 
 use super::one_month::{Found, RELAYS, found, months_of};
-use super::over_time::{Earlier, csv_of};
+use super::over_time::csv_of;
 use super::own::Own;
 use super::periods::Periods;
 use super::table::{Cell, Head, Table, by_month};
@@ -294,9 +294,7 @@ impl Answers {
                 .document(&["since", "until"], &[("month", month), ("limit", &*limit)]),
             None if self.ask.relay.is_some() => {
                 let with = [("sort", "relay"), ("limit", &*limit)];
-                let since = Earlier::since(read.earlier.as_ref());
-                let with: Vec<(&str, &str)> = with.into_iter().chain(since).collect();
-                self.own.document(&[], &with)
+                self.own.document_after(read.earlier.as_ref(), &[], &with)
             }
             None => self.own.document(&[], &[("limit", &*limit)]),
         };

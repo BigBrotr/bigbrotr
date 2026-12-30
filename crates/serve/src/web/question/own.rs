@@ -5,6 +5,7 @@ use bigbrotr_core::doc::{AnswerRange, Compare, Period};
 use bigbrotr_core::time::Date;
 use bigbrotr_query::stats::{Paging, Range, Since, When};
 
+use super::over_time::Earlier;
 use crate::http::params;
 use crate::web::address::Address;
 use crate::web::blocks::{Choice, Field};
@@ -41,6 +42,19 @@ impl Own {
         let without: Vec<&str> = without.iter().copied().chain(["tables"]).collect();
         let path = format!("/v1{}", self.path);
         self.address.to(&path, &without, with)
+    }
+
+    /// `document` of a page that has no room for the periods of `earlier`: it begins after them.
+    pub(super) fn document_after(
+        &self,
+        earlier: Option<&Earlier>,
+        without: &[&str],
+        with: &[(&str, &str)],
+    ) -> String {
+        let since = earlier.and_then(|earlier| earlier.from.as_deref());
+        let since = since.map(|from| ("since", from));
+        let with: Vec<(&str, &str)> = with.iter().copied().chain(since).collect();
+        self.document(without, &with)
     }
 
     /// The document of the one month `month`.

@@ -10,7 +10,7 @@ use bigbrotr_query::ReadError;
 use bigbrotr_query::stats::{self, OverlapAsk, Sort};
 
 use super::one_month::{Found, found, months_of, of_list};
-use super::over_time::{Earlier, Line, MOST_DAYS, OverTime};
+use super::over_time::{Line, MOST_DAYS, OverTime};
 use super::own::Own;
 use super::periods::Periods;
 use super::table::{Cell, Head, Table};
@@ -615,9 +615,9 @@ impl Pairs {
             .as_deref()
             .filter(|_| self.ask.pair.is_none())
         else {
-            let since = Earlier::since(read.pairs.earlier.as_ref());
-            let with: Vec<(&str, &str)> = [("limit", &*limit)].into_iter().chain(since).collect();
-            return vec![source(self.own.document(&[], &with), None)];
+            let earlier = read.pairs.earlier.as_ref();
+            let document = self.own.document_after(earlier, &[], &[("limit", &*limit)]);
+            return vec![source(document, None)];
         };
         let of_month = |with: &[(&str, &str)]| {
             let with: Vec<(&str, &str)> = [("month", month)]

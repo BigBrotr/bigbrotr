@@ -80,11 +80,10 @@ impl Asks for Requests {
             async move { stats::deletions(q, &ask, paging, budget).await }
         };
         // the two kinds of a request
-        let months = newest(&self.own, self.ask.range, Room::of_months(2), read).await?;
         let Newest {
             doc: over_time,
             earlier,
-        } = months;
+        } = newest(&self.own, self.ask.range, Room::of_months(2), read).await?;
         let months = if over_time.page.next.is_some() {
             let ask = DeletionsAsk {
                 compare: None,
@@ -374,9 +373,11 @@ impl Requests {
                 fmt::day(to)
             )
         });
-        let since = Earlier::since(read.earlier.as_ref());
-        let with: Vec<(&str, &str)> = [("limit", &*limit)].into_iter().chain(since).collect();
-        let mut sources = vec![source(self.own.document(&[], &with), sql)];
+        let mut sources = vec![source(
+            self.own
+                .document_after(read.earlier.as_ref(), &[], &[("limit", &*limit)]),
+            sql,
+        )];
         if let Some((month, _)) = &read.month {
             let compare = self.ask.compare.unwrap_or(Compare::Previous).as_str();
             sources.push(source(

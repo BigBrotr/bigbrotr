@@ -115,11 +115,10 @@ impl Asks for OnRelays {
             async move { stats::replication(q, &ask, paging, budget).await }
         };
         let rows = self.ask.kinds.len();
-        let months = newest(&self.own, self.ask.range, Room::of_months(rows), read).await?;
         let Newest {
             doc: over_time,
             earlier,
-        } = months;
+        } = newest(&self.own, self.ask.range, Room::of_months(rows), read).await?;
         let months = if over_time.page.next.is_some() {
             let ask = ReplicationAsk {
                 kinds: vec![self.kinds.first()],
@@ -592,9 +591,7 @@ impl OnRelays {
         let limit = self.own.limit(all().limit).to_string();
         let kinds = self.kinds.text();
         let with = [("kinds", &*kinds), ("limit", &*limit)];
-        let since = Earlier::since(read.earlier.as_ref());
-        let with: Vec<(&str, &str)> = with.into_iter().chain(since).collect();
-        let document = self.own.document(&[], &with);
+        let document = self.own.document_after(read.earlier.as_ref(), &[], &with);
         let (from, to) = self.own.span(&read.over_time.range, Period::Month);
         let count_by = match self.ask.count_by {
             CountBy::SeenAtAnyTime => "",

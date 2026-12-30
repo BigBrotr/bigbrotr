@@ -578,13 +578,9 @@ impl Events {
         let with = [
             ("by", by),
             ("period", word(self.period())),
-            match Earlier::since(earlier) {
-                Some(since) => since,
-                None => ("since", self.own.given("since").unwrap_or_default()),
-            },
             ("limit", &*limit),
         ];
-        self.own.document(&[], &with)
+        self.own.document_after(earlier, &[], &with)
     }
 
     /// The statement over the documented view that gives the periods of the document. It names their end: the view has the

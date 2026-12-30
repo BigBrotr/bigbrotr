@@ -594,9 +594,9 @@ impl Census {
             ..Source::new(&["bb.relay_census_day"], as_of_ms).of_list(context.json(json))
         };
         let limit = self.own.limit(all().limit).to_string();
-        let since = Earlier::since(read.earlier.as_ref());
-        let with: Vec<(&str, &str)> = [("limit", &*limit)].into_iter().chain(since).collect();
-        let document = self.own.document(&[], &with);
+        let document = self
+            .own
+            .document_after(read.earlier.as_ref(), &[], &[("limit", &*limit)]);
         let (from, to) = self.own.span(&read.days.range, Period::Day);
         let of_values = match self.ask.by {
             CensusFact::All => "",
