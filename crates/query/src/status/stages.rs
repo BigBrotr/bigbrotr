@@ -659,6 +659,11 @@ impl Inputs {
             .is_some_and(|c| c == 0 || ninety(self.history_bytes, c))
     }
 
+    /// One chain of live is in flight, and an event waits for it and then for its own: both take longer than the target.
+    fn chain_makes_live_late(&self) -> bool {
+        above(self.live_chain_s.map(|s| 2.0 * s), LIVE_LAG_S)
+    }
+
     /// The governor cut the credit for the engine, and it is not back at its cap.
     fn slowed_by_the_engine(&self) -> bool {
         self.credit_cut == Some(Cut::Database) && self.credit.is_some_and(|c| c < self.credit_cap)
@@ -677,7 +682,10 @@ impl Inputs {
         let live_pool_full = self.live_pool > 0 && ninety(self.live_bytes, self.live_pool);
         let checks = [
             (Stage::Engine, self.engine_hot()),
-            (Stage::Chain, self.chain_hot()),
+            (
+                Stage::Chain,
+                self.chain_hot() || late && self.chain_makes_live_late(),
+            ),
             (Stage::Writer, !late && self.cold_holds),
             (Stage::Dedupe, !late && self.known_read_full()),
             (Stage::Admission, self.verify_full()),
@@ -1179,6 +1187,26 @@ mod tests {
                     ..staging(1, slow)
                 },
                 Stage::Admission,
+            ),
+            (
+                "writes of 4 s with history done, so no chain of history and no cut",
+                Inputs {
+                    work_left: false,
+                    chain: Some(0.0),
+                    live_chain_s: Some(4.0),
+                    history_bytes: 0,
+                    ..staging(1, Some(Cut::Transfer))
+                },
+                Stage::Chain,
+            ),
+            (
+                "writes of 2.5 s, whose two make the target and no more",
+                Inputs {
+                    work_left: false,
+                    live_chain_s: Some(2.5),
+                    ..staging(1, None)
+                },
+                Stage::None,
             ),
             (
                 "history at its bandwidth, and the writes slow",

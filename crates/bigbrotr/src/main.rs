@@ -201,10 +201,15 @@ fn commands_of_group(e: &clap::Error) -> Option<String> {
 }
 
 fn run(command: Command, global: &Global, out: &Out) -> u8 {
-    if let Some(left_out) = config::left_out(&command, &global.config) {
+    let typed = || {
         let typed = transfer::typed(std::env::args_os().skip(1));
-        let typed = typed.unwrap_or_else(|_| "bigbrotr".to_owned());
-        return left_out.refuses(&typed).print(out);
+        typed.unwrap_or_else(|_| "bigbrotr".to_owned())
+    };
+    if let Some(left_out) = config::left_out(&command, &global.config) {
+        return left_out.refuses(&typed()).print(out);
+    }
+    if let Some(left_out) = config::answers_without(&command, &global.config) {
+        tracing::warn!("{}: ./{} has it", left_out.says(), typed());
     }
     match command {
         Command::Config(ConfigCmd::Check {

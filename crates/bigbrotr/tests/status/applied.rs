@@ -307,7 +307,7 @@ async fn a_role_names_the_setting_that_it_has_not() {
             "{role}: {doc}"
         );
         assert!(
-            said.contains(says) && said.contains("./bigbrotr status"),
+            said.contains(says) && said.contains(": ./bigbrotr "),
             "{role}: {said}"
         );
     }

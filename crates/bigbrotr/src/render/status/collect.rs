@@ -163,8 +163,11 @@ fn of_network(doc: &CollectDoc) -> Option<(String, Next)> {
 /// a new event waits for nothing of it.
 fn why_late(c: &CollectStatus) -> (String, Next) {
     let Some(late) = Late::of(&c.bottleneck) else {
-        let calm = "Nothing here is at its limit: it catches up by itself.";
-        return (calm.to_owned(), Next::Nothing);
+        let unknown = "Nothing here is at its limit, so the cause is not known. If it lasts: doctor looks at the rest.";
+        return (
+            unknown.to_owned(),
+            Next::Run(vec!["bigbrotr doctor".to_owned()]),
+        );
     };
     let (more, fix) = match late {
         Late::Database => (

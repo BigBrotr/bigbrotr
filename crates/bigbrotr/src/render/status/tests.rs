@@ -2910,7 +2910,7 @@ fn collect_says_what_limits_it() {
             }
             // no stage that a live event goes through
             _ => {
-                " Nothing here is at its limit: it catches up by itself. Nothing to do.\ncollect\t"
+                " Nothing here is at its limit, so the cause is not known. If it lasts: doctor looks at the rest.\nmore\tbigbrotr doctor\n"
             }
         };
         for (lag, starts, does) in [

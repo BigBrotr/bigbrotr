@@ -2649,8 +2649,8 @@ fn a_late_live_has_one_reason_everywhere() {
         let word = v.doc.roles.collect.unwrap().bottleneck;
         (word, (rule.condition)(&i).unwrap(), screen)
     };
-    let calm = "Nothing here is at its limit: it catches up by itself. Nothing to do.";
-    let of_collect = "collect\trunning\tup 1 h\tlast tick 0 s ago";
+    let unknown = "Nothing here is at its limit, so the cause is not known. If it lasts: doctor looks at the rest.";
+    let doctor = "more\tbigbrotr doctor";
     for (live_bytes, cut, word, value, says, next) in [
         (
             500_000,
@@ -2673,33 +2673,26 @@ fn a_late_live_has_one_reason_everywhere() {
             Some("start"),
             "sockets",
             "live lag 9.70 s",
-            calm,
-            of_collect,
+            unknown,
+            doctor,
         ),
         (
             500_000,
             Some("disk"),
             "sockets",
             "live lag 9.70 s",
-            calm,
-            of_collect,
+            unknown,
+            doctor,
         ),
         (
             500_000,
             Some("transfer"),
             "sockets",
             "live lag 9.70 s",
-            calm,
-            of_collect,
+            unknown,
+            doctor,
         ),
-        (
-            500_000,
-            None,
-            "sockets",
-            "live lag 9.70 s",
-            calm,
-            of_collect,
-        ),
+        (500_000, None, "sockets", "live lag 9.70 s", unknown, doctor),
     ] {
         let (found, alert, screen) = of(live_bytes, cut);
         assert_eq!((&*found, &*alert), (word, value), "{cut:?}");

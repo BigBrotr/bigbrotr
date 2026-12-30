@@ -508,13 +508,9 @@ impl Source {
                 crate::engines(User::Reader, out)?;
             }
         }
-        let left_out = crate::config::of_status(&global.config);
-        if let Some(left_out) = left_out.as_ref().filter(|_| part.is_none()) {
-            tracing::warn!("{}: ./bigbrotr status goes by them", left_out.says());
-        }
         Ok(Source {
             part,
-            no_bandwidth: left_out.is_some(),
+            no_bandwidth: crate::config::of_status(&global.config).is_some(),
             engines,
             pools: crate::census::pools(&file.0),
             file,
