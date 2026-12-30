@@ -14,11 +14,11 @@ use serde::Deserialize;
 
 use super::ask::{Filter, Paging, Range, first_day, kinds};
 use super::compare::{Comparison, Value, ends, is_one_of};
-use super::events::{Which, of_kinds};
+use super::events::{Which, of_kinds, one_period};
 use super::frame::{
     Frame, OF_PAIRS, Origin, Reads, Start, Tables, kept_months, of_months_and_kinds,
 };
-use super::groups::among;
+use super::groups::{Sort, among};
 use crate::cost::answered;
 use crate::denominator::{month_name, month_of};
 use crate::error::date;
@@ -45,6 +45,7 @@ pub struct ReplicationAsk {
     /// Empty: every kind.
     pub kinds: Vec<u16>,
     pub count_by: CountBy,
+    pub sort: Sort,
     pub compare: Option<Compare>,
     /// An insert day, days since 1970-01-01; only with `SeenAtAnyTime`.
     pub as_of: Option<u16>,
@@ -56,6 +57,7 @@ impl Default for ReplicationAsk {
             range: Range::default(),
             kinds: Vec::new(),
             count_by: CountBy::SeenAtAnyTime,
+            sort: Sort::Start,
             compare: None,
             as_of: None,
         }
@@ -82,6 +84,10 @@ struct Histogram {
 }
 
 impl Histogram {
+    fn events(&self) -> u64 {
+        self.buckets.iter().map(|(_, events)| events).sum()
+    }
+
     /// The numbers, and the share that stands for the question.
     fn numbers(&self) -> Option<(ReplicationNumbers, Value)> {
         let numbers = ReplicationNumbers::of(&self.buckets.iter().copied().collect())?;
@@ -91,7 +97,7 @@ impl Histogram {
     }
 }
 
-/// The events of each month and kind by the number of relays that held them, the oldest month first.
+/// The events of each month and kind by the number of relays that held them, the oldest month first or the most events.
 pub async fn replication(
     q: &Query,
     ask: &ReplicationAsk,
@@ -112,26 +118,37 @@ pub async fn replication(
                 ("replication_month", &OF_A_RUN)
             }
         };
+        filter.sort(ask.sort);
         filter.compare(ask.compare);
+        if ask.sort == Sort::Events {
+            one_period(&ask.range, Period::Month)?;
+        }
 
         let r = Reads::new(q, budget);
         let question = Question::Replication(ask.count_by);
         let start = Start::Page(ask.as_of, page);
         let frame: Frame<2> = Frame::open(r, question, filter, tables, start).await?;
         let which = Which::Page(frame.key, frame.limit + 1);
-        let read = async |which| histograms(r, ask.count_by, &frame, &kinds, which).await;
+        let read =
+            async |which| histograms(r, ask.count_by, &frame, &kinds, (which, ask.sort)).await;
         let mut found = read(which).await?;
         let has_next = found.len() > frame.limit;
         found.truncate(frame.limit);
         let next = found.last().filter(|_| has_next);
-        let next = next.map(|h| frame.next([h.month.into(), h.kind.into()]));
+        let next = next.map(|h| {
+            let first = match ask.sort {
+                Sort::Start => h.month.into(),
+                Sort::Events => h.events(),
+            };
+            frame.next([first, h.kind.into()])
+        });
         // the first kind of the last month
         let last = if frame.is_part(has_next) {
             read(Which::Last).await?.first().map(|h| (h.month, h.kind))
         } else {
             let month = found.last().map(|h| h.month);
-            let first = found.iter().find(|h| Some(h.month) == month);
-            first.map(|h| (h.month, h.kind))
+            let of_month = found.iter().filter(|h| Some(h.month) == month);
+            of_month.map(|h| (h.month, h.kind)).min()
         };
         let comparison = Comparison::of(ask.compare, Period::Month);
         let page = found.iter().map(|h| (first_day(h.month), h.kind));
@@ -205,14 +222,14 @@ pub async fn replication(
     .await
 }
 
-/// The histograms of `which` in the months of `frame` and of `kinds`, by month and kind. A histogram comes whole, so no page cuts
-/// one in two.
+/// The histograms of `which` in the months of `frame` and of `kinds`, a page in the order of `sort`, else by month and
+/// kind. A histogram comes whole, so no page cuts one in two.
 async fn histograms(
     r: Reads<'_>,
     count_by: CountBy,
     frame: &Frame<2>,
     kinds: &[u16],
-    which: Which<'_, 2>,
+    (which, sort): (Which<'_, 2>, Sort),
 ) -> Result<Vec<Histogram>, ReadError> {
     let (from, to) = match which {
         Which::Of(keys) => {
@@ -237,24 +254,30 @@ async fn histograms(
             format!("count_by = '{word}'"),
         ),
     };
-    let (key, order, limit) = match which {
-        Which::Page(Some([month, kind]), limit) => {
-            let key = format!(" AND (month, kind) > ({month}, {kind})");
-            (key, "month", limit)
-        }
-        Which::Page(None, limit) => (String::new(), "month", limit),
-        Which::Last => (String::new(), "month DESC", 1),
-        Which::Of(keys) => {
+    let (key, behind, order, limit) = match (which, sort) {
+        (Which::Last, _) => (None, None, "month DESC", 1),
+        (Which::Of(keys), _) => {
             let is_asked = is_one_of("(month, kind)", keys, month_of);
-            (is_asked, "month", keys.len())
+            (Some(is_asked), None, "month", keys.len())
+        }
+        (Which::Page(after, limit), Sort::Start) => {
+            let key = after.map(|[month, kind]| format!(" AND (month, kind) > ({month}, {kind})"));
+            (key, None, "month", limit)
+        }
+        (Which::Page(after, limit), Sort::Events) => {
+            let behind = after.map(|[n, kind]| {
+                format!(" HAVING sum(events) < {n} OR sum(events) = {n} AND kind > {kind}")
+            });
+            (None, behind, "sum(events) DESC", limit)
         }
     };
+    let (key, behind) = (key.unwrap_or_default(), behind.unwrap_or_default());
     let sql = format!(
         "SELECT month, kind, groupArray((k, events)) AS buckets, max(day) AS as_of FROM (\
            SELECT month, kind, k, {events} AS events, {day} AS day FROM bigbrotr.{table} \
            WHERE {rows} AND month BETWEEN {from} AND {to}{recorded}{of}{key} \
            GROUP BY month, kind, k HAVING events > 0) \
-         GROUP BY month, kind ORDER BY {order}, kind LIMIT {limit}",
+         GROUP BY month, kind{behind} ORDER BY {order}, kind LIMIT {limit}",
         recorded = frame.recorded("month"),
         of = of_kinds(kinds),
     );

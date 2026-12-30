@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 
 use bigbrotr_core::doc::{Delay, DelayBounds, Late, Period, StatsDelayDoc};
 use bigbrotr_query::ReadError;
-use bigbrotr_query::stats::{self, DelayAsk, insert_day};
+use bigbrotr_query::stats::{self, DelayAsk, Sort, insert_day};
 
 use super::author_volume::rest;
 use super::count::kind_said;
@@ -81,6 +81,7 @@ impl Asks for Delays {
         let ask = DelayAsk {
             range: range(p),
             kinds: kinds.shown(),
+            sort: Sort::Start,
             as_of: p.one("as_of", insert_day),
         };
         Delays { own, ask, kinds }
@@ -119,6 +120,7 @@ impl Asks for Delays {
                 let ask = DelayAsk {
                     range,
                     kinds: Vec::new(),
+                    sort: Sort::Events,
                     ..self.ask.clone()
                 };
                 Some((month, stats::delay(q, &ask, all(), budget).await))
@@ -460,11 +462,10 @@ impl Delays {
             Err(e) => return Some(block(failed(None, e))),
         };
         let items = doc.items.as_ref()?.iter();
-        let mut items: Vec<&Delay> = items.filter(|item| item.events_live > 0).collect();
+        let items: Vec<&Delay> = items.filter(|item| item.events_live > 0).collect();
         if items.is_empty() {
             return None;
         }
-        items.sort_by_key(|item| std::cmp::Reverse(item.events_live));
         let row = |item: &&Delay| {
             let href = self
                 .own
@@ -484,7 +485,10 @@ impl Delays {
         let mut lines = vec![table.into()];
         if items.len() > ROWS || doc.page.next.is_some() {
             lines.push(rest(
-                context.json(self.own.of_month(month, &[("kinds", "")])),
+                context.json(
+                    self.own
+                        .of_month(month, &[("kinds", ""), ("sort", "events")]),
+                ),
             ));
         }
         Some(block(Html::of(&super::Lines { lines })))
@@ -514,7 +518,7 @@ impl Delays {
             ..source(CHART, Some(&read.months), document)
         }];
         if let Some((month, kinds)) = &read.month {
-            let document = self.own.of_month(month, &[("kinds", "")]);
+            let document = (self.own).of_month(month, &[("kinds", ""), ("sort", "events")]);
             sources.push(source(TABLE, kinds.as_ref().ok(), document));
         }
         sources

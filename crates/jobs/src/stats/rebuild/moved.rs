@@ -323,8 +323,8 @@ impl Group<'_> {
     }
 
     /// The months of `created_at` with sightings of the changed addresses, each with their number. A list, a session or an
-    /// audit of such an address says something of the events of other months too: then every month of a table that reads
-    /// them.
+    /// audit of such an address says something of the events of other months too: then every month that ran of a table that
+    /// reads them.
     async fn months(
         &self,
         table: monthly::Table,
@@ -342,7 +342,7 @@ impl Group<'_> {
             _ => 0,
         };
         if of_others > 0 {
-            let every = monthly::months(self.job, self.session, table).await?;
+            let every = monthly::ran(self.session, table).await?;
             months.extend(every.into_iter().map(|month| (month, 0)));
         }
         if touches.sightings > 0 {

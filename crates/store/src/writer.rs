@@ -75,7 +75,7 @@ use crate::metrics::{LaneLabel, StepLabel, StoreMetrics, TableLabel};
 use crate::ops::rebuild;
 use crate::pg::rows::epoch_journal::{self, Entry, Held, Journal, Sample};
 use crate::pg::rows::open_epoch::{self, BodyWriter};
-use crate::pg::rows::{live_journal, repeats, seen};
+use crate::pg::rows::{live_journal, repeats, richer, seen};
 use crate::{Error, ch_error, count, pg, pg_error};
 
 /// The time limit of the PostgreSQL transaction of an epoch follows its measured time (docs/spec/flow.md#commit-limit):
@@ -1149,6 +1149,7 @@ impl Writer {
         // Per id of the epoch, whether `events` holds its body: more than one row can hold sightings of it.
         let mut stored = HashMap::new();
         let mut sightings = 0;
+        let mut richer = BTreeMap::new();
         let mut again = BTreeMap::new();
         // Each body that is there goes onto the disk before the first row that says so, as in the chain.
         let door = self.copy_door().await?;
@@ -1162,7 +1163,7 @@ impl Writer {
         self.disk.sync(since).await?;
         for parts in in_turns(&held) {
             let row = self.journal_rows(&held, parts).await?;
-            sightings += self.complete_rows(&row, &mut stored).await?;
+            sightings += (self.complete_rows(&row, &mut stored, &mut richer)).await?;
         }
         self.disk.sync(since).await?;
         // Only the rows that were read: rows of other content with their number are a later writer's.
@@ -1177,6 +1178,7 @@ impl Writer {
             let part = i32::try_from(part).unwrap_or(i32::MAX);
             repeats::add(&tx, repeats::Table::Events, part, rows).await?;
         }
+        richer::add(&tx, &richer).await?;
         tx.commit().await.map_err(pg_error(at))?;
         Ok(Completed {
             epoch: cut,
@@ -1196,11 +1198,13 @@ impl Writer {
     /// values, and the samples of the sessions whose final row `sessions` holds. A sighting whose body is not stored is
     /// not written: no sighting before its body. A sample whose session has no final row is not written: the close of
     /// the open sessions, after this step, ends that session `interrupted`, and such a session has no samples. `known`
-    /// gets each new id of these rows. Returns the sightings written.
+    /// gets each new id of these rows, and `richer` by kind the bodies that made a stored row richer, as the end of an
+    /// epoch counts them (docs/spec/statistics.md#richer-rows). Returns the sightings written.
     async fn complete_rows(
         &mut self,
         row: &Journal,
         known: &mut HashMap<[u8; 32], bool>,
+        richer: &mut BTreeMap<u16, u64>,
     ) -> Result<u64, Error> {
         // One sighting per key, the earliest `first_seen`, as an epoch keeps it: a journal that holds a key twice
         // writes one row.
@@ -1224,6 +1228,12 @@ impl Writer {
             .filter(|e| stored.get(&e.id).is_some_and(|s| s.holds(e.level)))
             .map(|e| (e.id, e))
             .collect();
+        // Such a body keeps the insert day of the stored one. One of the day of the epoch says nothing, and need not: no
+        // table has counted that day while the epoch is open.
+        let is_richer = |e: &&&Entry| stored.get(&e.id).is_some_and(|s| s.ins < row.ins);
+        for e in arrives.values().filter(is_richer) {
+            *richer.entry(e.kind).or_default() += 1;
+        }
         // Of each stored body, whatever its level is now: a prune can have lowered it since. A row that is there merges.
         let bodies: Vec<Key> = journal_keys(row)
             .into_iter()

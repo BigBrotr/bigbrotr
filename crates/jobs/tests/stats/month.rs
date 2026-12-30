@@ -31,7 +31,7 @@ pub(crate) const TABLES: [&str; 4] = [
 ];
 
 async fn due(rig: &Rig, day: i32) -> Vec<u32> {
-    rig.checkpoint("relay_day", day, "ok").await;
+    rig.month_reads(day).await;
     let session = Session::open(rig.job()).await.unwrap();
     monthly::due(rig.job(), &session, STEP).await.unwrap()
 }
@@ -376,7 +376,7 @@ async fn one_name_rebuilds_the_step() {
 async fn a_slice_counts_the_copies() {
     const K: u64 = 4_200;
     let rig = Rig::new().await;
-    rig.checkpoint("relay_day", D, "ok").await;
+    rig.month_reads(D).await;
     crate::overlap::monthly_rows(&rig).await;
     for (group, n, from, second, relays, method) in [
         (1, 4_000, START, 60, "[7]", "import"),
@@ -431,7 +431,7 @@ async fn a_slice_counts_the_copies() {
 #[tokio::test]
 async fn an_hour_with_no_body_is_counted() {
     let rig = Rig::new().await;
-    rig.checkpoint("relay_day", D, "ok").await;
+    rig.month_reads(D).await;
     crate::overlap::monthly_rows(&rig).await;
     let author = hex32(0xc0, 1);
     let ev = |n: u64, at: u64| Ev::new(1, &author, at, &hex32(0xc1, n), D);

@@ -291,7 +291,7 @@ mod tests {
 
     // Property: a table that has a month after its end has it once the first day after the month is closed; until then the
     // month waits, also on the evening of its last day, and is never "none seen". A table of days has a month with its last
-    // day. Source of truth: docs/spec/statistics.md#monthly, "when `relay_day` holds an insert day after the last day of M".
+    // day. Source of truth: docs/spec/statistics.md#monthly, "holds an insert day after the last day of M".
     #[test]
     fn a_month_waits_for_the_day_after_it() {
         let of = |as_of, is_after_end| Periods {

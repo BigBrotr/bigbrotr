@@ -253,7 +253,7 @@ const TYPES: &[(&str, &str)] = &[
     ("status", "Enum8"),
     ("statuses", "Map(String, UInt32)"),
     ("still_announced", "UInt64"),
-    ("still_served", "UInt64"),
+    ("still_served", "Nullable(UInt64)"),
     ("superseded", "UInt64"),
     ("t_from", "UInt64"),
     ("t_min", "UInt64"),

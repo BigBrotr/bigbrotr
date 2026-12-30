@@ -68,7 +68,7 @@ type Case = (u16, &'static str, &'static [u32], Vec<(u32, Says)>);
 async fn no_holder_left_equals_direct() {
     let rig = Rig::new().await;
     monthly_rows(&rig).await;
-    rig.checkpoint("relay_day", D + 9, "ok").await;
+    rig.month_reads(D + 9).await;
     relays(&rig, 20).await;
     let (none_left, not_audited, caused, held) = ("0 0 1", "1 0 0", "0 1 0", "0 0 0");
     // Relays 1 (with 3) and 2 are audited, 10 never, 11 before the first sighting of the events, and 12 with a skipped kind.

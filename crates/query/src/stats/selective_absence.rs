@@ -14,6 +14,7 @@ use clickhouse::Row as ChRow;
 use serde::Deserialize;
 
 use super::ask::{Filter, Paging, Range, unrestricted};
+use super::deletion_compliance::unknown;
 use super::events::{of_kinds, one_period};
 use super::frame::{Frame, OF_PAIRS, Origin, Reads, Start, Tables, bad, canonical, kept_months};
 use super::groups::Sort;
@@ -203,7 +204,13 @@ pub async fn selective_absence(
         };
         let items: Vec<SelectiveAbsence> = found.into_iter().map(item).collect();
         let mut missing = Missing::default();
-        let items = frame.known(q, items, ("items", &kinds), &mut missing)?;
+        let items = match unknown(q, &r.periods().await?) {
+            Some(word) => {
+                missing.0.push(("items".to_owned(), word));
+                None
+            }
+            None => frame.known(q, items, ("items", &kinds), &mut missing)?,
+        };
         let cells = items.is_some().then_some(cells);
         if let Some((_, word)) = missing.0.first().filter(|_| cells.is_none()) {
             missing.0.insert(0, ("authors".to_owned(), *word));

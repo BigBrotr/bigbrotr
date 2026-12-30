@@ -464,7 +464,7 @@ async fn an_event_that_expires_during_the_audit_is_expired() {
     let dropped: Vec<(Ev, u32, &str)> = events.into_iter().map(|(e, c)| (e, 2, c)).collect();
     presence_says_the_same(&rig, &dropped, ended).await;
     monthly_rows(&rig).await;
-    rig.checkpoint("relay_day", D + 2, "ok").await;
+    rig.month_reads(D + 2).await;
     run(&rig, "no_holder_left", MONTH, ONE).await.unwrap();
     // The other relay of each event was never audited.
     let month = "SELECT kind, events, not_audited, caused, none_left FROM no_holder_left";

@@ -86,7 +86,9 @@ async fn read(r: Reads<'_>) -> Result<StatsIndexDoc, ReadError> {
     // and an event has 7 days to arrive on other relays
     let lacks = |question: Question| match question {
         Question::Cited => cited::unknown(q, &periods, done("cited_day"), Reference::Any),
-        Question::DeletionCompliance => deletion_compliance::unknown(q, &periods),
+        Question::DeletionCompliance | Question::NoHolderLeft | Question::SelectiveAbsence => {
+            deletion_compliance::unknown(q, &periods)
+        }
         Question::Zaps => zaps::unknown(q),
         Question::ArrivalSpread => first_spread.map(|_| MissingWord::NotYet),
         _ => None,
@@ -156,7 +158,14 @@ async fn read(r: Reads<'_>) -> Result<StatsIndexDoc, ReadError> {
                 let (failed, _) = failures.among(lacks, None);
                 Some(failed.map_or(MissingWord::NotYet, |_| MissingWord::Failed))
             }
-            Question::Cited | Question::Zaps if lacks.is_some() => lacks,
+            Question::Cited
+            | Question::Zaps
+            | Question::NoHolderLeft
+            | Question::SelectiveAbsence
+                if lacks.is_some() =>
+            {
+                lacks
+            }
             _ if has_items => None,
             Question::ArrivalSpread => cause_of_kinds.or(lacks),
             _ => lacks.or(cause_of_kinds),

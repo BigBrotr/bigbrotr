@@ -300,14 +300,21 @@ pub struct Removals {
     pub back: u64,
     /// The ids that the audit compared on the relay in that month, one pass per window.
     pub audited: u64,
-    /// `unexplained / audited`, the only share; null with `audited` 0, which the surfaces print "not asked again yet".
+    /// The part of the audited ids that are gone for no such cause, the only share: `unexplained` of the months of
+    /// `created_at` that an audit reached, over `audited`. Null with `audited` 0, which the surfaces print "not asked again
+    /// yet".
     pub unexplained_share: Option<f64>,
 }
 
 impl Removals {
-    /// The removals of `month`: the copies gone by cause, the `back` transitions and the ids audited, with
-    /// `unexplained_share` = `unexplained / audited`, null when `audited` is 0.
-    pub fn new(month: String, gone: &GoneByCause, back: u64, audited: u64) -> Removals {
+    /// The removals of `month`: the copies gone by cause, the `back` transitions, the ids audited, and how many of the
+    /// `unexplained` are of the months of `created_at` of these ids: the walks of a relay find some gone in others too.
+    pub fn new(
+        month: String,
+        gone: &GoneByCause,
+        back: u64,
+        (audited, of_audited): (u64, u64),
+    ) -> Removals {
         Removals {
             month,
             retention: gone.retention,
@@ -317,7 +324,7 @@ impl Removals {
             unexplained: gone.unexplained,
             back,
             audited,
-            unexplained_share: (audited > 0).then(|| float(gone.unexplained) / float(audited)),
+            unexplained_share: (audited > 0).then(|| float(of_audited) / float(audited)),
         }
     }
 }

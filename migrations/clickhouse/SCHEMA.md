@@ -476,7 +476,7 @@ SELECT relay, kind, told, still_served, still_announced, removed, unknown FROM b
 | relay | String | The canonical relay, by the relay map of the run. |
 | kind | UInt16 | Kind of the target. |
 | told | UInt64 | Targets that the relay held when the deletion request reached it: the denominator of the four below, which add up to it. |
-| still_served | UInt64 | Targets that it served to a spot check after the request. |
+| still_served | Nullable(UInt64) | Targets that it served to a spot check after the request; NULL: by the day of the run no spot check had asked it for a target of a request. |
 | still_announced | UInt64 | Targets that an audit after the request found in its NIP-77 set. |
 | removed | UInt64 | Targets that it no longer has. |
 | unknown | UInt64 | The rest of told: no check and no audit after the request says what the relay did. |
@@ -560,9 +560,9 @@ SELECT kind, count() AS events FROM bb.event WHERE kind IN (0, 1, 3) AND created
 | level | Enum8('meta' = 10, 'lean' = 20, 'full' = 30) | Storage level: full keeps everything, lean drops content, meta also drops sig and the tags but d and expiration. |
 | received_bytes | UInt32 | Bytes of content as received, at every level. |
 | insert_day | Date | The UTC day the first body row of this id at its level entered. |
-| deletion_requested | Nullable(Bool) | The author asked to delete it (NIP-09), by a request that entered up to as_of of deletion in bb.derived_state; NULL before the first such day. |
+| deletion_requested | Nullable(Bool) | The author asked to delete it (NIP-09), by a request that entered up to as_of of deletion in bb.derived_state. NULL while a request can be missing: before the first such day, while deletion is rebuilding, and of an author with a kind 5 stored at meta. |
 | expired | Bool | Its expiration tag (NIP-40) is in the past now. |
-| vanish_requested | Nullable(Bool) | The author asked every relay to vanish (NIP-62, ALL_RELAYS) at or after created_at; NULL as in deletion_requested. |
+| vanish_requested | Nullable(Bool) | The author asked every relay to vanish (NIP-62, ALL_RELAYS) at or after created_at; NULL as in deletion_requested, by its kind 62. |
 
 ## bb.event_by_id
 
@@ -590,9 +590,9 @@ SELECT pubkey, kind, created_at, level, content FROM bb.event_by_id(id = '9d2dc5
 | level | Enum8('meta' = 10, 'lean' = 20, 'full' = 30) | Storage level. |
 | received_bytes | UInt32 | Bytes of content as received, at every level. |
 | insert_day | Date | The UTC day the first body row of this id at its level entered. |
-| deletion_requested | Nullable(Bool) | The author asked to delete it (NIP-09), by a request in the record now; NULL when none is found before the first closed day of deletion in bb.derived_state. |
+| deletion_requested | Nullable(Bool) | The author asked to delete it (NIP-09), by a request in the record now; NULL when none is found and one can be missing, as in bb.event. |
 | expired | Bool | Its expiration tag (NIP-40) is in the past now. |
-| vanish_requested | Nullable(Bool) | The author asked every relay to vanish (NIP-62, ALL_RELAYS) at or after created_at; NULL as in deletion_requested. |
+| vanish_requested | Nullable(Bool) | The author asked every relay to vanish (NIP-62, ALL_RELAYS) at or after created_at; NULL as in deletion_requested, by its kind 62. |
 
 ## bb.events_of
 
@@ -620,9 +620,9 @@ SELECT kind, count() AS events FROM bb.events_of(author = '74b5e5ee60b911b3e732c
 | level | Enum8('meta' = 10, 'lean' = 20, 'full' = 30) | Storage level. |
 | received_bytes | UInt32 | Bytes of content as received, at every level. |
 | insert_day | Date | The UTC day the first body row of this id at its level entered. |
-| deletion_requested | Nullable(Bool) | The author asked to delete it (NIP-09), by a request that entered up to as_of of deletion in bb.derived_state; NULL before the first such day. |
+| deletion_requested | Nullable(Bool) | The author asked to delete it (NIP-09), by a request that entered up to as_of of deletion in bb.derived_state. NULL while a request can be missing: before the first such day, while deletion is rebuilding, and of an author with a kind 5 stored at meta. |
 | expired | Bool | Its expiration tag (NIP-40) is in the past now. |
-| vanish_requested | Nullable(Bool) | The author asked every relay to vanish (NIP-62, ALL_RELAYS) at or after created_at; NULL as in deletion_requested. |
+| vanish_requested | Nullable(Bool) | The author asked every relay to vanish (NIP-62, ALL_RELAYS) at or after created_at; NULL as in deletion_requested, by its kind 62. |
 
 ## bb.facet_day
 
@@ -702,9 +702,9 @@ SELECT id, pubkey, created_at, content FROM bb.feed(kind = 1) LIMIT 10
 | level | Enum8('meta' = 10, 'lean' = 20, 'full' = 30) | Storage level. |
 | received_bytes | UInt32 | Bytes of content as received, at every level. |
 | insert_day | Date | The UTC day the first body row of this id at its level entered. |
-| deletion_requested | Nullable(Bool) | The author asked to delete it (NIP-09), by a request that entered up to as_of of deletion in bb.derived_state; NULL before the first such day. |
+| deletion_requested | Nullable(Bool) | The author asked to delete it (NIP-09), by a request that entered up to as_of of deletion in bb.derived_state. NULL while a request can be missing: before the first such day, while deletion is rebuilding, and of an author with a kind 5 stored at meta. |
 | expired | Bool | Its expiration tag (NIP-40) is in the past now. |
-| vanish_requested | Nullable(Bool) | The author asked every relay to vanish (NIP-62, ALL_RELAYS) at or after created_at; NULL as in deletion_requested. |
+| vanish_requested | Nullable(Bool) | The author asked every relay to vanish (NIP-62, ALL_RELAYS) at or after created_at; NULL as in deletion_requested, by its kind 62. |
 
 ## bb.follow_span
 
@@ -1511,7 +1511,7 @@ SELECT relay, month, unexplained, audited, unexplained_share FROM bb.relay_remov
 | unexplained | UInt64 | Copies gone with no cause in the record. |
 | back | UInt64 | Copies that the relay gave again. |
 | audited | UInt64 | Ids of one audit pass: per month of created_at the largest day of the month, summed. 0: not audited. |
-| unexplained_share | Nullable(Float64) | unexplained / audited, the one share; NULL when the relay was not audited. |
+| unexplained_share | Nullable(Float64) | The unexplained of the months of created_at that an audit reached, over audited: the one share; NULL when the relay was not audited. |
 | as_of | Nullable(Date) | The last audit day in the counts, UTC. |
 
 ## bb.relay_span

@@ -878,6 +878,8 @@ mod lookup {
                     AT + 6,
                     "[['relay', 'wss://r1.example']]".to_owned(),
                 ),
+                // the request to vanish that a kind 5 names stays: NIP-62
+                (33, 5, A3, AT + 9, list(&[e(32)])),
             ],
         )
         .await;
@@ -913,6 +915,7 @@ mod lookup {
         check(6, None, request(31, AT + 4)).await;
         check(7, None, None).await;
         check(8, None, None).await;
+        check(32, None, None).await;
 
         let remove = async |n: u8| {
             let sql = format!("DELETE FROM events WHERE id = unhex('{}')", id(n));

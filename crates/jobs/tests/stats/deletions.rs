@@ -231,7 +231,7 @@ async fn deletion_compliance_equals_direct() {
     const NONE: &str = "not told";
     let rig = Rig::new().await;
     monthly_rows(&rig).await;
-    rig.checkpoint("relay_day", D + 9, "ok").await;
+    rig.month_reads(D + 9).await;
     relays(&rig, 90).await;
     // Each key ends in a zero byte, which a cast of the engine from bytes to text drops.
     let author = |n: u64| hex32(0xa0, n << 8);
@@ -570,7 +570,7 @@ async fn deletion_compliance_equals_direct() {
 async fn a_long_address_on_many_relays_fits() {
     let rig = Rig::new().await;
     monthly_rows(&rig).await;
-    rig.checkpoint("relay_day", D + 9, "ok").await;
+    rig.month_reads(D + 9).await;
     relays(&rig, 6_000).await;
     let author = hex32(0xa0, 1);
     let long = "repeat('d', 480000)";
@@ -608,7 +608,7 @@ async fn a_long_address_on_many_relays_fits() {
 
 /// Runs the month of `deletion_compliance` with this memory for a statement.
 async fn compliance_within(rig: &Rig, bytes: u64) {
-    rig.checkpoint("relay_day", D + 9, "ok").await;
+    rig.month_reads(D + 9).await;
     let store = limited(rig, &memory(bytes)).await;
     let session = Session::open(rig.job()).await.unwrap();
     let table = table("deletion_compliance");

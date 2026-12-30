@@ -936,7 +936,7 @@ async fn other_error_is_sent_once() {
     let events = [(1, T - 30 * DAY), (2, T - 20 * DAY)]
         .map(|(n, at)| Ev::new(1, &hex32(1, 1), at, &hex32(1, n), D));
     rig.write(&events).await;
-    rig.checkpoint("relay_day", D, "ok").await;
+    rig.month_reads(D).await;
     rig.ch("ALTER TABLE relay_month ADD CONSTRAINT held CHECK relay > 100")
         .await;
     let session = Session::open(rig.job()).await.unwrap();

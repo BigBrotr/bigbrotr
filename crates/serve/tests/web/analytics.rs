@@ -918,6 +918,49 @@ async fn events_of_one_group() {
     assert!(!none.contains("without its tags"), "{none}");
 }
 
+// Property: in a month with more kinds than one answer of a document has, the kind with the most events is the first row of
+// "Each kind", whatever its number, and the document that the table links to has it first. Source of truth: the rows
+// written here: 501 kinds with few events, and the kind 65,000 with the most.
+#[tokio::test]
+async fn the_largest_kind_is_first_among_many() {
+    let db = a_year().await;
+    fill(&db, 1, 3).await;
+    let kinds = "(SELECT if(number = 501, 65000, 40000 + number) AS kind, if(number = 501, 9000000, 5) AS events FROM numbers(502))";
+    for sql in [
+        format!(
+            "INSERT INTO kind_day (day, kind, ins, n, bytes) SELECT toDate('2026-11-04'), kind, {D}, events, 1 FROM {kinds}"
+        ),
+        format!(
+            "INSERT INTO delay_first (month, kind, b, late, ins, n) SELECT 202611, kind, 3, 'no', {D}, events FROM {kinds}"
+        ),
+        format!(
+            "INSERT INTO replication (month, kind, k, ins, delta) SELECT 202611, kind, 2, {D}, events FROM {kinds}"
+        ),
+        format!(
+            "INSERT INTO no_holder_left (month, kind, events, not_audited, caused, none_left, as_of) \
+             SELECT 202611, kind, events, 0, 0, 1, {D} FROM {kinds}"
+        ),
+    ] {
+        ch(&db, &sql).await;
+    }
+    let addr = open(&db).await;
+    for path in ["replication", "delay", "no-holder-left"] {
+        let page = page(addr, &format!("/stats/{path}?month=2026-11")).await;
+        let kinds = within(&page, "kinds");
+        let seen = rows(&page, "kinds");
+        assert!(seen[0][0].contains("65000"), "{path}: {:?}", seen[0]);
+        assert_eq!(seen[0][1], "9,000,000", "{path}");
+        assert!(
+            words(kinds).contains("those with the most events come first"),
+            "{path}"
+        );
+        let hrefs = links(kinds);
+        let href = hrefs.iter().find(|href| href.starts_with("/v1/stats/"));
+        let doc: Value = asked(addr, href.unwrap(), OPS).await.ok();
+        assert_eq!(doc["items"][0]["kind"], 65_000, "{path}: {href:?}");
+    }
+}
+
 // Property (`web::overlap_thresholds_in_url`): the form of the overlap has the two numbers of the groups of one content, a
 // request with others forms the groups again and changes no pair, and the address holds them; the matrix has the relays
 // with the most events and the shares of the document; a stored pair is there month by month, and a pair that is not in

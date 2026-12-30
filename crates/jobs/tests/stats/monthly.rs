@@ -1,6 +1,6 @@
 //! The monthly runner (docs/spec/statistics.md#monthly) on a table of the tests, `relay_month`, with the SQL file
 //! `relay_month.sql` beside this one: when a month runs, how a run replaces it, and what a removal keeps. Its clock is
-//! the last insert day that `relay_day` holds, which each test writes.
+//! the last insert day that the tables of the day job hold, which each test writes.
 
 use bigbrotr_jobs::stats::monthly::{self, Run, Table, whole};
 use bigbrotr_jobs::stats::run::{Session, Slice};
@@ -42,17 +42,17 @@ async fn session(rig: &Rig) -> Session {
     Session::open(rig.job()).await.unwrap()
 }
 
-/// The months that are due once `relay_day` holds the insert day `day`.
+/// The months that are due once the tables of the day job hold the insert day `day`.
 async fn due(rig: &Rig, day: i32) -> Vec<u32> {
-    rig.checkpoint("relay_day", day, "ok").await;
+    rig.month_reads(day).await;
     monthly::due(rig.job(), &session(rig).await, TABLE)
         .await
         .unwrap()
 }
 
-/// Runs `month` once `relay_day` holds the insert day `day`.
+/// Runs `month` once the tables of the day job hold the insert day `day`.
 async fn run(rig: &Rig, month: u32, day: i32) -> Run {
-    rig.checkpoint("relay_day", day, "ok").await;
+    rig.month_reads(day).await;
     let run = rig::month(rig.job(), &session(rig).await, TABLE, month, ONE).await;
     run.unwrap().unwrap()
 }
@@ -116,6 +116,31 @@ async fn monthly_due() {
         .await;
     let oldest_first = [0, 202_611, 202_001, 202_612];
     assert_eq!(due(&rig, JANUARY + 30).await, oldest_first);
+}
+
+// Property: a month waits for the last of the tables that say why a relay no longer has an event, though its pairs are
+// counted: with the day before, or built again now, it is not due, and a run counts up to the day that all of them hold.
+// Else an event that its author deleted is one that went with no cause. Source of truth: the days written here.
+#[tokio::test]
+async fn a_month_waits_for_the_causes_of_its_removals() {
+    let rig = rig().await;
+    pairs(&rig, "2026-12-31", D, 1_000).await;
+    let session = session(&rig).await;
+    let due = async || monthly::due(rig.job(), &session, TABLE).await.unwrap();
+    for behind in ["current", "deletion", "write_relay_span"] {
+        rig.month_reads(JANUARY).await;
+        rig.checkpoint(behind, JANUARY - 1, "ok").await;
+        assert_eq!(due().await, NONE, "{behind} is a day behind");
+        rig.checkpoint(behind, JANUARY, "rebuilding").await;
+        assert_eq!(due().await, NONE, "{behind} is built again");
+        rig.checkpoint(behind, JANUARY, "failed").await;
+        assert_eq!(due().await, [202_612], "{behind} holds the day");
+    }
+    rig.month_reads(JANUARY + 5).await;
+    rig.checkpoint("deletion", JANUARY + 2, "ok").await;
+    let run = rig::month(rig.job(), &session, TABLE, 202_612, ONE).await;
+    let as_of = JANUARY + 2;
+    assert_eq!(run.unwrap(), Some(Run::Done { as_of }));
 }
 
 // Property: a run leaves no row of the run before it: a relay that the record does not give any more is gone after the
@@ -221,7 +246,7 @@ async fn month_kept_after_source_removed() {
     )
     .await;
     pairs(&rig, "2026-12-05", D, 1).await;
-    rig.checkpoint("relay_day", JANUARY, "ok").await;
+    rig.month_reads(JANUARY).await;
     let november = rig.read(ROWS).await;
     let session = session(&rig).await;
     let mut all = Vec::new();

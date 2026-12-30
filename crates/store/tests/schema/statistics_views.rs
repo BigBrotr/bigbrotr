@@ -658,7 +658,7 @@ async fn retention_horizon_latest() {
 // Property: a view of a month table gives the newest run of each month and nothing of an earlier one, not even a key
 // that only the earlier run wrote; the slices of a run add up; a month that the job replaces, by the statement of the
 // job, reads as the new one, and the other months stay. `unknown` is told less the three classes, up to 2^64 - 1; a
-// share is NULL when expected is 0, else the missing events over the expected ones; `removed` is NULL when none of them
+// `still_served` is NULL while no spot check had asked the relay for a target of a request; a share is NULL when expected is 0, else the missing events over the expected ones; `removed` is NULL when none of them
 // was audited, and the share too when none was refused either; the cells per author are not summed. A row of an address
 // that a later relay map makes an alias keeps its name. Source of truth: the rows written here, summed by hand;
 // docs/spec/statistics.md#month-replace, #deletion-compliance, #no-holder-left and #selective-absence.
@@ -682,7 +682,7 @@ async fn v08_month_views_latest_state() {
     }
     let of_october = |row: &str| {
         [
-            "1970-01-01 wss://a.example 1 18446744073709551615 0 0 0 18446744073709551615 2026-11-03",
+            r"1970-01-01 wss://a.example 1 18446744073709551615 \N 0 0 18446744073709551615 2026-11-03",
             "2026-09-01 ws://a.example 1 3 1 1 1 0 2026-11-03",
             row,
         ]
@@ -710,8 +710,29 @@ async fn v08_month_views_latest_state() {
     }
     assert_eq!(
         read(&db, "deletion_compliance").await,
-        of_october("2026-10-01 wss://b.example 7 2 0 0 2 0 2026-11-05")
+        of_october(r"2026-10-01 wss://b.example 7 2 \N 0 2 0 2026-11-05")
     );
+    // `still_served` is 0 only after a check of the claim: not one of another claim or relay, nor one after the run
+    for (check, is_first) in [
+        (format!("1, 202610, 'announced', {D1}"), false),
+        (format!("3, 202610, 'deleted_target', {D1}"), false),
+        (format!("1, 202611, 'deleted_target', {D2}"), false),
+        (format!("1, 202610, 'deleted_target', {D1}"), true),
+    ] {
+        run(
+            &db,
+            &format!("INSERT INTO id_checks VALUES ({check}, 0, 1, 0)"),
+        )
+        .await;
+        let served = if is_first { "0" } else { r"\N" };
+        assert_eq!(
+            read(&db, "deletion_compliance").await[0],
+            format!(
+                "1970-01-01 wss://a.example 1 18446744073709551615 {served} 0 0 18446744073709551615 2026-11-03"
+            ),
+            "{check}"
+        );
+    }
 
     for sql in [
         format!(

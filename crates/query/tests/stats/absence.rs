@@ -29,6 +29,8 @@ pub(super) async fn fill(db: &TempDb) {
             "1, 202611, 202610, 20780, 0, 2, 1, 0, 3, 1, 900",
             "1, 202611, 202610, 20787, 0, 1, 0, 0, 1, 0, 1000",
             "1, 202611, 202609, 20787, 40, 0, 0, 1, 0, 0, 500",
+            // its walks found more gone in a month that no audit reached: none of the ids of the share
+            "1, 202611, 202608, 20787, 0, 0, 0, 0, 2000, 0, 0",
             "1, 202612, 202610, 20794, 0, 0, 0, 0, 2, 2, 990",
             "1, 202612, 202610, 20796, 0, 0, 0, 0, 1, 0, 980",
             // a relay with no audit, whose walks found two known ids gone
@@ -73,7 +75,7 @@ async fn removals_by_month() {
     let db = world().await;
     let q = query(&db).await;
     let doc = whole(&db, &q, "relay wss://old.example.com").await;
-    let november = json!(["2026-11", 40, 3, 1, 1, 4, 1, 1500, 4.0 / 1500.0]);
+    let november = json!(["2026-11", 40, 3, 1, 1, 2004, 1, 1500, 4.0 / 1500.0]);
     let december = json!(["2026-12", 0, 0, 0, 0, 3, 2, 990, 3.0 / 990.0]);
     assert_eq!(
         rows(&doc["removals"], &REMOVED),
@@ -139,7 +141,7 @@ async fn removals_by_month() {
         .await;
     }
     let old = whole(&db, &q, "relay wss://old.example.com").await;
-    let november = json!(["2026-11", 40, 3, null, 1, 4, 1, 1500, 4.0 / 1500.0]);
+    let november = json!(["2026-11", 40, 3, null, 1, 2_004, 1, 1500, 4.0 / 1500.0]);
     assert_eq!(
         rows(&old["removals"], &REMOVED),
         json!([november, december.clone()])

@@ -1978,7 +1978,8 @@ async fn presence_reads_removals() {
 
 // Property: bb.relay_removal_month counts the rows of every audit day of a month under each cause, and as `audited` the
 // ids of one pass: per month of created_at the largest day, summed over those months. Two audit days over one window
-// give the larger one. A relay with `audited` 0 has no share. A row written twice counts once, a row after the
+// give the larger one. The share has the unexplained of these months alone, so it is no more than 1 where the walks found
+// more gone in a month with no audit. A relay with `audited` 0 has no share. A row written twice counts once, a row after the
 // checkpoint is not read. Source of truth: the rows written here, summed by hand;
 // docs/spec/statistics.md#relay-removal-month.
 #[tokio::test]
@@ -1986,7 +1987,7 @@ async fn relay_removal_month_one_pass() {
     let db = statistics_views::database().await;
     let rows = "INSERT INTO relay_removal_month VALUES \
         (1, 202611, 202610, 20760, 1, 2, 3, 4, 5, 6, 100), (1, 202611, 202610, 20761, 0, 0, 0, 0, 5, 1, 140), \
-        (1, 202611, 202609, 20760, 0, 0, 0, 0, 2, 0, 60), (1, 202612, 202610, 20790, 0, 0, 0, 0, 1, 0, 8), \
+        (1, 202611, 202609, 20760, 0, 0, 0, 0, 2, 0, 60), (1, 202611, 202608, 20760, 0, 0, 0, 0, 900, 0, 0), (1, 202612, 202610, 20790, 0, 0, 0, 0, 1, 0, 8), \
         (3, 202611, 202610, 20761, 0, 0, 0, 0, 7, 0, 0), (3, 202612, 202610, 20800, 0, 0, 0, 0, 9, 0, 9)";
     statistics_views::run(&db, rows).await;
     assert_eq!(
@@ -1998,7 +1999,7 @@ async fn relay_removal_month_one_pass() {
     assert_eq!(
         statistics_views::read(&db, "relay_removal_month").await,
         [
-            "wss://a.example 2026-11-01 1 2 3 4 12 7 200 0.06 2026-12-03",
+            "wss://a.example 2026-11-01 1 2 3 4 912 7 200 0.06 2026-12-03",
             "wss://a.example 2026-12-01 0 0 0 0 1 0 8 0.125 2026-12-03",
             "wss://b.example 2026-11-01 0 0 0 0 7 0 0 \\N 2026-12-03",
         ]

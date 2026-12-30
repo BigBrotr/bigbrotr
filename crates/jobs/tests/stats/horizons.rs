@@ -118,7 +118,7 @@ pub(crate) const STATEMENT: u64 = 454 << 20;
 async fn drops(by_kind: bool) -> Rig {
     let rig = Rig::new().await;
     monthly_rows(&rig).await;
-    rig.checkpoint("relay_day", D, "ok").await;
+    rig.month_reads(D).await;
     rig.ch(&format!(
         "INSERT INTO relays (id, url, network) SELECT 100 + number, concat('wss://d', toString(number), '.example'), 'clearnet' \
          FROM numbers({RELAYS})"

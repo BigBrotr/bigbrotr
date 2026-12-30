@@ -34,7 +34,8 @@ pub struct CompareParams {
 /// An item against the one with the same key in another period: its keys are there only when `compare` asks for them.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct Against<C> {
-    /// The period and the values of the other item. Null when there is none.
+    /// The period and the values of the other item. Null when there is none. An item that only the other period has is in
+    /// no answer: the request of that period names it.
     pub compared: Option<C>,
     /// The relative change of the number that stands for the question, signed: from 0.16 to 0.14 it is -0.125. Null when
     /// one of the two periods has not ended, there is no other item, or the other value is 0.

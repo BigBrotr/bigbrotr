@@ -345,6 +345,8 @@ pub(crate) enum StatsCmd {
         #[arg(long, value_enum, default_value_t = CountBy::SeenAtAnyTime)]
         count_by: CountBy,
         #[command(flatten)]
+        order: Order,
+        #[command(flatten)]
         against: Against,
         #[command(flatten)]
         page: Page,
@@ -402,6 +404,8 @@ pub(crate) enum StatsCmd {
         asked: Asked,
         #[command(flatten)]
         kinds: Kinds,
+        #[command(flatten)]
+        order: Order,
         #[command(flatten)]
         page: Page,
         #[command(flatten)]
@@ -520,6 +524,8 @@ pub(crate) enum StatsCmd {
         asked: Asked,
         #[command(flatten)]
         kinds: Kinds,
+        #[command(flatten)]
+        order: Order,
         #[command(flatten)]
         page: Page,
         #[command(flatten)]
