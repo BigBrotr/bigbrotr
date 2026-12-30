@@ -1257,8 +1257,7 @@ fn refused(
     let json = base.context.json(json_of(own, filter));
     let fits = doc.fits.flatten().map(|fits| fits.since);
     let is_ops = base.context.reader.is_ops();
-    // what stands after a command for the host goes on from it
-    let adds = (doc.fix.iter()).take_while(|way| is_ops || !is_for_host(way));
+    let adds = (doc.fix.iter()).filter(|way| is_ops || !is_for_host(way));
     let status = base.context.to("/status", "").filter(|_| is_ops);
     let from = match e {
         ReadError::SearchBuilding { from, .. } => *from,

@@ -263,10 +263,11 @@ pub(super) fn without(path: &str, given: &Address, errors: &[ProblemField]) -> O
     })
 }
 
-/// Whether a way forward is a command for the host: it stands on the pages of an operator alone (docs/spec/web.md#states).
+/// Whether a way forward is a command for the host, or goes on from one: it stands on the pages of an operator alone
+/// (docs/spec/web.md#states).
 // Not a parser: the words are those of this program.
 pub(super) fn is_for_host(way: &str) -> bool {
-    way.contains("bigbrotr ") || way.starts_with("docker ")
+    way.contains("bigbrotr ") || way.starts_with("docker ") || way.starts_with("then ")
 }
 
 /// In the place of a block whose read failed or was refused, so that the rest of the page answers: the words of the problem

@@ -513,10 +513,15 @@ async fn a_visitor_gets_no_command() {
         visitor.contains(says) && operator.contains(says),
         "{visitor}"
     );
-    let command = "bigbrotr export";
-    assert!(operator.contains(command), "{operator}");
-    assert!(
-        !visitor.contains(command) && !visitor.contains("MANIFEST"),
-        "{visitor}"
-    );
+    // the document under them is what the API gives to every reader
+    let ways = |text: &str| {
+        text.split("The same answer as JSON")
+            .next()
+            .unwrap()
+            .to_owned()
+    };
+    for command in ["bigbrotr export", "MANIFEST.json of that folder"] {
+        assert!(ways(&operator).contains(command), "{operator}");
+        assert!(!ways(&visitor).contains(command), "{visitor}");
+    }
 }
