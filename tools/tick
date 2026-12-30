@@ -19,13 +19,14 @@ owner's: run --supervise under tmux, screen or a systemd user unit.
 One session for the whole run: its history is what the coordinator knows. The hook of the beat writes the id of the
 session in .git/loop.session, and each later start resumes that id with the same prompt, also after a usage limit.
 The id is read at each start: a session copied to another account has a new one. After a change of account Claude Code
-asks in the terminal whether to copy the session: a person answers. Only a person starts a fresh session:
+asks in the terminal whether to copy the session: a person answers. An empty file, or an id that cannot be resumed,
+stops the run: it never starts an empty session in place of the old one. Only a person starts a fresh session:
 tools/tick --stop, remove .git/loop.session, tools/tick --start.
 The supervisor polls every POLL seconds. .git/loop.stop: it ends the session and exits. .git/loop.restart: it ends the
 session (SIGTERM) and resumes it. A session that ended by itself starts again after PAUSE seconds. Two that
 ended within FAST seconds of their start, in a row: it starts the session once more with the fallback model
 (models.coordinator_fallback of tools/profile, default opus/high) and logs a "fallback:" line; when that one ends
-within FAST seconds too, the run stops. A session that lasts goes back to the model of .claude/settings.json.
+within FAST seconds too, the run stops. After one that lasted, the next start names the model of .claude/settings.json.
 The beat: each tool call of the session or of one of its subagents touches .git/loop.beat (a hook in
 .claude/settings.json), and so does each tools/status run. A session with no beat for BEAT seconds (since its start or
 the last beat) is idle or stuck, and so are its subagents: the supervisor ends it (SIGTERM, "session end: no beat")
@@ -71,6 +72,16 @@ def fallback_model():
     except (OSError, ValueError, KeyError, TypeError, AttributeError):
         return FALLBACK
 
+def settings_model():
+    """model/effortLevel of .claude/settings.json. A resumed session keeps the model it was saved on, so a resume names
+    it: else the session stays on the fallback model, and a change of the settings has no effect."""
+    try:
+        with open(os.path.join(ROOT, ".claude", "settings.json")) as f:
+            settings = json.load(f)
+        return "%s/%s" % (settings["model"], settings["effortLevel"])
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
+
 TESTING = False  # TICK_AGENT (a stub in place of AGENT) counts only in the self-test and with --test-timing
 
 def cores():
@@ -82,18 +93,19 @@ def cores():
     except (OSError, ValueError, KeyError, TypeError):
         return "0-15"
 
-def session():  # the id that the hook of the beat wrote last; "" before the first tool call of a run
+def session():  # the id that the hook of the beat wrote last; None: no file, so no session yet; "": a broken file
     try:
         return open(at("loop.session")).read().strip()
-    except OSError:
-        return ""
+    except FileNotFoundError:
+        return None
 
-def command(model=None, resume=""):
+def command(model=None, resume=None):
     """The argv of the session: AGENT (TICK_AGENT in a test only; else it is ignored with a line) under taskset; model
     "name/effort" adds --model and --effort after the word claude, resume adds --resume and the id."""
     if os.environ.get("TICK_AGENT") and not TESTING:
         print("tick: TICK_AGENT is ignored outside the self-test")
     argv = shlex.split(os.environ["TICK_AGENT"] if os.environ.get("TICK_AGENT") and TESTING else AGENT)
+    model = model or (settings_model() if resume else None)
     at_claude = argv.index("claude") + 1 if "claude" in argv else len(argv)
     argv[at_claude:at_claude] = ((["--model", model.split("/")[0], "--effort", model.split("/")[1]] if model else [])
                                  + (["--resume", resume] if resume else []))
@@ -118,6 +130,10 @@ def supervise(poll=POLL, pause=PAUSE, fast=FAST, beat=BEAT):
     while not os.path.exists(at("loop.stop")):
         start = time.time()
         same = session()
+        if same == "":
+            write("loop.stop", ".git/loop.session is empty: write the id of the session in it, or remove it for a fresh session")
+            log("stop: .git/loop.session is empty")
+            break
         child = subprocess.Popen(command(model, same), cwd=ROOT, env=environment())
         log("session start: pid %d%s%s" % (child.pid, ", resumes %s" % same if same else "", ", model %s" % model if model else ""))
         why = "ended"
@@ -289,11 +305,30 @@ def self_test():
         env["CLAUDE_PROJECT_DIR"] = tmp
         os.remove(g("args"))
         text = until('echo "$@" >> %s; [ $# = 0 ] && export CLAUDE_CODE_SESSION_ID=one || export CLAUDE_CODE_SESSION_ID=two; %s; exec sleep 300' % (g("args"), beat),
-                     lambda t: t.count("session start") >= 3)
+                     lambda t: os.path.exists(g("args")) and len(open(g("args")).readlines()) >= 3)
         assert open(g("args")).read().splitlines()[:3] == ["", "--resume one", "--resume two"], "10. the same session again, by its last id: %s" % text
         subprocess.run(["sh", "-c", beat], env=dict(env, BB_LOOP="", CLAUDE_CODE_SESSION_ID="other"), check=True)
         assert open(g("loop.session")).read().strip() == "two", "10. a session outside the supervisor writes no id"
-    print("self-test ok: 10 cases")
+        os.remove(g("args")); write_id = lambda text: open(g("loop.session"), "w").write(text)
+        write_id("bad-id\n"); tick("--start", "v0.1")
+        text = supervised('echo "$@" >> %s; exit 1' % g("args"), wait=60)
+        assert open(g("args")).read().splitlines() == ["--resume bad-id"] * 2 + ["--model opus --effort high --resume bad-id"], "11. no empty session: %s" % text
+        assert text and "two sessions in a row" in open(g("loop.stop")).read(), "11. an id that cannot be resumed stops the run"
+        os.remove(g("args")); write_id(""); tick("--start", "v0.1")
+        text = supervised('echo "$@" >> %s; exit 1' % g("args"), wait=60)
+        assert text and not os.path.exists(g("args")) and "loop.session is empty" in open(g("loop.stop")).read(), "11. a broken file starts nothing"
+        write_id("same\n"); os.remove(g("loop.log")); tick("--start", "v0.1")
+        text = until("exec sleep 300", lambda t: t.count("session start") >= 2 or (tick("--restart") and False))
+        assert text.count("resumes same") >= 2, "11. a restart keeps the id: %s" % text
+        os.makedirs(os.path.join(tmp, ".claude"))
+        with open(os.path.join(tmp, ".claude", "settings.json"), "w") as f:
+            f.write('{"model": "opus", "effortLevel": "high"}')
+        kept, ROOT = ROOT, tmp
+        argv = command(None, "same")
+        assert argv[argv.index("claude") + 1:argv.index("claude") + 7] == ["--model", "opus", "--effort", "high", "--resume", "same"], "12. a resume names the model: %s" % argv
+        assert "--model" not in command(), "12. a first start takes the settings"
+        ROOT = kept
+    print("self-test ok: 12 cases")
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
