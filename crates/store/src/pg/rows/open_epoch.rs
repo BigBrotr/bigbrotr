@@ -151,11 +151,15 @@ pub(crate) async fn blocks(
     run: NonZeroU16,
 ) -> Result<Vec<OpenBlock>, Error> {
     let at = "read the open blocks of an import";
-    let sql = "SELECT o.epoch, coalesce(max(b.part) + 1, 0), \
-                 count(b.part) = coalesce(max(b.part) + 1, 0) AND coalesce(sum(octet_length(b.keys)), 0) = 74 * o.bodies::bigint \
-               FROM open_epoch AS o LEFT JOIN open_body AS b USING (epoch) WHERE o.writer = $1 \
-               GROUP BY o.epoch ORDER BY o.epoch";
-    let rows = c.query(sql, &[&BodyWriter::Import(run).to_string()]).await;
+    let sql = format!(
+        "SELECT o.epoch, coalesce(max(b.part) + 1, 0), \
+           count(b.part) = coalesce(max(b.part) + 1, 0) \
+             AND coalesce(sum(octet_length(b.keys)), 0) = {} * o.bodies::bigint \
+         FROM open_epoch AS o LEFT JOIN open_body AS b USING (epoch) WHERE o.writer = $1 \
+         GROUP BY o.epoch ORDER BY o.epoch",
+        fallback::KEY_BYTES
+    );
+    let rows = c.query(&sql, &[&BodyWriter::Import(run).to_string()]).await;
     let block = |r: &Row| {
         Ok(OpenBlock {
             epoch: get(r, 0, at)?,
@@ -477,13 +481,14 @@ pub async fn release(c: &impl GenericClient, writer: BodyWriter) -> Result<u64, 
     .map_err(pg_error(at))
 }
 
-/// The epochs that a look at a locator cannot count on (`locator::Look`): those with an open number, and those that a
-/// journal of collect holds. `maintain` frees the numbers of a collect that ended and leaves its journals, whose bodies get
-/// their rows at the next start of collect; and a power cut can take the rows of an epoch of live that no call has covered.
+/// The epochs that a look at a locator cannot count on (`locator::Look`).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Unfinished {
-    /// Their numbers, sorted.
+    /// The open numbers.
     pub(crate) open: Vec<i64>,
+    /// The others that a journal of collect holds. `maintain` frees the numbers of a collect that ended, whose bodies get
+    /// their rows at its next start; and a power cut can take the rows of an epoch of live that no call has covered.
+    pub(crate) journaled: Vec<i64>,
     /// The highest number that was taken; 0 before the first. An epoch that began later has a higher one.
     pub(crate) last: i64,
 }
@@ -491,13 +496,16 @@ pub(crate) struct Unfinished {
 pub(crate) async fn unfinished(c: &impl GenericClient) -> Result<Unfinished, Error> {
     let at = "read the epochs that are not done";
     let sql = "SELECT coalesce(array_agg(epoch ORDER BY epoch), '{}'), \
+                 (SELECT coalesce(array_agg(epoch ORDER BY epoch), '{}') FROM \
+                   (SELECT epoch FROM epoch_journal UNION SELECT epoch FROM live_journal \
+                    EXCEPT SELECT epoch FROM open_epoch) AS j), \
                  greatest(max(epoch), (SELECT max(epoch) FROM batch), 0) \
-               FROM (SELECT epoch FROM open_epoch UNION SELECT epoch FROM epoch_journal \
-                     UNION SELECT epoch FROM live_journal) AS e";
+               FROM open_epoch";
     let row = c.query_one(sql, &[]).await.map_err(pg_error(at))?;
     Ok(Unfinished {
         open: get(&row, 0, at)?,
-        last: get(&row, 1, at)?,
+        journaled: get(&row, 1, at)?,
+        last: get(&row, 2, at)?,
     })
 }
 

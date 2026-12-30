@@ -204,7 +204,7 @@ impl Blocks {
             // Its other bodies would lack their rows with no sign.
             return Err(Error::Import {
                 run: self.run,
-                reason: OPEN_BODY,
+                reason: "open_body does not hold the key of each body of a cut block, so its number stays open",
             });
         }
         if self.parts < block.parts {
@@ -239,10 +239,6 @@ impl Blocks {
         Ok(())
     }
 }
-
-/// Why a cut block of an import stays open for good (docs/spec/data.md#import).
-const OPEN_BODY: &str =
-    "open_body does not hold the key of each body of a cut block, so its number stays open";
 
 /// The rows of `by_arrival` of the bodies of `keys` under the open number `epoch`, as the chain writes them: no walk has
 /// passed it.

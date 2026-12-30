@@ -126,9 +126,16 @@ impl Look {
     /// The statement that finds whether an epoch whose rows a read since this look can have missed has a body of `of`, a
     /// condition over the columns of `by_arrival`. That table names each body before it is stored.
     pub fn unfinished(&self, of: &str) -> String {
-        let Unfinished { open, last } = &self.unfinished;
-        let open: String = open.iter().map(|n| format!("epoch = {n} OR ")).collect();
-        format!("SELECT count() > 0 FROM bigbrotr.by_arrival WHERE ({open}epoch > {last}) AND {of}")
+        let Unfinished {
+            open,
+            journaled,
+            last,
+        } = &self.unfinished;
+        let numbers = open.iter().chain(journaled);
+        let numbers: String = numbers.map(|n| format!("epoch = {n} OR ")).collect();
+        format!(
+            "SELECT count() > 0 FROM bigbrotr.by_arrival WHERE ({numbers}epoch > {last}) AND {of}"
+        )
     }
 
     /// `proves_miss`, for an answer that says that the record has none of what was asked, not even in an epoch that is not
@@ -137,7 +144,10 @@ impl Look {
         self.proves_miss(&later.look)?;
         // The number of an epoch is a time before its first row. One that no look has seen yet has a later one than this look.
         let first = self.unfinished.open.first().unwrap_or(&self.at_ms);
-        if found || *first <= later.emptied {
+        // A rebuild of this locator that ended after one of a journal has read its bodies: no insert of it ran any more.
+        let rebuilt = self.rebuild.map_or(0, |(_, at)| unix_ms(at));
+        let lost = |n: &i64| (rebuilt + 1..=later.emptied).contains(n);
+        if found || *first <= later.emptied || self.unfinished.journaled.iter().any(lost) {
             return Err(Incomplete {
                 locator: self.locator,
                 progress: None,
@@ -224,6 +234,7 @@ mod tests {
             locator: Locator::Tags,
             unfinished: Unfinished {
                 open: vec![7, 9],
+                journaled: Vec::new(),
                 last: 12,
             },
             at_ms: 13,
@@ -263,12 +274,13 @@ mod tests {
         }
     }
 
-    // Property: the epochs that a look does not count on are those that were open and each later one.
+    // Property: the epochs that a look does not count on are those that were open, those of the journals and each later one.
     #[test]
     fn unfinished_epochs_are_the_open_and_the_later_ones() {
-        let sql = look(None).unfinished("id8 = 1");
-        let end =
-            "FROM bigbrotr.by_arrival WHERE (epoch = 7 OR epoch = 9 OR epoch > 12) AND id8 = 1";
+        let mut look = look(None);
+        look.unfinished.journaled = vec![5];
+        let sql = look.unfinished("id8 = 1");
+        let end = "FROM bigbrotr.by_arrival WHERE (epoch = 7 OR epoch = 9 OR epoch = 5 OR epoch > 12) AND id8 = 1";
         assert!(sql.ends_with(end), "{sql}");
     }
 
@@ -295,6 +307,24 @@ mod tests {
                 let lacks = before.proves_absence(&later(emptied), found).unwrap_err();
                 assert_eq!(lacks.progress, None, "{emptied} {found}");
             }
+        }
+        // An epoch of a journal with no open number, so nothing of it still runs. After a restore, and after a rebuild of the
+        // locator, it lacks nothing.
+        for (rebuilt, emptied, stands) in [
+            (None, 4_000, true),
+            (None, 5_000, false),
+            (Some((State::Ok, 4)), 6_000, false),
+            (Some((State::Ok, 5)), 6_000, true),
+        ] {
+            let mut before = look(rebuilt);
+            (before.unfinished.open, before.at_ms) = (Vec::new(), 13_000);
+            before.unfinished.journaled = vec![5_000];
+            let later = Later {
+                look: before.clone(),
+                emptied,
+            };
+            let got = before.proves_absence(&later, false);
+            assert_eq!(got.is_ok(), stands, "{rebuilt:?} {emptied}");
         }
         let rebuilt = Later {
             look: look(begun),

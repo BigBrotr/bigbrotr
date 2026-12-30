@@ -37,7 +37,7 @@ const GROUPS: usize = 4;
 /// The hex characters of one parameter: the default `http_max_field_value_size` of ClickHouse.
 const FIELD: usize = 128 * 1024;
 /// The bytes of a key: `kind` (2, little-endian), `pubkey` (32), `created_at` (8, little-endian), `id` (32).
-const KEY_BYTES: usize = 2 + 32 + 8 + 32;
+pub(crate) const KEY_BYTES: usize = 2 + 32 + 8 + 32;
 
 /// The key of `events`: `ORDER BY (kind, pubkey, created_at, id)`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]

@@ -3,6 +3,7 @@
 //! `count()` on B with SQL written here, `doctor` of B, and the login of a SQL user with the password of its secret file.
 
 use std::future::pending;
+use std::num::NonZeroU16;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -14,6 +15,7 @@ use bigbrotr_replay::cases::Cases;
 use bigbrotr_replay::fixtures::{keys, signed, synthetic_at};
 use bigbrotr_store::coordination::Coordination;
 use bigbrotr_store::dedupe::Seen;
+use bigbrotr_store::dedupe::fallback::Key;
 use bigbrotr_store::disk::{DiskFreeMin, apply_engine_setting};
 use bigbrotr_store::locator::Locator;
 use bigbrotr_store::lookup::{self, LookupError, Plan as ReadPath};
@@ -2268,7 +2270,7 @@ async fn arrival_walk_waits_for_its_rebuild() {
 // keeps the journal rows. The next start of collect finds no body of either row, so it writes no sighting and no
 // `by_arrival` row, and leaves no open number and no journal row: no body without a sighting and no sighting without
 // its body, in either lane. An epoch of three journal rows comes back whole, and an epoch that waited for a sync of the
-// first host does not. Source of truth: the events of the epochs, `batch`, `open_epoch` and the two journals by SQL,
+// first host does not. An open block of an import comes back with the keys of its bodies, so maintain ends it too. Source of truth: the events of the epochs, `batch`, `open_epoch` and the two journals by SQL,
 // docs/spec/flow.md#epoch-number (rules 3 and 4) and docs/spec/data.md#write-chain ("After a restore").
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn open_numbers_of_both_lanes() {
@@ -2298,6 +2300,16 @@ async fn open_numbers_of_both_lanes() {
         30,
         "the bodies of the cut epochs are stored"
     );
+    let keys: Vec<Key> = events[10..12].iter().map(Key::of).collect();
+    let import = NonZeroU16::new(3).unwrap();
+    open_epoch::take_block(
+        &mut super::doctor::pg_session(&a).await,
+        import,
+        W_MS,
+        &keys,
+    )
+    .await
+    .unwrap();
     // An epoch of bodies that never arrived, as a third writer would leave it.
     let long = Journal {
         epoch: u64::try_from(W_MS + 30_000).unwrap(),
@@ -2365,7 +2377,8 @@ async fn open_numbers_of_both_lanes() {
             .unwrap()
             .unwrap()
     };
-    assert_eq!(count("SELECT count(*) FROM open_epoch").await, 2);
+    assert_eq!(count("SELECT count(*) FROM open_epoch").await, 3);
+    assert_eq!(count("SELECT count(*) FROM open_body").await, 1);
     assert_eq!(count(journals).await, 3);
     assert_eq!(count("SELECT count(*) FROM live_journal").await, 0);
     assert_eq!(bodies(&b).await, 10, "the bodies with a restored sighting");
@@ -2378,7 +2391,9 @@ async fn open_numbers_of_both_lanes() {
         .map(|(w, n)| (w.to_string(), n.unwrap()))
         .collect();
     freed.sort();
-    assert_eq!(freed, [("bulk".to_owned(), 1), ("live".to_owned(), 1)]);
+    let one = |writer: &str| (writer.to_owned(), 1);
+    assert_eq!(freed, [one("bulk"), one("import:3"), one("live")]);
+    assert_eq!(count("SELECT count(*) FROM open_body").await, 0);
     assert_eq!(count(journals).await, 3);
     // An import goes on without collect, and a client follows it.
     b.postgres()
