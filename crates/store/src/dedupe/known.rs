@@ -99,9 +99,7 @@ pub async fn stored(
     let (known, left) = match provenance {
         Provenance::Off => (Vec::new(), keys.to_vec()),
         Provenance::All => {
-            let importing = store
-                .postgres_run(Again::Always, |pg| importing(pg))
-                .await?;
+            let importing = store.postgres_run(Again::Always, importing).await?;
             possible(store.clickhouse(), importing, keys).await?
         }
     };
