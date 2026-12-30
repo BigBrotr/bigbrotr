@@ -18,7 +18,7 @@ use bigbrotr_core::refusal::Pause;
 use bigbrotr_core::url::{Network, RelayUrl, canonical};
 use bigbrotr_core::verify;
 use bigbrotr_core::{Event, EventId, KindPolicy, Level, Method, Received, RelayId, SessionId};
-use bigbrotr_net::actor::{self, Ids, Limits, Report, Stop};
+use bigbrotr_net::actor::{self, Ids, Limits, Report, Sinks, Stop};
 use bigbrotr_net::addr::{Clock as NetClock, Table, TokioClock};
 use bigbrotr_net::auth::Identity;
 use bigbrotr_net::dial::{Dns, Guard, Resolve};
@@ -41,7 +41,7 @@ use tracing::instrument::WithSubscriber;
 use tracing_subscriber::layer::SubscriberExt;
 
 use super::super::StoreIds;
-use super::super::admit::{self, Admission, Hub, Inbox, one_sink};
+use super::super::admit::{self, Admission, Hub, Inbox};
 use super::super::flow::{self, Acting, Actors, Shares, Steer, changed};
 use super::super::lists;
 use super::super::memory::{Account, Lists};
@@ -295,18 +295,18 @@ fn acting(
     live: bool,
     shared: actor::Shared<Loopback>,
     pool: Pool,
-    sink: mpsc::Sender<Report>,
+    sinks: Sinks,
 ) -> Acting {
     match live {
-        true => Acting::with_live(actor::spawn(
+        true => Acting::with_live(actor::spawn(relay, url, stored, shared, pool, sinks)),
+        false => Acting::without_live(actor::spawn_probe(
             relay,
             url,
             stored,
             shared,
             pool,
-            one_sink(sink),
+            sinks.history,
         )),
-        false => Acting::without_live(actor::spawn_probe(relay, url, stored, shared, pool, sink)),
     }
 }
 
@@ -431,6 +431,8 @@ struct Tapped {
     fail_walk: Vec<(RelayId, Status)>,
     /// The relay of each end of a request of a refetch (`Report::Fetched`), with the plan step then.
     fetched: Vec<(RelayId, u64)>,
+    /// The echoes that came back to the runner on the channel of history (`Runner::end_actor`).
+    echoes: usize,
     /// Each log line of the runner: the plan step, its message and its number fields.
     log: Vec<(u64, String, BTreeMap<&'static str, u64>)>,
 }
@@ -554,6 +556,8 @@ struct Role {
     spot_checks: Family<SpotLabel, Counter>,
     /// While true, no item reaches the chain: no epoch is acknowledged.
     hold_chain: watch::Sender<bool>,
+    /// While true, no report of a live socket reaches the stage, as while its live channel is not read.
+    hold_live: watch::Sender<bool>,
     /// The tap gives the stage the held ends of this relay, and the later ones at once.
     release: mpsc::UnboundedSender<RelayId>,
     tapped: Arc<Mutex<Tapped>>,
@@ -691,6 +695,23 @@ impl Role {
             fail_walk: wiring.fail_walk,
             ..Tapped::default()
         }));
+        let (live, mut live_rx) = mpsc::channel::<Report>(512);
+        let (hold_live, mut live_held) = watch::channel(false);
+        let live_way = {
+            let sink = sink.clone();
+            tokio::spawn(async move {
+                while let Some(r) = live_rx.recv().await {
+                    let _ = live_held.wait_for(|held| !*held).await;
+                    if sink.send(r).await.is_err() {
+                        return;
+                    }
+                }
+            })
+        };
+        let sinks = Sinks {
+            live,
+            history: sink.clone(),
+        };
         let (release, mut released) = mpsc::unbounded_channel::<RelayId>();
         let steps = Arc::new(AtomicU64::new(wiring.first_step));
         let tap = {
@@ -858,7 +879,7 @@ impl Role {
                         stored,
                         shared.clone(),
                         pool.clone(),
-                        one_sink(sink.clone()),
+                        sinks.clone(),
                     );
                     (*id, Acting::with_live(a))
                 })
@@ -902,10 +923,17 @@ impl Role {
             let (tapped, steps) = (Arc::clone(&tapped), Arc::clone(&steps));
             let (sink, stage_tx) = (sink.clone(), stage_tx.clone());
             tokio::spawn(async move {
-                while let Some(r) = finals_rx.recv().await {
+                while let Some(mut r) = finals_rx.recv().await {
                     // The runner asks for the echo behind the last report of an actor (`Runner::end_actor`): it goes
                     // the way of those reports.
-                    if matches!(r, Report::Samples { .. }) {
+                    if let Report::Samples { reply, .. } = &mut r {
+                        let (tx, echo) = oneshot::channel();
+                        let (back, tapped) = (std::mem::replace(reply, tx), Arc::clone(&tapped));
+                        tokio::spawn(async move {
+                            let _ = echo.await;
+                            tapped.lock().unwrap().echoes += 1;
+                            drop(back);
+                        });
                         let _ = sink.send(r).await;
                         continue;
                     }
@@ -932,7 +960,7 @@ impl Role {
             Arc::clone(&actors),
             Quota::new(config::COLD_PER_RELAY),
         ));
-        let tasks = vec![forward, tap, finals_task];
+        let tasks = vec![forward, tap, finals_task, live_way];
         let tally = crate::collect::stages::Tally::default();
         let runner = Runner::new(
             Parts {
@@ -941,14 +969,17 @@ impl Role {
                 bottom: None,
                 hub,
                 toward,
-                stage: finals,
+                stage: Sinks {
+                    live: sinks.live.clone(),
+                    history: finals,
+                },
                 actors: Arc::clone(&actors),
                 board: stage_board.clone(),
                 spawn: {
-                    let (shared, pool, sink) = (shared.clone(), pool.clone(), sink.clone());
+                    let (shared, pool) = (shared.clone(), pool.clone());
                     Box::new(move |id, url, stored, live| {
-                        let (shared, pool, sink) = (shared.clone(), pool.clone(), sink.clone());
-                        acting(id, url, stored, live, shared, pool, sink)
+                        let (shared, pool, sinks) = (shared.clone(), pool.clone(), sinks.clone());
+                        acting(id, url, stored, live, shared, pool, sinks)
                     })
                 },
                 lookup: Arc::new(|_| Box::pin(async { vec![LOOPBACK] })),
@@ -1000,6 +1031,7 @@ impl Role {
             board: stage_board,
             spot_checks,
             hold_chain,
+            hold_live,
             release,
             tapped,
             steps,
@@ -1145,9 +1177,11 @@ impl Role {
             stage,
             chain,
             hold_chain,
+            hold_live,
             ..
         } = self;
         hold_chain.send_replace(false);
+        hold_live.send_replace(false);
         let _ = stopping.send(());
         let _ = runner_stop.send(());
         runner.await.unwrap();

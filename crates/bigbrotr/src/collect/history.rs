@@ -73,7 +73,7 @@ use bigbrotr_core::{Access, Class, EventId, Kind, Method, RelayId, SessionId, Wi
 use bigbrotr_jobs::io::keep::{self, Keep};
 use bigbrotr_net::actor::status::{NoLive, Outcome, Socket};
 use bigbrotr_net::actor::{
-    self, HistoryAsks, Ids, LocalSet, OwnFault, Report, Retry, SessionEnd, Stop, Stored,
+    self, HistoryAsks, Ids, LocalSet, OwnFault, Report, Retry, SessionEnd, Sinks, Stop, Stored,
 };
 use bigbrotr_net::addr::{LIVE_SOCKETS, Reach, Table};
 use bigbrotr_net::dial::DialError;
@@ -262,8 +262,8 @@ pub(super) struct Parts {
     pub(super) bottom: Option<u64>,
     pub(super) hub: Hub,
     pub(super) toward: mpsc::UnboundedReceiver<Toward>,
-    /// The report channel of the stage: the final rows of the runner's sessions go there.
-    pub(super) stage: mpsc::Sender<Report>,
+    /// The report channels of the stage: the final rows of the runner's sessions go on that of history.
+    pub(super) stage: Sinks,
     pub(super) actors: Actors,
     /// The URL of each actor; the runner also tells the relay status rows the ids of a refetch by relay, the last
     /// snapshot of each actor it stops, and holds their lock for its probe writes.
@@ -640,6 +640,7 @@ impl Runner {
                 && self
                     .parts
                     .stage
+                    .history
                     .send(Report::SessionEnd(end))
                     .await
                     .is_err()
@@ -1338,8 +1339,8 @@ impl Runner {
     }
 
     /// Stops `actor` and waits for its end on a task of its own, then for the stage: the stage drops the reply of a
-    /// session that it does not know, in the order of the reports, so it has taken every report of the actor by then,
-    /// also the start of the gap that the next actor of the relay starts from.
+    /// session that it does not know, in the order of the reports of a channel, so with one on each it has taken every
+    /// report of the actor by then, also the start of the gap that the next actor of the relay starts from.
     fn end_actor(&mut self, relay: RelayId, actor: Acting) {
         actor.stop(Stop::Removed);
         self.ending.entry(relay).or_default();
@@ -1350,16 +1351,16 @@ impl Runner {
         );
         tokio::spawn(async move {
             board.ended(relay, actor.join().await);
-            let (reply, echo) = oneshot::channel();
-            let session = NO_SESSION;
-            let window = second(0);
-            let samples = Report::Samples {
-                session,
-                window,
-                reply,
-            };
-            if stage.send(samples).await.is_ok() {
-                let _ = echo.await;
+            for sink in [stage.history, stage.live] {
+                let (reply, echo) = oneshot::channel();
+                let samples = Report::Samples {
+                    session: NO_SESSION,
+                    window: second(0),
+                    reply,
+                };
+                if sink.send(samples).await.is_ok() {
+                    let _ = echo.await;
+                }
             }
             let _ = ended.send(relay);
         });
@@ -2749,7 +2750,8 @@ impl Runner {
     /// The final row of `session` goes to the stage.
     async fn close(&self, session: SessionId, e: SessionEnd) {
         self.parts.hub.end(session);
-        if self.parts.stage.send(Report::SessionEnd(e)).await.is_err() {
+        let sink = &self.parts.stage.history;
+        if sink.send(Report::SessionEnd(e)).await.is_err() {
             tracing::warn!(session = session.0, "the stage has ended: no final row");
         }
     }
