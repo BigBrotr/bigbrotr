@@ -564,6 +564,7 @@ One module draws this form (`web::question`): a question gives its numbers, its 
 | whole | a column, a point of a line | the number |
 | low coverage | a hatched column; no point of a line | the number and "low coverage" |
 | running | an outlined column; a ring beside a line that the line does not reach | the number and "so far"; "so far, low coverage" where the month has it |
+| the last count of the month failed ([statistics.md#failed](statistics.md#failed)) | an outlined column; a ring beside a line | the number and "its last count failed" |
 | not counted yet: a table that has a month after its end | a hatched gap | "not yet: after the next count" |
 | a kind that the question never counts | a hatched gap | "left out of this question" |
 | a kind at the level `skip` | a hatched gap | "not collected" |
