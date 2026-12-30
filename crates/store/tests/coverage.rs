@@ -3432,23 +3432,21 @@ async fn live_day_bytes_of_the_closed_sessions() {
 }
 
 // Property: an audit asks for the causes of its missing ids in the memory of a statement of the smallest installation,
-// 256 MiB, whatever the author asked for: 1,000 requests to vanish that name 19,000 relays each, 400 MB of text. None names
-// the relay, so nothing explains why its two notes are gone. One id ends with a zero byte, and counts too. Source of truth:
-// the rows written here.
+// 256 MiB, whatever the author asked for: 1,000 requests to vanish that name 19,000 relays each, 400 MB of text. Each one
+// names the relay of the audit, so a condition on their text keeps them all. They explain why the note from before them is
+// gone, and not why the note from after them is, whose id ends with a zero byte. Source of truth: the rows written here.
 #[tokio::test]
 async fn long_requests_fit_an_audit() {
     let db = TempDb::new().await;
     let at = AT / 1_000;
-    let ids = [[7; 32], {
-        let mut id = [8; 32];
-        id[31] = 0;
-        id
-    }];
+    let mut after = [8; 32];
+    after[31] = 0;
+    let gone = [(at, [7; 32]), (at + 120, after)];
     let author = "toFixedString('p', 32)";
     let mut writes = vec![
         "CREATE USER IF NOT EXISTS canon_loader IDENTIFIED WITH no_password HOST IP '127.0.0.1', IP '::1'".to_owned(),
         format!("GRANT SELECT ON {}.relay_canon TO canon_loader", db.name()),
-        "INSERT INTO relays (id, url, network) VALUES (1, 'wss://a.example', 'clearnet')"
+        "INSERT INTO relays (id, url, network) VALUES (1, 'wss://m18999.example', 'clearnet')"
             .to_owned(),
         format!(
             "INSERT INTO deletion (tk, target, author, scope, del_ca) \
@@ -3460,10 +3458,10 @@ async fn long_requests_fit_an_audit() {
         // One part, as after its merges: a read of a small one is small.
         "OPTIMIZE TABLE deletion FINAL".to_owned(),
     ];
-    for id in ids {
+    for (created_at, id) in gone {
         let id = hex::encode(id);
         writes.push(format!(
-            "INSERT INTO events (kind, pubkey, created_at, id, level) VALUES (1, {author}, {at}, unhex('{id}'), 'full')"
+            "INSERT INTO events (kind, pubkey, created_at, id, level) VALUES (1, {author}, {created_at}, unhex('{id}'), 'full')"
         ));
         writes.push(format!(
             "INSERT INTO id_index SELECT substring(id, 1, 8), created_at, kind, substring(pubkey, 1, 4) FROM events \
@@ -3475,7 +3473,7 @@ async fn long_requests_fit_an_audit() {
     }
     let limits = "max_threads = 2, max_untracked_memory = 0, max_memory_usage = 268435456";
     let store = db.store_limited(limits).await;
-    let gone = ids.map(|id| (u64::try_from(at).unwrap(), EventId(id)));
-    let found = store.unexplained(RelayId(1), &gone, AT + 120_000, 9).await;
-    assert_eq!(found.unwrap(), 2);
+    let gone = gone.map(|(created_at, id)| (u64::try_from(created_at).unwrap(), EventId(id)));
+    let found = store.unexplained(RelayId(1), &gone, AT + 180_000, 9).await;
+    assert_eq!(found.unwrap(), 1);
 }

@@ -410,3 +410,35 @@ async fn the_requests_fit_the_least_memory() {
         assert_eq!(log(&rig).await, ["0 100000 100000 0 0 10000 0 0"]);
     }
 }
+
+// Property: the addresses of one author, each as long as an event, are counted also when all of them together are more than
+// the memory of a statement holds: those that a request names, and not those that none names. Source of truth: the numbers
+// of the rows written here.
+#[tokio::test]
+async fn long_addresses_of_one_author_fit() {
+    let rig = Rig::new().await;
+    let own = hex32(9, 9);
+    let address = "concat(toString(number), repeat('d', 480000))";
+    rig.ch(&format!(
+        "INSERT INTO current SELECT 30023, unhex('{own}'), {address}, \
+                ({T}, bitNot(toFixedString(unhex(hex(SHA256(toString(number)))), 32))), 1 \
+         FROM numbers(320) SETTINGS max_block_size = 16"
+    ))
+    .await;
+    rig.ch(&format!(
+        "INSERT INTO deletion (tk, target, author, scope, del_ca) \
+         SELECT 'a', concat('30023:{own}:', {address}), unhex('{own}'), '', {T} \
+         FROM numbers(300) SETTINGS max_block_size = 16"
+    ))
+    .await;
+    write(&rig, &[Ev::new(1, &author(1), T, &hex32(1, 1), D)]).await;
+    let store = limited(&rig, &memory(128 << 20)).await;
+    let mut waits = true;
+    while waits {
+        let run = Box::pin(day::run(rig.job_on(&store), after(D), ONE));
+        let report = run.await.unwrap().unwrap();
+        assert!(report.failed.is_empty(), "{report:?}");
+        waits = report.waits;
+    }
+    assert_eq!(log(&rig).await, ["0 0 0 300 0 0 300 0"]);
+}
