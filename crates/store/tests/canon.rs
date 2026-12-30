@@ -15,6 +15,7 @@ use bigbrotr_replay::fixtures::synthetic;
 use bigbrotr_store::canon::{self, Change, Daily, Decision, Refusal, RegistryRow};
 use bigbrotr_store::coordination::Coordination;
 use bigbrotr_store::dedupe::Seen;
+use bigbrotr_store::ops::doctor;
 use bigbrotr_store::testkit::{self, Manual, TempDb};
 
 const DAY_MS: i64 = 86_400_000;
@@ -552,6 +553,54 @@ async fn reload_writes_once_an_address_that_differs_from_both_maps() {
             (r[3].0, r[3].0)
         ]
     );
+}
+
+// Property: a map that could not load, here because its user may not read the table yet, is failed with the code of the engine;
+// `doctor` names it as a problem, and a read of the map is an error, never a number. `load_again` tries it, and loads it once
+// the cause is gone; then it changes nothing, and `doctor` has nothing to say. Source of truth: the grant that the test takes
+// and gives, the code 497 (ACCESS_DENIED) of ClickHouse, docs/spec/data.md#map-load.
+#[tokio::test]
+async fn a_map_that_failed_is_loaded_again() {
+    let db = TempDb::new().await;
+    canon_loader(&db).await;
+    let store = db.store();
+    let map = format!("{}.relay_canon", db.name());
+    let run = async |sql: String| db.clickhouse().query_raw(&sql).execute().await.unwrap();
+    run(format!(
+        "INSERT INTO {map} (relay, canonical, version) VALUES (7, 8, 1)"
+    ))
+    .await;
+    run(format!("REVOKE SELECT ON {map} FROM canon_loader")).await;
+    let named = async || -> Vec<(String, bool)> {
+        // the owner, and the user of the collect service, where a person runs it
+        let of = async |store: &bigbrotr_store::Store| -> Vec<(String, bool)> {
+            let args = doctor::Args::waiting(Duration::ZERO);
+            let doc = doctor::run_with(store, args).await.unwrap();
+            let of_map = doc.findings.iter().filter(|f| f.key == "relay_map");
+            of_map.map(|f| (f.detail.clone(), doc.ok)).collect()
+        };
+        let owner = of(store).await;
+        assert_eq!(of(&db.store_as("collect").await).await, owner);
+        owner
+    };
+
+    canon::load_again(store).await.unwrap_err();
+    let found = named().await;
+    assert!(
+        matches!(&found[..], [(detail, false)] if detail.contains("(code 497)")),
+        "{found:?}"
+    );
+    let read = db
+        .clickhouse()
+        .query("SELECT dictGet(canon, 'canonical', toUInt64(7))");
+    read.fetch_one::<u32>().await.unwrap_err();
+    canon::load_again(store).await.unwrap_err();
+
+    canon_loader(&db).await;
+    assert!(canon::load_again(store).await.unwrap());
+    assert!(!canon::load_again(store).await.unwrap());
+    assert_eq!(through_dictionary(&db, &[7]).await, [(7, 8)]);
+    assert_eq!(named().await, []);
 }
 
 // Property: the same row after the dictionary loaded it (an engine restart loads the newest row of each address, as
