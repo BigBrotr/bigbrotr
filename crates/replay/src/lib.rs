@@ -1105,6 +1105,7 @@ impl Relay {
                 depth_from: self.depth_from,
                 authed: &conn.authed,
                 port: conn.port,
+                reqs: self.counters.reqs.len(),
             };
             for (sub, filters) in &conn.subs {
                 if !filters.iter().any(|f| view.shows(f, event, Access::Req)) {
@@ -1270,6 +1271,7 @@ impl Relay {
             depth_from: self.depth_from,
             authed: &authed,
             port: c.port,
+            reqs: self.counters.reqs.len(),
         };
         match msg {
             Ok(wire::ClientMsg::Req { sub, filters }) => {

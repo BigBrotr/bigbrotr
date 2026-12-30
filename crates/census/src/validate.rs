@@ -23,6 +23,7 @@ use bigbrotr_net::addr::LIVE_PER_RELAY;
 use bigbrotr_net::dial::Resolve;
 use bigbrotr_net::validate::{self as steps, Failure, Validation as Step};
 use bigbrotr_store::Store;
+use bigbrotr_store::alias::Wrote;
 use bigbrotr_store::census::CensusLock;
 use bigbrotr_store::chain;
 use bigbrotr_store::discover::candidate;
@@ -31,7 +32,7 @@ use bigbrotr_store::registry::Validation;
 use futures_util::StreamExt;
 
 use crate::Error;
-use crate::alias::{Asks, Entry, First, PASS_MS, Tester, turn_of};
+use crate::alias::{Asks, PASS_MS, Tested, Tester, turn_of};
 use crate::checks::{Net, PARALLEL, TOR_PARALLEL, system_time};
 use crate::part::{Share, Use};
 
@@ -361,37 +362,28 @@ async fn host<A: Asks>(
             tally.late += u64::try_from(1 + left.len()).unwrap_or(u64::MAX);
             break;
         };
-        // On the heap, as below: the future of a test holds the dials of its steps.
-        let first = Box::pin(tester.first(store, lock, &c.url, at_ms)).await?;
-        let mut outcome = match first {
-            First::Full(_) => tester.asks.attempt(&c.url, at_ms).await,
-            First::Ended(_) => Outcome::Passed,
+        // On the heap: the future of a test holds the dials of its steps.
+        let tested = Box::pin(tester.candidate(store, lock, &c.url, at_ms)).await?;
+        // The host has no room for a test now: that of its next candidate would end here too.
+        let held = matches!(tested, Tested::Held(_));
+        let mut outcome = match &tested {
+            Tested::Held(until) => Outcome::Later(*until),
+            // It answered as its relay does.
+            Tested::Decided(decision) if decision.alias_of.is_some() => Outcome::Passed,
+            Tested::Decided(_) | Tested::NoTest => tester.asks.attempt(&c.url, at_ms).await,
         };
-        let mut held = false;
-        if outcome == Outcome::Passed {
-            let entry = match first {
-                First::Ended(entry) => entry,
-                First::Full(doc_norm) => {
-                    let entry = tester.entry(store, lock, &c.url, doc_norm, at_ms);
-                    Box::pin(entry).await?
-                }
-            };
-            match entry {
-                Entry::NoTest => {}
-                Entry::Entered => {
+        if let (Outcome::Passed, Tested::Decided(decision)) = (outcome, &tested) {
+            let wrote = lock.tested(&c.url, system_time(at_ms), decision).await;
+            match wrote.map_err(Error::Store)? {
+                Wrote::Written => {
                     tally.passed += 1;
                     continue;
                 }
-                Entry::Taken => {
+                Wrote::Taken => {
                     tally.taken += 1;
                     continue;
                 }
-                Entry::Dropped => outcome = Outcome::Late,
-                // The host has no room for a test now: the attempt of its next candidate would end here too.
-                Entry::Held(until) => {
-                    outcome = Outcome::Later(until);
-                    held = true;
-                }
+                Wrote::Dropped => outcome = Outcome::Late,
             }
         }
         let Some(v) = written(c.attempts, c.last_reason.as_deref(), &outcome, at_ms) else {

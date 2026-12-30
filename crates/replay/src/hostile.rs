@@ -95,6 +95,9 @@ pub enum Hostile {
     /// A filter without `ids` matches nothing, in `REQ`, `COUNT` and the NIP-77 set: `REQ` gets an immediate
     /// `EOSE`. A filter with `ids` is served.
     EmptyAnswer,
+    /// Does not agree with itself: a filter without `ids` matches a third of the events, another third at each `REQ` that
+    /// the relay gets, in turn. A filter with `ids` is served.
+    Shuffles,
     /// Sends an `AUTH` challenge on each connection. The restricted kinds (docs/spec/collect.md#restricted) go only
     /// to a connection authenticated as a party of the event: kind 4 its author or a `p`-tagged key, kind 1059 a
     /// `p`-tagged key, kinds 78 and 30078 its author.
@@ -505,6 +508,8 @@ pub(crate) struct View<'a> {
     pub(crate) authed: &'a [PubKey],
     /// The listener of the connection: 1 for the second listener of `TwoPorts`, else 0.
     pub(crate) port: usize,
+    /// The `REQ`s that the relay got so far.
+    pub(crate) reqs: usize,
 }
 
 impl View<'_> {
@@ -521,6 +526,7 @@ impl View<'_> {
                     !hide || !hidden(e) || (by_ids && access == Access::Req)
                 }
                 Some(Hostile::EmptyAnswer) => by_ids,
+                Some(Hostile::Shuffles) => by_ids || usize::from(e.id.0[0]) % 3 == self.reqs % 3,
                 Some(Hostile::AuthorOnly | Hostile::AuthReadOwn) => {
                     !e.kind.is_restricted() || self.party(e)
                 }

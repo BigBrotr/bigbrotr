@@ -953,6 +953,24 @@ fn empty_answer() {
     assert_eq!(ids_of(&got), wanted.into_iter().collect());
 }
 
+/// Shuffles: three `REQ`s without `ids` get the corpus in three parts, the fourth the part of the first; a filter with
+/// `ids` gets the event. Source of truth: the corpus.
+fn shuffles() {
+    let rt = running();
+    let corpus = fixtures::synthetic(50);
+    let handle = spawn(&rt, corpus.clone(), vec![Hostile::Shuffles]);
+    let mut ws = connect(&handle, 0);
+    let parts = ["a", "b", "c", "d"].map(|sub| ids_of(&req(&mut ws, sub, &json!({}))));
+    assert_eq!(parts[0], parts[3]);
+    let sum: usize = parts[..3].iter().map(|p| p.len()).sum();
+    assert_eq!(sum, corpus.len());
+    let all = parts.into_iter().flatten().collect();
+    assert_eq!(ids_of(&corpus), all);
+    let wanted = [corpus[3].id, corpus[40].id];
+    let got = req(&mut ws, "i", &ids_filter(&wanted));
+    assert_eq!(ids_of(&got), wanted.into_iter().collect());
+}
+
 /// Property: each set-level mode of docs/spec/code.md#replay gives the answers of its row with the parameters of
 /// the row. Source of truth: each helper names its own.
 #[test]
@@ -961,6 +979,7 @@ fn each_set_mode_produces_its_row() {
     advertise();
     advertise_popular();
     withhold();
+    shuffles();
     empty_answer();
 }
 

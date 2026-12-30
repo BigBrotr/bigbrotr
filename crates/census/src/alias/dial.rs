@@ -6,12 +6,12 @@
 //! Hostile relays: an answer is read within the limits of `monitor::Reader` and of `net::fetch`. A redirect of a NIP-11
 //! GET is followed on the host of the test only: a relay cannot send this host to another one.
 
-use std::collections::HashSet;
+use std::collections::{BTreeSet, HashSet};
 use std::sync::PoisonError;
 
 use bigbrotr_core::refusal::{Refusal, SPREAD_PERMILLE};
 use bigbrotr_core::url::{Network, RelayUrl};
-use bigbrotr_net::addr::{Kind, LIVE_PER_HOST, LIVE_PER_RELAY};
+use bigbrotr_net::addr::{Kind, LIVE_PER_HOST, LIVE_PER_RELAY, RequestSlot};
 use bigbrotr_net::dial::{self, DialError, Dialed, Failed, Resolve, Socket};
 use bigbrotr_net::fetch::{DOCUMENT_MAX, Fail, Fetch, HttpUrl, NIP11, Step};
 use bigbrotr_net::msg::Filter;
@@ -19,10 +19,10 @@ use bigbrotr_net::validate::{self as steps, Validation};
 use bigbrotr_store::pg::rows::endpoint::Step1;
 use tokio::time::timeout;
 
-use super::{Answer, Asks, Held, LIMIT, Side};
+use super::{Answer, Asks, Document, EVENTS, Held, LIMIT, Path, Side, alike, shared};
 use crate::catch_all::{access, reading};
 use crate::checks::{CLOSE_WAIT, Net, ask, document, system_time};
-use crate::monitor::{self, MESSAGE_MAX, Read, Reader, SUB};
+use crate::monitor::{self, MESSAGE_MAX, NoDocument, Open, Read, ReadEnd, Reader, SUB};
 use crate::part::{Share, Unit, Use};
 use crate::validate::{self, Budget, Outcome};
 
@@ -40,32 +40,49 @@ impl<R: Resolve + Sync> Asks for Net<R> {
         held(validate::room(self, url, at, (LIVE_PER_RELAY, LIVE_PER_HOST)).await)
     }
 
-    async fn random(&self, url: &RelayUrl) -> Result<Step1, Held> {
-        let turn = self.turn(url).await;
-        self.counted(url).await?;
-        // On the heap: the future of a dial is large, and each caller would hold it.
-        let asked = Box::pin(self.open_read(turn, (url, None), 0)).await;
-        let (open, read) = asked.ok_or(Held::Late)?;
-        if let Some(refused) = monitor::test_refusal(&open, read.as_ref(), self.clock.unix_ms()) {
+    async fn random(&self, url: &RelayUrl, until: i64) -> Result<Path, Held> {
+        let side = Side {
+            url,
+            relay: None,
+            twice: false,
+        };
+        let (open, asked) = match self.one(side, until).await? {
+            Ok(asked) => (Open::default(), Some(asked)),
+            Err(failed) => {
+                let failed = *failed;
+                let open = Open {
+                    failure: Some(failed.reason),
+                    kept: failed.kept,
+                    ..Open::default()
+                };
+                (open, None)
+            }
+        };
+        let read = asked.as_ref().map(|a| &a.read);
+        if let Some(refused) = monitor::test_refusal(&open, read, self.clock.unix_ms()) {
             self.refused(url, refused).await;
         }
-        let Some(step1) = reading(&open, read.as_ref()) else {
-            return Err(self.paused(url));
-        };
-        let Step1::CatchAll(mut random) = step1 else {
-            return Ok(step1);
-        };
-        self.table.on_success(url);
-        random.doc_norm = self.document(url).await?;
-        Ok(Step1::CatchAll(random))
+        let step1 = reading(&open, read).ok_or_else(|| self.paused(url))?;
+        Ok(match (step1, asked) {
+            (Step1::CatchAll(random), Some(asked)) => {
+                self.table.on_success(url);
+                Path::CatchAll(Answer {
+                    access: random.access,
+                    ids: asked.ids,
+                    shuffles: false,
+                })
+            }
+            (Step1::ByPath, _) => Path::ByPath,
+            _ => Path::NoResult,
+        })
     }
 
-    async fn document(&self, url: &RelayUrl) -> Result<Option<[u8; 32]>, Held> {
+    async fn document(&self, url: &RelayUrl) -> Result<Document, Held> {
         let mut get = Fetch::new(HttpUrl::nip11(url), NIP11, DOCUMENT_MAX);
         let fetched = loop {
             let to = get.url().relay().clone();
             if to.host() != url.host() {
-                return Ok(None);
+                return Ok(Document::None);
             }
             let turn = self.get_turn(&to).await;
             self.counted(&to).await?;
@@ -77,13 +94,28 @@ impl<R: Resolve + Sync> Asks for Net<R> {
                 Err(e) => break Err(e),
             }
         };
-        Ok(document(fetched).ok().map(|(found, _)| found.doc_norm))
+        Ok(match document(fetched) {
+            Ok((found, _)) => Document::Of(found.doc_norm),
+            Err(NoDocument::Fetch(Fail::Http(status))) if status == 429 || status >= 500 => {
+                Document::Unknown
+            }
+            Err(NoDocument::Fetch(Fail::Http(_) | Fail::Redirect { .. }))
+            | Err(NoDocument::Body(_)) => Document::None,
+            Err(NoDocument::Fetch(Fail::Dial(_) | Fail::TooLarge)) => Document::Unknown,
+        })
+    }
+
+    async fn answer(&self, side: Side<'_>, until: i64) -> Result<Option<Answer>, Held> {
+        match self.one(side, until).await? {
+            Ok(asked) => self.said(side, asked).await,
+            Err(failed) => self.half(side.url, Err(failed)).await.map_or(Ok(None), Err),
+        }
     }
 
     async fn content(&self, sides: [Side<'_>; 2], until: i64) -> Result<Option<[Answer; 2]>, Held> {
         let urls = sides.map(|s| s.url);
         let turn = self.pair_turn(urls).await;
-        // The reference first: most tests of a host go to it, and one that finds it at its limit counts nothing.
+        // The reference first: one that finds it at its limit counts nothing.
         let [url, reference] = urls;
         self.counted(reference).await?;
         if let Err(held) = self.counted(url).await {
@@ -110,6 +142,13 @@ impl<R: Resolve + Sync> Asks for Net<R> {
     }
 }
 
+/// What one connection of a comparison read.
+struct Asked {
+    read: Read,
+    ids: BTreeSet<[u8; 32]>,
+    shuffles: bool,
+}
+
 impl<R: Resolve + Sync> Net<R> {
     /// The budget of one dial to `url`, counted now.
     async fn counted(&self, url: &RelayUrl) -> Result<(), Held> {
@@ -132,25 +171,110 @@ impl<R: Resolve + Sync> Net<R> {
         self.paused(url)
     }
 
+    async fn dial(&self, url: &RelayUrl) -> Result<Dialed, Box<Failed>> {
+        let (guard, table) = (&self.guard, &self.table);
+        dial::dial(url, guard, &self.resolver, table, Kind::Other, MESSAGE_MAX).await
+    }
+
+    /// One connection to `side` with its `REQ`s, in the turn of its host. `Err` in it: the dial failed.
+    async fn one(&self, side: Side<'_>, until: i64) -> Result<Result<Asked, Box<Failed>>, Held> {
+        let turn = self.turn(side.url).await;
+        self.counted(side.url).await?;
+        // On the heap: the future of a dial is large, and each caller would hold it.
+        let dialed = turn.open(Box::pin(self.dial(side.url))).await;
+        let mut socket = match dialed.map_err(|_| Held::Late)? {
+            Ok(dialed) => dialed.socket,
+            Err(failed) => return Ok(Err(failed)),
+        };
+        let slot = self.table.request(side.url).await;
+        let asked = match slot {
+            Ok(slot) => self.ask_side(side, &mut socket, slot, until).await,
+            Err(_) => Asked {
+                read: Reader::default().read(ReadEnd::Paused),
+                ids: BTreeSet::new(),
+                shuffles: false,
+            },
+        };
+        closed(&mut socket).await;
+        Ok(Ok(asked))
+    }
+
+    /// The `REQ` of a comparison to `side` with its request `slot`, and the second one that says whether it shuffles. The
+    /// first answer counts whatever comes of the second.
+    async fn ask_side(
+        &self,
+        side: Side<'_>,
+        socket: &mut Socket,
+        slot: RequestSlot,
+        until: i64,
+    ) -> Asked {
+        let filter = Filter {
+            until: u64::try_from(until).ok(),
+            ..Filter::newest(LIMIT)
+        };
+        let sent = || {
+            if let Some(relay) = side.relay {
+                self.asks.request(relay, self.clock.unix_ms());
+            }
+        };
+        let mut reader = Reader::keeping(SUB, LIMIT);
+        let read = ask(socket, slot, filter.clone(), &mut reader, sent).await;
+        let mut asked = Asked {
+            read,
+            ids: reader.into_ids(),
+            shuffles: false,
+        };
+        if side.twice
+            && asked.read.end == ReadEnd::Eose
+            && asked.ids.len() >= EVENTS
+            && let Ok(slot) = self.table.request(side.url).await
+        {
+            let mut reader = Reader::keeping(SUB, LIMIT);
+            let read = ask(socket, slot, filter, &mut reader, sent).await;
+            if let Some(refused) = monitor::read_refusal(&read, self.clock.unix_ms()) {
+                self.refused_by(side, refused).await;
+            }
+            let ids = reader.into_ids();
+            asked.shuffles = ids.len() >= EVENTS && !alike(shared(&asked.ids, &ids));
+        }
+        asked
+    }
+
+    /// What `side` answered; `None`: no valid answer. A refused one holds the test.
+    async fn said(&self, side: Side<'_>, asked: Asked) -> Result<Option<Answer>, Held> {
+        if let Some(refused) = monitor::read_refusal(&asked.read, self.clock.unix_ms()) {
+            return Err(self.refused_by(side, refused).await);
+        }
+        if asked.read.end == ReadEnd::Paused {
+            return Err(self.paused(side.url));
+        }
+        Ok(access(&asked.read).map(|access| {
+            self.table.on_success(side.url);
+            Answer {
+                access: access.to_owned(),
+                ids: asked.ids,
+                shuffles: asked.shuffles,
+            }
+        }))
+    }
+
+    /// `refused`, of a URL that can be a relay: its day counts it.
+    async fn refused_by(&self, side: Side<'_>, refused: (Refusal, Option<u32>)) -> Held {
+        if let Some(relay) = side.relay {
+            self.asks.refusal(relay, self.clock.unix_ms(), refused.0);
+        }
+        self.refused(side.url, refused).await
+    }
+
     /// The two connections of a comparison, their `REQ`s and their answers (`Asks::content`).
     async fn pair(&self, sides: [Side<'_>; 2], until: i64) -> Result<Option<[Answer; 2]>, Held> {
         let urls = sides.map(|s| s.url);
-        let open = |url| {
-            dial::dial(
-                url,
-                &self.guard,
-                &self.resolver,
-                &self.table,
-                Kind::Other,
-                MESSAGE_MAX,
-            )
-        };
         let both = Box::pin(async {
             // Never closed, so a permit always comes.
             let _opens = self.pairs.acquire().await;
-            tokio::join!(open(urls[0]), open(urls[1]))
+            tokio::join!(self.dial(urls[0]), self.dial(urls[1]))
         });
-        let mut sockets = match both.await {
+        let [mut one, mut two] = match both.await {
             (Ok(url), Ok(reference)) => [url.socket, reference.socket],
             (url, reference) => {
                 let held = [
@@ -160,34 +284,25 @@ impl<R: Resolve + Sync> Net<R> {
                 return held.into_iter().flatten().next().map_or(Ok(None), Err);
             }
         };
-        let mut readers = [(); 2].map(|()| Reader::keeping(SUB, LIMIT));
-        let asked = self
-            .ask_both(sides, &mut sockets, &mut readers, until)
-            .await;
-        let [url, reference] = &mut sockets;
-        tokio::join!(closed(url), closed(reference));
-        let mut held = None;
-        let mut answers = [None, None];
-        for (i, (read, reader)) in asked?.into_iter().zip(readers).enumerate() {
-            let at_ms = self.clock.unix_ms();
-            if let Some(refused) = monitor::read_refusal(&read, at_ms) {
-                if let Some(relay) = sides[i].relay {
-                    self.asks.refusal(relay, at_ms, refused.0);
-                }
-                held = Some(self.refused(urls[i], refused).await);
-            } else if let Some(access) = access(&read) {
-                self.table.on_success(urls[i]);
-                answers[i] = Some(Answer {
-                    access: access.to_owned(),
-                    ids: reader.into_ids(),
-                });
-            }
-        }
-        match (held, answers) {
-            (Some(held), _) => Err(held),
-            (None, [Some(url), Some(reference)]) => Ok(Some([url, reference])),
-            _ => Ok(None),
-        }
+        // Both slots before the first `REQ` goes out.
+        let slots = self.table.request_pair(urls[0]).await;
+        let asked = match slots {
+            Ok([first, second]) => Ok(tokio::join!(
+                self.ask_side(sides[0], &mut one, first, until),
+                self.ask_side(sides[1], &mut two, second, until)
+            )),
+            Err(pause) => Err(Held::Later(system_time(pause.until_ms))),
+        };
+        tokio::join!(closed(&mut one), closed(&mut two));
+        let (url, reference) = asked?;
+        // Each refused answer pauses the host and counts, also when the other side held the test already.
+        let (url, reference) = (
+            self.said(sides[0], url).await,
+            self.said(sides[1], reference).await,
+        );
+        Ok(url?
+            .zip(reference?)
+            .map(|(url, reference)| [url, reference]))
     }
 
     /// One side of a comparison of which a side did not open: a socket closes, and a failed dial that its host refused
@@ -208,37 +323,6 @@ impl<R: Resolve + Sync> Net<R> {
             Validation::Paused(pause) => Some(Held::Later(system_time(pause.until_ms))),
             Validation::Pass | Validation::Fail(_) => None,
         }
-    }
-
-    /// The two `REQ`s of a comparison, with both request slots taken before the first goes out, and what each side
-    /// answered.
-    async fn ask_both(
-        &self,
-        sides: [Side<'_>; 2],
-        [url, reference]: &mut [Socket; 2],
-        [of_url, of_reference]: &mut [Reader; 2],
-        until: i64,
-    ) -> Result<[Read; 2], Held> {
-        let slots = self.table.request_pair(sides[0].url).await;
-        let [slot, other] = slots.map_err(|pause| Held::Later(system_time(pause.until_ms)))?;
-        let filter = Filter {
-            until: u64::try_from(until).ok(),
-            ..Filter::newest(LIMIT)
-        };
-        let counts = |side: Side<'_>| {
-            let relay = side.relay;
-            move || {
-                if let Some(relay) = relay {
-                    self.asks.request(relay, self.clock.unix_ms());
-                }
-            }
-        };
-        let [one, two] = sides.map(counts);
-        let (a, b) = tokio::join!(
-            ask(url, slot, filter.clone(), of_url, one),
-            ask(reference, other, filter, of_reference, two)
-        );
-        Ok([a, b])
     }
 }
 
