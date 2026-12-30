@@ -1390,6 +1390,11 @@ async fn a_long_time_ends_at_the_newest_month() {
             "INSERT INTO delay_first (month, kind, b, late, ins, n) \
              SELECT toYYYYMM({first}), kind, 3, 'no', {D}, 4000 {kinds}"
         ),
+        // the year has none of these two, and a delay is of the events of a month
+        format!(
+            "INSERT INTO kind_day (day, kind, ins, n, bytes, readded) \
+             SELECT {first}, kind, {D}, 5000, 5000, 0 FROM numbers(100) ARRAY JOIN [3, 10002] AS kind"
+        ),
         // seven hundred days that end with the day of the numbers
         format!(
             "INSERT INTO active_authors (period, start, n, as_of) \
