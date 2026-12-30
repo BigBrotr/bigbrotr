@@ -335,7 +335,9 @@ async fn event_presence_line() {
         "{seen}"
     );
     assert!(
-        seen.contains("wss://r4.example announced neg 2026-11-29 14:03:11.000 listed by NIP-77"),
+        seen.contains(
+            "wss://r4.example announced comparison of ids 2026-11-29 14:03:11.000 listed by NIP-77"
+        ),
         "{seen}"
     );
     assert!(
