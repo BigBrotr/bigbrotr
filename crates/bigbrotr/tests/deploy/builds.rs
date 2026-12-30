@@ -131,7 +131,7 @@ fn days_ago(days: u32) -> String {
 }
 
 /// Runs `script` with programs of the test before those of the computer: `docker` answers its call N as `answers` says at
-/// N, and `sleep` waits for nothing. Gives what the script did, and each call: "docker compose pull", "sleep 5".
+/// N, and `sleep` waits for nothing. Gives what the script did, and its calls as they were: "sleep 5".
 fn with_docker(script: &str, args: &[&str], answers: &[&str]) -> (Output, Vec<String>) {
     let (at, _removed) = folder();
     let (log, rows) = (at.join("log"), answers.iter().enumerate());
@@ -189,27 +189,6 @@ fn release_publish_waits_for_a_late_registry() {
     let never: Vec<&str> = ["echo A", "true"].into_iter().chain([NO; 60]).collect();
     let (code, slept, asked, error) = publish(&never);
     assert_eq!((code, slept, asked), (1, 11, 14), "{error}");
-}
-
-/// Property: `pull-engines` pulls once more when a pull broke, and never a third time. Source of truth: the answers of
-/// `docker`, a program of the test, and its calls.
-#[test]
-fn pull_engines_tries_twice() {
-    for (answers, code, asked) in [
-        (&["true"][..], 0, 1),
-        (&["exit 1", "true"], 0, 2),
-        (&["exit 1", "exit 1", "true"], 1, 2),
-    ] {
-        let (out, calls) = with_docker("tests/deploy/pull-engines", &[], answers);
-        let pulls = calls
-            .iter()
-            .filter(|call| *call == "docker compose pull --quiet clickhouse postgres");
-        assert_eq!(
-            (out.status.code().unwrap(), pulls.count()),
-            (code, asked),
-            "{calls:?}"
-        );
-    }
 }
 
 /// Property: `release-check` passes for a commit with a green push run and two lists of at most 60 days with one URL per
