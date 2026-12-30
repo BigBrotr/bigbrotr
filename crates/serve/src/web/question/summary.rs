@@ -3,7 +3,7 @@
 
 use askama::Template;
 use bigbrotr_core::doc::{
-    Grain, Headline, Period, Question as Of, StatsSummaryDoc, SummaryItem, Theme,
+    Grain, Headline, Period, Question as Of, SUMMARY_ASKS, StatsSummaryDoc, SummaryItem, Theme,
 };
 use bigbrotr_core::time::Date;
 use bigbrotr_query::ReadError;
@@ -18,6 +18,7 @@ use crate::http::params::{self, Params};
 use crate::web::blocks::{Choices, Source};
 use crate::web::chart::{Axis, Frame, Plot, Series, Value, sparklines};
 use crate::web::fmt;
+use crate::web::go_on::Go;
 use crate::web::head::{Context, Visit};
 use crate::web::home::{all, month_before};
 use crate::web::html::Html;
@@ -113,12 +114,17 @@ impl Asks for Summary {
     const NAME: &'static str = "summary";
     const PATH: &'static str = "/stats/summary";
     const NUMBERS: &'static str = "The headline numbers";
+    const GO_ON: [Go; 3] = [
+        Go::Question("events"),
+        Go::Question("authors"),
+        Go::Question("replication"),
+    ];
     type Read = Read;
 
     fn words() -> Words {
         Words {
-            asks: "How did the headline numbers change?",
-            theme: Theme::Size,
+            asks: SUMMARY_ASKS,
+            theme: Theme::Published,
             meaning: "The headline numbers as this installation showed them: for each month the first and the last value that \
                       its log holds, each with the day of its count.",
             question: Some(Of::Summary),
@@ -139,14 +145,6 @@ impl Asks for Summary {
             as_of: p.one("as_of", insert_day),
         };
         Summary { own, ask }
-    }
-
-    fn own(&self) -> &Own {
-        &self.own
-    }
-
-    fn own_mut(&mut self) -> &mut Own {
-        &mut self.own
     }
 
     async fn read(&self, visit: &Visit) -> Result<Read, ReadError> {

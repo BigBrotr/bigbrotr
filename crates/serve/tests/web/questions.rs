@@ -4,7 +4,7 @@
 use std::collections::BTreeMap;
 use std::net::SocketAddr;
 
-use bigbrotr_core::doc::{QUESTIONS, thousands};
+use bigbrotr_core::doc::{QUESTIONS, SUMMARY_ASKS, thousands};
 use bigbrotr_core::policy::{KindPolicy, Selector};
 use bigbrotr_core::{Kind, Level};
 use bigbrotr_query::LOOK;
@@ -287,7 +287,7 @@ async fn has_the_form(db: &TempDb, addr: SocketAddr, name: &str, path: &str, tar
     );
     // the parts stand in one order: the question, what can be changed, its numbers, the closed parts
     let main = words(within(&page, "main"));
-    let asks = of.map_or("How did the headline numbers change?", |of| of.asks);
+    let asks = of.map_or(SUMMARY_ASKS, |of| of.asks);
     let mut from = 0;
     for part in [
         "Statistics › ",
@@ -797,12 +797,11 @@ async fn the_catalogue_is_the_list() {
         items.iter().filter(|item| item["now"].is_object()).count() >= 4,
         "{doc}"
     );
-    // the rows of each theme stand after its name
+    // the rows of each group stand after its name
     let mut themes: BTreeMap<String, Vec<Vec<String>>> = BTreeMap::new();
     let mut theme = String::new();
     for row in rows(&index, "questions") {
         match row.as_slice() {
-            [more] if more.starts_with("More pages:") => {}
             [name] => theme.clone_from(name),
             _ => themes.entry(theme.clone()).or_default().push(row),
         }
@@ -812,7 +811,8 @@ async fn the_catalogue_is_the_list() {
         let link = index.iter().find(|tag| tag.get("href") == Some(&*href));
         link.unwrap_or_else(|| panic!("{href}")).text.clone()
     };
-    for item in items {
+    // the question about one relay stands in the row of the list of the relays
+    for item in items.iter().filter(|item| item["question"] != "relay") {
         let rows = &themes[&name_of(item["theme"].as_str().unwrap())];
         let asks = item["asks"].as_str().unwrap();
         let row = rows
@@ -831,12 +831,9 @@ async fn the_catalogue_is_the_list() {
         } else {
             assert!(!row[1].starts_with('0'), "{asks}: {row:?}");
         }
-        // its page, that of each relay, or the command that has the answer
+        // its page, or the command that has the answer
         let question = item["question"].as_str().unwrap();
-        let path = match item["links"]["self"].is_null() {
-            true => "/relays".to_owned(),
-            false => format!("/stats/{question}"),
-        };
+        let path = format!("/stats/{question}");
         let has_page = links(within(&index, "questions")).contains(&&*path);
         let command = format!("bigbrotr stats {question}");
         assert!(has_page || row[1].contains(&command), "{asks}: {row:?}");
@@ -851,19 +848,22 @@ async fn the_catalogue_is_the_list() {
         "{} has the most: {} events, November 2026",
         kinds[0][0], kinds[0][4]
     );
-    assert_eq!(of("Which kinds are in use?"), first);
+    assert_eq!(of("Kinds: which are in use"), first);
     let relays = asked(addr, "/v1/relays/count?by=network", OPS).await.ok();
     let most = relays["items"].as_array().unwrap();
     let most = most.iter().max_by_key(|item| item["relays"].as_u64());
     let most = most.unwrap();
-    let place = of("Where do the relays answer from?");
+    let place = of("Relays by country and network: where they are");
     let network = format!(
         "{} has the most: {} of ",
         most["value"].as_str().unwrap(),
         count(&most["relays"])
     );
     assert!(place.starts_with(&network), "{place}: {relays}");
-    assert_eq!(of("Which keys do the seeds trust?"), "no ranking: no seeds");
+    assert_eq!(
+        of("Ranking: which keys the seeds trust"),
+        "no ranking: no seeds"
+    );
     let moved = |is: fn(f64) -> bool| {
         let now = items.iter().map(|item| &item["now"]);
         let now = now.filter(|now| now["coverage_changed"] != true);
@@ -871,12 +871,15 @@ async fn the_catalogue_is_the_list() {
         changes.filter(|change| is(*change)).count()
     };
     let (rose, fell) = (moved(|change| change > 0.0), moved(|change| change < 0.0));
-    let change = of("How did the headline numbers change?");
+    let change = of(SUMMARY_ASKS);
     let ends = format!(" that have a change, {rose} rose and {fell} fell");
     assert!(change.ends_with(&ends), "{change}: {doc}");
+    assert_eq!(
+        of("Relays: which there are, and what each offers"),
+        "a list of relays"
+    );
     // the label of the field, as its schema has it
     let text = words(within(&index, "questions"));
-    assert!(text.contains("More pages: Which relays do authors declare?"));
     for wanted in [
         "52,000 events, November 2026",
         "42,000 authors, November 2026",
@@ -884,18 +887,28 @@ async fn the_catalogue_is_the_list() {
     ] {
         assert!(text.contains(wanted), "{wanted}: {text}");
     }
-    // each way in is a page, and each theme of the specification has its place
+    // each way in is a page, and each group of the specification has its place, also under an anchor of before
+    let has = |id: &str| index.iter().any(|tag| tag.get("id") == Some(id));
     for href in links(within(&index, "main")) {
-        if let Some(theme) = href.strip_prefix('#') {
-            assert!(!within(&index, theme).is_empty(), "{href}");
+        if let Some(group) = href.strip_prefix('#') {
+            assert!(has(group), "{href}");
         } else if href.starts_with("/stats") {
             assert_eq!(asked(addr, href, OPS).await.status, 200, "{href}");
         }
     }
-    for theme in [
-        "size", "keys", "relays", "spread", "speed", "removal", "outbox", "protocol", "money",
+    for group in [
+        "published",
+        "keys",
+        "relays",
+        "spread",
+        "removal",
+        "size",
+        "speed",
+        "outbox",
+        "protocol",
+        "money",
     ] {
-        assert!(!within(&index, theme).is_empty(), "{theme}");
+        assert!(has(group), "{group}");
     }
 }
 
@@ -926,7 +939,7 @@ async fn numbers_of_other_relays_give_no_change() {
         "{doc}"
     );
     assert_eq!(
-        answer_of(&index, "How did the headline numbers change?"),
+        answer_of(&index, SUMMARY_ASKS),
         "no change to give: the last two months were read from other relays"
     );
 }
@@ -966,13 +979,12 @@ async fn the_catalogue_says_why_there_is_no_number() {
             let reason = own.get(1).and_then(|now| now.split_once(": "));
             let of = |row: &&Vec<String>| row.get(1) == own.get(1);
             let many = shown.iter().filter(of).count();
-            // "no single number: see its page" is no reason
-            let is_reason = reason.is_some_and(|(_, why)| !why.starts_with("see "));
-            assert!(!is_reason || many < 3, "{many}: {own:?}");
+            assert!(reason.is_none() || many < 3, "{many}: {own:?}");
         }
         let items = doc["items"].as_array().unwrap();
         items
             .iter()
+            .filter(|item| item["question"] != "relay")
             .map(|item| (item["question"].clone(), row(item)))
             .collect()
     };

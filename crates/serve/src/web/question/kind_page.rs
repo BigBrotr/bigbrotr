@@ -21,6 +21,7 @@ use bigbrotr_query::{KindsAsk, ReadError};
 use super::author_volume::Volume;
 use super::count::{Denominator, Then, reading, then_said};
 use super::delay::under;
+use super::events::months_with_events;
 use super::kind_list::{self, kept};
 use super::over_time::{Line, MOST_DAYS, OverTime};
 use super::own::Own;
@@ -121,7 +122,7 @@ pub(super) async fn kind(
     };
     let base = Page {
         tables,
-        ..visit.page(titled(of))
+        ..visit.page(titled(of)).going_on(Place::Kinds.go_on())
     };
     let mut notices = Vec::new();
     let mut read = None;
@@ -180,14 +181,10 @@ async fn read(visit: &Visit, own: &Own, kind: u16) -> Result<Read, ReadError> {
     let keys = stats::author_volume(q, &keys, all(), budget);
     let (events, keys) = visit.both(events, keys).await;
     let events = events?;
-    let counted = events.items.iter().flatten();
-    let counted: Vec<&str> = counted
-        .map(|item| item.start.get(..7).unwrap_or(&item.start))
-        .collect();
     let as_of = &events.citation.cut.as_of;
-    let month = own.month_of_answer(as_of, counted.iter().copied(), false);
+    let month = own.month_of_answer(as_of, (&events, None), months_with_events);
     // with no event in any month there is nothing to ask of one
-    let month = match month.filter(|_| !counted.is_empty()) {
+    let month = match month.filter(|_| !months_with_events(&events).is_empty()) {
         Some((month, range)) => {
             let relays = ReplicationAsk {
                 range,
@@ -245,7 +242,7 @@ fn facts(context: &Context, of: &KindItem) -> Vec<Html> {
         Some(name) => Html::text(name),
         None => Html::text("no name in the kind registry of this release"),
     };
-    let family = of.family.as_str();
+    let family = of.family;
     let class = of.class.map(|class| match class {
         KindClass::Regular => "regular",
         KindClass::Replaceable => "replaceable",
@@ -257,8 +254,8 @@ fn facts(context: &Context, of: &KindItem) -> Vec<Html> {
     // the family of a number that nobody named says nothing
     facts.extend(of.name.as_ref().map(|_| {
         Html::of(&OfFamily {
-            family,
-            href: context.to(kind_list::PATH, &format!("?family={family}")),
+            family: family.name(),
+            href: context.to(kind_list::PATH, &format!("?family={}", family.as_str())),
         })
     }));
     facts.extend(class.map(|class| Html::text(&format!("class {class}"))));
@@ -305,7 +302,7 @@ fn shown(
         events: context.to("/events", &format!("?kinds={kind}")),
         kind,
         page: Page {
-            place: Some(Place::Statistics),
+            place: Some(Place::Kinds),
             cli: Some(format!("bigbrotr kinds --kinds {kind}")),
             sources: vec![Source {
                 json: context.json(format!("/v1/kinds?kinds={kind}")),
@@ -398,7 +395,6 @@ fn shown(
             ..Line::default()
         }],
         is_one_whole: false,
-        is_compared: false,
         heads: Vec::new(),
     };
     let values = doc.items.iter().flatten();

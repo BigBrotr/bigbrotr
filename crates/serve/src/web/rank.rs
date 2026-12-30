@@ -28,7 +28,7 @@ use crate::http::api::rank::least;
 use crate::http::params::{self, Params};
 use crate::http::{App, Problem};
 
-pub(super) const PATH: &str = "/rank";
+pub(super) const PATH: &str = Place::Ranking.path();
 const JSON: &str = "/v1/rank";
 /// The keys of a page: a name can take 500 bytes of it (docs/spec/web.md#speed).
 const KEYS: u16 = 50;
@@ -83,7 +83,7 @@ pub(super) async fn rank(
     };
     let base = Page {
         tables,
-        ..visit.page("Ranking")
+        ..visit.at(Place::Ranking)
     };
     let mut shown = RankPage::new(base, &address, &app);
     if let Err(e) = p.read() {
@@ -135,10 +135,7 @@ struct Key {
 
 impl Key {
     fn of(pubkey: &str, name: Option<&String>) -> (Option<Person>, Option<String>) {
-        (
-            Person::of(pubkey, None),
-            name.map(|name| fmt::visible(name)),
-        )
+        (Person::of(pubkey, None), name.map(|name| fmt::stated(name)))
     }
 }
 
@@ -170,8 +167,6 @@ struct Estimate {
 #[template(path = "rank.html")]
 struct RankPage {
     page: Page,
-    /// The catalogue of the statistics, where this serve has it.
-    index: Option<String>,
     title: Html,
     address: Address,
     notices: Vec<Html>,
@@ -208,13 +203,8 @@ impl RankPage {
         let nip85 = about
             .nip85
             .then_some((about.nip85_served, about.nip85_relays));
-        let title = Title {
-            kind: "Ranking".to_owned(),
-            ..Title::default()
-        };
         RankPage {
-            index: base.context.to("/stats", ""),
-            title: title.into(),
+            title: Title::at(Place::Ranking).into(),
             find: field("pubkey", "Find a key").into(),
             from: field("from", "From another key").into(),
             address: address.clone(),
@@ -235,7 +225,6 @@ impl RankPage {
                 Some((false, false)) | None => None,
             },
             page: Page {
-                place: Some(Place::Rank),
                 method: HOW.map(fmt::said).into(),
                 share: Some(Share {
                     path: PATH.to_owned(),
@@ -330,7 +319,7 @@ impl RankPage {
                 .get(at)
                 .cloned()
                 .flatten()
-                .map(|name| fmt::visible(&name)),
+                .map(|name| fmt::stated(&name)),
         });
         self.run = Some(Run {
             seeds: seeds.collect(),

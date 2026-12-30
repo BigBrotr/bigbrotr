@@ -21,8 +21,8 @@ pub(super) const MOST_MONTHS: u16 = 120;
 /// (docs/spec/web.md#speed).
 pub(in crate::web) const TWO_FORMS: usize = 60;
 
-/// The numbers of many columns, of several kinds or values side by side or with `compare`, are those of the newest periods
-/// where the chart has more than a month of days: a cell takes 30 bytes, and there are up to 36 in a row.
+/// The numbers are those of the newest periods where the chart has more than a month of days: a reader looks at the last
+/// ones, and a cell takes 30 bytes, with up to 36 in a row.
 const MANY_ROWS: usize = 31;
 pub(in crate::web) const NEWEST: usize = 24;
 
@@ -76,8 +76,6 @@ pub(super) struct OverTime<'a> {
     /// One: columns. More of one whole: a line for each on one scale. More of their own: a small chart for each.
     pub lines: Vec<Line>,
     pub is_one_whole: bool,
-    /// Each value stands against another one.
-    pub is_compared: bool,
     /// The heads of what stands beside each value.
     pub heads: Vec<String>,
 }
@@ -240,8 +238,8 @@ impl OverTime<'_> {
             many if self.is_one_whole => chart::series(&frame, &plot, many),
             many => chart::multiples(&frame, &plot, many),
         };
-        if n > 0 && (is_apart || !self.heads.is_empty()) {
-            let is_cut = n > MANY_ROWS && (series.len() > 1 || self.is_compared);
+        if n > 0 && (is_apart || !self.heads.is_empty() || n > MANY_ROWS) {
+            let is_cut = n > MANY_ROWS;
             let newest_ones = (first..=end).rev().nth(NEWEST - 1);
             let from = newest_ones.filter(|_| is_cut).unwrap_or(first);
             let cells: Vec<Vec<Vec<String>>> = lines
@@ -300,6 +298,7 @@ impl OverTime<'_> {
 mod tests {
     use super::*;
     use crate::http::params::Page;
+    use crate::web::html;
 
     /// 2026-12-09.
     const CUT: i64 = 20_796;
@@ -331,7 +330,6 @@ mod tests {
                 beside: Vec::new(),
             }],
             is_one_whole: false,
-            is_compared: false,
             heads: Vec::new(),
         }
     }
@@ -402,7 +400,21 @@ mod tests {
         let room = CUT + 1 - i64::from(MOST_DAYS);
         let (chart, earlier) =
             over_time(false, (0, CUT), &[0, 900, room - 1, room, CUT]).draw(CUT, false, None);
-        assert_eq!(periods(&chart).len(), 400);
+        let shown = |chart: &Chart| {
+            let months = periods(chart);
+            let ends = [months.first(), months.last()].map(|at| at.cloned().unwrap_or_default());
+            (months.len(), ends, html::read(chart.numbers.as_str()))
+        };
+        // the chart has all of them, and its numbers the newest ones
+        let (n, ends, said) = shown(&chart);
+        assert_eq!(
+            (n, ends),
+            (24, ["2026-11-16", "2026-12-09"].map(str::to_owned))
+        );
+        assert!(
+            said.contains("The newest 24 of the 400 days of the chart"),
+            "{said}"
+        );
         let earlier = earlier.unwrap();
         assert_eq!(
             (&*earlier.most, earlier.first.as_deref().unwrap()),
@@ -419,10 +431,11 @@ mod tests {
         // 2026-12 and the 119 months before it: from 2017-01 on, day 17,167
         let (chart, earlier) =
             over_time(true, (0, CUT), &[31, 17_136, 17_167, 20_758]).draw(CUT, false, None);
-        let months = periods(&chart);
-        assert_eq!(
-            (months.len(), &*months[0], &*months[119]),
-            (120, "2017-01", "2026-12")
+        let (n, ends, said) = shown(&chart);
+        assert_eq!((n, ends), (24, ["2025-01", "2026-12"].map(str::to_owned)));
+        assert!(
+            said.contains("The newest 24 of the 120 months of the chart"),
+            "{said}"
         );
         let earlier = earlier.unwrap();
         assert_eq!(

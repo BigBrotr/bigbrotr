@@ -3,8 +3,10 @@
 
 use bigbrotr_core::doc::{AnswerRange, Compare, Period};
 use bigbrotr_core::time::Date;
+use bigbrotr_query::ReadError;
 use bigbrotr_query::stats::{Paging, Range, Since, When};
 
+use super::one_month::ByMonth;
 use super::over_time::Earlier;
 use crate::http::params;
 use crate::web::address::Address;
@@ -17,6 +19,7 @@ const TIMES: [&str; 4] = ["since", "until", "month", "cursor"];
 /// The start of a request for every period.
 const EVERY: &str = "all";
 
+#[derive(Clone)]
 pub(in crate::web) struct Own {
     pub path: &'static str,
     pub address: Address,
@@ -233,26 +236,26 @@ impl Own {
     }
 
     /// The month of the answer (docs/spec/web.md#stats-page, part 2): the last closed one of the request, and while that has
-    /// no number the last one that has one. `counted`: the months of the chart that have one, the oldest first, and after
-    /// them those of the whole request where the document of the chart goes on. `goes_on`: these have a next page too, so
-    /// there can be later ones.
-    pub(super) fn month_of_answer<'a>(
+    /// no number the last one that has one. `whole`: where the document of the `chart` ends before the request, that of
+    /// `whole_of`. `counted`: the months of a document that have a number, the oldest first.
+    pub(super) fn month_of_answer<D: ByMonth>(
         &self,
         as_of: &str,
-        counted: impl Iterator<Item = &'a str>,
-        goes_on: bool,
+        (chart, whole): (&D, Option<&D>),
+        counted: impl Fn(&D) -> Vec<String>,
     ) -> Option<(String, Range)> {
         let closed = self.last_month(as_of);
-        let mut newest = None;
-        for month in counted {
-            if closed.as_ref().is_some_and(|(closed, _)| closed == month) {
-                return closed;
-            }
-            newest = Some(month);
+        let docs = [Some(chart), whole].into_iter().flatten();
+        let mut counted: Vec<String> = docs.flat_map(counted).collect();
+        if let Some((month, _)) = &closed
+            && counted.contains(month)
+        {
+            return closed;
         }
         // with none at all the parts of the page are still those of the closed month
-        let newest = newest.filter(|_| !goes_on || closed.is_none());
-        newest.and_then(of_one).or(closed)
+        let has_later = whole.unwrap_or(chart).goes_on() && closed.is_some();
+        let newest = counted.pop().filter(|_| !has_later);
+        newest.and_then(|month| of_one(&month)).or(closed)
     }
 
     /// A document with a next page can end between two items of one period, which is then on the page after it: that period
@@ -289,6 +292,17 @@ impl Own {
             is_here: here == value,
         });
         of.into()
+    }
+}
+
+/// Where the document of the `chart` ends before the request: the months of the whole request, as `read` gives them.
+pub(super) async fn whole_of<D: ByMonth>(
+    chart: &D,
+    read: impl Future<Output = Result<D, ReadError>>,
+) -> Result<Option<D>, ReadError> {
+    match chart.goes_on() {
+        true => read.await.map(Some),
+        false => Ok(None),
     }
 }
 

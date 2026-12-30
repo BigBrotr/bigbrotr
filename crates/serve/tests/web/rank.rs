@@ -89,7 +89,7 @@ async fn document(addr: SocketAddr, page: &[Tag]) -> Value {
 async fn in_the_catalogue(addr: SocketAddr) -> String {
     let of = |page: &[Tag]| {
         let rows = rows(page, "questions");
-        let row = (rows.into_iter()).find(|row| row[0] == "Which keys do the seeds trust?");
+        let row = (rows.into_iter()).find(|row| row[0] == "Ranking: which keys the seeds trust");
         row.unwrap()[1].clone()
     };
     let own = of(&page(addr, "/stats").await);
@@ -184,8 +184,10 @@ async fn the_run_stands_over_its_keys() {
         from += at.unwrap_or_else(|| panic!("{part}, after {from}: {text}")) + part.len();
     }
     assert!(!text.contains("NIP-85 assertions"), "{text}");
+    // an icon is a part of the page itself
     let ways: Vec<String> = links(within(&own, "main"))
         .into_iter()
+        .filter(|href| !href.starts_with('#'))
         .map(str::to_owned)
         .collect();
     for href in &ways {

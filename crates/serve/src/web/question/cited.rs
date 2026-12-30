@@ -14,8 +14,10 @@ use crate::http::params::{self, Params};
 use crate::web::blocks::{Answer, Choice, Choices, Source};
 use crate::web::events::{Content, content, marks};
 use crate::web::fmt;
+use crate::web::go_on::Go;
 use crate::web::head::{Context, Visit};
 use crate::web::html::Html;
+use crate::web::page::Place;
 use crate::web::person::Person;
 use crate::web::rank;
 use crate::web::state;
@@ -117,6 +119,11 @@ impl Asks for Cited {
     const NAME: &'static str = "cited";
     const PATH: &'static str = "/stats/cited";
     const NUMBERS: &'static str = "The events that others refer to";
+    const GO_ON: [Go; 3] = [
+        Go::Question("zaps"),
+        Go::Question("events"),
+        Go::Place(Place::Ranking),
+    ];
     type Read = Read;
 
     fn of(own: Own, p: &mut Params) -> Cited {
@@ -126,14 +133,6 @@ impl Asks for Cited {
             as_of: p.one("as_of", insert_day),
         };
         Cited { own, ask }
-    }
-
-    fn own(&self) -> &Own {
-        &self.own
-    }
-
-    fn own_mut(&mut self) -> &mut Own {
-        &mut self.own
     }
 
     async fn read(&self, visit: &Visit) -> Result<Read, ReadError> {

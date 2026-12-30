@@ -20,9 +20,11 @@ use crate::http::params::Params;
 use crate::web::blocks::{Answer, CHART, Choice, Choices, Source, TABLE, failed};
 use crate::web::chart::{self, Compared, Frame, Rank, Ranking, Value, Whole};
 use crate::web::fmt;
+use crate::web::go_on::Go;
 use crate::web::head::{Context, Visit};
 use crate::web::home::{all, month_said};
 use crate::web::html::Html;
+use crate::web::page::Place;
 use crate::web::{relay, state};
 
 /// The relays of the matrix, and those that a list has for one relay (docs/spec/web.md#stats, "The pages").
@@ -65,6 +67,11 @@ impl Asks for Pairs {
     const NAME: &'static str = "overlap";
     const PATH: &'static str = "/stats/overlap";
     const NUMBERS: &'static str = "The events that two relays share";
+    const GO_ON: [Go; 3] = [
+        Go::Question("replication"),
+        Go::Question("relay_reach"),
+        Go::Place(Place::Relays),
+    ];
     type Read = Read;
 
     fn rows(&self) -> u16 {
@@ -77,14 +84,6 @@ impl Asks for Pairs {
     fn of(own: Own, p: &mut Params) -> Pairs {
         let ask = overlap_of(p);
         Pairs { own, ask }
-    }
-
-    fn own(&self) -> &Own {
-        &self.own
-    }
-
-    fn own_mut(&mut self) -> &mut Own {
-        &mut self.own
     }
 
     async fn read(&self, visit: &Visit) -> Result<Read, ReadError> {
@@ -637,7 +636,6 @@ impl Pairs {
                 line("B also on A", &|pair| pair.b_in_a),
             ],
             is_one_whole: true,
-            is_compared: false,
             heads: Vec::new(),
         };
         let next = doc.page.next.as_deref();

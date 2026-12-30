@@ -20,9 +20,11 @@ use crate::http::api::stats::selective_absence_of;
 use crate::http::params::Params;
 use crate::web::blocks::{Answer, Choices, Notice, Shown, Source};
 use crate::web::fmt;
+use crate::web::go_on::Go;
 use crate::web::head::{Context, Visit};
 use crate::web::home::{all, month_said};
 use crate::web::html::Html;
+use crate::web::page::Place;
 use crate::web::{relay_cells as cells, state};
 
 /// The authors of the table; the document has more.
@@ -63,6 +65,11 @@ impl Asks for Expected {
     const NAME: &'static str = "selective_absence";
     const PATH: &'static str = "/stats/selective-absence";
     const NUMBERS: &'static str = "The events that a relay was expected to hold";
+    const GO_ON: [Go; 3] = [
+        Go::Question("spot_checks"),
+        Go::Question("no_holder_left"),
+        Go::Place(Place::Coverage),
+    ];
     type Read = Found<SelectiveAbsenceDoc>;
 
     fn rows(&self) -> u16 {
@@ -79,14 +86,6 @@ impl Asks for Expected {
             ..selective_absence_of(p)
         };
         Expected { own, ask, kinds }
-    }
-
-    fn own(&self) -> &Own {
-        &self.own
-    }
-
-    fn own_mut(&mut self) -> &mut Own {
-        &mut self.own
     }
 
     async fn read(&self, visit: &Visit) -> Result<Self::Read, ReadError> {

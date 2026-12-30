@@ -33,7 +33,7 @@ use crate::http::api::coverage::filter;
 use crate::http::params::{self, Params};
 use crate::http::{App, Problem};
 
-pub(super) const PATH: &str = "/coverage";
+pub(super) const PATH: &str = Place::Coverage.path();
 const JSON: &str = "/v1/coverage";
 
 /// The months beside the relays; `by=month` has pages of them.
@@ -128,7 +128,7 @@ pub(super) async fn coverage(
     // what an earlier collect asked stays here
     let collects = months.iter().chain(&relays).any(has_rows)
         || (q.collection().await?.roles).contains(&CollectionRole::Collect);
-    let base = visit.page("Coverage");
+    let base = visit.at(Place::Coverage);
     let lists = Lists {
         of_page,
         months,
@@ -707,16 +707,14 @@ impl CoveragePage {
         }
         CoveragePage {
             title: Title {
-                kind: "Coverage".to_owned(),
                 facts: vec![Html::text(
                     "A relay covers a month when this installation has read all that the relay gives for it.",
                 )],
-                ..Title::default()
+                ..Title::at(Place::Coverage)
             }
             .into(),
             page: Page {
                 as_of_ms: Some(as_of_ms),
-                place: Some(Place::Coverage),
                 tables: lists.tables,
                 numbers: chart.iter().map(|chart| chart.numbers.clone()).collect(),
                 method: method(complete_to.as_deref(), of_relays.map(|_| axis.from)),

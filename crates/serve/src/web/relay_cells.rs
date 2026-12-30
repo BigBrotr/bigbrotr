@@ -244,7 +244,7 @@ pub(super) fn software(name: Option<&str>, version: Option<&str>) -> Option<Html
     let parts: Vec<&str> = [software_name(name)].into_iter().chain(version).collect();
     Some(Html::of(&Software {
         whole: fmt::visible(name),
-        short: cut(&fmt::visible(&parts.join(" ")), 48),
+        short: fmt::stated(&parts.join(" ")),
     }))
 }
 

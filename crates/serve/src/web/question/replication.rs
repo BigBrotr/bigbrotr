@@ -15,7 +15,7 @@ use super::kinds::{Kinds, listed};
 use super::newest::{Newest, Room, newest};
 use super::one_month::{both_if_counted, of_list};
 use super::over_time::{Earlier, Line, MOST_DAYS, OverTime};
-use super::own::Own;
+use super::own::{Own, whole_of};
 use super::periods::{Periods, State, ended_by, is_low, months_failed};
 use super::table::{Cell, Head, Table};
 use super::{Answered, Asks, Block, Body, Counted, Question};
@@ -24,9 +24,11 @@ use crate::http::params::{self, Params};
 use crate::web::blocks::{ANSWER, Answer, CHART, Choice, Choices, Source, TABLE, failed};
 use crate::web::chart::{self, Axis, Chart, Frame, Plot, Series, Value};
 use crate::web::fmt;
+use crate::web::go_on::Go;
 use crate::web::head::{Context, Visit};
 use crate::web::home::{all, month_said};
 use crate::web::html::Html;
+use crate::web::page::Place;
 use crate::web::state;
 
 /// The rows of the table of a month; the document has them all.
@@ -79,6 +81,11 @@ impl Asks for OnRelays {
     const NAME: &'static str = "replication";
     const PATH: &'static str = "/stats/replication";
     const NUMBERS: &'static str = "The relays of each event";
+    const GO_ON: [Go; 3] = [
+        Go::Question("overlap"),
+        Go::Question("delay"),
+        Go::Place(Place::Coverage),
+    ];
     type Read = Read;
 
     fn of(own: Own, p: &mut Params) -> OnRelays {
@@ -93,14 +100,6 @@ impl Asks for OnRelays {
             as_of: p.one("as_of", insert_day),
         };
         OnRelays { own, ask, kinds }
-    }
-
-    fn own(&self) -> &Own {
-        &self.own
-    }
-
-    fn own_mut(&mut self) -> &mut Own {
-        &mut self.own
     }
 
     async fn read(&self, visit: &Visit) -> Result<Read, ReadError> {
@@ -119,24 +118,22 @@ impl Asks for OnRelays {
             doc: over_time,
             earlier,
         } = newest(&self.own, self.ask.range, Room::of_months(rows), read).await?;
-        let months = if over_time.page.next.is_some() {
-            let ask = ReplicationAsk {
-                kinds: vec![self.kinds.first()],
-                compare: None,
-                ..self.ask.clone()
-            };
-            Some(stats::replication(q, &ask, all(), budget).await?)
-        } else {
-            None
+        let kind = self.kinds.first();
+        let ask = ReplicationAsk {
+            kinds: vec![kind],
+            compare: None,
+            ..self.ask.clone()
         };
-        let counted = [Some(&over_time), months.as_ref()].into_iter().flatten();
-        let counted = counted.flat_map(|doc| doc.items.iter().flatten());
-        let counted = counted.filter(|item| item.kind == self.kinds.first());
-        let counted = counted.map(|item| &*item.month);
-        let goes_on = months.as_ref().is_some_and(|doc| doc.page.next.is_some());
+        let whole = whole_of(&over_time, stats::replication(q, &ask, all(), budget)).await?;
+        let counted = |doc: &ReplicationDoc| {
+            let items = doc.items.iter().flatten();
+            let items = items.filter(|item| item.kind == kind);
+            items.map(|item| item.month.clone()).collect()
+        };
         let counted_to = over_time.citation.cut.as_of.clone();
         let as_of = ended_by(&counted_to, self.is_after_end());
-        let Some((month, range)) = self.own.month_of_answer(&as_of, counted, goes_on) else {
+        let docs = (&over_time, whole.as_ref());
+        let Some((month, range)) = self.own.month_of_answer(&as_of, docs, counted) else {
             return Ok(Read {
                 over_time,
                 earlier,
@@ -367,7 +364,6 @@ impl OnRelays {
             most_days: MOST_DAYS,
             lines: self.kinds.shown().into_iter().map(line).collect(),
             is_one_whole: false,
-            is_compared: self.ask.compare.is_some(),
             heads: of,
         };
         (over_time, next)

@@ -26,6 +26,7 @@ use crate::http::params::Params;
 use crate::web::blocks::{Answer, CHART, Choices, Source, TABLE, failed};
 use crate::web::chart::{self, Axis, Chart, Frame, Plot, Series, Value};
 use crate::web::fmt;
+use crate::web::go_on::Go;
 use crate::web::head::{Context, Visit};
 use crate::web::home::{all, month_said};
 use crate::web::html::Html;
@@ -68,6 +69,11 @@ impl Asks for Spread {
     const NAME: &'static str = "arrival_spread";
     const PATH: &'static str = "/stats/arrival-spread";
     const NUMBERS: &'static str = "The time between the arrivals";
+    const GO_ON: [Go; 3] = [
+        Go::Question("delay"),
+        Go::Question("replication"),
+        Go::Question("events"),
+    ];
     type Read = Read;
 
     fn of(own: Own, p: &mut Params) -> Spread {
@@ -79,14 +85,6 @@ impl Asks for Spread {
             as_of: p.one("as_of", insert_day),
         };
         Spread { own, ask, kinds }
-    }
-
-    fn own(&self) -> &Own {
-        &self.own
-    }
-
-    fn own_mut(&mut self) -> &mut Own {
-        &mut self.own
     }
 
     async fn read(&self, visit: &Visit) -> Result<Read, ReadError> {
@@ -106,9 +104,8 @@ impl Asks for Spread {
         } = newest(&self.own, self.ask.range, Room::of_months(rows), read).await?;
         let last = Date::parse_day(&months.citation.cut.as_of).map_or(0, Date::days);
         let counted_to = fmt::day(last - COUNTED_AFTER);
-        let counted = counted(&months).map(|item| &*item.month);
-        let goes_on = months.page.next.is_some();
-        let month = match self.own.month_of_answer(&counted_to, counted, goes_on) {
+        let of = |doc: &ArrivalSpreadDoc| counted(doc).map(|item| item.month.clone()).collect();
+        let month = match self.own.month_of_answer(&counted_to, (&months, None), of) {
             Some((month, range)) => {
                 let ask = ArrivalSpreadAsk {
                     range,

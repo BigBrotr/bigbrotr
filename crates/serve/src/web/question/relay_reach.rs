@@ -14,7 +14,9 @@ use crate::http::api::stats::relay_reach_of;
 use crate::http::params::Params;
 use crate::web::blocks::{Choice, Choices, Source};
 use crate::web::fmt;
+use crate::web::go_on::Go;
 use crate::web::head::{Context, Visit};
+use crate::web::page::Place;
 use crate::web::{relay, relay_cells as cells, state};
 
 const HOW: [&str; 5] = [
@@ -43,6 +45,11 @@ impl Asks for Reached {
     const NAME: &'static str = "relay_reach";
     const PATH: &'static str = "/stats/relay-reach";
     const NUMBERS: &'static str = "The time in which a relay could be reached";
+    const GO_ON: [Go; 3] = [
+        Go::Place(Place::Relays),
+        Go::Place(Place::Map),
+        Go::Question("relay_census"),
+    ];
     const PART: Part = Part::Census;
     type Read = Read;
 
@@ -53,14 +60,6 @@ impl Asks for Reached {
     fn of(own: Own, p: &mut Params) -> Reached {
         let ask = relay_reach_of(p);
         Reached { own, ask }
-    }
-
-    fn own(&self) -> &Own {
-        &self.own
-    }
-
-    fn own_mut(&mut self) -> &mut Own {
-        &mut self.own
     }
 
     async fn read(&self, visit: &Visit) -> Result<Read, ReadError> {

@@ -1,4 +1,4 @@
-//! `/stats`: every question by its theme, with its answer now, from the one document `bigbrotr.stats/1`
+//! `/stats`: every question in its group, with its answer now, from the one document `bigbrotr.stats/1`
 //! (docs/spec/web.md#stats-index).
 
 use std::collections::BTreeMap;
@@ -8,7 +8,7 @@ use askama::Template;
 use axum::extract::State;
 use bigbrotr_core::doc::{
     By, IndexItem, MissingWord, Network, Now, Period, Question as Of, RankSurface, Reference,
-    RelayCount, RelayScope, RelaysBy, Sought, StatsIndexDoc, Theme, Unit, labels,
+    RelayCount, RelayScope, RelaysBy, SUMMARY_ASKS, Sought, StatsIndexDoc, Theme, Unit, labels,
     questions_of_the_build,
 };
 use bigbrotr_core::time::Date;
@@ -32,17 +32,13 @@ use crate::web::page::{Page, Place};
 use crate::web::person::Person;
 use crate::web::state;
 
-/// The themes, in the order of the page.
-const THEMES: [Theme; 9] = [
-    Theme::Size,
+/// The groups, in the order of the page.
+const THEMES: [Theme; 5] = [
+    Theme::Published,
     Theme::Keys,
     Theme::Relays,
     Theme::Spread,
-    Theme::Speed,
     Theme::Removal,
-    Theme::Outbox,
-    Theme::Protocol,
-    Theme::Money,
 ];
 
 /// Why the answer of a question by month is not there yet.
@@ -62,32 +58,69 @@ const HOW: [&str; 2] = [
 const FIRST_WEEK: &str =
     "an event has 7 days to arrive on other relays, so the first numbers come in the second week";
 
-/// The pages of a theme that are no question of the list, each with an answer of its own here: their path and what they
-/// answer.
-fn others(theme: Theme) -> Option<(&'static str, &'static str)> {
+/// The pages of a group that are no question of the list, each with an answer of its own here and the row that it has: the
+/// first ones, or after every question.
+fn others(theme: Theme) -> &'static [(usize, Other)] {
     match theme {
-        Theme::Size => Some((SUMMARY, "How did the headline numbers change?")),
-        Theme::Relays => Some((MAP, "Where do the relays answer from?")),
-        Theme::Protocol => Some((KINDS, "Which kinds are in use?")),
-        Theme::Money => Some((RANK, "Which keys do the seeds trust?")),
-        Theme::Outbox | Theme::Keys | Theme::Spread | Theme::Speed | Theme::Removal => None,
+        Theme::Published => &[(1, Other::Page(Place::Kinds)), (LAST, Other::Summary)],
+        Theme::Keys => &[(LAST, Other::Page(Place::Ranking))],
+        Theme::Relays => &[
+            (0, Other::Page(Place::Relays)),
+            (LAST, Other::Page(Place::Map)),
+        ],
+        Theme::Spread | Theme::Removal => &[],
     }
 }
 
-/// The lists of a theme: a page of rows that has no one answer, as a link under the questions.
-fn more(theme: Theme) -> Option<(&'static str, &'static str, &'static str)> {
-    let lists = (
-        "/events",
-        "?kinds=10002",
-        "Which relays do authors declare?",
-    );
-    (theme == Theme::Outbox).then_some(lists)
+const LAST: usize = usize::MAX;
+
+/// A page that is no question of the list.
+#[derive(Clone, Copy)]
+enum Other {
+    Page(Place),
+    Summary,
+}
+
+impl Other {
+    fn path(self) -> &'static str {
+        match self {
+            Other::Page(place) => place.path(),
+            Other::Summary => SUMMARY,
+        }
+    }
+
+    fn asks(self) -> String {
+        match self {
+            Other::Page(place) => place.with_answer(),
+            Other::Summary => SUMMARY_ASKS.to_owned(),
+        }
+    }
+}
+
+/// The anchors of the groups that a group has taken the questions of, so a link to one of them still leads there.
+fn earlier(theme: Theme) -> &'static [&'static str] {
+    match theme {
+        Theme::Published => &["size", "protocol", "money"],
+        Theme::Relays => &["outbox"],
+        Theme::Spread => &["speed"],
+        Theme::Keys | Theme::Removal => &[],
+    }
+}
+
+/// What the page of a question with no single number is.
+fn a_list(question: &str) -> &'static str {
+    match question {
+        "cited" => "a list of events",
+        "overlap" | "relay-reach" | "deletion-compliance" | "spot-checks" | "selective-absence" => {
+            OF_RELAYS
+        }
+        _ => "its numbers are on its page",
+    }
 }
 
 const SUMMARY: &str = "/stats/summary";
-const MAP: &str = "/map";
-const KINDS: &str = "/kinds";
-const RANK: &str = "/rank";
+
+const OF_RELAYS: &str = "a list of relays";
 
 /// One question of the page.
 struct Row {
@@ -109,9 +142,8 @@ struct Row {
 struct Group {
     token: &'static str,
     name: &'static str,
+    earlier: &'static [&'static str],
     rows: Vec<Row>,
-    /// The way to a list of the theme, and its words.
-    more: Option<(String, &'static str)>,
 }
 
 #[derive(Template)]
@@ -126,7 +158,7 @@ struct Index {
 }
 
 impl Index {
-    /// `22 questions in 9 themes`.
+    /// `22 questions in 5 groups`.
     fn count(&self) -> Html {
         let of = |n: usize, one| {
             let n = u64::try_from(n).unwrap_or(u64::MAX);
@@ -136,7 +168,7 @@ impl Index {
         fmt::said(&format!(
             "{} in {}",
             of(questions, "question"),
-            of(self.groups.len(), "theme")
+            of(self.groups.len(), "group")
         ))
     }
 }
@@ -218,7 +250,7 @@ pub(in crate::web) async fn index(
     let answers = answers(&visit, &doc, &silent, has_geo).await;
     let base = Page {
         tables,
-        ..visit.page("Statistics")
+        ..visit.at(Place::Statistics)
     };
     Ok(page(visit.context(), base, &doc, &silent, &answers))
 }
@@ -244,9 +276,9 @@ async fn answers(
         None => Ok(Html::text("none in the last two months")),
     };
     let map = async {
-        match has(MAP) {
+        match has(Place::Map.path()) {
             true => Some((
-                MAP,
+                Place::Map.path(),
                 most_relays(visit, has_geo).await.map_err(|e| unread(&e)),
             )),
             false => None,
@@ -256,7 +288,7 @@ async fn answers(
         // the kinds so far stand for the months only while the first of them is not over
         let not_collected = MissingWord::NotCollected.label();
         let is_early = of_events.is_some_and(|of| of.label != not_collected);
-        if !has(KINDS) {
+        if !has(Place::Kinds.path()) {
             return None;
         }
         let read = match month {
@@ -268,11 +300,11 @@ async fn answers(
             Ok(said) => said.map_or_else(none, Ok),
             Err(e) => Err(unread(&e)),
         };
-        Some((KINDS, said))
+        Some((Place::Kinds.path(), said))
     };
     let rank = async {
-        match has(RANK) {
-            true => Some((RANK, first_key(visit).await)),
+        match has(Place::Ranking.path()) {
+            true => Some((Place::Ranking.path(), first_key(visit).await)),
             false => None,
         }
     };
@@ -529,7 +561,7 @@ async fn first_key(visit: &Visit) -> Result<Html, Silent> {
     let href = has_page.then(|| person.path());
     Ok(Html::of(&First {
         first: leads(Html::text(&person.short()), href, fmt::said(&words)),
-        name: name.map(fmt::visible),
+        name: name.map(fmt::stated),
     }))
 }
 
@@ -719,12 +751,7 @@ fn page(
 
     let row = |item: &IndexItem| {
         let path = format!("{INDEX}/{}", item.question);
-        let href = if item.links.self_.is_some() {
-            context.to(&path, "")
-        } else {
-            // it is a question about one relay: the list leads to each of them
-            context.to("/relays", "")
-        };
+        let href = context.to(&path, "");
         let silent = silent.get(&*item.question);
         let change = item.now.as_ref().and_then(|now| {
             let (_, month, _) = fmt::civil(month_before(first_of(now)?, 1));
@@ -751,10 +778,8 @@ fn page(
             .is_some();
         let nowhere = if is_counted {
             "none in the last two months: see its page"
-        } else if item.links.self_.is_none() {
-            "no single number: see the page of each relay"
         } else if href.is_some() {
-            "no single number: see its page"
+            a_list(&item.question)
         } else {
             "no single number"
         };
@@ -788,37 +813,48 @@ fn page(
     };
     let groups = THEMES.into_iter().map(|theme| {
         let (token, name) = words(theme);
-        let own = doc.items.iter().filter(|item| item.theme == theme).map(row);
-        let other = others(theme).and_then(|(path, asks)| {
-            let href = context.to(path, "")?;
-            let (now, why) = match answers.get(path)? {
-                Ok(said) => (said.clone(), None),
-                Err(silent) => (state::unknown(silent.label), silent.why.clone()),
+        // the question about one relay is asked on the page of each, and the list of the relays leads to them
+        let in_list =
+            |item: &&IndexItem| item.links.self_.is_none() && context.leads(Place::Relays.path());
+        let own = doc.items.iter().filter(|item| item.theme == theme);
+        let mut rows: Vec<Row> = own.filter(|item| !in_list(item)).map(row).collect();
+        for (at, other) in others(theme) {
+            let path = other.path();
+            let Some(href) = context.to(path, "") else {
+                continue;
             };
-            let label = answers.get(path)?.as_ref().err().map(|silent| silent.label);
-            let is_over = |why: &String| label.is_some_and(|of| reasons.contains_key(&(of, why)));
-            Some(Row {
-                asks: asks.to_owned(),
+            let (now, silent) = match answers.get(path) {
+                Some(Ok(said)) => (said.clone(), None),
+                Some(Err(silent)) => (state::unknown(silent.label), Some(silent)),
+                None if matches!(other, Other::Page(Place::Relays)) => {
+                    (Html::text(OF_RELAYS), None)
+                }
+                None => continue,
+            };
+            let why = silent.and_then(|silent| {
+                let why = silent.why.as_deref()?;
+                (!reasons.contains_key(&(silent.label, why))).then(|| why.to_owned())
+            });
+            let row = Row {
+                asks: other.asks(),
                 href: Some(href),
                 now,
-                why: why.filter(|why| !is_over(why)),
+                why,
                 elsewhere: None,
                 line: None,
                 change: Html::default(),
                 complete: None,
-            })
-        });
-        let more = more(theme).and_then(|(path, rest, asks)| Some((context.to(path, rest)?, asks)));
+            };
+            rows.insert((*at).min(rows.len()), row);
+        }
         Group {
             token,
             name,
-            rows: own.chain(other).collect(),
-            more,
+            earlier: earlier(theme),
+            rows,
         }
     });
-    let groups: Vec<Group> = groups
-        .filter(|group| !group.rows.is_empty() || group.more.is_some())
-        .collect();
+    let groups: Vec<Group> = groups.filter(|group| !group.rows.is_empty()).collect();
     let as_of_ms = complete_to
         .and_then(Date::parse_day)
         .map(|day| (day.days() + 1) * fmt::DAY_MS);
@@ -834,9 +870,8 @@ fn page(
     let facts = complete_to.map(|day| fmt::said(&format!("complete to {}", said(day))));
     Html::of(&Index {
         title: Title {
-            kind: "Statistics".to_owned(),
             facts: facts.into_iter().collect(),
-            ..Title::default()
+            ..Title::at(Place::Statistics)
         }
         .into(),
         notice,
@@ -846,7 +881,6 @@ fn page(
             .collect(),
         groups,
         page: Page {
-            place: Some(Place::Statistics),
             as_of_ms,
             // before the first number there is no month to list
             numbers: (n > 0).then_some(lines.numbers).into_iter().collect(),

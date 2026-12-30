@@ -35,7 +35,7 @@ use crate::http::api::now_ms;
 use crate::http::params::{self, Asked};
 use crate::http::{App, Problem};
 
-pub(super) const PATH: &str = "/events";
+pub(super) const PATH: &str = Place::Events.path();
 const JSON: &str = "/v1/events";
 
 /// The page sizes that the list offers.
@@ -94,7 +94,7 @@ fn secret(visit: &Visit, given: &[(String, String)]) -> Option<Response> {
     let address = Address(left.collect());
     Some(super::answer(
         StatusCode::BAD_REQUEST,
-        wrong(visit.page("Events"), &address, &errors),
+        wrong(visit.at(Place::Events), &address, &errors),
     ))
 }
 
@@ -114,7 +114,7 @@ pub(super) async fn events(
     let now_ms = now_ms();
     let mut asked = match Asked::of_parameters(given, now_ms) {
         Err(ReadError::InvalidFilter { errors }) => {
-            let page = wrong(visit.page("Events"), &own, &errors);
+            let page = wrong(visit.at(Place::Events), &own, &errors);
             return Ok(super::answer(StatusCode::BAD_REQUEST, page));
         }
         asked => asked?,
@@ -197,10 +197,18 @@ pub(super) async fn events(
             e @ (ReadError::QueryTooBroad { .. }
             | ReadError::SearchUnavailable(_)
             | ReadError::SearchBuilding { .. }),
-        ) => return Ok(refusal(visit.page("Events"), &own, &asked.filter, form, &e)),
+        ) => {
+            return Ok(refusal(
+                visit.at(Place::Events),
+                &own,
+                &asked.filter,
+                form,
+                &e,
+            ));
+        }
         // two fields that do not go together, as words with the order of arrival
         Err(ReadError::InvalidFilter { errors }) => {
-            let page = wrong(visit.page("Events"), &own, &errors);
+            let page = wrong(visit.at(Place::Events), &own, &errors);
             return Ok(super::answer(StatusCode::BAD_REQUEST, page));
         }
         Err(e) => return Err(e.into()),
@@ -244,7 +252,7 @@ pub(super) async fn events(
             .as_ref()
             .and_then(|here| uncollected(visit.context(), here)),
     };
-    let page = EventsPage::new(visit.page("Events"), &asked, form, &list);
+    let page = EventsPage::new(visit.at(Place::Events), &asked, form, &list);
     Ok(Html::of(&page).into_response())
 }
 
@@ -957,7 +965,6 @@ fn page(
 ) -> Page {
     Page {
         as_of_ms: Some(as_of_ms),
-        place: Some(Place::Events),
         json: json.into_iter().collect(),
         cli: Some(cli(address, filter)),
         share: Some(Share {
@@ -975,9 +982,8 @@ fn title(sort: Option<EventSort>) -> Html {
         EventSort::ArrivedMs => "The events in the order in which this installation stored them",
     });
     Title {
-        kind: "Events".to_owned(),
         facts: order.into_iter().map(Html::text).collect(),
-        ..Title::default()
+        ..Title::at(Place::Events)
     }
     .into()
 }
@@ -1143,10 +1149,7 @@ fn wrong(base: Page, address: &Address, errors: &[ProblemField]) -> Html {
         ..Notice::default()
     };
     Html::of(&Refused {
-        page: Page {
-            place: Some(Place::Events),
-            ..base
-        },
+        page: base,
         title: title(None),
         form: Form {
             is_open: true,

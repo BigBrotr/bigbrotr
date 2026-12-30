@@ -25,7 +25,7 @@ use super::go;
 use super::head::{Context, Share, Visit};
 use super::html::Html;
 use super::movement;
-use super::page::Page;
+use super::page::{Page, Place};
 use super::question::{self, is_low_number};
 use super::relay_cells as cells;
 use super::state::{self, Lens};
@@ -34,6 +34,17 @@ use crate::http::{App, Problem};
 
 pub(super) const PATH: &str = "/";
 const TITLE: &str = "The Nostr network as this installation sees it";
+
+/// The pages that the home leads to at its end.
+const WAYS: [Place; 7] = [
+    Place::Relays,
+    Place::Kinds,
+    Place::Statistics,
+    Place::Coverage,
+    Place::Map,
+    Place::Ranking,
+    Place::About,
+];
 /// The largest kinds that the page names.
 const KINDS: usize = 5;
 /// The months of a small chart at most, and the days of the charts of days, the last closed one with them.
@@ -655,8 +666,8 @@ fn ranked(context: &Context, doc: &StatsEventsDoc, month: &str) -> Option<Html> 
     let named: Vec<(&str, Option<String>, u64)> = items
         .iter()
         .filter_map(|item| {
-            let family = item.group.family?.as_str();
-            Some((family, link(family), item.numbers.events))
+            let family = item.group.family?;
+            Some((family.name(), link(family.as_str()), item.numbers.events))
         })
         .collect();
     let rows: Vec<Rank<'_>> = named

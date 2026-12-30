@@ -18,6 +18,7 @@ use crate::http::api::stats::deletion_compliance_of;
 use crate::http::params::Params;
 use crate::web::blocks::{Answer, Choices, Shown, Source};
 use crate::web::fmt;
+use crate::web::go_on::Go;
 use crate::web::head::{Context, Visit};
 use crate::web::home::{all, month_said};
 use crate::web::html::Html;
@@ -51,6 +52,11 @@ impl Asks for Targets {
     const NAME: &'static str = "deletion_compliance";
     const PATH: &'static str = "/stats/deletion-compliance";
     const NUMBERS: &'static str = "What the relays did with the deletion requests";
+    const GO_ON: [Go; 3] = [
+        Go::Question("deletions"),
+        Go::Question("spot_checks"),
+        Go::Question("no_holder_left"),
+    ];
     type Read = Found<DeletionComplianceDoc>;
 
     fn rows(&self) -> u16 {
@@ -67,14 +73,6 @@ impl Asks for Targets {
             ..deletion_compliance_of(p)
         };
         Targets { own, ask, kinds }
-    }
-
-    fn own(&self) -> &Own {
-        &self.own
-    }
-
-    fn own_mut(&mut self) -> &mut Own {
-        &mut self.own
     }
 
     async fn read(&self, visit: &Visit) -> Result<Self::Read, ReadError> {

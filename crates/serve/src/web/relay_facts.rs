@@ -231,10 +231,7 @@ pub(super) fn facts(
     fact("Software", "Place".to_owned(), place(doc), false);
     let net = doc.latest.net.as_ref();
     let net = net.and_then(|net| {
-        let org = net
-            .as_org
-            .as_deref()
-            .map(|org| cells::cut(&fmt::visible(org), 48));
+        let org = net.as_org.as_deref().map(fmt::stated);
         let of = format!("AS {} {}", net.asn?, org.unwrap_or_default());
         let edge = if net.edge == Some(true) {
             " (edge network)"
@@ -322,12 +319,12 @@ pub(super) fn code(text: &str) -> Html {
 /// The country of the address that answered; the edge of a CDN has none of the relay.
 fn place(doc: &RelayDoc) -> Option<Html> {
     if let Some(cdn) = cdn(doc) {
-        return Some(fmt::said(&format!("behind the CDN {}", fmt::visible(cdn))));
+        return Some(fmt::said(&format!("behind the CDN {}", fmt::stated(cdn))));
     }
     let country = doc.latest.geo.as_ref()?.country.as_deref()?;
     let under = "of the address that answered";
     Some(cells::based(
-        Html::text(&fmt::visible(country)),
+        Html::text(&fmt::stated(country)),
         Html::text(under),
         None,
     ))

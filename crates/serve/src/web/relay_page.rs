@@ -22,6 +22,7 @@ use serde::Deserialize;
 use super::address::Address;
 use super::blocks::{Answer, Source, Title, or_unread};
 use super::chart::{self, Axis, Chart, Frame, Plot, Tables, Value};
+use super::go_on::{self, Go};
 use super::head::{Context, Share, Visit};
 use super::html::Html;
 use super::page::{Page, Place};
@@ -160,7 +161,16 @@ pub(super) async fn relay(
         Ok(doc) => doc,
         Err(e) => return go::no_relay(&visit, &e).ok_or_else(|| e.into()),
     };
-    let base = page(visit.page(format!("{} · relay", url.host())), &url, &doc);
+    let compared = go_on::with(super::compare::PATH, "r", url.as_str());
+    let base = visit.page(format!("{} · relay", url.host())).going_on(&[
+        Go::Thing(
+            super::compare::PATH,
+            compared,
+            "Compare it with another relay",
+        ),
+        Go::Of("overlap", "relay", url.as_str().to_owned()),
+    ]);
+    let base = page(base, &url, &doc);
     if doc.state == RelayState::Alias {
         return Ok(Html::of(&AliasPage::new(base, &of, &doc)).into_response());
     }
@@ -185,7 +195,7 @@ pub(super) async fn relay(
     Ok(Html::of(&RelayPage {
         title: Title {
             kind: "Relay".to_owned(),
-            id: Some(relay::name(&doc.url)),
+            id: Some(relay::title(&doc.url)),
             facts: head(visit.context(), &doc, now_ms),
             ..Title::default()
         }
@@ -282,7 +292,7 @@ impl AliasPage {
         AliasPage {
             title: Title {
                 kind: "Relay".to_owned(),
-                id: Some(relay::name(&doc.url)),
+                id: Some(relay::title(&doc.url)),
                 ..Title::default()
             }
             .into(),

@@ -14,7 +14,7 @@ use super::kinds::{Kinds, NOTE, listed};
 use super::newest::{Newest, Room, newest};
 use super::one_month::both_if_counted;
 use super::over_time::{Earlier, Line, MOST_DAYS, OverTime};
-use super::own::Own;
+use super::own::{Own, whole_of};
 use super::periods::{Periods, Point, State, ended_by, months_failed};
 use super::table::{Cell, Head, Table};
 use super::{Answered, Asks, Block, Body, Counted, Question};
@@ -22,6 +22,7 @@ use crate::http::api::stats::range;
 use crate::http::params::{self, Params};
 use crate::web::blocks::{ANSWER, CHART, Choice, Choices, Source, TABLE, failed};
 use crate::web::fmt;
+use crate::web::go_on::Go;
 use crate::web::head::{Context, Visit};
 use crate::web::home::{all, month_said};
 use crate::web::html::Html;
@@ -67,6 +68,11 @@ impl Asks for Volume {
     const NAME: &'static str = "author_volume";
     const PATH: &'static str = "/stats/author-volume";
     const NUMBERS: &'static str = "The keys of each kind";
+    const GO_ON: [Go; 3] = [
+        Go::Question("authors"),
+        Go::Question("events"),
+        Go::Question("replication"),
+    ];
     type Read = Read;
 
     fn of(own: Own, p: &mut Params) -> Volume {
@@ -89,14 +95,6 @@ impl Asks for Volume {
             );
         }
         Volume { own, ask, kinds }
-    }
-
-    fn own(&self) -> &Own {
-        &self.own
-    }
-
-    fn own_mut(&mut self) -> &mut Own {
-        &mut self.own
     }
 
     async fn read(&self, visit: &Visit) -> Result<Read, ReadError> {
@@ -123,28 +121,25 @@ impl Asks for Volume {
             doc: over_time,
             earlier,
         } = newest(&self.own, self.ask.range, Room::of_months(rows), read).await?;
-        let months = if over_time.page.next.is_some() {
-            let ask = AuthorVolumeAsk {
-                groups: GroupsAsk {
-                    kinds: vec![self.kinds.first()],
-                    ..of_kinds.groups.clone()
-                },
-                compare: None,
-                ..of_kinds.clone()
-            };
-            Some(stats::author_volume(q, &ask, all(), budget).await?)
-        } else {
-            None
+        let kind = self.kinds.first();
+        let ask = AuthorVolumeAsk {
+            groups: GroupsAsk {
+                kinds: vec![kind],
+                ..of_kinds.groups.clone()
+            },
+            compare: None,
+            ..of_kinds.clone()
         };
-        let kind = Some(self.kinds.first());
-        let counted = [Some(&over_time), months.as_ref()].into_iter().flatten();
-        let counted = counted.flat_map(|doc| doc.items.iter().flatten());
-        let counted = counted.filter(|item| item.group.kind == kind);
-        let counted = counted.map(|item| &*item.month);
-        let goes_on = months.as_ref().is_some_and(|doc| doc.page.next.is_some());
+        let whole = whole_of(&over_time, stats::author_volume(q, &ask, all(), budget)).await?;
+        let counted = |doc: &AuthorVolumeDoc| {
+            let items = doc.items.iter().flatten();
+            let items = items.filter(|item| item.group.kind == Some(kind));
+            items.map(|item| item.month.clone()).collect()
+        };
         let counted_to = over_time.complete.complete_to.clone();
         let as_of = ended_by(&counted_to, true);
-        let Some((month, range)) = self.own.month_of_answer(&as_of, counted, goes_on) else {
+        let docs = (&over_time, whole.as_ref());
+        let Some((month, range)) = self.own.month_of_answer(&as_of, docs, counted) else {
             return Ok(Read {
                 over_time,
                 earlier,
@@ -306,7 +301,6 @@ impl Volume {
             most_days: MOST_DAYS,
             lines: self.kinds.shown().into_iter().map(line).collect(),
             is_one_whole: false,
-            is_compared: self.ask.compare.is_some(),
             heads: heads(self.ask.compare),
         };
         (over_time, next)
@@ -415,7 +409,7 @@ impl Volume {
                 (None, Some(family), _) => {
                     let with = [("family", family.as_str())];
                     Cell::name(
-                        family.as_str(),
+                        family.name(),
                         Some(own.to(&["by", "cursor"], &with) + "#parts"),
                     )
                 }

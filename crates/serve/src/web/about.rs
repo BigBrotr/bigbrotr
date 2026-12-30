@@ -20,7 +20,7 @@ use super::state;
 use crate::http::params::Params;
 use crate::http::{App, Problem};
 
-pub(super) const PATH: &str = "/about";
+pub(super) const PATH: &str = Place::About.path();
 const JSON: &str = "/v1/meta";
 
 pub(super) async fn about(
@@ -35,7 +35,7 @@ pub(super) async fn about(
         .query()
         .meta(&installation.about, limits, visit.budget());
     let doc = doc.await?;
-    let base = visit.page("About this installation");
+    let base = visit.at(Place::About);
     let agent = installation.user_agent();
     Ok(Html::of(&AboutPage::new(base, &doc, agent)))
 }
@@ -87,7 +87,6 @@ impl<'a> AboutPage<'a> {
         AboutPage {
             page: Page {
                 as_of_ms: Some(doc.as_of_ms),
-                place: Some(Place::About),
                 sources: vec![Source {
                     json,
                     ..Source::new(&["bigbrotr.meta/1"], doc.as_of_ms)
@@ -101,11 +100,7 @@ impl<'a> AboutPage<'a> {
                 }),
                 ..base
             },
-            title: Title {
-                kind: "About this installation".to_owned(),
-                ..Title::default()
-            }
-            .into(),
+            title: Title::at(Place::About).into(),
             doc,
             agent,
             now: collect.last(),

@@ -24,6 +24,7 @@ use super::chart::{
     self, Axis, Chart, Compared, Frame, Part, Plot, Rank, Ranking, Share as Of, Tables, Value,
     Whole,
 };
+use super::go_on::{self, Go};
 use super::head::{Context, Share, Visit};
 use super::html::Html;
 use super::page::{Page, Place};
@@ -86,7 +87,12 @@ pub(super) async fn author(
         name: installation.name().map(str::to_owned),
         contact: installation.about.contact.clone(),
     };
-    let base = visit.page(format!("Author {}", person.short()));
+    let of_events = go_on::with("/events", "authors", &person.npub);
+    let base = visit.page(format!("Author {}", person.short())).going_on(&[
+        Go::Thing("/events", of_events, "All the events of this author"),
+        Go::Question("author_volume"),
+        Go::Place(Place::Ranking),
+    ]);
     let page = AuthorPage::new(base, &doc, latest.as_ref(), person, operator, tables);
     Ok(Html::of(&page).into_response())
 }

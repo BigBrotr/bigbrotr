@@ -23,11 +23,12 @@ use crate::http::params::Params;
 use crate::web::blocks::{ANSWER, Answer, BESIDE, CHART, Choice, Choices, Shown, Source, failed};
 use crate::web::chart::Value;
 use crate::web::fmt;
+use crate::web::go_on::Go;
 use crate::web::head::{Context, Visit};
 use crate::web::home::all;
 use crate::web::html::Html;
+use crate::web::page::Place;
 use crate::web::person::Person;
-use crate::web::relay_cells::cut;
 use crate::web::state;
 
 /// The values that have a line: as many as one drawing has room for (docs/spec/web.md#charts).
@@ -73,20 +74,17 @@ impl Asks for Census {
     const NAME: &'static str = "relay_census";
     const PATH: &'static str = "/stats/relay-census";
     const NUMBERS: &'static str = "The relays of each day";
+    const GO_ON: [Go; 3] = [
+        Go::Place(Place::Relays),
+        Go::Place(Place::Map),
+        Go::Question("relay_reach"),
+    ];
     const PART: Part = Part::Census;
     type Read = Read;
 
     fn of(own: Own, p: &mut Params) -> Census {
         let ask = relay_census_of(p);
         Census { own, ask }
-    }
-
-    fn own(&self) -> &Own {
-        &self.own
-    }
-
-    fn own_mut(&mut self) -> &mut Own {
-        &mut self.own
     }
 
     async fn read(&self, visit: &Visit) -> Result<Read, ReadError> {
@@ -272,16 +270,13 @@ fn name(by: CensusFact) -> &'static str {
 /// The value of an item that has none: the operators whose key no other relay states.
 const NO_VALUE: &str = "keys that one relay each states";
 
-/// The characters of a value in a line of text or in the key of a chart; the table has it whole.
-const LONGEST: usize = 40;
-
 /// The value of an item of `by` in a line of text: a relay can state a long one, and an operator is a key.
 fn value(by: CensusFact, item: &RelayCensus) -> String {
     let value = item.value.as_deref().unwrap_or(NO_VALUE);
     let person = (by == CensusFact::Operator).then(|| Person::of(value, None));
     match person.flatten() {
         Some(person) => person.short(),
-        None => cut(&fmt::visible(value), LONGEST),
+        None => fmt::stated(value),
     }
 }
 
@@ -434,7 +429,6 @@ impl Census {
             most_days: MOST_DAYS,
             lines,
             is_one_whole: true,
-            is_compared: false,
             heads: heads.iter().map(|head| (*head).to_owned()).collect(),
         }
     }

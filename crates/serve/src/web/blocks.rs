@@ -8,6 +8,7 @@ use bigbrotr_query::ReadError;
 use super::address::Address;
 use super::fmt::{self, To};
 use super::html::Html;
+use super::page::Place;
 use crate::http::Problem;
 
 /// What a number is, in one or two short sentences, behind the "i" of a title (docs/spec/web.md#text). A popover of the
@@ -148,6 +149,16 @@ pub struct Title {
     pub id: Option<Html>,
     pub info: Option<Html>,
     pub facts: Vec<Html>,
+}
+
+impl Title {
+    /// The title of the page `place`, with its name.
+    pub fn at(place: Place) -> Title {
+        Title {
+            kind: place.name().to_owned(),
+            ..Title::default()
+        }
+    }
 }
 
 /// How a notice reads. A warning and an error start with their mark, a note has none.

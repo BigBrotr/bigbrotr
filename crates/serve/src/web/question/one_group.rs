@@ -21,6 +21,7 @@ use crate::http::api::stats::one_group_of;
 use crate::http::params::Params;
 use crate::web::blocks::{ANSWER, Answer, CHART, Choice, Choices, Shown, Source, TABLE, failed};
 use crate::web::chart::Value;
+use crate::web::go_on::Go;
 use crate::web::head::{Context, Visit};
 use crate::web::home::{all, month_said};
 use crate::web::html::Html;
@@ -67,22 +68,21 @@ impl Asks for Alone {
     const NAME: &'static str = "one_group";
     const PATH: &'static str = "/stats/one-group";
     const NUMBERS: &'static str = "The events on the relays of one group";
+    const GO_ON: [Go; 3] = [
+        Go::Question("replication"),
+        Go::Question("overlap"),
+        Go::Question("relay_census"),
+    ];
     type Read = Read;
 
-    fn of(mut own: Own, p: &mut Params) -> Alone {
+    /// A month has a row for each property, and fewer rows would leave out that of the chart.
+    fn least() -> u16 {
+        u16::try_from(Common::EVERY.len()).unwrap_or_default()
+    }
+
+    fn of(own: Own, p: &mut Params) -> Alone {
         let ask = one_group_of(p);
-        // a month has a row for each property, and fewer rows would leave out that of the chart
-        let of_a_month = u16::try_from(Common::EVERY.len()).unwrap_or_default();
-        own.page.limit = own.page.limit.max(of_a_month);
         Alone { own, ask }
-    }
-
-    fn own(&self) -> &Own {
-        &self.own
-    }
-
-    fn own_mut(&mut self) -> &mut Own {
-        &mut self.own
     }
 
     async fn read(&self, visit: &Visit) -> Result<Read, ReadError> {
@@ -105,10 +105,10 @@ impl Asks for Alone {
             doc: months,
             earlier,
         } = newest(&self.own, self.ask.range, Room::of_months(rows), read).await?;
-        let goes_on = months.page.next.is_some();
-        let of = months.months();
         let as_of = &months.citation.cut.as_of;
-        let Some((month, range)) = self.own.month_of_answer(as_of, of, goes_on) else {
+        let counted = |doc: &OneGroupDoc| doc.months().map(str::to_owned).collect();
+        let month = self.own.month_of_answer(as_of, (&months, None), counted);
+        let Some((month, range)) = month else {
             return Ok(Read {
                 months,
                 earlier,
@@ -122,7 +122,7 @@ impl Asks for Alone {
             ..of_month.clone()
         };
         // the line that cites the number is of its month alone: that of the groups, where the request names a property
-        let is_apart = goes_on || self.own.address.has("cursor") || self.ask.by.is_none();
+        let is_apart = months.goes_on() || self.own.address.has("cursor") || self.ask.by.is_none();
         let read = |ask, is_read: bool| async move {
             match is_read {
                 true => if_counted(stats::one_group(q, ask, all(), budget))
@@ -376,7 +376,6 @@ impl Alone {
                 ..Line::default()
             }],
             is_one_whole: false,
-            is_compared: false,
             heads: ["events", "of events", "on one relay", "not known"]
                 .map(str::to_owned)
                 .into(),

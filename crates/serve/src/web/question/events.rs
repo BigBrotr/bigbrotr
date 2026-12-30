@@ -12,7 +12,7 @@ use super::count::{
 };
 use super::newest::{Newest, Room, newest};
 use super::over_time::{Earlier, Line, MOST_DAYS, OverTime, is_long, most_days};
-use super::own::{Own, word};
+use super::own::{Own, whole_of, word};
 use super::periods::{Periods, Point, State, months_failed};
 use super::{Answered, Asks, Block, Body, Counted, Question};
 use crate::http::api::stats::range;
@@ -20,9 +20,11 @@ use crate::http::params::{self, Params};
 use crate::web::blocks::{ANSWER, CHART, Choice, Choices, Source, TABLE, failed};
 use crate::web::chart::{self, Compared, Frame, Rank, Ranking, Whole};
 use crate::web::fmt;
+use crate::web::go_on::Go;
 use crate::web::head::{Context, Visit};
 use crate::web::home::{all, month_said};
 use crate::web::html::Html;
+use crate::web::page::Place;
 use crate::web::state;
 
 /// The rows of the list of what the answer is made of; the document has them all.
@@ -68,10 +70,22 @@ struct OfMonth {
     parts: Result<StatsEventsDoc, ReadError>,
 }
 
+/// The months of the periods that have an event.
+pub(super) fn months_with_events(doc: &StatsEventsDoc) -> Vec<String> {
+    let items = doc.items.iter().flatten();
+    let month = |start: &str| start.get(..7).unwrap_or(start).to_owned();
+    items.map(|item| month(&item.start)).collect()
+}
+
 impl Asks for Events {
     const NAME: &'static str = "events";
     const PATH: &'static str = "/stats/events";
     const NUMBERS: &'static str = "The events by day and by month";
+    const GO_ON: [Go; 3] = [
+        Go::Question("authors"),
+        Go::Place(Place::Kinds),
+        Go::Place(Place::Coverage),
+    ];
     type Read = Read;
 
     fn of(own: Own, p: &mut Params) -> Events {
@@ -117,14 +131,6 @@ impl Asks for Events {
         }
     }
 
-    fn own(&self) -> &Own {
-        &self.own
-    }
-
-    fn own_mut(&mut self) -> &mut Own {
-        &mut self.own
-    }
-
     async fn read(&self, visit: &Visit) -> Result<Read, ReadError> {
         let (q, budget) = (visit.query(), visit.budget());
         let paging = self.own.paging(self.rows());
@@ -147,22 +153,15 @@ impl Asks for Events {
             doc: over_time,
             earlier,
         } = newest(&self.own, self.ask.range, room, read).await?;
-        let months = if over_time.page.next.is_some() {
-            let ask = EventsAsk {
-                period: Some(Period::Month),
-                compare: None,
-                ..self.ask.clone()
-            };
-            Some(stats::events(q, &ask, all(), budget).await?)
-        } else {
-            None
+        let ask = EventsAsk {
+            period: Some(Period::Month),
+            compare: None,
+            ..self.ask.clone()
         };
-        let counted = [Some(&over_time), months.as_ref()].into_iter().flatten();
-        let counted = counted.flat_map(|doc| doc.items.iter().flatten());
-        let counted = counted.map(|item| item.start.get(..7).unwrap_or(&item.start));
-        let goes_on = months.as_ref().is_some_and(|doc| doc.page.next.is_some());
+        let whole = whole_of(&over_time, stats::events(q, &ask, all(), budget)).await?;
         let as_of = &over_time.citation.cut.as_of;
-        let Some((month, range)) = self.own.month_of_answer(as_of, counted, goes_on) else {
+        let docs = (&over_time, whole.as_ref());
+        let Some((month, range)) = self.own.month_of_answer(as_of, docs, months_with_events) else {
             return Ok(Read {
                 over_time,
                 earlier,
@@ -380,7 +379,6 @@ impl Events {
             most_days: self.days,
             lines: Vec::new(),
             is_one_whole: false,
-            is_compared: self.ask.compare.is_some(),
             heads: heads(self.ask.compare),
         };
         if !self.is_side_by_side() {
@@ -478,9 +476,9 @@ impl Events {
                         (kind_said(*kind), context.kind(*kind), Some(own))
                     }
                     (None, Some(family), _) => {
-                        let family = family.as_str();
-                        let own = self.own.to(&["by", "cursor"], &[("family", family)]);
-                        (family.to_owned(), Some(own.clone()), Some(own))
+                        let with = [("family", family.as_str())];
+                        let own = self.own.to(&["by", "cursor"], &with);
+                        (family.name().to_owned(), Some(own.clone()), Some(own))
                     }
                     (None, None, Some(Some(nip))) => (format!("NIP-{nip}"), None, None),
                     (None, None, _) => ("defined by no NIP".to_owned(), None, None),

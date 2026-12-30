@@ -30,7 +30,7 @@ impl Person {
         };
         let key = PubKey(key.0);
         let content = profile.and_then(|p| p.content.as_deref());
-        let said = |field| declared(content?, field).map(|text| fmt::visible(&text));
+        let said = |field| declared(content?, field).map(|text| fmt::stated(&text));
         Some(Person {
             npub: nip19::encode(&Input::Author(key)),
             name: said("name"),

@@ -12,7 +12,7 @@ use super::count::kind_said;
 use super::kinds::Kinds;
 use super::newest::{Newest, Room, newest};
 use super::over_time::{Earlier, json_of};
-use super::own::Own;
+use super::own::{Own, whole_of};
 use super::periods::{Periods, months_failed};
 use super::table::{Cell, Head, Table, by_month};
 use super::{Answered, Asks, Block, Body, Counted, Question};
@@ -21,6 +21,7 @@ use crate::http::params::Params;
 use crate::web::blocks::{Answer, CHART, Choices, Source, TABLE, failed};
 use crate::web::chart::{self, Axis, Chart, Frame, Plot, Series, Value};
 use crate::web::fmt;
+use crate::web::go_on::Go;
 use crate::web::head::{Context, Visit};
 use crate::web::home::{all, month_said};
 use crate::web::html::Html;
@@ -67,6 +68,11 @@ impl Asks for Delays {
     const NAME: &'static str = "delay";
     const PATH: &'static str = "/stats/delay";
     const NUMBERS: &'static str = "The delay of the events";
+    const GO_ON: [Go; 3] = [
+        Go::Question("arrival_spread"),
+        Go::Question("replication"),
+        Go::Question("events"),
+    ];
     type Read = Read;
 
     fn of(own: Own, p: &mut Params) -> Delays {
@@ -77,14 +83,6 @@ impl Asks for Delays {
             as_of: p.one("as_of", insert_day),
         };
         Delays { own, ask, kinds }
-    }
-
-    fn own(&self) -> &Own {
-        &self.own
-    }
-
-    fn own_mut(&mut self) -> &mut Own {
-        &mut self.own
     }
 
     async fn read(&self, visit: &Visit) -> Result<Read, ReadError> {
@@ -102,23 +100,20 @@ impl Asks for Delays {
             doc: months,
             earlier,
         } = newest(&self.own, self.ask.range, Room::of_months(rows), read).await?;
-        let alone = if months.page.next.is_some() {
-            let ask = DelayAsk {
-                kinds: vec![self.kinds.first()],
-                ..self.ask.clone()
-            };
-            Some(stats::delay(q, &ask, all(), budget).await?)
-        } else {
-            None
+        let kind = self.kinds.first();
+        let ask = DelayAsk {
+            kinds: vec![kind],
+            ..self.ask.clone()
         };
-        let counted = [Some(&months), alone.as_ref()].into_iter().flatten();
-        let counted = counted.flat_map(|doc| doc.items.iter().flatten());
-        let counted =
-            counted.filter(|item| item.kind == self.kinds.first() && item.events_live > 0);
-        let counted = counted.map(|item| &*item.month);
-        let goes_on = alone.as_ref().is_some_and(|doc| doc.page.next.is_some());
+        let whole = whole_of(&months, stats::delay(q, &ask, all(), budget)).await?;
+        let counted = |doc: &StatsDelayDoc| {
+            let items = doc.items.iter().flatten();
+            let items = items.filter(|item| item.kind == kind && item.events_live > 0);
+            items.map(|item| item.month.clone()).collect()
+        };
         let as_of = &months.citation.cut.as_of;
-        let month = match self.own.month_of_answer(as_of, counted, goes_on) {
+        let docs = (&months, whole.as_ref());
+        let month = match self.own.month_of_answer(as_of, docs, counted) {
             Some((month, range)) => {
                 let ask = DelayAsk {
                     range,

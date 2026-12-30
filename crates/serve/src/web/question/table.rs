@@ -6,8 +6,10 @@ use super::count::kind_said;
 use super::over_time::{NEWEST, newest};
 use crate::web::author;
 use crate::web::blocks::First;
+use crate::web::fmt;
 use crate::web::head::Context;
 use crate::web::html::Html;
+use crate::web::once::Once;
 use crate::web::person::Person;
 
 /// The head of a column.
@@ -15,6 +17,8 @@ use crate::web::person::Person;
 pub(super) enum Head {
     Words(&'static str),
     Number(&'static str),
+    /// A small chart of the row.
+    Drawing(&'static str),
 }
 
 pub(super) struct Cell {
@@ -58,10 +62,10 @@ impl Cell {
         }
     }
 
-    /// A name of a stranger or of this program, and its page.
+    /// A name of a stranger, cut when it is long (`fmt::stated`), or of this program, and its page.
     pub(super) fn name(name: &str, href: Option<String>) -> Cell {
         Cell {
-            of: Html::text(&crate::web::fmt::visible(name)),
+            of: Html::text(&fmt::stated(name)),
             href,
         }
     }
@@ -69,9 +73,38 @@ impl Cell {
 
 #[derive(Template)]
 #[template(
-    source = r#"<div class="scroll-x" tabindex="0" role="region" aria-label="{{ what }}"><table class="tbl dense"><thead><tr>{% for head in heads %}{% match head %}{% when Head::Words(words) %}<th>{{ words }}</th>{% when Head::Number(words) %}<th class="num">{{ words }}</th>{% endmatch %}{% endfor %}</tr></thead><tbody>{% for row in rows %}<tr>{% for cell in row %}<td{% if self.is_number(loop.index0) %} class="num"{% else %} class="w wrap"{% endif %}>{% if let Some(href) = cell.href %}<a href="{{ href }}">{{ cell.of }}</a>{% else %}{{ cell.of }}{% endif %}</td>{% endfor %}</tr>{% endfor %}</tbody></table></div>"#,
+    source = r#"{% if let Some(line) = once.line() %}{{ line }}{% endif %}{% if is_list %}<table class="tbl rows wide dense" aria-label="{{ table.what }}">{% else %}<div class="scroll-x" tabindex="0" role="region" aria-label="{{ table.what }}"><table class="tbl dense">{% endif %}<thead><tr>{% for head in table.heads %}{% match head %}{% when Head::Words(words) | Head::Drawing(words) %}<th>{{ words }}</th>{% when Head::Number(words) %}<th class="num">{{ words }}</th>{% endmatch %}{% endfor %}</tr></thead><tbody>{% for row in table.rows %}<tr>{% for cell in row %}<td class="{{ self.class(loop.index0) }}"{% if let Some(label) = self.label(loop.index0, cell) %} data-k="{{ label }}"{% endif %}>{% if once.holds(*loop.index0) && !cell.of.as_str().is_empty() %}–{% else if let Some(href) = cell.href %}<a href="{{ href }}">{{ cell.of }}</a>{% else %}{{ cell.of }}{% endif %}</td>{% endfor %}</tr>{% endfor %}</tbody></table>{% if !is_list %}</div>{% endif %}"#,
     ext = "html"
 )]
+struct Drawn<'a> {
+    table: &'a Table<'a>,
+    once: Once,
+    is_list: bool,
+}
+
+impl Drawn<'_> {
+    fn class(&self, column: &usize) -> &'static str {
+        match self.table.heads.get(*column) {
+            Some(Head::Number(_)) => "num",
+            Some(Head::Drawing(_)) => "spark",
+            // a list has a name of any length in its first column, and words of a closed list in the others
+            _ if self.is_list && *column > 0 => "w",
+            _ => "w wrap",
+        }
+    }
+
+    /// The name of a column beside its value where a row is a small list; the first cell is the name of the row, and an
+    /// empty one has nothing to name.
+    fn label(&self, column: &usize, cell: &Cell) -> Option<String> {
+        let (Head::Words(name) | Head::Number(name) | Head::Drawing(name)) =
+            self.table.heads.get(*column)?;
+        let is_named = self.is_list && *column > 0 && !cell.of.as_str().is_empty();
+        let mut rest = name.chars();
+        let first = rest.next().filter(|_| is_named)?;
+        Some(first.to_lowercase().chain(rest).collect())
+    }
+}
+
 pub(super) struct Table<'a> {
     /// What the table lists, for a reader who does not see it.
     pub what: &'a str,
@@ -80,8 +113,27 @@ pub(super) struct Table<'a> {
 }
 
 impl Table<'_> {
-    fn is_number(&self, column: &usize) -> bool {
-        matches!(self.heads.get(*column), Some(Head::Number(_)))
+    /// A table of things: on a narrow screen each row is a small list, with the name of the column beside each value. Every
+    /// other table compares its rows, and scrolls sideways there.
+    pub(super) fn list(&self) -> Html {
+        self.drawn(true)
+    }
+
+    fn drawn(&self, is_list: bool) -> Html {
+        let numbers = self
+            .heads
+            .iter()
+            .enumerate()
+            .filter_map(|(at, head)| match head {
+                Head::Number(name) => Some((at, *name)),
+                Head::Words(_) | Head::Drawing(_) => None,
+            });
+        let cells = |at: usize| (self.rows.iter()).filter_map(move |row| Some(&row.get(at)?.of));
+        Html::of(&Drawn {
+            table: self,
+            once: Once::of(numbers.map(|(at, name)| (at, name, cells(at)))),
+            is_list,
+        })
     }
 }
 
@@ -122,6 +174,6 @@ pub(super) fn by_month(
 
 impl From<Table<'_>> for Html {
     fn from(table: Table<'_>) -> Html {
-        Html::of(&table)
+        table.drawn(false)
     }
 }

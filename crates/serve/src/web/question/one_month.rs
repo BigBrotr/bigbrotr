@@ -7,7 +7,7 @@ use bigbrotr_core::doc::{
     CollectionScope, DeletionComplianceDoc, DeletionComplianceItem, DeletionsDoc, MissingWord,
     NoHolderLeftDoc, NoHolderLeftItem, OneGroupDoc, OneGroupItem, OverlapDoc, Period,
     RelayCensusDoc, ReplicationDoc, SelectiveAbsenceDoc, SelectiveAbsenceItem, SpotChecksDoc,
-    StatsDelayDoc, StatsEventsDoc,
+    StatsDelayDoc, StatsEventsDoc, ZapsDoc,
 };
 use bigbrotr_query::ReadError;
 use bigbrotr_query::stats::Range;
@@ -75,6 +75,7 @@ by_month! {
     StatsDelayDoc: |item| Some(&*item.month);
     StatsEventsDoc: |item| Some(&*item.start);
     AuthorsDoc: |item| Some(&*item.start);
+    ZapsDoc: |item| Some(&*item.month);
     RelayCensusDoc: |item| Some(&*item.day);
     DeletionComplianceDoc: |item| match item {
         DeletionComplianceItem::Counted(item) => Some(&*item.month),
@@ -207,7 +208,8 @@ pub(super) async fn months_of<D: ByMonth, F: Future<Output = Result<D, ReadError
     })
     .await?;
     if !doc.goes_on() {
-        let of = own.month_of_answer(doc.as_of(), doc.months(), false);
+        let counted = |doc: &D| doc.months().map(str::to_owned).collect();
+        let of = own.month_of_answer(doc.as_of(), (&doc, None), counted);
         let month = of.map(|(month, _)| month);
         return Ok(Found {
             month,

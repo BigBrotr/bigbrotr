@@ -14,7 +14,7 @@ use super::kinds::Kinds;
 use super::newest::{Newest, Room, newest};
 use super::one_month::{ByMonth, if_counted, of_list};
 use super::over_time::{Earlier, Line, MOST_DAYS, OverTime};
-use super::own::Own;
+use super::own::{Own, whole_of};
 use super::periods::{Periods, State, months_failed};
 use super::table::{Cell, Head, Table};
 use super::{Answered, Asks, Block, Body, Counted, Question};
@@ -23,6 +23,7 @@ use crate::http::params::Params;
 use crate::web::blocks::{Answer, CHART, Choices, Shown, Source, TABLE, failed};
 use crate::web::chart::Value;
 use crate::web::fmt;
+use crate::web::go_on::Go;
 use crate::web::head::{Context, Visit};
 use crate::web::home::{all, month_said};
 use crate::web::html::Html;
@@ -60,6 +61,11 @@ impl Asks for NoneLeft {
     const NAME: &'static str = "no_holder_left";
     const PATH: &'static str = "/stats/no-holder-left";
     const NUMBERS: &'static str = "The events that no audited holder still has";
+    const GO_ON: [Go; 3] = [
+        Go::Question("replication"),
+        Go::Question("deletion_compliance"),
+        Go::Question("selective_absence"),
+    ];
     type Read = Read;
 
     fn of(own: Own, p: &mut Params) -> NoneLeft {
@@ -70,14 +76,6 @@ impl Asks for NoneLeft {
             as_of: p.one("as_of", insert_day),
         };
         NoneLeft { own, ask, kinds }
-    }
-
-    fn own(&self) -> &Own {
-        &self.own
-    }
-
-    fn own_mut(&mut self) -> &mut Own {
-        &mut self.own
     }
 
     async fn read(&self, visit: &Visit) -> Result<Read, ReadError> {
@@ -96,23 +94,19 @@ impl Asks for NoneLeft {
             doc: months,
             earlier,
         } = newest(&self.own, self.ask.range, Room::of_months(rows), read).await?;
-        // the chart can end before the month of the answer: then the months of the first kind alone
         let kind = self.kinds.first();
-        let alone = if months.page.next.is_some() {
-            let ask = NoHolderLeftAsk {
-                kinds: vec![kind],
-                ..self.ask.clone()
-            };
-            Some(stats::no_holder_left(q, &ask, all(), budget).await?)
-        } else {
-            None
+        let ask = NoHolderLeftAsk {
+            kinds: vec![kind],
+            ..self.ask.clone()
         };
-        let own = [Some(&months), alone.as_ref()].into_iter().flatten();
-        let own = own.flat_map(|doc| counted(doc).filter(|item| item.kind == kind));
-        let own = own.map(|item| &*item.month);
-        let goes_on = alone.as_ref().is_some_and(|doc| doc.page.next.is_some());
+        let whole = whole_of(&months, stats::no_holder_left(q, &ask, all(), budget)).await?;
+        let of = |doc: &NoHolderLeftDoc| {
+            let items = counted(doc).filter(|item| item.kind == kind);
+            items.map(|item| item.month.clone()).collect()
+        };
         let as_of = &months.citation.cut.as_of;
-        let month = match self.own.month_of_answer(as_of, own, goes_on) {
+        let docs = (&months, whole.as_ref());
+        let month = match self.own.month_of_answer(as_of, docs, of) {
             Some((month, range)) => {
                 let ask = NoHolderLeftAsk {
                     range,
@@ -277,7 +271,6 @@ impl NoneLeft {
             most_days: MOST_DAYS,
             lines: self.kinds.shown().into_iter().map(line).collect(),
             is_one_whole: false,
-            is_compared: false,
             heads: ["events", "cause stated", not_audited()]
                 .map(str::to_owned)
                 .into(),
