@@ -153,9 +153,7 @@ impl<'a> Lists<'a> {
         const FILE: &str = "list_ends";
         let params = [&self.params[..], &part.bounds()].concat();
         let halves = halves(self.job, FILE, &params).await?;
-        Ok(halves.map_or_else(Vec::new, |(q, p)| {
-            vec![Keys { q, ..part }, Keys { p, ..part }]
-        }))
+        Ok(halves.map_or_else(Vec::new, |at| part.cut(at).into()))
     }
 
     /// `part` in two, between two of its authors or, for one author, between two of its lists: a stranger writes as many as

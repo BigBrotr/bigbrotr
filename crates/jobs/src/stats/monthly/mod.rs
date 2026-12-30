@@ -29,7 +29,7 @@ use crate::stats::rebuild::loaded;
 use crate::stats::run::place::{self, Target};
 use crate::stats::run::{
     self, Counted, Cut, FROM_EVENTS, FROM_SIGHTINGS, Job, Keys, Params, Session, Slice, Sliced,
-    Statement, copied, count, in_parts, pieces, removed, sliced, slices,
+    Statement, copied, count, halves, in_parts, pieces, removed, sliced, slices,
 };
 use crate::stats::sql;
 use marks::Marks;
@@ -56,45 +56,63 @@ const BODIES: &str = "month_bodies";
 const FILLED_BY: &[Counted<'_>] = &[(BODIES, 8), ("sightings", 2)];
 /// The same for a table that joins other rows to `month_events`: a copy that stands there already holds less.
 const JOINED_BY: &[Counted<'_>] = &[(BODIES, 8), ("sightings", 1)];
-/// A table that lives only during the run: `<name>_part`, which the file of that name fills, and what follows the name in its
-/// `CREATE TABLE`.
-type OfRun = (&'static str, &'static str);
+/// A table that lives only during the run: `<name>_part`, which the file of that name fills.
+struct OfRun {
+    name: &'static str,
+    /// What follows the name in its `CREATE TABLE`.
+    form: &'static str,
+    /// The files that say between which of its keys a part is cut and, for one key, between which requests. None: its
+    /// statement holds a bounded part of what one key has, and the keys look random, so a part is cut in the middle.
+    ends: Option<[&'static str; 2]>,
+}
+/// The rows of one statement that fills a table of the run: those of `keys`, by the requests `ids`.
+#[derive(Clone, Copy)]
+struct OfKeys {
+    keys: Keys,
+    ids: Keys,
+}
 /// The lists and the requests to vanish of the authors of that month, each once and not beside each event of its author.
 const OF_AUTHORS: [OfRun; 2] = [
-    (
-        "month_lists",
-        "(pubkey FixedString(32), t_from UInt64, t_to UInt64, known UInt8, relay UInt32) \
+    OfRun {
+        name: "month_lists",
+        form: "(pubkey FixedString(32), t_from UInt64, t_to UInt64, known UInt8, relay UInt32) \
          ENGINE = MergeTree ORDER BY (pubkey, t_from, relay)",
-    ),
-    (
-        "month_vanished",
-        "(author FixedString(32), relay UInt32, until_ca UInt64) ENGINE = MergeTree ORDER BY (author, relay)",
-    ),
+        ends: None,
+    },
+    OfRun {
+        name: "month_vanished",
+        form: "(author FixedString(32), relay UInt32, until_ca UInt64) ENGINE = MergeTree ORDER BY (author, relay)",
+        ends: None,
+    },
 ];
 /// What the deletion requests name of the events of that month, when each relay gave them, and the checks of these events:
 /// found once for the month, for a slice that looks for them itself reads most of `deletion` and `samples`
 /// (docs/spec/statistics.md#deletion-compliance). `deletion_asked` reads the one above it.
 const OF_REQUESTS: [OfRun; 4] = [
-    (
-        "deletion_hits",
-        "(created_at UInt64, id FixedString(32), author FixedString(32), tk LowCardinality(String), \
+    OfRun {
+        name: "deletion_hits",
+        form: "(created_at UInt64, id FixedString(32), author FixedString(32), tk LowCardinality(String), \
          target FixedString(16), until_ca UInt64) ENGINE = MergeTree ORDER BY (created_at, id)",
-    ),
-    (
-        "deletion_asked",
-        "(author FixedString(32), until_ca UInt64, tk LowCardinality(String), target FixedString(16), relay UInt32, \
+        ends: None,
+    },
+    OfRun {
+        name: "deletion_asked",
+        form: "(author FixedString(32), until_ca UInt64, tk LowCardinality(String), target FixedString(16), relay UInt32, \
          at DateTime64(3, 'UTC')) ENGINE = MergeTree ORDER BY (author, until_ca, tk, target, relay)",
-    ),
-    (
-        "deletion_vanished",
-        "(author FixedString(32), relay UInt32, until_ca UInt64, at DateTime64(3, 'UTC')) \
+        ends: Some(["deletion_asked_ends", "deletion_request_ends"]),
+    },
+    OfRun {
+        name: "deletion_vanished",
+        form: "(author FixedString(32), relay UInt32, until_ca UInt64, at DateTime64(3, 'UTC')) \
          ENGINE = MergeTree ORDER BY (author, relay, until_ca)",
-    ),
-    (
-        "deletion_checked",
-        "(created_at UInt64, id FixedString(32), relay UInt32, session UInt64, at DateTime64(3, 'UTC'), \
+        ends: None,
+    },
+    OfRun {
+        name: "deletion_checked",
+        form: "(created_at UInt64, id FixedString(32), relay UInt32, session UInt64, at DateTime64(3, 'UTC'), \
          is_served UInt8, is_known UInt8) ENGINE = MergeTree ORDER BY (created_at, id)",
-    ),
+        ends: None,
+    },
 ];
 /// The job lock of `month_events`.
 pub(super) const LOCK: &str = "month_events";
@@ -559,10 +577,10 @@ async fn months_of(
     for table in [BODIES, EVENTS] {
         place::renew(job.store, table).await?;
     }
-    for (table, _) in OF_AUTHORS.into_iter().chain(OF_REQUESTS) {
-        place::drop_part(job.store, table).await?;
+    for of in OF_AUTHORS.iter().chain(&OF_REQUESTS) {
+        place::drop_part(job.store, of.name).await?;
         // The rows of its last statement, which can be all.
-        place::drop_slice(job.store, session, table).await?;
+        place::drop_slice(job.store, session, of.name).await?;
     }
     Ok(())
 }
@@ -603,6 +621,40 @@ async fn pass(job: Job<'_>, session: &Session, month: u32, k: u64) -> Result<Pas
     Pass::cut(job, JOINED_BY, d, of_month, k).await
 }
 
+impl OfKeys {
+    fn bounds(self) -> Vec<(&'static str, Value)> {
+        let mut bounds = self.keys.bounds();
+        bounds.extend([
+            ("i", hex::encode(self.ids.p).into()),
+            ("j", hex::encode(self.ids.q).into()),
+        ]);
+        bounds
+    }
+}
+
+impl OfRun {
+    /// `part` in two, which hold its rows; none: it cannot be cut. The parts of one key by its requests can each have a row for
+    /// one relay: who reads the table takes the first of them.
+    async fn cut(
+        &self,
+        job: Job<'_>,
+        params: Params<'_>,
+        part: OfKeys,
+    ) -> Result<Vec<OfKeys>, Error> {
+        let of_keys = |keys| OfKeys { keys, ..part };
+        let Some([keys, ids]) = self.ends else {
+            return Ok(part.keys.halves().into_iter().map(of_keys).collect());
+        };
+        let params = [params, &part.bounds()].concat();
+        if let Some(at) = halves(job, keys, &params).await? {
+            return Ok(part.keys.cut(at).map(of_keys).into());
+        }
+        let at = halves(job, ids, &params).await?;
+        let of_ids = |ids| OfKeys { ids, ..part };
+        Ok(at.map_or_else(Vec::new, |at| part.ids.cut(at).map(of_ids).into()))
+    }
+}
+
 /// Makes these tables, each whole or, when it does not fit, in parts of its keys: a file reads the month from its `first` to
 /// its `last` second in each part, so no part ends inside a second.
 async fn of_run(
@@ -611,16 +663,20 @@ async fn of_run(
     tables: &[OfRun],
     params: Params<'_>,
 ) -> Result<(), Error> {
-    for &(table, form) in tables {
+    for of in tables {
         session.prove().await?;
-        place::part(job.store, table, form).await?;
+        place::part(job.store, of.name, of.form).await?;
         let statement = Statement {
-            target: Target::Part(table),
-            sql: sql::load(table)?,
+            target: Target::Part(of.name),
+            sql: sql::load(of.name)?,
             params,
         };
-        let cut = |part: Keys| -> Cut<'_, Keys> { Box::pin(async move { Ok(part.halves()) }) };
-        in_parts(job, session, statement, Keys::ALL, Keys::bounds, cut).await?;
+        let whole = OfKeys {
+            keys: Keys::ALL,
+            ids: Keys::ALL,
+        };
+        let cut = |part| -> Cut<'_, OfKeys> { Box::pin(of.cut(job, params, part)) };
+        in_parts(job, session, statement, whole, OfKeys::bounds, cut).await?;
     }
     Ok(())
 }

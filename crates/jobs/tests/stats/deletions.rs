@@ -6,7 +6,7 @@ use bigbrotr_jobs::stats::run::Session;
 use crate::horizons::STATEMENT;
 use crate::overlap::{MONTH, START, monthly_rows, run, table};
 use crate::rig::{D, DAY, Ev, ONE, Rig, T, hex32, month};
-use crate::run::{limited, memory, over_memory, sent};
+use crate::run::{Sent, limited, memory, over_memory, sent};
 
 const HOUR: u64 = 3_600;
 /// The first sighting of each request on each relay that has it.
@@ -606,10 +606,10 @@ async fn a_long_address_on_many_relays_fits() {
     assert_eq!(rig.read(told).await, ["30023 6000 6000"]);
 }
 
-/// Runs the month of `deletion_compliance` under the memory of the smallest installation.
-async fn compliance_at_the_least_memory(rig: &Rig) {
+/// Runs the month of `deletion_compliance` with this memory for a statement.
+async fn compliance_within(rig: &Rig, bytes: u64) {
     rig.checkpoint("relay_day", D + 9, "ok").await;
-    let store = limited(rig, &memory(STATEMENT)).await;
+    let store = limited(rig, &memory(bytes)).await;
     let session = Session::open(rig.job()).await.unwrap();
     let table = table("deletion_compliance");
     month(rig.job_on(&store), &session, table, MONTH, ONE)
@@ -659,7 +659,7 @@ async fn the_requests_of_others_hold_no_slice() {
     ] {
         rig.ch(&sql).await;
     }
-    compliance_at_the_least_memory(&rig).await;
+    compliance_within(&rig, STATEMENT).await;
     assert_eq!(rig.read(ROWS).await, ["20 1 1 0 0 0"]);
 }
 
@@ -706,7 +706,7 @@ async fn an_address_asked_for_many_times_stands_once() {
         "INSERT INTO deletion (tk, target, author, scope, del_ca) VALUES ('a', '{address}', unhex('{author}'), '', {asked})"
     ))
     .await;
-    compliance_at_the_least_memory(&rig).await;
+    compliance_within(&rig, STATEMENT).await;
     assert_eq!(over_memory(&rig, STATEMENT).await, Vec::<String>::new());
     let left = "SELECT name FROM system.tables WHERE database = currentDatabase() \
                 AND match(name, '^(deletion_(hits|asked|vanished|checked)|month_(lists|vanished))_')";
@@ -718,4 +718,45 @@ async fn an_address_asked_for_many_times_stands_once() {
         .map(|s| s.rows)
         .collect();
     assert_eq!(filled, [4]);
+}
+
+// Property: 400,000 requests of one author in one second that name one note do not fit one statement, which is cut between
+// their ids: the note is told on the relay that gave the first half of them, and on the one that gave the other. Source of
+// truth: the two relays written here, and `system.query_log`.
+#[tokio::test]
+async fn the_requests_of_one_second_are_cut() {
+    const LIMIT: u64 = 64 << 20;
+    let rig = Rig::new().await;
+    monthly_rows(&rig).await;
+    relays(&rig, 30).await;
+    // in the month after, so that only the search for them meets so many
+    let (author, asked) = (hex32(0xa0, 1), START + 40 * DAY);
+    let note = Ev::new(1, &author, START, &hex32(0xe0, 1), D);
+    rig.write(&[note.unseen().seen(20, "live", T, D).seen(21, "live", T, D)])
+        .await;
+    let id = "unhex(leftPad(hex(number), 64, '0'))";
+    for sql in [
+        format!(
+            "INSERT INTO deletion (tk, target, author, scope, del_ca) VALUES ('e', unhex('{}'), unhex('{author}'), '', {asked})",
+            hex32(0xe0, 1)
+        ),
+        format!(
+            "INSERT INTO events (kind, pubkey, created_at, id, tags, level, ins) \
+             SELECT 5, unhex('{author}'), {asked}, {id}, [['e', '{}']], 'full', {D} FROM numbers(400000)",
+            hex32(0xe0, 1)
+        ),
+        format!(
+            "INSERT INTO sightings (created_at, id, relay, method, src, first_seen, ins, kind) \
+             SELECT {asked}, {id}, if(number < 200000, 20, 21), 'live', 0, toDateTime64({ASKED}, 3), {D}, 5 \
+             FROM numbers(400000)"
+        ),
+    ] {
+        rig.ch(&sql).await;
+    }
+    compliance_within(&rig, LIMIT).await;
+    let sent = sent(&rig, "deletion_asked", 3).await;
+    let codes: Vec<i32> = sent.iter().map(|s| s.code).collect();
+    assert!(codes.iter().any(|code| *code != 0), "{codes:?}");
+    assert!(sent.iter().all(Sent::whole_or_cut), "{codes:?}");
+    assert_eq!(rig.read(ROWS).await, ["20 1 1 0 0 0", "21 1 1 0 0 0"]);
 }

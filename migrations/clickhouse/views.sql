@@ -2497,6 +2497,19 @@ LEFT JOIN newest ON newest.kind = ev.kind AND newest.pubkey = ev.pubkey AND newe
 LEFT JOIN by_id ON by_id.target = substring(ev.id, 1, 32) AND by_id.author = ev.pubkey
 LEFT JOIN by_coord ON by_coord.target = ev.coord AND by_coord.author = ev.pubkey;
 
+-- Not a view of bb: the relays that the requests to vanish name, one row for each of them that this installation knows, and
+-- the relay 0 for a request that names every one. A scope that names any address of a relay names the relay. It can be as
+-- long as an event, so nothing holds it: not a relay that it names, and not a group. A reader names its `target`s, the
+-- authors, which are the key of `deletion`.
+CREATE OR REPLACE VIEW vanish_relays AS
+SELECT s.target AS target, s.author AS author, s.del_ca AS del_ca,
+       if(s.every, 0, dictGetOrDefault('bigbrotr.canon', 'canonical', toUInt64(r.id), r.id)) AS relay
+FROM (SELECT target, author, del_ca, scope = '' AS every, arrayJoin(splitByChar(' ', scope)) AS url FROM bigbrotr.deletion
+      WHERE tk = 'v' AND scope != 'none') AS s
+LEFT JOIN (SELECT DISTINCT id, url FROM bigbrotr.relays) AS r ON r.url = s.url
+WHERE s.every OR r.id != 0
+SETTINGS join_use_nulls = 0;
+
 -- Not a view of bb: what the jobs of the removals share. The `gone` rows of a range of the key of `transitions` and of the
 -- insert days {d1} to {d2}, each on the canonical relay with its removal cause, the first that holds in event_causes:
 -- `retention` is no cause of such a row. An event of a restricted kind has none.
@@ -2511,22 +2524,15 @@ WITH ahead AS (    -- the versions dated more than a day after their arrival, wh
     AND (kind IN (0, 3) OR kind BETWEEN 10000 AND 19999 OR kind BETWEEN 30000 AND 39999)
     AND created_at > toUInt64(toUnixTimestamp(first_seen)) + 86400
     AND relay NOT IN (SELECT id FROM bigbrotr.relays WHERE network = 'import')),
-  scopes AS (        -- the requests to vanish of the authors
-    SELECT author, scope, del_ca FROM bigbrotr.deletion
-    WHERE tk = 'v' AND scope != 'none' AND target IN (
+  vanished AS (      -- the relays that the requests to vanish of the authors name
+    SELECT author, relay, max(del_ca) AS until_ca, 1 AS hit FROM bigbrotr.vanish_relays
+    WHERE target IN (
       SELECT substring(pubkey, 1, 32) FROM bigbrotr.events
       WHERE created_at BETWEEN {a:UInt64} AND {b:UInt64} AND id BETWEEN unhex({i:String}) AND unhex({j:String})
         AND (created_at, id) IN (
           SELECT created_at, id FROM bigbrotr.transitions
           WHERE state = 'gone' AND created_at BETWEEN {a:UInt64} AND {b:UInt64} AND id BETWEEN unhex({i:String}) AND unhex({j:String})
-            AND ins BETWEEN {d1:UInt16} AND {d2:UInt16}))),
-  every AS (SELECT author, max(del_ca) AS until_ca, 1 AS hit FROM scopes WHERE scope = '' GROUP BY author),
-  named AS (         -- a scope that names any address of a relay names the relay
-    SELECT s.author AS author, dictGetOrDefault('bigbrotr.canon', 'canonical', toUInt64(r.id), r.id) AS relay,
-           max(s.del_ca) AS until_ca, 1 AS hit
-    -- a scope can be as long as an event, so nothing holds it: not a relay that it names, and not a group
-    FROM (SELECT author, del_ca, arrayJoin(splitByChar(' ', scope)) AS url FROM scopes WHERE scope != '') AS s
-    INNER JOIN (SELECT DISTINCT id, url FROM bigbrotr.relays) AS r ON r.url = s.url
+            AND ins BETWEEN {d1:UInt16} AND {d2:UInt16}))
     GROUP BY author, relay)
 SELECT g.created_at AS created_at, g.id AS id, g.relay AS relay, g.at AS at, g.ins AS ins, g.session AS session, ev.kind AS kind,
        multiIf(ev.superseded OR ev.unplaced AND (g.created_at, g.id) IN (SELECT created_at, id FROM ahead), 'superseded',
@@ -2543,8 +2549,9 @@ FROM (SELECT t.created_at AS created_at, t.id AS id, dictGetOrDefault('bigbrotr.
 INNER JOIN bigbrotr.event_causes(a = {a:UInt64}, b = {b:UInt64}, i = {i:String}, j = {j:String},
                                  d1 = {d1:UInt16}, d2 = {d2:UInt16}, gone = 1, source = '^events$') AS ev
         ON ev.created_at = g.created_at AND ev.id = g.id
-LEFT JOIN every ON every.author = ev.pubkey
-LEFT JOIN named ON named.author = ev.pubkey AND named.relay = g.relay
+LEFT JOIN (SELECT author, until_ca, hit FROM vanished WHERE relay = 0) AS every ON every.author = ev.pubkey
+LEFT JOIN (SELECT author, relay, until_ca, hit FROM vanished WHERE relay != 0) AS named
+       ON named.author = ev.pubkey AND named.relay = g.relay
 WHERE ev.kind NOT IN (SELECT kind FROM bigbrotr.kinds WHERE has(marks, 'restricted'));
 
 -- Not a view of bb: what the month tables of v0.8 share. The ok history sessions of the insert days up to {d} with a

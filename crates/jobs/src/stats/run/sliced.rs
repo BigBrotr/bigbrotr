@@ -450,9 +450,12 @@ impl Keys {
 
     /// The part in two halves of its range; none: it is one key.
     pub(crate) fn halves(self) -> Vec<Keys> {
-        between(self.p, self.q).map_or_else(Vec::new, |(q, p)| {
-            vec![Keys { q, ..self }, Keys { p, ..self }]
-        })
+        between(self.p, self.q).map_or_else(Vec::new, |at| self.cut(at).into())
+    }
+
+    /// The part in two, at what `halves` found: the last key of the one and the first of the other.
+    pub(in crate::stats) fn cut(self, (q, p): ([u8; 32], [u8; 32])) -> [Keys; 2] {
+        [Keys { q, ..self }, Keys { p, ..self }]
     }
 }
 
