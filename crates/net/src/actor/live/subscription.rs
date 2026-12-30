@@ -286,7 +286,9 @@ impl<R: Resolve + Send + Sync + 'static> Actor<R> {
         let asks = c.live.asks;
         c.live.taken = true;
         self.taken = Some(asks);
-        self.ctx.note(|s| s.live_filter = Some(asks));
+        let list = c.live.listed.clone();
+        self.ctx
+            .note(|s| (s.live_filter, s.live_list) = (Some(asks), list));
     }
 
     /// The relay did not take the filter of the last live `REQ`: the next one has the next filter. Whether there is

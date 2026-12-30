@@ -3,7 +3,9 @@
 
 use std::sync::atomic::AtomicBool;
 
-use bigbrotr_replay::fixtures::synthetic_at;
+use bigbrotr_core::Kind;
+use bigbrotr_core::policy::LiveLists;
+use bigbrotr_replay::fixtures::{self, synthetic_at};
 
 use super::super::newest_set;
 use super::asks::{live_gap, recoveries, rows, steps_on, walk_reqs, write_class};
@@ -329,6 +331,135 @@ async fn paged_live_relay_no_walk() {
         assert_eq!(pair[1].0, pair[0].1 - HOUR_S, "{walks:?}");
         assert!(pair[1].1 >= pair[0].1 + DAY_S, "{walks:?}");
     }
+}
+
+/// A kind that no NIP names, so that no list has it before the record does.
+const UNLISTED: u16 = 39_123;
+
+fn of_kind(kind: u16, created_at: u64) -> Event {
+    let key = &fixtures::keys()[0];
+    fixtures::signed(key, created_at, Kind(kind), Vec::new(), String::new())
+}
+
+/// The lists of known kinds over a record that holds `kinds`.
+fn lists_of(kinds: &[u16]) -> Arc<LiveLists> {
+    let policy = KindPolicy::new(&[], Level::Full).unwrap();
+    let record = kinds.iter().copied().map(Kind);
+    Arc::new(LiveLists::of(&policy, record).unwrap())
+}
+
+/// A paged relay with `corpus` and a live socket that asks `lists`, on the clock of the plan.
+async fn live_by_list(
+    db: &TempDb,
+    corpus: Vec<Event>,
+    lists: &watch::Sender<Arc<LiveLists>>,
+) -> (bigbrotr_replay::Handle, RelayId, Role) {
+    let net = bigbrotr_replay::Server::spawn(Config {
+        corpus,
+        relays: 1,
+        rate: Rate::off(),
+        hostile: Vec::new(),
+        classes: vec![ReplayClass::Paged],
+        served_log: None,
+    })
+    .await
+    .unwrap();
+    let relays = relays(db, &net).await;
+    write_class(db, relays[0].0, Class::Paged).await;
+    let mut role = Role::start_with(db, &relays, START_S - DAY_S, by_list(lists, 0)).await;
+    each_has(&mut role, db, &relays, 1).await;
+    (net, relays[0].0, role)
+}
+
+fn by_list(lists: &watch::Sender<Arc<LiveLists>>, first_step: u64) -> Wiring {
+    Wiring {
+        plan_net: true,
+        step_s: HOUR_S,
+        policy: KindPolicy::new(&[], Level::Full).unwrap(),
+        lists: Some(lists.subscribe()),
+        first_step,
+        ..Wiring::default()
+    }
+}
+
+/// The closed walks of the kinds that joined a list, as status, kinds, events and whether they claim a window.
+async fn joined(db: &TempDb, relay: RelayId) -> Vec<(String, String, u64, bool)> {
+    let rows = db.clickhouse().query(
+        "SELECT toString(status), JSONExtractRaw(filter, 'kept'), found, t_from < t_to FROM sessions FINAL \
+         WHERE relay = ? AND status != 'open' AND JSONHas(filter, 'joined') ORDER BY id",
+    );
+    rows.bind(relay.0).fetch_all().await.unwrap()
+}
+
+// Property: at a relay that live reads by a list of kinds, an event of a kind that the list does not name is asked within a
+// day, so it is in the record, and one that comes later within the next day. Source of truth: the two events that the relay got
+// while its live subscription, which does not match them, was open; `sightings`, read with SQL.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_kind_out_of_the_list_is_asked_each_day() {
+    let db = TempDb::new().await;
+    let (lists, _) = watch::channel(lists_of(&[]));
+    assert!(!lists.borrow().known.kinds().contains(&Kind(UNLISTED)));
+    let corpus = synthetic_at(20, START_S - 3_000);
+    let (net, relay, mut role) = live_by_list(&db, corpus, &lists).await;
+    let mut want = BTreeSet::new();
+    for day in 0..2 {
+        let at = role.plan_s(role.steps());
+        let event = of_kind(UNLISTED, at);
+        want.extend(hex_ids(std::slice::from_ref(&event)));
+        net.publish(0, event);
+        clock_at(&mut role, at + DAY_S + 6 * HOUR_S).await;
+        let got = sighted(&db, relay).await;
+        assert!(got.is_superset(&want), "day {day}: not asked");
+    }
+    role.stop().await;
+}
+
+// Property: when a kind joins the list, a relay whose live list lacked it is asked for the events of that kind from the start
+// of its history, also those that lie under more events than the daily walk reads; for the new kind alone, with no claim, and
+// after a restart no more. Source of truth: the event that the relay got while its live subscription, which does not match it, was
+// open, below 3,000 others of the same day; `sightings`, read with SQL; the request log of the relay.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_kind_that_joins_the_list_is_asked_from_the_start() {
+    let db = TempDb::new().await;
+    let (lists, _) = watch::channel(lists_of(&[]));
+    let corpus = synthetic_at(20, START_S - 3_000);
+    let (net, relay, mut role) = live_by_list(&db, corpus, &lists).await;
+    let at = role.plan_s(role.steps());
+    let event = of_kind(UNLISTED, at);
+    let want = hex_ids(std::slice::from_ref(&event));
+    net.publish(0, event);
+    for e in synthetic_at(3_000, at + 600) {
+        net.publish(0, e);
+    }
+    clock_at(&mut role, at + DAY_S + 6 * HOUR_S).await;
+    let before = sighted(&db, relay).await.is_superset(&want);
+    assert!(!before, "the daily walk reads that far");
+    lists.send_replace(lists_of(&[UNLISTED]));
+    // The live subscription is renewed within 24 h and has the new list.
+    clock_at(&mut role, at + 3 * DAY_S).await;
+    let first_step = role.steps();
+    role.stop().await;
+    assert!(sighted(&db, relay).await.is_superset(&want), "not asked");
+    let walks = joined(&db, relay).await;
+    let walk = |n| {
+        (
+            "ok".to_owned(),
+            format!("[[{UNLISTED},{UNLISTED}]]"),
+            n,
+            false,
+        )
+    };
+    assert!(
+        !walks.is_empty() && walks.iter().all(|w| *w == walk(1)),
+        "{walks:?}"
+    );
+
+    let relays = relays(&db, &net).await;
+    let mut role =
+        Role::start_with(&db, &relays, START_S - DAY_S, by_list(&lists, first_step)).await;
+    steps_on(&mut role, 2 * 24).await;
+    role.stop().await;
+    assert_eq!(joined(&db, relay).await, walks);
 }
 
 /// Waits until the plan clock of `role` is at `at`.
@@ -892,7 +1023,7 @@ async fn a_walk_behind_a_login_is_no_whole_revisit() {
             t_to: top,
         };
         let revisit = Revisit {
-            audit: false,
+            what: Again::Recent,
             window,
             at: top,
             walks: None,

@@ -898,3 +898,64 @@ async fn a_smaller_pool_waits_for_its_sessions() {
         }
     }
 }
+
+// Property: the first live session of a relay asks the time since the walks of its history stopped: when the relay gets a live
+// place in the run that met it, and when collect starts again in between. Source of truth: the requests that the relay got;
+// the top of the last walk and the start of the live session, read with SQL.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_first_live_session_goes_on_where_the_walks_stopped() {
+    for restarts in [false, true] {
+        let db = TempDb::new().await;
+        let net = replay(2, synthetic(20), ReplayClass::Paged).await;
+        let relays = relays(&db, &net).await;
+        let [a, out] = [0, 1].map(|i: usize| relays[i].0);
+        let wiring = |first_step| Wiring {
+            seeds: [0, 1].map(|i: usize| relays[i].1.clone()).to_vec(),
+            plan_net: true,
+            first_step,
+            ..discovered(1)
+        };
+        let mut role = Role::start_with(&db, &relays, NOV_1, wiring(0)).await;
+        role.until("history of the relay with no live place", || async {
+            written(&db).await.contains_key(&out.0) && net.live_subscriptions(0) == 1
+        })
+        .await;
+        role.steps_on().await;
+        role.steps_on().await;
+        assert!(live_sessions(&db, out).await.is_empty());
+        if restarts {
+            let first_step = role.steps();
+            role.stop().await;
+            set_state(&db, a, "dormant").await;
+            role = Role::start_with(&db, &relays, NOV_1, wiring(first_step)).await;
+        } else {
+            set_state(&db, a, "dormant").await;
+        }
+        role.until("its first live session", || async {
+            !live_sessions(&db, out).await.is_empty()
+        })
+        .await;
+        for _ in 0..3 {
+            role.steps_on().await;
+        }
+        role.stop().await;
+        let live = u64::try_from(live_sessions(&db, out).await[0].1).unwrap() / 1_000;
+        let walks = &written(&db).await[&out.0];
+        let top = walks
+            .iter()
+            .map(|w| w.1)
+            .filter(|t| *t < live)
+            .max()
+            .unwrap();
+        let counters = net.counters(1);
+        let asked = counters.reqs.iter().flat_map(|r| &r.filters).any(|f| {
+            f.limit != Some(0)
+                && f.since.is_some_and(|s| s <= top)
+                && f.until.is_none_or(|u| u >= live)
+        });
+        assert!(
+            asked,
+            "restarts {restarts}: walks up to {top}, live from {live}"
+        );
+    }
+}

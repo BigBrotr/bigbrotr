@@ -8,6 +8,7 @@
 
 use std::time::Duration;
 
+use bigbrotr_core::policy::KindList;
 use bigbrotr_core::refusal::Refusal;
 use bigbrotr_core::relay_state::CheckReason;
 use prometheus_client::metrics::family::Family;
@@ -195,6 +196,8 @@ pub struct Status {
     pub live_since_ms: Option<i64>,
     /// The filter of the last live subscription that the relay took; `None` before the first.
     pub live_filter: Option<ReqFilter>,
+    /// The list of kinds that this filter names; `None`: the policy alone says its kinds.
+    pub live_list: Option<KindList>,
     /// The UTC day of the three day counters below, in days since 1970-01-01.
     pub day: i64,
     /// The bytes of the messages read on the history socket that day.
@@ -234,6 +237,7 @@ impl Status {
             limit_zero_ignored: false,
             live_since_ms: None,
             live_filter: None,
+            live_list: None,
             day: unix_ms.div_euclid(DAY_MS),
             served_today: 0,
             silence_closes: 0,

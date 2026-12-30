@@ -70,6 +70,10 @@ const TARGETS_TO: &str = "JSONExtractInt(filter, 'targets_to')";
 /// An audit of a month that history covered, by the note of its `filter` (docs/spec/collect.md#audit): a revisit too.
 const AUDIT: &str = "JSONExtractBool(filter, 'audit')";
 
+/// A walk of the kinds that joined a list of its relay, by the note of its `filter` (docs/spec/collect.md#joined-kinds): it
+/// claims no window.
+const JOINED: &str = "JSONHas(filter, 'joined')";
+
 /// The window `[asked.1, asked.2)` of `created_at` that a closed `req` or `neg` row of `sessions` stands for: the
 /// written one; when that covers nothing, the asked one, `[since, until + 1)` of `filter`
 /// (docs/spec/data.md#sessions). JSONExtract alone reads `"123"`, `1.5` and `true` as numbers; collect writes both as
@@ -516,7 +520,31 @@ impl Store {
         Ok(removed)
     }
 
-    /// Per relay, its newest closed revisit of the recent window that ended at or after `since`: no audit. One whose
+    /// Of each of `relays` that no live session ever read, the top of the newest window that a session of its history or a
+    /// revisit covered: from there on nobody asked it (docs/spec/collect.md#first-live). A window of the operator says
+    /// nothing of the time below it.
+    pub async fn tops_before_live(
+        &self,
+        relays: &[RelayId],
+    ) -> Result<HashMap<RelayId, u64>, Error> {
+        let relays: Vec<u32> = relays.iter().map(|r| r.0).collect();
+        let rows: Vec<(u32, u64)> = self
+            .clickhouse()
+            .query(&format!(
+                "SELECT relay, max(t_to) FROM sessions \
+                 WHERE has(CAST(? AS Array(UInt32)), relay) AND relay NOT IN (SELECT relay FROM sessions WHERE method = 'live') \
+                   AND {HISTORY} AND NOT {SYNC} AND status != 'open' AND t_from < t_to \
+                 GROUP BY relay"
+            ))
+            .bind(relays)
+            .fetch_all()
+            .await
+            .map_err(ch_error("read what history covered before live"))?;
+        Ok(rows.into_iter().map(|(r, top)| (RelayId(r), top)).collect())
+    }
+
+    /// Per relay, its newest closed revisit of the recent window that ended at or after `since`: no audit, and no walk of the
+    /// kinds that joined a list. One whose
     /// filter names no window below its `t_to` is not in it, and one whose window is asked again (`RETRY`) is as one never
     /// asked.
     pub async fn revisits(&self, since: SystemTime) -> Result<BTreeMap<RelayId, Revisited>, Error> {
@@ -527,7 +555,7 @@ impl Store {
                 "SELECT relay, toUInt8(status), JSONExtractUInt(filter, 'since') AS since, t_from, t_to, \
                    toUnixTimestamp64Milli(started) AS started_ms, toUnixTimestamp64Milli(ended) AS ended_ms \
                  FROM sessions FINAL \
-                 WHERE {HISTORY} AND {REVISIT} AND NOT {AUDIT} AND NOT {RETRY} AND status != 'open' AND ended_ms >= ? \
+                 WHERE {HISTORY} AND {REVISIT} AND NOT {AUDIT} AND NOT {JOINED} AND NOT {RETRY} AND status != 'open' AND ended_ms >= ? \
                    AND JSONHas(filter, 'since') AND since < t_to \
                  ORDER BY relay, started_ms DESC, id DESC LIMIT 1 BY relay"
             ))

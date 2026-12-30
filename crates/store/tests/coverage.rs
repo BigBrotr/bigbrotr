@@ -1539,6 +1539,70 @@ fn written_row(
     }
 }
 
+// Property: what all sessions of a relay that named a list asked is the kinds that each of their lists has, from the lowest
+// second that one of them asked: the start of a live one, `since` of a request. A whole walk of the kinds that joined a list
+// leaves out the sessions that ended before the clock of its note, and keeps one that ended after it; one that is not whole
+// leaves nothing out. A list with no row names no kind; an open session and one with no list are not in it. Source of truth:
+// the kinds by hand; docs/spec/collect.md#joined-kinds.
+#[tokio::test]
+async fn kinds_that_every_list_has() {
+    use bigbrotr_store::kind_lists::Asked;
+    let db = TempDb::new().await;
+    let lists =
+        "INSERT INTO kind_lists VALUES ('a', [3, 1, 2]), ('b', [1, 3, 4]), ('c', [1, 4, 5])";
+    db.clickhouse().query(lists).execute().await.unwrap();
+    let live = |id, relay, list: &str, (from, to): (i64, i64)| Row {
+        method: "live",
+        filter: format!(r#"{{"limit":0,"listed":"{list}"}}"#),
+        started_ms: AT + from * H,
+        ..req(id, relay, 0, 0, AT + to * H, "interrupted")
+    };
+    let asked = |id, relay, notes: &str, to: i64, status| Row {
+        filter: format!(r#"{{"since":500,"until":599{notes}}}"#),
+        ..req(id, relay, 600, 600, AT + to * H, status)
+    };
+    let joined = |list: &str, at: i64| {
+        let at = AT + at * H;
+        format!(r#","listed":"{list}","revisit":true,"joined":{at}"#)
+    };
+    let rows = [
+        live(1, 1, "a", (0, 24)),
+        live(2, 1, "b", (24, 48)),
+        Row {
+            ended_ms: 0,
+            status: "open",
+            ..live(3, 1, "c", (48, 48))
+        },
+        asked(4, 1, "", 30, "ok"),
+        // Relay 2: the walk counts from hour 24, so the first list is out and the second one, which ended then, is in.
+        live(5, 2, "a", (0, 23)),
+        live(6, 2, "b", (0, 24)),
+        asked(7, 2, &joined("c", 24), 26, "ok"),
+        // Relay 3: its walk got no answer.
+        live(8, 3, "a", (0, 24)),
+        asked(9, 3, &joined("b", 25), 26, "interrupted"),
+        live(10, 4, "no row", (0, 24)),
+        asked(11, 5, "", 30, "ok"),
+        asked(12, 6, r#","listed":"a""#, 30, "ok"),
+        live(13, 6, "c", (24, 48)),
+    ];
+    insert_unmerged(&db, &rows).await;
+    let start = u64::try_from(AT / 1_000).unwrap();
+    let of = |relay, kinds: &[u16], since| {
+        let kinds = kinds.iter().copied().map(Kind).collect();
+        (RelayId(relay), Asked { kinds, since })
+    };
+    let want = [
+        of(1, &[1, 3], start),
+        of(2, &[1, 4], 500),
+        of(3, &[1, 3], 500),
+        of(4, &[], start),
+        of(6, &[1], 500),
+    ];
+    let got = db.store_as("collect").await.asked_kinds().await.unwrap();
+    assert_eq!(got, want.into());
+}
+
 // Property: the history ends of a relay since an instant are its closed `req` and `neg` sessions that ended at or
 // after it and are not a live recovery, in the order of their end, each with its method, status, asked window (the
 // written one; for a session that covers nothing, `[since, until + 1)` of its filter) and end in Unix seconds; a
@@ -2031,6 +2095,15 @@ async fn revisits_apart() {
         },
         // Relay 4: a refused range of two months.
         row(11, 4, "", (900, 90), hour(90), "refused_age"),
+        // A walk of the kinds that joined a list is no revisit of the recent window.
+        row(
+            14,
+            4,
+            r#","revisit":true,"joined":1"#,
+            (50, 1),
+            hour(1),
+            "ok",
+        ),
         // An audit of the running month took its newest piece alone (#2655): the seconds down to the last revisit are in
         // no session.
         row(

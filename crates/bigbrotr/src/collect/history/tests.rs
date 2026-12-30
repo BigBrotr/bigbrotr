@@ -43,6 +43,7 @@ use tracing_subscriber::layer::SubscriberExt;
 use super::super::StoreIds;
 use super::super::admit::{self, Admission, Hub, Inbox, one_sink};
 use super::super::flow::{self, Acting, Actors, Shares, Steer, changed};
+use super::super::lists;
 use super::super::memory::{Account, Lists};
 use super::super::metrics;
 use super::super::rows::Rows;
@@ -228,6 +229,8 @@ struct Wiring {
     credit_at: Option<fn(u64) -> u64>,
     /// The kind policy of the actors and the runner.
     policy: KindPolicy,
+    /// The lists of known kinds that live asks; `None`: live asks what the policy keeps.
+    lists: lists::Now,
     /// With `Some`: `[collect] auth = "on"`, and the actors answer with it.
     auth: Option<Identity>,
     /// What the lists of the sessions may hold (`config::Collect::lists`).
@@ -346,6 +349,7 @@ impl Default for Wiring {
             credit: CREDIT,
             credit_at: None,
             policy: KindPolicy::all(Level::Full),
+            lists: None,
             auth: None,
             room: ROOM,
             follow: SOCKETS.follow(),
@@ -813,7 +817,7 @@ impl Role {
             Arc::new(Loopback { down: wiring.down }),
             Guard::default(),
             Arc::clone(&ids),
-            ((limits, policy), None, wiring.auth.clone()),
+            ((limits, policy), wiring.lists.clone(), wiring.auth.clone()),
             admit::fingerprints(&map),
             (
                 None,

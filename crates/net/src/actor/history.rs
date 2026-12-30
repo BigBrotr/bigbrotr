@@ -53,6 +53,8 @@ pub(super) enum Work {
     Window {
         w: Window,
         session: SessionId,
+        /// `None`: what history asks the relay now, by the `note`.
+        kinds: Option<HistoryAsks>,
         note: Option<Note>,
         /// Of a revisit (`Handle::recent`): the walk asks no page after so many answers with `EOSE`.
         pages: Option<u64>,
@@ -363,9 +365,10 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
                 Work::Window {
                     w,
                     session,
+                    kinds,
                     note,
                     pages,
-                } => self.window(w, session, (note, pages)).await,
+                } => self.window(w, session, kinds, (note, pages)).await,
                 Work::Count { w, reply } => self.count_of(w, reply).await,
                 Work::Sync {
                     w,
@@ -496,9 +499,11 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
         &mut self,
         w: Window,
         session: SessionId,
+        kinds: Option<HistoryAsks>,
         (note, pages): (Option<Note>, Option<u64>),
     ) {
-        let mut first = self.walk(w, (session, None), (note, pages)).await;
+        let own = kinds.clone();
+        let mut first = self.walk(w, (session, None), own, (note, pages)).await;
         let left = pages.map(|pages| pages.saturating_sub(first.s.cost.pages));
         if first.status == Status::RefusedAuth {
             first.s.retry = self.retry().await;
@@ -506,7 +511,8 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
         let retry = first.s.retry;
         self.ctx.end(first.s, first.status, first.ended).await;
         if let Some(Retry::Auth(next)) = retry {
-            let second = self.walk(w, (next, Some(session)), (note, left)).await;
+            let as_auth = (next, Some(session));
+            let second = self.walk(w, as_auth, kinds, (note, left)).await;
             self.ctx.end(second.s, second.status, second.ended).await;
         }
     }
@@ -582,16 +588,19 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
         &mut self,
         w: Window,
         (session, retries): (SessionId, Option<SessionId>),
+        kinds: Option<HistoryAsks>,
         (note, most): (Option<Note>, Option<u64>),
     ) -> Walked {
         // A short list of the kept kinds of history is asked by name (docs/spec/config.md#filters), and so are the
         // known kinds on a relay that refuses a filter with none (docs/spec/collect.md#class). A relay that ignores
         // `kinds` sends the others all the same: admission counts those of a kind at `skip` (rule 2), and a kept
         // ephemeral kind, which history does not list, is a copy (`Walk::on_page`).
-        let asks = match note {
+        let asks = kinds.unwrap_or_else(|| match note {
             Some(Note::Present) => self.ctx.history.present(),
             _ => self.ctx.history.now(),
-        };
+        });
+        // A walk of a few kinds claims no window, so it needs no spot check, and its seam is of no use to another walk.
+        let claims = !matches!(note, Some(Note::Joined(_)));
         let kinds = asks.kinds();
         let mut s = self
             .open_window(w, (session, retries), Method::Req, asks, (note, None))
@@ -613,6 +622,7 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
         let revisit = usize::from(most.is_some());
         if let Some((access, seam)) = &self.seams[revisit]
             && *access == s.access
+            && claims
         {
             walk = walk.goes_on(seam);
         }
@@ -730,6 +740,7 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
                         Answer::NoPermit => walk.on_no_credit(),
                     }
                 }
+                Step::Check { .. } if !claims => walk.on_check(CheckResult::Passed),
                 Step::Check { stretch, saturated } => {
                     self.credit(&reserve);
                     self.ctx
@@ -768,10 +779,12 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
                 self.ctx.note(|s| s.page = Some(cut));
             }
         }
-        if let Some(seam) = outcome.seam {
+        if let Some(seam) = outcome.seam.filter(|_| claims) {
             self.seams[revisit] = Some((s.access, seam));
         }
-        s.window = outcome.window;
+        if claims {
+            s.window = outcome.window;
+        }
         if outcome.whole {
             s.fit = Fit::Whole;
         }

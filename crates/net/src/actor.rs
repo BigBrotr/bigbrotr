@@ -889,6 +889,26 @@ impl Handle {
         self.window(w, class, session, local, Some(Note::Present), None);
     }
 
+    /// A walk of `w` for `session` that asks `kinds` alone (`HistoryAsks::joined`), which it counts from `since`, Unix
+    /// milliseconds (docs/spec/collect.md#joined-kinds). It claims no window, and the row says so in its `filter`
+    /// (`joined`). `pages` as in `recent`.
+    pub fn joined(
+        &self,
+        w: Window,
+        session: SessionId,
+        (kinds, since): (HistoryAsks, i64),
+        pages: u64,
+    ) {
+        // As in `window`.
+        let _ = self.work.send(Work::Window {
+            w,
+            session,
+            kinds: Some(kinds),
+            note: Some(Note::Joined(since)),
+            pages: Some(pages),
+        });
+    }
+
     /// A window that the operator asks (`relay sync`, docs/spec/collect.md#relay-sync), for `session`: as `history`, and
     /// the row says so in its `filter` (`sync`).
     pub fn sync(&self, w: Window, class: Class, session: SessionId, local: Option<LocalSet>) {
@@ -928,6 +948,7 @@ impl Handle {
             Class::Paged | Class::Live => Work::Window {
                 w,
                 session,
+                kinds: None,
                 note,
                 pages,
             },
@@ -1295,6 +1316,8 @@ enum Note {
     /// A window of the operator (`Handle::sync`), anywhere below the clock: it says nothing of where the history of the
     /// relay begins.
     Sync,
+    /// The kinds that joined a list (`Handle::joined`), a revisit too, with the clock at which their lists were read.
+    Joined(i64),
 }
 
 /// One session while it runs.
@@ -1404,6 +1427,7 @@ impl Running {
             Some(Note::Audit) => members.push(r#""revisit":true,"audit":true"#.to_owned()),
             Some(Note::Present) => members.push(r#""present":true"#.to_owned()),
             Some(Note::Sync) => members.push(r#""sync":true"#.to_owned()),
+            Some(Note::Joined(at)) => members.push(format!(r#""revisit":true,"joined":{at}"#)),
             None => {}
         }
         if self.retry.is_some() {

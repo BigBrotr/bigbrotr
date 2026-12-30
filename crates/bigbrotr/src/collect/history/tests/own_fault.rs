@@ -31,7 +31,7 @@ async fn ends(
     let asks = read_actors(&runner.parts.actors)[&relay].asks();
     let local = audit.then(|| (Vec::new(), asks));
     let revisit = audit.then_some(Revisit {
-        audit,
+        what: Again::Audit,
         window: NOVEMBER,
         at: START_S,
         walks: None,

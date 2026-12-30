@@ -1,6 +1,6 @@
 //! A window whose session failed its check, through the role (docs/spec/collect.md#history-wait).
 
-use super::super::Revisit;
+use super::super::{Again, Revisit};
 use super::asks::{next_report, rows, runner_alone, whole_step, write_class};
 use super::*;
 
@@ -270,7 +270,7 @@ async fn ok_revisit_ends_no_wait() {
         t_to: START_S,
     };
     let revisit = Revisit {
-        audit: false,
+        what: Again::Recent,
         window: recent,
         at: START_S,
         walks: None,

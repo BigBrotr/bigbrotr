@@ -12,7 +12,7 @@ use bigbrotr_store::coverage::Revisited;
 use super::plan;
 
 const HOUR_S: u64 = 3_600;
-const DAY_S: u64 = 24 * HOUR_S;
+pub(crate) const DAY_S: u64 = 24 * HOUR_S;
 /// No revisit asks further back, but of a relay that nothing read since (`Last::unread`).
 pub(crate) const RECENT_S: u64 = 48 * HOUR_S;
 

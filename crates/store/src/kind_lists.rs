@@ -2,15 +2,32 @@
 //! the name of its list, and this table its kinds, so a reader tells "not asked" from "not there"
 //! (docs/spec/collect.md#sessions). collect writes the rows of a list before a subscription names it.
 
-use bigbrotr_core::Kind;
+use std::collections::HashMap;
+
 use bigbrotr_core::policy::KindList;
-use serde::Serialize;
+use bigbrotr_core::{Kind, RelayId};
+use serde::{Deserialize, Serialize};
 
 use crate::{Error, Store, ch_error};
+
+/// What every session of a relay asked that named a list.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Asked {
+    /// The kinds that each of their lists has, ascending.
+    pub kinds: Vec<Kind>,
+    /// The lowest second that one of them asked: an event of another kind can be missing from here on.
+    pub since: u64,
+}
 
 #[derive(clickhouse::Row, Serialize)]
 struct Row<'a> {
     name: &'a str,
+    kinds: Vec<u16>,
+}
+
+#[derive(clickhouse::Row, Deserialize)]
+struct ListRow {
+    name: String,
     kinds: Vec<u16>,
 }
 
@@ -24,6 +41,56 @@ impl Store {
             .await
             .map_err(ch_error("read the kinds of the record"))?;
         Ok(kinds.into_iter().map(Kind).collect())
+    }
+
+    /// Per relay whose sessions named a list, what they all asked, since the last whole walk of the kinds that joined one
+    /// (docs/spec/collect.md#joined-kinds): its row has the clock at which this was read for it. A list with no row here
+    /// names no kind. An open session is not in it: its list is the one that the relay is asked now.
+    pub async fn asked_kinds(&self) -> Result<HashMap<RelayId, Asked>, Error> {
+        let at = "read the kinds that each relay was asked";
+        let lists = "SELECT name, kinds FROM kind_lists FINAL";
+        let lists: Vec<ListRow> = self
+            .clickhouse()
+            .query(lists)
+            .fetch_all()
+            .await
+            .map_err(ch_error(at))?;
+        let lists: HashMap<String, Vec<u16>> =
+            lists.into_iter().map(|l| (l.name, l.kinds)).collect();
+        // The names alone: the kinds beside each relay and list are 3 KB each.
+        let rows: Vec<(u32, String, u64)> = self
+            .clickhouse()
+            .query(
+                "SELECT relay, listed, since FROM \
+                   (SELECT relay, JSONExtractString(filter, 'listed') AS listed, \
+                      min(if(method = 'live', toUInt64(toUnixTimestamp(started)), JSONExtractUInt(filter, 'since'))) AS since, \
+                      max(toUnixTimestamp64Milli(ended)) AS last, \
+                      max(max(if(status IN ('ok', 'saturated'), JSONExtractInt(filter, 'joined'), 0))) \
+                        OVER (PARTITION BY relay) AS whole \
+                    FROM sessions FINAL WHERE status != 'open' AND JSONHas(filter, 'listed') GROUP BY relay, listed) \
+                 WHERE last >= whole ORDER BY relay",
+            )
+            .fetch_all()
+            .await
+            .map_err(ch_error(at))?;
+        let mut asked = HashMap::new();
+        // Per kind, how many lists of the relay name it.
+        let mut named = vec![0_usize; usize::from(u16::MAX) + 1];
+        for of_relay in rows.chunk_by(|a, b| a.0 == b.0) {
+            named.fill(0);
+            for (_, list, _) in of_relay {
+                for kind in lists.get(list).into_iter().flatten() {
+                    named[usize::from(*kind)] += 1;
+                }
+            }
+            let every = |k: &u16| named[usize::from(*k)] == of_relay.len();
+            let kinds = (0..=u16::MAX).filter(every).map(Kind).collect();
+            let since = of_relay.iter().map(|(.., since)| *since).min();
+            if let (Some((relay, ..)), Some(since)) = (of_relay.first(), since) {
+                asked.insert(RelayId(*relay), Asked { kinds, since });
+            }
+        }
+        Ok(asked)
     }
 
     /// Inserts one row per list as the ClickHouse user of this store: `collect` for collect, which has `INSERT` on the
