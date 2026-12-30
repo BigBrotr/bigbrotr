@@ -11,10 +11,11 @@ use bigbrotr_query::stats::{self, NoHolderLeftAsk, insert_day};
 use super::author_volume::rest;
 use super::count::kind_said;
 use super::kinds::Kinds;
+use super::newest::{Newest, Room, newest};
 use super::one_month::{ByMonth, if_counted, of_list};
-use super::over_time::{Line, MOST_DAYS, OverTime};
+use super::over_time::{Earlier, Line, MOST_DAYS, OverTime};
 use super::own::{Own, whole_of};
-use super::periods::{Periods, State};
+use super::periods::{Periods, State, months_failed};
 use super::table::{Cell, Head, Table};
 use super::{Asks, Block, Body, Counted, Question};
 use crate::http::api::stats::range;
@@ -49,6 +50,8 @@ pub(super) struct NoneLeft {
 
 pub(super) struct Read {
     months: NoHolderLeftDoc,
+    /// The months that have no room on the page.
+    earlier: Option<Earlier>,
     /// The month of the answer with every kind.
     month: Option<(String, Result<NoHolderLeftDoc, ReadError>)>,
     scope: CollectionScope,
@@ -79,7 +82,18 @@ impl Asks for NoneLeft {
         let (q, budget) = (visit.query(), visit.budget());
         let scope = q.collection().await?;
         let paging = self.own.paging(all().limit);
-        let months = stats::no_holder_left(q, &self.ask, paging, budget).await?;
+        let read = |range| {
+            let ask = NoHolderLeftAsk {
+                range,
+                ..self.ask.clone()
+            };
+            async move { stats::no_holder_left(q, &ask, paging, budget).await }
+        };
+        let rows = self.ask.kinds.len();
+        let Newest {
+            doc: months,
+            earlier,
+        } = newest(&self.own, self.ask.range, Room::of_months(rows), read).await?;
         let kind = self.kinds.first();
         let ask = NoHolderLeftAsk {
             kinds: vec![kind],
@@ -107,6 +121,7 @@ impl Asks for NoneLeft {
         };
         Ok(Read {
             months,
+            earlier,
             month,
             scope,
         })
@@ -145,6 +160,7 @@ impl Asks for NoneLeft {
             silent: doc.silent(),
             how: HOW.map(fmt::said).into(),
             sources: self.sources(context, read, counted.as_of_ms()),
+            earlier: read.earlier.clone(),
             ..self.question()
         };
         if question.silent.is_none() {
@@ -190,7 +206,8 @@ fn periods(doc: &NoHolderLeftDoc) -> Periods<'_> {
     Periods {
         period: Period::Month,
         as_of: &doc.citation.cut.as_of,
-        coverage: &[],
+        coverage: None,
+        failed: months_failed(&doc.complete),
         is_after_end: true,
         skipped: &[],
         left_out: &[],
@@ -366,8 +383,8 @@ impl NoneLeft {
         };
         let limit = self.own.limit(all().limit).to_string();
         let kinds = self.kinds.text();
-        let document = [("kinds", &*kinds), ("limit", &*limit)];
-        let document = self.own.document(&[], &document);
+        let with = [("kinds", &*kinds), ("limit", &*limit)];
+        let document = self.own.document_after(read.earlier.as_ref(), &[], &with);
         let (from, to) = self.own.span(&read.months.range, Period::Month);
         let sql = format!(
             "SELECT month, kind, events, none_left, caused, not_audited\nFROM bb.no_holder_left\nWHERE kind IN ({kinds}) AND month >= '{}' AND month <= '{}'\nORDER BY month, kind",

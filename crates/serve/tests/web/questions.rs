@@ -121,10 +121,11 @@ pub(crate) fn links(page: &[Tag]) -> Vec<&str> {
 fn note_of(doc: &Value, month: &str) -> &'static str {
     let coverage = doc["coverage"].as_array().unwrap();
     let is_low = |of: &Value| of["month"] == month && of["low_coverage"] == true;
-    match month {
-        "2026-12" => "so far",
-        _ if coverage.iter().any(is_low) => "low coverage",
-        _ => "",
+    match (month, coverage.iter().any(is_low)) {
+        ("2026-12", true) => "so far, low coverage",
+        ("2026-12", false) => "so far",
+        (_, true) => "low coverage",
+        (_, false) => "",
     }
 }
 
@@ -400,6 +401,109 @@ async fn has_the_form(db: &TempDb, addr: SocketAddr, name: &str, path: &str, tar
     }
 }
 
+// Property (`web::a_month_that_nobody_was_asked_for_has_low_coverage`): a month before the history of the installation has
+// no coverage in any document, and no page takes that for a month that was read whole: its number has the mark of low
+// coverage in each chart and table, the line of the relays says that none was asked, and a change on it has no percent. A
+// month with no number says nothing of its relays. Source of truth: the start of the history, written here, and
+// docs/spec/web.md#state-of-a-period.
+#[tokio::test]
+async fn a_month_that_nobody_was_asked_for_has_low_coverage() {
+    let db = a_year().await;
+    for sql in [
+        "TRUNCATE TABLE config_log".to_owned(),
+        // from 2 July 2026 on
+        "INSERT INTO config_log (at, provenance, levels, since) \
+         VALUES ('2026-07-02 00:00:00', 'all', '{\"default\":\"full\"}', 1782950400)"
+            .to_owned(),
+        // the log as it is of a month that no relay was asked for
+        format!(
+            "INSERT INTO headline_log (insert_day, name, start, value, relays_covered, relays_collected, low_coverage, at) \
+             SELECT insert_day, name, start, value, 0, 0, false, now64(3) + 60 FROM headline_log FINAL \
+             WHERE start = '2026-11-01' AND insert_day >= toDate({D} - 9)"
+        ),
+        // the census counts these, and they have no coverage at any time
+        format!(
+            "INSERT INTO headline_log (insert_day, name, start, value, relays_covered, relays_collected, low_coverage, at) \
+             SELECT {D}, 'relays_answered', toDate({D} - number), 14, 0, 0, false, now64(3) + 60 FROM numbers(9)"
+        ),
+    ] {
+        ch(&db, &sql).await;
+    }
+    let addr = open(&db).await;
+    let is_asked = |month: &str| month >= "2026-07";
+    for (target, table) in [
+        ("/stats/events?period=month&since=all", "nums-over-time"),
+        ("/stats/authors?period=month&since=all", "nums-over-time"),
+        ("/stats/author-volume?kinds=1&since=all", "nums-over-time"),
+        ("/stats/deletions?since=all", "numbers"),
+        ("/stats/replication?kinds=1&since=all", "nums-over-time"),
+        ("/kinds/1", "numbers"),
+    ] {
+        let page = page(addr, target).await;
+        let table = rows(&page, table);
+        let with_number = |row: &&Vec<String>| {
+            row[0].starts_with("202") && row[1].starts_with(|c: char| c.is_ascii_digit())
+        };
+        let months: Vec<&Vec<String>> = table.iter().filter(with_number).collect();
+        let before = months.iter().filter(|row| !is_asked(&row[0])).count();
+        assert!(before >= 5 && before < months.len(), "{target}: {months:?}");
+        for row in months {
+            let is_low = !is_asked(&row[0]) || row[0] == "2026-12";
+            let note = row.last().unwrap();
+            assert_eq!(note.contains("low coverage"), is_low, "{target}: {row:?}");
+        }
+    }
+
+    let nobody = "No relay was asked for the history of June 2026: low coverage";
+    for target in [
+        "/stats/events?month=2026-06",
+        "/stats/authors?month=2026-06",
+        "/stats/author-volume?month=2026-06",
+        "/stats/deletions?month=2026-06",
+        "/kinds?month=2026-06",
+    ] {
+        let text = words(&page(addr, target).await);
+        assert!(text.contains(nobody), "{target}: {text}");
+        assert!(text.contains("June 2026 (low coverage)"), "{target}");
+    }
+    let text = words(&page(addr, "/stats/replication?kinds=1&month=2026-06").await);
+    assert!(
+        text.contains("No relay was asked for the history of June 2026 for kind 1"),
+        "{text}"
+    );
+    // the month after it, which every relay gave
+    let text = words(&page(addr, "/stats/authors?month=2026-07").await);
+    assert!(
+        text.contains("collected relays covered July 2026"),
+        "{text}"
+    );
+    assert!(text.contains("June: 37,000, low coverage"), "{text}");
+    // no number, and so no word of who gave it
+    let text = words(&page(addr, "/stats/events?month=2026-06&kinds=12345").await);
+    assert!(!text.contains("No relay was asked"), "{text}");
+
+    let home = page(addr, "/").await;
+    let text = words(&home);
+    assert!(
+        text.contains("Events seen, November 2026 (low coverage)"),
+        "{text}"
+    );
+    let answered = rows(&home, "nums-relays-answered");
+    let is_low = |row: &Vec<String>| row.concat().contains("low coverage");
+    assert!(
+        answered.len() > 8 && !answered.iter().any(is_low),
+        "{answered:?}"
+    );
+    let summary = page(addr, "/stats/summary").await;
+    let november = summary.iter().filter(|tag| tag.text == "low coverage");
+    assert!(november.count() >= 5, "{}", words(&summary));
+    let text = words(within(&page(addr, "/stats").await, "main"));
+    assert!(
+        text.contains("November 2026, low coverage"),
+        "the list of the questions: {text}"
+    );
+}
+
 // Property (`web::questions_equal_documents`): the numbers of each page are the items of its document, in the order of time,
 // with "low coverage" beside a month that few relays gave and "so far" beside the one that runs. Source of truth: the
 // documents that the page names, over the same socket.
@@ -446,12 +550,10 @@ async fn questions_equal_documents() {
     assert!(low("2026-03"));
     for row in &seen {
         let note = row.last().unwrap();
-        // a month that still runs is not judged yet
-        let is_running = row[0] == "2026-12";
-        assert_eq!(note.contains("so far"), is_running, "{row:?}");
-        let is_low = low(&row[0]) && !is_running;
-        assert_eq!(note.contains("low coverage"), is_low, "{row:?}");
+        assert_eq!(note.contains("so far"), row[0] == "2026-12", "{row:?}");
+        assert_eq!(note.contains("low coverage"), low(&row[0]), "{row:?}");
     }
+    assert!(low("2026-12"), "the running month was read by none");
     let text = words(&keys);
     assert!(
         text.contains("42.0 k keys that signed an event in November 2026"),
@@ -1475,7 +1577,10 @@ async fn the_first_month_has_its_answer() {
     }
     let addr = open(&db).await;
     for (target, answer) in [
-        ("/stats/events", "events seen in December 2026 so far"),
+        (
+            "/stats/events",
+            "events seen in December 2026 so far (low coverage)",
+        ),
         (
             "/stats/events?period=month",
             "events seen in December 2026 so far",

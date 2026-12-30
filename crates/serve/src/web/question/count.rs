@@ -9,7 +9,7 @@ use bigbrotr_core::time::Date;
 use bigbrotr_query::ReadError;
 
 use super::own::{Own, month_of};
-use super::periods::{Point, State, coverage_of};
+use super::periods::{Point, State, coverage_of, is_low};
 use crate::web::blocks::{Answer, failed};
 use crate::web::fmt::{self, Reading};
 use crate::web::head::Context;
@@ -22,10 +22,9 @@ pub(super) fn reading(
     (then, now): (&str, &str),
     has_changed: bool,
 ) -> Reading {
-    match [then, now].map(|month| coverage_of(coverage, month)) {
-        [Some(then), Some(now)] => Reading::of((then.low_coverage, now.low_coverage), has_changed),
-        _ => Reading::Unknown,
-    }
+    let of_month = |month| coverage_of(coverage, month).map(|of| of.low_coverage);
+    let [then, now] = [then, now].map(|month| is_low(of_month(month)));
+    Reading::of((then, now), has_changed)
 }
 
 /// `November`, for the month before; `November 2025`, for a year before.
@@ -86,7 +85,7 @@ impl Said<'_> {
             let words = match (self.period, point.state) {
                 (Period::Day, state) => format!("on {day}{}", state.words()),
                 (Period::Week, state) => format!("in the week of {day}{}", state.words()),
-                (Period::Month, State::Running) if month != of.month => {
+                (Period::Month, State::Running { .. }) if month != of.month => {
                     format!("in {}{}", month_said(&month), point.state.words())
                 }
                 (Period::Month, _) => return None,
@@ -94,7 +93,7 @@ impl Said<'_> {
             Some((fmt::number(point.value), words))
         });
         // a month that runs stands against none: it has fewer days
-        let change = then.as_ref().filter(|_| of.state != State::Running);
+        let change = then.as_ref().filter(|_| !of.state.is_running());
         let answer = Answer {
             value: fmt::rounded(*value),
             words: fmt::said(&format!(
@@ -142,21 +141,25 @@ pub(super) fn signed(change: f64) -> String {
 /// Of how many relays the numbers of a month are.
 pub(super) struct Denominator<'a> {
     pub month: &'a str,
-    pub covered: u64,
-    pub collected: u64,
+    /// The relays that covered it, and those that were collected; `None`: history asked none of them for it.
+    pub relays: Option<(u64, u64)>,
     pub is_low: bool,
     /// The coverage is that of one kind.
     pub kind: Option<u16>,
 }
 
 impl<'a> Denominator<'a> {
-    pub(super) fn of(coverage: &'a [MonthCoverage], month: &str) -> Option<Denominator<'a>> {
-        let of = coverage_of(coverage, month)?;
-        Some(Denominator {
-            month: &of.month,
-            covered: of.relays_covered,
-            collected: of.relays_collected,
-            is_low: of.low_coverage,
+    /// `None`: the month has no number (`has_number`) and no coverage, so there is nothing to say of its relays.
+    pub(super) fn of(
+        coverage: &[MonthCoverage],
+        month: &'a str,
+        has_number: bool,
+    ) -> Option<Denominator<'a>> {
+        let of = coverage_of(coverage, month);
+        (has_number || of.is_some()).then(|| Denominator {
+            month,
+            relays: of.map(|of| (of.relays_covered, of.relays_collected)),
+            is_low: is_low(of.map(|of| of.low_coverage)),
             kind: None,
         })
     }
@@ -165,22 +168,18 @@ impl<'a> Denominator<'a> {
     pub(super) fn line(&self, context: &Context) -> Html {
         #[derive(Template)]
         #[template(
-            source = r#"{% if is_none %}No relay was collected in {{ month }}{% else %}{{ covered }} of {{ collected }} collected relays {% if let Some(href) = href %}<a href="{{ href }}">covered</a>{% else %}covered{% endif %} {{ month }}{% endif %}{% if let Some(kind) = kind %} for kind {{ kind }}{% endif %}{% if is_low && !is_none %}: low coverage{% endif %}"#,
+            source = r#"{% match relays %}{% when None %}No relay was asked for the history of {{ month }}{% when Some((_, 0)) %}No relay was collected in {{ month }}{% when Some((covered, collected)) %}{{ fmt::number(covered) }} of {{ fmt::number(collected) }} collected relays {% if let Some(href) = href %}<a href="{{ href }}">covered</a>{% else %}covered{% endif %} {{ month }}{% endmatch %}{% if let Some(kind) = kind %} for kind {{ kind }}{% endif %}{% if is_low %}: low coverage{% endif %}"#,
             ext = "html"
         )]
         struct ReadFrom {
-            is_none: bool,
-            covered: Html,
-            collected: Html,
+            relays: Option<(u64, u64)>,
             href: Option<String>,
             month: String,
             kind: Option<Html>,
             is_low: bool,
         }
         Html::of(&ReadFrom {
-            is_none: self.collected == 0,
-            covered: fmt::number(self.covered),
-            collected: fmt::number(self.collected),
+            relays: self.relays,
             href: context.to("/coverage", &format!("?month={}", self.month)),
             month: month_said(self.month),
             kind: self.kind.map(|kind| context.kind_link(kind)),

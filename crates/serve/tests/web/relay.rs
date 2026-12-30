@@ -3,17 +3,20 @@
 use std::net::SocketAddr;
 use std::sync::Arc;
 
-use bigbrotr_core::doc::thousands;
+use bigbrotr_core::Level;
+use bigbrotr_core::doc::{Source, thousands};
+use bigbrotr_core::policy::KindPolicy;
 use bigbrotr_core::time::created_month;
-use bigbrotr_core::url::canonical;
+use bigbrotr_core::url::{Network, canonical};
+use bigbrotr_query::{Collect, Query, Relays};
 use bigbrotr_serve::{http, web};
 use bigbrotr_store::chain::Wall;
 use bigbrotr_store::coordination::Coordination;
 use serde_json::Value;
 
-use crate::common::{AGENT, OPS, app, asked, get, start};
+use crate::common::{AGENT, OPS, app, asked, get, private, start};
 use crate::first_day::first_hour;
-use crate::markup::{Tag, within};
+use crate::markup::{Tag, tags, within};
 use crate::watched::{
     ALIAS, ONION, TWIN, cell, chosen, hrefs, page, percent, rows, serve, watched, words,
 };
@@ -418,6 +421,15 @@ async fn relay_page_of_each_state() {
     );
     let sessions = of("/relays/wss/r19.example?view=sessions").await;
     assert!(sessions.contains("Sessions: not collected"), "{sessions}");
+    for text in [&dormant, &record, &sessions] {
+        assert!(
+            text.contains(
+                "the relay is dormant, and this installation collects from active relays alone"
+            ),
+            "{text}"
+        );
+        assert!(!text.contains("network is off"), "one cause: {text}");
+    }
     let docs = of("/relays/wss/r19.example?view=docs").await;
     assert!(
         docs.contains("no NIP-11 document of this relay is stored yet"),
@@ -433,6 +445,89 @@ async fn relay_page_of_each_state() {
         ("/relays/no-relay", 404),
     ] {
         assert_eq!(asked(addr, target, OPS).await.status, status, "{target}");
+    }
+    // an address that is no relay here has the answer of the box, with the ways forward
+    let block = async |target: &str| {
+        let page = tags(asked(addr, target, OPS).await.text());
+        words(within(&page, "next"))
+    };
+    let next = block("/relays/wss/nowhere.example").await;
+    assert!(next.contains("The known relays with this host"), "{next}");
+    assert_eq!(next, block("/go?q=nowhere.example").await);
+}
+
+// Property (`web::one_cause_of_no_events`): a relay that is not collected has one cause for it on its page, the one that is
+// true of this installation and of this relay, and none of the others. Source of truth: the configuration and the states
+// written here, docs/spec/web.md#relay.
+#[tokio::test]
+async fn one_cause_of_no_events() {
+    let db = watched().await;
+    let user = Coordination::connect(&db.postgres_url()).await.unwrap();
+    let blocked = canonical("wss://r10.example").unwrap();
+    user.relay_block(&blocked, &Wall).await.unwrap();
+    let all = Collect {
+        runs: true,
+        relays: Relays::Discovered,
+        networks: Network::ALL.to_vec(),
+        own_hosts: Default::default(),
+    };
+    let list = |urls: &[&str]| Collect {
+        relays: Relays::List(urls.iter().map(|url| canonical(url).unwrap()).collect()),
+        ..all.clone()
+    };
+    let onion = format!("/relays/{}", ONION.replacen("://", "/", 1));
+    let causes = [
+        "the relay is dormant, and this installation collects from active relays alone",
+        "the operator of this installation blocked the relay",
+        "its network is off: this installation does not ask it; [collect] networks turns it on",
+        "this installation collects from one relay, not this one",
+        "it is none of the 2 relays that this installation collects from",
+        "this installation runs only the census",
+    ];
+    for (collect, relay, cause) in [
+        (all.clone(), "/relays/wss/r19.example", causes[0]),
+        (all.clone(), "/relays/wss/r10.example", causes[1]),
+        (
+            Collect {
+                networks: vec![Network::Clearnet],
+                ..all.clone()
+            },
+            &*onion,
+            causes[2],
+        ),
+        (
+            list(&["wss://r1.example"]),
+            "/relays/wss/r2.example",
+            causes[3],
+        ),
+        (
+            list(&["wss://r1.example", "wss://r3.example"]),
+            "/relays/wss/r2.example",
+            causes[4],
+        ),
+        (
+            Collect {
+                runs: false,
+                ..all.clone()
+            },
+            "/relays/wss/r2.example",
+            causes[5],
+        ),
+    ] {
+        let operator = Query::new(
+            db.store_as(&db.reader().await).await,
+            Coordination::connect(&db.postgres_url()).await.unwrap(),
+            collect,
+            KindPolicy::all(Level::Full),
+            Source::default(),
+        );
+        let app = private(&db, operator.await.unwrap()).await;
+        let addr = start(app, http::api(), web::with_api(web::pages())).await;
+        let target = format!("{relay}?view=collection");
+        let text = words(within(&shown(addr, &target).await, "main"));
+        let said: Vec<&str> = causes.into_iter().filter(|c| text.contains(c)).collect();
+        assert_eq!(said, [cause], "{target}: {text}");
+        assert!(text.contains("not collected"), "{target}: {text}");
     }
 }
 
@@ -533,6 +628,58 @@ async fn relay_summary_reads() {
         panic!("{sent:?}")
     };
     assert!(page > 0 && page <= relay + stats, "{sent:?}");
+}
+
+// Property: what a tab reads beside the document of the relay takes no page: where that read fails, the notice stands in
+// its place, and the relay with its state, its other blocks and its tabs is there. What the request has wrong is the answer
+// of the page. Source of truth: docs/spec/web.md#speed, "A block whose read fails"; a table of this test's own database that
+// is not there.
+#[tokio::test]
+async fn a_tab_fails_alone() {
+    for (table, view, lost, kept) in [
+        ("relay_lag", "summary", "Statistics of 30 days", "sheet"),
+        (
+            "relay_lag",
+            "collection",
+            "Months of its removals and of its delay",
+            "history",
+        ),
+        (
+            "coverage_span",
+            "collection",
+            "Months of its history",
+            "removals",
+        ),
+        ("docs", "docs", "Documents", ""),
+    ] {
+        let db = watched().await;
+        let addr = serve(&db).await;
+        let target = format!("{ONE}?view={view}");
+        let lost = format!("{lost}: not read this time");
+        // the title, the state and the answer, up to the tabs
+        let head = |page: &[Tag]| {
+            let mut parts = within(page, "main").split(|t| t.name == "nav");
+            words(parts.nth(1).unwrap())
+        };
+        let whole = shown(addr, &target).await;
+        assert!(!words(&whole).contains(&lost), "{}", words(&whole));
+        let sql = format!("DROP TABLE {table} SYNC");
+        db.clickhouse().query(&sql).execute().await.unwrap();
+        let left = shown(addr, &target).await;
+        let text = words(&left);
+        assert!(text.contains(&lost), "{lost}: {text}");
+        assert!(!text.contains("after the next count"), "{text}");
+        assert!(head(&left).contains("r1.example"), "{text}");
+        // the answer of the summary is of its statistics
+        if view != "summary" {
+            assert_eq!(head(&left), head(&whole), "{lost}");
+        }
+        if !kept.is_empty() {
+            assert!(!words(within(&left, kept)).is_empty(), "{kept}: {text}");
+        }
+        let wrong = asked(addr, &format!("{ONE}?view=docs&cursor=x"), OPS).await;
+        assert_eq!(wrong.status, 400, "{}", wrong.text());
+    }
 }
 
 // Property (`web::relay_paths_as_api`): a relay whose path has the words of a view, a separator or an escape opens its own

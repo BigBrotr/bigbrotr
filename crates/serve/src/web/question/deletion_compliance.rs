@@ -11,7 +11,7 @@ use super::kinds::Kinds;
 use super::one_month::{ByMonth, Found, RELAYS, found, months_of, not_recorded};
 use super::over_time::csv_of;
 use super::own::Own;
-use super::periods::Periods;
+use super::periods::{Periods, months_failed};
 use super::table::{Cell, Head, Table, by_month};
 use super::{Asks, Block, Body, Counted, Question};
 use crate::http::api::stats::deletion_compliance_of;
@@ -93,7 +93,10 @@ impl Asks for Targets {
             async move { stats::deletion_compliance(q, &ask, paging, budget).await }
         };
         match self.ask.relay {
-            Some(_) => months_of(&self.own, self.ask.range, read).await,
+            Some(_) => {
+                let rows = self.ask.kinds.len();
+                months_of(&self.own, self.ask.range, rows, read).await
+            }
             None => found(visit, &self.own, self.ask.range, read).await,
         }
     }
@@ -125,6 +128,7 @@ impl Asks for Targets {
             silent: doc.silent(),
             how: HOW.map(fmt::said).into(),
             sources: self.sources(context, read, counted.as_of_ms()),
+            earlier: read.earlier.clone(),
             ..self.question_of(month)
         };
         let has_kinds = self.ask.kinds.len() > 1;
@@ -187,7 +191,8 @@ fn periods(doc: &DeletionComplianceDoc) -> Periods<'_> {
     Periods {
         period: Period::Month,
         as_of: &doc.citation.cut.as_of,
-        coverage: &[],
+        coverage: None,
+        failed: months_failed(&doc.complete),
         is_after_end: true,
         skipped: &[],
         left_out: &[],
@@ -312,7 +317,9 @@ impl Targets {
                 let with: Vec<(&str, &str)> = with.into_iter().chain(own).collect();
                 self.own.document(&["since", "until"], &with)
             }
-            None => self.own.document(&["sort"], &own),
+            None => self
+                .own
+                .document_after(read.earlier.as_ref(), &["sort"], &own),
         };
         let (from, to) = self.own.span(&read.doc.range, Period::Month);
         let of = self.ask.relay.as_ref();

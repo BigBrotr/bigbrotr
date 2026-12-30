@@ -12,10 +12,11 @@ use bigbrotr_query::stats::{self, ReplicationAsk, insert_day};
 use super::author_volume::rest;
 use super::count::{Denominator, against, heads, kind_said, then_said};
 use super::kinds::{Kinds, listed};
+use super::newest::{Newest, Room, newest};
 use super::one_month::{both_if_counted, of_list};
-use super::over_time::{Line, MOST_DAYS, OverTime};
+use super::over_time::{Earlier, Line, MOST_DAYS, OverTime};
 use super::own::{Own, whole_of};
-use super::periods::{Periods, State, ended_by};
+use super::periods::{Periods, State, ended_by, is_low, months_failed};
 use super::table::{Cell, Head, Table};
 use super::{Asks, Block, Body, Counted, Question};
 use crate::http::api::stats::range;
@@ -59,6 +60,8 @@ pub(super) struct OnRelays {
 
 pub(super) struct Read {
     over_time: ReplicationDoc,
+    /// The months that have no room on the page.
+    earlier: Option<Earlier>,
     month: Option<OfMonth>,
     /// The last insert day of the months that are counted.
     counted_to: String,
@@ -103,7 +106,18 @@ impl Asks for OnRelays {
         let (q, budget) = (visit.query(), visit.budget());
         let scope = q.collection().await?;
         let paging = self.own.paging(all().limit);
-        let over_time = stats::replication(q, &self.ask, paging, budget).await?;
+        let read = |range| {
+            let ask = ReplicationAsk {
+                range,
+                ..self.ask.clone()
+            };
+            async move { stats::replication(q, &ask, paging, budget).await }
+        };
+        let rows = self.ask.kinds.len();
+        let Newest {
+            doc: over_time,
+            earlier,
+        } = newest(&self.own, self.ask.range, Room::of_months(rows), read).await?;
         let kind = self.kinds.first();
         let ask = ReplicationAsk {
             kinds: vec![kind],
@@ -122,6 +136,7 @@ impl Asks for OnRelays {
         let Some((month, range)) = self.own.month_of_answer(&as_of, docs, counted) else {
             return Ok(Read {
                 over_time,
+                earlier,
                 month: None,
                 counted_to,
                 scope,
@@ -147,6 +162,7 @@ impl Asks for OnRelays {
         };
         Ok(Read {
             over_time,
+            earlier,
             month: numbers.map(|(total, parts)| OfMonth {
                 month,
                 total,
@@ -218,6 +234,7 @@ impl Asks for OnRelays {
             .map(|line| fmt::said(&line.replace("{restricted}", &listed(&RESTRICTED))))
             .collect(),
             sources: self.sources(context, read, counted.as_of_ms()),
+            earlier: read.earlier.clone(),
             ..self.question()
         };
         if question.silent.is_none() {
@@ -238,7 +255,7 @@ impl Asks for OnRelays {
     }
 }
 
-/// How the month was read for the kind; `None`: not known.
+/// How the month was read for the kind; `None`: history did not ask for it.
 fn coverage_of<'a>(
     coverage: &'a [MonthKindCoverage],
     month: &str,
@@ -272,7 +289,8 @@ impl OnRelays {
             period: Period::Month,
             as_of,
             // it is by kind
-            coverage: &[],
+            coverage: None,
+            failed: months_failed(&doc.complete),
             is_after_end: self.is_after_end(),
             skipped: &doc.skipped_kinds,
             left_out: &doc.left_out_kinds,
@@ -301,8 +319,8 @@ impl OnRelays {
             };
             let value = |item: &Replication| {
                 let share = item.numbers.one_relay_share * 100.0;
-                let is_low =
-                    coverage_of(&doc.coverage, &item.month, kind).is_some_and(|c| c.low_coverage);
+                let of = coverage_of(&doc.coverage, &item.month, kind);
+                let is_low = is_low(of.map(|of| of.low_coverage));
                 periods.state(&item.month, is_low).drawn(share)
             };
             let mut values: Vec<(i64, Value)> = own()
@@ -355,14 +373,14 @@ impl OnRelays {
         doc.items.as_ref()?.iter().find(|item| item.kind == kind)
     }
 
-    fn denominator<'a>(&self, total: &'a ReplicationDoc, month: &str) -> Option<Denominator<'a>> {
-        let of = coverage_of(&total.coverage, month, self.kinds.first())?;
-        Some(Denominator {
-            month: &of.month,
-            covered: of.relays_covered,
-            collected: of.relays_collected,
-            is_low: of.low_coverage,
-            kind: Some(of.kind),
+    fn denominator<'a>(&self, total: &ReplicationDoc, month: &'a str) -> Option<Denominator<'a>> {
+        let kind = self.kinds.first();
+        let of = coverage_of(&total.coverage, month, kind);
+        (of.is_some() || self.item(total).is_some()).then(|| Denominator {
+            month,
+            relays: of.map(|of| (of.relays_covered, of.relays_collected)),
+            is_low: is_low(of.map(|of| of.low_coverage)),
+            kind: Some(kind),
         })
     }
 
@@ -375,8 +393,8 @@ impl OnRelays {
         };
         let item = self.item(total)?;
         let events = format!("of the {}", self.kinds.things(2));
-        let is_low =
-            coverage_of(&total.coverage, &of.month, item.kind).is_some_and(|c| c.low_coverage);
+        let of_month = coverage_of(&total.coverage, &of.month, item.kind);
+        let is_low = is_low(of_month.map(|of| of.low_coverage));
         let periods = self.periods(total, &total.citation.cut.as_of);
         let state = periods.state(&item.month, is_low);
         let then = item.against.as_ref().and_then(|against| {
@@ -569,9 +587,8 @@ impl OnRelays {
         };
         let limit = self.own.limit(all().limit).to_string();
         let kinds = self.kinds.text();
-        let document = self
-            .own
-            .document(&[], &[("kinds", &*kinds), ("limit", &*limit)]);
+        let with = [("kinds", &*kinds), ("limit", &*limit)];
+        let document = self.own.document_after(read.earlier.as_ref(), &[], &with);
         let (from, to) = self.own.span(&read.over_time.range, Period::Month);
         let count_by = match self.ask.count_by {
             CountBy::SeenAtAnyTime => "",

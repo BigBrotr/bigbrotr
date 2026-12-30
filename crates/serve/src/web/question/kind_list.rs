@@ -23,7 +23,7 @@ use super::author_volume::Volume;
 use super::count::{Denominator, against, kind_said};
 use super::events::months_with_events;
 use super::own::{Own, month_of};
-use super::periods::Periods;
+use super::periods::{Periods, months_failed};
 use super::table::{Cell, Head, Table};
 use super::{Counted, behind, no_document, not_yet, unread};
 use crate::http::Problem;
@@ -359,7 +359,8 @@ fn shown(
     let periods = Periods {
         period: Period::Month,
         as_of: &doc.citation.cut.as_of,
-        coverage: &doc.coverage,
+        coverage: Some(&doc.coverage),
+        failed: months_failed(&doc.complete),
         is_after_end: false,
         skipped: &[],
         left_out: &[],
@@ -368,7 +369,8 @@ fn shown(
     let month = month_said(&read.month);
     let state = periods.state_of_month(&read.month).words();
     page.head = format!("The kinds of {month}{state}");
-    page.notices.extend(super::unfinished(&doc.complete));
+    page.notices
+        .extend(super::unfinished(context, &doc.complete));
     page.notices.extend(behind(
         &doc.complete.complete_to,
         unix_ms(SystemTime::now()),
@@ -397,7 +399,9 @@ fn shown(
         let lines = lines(&read, of, &periods);
         page.page.numbers.push(lines.numbers.clone());
         page.table = Some(table(own, &read, of, &lines).list());
-        page.denominator = Denominator::of(&doc.coverage, &read.month).map(|of| of.line(context));
+        let has_number = items(doc).next().is_some();
+        let line = Denominator::of(&doc.coverage, &read.month, has_number);
+        page.denominator = line.map(|line| line.line(context));
         let next = doc.page.next.as_deref();
         let first = own.page.after().map(|_| own.to(&["cursor"], &[]));
         page.pager = (next.is_some() || first.is_some()).then(|| {
@@ -452,7 +456,7 @@ fn lines(read: &Read, of: &OfKinds, periods: &Periods<'_>) -> Sparklines {
         .flat_map(|doc| doc.coverage.iter().cloned())
         .collect();
     let periods = Periods {
-        coverage: &coverage,
+        coverage: Some(&coverage),
         ..*periods
     };
     let mut events: BTreeMap<(u16, i64), Value> = BTreeMap::new();

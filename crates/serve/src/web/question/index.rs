@@ -18,7 +18,7 @@ use bigbrotr_query::stats::{self, EventsAsk, GroupsAsk, Paging, Range, Since, So
 use bigbrotr_query::{KindsAsk, RankAsk, ReadError, RelayFilter};
 
 use super::count::{kind_said, signed};
-use super::{INDEX, named, said, words};
+use super::{INDEX, is_low, named, said, words};
 use crate::http::{App, Problem};
 use crate::web::about::rank_said;
 use crate::web::blocks::{Source, Title};
@@ -619,7 +619,7 @@ fn answer(item: &IndexItem, now: &Now) -> Html {
         value: number(now.unit, now.value.0),
         label,
         month: fmt::said(&month_said(now.start.get(..7).unwrap_or(&now.start))),
-        is_low: now.low_coverage == Some(true),
+        is_low: is_low(now.low_coverage),
     })
 }
 
@@ -701,7 +701,7 @@ fn page(
                 let value = value.map(|v| if share { v.0 * 100.0 } else { v.0 });
                 match value {
                     None => Value::None("not shown"),
-                    Some(v) if is_last && now.low_coverage == Some(true) => Value::Low(v),
+                    Some(v) if is_last && is_low(now.low_coverage) => Value::Low(v),
                     Some(v) => Value::Whole(v),
                 }
             });
