@@ -176,6 +176,7 @@ CHARTS = {
     "coverage-months": {"form": "stacked", "src": ["bb.coverage_month"], "api": "coverage-months", "asof": S.AS_OF,
                         "data": {"months": [m for m, *_ in PARTS], "what": "The collected relays by month",
                                  "above": "relays collected", "below": "month of the events (UTC)", "table": month_table(),
+                                 "looks": ["cell-full", "cell-halffill", "cell-ring", "bar", "hatchbox"],
                                  "parts": [("covered", [cov for m in PARTS for name, _, cov, _ in S.COVERAGE_MONTHS if name == m[0]])]
                                  + [(word, [m[i] for m in PARTS]) for i, word in enumerate(("partly", "refused", "paused", "not asked"), 1)]}},
 }

@@ -488,14 +488,15 @@ impl Events {
             what: "What the events are",
             is_narrow: false,
         };
+        let (things, more) = match self.parts {
+            By::Nip => ("NIP that defines the kind", ["NIP", "NIPs"]),
+            By::Family => ("Family of kinds", ["family", "families"]),
+            By::Kind | By::All => ("Kind", ["kind", "kinds"]),
+        };
         let ranking = Ranking {
-            things: match self.parts {
-                By::Nip => "NIP that defines the kind",
-                By::Family => "Family of kinds",
-                By::Kind | By::All => "Kind",
-            },
+            things,
             unit: "Events",
-            whole: Whole::Parts(rows.iter().map(|row| row.value).sum()),
+            whole: Whole::Parts(more),
             rows: PARTS,
             compared: Compared::Nothing,
         };

@@ -18,7 +18,7 @@ use super::{Asks, Block, Body, Counted, Question};
 use crate::http::api::stats::range;
 use crate::http::params::Params;
 use crate::web::blocks::{Answer, Choices, Source, failed};
-use crate::web::chart::{self, Axis, Chart, Frame, Plot, Series, Value};
+use crate::web::chart::{self, Axis, Chart, Frame, Looks, Plot, Series, Value};
 use crate::web::fmt;
 use crate::web::head::{Context, Visit};
 use crate::web::home::{all, month_said};
@@ -306,7 +306,7 @@ fn histogram(items: &[&Delay]) -> Option<Chart> {
             name,
             values: events(first, &|of| of == late),
         });
-        return Some(chart::stacked(&frame, &plot, &classes));
+        return Some(chart::stacked(&frame, &plot, &classes, Looks::Data));
     }
     let names: Vec<String> = items.iter().map(|item| kind_said(item.kind)).collect();
     let kinds = names.iter().zip(items).map(|(name, item)| Series {

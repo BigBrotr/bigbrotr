@@ -572,8 +572,8 @@ fn page<Q: Asks>(
             (Some((earlier, href)), None)
         }
         // a later page of a document begins inside of the request
-        Some(Before::Nothing(words)) => (None, Some(words).filter(|_| !own.address.has("cursor"))),
-        None => (None, None),
+        Some(Before::Nothing(words)) if !own.address.has("cursor") => (None, Some(words)),
+        _ => (None, None),
     };
     Html::of(&QuestionPage {
         index: context.to(INDEX, ""),
@@ -762,7 +762,7 @@ fn related(name: &str) -> &'static [Go] {
 }
 
 /// `8 December 2026`, from `2026-12-08`.
-fn said(day: &str) -> String {
+pub(super) fn said(day: &str) -> String {
     Date::parse_day(day).map_or_else(|| day.to_owned(), |day| fmt::day_said(day.days()))
 }
 

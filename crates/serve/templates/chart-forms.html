@@ -1,3 +1,3 @@
-{%- for (class, drawings, empty) in forms -%}
-<div{% if !class.is_empty() %} class="{{ class }}"{% endif %}>{% for (above, svg) in drawings %}<p class="chart-y">{{ above }}</p>{{ svg }}{% endfor %}{% if !below.as_str().is_empty() %}<p class="chart-x">{{ below }}</p>{% endif %}{% for words in empty %}<p class="chart-x">{{ words }}</p>{% endfor %}</div>
+{%- for form in forms -%}
+<div{% if !form.class.is_empty() %} class="{{ form.class }}"{% endif %}>{% for (above, svg) in form.drawings %}<p class="chart-y">{{ above }}</p>{{ svg }}{% endfor %}{% if !below.as_str().is_empty() %}<p class="chart-x">{{ below }}</p>{% endif %}{% for words in form.empty %}<p class="chart-x">{{ words }}</p>{% endfor %}</div>
 {%- endfor -%}

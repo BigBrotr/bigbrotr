@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::process::Command;
 
 use axum::routing::get as on_get;
@@ -8,8 +8,8 @@ use bigbrotr_core::session::Status;
 
 use bigbrotr_serve::http::{Pages, Routes};
 use bigbrotr_serve::web::chart::{
-    self, Arrival, Axis, Band, Chart, Compared, Cover, Curve, Day, Frame, Health, Part, PartOf,
-    Period, Plot, Rank, Ranking, Rest, Series, Share, Spread, Tables, Then, Value, Whole,
+    self, Arrival, Axis, Band, Chart, Compared, Cover, Curve, Day, Frame, Health, Looks, Part,
+    PartOf, Period, Plot, Rank, Ranking, Rest, Series, Share, Spread, Tables, Then, Value, Whole,
     band_lines, meter_bar, sparklines,
 };
 use bigbrotr_serve::web::{Html, fmt};
@@ -41,7 +41,12 @@ with_numbers! {
     ranked(frame: &Frame<'_>, ranking: &Ranking<'_>, rows: &[Rank<'_>]);
     series(frame: &Frame<'_>, plot: &Plot<'_>, lines: &[Series<'_>]);
     small(frame: &Frame<'_>, plot: &Plot<'_>, values: &[Value]);
-    stacked(frame: &Frame<'_>, plot: &Plot<'_>, parts: &[Series<'_>]);
+}
+
+/// A stack of things side by side, with its numbers.
+fn stacked(frame: &Frame<'_>, plot: &Plot<'_>, parts: &[Series<'_>]) -> String {
+    let drawn = chart::stacked(frame, plot, parts, Looks::Data);
+    format!("{}{}", drawn.figure.as_str(), drawn.numbers.as_str())
 }
 
 /// The timeline of a page that read every sighting, with its numbers.
@@ -1865,7 +1870,7 @@ fn own_forms() -> Vec<(&'static str, String)> {
             "ranked",
             ranked(
                 &frame("r"),
-                &ranking(Whole::Parts(u64::MAX)),
+                &ranking(Whole::Parts(["relay", "relays"])),
                 &[rank(u64::MAX), rank(u64::MAX)],
             ),
         ),
@@ -2035,7 +2040,7 @@ async fn tables_open() {
             chart::series(&frame("b"), &days(20_785), &lines),
             chart::meter(&frame("d"), &parts),
             chart::multiples(&frame("e"), &days(20_785), &lines),
-            chart::stacked(&frame("f"), &days(20_785), &lines),
+            chart::stacked(&frame("f"), &days(20_785), &lines, Looks::Data),
             chart::health_strip(
                 &frame("g"),
                 20_785,
@@ -3166,7 +3171,7 @@ fn list(html: &str) -> Vec<Vec<String>> {
     rows
 }
 
-// Property: a ranking of 25 shows 20 rows and one row "others", whose shares add up to the whole; a row says how many
+// Property: a ranking of 25 shows 20 rows and one row "5 more families", whose shares add up to the whole; a row says how many
 // places it moved, and a new one says so. Source of truth: the row "a ranking" of docs/spec/web.md#charts, and the sums
 // of the fixture: 25 values from 2,500 down by 100, together 32,500.
 #[test]
@@ -3192,7 +3197,7 @@ fn ranked_list() {
     let ranking = Ranking {
         things: "Family",
         unit: "Events",
-        whole: Whole::Parts(32_500),
+        whole: Whole::Parts(["family", "families"]),
         rows: 20,
         compared: Compared::Position("2026-10"),
     };
@@ -3203,7 +3208,10 @@ fn ranked_list() {
     let moved: Vec<&str> = found.iter().take(6).map(|row| row[4].as_str()).collect();
     assert_eq!(moved, ["same", "+1", "+2", "new", "−3", "same"]);
     // the last five: 500 + 400 + 300 + 200 + 100
-    assert_eq!(found[20], [" others", "1,500", "4.6\u{a0}%", "", ""]);
+    assert_eq!(
+        found[20],
+        [" 5 more families", "1,500", "4.6\u{a0}%", "", ""]
+    );
     let events: f64 = found.iter().map(|row| number(&row[1])).sum();
     let shares: f64 = found.iter().map(|row| number(&row[2])).sum();
     assert!(
@@ -3257,25 +3265,41 @@ fn ranked_list() {
     let found = list(&ranked(&frame("r"), &ranking, &rows));
     assert_eq!((found.len(), found[0].len()), (20, 4));
     assert_eq!(found[0][2], "50.0\u{a0}%");
-    // a whole that its rows have passed since it was counted, and one of nothing
-    for (whole, value, share, len) in [
-        (0, 0, "0\u{a0}%", 1),
-        (3, 4, "100.0\u{a0}%", 1),
-        (8, 4, "50.0\u{a0}%", 2),
-        (16, 4, "25.0\u{a0}%", 2),
+    // one row of nothing, one that is all, and lists of one row with more of them behind it
+    for (values, share, last) in [
+        (vec![0], "0\u{a0}%", None),
+        (vec![4], "100.0\u{a0}%", None),
+        (vec![4, 4], "50.0\u{a0}%", Some([" 1 more family", "4"])),
+        (vec![4, 0], "100.0\u{a0}%", Some([" 1 more family", "0"])),
+        // the rows that are not shown can be more than the first one
+        (
+            vec![4, 6, 6],
+            "25.0\u{a0}%",
+            Some([" 2 more families", "12"]),
+        ),
     ] {
         let ranking = Ranking {
-            whole: Whole::Parts(whole),
+            whole: Whole::Parts(["family", "families"]),
+            rows: 1,
             ..ranking
         };
-        let row = Rank { value, ..rows[0] };
-        let html = ranked(&frame("r"), &ranking, &[row]);
+        let of = |value: &u64| Rank {
+            value: *value,
+            ..rows[0]
+        };
+        let all: Vec<Rank<'_>> = values.iter().map(of).collect();
+        let html = ranked(&frame("r"), &ranking, &all);
         let found = list(&html);
-        assert_eq!((found[0][2].as_str(), found.len()), (share, len));
-        // the others can be more than the first row
+        assert_eq!(found[0][2], share);
+        let after = found.get(1).map(|row| [row[0].as_str(), row[1].as_str()]);
+        assert_eq!(after, last);
+        assert!(found.len() <= 2, "{found:?}");
         let found = tags(html.as_str());
         let mut bars = found.iter().filter(|t| t.is("bar"));
-        assert!(bars.all(|bar| along(bar, "width", 1.0) <= 1.0), "{whole}");
+        assert!(
+            bars.all(|bar| along(bar, "width", 1.0) <= 1.0),
+            "{values:?}"
+        );
     }
     let none = ranked(&frame("r"), &ranking, &[]);
     assert!(none.as_str().contains("Nothing to draw."));
@@ -3724,11 +3748,7 @@ fn a_line_has_its_name() {
     }
     let marks = marks(&found, "chart-w", 720.0);
     let way: Vec<&Mark> = marks.iter().filter(|m| m.class == "lead-r").collect();
-    let dot = marks
-        .iter()
-        .filter(|m| m.class.contains("cp-2"))
-        .last()
-        .unwrap();
+    let dot = marks.iter().rfind(|m| m.class.contains("cp-2")).unwrap();
     assert!(
         way.len() == 1 && near(way[0].at[0].0, dot.at[0].0, 0.6),
         "{way:?} {dot:?}"
@@ -3919,6 +3939,76 @@ fn stacked_parts_add_up() {
                         "{mark:?}"
                     );
                 }
+            }
+        }
+    }
+}
+
+// Property: the months of the coverage have the looks that the bands of the same page have for the same words: what a relay
+// covered, covered in part or refused has the look of such a time, and what nobody asked for is the hatch, as high as its
+// number; the key names each, and nothing there is low coverage. Source of truth: the key of the bands, the rule of
+// docs/spec/web.md#coverage, and the numbers written here.
+#[test]
+fn months_look_like_the_bands() {
+    let names = ["covered", "partly", "refused", "paused", "not asked"];
+    let given = [
+        [50.0, 60.0],
+        [20.0, 10.0],
+        [10.0, 5.0],
+        [5.0, 5.0],
+        [15.0, 20.0],
+    ];
+    let parts: Vec<Series<'_>> = names
+        .iter()
+        .zip(given)
+        .map(|(name, v)| one(name, whole(&v)))
+        .collect();
+    let plot = Plot {
+        unit: "relays",
+        ..months()
+    };
+    let drawn = chart::stacked(&frame("m"), &plot, &parts, Looks::Coverage);
+    let found = tags(drawn.figure.as_str());
+    let looks: HashMap<String, String> = key(&found)
+        .into_iter()
+        .map(|(look, name)| (name, look))
+        .collect();
+    assert_eq!(looks.len(), names.len(), "{looks:?}");
+    assert!(
+        names.iter().all(|name| looks.contains_key(*name)),
+        "{looks:?}"
+    );
+    let bands = tags(year_of_bands().as_str());
+    let of_band = |words: &str| {
+        let mut parts = bands.split(|t| t.is("kp"));
+        let is_it = |part: &&[Tag]| part.iter().any(|t| t.name == "/svg" && t.text == words);
+        let boxes = parts.find(is_it).unwrap().iter();
+        let boxes = boxes
+            .take_while(|t| t.name != "/svg")
+            .filter(|t| t.name == "rect");
+        boxes.filter_map(|t| t.get("class")).collect::<Vec<&str>>()
+    };
+    for (name, words) in [
+        ("covered", "ok: covered"),
+        ("partly", "covered up to a point"),
+        ("refused", "covers nothing"),
+        ("not asked", NEVER),
+    ] {
+        assert!(of_band(words).contains(&looks[name].as_str()), "{name}");
+    }
+    let each: BTreeSet<&String> = looks.values().collect();
+    assert_eq!(each.len(), names.len(), "two parts look the same");
+    for (form, width) in [("chart-w", 720.0), ("chart-n", 236.0)] {
+        let marks = marks(&found, form, width);
+        let high = |class: &str, k: usize| {
+            let mark = marks.iter().filter(|m| m.class == class).nth(k).unwrap();
+            (mark.at[1].1 - mark.at[0].1).abs()
+        };
+        for k in 0..2 {
+            let one = high("cell-full", k) / given[0][k];
+            for (name, part) in names.iter().zip(given) {
+                let high = high(&looks[*name], k);
+                assert!(near(high, part[k] * one, 1.01), "{form} {name} {k}: {high}");
             }
         }
     }
@@ -4168,6 +4258,7 @@ fn a_chart_begins_with_its_second_point() {
                 &frame("one"),
                 &of(hours(), "events"),
                 &[one("live", whole(&[3.0])), one("asked", whole(&[1.0]))],
+                Looks::Data,
             ),
             "Events per insert day: live: 3 events; asked: 1 event; All: 4 events 2026-12-08 05:00 UTC",
         ),

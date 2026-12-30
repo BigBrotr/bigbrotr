@@ -2862,8 +2862,9 @@ def stacked(d, uid, narrow):
             y1, y0 = sy(acc + v), sy(acc)
             if v:
                 tip = f"{m} · {name} {v:,} of {totals[i]:,}"
+                look = stack_looks(d)[k]
                 out.append(T("rect", title(tip), x=bx, y=num(y1 + (.5 if k else 0)), width=bw, height=num(max(y0 - y1 - (.5 if k else 0), .5)),
-                             cls=f"band cp-{k + 1}"))
+                             cls=look, fill=hatch(uid) if look == "hatchbox" else None))
             if i == nm - 1:
                 mids.append((y0 + y1) / 2)
             acc += v
@@ -2880,11 +2881,25 @@ def stacked(d, uid, narrow):
                most=own_width(nm, .62, (PL, PR)))
 
 
+def stack_looks(d):
+    """The class of each part: the data colours in their order, or the looks that the page has for the same words (d["looks"])."""
+    return d.get("looks") or [f"band cp-{k + 1}" for k in range(len(d["parts"]))]
+
+
 def stacked_parts(d, uid):
     months, parts = d["months"], d["parts"]
+
+    def sw(k, look):
+        if look == "hatchbox":
+            box = f'{pattern(f"{uid}k{k}")}<rect width="12" height="12" class="hatchbox" fill="{hatch(f"{uid}k{k}")}"/>'
+        elif look == "cell-ring":
+            box = '<rect x=".75" y=".75" width="10.5" height="10.5" class="cell-ring"/>'
+        else:
+            box = f'<rect width="12" height="12" class="{look}"/>'
+        return f'<svg class="ch ch-key" width="12" height="12" aria-hidden="true">{box}</svg>'
     key = '<p class="chart-key">' + "".join(
-        f'<span class="kp"><svg class="ch ch-key" width="12" height="12" aria-hidden="true"><rect width="12" height="12" class="band cp-{k + 1}"/></svg>'
-        f"{esc(name)}</span>" for k, (name, _) in enumerate(parts)) + "</p>"
+        f'<span class="kp">{sw(k, look)}{esc(name)}</span>'
+        for k, (look, (name, _)) in enumerate(zip(stack_looks(d), parts))) + "</p>"
     rows = [[m] + [n(vals[i]) for _, vals in parts] + [n(sum(vals[i] for _, vals in parts))] for i, m in enumerate(months)]
     return {"key": key,
             "table": d.get("table") or table([d.get("col_label", "Month")] + [esc(name) for name, _ in parts] + [d.get("col_total", "All")], rows,

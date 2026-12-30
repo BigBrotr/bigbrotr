@@ -446,6 +446,7 @@ impl Amounts {
                 kind: None,
                 values,
                 beside,
+                then: Vec::new(),
             }
         };
         let lines = if types.is_empty() {

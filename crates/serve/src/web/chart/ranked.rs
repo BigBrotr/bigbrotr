@@ -37,8 +37,9 @@ pub enum Compared<'a> {
 /// What the shares of a ranked list are of.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Whole {
-    /// The rows are its parts, so a last row, "others", has what the shown ones leave of it.
-    Parts(u64),
+    /// The rows are its parts, all of them: the last row, "5 more families", has those that the list does not show. The
+    /// words for one row and for many.
+    Parts([&'static str; 2]),
     /// The rows overlap ("70.8 % of the events are also on nos.lol"), so they leave nothing that a row could state.
     Overlap(u64),
 }
@@ -99,7 +100,7 @@ pub fn ranked_over(
         rows: Vec<Row<'a>>,
     }
     struct Row<'a> {
-        /// The position; none for the others.
+        /// The position; none for the last row, of those that are not shown.
         at: Option<u64>,
         name: String,
         link: Option<&'a str>,
@@ -113,17 +114,25 @@ pub fn ranked_over(
         return no_rows(frame);
     }
     let shown = rows.get(..ranking.rows.min(ROWS)).unwrap_or(rows);
-    let sum = shown
-        .iter()
-        .fold(0_u64, |sum, row| sum.saturating_add(row.value));
-    let (whole, others) = match ranking.whole {
-        // a whole that was counted before its rows is never less than they are
-        Whole::Parts(whole) => (whole.max(sum), whole.saturating_sub(sum)),
-        Whole::Overlap(whole) => (whole, 0),
+    let sum = |rows: &[Rank<'_>]| {
+        rows.iter()
+            .fold(0_u64, |sum, row| sum.saturating_add(row.value))
+    };
+    let more = rows.get(shown.len()..).unwrap_or_default();
+    let (whole, last) = match ranking.whole {
+        Whole::Parts([one, many]) => {
+            let words = if more.len() == 1 { one } else { many };
+            let name = format!(
+                "{} more {words}",
+                fmt::count(fmt::Whole::whole(&more.len()))
+            );
+            (sum(rows), (!more.is_empty()).then(|| (name, sum(more))))
+        }
+        Whole::Overlap(whole) => (whole, None),
     };
     let row = |value: u64| Row {
         at: None,
-        name: "others".to_owned(),
+        name: String::new(),
         link: None,
         counted: None,
         value: fmt::count(value),
@@ -148,7 +157,9 @@ pub fn ranked_over(
             Compared::Position(period) => Some(("Moved since", period)),
             Compared::Value(period) => Some(("Change on", period)),
         },
-        rows: named.chain((others > 0).then(|| row(others))).collect(),
+        rows: named
+            .chain(last.map(|(name, value)| Row { name, ..row(value) }))
+            .collect(),
     };
     let under = if under.rows.is_empty() {
         Html::default()

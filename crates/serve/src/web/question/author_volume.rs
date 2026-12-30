@@ -6,9 +6,7 @@ use bigbrotr_core::kinds::ONE_TIME_KEY;
 use bigbrotr_query::ReadError;
 use bigbrotr_query::stats::{self, AuthorVolumeAsk, GroupsAsk, Sort, insert_day};
 
-use super::count::{
-    Denominator, against, heads_of_share, kind_said, percent, share_then, then_drawn, then_name,
-};
+use super::count::{Denominator, against, kind_said, percent, share_then, then_drawn, then_name};
 use super::kinds::{Kinds, NOTE, listed};
 use super::one_month::both_if_counted;
 use super::over_time::{Line, MOST_DAYS, OverTime};
@@ -266,11 +264,14 @@ impl Volume {
                 Some((day(item)?, periods.state_of(&item.month).drawn(share)))
             };
             let cells = |item: &AuthorVolume| {
-                let n = &item.numbers;
-                let mut cells = vec![fmt::count(n.authors), percent(n.top10_share)];
+                let (n, other) = (&item.numbers, item.against.as_ref());
                 let share = |then: &AuthorVolumeThen| percent(then.numbers.top100_share);
-                cells.extend(against(item.against.as_ref(), share));
-                Some((day(item)?, cells))
+                let share = other.map(|of| of.compared.as_ref().map(share).unwrap_or_default());
+                // the change of the document is that of the keys (docs/spec/api.md#res-stats-index)
+                let keys = against(other, |then| fmt::count(then.numbers.authors));
+                let cells = share.into_iter().chain([fmt::count(n.authors)]);
+                let cells = cells.chain(keys).chain([percent(n.top10_share)]);
+                Some((day(item)?, cells.collect()))
             };
             let then = |item: &AuthorVolume| {
                 let share = |then: &AuthorVolumeThen| then.numbers.top100_share * 100.0;
@@ -284,7 +285,11 @@ impl Volume {
                 then: own().filter_map(then).collect(),
             }
         };
-        let of = ["keys", "from the 10 most active"].map(str::to_owned);
+        let other = self.ask.compare.map(then_name);
+        let share = other.map(str::to_owned);
+        let keys = other.map(|other| [format!("keys, {other}"), "change of the keys".to_owned()]);
+        let heads = share.into_iter().chain(["keys".to_owned()]);
+        let heads = heads.chain(keys.into_iter().flatten());
         let over_time = OverTime {
             periods,
             what: "Events from the 100 most active keys",
@@ -293,10 +298,9 @@ impl Volume {
             most_days: MOST_DAYS,
             lines: self.kinds.shown().into_iter().map(line).collect(),
             is_one_whole: false,
-            against: self.ask.compare.map(then_name),
-            heads: of
-                .into_iter()
-                .chain(heads_of_share(self.ask.compare))
+            against: other,
+            heads: heads
+                .chain(["from the 10 most active".to_owned()])
                 .collect(),
         };
         (over_time, next)

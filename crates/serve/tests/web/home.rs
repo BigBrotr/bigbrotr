@@ -95,8 +95,9 @@ async fn a_number_of_the_day_before_is_named() {
     run(mark("\"events_month\"")).await;
     let addr = start(app(&db).await, http::api(), web::with_api(web::pages())).await;
     let home = async || words(&tags(asked(addr, "/", OPS).await.text()));
-    let to_come = "complete to 2026-12-09. Not counted up to that day yet: the keys.";
     let page = home().await;
+    assert!(page.contains("complete to 2026-12-09."), "{page}");
+    let to_come = "Not counted up to 9 December 2026 yet: the keys.";
     assert!(page.contains(to_come), "{page}");
     ch(&db, &of(D, "authors_month")).await;
     run(mark("\"events_month\", \"authors_month\"")).await;

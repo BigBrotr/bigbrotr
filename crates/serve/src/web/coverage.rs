@@ -18,8 +18,8 @@ use bigbrotr_query::{By, CoverageFilter, ReadError, missing};
 use super::address::Address;
 use super::blocks::{Answer, Source, Title, failed};
 use super::chart::{
-    self, Axis as Along, Band, Chart, Frame, Part, Period, Plot, Series, Share as Of, Tables,
-    Value as Drawn,
+    self, Axis as Along, Band, Chart, Frame, Looks, Part, Period, Plot, Series, Share as Of,
+    Tables, Value as Drawn,
 };
 use super::filters::Filters;
 use super::fmt;
@@ -304,7 +304,7 @@ fn of_months(items: &[MonthRelays], address: &Address, complete_to: &str) -> Opt
                 .map(|m| month(m, address, m.month > closed))
                 .collect(),
         }),
-        ..chart::stacked(&frame, &plot, &series)
+        ..chart::stacked(&frame, &plot, &series, Looks::Coverage)
     })
 }
 

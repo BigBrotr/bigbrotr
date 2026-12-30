@@ -78,11 +78,11 @@ MONITOR_COUNTS = "/v1/relays/count?by=health&scope=known"
 TITLE = "The Nostr network as this installation sees it"
 
 
-def box_head(only=None, off=None):
-    """The title of the page and the box with its own label. only: what the box can still open in this state, said
+def box_head(only=None, off=None, does=f"collects from {n(S.COLLECTED)} relays"):
+    """The title of the page, the line that says what this is, and the box with its own label. only: what the box can still open in this state, said
     under it (no collect). off: why the box opens nothing."""
     hint = only or ("" if off else "Never paste a secret key (<code>nsec</code>).")
-    return (W.title(TITLE)
+    return (W.title(TITLE, sub=f"BigBrotr reads public Nostr relays, keeps their events and counts them. This installation {does}.")
             + W.ubox(disabled=off,
                      label="Open an event, an author, a relay or a kind")
             + (f'<p class="hint">{hint}</p>' if hint else ""))
@@ -124,7 +124,7 @@ def entry_points():
 def families(span=6):
     total = CM["events"]
     rows = [(a(f"/kinds?family={nm.lower().replace(' ', '-')}", nm), W.big(v), v / total, "") for nm, k, v in FAMILIES]
-    body = W.ranked(("Family", "Events", ""), rows, rest=("others", W.big(OTHERS), OTHERS / total, ""))
+    body = W.ranked(("Family", "Events", ""), rows, rest=(f"{d(5)} more families", W.big(OTHERS), OTHERS / total, ""))
     return W.block("by-family", f"Events by family of kinds, {W.month(S.MONTH)}", body, span=span,
                    source=W.src(["bb.kind_day"], json=HOME_JSON[2],
                                 sql="SELECT kind, sum(events) AS events\nFROM bb.kind_day\nWHERE day >= '2026-11-01' AND day < '2026-12-01'\n"
@@ -145,7 +145,9 @@ METHOD = W.how([
 def overview(stale=False, low=False):
     """The home under the box. stale: ClickHouse does not answer; every number is the last value that serve read,
     and no number links to a page that would answer 503 (web.md#states)."""
-    first = (tiles(low) + "\n" + W.grid(per_day(stale), families()) + "\n" + changed() + "\n")
+    beside = ('<p class="cap">Low coverage: fewer than 8 in 10 relays, by number or by size, were read for the whole month, so a '
+              f'count can be too low. The past is still being read: {n(912)} of {n(S.COLLECTED)} relays done, {n(388)} begun.</p>\n')
+    first = (tiles(low) + "\n" + (beside if low else "") + W.grid(per_day(stale), families()) + "\n" + changed() + "\n")
     rest = '<div class="home-more">' + entry_points() + "</div>" + SUMMARY + METHOD
     body = first + rest
     if stale:
@@ -156,13 +158,11 @@ def overview(stale=False, low=False):
 
 
 def overview_monitor():
-    """Monitor only: the census runs, collect does not (web.md#states). The tiles of events, keys and notes give way
-    to one notice; the relay tile and the lines of the census stay."""
+    """Monitor only: the census runs, collect does not (web.md#states). The line under the title says it; there are no
+    tiles of events, keys and notes, and the relay tile and the lines of the census stay."""
     return (W.tiles([tile_relays(monitor=True)])
-            + W.notice("note", "This installation checks relays and collects no events",
-                       f"Events, keys, coverage and every statistic of them are {W.unknown(W.MONITOR)}. "
-                       "Every kind is <code>skip</code> in <code>[collect]</code>; a level for <code>default</code> or for a "
-                       "kind starts collect. The counts start at its first complete insert day.")
+            + '\n<p class="cap">Every kind is <code>skip</code> in <code>[collect]</code> of the configuration, so no event is '
+              'collected. With a level for a kind it collects.</p>'
             + W.src(["bb.relay"], json=MONITOR_COUNTS,
                     sql="SELECT health, count() AS relays\nFROM bb.relay\nWHERE url = canonical_url\nGROUP BY health;")
             + '\n<div class="home-more">' + entry_points() + "</div>")
@@ -212,11 +212,11 @@ def pages():
                       state="a token holder, ClickHouse down"))
     out.append(W.Page("home-monitor-only.html", "/", "Home",
                       box_head(only="A relay URL or a host name opens its page. Events and authors are not collected: this "
-                                    "installation runs only the census.") + "\n" + overview_monitor(), home=True,
+                                    "installation runs only the census.", does=f"checks {n(S.COLLECTED)} relays and collects no events") + "\n" + overview_monitor(), home=True,
                       json=[MONITOR_COUNTS, "/v1/stats/summary"],
                       disabled=W.MONITOR_OFF,
                       state="a token holder, monitor only (census without collect)"))
-    out.append(W.Page("home-first-start.html", "/", "Home", box_head() + "\n" + first_day(), home=True, as_of=W.at("2026-12-09 14:20Z"),
+    out.append(W.Page("home-first-start.html", "/", "Home", box_head(does=f"collects from {n(50)} relays") + "\n" + first_day(), home=True, as_of=W.at("2026-12-09 14:20Z"),
                       json=["/v1/status", "/v1/relays/count?by=health"],
                       disabled={"Statistics": "the first day is counted after midnight UTC"},
                       state="a token holder, the first day: no month is complete"))
