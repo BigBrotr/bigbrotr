@@ -451,7 +451,10 @@ fn not_counted(skipped: &[u16], left_out: &[u16]) -> Vec<Fact> {
 fn not_stored(months: &[NotStored]) -> Option<Fact> {
     let month = |m: &NotStored| {
         let month = inert_line(&m.month);
-        format!("{month}: not in the stored set (SQL recipe {})", m.recipe)
+        format!(
+            "{month}: not among the 1,000 largest (SQL recipe {})",
+            m.recipe
+        )
     };
     some("missing", months.iter().map(month).collect())
 }
@@ -1094,7 +1097,7 @@ impl Answer for OverlapDoc {
     fn none(&self) -> String {
         match self.not_stored.is_empty() {
             true => no_rows(&self.missing),
-            false => "not in the stored set".to_owned(),
+            false => "not among the 1,000 largest".to_owned(),
         }
     }
 

@@ -1411,8 +1411,8 @@ fn an_answer_with_no_row_says_why() {
         doc["items"] = json!([]);
         doc["not_stored"] = json!([{ "month": "2026-11", "recipe": 13 }]);
     });
-    says(&doc, "not in the stored set");
-    beside(&doc, "2026-11: not in the stored set (SQL recipe 13)");
+    says(&doc, "not among the 1,000 largest");
+    beside(&doc, "2026-11: not among the 1,000 largest (SQL recipe 13)");
 }
 
 /// The columns that a line may take: the citation keeps a longer word whole, and so does the cursor.
