@@ -1533,27 +1533,25 @@ impl<'n, R: Resolve + Sync> Checks<'n, R> {
         if refused.is_some_and(|u| u > at) || self.net.table.paused(url).is_some() {
             return Ok(Err(Held::Paused));
         }
-        let count = || self.net.parts.count(url.host(), Share::Unit, at_ms);
-        let Some((row, host)) = found else {
-            count();
-            return Ok(Ok(unit));
-        };
-        let kept = self.kept(&row.url);
-        let (of_relay, of_host) = match near {
-            true => (kept + self.net.for_live(), 0),
-            false => (kept.max(LIVE_PER_RELAY), LIVE_PER_HOST),
-        };
-        let host_spent = HOST_CONNS.room_at(host.conns_full, at, of_host).is_err();
-        if RELAY_CONNS.room_at(row.conns_full, at, of_relay).is_err()
-            || (host_spent && !self.net.table.is_own_host(url))
-        {
-            return Ok(Err(Held::Late));
+        if let Some((row, host)) = found {
+            let kept = self.kept(&row.url);
+            let (of_relay, of_host) = match near {
+                true => (kept + self.net.for_live(), 0),
+                false => (kept.max(LIVE_PER_RELAY), LIVE_PER_HOST),
+            };
+            let host_spent = HOST_CONNS.room_at(host.conns_full, at, of_host).is_err();
+            if RELAY_CONNS.room_at(row.conns_full, at, of_relay).is_err()
+                || (host_spent && !self.net.table.is_own_host(url))
+            {
+                return Ok(Err(Held::Late));
+            }
+            if let Err(e) = coordination.count_url(url, at).await {
+                tracing::warn!(relay_id = r.id.0, error = %e, "a connection is not counted: the check waits");
+                return Ok(Err(Held::Late));
+            }
         }
-        count();
-        Ok(coordination.count_url(url, at).await.map(|_| unit).map_err(|e| {
-            tracing::warn!(relay_id = r.id.0, error = %e, "a connection is not counted: the check waits");
-            Held::Late
-        }))
+        self.net.parts.count(url.host(), Share::Unit, at_ms);
+        Ok(Ok(unit))
     }
 
     /// The new connections that a `GET` leaves the relay `url` for the probes of the canary.

@@ -971,17 +971,14 @@ impl<R: Resolve + Sync> Discoverer<'_, R> {
         let read = self.sources(&mut sorter, heard, at_ms).await;
         // What a cut pass counted holds: its parts are written.
         sorter.counted.count(self.metrics);
-        let report = &sorter.report;
-        let (read, left) = match read {
-            Ok(left) => (Ok(()), left),
-            Err(e) => (Err(e), LeftOut::default()),
-        };
         let ended = self.clock.now_ms();
         let said = sorter.outcome(&read, ended, wait_ms).await;
         read.and(said)?;
         if let Some(error) = &sorter.refused {
             tracing::warn!(error = %error, "ClickHouse refused reads of a discovery pass: the next one tries them again");
         }
+        let report = &sorter.report;
+        let left = std::mem::take(&mut lock(heard).left);
         tracing::info!(
             accepted = report.accepted,
             rejected = report.rejected.values().sum::<u64>(),
@@ -998,13 +995,12 @@ impl<R: Resolve + Sync> Discoverer<'_, R> {
         queue.close().await.map_err(Error::Store)
     }
 
-    /// Returns what the subscription left out since the last pass.
     async fn sources(
         &self,
         sorter: &mut Sorter<'_>,
         heard: &Mutex<Heard>,
         at_ms: i64,
-    ) -> Result<LeftOut, Error> {
+    ) -> Result<(), Error> {
         stored(sorter, None, at_ms).await?;
         sorter.capped(&std::mem::take(&mut lock(heard).capped));
         for source in ["event", "nip66"] {
@@ -1018,7 +1014,7 @@ impl<R: Resolve + Sync> Discoverer<'_, R> {
         for directory in &self.options.directories {
             self.directory(sorter, directory, at_ms).await?;
         }
-        Ok(std::mem::take(&mut lock(heard).left))
+        Ok(())
     }
 
     /// The daily `GET` of `directory`, when it is due and its host lets it go. An answer that gives no list is a line in
