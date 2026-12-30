@@ -3497,18 +3497,20 @@ async fn the_runs_come_back_and_no_key() {
         let fields: Value = serde_json::from_str(&fields).unwrap();
         (ranking(&b).await, fields)
     };
-    // What maintain says of a run in force, and what a restore makes of it.
+    // What maintain says of a run in force and of a statistic that failed, and what a restore makes of it.
     let said = async |last: u32, converged: bool, after: &str| {
         let row = |state: &str, in_force: Option<u32>, due_ms: Option<i64>| {
             json!({ "keep": "3y", "rank": { "state": state, "in_force": in_force, "due_ms": due_ms, "over": null,
                     "last": { "run": last, "as_of": "2026-12-09", "passes": 80, "converged": converged } } })
         };
+        let mut before = row("ready", Some(1), Some(7));
+        before["failed"] = json!([{ "table": "kind_day" }]);
         a.postgres()
             .execute(
                 "INSERT INTO role_status (role, at, state, since, fields) \
                  VALUES ('maintain', now(), 'running', now(), $1::text::jsonb) \
                  ON CONFLICT (role) DO UPDATE SET fields = EXCLUDED.fields",
-                &[&row("ready", Some(1), Some(7)).to_string()],
+                &[&before.to_string()],
             )
             .await
             .unwrap();

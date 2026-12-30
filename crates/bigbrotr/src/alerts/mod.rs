@@ -12,7 +12,7 @@ pub(crate) mod rules_file;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::LazyLock;
 
-use bigbrotr_core::doc::{RoleState, TextIndex, TextIndexStop};
+use bigbrotr_core::doc::{FailedTable, RoleState, TextIndex, TextIndexStop, failed_first};
 use bigbrotr_core::num::whole;
 use bigbrotr_core::sign::may_sign;
 use bigbrotr_core::url::canonical;
@@ -28,7 +28,7 @@ use crate::config::FromKeys;
 use crate::render::form::{age, few, mb, size};
 use crate::site::here;
 use crate::status::stages::{CHAIN_HOT, LIVE_LAG_S, PARTS_HOT};
-use crate::status::{self, GovernorRow, PRUNE, Rows, STALE_MS, Unread};
+use crate::status::{self, FAILED, GovernorRow, PRUNE, Rows, STALE_MS, Unread};
 
 pub(crate) use bigbrotr_query::status::Severity;
 use bigbrotr_query::status::relay_of;
@@ -74,6 +74,9 @@ const DERIVED_MS: i64 = DAY_MS;
 /// `DerivedLag`: maintain was killed so many times in a row in one job (start value). Each new run goes on from the last
 /// table that ended, so one kill, as at a restart of the host, holds nothing back.
 const KILLS: i64 = 2;
+/// `StatisticFailed`: a try that fails is made again in an hour at most, so by now two of them have most often failed, and
+/// what another statement took at that moment is no more the cause (start value).
+const FAILED_MS: i64 = 2 * 3_600_000;
 /// `DiskLow`: the 7-day growth reaches the history guard in fewer days than this (start value).
 pub(crate) const DISK_DAYS: u64 = 14;
 
@@ -277,6 +280,9 @@ pub(crate) struct Inputs {
     pub(crate) scrub_failed: Option<u64>,
     /// `None` while not read.
     pub(crate) behind: Option<Behind>,
+    /// How long the statistics tables that failed have stood so, by the rows of this tick, ms; `None` without a row of
+    /// maintain that says it.
+    pub(crate) failed: Option<Vec<(FailedTable, i64)>>,
     /// Why maintain stopped the text index; `None` while it runs, or with the key off.
     pub(crate) index_stop: Option<TextIndexStop>,
 }
@@ -1001,6 +1007,31 @@ pub(crate) const RULES: &[Rule] = &[
         says: "merges fall behind the inserts: the parts of one partition pile up",
         fix: "`bigbrotr status collect -v` (engine line); `bigbrotr status history`",
     },
+    // `DerivedLag` is the message, after a day: here a person only finds it, and most often the next try ends it.
+    Rule {
+        name: "StatisticFailed",
+        severity: Severity::Warning,
+        sends: false,
+        tells: &[],
+        when: "a table of the statistics failed, and no try of it ended well for 2 h",
+        condition: |i| {
+            let failed = i.failed.as_ref()?.iter();
+            let late = failed.filter(|(_, ms)| *ms >= FAILED_MS);
+            let late: Vec<FailedTable> = late.map(|(failed, _)| failed.clone()).collect();
+            let (named, first) = failed_first(&late)?;
+            let (_, ms) = (i.failed.iter().flatten()).find(|(failed, _)| failed == first)?;
+            let for_ms = age(u64::try_from(*ms).unwrap_or(0));
+            Some(format!("{named} failed for {for_ms}: {}", first.reason))
+        },
+        hold_s: 0,
+        at_once: None,
+        exists: always,
+        because: &CAUSES,
+        read: |i, _| i.failed.is_some(),
+        says: "a statistic cannot be counted: its answer has older numbers, or none",
+        fix: "`docker compose logs maintain --tail 50` has the error of the engine; `bigbrotr status disk` when the disk has \
+              no room; when the memory is not enough at each try, a larger memory in [resources] of bigbrotr.toml",
+    },
     Rule {
         name: "ChainSlow",
         severity: Severity::Warning,
@@ -1162,6 +1193,7 @@ pub(crate) fn inputs(
         let starts = now_ms.saturating_sub(c.since_ms) <= STARTS_MS;
         (asked > 0 || !starts).then_some((live, asked))
     });
+    let maintain = rows.roles.iter().find(|r| r.role == Role::Maintain);
     Ok(Inputs {
         rows: true,
         collects: keys.collects,
@@ -1214,11 +1246,16 @@ pub(crate) fn inputs(
         record_parts_broken: beside.record_parts_broken,
         scrub_failed: beside.scrub_failed,
         behind: beside.behind.clone(),
-        index_stop: rows
-            .roles
-            .iter()
-            .find(|r| r.role == Role::Maintain)
-            .and_then(|r| status::field::<TextIndex>(r, TEXT_INDEX)?.stop),
+        failed: maintain
+            .and_then(|r| status::field::<Vec<FailedTable>>(r, FAILED))
+            .map(|failed| {
+                let for_ms = |failed: FailedTable| {
+                    let ms = now_ms - failed.since_ms;
+                    (failed, ms)
+                };
+                failed.into_iter().map(for_ms).collect()
+            }),
+        index_stop: maintain.and_then(|r| status::field::<TextIndex>(r, TEXT_INDEX)?.stop),
     })
 }
 

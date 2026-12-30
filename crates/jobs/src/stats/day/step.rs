@@ -11,6 +11,7 @@ use super::lists;
 use super::pass::{BODIES, EVENTS, FACETS, NEW, PAIRS, RECEIPTS, Source, TAGS};
 use super::urls;
 use crate::Error;
+use crate::stats::failed::{self, Piece};
 use crate::stats::health;
 use crate::stats::rebuild::loaded;
 use crate::stats::run::place::{Next, Target};
@@ -55,7 +56,7 @@ enum Fill {
     Cut(&'static str),
     /// One statement per period: `{period}` is `day`, `week` and `month`.
     Periods(&'static str),
-    /// One statement per class of `relay_list_stats`: `{class}`.
+    /// `relay_list_stats`: one statement per class, `{class}`, but the class of the relays in parts of the relays.
     Classes(&'static str),
     /// `list_span`: the lists of these kinds, for the authors with a new version (`lists`).
     Lists(&'static [u16]),
@@ -648,6 +649,12 @@ pub(super) async fn run(
     let Err(error) = in_place(job, session, step, days, cells, limits).await else {
         return Ok(());
     };
+    // A `sum` table that stopped with its rows going in place is failed already, and only a rebuild makes it again.
+    let row = derived::get(&session.pg, step.table).await;
+    let is_cut = step.place == Place::Once
+        && row.is_ok_and(|row| row.is_some_and(|row| row.state == State::Failed));
+    let piece = if is_cut { Piece::Rebuild } else { Piece::Day };
+    failed::note(session, step.table, piece, &error).await;
     if step.place != Place::Once && !matches!(error, Error::HistoryGuard) {
         // With an engine or the session gone this write fails too, and the first error says what happened: the table
         // keeps its checkpoint, and the step runs again.
@@ -703,6 +710,7 @@ async fn in_place(
             place::exchange(job.store, next, days.1.into()).await?;
         }
     }
+    failed::settle_all(session, step.table).await?;
     session
         .change(job, step.table, |row| {
             row.state = State::Ok;
@@ -830,10 +838,25 @@ pub(in crate::stats) async fn fill(
             Ok(())
         }
         Fill::Classes(file) => {
-            for class in ["relay", "size", "age", "known", "active"] {
+            for class in ["size", "age", "known", "active"] {
                 let params = [&days[..], &[("class", class.into())]].concat();
                 send(job, session, file, &params).await?;
             }
+            const LAST: &str = "last_relay";
+            let last: Vec<u32> = run::rows(job, sql::load(LAST)?, &[], LAST).await?;
+            let statement = Statement {
+                target: Target::Next(step.table),
+                sql: sql::load("relay_list_relays")?,
+                params: &[],
+            };
+            let whole = Relays {
+                days: rows.days,
+                lo: 0,
+                hi: last.first().copied().unwrap_or(0),
+            };
+            let cut =
+                |part: Relays| -> Cut<'_, Relays> { Box::pin(async move { Ok(part.halves()) }) };
+            in_parts(job, session, statement, whole, Relays::bounds, cut).await?;
             Ok(())
         }
         Fill::Declared => declared(job, session, step, rows).await,
@@ -1061,7 +1084,7 @@ async fn newest_ranking(job: Job<'_>) -> Result<u32, Error> {
     Ok(run.first().copied().unwrap_or(0))
 }
 
-/// A part of a statement of the coverage: the sessions of these insert days of the canonical relays `lo` to `hi`.
+/// A part of a statement: the canonical relays `lo` to `hi`, for the coverage in the sessions of these insert days.
 #[derive(Clone, Copy, Debug)]
 struct Relays {
     days: (u16, u16),
@@ -1077,6 +1100,16 @@ impl Relays {
             ("lo", self.lo.into()),
             ("hi", self.hi.into()),
         ]
+    }
+
+    /// The part in two, between its lowest relay and its highest; none: it is one relay.
+    fn halves(self) -> Vec<Relays> {
+        if self.lo == self.hi {
+            return Vec::new();
+        }
+        let middle = self.lo.midpoint(self.hi);
+        let of = |lo, hi| Relays { lo, hi, ..self };
+        vec![of(self.lo, middle), of(middle + 1, self.hi)]
     }
 }
 

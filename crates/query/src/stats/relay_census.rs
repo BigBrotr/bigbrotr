@@ -105,6 +105,7 @@ pub async fn relay_census(
             by: ask.by,
             scope: ask.scope,
         };
+        let complete = frame.complete(&mut missing);
         let page = frame.page(next);
         let doc = RelayCensusDoc {
             format: RelayCensusFormat::V1,
@@ -113,7 +114,7 @@ pub async fn relay_census(
             range: frame.range(),
             items,
             missing,
-            complete: frame.complete(),
+            complete,
             citation: frame.citation_with(&params)?,
             page,
         };

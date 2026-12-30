@@ -6,7 +6,7 @@ use std::os::unix::fs::PermissionsExt as _;
 use std::process::{Command, Output};
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use bigbrotr_core::doc::HeavyState;
+use bigbrotr_core::doc::{FailedTable, HeavyState};
 use bigbrotr_core::nip19::{self, Input};
 use bigbrotr_core::rank::Stop;
 use bigbrotr_core::sign::{Nip85Secret, SecretKey};
@@ -2389,6 +2389,57 @@ async fn statistics_jobs() {
     }
 }
 
+// maintain::a_failed_month_holds_back_no_other. Property: of three months that wait, the oldest fails for one table at each
+// try: the other two are made at once, one run after the other, and not one in each hour, and `status` names the month that
+// failed with a try in an hour. Source of truth: docs/spec/statistics.md#monthly, the constraint and the months here.
+#[tokio::test]
+async fn a_failed_month_holds_back_no_other() {
+    let db = TempDb::new().await;
+    admin(&db, 0).await;
+    let relay = relay(&db, "a").await;
+    let day = |n: i64| JUNE + n * DAY_MS;
+    let bring = async |days: i64, at_ms: i64| {
+        let from = u64::try_from(day(-days) / 1000).unwrap();
+        let block = seen(&synthetic_at(5, from), relay);
+        Box::pin(import_at(&db, at_ms, [block])).await;
+    };
+    bring(20, day(-1) + 12 * HOUR_MS).await;
+    let mut m = working(&db, no_target()).await;
+    until_idle(&mut m, day(0) + 15 * MINUTE_MS).await;
+    // days of January, February and March, after the rebuild that counted every month that had ended
+    for days in [140, 110, 80] {
+        bring(days, day(0) + 12 * HOUR_MS).await;
+    }
+    let none = "ALTER TABLE author_volume_month ADD CONSTRAINT none CHECK month != '2027-01-01'";
+    db.clickhouse().query(none).execute().await.unwrap();
+    until_idle(&mut m, day(1) + 15 * MINUTE_MS).await;
+    let hour = day(1) + 3 * HOUR_MS;
+    // until the next try is not one of the next ticks
+    let mut now = hour;
+    let failed = loop {
+        (_, now) = until_idle(&mut m, now).await;
+        let failed = status(&db).await.fields["failed"].clone();
+        let failed: Vec<FailedTable> = serde_json::from_value(failed).unwrap();
+        if failed
+            .iter()
+            .all(|f| f.next_ms.is_some_and(|next| next > now))
+        {
+            break failed;
+        }
+        assert!(now < hour + HOUR_MS / 2, "{failed:?}");
+    };
+    let made = months_of(&db, "author_volume_month").await;
+    assert_eq!(made, ["202702", "202703", "202705"]);
+    let [failed] = &failed[..] else {
+        panic!("{failed:?}");
+    };
+    assert_eq!(
+        (&*failed.table, &failed.months[..]),
+        ("author_volume_month", &["2027-01".to_owned()][..])
+    );
+    assert!(failed.next_ms.unwrap() <= now + HOUR_MS, "{failed:?}");
+}
+
 // maintain::month_end_waits_for_space. Property: when the disk has no room for the run of a table at a month end, that run
 // does not start and its table stays as it is; `status` names the table, the space that it needs, 110 B for each of the
 // three rows of the lists, and what is missing up to the history guard, also when another table fails in the same run; the
@@ -2836,7 +2887,8 @@ async fn rank_daily_after_follow_span() {
 
 // maintain::the_due_time_stands. Property: `due_ms` says since when a run of the ranking waits: from the first look that
 // found it due, also after a run that failed, which is tried again an hour later, and after a restart of maintain; with
-// the run in force it is gone. Source of truth: docs/spec/statistics.md#rank ("The job"), the times of the looks here.
+// the run in force it is gone. A run that failed is the state of the ranking, and it is in the list of the failed tables
+// with its tries and the next one until a run is made. Source of truth: docs/spec/statistics.md#rank ("The job"), the times of the looks here.
 #[tokio::test]
 async fn the_due_time_stands() {
     let db = TempDb::new().await;
@@ -2873,12 +2925,21 @@ async fn the_due_time_stands() {
     }
     m.jobs.lost_a_run();
     let due = looked + 10 * MINUTE_MS;
-    let waits = (RankSurface::ComputedAnew, Some(due));
-    for now in [due, due + HOUR_MS + MINUTE_MS] {
+    // the runs that failed, each with the time from which it is tried again
+    let failed = async || -> Vec<FailedTable> {
+        serde_json::from_value(status(&db).await.fields["failed"].clone()).unwrap()
+    };
+    let waits = (RankSurface::Failed, Some(due));
+    for (now, tries) in [(due, 1), (due + HOUR_MS + MINUTE_MS, 2)] {
         assert_eq!(step(&mut m, now).await, Some("rank"));
         // the tick that sees the failure
         assert_eq!(step(&mut m, now + TICK_MS).await, None);
         assert_eq!(shown().await, waits);
+        let [failed] = &failed().await[..] else {
+            panic!("the ranking alone failed");
+        };
+        assert_eq!((failed.table.as_str(), failed.tries), ("rank", tries));
+        assert!(failed.next_ms.unwrap() > now + TICK_MS, "{failed:?}");
     }
     let start = due + 2 * HOUR_MS;
     m.stop(at(start)).await;
@@ -2893,6 +2954,7 @@ async fn the_due_time_stands() {
     assert_eq!(step(&mut m, again).await, Some("rank"));
     assert_eq!(step(&mut m, again + TICK_MS).await, None);
     assert_eq!(shown().await, (RankSurface::Ready, None));
+    assert_eq!(failed().await, []);
 }
 
 // maintain::statistics_after_a_restore (#2744). Property: a restore on a later day than its backup leaves each

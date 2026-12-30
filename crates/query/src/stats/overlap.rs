@@ -221,6 +221,7 @@ pub async fn overlap(
         });
         let items: Vec<OverlapPair> = items.collect();
         let mut missing = Missing::default();
+        let complete = frame.complete(&mut missing);
         let page = frame.page(next);
         Ok(q.give(OverlapDoc {
             format: OverlapFormat::V1,
@@ -243,7 +244,7 @@ pub async fn overlap(
             not_stored: of_not_stored(not_stored),
             not_recorded: frame.months_not_recorded(),
             missing,
-            complete: frame.complete(),
+            complete,
             kept: kept_months(kept),
             citation: frame.citation(Denominator::None),
             page,

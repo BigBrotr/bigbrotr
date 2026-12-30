@@ -2,6 +2,7 @@
 //! (docs/spec/web.md#stats-index).
 
 use std::collections::BTreeMap;
+use std::time::SystemTime;
 
 use askama::Template;
 use bigbrotr_core::doc::{
@@ -436,7 +437,8 @@ async fn first_key(visit: &Visit) -> Result<Html, Silent> {
                 || unread(&e),
                 |state| Silent {
                     label: rank_said(state).1,
-                    why: None,
+                    why: (doc.failed.as_ref())
+                        .map(|failed| failed.clause(unix_ms(SystemTime::now()))),
                 },
             ));
         }
@@ -758,8 +760,13 @@ fn page(
         .and_then(Date::parse_day)
         .map(|day| (day.days() + 1) * fmt::DAY_MS);
     let notice = doc.first_count.as_ref().map(|first| {
-        let (text, fix) = (first.when(), None);
-        state::block("The statistics", MissingWord::NotYet, &Reason { text, fix })
+        // the questions that do not read the table that failed have their numbers without it
+        let others = first
+            .failed
+            .as_ref()
+            .map_or("", |_| ". The others come here one after the other");
+        let (text, fix) = (format!("{}{others}", first.when()), None);
+        state::block("The statistics", first.word(), &Reason { text, fix })
     });
     let facts = complete_to.map(|day| fmt::said(&format!("complete to {}", said(day))));
     Html::of(&Index {

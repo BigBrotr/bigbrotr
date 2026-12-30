@@ -18,6 +18,7 @@ use crate::Error;
 use crate::stats::day::LOCK;
 use crate::stats::day::pass::{self, Source, Wanted};
 use crate::stats::day::step::{self, Step};
+use crate::stats::failed::{self, Piece};
 use crate::stats::monthly::{self, marks};
 use crate::stats::run::place::{self, Settled, Target};
 use crate::stats::run::{
@@ -160,6 +161,15 @@ pub(super) async fn run(
             limits,
         };
         let ran = group.run(&tables, &mut done).await;
+        if let Err(error) = &ran {
+            for (table, _) in &tables {
+                let name = table.name();
+                let is_left = done.left.contains(&name);
+                if !is_left && done.ended.iter().all(|ended| ended.table != name) {
+                    failed::note(&session, name, Piece::Map, error).await;
+                }
+            }
+        }
         // The copies can be a large part of the disk, so they go after an error too, which is the one to report.
         let swept = sweep(job, &session).await;
         ran.and(swept)?;
@@ -220,12 +230,14 @@ impl Group<'_> {
             match table {
                 Table::Month(table) => {
                     let months = self.months(*table, touches).await?;
+                    self.settle(name).await?;
                     marks::set(self.job, self.session, *table, self.canon, &months).await?;
                     done.ended.push(self.ended(name, row.epoch));
                 }
                 _ if !touches.of(*table) => {
                     let (canon, kept) = (self.canon, self.kept(*table).await?);
                     let same = |row: &mut Derived| (row.canon, row.canon_removed) = (canon, kept);
+                    self.settle(name).await?;
                     self.session.change(self.job, name, same).await?;
                     done.ended.push(self.ended(name, row.epoch));
                 }
@@ -271,6 +283,13 @@ impl Group<'_> {
                 done.ended.push(self.ended(step.table, epoch + 1));
             }
         }
+        Ok(())
+    }
+
+    /// Takes the failure of the map away, just before the checkpoint that makes `table` count by the loaded one: another
+    /// table of the run that fails after it brings none back, for this one is not tried again.
+    async fn settle(&self, table: &str) -> Result<(), Error> {
+        failed::settle(self.session, table, Piece::Map).await?;
         Ok(())
     }
 
@@ -520,6 +539,7 @@ impl Group<'_> {
             .change(self.job, table, |row| row.state = State::Rebuilding)
             .await?;
         place::exchange(self.job.store, next, self.day.into()).await?;
+        self.settle(table).await?;
         session
             .change(self.job, table, |row| {
                 row.state = State::Ok;

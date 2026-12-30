@@ -12,21 +12,24 @@ WITH
     UNION DISTINCT
     SELECT toFixedString(substring(pubkey, 1, 8), 8) FROM write_relay_span
     WHERE url = '' AND ins > {d0:UInt16} AND ins <= {d2:UInt16} AND pubkey BETWEEN unhex({p:String}) AND unhex({q:String})),
-  -- the relays of both lists of an author, from one read in the order of the key
+  -- both lists of an author
+  both AS (
+    SELECT pubkey, argMaxIf(list, (t_from, bitNot(list)), ins <= {d0:UInt16}) AS list_then,
+           argMax(list, (t_from, bitNot(list))) AS list_now
+    FROM write_relay_span
+    WHERE url = '' AND ins <= {d2:UInt16} AND pubkey BETWEEN unhex({p:String}) AND unhex({q:String})
+      AND ({d0:UInt16} = 0 OR toFixedString(substring(pubkey, 1, 8), 8) IN (SELECT pk8 FROM authors))
+    GROUP BY pubkey),
+  -- their relays. An author can have more lists than the memory holds, so the others only pass by
   lists AS (
-    SELECT l.pk8 AS pk8, dictGetOrDefault('canon', 'canonical', toUInt64(r.id), r.id) AS relay,
-           max(l.entry.2 = l.list_then) AS named_then, max(l.entry.2 = l.list_now) AS named_now
-    FROM (
-      SELECT pk8, list_then, list_now, arrayJoin(arrayFilter(e -> e.2 IN (list_then, list_now), entries)) AS entry
-      FROM (
-        SELECT toFixedString(substring(pubkey, 1, 8), 8) AS pk8,
-               argMaxIf(list, (t_from, bitNot(list)), ins <= {d0:UInt16}) AS list_then,
-               argMax(list, (t_from, bitNot(list))) AS list_now, groupArrayIf((url, list), url != '') AS entries
-        FROM write_relay_span
-        WHERE ins <= {d2:UInt16} AND pubkey BETWEEN unhex({p:String}) AND unhex({q:String})
-          AND ({d0:UInt16} = 0 OR toFixedString(substring(pubkey, 1, 8), 8) IN (SELECT pk8 FROM authors))
-        GROUP BY pubkey)) AS l
-    INNER JOIN relays AS r ON r.url = l.entry.1
+    SELECT toFixedString(substring(w.pubkey, 1, 8), 8) AS pk8,
+           dictGetOrDefault('canon', 'canonical', toUInt64(r.id), r.id) AS relay,
+           max(w.list = b.list_then) AS named_then, max(w.list = b.list_now) AS named_now
+    FROM write_relay_span AS w
+    INNER JOIN both AS b ON b.pubkey = w.pubkey
+    INNER JOIN relays AS r ON r.url = w.url
+    WHERE w.url != '' AND w.pubkey BETWEEN unhex({p:String}) AND unhex({q:String})
+      AND (w.list = b.list_then OR w.list = b.list_now)
     GROUP BY pk8, relay),
   pairs AS (
     SELECT pk8, relay, toInt64(sumIf(n, ins <= {d0:UInt16})) AS n_then, toInt64(sum(n)) AS n_now

@@ -30,7 +30,7 @@ pub(crate) fn least(text: &str) -> Result<u8, String> {
 
 /// The document that the parameters choose.
 enum Ranking {
-    Run(RankDoc),
+    Run(Box<RankDoc>),
     Estimate(RankEstimateDoc),
 }
 
@@ -80,7 +80,7 @@ async fn rank(
         }
         _ => {
             let doc = core.rank(&ask, page.limit, page.after(), budget);
-            Ok(Ranking::Run(doc.await?))
+            Ok(Ranking::Run(Box::new(doc.await?)))
         }
     }
 }

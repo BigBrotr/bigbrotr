@@ -126,6 +126,7 @@ pub async fn deletions(
                 c.against(((e.start, e.group), value(e)), &then, covered)
             }),
         });
+        let complete = frame.complete(&mut missing);
         let page = frame.page(next);
         Ok(DeletionsDoc {
             format: DeletionsFormat::V1,
@@ -140,7 +141,7 @@ pub async fn deletions(
             skipped_kinds: q.skipped_of(&KINDS),
             coverage: coverage.months,
             missing,
-            complete: frame.complete(),
+            complete,
             citation: frame.citation(coverage.slot),
             page,
         })

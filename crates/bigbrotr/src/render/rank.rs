@@ -181,6 +181,11 @@ fn run(doc: &RankDoc, style: &Style) -> Vec<Fact> {
         facts.push(("published", vec![vec![format!("by {}", inert_line(key))]]));
     }
     facts.extend(unknown(&doc.missing));
+    // the run that these keys are not of
+    facts.extend(doc.failed.as_ref().map(|failed| {
+        let why = vec![inert_line(&failed.says())];
+        ("failed", vec![why, vec![failed.tried(), failed.next_at()]])
+    }));
     facts
 }
 
