@@ -67,7 +67,7 @@ async fn a_question_has_one_form() {
             .find(|href| href.starts_with(start) && !href.contains("format="));
         (*link.unwrap_or_else(|| panic!("no {start}: {links:?}"))).to_owned()
     };
-    let over_time = of("/v1/stats/events?by=all&period=month&since=2026-10&limit=400");
+    let over_time = of("/v1/stats/events?since=2026-10&by=all&period=month&limit=400");
     let month = of("/v1/stats/events?month=2026-11&by=all&period=month&compare=previous");
     let families = of("/v1/stats/events?month=2026-11&by=family&period=month&sort=events");
     // each document is a file too

@@ -419,7 +419,7 @@ async fn a_month_that_nobody_was_asked_for_has_low_coverage() {
         format!(
             "INSERT INTO headline_log (insert_day, name, start, value, relays_covered, relays_collected, low_coverage, at) \
              SELECT insert_day, name, start, value, 0, 0, false, now64(3) + 60 FROM headline_log FINAL \
-             WHERE start = '2026-11-01' AND insert_day >= {D} - 9"
+             WHERE start = '2026-11-01' AND insert_day >= toDate({D} - 9)"
         ),
     ] {
         ch(&db, &sql).await;
