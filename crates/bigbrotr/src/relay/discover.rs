@@ -2,7 +2,7 @@
 //! over the stored events in this process, the pass of the census (`bigbrotr_census::discover::pass`), and what it
 //! found. `--dry-run` writes nothing and takes no lock.
 
-use bigbrotr_census::discover::{self, Rejection, Report};
+use bigbrotr_census::discover::{self, MARKS, Rejection, Report};
 use bigbrotr_core::doc::ProblemType;
 use bigbrotr_core::time::Axis;
 use bigbrotr_core::url::{Network, RelayUrl};
@@ -48,6 +48,9 @@ pub(crate) struct DiscoverDoc {
     pub(crate) known: u64,
     /// The new candidates per network.
     pub(crate) new: Vec<NewUrls>,
+    /// The pass met more different URLs or hosts than the 450,000 of each that it remembers. A URL that came back later
+    /// counts again, so the numbers of URLs are upper bounds, and a host can have met its cap some URLs early.
+    pub(crate) upper_bounds: bool,
 }
 
 #[derive(Debug, Serialize, JsonSchema)]
@@ -170,7 +173,6 @@ pub(crate) fn document(report: Report, written: bool) -> DiscoverDoc {
         .map(|(reason, urls)| Rejected { reason, urls })
         .collect();
     rejected.sort_by_key(|r| std::cmp::Reverse(r.urls));
-    let capped_urls = report.dropped.values().sum();
     let mut hosts: Vec<CappedHost> = report
         .dropped
         .into_iter()
@@ -202,8 +204,8 @@ pub(crate) fn document(report: Report, written: bool) -> DiscoverDoc {
             .collect(),
         accepted: report.accepted,
         rejected,
-        capped_events: u64::try_from(report.capped.len()).unwrap_or(u64::MAX),
-        capped_urls,
+        capped_events: report.capped,
+        capped_urls: report.over,
         capped_hosts: hosts,
         known: report.known,
         new: [Network::Clearnet, Network::Tor, Network::I2p, Network::Loki]
@@ -213,6 +215,7 @@ pub(crate) fn document(report: Report, written: bool) -> DiscoverDoc {
                 urls: report.new.get(&n).copied().unwrap_or(0),
             })
             .collect(),
+        upper_bounds: report.upper_bounds,
     }
 }
 
@@ -306,6 +309,13 @@ pub(crate) fn text(doc: &DiscoverDoc, style: &Style) -> String {
         .map(|u| format!("{} {}", u.network, n(u.urls)))
         .collect();
     s += &format!("    {}\n", networks.join(" · "));
+    if doc.upper_bounds {
+        s += &format!(
+            "  {:<24}over {} URLs or hosts: some counted twice\n",
+            "upper bounds",
+            n(u64::try_from(MARKS).unwrap_or(u64::MAX))
+        );
+    }
     s
 }
 
@@ -371,6 +381,7 @@ pub(crate) mod tests {
                         urls: urls * times,
                     })
                     .into(),
+                upper_bounds: times > 1,
             }
         };
         let typed = "bigbrotr relay discover";

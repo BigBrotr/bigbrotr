@@ -8,12 +8,13 @@
 
 mod cut;
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use bigbrotr_core::doc::{DISCOVERY, FailedWhy};
 use bigbrotr_core::url::RelayUrl;
 use bigbrotr_core::{EventId, RelayId};
+use futures_util::TryStreamExt;
 use serde::{Deserialize, Serialize};
 
 pub use self::cut::{Cut, Place};
@@ -528,29 +529,39 @@ impl Store {
         found.iter().map(|r| get(r, 0, at)).collect()
     }
 
-    /// The URLs that discovery entered from `at` on, still a candidate or a relay by now: the cap of a host counts them.
-    /// A URL of the seed list or of the user counts in no cap.
+    /// How many URLs of each host discovery entered from `at` on that are still a candidate or a relay by now, for the cap
+    /// of a host, by the `mark` of the host: the `most` hosts with the most URLs. A URL of the seed list or of the user
+    /// counts in no cap. No index holds a host, so this reads every row since `at`.
     pub async fn discovered_since(
         &self,
         queue: Option<&Queue>,
         at: SystemTime,
-    ) -> Result<Vec<String>, Error> {
-        let step = "read the URLs discovered today";
+        most: usize,
+        mark: fn(&str) -> u64,
+    ) -> Result<HashMap<u64, u32>, Error> {
+        let step = "count the URLs discovered today by host";
+        // The host of a canonical URL: a name, an IPv4 address, or an IPv6 address in its brackets.
+        let host = r"substring(url from '^wss?://(\[[^]]*\]|[^:/]+)')";
         let sources = "discovered_at >= $1 AND (discovered_source IN ('event', 'nip66') \
                        OR discovered_source LIKE 'directory:%')";
-        let found = self
-            .discovery_read(queue, |pg| async move {
-                pg.query(
-                    &format!(
-                        "SELECT url FROM candidate WHERE {sources} UNION ALL SELECT url FROM relay WHERE {sources}"
-                    ),
-                    &[&at],
-                )
-                .await
-                .map_err(pg_error(step))
-            })
-            .await?;
-        found.iter().map(|r| get(r, 0, step)).collect()
+        let sql = format!(
+            "SELECT host, count(*) FROM (SELECT {host} AS host FROM candidate WHERE {sources} \
+               UNION ALL SELECT {host} FROM relay WHERE {sources}) AS entered \
+             GROUP BY host ORDER BY count(*) DESC LIMIT {most}"
+        );
+        let sql = sql.as_str();
+        self.discovery_read(queue, |pg| async move {
+            // A row at a time: the names of the hosts of a day have no bound, their marks have one.
+            let rows = pg.query_raw(sql, [at]).await.map_err(pg_error(step))?;
+            let mut rows = std::pin::pin!(rows);
+            let mut hosts = HashMap::new();
+            while let Some(row) = rows.try_next().await.map_err(pg_error(step))? {
+                let (host, urls): (String, i64) = (get(&row, 0, step)?, get(&row, 1, step)?);
+                hosts.insert(mark(&host), u32::try_from(urls).unwrap_or(u32::MAX));
+            }
+            Ok(hosts)
+        })
+        .await
     }
 
     /// The position of the job `name`; `None` before its first pass. A checkpoint of another form is none: the source is
