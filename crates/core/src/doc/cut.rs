@@ -406,7 +406,14 @@ impl FirstCount {
     pub fn when(&self) -> String {
         if let Some(failed) = &self.failed {
             let now_ms = (self.at_ms).map_or(i64::MAX, |at| at - i64::from(self.in_s) * 1000);
-            return failed.clause(now_ms);
+            let clause = failed.clause(now_ms);
+            return match self.doubt() {
+                Some(word) => format!(
+                    "{clause}; {}, so nothing is counted now",
+                    unknown_failure(word)
+                ),
+                None => clause,
+            };
         }
         let ended = match self.period {
             Period::Month => "months",

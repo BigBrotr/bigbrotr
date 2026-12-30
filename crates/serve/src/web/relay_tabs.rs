@@ -504,8 +504,8 @@ struct Collection {
     declared: Option<String>,
     delays: Vec<Delay>,
     vantage: Option<String>,
-    /// The count of the bands failed, for this relay or for every one, or nobody can say it.
-    failed: Option<Html>,
+    /// The count of the bands failed, for this relay or for every one, or nothing is counted now, or nobody can say either.
+    failed: Vec<Html>,
     bands: Option<Html>,
     /// In the place of the months of its removals and of its delay, and of those of its history.
     unread: [Option<Html>; 2],
@@ -640,8 +640,9 @@ fn of_collection(
                 .unwrap_or_default(),
         ),
         vantage: cells::vantage(&doc.latency.vantage),
-        failed: (coverage.as_ref().ok())
-            .and_then(|coverage| coverage::not_counted(of.visit.context(), coverage)),
+        failed: (coverage.as_ref())
+            .map(|coverage| coverage::not_counted(of.visit.context(), coverage))
+            .unwrap_or_default(),
         bands,
         unread: unread.map(|unread| unread.map(|unread| unread.notice.clone())),
         history: fmt::said(&reach.to_string()),
@@ -1020,7 +1021,7 @@ mod tests {
             declared: None,
             delays: delays(buckets),
             vantage: None,
-            failed: None,
+            failed: Vec::new(),
             bands: None,
             unread: [None, None],
             history: Html::default(),

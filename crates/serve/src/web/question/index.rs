@@ -858,6 +858,7 @@ fn page(
         let others = first
             .failed
             .as_ref()
+            .filter(|_| !first.is_in_doubt())
             .map_or("", |_| ". The others come here one after the other");
         let why = context.for_reader(missing::first(first));
         let text = format!("{}{others}", why.text);

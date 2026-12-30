@@ -30,12 +30,19 @@ impl Failures {
         let Some(maintain) = maintain else {
             return Failures::default();
         };
-        let tables: Option<Vec<FailedTable>> = field(maintain, FAILED);
+        let mut tables: Option<Vec<FailedTable>> = field(maintain, FAILED);
         let unknown = match &tables {
             _ if !runs(maintain, now_ms) => Some(MissingWord::NotMeasured),
             None => Some(MissingWord::NotYet),
             Some(_) => None,
         };
+        // the time that it said is that of a try which nobody makes now
+        if unknown.is_some() {
+            tables
+                .iter_mut()
+                .flatten()
+                .for_each(|failed| failed.next_ms = None);
+        }
         Failures {
             tables: tables.unwrap_or_default(),
             unknown,
@@ -43,8 +50,9 @@ impl Failures {
     }
 
     /// The first of them that is one of the tables of an answer, one that failed itself before one that waits, else the
-    /// word of `failed` in its `missing`: with none it would say that every table is made. `asked`: the first and the last
-    /// month of the answer, YYYYMM: a month outside of them is not missing in it.
+    /// word of `failed` in its `missing`: with none it would say that every table is made. A failure that maintain said
+    /// before it stopped has the word for its next try. `asked`: the first and the last month of the answer, YYYYMM: a month
+    /// outside of them is not missing in it.
     pub(crate) fn among(
         &self,
         is_read: impl Fn(&str) -> bool,
@@ -65,10 +73,13 @@ impl Failures {
         let failed = read
             .filter(lacks)
             .min_by_key(|failed| failed.waits_for.is_some());
-        let unknown = self.unknown.filter(|_| failed.is_none());
+        let of = match failed {
+            Some(_) => "failed.next_ms",
+            None => "failed",
+        };
         (
             failed.cloned(),
-            unknown.map(|word| ("failed".to_owned(), word)),
+            self.unknown.map(|word| (of.to_owned(), word)),
         )
     }
 
@@ -110,12 +121,14 @@ impl Query {
             [] => ![RANK, DISCOVERY].contains(&table),
             tables => tables.contains(&table),
         };
-        match self.failed(rest).await.among(is_read, asked) {
-            (Some(failed), _) => with(first, failed, unix_ms(SystemTime::now())),
-            (None, unknown) => FirstCount {
-                missing: Missing(unknown.into_iter().collect()),
-                ..first
-            },
+        let (failed, unknown) = self.failed(rest).await.among(is_read, asked);
+        let first = FirstCount {
+            missing: Missing(unknown.into_iter().collect()),
+            ..first
+        };
+        match failed {
+            Some(failed) => with(first, failed, unix_ms(SystemTime::now())),
+            None => first,
         }
     }
 }
@@ -182,7 +195,7 @@ mod tests {
         let due = of(NOW + 600_000);
         assert_eq!((due.at_ms, due.in_s), (None, COUNTING_S));
         assert!(
-            due.when().ends_with("the next try is due now, or runs"),
+            due.when().ends_with("the next try is due"),
             "{}",
             due.when()
         );
@@ -201,11 +214,13 @@ mod tests {
         let all = Failures { tables, unknown };
         let named = |tables: &[&str], asked| {
             let (failed, word) = all.among(|table| tables.contains(&table), asked);
-            // the word stands in the place of a table, never beside one
-            assert_eq!(
-                word.map(|(_, word)| word),
-                unknown.filter(|_| failed.is_none())
-            );
+            // the word is that of the field which is null
+            let of = if failed.is_some() {
+                "failed.next_ms"
+            } else {
+                "failed"
+            };
+            assert_eq!(word, unknown.map(|word| (of.to_owned(), word)));
             failed.map(|failed| failed.table)
         };
         let some = |table: &str| Some(table.to_owned());
@@ -263,5 +278,25 @@ mod tests {
             assert_eq!([stopped, gone], [Some(MissingWord::NotMeasured); 2]);
         }
         assert_eq!(Failures::of(None, NOW).unknown, None);
+
+        // a table that failed before maintain stopped has no time of a next try
+        let row = |state| RoleStatus {
+            role: Role::Maintain,
+            at: SystemTime::UNIX_EPOCH
+                + std::time::Duration::from_millis(u64::try_from(NOW).unwrap()),
+            state,
+            since: SystemTime::UNIX_EPOCH,
+            fields: json!({ "failed": [failed("overlap", None, &[])] })
+                .as_object()
+                .unwrap()
+                .clone(),
+        };
+        let next = |state| {
+            let (failed, word) = Failures::of(Some(&row(state)), NOW).among(|_| true, None);
+            (failed.unwrap().next_ms, word)
+        };
+        assert_eq!(next(State::Running), (Some(NOW + 600_000), None));
+        let word = ("failed.next_ms".to_owned(), MissingWord::NotMeasured);
+        assert_eq!(next(State::Stopped), (None, Some(word)));
     }
 }

@@ -434,6 +434,15 @@ async fn a_run_that_failed_is_said() {
         "{text}"
     );
     assert!(!rows(&ranked, "keys").is_empty(), "{text}");
+
+    // nobody makes the next try once maintain is stopped: the failure stays, and the time of the try goes
+    let stopped = "UPDATE role_status SET state = 'stopped' WHERE role = 'maintain'";
+    db.postgres().batch_execute(stopped).await.unwrap();
+    let text = main(&page(addr, "/rank").await);
+    for part in [clause, "Nothing is counted now", "Maintain does not run."] {
+        assert!(text.contains(part), "{part}: {text}");
+    }
+    assert!(!text.contains("2099-03-01"), "{text}");
 }
 
 // Property (`web::an_unknown_failure_is_said`): a page with numbers of the statistics, of a question, of a kind, of all kinds

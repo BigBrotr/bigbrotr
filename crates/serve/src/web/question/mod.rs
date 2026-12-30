@@ -737,7 +737,7 @@ pub(in crate::web) fn in_doubt(
     missing: &Missing,
     complete_to: &str,
 ) -> Option<Html> {
-    let word = state::word("failed", missing)?;
+    let word = state::word("failed.next_ms", missing)?;
     let is_off = word == MissingWord::NotMeasured;
     let start = is_off && context.reader.is_ops();
     let notice = Notice {

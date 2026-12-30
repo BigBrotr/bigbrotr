@@ -2200,17 +2200,29 @@ fn an_answer_names_its_periods() {
 // that does not run is named, and no database. Source of truth: docs/spec/statistics.md#failed.
 #[test]
 fn a_failure_that_nobody_knows() {
-    for (word, cause) in [
-        ("not_measured", "maintain does not run"),
-        ("not_yet", "maintain has not read the state of its jobs yet"),
-        ("not_read", "PostgreSQL does not answer"),
+    let count = "a count that failed";
+    for (path, what, word, cause) in [
+        ("failed", count, "not_measured", "maintain does not run"),
+        (
+            "failed",
+            count,
+            "not_yet",
+            "maintain has not read the state of its jobs yet",
+        ),
+        ("failed", count, "not_read", "PostgreSQL does not answer"),
+        (
+            "failed.next_ms",
+            "the next try",
+            "not_measured",
+            "maintain does not run",
+        ),
     ] {
         let ranked: RankDoc = changed("rank", |doc| {
-            doc["missing"] = json!({ "failed": word });
+            doc["missing"] = json!({ path: word });
         });
         let text = of_rank(&ranked, &TTY);
         let words = text.split_whitespace().collect::<Vec<_>>().join(" ");
-        let line = format!("missing a count that failed: unknown: {cause} ");
+        let line = format!("missing {what}: unknown: {cause} ");
         assert!(words.contains(&line), "{text}");
     }
 }

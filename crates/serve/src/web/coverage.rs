@@ -145,11 +145,14 @@ pub(super) async fn coverage(
     )))
 }
 
-/// The last count of the numbers of `doc` failed, or nobody can say whether it did.
-pub(super) fn not_counted(context: &Context, doc: &CoverageDoc) -> Option<Html> {
-    let to = doc.complete_to.as_deref()?;
+/// The last count of the numbers of `doc` failed, or nothing is counted now, or nobody can say either.
+pub(super) fn not_counted(context: &Context, doc: &CoverageDoc) -> Vec<Html> {
+    let Some(to) = doc.complete_to.as_deref() else {
+        return Vec::new();
+    };
     let failed = doc.failed.as_ref().map(|of| failure(context, of, to));
-    failed.or_else(|| in_doubt(context, &doc.missing, to))
+    let in_doubt = in_doubt(context, &doc.missing, to);
+    failed.into_iter().chain(in_doubt).collect()
 }
 
 /// The two lists of the page, each `None` on a page of the other one.
@@ -658,7 +661,7 @@ impl CoveragePage {
     fn new(base: Page, address: &Address, filter: &CoverageFilter, lists: &Lists) -> CoveragePage {
         let doc = lists.months.as_ref().or(lists.relays.as_ref());
         let docs = lists.months.iter().chain(&lists.relays);
-        let docs = docs.filter_map(|doc| not_counted(&base.context, doc));
+        let docs = docs.flat_map(|doc| not_counted(&base.context, doc));
         let mut uncounted: Vec<Html> = docs.collect();
         // what nobody knows of the one list nobody knows of the other one
         uncounted.dedup();

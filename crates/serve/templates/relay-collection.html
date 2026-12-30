@@ -34,9 +34,9 @@
   {%- if let Some(unread) = unread[1] %}
   {{ unread }}
   {%- endif %}
-  {%- if let Some(failed) = failed %}
+  {%- for failed in failed %}
   {{ failed }}
-  {%- endif %}
+  {%- endfor %}
   {%- if let Some(bands) = bands %}
   {{ bands }}
   <p class="cap">Not asked: nobody knows here what the relay has of this time.</p>

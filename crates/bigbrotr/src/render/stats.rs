@@ -330,8 +330,12 @@ pub(super) fn missing(missing: &Missing) -> Vec<Fact> {
     let mut facts: Vec<Fact> = Vec::new();
     for (path, word) in &missing.0 {
         let (part, label) = match path.as_str() {
-            "failed" => (
-                "a count that failed".to_owned(),
+            "failed" | "failed.next_ms" => (
+                match path.as_str() {
+                    "failed" => "a count that failed",
+                    _ => "the next try",
+                }
+                .to_owned(),
                 format!("unknown: {}", unknown_failure(*word)),
             ),
             path => (inert_line(&path.replace('_', " ")), word.label().to_owned()),

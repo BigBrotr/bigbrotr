@@ -1014,9 +1014,12 @@ fn notice(known: &Known, now_ms: i64) -> Option<Html> {
         return Some(note(
             "One of the first counts failed",
             vec![fmt::said(&format!(
-                "The numbers on this page are what this installation has so far, not yet numbers of the network. {}. \
-                 The others come here one after the other.",
-                first.when()
+                "The numbers on this page are what this installation has so far, not yet numbers of the network. {}.{}",
+                first.when(),
+                match first.is_in_doubt() {
+                    true => "",
+                    false => " The others come here one after the other.",
+                }
             ))],
         ));
     }
