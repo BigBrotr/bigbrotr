@@ -1576,8 +1576,12 @@ fn first_screen_fits() {
         &page(&golden::<DeletionsDoc>("stats.deletions"), &TTY),
     );
     let doc: StatsIndexDoc = changed("stats", |doc| {
-        for i in 0..4 {
-            let now = &mut doc["items"][i]["now"];
+        let items = doc["items"].as_array_mut().unwrap().iter_mut();
+        // some questions have no number of now
+        for now in items
+            .map(|item| &mut item["now"])
+            .filter(|now| now.is_object())
+        {
             (now["low_coverage"], now["coverage_changed"]) = (true.into(), true.into());
             now["change"] = json!(1234.5);
         }
@@ -1761,7 +1765,7 @@ fn headlines_in_words() {
     );
     let piped = stats::index(&index, &PIPE);
     assert_eq!(piped.lines().count(), 9, "{piped}");
-    let first = "events\t2026-11-01\t56204118\t0.07696657988331673\t2026-12-09\tevents\tsize\tPublished events by kind";
+    let first = "events\t2026-11-01\t56204118\t0.07696657988331673\t2026-12-09\tevents\tpublished\tPublished events by kind";
     assert!(piped.starts_with(first), "{piped}");
     assert!(
         piped.contains("\nauthors\t—\t—\t—\t2026-12-09\t—\tkeys\t"),
