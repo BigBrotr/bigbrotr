@@ -510,12 +510,10 @@ fn taken(port: &std::net::TcpListener) -> String {
 
 // Property: an install that fails leaves the old stack running on its data and `current` on it. A compose file that
 // does not parse and a commit with no image are refused before the old stack stops. After a start that fails (a
-// published port that another process holds) the old build starts again. When migrate says that another build made the
-// database, its words are printed, the data and the RUN_START of a run that is over go, and the new build starts on
-// empty engines; when that start fails too, the old build does not start again: it has no data. Any other end of
-// migrate with the same exit code drops nothing. Old and new are one Compose project, as on staging. Source of truth:
-// docs/spec/deploy.md#staging (the stack runs the build of `current`; the data goes when the schema changed) and
-// #upgrade (the words of migrate), and docs/EXIT.md "Runs" (the check counts only the rows since RUN_START).
+// published port that another process holds, a migrate that says that another build made the database) the words of
+// migrate are printed, the old build starts again, and the data and the RUN_START of a run stay. Old and new are one
+// Compose project, as on staging. Source of truth: docs/spec/deploy.md#staging (the stack runs the build of `current`;
+// only `--fresh` drops the data) and #upgrade (the words of migrate).
 #[test]
 fn install_failure_keeps_the_old_stack() {
     let (_folder, dir, project) = staging("keep");
@@ -526,11 +524,11 @@ fn install_failure_keeps_the_old_stack() {
     let run = dir.join("run-v0.2");
     std::fs::create_dir_all(&run).unwrap();
     // A migrate that finds the mark of the test in the data, says `why` and ends with exit code 2.
-    let migrate = |why: &str, more: &str| {
+    let migrate = |why: &str| {
         let own = std::fs::metadata(root()).unwrap();
         let say = format!("test ! -e /data/mark || {{ echo \"{why}\" >&2; exit 2; }}");
         let depends = "depends_on: {migrate: {condition: service_completed_successfully}}";
-        let service = keep(&format!("{depends}, {more}"));
+        let service = keep(depends);
         format!(
             "{}, migrate: {{image: 'busybox:1.37', entrypoint: [sh, -c, '{say}'], user: '{}:{}', \
              volumes: ['../data:/data']}}}}",
@@ -542,38 +540,29 @@ fn install_failure_keeps_the_old_stack() {
     let words = "0001_record.sql: another build made this database: stop the installation, delete the folder \
                  BIGBROTR_DATA (./data by default) and start again";
     let no_image = "f".repeat(12);
-    // (case, the services of the new build, the words of the error, the old stack was stopped, runs again)
+    // (case, the services of the new build, the words of the error, the old stack was stopped)
     let cases = [
         (
             "a compose file that does not parse",
             "[",
             "docker compose config",
             false,
-            true,
         ),
         (
             "a port that another process holds",
             &keep(&taken(&port)),
             "docker compose up",
             true,
-            true,
         ),
         (
             "a migrate that fails",
-            &migrate("a secret file is missing", ""),
-            "docker compose up",
-            true,
+            &migrate("a secret file is missing"),
+            "a secret file is missing",
             true,
         ),
-        (
-            "another schema, and a port",
-            &migrate(words, &taken(&port)),
-            "docker compose up",
-            true,
-            false,
-        ),
+        ("other tables", &migrate(words), words, true),
     ];
-    for (case, services, want, stopped, again) in cases {
+    for (case, services, want, stopped) in cases {
         build(&old, &project, &keep(""));
         std::os::unix::fs::symlink("old", dir.join("current")).unwrap();
         std::fs::create_dir_all(dir.join("data")).unwrap();
@@ -586,19 +575,10 @@ fn install_failure_keeps_the_old_stack() {
         let err = stderr(&out);
         assert_eq!(out.status.code(), Some(1), "{case}: {err}");
         assert!(err.contains(want), "{case}: {err}");
-        assert_eq!(
-            err.ends_with("old runs again\n"),
-            stopped && again,
-            "{case}: {err}"
-        );
-        assert_eq!(
-            running(&dir, &project),
-            if again { "keep" } else { "" },
-            "{case}"
-        );
-        assert_eq!(dir.join("data/mark").exists(), again, "{case}: the data");
-        assert_eq!(run.join("RUN_START").exists(), again, "{case}: RUN_START");
-        assert_eq!(err.contains(words), !again, "{case}: {err}");
+        assert_eq!(err.ends_with("old runs again\n"), stopped, "{case}: {err}");
+        assert_eq!(running(&dir, &project), "keep", "{case}");
+        assert!(dir.join("data/mark").exists(), "{case}: the data");
+        assert!(run.join("RUN_START").exists(), "{case}: RUN_START");
         assert_eq!(
             std::fs::read_link(dir.join("current")).unwrap(),
             PathBuf::from("old"),
@@ -607,15 +587,6 @@ fn install_failure_keeps_the_old_stack() {
         std::fs::remove_file(dir.join("current")).unwrap();
     }
     drop(port);
-
-    // The same schema change on a host where the new build starts: it runs on empty engines.
-    std::fs::write(dir.join("data/mark"), "").unwrap();
-    build(&new, &project, &migrate(words, ""));
-    let out = install(&root(), &dir, &sha);
-    assert!(out.status.success(), "{}", stderr(&out));
-    assert!(stderr(&out).contains(words), "{}", stderr(&out));
-    assert_eq!(running(&dir, &project), "keep");
-    assert!(!dir.join("data/mark").exists());
 
     // A commit that no image is of: refused with the name of the image, the stack runs.
     std::fs::remove_file(new.join(".done")).unwrap();

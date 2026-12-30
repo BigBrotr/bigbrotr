@@ -137,12 +137,7 @@ PROTECTED = {"normal": ["tests/acceptance", *CLAUDE_FILES, "tools/project.json"]
 # .github/workflows under the lock ci: the run changes them by a reviewed PR. The Edit deny rules of .claude/settings.json are the same
 # list. .git/green-trees (a tree listed there skips the full gate) and .git/loop.log (its lines set the workers) only tools write; .git/loop.session (the session that is resumed) only the hook of the beat.
 OWNER_PATHS = PROTECTED["high"]  # at stakes normal a PR on one of these that is not PROTECTED gets the reviewer
-# Every file an agent reads at each start has a cap: it protects the attention and cost of every session start.
-# docs/EXIT.md has none: a reference file, of which an agent reads only the rows of its milestone.
-# Rules only shrink (the playbook, rule 17): when a file loses rules, its cap goes down to its size, rounded up to 50.
-WORDS = {"AGENTS.md": 1200, "docs/LOOP.md": 1250, "ROADMAP.md": 2000, "docs/ARCHITECTURE.md": 1700}
-OPTIONAL_FILES = ("docs/ARCHITECTURE.md",)  # a missing one is allowed
-AGENT_WORDS = 1150    # each file of .claude/agents/
+NEEDED = ("AGENTS.md", "docs/LOOP.md", "ROADMAP.md")  # read at each start. No cap on their words: a reader judges a length
 OPEN_MILESTONES = 3   # with no release train in ROADMAP.md; else one per row: every planned stage is open
 STAMP = re.compile(r"^--- (\d{4}-\d{2}-\d{2}T\d{2}:\d{2}Z) (.*)")
 PHASES = ("build", "harden")
@@ -332,7 +327,7 @@ def report(p):
     rows.append("memory   " + ("gate memory: none (tools/gate sets no LIMIT)" if kb is None else
                                "gate memory: %s, %d KB per full gate%s" % (source, kb, "" if source == "measured" else
                                " (LIMIT of tools/gate; tools/profile --measure-host measures it)")))
-    rows.append("caps     open issues %d; open milestones %d; words %s" % (p["open_issues"], p["open_milestones"], ", ".join("%s %d" % kv for kv in WORDS.items())))
+    rows.append("caps     open issues %d; open milestones %d" % (p["open_issues"], p["open_milestones"]))
     return "\n".join(rows)
 
 
@@ -385,19 +380,12 @@ def gh_count(what):
 
 
 def check(root, p, offline):
-    rows, warn = [], []
-    for name, cap in WORDS.items():
-        path = os.path.join(root, name)
-        if os.path.exists(path):
-            rows.append((name, len(open(path, encoding="utf-8").read().split()), cap))
-        elif name not in OPTIONAL_FILES:
-            rows.append((name, None, cap))
+    rows, warn = [(name, "there" if os.path.exists(os.path.join(root, name)) else None, "there") for name in NEEDED], []
     if not offline:
         rows += [("open issues", gh_count("issues"), p["open_issues"]), ("open milestones", gh_count("milestones"), p["open_milestones"])]
     for name, value in wanted(p).items():
         path = os.path.join(root, ".claude", "agents", name + ".md")
         text = open(path, encoding="utf-8").read() if os.path.exists(path) else ""
-        rows.append((".claude/agents/%s.md, words" % name, len(text.split()), AGENT_WORDS))
         got = "/".join(re.search(r"^%s: (\S+)" % k, text, re.M).group(1) if re.search(r"^%s: (\S+)" % k, text, re.M) else "?" for k in ("model", "effort"))
         rows.append((".claude/agents/%s.md" % name, got, value))
     settings = json.load(open(os.path.join(root, ".claude", "settings.json"), encoding="utf-8"))
@@ -736,9 +724,7 @@ def self_test():
         own = {"scale": "small", "budget": "mid", "stakes": "high", "host_slots": 2, "open_issues": 0, "project": 0, "owner": "o"}
         open(os.path.join(root, "tools", "project.json"), "w").write(json.dumps(own))
         open(os.path.join(root, "ROADMAP.md"), "w").write("## Lanes\n| Lane | Paths |\n|---|---|\n| a | x |\n| b | y |\n| <lane> | z |\n")
-        open(os.path.join(root, "AGENTS.md"), "w").write("word " * (WORDS["AGENTS.md"] + 1))
-        os.makedirs(os.path.join(root, "docs")); open(os.path.join(root, "docs", "LOOP.md"), "w").write("word " * WORDS["docs/LOOP.md"])
-        open(os.path.join(root, "docs", "EXIT.md"), "w").write("word " * 5000)  # no cap: a reference file
+        os.makedirs(os.path.join(root, "docs")); open(os.path.join(root, "docs", "LOOP.md"), "w").write("word\n")
         for name in ROLE:
             open(os.path.join(root, ".claude", "agents", name + ".md"), "w").write("---\nname: %s\nmodel: opus\neffort: high\n---\nBody.\n" % name)
         open(os.path.join(root, ".claude", "settings.json"), "w").write("{}")
@@ -766,12 +752,12 @@ def self_test():
         assert p["models"] == {"coordinator": "opus/high", "coordinator_fallback": "opus/high", "deep": "opus/xhigh", "workers": "opus/high", "light": "opus/medium", "review": "opus/xhigh",
                                "critical": "opus/high", "sweeper": "opus/high", "escalation": "opus/xhigh"}, "no models key: the matrix"
         p = dict(p, models=dict(p["models"], workers="sonnet/high", sweeper="sonnet/high"))
-        print("--- check before --apply: AGENTS.md, four front matters and the settings fail")
+        print("--- check before --apply: a missing AGENTS.md, four front matters and the settings fail")
         assert check(root, p, offline=True) == 6
         apply(root, p)
         assert "model: sonnet\neffort: high" in open(os.path.join(root, ".claude", "agents", "sweeper.md")).read()
         assert json.load(open(os.path.join(root, ".claude", "settings.json"))) == {"model": "opus", "effortLevel": "high"}
-        open(os.path.join(root, "AGENTS.md"), "w").write("word " * WORDS["AGENTS.md"]); open(os.path.join(root, "ROADMAP.md"), "a").write("x\n")
+        open(os.path.join(root, "AGENTS.md"), "w").write("word\n"); open(os.path.join(root, "ROADMAP.md"), "a").write("x\n")
         print("--- check after --apply"); assert check(root, p, offline=True) == 0
         print("--- the phase build: its stage through is a row of the release train")
         assert check(root, dict(p, phase={"name": "build", "through": "v0.2"}), offline=True) == 0

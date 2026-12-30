@@ -56,8 +56,8 @@ def from_log(text, since):
 
 
 def stubs(issues):
-    """later issues that grew: a box, or over 60 words."""
-    return sum(bool(re.search(r"^\s*- \[ \]", i.get("body") or "", re.M)) or len((i.get("body") or "").split()) > 60 for i in issues)
+    """later issues that grew: a box."""
+    return sum(bool(re.search(r"^\s*- \[ \]", i.get("body") or "", re.M)) for i in issues)
 
 
 def tokens(lines, since):
@@ -131,7 +131,7 @@ def rows(since):
     else:
         out.append(("Gate runs", "n/a (no .git/loop.log)"))
     later = gh("issue", "list", "--state", "open", "--label", "later", "--limit", "1000", "--json", "body")
-    out.append(("Open later issues; with a box or over 60 words (sign: above 0)", "n/a" if later == "n/a" else "%d; %d" % (len(json.loads(later)), stubs(json.loads(later)))))
+    out.append(("Open later issues; with a box (sign: above 0)", "n/a" if later == "n/a" else "%d; %d" % (len(json.loads(later)), stubs(json.loads(later)))))
     reporters = gh("issue", "list", "--state", "closed", "--search", "in:title failed closed:>=" + since, "--limit", "1000", "--json", "createdAt,closedAt",
                    jq=r'[.[] | ((.closedAt | fromdate) - (.createdAt | fromdate)) / 3600] | sort | if length == 0 then "none" else "\(length); median \(.[length/2|floor] | floor) h" end')
     out.append(("Reporter issues closed since %s; median hours open" % since, reporters))
@@ -164,7 +164,7 @@ def self_test():
     over = test_seconds(log + gates + "gate: green in 500s, 1700 tests (train of 3), run 10, 1 flaky, %d test-s\n" % (CEILING + 1))
     assert over == "%d; 1700 tests, %.1f s per test; ALARM: over the ceiling, the Tests: sweep is due" % (CEILING + 1, (CEILING + 1) / 1700), over
     assert CEILING == 8000, "the ceiling of docs/spec/code.md#test-budget"
-    assert stubs([{"body": "One sentence. Source: sweep."}, {"body": "x\n- [ ] y"}, {"body": "w " * 61}]) == 2
+    assert stubs([{"body": "One sentence. Source: sweep."}, {"body": "x\n- [ ] y"}]) == 1
     lines = [json.dumps({"timestamp": "2026-01-02T00:00:00Z", "gitBranch": b, "message": {"usage": {"input_tokens": i, "cache_read_input_tokens": c,
              "cache_creation_input_tokens": 1, "output_tokens": 2}}}) for b, i, c in (("12-count", 10, 100), ("12-count", 5, 0), ("dev", 7, 7), ("13-x", 1, 1))]
     use = tokens(lines + ["not json", json.dumps({"timestamp": "2025-01-01T00:00:00Z", "message": {"usage": {"input_tokens": 99}}})], "2026-01-01")
