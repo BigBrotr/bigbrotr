@@ -290,8 +290,8 @@ impl Reads {
             Reads::Requests => {
                 let of_month = seconds(month)?;
                 let ends = [
-                    ("a", (*of_month.start()).into()),
-                    ("b", (*of_month.end()).into()),
+                    ("first", (*of_month.start()).into()),
+                    ("last", (*of_month.end()).into()),
                 ];
                 of_run(job, session, &OF_REQUESTS, &[of, &ends].concat()).await?;
                 Ok(Vec::new())
@@ -590,8 +590,8 @@ async fn pass(job: Job<'_>, session: &Session, month: u32, k: u64) -> Result<Pas
     copied(job, session, copy, &pieces).await?;
     let params = [
         ("d", d.into()),
-        ("a", (*of_month.start()).into()),
-        ("b", (*of_month.end()).into()),
+        ("first", (*of_month.start()).into()),
+        ("last", (*of_month.end()).into()),
     ];
     of_run(job, session, &OF_AUTHORS, &params).await?;
     let filled = Pass::cut(job, FILLED_BY, d, of_month.clone(), k).await?;
@@ -601,7 +601,8 @@ async fn pass(job: Job<'_>, session: &Session, month: u32, k: u64) -> Result<Pas
     Pass::cut(job, JOINED_BY, d, of_month, k).await
 }
 
-/// Makes these tables, each whole or, when it does not fit, in parts of its keys.
+/// Makes these tables, each whole or, when it does not fit, in parts of its keys: a file reads the month from its `first` to
+/// its `last` second in each part, so no part ends inside a second.
 async fn of_run(
     job: Job<'_>,
     session: &Session,
