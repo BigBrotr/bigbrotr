@@ -8,7 +8,7 @@ use std::time::{Duration, SystemTime};
 
 use tokio_postgres::GenericClient;
 
-use super::{ChainIds, Form, ImportIds, Lane, doubt};
+use super::{ChainIds, Form, ImportIds, Lane, doubt, imports_that_insert};
 use crate::disk_sync::{Ended, Rows};
 use crate::pg::Again;
 use crate::pg::lock::{self, JobLock, Key};
@@ -127,9 +127,10 @@ impl Store {
     }
 
     /// The import runs that have not stopped, each with what still runs of it, in the order of their ids: those with a
-    /// `running` job row, and those with an open number, whose block maintain writes again also when a prune of another
-    /// run has ended the job. It reads `system.processes`, as `admin`, only for a run whose process went before its end. The
-    /// caller holds the job lock of the run `held`, so no process of that one does.
+    /// `running` job row; those with an open number, whose block maintain writes again also when a prune of another run
+    /// has ended the job; and those of which an insert runs, whatever became of the job and the numbers since: the run
+    /// that went on can have ended both beside an insert of its earlier process. It reads `system.processes`, as `admin`.
+    /// The caller holds the job lock of the run `held`, so no process of that one does.
     pub(crate) async fn live_imports(
         &self,
         held: Option<NonZeroU16>,
@@ -146,7 +147,7 @@ impl Store {
                 Ok(runs)
             })
             .await?;
-        for run in runs {
+        for run in &runs | &imports_that_insert(self).await? {
             let writer = BodyWriter::Import(run);
             let runs = if held == Some(run) {
                 self.inserts_of(writer).await?

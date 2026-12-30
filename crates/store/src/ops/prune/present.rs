@@ -15,7 +15,7 @@ use super::keys::{self, PARTITION, keys, months};
 use super::{Form, Lock, NO_DROP_LIMIT, Part, drop_partitions, parts, window};
 use crate::ops::bulk;
 use crate::pg::rows::repeats::{self, Table};
-use crate::writer::REQUESTS;
+use crate::writer::{PruneId, REQUESTS};
 use crate::{Error, Store, ch_error};
 
 /// The versions of one author that a removal looks at, the newest first (start value). More than one, as the insert day
@@ -213,8 +213,14 @@ async fn replace(
     };
     // ClickHouse removes the replaced parts at once.
     store.disk().sync(since).await?;
+    // It puts rows back that a later prune can remove, so it has the id for which that one waits.
+    let id = PruneId::read(store).await?;
     lock.prove().await?;
-    run(format!("ALTER TABLE {table} {change} {NO_DROP_LIMIT}")).await?;
+    ch.query(&format!("ALTER TABLE {table} {change} {NO_DROP_LIMIT}"))
+        .with_setting("query_id", id.next())
+        .execute()
+        .await
+        .map_err(|e| id.error(&format!("leave the newest versions in {table}"), e))?;
     if let (true, Ok(part)) = (stays > 0, i32::try_from(p)) {
         // As after a compaction: the next backup copies the partition whole, so what went leaves the target with the
         // backups from before (docs/spec/deploy.md#backup). The repeated rows of what stays are still there.

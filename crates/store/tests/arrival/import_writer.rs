@@ -1405,21 +1405,26 @@ async fn no_removed_event_comes_back_with_a_cut_block() {
 }
 
 // Property (race): the insert of a release whose process died goes on in ClickHouse, and its lock is free. A prune counts
-// it by its id and waits, also when a `prune --import` of another run has set the job of this one to `failed`. Source of
-// truth: the insert that this test holds, and `events` by SQL.
+// it by its id and waits, also when a `prune --import` of another run has set the job of this one to `failed`, and when
+// the run went on, ended and freed its numbers beside it. Source of truth: the insert that this test holds, and `events`
+// by SQL.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_prune_waits_for_the_insert_of_a_dead_release() {
-    for state in ["running", "failed"] {
+    for state in ["running", "failed", "done"] {
         let db = Arc::new(TempDb::without_fsync().await);
         cut_after_its_bodies(&db, &synthetic(4)).await;
         let set = format!("UPDATE job SET state = '{state}' WHERE name = 'import:7'");
-        db.postgres().batch_execute(&set).await.unwrap();
         let hold = hold_landing(&db, "events", "kind").await;
         let release = held_release(&db).await;
         release.abort();
         assert!(release.await.unwrap_err().is_cancelled());
         let pg = session(&db).await;
         while !key_is_free(&pg, "hashtext('release')::bigint").await {}
+        db.postgres().batch_execute(&set).await.unwrap();
+        if state == "done" {
+            let freed = "DELETE FROM open_epoch";
+            db.postgres().batch_execute(freed).await.unwrap();
+        }
         let hooks = Hooks::bounded(Duration::ZERO);
         let beside = prune::apply_with(db.store(), prune_all(false), hooks).await;
         assert_eq!(

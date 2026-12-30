@@ -1489,7 +1489,16 @@ impl Lock {
     async fn no_copy_runs(&self, store: &Store, bound: Duration) -> Result<(), Error> {
         let id = PruneId::read(store).await?;
         let called = tokio::time::Instant::now();
+        let mut said = false;
         while id.runs(store.clickhouse()).await? {
+            if called.elapsed() >= LISTED && !said {
+                said = true;
+                tracing::warn!(
+                    "the prune waits, at most {} s: ClickHouse still runs a copy that a stopped prune --to had sent; \
+                     nothing is removed yet",
+                    bound.as_secs()
+                );
+            }
             if called.elapsed() >= bound.max(LISTED) {
                 return Err(Error::CollectNotStopped {
                     detail: format!(
@@ -1850,6 +1859,10 @@ fn not_stopped(writer: Writes, runs: Runs, waited: u64) -> Error {
     let again = match writer {
         Writes::Collect => "docker compose logs collect --tail 50".to_owned(),
         Writes::Release => "docker compose logs maintain --tail 50".to_owned(),
+        // No process of it that a person can stop.
+        Writes::Import(_) if matches!(runs, Runs::Inserts(_)) => {
+            "bigbrotr doctor; an insert of a process that ended goes on in ClickHouse to its own end".to_owned()
+        }
         Writes::Import(run) => {
             format!("stop import {run} with Ctrl-C, and run the same import again after the prune")
         }

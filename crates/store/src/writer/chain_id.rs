@@ -120,6 +120,11 @@ impl Installation {
         .map_err(ch_error("read the inserts that run"))
     }
 
+    /// `import:<database>:`, the start of every import id.
+    fn of_imports(&self) -> String {
+        format!("import:{}:", self.database)
+    }
+
     /// The ids of the inserts that run now and can write a body: those of every import run, and those into `events` of
     /// collect.
     async fn of_bodies(&self, ch: &Client) -> Result<BTreeSet<String>, Error> {
@@ -128,7 +133,7 @@ impl Installation {
                 "SELECT query_id FROM system.processes \
                  WHERE (startsWith(query_id, ?) OR startsWith(query_id, ?)) AND endsWith(query_id, ?)",
             )
-            .bind(format!("import:{}:", self.database))
+            .bind(self.of_imports())
             .bind(format!("chain:{}:events:", self.database))
             .bind(self.end())
             .fetch_all()
@@ -151,9 +156,10 @@ impl Installation {
     }
 }
 
-/// The ids of the copies that a prune makes of rows of `events` (`writer::level`), under the lock `prune`:
-/// `prune:<database>:<n>:<token>`. ClickHouse goes on with a copy whose prune has died, and it brings back what a prune
-/// after it removed. No `Debug`: the token enters no log (docs/spec/security.md#logs).
+/// The ids of the statements of a prune that write stored rows again, under the lock `prune`: the copies of `writer::level`
+/// and the partitions that `ops::prune` puts in place of others. `prune:<database>:<n>:<token>`. ClickHouse goes on with a
+/// statement whose prune has died, and it brings back what a prune after it removed. No `Debug`: the token enters no log
+/// (docs/spec/security.md#logs).
 pub(crate) struct PruneId(Installation);
 
 /// The copies of this process: the server lists one for a moment after its answer, so each has an id of its own.
@@ -183,6 +189,20 @@ impl PruneId {
     }
 }
 
+/// The import runs of which an insert runs now.
+pub(crate) async fn imports_that_insert(store: &Store) -> Result<BTreeSet<NonZeroU16>, Error> {
+    let ch = store.clickhouse();
+    let installation = store
+        .postgres_run(Again::Always, |pg| Installation::read(ch, pg))
+        .await?;
+    let (start, ids) = (installation.of_imports(), installation.of_bodies(ch).await?);
+    let runs = ids.iter().filter_map(|id| {
+        let (run, _) = id.strip_prefix(&start)?.split_once(':')?;
+        run.parse().ok()
+    });
+    Ok(runs.collect())
+}
+
 /// Waits until every insert that runs now and can write a body has ended, at most `bound` or `LISTED`; returns how many
 /// still run.
 pub(crate) async fn bodies_end(store: &Store, bound: Duration) -> Result<usize, Error> {
@@ -192,7 +212,16 @@ pub(crate) async fn bodies_end(store: &Store, bound: Duration) -> Result<usize, 
         .await?;
     let called = tokio::time::Instant::now();
     let mut left = installation.of_bodies(ch).await?;
+    let mut said = false;
     while !left.is_empty() && called.elapsed() < bound.max(LISTED) {
+        if called.elapsed() >= LISTED && !said {
+            said = true;
+            tracing::warn!(
+                "the prune waits, at most {} s, for the inserts of events that run now: one can bring rows back that it \
+                 has removed",
+                bound.as_secs()
+            );
+        }
         tokio::time::sleep(BODIES_POLL).await;
         let run = installation.of_bodies(ch).await?;
         left.retain(|id| run.contains(id));
