@@ -799,11 +799,14 @@ pub(in crate::stats) async fn fill(
                 target: step.target(),
                 sql: sql::load(file)?,
                 params: &[&days[..], &every, &source].concat(),
-                tables: &[if of == Source::RECORD.sightings {
-                    rows.source.sightings
-                } else {
-                    of
-                }],
+                tables: &[(
+                    if of == Source::RECORD.sightings {
+                        rows.source.sightings
+                    } else {
+                        of
+                    },
+                    1,
+                )],
                 days: (d1.saturating_sub(back.0), d2.saturating_sub(back.1)),
             };
             let k = rows.limits.k;
@@ -840,7 +843,7 @@ pub(in crate::stats) async fn fill(
                 target: step.target(),
                 sql: sql::load(file)?,
                 params: &days,
-                tables: &[BODIES],
+                tables: &[(BODIES, 1)],
                 days: rows.days,
             };
             let (a, b) = rows.seconds;
@@ -896,7 +899,7 @@ pub(in crate::stats) async fn fill(
                 target: step.target(),
                 sql: sql::load(step.table)?,
                 params: &[],
-                tables: &[BODIES],
+                tables: &[(BODIES, 1)],
                 days: rows.days,
             };
             let slice = Slice::new(rows.seconds.0, rows.seconds.1);

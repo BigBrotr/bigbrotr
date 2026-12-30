@@ -451,6 +451,10 @@ pub(crate) struct Jobs {
     backed_up: bool,
     /// The locators that needed a whole rebuild at the last `start`.
     lacking: Vec<Locator>,
+    /// Up to when the log said which steps of the jobs wrote to the disk.
+    spills_told: SystemTime,
+    /// A job ended since that look.
+    spills_due: bool,
     /// When the last damaged part went out of its table; `None`: none did since this process began.
     part_out_ms: Option<i64>,
     /// The heavy migrations whose rewrite has not ended, at the last `start` that read them; `None` before the first.
@@ -510,6 +514,8 @@ impl Jobs {
             running: Vec::new(),
             backed_up: false,
             lacking: Vec::new(),
+            spills_told: SystemTime::now(),
+            spills_due: false,
             part_out_ms: None,
             rewrites: None,
             refetch: None,
@@ -772,6 +778,38 @@ impl Jobs {
         };
         self.backed_up |= r.job.work == Work::Backup && ran.end == End::Done;
         self.last.insert(job, last);
+        self.spills_due = true;
+    }
+
+    /// One line for each step of the jobs with a statement that wrote to the disk what its memory did not hold, since the
+    /// last look (docs/spec/statistics.md#spills), when a job ended since then. Not where the result of a job is taken: no
+    /// step of a tick or of a stop waits there for an engine that does not answer.
+    pub(crate) async fn tell_spills(&mut self, store: &Store) {
+        // The engine logs a statement after its answer: one of the last second is for the next look.
+        let to = SystemTime::now() - Duration::from_secs(1);
+        if !self.spills_due || to <= self.spills_told {
+            return;
+        }
+        let spills = store.spills(self.spills_told, to).await;
+        self.spills_due = false;
+        match spills {
+            Ok(spills) => {
+                self.spills_told = to;
+                for s in spills {
+                    let (step, statements, of, bytes) = (s.step, s.statements, s.of, s.bytes);
+                    tracing::info!(
+                        step,
+                        statements,
+                        of,
+                        bytes,
+                        "a step of a job wrote to the disk what its memory did not hold"
+                    );
+                }
+            }
+            Err(e) => {
+                tracing::warn!(error = %e, "the spills of the jobs were not read; the next job that ends reads them");
+            }
+        }
     }
 
     /// Starts the first due job that may run at `now`. What the locators lack, the heavy migrations, the refetches and

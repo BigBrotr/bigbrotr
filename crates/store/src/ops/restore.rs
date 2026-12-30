@@ -441,6 +441,8 @@ async fn whole_run(
     stop: impl Future<Output = ()>,
 ) -> Result<RestoreDoc, Error> {
     let found = backups(target).await?;
+    // It answers, and a restore that ends starts again from zero.
+    let target = &target.patient(r.s3_tries);
     let m = found.named(r.id, target)?;
     confirmed(r, m)?;
     // Before the lock and the collection of the target: nothing is written for a backup of other schema files.
@@ -1178,7 +1180,6 @@ impl<'a> Record<'a> {
             kind: "restore",
             target: self.target,
             m,
-            tries: self.r.s3_tries,
             left: &left,
             fix: &fix,
         };

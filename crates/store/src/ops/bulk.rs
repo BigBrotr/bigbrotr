@@ -10,6 +10,7 @@
 use std::collections::BTreeSet;
 use std::hash::{BuildHasher, RandomState};
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use clickhouse::insert_formatted::InsertFormatted;
 
@@ -83,7 +84,50 @@ impl Ids {
     }
 }
 
+/// The statements of one step of the jobs that wrote to the disk what their memory did not hold.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Deserialize, clickhouse::Row)]
+pub struct Spill {
+    /// The kind of their ids.
+    pub step: String,
+    pub statements: u64,
+    /// All the statements of the step in the same time.
+    pub of: u64,
+    /// What they wrote, compressed.
+    pub bytes: u64,
+}
+
 impl Store {
+    /// The steps with a spill among the bulk statements that ended from `from` to before `to`, by the clock of the
+    /// engine, the largest first. A cut that is too large does not fail when it spills, so nothing else tells of it.
+    pub async fn spills(&self, from: SystemTime, to: SystemTime) -> Result<Vec<Spill>, Error> {
+        let failed = || ch_error("read the spills of the jobs");
+        let ch = self.clickhouse();
+        // The log is written some seconds late.
+        let flush = ch.query("SYSTEM FLUSH LOGS query_log").execute().await;
+        flush.map_err(failed())?;
+        let prefix = Ids::new(self.job_database()?).prefix();
+        let [from, to] = [from, to].map(|at| {
+            let at = at.duration_since(UNIX_EPOCH).unwrap_or_default();
+            i64::try_from(at.as_micros()).unwrap_or(i64::MAX)
+        });
+        ch.query(
+            "SELECT substring(query_id, length({prefix:String}) + 1, length(query_id) - length({prefix:String}) - 17) AS step, \
+             countIf(spilled > 0) AS statements, count() AS of, sum(ProfileEvents['ExternalProcessingCompressedBytesTotal'] AS spilled) AS bytes \
+             FROM system.query_log \
+             WHERE event_date >= toDate(fromUnixTimestamp64Micro({from:Int64})) \
+               AND event_time_microseconds >= fromUnixTimestamp64Micro({from:Int64}) \
+               AND event_time_microseconds < fromUnixTimestamp64Micro({to:Int64}) \
+               AND type != 'QueryStart' AND startsWith(query_id, {prefix:String}) \
+             GROUP BY step HAVING bytes > 0 ORDER BY bytes DESC, step",
+        )
+        .param("prefix", &prefix)
+        .param("from", from)
+        .param("to", to)
+        .fetch_all()
+        .await
+        .map_err(failed())
+    }
+
     /// The bulk door of `crates/jobs`, its one path to ClickHouse (docs/spec/flow.md#jobs-limits,
     /// docs/spec/code.md#dependency-rules rule 7): the statement `sql` under the limits of a job, with a new bulk id of
     /// `kind`, `bulk:<database>:<kind>.<16 hex digits>`, so `bulk::cancel` finds it when a `migrate` is announced. The

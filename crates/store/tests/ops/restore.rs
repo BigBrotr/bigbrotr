@@ -40,7 +40,7 @@ use serde_json::Value;
 use sha2::{Digest, Sha256};
 
 use super::backup::{
-    DEC, NOV, OwnCollection, SECRET, clean, credentials_file, manifest, plan, start, target,
+    DEC, NOV, OwnCollection, SECRET, clean, credentials_file, lost, manifest, plan, start, target,
     target_url,
 };
 use super::compact::ROOM;
@@ -2662,6 +2662,44 @@ async fn interrupted_restore_says_what_it_left() {
         "{e}"
     );
     clean(&target).await;
+}
+
+// Property (docs/spec/deploy.md#backup, "A target that does not answer"): a bucket that loses two requests for one file of
+// PostgreSQL, the first with 503 and the second with no answer, ends no restore: it would start again from zero. Source
+// of truth: the requests as the way to the bucket saw them, and the rows of A.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_target_that_loses_a_request_ends_no_restore() {
+    let a = TempDb::new().await;
+    let bucket = target(&a).await;
+    super::backup::insert(&a, DEC, 5, 0).await;
+    let backup = run(a.store(), &bucket, plan(start())).await.unwrap();
+    let b = TempDb::unmigrated().await;
+    let (secrets, out) = (
+        Folder::new(&format!("{}_secrets", b.name())),
+        Folder::new(&format!("{}_out", b.name())),
+    );
+    let user = User::new(&b, &secrets);
+    let users = [user.name.as_str()];
+    let toml = out.0.join("bigbrotr.toml.restored");
+    let own = OwnCollection::new(&a);
+    let twice = [("GET", "/postgres/"), ("GET", "/postgres/")];
+    let (through, asked) = own.over_a_bad_way(&a, &twice).await;
+    // The plan comes after the write of the collection and before the first `RESTORE`.
+    let mut straight = |_: &Plan| {
+        let set = own.straight();
+        tokio::task::block_in_place(|| tokio::runtime::Handle::current().block_on(set));
+    };
+    let r = plan_of(&backup.id, &secrets, &users, &toml);
+    let doc = restore::run_until(b.store(), &through, &r, &mut straight, pending())
+        .await
+        .unwrap();
+    assert!(doc.ok, "{doc:?}");
+    let gone = lost(&asked);
+    assert!(gone.len() == 2 && gone[0] == gone[1], "{gone:?}");
+    let count = "SELECT count() FROM events";
+    let count = b.clickhouse().query(count).fetch_one::<u64>().await;
+    assert_eq!(count.unwrap(), 5);
+    clean(&bucket).await;
 }
 
 // Property (docs/spec/deploy.md#backup, "A target that does not answer"): a target that goes away during a restore ends

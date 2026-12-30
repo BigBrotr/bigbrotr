@@ -4,13 +4,15 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use bigbrotr_net::neg::Caps;
+use bigbrotr_serve::relay::{Limits, Settings};
 use bigbrotr_serve::tokens;
 use bigbrotr_store::testkit::TempDb;
 use serde_json::{Value, json};
 use tokio::net::TcpSocket;
 
 use super::{Client, common, start};
-use crate::record::fixture::{Ev, insert_events, tag};
+use crate::record::fixture::{Ev, bodies, fixture, insert_events, tag};
 use crate::record::{
     A1, ALL, INS, T0, acknowledge, acknowledge_of, arrive, database, rebuild, run,
 };
@@ -325,6 +327,54 @@ async fn history_is_read_for_who_is_there() {
         }
     }
     assert_eq!(last, now - HOUR);
+}
+
+// Property: the ids of what history gave leave the memory soon after, also while nothing arrives and neither lane has an
+// epoch, and at once with their subscription. Meanwhile they have room in the memory of the NIP-77 sessions, and history is
+// given whole where none is left. Source of truth: docs/spec/api.md#archive-relay ("The memory of the sessions"), with room
+// for three records of each event here: two for its id, and half of the third for the set of a session.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_ids_of_history_leave_an_idle_tail() {
+    let db = fixture().await;
+    let n = bodies().iter().filter(|e| e.kind == 7).count();
+    let limits = Limits {
+        sessions: Caps {
+            in_memory: 3 * n,
+            ..Caps::START
+        },
+        ..Limits::START
+    };
+    let app = Arc::into_inner(common::app(&db).await).unwrap();
+    let addr = start(Arc::new(app.relaying(Settings::default(), limits))).await;
+    let mut client = Client::open(addr).await;
+    let seventh = || json!({ "kinds": [7] });
+    let history = async |client: &mut Client, sub: &str| {
+        client.send(&json!(["REQ", sub, seventh()])).await;
+        let (got, end) = client.events(sub).await;
+        assert_eq!((got.len(), &end[0]), (n, &json!("EOSE")), "{sub}: {end}");
+    };
+    let sync = async |client: &mut Client| {
+        client
+            .send(&json!(["NEG-OPEN", "n", seventh(), "6100000200"]))
+            .await;
+        client.next().await
+    };
+    history(&mut client, "a").await;
+    let refused = sync(&mut client).await;
+    let why = format!(
+        "rate-limited: the sessions of this relay leave room for {} records",
+        n / 2
+    );
+    assert!(refused[2].as_str().unwrap().starts_with(&why), "{refused}");
+    history(&mut client, "b").await;
+    let open = async { while sync(&mut client).await[0] != "NEG-MSG" {} };
+    tokio::time::timeout(super::COMES, open).await.unwrap();
+
+    history(&mut client, "c").await;
+    client.send(&json!(["NEG-CLOSE", "n"])).await;
+    assert_eq!(sync(&mut client).await[0], "NEG-ERR");
+    client.send(&json!(["CLOSE", "c"])).await;
+    assert_eq!(sync(&mut client).await[0], "NEG-MSG");
 }
 
 // Property (`relay::slow_consumer`): the subscriptions of a client that stops reading end with the reason once 16 MiB of

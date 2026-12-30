@@ -36,7 +36,9 @@ use prometheus_client::registry::Registry;
 use super::*;
 use crate::alerts::notify::tests::courier;
 use crate::config::ARRIVALS;
+use crate::logs;
 use crate::maintain::tick::Maintain;
+use crate::maintain::tick::tests::held::behind;
 use crate::maintain::tick::tests::{
     BACKUP_DAYS, break_a_part, checked, log_lines, maintain, stored_row, unlock,
 };
@@ -4215,4 +4217,113 @@ async fn lag_backup() {
     m.target = None;
     m.tick(at(NOW)).await;
     assert_eq!(lag(&registry, "backup"), None);
+}
+
+// maintain::a_spill_is_told. Property: when a job ends, the log names each step of the jobs with a statement that wrote to
+// the disk since the last look, once, with its statements and its bytes; a step that stayed in its memory and an end with
+// nothing new give no line. Source of truth: docs/spec/statistics.md#spills, and the rows of `system.query_log` that the
+// test writes.
+#[tokio::test]
+async fn a_spill_is_told() {
+    let db = TempDb::new().await;
+    admin(&db, 0).await;
+    let mut m = working(&db, no_target()).await;
+    collect(&db, 0, Bulk::Pause, NOW).await;
+    let (_guard, lines) = logs::tests::capture();
+    let row = |step: &str, n: u64, bytes: u64| {
+        format!(
+            "INSERT INTO system.query_log (type, event_date, event_time, event_time_microseconds, query_id, ProfileEvents) \
+             SELECT 'QueryFinish', toDate(at), at, at, 'bulk:{}:{step}.{n:016x}', \
+             map('ExternalProcessingCompressedBytesTotal', {bytes}) FROM (SELECT now64(6) - 1 AS at)",
+            db.name()
+        )
+    };
+    m.jobs.spills_told = SystemTime::now() - Duration::from_secs(60);
+    for (step, n, bytes) in [
+        ("month_events", 1, 700),
+        ("month_events", 2, 42),
+        ("month_events", 3, 0),
+        ("overlap", 4, 0),
+    ] {
+        db.clickhouse()
+            .query(&row(step, n, bytes))
+            .execute()
+            .await
+            .unwrap();
+    }
+    let (ran, now) = until_idle(&mut m, NOW).await;
+    assert!(ran.len() > 1, "{ran:?}");
+    let told = || -> Vec<(Value, Value, Value, Value)> {
+        let lines: Vec<Value> = lines();
+        let told = lines
+            .iter()
+            .filter(|l| l["bytes"].is_number() && l["step"].is_string());
+        told.map(|l| {
+            (
+                l["step"].clone(),
+                l["statements"].clone(),
+                l["of"].clone(),
+                l["bytes"].clone(),
+            )
+        })
+        .collect()
+    };
+    let one = [("month_events".into(), 2.into(), 3.into(), 742.into())];
+    assert_eq!(told(), one);
+    until_idle(&mut m, now + DAY_MS).await;
+    assert_eq!(told(), one);
+}
+
+// maintain::a_job_that_ended_holds_no_tick. Property: beside a ClickHouse that takes connections and never answers, the
+// tick that takes the result of a job ends and writes its status row; what the job wrote to the disk is told at the first
+// tick that the engine answers. Source of truth: docs/spec/flow.md#alerts (`EngineDown` comes from the ticks beside such an
+// engine), docs/spec/statistics.md#spills, the row of `system.query_log` that the test writes.
+#[tokio::test]
+async fn a_job_that_ended_holds_no_tick() {
+    let db = TempDb::new().await;
+    admin(&db, 0).await;
+    let (hold, held) = tokio::sync::watch::channel(false);
+    let (store, own) = tokio::join!(behind(&db, held.clone()), behind(&db, held));
+    let mut m = working(&db, no_target()).await;
+    m.store = &store;
+    let settings = Settings {
+        arrivals: ARRIVALS,
+        ..Settings::default()
+    };
+    m.jobs = Jobs::new(
+        &TABLE,
+        own,
+        db.postgres_url(),
+        checked(),
+        no_target(),
+        settings,
+    );
+    collect(&db, 0, Bulk::Pause, NOW).await;
+    assert!(step(&mut m, NOW).await.is_some());
+    m.jobs.spills_told = SystemTime::now() - Duration::from_secs(60);
+    let row = format!(
+        "INSERT INTO system.query_log (type, event_date, event_time, event_time_microseconds, query_id, ProfileEvents) \
+         SELECT 'QueryFinish', toDate(at), at, at, 'bulk:{}:month_events.{:016x}', \
+         map('ExternalProcessingCompressedBytesTotal', 700) FROM (SELECT now64(6) - 1 AS at)",
+        db.name(),
+        1
+    );
+    db.clickhouse().query(&row).execute().await.unwrap();
+    let (_guard, lines) = logs::tests::capture();
+    let told = || {
+        let lines: Vec<Value> = lines();
+        lines.iter().filter(|l| l["step"] == "month_events").count()
+    };
+
+    hold.send(true).unwrap();
+    m.answer_wait = Duration::from_millis(100);
+    let held = NOW + TICK_MS;
+    within("a tick beside a held engine", m.tick(at(held))).await;
+    assert_eq!(status(&db).await.at, at(held));
+    assert_eq!(told(), 0);
+
+    hold.send(false).unwrap();
+    m.answer_wait = Duration::from_secs(86_400);
+    step(&mut m, held + TICK_MS).await;
+    assert_eq!(told(), 1);
 }

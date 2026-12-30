@@ -438,9 +438,9 @@ impl Coordination {
         .await
     }
 
-    /// The acknowledged epochs of `lane` from the number `from` on, at most `limit`, the lowest first. An epoch that
-    /// another writer holds open does not end them, as it ends the walk by arrival.
-    pub async fn epochs(&self, lane: Lane, from: u64, limit: i64) -> Result<Vec<u64>, Error> {
+    /// The epochs of `lane`, the acknowledged ones from the number `from` on, at most `limit`. An epoch that another
+    /// writer holds open does not end them, as it ends the walk by arrival.
+    pub async fn epochs(&self, lane: Lane, from: u64, limit: i64) -> Result<batch::Epochs, Error> {
         self.run(Again::Always, |c| async move {
             let epochs = batch::epochs_from(&c, BodyWriter::Collect(lane), from, limit).await;
             (c, epochs)

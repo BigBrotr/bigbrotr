@@ -279,7 +279,7 @@ async fn slices_of_k_events() {
         one,
         [format!("1 202611 1802 {D}"), format!("2 202611 1802 {D}")]
     );
-    // A slice of a month has 8 times fewer events than K.
+    // An event is eight rows and each of its copies more, so this many rows hold no more than K events.
     let k = 8 * K;
     let ran = rig::month(rig.job(), &session(&rig).await, TABLE, 202_611, k).await;
     assert_eq!(ran.unwrap(), Some(Run::Done { as_of: D }));
