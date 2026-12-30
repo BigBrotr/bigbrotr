@@ -5,8 +5,8 @@ use std::time::Duration;
 
 use bigbrotr_store::coordination::Coordination;
 use bigbrotr_store::migrations::{
-    self, CLICKHOUSE, Files, MigrateDoc, Migration, Mode, Options, SchemaLock, Step, VIEWS,
-    FileState, statements,
+    self, CLICKHOUSE, FileState, Files, MigrateDoc, Migration, Mode, Options, SchemaLock, Step,
+    VIEWS, statements,
 };
 use bigbrotr_store::ops::doctor;
 use bigbrotr_store::testkit::{Manual, TempDb};
@@ -263,16 +263,16 @@ async fn a_sentence_is_no_other_table() {
         migrations::run(db.store(), &o).await
     };
     let file = CLICKHOUSE[0].sql;
-    let column = "  size       UInt32 COMMENT 'Bytes of the content.',";
+    let column = "  failed      UInt16           COMMENT 'Failed rounds.',";
     for (to, same) in [
         (
-            "  size UInt32\n   COMMENT 'It''s the size; -- of the content.',",
+            "  failed UInt16\n   COMMENT 'It''s the rounds; -- that failed.',",
             true,
         ),
-        ("  size UInt32, -- it's the size", true),
-        ("  size /* the size */ UInt32,", true),
-        ("  size UInt64 COMMENT 'Bytes of the content.',", false),
-        ("  bytes UInt32 COMMENT 'Bytes of the content.',", false),
+        ("  failed UInt16, -- it's the rounds", true),
+        ("  failed /* the rounds */ UInt16,", true),
+        ("  failed UInt32 COMMENT 'Failed rounds.',", false),
+        ("  failures UInt16 COMMENT 'Failed rounds.',", false),
     ] {
         match check(with(file, column, to)).await {
             Ok(doc) => assert!(

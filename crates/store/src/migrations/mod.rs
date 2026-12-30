@@ -36,16 +36,16 @@ use bigbrotr_core::kinds::{LINES, Line, RESTRICTED};
 use serde::{Deserialize, Serialize};
 
 pub use self::cmd::{
-    Applied, BackupCheck, BackupResult, FileState, MigrateCmd, MigrateDoc, MigrateFormat, Planned, Rewrite,
-    SchemaAfter,
+    Applied, BackupCheck, BackupResult, FileState, MigrateCmd, MigrateDoc, MigrateFormat, Planned,
+    Rewrite, SchemaAfter,
 };
 pub use self::limits::{Machine, most_statements};
 pub(crate) use self::lock::SCHEMA;
 pub use self::lock::{SCHEMA_WAIT, SchemaLock, announcement};
-pub(crate) use self::statistics::{columns_now as statistics_columns, kept_columns};
-pub use self::statistics::{READS, STATISTICS};
-pub use self::views::{VIEWS, view};
 use self::statistics::Change;
+pub use self::statistics::{READS, STATISTICS};
+pub(crate) use self::statistics::{columns_now as statistics_columns, kept_columns};
+pub use self::views::{VIEWS, view};
 use crate::chain::{Clock, Wall};
 use crate::client::Client;
 use crate::coordination::Coordination;

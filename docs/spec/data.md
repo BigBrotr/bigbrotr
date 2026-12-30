@@ -2696,32 +2696,32 @@ Tests: `views_file::another_file_keeps_every_row` (every row stays, a view and a
 
 ```sql
 -- Made by `migrate` before the file runs, in the database of the record.
-CREATE TABLE bigbrotr.schema_statistics (   -- one row per run of statistics.sql; the newest one counts
-  applied DateTime64(6) CODEC(LZ4),
-  tables  Array(Tuple(name String, sha256 String, columns String)) CODEC(LZ4)
-          -- every table that the run left; sha256: the fingerprint of its statement (#fingerprint), '' while the run is
-          -- open and makes it new or takes it away; columns: the name and the type of each column that a row has, in order
-) ENGINE = MergeTree ORDER BY applied
+CREATE TABLE bigbrotr.schema_statistics (   -- one row per run of statistics.sql and table that it left; the newest run counts
+  applied DateTime64(6) CODEC(LZ4),         -- the same in each row of a run
+  name    String CODEC(LZ4),                -- the table
+  sha256  String CODEC(LZ4),                -- the fingerprint of its statement (#fingerprint); '' while an open run makes it new or takes it away
+  columns String CODEC(LZ4)                 -- the name and the type of each column that a row has, in their order
+) ENGINE = MergeTree ORDER BY (applied, name)
 SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, min_rows_to_fsync_after_merge = 1;
 ```
 
 A run on a database that has other statements, after the files of both engines, before `views.sql` and under the same lock. Its tables are those with another fingerprint, those that are new and those that the file does not name any more:
 
 1. It refuses when the numbers of a removed month would be lost (below). Nothing is changed before this.
-2. It writes an open row. From here until step 5 each build finds that its statistics wait for `migrate`, the earlier one too, so a run that stopped half way needs nothing but `migrate` again.
+2. It writes the rows of an open run. From here until step 5 each build finds that its statistics wait for `migrate`, the earlier one too, so a run that stopped half way needs nothing but `migrate` again.
 3. One PostgreSQL transaction says what waits for a count, as a restore does ([deploy.md#restore](deploy.md#restore)): each table that is made new has the state `rebuilding`, no day, and a job `rebuild:<table>`. So has each table that is made from one of them, but it keeps its rows and its day until its own count ends. The state and the queued job of a table that goes are deleted. This is before step 4, so no empty table is ever `ok`.
-4. It makes the tables with `CREATE OR REPLACE TABLE`, which is whole or absent, and drops those that the file does not name, with the tables of their steps.
-5. It writes the closed row.
+4. It makes the tables with `CREATE OR REPLACE TABLE`, which is whole or absent, and drops those that the file does not name, with the tables of their steps. Both pass the drop limits of the engine ([#drop-limits](#drop-limits)).
+5. It writes the rows of the closed run.
 
-`migrate` names the tables that are counted again, also with `--dry-run` ([cli.md#migrate](cli.md#migrate)). It asks for no backup before such a run. A role compares the fingerprints at its start: with others, older or newer, it waits for `migrate`; `status` says `SchemaBehind` and `doctor` has the finding `schema.statistics`, both with the fix `bigbrotr migrate`. On a new database every table is new, so step 3 has nothing to do.
+`migrate` names the tables that are counted again, also with `--dry-run` ([cli.md#migrate](cli.md#migrate)). It asks for no backup before such a run. A role compares the fingerprints at its start: with others, older or newer, it waits for `migrate`; `status` says `SchemaBehind` and `doctor` has the finding `schema.statistics`, both with the fix `bigbrotr migrate`. On a new database every table is new, so step 3 has nothing to do; a first run that stopped has left a ledger with no row, and the next one makes each table again, so none stays of the build that stopped.
 
-**What bounds a run.** Its own statements read no row that a stranger wrote. It makes and drops empty and full tables whole, which costs files and no memory; it writes one row with an entry for each table of the file; and it reads one row of `prune_stats` for each table and removed month, whose number the operator decides. The count that follows is that of a rebuild, one table and one month at a time, with the cuts of [statistics.md#slice-cut](statistics.md#slice-cut): where a piece does not fit even so, that table stays `rebuilding`, `status` and its pages say so, the other tables end, and the next run of maintain begins its count again. `migrate` has ended long before.
+**What bounds a run.** Its own statements read no row that a stranger wrote. It makes and drops empty and full tables whole, which costs files and no memory; it writes two rows for each table of the file; and it reads one row of `prune_stats` for each table and removed month, whose number the operator decides. The count that follows is that of a rebuild, one table and one month at a time, with the cuts of [statistics.md#slice-cut](statistics.md#slice-cut): where a piece does not fit even so, that table stays `rebuilding`, `status` and its pages say so, the other tables end, and the next run of maintain begins its count again. `migrate` has ended long before.
 
-**The numbers of a removed month.** The rows of [`prune_stats`](#prune-stats) are the only thing here that no count gives again, and each one is a row of its table as text. It fits a table with another key, codec or comment, and no table with other columns. So `migrate` refuses, with exit 2, a file that gives other columns to a table with such rows, or that has the table no more. It compares `columns`, not the fingerprint. The message names each table with its months (the first, the last and how many) and says that nothing was changed. Two ways go on: stay on the release that runs, or give up the numbers of these months with that release (`bigbrotr rebuild <table> --drop-removed --confirm=<table>`, [cli.md#rebuild](cli.md#rebuild)) and upgrade again. A way that keeps these rows is needed only from the release `1.0.0`.
+**The numbers of a removed month.** The rows of [`prune_stats`](#prune-stats) are the only thing here that no count gives again, and each one is a row of its table as text. It fits a table with another key, codec or comment, and no table with other columns. So `migrate` refuses, with exit 2, a file that gives other columns to a table with such rows, or that has the table no more. It compares `columns`, not the fingerprint. The message names each table with its months (the first, the last and how many) and says that nothing was changed. Two ways go on: the release that ran before goes on with every number, or that release gives up those of these months (`bigbrotr rebuild <table> --drop-removed --confirm=<table>`, [cli.md#rebuild](cli.md#rebuild)) and the upgrade starts again. A way that keeps these rows is needed only from the release `1.0.0`.
 
 A manifest names the columns of each table with rows in `prune_stats`, and a restore by a build that has others is refused ([deploy.md#restore](deploy.md#restore)). A backup of a build with other statistics and no such rows is restored, because a restore counts every one of these tables again.
 
-Tests: `statistics_file::only_what_changed_is_made_new`, `statistics_file::a_stop_in_the_middle_ends_in_a_count`, `statistics_file::a_table_that_is_no_more_goes_with_its_state`, `statistics_file::the_numbers_of_a_removed_month_hold_their_columns`, `rebuild::a_table_made_new_has_its_numbers_again` and `migrate::stopped_file_finishes`, which stops this file too.
+Tests: `statistics_file::only_what_changed_is_made_new`, `statistics_file::a_stop_in_the_middle_ends_in_a_count`, `statistics_file::a_first_run_that_stopped_leaves_no_table`, `statistics_file::a_table_that_is_no_more_goes_with_its_state`, `statistics_file::the_numbers_of_a_removed_month_hold_their_columns`, `rebuild::a_table_made_new_has_its_numbers_again` and `migrate::stopped_file_finishes`, which stops this file too.
 
 <a id="fold"></a>
 ### One file of tables per engine

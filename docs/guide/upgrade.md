@@ -28,6 +28,14 @@ makes the change. The old roles end their work first, so the start can take some
 
 With no [backup target](setup.md#backup) there is no way back, and `upgrade` asks you to confirm that.
 
+## What an upgrade keeps before 1.0.0
+
+| `migrate --dry-run` shows | Your data |
+|---|---|
+| nothing, or `ch views` | everything stays |
+| `ch statistics` | everything stays; the numbers of the tables that it names are counted again from your events, and their pages say so until it is done |
+| an error that names another build | nothing goes to the new version: see below |
+
 ## When it goes wrong
 
 - `docker compose up -d` stops at `migrate`, with roles that still hold the schema: a long backup was running. The old

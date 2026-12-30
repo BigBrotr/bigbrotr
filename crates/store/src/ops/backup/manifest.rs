@@ -185,7 +185,8 @@ impl Manifest {
     pub fn same_schema_files(&self) -> Result<(), Error> {
         let of = |engine, last, files: &[String]| {
             let is_same = u32::try_from(files.len()) == Ok(last)
-                && (files.iter().zip(migrations::list(engine))).all(|(sha256, m)| *sha256 == m.sha256());
+                && (files.iter().zip(migrations::list(engine)))
+                    .all(|(sha256, m)| *sha256 == m.sha256());
             let others = format!(
                 "the fingerprints of migrations/{engine}/ in its manifest are not those of this binary"
             );

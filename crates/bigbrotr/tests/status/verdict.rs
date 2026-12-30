@@ -139,8 +139,8 @@ async fn refused_schema_is_the_verdict() {
 
 // status::views_of_another_build_say_migrate. Property: with the views and the rights of ClickHouse of another build, or
 // left in the middle by a `migrate` that stopped, `status` says `bigbrotr migrate` and `health` is not ready; `config env`
-// goes on, for it is the step of an upgrade before `migrate`. Source of truth: docs/spec/data.md#views-file; the row of
-// the ledger written here.
+// goes on, for it is the step of an upgrade before `migrate`. The same with a table of the statistics of another build.
+// Source of truth: docs/spec/data.md#views-file, #statistics-file; the row of each ledger written here.
 #[tokio::test]
 async fn views_of_another_build_say_migrate() {
     let f = Folder::new(TempDb::new().await).await;
@@ -156,11 +156,22 @@ async fn views_of_another_build_say_migrate() {
     let before = json_of(&asked(&["status", "--json"]));
     assert_ne!(before["verdict"]["reason"], "SchemaBehind", "{before}");
 
-    for sha256 in ["", "of another build"] {
-        let open = format!("INSERT INTO schema_views SELECT now64(6), '{sha256}', []");
-        let done = f.db.clickhouse().query(&open).execute().await;
+    let of_views = "SELECT now64(6), sha256, names FROM schema_views ORDER BY applied LIMIT 1";
+    for open in [
+        "INSERT INTO schema_views SELECT now64(6), '', []",
+        "INSERT INTO schema_views SELECT now64(6), 'of another build', []",
+        &format!("INSERT INTO schema_views {of_views}"),
+        "INSERT INTO schema_statistics SELECT now64(6), name, if(name = 'kind_day', '', sha256), columns \
+         FROM schema_statistics",
+    ] {
+        let is_whole = open.contains("schema_views ORDER");
+        let done = f.db.clickhouse().query(open).execute().await;
         done.unwrap();
         let verdict = json_of(&asked(&["status", "--json"]))["verdict"].clone();
+        if is_whole {
+            assert_ne!(verdict["reason"], "SchemaBehind", "{verdict}");
+            continue;
+        }
         assert_eq!(verdict["state"], "fail", "{verdict}");
         assert_eq!(verdict["reason"], "SchemaBehind", "{verdict}");
         assert_eq!(verdict["fix"], json!(["bigbrotr migrate"]), "{verdict}");

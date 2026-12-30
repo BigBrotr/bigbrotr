@@ -4,7 +4,7 @@
 
 use std::fmt::Write;
 
-use bigbrotr_store::migrations::{BackupCheck, BackupResult, Kind, Planned, Rewrite, FileState};
+use bigbrotr_store::migrations::{BackupCheck, BackupResult, FileState, Kind, Planned, Rewrite};
 
 use super::form::{DASH, DOT, count, size, span, word};
 use super::inert::{inert, inert_line};
@@ -97,9 +97,16 @@ fn pending(s: &mut String, doc: &bigbrotr_store::MigrateDoc, style: &Style) {
         ("statistics", doc.statistics, again),
         ("views", doc.views, "no row changes".to_owned()),
     ];
-    let waits = || files.iter().filter(|(_, state, _)| *state == FileState::Pending);
+    let waits = || {
+        files
+            .iter()
+            .filter(|(_, state, _)| *state == FileState::Pending)
+    };
     let names = doc.pending.iter().map(|p| p.name.chars().count());
-    let width = names.chain(waits().map(|(name, ..)| name.len())).max().unwrap_or(0);
+    let width = names
+        .chain(waits().map(|(name, ..)| name.len()))
+        .max()
+        .unwrap_or(0);
     for p in &doc.pending {
         let engine = match p.engine.as_str() {
             "clickhouse" => "ch",
@@ -253,8 +260,8 @@ fn at_start(s: &mut String, pending: &[Planned]) {
 #[cfg(test)]
 pub(super) mod tests {
     use bigbrotr_store::migrations::{
-        Applied, BackupCheck, BackupResult, Kind, MigrateFormat, Planned, Rewrite, SchemaAfter,
-        FileState,
+        Applied, BackupCheck, BackupResult, FileState, Kind, MigrateFormat, Planned, Rewrite,
+        SchemaAfter,
     };
 
     use super::migrate;
@@ -379,9 +386,14 @@ pub(super) mod tests {
             store: views.store.clone(),
         };
         statistics.store.statistics = FileState::Pending;
-        statistics.store.counted_again = ["author_cohort", "author_day", "active_authors", "relay_list_stats"]
-            .map(str::to_owned)
-            .into();
+        statistics.store.counted_again = [
+            "author_cohort",
+            "author_day",
+            "active_authors",
+            "relay_list_stats",
+        ]
+        .map(str::to_owned)
+        .into();
         statistics.store.counted_again.sort();
         let mut refused = example_plan();
         refused.store.backup = check(BackupResult::Missing, None);

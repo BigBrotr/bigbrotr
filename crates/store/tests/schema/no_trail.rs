@@ -259,14 +259,11 @@ fn findings(files: &[(String, String)]) -> Vec<String> {
             }
         }
     }
-    for (path, text) in files
-        .iter()
-        .filter(|(p, _)| {
-            ["0001_record.sql", "statistics.sql", "views.sql"]
-                .iter()
-                .any(|file| p.starts_with("migrations/") && p.ends_with(&format!("/{file}")))
-        })
-    {
+    for (path, text) in files.iter().filter(|(p, _)| {
+        ["0001_record.sql", "statistics.sql", "views.sql"]
+            .iter()
+            .any(|file| p.starts_with("migrations/") && p.ends_with(&format!("/{file}")))
+    }) {
         // The statements come in the order of the text: each is found after the end of the one before it.
         let mut end = 0;
         for statement in statements(text) {

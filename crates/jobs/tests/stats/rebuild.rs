@@ -2021,7 +2021,9 @@ fn another(tables: &[&str], from: &str, to: &str) -> String {
     let mut file = STATISTICS.to_owned();
     for table in tables {
         let head = format!("CREATE TABLE IF NOT EXISTS {table} (");
-        let one = statements(STATISTICS).into_iter().find(|s| s.contains(&head));
+        let one = statements(STATISTICS)
+            .into_iter()
+            .find(|s| s.contains(&head));
         let one = one.unwrap();
         assert_eq!(one.matches(from).count(), 1, "{table}");
         file = file.replacen(one, &one.replace(from, to), 1);
@@ -2037,8 +2039,10 @@ fn another(tables: &[&str], from: &str, to: &str) -> String {
 async fn a_table_made_new_has_its_numbers_again() {
     let (rig, _) = Box::pin(days_and_months()).await;
     prune_before(&rig, "2026-10").await;
-    let removed = "SELECT count() > 20 FROM prune_stats WHERE month = 202609 AND row = ''";
-    assert_eq!(rig.read(removed).await, ["true"]);
+    let removed = "SELECT DISTINCT tbl FROM prune_stats WHERE row = '' AND tbl IN ('kind_day', 'relay_day') ORDER BY tbl";
+    assert_eq!(rig.read(removed).await, ["kind_day", "relay_day"]);
+    // The lists are due after a prune whatever `migrate` does.
+    trigger(&rig, D + 2).await.unwrap();
     let before = every_row(&rig).await;
     let made = ["kind_day", "zap_invoice", "relay_day"];
     let sync = "min_rows_to_fsync_after_merge = 1";
@@ -2049,7 +2053,9 @@ async fn a_table_made_new_has_its_numbers_again() {
     }
     let of = |rig: &BTreeMap<String, String>| -> BTreeMap<String, String> {
         let epoch = |at: &String| at.split(' ').next().unwrap().to_owned();
-        rig.iter().map(|(table, at)| (table.clone(), epoch(at))).collect()
+        rig.iter()
+            .map(|(table, at)| (table.clone(), epoch(at)))
+            .collect()
     };
     let waits = checkpoints(&rig).await;
     let report = trigger(&rig, D + 2).await.unwrap();
@@ -2059,17 +2065,25 @@ async fn a_table_made_new_has_its_numbers_again() {
         assert_eq!(&after[table], rows, "{table}");
     }
     let (was, now) = (of(&waits), of(&checkpoints(&rig).await));
-    let counted: Vec<&String> = was.keys().filter(|table| was[*table] != now[*table]).collect();
+    let counted: Vec<&String> = was
+        .keys()
+        .filter(|table| was[*table] != now[*table])
+        .collect();
     assert_eq!(counted, doc.counted_again.iter().collect::<Vec<_>>());
 
     let more = another(&["kind_day"], ") ENGINE", ", more UInt8) ENGINE");
     let e = migrate(&rig, &more).await.unwrap_err();
-    assert!(matches!(e, bigbrotr_store::Error::MigrateRefused { .. }), "{e}");
+    assert!(
+        matches!(e, bigbrotr_store::Error::MigrateRefused { .. }),
+        "{e}"
+    );
     assert!(e.to_string().contains("kind_day ("), "{e}");
     asked(&rig, "kind_day", &[202_608, 202_609], D + 2).await;
     let doc = migrate(&rig, &more).await.unwrap();
-    assert!(doc.counted_again.contains(&"kind_day".to_owned()), "{doc:?}");
+    assert!(
+        doc.counted_again.contains(&"kind_day".to_owned()),
+        "{doc:?}"
+    );
     assert_eq!(rows(&rig, "author_day").await, before["author_day"]);
-    let kept = "SELECT count() > 20 FROM prune_stats WHERE month = 202609 AND row = '' AND tbl != 'kind_day'";
-    assert_eq!(rig.read(kept).await, ["true"]);
+    assert_eq!(rig.read(removed).await, ["relay_day"]);
 }

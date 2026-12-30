@@ -14,7 +14,10 @@ use bigbrotr_store::{Error, Store};
 /// The statement of `STATISTICS` that makes `table`.
 fn statement(table: &str) -> &'static str {
     let head = format!("CREATE TABLE IF NOT EXISTS {table} (");
-    statements(STATISTICS).into_iter().find(|s| s.contains(&head)).unwrap()
+    statements(STATISTICS)
+        .into_iter()
+        .find(|s| s.contains(&head))
+        .unwrap()
 }
 
 /// `STATISTICS` with `from` of the statement of `table`, which has it once, as `to`.
@@ -163,13 +166,20 @@ async fn a_stop_in_the_middle_ends_in_a_count() {
     held.retain(|(name, _)| name != "kind_day");
     // The tables go in the order of their names, and the engine refuses the second one.
     let second = statement("relay_day");
-    let both = with("kind_day", KEY.0, KEY.1).replacen(second, &second.replace("UInt32", "NoType"), 1);
+    let both =
+        with("kind_day", KEY.0, KEY.1).replacen(second, &second.replace("UInt32", "NoType"), 1);
     let e = run(db.store(), &both).await.unwrap_err();
     assert!(e.to_string().contains("make the table relay_day"), "{e}");
     assert_eq!(key(&db).await, "kind, day, ins");
     let (after, jobs) = states(&db).await;
-    assert!(after.contains(&state("kind_day", "rebuilding", 0)), "{after:?}");
-    assert!(after.contains(&state("relay_day", "rebuilding", 0)), "{after:?}");
+    assert!(
+        after.contains(&state("kind_day", "rebuilding", 0)),
+        "{after:?}"
+    );
+    assert!(
+        after.contains(&state("relay_day", "rebuilding", 0)),
+        "{after:?}"
+    );
     assert!(jobs.contains(&"rebuild:kind_day".to_owned()), "{jobs:?}");
 
     let (password, at) = (db.clickhouse_password(), db.clickhouse_addr());
@@ -189,6 +199,24 @@ async fn a_stop_in_the_middle_ends_in_a_count() {
     assert_eq!(rows(&db).await, held);
     assert_eq!(states(&db).await, (after, jobs));
     assert!(migrations::refused(&c, Some(&url)).await.is_none());
+}
+
+// Property: a first run that stopped leaves no table of its build to another one: the next build makes each table by its
+// own statement. Source of truth: the key of the table that the first run had made.
+#[tokio::test]
+async fn a_first_run_that_stopped_leaves_no_table() {
+    let db = TempDb::unmigrated().await;
+    let second = statement("relay_day");
+    let both =
+        with("kind_day", KEY.0, KEY.1).replacen(second, &second.replace("UInt32", "NoType"), 1);
+    run(db.store(), &both).await.unwrap_err();
+    assert_eq!(key(&db).await, "kind, day, ins");
+    let doc = run(db.store(), STATISTICS).await.unwrap();
+    assert!(
+        doc.applied.is_empty() && doc.counted_again.is_empty(),
+        "{doc:?}"
+    );
+    assert_eq!(key(&db).await, "day, kind, ins");
 }
 
 // Property: a table that the file has no more goes with the tables of its steps, its state and its job, and what was made
@@ -236,12 +264,24 @@ async fn the_numbers_of_a_removed_month_hold_their_columns() {
         let said = e.to_string();
         assert!(said.contains("kind_day (2022-11)"), "{said}");
         assert!(said.ends_with("nothing was changed"), "{said}");
-        let fix = e.problem().fix.join(" ");
+        let fix = e.problem().fix;
+        assert!(
+            fix[0].contains("the compose.yaml that ran before"),
+            "{fix:?}"
+        );
         let gives_up = "bigbrotr rebuild kind_day --drop-removed --confirm=kind_day";
-        assert!(fix.contains("Stay on that release") && fix.contains(gives_up), "{fix}");
-        assert_eq!((rows(&db).await, states(&db).await), (held.clone(), before.clone()));
-        assert_eq!(migrations::migrate(db.store(), Mode::Check).await.unwrap(), []);
+        assert_eq!(fix[2..], [gives_up], "{fix:?}");
+        assert_eq!(
+            (rows(&db).await, states(&db).await),
+            (held.clone(), before.clone())
+        );
+        assert_eq!(
+            migrations::migrate(db.store(), Mode::Check).await.unwrap(),
+            []
+        );
     }
-    let doc = run(db.store(), &with("kind_day", KEY.0, KEY.1)).await.unwrap();
+    let doc = run(db.store(), &with("kind_day", KEY.0, KEY.1))
+        .await
+        .unwrap();
     assert_eq!(doc.statistics, FileState::Applied);
 }

@@ -46,7 +46,11 @@ fn files_in(engine: &str) -> Vec<(u32, String, String)> {
     let mut out: Vec<_> = std::fs::read_dir(dir)
         .unwrap()
         .map(|e| e.unwrap().path())
-        .filter(|p| p.extension().is_some_and(|x| x == "sql") && !p.ends_with("statistics.sql") && !p.ends_with("views.sql"))
+        .filter(|p| {
+            p.extension().is_some_and(|x| x == "sql")
+                && !p.ends_with("statistics.sql")
+                && !p.ends_with("views.sql")
+        })
         .map(|p| {
             let stem = p.file_stem().unwrap().to_str().unwrap().to_owned();
             let (n, name) = stem.split_once('_').unwrap();
@@ -479,8 +483,9 @@ async fn run_again(share: usize, whole: Arc<Vec<(String, String)>>) {
             .param("password", db.clickhouse_password())
             .execute()
     };
-    run(LEDGER).await.unwrap();
-    run(VIEWS_LEDGER).await.unwrap();
+    for ledger in [LEDGER, STATISTICS_LEDGER, VIEWS_LEDGER] {
+        run(ledger).await.unwrap();
+    }
     for (file, sql) in ch_files() {
         let all = statements(sql);
         for cut in 1..=all.len() {
@@ -520,18 +525,20 @@ async fn stopped_at(
             .execute()
     };
     run(LEDGER).await.unwrap();
-    for (before, row) in CLICKHOUSE[..j].iter().zip(ledger.iter()) {
-        for s in statements(before.sql) {
-            run(s).await.unwrap();
-        }
-        db.clickhouse()
-            .query("INSERT INTO schema_migrations VALUES (?, ?, ?, now64(3))")
-            .bind(row.0)
-            .bind(&row.1)
-            .bind(&row.2)
-            .execute()
-            .await
-            .unwrap();
+    let before = Options {
+        files: Files {
+            clickhouse: &CLICKHOUSE[..j.min(CLICKHOUSE.len())],
+            postgres: POSTGRES,
+            statistics: (j > CLICKHOUSE.len()).then_some(STATISTICS),
+            views: None,
+        },
+        ..Options::new()
+    };
+    if j > 0 {
+        migrations::run(db.store(), &before).await.unwrap();
+    }
+    if j == CLICKHOUSE.len() {
+        run(STATISTICS_LEDGER).await.unwrap();
     }
     // The mark that migrate writes before the first statement of a numbered file: its name and its fingerprint.
     if let Some((version, name, sha256)) = ledger.get(j) {
@@ -553,6 +560,12 @@ async fn stopped_at(
 /// The ClickHouse ledger table, as docs/spec/data.md#migrations writes it.
 const LEDGER: &str = "CREATE TABLE schema_migrations (version UInt32 CODEC(LZ4), name String CODEC(LZ4), \
      sha256 FixedString(64) CODEC(LZ4), applied DateTime64(3) CODEC(LZ4)) ENGINE = MergeTree ORDER BY version \
+     SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, min_rows_to_fsync_after_merge = 1";
+
+/// The ledger of the statistics, as docs/spec/data.md#statistics-file writes it.
+const STATISTICS_LEDGER: &str = "CREATE TABLE schema_statistics (applied DateTime64(6) CODEC(LZ4), \
+     name String CODEC(LZ4), sha256 String CODEC(LZ4), columns String CODEC(LZ4)) \
+     ENGINE = MergeTree ORDER BY (applied, name) \
      SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, min_rows_to_fsync_after_merge = 1";
 
 /// The ledger of the views, as docs/spec/data.md#views-file writes it.

@@ -1084,7 +1084,12 @@ impl Schemas {
         .chain(
             (files.into_iter())
                 .filter(|(_, stands, _)| is_beside && !stands)
-                .map(|(key, _, what)| (key.to_owned(), format!("{what} are not those of this binary"))),
+                .map(|(key, _, what)| {
+                    (
+                        key.to_owned(),
+                        format!("{what} are not those of this binary"),
+                    )
+                }),
         )
         .map(|(key, is)| Finding {
             key: format!("schema.{key}"),

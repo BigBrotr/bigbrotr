@@ -4,7 +4,7 @@
 #![allow(clippy::unwrap_used, clippy::panic)]
 
 use bigbrotr_store::migrations::{
-    BackupCheck, BackupResult, MigrateFormat, SchemaAfter, FileState,
+    BackupCheck, BackupResult, FileState, MigrateFormat, SchemaAfter,
 };
 use serde_json::{Value, json};
 

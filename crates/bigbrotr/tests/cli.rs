@@ -188,6 +188,7 @@ async fn migrate_dry_run_applies_nothing() {
     let postgres_alone = Options {
         files: Files {
             clickhouse: &[],
+            statistics: None,
             views: None,
             ..Files::BINARY
         },
@@ -253,6 +254,7 @@ async fn migrate_dry_run_applies_nothing() {
             format!(
                 "schema  clickhouse 0000 → 0001 · postgres 0001\n\
                  \x20 ch 0001_record  online  < 1 s\n\
+                 \x20 ch statistics   online  no number changes\n\
                  \x20 ch views        online  no row changes\n\
                  {config}\
                  backup  pre-{} not checked: no backup target is set\n\

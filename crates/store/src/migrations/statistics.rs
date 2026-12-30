@@ -18,11 +18,13 @@ use crate::{Error, Store, ch_error, pg_error};
 
 pub const STATISTICS: &str = include_str!("../../../../migrations/clickhouse/statistics.sql");
 
-/// The runs of the file on this database, the newest last, each with every table that it left there.
+/// The runs of the file on this database, each with a row for every table that it left there. The newest run counts.
 const LEDGER: &str = "CREATE TABLE IF NOT EXISTS schema_statistics (
   applied DateTime64(6) CODEC(LZ4),
-  tables  Array(Tuple(name String, sha256 String, columns String)) CODEC(LZ4)
-) ENGINE = MergeTree ORDER BY applied
+  name    String CODEC(LZ4),
+  sha256  String CODEC(LZ4),
+  columns String CODEC(LZ4)
+) ENGINE = MergeTree ORDER BY (applied, name)
 SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, min_rows_to_fsync_after_merge = 1";
 
 /// What the monthly tables read.
@@ -160,9 +162,8 @@ pub(crate) fn columns_now() -> BTreeMap<&'static str, String> {
 pub(crate) async fn kept_columns(ch: &Client) -> Result<BTreeMap<String, String>, Error> {
     let rows: Vec<(String, String)> = ch
         .query(
-            "SELECT t.name, t.columns FROM schema_statistics ARRAY JOIN tables AS t \
-             WHERE applied = (SELECT max(applied) FROM schema_statistics) \
-               AND t.name IN (SELECT tbl FROM prune_stats WHERE row = '')",
+            "SELECT name, columns FROM schema_statistics WHERE applied = (SELECT max(applied) FROM schema_statistics) \
+               AND name IN (SELECT tbl FROM prune_stats WHERE row = '')",
         )
         .fetch_all()
         .await
@@ -183,13 +184,15 @@ async fn last(ch: &Client) -> Result<Option<BTreeMap<String, Form>>, Error> {
     if exists == 0 {
         return Ok(None);
     }
-    let tables: Option<Vec<(String, String, String)>> = ch
-        .query("SELECT tables FROM schema_statistics ORDER BY applied DESC LIMIT 1")
-        .fetch_optional()
+    let tables: Vec<(String, String, String)> = ch
+        .query(
+            "SELECT name, sha256, columns FROM schema_statistics \
+             WHERE applied = (SELECT max(applied) FROM schema_statistics)",
+        )
+        .fetch_all()
         .await
         .map_err(ch_error(at))?;
     let form = |(name, sha256, columns)| (name, Form { sha256, columns });
-    let tables = tables.unwrap_or_default();
     Ok(Some(tables.into_iter().map(form).collect()))
 }
 
@@ -278,9 +281,8 @@ pub(super) async fn check(store: &Store, file: &str, change: &mut Change<'_>) ->
     let tables: Vec<String> = (lost.iter())
         .map(|(table, months)| format!("{table} ({months})"))
         .collect();
-    let commands: Vec<String> = (lost.iter())
-        .map(|(table, _)| format!("bigbrotr rebuild {table} --drop-removed --confirm={table}"))
-        .collect();
+    let gives_up = (lost.iter())
+        .map(|(table, _)| format!("\nbigbrotr rebuild {table} --drop-removed --confirm={table}"));
     Err(Error::MigrateRefused {
         reason: format!(
             "this release has other columns in tables of the statistics, and the numbers of months that a prune removed \
@@ -288,8 +290,9 @@ pub(super) async fn check(store: &Store, file: &str, change: &mut Change<'_>) ->
             tables.join("; ")
         ),
         fix: format!(
-            "{OLD_RELEASE}. Stay on that release, or give up the numbers of these months there, then upgrade again: {}",
-            commands.join(" && ")
+            "{OLD_RELEASE}\nthat release goes on with every number; or give up those of these months there, then upgrade \
+             again:{}",
+            gives_up.collect::<String>()
         ),
     })
 }
@@ -355,7 +358,7 @@ async fn write<'a>(
     let tables: Vec<(&str, &str, &str)> = tables
         .map(|(name, form)| (name, form.sha256.as_str(), form.columns.as_str()))
         .collect();
-    ch.query("INSERT INTO schema_statistics SELECT now64(6), ?")
+    ch.query("INSERT INTO schema_statistics SELECT now64(6), t.1, t.2, t.3 FROM (SELECT arrayJoin(?) AS t)")
         .bind(tables)
         .execute()
         .await
@@ -371,15 +374,25 @@ async fn wait_for_count(store: &Store, change: &Change<'_>) -> Result<(), Error>
     let tx = tx.map_err(pg_error(at))?;
     let mut rows = rebuild::statistics_lost(&tx, &change.emptied, Left::Nothing).await?;
     rows.extend(rebuild::statistics_lost(&tx, &change.readers, Left::Rows).await?);
-    let jobs: Vec<String> = rows.iter().map(|row| format!("rebuild:{}", row.tbl)).collect();
+    let jobs: Vec<String> = rows
+        .iter()
+        .map(|row| format!("rebuild:{}", row.tbl))
+        .collect();
     job::queue(&tx, &jobs, &serde_json::json!({ "cause": "schema" })).await?;
-    let gone: Vec<String> = change.gone.iter().map(|name| format!("rebuild:{name}")).collect();
+    let gone: Vec<String> = change
+        .gone
+        .iter()
+        .map(|name| format!("rebuild:{name}"))
+        .collect();
     tx.execute("DELETE FROM derived WHERE tbl = ANY($1)", &[&change.gone])
         .await
         .map_err(pg_error(at))?;
-    tx.execute("DELETE FROM job WHERE name = ANY($1) AND state = 'queued'", &[&gone])
-        .await
-        .map_err(pg_error(at))?;
+    tx.execute(
+        "DELETE FROM job WHERE name = ANY($1) AND state IN ('queued', 'running')",
+        &[&gone],
+    )
+    .await
+    .map_err(pg_error(at))?;
     for row in &rows {
         rebuild::copy_state(store, row).await?;
     }
@@ -431,7 +444,9 @@ mod tests {
         assert_eq!(wanted.len(), statements(STATISTICS).len() + 1);
         let tokens = |text: &str| -> Vec<String> {
             let tokens = fingerprint::tokens(text.as_bytes()).into_iter();
-            tokens.map(|t| String::from_utf8(t.to_vec()).unwrap()).collect()
+            tokens
+                .map(|t| String::from_utf8(t.to_vec()).unwrap())
+                .collect()
         };
         for (name, (_, form)) in wanted {
             assert_eq!(tokens(&form.columns), tokens(&has[name]), "{name}");
