@@ -6,9 +6,10 @@ use super::columns::{bars, lit};
 use super::draw::{Drawing, Mark, Px, Scale};
 use super::hit::{draw_hits, have_targets};
 use super::{
-    Chart, Column, Frame, LOW, Plot, Series, Value, draw_gaps, figure, hatches, key, named,
-    nothing, number, numbers,
+    Chart, Column, Frame, LOW, Plot, Series, Value, alone, empty, figure, key, low, named, nothing,
+    number, numbers, reasons, say_gaps,
 };
+use crate::web::fmt;
 use crate::web::html::Html;
 
 /// A column is this part of its period: more than in a chart that has the page for itself.
@@ -29,17 +30,22 @@ pub fn multiples(frame: &Frame<'_>, plot: &Plot<'_>, series: &[Series<'_>]) -> C
         ends: (String, String),
         /// What the one axis of all of them is.
         below: Html,
+        empty: Option<String>,
     }
     struct Multiple<'a> {
         name: &'a str,
         last: Html,
         svg: Html,
-        /// The largest value and its period.
+        /// The largest value and its period, over the chart: under it they would read as a date of the axis.
         largest: Option<(Html, String)>,
     }
     let (columns, n) = named(series);
     if n == 0 {
         return nothing(frame);
+    }
+    let numbers = numbers(frame, plot, n, &columns);
+    if let Some(alone) = alone(frame, plot, &columns, &numbers) {
+        return alone;
     }
     let drawings: Vec<Drawing> = columns
         .iter()
@@ -54,7 +60,11 @@ pub fn multiples(frame: &Frame<'_>, plot: &Plot<'_>, series: &[Series<'_>]) -> C
         let largest = known.reduce(|most, next| if next.2 > most.2 { next } else { most });
         Multiple {
             name,
-            last: newest.map(said).unwrap_or_default(),
+            last: if largest.is_some() {
+                newest.map(said).unwrap_or_default()
+            } else {
+                fmt::said(&reasons(values.iter()))
+            },
             svg: drawing.svg(
                 frame,
                 &format!("{}-{i}", frame.id),
@@ -63,28 +73,35 @@ pub fn multiples(frame: &Frame<'_>, plot: &Plot<'_>, series: &[Series<'_>]) -> C
             largest: largest.map(|(k, most, _)| (said(most), plot.x.short(k))),
         }
     });
+    // a chart with no number at all says why beside its name
+    let with_number = columns.iter().zip(&drawings);
+    let with_number = with_number.filter(|((_, values), _)| has_number(values));
+    let empty = empty(plot, with_number.map(|(_, drawing)| drawing));
     let body = Html::of(&Multiples {
         unit: plot.unit,
         charts: charts.collect(),
         ends: (plot.x.short(0), plot.x.short(n - 1)),
         below: plot.x.words(plot.period),
+        empty,
     });
-    let numbers = numbers(frame, plot, n, &columns);
-    figure(key(frame, hatches(&drawings)), body, numbers)
+    let key = key(frame, low(&drawings).into_iter().collect());
+    figure(key, body, numbers)
 }
 
 /// One small chart with the first and the last of its periods under it, for a place where its name and its last value
-/// stand already: a headline number. Its values are under the pointer and in the numbers.
+/// stand already: a headline number. Its values are under the pointer and in the numbers. With one value or none there is
+/// nothing to draw: the headline has it.
 pub fn small(frame: &Frame<'_>, plot: &Plot<'_>, values: &[Value]) -> Chart {
     #[derive(Template)]
     #[template(
-        source = r#"{{ svg }}<p class="mult-x"><span>{{ first }}</span><span>{{ last }}</span></p>"#,
+        source = r#"{{ svg }}<p class="mult-x"><span>{{ first }}</span><span>{{ last }}</span></p>{% if let Some(words) = empty %}<p class="chart-x">{{ words }}</p>{% endif %}"#,
         ext = "html"
     )]
     struct Small {
         svg: Html,
         first: String,
         last: String,
+        empty: Option<String>,
     }
     let series = Series {
         name: frame.what,
@@ -94,14 +111,22 @@ pub fn small(frame: &Frame<'_>, plot: &Plot<'_>, values: &[Value]) -> Chart {
     let Some(column) = columns.first().filter(|_| n > 0) else {
         return nothing(frame);
     };
+    let numbers = numbers(frame, plot, n, &columns);
+    if alone(frame, plot, &columns, &numbers).is_some() {
+        return Chart {
+            numbers,
+            ..Chart::default()
+        };
+    }
     let drawing = draw(plot, column, n, true);
     let body = Html::of(&Small {
         svg: drawing.svg(frame, frame.id, frame.what),
         first: plot.x.short(0),
         last: plot.x.short(n - 1),
+        empty: empty(plot, [&drawing]),
     });
-    let numbers = numbers(frame, plot, n, &columns);
-    figure(key(frame, hatches([&drawing])), body, numbers)
+    let key = key(frame, low([&drawing]).into_iter().collect());
+    figure(key, body, numbers)
 }
 
 /// A value with the words that it never stands without, or why there is none.
@@ -126,13 +151,19 @@ fn said(value: &Value) -> Html {
     })
 }
 
+fn has_number(values: &[Value]) -> bool {
+    values.iter().any(|value| value.number().is_some())
+}
+
 fn draw(plot: &Plot<'_>, column: &Column, n: usize, is_pointed: bool) -> Drawing {
     let (_, values) = column;
     let most = values.iter().filter_map(Value::number).fold(0.0, f64::max);
     let scale = Scale::to(most, 2.0, HEIGHT - 2.0);
     let mut drawing = Drawing::bare("ch-mult", SMALLEST, HEIGHT + 1.0);
     let column = std::slice::from_ref(column);
-    draw_gaps(&mut drawing, column, n, (2.0, HEIGHT - 2.0));
+    if has_number(values) {
+        say_gaps(&mut drawing, column, n, (2.0, HEIGHT - 2.0));
+    }
     bars(&mut drawing, &scale, values, BAR);
     drawing.marks.push(Mark::Horizontal {
         y: Px(HEIGHT + 0.5),

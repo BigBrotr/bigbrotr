@@ -18,6 +18,8 @@ pub(super) struct Filters<'a> {
     /// The narrow form of the design system, for a list with many filters.
     is_two: bool,
     rows: Vec<Row>,
+    /// The first row of those that stand closed under "More filters".
+    more: Option<usize>,
     /// A term and its description after the others: a form.
     last: Html,
 }
@@ -25,6 +27,8 @@ pub(super) struct Filters<'a> {
 struct Row {
     name: String,
     values: Vec<Value>,
+    /// What the values mean, beside them.
+    note: Option<&'static str>,
 }
 
 struct Value {
@@ -44,6 +48,7 @@ impl<'a> Filters<'a> {
             without,
             is_two: false,
             rows: Vec::new(),
+            more: None,
             last: Html::default(),
         }
     }
@@ -53,6 +58,29 @@ impl<'a> Filters<'a> {
             is_two: true,
             ..self
         }
+    }
+
+    /// The filters after this one are for few readers: closed, while none of them is in force.
+    pub(super) fn more(&mut self) {
+        self.more = Some(self.rows.len());
+    }
+
+    /// What the values of the last filter mean.
+    pub(super) fn note(&mut self, note: &'static str) {
+        if let Some(row) = self.rows.last_mut() {
+            row.note = Some(note);
+        }
+    }
+
+    /// The rows that stand open, and those under "More filters".
+    fn parts(&self) -> (&[Row], &[Row]) {
+        self.rows.split_at(self.more.unwrap_or(self.rows.len()))
+    }
+
+    /// A filter under "More filters" is in force.
+    fn is_open(&self) -> bool {
+        let is_all = |row: &Row| row.values.first().is_none_or(|all| all.is_on);
+        !self.parts().1.iter().all(is_all)
     }
 
     pub(super) fn ending(self, last: Html) -> Self {
@@ -91,22 +119,9 @@ impl<'a> Filters<'a> {
 
     /// A choice of the page with no "all": each value with its text and, where the document has one, its count.
     pub(super) fn choice(&mut self, name: &str, here: &str, values: &[(&str, &str, Option<u64>)]) {
-        self.choice_without(name, &[], here, values);
-    }
-
-    /// `choice` whose links leave more parameters out: those of the value that is here.
-    pub(super) fn choice_without(
-        &mut self,
-        name: &str,
-        without: &[&str],
-        here: &str,
-        values: &[(&str, &str, Option<u64>)],
-    ) {
-        let without = [self.without, without].concat();
         let of = |(value, text, count): &(&str, &str, Option<u64>)| Value {
             is_word: value == text,
             count: *count,
-            href: self.address.to(self.path, &without, &[(name, value)]),
             ..self.word(name, text, value, *value == here)
         };
         let values = values.iter().map(of).collect();
@@ -159,6 +174,7 @@ impl<'a> Filters<'a> {
         self.rows.push(Row {
             name: name.to_owned(),
             values,
+            note: None,
         });
     }
 }
