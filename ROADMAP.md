@@ -33,6 +33,25 @@ v0.1 to v0.10 are build stages; v1.0 "validate" is the harden phase and ends wit
 - The soak: staging runs the newest green `dev` build; the lead reads it in the build phase, after it the sweeper opens one `correctness` issue per defect. It gates nothing.
 - A longer proof is a v1.0 row ([early proofs](docs/EXIT.md#early-proofs)).
 
+## The parts
+
+The code, its tests, its tables and its texts are written again, each part in the best form that is known now (`AGENTS.md`). A fault of a part is repaired in the new form, not in the old one before; only false or lost data, a stop or a hole for a stranger is repaired at once. A row goes when its part is in `dev`.
+
+| Part | Holds |
+|---|---|
+| 1 | A session, from its order to its row; the live subscription as one state |
+| 2 | The epoch and what writes beside it: import, prune, the start after a stop |
+| 3 | Reads: one current version, one cursor, one time for a request; the walk of a query |
+| 4 | Statistics: what a step says once; what is counted again, and when |
+| 5 | The census: the one rule of the aliases, one budget of connections, one verdict |
+| 6 | The documents of the API, settings |
+| 7 | Import and export files, doctor, backup and restore |
+| 8 | Pages: words, names, one skeleton, tables |
+| 9 | Pages: charts and home |
+| 10 | Pages: event, author, relay; failed and unknown answers |
+
+Then fresh readers read everything again, and what they prove is written again.
+
 ## Later, each with its trigger
 
 | Row | Trigger |

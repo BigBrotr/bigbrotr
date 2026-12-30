@@ -1,7 +1,7 @@
 <a id="spec"></a>
 # BigBrotr specification
 
-This folder is the specification of BigBrotr: the decided design, one version only. Issues, pull requests and agents cite it. Where code and this specification differ, one of them is a bug: fix the code, or change the section that the issue cites in the same pull request with a `Spec change:` line. A `DECISIONS.md` row is never changed this way: the pull request stays a draft with a `Spec conflict: <anchor>: <reason>` line, and the planner decides ([../../AGENTS.md](../../AGENTS.md)).
+This folder is the specification of BigBrotr: the decided design, one version only. Issues, pull requests and agents cite it. Where code and this specification differ, one of them is a bug: fix the code, or change the section that the issue cites in the same pull request. A `DECISIONS.md` row that is wrong changes there too; only a choice that would make another product waits ([../../AGENTS.md](../../AGENTS.md)).
 
 <a id="files"></a>
 ## Files

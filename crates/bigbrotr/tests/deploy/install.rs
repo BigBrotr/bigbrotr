@@ -610,8 +610,8 @@ fn install_failure_keeps_the_old_stack() {
 // drop starts no old build on the empty folder, and the data that it set aside goes with the next install that ends
 // well. Hostile words (an unknown option, the option after the SHA, the option
 // twice, two SHAs) exit 1 with one line that gives the usage and touch nothing; a run that holds the stack refuses
-// --fresh before anything is dropped. Source of truth: the file in the data folder, docs/spec/deploy.md#staging (the
-// data stays when the schema is the same) and docs/EXIT.md "Runs" (a run holds the stack; its check counts only the
+// --fresh before anything is dropped. Source of truth: the file in the data folder, docs/spec/deploy.md#staging (only
+// `--fresh` drops the data) and docs/EXIT.md "Runs" (a run holds the stack; its check counts only the
 // rows since RUN_START).
 #[test]
 fn install_fresh_starts_on_empty_engines() {

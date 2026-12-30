@@ -406,7 +406,7 @@ def check(root, p, offline):
         ok = value is not None and (value <= cap if isinstance(cap, int) else value == cap)
         failed += not ok
         print("%-4s %-38s %s / %s" % ("ok" if ok else "FAIL", name, "missing" if value is None else value, cap))
-    if any(isinstance(cap, str) and value != cap for _, value, cap in rows):
+    if any(isinstance(cap, str) and value != cap and name not in NEEDED for name, value, cap in rows):
         print("     model or effort differ: run tools/profile --apply, then commit")
     if offline:
         print("skip open issues, open milestones  (not counted: --offline)")
