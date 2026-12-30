@@ -187,9 +187,10 @@ pub(crate) async fn answered() -> Rig {
     rig
 }
 
-// Property: slices of seven events (K is 8 times that), which cut the days of an author, give the rows of one slice in
-// each of the four tables, the distinct days of `selective_absence_author` included. Source of truth: the run in one
-// slice, whose cells are counted by hand here, and which each table's own test compares with a direct query.
+// Property: slices of fewer than seven events, for an event is eight rows of K and each of its copies more, which cut the
+// days of an author, give the rows of one slice in each of the four tables, the distinct days of
+// `selective_absence_author` included. Source of truth: the run in one slice, whose cells are counted by hand here, and
+// which each table's own test compares with a direct query.
 #[tokio::test]
 async fn slices_sum() {
     let rig = answered().await;

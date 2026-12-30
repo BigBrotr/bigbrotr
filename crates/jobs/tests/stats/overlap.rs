@@ -259,7 +259,7 @@ async fn monthly_slices_exact() {
         run(&rig, table, MONTH, ONE).await.unwrap();
         let one = rig.read(&summed).await;
         assert!(one.len() > 10, "{table}: {one:?}");
-        // A slice of a month has 8 times fewer events than K.
+        // An event is eight rows of K and each of its copies two, so a slice has fewer than 1,000 events.
         run(&rig, table, MONTH, 8 * 1_000).await.unwrap();
         assert_eq!(rig.read(&summed).await, one, "{table}");
     }
