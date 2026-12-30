@@ -10,7 +10,7 @@ use bigbrotr_core::{EventId, PubKey};
 use crate::common::{Answer, get, send};
 use crate::first_day::{first_hour, serve};
 use crate::links::out_of_place;
-use crate::markup::{said, tags};
+use crate::markup::{said, tags, within};
 use crate::recorded::{self, AUTHOR};
 
 const FORM: &str = "content-type: application/x-www-form-urlencoded";
@@ -90,7 +90,7 @@ async fn box_takes_what_people_paste() {
         let answer = typed(addr, "/go", "q", input).await;
         assert_eq!(answer.status, 303, "{input}: {}", answer.text());
         let page = get(addr, answer.header("location").unwrap()).await;
-        let text = said(&tags(page.text()));
+        let text = said(within(&tags(page.text()), "main"));
         assert_eq!(page.status, status, "{input}: {text}");
         assert_eq!(text.contains("HTTP"), status != 200, "{input}: {text}");
         assert!(text.contains(says), "{input}: {says}: {text}");
