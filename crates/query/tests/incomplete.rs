@@ -575,6 +575,8 @@ async fn rebuild_during_a_request() {
                 true => (Ok(()), 2),
                 // `by_author` and `by_time`
                 false if json.contains("kinds") => (Ok(()), 2),
+                // `by_author` before and after its times are read; the record itself answers where it was rebuilt
+                false if json.contains("coordinates") => (Ok(()), 2),
                 false => (Ok(()), 0),
             };
             let got = page(&q, &json).await.map(|_| ());
