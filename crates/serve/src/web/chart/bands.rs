@@ -173,7 +173,7 @@ struct Span {
 pub fn bands(frame: &Frame<'_>, axis: Period, bands: &[Band<'_>]) -> Chart {
     #[derive(Template)]
     #[template(
-        source = r#"{% if let Some(relay) = relay %}<span class="id">{{ relay }}</span> {% endif %}{% if let Some(method) = method %}{{ state::method(*method) }} {% endif %}{{ covered }} of the asked time covered"#,
+        source = r#"{% if let Some(relay) = relay %}<span class="id">{{ relay }}</span> {% endif %}{% if let Some(method) = method %}{{ state::method(**method) }} {% endif %}{{ covered }} of the asked time covered"#,
         ext = "html"
     )]
     struct Words {
