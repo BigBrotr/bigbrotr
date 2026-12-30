@@ -98,6 +98,15 @@ async fn relay_choice() {
     }
 }
 
+/// The words of a page for a method of the documents.
+fn method(of: &Value) -> &str {
+    match of.as_str().unwrap() {
+        "neg" => "comparison of ids",
+        "req" => "history",
+        word => word,
+    }
+}
+
 // Property (`web::relay_page_blocks`): each block of each tab of a relay that is watched in every way says the fields of
 // its documents: the facts under the title with the alias and the other relay of the host, the answer, the fact sheet, the
 // checks, the sessions, the record, and the NIP-11 document with what its last version changed. Source of truth: the
@@ -248,12 +257,7 @@ async fn relay_page_blocks() {
     assert_eq!(list.len(), items.len());
     for (row, item) in list.iter().zip(items) {
         assert_eq!(cell(row, ""), item["id"].to_string());
-        let method = match item["method"].as_str().unwrap() {
-            "neg" => "comparison of ids",
-            "req" => "history",
-            method => method,
-        };
-        assert_eq!(cell(row, "method"), method);
+        assert_eq!(cell(row, "method"), method(&item["method"]));
         assert_eq!(cell(row, "found"), item["found"].to_string());
         assert_eq!(cell(row, "missing"), item["missing"].to_string());
         assert!(cell(row, "ran").contains(&second(&item["started_ms"])));
@@ -318,7 +322,7 @@ async fn relay_page_blocks() {
     for (row, item) in history.iter().zip(methods) {
         let covered = percent(item["covered_of_asked"].as_f64().unwrap());
         assert!(
-            row.starts_with(item["method"].as_str().unwrap()) && row.contains(&covered),
+            row.starts_with(method(&item["method"])) && row.contains(&covered),
             "{row}"
         );
     }
