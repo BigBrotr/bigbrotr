@@ -208,7 +208,8 @@ pub struct SessionEnd {
     pub relay: RelayId,
     pub access: Access,
     pub method: Method,
-    /// The filter asked, with its notes; the asked window of a history session is here.
+    /// The filter asked, with its notes; the asked window of a history session is here. What the session read is not: that
+    /// is `window`, `unclaimed`, `cut` and `read`, and the row says it once every verdict is given.
     pub filter: String,
     /// The bottom of the window that a history session asked in the end, `since` of `filter`: a range of several months
     /// whose answer did not fit in one page or one list ends at the start of a month (docs/spec/collect.md#ranges).
@@ -224,6 +225,9 @@ pub struct SessionEnd {
     pub unclaimed: Option<Window>,
     /// `neg`: the last piece, whose set is not shown to be whole (docs/spec/collect.md#set-proof): pages ask it.
     pub cut: Option<Window>,
+    /// Of a walk of joined kinds, which claims no window: the second down to which it read
+    /// (docs/spec/collect.md#joined-kinds).
+    pub read: Option<u64>,
     /// When the session ran; for `live`, `[started_ms, ended_ms)` is exactly the time the actor read the socket.
     pub started_ms: i64,
     pub ended_ms: i64,
@@ -258,6 +262,16 @@ pub struct SessionEnd {
     /// `Handle::forget`. The next NIP-77 session of its kind, history or revisit, goes on from there
     /// (docs/spec/collect.md#nip77, "An open piece").
     pub parked: bool,
+}
+
+impl SessionEnd {
+    /// What it read below `top` does not count, claimed or not: it is asked again. `false`: it read nothing there.
+    pub fn takes_back(&mut self, top: u64) -> bool {
+        let read = (self.window, self.unclaimed);
+        self.window.t_from = self.window.t_from.max(top).min(self.window.t_to);
+        self.unclaimed = self.unclaimed.filter(|w| w.t_from >= top);
+        (self.window, self.unclaimed) != read
+    }
 }
 
 /// What a session cost: `SessionEnd::{messages, bytes, pages}`. Each message counts in one session only.
@@ -1376,10 +1390,9 @@ struct Running {
     cause: Option<String>,
     /// The saturated seconds of a walk inside its written window (docs/spec/collect.md#req-walk).
     saturated: Vec<Gap>,
-    /// `SessionEnd::unclaimed`, `SessionEnd::cut`.
+    /// `SessionEnd::unclaimed`, `SessionEnd::cut`, `SessionEnd::read`.
     unclaimed: Option<Window>,
     cut: Option<Window>,
-    /// Of a walk of joined kinds, which claims no window, from its end on: the second down to which it read.
     read: Option<u64>,
     started_ms: i64,
     window: Window,
@@ -1456,10 +1469,7 @@ impl Running {
             Some(Note::Audit) => members.push(r#""revisit":true,"audit":true"#.to_owned()),
             Some(Note::Present) => members.push(r#""present":true"#.to_owned()),
             Some(Note::Sync) => members.push(r#""sync":true"#.to_owned()),
-            Some(Note::Joined(at)) => {
-                members.push(format!(r#""revisit":true,"joined":{at}"#));
-                members.extend(self.read.map(|read| format!(r#""read":{read}"#)));
-            }
+            Some(Note::Joined(at)) => members.push(format!(r#""revisit":true,"joined":{at}"#)),
             None => {}
         }
         if self.retry.is_some() {
@@ -1481,9 +1491,6 @@ impl Running {
                 })
                 .collect();
             members.push(format!(r#""saturated":[{}]"#, gaps.join(",")));
-        }
-        for (key, w) in [("unclaimed", self.unclaimed), ("cut", self.cut)] {
-            members.extend(w.map(|w| format!(r#""{key}":[{},{}]"#, w.t_from, w.t_to)));
         }
         members.retain(|m| !m.is_empty());
         format!("{{{}}}", members.join(","))
@@ -1726,6 +1733,7 @@ impl<R> Ctx<R> {
             window: s.window,
             unclaimed: s.unclaimed,
             cut: s.cut,
+            read: s.read,
             started_ms: s.started_ms,
             // A session that got no frame ends at its start when the socket ends at an earlier last frame: it ran
             // for no time, never backwards.

@@ -1174,8 +1174,9 @@ fn shown(net: &bigbrotr_replay::Handle, events: &[Event]) -> BTreeSet<EventId> {
 // neg::bodies_of_one_connection_at_a_time (docs/spec/collect.md#nip77, "An open piece"). Property: a relay
 // that closes each connection after 100 bodies gets, after its first 6 connections of history, one at a time, and comes
 // to the end of its window all the same: no connection goes for nothing but the live one and one for each session, and no
-// body comes twice but the samples of a check and the events of the questions after a piece. Source of truth: the 2,000 ids of the corpus, so 20 connections; the
-// connections and the bodies that the relay counted; the rows of `sessions FINAL` and `samples`.
+// body comes twice but the samples of a check and the events of the questions after a piece. Source of truth: the 2,000 ids
+// of the corpus, so 20 connections; the connections and the bodies that the relay counted; the rows of `sessions FINAL` and
+// `samples`.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn bodies_of_one_connection_at_a_time() {
     const IDS: usize = 2_000;
@@ -1435,6 +1436,56 @@ async fn unserved_by_two_hosts_is_no_violation() {
             "{order:?}"
         );
         assert_eq!(ends(&db, first).await.last(), Some(&ok), "{order:?}");
+    }
+}
+
+// Property: a session whose relay did not serve too many of the ids that it listed read nothing, also on a relay that refuses
+// broad filters, whose sets no session claims: its window is asked again, as on any other relay. Source of truth: the table
+// of docs/spec/collect.md#sessions (`violation` covers nothing, "the window after the others"); the 20 ids that it withholds.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_set_with_unserved_ids_is_asked_again_where_no_set_is_claimed() {
+    for refuses in [false, true] {
+        let db = TempDb::new().await;
+        let events = synthetic(500);
+        let withhold = Hostile::Withhold {
+            ids: some_of(&events, 20, 20),
+        };
+        let mut own = own::Own::default();
+        let nip77 = ReplayClass::Nip77(Nip77::default());
+        let a = own.add(&db, &events, nip77, Some(withhold)).await;
+        let start = UNIX_EPOCH + Duration::from_secs(START_S);
+        let probe = bigbrotr_store::pg::Probe {
+            history_filter: None,
+            class: Some(Class::Nip77),
+            probed_at: Some(start),
+            auth_required: Some(false),
+            broad_filters_refused: Some(refuses),
+        };
+        db.store().write_probe(a, start, &probe).await.unwrap();
+        let wiring = Wiring {
+            step_s: 600,
+            ..Wiring::default()
+        };
+        let mut role = Role::start_with(&db, &own.relays, NOV_1, wiring).await;
+        role.until("the first session", || async {
+            !ends(&db, a).await.is_empty()
+        })
+        .await;
+        // Five hours of the plan: the wait is one.
+        super::asks::steps_on(&mut role, 30).await;
+        role.stop().await;
+        let rows: Vec<(String, String)> = db
+            .clickhouse()
+            .query(
+                "SELECT toString(status), filter FROM sessions FINAL \
+                 WHERE method = 'neg' AND status != 'open' AND asked_from < ? ORDER BY id",
+            )
+            .bind(DEC_1)
+            .fetch_all()
+            .await
+            .unwrap();
+        let again = rows.iter().any(|(status, _)| status == "violation");
+        assert!(again, "refuses {refuses}: asked once: {rows:#?}");
     }
 }
 

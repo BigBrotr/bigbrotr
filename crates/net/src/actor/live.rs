@@ -559,7 +559,7 @@ impl<R: Resolve + Send + Sync + 'static> Actor<R> {
             Ok(open) => {
                 self.ctx.dialled(None);
                 self.socket(SocketState::Connected, None);
-                self.read(open.socket).await
+                Box::pin(self.read(open.socket)).await
             }
             Err(e) => {
                 if self.ctx.refused_dial(&e).await {

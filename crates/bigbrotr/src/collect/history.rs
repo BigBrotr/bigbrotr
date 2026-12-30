@@ -1686,7 +1686,8 @@ impl Runner {
             .as_ref()
             .map(|(at, _)| *at + Duration::from_secs(revisit::DAY_S));
         if read.is_none_or(|next| next <= now) {
-            self.asked_kinds = Some((now, self.parts.store.asked_kinds().await?));
+            let since = since.unwrap_or(u64::MAX);
+            self.asked_kinds = Some((now, self.parts.store.asked_kinds(since).await?));
         }
         let recent = clock.saturating_sub(revisit::RECENT_S);
         if self.revisited.is_none() {
@@ -2834,7 +2835,7 @@ impl Runner {
                     audits.again(end.window, unix_s((self.setup.clock)()));
                 }
                 end.status = Status::Interrupted;
-                end.window.t_from = end.window.t_to;
+                end.takes_back(end.window.t_to);
             }
         }
         self.close(session, end).await;

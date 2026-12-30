@@ -898,8 +898,6 @@ mod sync {
                 inside(cut).filter(|e| stage.bodies.contains(&e.id)).count(),
                 250 + 19
             );
-            let named = format!(r#""cut":[{},{}]"#, cut.t_from, cut.t_to);
-            assert!(end.filter.contains(&named), "{}", end.filter);
 
             // A session of it alone, in one piece, covers nothing.
             let mut run = spawn_limits(Some(net.addr(0)), None, self::limits());

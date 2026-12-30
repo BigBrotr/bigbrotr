@@ -86,8 +86,8 @@ pub(super) async fn fronted(db: &TempDb, port: u16, class: Class) -> (RelayId, R
 // samples::one_row_per_asked_id. Property: the samples of a session are one row for each id asked, with its claim, its
 // outcome, its `created_at` and kind, and the time of the last request for it. R (NIP-77) leaves 20 events of 2023-12
 // out of its set and its pages, which the record holds as its sightings, and serves 5 of them by id; it announces 1 event
-// whose body the record has from X, and never serves it; it answers a request for 2 events of 2023-11, which X alone gave, with
-// `CLOSED auth-required:`. The session of 2023-12 has 21 rows; it fails, so the next one is of one month
+// whose body the record has from X, and never serves it; it answers a request for 2 events of 2023-11, which X alone gave,
+// with `CLOSED auth-required:`. The session of 2023-12 has 21 rows; it fails, so the next one is of one month
 // (docs/spec/collect.md#ranges): 2023-11, with 2 rows. Hostile: a relay that denies what it serves and serves not what
 // it announces. Oracles: `samples` and `sessions FINAL`, read with SQL of these tests; docs/spec/data.md#samples (the
 // tables of `claim` and `outcome`).
