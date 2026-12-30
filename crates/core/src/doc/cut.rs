@@ -8,7 +8,7 @@ use serde::{Deserialize, Serialize};
 
 use super::problem::Instead;
 use super::stats::Period;
-use super::{FailedTable, MissingWord};
+use super::{FailedTable, Missing, MissingWord};
 use crate::time::{age, at_second};
 
 /// What a statistics answer was computed from: with the same cut, the same request gives the same number.
@@ -366,8 +366,10 @@ pub struct FirstCount {
     /// The command that counts what is stored now.
     pub meanwhile: String,
     /// The table whose count failed: then `at_ms` is the next try, null while it is due or runs, and the first numbers
-    /// are there when a try ends well. Null while nothing failed, or while PostgreSQL does not say it.
+    /// are there when a try ends well. Null while nothing failed; null with `not_read` in `missing` while the state of
+    /// the job cannot be read.
     pub failed: Option<Box<FailedTable>>,
+    pub missing: Missing,
 }
 
 impl FirstCount {
@@ -388,6 +390,11 @@ impl FirstCount {
         }
     }
 
+    /// Its time has passed, and nobody can say whether its count goes on or failed.
+    pub fn is_in_doubt(&self) -> bool {
+        self.at_ms.is_none() && !self.missing.0.is_empty()
+    }
+
     /// The clause that every surface says.
     pub fn when(&self) -> String {
         if let Some(failed) = &self.failed {
@@ -397,6 +404,16 @@ impl FirstCount {
         match (self.period, self.at()) {
             (Period::Month, Some(at)) => {
                 format!("a month is counted after its end, at the earliest at {at}")
+            }
+            (period, None) if self.is_in_doubt() => {
+                let ended = if period == Period::Month {
+                    "months"
+                } else {
+                    "days"
+                };
+                format!(
+                    "the {ended} that ended are not counted yet, and it is not known now whether their count failed"
+                )
             }
             (Period::Month, None) => "the months that ended are being counted now".to_owned(),
             (_, Some(at)) => format!("the first full day is counted at {at}"),

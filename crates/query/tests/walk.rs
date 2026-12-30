@@ -161,8 +161,9 @@ async fn same_events_by_every_path() {
 // Property: a filter that meets a match only among its oldest events reaches it through pages that each stay inside the
 // budget: a page whose budget ends has a `next` and `read_to`, also with no item; the pages together have each event
 // once, in order, and none is lost; `next` is null on the last page alone, and `read_to` with it. The same for a full
-// page, where `read_to` is the time of its last item. The count is refused with the `since` that fits. Source of truth:
-// a direct query over `events`, and `system.query_log` of the engine for the rows of each page.
+// page, where `read_to` is the time of its last item. The count is refused, and its `fits` is null: a later `since` that
+// keeps a match is refused too. Source of truth: a direct query over `events`, and `system.query_log` of the engine for
+// the rows of each page.
 #[tokio::test]
 async fn short_page_goes_on() {
     let db = database().await;
@@ -236,15 +237,22 @@ async fn short_page_goes_on() {
     assert!(empty >= 1, "no page ended early");
 
     let refused = q.count(&f, None, small).await.unwrap_err().problem();
-    let fits = refused.fits.unwrap().unwrap();
-    assert!(fits.estimate);
+    assert_eq!(refused.kind, "/docs/problems#query-too-broad");
+    assert_eq!(refused.fits.unwrap(), None);
+    // from the newest match on, the count is as large as over everything
+    let newest = "SELECT max(created_at) FROM events WHERE ";
+    let newest: u64 = db
+        .clickhouse()
+        .query(&format!("{newest}{both}"))
+        .fetch_one()
+        .await
+        .unwrap();
+    assert!(newest < 1_796_000_100, "{newest}");
     let since = filter(&format!(
-        r##"{{"#t": ["x"], "#p": ["y"], "since": {}}}"##,
-        fits.since
+        r##"{{"#t": ["x"], "#p": ["y"], "since": {newest}}}"##
     ));
-    let count = q.count(&since, None, small).await.unwrap().count;
-    let above = direct(&db, &format!("{both} AND created_at >= {}", fits.since)).await;
-    assert_eq!(count, Some(u64::try_from(above.len()).unwrap()));
+    let refused = q.count(&since, None, small).await.unwrap_err().problem();
+    assert_eq!(refused.kind, "/docs/problems#query-too-broad");
 }
 
 // Property: a page has at most 1 MiB of events, as JSON, or one event alone, however large. The pages of a walk

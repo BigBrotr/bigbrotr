@@ -2883,6 +2883,40 @@ async fn a_prune_waits_for_the_epochs_that_come_again() {
     assert_eq!(ids_in(&db, "events", "1").await.len(), before.len() - 1);
 }
 
+// Property: a `prune --to` lowers nothing while the journal holds an epoch of a killed collect, which its next start would
+// write again at the level of before; after that start it runs, and the next start brings no richer row. Source of truth:
+// the levels of `events` by SQL.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_prune_to_a_level_waits_for_the_epochs_that_come_again() {
+    let (mut db, events, relays) = setup().await;
+    db.sync_with(|| Ok(()));
+    let mut writer = db.writer().await;
+    let mut epoch = testkit::epoch(0);
+    epoch.push(copy(&events[0], relays[0], W_MS), Seen::New);
+    testkit::seal(&mut epoch, SEAL_MS, W_MS);
+    testkit::commit(&mut writer, &mut epoch).await.unwrap();
+    drop(writer);
+    let kind = events[0].kind.0;
+    let action = || Action::Kinds {
+        list: KindList::parse(&kind.to_string()).unwrap(),
+        stores: vec![Level::Lean],
+        to: Some(Poorer::Lean),
+        before: None,
+    };
+    let richer = format!("kind = {kind} AND level = 'full'");
+    let before = ids_in(&db, "events", &richer).await;
+    assert!(before.contains(&hex::encode(events[0].id.0)));
+    let refused = prune::apply(db.store(), action(), Some(&action().name()), false).await;
+    let e = refused.unwrap_err();
+    assert!(matches!(e, Error::CollectNotStopped { .. }), "{e}");
+    assert_eq!(ids_in(&db, "events", &richer).await, before);
+
+    db.writer().await.complete_journal().await.unwrap();
+    confirmed(db.store(), action()).await;
+    db.writer().await.complete_journal().await.unwrap();
+    assert_eq!(ids_in(&db, "events", &richer).await, BTreeSet::new());
+}
+
 // Property: a prune says that a step is done, in `prune_log`, only after a good call of the disk: with the disk refusing
 // one call of the action, first, second and so on, the action ends there and the newest row is that of the step before.
 // The next tick of `maintain` ends it. Source of truth: docs/spec/flow.md#one-sync ("Every other writer"), `prune_log` by
