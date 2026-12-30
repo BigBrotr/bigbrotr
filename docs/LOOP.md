@@ -63,7 +63,7 @@ Two parts that share a file are not written at the same time.
 
 ## An owner change
 
-A core file goes in as everything else: a branch, a pull request, one read, then `tools/merge-train --owner N`, which waits for the train that runs.
+A core file goes in as everything else: a branch, a pull request, one read, then the train with the option `--owner N`, which the lead runs and which waits for the train that runs.
 
 ## When the run stops
 
