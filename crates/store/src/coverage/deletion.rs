@@ -189,7 +189,7 @@ WITH
     SELECT DISTINCT r.1 AS author, r.3 AS at, arrayJoin(r.5) AS id, toFixedString(substring(id, 1, 8), 8) AS id8
     FROM (SELECT arrayJoin(requests) AS r)),
   by_version AS (
-    SELECT r.1 AS author, r.2 AS until, r.3 AS at, arrayJoin(r.6) AS version, version.1 AS kind, version.2 AS address
+    SELECT DISTINCT r.1 AS author, r.2 AS until, r.3 AS at, arrayJoin(r.6) AS version, version.1 AS kind, version.2 AS address
     FROM (SELECT arrayJoin(requests) AS r)
     WHERE kind IN (0, 3) OR kind BETWEEN 10000 AND 19999 OR kind BETWEEN 30000 AND 39999),
   by_vanish AS (
@@ -253,7 +253,8 @@ WHERE arrayMax(h -> if(h.6 <= asked_at AND h.2 <= created_at AND created_at < h.
                        AND (h.5 OR arrayExists(k -> k % 4 = 2, before))
                        AND NOT arrayExists(k -> k.1 <= kind AND kind <= k.2, h.4), h.1, 0), horizons) * 4 + 1 < last
 GROUP BY author, id, kind, created_at
-ORDER BY row_number() OVER (PARTITION BY author ORDER BY sipHash64(id, seed), id), sipHash64(id, seed), id LIMIT ?
+ORDER BY row_number() OVER (PARTITION BY author ORDER BY sipHash64(id, seed), id), sipHash64(author, seed), author
+LIMIT ?
 SETTINGS max_threads = 4, max_block_size = 8192, max_joined_block_size_rows = 8192";
 
 impl Store {
@@ -331,7 +332,7 @@ impl Store {
     /// The events that the deletion requests `given` (kinds 5 and 62, by `created_at` and id) name, and that `relay` held
     /// when it first gave the request: a sighting of the event there before it, and no removal in force then
     /// (docs/spec/data.md#presence). A request that `relay` first gave at or before `from` is a repeat, and names nothing.
-    /// At most `limit`: the authors in turn, the events of each in the order of a hash of the id under `seed`, so the cut is
+    /// At most `limit`: the authors in turn, they and the events of each in the order of a hash under `seed`, so the cut is
     /// one that the relay cannot guess, as in `held_elsewhere`, and no author takes the places of another. The sightings are
     /// those that this installation made (`src = 0`) on every address that the relay map counts as the relay, and that a
     /// session of `access` sees: one with no key would take what the relay gave behind AUTH alone for deleted.

@@ -3463,6 +3463,65 @@ async fn deletion_targets_of_authors_with_one_start() {
     assert!(peak < 64, "{peak} MiB");
 }
 
+// Property: with more authors than places the seed alone says whose turn comes, not the number of events: beside 39 authors
+// with 50 targets each, Ann with one target is in about half of the samples of 20. Source of truth: 20 places for 40
+// authors, over 12 seeds.
+#[tokio::test]
+async fn deletion_targets_of_more_authors_than_places() {
+    let db = TempDb::without_fsync().await;
+    write_relays(&db).await;
+    let mut r = Record::default();
+    let all = || vec![tag("relay", "ALL_RELAYS")];
+    for n in 0..39_u8 {
+        let first = u32::from(n) * 50;
+        for n_of in first..first + 50 {
+            r.held(n_of, [n; 32], 1, WROTE, vec![]);
+        }
+        r.request(100_000 + u32::from(n), [n; 32], 62, TO, all());
+    }
+    r.held(50_000, ANN, 1, WROTE, vec![]);
+    r.request(100_100, ANN, 62, TO, all());
+    r.write(&db).await;
+
+    let store = db.store_as("collect").await;
+    let mut of_ann = 0;
+    for seed in 0..12 {
+        let sample = read_targets(&store, ASKED, (FROM, TO), 20, seed).await;
+        assert_eq!(sample.len(), 20);
+        of_ann += usize::from(sample.iter().any(|t| t.0 == event_id(50_000)));
+    }
+    assert!((3..=9).contains(&of_ann), "{of_ann} of 12");
+}
+
+// Property: an `a` tag that a request holds many times counts once: 40 requests with 5,000 equal tags each over 2,000
+// versions join 2,000 versions with 40 requests, not with 200,000 tags. Source of truth: `system.query_log`.
+#[tokio::test]
+async fn deletion_targets_of_a_tag_many_times() {
+    let db = TempDb::without_fsync().await;
+    write_relays(&db).await;
+    let mut r = Record::default();
+    for n in 1..=2_000 {
+        r.held(n, BOB, 10_002, WROTE + u64::from(n), vec![]);
+    }
+    for n in 0..40 {
+        let tags = vec![a(10_002, BOB, ""); 5_000];
+        r.request(100_000 + n, BOB, 5, TO - i64::from(n), tags);
+    }
+    r.write(&db).await;
+
+    let store = db.store_as("collect").await;
+    let found = read_targets(&store, ASKED, (FROM, TO), 5_000, 5).await;
+    assert_eq!(found.len(), 2_000);
+    let joined = "SELECT max(ProfileEvents['JoinResultRowCount']) FROM system.query_log WHERE current_database = ? \
+                  AND type = 'QueryFinish' AND query LIKE '%groupArray((author, until%'";
+    let joined: Vec<u64> = db.query_log(joined, 1).await;
+    assert!(
+        (2_000..1_000_000).contains(&joined[0]),
+        "{} rows",
+        joined[0]
+    );
+}
+
 // Property: a window whose relay did not serve every id that it listed there is asked once more after the next probe of
 // the relay, and no other window is: a session after the probe covers it again, also when ids lack once more. A session
 // that lacks nothing covers its part whatever the probes. Restricted: read as the ClickHouse user `collect`. Source of
