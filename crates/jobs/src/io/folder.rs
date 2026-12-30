@@ -1,7 +1,7 @@
 //! The folder `bigbrotr.export/1` (docs/spec/data.md#export): its manifest, the columns of its files, the text files
 //! beside them, and the writer that puts the manifest last. `export` writes it.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 use std::fs::{self, File};
 use std::io::{self, Read, Write};
@@ -1434,7 +1434,12 @@ impl Folder {
     /// Takes `root` for one export; `None` when something is there, such as the files of an export that started after
     /// the check. Of two exports one alone makes the folder of the first table, so one alone writes.
     pub(super) fn create(root: &Path) -> io::Result<Option<Folder>> {
+        let at = std::path::absolute(root)?;
+        let new: Vec<&Path> = at.ancestors().take_while(|dir| !dir.exists()).collect();
         fs::create_dir_all(root)?;
+        for parent in new.iter().filter_map(|dir| dir.parent()) {
+            sync_folder(parent)?;
+        }
         if !Folder::is_free(root)? {
             return Ok(None);
         }
@@ -1462,7 +1467,7 @@ impl Folder {
         })
     }
 
-    /// Ends a file: its bytes are on the disk when this returns.
+    /// Ends a file: its bytes are on the disk when this returns, and its name when `finish` has synced its folder.
     pub(super) fn end(
         &mut self,
         part: Part,
@@ -1511,17 +1516,28 @@ impl Folder {
         if let Some(sig) = signer.and_then(|signer| signer.sign_manifest(text.as_bytes())) {
             self.text(SIGNATURE, &format!("{}\n", hex::encode(sig)))?;
         }
-        // Under another name until its last byte is on the disk: a manifest that is there is whole.
+        // Under another name until its last byte is on the disk, and each file that it names: a manifest that is there is
+        // whole, and a prune can take from the record what it names.
         let part = self.root.join("MANIFEST.json.part");
         write_synced(&part, &text)?;
+        let files = manifest.files.iter().map(|file| Path::new(&file.path));
+        let folders: BTreeSet<&Path> = files.flat_map(|file| file.ancestors().skip(1)).collect();
+        for folder in folders {
+            sync_folder(&self.root.join(folder))?;
+        }
         fs::rename(&part, self.root.join(MANIFEST))?;
-        File::open(&self.root)?.sync_all()?;
+        sync_folder(&self.root)?;
         Ok(manifest)
     }
 
     fn text(&self, name: &str, text: &str) -> io::Result<()> {
         write_synced(&self.root.join(name), text)
     }
+}
+
+/// Puts the names in `dir` on the disk: the sync of a file does not.
+fn sync_folder(dir: &Path) -> io::Result<()> {
+    File::open(dir)?.sync_all()
 }
 
 fn write_synced(path: &Path, text: &str) -> io::Result<()> {
@@ -1548,5 +1564,59 @@ impl Write for Part {
 
     fn flush(&mut self) -> io::Result<()> {
         self.file.flush()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used)]
+
+    use std::os::unix::fs::PermissionsExt;
+
+    use serde_json::json;
+
+    use super::*;
+
+    // Property: a folder gets its manifest only once the names of its files are on the disk, in each folder of them. A power
+    // cut is not made here; a folder that cannot be opened cannot be synced, so the export ends with that error and has no
+    // manifest. Source of truth: fsync(2) ("calling fsync() does not necessarily ensure that the entry in the directory
+    // containing the file has also reached disk"), and the rights that the test takes from one folder.
+    #[test]
+    fn no_manifest_before_the_folders_are_on_the_disk() {
+        let root = std::env::temp_dir().join(format!("bigbrotr-folder-{}", std::process::id()));
+        let manifest: Manifest = serde_json::from_value(json!({
+            "format": "bigbrotr.export/1", "created_ms": 0,
+            "software": { "version": "", "commit": "", "clickhouse": "" },
+            "source": null, "coverage": null, "schema": 1, "access_mode": "", "licence": null, "cite": null,
+            "cut": { "as_of": "", "canon": 0, "imports": [], "after": null }, "filter": {}, "collect": [],
+            "left_out": { "secret_paths": 0 }, "removed": [], "evidence": null, "tables": {}, "files": []
+        }))
+        .unwrap();
+        for closed in [
+            "events/month=2026-01",
+            "events",
+            "stats/kind_day/month=2026-01",
+        ] {
+            let mut folder = Folder::create(&root).unwrap().unwrap();
+            for path in [
+                "events/month=2026-01/a.parquet",
+                "stats/kind_day/month=2026-01/a.parquet",
+            ] {
+                let part = folder.file(path.to_owned()).unwrap();
+                folder.end(part, None, None).unwrap();
+            }
+            let rights =
+                |mode| fs::set_permissions(root.join(closed), fs::Permissions::from_mode(mode));
+            rights(0o300).unwrap();
+            let ended = folder.finish(Form::Parquet, manifest.clone(), |_| String::new(), None);
+            rights(0o700).unwrap();
+            assert_eq!(
+                ended.unwrap_err().kind(),
+                io::ErrorKind::PermissionDenied,
+                "{closed}"
+            );
+            assert!(!root.join(MANIFEST).exists(), "{closed}");
+            fs::remove_dir_all(&root).unwrap();
+        }
     }
 }
