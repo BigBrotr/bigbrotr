@@ -287,7 +287,7 @@ Copies that each canonical relay stopped returning per month of the audits, by r
 | `unexplained` | UBIGINT | Copies gone with no cause in the record. |
 | `back` | UBIGINT | Copies that the relay gave again. |
 | `audited` | UBIGINT | Ids of one audit pass: per month of created_at the largest day of the month, summed. 0: not audited. |
-| `unexplained_share` | DOUBLE | unexplained / audited; NULL when the relay was not audited. |
+| `unexplained_share` | DOUBLE | The unexplained of the months of created_at that an audit reached, over audited; NULL when the relay was not audited. |
 | `as_of` | DATE | The last insert day in the count: the cut of the folder, UTC. |
 
 ## stats/replication

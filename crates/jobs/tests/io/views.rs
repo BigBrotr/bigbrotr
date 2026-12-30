@@ -119,8 +119,10 @@ pub(crate) fn events() -> Vec<Ev> {
                 &["e", "no id"],
             ],
         ),
-        // a deletion of a deletion marks nothing
-        ev(5, &v, NOV + 31, 34).tag(&["e", &id(33)]),
+        // a deletion of a deletion marks nothing, nor one of a request to vanish
+        ev(5, &v, NOV + 31, 34)
+            .tag(&["e", &id(33)])
+            .tag(&["e", &id(46)]),
         list(
             Ev::new(5, &b, NOV + 40, &id(35), LAST),
             &[
@@ -543,6 +545,7 @@ fn written_instance() -> Vec<(&'static str, &'static str, Vec<String>)> {
                 format!("event {} {v} {none} {} {AS_OF}", id(ZERO_ID), NOV + 30),
                 format!("event {} {v} {none} {} {AS_OF}", id(32), NOV + 30),
                 format!("event {} {v} {none} {} {AS_OF}", id(33), NOV + 31),
+                format!("event {} {v} {none} {} {AS_OF}", id(46), NOV + 31),
                 format!("event {} {b} {none} {} {AS_OF}", id(23), NOV + 40),
                 format!("coordinate 30023:{b}:post {b} {none} {} {AS_OF}", NOV + 40),
                 format!("coordinate 0:{a}: {b} {none} {} {AS_OF}", NOV + 40),
@@ -597,8 +600,8 @@ async fn denominators(rig: &Rig, view: &str, kind: &str) -> Vec<String> {
 // UTC at both ends of a month and of the time that a table holds, a canonical relay for a pair that an alias brought,
 // none for the pseudo relay of an import, NULL for no value, and the last insert day of the job as `as_of`; an event
 // and a sighting of a day that is not closed are in none. The denominators are those of the store for each
-// month and kind, and NULL in the row of every month before 2020 and while the weights lack a day. A day
-// whose checkpoint is not written yet is in no count. After a new relay map the views name the relays that the tables counted, until they count by it. Source of
+// month and kind, and NULL in the row of every month before 2020 and while the weights lack a day. A day whose checkpoint is not written yet is in no
+// count. After a new relay map the views name the relays that the tables counted, until they count by it. Source of
 // truth: the direct queries over `events` and `sightings`, the rows written here, and the sessions of the fixture.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn stats_views_exact_after_replay() {
@@ -741,22 +744,14 @@ pub(crate) fn marked() -> [(&'static str, Vec<String>); 3] {
 
 // Property: `bb.event`, `bb.event_by_id`, `bb.events_of` and `bb.feed` give each event its marks: `deletion_requested`
 // for a request of its own author by id, also an id that ends in a zero byte, and by coordinate for each version up to
-// the request, never for a request of another key, for a deletion or for a request to vanish; `expired` for an `expiration`
-// in the past, also at `meta`, never for 0, a time to come or the largest number; `vanish_requested` up to the time of an ALL_RELAYS
+// the request, never for a request of another key, for a deletion or for a request to vanish; `expired` for an `expiration` in the past, also at
+// `meta`, never for 0, a time to come or the largest number; `vanish_requested` up to the time of an ALL_RELAYS
 // request, never for one that names relays or none. `bb.current_profile` shows a winner with `deletion_requested`. Before
 // the first run of the job a request is not known: NULL, and not false; and each view of a table that no job has filled
 // has no row. Source of truth: the events written here and the rules of docs/spec/data.md#current-state.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn event_marks() {
     let rig = record().await;
-    // a request to delete the request to vanish of its author
-    rig.ch(&format!(
-        "INSERT INTO deletion (tk, target, author, scope, del_ca) \
-         VALUES ('e', unhex('{}'), unhex('{}'), '', {DEC})",
-        id(46),
-        author(3)
-    ))
-    .await;
     for (mark, ids) in marked() {
         assert_eq!(
             read(&rig, &format!("SELECT id FROM bb.event WHERE {mark}")).await,
@@ -833,7 +828,7 @@ async fn copied(rig: &Rig, table: &str, done: i32, state: &str) {
 // Property: a mark by a request is NULL, and not false, while one that the record does not show can be there: of each
 // event whose author has a kind 5 (for `vanish_requested` a kind 62) stored at `meta`, with no tags, and of every event
 // while `deletion` is built again. A request that is found makes it true all the same, one at `meta` of which a richer copy
-// came hides nothing, and that of another author neither. The four views say the same. Source of truth:
+// came hides nothing, and that of another author neither. The four views and an export say the same. Source of truth:
 // the events written here.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_mark_is_null_while_a_request_can_be_missing() {
@@ -889,6 +884,17 @@ async fn a_mark_is_null_while_a_request_can_be_missing() {
     for (n, got) in all().await.into_iter().enumerate() {
         assert_eq!(got, known, "view {n}");
     }
+    let dir = Dir::new(&rig.db);
+    let folder = dir.join("whole");
+    let noon = (i64::from(LAST) + 1) * 86_400_000 + 43_200_000;
+    let done = export_at(&rig.db, command(&folder), noon).await.unwrap();
+    assert!(done.0.is_some());
+    let notes: Vec<String> = duck(&folder, "UTC", "event", marks)
+        .into_iter()
+        .filter(|line| known.iter().any(|k| k[..64] == line[..64]))
+        .collect();
+    assert_eq!(notes, known, "the export");
+
     copied(&rig, "deletion", LAST, "rebuilding").await;
     let unknown = want([
         (1, r"true \N"),

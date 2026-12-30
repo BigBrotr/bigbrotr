@@ -95,7 +95,7 @@ WITH twice AS (SELECT e.id, min(e.insert_day) AS insert_day, arg_max(e.path, (m.
                   WHERE q.kind = 62 AND q.tag[1] = 'relay' AND q.tag[2] = 'ALL_RELAYS' GROUP BY ALL)
 SELECT e.* EXCLUDE (path) REPLACE (
          coalesce(w.insert_day, e.insert_day) AS insert_day,
-         e.deletion_requested OR e.kind <> 5 AND d.target IS NOT NULL OR coalesce(e.created_at <= u.asked, false)
+         e.deletion_requested OR e.kind NOT IN (5, 62) AND d.target IS NOT NULL OR coalesce(e.created_at <= u.asked, false)
            AS deletion_requested,
          e.expired OR coalesce(regexp_full_match(folder.tag(e.tags, 'expiration'), '0*[1-9][0-9]{0,18}')
                                AND TRY_CAST(folder.tag(e.tags, 'expiration') AS UBIGINT)

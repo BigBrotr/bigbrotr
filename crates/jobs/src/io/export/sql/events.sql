@@ -1,7 +1,7 @@
 -- The signed events of a file (`own`) up to a cut, with the marks at that cut (docs/spec/data.md#current-state,
 -- docs/spec/data.md#export): the rows of `events_own.sql`, or those of `requests_own.sql`. The marks read the requests of
 -- kind 5 and 62 of the whole record that entered up to the cut, and keep those that name a row of `own`, so their memory
--- follows from the file.
+-- follows from the file. A mark with no request is NULL for an author with one that is stored without its tags.
 WITH
   toUInt64(toUInt32({as_of:UInt16}) + 1) * 86400 - 1 AS last_second,
 {{own}},
@@ -31,7 +31,7 @@ SELECT
   toString(e.level) AS level,
   e.content_len AS received_bytes,
   toDate(e.ins) AS insert_day,
-  CAST(e.kind != 5 AND (e.pubkey, e.id) IN (
+  CAST(multiIf(e.kind NOT IN (5, 62) AND (e.pubkey, e.id) IN (
     SELECT pubkey, toFixedString(unhex(if(match(target, '^[0-9a-f]{64}$'), target, repeat('0', 64))), 32) AS id
     FROM named
     WHERE tag = 'e' AND (pubkey, id) IN (SELECT pubkey, id FROM own)
@@ -43,11 +43,12 @@ SELECT
                 WHERE tag = 'a' AND (pubkey, target) IN (SELECT pubkey, coordinate FROM versions)
                 GROUP BY pubkey, target) AS r
             ON r.pubkey = v.pubkey AND r.target = v.coordinate
-    WHERE v.created_at <= r.asked) AS Bool) AS deletion_requested,
+    WHERE v.created_at <= r.asked), true,
+    e.pubkey NOT IN (SELECT pubkey FROM bare_requests WHERE kind = 5 AND ins <= {as_of:UInt16}), false, NULL) AS Nullable(Bool)) AS deletion_requested,
   -- 0 is no expiration; a value above 2^64 - 1 is saturated: more than 19 digits are never at or before a cut
   CAST(match(arrayFirst(t -> t[1] = 'expiration', e.tags)[2], '^0*[1-9][0-9]{0,18}$')
     AND toUInt64OrZero(arrayFirst(t -> t[1] = 'expiration', e.tags)[2]) <= last_second AS Bool) AS expired,
-  CAST((e.pubkey, e.id) IN (
+  CAST(multiIf((e.pubkey, e.id) IN (
     SELECT v.pubkey, v.id
     FROM own AS v
     INNER JOIN (SELECT pubkey, max(created_at) AS asked FROM events
@@ -57,5 +58,6 @@ SELECT
                   AND arrayExists(t -> t[1] = 'relay' AND t[2] = 'ALL_RELAYS', tags)
                 GROUP BY pubkey) AS r
             ON r.pubkey = v.pubkey
-    WHERE v.created_at <= r.asked) AS Bool) AS vanish_requested
+    WHERE v.created_at <= r.asked), true,
+    e.pubkey NOT IN (SELECT pubkey FROM bare_requests WHERE kind = 62 AND ins <= {as_of:UInt16}), false, NULL) AS Nullable(Bool)) AS vanish_requested
 FROM own AS e

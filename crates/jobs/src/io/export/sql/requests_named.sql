@@ -16,7 +16,7 @@ WITH
       AND pubkey BETWEEN unhex({author_from:String}) AND unhex({author_to:String}))
 SELECT DISTINCT kind, pubkey, created_at, id, weight, level, false
 FROM asked
-WHERE kind = 5 AND tag = 'e' AND (pubkey, event) IN (SELECT k2, k4 FROM own WHERE k1 != 5)
+WHERE kind = 5 AND tag = 'e' AND (pubkey, event) IN (SELECT k2, k4 FROM own WHERE k1 NOT IN (5, 62))
 UNION ALL
 SELECT DISTINCT a.kind, a.pubkey, a.created_at, a.id, a.weight, a.level, false
 FROM asked AS a

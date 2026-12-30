@@ -1007,7 +1007,7 @@
         {
           "name": "unexplained_share",
           "type": "DOUBLE",
-          "meaning": "unexplained / audited; NULL when the relay was not audited."
+          "meaning": "The unexplained of the months of created_at that an audit reached, over audited; NULL when the relay was not audited."
         },
         {
           "name": "as_of",
@@ -1150,10 +1150,10 @@
     },
     {
       "path": "SCHEMA.md",
-      "bytes": 19541,
+      "bytes": 19599,
       "rows": null,
       "created_at": null,
-      "sha256": "3cbadfe11663d6b4664a85089db04cdccb693a8ba2b2cec878598ca6dc64e707"
+      "sha256": "8790d0e8404180aa4d5abe6e99b13f6a9d05f3ac78bb9f89ddedf32a2908ab77"
     },
     {
       "path": "checks/part-0000.parquet",

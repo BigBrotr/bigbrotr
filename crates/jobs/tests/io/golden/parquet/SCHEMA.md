@@ -166,9 +166,9 @@ One row per event id. Files: `events/month=YYYY-MM/part-NNNN.parquet`.
 | `level` | VARCHAR | Storage level: full keeps everything, lean drops content, meta also drops sig and the tags but d and expiration. |
 | `received_bytes` | UINTEGER | Bytes of content as received, at every level. |
 | `insert_day` | DATE | The UTC day the row entered the installation that made the folder. |
-| `deletion_requested` | BOOLEAN | The author asked to delete it (kind 5) up to the cut of the folder. |
+| `deletion_requested` | BOOLEAN | The author asked to delete it (kind 5) up to the cut of the folder; NULL for an author with a request stored without its tags, when no other one asks it. |
 | `expired` | BOOLEAN | Its expiration tag (NIP-40) is at or before the last second of the cut. |
-| `vanish_requested` | BOOLEAN | The author asked every relay to delete all until then (NIP-62) up to the cut of the folder. |
+| `vanish_requested` | BOOLEAN | The author asked every relay to delete all until then (NIP-62) up to the cut of the folder; NULL as in deletion_requested. |
 
 ## requests
 
@@ -186,9 +186,9 @@ One row per request to delete (kind 5) or to vanish (kind 62) that is no row of 
 | `level` | VARCHAR | Storage level: full keeps everything, lean drops content, meta also drops sig and the tags but d and expiration. |
 | `received_bytes` | UINTEGER | Bytes of content as received, at every level. |
 | `insert_day` | DATE | The UTC day the row entered the installation that made the folder. |
-| `deletion_requested` | BOOLEAN | The author asked to delete it (kind 5) up to the cut of the folder. |
+| `deletion_requested` | BOOLEAN | The author asked to delete it (kind 5) up to the cut of the folder; NULL for an author with a request stored without its tags, when no other one asks it. |
 | `expired` | BOOLEAN | Its expiration tag (NIP-40) is at or before the last second of the cut. |
-| `vanish_requested` | BOOLEAN | The author asked every relay to delete all until then (NIP-62) up to the cut of the folder. |
+| `vanish_requested` | BOOLEAN | The author asked every relay to delete all until then (NIP-62) up to the cut of the folder; NULL as in deletion_requested. |
 
 ## sightings
 
@@ -300,7 +300,7 @@ Copies that each canonical relay stopped returning per month of the audits, by r
 | `unexplained` | UBIGINT | Copies gone with no cause in the record. |
 | `back` | UBIGINT | Copies that the relay gave again. |
 | `audited` | UBIGINT | Ids of one audit pass: per month of created_at the largest day of the month, summed. 0: not audited. |
-| `unexplained_share` | DOUBLE | unexplained / audited; NULL when the relay was not audited. |
+| `unexplained_share` | DOUBLE | The unexplained of the months of created_at that an audit reached, over audited; NULL when the relay was not audited. |
 | `as_of` | DATE | The last insert day in the count: the cut of the folder, UTC. |
 
 ## stats/replication

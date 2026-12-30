@@ -365,7 +365,7 @@ const EVENT: &[Column] = &[
     col(
         "deletion_requested",
         "BOOLEAN",
-        "The author asked to delete it (kind 5) up to the cut of the folder.",
+        "The author asked to delete it (kind 5) up to the cut of the folder; NULL for an author with a request stored without its tags, when no other one asks it.",
     ),
     col(
         "expired",
@@ -375,7 +375,7 @@ const EVENT: &[Column] = &[
     col(
         "vanish_requested",
         "BOOLEAN",
-        "The author asked every relay to delete all until then (NIP-62) up to the cut of the folder.",
+        "The author asked every relay to delete all until then (NIP-62) up to the cut of the folder; NULL as in deletion_requested.",
     ),
 ];
 const EVENT_LINE: &[Column] = &[
@@ -1072,7 +1072,7 @@ pub const STATS: [Table; 9] = [
             col(
                 "unexplained_share",
                 "DOUBLE",
-                "unexplained / audited; NULL when the relay was not audited.",
+                "The unexplained of the months of created_at that an audit reached, over audited; NULL when the relay was not audited.",
             ),
             AS_OF,
         ],
