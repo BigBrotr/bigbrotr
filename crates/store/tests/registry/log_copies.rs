@@ -704,7 +704,7 @@ async fn mark_killed() {
 }
 
 // Property: every copy passes as the ClickHouse user census, and the user reader may insert none
-// (docs/spec/deploy.md#services: cli has only reader and admin; migrations/clickhouse/0001_record.sql: only census
+// (docs/spec/deploy.md#services: cli has only reader and admin; migrations/clickhouse/views.sql: only census
 // inserts into relays, hosts and relay_state_log). The census store and writer as census copy a host, a relay and a
 // log row; the same inserts as reader are refused by the engine, and so is a log row as collect. Source of truth:
 // the engine's refusal (ACCESS_DENIED, code 497) and the rows read as the admin of the test.

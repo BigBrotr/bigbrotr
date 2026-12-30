@@ -264,9 +264,13 @@ pub(crate) async fn view(
     };
     if let Some(why) = refused {
         let problem = why.problem();
+        let reason = match why {
+            Error::Behind { .. } => SCHEMA_BEHIND,
+            _ => SCHEMA_REFUSED,
+        };
         view.doc.verdict = Verdict {
             state: VerdictState::Fail,
-            reason: Some(SCHEMA_REFUSED.to_owned()),
+            reason: Some(reason.to_owned()),
             value: Some(problem.detail),
             fix: problem.fix,
         };
@@ -294,6 +298,8 @@ pub(crate) async fn sightings(clickhouse: Option<&str>) -> Sightings {
 
 /// The reason of the verdict on a record that this binary cannot use.
 const SCHEMA_REFUSED: &str = "SchemaRefused";
+/// The same while `migrate` can bring the record to this binary.
+const SCHEMA_BEHIND: &str = "SchemaBehind";
 
 /// The state of collect, `None` with no tick that this build reads, and what it does now with the relay of `url`, `None`
 /// while it has written no row for it. `own`: its host is one of the user.

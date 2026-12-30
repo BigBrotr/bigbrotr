@@ -1000,7 +1000,7 @@
         },
         "hashes_match": {
           "title": "Hashes match",
-          "description": "Every ledger row names a file of this binary with its SHA-256. A ledger that differs is exit 2 before any document, as in every command.",
+          "description": "Every ledger row names a file of this binary with its fingerprint. A ledger that differs is exit 2 before any document, as in every command.",
           "type": "boolean"
         }
       },
@@ -1022,11 +1022,17 @@
           "title": "PostgreSQL",
           "description": "The migrations of PostgreSQL.",
           "$ref": "#/$defs/SchemaState"
+        },
+        "views": {
+          "title": "Views",
+          "description": "The views, the rights and the limits of ClickHouse are those of this binary. `false`: of another build, or `migrate` stopped in them.",
+          "type": "boolean"
         }
       },
       "required": [
         "clickhouse",
-        "postgres"
+        "postgres",
+        "views"
       ]
     },
     "SetupGap": {

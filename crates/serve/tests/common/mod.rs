@@ -356,7 +356,7 @@ pub(crate) async fn with_proxy(db: &TempDb) -> (SocketAddr, JoinSet<()>) {
 }
 
 /// The budget of a test whose property is an answer: the rows of the operator, and the longest time that `reader` may set
-/// for a statement (`max_execution_time`, migrations/clickhouse/0001_record.sql). While a disk sync stalls, the whole
+/// for a statement (`max_execution_time`, migrations/clickhouse/views.sql). While a disk sync stalls, the whole
 /// shared server waits, and `Budget::OPERATOR` gives a request 10 s.
 pub(crate) const ANSWER: Budget = Budget {
     max_time: Duration::from_secs(3_600),

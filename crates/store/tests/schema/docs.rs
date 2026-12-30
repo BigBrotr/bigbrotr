@@ -212,7 +212,7 @@ async fn reader_reads_what_admin_reads() {
     );
     assert!(!docs(&reader).await.unwrap().contains(db.name()));
 
-    // A user that reads the ledger and no view: the engine refuses it the first view of the files.
+    // A user that reads the ledgers and no view: the engine refuses it the first view of the files.
     let user = db.own("ledger");
     for sql in [
         format!(
@@ -220,6 +220,7 @@ async fn reader_reads_what_admin_reads() {
             db.clickhouse_password()
         ),
         format!("GRANT SELECT ON {}.schema_migrations TO {user}", db.name()),
+        format!("GRANT SELECT ON {}.schema_views TO {user}", db.name()),
     ] {
         db.clickhouse().query_raw(&sql).execute().await.unwrap();
     }

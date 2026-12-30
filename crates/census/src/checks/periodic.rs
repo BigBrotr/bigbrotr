@@ -3,7 +3,8 @@
 //! host, and `ssl` of a port of a host. Each subject has intervals of 6 h at an offset of its own
 //! (`Installation::interval`), and the first check of a relay of it in an interval makes its check. So the start of a
 //! census checks each subject once, and from then on the checks spread over the 6 h. A `skip` takes the turn of the
-//! interval too; an `unknown` one does not (`Periodic::of`), so it comes again with the next check of a relay.
+//! interval too; an `unknown` one does not, nor an `ssl` that this installation held back (`Periodic::of`), so it comes
+//! again with the next check of a relay.
 //!
 //! An `ssl` check is one connection to the relay: in the turn of the host, `HOST_GAP` after the open before, with the
 //! shared budget of the relay that it is made for and a unit of the rest of its host (`part`). A `dns` check is no connection to the relay.
@@ -14,12 +15,12 @@ use bigbrotr_net::dial::Resolve;
 use bigbrotr_net::ssl;
 use bigbrotr_store::census_reads::{CensusRelay, Periodic};
 use bigbrotr_store::chain;
-use bigbrotr_store::writer::{CertRow, CheckKind, CheckRow};
-use tokio::sync::Semaphore;
+use bigbrotr_store::writer::{CheckKind, CheckRow};
 use tokio::time::Instant;
 
-use super::{Checks, Held, REDIRECT_MS, left};
+use super::{Checks, Held, REDIRECT_MS, Shared, left};
 use crate::certificates;
+use crate::hold::Content;
 use crate::monitor::{Check, Subject};
 use crate::part::{Share, Use};
 
@@ -30,8 +31,15 @@ pub(super) const PERIOD_MS: i64 = 21_600_000;
 #[derive(Default)]
 pub(super) struct OfHost {
     pub(super) rows: Vec<CheckRow>,
-    /// The certificate that the `ssl` check got.
-    pub(super) cert: Option<CertRow>,
+    /// The round holds its `ssl` row, with the certificate.
+    is_held: bool,
+}
+
+impl OfHost {
+    /// Whether a check of the host was made.
+    pub(super) fn is_made(&self) -> bool {
+        self.is_held || !self.rows.is_empty()
+    }
 }
 
 impl<R: Resolve + Sync> Checks<'_, R> {
@@ -58,7 +66,7 @@ impl<R: Resolve + Sync> Checks<'_, R> {
         &self,
         r: &CensusRelay,
         clock: &dyn chain::Clock,
-        places: &[Semaphore; 2],
+        shared: &Shared<'_>,
         made: &mut Vec<Periodic>,
     ) -> OfHost {
         let what = Periodic::Dns(r.host);
@@ -67,7 +75,7 @@ impl<R: Resolve + Sync> Checks<'_, R> {
         }
         made.push(what);
         // The round never closes the places.
-        let _place = places[0].acquire().await;
+        let _place = shared.checks.acquire().await;
         let s = of_host(r, clock.now_ms());
         let not_applicable = |kind| Check::NotApplicable(kind).row(s);
         let rows = if r.network != Network::Clearnet {
@@ -86,7 +94,10 @@ impl<R: Resolve + Sync> Checks<'_, R> {
             let ms = u32::try_from(asked.elapsed().as_millis()).unwrap_or(u32::MAX);
             vec![Check::Dns(records, ms).row(s)]
         };
-        OfHost { rows, cert: None }
+        OfHost {
+            rows,
+            is_held: false,
+        }
     }
 
     /// Adds to `host` the `ssl` check of the port of `r`, in the round that ends at `finished`, when it is due and not
@@ -97,7 +108,7 @@ impl<R: Resolve + Sync> Checks<'_, R> {
         r: &CensusRelay,
         clock: &dyn chain::Clock,
         finished: i64,
-        places: &[Semaphore; 2],
+        shared: &Shared<'_>,
         made: &mut Vec<Periodic>,
         host: &mut OfHost,
     ) {
@@ -117,7 +128,7 @@ impl<R: Resolve + Sync> Checks<'_, R> {
             tracing::debug!(host = r.host, why, "a host has no ssl row in this check");
         };
         let turn = self.net.get_turn(&r.url).await;
-        let _place = places[0].acquire().await;
+        let _place = shared.checks.acquire().await;
         let s = of_host(r, clock.now_ms());
         let end = finished.saturating_add(REDIRECT_MS);
         if s.at_ms >= end {
@@ -128,6 +139,7 @@ impl<R: Resolve + Sync> Checks<'_, R> {
             return none("the rest of its host has no room");
         };
         let kept = self.kept(r.url.as_str()) + self.net.for_live_of(r);
+        let mut got = None;
         let mut row = match self.net.budget(r, s.at_ms, kept, Share::Unit).await {
             Ok(_) => {
                 let net = self.net;
@@ -142,7 +154,7 @@ impl<R: Resolve + Sync> Checks<'_, R> {
                 let cert = read
                     .as_ref()
                     .map(|(row, verify)| (row.fingerprint, *verify));
-                host.cert = read.map(|(row, _)| row);
+                got = read.map(|(row, _)| row);
                 Check::Ssl(shaken, cert).row(s)
             }
             Err(Held::Paused) => Check::Paused(CheckKind::Ssl).row(s),
@@ -150,7 +162,13 @@ impl<R: Resolve + Sync> Checks<'_, R> {
             Err(Held::Left) => return none("its relay is an alias or blocked now"),
         };
         row.port = port;
-        host.rows.push(row);
+        match got {
+            Some(cert) => {
+                host.is_held = true;
+                shared.hold.take(Content::Certificate(row, cert));
+            }
+            None => host.rows.push(row),
+        }
     }
 }
 

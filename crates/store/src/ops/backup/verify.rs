@@ -347,8 +347,18 @@ async fn act(
     };
     let own = Own::read(store.postgres()).await?;
     refused(store, job::BACKUP_VERIFY, own.only(target).await).await?;
-    // Before the lock and the scratch schema: the proof builds its tables from the files of this binary.
-    refused(store, job::BACKUP_VERIFY, m.same_schema_files()).await?;
+    // Before the lock and the scratch schema: the proof builds its tables from the files of this binary. The build of the
+    // backup is no way on, as it is for a restore: it refuses the record of this one.
+    let same = m.same_schema_files().map_err(|e| match e {
+        Error::BackupRefused { reason, .. } => Error::BackupRefused {
+            reason,
+            fix:
+                "make a backup that this release can prove, and keep this one: bigbrotr backup run"
+                    .to_owned(),
+        },
+        e => e,
+    });
+    refused(store, job::BACKUP_VERIFY, same).await?;
     let lock = Lock::take(
         store,
         v.lock_wait,

@@ -52,6 +52,18 @@ pub fn read(presented: &Presented) -> (CertRow, Verify) {
     (row, verify(presented.chain, own, presented.others))
 }
 
+/// The bytes that `row` holds: a leaf of 64 KiB, the most that the TLS library takes, with short names takes some 0.7 MB.
+pub(crate) fn bytes(row: &CertRow) -> usize {
+    let texts = [&row.subject_cn, &row.issuer_org, &row.issuer_cn];
+    let texts = texts.map(String::len).iter().sum::<usize>();
+    // Each name has a place in the list and one of its own, of at least 32 bytes.
+    let names = row
+        .san
+        .iter()
+        .map(|n| size_of::<String>() + n.len().max(32));
+    row.der.len() + texts + names.sum::<usize>()
+}
+
 /// The `verify` word of `chain`, for a leaf that is its `own` issuer or not and that came with `others` certificates.
 /// No trusted root issued the certificate of an own issuer, and the TLS library names some of them bad: one that is
 /// marked as a CA, as many tools make them.

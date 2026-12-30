@@ -749,6 +749,7 @@ fn no_calm_beside_an_alert() {
     let others = [
         ("warn", "RoleLate"),
         ("fail", "SchemaRefused"),
+        ("fail", "SchemaBehind"),
         ("starting", ""),
         ("unknown", ""),
     ];
