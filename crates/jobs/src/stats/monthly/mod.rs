@@ -28,8 +28,8 @@ use crate::stats::failed::{self, Piece};
 use crate::stats::rebuild::loaded;
 use crate::stats::run::place::{self, Target};
 use crate::stats::run::{
-    self, FROM_EVENTS, FROM_SIGHTINGS, Job, Params, Session, Slice, Sliced, copied, count, pieces,
-    removed, sliced, slices,
+    self, Counted, Cut, FROM_EVENTS, FROM_SIGHTINGS, Job, Keys, Params, Session, Slice, Sliced,
+    Statement, copied, count, in_parts, pieces, removed, sliced, slices,
 };
 use crate::stats::sql;
 use marks::Marks;
@@ -50,12 +50,25 @@ const OVERLAP: &str = "overlap";
 const EVENTS: &str = "month_events";
 /// The bodies of that month, which `month_events` is made from.
 const BODIES: &str = "month_bodies";
-/// What the slices of a month count.
-const SLICED_BY: &[&str] = &[BODIES];
-/// A row of `month_events` is made of an event, its copies, about 5, and the facts that are joined to it, about 2.8 KB
-/// in all (measured on a month of the corpus): so a slice of a month has this many times fewer events than a slice of a
-/// day has rows (docs/spec/statistics.md#slices).
-const ROWS_OF_AN_EVENT: u64 = 8;
+/// What a slice of the fill of `month_events` counts: an event with the facts that are joined to it holds as much as four of
+/// its copies, and K of these rows stay under the half of the memory where the engine writes to the disk
+/// (docs/spec/statistics.md#month-events, measured).
+const FILLED_BY: &[Counted<'_>] = &[(BODIES, 8), ("sightings", 2)];
+/// The same for a table that joins other rows to `month_events`: a copy that stands there already holds less.
+const JOINED_BY: &[Counted<'_>] = &[(BODIES, 8), ("sightings", 1)];
+/// The lists and the requests to vanish of the authors of that month, each once and not beside each event of its author:
+/// `<name>_part`, which the file of that name fills, and what follows the name in its `CREATE TABLE`.
+const OF_AUTHORS: [(&str, &str); 2] = [
+    (
+        "month_lists",
+        "(pubkey FixedString(32), t_from UInt64, t_to UInt64, known UInt8, relay UInt32) \
+         ENGINE = MergeTree ORDER BY (pubkey, t_from, relay)",
+    ),
+    (
+        "month_vanished",
+        "(author FixedString(32), relay UInt32, until_ca UInt64) ENGINE = MergeTree ORDER BY (author, relay)",
+    ),
+];
 /// The job lock of `month_events`.
 pub(super) const LOCK: &str = "month_events";
 /// Two tables of one run: the counts of one set of pairs, per kind and per author.
@@ -397,12 +410,27 @@ pub(in crate::stats) async fn stands(
     Ok(!due.iter().any(|month| [last, before].contains(month)))
 }
 
-/// The events of the month of a run, in `month_events`.
+/// The events of the month of a run, in `month_events`, for the statements that go slice by slice.
 struct Pass {
     /// The last insert day that they are read up to: the `as_of` of every table of the run.
     d: u16,
-    /// The parts of at most K ÷ `ROWS_OF_AN_EVENT` events.
+    by: &'static [Counted<'static>],
+    /// The parts of at most K rows of `by`.
     slices: Vec<Slice>,
+}
+
+impl Pass {
+    async fn cut(
+        job: Job<'_>,
+        by: &'static [Counted<'static>],
+        d: u16,
+        of_month: RangeInclusive<u64>,
+        k: u64,
+    ) -> Result<Pass, Error> {
+        let counts = count(job, by, (0, d), of_month, k).await?;
+        let slices = slices(&counts.cells(k), k);
+        Ok(Pass { d, by, slices })
+    }
 }
 
 /// Computes `month` of `tables`, and of the other tables of their steps, from the record rows up to the last insert day
@@ -494,6 +522,9 @@ async fn months_of(
     for table in [BODIES, EVENTS] {
         place::renew(job.store, table).await?;
     }
+    for (table, _) in OF_AUTHORS {
+        place::drop_part(job.store, table).await?;
+    }
     Ok(())
 }
 
@@ -514,22 +545,44 @@ async fn pass(job: Job<'_>, session: &Session, month: u32, k: u64) -> Result<Pas
         target: Target::Working(BODIES),
         sql: sql::load(BODIES)?,
         params: &[("d", d.into())],
-        tables: &["events"],
+        tables: &[("events", 1)],
         days: (0, d),
     };
     let of_month = seconds(month)?;
     let pieces = pieces(job, "events", (0, d), of_month.clone(), k).await?;
     copied(job, session, copy, &pieces).await?;
-    let k = (k / ROWS_OF_AN_EVENT).max(1);
-    let counts = count(job, SLICED_BY, (0, d), of_month, k).await?;
-    let pass = Pass {
-        d,
-        slices: slices(&counts.cells(k), k),
-    };
+    of_authors(job, session, d, &of_month).await?;
+    let filled = Pass::cut(job, FILLED_BY, d, of_month.clone(), k).await?;
     let params = [("d", d.into()), restricted()];
     let target = Target::Working(EVENTS);
-    in_slices(job, session, sql::load(EVENTS)?, target, &params, &pass).await?;
-    Ok(pass)
+    in_slices(job, session, sql::load(EVENTS)?, target, &params, &filled).await?;
+    Pass::cut(job, JOINED_BY, d, of_month, k).await
+}
+
+/// Makes the tables of `OF_AUTHORS`, for the authors of `month_bodies` and the seconds `of_month`.
+async fn of_authors(
+    job: Job<'_>,
+    session: &Session,
+    d: u16,
+    of_month: &RangeInclusive<u64>,
+) -> Result<(), Error> {
+    let params = [
+        ("d", d.into()),
+        ("a", (*of_month.start()).into()),
+        ("b", (*of_month.end()).into()),
+    ];
+    for (table, form) in OF_AUTHORS {
+        session.prove().await?;
+        place::part(job.store, table, form).await?;
+        let statement = Statement {
+            target: Target::Part(table),
+            sql: sql::load(table)?,
+            params: &params,
+        };
+        let cut = |part: Keys| -> Cut<'_, Keys> { Box::pin(async move { Ok(part.halves()) }) };
+        in_parts(job, session, statement, Keys::ALL, Keys::bounds, cut).await?;
+    }
+    Ok(())
 }
 
 /// Runs one table and writes into `ran` how.
@@ -699,7 +752,7 @@ async fn in_slices(
         target,
         sql,
         params,
-        tables: SLICED_BY,
+        tables: pass.by,
         days: (0, pass.d),
     };
     for &slice in &pass.slices {
