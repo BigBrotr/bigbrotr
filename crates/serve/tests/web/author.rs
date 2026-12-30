@@ -2,17 +2,15 @@
 
 use std::collections::BTreeSet;
 
-use bigbrotr_query::Budget;
-use bigbrotr_serve::http::{Limits, Trust};
 use bigbrotr_serve::{http, web};
 use bigbrotr_store::testkit::TempDb;
 use bigbrotr_store::testkit::ranking::{Ranked, Ranking};
 use serde_json::Value;
 
-use crate::common::{HOUR, OPS, app, asked, get, limited, seeded, start};
+use crate::common::{OPS, app, asked, get, seeded, start};
 use crate::markup::{Tag, said, tags, within};
-use crate::recorded::{AUTHOR, D, located};
-use crate::story::{ASKED, LIST, MADE, SECRET, id, story};
+use crate::recorded::{AUTHOR, D};
+use crate::story::{LIST, MADE, SECRET, id, story};
 use crate::world::ch;
 
 /// The words of `tags` with one space where the page has any.
@@ -315,23 +313,14 @@ async fn author_rank_blocks_equal_document() {
     }
 }
 
-// Property: the latest events are a block of the page of a key: where the budget refuses their read, the notice stands in
-// their place, the rest of the page is there, and nobody keeps it. Source of truth: docs/spec/web.md#speed, "A block whose
-// read fails"; more events of the key in one second than the budget has rows.
+// Property: the latest events are a block of the page of a key: where their read fails, the notice stands in their place, the
+// rest of the page is there, and nobody keeps it, as they do one that is whole. Source of truth: docs/spec/web.md#speed, "A
+// block whose read fails"; a table of this test's own database that only this read needs, and that is not there.
 #[tokio::test]
 async fn the_latest_events_fail_alone() {
     let db = story("mara", "a text").await;
-    located(&db).await;
     listed(&db).await;
-    let small = Limits {
-        anonymous_budget: Budget {
-            max_rows_to_read: 9_000,
-            ..HOUR.anonymous_budget
-        },
-        ..HOUR
-    };
-    let app = limited(&db, small, Trust::default()).await;
-    let addr = start(app, http::api(), web::pages()).await;
+    let addr = start(app(&db).await, http::api(), web::pages()).await;
     let path = get(addr, &format!("/authors/{AUTHOR}")).await;
     let path = path.header("location").unwrap().to_owned();
     let page = async || {
@@ -348,12 +337,7 @@ async fn the_latest_events_fail_alone() {
     let (latest, _, kept) = page().await;
     assert!(latest.contains("Ran the numbers again."), "{latest}");
     assert_eq!(kept, "public, max-age=60");
-    let many = format!(
-        "INSERT INTO by_author (pk8, created_at, kind, id8) \
-         SELECT substring(unhex('{AUTHOR}'), 1, 8), {ASKED} + 60, 1, substring(SHA256(toString(number)), 1, 8) \
-         FROM numbers(20000)"
-    );
-    ch(&db, &many).await;
+    ch(&db, "DROP TABLE current SYNC").await;
     let (latest, whole, kept) = page().await;
     assert!(latest.contains(notice), "{latest}");
     assert!(!latest.contains("No event of this key"), "{latest}");

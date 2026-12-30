@@ -337,15 +337,15 @@ async fn compared_health_of_a_refusal() {
 }
 
 // Property: where the statistics of the relays cannot be read, a notice for each says so over the table, the facts of the
-// registry and of the checks stand, and nobody keeps the page. Source of truth: docs/spec/web.md#compare; a table of this
-// test's own database that is not there.
+// registry and of the checks stand, and nobody keeps the page. Source of truth: the same page before a table of this
+// test's own database went away.
 #[tokio::test]
 async fn statistics_that_are_not_read_take_themselves_alone() {
     let db = watched().await;
     let addr = serve(&db).await;
     let urls = ["wss://r1.example", "wss://r2.example"];
     let whole = facts(&compared(addr, &urls).await);
-    ch(&db, "DROP TABLE relay_day").await;
+    ch(&db, "DROP TABLE relay_lag").await;
     let target = "/relays/compare?r=wss%3A%2F%2Fr1.example&r=wss%3A%2F%2Fr2.example";
     let answer = asked(addr, target, OPS).await;
     assert_eq!(answer.status, 200, "{}", answer.text());

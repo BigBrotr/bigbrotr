@@ -206,7 +206,7 @@ pub fn bands(frame: &Frame<'_>, axis: Period, bands: &[Band<'_>]) -> Chart {
         from: fmt::day(day(axis.from)),
         to: fmt::day(day(axis.to)),
     });
-    let body = strips(rows.collect(), drawn.years, below);
+    let body = strips(rows.collect(), drawn.years, (below, None));
     figure(drawn.key, body, drawn.numbers)
 }
 

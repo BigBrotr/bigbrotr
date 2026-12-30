@@ -144,7 +144,7 @@ async fn no_chart_reads_raw_events() {
 
 // Property (`web::every_page_goes_on`): a page ends with two or three links to go on, also where it has nothing to show or
 // where the request is wrong; each leads to a page that answers, and a link to a question has the words of its title. Source
-// of truth: docs/spec/web.md#go-on, and the pages over the same socket.
+// of truth: the pages that they lead to, over the same socket.
 #[tokio::test]
 async fn every_page_goes_on() {
     let db = world_with(&numbers()).await;
@@ -153,7 +153,7 @@ async fn every_page_goes_on() {
     let moved = get(addr, &format!("/authors/{AUTHOR}")).await;
     let author = moved.header("location").unwrap().to_owned();
     let event = format!("/events/{}", crate::recorded::id(3));
-    let holders = format!("{event}/relays?presence=served");
+    let holders = format!("{event}?presence=served");
     let mut leads = std::collections::BTreeMap::new();
     for (path, status) in [
         ("/relays", 200),

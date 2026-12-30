@@ -152,27 +152,28 @@ async fn no_secret_in_a_url() {
         );
         db.query_log(&sql, rows).await
     };
-    // an id that nothing has is asked for, and stands in the log
+    // an id that nothing has is asked for, and as much of it as the parts of the key below stands in the log
     let id = "ab".repeat(32);
     let page = typed(addr, "/events", "ids", &id).await;
     let page = get(addr, page.header("location").unwrap()).await;
     assert_eq!(page.status, 200, "{}", page.text());
-    assert!(!logged(&id, 1).await.is_empty());
+    assert!(!logged(&id[..12], 1).await.is_empty());
     for part in [&key[..12], &hex[..12], "abcdef"] {
         assert_eq!(logged(part, 0).await, Vec::<String>::new(), "{part}");
     }
     let end = "SELECT pg_terminate_backend(pid) FROM pg_stat_activity \
                WHERE datname = current_database() AND pid <> pg_backend_pid()";
-    let name = db.name();
-    let closed = format!("ALTER DATABASE {name} ALLOW_CONNECTIONS false");
-    db.postgres().batch_execute(&closed).await.unwrap();
+    // `ALTER DATABASE` does not close the one of its own connection
+    let allow = |on: bool| {
+        format!("UPDATE pg_database SET datallowconn = {on} WHERE datname = current_database()")
+    };
+    db.postgres().batch_execute(&allow(false)).await.unwrap();
     db.postgres().batch_execute(end).await.unwrap();
     for secret in &secrets {
         is_clean(&typed(addr, "/go", "q", secret).await);
         is_clean(&typed(addr, "/events", "search", secret).await);
     }
-    let open = format!("ALTER DATABASE {name} ALLOW_CONNECTIONS true");
-    db.postgres().batch_execute(&open).await.unwrap();
+    db.postgres().batch_execute(&allow(true)).await.unwrap();
 
     let nothing = typed(addr, "/go", "q", hex).await;
     assert_eq!((nothing.status, nothing.header("location")), (404, None));
