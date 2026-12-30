@@ -395,7 +395,7 @@ async fn kind_states() {
     ] {
         assert!(text.contains(wanted), "{wanted}: {text}");
     }
-    assert!(!text.contains("not read this time"), "{text}");
+    assert!(!text.contains("read this time"), "{text}");
     for kind in [1, UNNAMED, SKIPPED, 1059, 9735] {
         all_lead_somewhere(addr, &page(addr, &format!("/kinds/{kind}")).await).await;
     }
@@ -451,9 +451,7 @@ async fn a_number_has_the_state_of_its_own_document() {
         let page = page(addr, path).await;
         let text = words(within(&page, "main"));
         assert!(
-            text.contains("not counted yet")
-                && !text.contains("not read this time")
-                && !text.contains("not read this time"),
+            text.contains("not counted yet") && !text.contains("read this time"),
             "{path}: {text}"
         );
         all_lead_somewhere(addr, &page).await;

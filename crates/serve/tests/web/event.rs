@@ -211,7 +211,7 @@ async fn one_read_over_the_budget_takes_its_block() {
         let kept = page.header("cache-control").unwrap().to_owned();
         (words(&tags(page.text())), kept)
     };
-    let notice = "Marks, versions and what cites it: not read this time";
+    let notice = "The marks, the versions and what cites it could not be read this time.";
     let (whole, kept) = page().await;
     assert!(!whole.contains(notice), "{whole}");
     assert_eq!(kept, "public, max-age=60");
@@ -292,8 +292,8 @@ async fn event_presence_line() {
     let by = |reason: &str| p["unknown_by_reason"][reason].as_u64().unwrap();
     let answer = words(within(&shown, "main"));
     let line = format!(
-        "served by {} · announced by {} · absent at the last check on {} · not asked {} · unknown: refused {} · \
-         unknown: cannot be proved {}",
+        "served by {} · announced by {} · absent at the last check on {} · not asked {} · refused {} · \
+         not provable {}",
         n("served"),
         n("announced"),
         n("absent"),

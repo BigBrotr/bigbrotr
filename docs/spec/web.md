@@ -388,7 +388,7 @@ Event · kind 1 (text note)   id recomputed ✓  signature ✓   note1n5ku2g4lx5
 27 of 1,482   relays had it
 24 still serve it · 2 still announce it
 < 2 s   after its date, first seen live
-24 served it, 2 announced it · absent at the last check on 1,204 · not asked 230 · unknown: refused 14 · cannot be proved 8
+24 served it, 2 announced it · absent at the last check on 1,204 · not asked 230 · refused 14 · not provable 8
 On 3 of the author's 4 write relays (their kind 10002 of 2026-10-01, the list of that time stored here) · absent as of 2026-12-01 on 1: wss://nostr.example.org
 1 relay did not return it when asked again (no cause in the record) · cited by 14 notes · reactions 31 · reposts 3 · zaps 2
 When each relay had it: time after the date of the event, log scale · live sightings

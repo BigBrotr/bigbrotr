@@ -1709,7 +1709,7 @@ async fn a_month_that_waits_is_no_failure() {
         ] {
             assert!(text.contains(part), "{target}: {part}: {text}");
         }
-        assert!(!text.contains("not read this time"), "{target}: {text}");
+        assert!(!text.contains("read this time"), "{target}: {text}");
         let rows = rows(&page, "nums-over-time");
         let november = rows.iter().find(|row| row[0] == "2026-11");
         assert_eq!(november.unwrap()[1], "not counted yet", "{target}");

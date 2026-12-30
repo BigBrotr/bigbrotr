@@ -3746,7 +3746,7 @@ fn stacked_of_odd_parts() {
             parts.map(high).sum()
         };
         assert!(of("2027-02").is_empty());
-        assert!(words(&at_rest(of_form(&found, form).to_vec())).contains("not audited"));
+        assert!(words(&at_rest(of_form(&found, form).to_vec())).contains("not asked again yet"));
         assert_eq!(
             (of("2027-03").len(), of("2027-03")[0].class.as_str()),
             (1, "hatchbox lowbar")

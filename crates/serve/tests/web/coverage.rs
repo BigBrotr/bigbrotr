@@ -171,7 +171,10 @@ async fn one_row_per_relay() {
     let shown = rows(&tags(neg.text()), "relays");
     // its one window that stopped, and the band says why
     assert_eq!(shown[0].last().unwrap(), "1", "{shown:?}");
-    assert!(shown[0][1].contains("neg · refused"), "{shown:?}");
+    assert!(
+        shown[0][1].contains("comparison of ids · refused"),
+        "{shown:?}"
+    );
 
     let own = asked(addr, "/relays/wss/r1.example?view=collection", OPS).await;
     let methods = rows(&tags(own.text()), "history");
