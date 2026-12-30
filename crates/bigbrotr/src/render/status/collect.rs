@@ -129,7 +129,7 @@ fn answer(doc: &CollectDoc, style: &Style) -> (String, Next) {
     let after = duration(whole((lag * 1000.0).round()));
     let after = format!("a new event is stored {after} after it arrives");
     if lag > LIVE_LAG_S {
-        let (cause, next) = why_late(c);
+        let (cause, next) = why_late(c, doc.lag.chain_s);
         return (format!("Collect is behind: {after}. {cause}"), next);
     }
     // a collect that starts again and again does not keep up, however short the lag of its last start is
@@ -159,9 +159,13 @@ fn of_network(doc: &CollectDoc) -> Option<(String, Next)> {
     Some((why, Next::Nothing))
 }
 
+/// A write of live that takes longer, seconds (start value), can be one that the database refuses: no transaction of an
+/// epoch may take longer (docs/spec/flow.md#commit-limit).
+const STANDS_S: f64 = 60.0;
+
 /// Why live is late, by the word of the bottleneck rule, and what a person does about it. A limit of history is no reason:
-/// a new event waits for nothing of it.
-fn why_late(c: &CollectStatus) -> (String, Next) {
+/// a new event waits for nothing of it. `write_s`: the time of the writes of live now.
+fn why_late(c: &CollectStatus, write_s: Option<f64>) -> (String, Next) {
     let Some(late) = Late::of(&c.bottleneck) else {
         let unknown = "Nothing here is at its limit, so the cause is not known. If it lasts: doctor looks at the rest.";
         return (
@@ -169,6 +173,20 @@ fn why_late(c: &CollectStatus) -> (String, Next) {
             Next::Run(vec!["bigbrotr doctor".to_owned()]),
         );
     };
+    let why = sentence(late.as_str());
+    if late == Late::Database
+        && let Some(stands) = write_s.filter(|s| *s > STANDS_S)
+    {
+        let stands = age(whole(stands * 1_000.0));
+        let more = format!(
+            "One takes {stands}. When the database refuses it, collect sends it again by itself and its log has the \
+             error. With no error there the disk is slow."
+        );
+        return (
+            format!("{why} {more}"),
+            Next::Run(vec![Service::Collect.log()]),
+        );
+    }
     let (more, fix) = match late {
         Late::Database => (
             "Mostly the disk is slow, and history slows down by itself. If it lasts: the data needs a faster disk, an \
@@ -185,7 +203,6 @@ fn why_late(c: &CollectStatus) -> (String, Next) {
             APPLY,
         ),
     };
-    let why = sentence(late.as_str());
     (format!("{why} {more}"), Next::Run(vec![fix.to_owned()]))
 }
 

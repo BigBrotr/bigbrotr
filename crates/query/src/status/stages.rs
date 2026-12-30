@@ -469,7 +469,8 @@ impl Late {
 
     pub fn as_str(self) -> &'static str {
         match self {
-            Late::Database => "the database writes too slowly",
+            // A slow disk, and a write that the database refuses or does not answer.
+            Late::Database => "the writes of the database take too long",
             Late::Processor => "the processor cannot check the signatures faster",
             Late::Memory => "the memory for the events on their way is full",
         }

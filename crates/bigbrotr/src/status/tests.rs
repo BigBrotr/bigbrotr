@@ -2548,7 +2548,8 @@ fn starts_of_a_clock_ahead() {
 // An epoch of live open for more than 5 s is the lag of live, in the document and in the rule `LiveLagHigh`, and the
 // time of its chain: `status collect` says that collect is behind because of the database, and names the chain. An epoch
 // of history open for as long is no lag of live: its share L names the chain, holds `ChainSlow`, and is on the line of
-// history. An epoch at the bound, one sealed after this instant (a clock that was set back) and one of a collect whose
+// history. A write of live of more than a minute can be one that the database refuses: the answer says how long it takes
+// and names the log of collect, no faster disk. An epoch at the bound, one sealed after this instant (a clock that was set back) and one of a collect whose
 // process is gone, which `RoleDown` judges, change no number. Source of truth: docs/spec/flow.md#status (the
 // bottleneck, step 2), docs/spec/api.md#res-status (`lag`); the ages written here, one ms at each side of the bound.
 #[test]
@@ -2590,11 +2591,22 @@ fn a_lane_that_stands_still_says_so() {
     let (lag, answer, screen, holds) = of(live(40_000), 0.16, true);
     assert_eq!((lag.live_p95_s, lag.chain_s), (Some(40.0), Some(40.0)));
     assert!(
-        answer.contains("Collect is behind: a new event is stored 40 s after it arrives. The database writes too slowly"),
+        answer.contains(
+            "Collect is behind: a new event is stored 40 s after it arrives. The writes of the database take too long. \
+             Mostly the disk is slow"
+        ),
         "{answer}"
     );
     assert!(screen.ends_with("bottleneck now: chain.\n"), "{screen}");
     assert_eq!(holds, ["LiveLagHigh"]);
+    for (age_ms, refused) in [(60_000, false), (60_001, true)] {
+        let (_, answer, screen, _) = of(live(age_ms), 0.16, true);
+        let takes = "take too long. One takes 1 min. When the database refuses it, collect sends it again by itself";
+        assert_eq!(answer.contains(takes), refused, "{answer}");
+        assert_eq!(answer.contains("faster disk"), !refused, "{answer}");
+        let log = "docker compose logs collect --tail 50\n";
+        assert_eq!(screen.contains(log), refused, "{screen}");
+    }
 
     let bulk = Lanes {
         live: None,
@@ -2656,8 +2668,8 @@ fn a_late_live_has_one_reason_everywhere() {
             500_000,
             Some("database"),
             "chain",
-            "live lag 9.70 s: the database writes too slowly",
-            "The database writes too slowly. ",
+            "live lag 9.70 s: the writes of the database take too long",
+            "The writes of the database take too long. ",
             "more\tbigbrotr doctor --probe",
         ),
         (

@@ -2901,7 +2901,9 @@ fn collect_says_what_limits_it() {
     ] {
         doc.collect.as_mut().unwrap().bottleneck = stage.to_owned();
         let behind = match stage {
-            "engine" | "chain" => " The database writes too slowly. Mostly the disk is slow,",
+            "engine" | "chain" => {
+                " The writes of the database take too long. Mostly the disk is slow,"
+            }
             "admission" => {
                 " fewer relays or kinds in bigbrotr.toml, once the file is applied.\nfix\tbigbrotr config env && "
             }
