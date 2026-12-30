@@ -572,9 +572,10 @@ impl ImportWriter {
         // Alone once the blocks in flight have ended.
         let alone = self.gate.write().await;
         while self.prune_pause().await? {
-            tracing::info!(
+            // A command shows its warnings.
+            tracing::warn!(
                 run = self.run,
-                "the import waits: a prune holds prune_pause"
+                "the import waits for a prune, and goes on when it ends"
             );
             self.wait_unlocked().await?;
         }

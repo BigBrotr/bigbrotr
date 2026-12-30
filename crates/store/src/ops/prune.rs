@@ -1759,7 +1759,7 @@ async fn writers_stopped(
     held: Option<NonZeroU16>,
 ) -> Result<(), Error> {
     let called = tokio::time::Instant::now();
-    let mut said = false;
+    let mut said = None;
     loop {
         let read = async {
             let of_collect = store.collect_writer_runs().await?;
@@ -1789,16 +1789,24 @@ async fn writers_stopped(
         if waited >= bound {
             return Err(not_stopped(writer, runs, waited.as_secs()));
         }
-        if !said {
-            tracing::info!("the prune waits: {writer} has not stopped");
-            said = true;
+        if said != Some(writer) {
+            match writer {
+                // The plan says that collect stands still, and it stops at its next tick.
+                Writes::Collect => tracing::info!("the prune waits: {writer} has not stopped"),
+                // A command shows its warnings.
+                _ => tracing::warn!(
+                    "the prune waits, at most {} s: {writer} has not stopped; nothing is removed yet",
+                    bound.as_secs()
+                ),
+            }
+            said = Some(writer);
         }
         tokio::time::sleep(STOP_POLL.min(bound - waited)).await;
     }
 }
 
 /// A writer of bodies that a prune waits for.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Writes {
     Collect,
     /// maintain, which writes the blocks of a stopped import again.
