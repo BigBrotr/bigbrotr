@@ -6,6 +6,7 @@ use std::sync::OnceLock;
 
 use bigbrotr_core::doc::EventBody;
 use bigbrotr_core::{Event, EventId, Kind, PubKey};
+use bigbrotr_store::chain::{Clock, Wall};
 pub use bigbrotr_store::writer::{Lane, Lanes};
 
 use crate::cursor::Key;
@@ -37,6 +38,12 @@ impl Position {
     pub fn epoch(&self) -> u64 {
         self.key.at
     }
+
+    /// The number up to which every epoch was read whole.
+    fn whole(&self) -> u64 {
+        let is_end = self.key.id == EventId([0xff; 32]);
+        self.key.at.saturating_sub(u64::from(!is_end))
+    }
 }
 
 /// An event that arrived and that a relay serves.
@@ -65,6 +72,9 @@ impl Arrived {
 pub struct Arrivals {
     pub events: Vec<Arrived>,
     pub at: Position,
+    /// With these the walk has given every event of the lane whose epoch was sealed up to this millisecond. After the last
+    /// epoch it moves on with the time.
+    pub whole_ms: u64,
 }
 
 /// A filter whose events are taken as they arrive, for the keys that were proven when it was made.
@@ -149,20 +159,18 @@ impl Query {
     ) -> Result<Arrivals, ReadError> {
         // the epoch of the position too: a page can end inside it
         let coordination = self.coordination.lock().await;
+        let now_ms = u64::try_from(Wall.now_ms()).unwrap_or(0);
         let epochs = coordination.epochs(lane, after.key.at, EPOCHS).await?;
         drop(coordination);
         // After the epochs: a subscription that begins later and wants older events finds those of these epochs in its
         // stored part, and one that began before is asked here.
         let since = since();
         let reads = walk::Reads::new(self, Plan::Arrival, budget, None).of_bytes(bytes);
-        let (bodies, at) = match reads.tail(since, &epochs, after).await {
+        let (bodies, at) = match reads.tail(since, &epochs.acknowledged, after).await {
             // nothing arrived in the lane for longer than the table keeps an arrival
             Err(ReadError::ArrivalNotKept { from }) => {
                 let id = EventId([0; 32]);
-                return Ok(Arrivals {
-                    events: Vec::new(),
-                    at: Position::new(Key { at: from, id }),
-                });
+                (Vec::new(), Position::new(Key { at: from, id }))
             }
             page => page?,
         };
@@ -185,6 +193,16 @@ impl Query {
                 words: OnceLock::new(),
             });
         }
-        Ok(Arrivals { events, at })
+        let whole_ms = match epochs.open {
+            _ if at != after => at.whole(),
+            // a writer takes the number before it sends a row
+            Some(open) => open.saturating_sub(1),
+            None => now_ms,
+        };
+        Ok(Arrivals {
+            events,
+            at,
+            whole_ms,
+        })
     }
 }
