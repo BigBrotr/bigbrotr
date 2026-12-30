@@ -561,6 +561,7 @@ async fn drop_leaves_nothing_of_its_name() {
         })
         .chain(roles.map(|r| format!("grant on {name} to {}", db.own(r))))
         .chain([
+            format!("grant on {name} to canon_loader"),
             format!("grant on {name} to reader"),
             format!("grant on {name} to reader_public"),
             format!("grant on {name}_verify to census"),

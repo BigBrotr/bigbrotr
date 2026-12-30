@@ -25,7 +25,7 @@ pub use self::queue::{Ended, Items, Rows, queues};
 use crate::Error;
 use crate::dedupe::{KnownId, Seen};
 use crate::writer::{
-    Ack, Acked, Change, CheckRow, Cold, Epoch, Hot, Lanes, Retention, SampleRow, SessionRow,
+    Ack, Acked, Change, CheckRow, Cold, Epoch, Hot, Lanes, Most, Retention, SampleRow, SessionRow,
     Stream, Transition, Writer,
 };
 
@@ -125,6 +125,7 @@ pub struct Inputs {
     pub hot: Hot,
     pub cold_quota: Quota,
     pub clock: Arc<dyn Clock>,
+    pub most: Most,
 }
 
 impl Default for Inputs {
@@ -134,6 +135,7 @@ impl Default for Inputs {
             hot: Hot::Every,
             cold_quota: Quota::new(COLD_QUOTA_MAX),
             clock: Arc::new(Wall),
+            most: Most::default(),
         }
     }
 }
@@ -221,10 +223,12 @@ pub async fn lane(
         // Read before the bodies that the other lane has not acknowledged: an acknowledgement after them wakes the
         // loop.
         beside.borrow_and_update();
-        // The epoch is due and no chain is in flight: seal it and start its chain. After the close, every epoch is
-        // due until no cold or held row is left, but one that no row could join: it waits for the other lane.
+        // The epoch is due and no chain is in flight: seal it and start its chain. A full one, and after the close every
+        // one until no cold or held row is left, goes before its time, but one that no row could join: it waits for the
+        // other lane.
+        let early = closed || cold.is_full(&open);
         if !done
-            && (due || open.full(lane) || (closed && !(open.is_empty() && cold.only_waits())))
+            && (due || (early && !(open.is_empty() && cold.only_waits())))
             && let Some(mut w) = idle.take()
         {
             let now = clock.now_ms();
@@ -264,7 +268,7 @@ pub async fn lane(
             return Ok(w);
         }
         tokio::select! {
-            item = items.next(), if !closed && !open.full(lane) => {
+            item = items.next(), if !closed && !cold.is_full(&open) => {
                 let now = clock.now_ms();
                 match item {
                     Some(Item::Copy(a, seen, permit)) => cold.copy(&mut open, a, seen, permit, now),
@@ -303,7 +307,7 @@ pub async fn lane(
             },
             () = clock.until(due_at), if !due && !closed => due = true,
             // The sender is in `bodies`: no end.
-            _ = beside.changed(), if closed => {}
+            _ = beside.changed(), if closed || cold.is_full(&open) => {}
             (w, ack) = async { match chain.as_mut() { Some(c) => c.await, None => std::future::pending().await } },
                 if chain.is_some() => {
                 chain = None;

@@ -17,3 +17,4 @@ The census checks each one next.
   already known                                11,077,000
   new candidates                                  525,000
     clearnet 503,000 · tor 19,000 · i2p 3,000 · loki 0
+  upper bounds            over 450,000 URLs or hosts: some counted twice

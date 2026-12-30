@@ -15,7 +15,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use bigbrotr_census::canary::Canary;
 use bigbrotr_census::checks::Net;
 use bigbrotr_census::discover::{
-    Directory, JsonPath, Options, Rejection, Report, pass, pass_in_reads,
+    Directory, HOST_URLS, JsonPath, MARKS, Options, Rejection, Report, pass, pass_in_reads,
 };
 use bigbrotr_census::metrics::CensusMetrics;
 use bigbrotr_census::places::Places;
@@ -328,6 +328,203 @@ async fn caps() {
     assert_eq!(run.capped(), (1, 2_130));
     assert_eq!(candidates(&db, "%.example.com").await, first);
     run.stop().await;
+}
+
+/// The peak of the resident memory of this process over `f`, above what it was before, in MiB.
+async fn peak<T>(f: impl Future<Output = T>) -> (T, u64) {
+    let status = |name: &str| -> u64 {
+        let text = std::fs::read_to_string("/proc/self/status").unwrap();
+        let line = text.lines().find_map(|line| line.strip_prefix(name));
+        let kb = line.unwrap().trim().trim_end_matches(" kB");
+        kb.parse::<u64>().unwrap() / 1_024
+    };
+    let before = status("VmRSS:");
+    // 5 sets the peak back to what the process holds now.
+    std::fs::write("/proc/self/clear_refs", "5").unwrap();
+    let out = f.await;
+    (out, status("VmHWM:").saturating_sub(before))
+}
+
+// Property: a pass holds nothing of what the passes before it found on the same day, however much that is: beside 60,000
+// candidates of today with URLs of 2,000 characters, 120 MB that a stranger writes with 600 events, one that finds a
+// new URL needs less than 32 MiB. Source of truth: the rows written here, and the peak that the kernel gives for this
+// process.
+#[tokio::test]
+async fn a_pass_holds_nothing_of_the_day() {
+    let db = TempDb::new().await;
+    let store = db.store_as("census").await;
+    let rows = "INSERT INTO candidate (url, network, discovered_at, discovered_source, last_mentioned_at, status) \
+                SELECT 'wss://h' || n || '.example.com/' || repeat('a', 1950), 'clearnet', $1, 'event', $1, 'waiting' \
+                FROM generate_series(1, 60000) AS n";
+    db.postgres().execute(rows, &[&at(T0 - MIN)]).await.unwrap();
+    let list = "[['r', 'wss://new.example.com']]";
+    event(&db, 1, 10_002, TODAY, list, "").await;
+    let (report, mib) = peak(written(&store, T0)).await;
+    assert_eq!(report.new.values().sum::<u64>(), 1);
+    assert!(mib < 32, "{mib} MiB");
+}
+
+// Property: the cap of a host counts what it would with every URL of the day in memory: of the new URLs of a host a pass
+// takes 50, less those that discovery entered on this UTC day from an event, a monitor or a directory and that are a
+// candidate or a relay, whatever their scheme, port and path. A URL of the seed list, of the user, of an import or of
+// yesterday counts in no cap, and the own URL is no candidate. A dry run gives the same numbers and writes nothing. With
+// fewer marks than hosts and URLs no host passes its cap, and the report says that its numbers are upper bounds. Source
+// of truth: docs/spec/census.md#sources, as a map of every URL over random days, written here.
+#[tokio::test]
+async fn the_cap_of_a_host_over_random_days() {
+    use rand::rngs::StdRng;
+    use rand::seq::{IndexedRandom, SliceRandom};
+    use rand::{RngExt, SeedableRng};
+    const DAYS: i64 = 8;
+    let mut rng = StdRng::seed_from_u64(3038);
+    let db = TempDb::new().await;
+    let store = db.store_as("census").await;
+    let own = canonical("wss://own.example.com").unwrap();
+    let cap = usize::try_from(HOST_URLS).unwrap();
+    let mut byte = 0;
+    for world in 0..DAYS {
+        let (day, now) = (TODAY + world, T0 + world * DAY);
+        // One name begins with another, and an address has colons of its own.
+        let hosts = [
+            format!("w{world}.example.com"),
+            format!("w{world}.example.com.example.net"),
+            format!("a.w{world}.example.com"),
+            format!("8.8.4.{}", 10 + world),
+            format!("[2606:4700::{:x}]", 16 + world),
+        ];
+        let url = |host: &str, n: usize| {
+            let (scheme, port) =
+                [("wss", ""), ("ws", ""), ("wss", ":7777"), ("ws", ":8080")][n % 4];
+            let path = if n < 4 {
+                String::new()
+            } else {
+                format!("/p{n}")
+            };
+            canonical(&format!("{scheme}://{host}{port}{path}")).unwrap()
+        };
+        let midnight = day * DAY;
+        let mut rows = [Vec::new(), Vec::new()];
+        let mut mentioned: Vec<(usize, String)> = Vec::new();
+        // Per host: how many of today count in its cap, and how many of the named URLs are new.
+        let (mut counted, mut unknown) = ([0; 5], [0; 5]);
+        let mut known = 0;
+        for (h, host) in hosts.iter().enumerate() {
+            let stored = rng.random_range(0..90);
+            for n in 0..stored {
+                let sources = [
+                    "event",
+                    "nip66",
+                    "directory:one",
+                    "event",
+                    "seed",
+                    "operator",
+                    "import:3",
+                ];
+                let source = *sources.choose(&mut rng).unwrap();
+                let ms = *[midnight, now - 1, midnight - 1].choose(&mut rng).unwrap();
+                let is_counted =
+                    ms >= midnight && !["seed", "operator", "import:3"].contains(&source);
+                counted[h] += usize::from(is_counted);
+                rows[rng.random_range(0..2)].push((url(host, n).to_string(), at(ms), source));
+            }
+            let first = rng.random_range(0..=stored);
+            let last = first + rng.random_range(0..130);
+            known += stored.min(last) - first;
+            unknown[h] = last - stored.min(last);
+            mentioned.extend((first..last).map(|n| (h, url(host, n).to_string())));
+        }
+        for (rows, sql) in rows.iter().zip([
+            "INSERT INTO candidate (url, network, discovered_at, discovered_source, last_mentioned_at, status) \
+             SELECT u, 'clearnet', d, s, d, 'waiting' FROM unnest($1::text[], $2::timestamptz[], $3::text[]) AS t (u, d, s)",
+            "INSERT INTO relay (url, norm_version, network, state, state_at, discovered_at, discovered_source) \
+             SELECT u, 1, 'clearnet', 'active', d, d, s FROM unnest($1::text[], $2::timestamptz[], $3::text[]) AS t (u, d, s)",
+        ]) {
+            let of: (Vec<&str>, Vec<SystemTime>, Vec<&str>) =
+                rows.iter().map(|(url, at, source)| (url.as_str(), *at, *source)).collect();
+            db.postgres().execute(sql, &[&of.0, &of.1, &of.2]).await.unwrap();
+        }
+        // A row that no rule of today would write counts for no host, and stops nothing.
+        let odd = "INSERT INTO candidate (url, network, discovered_at, discovered_source, last_mentioned_at, status) \
+                   VALUES ($1, 'clearnet', $2, 'event', $2, 'expired')";
+        let url_of_none = format!("mailto:{world}");
+        db.postgres()
+            .execute(odd, &[&url_of_none, &at(midnight)])
+            .await
+            .unwrap();
+        mentioned.shuffle(&mut rng);
+        for named in mentioned.chunks(80) {
+            // Each event names the own URL too, and some URLs of another one.
+            let again = mentioned.sample(&mut rng, 10);
+            let tags: Vec<String> = named
+                .iter()
+                .chain(again)
+                .map(|(_, url)| url.as_str())
+                .chain([own.as_str()])
+                .map(|url| format!("['r', '{url}']"))
+                .collect();
+            byte += 1;
+            let kind = *[1, 10_002].choose(&mut rng).unwrap();
+            event(&db, byte, kind, day, &format!("[{}]", tags.join(", ")), "").await;
+        }
+
+        let since = Some(i32::try_from(day).unwrap());
+        let taken = |h: usize| unknown[h].min(cap.saturating_sub(counted[h]));
+        let dropped: BTreeMap<String, u64> = (0..hosts.len())
+            .filter(|&h| unknown[h] > taken(h))
+            .map(|h| {
+                (
+                    hosts[h].clone(),
+                    u64::try_from(unknown[h] - taken(h)).unwrap(),
+                )
+            })
+            .collect();
+        let new: usize = (0..hosts.len()).map(taken).sum();
+        let entered = async || {
+            let sql = "SELECT url FROM candidate WHERE discovered_at = $1";
+            let rows = db.postgres().query(sql, &[&at(now)]).await.unwrap();
+            let mut of = [0; 5];
+            for row in rows {
+                let url: String = row.get(0);
+                let h = mentioned.iter().find(|(_, named)| *named == url).unwrap().0;
+                of[h] += 1;
+            }
+            of
+        };
+        let is_model = |report: &Report| {
+            let number = |n: usize| u64::try_from(n).unwrap();
+            assert_eq!(report.dropped, dropped, "{world}");
+            assert_eq!(report.over, dropped.values().sum::<u64>(), "{world}");
+            let of = (
+                report.accepted,
+                report.known,
+                report.new.values().sum::<u64>(),
+            );
+            let model = (number(mentioned.len()), number(known), number(new));
+            assert_eq!(of, model, "{world}");
+            assert!(!report.upper_bounds, "{world}");
+        };
+        let dry = pass_in_reads(&store, None, Some(&own), since, now, (3, MARKS)).await;
+        is_model(&dry.unwrap());
+        assert_eq!(entered().await, [0; 5], "{world}");
+
+        let marks = if world % 2 == 0 { MARKS } else { 3 };
+        let mut queue = store.discovery().await.unwrap().unwrap();
+        let report =
+            pass_in_reads(&store, Some(&mut queue), Some(&own), since, now, (3, marks)).await;
+        queue.close().await.unwrap();
+        let (report, entered) = (report.unwrap(), entered().await);
+        if marks == MARKS {
+            is_model(&report);
+            assert_eq!(entered, std::array::from_fn(taken), "{world}");
+        } else {
+            assert!(report.upper_bounds, "{world}");
+            assert!(
+                (0..hosts.len()).all(|h| entered[h] <= taken(h)),
+                "{world}: {entered:?}"
+            );
+        }
+    }
+    assert!(candidates(&db, own.as_str()).await.is_empty());
 }
 
 // Property: an import that a person stopped, its job row `running` and its lock free, stops no discovery pass, as
@@ -966,7 +1163,8 @@ async fn a_closed_day_is_read_once() {
 /// A pass over the stored events in reads of about `size` events, as `relay discover` makes it.
 async fn in_reads(store: &Store, ms: i64, size: u64) -> Result<Report, Error> {
     let mut queue = store.discovery().await.unwrap().unwrap();
-    let report = pass_in_reads(store, Some(&mut queue), None, None, ms, size).await;
+    let all = (size, MARKS);
+    let report = pass_in_reads(store, Some(&mut queue), None, None, ms, all).await;
     queue.close().await.unwrap();
     report
 }
