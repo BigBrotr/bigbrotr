@@ -103,8 +103,8 @@ async fn no_read_is_there_twice() {
 // was not read, and no number and no word speaks for it. The event itself is no block: with its read refused the page is an
 // error. The reader is the operator, whose budget goes with each statement: that of a visitor is in the profile of the
 // engine. And nobody keeps the page of a visitor that lacks a block, as they do one that is whole. Source of truth:
-// docs/spec/web.md#speed, "A block whose read fails"; for each read, more rows than the budget in the one place that this
-// read takes them from, and for the visitor a table that only this read needs, and that is not there.
+// docs/spec/web.md#speed, "A block whose read fails"; for each read, more rows than the budget in every place that this
+// read can take them from, and for the visitor a table that only this read needs, and that is not there.
 #[tokio::test]
 async fn one_read_over_the_budget_takes_its_block() {
     let small = Limits {
@@ -120,20 +120,28 @@ async fn one_read_over_the_budget_takes_its_block() {
          FROM numbers(20000)",
         id(NOTE)
     );
-    let versions = format!(
+    let bodies = |kind: u16, before: u32, tags: &str| {
+        format!(
+            "INSERT INTO events (kind, pubkey, created_at, id, sig, tags, content, content_len, level, ins) \
+             SELECT {kind}, unhex('{AUTHOR}'), {MADE} - {before} - number, SHA256(toString(number)), \
+                    toFixedString('', 64), {tags}, '', 0, 'full', {D} FROM numbers(20000)"
+        )
+    };
+    // the engine takes the versions from the one of the two that has fewer rows
+    let addresses = format!(
         "INSERT INTO tags (name, value, created_at, kind, pk4, id4) \
          SELECT 'd', '{ARTICLE}', {MADE} - number, 30023, substring(unhex('{AUTHOR}'), 1, 4), \
                 substring(SHA256(toString(number)), 1, 4) FROM numbers(20000)"
     );
-    let profiles = format!(
-        "INSERT INTO events (kind, pubkey, created_at, id, sig, tags, content, content_len, level, ins) \
-         SELECT 0, unhex('{AUTHOR}'), {MADE} - 100000 - number, SHA256(toString(number)), toFixedString('', 64), [], '', 0, \
-                'full', {D} FROM numbers(20000)"
-    );
+    let versions = vec![
+        bodies(30_023, 0, &format!("[['d', '{ARTICLE}']]")),
+        addresses,
+    ];
+    let profiles = bodies(0, 100_000, "[]");
     for (n, sql, says, not) in [
         (
             NOTE,
-            sightings,
+            vec![sightings],
             [
                 "The relays that had it could not be read this time.",
                 "arrivals kept over budget",
@@ -157,7 +165,7 @@ async fn one_read_over_the_budget_takes_its_block() {
         ),
         (
             NOTE,
-            profiles,
+            vec![profiles],
             [
                 "name not read · npub1",
                 "4 of 10 relays had it",
@@ -179,7 +187,9 @@ async fn one_read_over_the_budget_takes_its_block() {
         };
         let whole = page().await;
         assert!(!whole.contains(says[0]), "{}: {whole}", says[0]);
-        db.clickhouse().query(&sql).execute().await.unwrap();
+        for sql in sql {
+            ch(&db, &sql).await;
+        }
         let left = page().await;
         for says in says {
             assert!(left.contains(says), "{says}: {left}");
