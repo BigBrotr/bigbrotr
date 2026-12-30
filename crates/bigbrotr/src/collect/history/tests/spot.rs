@@ -129,7 +129,9 @@ async fn failed_need_sample_asks_on() {
     let db = TempDb::new().await;
     let events = synthetic(25);
     // The newest six: the relay shows the oldest one that it names when it is asked for the end of its set.
-    let (served, withheld) = events.split_at(19);
+    let mut by_time = events.clone();
+    by_time.sort_by_key(|e| e.created_at);
+    let (served, withheld) = by_time.split_at(19);
     let net = bigbrotr_replay::Server::spawn(Config {
         corpus: events.clone(),
         relays: 0,
