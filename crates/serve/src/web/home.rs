@@ -936,6 +936,9 @@ fn notice(known: &Known, now_ms: i64) -> Option<Html> {
             "A day is counted after midnight UTC: come back at {} UTC.",
             fmt::moment(at, To::Minute)
         ),
+        None if let Some(first) = first.filter(|first| first.is_in_doubt()) => {
+            format!("{}.", first.when())
+        }
         None => {
             "The days that ended are being counted now: the numbers come here one after the other."
                 .to_owned()
