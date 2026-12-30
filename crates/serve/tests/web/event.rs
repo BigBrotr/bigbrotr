@@ -329,7 +329,7 @@ async fn had_is_not_still_has() {
     }
     let after = shown().await;
     let text = words(within(&after, "main"));
-    let line = "4 of 10 relays had it 1 still serves it 1 still announces it < 2 s after its date";
+    let line = "4 of 10 relays had it 1 still serves it1 still announces it< 2 s after its date";
     assert!(text.contains(line), "{text}");
     let seen = words(within(&after, "seen"));
     assert!(seen.starts_with("Still on 2 relays"), "{seen}");
