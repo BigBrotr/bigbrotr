@@ -13,15 +13,15 @@ use std::sync::LazyLock;
 use sha2::{Digest, Sha256};
 
 use super::users::{USERS, drop_unreadable};
-use super::{Target, code, run_statement, statements};
+use super::{Target, code, filled, run_statement, statements};
 use crate::client::Client;
 use crate::{Error, Store, ch_error};
 
 /// The file. Each of its statements is safe to run again (docs/spec/data.md#global-objects).
 pub const VIEWS: &str = include_str!("../../../../migrations/clickhouse/views.sql");
 
-/// The runs of the file on this database, the newest last: `sha256` is that of its bytes, empty for a run that has not
-/// ended, and `names` are what `names` finds.
+/// The runs of the file on this database, the newest last: `sha256` is that of the file (`sha256`), empty for a run that
+/// has not ended, and `names` are what `names` finds.
 const LEDGER: &str = "CREATE TABLE IF NOT EXISTS schema_views (
   applied DateTime64(6) CODEC(LZ4),
   sha256  String CODEC(LZ4),
@@ -36,8 +36,9 @@ struct Ran {
     names: Vec<String>,
 }
 
+/// The hash of the bytes of `file` with the hidden kinds of this build in it, so another list of them runs it again.
 fn sha256(file: &str) -> String {
-    hex::encode(Sha256::digest(file.as_bytes()))
+    hex::encode(Sha256::digest(filled(file)))
 }
 
 /// The newest run; none also for a user from whom a run that stopped took the right to see the table.

@@ -11,7 +11,7 @@ use std::path::{Path, PathBuf};
 
 use bigbrotr_core::url::HIDDEN_PATH;
 use bigbrotr_core::verify::Reject;
-use bigbrotr_core::{Access, EventId, Kind, KindPolicy, Level, Method};
+use bigbrotr_core::{Access, EventId, Kind, Level, Method};
 use bigbrotr_store::client::{Query, RowStream};
 use bigbrotr_store::ops::prune::Poorer;
 use bigbrotr_store::writer::{Block, ImportSighting};
@@ -27,11 +27,9 @@ use super::manifest::{Manifest, refused};
 use super::parquet;
 use super::registry::{Address, Entered};
 use super::rejects::Rejects;
-use super::report::{Levels, NotRead, Tally};
-use super::table::{
-    CHECKS, CONTENTS, EVENTS, Footer, PLACES, RELAYS, SIGHTINGS, Shape, Table, URLS,
-};
-use crate::io::folder::{FileEntry, MANIFEST, partition_of, sha256};
+use super::report::{NotRead, Tally};
+use super::table::{CHECKS, EVENTS, Footer, PLACES, RELAYS, SIGHTINGS, Shape, Table, URLS};
+use crate::io::folder::{FileEntry, MANIFEST, sha256};
 use crate::io::text::size;
 use crate::io::{Error, Stop, time};
 use crate::stats::run::{self, Job};
@@ -282,40 +280,6 @@ impl Source {
             bounded("checks/", urls.len())?;
         }
         Ok(urls)
-    }
-
-    /// What the levels of `policy` do to the events of the folder.
-    pub(super) async fn levels(
-        &self,
-        job: Job<'_>,
-        policy: &KindPolicy,
-        max_event_size: u32,
-    ) -> Result<Levels, Stop> {
-        let mut levels = Levels::default();
-        let limit = (0..=u16::MAX).find_map(|kind| policy.content_max(Kind(kind)));
-        for file in self.bodies().filter(|f| f.rows != Some(0)) {
-            if file.path.ends_with(LINES) {
-                let dump = Dump::open(&self.root.join(&file.path)).map_err(Stop::Disk)?;
-                levels.join(dump.levels(policy, max_event_size).await?);
-                continue;
-            }
-            let sql = include_str!("sql/levels.sql")
-                .replace(
-                    "{{limit}}",
-                    &u64::from(limit.unwrap_or(u32::MAX - 1)).to_string(),
-                )
-                .replace("{{max}}", &max_event_size.to_string());
-            let loaded = self.load(job, file, &CONTENTS, "import.levels").await?;
-            for (kind, bytes, n) in loaded.rows::<(u16, u64, u64)>(&sql).await? {
-                levels.add(
-                    policy,
-                    kind,
-                    usize::try_from(bytes).unwrap_or(usize::MAX),
-                    n,
-                );
-            }
-        }
-        Ok(levels)
     }
 
     /// Loads the rows of `file` into the table `rows` of a new session of the engine.
@@ -664,28 +628,10 @@ impl Source {
             first_seen_ms: i64,
             stored: bool,
         }
-        let sql = if file.path.ends_with(LINES) {
-            // A line does not say the second and the kind of its event, so the record does: the month of the file is
-            // the part of it to read.
-            let month = file
-                .path
-                .split('/')
-                .find_map(|name| name.strip_prefix("month="));
-            let seconds = month.and_then(partition_of).map(|of| of.seconds());
-            let (from, to) = seconds.unwrap_or(0..=u64::MAX).into_inner();
-            format!(
-                "SELECT r.n AS n, r.whole AS whole, r.key AS key, e.created_at AS created_at, e.kind AS kind, r.url AS url, \
-                        r.method AS method, r.access AS access, r.first_seen_ms AS first_seen_ms, e.found = 1 AS stored \
-                 FROM rows AS r ANY LEFT JOIN (SELECT id, created_at, kind, 1 AS found FROM events \
-                   WHERE created_at BETWEEN {from} AND {to} AND id IN (SELECT key FROM rows WHERE whole)) AS e ON e.id = r.key \
-                 ORDER BY n SETTINGS join_use_nulls = 0"
-            )
-        } else {
-            format!(
-                "SELECT n, whole, key, created_at, kind, url, method, access, first_seen_ms, {STORED} AS stored \
-                 FROM rows AS r ORDER BY n"
-            )
-        };
+        let sql = format!(
+            "SELECT n, whole, key, created_at, kind, url, method, access, first_seen_ms, {STORED} AS stored \
+             FROM rows AS r ORDER BY n"
+        );
         let loaded = self.load(job, file, &SIGHTINGS, "import.sightings").await?;
         let mut rows = loaded.cursor::<Seen>(&sql)?;
         let (mut block, mut counts) = (Block::default(), Rows::default());

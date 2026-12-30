@@ -17,6 +17,8 @@ bigbrotr-query.workspace = true
 # The etag of a document (docs/spec/api.md#conventions), the address of the static files, the avatar of a key.
 blake3.workspace = true
 clap.workspace = true
+# gzip, for a client that reads no zstd (docs/spec/api.md#conventions).
+flate2.workspace = true
 # The WebSocket of the archive relay: its socket reads and writes only through these traits.
 futures-util.workspace = true
 # The keys of the NIP-11 document.

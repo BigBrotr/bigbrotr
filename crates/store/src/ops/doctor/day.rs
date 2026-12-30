@@ -335,10 +335,9 @@ pub(super) fn keys_sql(check: Invariant, days: Days) -> String {
 }
 
 /// The newest insert day that is closed at `today` (docs/spec/statistics.md#day-job): day *d* is closed when it has
-/// ended and each writer that has not stopped has a `batch` row with `ins` > *d* below each of its open numbers. The
-/// blocks of an import run beside each other: a block with a lower number than an acknowledged one can still write rows
-/// of an earlier day. The day is that of the `batch` row, never that of the open number, which can be a later day than
-/// the seal of its epoch (docs/spec/flow.md#epoch-number, rule 1). Each lane of collect is a writer: it seals an epoch
+/// ended and each writer that has not stopped has a `batch` row with `ins` > *d*: a writer has one epoch in flight. The
+/// day is that of the `batch` row, never that of an open number, which can be a later day than the seal of its epoch
+/// (docs/spec/flow.md#epoch-number, rule 1). Each lane of collect is a writer: it seals an epoch
 /// at each epoch length, also an empty one, so a lane with nothing to write closes the day too. A writer that has
 /// stopped has written all its rows of *d*. Collect has stopped only after its clean stop, when `Store::collect_clean`
 /// is true (docs/spec/statistics.md#clean-stop): a free collect lock is not enough, as a live collect can lose its lock
@@ -354,22 +353,21 @@ pub(super) fn keys_sql(check: Invariant, days: Days) -> String {
 /// start of collect writes them again (docs/spec/flow.md#one-sync).
 pub async fn last_closed(store: &Store, today: Day) -> Result<Day, Error> {
     let clean = store.collect_clean().await?;
-    let live = store.writing_imports().await?;
-    let live: Vec<String> = live
-        .into_iter()
+    let imports = store.writing_imports().await?.into_iter();
+    let mut writers: Vec<String> = imports
         .map(|run| BodyWriter::Import(run).to_string())
         .collect();
+    if !clean {
+        writers.extend(["live", "bulk"].map(str::to_owned));
+    }
     let row = store
         .postgres()
         .query_one(
             "SELECT least($1::integer - 1, min(open.top) - 1)::integer FROM ( \
-               SELECT (SELECT coalesce(max(ins), -1) FROM batch WHERE writer = lane.name) AS top \
-               FROM unnest(ARRAY['live', 'bulk']) AS lane (name) WHERE NOT $2 \
-               UNION ALL SELECT min(ins) FROM live_journal \
-               UNION ALL SELECT (SELECT coalesce(max(ins), -1) FROM batch AS b WHERE writer = live.name \
-                 AND epoch <= coalesce((SELECT min(o.epoch) FROM open_epoch AS o WHERE o.writer = live.name), epoch)) \
-               FROM unnest($3::text[]) AS live (name)) AS open",
-            &[&today, &clean, &live],
+               SELECT (SELECT coalesce(max(ins), -1) FROM batch WHERE writer = open.name) AS top \
+               FROM unnest($2::text[]) AS open (name) \
+               UNION ALL SELECT min(ins) FROM live_journal) AS open",
+            &[&today, &writers],
         )
         .await
         .map_err(pg_error("read the writers of the open days"))?;

@@ -489,7 +489,7 @@ async fn kinds_with_no_tags() {
 // `refetch:<kind>` says it. An import or a prune that has not ended holds them `null`. A mark waits for a rebuild of
 // `deletion` that started after the end of the refetch too, as the table has the tags of a raised request from there
 // on. Source of truth: docs/spec/collect.md#refetch, "What says that a raise is served",
-// docs/spec/statistics.md#level-raise and docs/spec/api.md#res-event.
+// docs/spec/statistics.md#richer-rows and docs/spec/api.md#res-event.
 #[tokio::test]
 async fn known_again_after_a_refetch() {
     // (name, state, started, ended, the end of the checkpoint)

@@ -4,13 +4,14 @@
 use bigbrotr_core::doc::{FailedWhy, ProblemDoc, ProblemType, Sought};
 use bigbrotr_core::service::Service;
 
+use crate::migrations::OTHER_SCHEMA;
 use crate::ops::APPLY;
 use crate::ops::backup::list::NOT_ITS_CURSOR;
 use crate::reach::{self, Unreachable};
 use crate::{Engine, Error};
 
 /// The way back from a release that refuses the record: nothing of the record was changed.
-const OLD_RELEASE: &str = "put back the compose.yaml that ran before, which upgrade keeps as compose.yaml.<version>, then: \
+pub(crate) const OLD_RELEASE: &str = "put back the compose.yaml that ran before, which upgrade keeps as compose.yaml.<version>, then: \
                            bigbrotr config env && docker compose up -d";
 
 impl Error {
@@ -197,7 +198,7 @@ impl Error {
             ),
             Error::Behind { .. } => (
                 ProblemType::SchemaMismatch,
-                "the schema is older than this binary",
+                OTHER_SCHEMA,
                 "bigbrotr migrate",
             ),
             Error::Changed { .. } | Error::Newer { .. } => (
@@ -878,7 +879,7 @@ mod errors {
                     details: vec![text()],
                 },
                 ("schema-mismatch", 409, 3),
-                "the schema is older than this binary",
+                "the schema is not the one of this binary",
                 own,
                 &["bigbrotr migrate"],
             ),
