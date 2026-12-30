@@ -708,7 +708,7 @@ impl CoveragePage {
         CoveragePage {
             title: Title {
                 facts: vec![Html::text(
-                    "A relay covers a month when this installation has read all that the relay gives for it.",
+                    "A relay covers a month when this installation has read at least 90 % of the month there.",
                 )],
                 ..Title::at(Place::Coverage)
             }
@@ -786,11 +786,11 @@ fn method(complete_to: Option<&str>, from: Option<u64>) -> Vec<Html> {
             "A month is that of the date in the event (created_at).",
             "Collected: the relays read at any time from the start of the month to the last complete day, so an older \
              month has more.",
-            "Covered: a session read all of the month to its end.",
-            "Partly: the sessions read a part of the month.",
-            "Refused: the relay refused to give the month.",
-            "Paused: the host of the relay is paused, so nothing asks it now.",
-            "Not asked: no session asked for the month yet.",
+            "Covered: the sessions read at least 90 % of the month to the end, and the relay goes back far enough to have it.",
+            "Partly: the sessions read less, or the relay does not go back far enough.",
+            "Refused: no session read a part of the month, and the relay refused one.",
+            "Paused: no session read a part of the month, and one ended because the host of the relay was paused.",
+            "Not asked: no session asked for the month yet, or those that asked read nothing for another cause.",
             "Each collected relay is counted once, in the first of these five that holds for it, so the five add up to \
              collected.",
             "Weighted: the covered share with each relay weighted by its events of the three months before.",
