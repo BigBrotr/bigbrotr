@@ -18,7 +18,7 @@ use super::over_time::{Earlier, Line, MOST_DAYS, OverTime};
 use super::own::Own;
 use super::periods::{Periods, State, ended_by};
 use super::table::{Cell, Head, Table};
-use super::{Asks, Block, Body, Counted, Question};
+use super::{Answered, Asks, Block, Body, Counted, Question};
 use crate::http::api::stats::range;
 use crate::http::params::{self, Params};
 use crate::web::blocks::{Answer, Choice, Choices, Source, failed};
@@ -388,14 +388,14 @@ impl OnRelays {
     }
 
     /// The part of the month that one relay alone had, and the relays of the median event.
-    fn answer(&self, of: &OfMonth) -> Option<Html> {
+    fn answer(&self, of: &OfMonth) -> Option<Answered> {
         let month = month_said(&of.month);
         let total = match &of.total {
             Ok(total) => total,
             Err(e) => return Some(failed(&format!("The relays of the events of {month}"), e)),
         };
         let item = self.item(total)?;
-        let events = format!("of the {}", self.kinds.things(2));
+        let events = format!("of the {}", self.kinds.things(2).into());
         let is_low =
             coverage_of(&total.coverage, &of.month, item.kind).is_none_or(|c| c.low_coverage);
         let periods = self.periods(total, &total.citation.cut.as_of);

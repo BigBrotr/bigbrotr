@@ -68,13 +68,13 @@ pub(super) struct Said<'a> {
 impl Said<'_> {
     /// The number of the month `of`, with that of the period that ended last or still runs beside it. `points`: those of
     /// the chart.
-    pub(super) fn answer(&self, points: &[Point], of: Option<&AnswerMonth<'_>>) -> Option<Html> {
+    pub(super) fn answer(&self, points: &[Point], of: Option<&AnswerMonth<'_>>) -> Option<Answered> {
         let of = of?;
         let (value, then) = match &of.now {
             Ok(now) => now.as_ref()?,
             Err(e) => {
                 let of = format!("{} of {}", self.of, month_said(of.month));
-                return Some(failed(&of, e));
+                return Some(failed(&of, e).into());
             }
         };
         let newest = points.last().and_then(|point| {

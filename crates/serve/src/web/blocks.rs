@@ -2,6 +2,7 @@
 //! `templates/blocks.html`.
 
 use askama::Template;
+use bigbrotr_core::doc::Citation;
 use bigbrotr_query::ReadError;
 
 use super::fmt::{self, To};
@@ -34,9 +35,27 @@ pub struct Info {
 )]
 pub struct Answer {
     pub value: Html,
+    /// The count in full, where `value` is a rounded one.
+    pub exact: Option<Html>,
     pub words: Html,
     pub change: Option<Html>,
     pub also: Vec<(Html, String)>,
+}
+
+impl Answer {
+    /// The number and its words, as a line that cites them has them: "2,276,365 events seen in November 2026".
+    pub(super) fn in_full(&self) -> Html {
+        #[derive(Template)]
+        #[template(source = "{{ value }} {{ words }}", ext = "html")]
+        struct InFull<'a> {
+            value: &'a Html,
+            words: &'a Html,
+        }
+        Html::of(&InFull {
+            value: self.exact.as_ref().unwrap_or(&self.value),
+            words: &self.words,
+        })
+    }
 }
 
 /// One value of a choice: the same page with another period, by day, of another kind.
@@ -161,15 +180,21 @@ pub(super) fn failed(of: &str, e: &ReadError) -> Html {
 }
 
 /// Where the numbers of a page come from: the views, "as of", and the same numbers as JSON, as a file and as SQL, where
-/// there are some. The lines of a page stand together in "Cite, download, query" (`templates/folds.html`), one for each document.
+/// there are some. The lines of a page stand together in "Cite, download, query" (`templates/folds.html`), one for each
+/// document that the page read, with the line that cites this document: the request in it is the one that was read.
 #[derive(Clone, Debug, Default, Template)]
 #[template(
-    source = r#"<div class="src">{% for view in views %}<span>{{ view }}</span>{% endfor %}{% if let Some(as_of) = as_of %}<span>as of {{ as_of }}</span>{% endif %}{% if let Some(json) = json %}<span>JSON: <a href="{{ json }}"><code>{{ fmt::address(json) }}</code></a></span>{% endif %}{% if let Some(csv) = csv %}<span>CSV: <a href="{{ csv }}"><code>{{ fmt::address(csv) }}</code></a>{% if let Some((rows, next)) = rest %}, the first {{ rows }} rows; {% if let Some(next) = next %}<a href="{{ next }}">the next page</a>{% else %}the next page has the others{% endif %}{% endif %}</span>{% endif %}
+    source = r#"<div class="src">{% if !of.is_empty() %}<b>{{ of }}</b>{% endif %}{% for view in views %}<span>{{ view }}</span>{% endfor %}{% if let Some(as_of) = as_of %}<span>as of {{ as_of }}</span>{% endif %}{% if let Some(json) = json %}<span>JSON: <a href="{{ json }}"><code>{{ fmt::address(json) }}</code></a></span>{% endif %}{% if let Some(csv) = csv %}<span>CSV: <a href="{{ csv }}"><code>{{ fmt::address(csv) }}</code></a>{% if let Some((rows, next)) = rest %}, the first {{ rows }} rows; {% if let Some(next) = next %}<a href="{{ next }}">the next page</a>{% else %}the next page has the others{% endif %}{% endif %}</span>{% endif %}
 {%- if let Some(sql) = sql %}<pre>{{ sql }}</pre>{% endif -%}
-</div>"#,
+</div>
+{%- if let Some(cite) = cite %}<p class="cite-s"><code>{{ cite }}</code></p>{% if let Some(command) = command_of(cite) %}<p class="twin">in a terminal: <code>{{ command }}</code></p>{% endif %}{% endif %}"#,
     ext = "html"
 )]
 pub struct Source {
+    /// What the page has from it, where it reads more than one: "The chart".
+    pub of: &'static str,
+    /// The field `cite` of the document, unchanged; `None` for one that was not read, or that another line cites.
+    pub cite: Option<String>,
     pub views: Vec<String>,
     /// `None` before the first acknowledged row.
     pub as_of: Option<Html>,
@@ -185,12 +210,23 @@ impl Source {
     /// The line of what reads `views`, whose document says `as_of_ms`.
     pub fn new(views: &[&str], as_of_ms: i64) -> Source {
         Source {
+            of: "",
+            cite: None,
             views: views.iter().map(|v| (*v).to_owned()).collect(),
             as_of: (as_of_ms > 0).then(|| fmt::instant(as_of_ms, To::Minute)),
             json: None,
             csv: None,
             rest: None,
             sql: None,
+        }
+    }
+
+    /// The same for `of`, a part of the page, by the document `read`.
+    pub(super) fn of_part(self, of: &'static str, read: Option<&Citation>) -> Source {
+        Source {
+            of,
+            cite: read.map(|read| read.cite.clone()),
+            ..self
         }
     }
 
@@ -205,6 +241,11 @@ impl Source {
             ..self
         }
     }
+}
+
+/// The command that gives the numbers of `cite` again: its last part.
+pub(super) fn command_of(cite: &str) -> Option<&str> {
+    Some(cite.rsplit_once(" · ")?.1)
 }
 
 /// The end of a list: how many rows the page has, and the way to the others.

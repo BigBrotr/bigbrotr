@@ -17,7 +17,7 @@ use super::over_time::{Earlier, Line, MOST_DAYS, OverTime};
 use super::own::Own;
 use super::periods::{Periods, State};
 use super::table::{Cell, Head, Table};
-use super::{Asks, Block, Body, Counted, Question};
+use super::{Answered, Asks, Block, Body, Counted, Question};
 use crate::http::api::stats::range;
 use crate::http::params::Params;
 use crate::web::blocks::{Answer, Choices, Source, failed};
@@ -283,7 +283,7 @@ impl NoneLeft {
     }
 
     /// The events of the month of the answer that no holder has, and those of which nothing is known.
-    fn answer(&self, read: &Read) -> Option<Html> {
+    fn answer(&self, read: &Read) -> Option<Answered> {
         let (month, kinds) = read.month.as_ref()?;
         let kind = self.kinds.first();
         let is_own = |item: &&NoHolderLeft| item.kind == kind && item.month == *month;

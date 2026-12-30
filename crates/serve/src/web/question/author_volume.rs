@@ -17,7 +17,7 @@ use super::over_time::{Earlier, Line, MOST_DAYS, OverTime};
 use super::own::Own;
 use super::periods::{Periods, Point, State, ended_by};
 use super::table::{Cell, Head, Table};
-use super::{Asks, Block, Body, Counted, Question};
+use super::{Answered, Asks, Block, Body, Counted, Question};
 use crate::http::api::stats::range;
 use crate::http::params::{self, Params};
 use crate::web::blocks::{Choice, Choices, Source, failed};
@@ -309,7 +309,7 @@ impl Volume {
         (over_time, next)
     }
 
-    fn answer(&self, doc: &AuthorVolumeDoc, of: Option<&OfMonth>) -> Option<Html> {
+    fn answer(&self, doc: &AuthorVolumeDoc, of: Option<&OfMonth>) -> Option<Answered> {
         let kind = self.kinds.first();
         let own = doc.items.iter().flatten();
         let own = own.filter(|item| item.group.kind == Some(kind));

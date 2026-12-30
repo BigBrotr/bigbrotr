@@ -12,7 +12,7 @@ use super::over_time::{Earlier, Line, MOST_DAYS, OverTime};
 use super::own::Own;
 use super::periods::{Periods, State};
 use super::table::{Cell, Head, Table};
-use super::{Asks, Block, Body, Counted, Question, Recipe};
+use super::{Answered, Asks, Block, Body, Counted, Question, Recipe};
 use crate::http::api::stats::range;
 use crate::http::params::{self, Params};
 use crate::web::blocks::{Choices, Source};
@@ -231,7 +231,7 @@ impl Requests {
         &self,
         doc: &DeletionsDoc,
         month: Option<&(String, Result<DeletionsDoc, ReadError>)>,
-    ) -> Option<Html> {
+    ) -> Option<Answered> {
         let known = |total: &DeletionsDoc| {
             let item = |kind| total.items.as_ref()?.iter().find(|item| item.kind == kind);
             (

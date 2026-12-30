@@ -17,7 +17,7 @@ use super::over_time::{Earlier, Line, MOST_DAYS, OverTime};
 use super::own::{Own, of_one};
 use super::periods::Periods;
 use super::table::{self, Cell, Head, Table};
-use super::{Asks, Block, Body, Counted, Question, said};
+use super::{Answered, Asks, Block, Body, Counted, Question, said};
 use crate::http::api::stats::relay_census_of;
 use crate::http::params::Params;
 use crate::web::blocks::{Answer, Choice, Choices, Source, failed};
@@ -440,11 +440,11 @@ impl Census {
     }
 
     /// The relays of the last day, or those of its most common value.
-    fn answer(&self, read: &Read) -> Option<Html> {
+    fn answer(&self, read: &Read) -> Option<Answered> {
         let last = read.last.as_ref()?;
         let day = said(&last.day);
         if let Some(Err(e)) = &last.values {
-            return Some(failed(&format!("The relays of {day}"), e));
+            return Some(failed(&format!("The relays of {day}"), e).into());
         }
         // a value has a name, but for the rest of the operators
         let named = self.values(read).find(|item| item.value.is_some());

@@ -14,7 +14,7 @@ use super::newest::{Newest, Room, newest};
 use super::over_time::{Earlier, Line, MOST_DAYS, OverTime, is_long, most_days};
 use super::own::{Own, word};
 use super::periods::{Periods, Point, State};
-use super::{Asks, Block, Body, Counted, Question};
+use super::{Answered, Asks, Block, Body, Counted, Question};
 use crate::http::api::stats::range;
 use crate::http::params::{self, Params};
 use crate::web::blocks::{Choice, Choices, Source, failed};
@@ -410,7 +410,7 @@ impl Events {
     }
 
     /// The events of the month of the answer.
-    fn answer(&self, points: &[Point], month: Option<&OfMonth>) -> Option<Html> {
+    fn answer(&self, points: &[Point], month: Option<&OfMonth>) -> Option<Answered> {
         let month = month.map(|of| AnswerMonth {
             month: &of.month,
             now: of.total.as_ref().map(|total| self.now(total)),

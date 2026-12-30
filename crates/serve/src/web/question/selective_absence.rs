@@ -15,7 +15,7 @@ use super::over_time::csv_of;
 use super::own::Own;
 use super::periods::Periods;
 use super::table::{Cell, Head, Table, by_month};
-use super::{Asks, Block, Body, Counted, Question};
+use super::{Answered, Asks, Block, Body, Counted, Question};
 use crate::http::api::stats::selective_absence_of;
 use crate::http::params::Params;
 use crate::web::blocks::{Answer, Choices, Notice, Source};
@@ -454,7 +454,7 @@ impl Expected {
         &self,
         mut items: impl Iterator<Item = &'a SelectiveAbsence>,
         month: Option<&str>,
-    ) -> Option<Html> {
+    ) -> Option<Answered> {
         let kind = self.kinds.first();
         let item = items.find(|item| item.kind == kind && Some(&*item.month) == month)?;
         if item.expected == 0 {

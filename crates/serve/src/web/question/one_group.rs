@@ -16,7 +16,7 @@ use super::over_time::{Earlier, Line, MOST_DAYS, OverTime};
 use super::own::Own;
 use super::periods::Periods;
 use super::table::{self, Cell, Head, Table};
-use super::{Asks, Block, Body, Counted, Question};
+use super::{Answered, Asks, Block, Body, Counted, Question};
 use crate::http::api::stats::one_group_of;
 use crate::http::params::Params;
 use crate::web::blocks::{Answer, Choice, Choices, Source, failed};
@@ -388,12 +388,12 @@ impl Alone {
         Ok(counted(doc).filter(|item| item.month == of.month).collect())
     }
 
-    fn answer(&self, read: &Read) -> Option<Html> {
+    fn answer(&self, read: &Read) -> Option<Answered> {
         let of = read.month.as_ref()?;
         let month = month_said(&of.month);
         let items = match Self::of_month(read, of) {
             Ok(items) => items,
-            Err(e) => return Some(failed(&format!("The events of {month}"), e)),
+            Err(e) => return Some(failed(&format!("The events of {month}"), e).into()),
         };
         let item = items.into_iter().find(|item| item.by == self.by())?;
         let words = words(self.by());

@@ -15,7 +15,7 @@ use super::over_time::{Earlier, csv_of};
 use super::own::Own;
 use super::periods::Periods;
 use super::table::{Cell, Head, Table, by_month};
-use super::{Asks, Block, Body, Counted, Question};
+use super::{Answered, Asks, Block, Body, Counted, Question};
 use crate::http::api::stats::range;
 use crate::http::params::Params;
 use crate::web::blocks::{Answer, Choices, Source, failed};
@@ -361,7 +361,7 @@ impl Delays {
         self.kinds.shown().into_iter().filter_map(of).collect()
     }
 
-    fn answer(&self, periods: &Periods<'_>, item: &Delay) -> Option<Html> {
+    fn answer(&self, periods: &Periods<'_>, item: &Delay) -> Option<Answered> {
         if item.events_live == 0 {
             return None;
         }

@@ -53,7 +53,7 @@ use bigbrotr_query::ReadError;
 use bigbrotr_query::missing::{self, Part, Reason};
 
 use super::address::Address;
-use super::blocks::{Choices, Field, Info, Notice, Source, Title, Tone, failed};
+use super::blocks::{Answer, Choices, Field, Info, Notice, Source, Title, Tone, failed};
 use super::chart::{Chart, Tables};
 use super::fmt::{self, DAY_MS, To};
 use super::head::{Context, Share, Visit};
@@ -166,7 +166,9 @@ struct Question {
     /// The parameters of the question, for the values that no choice has.
     fields: Vec<Field>,
     /// The one large number; none where no period of the request has one.
-    answer: Option<Html>,
+    answer: Option<Answered>,
+    /// The field `cite` of the document that has it, where it is another one than that of the chart.
+    cited: Option<String>,
     /// Then these words are in its place: what there is none of, and why.
     nothing: Option<(String, String)>,
     /// The document has no list, and this word says why.
@@ -192,6 +194,32 @@ struct Question {
     how: Vec<Html>,
     /// One line for each document, with the request that gives it.
     sources: Vec<Source>,
+}
+
+/// The answer of a question, or what stands in its place.
+struct Answered {
+    shown: Html,
+    /// The number in full, for the line that cites it; none where there is no number.
+    in_full: Option<Html>,
+}
+
+impl From<Answer> for Answered {
+    fn from(answer: Answer) -> Answered {
+        Answered {
+            in_full: Some(answer.in_full()),
+            shown: answer.into(),
+        }
+    }
+}
+
+/// Words in the place of a number.
+impl From<Html> for Answered {
+    fn from(shown: Html) -> Answered {
+        Answered {
+            shown,
+            in_full: None,
+        }
+    }
 }
 
 impl Question {
@@ -510,7 +538,8 @@ fn page<Q: Asks>(
         let with = [("as_of", &*cut.as_of)];
         let is_kept = asked_at.is_some() || question.fields.iter().any(|f| f.name == "as_of");
         cited = Some(Cited {
-            line: counted.citation.cite.clone(),
+            answer: question.answer.as_ref().and_then(|of| of.in_full.clone()),
+            line: question.cited.unwrap_or(counted.citation.cite.clone()),
             link: is_kept.then(|| own.to(&["tables"], &with)),
             recipe: match of.map(doc::Question::instead) {
                 Some(Instead::Recipe(n)) if !is_kept => Some(Html::of(&Recipe {
@@ -549,6 +578,14 @@ fn page<Q: Asks>(
             body,
         });
     }
+    // no line stands twice, and a long filter stands in one alone
+    let is_long = over_time::is_long(&own.address);
+    let is_other = |cite: &String| !is_long && cited.as_ref().is_none_or(|of| of.line != *cite);
+    let sources = question.sources.into_iter().map(|source| Source {
+        cite: source.cite.filter(is_other),
+        ..source
+    });
+    let sources = sources.collect();
     let page = Page {
         title: asks.to_owned(),
         place: Some(Place::Statistics),
@@ -558,13 +595,13 @@ fn page<Q: Asks>(
         cli: cited
             .as_ref()
             .and_then(Cited::command)
-            .filter(|_| !over_time::is_long(&own.address)),
+            .filter(|_| !is_long),
         cited,
         share: Some(Share {
             path: Q::PATH.to_owned(),
             description: meaning.to_owned(),
         }),
-        sources: question.sources,
+        sources,
         ..base
     };
     let groups = &question.choices.groups;
@@ -591,7 +628,7 @@ fn page<Q: Asks>(
         }
         .into(),
         notices,
-        answer: question.answer.unwrap_or_default(),
+        answer: question.answer.map(|of| of.shown).unwrap_or_default(),
         path: Q::PATH,
         others: {
             let own = own.address.0.iter();

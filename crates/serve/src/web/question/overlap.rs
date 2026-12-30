@@ -14,7 +14,7 @@ use super::over_time::{Line, MOST_DAYS, OverTime};
 use super::own::Own;
 use super::periods::Periods;
 use super::table::{Cell, Head, Table};
-use super::{Asks, Block, Body, Counted, Question, Recipe};
+use super::{Answered, Asks, Block, Body, Counted, Question, Recipe};
 use crate::http::api::stats::overlap_of;
 use crate::http::params::Params;
 use crate::web::blocks::{Answer, Choice, Choices, Source, failed};
@@ -249,7 +249,7 @@ fn short(url: &str) -> &str {
 }
 
 /// The number of contents of the month, the relays with one content counted once.
-fn answer(doc: &OverlapDoc) -> Option<Html> {
+fn answer(doc: &OverlapDoc) -> Option<Answered> {
     let of = doc.groups.months.first()?;
     let count = |n: usize| u64::try_from(n).unwrap_or_default();
     let joined = count(of.joined.len());

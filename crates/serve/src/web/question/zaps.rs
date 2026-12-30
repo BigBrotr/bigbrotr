@@ -14,7 +14,7 @@ use super::over_time::{Line, MOST_DAYS, NEWEST, OverTime, csv_of, newest};
 use super::own::Own;
 use super::periods::{Periods, State};
 use super::table::{Cell, Head, Table};
-use super::{Asks, Block, Body, Counted, Lines, Question};
+use super::{Answered, Asks, Block, Body, Counted, Lines, Question};
 use crate::http::api::stats::range;
 use crate::http::params::{self, Params};
 use crate::web::blocks::{Answer, Choice, Choices, Notice, Source, failed};
@@ -365,7 +365,7 @@ impl Amounts {
     }
 
     /// The amount of the month of the answer. A key can be the receiver and the sender: the first of them that has a number.
-    fn answer(&self, periods: &Periods<'_>, read: &Read) -> Option<Html> {
+    fn answer(&self, periods: &Periods<'_>, read: &Read) -> Option<Answered> {
         let item = read.of_month().find(|item| item.receipts.is_some())?;
         let (receipts, msat) = item.receipts.zip(item.msat)?;
         let of = match item.target_type {

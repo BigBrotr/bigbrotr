@@ -13,7 +13,7 @@ use super::over_time::csv_of;
 use super::own::Own;
 use super::periods::Periods;
 use super::table::{Cell, Head, Table, by_month};
-use super::{Asks, Block, Body, Counted, Question};
+use super::{Answered, Asks, Block, Body, Counted, Question};
 use crate::http::api::stats::deletion_compliance_of;
 use crate::http::params::Params;
 use crate::web::blocks::{Answer, Choices, Source};
@@ -272,7 +272,7 @@ impl Targets {
         &self,
         mut items: impl Iterator<Item = &'a DeletionCompliance>,
         month: Option<&str>,
-    ) -> Option<Html> {
+    ) -> Option<Answered> {
         let kind = self.kinds.first();
         let item = items.find(|item| item.kind == kind && Some(&*item.month) == month)?;
         let told = format!(

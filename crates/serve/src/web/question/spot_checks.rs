@@ -10,7 +10,7 @@ use super::over_time::csv_of;
 use super::own::Own;
 use super::periods::Periods;
 use super::table::{Cell, Head, Table, by_month};
-use super::{Asks, Block, Body, Counted, Question};
+use super::{Answered, Asks, Block, Body, Counted, Question};
 use crate::http::api::stats::spot_checks_of;
 use crate::http::params::Params;
 use crate::web::blocks::{Answer, Choice, Choices, Source};
@@ -228,7 +228,7 @@ pub(super) fn months<'a>(
     (!rows.is_empty()).then(|| by_month("The answers of each month", &heads, rows, csv))
 }
 
-fn answer(periods: &Periods<'_>, item: &SpotChecks, least: u64) -> Html {
+fn answer(periods: &Periods<'_>, item: &SpotChecks, least: u64) -> Answered {
     let month = format!(
         "{}{}",
         month_said(&item.month),

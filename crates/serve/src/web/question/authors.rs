@@ -11,7 +11,7 @@ use super::newest::{Newest, Room, newest};
 use super::over_time::{Earlier, Line, MOST_DAYS, OverTime};
 use super::own::{Own, month_of, word};
 use super::periods::{Periods, Point, State};
-use super::{Asks, Counted, Question};
+use super::{Answered, Asks, Counted, Question};
 use crate::http::api::stats::range;
 use crate::http::params::{self, Params};
 use crate::web::blocks::{Choices, Source};
@@ -265,7 +265,7 @@ impl Authors {
         &self,
         points: &[Point],
         month: Option<&(String, Result<AuthorsDoc, ReadError>)>,
-    ) -> Option<Html> {
+    ) -> Option<Answered> {
         let total = month.and_then(|(_, total)| total.as_ref().ok());
         let item = total.and_then(|total| total.items.as_ref()?.first());
         let two_days = item.and_then(|item| item.two_days);
