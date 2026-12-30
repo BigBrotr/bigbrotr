@@ -460,6 +460,8 @@ pub(crate) struct Jobs {
     lacking: Lacking,
     /// Up to when the log said which steps of the jobs wrote to the disk.
     spills_told: SystemTime,
+    /// A job ended since that look.
+    spills_due: bool,
     /// When the last damaged part went out of its table; `None`: none did since this process began.
     part_out_ms: Option<i64>,
     /// The heavy migrations whose rewrite has not ended, at the last `start` that read them; `None` before the first.
@@ -520,6 +522,7 @@ impl Jobs {
             backed_up: false,
             lacking: Lacking::default(),
             spills_told: SystemTime::now(),
+            spills_due: false,
             part_out_ms: None,
             rewrites: None,
             refetch: None,
@@ -774,18 +777,21 @@ impl Jobs {
         };
         self.backed_up |= r.job.work == Work::Backup && ran.end == End::Done;
         self.last.insert(job, last);
-        self.tell_spills().await;
+        self.spills_due = true;
     }
 
     /// One line for each step of the jobs with a statement that wrote to the disk what its memory did not hold, since the
-    /// last look (docs/spec/statistics.md#spills).
-    async fn tell_spills(&mut self) {
+    /// last look (docs/spec/statistics.md#spills), when a job ended since then. Not where the result of a job is taken: no
+    /// step of a tick or of a stop waits there for an engine that does not answer.
+    pub(crate) async fn tell_spills(&mut self, store: &Store) {
         // The engine logs a statement after its answer: one of the last second is for the next look.
         let to = SystemTime::now() - Duration::from_secs(1);
-        if to <= self.spills_told {
+        if !self.spills_due || to <= self.spills_told {
             return;
         }
-        match self.with.store.spills(self.spills_told, to).await {
+        let spills = store.spills(self.spills_told, to).await;
+        self.spills_due = false;
+        match spills {
             Ok(spills) => {
                 self.spills_told = to;
                 for s in spills {

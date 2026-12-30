@@ -425,3 +425,26 @@ async fn a_slice_counts_the_copies() {
     assert!(rows.iter().all(|n| *n <= K), "{rows:?}");
     assert!(rows.windows(2).all(|two| two[0] + two[1] > K), "{rows:?}");
 }
+
+// Property: an event that relays named and whose body is not stored is in the month also when no event with a body is in its
+// hour, whatever the slices. Source of truth: the three events written here.
+#[tokio::test]
+async fn an_hour_with_no_body_is_counted() {
+    let rig = Rig::new().await;
+    rig.checkpoint("relay_day", D, "ok").await;
+    crate::overlap::monthly_rows(&rig).await;
+    let author = hex32(0xc0, 1);
+    let ev = |n: u64, at: u64| Ev::new(1, &author, at, &hex32(0xc1, n), D);
+    rig.write(&[ev(1, START), ev(2, START + 7_200)]).await;
+    rig.ch(&format!(
+        "INSERT INTO sightings (created_at, id, relay, method, src, first_seen, ins, kind) \
+         VALUES ({START} + {DAY}, unhex('{}'), 1, 'neg', 0, toDateTime64({T}, 3), {D}, 1)",
+        hex32(0xc1, 3)
+    ))
+    .await;
+    for k in [1, ONE] {
+        run(&rig, "no_holder_left", MONTH, k).await.unwrap();
+        let events = rig.read("SELECT sum(events) FROM no_holder_left").await;
+        assert_eq!(events, ["3"], "slices of {k}");
+    }
+}
