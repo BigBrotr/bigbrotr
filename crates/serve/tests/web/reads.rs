@@ -153,7 +153,7 @@ async fn every_page_goes_on() {
     let moved = get(addr, &format!("/authors/{AUTHOR}")).await;
     let author = moved.header("location").unwrap().to_owned();
     let event = format!("/events/{}", crate::recorded::id(3));
-    let holders = format!("{event}/relays?presence=served");
+    let holders = format!("{event}?presence=served");
     let mut leads = std::collections::BTreeMap::new();
     for (path, status) in [
         ("/relays", 200),

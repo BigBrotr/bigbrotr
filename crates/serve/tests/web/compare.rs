@@ -345,7 +345,7 @@ async fn statistics_that_are_not_read_take_themselves_alone() {
     let addr = serve(&db).await;
     let urls = ["wss://r1.example", "wss://r2.example"];
     let whole = facts(&compared(addr, &urls).await);
-    ch(&db, "DROP TABLE relay_day").await;
+    ch(&db, "DROP TABLE relay_lag").await;
     let target = "/relays/compare?r=wss%3A%2F%2Fr1.example&r=wss%3A%2F%2Fr2.example";
     let answer = asked(addr, target, OPS).await;
     assert_eq!(answer.status, 200, "{}", answer.text());
