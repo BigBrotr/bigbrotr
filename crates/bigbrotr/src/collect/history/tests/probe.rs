@@ -13,8 +13,8 @@ use super::*;
 // instant, one of a day after it, so younger than now − 1 h, and one of a restricted kind: F is asked the 5 alone.
 // Hostile: both relays claim to be empty (`Hostile::EmptyAnswer`, as nostr-rs-relay with `limit_scrapers`). Oracles:
 // the flag and the sessions by SQL; the requests and the live subscriptions that each replay relay counted;
-// docs/spec/collect.md#class (step 4: the newest known id, else at most 20 ids held elsewhere of the last 24 h, at most
-// now − 1 h).
+// docs/spec/collect.md#class (step 4: an id that the relay gave, else at most 20 ids held elsewhere of the last 24 h, at
+// most now − 1 h).
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn broad_filters_refused() {
     let db = TempDb::new().await;
@@ -92,4 +92,51 @@ async fn broad_filters_refused() {
         .await
         .unwrap();
     assert_eq!(history, 0, "no walk");
+}
+
+// probe::a_start_asks_the_record_once (docs/spec/collect.md#probe-ids). Property: at a start at which every relay is due for
+// its probe, the statements that read `sightings` are as many with twelve relays as with two, and step 4 asks each relay an
+// id that it gave here itself. Source of truth: `system.query_log`; the requests by id of each replay relay, which answers
+// every broad filter with an empty `EOSE` (`Hostile::EmptyAnswer`).
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_start_asks_the_record_once() {
+    let mut reads = Vec::new();
+    for n in [2, 12] {
+        let db = TempDb::new().await;
+        let corpus = synthetic(n);
+        let net = bigbrotr_replay::Server::spawn(Config {
+            corpus: corpus.clone(),
+            relays: 0,
+            rate: Rate::off(),
+            hostile: vec![Hostile::EmptyAnswer; n],
+            classes: vec![ReplayClass::Paged; n],
+            served_log: None,
+        })
+        .await
+        .unwrap();
+        let relays = relays(&db, &net).await;
+        let given: Vec<(&Event, RelayId)> =
+            corpus.iter().zip(&relays).map(|(e, r)| (e, r.0)).collect();
+        sightings_by_writer(&db, &given).await;
+        let wiring = Wiring {
+            step_s: 1,
+            ..Wiring::default()
+        };
+        let mut role = Role::start_with(&db, &relays, NOV_1, wiring).await;
+        for (relay, _) in &relays {
+            role.until("the probe of each relay", || async {
+                matches!(probe_row(&db, *relay).await, Some((Some(_), Some(_))))
+            })
+            .await;
+        }
+        role.stop().await;
+        for (i, (e, _)) in given.iter().enumerate() {
+            let asked = asked_by_id(&net, i);
+            assert_eq!(asked.first(), Some(&BTreeSet::from([e.id])), "{n}: {i}");
+        }
+        let sql = "SELECT query FROM system.query_log WHERE current_database = ? AND type = 'QueryFinish' \
+                   AND query_kind = 'Select' AND position(query, 'FROM sightings') > 0";
+        reads.push(db.query_log::<String>(sql, 1).await);
+    }
+    assert_eq!(reads[0].len(), reads[1].len(), "{reads:#?}");
 }

@@ -129,7 +129,7 @@ text_enum! {
 const NEW_SOCKET: Socket = Socket::Probe;
 
 /// The columns of the tick with their types, in the order of `Tick`. `jsonb` columns bind as text (`super::Json`).
-const TICK: [(&str, &str); 31] = [
+const TICK: [(&str, &str); 32] = [
     ("socket", "text"),
     ("class", "text"),
     ("probed_at", "timestamptz"),
@@ -148,6 +148,7 @@ const TICK: [(&str, &str); 31] = [
     ("live_rate", "real"),
     ("live_event_at", "timestamptz"),
     ("live_filter", "text"),
+    ("given_at", "bigint"),
     ("bucket", "real"),
     ("read_pause_ms", "bigint"),
     ("credit_bytes", "bigint"),
@@ -185,6 +186,7 @@ pub struct Tick {
     pub live_rate: Option<f32>,
     pub live_event_at: Option<SystemTime>,
     pub live_filter: Option<ReqFilter>,
+    pub given_at: Option<i64>,
     pub bucket: Option<f32>,
     pub read_pause_ms: Option<i64>,
     pub credit_bytes: Option<i64>,
@@ -224,6 +226,7 @@ impl Tick {
             live_rate: None,
             live_event_at: None,
             live_filter: None,
+            given_at: None,
             bucket: None,
             read_pause_ms: None,
             credit_bytes: None,
@@ -722,6 +725,20 @@ pub async fn list(c: &impl GenericClient) -> Result<Vec<Listed>, Error> {
         .await
         .map_err(pg_error(at))?;
     rows.iter().map(|r| decode(r, at)).collect()
+}
+
+/// Each relay with a `given_at`, and that second.
+pub async fn given(c: &impl GenericClient) -> Result<Vec<(RelayId, u64)>, Error> {
+    let at = "read when each relay gave an event";
+    let sql = "SELECT relay, given_at FROM relay_status WHERE given_at IS NOT NULL ORDER BY relay";
+    let rows = c.query(sql, &[]).await.map_err(pg_error(at))?;
+    rows.iter()
+        .map(|r| {
+            let (relay, given): (i32, i64) = (get(r, 0, at)?, get(r, 1, at)?);
+            let relay = RelayId(u32::try_from(relay).unwrap_or(0));
+            Ok((relay, u64::try_from(given).unwrap_or(0)))
+        })
+        .collect()
 }
 
 /// The relays whose row has the socket state `connected`.

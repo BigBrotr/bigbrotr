@@ -1029,7 +1029,7 @@ async fn lean_row_replaced_by_full() {
     }
 }
 
-/// The event `n` of the copies of `newest_id`: `base` at `created_at`, with its own content and the id of it.
+/// The event `n` of some copies: `base` at `created_at`, with its own content and the id of it.
 fn at_time(base: &Event, created_at: u64, n: usize) -> Event {
     of_kind(base, created_at, n, base.kind.0)
 }
@@ -1039,25 +1039,9 @@ fn of_kind(base: &Event, created_at: u64, n: usize, kind: u16) -> Event {
     let mut e = base.clone();
     e.kind = Kind(kind);
     e.created_at = created_at;
-    e.content = format!("newest {n}");
+    e.content = format!("event {n}");
     e.id = e.computed_id();
     e
-}
-
-/// The restricted kinds, as docs/spec/collect.md#restricted lists them.
-const RESTRICTED_KINDS: [u16; 4] = [4, 78, 1059, 30078];
-
-/// The answer of `Store::newest_id` by its definition, a fold over the copies that the writer stored: the largest
-/// (`created_at`, id) of `relay` at or below `until` of a kind outside the restricted set.
-fn newest_of(stored: &[(Event, RelayId)], relay: RelayId, until: u64) -> Option<EventId> {
-    stored
-        .iter()
-        .filter(|(e, r)| {
-            *r == relay && e.created_at <= until && !RESTRICTED_KINDS.contains(&e.kind.0)
-        })
-        .map(|(e, _)| (e.created_at, e.id))
-        .max()
-        .map(|(_, id)| id)
 }
 
 /// Writes `copies` in one epoch of the writer; each is a copy that its relay served at its index.
@@ -1098,135 +1082,95 @@ async fn sighted(
         .unwrap();
 }
 
-// Property: `Store::newest_id(relay, until)` is the id of the newest sighting of `relay` with `src = 0` at or below
-// `until` of a kind outside the restricted set, the largest id on a tie of `created_at`, for every `until` at and
-// around each stored time: across both overflow partitions and several months, for a relay with none (`None`), one
-// with only imported sightings and own sightings of restricted kinds (`None`), one whose newer sightings are above
-// `until` (the answer goes back), and with a newer imported sighting (`src` 1), a newer own sighting of each
-// restricted kind, a newer one behind AUTH and a newer sighting of another relay beside it, which are never the answer.
-// The stores of the roles `collect` and `census`, with their real grants, read the same answer. Source of truth: a fold
-// over the copies the test gave the writer (`newest_of`), docs/spec/collect.md#class, step 4 ("the newest known id of
-// that relay"), and docs/spec/collect.md#restricted, rule 1 (no spot check samples them, "not in the probe").
+// Property: `Store::given_ids` gives for each relay with a `given_at` an id that the relay served here at that second, the
+// largest of several, of a kind outside the restricted set and to a reader with no login; `None` where the record has none
+// there: only an imported one, one behind AUTH, one of a restricted kind, one of another relay, or none any more. A relay
+// with no `given_at` is not in it. The stores of the roles `collect` and `census`, with their real grants, read the same.
+// Source of truth: the rows by hand; docs/spec/collect.md#class, step 4, and #restricted, rule 1.
 #[tokio::test]
-async fn newest_id_is_the_newest_own_sighting() {
-    let db = TempDb::without_fsync().await;
-    let r = relays(&db, 3).await;
-    let (a, b, none) = (r[0], r[1], r[2]);
-    let base = synthetic(1).remove(0);
+async fn an_id_that_each_relay_gave() {
     const T1: u64 = 1_700_000_000;
-    const T2: u64 = 1_750_000_000;
-    // (relay, created_at, kind): every kind but the restricted ones is allowed, one with versions too; a's and `none`'s
-    // rows of the restricted kinds are newer than each allowed row near them.
-    let times = [
-        (a, 1_500_000_000, 1),
-        (a, T1, 1),
-        (a, T1, 1),
-        (a, T1, 1),
-        (a, T1 + 1, 4),
-        (a, T2, 1),
-        (a, T2 + 1, 4),
-        (a, T2 + 2, 78),
-        (a, T2 + 3, 1059),
-        (a, T2 + 4, 30078),
-        (a, 2_300_000_000, 30_023),
-        (a, 2_300_000_100, 1059),
-        (b, T2 + 10, 0),
-        (b, T1 - 10, 10_002),
-        (none, T2 + 20, 1059),
-        (none, T1, 4),
+    let db = TempDb::without_fsync().await;
+    let r = relays(&db, 8).await;
+    let base = synthetic(1).remove(0);
+    let own = |n: usize, relay: usize, at, kind| (of_kind(&base, at, n, kind), r[relay]);
+    let stored = [
+        own(0, 0, T1, 1),
+        own(1, 0, T1, 30_023),
+        own(2, 0, T1, 4),
+        own(3, 0, T1 + 1, 1),
+        own(4, 1, T1, 1),
+        own(5, 2, T1 + 9, 1_059),
+        own(6, 3, T1, 1),
+        own(7, 7, T1, 1),
+        own(8, 1, 2_300_000_000, 0),
     ];
-    let stored: Vec<(Event, RelayId)> = times
-        .iter()
-        .enumerate()
-        .map(|(n, &(relay, t, kind))| (of_kind(&base, t, n, kind), relay))
-        .collect();
     // Two epochs: the answer is read across parts.
     store_copies(&db, 1, &stored[..4]).await;
     store_copies(&db, 2, &stored[4..]).await;
-    // Newer than T2 of a: an imported sighting of a, of the same and of another id; none for the relay `none`.
-    imported(&db, T2 + 5, at_time(&base, T2 + 5, 100).id, a, 1).await;
-    imported(&db, T2 + 6, stored[5].0.id, a, 1).await;
-    imported(&db, T2 + 7, at_time(&base, T2 + 7, 101).id, none, 1).await;
-    // Newer too, and given only behind AUTH.
-    for (relay, method) in [(a, "live_auth"), (none, "req_auth"), (none, "neg_auth")] {
-        let id = at_time(&base, T2 + 8, 102).id;
-        sighted(&db, T2 + 8, id, relay, (method, 0)).await;
+    let other = |n| of_kind(&base, T1, n, 1).id;
+    imported(&db, T1 + 2, other(100), r[4], 1).await;
+    sighted(&db, T1 + 2, other(101), r[5], ("req_auth", 0)).await;
+    let given_at = [
+        (r[0], T1),
+        (r[1], 2_300_000_000),
+        (r[2], T1 + 9),
+        // Its event stands one second before.
+        (r[3], T1 + 1),
+        (r[4], T1 + 2),
+        (r[5], T1 + 2),
+        (r[6], T1),
+    ];
+    for (relay, at) in given_at {
+        let sql = "INSERT INTO relay_status (relay, at, socket, attempts, given_at) VALUES ($1, now(), 'probe', 0, $2)";
+        let (relay, at) = (i32::try_from(relay.0).unwrap(), i64::try_from(at).unwrap());
+        db.postgres().execute(sql, &[&relay, &at]).await.unwrap();
     }
-
-    let collect = db.store_as("collect").await;
-    let census = db.store_as("census").await;
-    let mut untils = vec![0, u64::MAX];
-    for &(_, t, _) in &times {
-        untils.extend([t - 1, t, t + 1]);
+    let mut want: HashMap<RelayId, Option<EventId>> = r[..7].iter().map(|r| (*r, None)).collect();
+    want.insert(r[0], stored[..2].iter().map(|(e, _)| e.id).max());
+    want.insert(r[1], Some(stored[8].0.id));
+    let (collect, census) = (db.store_as("collect").await, db.store_as("census").await);
+    for store in [db.store(), &collect, &census] {
+        assert_eq!(store.given_ids().await.unwrap(), want);
     }
-    untils.extend([T2 + 5, T2 + 6, T2 + 7, T2 + 8]);
-    for relay in [a, b, none] {
-        for &until in &untils {
-            let want = newest_of(&stored, relay, until);
-            for store in [db.store(), &collect, &census] {
-                assert_eq!(
-                    store.newest_id(relay, until).await.unwrap(),
-                    want,
-                    "relay {relay:?} until {until}"
-                );
-            }
-        }
-    }
-    // The tie at T1 gives the largest of its three ids, below a newer kind 4 row; above the rows of the four
-    // restricted kinds, a's kind 1 row at T2; the newest row of a, of kind 1059, is passed for the kind 30023 row below it;
-    // the relay with only imported sightings and restricted kinds has none.
-    let tie = stored[1..4].iter().map(|(e, _)| e.id).max();
-    assert_eq!(db.store().newest_id(a, T2 - 1).await.unwrap(), tie);
-    assert_eq!(
-        db.store().newest_id(a, T2 + 4).await.unwrap(),
-        Some(stored[5].0.id)
-    );
-    assert_eq!(
-        db.store().newest_id(a, u64::MAX).await.unwrap(),
-        Some(stored[10].0.id)
-    );
-    assert_eq!(db.store().newest_id(none, u64::MAX).await.unwrap(), None);
 }
 
-// Property: for a relay with a large history, the read takes the newest sighting from the end of the key order and
-// stops there: it reads a few granules, also when the sightings of another relay with newer times lie above it,
-// which the skip index of the relays passes unread; the answer is the fold of the copies. Source of truth: `read_rows`
-// of the query in `system.query_log`, for backwards the engine reads 1, 2, 4 granules of 2,048 rows and so on, and the
-// fold `newest_of`.
+// Property: the ids of all relays come with one statement, which reads the granules of their seconds and not the record.
+// Source of truth: `read_rows` of the statements in `system.query_log`; a granule of `sightings` has 2,048 rows.
 #[tokio::test]
-async fn newest_id_reads_backwards() {
-    const N: usize = 40_000;
+async fn the_ids_of_all_relays_come_with_one_statement() {
+    const N: usize = 80_000;
     let db = TempDb::without_fsync().await;
-    let r = relays(&db, 2).await;
-    let (a, b) = (r[0], r[1]);
+    let r = relays(&db, 4).await;
     let base = synthetic(1).remove(0);
-    let start: u64 = 1_700_000_000;
-    let stored: Vec<(Event, RelayId)> = (0..2 * N)
-        .map(|n| {
-            // a: the first N seconds; b: the N seconds after them.
-            let relay = if n < N { a } else { b };
-            (at_time(&base, start + u64::try_from(n).unwrap(), n), relay)
-        })
+    let at = |n: usize| 1_700_000_000 + u64::try_from(n).unwrap();
+    let stored: Vec<(Event, RelayId)> = (0..N)
+        .map(|n| (at_time(&base, at(n), n), r[n % 4]))
         .collect();
     store_copies(&db, 1, &stored).await;
-    for (relay, until) in [(a, u64::MAX), (b, u64::MAX), (b, start + 100)] {
-        assert_eq!(
-            db.store().newest_id(relay, until).await.unwrap(),
-            newest_of(&stored, relay, until),
-            "relay {relay:?} until {until}"
-        );
+    let given = [0, 30_001, 50_002, 70_003];
+    for n in given {
+        let sql = "INSERT INTO relay_status (relay, at, socket, attempts, given_at) VALUES ($1, now(), 'probe', 0, $2)";
+        let relay = i32::try_from(stored[n].1.0).unwrap();
+        let second = i64::try_from(at(n)).unwrap();
+        db.postgres()
+            .execute(sql, &[&relay, &second])
+            .await
+            .unwrap();
     }
+    let want: HashMap<_, _> = given
+        .iter()
+        .map(|&n| (stored[n].1, Some(stored[n].0.id)))
+        .collect();
+    assert_eq!(db.store().given_ids().await.unwrap(), want);
     let read: Vec<u64> = db
         .query_log(
             "SELECT read_rows FROM system.query_log WHERE current_database = ? AND type = 'QueryFinish' \
-             AND query LIKE 'SELECT id FROM sightings WHERE created_at <= % LIMIT 1%' ORDER BY event_time_microseconds",
-            3,
+             AND query LIKE 'SELECT relay, max(id) AS largest FROM sightings%'",
+            1,
         )
         .await;
-    assert_eq!(read.len(), 3, "{read:?}");
-    // a: its newest lies below the N rows of b, and one granule can hold rows of both. b: its newest is the last row.
-    // b below `start + 100`: it has none there.
-    assert!(read.iter().all(|rows| *rows <= 7 * 2_048), "{read:?}");
+    assert!(read.len() == 1 && read[0] <= 2 * 4 * 2_048, "{read:?}");
 }
 
 mod writer {

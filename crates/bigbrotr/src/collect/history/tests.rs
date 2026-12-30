@@ -12,6 +12,7 @@ use std::sync::{Arc, Mutex, RwLock};
 use std::time::{Duration, UNIX_EPOCH};
 
 use bigbrotr_core::asks::Asks;
+use bigbrotr_core::kinds::RESTRICTED;
 use bigbrotr_core::pace::OwnHosts;
 use bigbrotr_core::permit::{Pool, PoolKind};
 use bigbrotr_core::refusal::Pause;
@@ -1563,7 +1564,8 @@ async fn sightings_by_writer_as(db: &TempDb, copies: &[(&Event, RelayId)], metho
     sightings_given(db, &copies, method).await;
 }
 
-/// `sightings_by_writer_as` with the instant at which each relay gave its copy, in Unix ms.
+/// `sightings_by_writer_as` with the instant at which each relay gave its copy, in Unix ms. The row of a relay says when its
+/// newest one of an open kind is from, as the collect that got them wrote it (`relay_status.given_at`).
 async fn sightings_given(db: &TempDb, copies: &[(&Event, RelayId, i64)], method: Method) {
     in_next_epoch(db, |epoch| {
         for (e, relay, recv_ms) in copies {
@@ -1571,6 +1573,25 @@ async fn sightings_given(db: &TempDb, copies: &[(&Event, RelayId, i64)], method:
         }
     })
     .await;
+    let mut given: BTreeMap<RelayId, u64> = BTreeMap::new();
+    for (e, relay, _) in copies
+        .iter()
+        .filter(|(e, ..)| !RESTRICTED.contains(&e.kind))
+    {
+        let at = given.entry(*relay).or_default();
+        *at = e.created_at.max(*at);
+    }
+    for (relay, at) in given {
+        given_at(db, relay, at).await;
+    }
+}
+
+/// The row of `relay` says that it gave an event of the second `at` here.
+pub(crate) async fn given_at(db: &TempDb, relay: RelayId, at: u64) {
+    let sql = "INSERT INTO relay_status AS s (relay, at, socket, attempts, given_at) VALUES ($1, now(), 'probe', 0, $2) \
+               ON CONFLICT (relay) DO UPDATE SET given_at = greatest(s.given_at, EXCLUDED.given_at)";
+    let (relay, at) = (i32::try_from(relay.0).unwrap(), i64::try_from(at).unwrap());
+    db.postgres().execute(sql, &[&relay, &at]).await.unwrap();
 }
 
 /// Commits what `fill` puts in the epoch after the last one, through the writer.
@@ -1610,7 +1631,7 @@ async fn probe_row(db: &TempDb, relay: RelayId) -> Option<(Option<String>, Optio
 // so step 4 has no id to ask: its flag `broad_filters_refused` stays NULL, never a `false` that no step measured; A's
 // step 3 passed, so its flag is `false`. Hostile case: relay D is a relay of the same kind with two sightings here, of
 // two events of its store older than the probe's `now` − 1 h: step 4 asks it the newer one alone, it serves it, and its
-// flag is `true` (docs/spec/collect.md#class, step 4: the newest known id of that relay). Oracles: the rows and
+// flag is `true` (docs/spec/collect.md#class, step 4: an id that the relay gave here). Oracles: the rows and
 // `sessions FINAL`, read with SQL of this test; the requests by id of each replay relay; the class and the hostile
 // mode of each replay relay; the newer event by its `created_at`, then its id, by hand.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

@@ -1681,6 +1681,7 @@ CREATE TABLE relay_status (              -- one row per relay, upserted at the 1
   live_rate      real,                   -- events/s
   live_event_at  timestamptz,            -- last event received on the live socket; a counter for status (the census evidence is the live rows of checks)
   live_filter    text CHECK (live_filter IN ('kept', 'known', 'public', 'all')),  -- the kinds of the last live subscription that the relay took (collect.md#live-filter); NULL = none yet
+  given_at       bigint,                 -- created_at of an event that the relay gave to a reader with no login more than an hour ago, by which the probe finds an id to ask (collect.md#class, step 4); NULL = none yet
   bucket         real,                   -- live token bucket level
   read_pause_ms  bigint,                 -- live read pause today: the actor starts it again at 0 at each UTC day
   credit_bytes   bigint,                 -- history credit in flight
