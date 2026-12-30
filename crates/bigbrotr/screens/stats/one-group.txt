@@ -1,6 +1,5 @@
 $ bigbrotr stats one-group --since 2026-10 --until 2026-11
 MONTH    ONE       EVENTS     SHARE   NOTES      ON ONE RELAY  NOT KNOWN
-2026-10  —                 —       —          —             —          —
 2026-11  host        360,000   4.5 %     96,114       340,000          0
 2026-11  address     400,000   5.0 %    101,200       340,000     12,044
 2026-11  asn               —       —          —       340,000    340,000

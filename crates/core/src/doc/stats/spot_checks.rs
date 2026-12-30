@@ -2,29 +2,26 @@
 //! (`id_checks`, docs/spec/statistics.md#id-checks). The two claims select different ids, so the document keeps them
 //! apart and publishes two rates, never one pooled rate.
 
-use std::ops::Deref;
-
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use super::{AnalyticsError, Items, PageItem, SpotChecksMeaning, same_share, share};
+use super::{SpotChecksMeaning, share};
 use crate::doc::page::costed;
 use crate::doc::{AnswerRange, Citation, Complete, Missing, StatsPage};
 
 format_word!(SpotChecksFormat, "bigbrotr.stats.spot_checks/1");
-costed!(SpotChecksDoc: 0.page.cost);
+costed!(SpotChecksDoc: page.cost);
 
-/// A page of the answers to id checks per relay and month, as given; `SpotChecksDoc::try_from` checks each rate
-/// against its counts and `params.min_answers`.
+/// A page of the answers to id checks per relay and month, each rate by its counts and `params.min_answers`.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
-pub struct SpotChecksDocFields {
+pub struct SpotChecksDoc {
     pub format: SpotChecksFormat,
     pub meaning: SpotChecksMeaning,
     pub params: SpotChecksParams,
     pub range: AnswerRange,
     /// Ordered by the parameter `sort`: `not_served_share` (the default) or `served_share`, highest first, a `null`
     /// rate last, then `relay` and `month`; or `relay`, then `month`. Null with its word in `missing` when none is known.
-    pub items: Option<Items<SpotChecks>>,
+    pub items: Option<Vec<SpotChecks>>,
     pub missing: Missing,
     #[serde(flatten)]
     pub complete: Complete,
@@ -34,53 +31,11 @@ pub struct SpotChecksDocFields {
     pub page: StatsPage,
 }
 
-/// A page of the answers to id checks per relay and month whose every rate is the one its counts and
-/// `params.min_answers` give.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
-#[serde(try_from = "SpotChecksDocFields", into = "SpotChecksDocFields")]
-pub struct SpotChecksDoc(SpotChecksDocFields);
-
-impl Deref for SpotChecksDoc {
-    type Target = SpotChecksDocFields;
-
-    fn deref(&self) -> &SpotChecksDocFields {
-        &self.0
-    }
-}
-
-impl From<SpotChecksDoc> for SpotChecksDocFields {
-    fn from(d: SpotChecksDoc) -> SpotChecksDocFields {
-        d.0
-    }
-}
-
 impl SpotChecksDoc {
     /// The relay of each item.
     pub(in crate::doc) fn relays_mut(&mut self) -> impl Iterator<Item = &mut String> {
-        let items = self.0.items.iter_mut().flat_map(Items::iter_mut);
+        let items = self.items.iter_mut().flatten();
         items.map(|item| &mut item.relay)
-    }
-}
-
-impl TryFrom<SpotChecksDocFields> for SpotChecksDoc {
-    type Error = AnalyticsError;
-
-    fn try_from(f: SpotChecksDocFields) -> Result<SpotChecksDoc, AnalyticsError> {
-        let min = f.params.min_answers;
-        for item in f.items.iter().flat_map(|items| items.iter()) {
-            let a = &item.announced;
-            let c = &item.claimed_absent;
-            if !same_share(a.not_served_share, a.counts.rate(a.counts.not_served, min))
-                || !same_share(c.served_share, c.counts.rate(c.counts.served, min))
-            {
-                return Err(AnalyticsError {
-                    row: format!("{} {}", item.relay, item.month),
-                    rule: "a share is its part of served + not_served, and null under params.min_answers \
-                           classified answers",
-                });
-            }
-        }
-        Ok(SpotChecksDoc(f))
     }
 }
 
@@ -103,14 +58,6 @@ pub struct SpotChecks {
     pub announced: AnnouncedAnswers,
     /// Claims `known` and `elsewhere`: the walk or the set said "not here".
     pub claimed_absent: ClaimedAbsentAnswers,
-}
-
-impl PageItem for SpotChecks {
-    type Key = String;
-
-    fn key(&self) -> (&str, Option<String>) {
-        (&self.month, Some(self.relay.clone()))
-    }
 }
 
 /// The answers of the id checks of one claim. `not_checkable` is beside them and never enters a rate.

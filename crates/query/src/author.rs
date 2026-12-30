@@ -12,9 +12,9 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::num::NonZeroU64;
 
 use bigbrotr_core::doc::{
-    AuthorDoc, AuthorEvents, AuthorFormat, AuthorMarked, CHECKED_EVENTS, DeclaredRelay,
-    DeclaredRelayFields, FoundOn, KindEvents, Link, Marker, Missing, MissingWord, MonthEvents,
-    OutboxReason, Profile, Sought, Stored, share,
+    AuthorDoc, AuthorEvents, AuthorFormat, AuthorMarked, CHECKED_EVENTS, DeclaredRelay, FoundOn,
+    KindEvents, Link, Marker, Missing, MissingWord, MonthEvents, OutboxReason, Profile, Sought,
+    Stored, share,
 };
 use bigbrotr_core::policy::RESTRICTED;
 use bigbrotr_core::{Kind, Level, PubKey, url};
@@ -266,7 +266,7 @@ impl<'a> Author<'a> {
                     },
                     None => (Vec::new(), OutboxReason::NotYet),
                 };
-                Some(declared_relays(list.relays, checked, why)?)
+                Some(declared_relays(list.relays, checked, why))
             }
             None => None,
         };
@@ -573,7 +573,7 @@ impl<'a> Author<'a> {
             .q
             .read(&sql, "outbox check of the author", self.rest)
             .await?;
-        rows.into_iter().map(declared_relay).collect()
+        Ok(rows.into_iter().map(declared_relay).collect())
     }
 
     /// The relays where the events are, the most first, then by place (`RelayPlace`).
@@ -717,7 +717,7 @@ fn profile(w: Winner) -> Result<Profile, LookupError> {
 }
 
 /// The item of a relay, with the first reason of docs/spec/api.md#res-author that holds.
-fn declared_relay(c: Checked) -> Result<DeclaredRelay, LookupError> {
+fn declared_relay(c: Checked) -> DeclaredRelay {
     let marker = marker(&c.marker);
     let reason = match c {
         _ if marker == Marker::Read => Some(OutboxReason::NotDeclaredForWrites),
@@ -735,7 +735,7 @@ fn declared_relay(c: Checked) -> Result<DeclaredRelay, LookupError> {
         reason,
         Some(OutboxReason::NotDeclaredForWrites | OutboxReason::NotCollected)
     );
-    item(DeclaredRelayFields {
+    DeclaredRelay {
         relay: c.url,
         marker,
         seen: is_counted.then_some(c.seen),
@@ -746,7 +746,7 @@ fn declared_relay(c: Checked) -> Result<DeclaredRelay, LookupError> {
             .flatten(),
         reason,
         declared_since: c.declared_since.filter(|_| marker != Marker::Read),
-    })
+    }
 }
 
 /// The relays of the current list, `(url, marker)` of each `r` tag, by URL, with the outbox check that the last closed
@@ -756,7 +756,7 @@ fn declared_relays(
     list: Vec<(String, String)>,
     checked: Vec<DeclaredRelay>,
     why: OutboxReason,
-) -> Result<Vec<DeclaredRelay>, LookupError> {
+) -> Vec<DeclaredRelay> {
     // as `write_relay_span` has them (docs/spec/statistics.md#write-relay-span)
     let relays: BTreeSet<(String, &str)> = list
         .iter()
@@ -775,13 +775,13 @@ fn declared_relays(
     let of = |(relay, word): (String, &str)| {
         let marker = marker(word);
         if let Some(checked) = checked.remove(&(relay.clone(), marker)) {
-            return Ok(checked);
+            return checked;
         }
         let reason = match marker {
             Marker::Read => OutboxReason::NotDeclaredForWrites,
             _ => why,
         };
-        item(DeclaredRelayFields {
+        DeclaredRelay {
             relay,
             marker,
             seen: None,
@@ -789,7 +789,7 @@ fn declared_relays(
             share: None,
             reason: Some(reason),
             declared_since: None,
-        })
+        }
     };
     relays.into_iter().map(of).collect()
 }
@@ -800,13 +800,6 @@ fn marker(word: &str) -> Marker {
         "write" => Marker::Write,
         _ => Marker::None,
     }
-}
-
-fn item(fields: DeclaredRelayFields) -> Result<DeclaredRelay, LookupError> {
-    DeclaredRelay::try_from(fields).map_err(|e| LookupError::Row {
-        view: "relay_list",
-        detail: e.to_string(),
-    })
 }
 
 fn level_of(level: &str) -> Result<Stored, LookupError> {
