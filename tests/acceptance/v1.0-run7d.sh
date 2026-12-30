@@ -170,9 +170,10 @@ oracle_ch() {  # the oracle with its SQL as admin of the staging ClickHouse
   CLICKHOUSE_PASSWORD=$(cat "$DIR/secrets/ch_admin") \
     CH="docker compose -p $P exec -T -e CLICKHOUSE_PASSWORD clickhouse clickhouse-client --user admin" python3 "$ORACLE" "$@"
 }
-opened() {  # the counter bb_net_connections_opened_total of one role, from /metrics on port 9464 (collect.md, roles table)
+opened() {  # the counter bb_net_connections_opened_total of one role, from its /metrics (deploy.md, the table of the roles)
+  local port=9464; [ "$1" != census ] || port=9465
   ip=$(docker inspect --format '{{range .NetworkSettings.Networks}}{{.IPAddress}} {{end}}' "$(cid "$1")" | awk '{ print $1 }')
-  curl -fsS "http://$ip:9464/metrics" | awk '$1 ~ /^bb_net_connections_opened_total/ { s += $2 } END { print s + 0 }'
+  curl -fsS "http://$ip:$port/metrics" | awk '$1 ~ /^bb_net_connections_opened_total/ { s += $2 } END { print s + 0 }'
 }
 # toml KEY: the value of a dotted KEY of the staging bigbrotr.toml ($TOML), read with Python's tomllib: a list one
 # item per line, a boolean as true or false; nothing when the key is absent (its default applies).

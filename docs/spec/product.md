@@ -23,8 +23,6 @@ BigBrotr is that crawler and that archive, done once, for everyone. It is open-s
 
 **One body, many sightings.** The same event arrives from many relays. BigBrotr verifies it, stores its body once, and writes one small row per relay: the sighting. On the whole test corpus an event was seen on 9.69 relays after the alias merge (measured; 23.08 before the merge). Sightings are the part no relay gives back later: what is not recorded when it passes is lost. A sighting from NIP-77 reconciliation (method `neg`) proves that the relay announced the event without downloading the body again ([collect.md#nip77](collect.md#nip77)).
 
-Release: v0.1 (the record), v0.3 (the first stage that installs), v1.0 (data kept from here)
-
 <a id="why"></a>
 ## Why it is needed
 
@@ -44,8 +42,6 @@ The test corpus was collected by an earlier crawler. Its limits came from design
 | Events downloaded per event kept | 3.4 (measured) | NIP-77 first, then each missing body once ([deploy.md#sizing](deploy.md#sizing)) |
 | Index inserts per row, one writer | 9 (measured) | one write chain for each epoch, of live every 2 s and of history every 10 s; the locators in the same chain ([flow.md#epoch](flow.md#epoch)) |
 | Archive delay | 24 h (measured) | live p95 target 5 s |
-
-Release: —
 
 <a id="principles"></a>
 ## Principles
@@ -67,8 +63,6 @@ Thirteen rules. When two proposals conflict, the principle decides.
 | P11 | Command line first | A command can be tested, put in a script and read in a log; a page shows only what a command already does. | Every operator flow exists as a command with `--json` before a web page shows it. The HTTP API and the web pages arrive at v0.6, on the same query core as the CLI reads of v0.4 ([web.md](web.md)). |
 | P12 | No writes to Nostr without a key and consent | A test installation must not dilute the network's NIP-66 data. | BigBrotr reads. It signs NIP-66 only with the identity key (or the user's `key_file`) and an explicit setting ([nip66.md#enable](nip66.md#enable)), and NIP-85 (v0.10) only with a service key derived from a secret made on request, and an explicit setting ([nip85.md#enable](nip85.md#enable)). Signed events are pushed only to relays the operator lists, and served only by the installation's own relay interface ([What leaves and what is served](#outbound)). The write probe uses its own key, made only when the probe is turned on, and an event that expires ([census.md#write-probe](census.md#write-probe)). |
 | P13 | Correct and cheap first; fresh where it is free | The owner, 2026-12-22: freshness is welcome "wherever it can be had together with a light computation and a light read"; when something must give, it is "the least important of the three". | The record and its locators are written in the epoch of the event, so a new event is readable in seconds (one of an old month can wait some minutes, [flow.md#epoch](flow.md#epoch)). Derived data (statistics, the current state) follows by jobs inside fixed limits; no delay is promised for it, and every answer from it shows its `as_of` ([statistics.md#rules](statistics.md#rules), rule 14). Work is incremental or in chunks: no statement computes over the whole record; a rebuild runs one month at a time and one table at a time. Readers cannot weigh the system down ([flow.md#reader-limits](flow.md#reader-limits)). When correctness, the cost of a read, the cost of the computation and freshness conflict, freshness gives way first, and no mechanism is added only for freshness. |
-
-Release: v0.1
 
 <a id="roles"></a>
 ## Roles
@@ -106,8 +100,6 @@ A role can run alone. Monitor only (from v0.5): `init --store nothing` writes a 
 
 ClickHouse is the store of record. Pensieve archives are not an import format; JSONL of signed events is ([cli.md#import](cli.md#import)). There is no emergency lock: to stop something, stop the role, set `[census.publish] enabled = false`, or use `relay block`.
 
-Release: per row
-
 <a id="layers"></a>
 ## Layers, from far to near
 
@@ -121,8 +113,6 @@ Release: per row
 | 6. Derived tables | `id_index`, `tags`, `by_time`, `by_author`, the statistics and coverage tables, the census derived tables; all rebuildable from the record | [data.md#locators](data.md#locators), [statistics.md](statistics.md) |
 | 7. Reads | CLI, read-only SQL on `bb.*` views, HTTP API, web interface, export; later archive relay, NIP-50 | [cli.md](cli.md), [api.md](api.md), [web.md](web.md) |
 | 8. The installation | Compose (the static binary is the CLI), one file of configuration, secrets as files, backup, upgrade, alerts | [config.md](config.md), [deploy.md](deploy.md) |
-
-Release: —
 
 <a id="users"></a>
 ## Who installs it
@@ -166,8 +156,6 @@ What they do not get, by design:
 - One installation measures from one place. A second point of view is a second installation.
 - A relay that serves direct messages only to the involved key gives them to no installation, so the copy of user D holds what the relay gives an anonymous or authenticated reader. Their absence is never claimed: they are `restricted` kinds ([collect.md#restricted](collect.md#restricted)).
 
-Release: v0.3, v0.4, v0.5, v0.6, v0.9
-
 <a id="first-run"></a>
 ## The first run and the default installation
 
@@ -181,8 +169,6 @@ Enter at every question gives the default installation, which is exactly the key
 - `encrypted = "lean"` keeps every byte an analysis can read and drops the ciphertext, 43.5% of the raw content bytes (measured, test corpus).
 
 On a machine that cannot hold it, `init` says so before it writes and names a narrower answer that fits (with 4 GB of RAM, the best 63 relays of the seed list at `"3GB"`); the user then narrows a choice they understand. On a machine with less available memory than `"3GB"`, `init` writes nothing and exits 2 ([config.md#detection](config.md#detection)). The word "profile" means only a Compose profile.
-
-Release: v0.3
 
 <a id="releases"></a>
 ## What each release lets a user do
@@ -225,8 +211,6 @@ Later rows, each with the event that brings it back:
 | The recipe "two points of view": two export folders side by side in DuckDB, over the relay-months that `ok` sessions of both cover: relays known by one or both, health at the same time, events seen by both, by one, and "A saw it on R, B covered R with the same access and did not", never the sightings of both as one count | a user imports the export of a second installation |
 | NIP-45 HyperLogLog (`hll`) in the `COUNT` answers of the archive relay for `{"kinds":[3],"#p":[…]}` and `{"kinds":[7],"#e":[…]}` | a client developer asks to merge the counts of an archive with those of other relays |
 
-Release: per row
-
 <a id="outbound"></a>
 ## What leaves and what is served
 
@@ -250,8 +234,6 @@ Everything that leaves the installation, and everything it serves, with the key 
 
 The same table is on the documentation page "What this installation sends and serves".
 
-Release: per row.
-
 <a id="not"></a>
 ## What BigBrotr is not
 
@@ -270,8 +252,6 @@ Release: per row.
 | A Nostr library | The crates serve the product; their interfaces are internal. | The crates nostr, negentropy and similar. |
 | A general monitoring system | It evaluates its own alert rules and posts them to one URL; it draws no graphs of machines. | Prometheus, Grafana (the optional `observe` profile). |
 
-Release: —
-
 <a id="out-of-scope"></a>
 ## Outside the product
 
@@ -287,8 +267,6 @@ The project does not do these six things. Next to each, what the product still d
 | plan the owner's servers, disks or network | is tested on a staging instance on the development VM ([deploy.md#staging](deploy.md#staging)); the v1.0 exit names a disk class, not a machine, and the first production install is an owner step of v1.0 |
 
 A web interface that a user hosts for their own instance is a product feature, not a data service.
-
-Release: —
 
 <a id="artefacts"></a>
 ## Release artefacts
@@ -306,8 +284,6 @@ Release: —
 | `install.sh`, the script of the short line; the site serves the one of the newest release as `/install` ([deploy.md#one-line](deploy.md#one-line)) | v0.10 |
 
 Release notes have four sections: what you can do now, upgrade, measured, known limits ([deploy.md#upgrade](deploy.md#upgrade)). A release that changes the list of encrypted kinds names it under upgrade ([config.md#encrypted](config.md#encrypted)).
-
-Release: v0.3, v0.6, v0.7, v0.10
 
 <a id="smaller-outputs"></a>
 ## Smaller outputs
@@ -363,8 +339,6 @@ No page of these runs a script or loads anything from another host. The guide ha
 | Helm chart, Kubernetes | no | — | a user runs Kubernetes and asks |
 | Notebooks and research analyses | no | outside this project | — |
 
-Release: v0.3 (documentation, site), v0.4 (SQL reference)
-
 <a id="project-choices"></a>
 ## Project choices
 
@@ -374,5 +348,3 @@ Release: v0.3 (documentation, site), v0.4 (SQL reference)
 | Telemetry | none, and the README says so. The only outgoing connections: to relays (WebSocket; from v0.5 also the NIP-11 and HTTP checks of their hosts), each with the `User-Agent` of [config.md#identity](config.md#identity); to the NIP-66 publication relays when publishing is on; to external directories when configured; to the backup target when set; to the notify URL (each alert on which a person must act, when it starts and when it ends) when the secret file `notify_url` exists; to the heartbeat URL (one request every 5 minutes, start value, while the status verdict is not `fail`) when the secret file `heartbeat_url` exists; to GitHub releases only during `bigbrotr upgrade`; to an ACME server from the `proxy` service only with the `proxy` profile (v0.6); and to the DNS server of the host for the names of these hosts, and of a Compose service that is stopped. The full table with what each connection sends is [security.md#outbound](security.md#outbound). The seed list and the CDN range file ship inside the image: nothing is fetched to start |
 | Product language | English only: CLI output, errors, API, web interface, documentation |
 | Repository language | Simple Technical English: short sentences, common words, one term per concept ([README.md#vocabulary](README.md#vocabulary)) |
-
-Release: v0.1
