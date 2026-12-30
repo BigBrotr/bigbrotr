@@ -7,7 +7,7 @@ use askama::Template;
 
 use super::axis::index;
 use super::hit::Hit;
-use super::{Frame, LOW};
+use super::{Frame, Run};
 use crate::web::html::Html;
 
 /// The hatch is at least two strokes wide, so that it reads as a hatch.
@@ -205,8 +205,10 @@ pub(super) struct Drawing {
     pub marks: Vec<Mark>,
     /// The targets of the pointer, painted over every mark.
     pub hits: Vec<Hit>,
-    /// The words of hatches that found no room in the drawing: the key says them.
-    pub unnamed: Vec<&'static str>,
+    /// It has a hatch, low coverage, which the key names.
+    pub has_low: bool,
+    /// The empty places with no words in the drawing: the words stand under it.
+    pub unsaid: Vec<Run>,
     /// What a letter of the y axis stands for: "M is a million".
     pub scale: &'static str,
     /// What the whole drawing says beside its name, where its marks cannot.
@@ -242,7 +244,8 @@ impl Drawing {
             height: Px(height),
             marks: Vec::new(),
             hits: Vec::new(),
-            unnamed: Vec::new(),
+            has_low: false,
+            unsaid: Vec::new(),
             scale: "",
             title: String::new(),
             taken: Vec::new(),
@@ -383,45 +386,43 @@ impl Drawing {
         under.into_iter().chain([own])
     }
 
-    /// The hatched band of the periods `from..to` (fractions of the plot) that have no value, over the whole height,
-    /// with its words over it.
-    pub(super) fn gap(
+    /// Writes why the periods `from..to` (fractions of the plot) have no value: in their empty place, else over the plot
+    /// with a line down to that place. False: neither has room for the words.
+    pub(super) fn say_empty(
         &mut self,
         (from, to): (f64, f64),
-        top: f64,
-        height: f64,
+        (top, height): (f64, f64),
         words: &'static str,
-    ) {
-        let x = self
-            .widened((from, to), HATCH_MIN, (0.0, 1.0))
-            .unwrap_or(Across::Share(Pc(from), Pc(to - from)));
-        self.marks.push(Mark::Rect {
-            x,
-            y: Px(top),
-            height: Px(height),
-            class: "hatchbox",
-        });
-        self.name_gap((from, to), top, words);
-    }
-
-    /// The words of a gap over its hatch, where the drawing has room for them there; else the key has them.
-    pub(super) fn name_gap(&mut self, (from, to): (f64, f64), top: f64, words: &'static str) {
-        let middle = Pc(f64::midpoint(from, to));
-        if top > OVER && self.beside(middle, top - OVER, "note", &[("", words.to_owned())]) {
-            self.marks.push(Mark::Vertical {
-                x: middle,
-                y0: Px(top - 4.0),
-                y1: Px(top),
-                class: "axis",
-            });
-        } else {
-            self.unnamed.push(words);
+    ) -> bool {
+        let (x, parts) = (Pc(f64::midpoint(from, to)), [("", words.to_owned())]);
+        let inside = width(&parts) + 2.0 * OVER <= (to - from) * self.plot();
+        if inside
+            && self.write_if_free(Text {
+                x,
+                dx: Px(0.0),
+                y: Px(top + height / 2.0 + 4.0),
+                anchor: Anchor::Middle,
+                class: "note halo",
+                parts: parts.to_vec(),
+            })
+        {
+            return true;
         }
+        let over = top > OVER && self.beside(x, top - OVER, "note", &parts);
+        if over {
+            self.marks.push(Mark::Vertical {
+                x,
+                y0: Px(top - 4.0),
+                y1: Px(top + height),
+                class: "lead",
+            });
+        }
+        over
     }
 
     /// A value of a period with low coverage: the hatch with the height of the value, named in the key.
     pub(super) fn low(&mut self, x: Across, scale: &Scale, value: f64) {
-        self.unnamed.push(LOW);
+        self.has_low = true;
         let height = scale.height_of(value);
         self.marks.push(Mark::Rect {
             x,

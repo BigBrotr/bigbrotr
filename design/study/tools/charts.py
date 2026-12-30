@@ -1394,7 +1394,7 @@ def health_parts(d, uid):
 
 
 # =====================================================================================
-# form 2: time series (lines; a gap is hatched, never a line to zero)
+# form 2: time series (lines; a gap is an empty place with its words, never a line to zero)
 # =====================================================================================
 def series(d, uid, narrow):
     t0, t1 = d["t0"], d["t1"]
@@ -1417,14 +1417,13 @@ def series(d, uid, narrow):
         out.append(txt(num(-8), yy + 4, f"{v:,.1f}".removesuffix(".0"), "tick", "end"))
     for g0, g1, lab in d["gaps"]:
         a, b = fx(g0), fx(g1)
-        out.append(span_rect(a, b, TOP, PH, "hatchbox", (0, 0), hatch(uid), f"{lab} · {g0:%H:%M} to {g1:%H:%M} UTC", minw=HATCH_MIN))
         words = lab if not narrow else "not recorded"
         w = rich_w(words)
         c = (a + b) / 2
         anchor = "middle" if c * pmin >= w / 2 and (1 - c) * pmin + PR >= w / 2 else ("start" if c < .5 else "end")
         xx = pc(c) if anchor == "middle" else (pc(a) if anchor == "start" else pc(b))
         out.append(T("text", rich_svg(words), x=xx, y=num(TOP - 9), text_anchor=None if anchor == "start" else anchor, cls="note"))
-        out.append(vline(pc(c), TOP - 4, TOP, "axis"))
+        out.append(vline(pc(c), TOP - 4, TOP + PH, "lead"))     # down to the empty place
     W = H = 1000
 
     def path(pts, area=False):
@@ -1512,7 +1511,7 @@ def columns(d, uid, narrow):
     """Columns per day. The data names its own words: "what" (the label), "above" (the unit of the values),
     "below" (the time axis); a day that is only a part ("partial_first", "partial_last") is outlined, and a day that
     is not complete yet ("open_last") is outlined with its words. A day with no value (None) is not counted yet: the
-    days of one run are one hatched shape with the words of "missing", never a zero."""
+    days of one run are an empty place with the words of "missing", in it or under the axis, never a zero."""
     days, vals = d["days"], d["values"]
     known = [v for v in vals if v is not None]
     nd = len(days)
@@ -1531,14 +1530,15 @@ def columns(d, uid, narrow):
         lab = "0" if v == 0 else (qsvg(f"{v / scale:,.1f}".removesuffix(".0"), unit, None) if unit else f"{v:,.0f}")
         out.append(T("text", lab, x=num(-8), y=num(yy + 4), cls="tick", text_anchor="end"))
     first_part, last_part = d.get("partial_first"), d.get("partial_last")
+    empty = ""
     gap = [i for i, v in enumerate(vals) if v is None]
     if gap:                                          # one run at the end: the days the job has not counted yet
         a, b = gap[0] / nd, (gap[-1] + 1) / nd
         words = d.get("missing", "not counted yet")
-        out.append(span_rect(a, b, TOP, PH, "hatchbox", (0, 0), hatch(uid), f"{days[gap[0]]:%Y-%m-%d} to {days[gap[-1]]:%Y-%m-%d} · {words}",
-                             minw=HATCH_MIN))
-        if not narrow:
-            out.append(plated(pc(b), TOP + 16, words, "note", "end", dx=-6))
+        if (b - a) * pmin >= rich_w(words) + 18:
+            out.append(T("text", rich_svg(words), x=pc((a + b) / 2), y=num(TOP + PH / 2 + 4), text_anchor="middle", cls="note halo"))
+        else:
+            empty = f"no number: {days[gap[0]]:%m-%d} to {days[gap[-1]]:%m-%d} ({words})"
     for i, (day, v) in enumerate(zip(days, vals)):
         if v is None:
             continue
@@ -1556,7 +1556,7 @@ def columns(d, uid, narrow):
     lab = span(f"{last:,}", "val") + (span(" so far", "word") if last_part else "") + (span(" on ", "word") + span(f"{days[li]:%m-%d}", "val") if gap else "")
     if narrow:
         out.append(T("text", lab, x="100%", dx="-1", y=num(TOP - 8), text_anchor="end"))
-    elif gap:                   # hatched days after the last value: the label ends over its own bar, never beside the hatch
+    elif gap:                   # empty days after the last value: the label ends over its own bar, never beside their place
         out.append(T("text", lab, x=pc((li + .5) / nd), dx="4", y=num(TOP - 8), text_anchor="end"))
     else:
         out.append(T("text", lab, x="100%", dx="10", y=num(sy(last) + 4)))
@@ -1566,7 +1566,7 @@ def columns(d, uid, narrow):
     out.append(axis_time(day_ticks(days, pmin, 7 if not narrow else 14), base))
     return svg("".join(out), base + 22, (PL, PR), "ch-cols" + (" n" if narrow else ""), d.get("what", "Events per insert day"), uid,
                above=d.get("above", "millions of events (M)"),
-               below=rich_html(d.get("below", "insert day (UTC), 2027 · outlined: a part of a day; the last day is the one so far")))
+               below=rich_html(" · ".join([d.get("below", "insert day (UTC), 2027 · outlined: a part of a day; the last day is the one so far")] + [empty] * bool(empty))))
 
 
 def columns_parts(d):
@@ -2088,18 +2088,6 @@ def spark(vals, uid):
         segs.append(cur)
     for s in segs:
         out.append('<path d="M' + " L".join(f"{x:.1f} {y:.1f}" for x, y in s) + '" class="line c-ink"/>')
-    i = 0
-    while i < nv:
-        if vals[i] is None:
-            j = i
-            while j < nv and vals[j] is None:
-                j += 1
-            x0 = round(xs(i - .5)) if i else 0
-            x1 = round(xs(j - .5)) if j < nv else W
-            x1 = max(x1, x0 + 10)                 # at least two strokes
-            out.append(f'<rect x="{x0}" y="1" width="{x1 - x0}" height="{H - 3}" class="hatchbox" fill="{hatch(uid)}"/>')
-            i = j
-        i += 1
     last = next((k for k in range(nv - 1, -1, -1) if vals[k] is not None))
     if last == nv - 1:
         out.append(f'<circle cx="{xs(last):.1f}" cy="{ys(vals[last]):.1f}" r="2.5" class="mk c-ink"/>')
@@ -2108,15 +2096,13 @@ def spark(vals, uid):
 
 def small(d, uid):
     """The periods of one number as small columns, under the number itself: no axis, no words, one value under a pointer.
-    A period with no value is hatched."""
+    A period with no value is an empty place."""
     vals, H = d["values"], 40
     nv, top = len(vals), max(v for v in vals if v is not None)
     out = [pattern(uid)]
     for i, (label, v) in enumerate(zip(d["labels"], vals)):
         x, w = pc((i + .1) / nv), pc(.8 / nv)
-        if v is None:
-            out.append(T("rect", title(f"{label} · {d['none']}"), x=x, y="0", width=w, height=num(H), cls="hatchbox", fill=hatch(uid)))
-        else:
+        if v is not None:
             h = max(v / top * H, 1)
             out.append(T("rect", title(f"{label} · {v:,}"), x=x, y=num(H - h), width=w, height=num(h), cls="bar"))
     out.append(hline(H + .5, "0", "100%", "axis"))
@@ -2259,7 +2245,6 @@ def mini_gap(d, uid, narrow):
         segs.append(cur)
         p = " ".join("M" + " L".join(f"{x:.0f} {y:.0f}" for x, y in s) for s in segs if s)
         a, b = 20 / (nv - 1), 28 / (nv - 1)
-        out.append(span_rect(a, b, TOP, PH, "hatchbox", (0, 0), hatch(uid)))
         out.append(plated(pc((a + b) / 2), TOP + 30, "not recorded", "note", "middle"))
     out.append(f'<svg x="0" y="{TOP}" width="100%" height="{PH}" viewBox="0 0 {(nv - 1) * 10} {top}" preserveAspectRatio="none" overflow="visible"><path d="{p}" class="line c-ink"/></svg>')
     if d["wrong"]:              # on a ground, at the middle of the flat part: the line does not run through the words
@@ -2432,7 +2417,7 @@ MONTH_SHORT = "Jan Feb Mar Apr May Jun Jul Aug Sep Oct Nov Dec".split()
 def months(d, uid, narrow):
     """Columns per month (the activity of an author, a statistics question). Up to 14 months have a tick each, more of
     them one at each January; the last month always has one. "low": the months with low coverage, hatched with their
-    height; a month with no value (None) is hatched over the whole height, with the words of "missing"."""
+    height; a month with no value (None) is an empty place with the words of "missing", in it or under the axis."""
     ms, vals, low = d["months"], d["values"], d.get("low", ())
     nm = len(ms)
     PL = 44 if not narrow else 40
@@ -2449,13 +2434,15 @@ def months(d, uid, narrow):
         lab = qsvg(f"{v / scale:,.1f}".removesuffix(".0"), unit, None) if v and unit else f"{v:,.0f}"
         out.append(hline(yy, "0", "100%", "axis" if v == 0 else "grid"))
         out.append(T("text", lab, x=num(-8), y=num(yy + 4), cls="tick", text_anchor="end"))
+    empty = ""
     gap = [i for i, v in enumerate(vals) if v is None]
     if gap:
         words = d.get("missing", "not recorded")
         a, b = gap[0] / nm, (gap[-1] + 1) / nm
-        out.append(span_rect(a, b, TOP, PH, "hatchbox", (0, 0), hatch(uid), f"{ms[gap[0]]} to {ms[gap[-1]]} · {words}", minw=HATCH_MIN))
-        if not narrow:
-            out.append(plated(pc(a), TOP + 16, words, "note", "start", dx=6))
+        if (b - a) * pmin >= rich_w(words) + 18:
+            out.append(T("text", rich_svg(words), x=pc((a + b) / 2), y=num(TOP + PH / 2 + 4), text_anchor="middle", cls="note halo"))
+        else:
+            empty = f"no number: {ms[gap[0]]} to {ms[gap[-1]]} ({words})"
     for i, (m, v) in enumerate(zip(ms, vals)):
         c = (i + .5) / nm
         wide = .74 if low else .62                        # a hatched column holds two strokes at the smallest box
@@ -2490,7 +2477,7 @@ def months(d, uid, narrow):
         ticks.append(((nm - .5) / nm, ms[-1], "middle" if not narrow else tick_anchor((nm - .5) / nm, ms[-1], pmin), True))
     out.append(axis_time(ticks, base))
     return svg("".join(out), base + (36 if any("\n" in t[1] for t in ticks) else 22), (PL, PR), "ch-cols" + (" n" if narrow else ""), d.get("what", "Events per month"), uid,
-               above=d.get("above", "events"), below=rich_html(d.get("below", "created_at month (UTC)")))
+               above=d.get("above", "events"), below=rich_html(" · ".join([d.get("below", "created_at month (UTC)")] + [empty] * bool(empty))))
 
 
 def months_parts(d):
@@ -2515,22 +2502,21 @@ SEG_MIN = 2     # a part of a day that is not zero is at least 2 px high
 
 def relay_health(d, uid, narrow):
     """The health of one relay over 30 days (web.md#relay): the census rounds of each day by outcome (answered,
-    limited, refused, failed), then the daily medians of the open and read checks. Unknown has one form, the hatch:
-    the unknown rounds of a day, and a whole day with no round (the census did not look), so nothing is drawn that
-    could read as a failure. gap_words names a run of days with rounds and no open time."""
+    limited, refused, failed), then the daily medians of the open and read checks. The unknown rounds of a day are the
+    hatch; a day with no round (the census did not look) is an empty place, and the words stand in it or under the axis.
+    gap_words names a run of days with rounds and no open time."""
     days, rounds = d["days"], d["rounds"]
     nd = len(days)
     PL, PR = (44, 112) if not narrow else (40, 0)
     pmin = plot(narrow, PL, PR)
     SH, TOP = 40, 4
-    out = []
+    out, stopped = [], []
     for i, r in enumerate(rounds):
         f0, f1 = i / nd, (i + 1) / nd
         x, w = pc((f0 + f1) / 2 - .31 / nd), pc(.62 / nd)
         c0, c1 = f0 + .19 / nd, f1 - .19 / nd          # the column: .62 of the day, at least HATCH_MIN px when hatched
         if r is None:
-            out.append(span_rect(c0, c1, TOP, SH, "plate", (0, 0), None, None, minw=HATCH_MIN))
-            out.append(span_rect(c0, c1, TOP, SH, "hatchbox", (0, 0), hatch(uid + "a"), f"{days[i]:%Y-%m-%d} · {d['stopped']}", minw=HATCH_MIN))
+            stopped.append(f"{days[i]:%m-%d}")
             continue
         total = sum(r.values())
         tip = f"{days[i]:%Y-%m-%d} · " + " · ".join(f"{k} {r[k]}" for k in ("answered", "limited", "refused", "failed", "unknown"))
@@ -2548,6 +2534,7 @@ def relay_health(d, uid, narrow):
             else:
                 out.append(T("rect", title(tip), x=x, y=num(y), width=w, height=num(h), cls=c))
     base = TOP + SH + .5
+    below = d["below"] + (f" · no round on {', '.join(stopped)} ({d['stopped']})" if stopped else "")
     out.append(hline(base, "0", "100%", "axis"))
     if not narrow:
         out.append(T("text", "rounds", x=num(-PL), y=num(TOP + SH / 2 + 4), cls="lab sm"))
@@ -2557,7 +2544,7 @@ def relay_health(d, uid, narrow):
     if not any(v is not None for s in ("open", "read") for v in d[s]):       # no time in the window: the strip has the axis
         out.append(axis_time(day_ticks(days, pmin, 7 if not narrow else 14), base))
         return svg("".join(out), base + 22, (PL, PR), "ch-rh" + (" n" if narrow else ""), f"Census rounds of {d['relay']} per day", uid + "a",
-                   above="census rounds per day, by outcome" if narrow else "", below=rich_html(d["below"]))
+                   above="census rounds per day, by outcome" if narrow else "", below=rich_html(below))
     strip = svg("".join(out), base + 4, (PL, PR), "ch-rh" + (" n" if narrow else ""), f"Census rounds of {d['relay']} per day", uid + "a",
                 above="census rounds per day, by outcome" if narrow else "")
 
@@ -2578,10 +2565,8 @@ def relay_health(d, uid, narrow):
             while j < nd and d["open"][j] is None:
                 j += 1
             words = d["stopped"] if rounds[i] is None or not d.get("gap_words") else d["gap_words"]
-            out.append(span_rect(i / nd, j / nd, y0, PH, "hatchbox", (0, 0), hatch(uid + "b"), f"{days[i]:%Y-%m-%d} · {words}",
-                                 minw=HATCH_MIN))
             tw = len(words) * 6.4 + 12               # the words of a long run, on a plate in its middle (wide form)
-            if not narrow and (j - i) / nd * pmin >= tw + 2 * HATCH_MIN:   # a run with room carries its words
+            if not narrow and (j - i) / nd * pmin >= tw:   # a run with room carries its words
                 mid = pc((i + j) / 2 / nd)
                 out.append(T("rect", "", x=mid, y=num(y0 + PH / 2 - 10), width=num(tw), height="20",
                              transform=f"translate({num(-tw / 2)} 0)", cls="plate"))
@@ -2624,7 +2609,7 @@ def relay_health(d, uid, narrow):
     if narrow and have_last:
         above += f'; on <span class="d">{days[-1]:%m-%d}</span> open {q(f"{d['open'][-1]:,}", "ms")}, read {q(f"{d['read'][-1]:,}", "ms")}'
     rtt_svg = svg("".join(out), base + 22, (PL, PR), "ch-rh" + (" n" if narrow else ""), f"Open and read times of {d['relay']}", uid + "b",
-                  above=above, below=rich_html(d["below"]))
+                  above=above, below=rich_html(below))
     return strip + rtt_svg
 
 
@@ -2987,9 +2972,9 @@ def multiples_html(d, uid):
         fig = (f'<svg class="ch ch-mult" width="100%" height="{H + 1}" role="img" aria-label="{esc(name)}: {esc(d["what"])}">'
                + pattern(f"{uid}m{k}") + "".join(bars) + "</svg>")
         peak = months[vals.index(top)]
-        cells.append(f'<div class="mult"><p class="mult-h"><b>{esc(name)}</b> <span class="d">{vals[-1]:,}</span></p>{fig}'
-                     f'<p class="mult-x"><span class="d">{months[0]}</span><span>largest <span class="d">{top:,}</span> in <span class="d">{peak}</span></span>'
-                     f'<span class="d">{months[-1]}</span></p></div>')
+        cells.append(f'<div class="mult"><p class="mult-h"><b>{esc(name)}</b> <span class="d">{vals[-1]:,}</span></p>'
+                     f'<p class="mult-x"><span>largest <span class="d">{top:,}</span> in <span class="d">{peak}</span></span></p>{fig}'
+                     f'<p class="mult-x"><span class="d">{months[0]}</span><span class="d">{months[-1]}</span></p></div>')
     head = [d.get("col_label", "Month")] + [esc(name) for name, _ in d["series"]] + ["Note"]
     rows = [[m] + [n(vals[i]) for _, vals in d["series"]] + [("low coverage" if i in low else "", "w muted")] for i, m in enumerate(months)]
     tbl = table(head, rows, num_cols=tuple(range(1, len(d["series"]) + 1)))
