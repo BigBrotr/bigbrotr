@@ -297,6 +297,32 @@ async fn read_in_flight_keeps_what_came() {
     }
 }
 
+// Property: the known read of a need list gets the seconds of its piece, by which the record finds the ids. Source of
+// truth: the window of the list.
+#[tokio::test]
+async fn a_list_is_asked_with_its_piece() {
+    let asked: Arc<std::sync::Mutex<Vec<_>>> = Arc::default();
+    let seen = Arc::clone(&asked);
+    let (items, _chain) = testkit::rows();
+    let admission = Admission {
+        listed: Arc::new(move |window, ids| {
+            seen.lock().unwrap().push((window, ids));
+            Box::pin(async { Vec::new() })
+        }),
+        ..bare()
+    };
+    let mut s = Stage::new(items, admission);
+    let opened = open(1, RelayId(1), Method::Neg, "{}", 500);
+    assert!(s.take(opened).await.is_ok());
+    let window = Window {
+        t_from: 500,
+        t_to: 900,
+    };
+    let id = synthetic(1)[0].id;
+    assert_eq!(need_of(&mut s, 1, window, &[id]).await.wanted, 1);
+    assert_eq!(*asked.lock().unwrap(), [(window, vec![id])]);
+}
+
 // Property: after a known read the next one waits for nine times as long as it took, and takes every copy that came
 // since; 1,000 copies wait for no clock, and the last ones, when no more copy comes, go at once. A copy that the map
 // tells by then takes none. After a read that met an engine that was away the next one waits 5 s. Source of truth:

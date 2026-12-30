@@ -13,7 +13,7 @@ use bigbrotr_core::url::canonical;
 use bigbrotr_core::verify::{Admitted, Check, Reject, admit};
 use bigbrotr_core::{
     Access, Event, EventId, Kind, KindPolicy, Level, Method, PubKey, Received, RelayId, SessionId,
-    parse,
+    Window, parse,
 };
 use bigbrotr_replay::fixtures::synthetic;
 use bigbrotr_store::Store;
@@ -712,7 +712,8 @@ async fn known_read_equals_the_record() {
     let row = format!("INSERT INTO id_index VALUES (unhex(repeat('08', 8)), {FROM}, 1, 'abcd')");
     ch.query(&row).execute().await.unwrap();
     for provenance in [Provenance::All, Provenance::Off] {
-        let got = known_ids(&collect, provenance, &ids).await.unwrap();
+        let window = Window::EMPTY;
+        let got = known_ids(&collect, provenance, window, &ids).await.unwrap();
         let mut got: Vec<(EventId, u64, u16)> = got
             .iter()
             .map(|k| (k.id(), k.created_at(), k.kind().0))
@@ -725,7 +726,7 @@ async fn known_read_equals_the_record() {
         want.extend((provenance == Provenance::Off).then_some((pruned, FROM, 1)));
         want.sort_unstable();
         assert_eq!(got, want, "{provenance:?}");
-        let none = known_ids(&collect, provenance, &[]).await;
+        let none = known_ids(&collect, provenance, window, &[]).await;
         assert!(none.unwrap().is_empty());
     }
 }
@@ -786,12 +787,26 @@ async fn a_crowded_second_costs_the_others_nothing() {
     assert_eq!(marks[2], marks[0] + marks[1], "{marks:?}");
 }
 
-// Property: the read of a need list costs its ids, never the stretch of its piece: one stored id of a piece of a month reads some marks
-// of `sightings`, not the month. An id that `id_index` lacks is not known, so it is asked of the relay. Source of truth:
-// the rows that ClickHouse says it read, against the rows of the month.
+/// The rows that each read of `sightings` for a need list took, in order: whether it was by the seconds of the piece, and
+/// how many. `n` reads must have run.
+async fn list_reads(db: &TempDb, n: usize) -> Vec<(bool, u64)> {
+    db.query_log(
+        "SELECT query LIKE '%PREWHERE created_at >= %', read_rows FROM system.query_log WHERE current_database = ? \
+         AND type = 'QueryFinish' AND query_kind = 'Select' \
+         AND startsWith(query, 'SELECT created_at, id, any(kind) AS kind FROM sightings') \
+         ORDER BY event_time_microseconds",
+        n,
+    )
+    .await
+}
+
+// Property: the read of a need list costs the cheaper of its ids and the stretch of its piece. Eight ids of a piece of an
+// hour are read in that hour; of a piece of a month, or of one second with 300,000 rows, by the ids, which read some
+// marks and not the stretch. The seven that the record lacks are not known, so they are asked of the relay. Source of truth: the
+// rows that ClickHouse says it read, against the rows of the month and of the second.
 #[tokio::test]
-async fn need_list_reads_no_whole_month() {
-    // 2026-11, 1,000,000 ids over the whole month.
+async fn a_need_list_reads_the_shorter_way() {
+    // 2026-11, 1,000,000 ids over the whole month; then 300,000 of the second after it.
     const FROM: u64 = 1_793_491_200;
     const MONTH: u64 = 30 * 86_400;
     let db = TempDb::new().await;
@@ -800,38 +815,173 @@ async fn need_list_reads_no_whole_month() {
             "sightings (created_at, id, relay, method, src, first_seen, ins, kind)",
             "at, SHA256(toString(number)), 1, 'live', 0, now64(3), 20796, 1",
         ),
-        // The last id has no row.
+        // The last id of the month has no row.
         (
             "id_index",
             "substring(SHA256(toString(number)), 1, 8), at, 1, 'abcd'",
         ),
     ] {
-        let last = if table == "id_index" { 1 } else { 0 };
         let sql = format!(
             "INSERT INTO {table} SELECT {row} \
-             FROM (SELECT number, {FROM} + number * {MONTH} DIV 1000000 AS at FROM numbers(1000000 - {last}))"
+             FROM (SELECT number, {FROM} + least(number, 1000000) * {MONTH} DIV 1000000 AS at FROM numbers(1300000)) \
+             WHERE number != 999999"
         );
         db.clickhouse().query(&sql).execute().await.unwrap();
     }
     let ids: Vec<String> = db
         .clickhouse()
-        .query("SELECT hex(SHA256(toString(arrayJoin([500000, 999999]))))")
+        .query("SELECT hex(SHA256(toString(arrayJoin([500000, 999999, 1100000]))))")
         .fetch_all()
         .await
         .unwrap();
     let ids: Vec<EventId> = ids.iter().map(|id| event_id(id)).collect();
+    let (middle, crowded) = (ids[0], ids[2]);
+    let lacks: Vec<EventId> = (1..=6).map(|n| EventId([n; 32])).chain([ids[1]]).collect();
     let collect = db.store_as("collect").await;
-    let got = known_ids(&collect, Provenance::All, &ids).await;
-    let got: Vec<EventId> = got.unwrap().iter().map(|k| k.id()).collect();
-    assert_eq!(got, ids[..1]);
-    let read: Vec<u64> = db
-        .query_log(
-            "SELECT read_rows FROM system.query_log WHERE current_database = ? AND type = 'QueryFinish' \
-             AND query_kind = 'Select' AND query LIKE 'SELECT created_at, id, any(kind) AS kind FROM sightings%'",
-            1,
+    let half = FROM + MONTH / 2;
+    for (from, to, id) in [
+        (half - 1_800, half + 1_800, middle),
+        (FROM, FROM + MONTH, middle),
+        (FROM + MONTH, FROM + MONTH + 1, crowded),
+    ] {
+        let window = Window {
+            t_from: from,
+            t_to: to,
+        };
+        let got = known_ids(
+            &collect,
+            Provenance::All,
+            window,
+            &[&[id], &lacks[..]].concat(),
         )
         .await;
-    assert!(read[0] < 100_000, "{read:?} rows of 1,000,000");
+        let got: Vec<EventId> = got.unwrap().iter().map(|k| k.id()).collect();
+        assert_eq!(got, [id], "{window:?}");
+    }
+    let reads = list_reads(&db, 3).await;
+    assert_eq!(
+        reads.iter().map(|(by, _)| *by).collect::<Vec<_>>(),
+        [true, false, false]
+    );
+    assert!(reads.iter().all(|(_, rows)| *rows < 20_000), "{reads:?}");
+}
+
+// Property: a need list has one answer whatever its piece, so whichever way it is read: each id with a sighting, of any
+// relay, also one whose event is of a second outside of the piece, which is then not asked again in each session; none of
+// a pruned event, whose row in the locator stays, nor one that shares its first 8 bytes with a stored one. An id in the
+// piece that the locator lacks is known too. Random windows over a random record of two months, with a list of more ids
+// than one statement. Source of truth: the rows written here.
+#[tokio::test]
+async fn a_need_list_has_one_answer_for_every_piece() {
+    const FROM: u64 = 1_793_491_200;
+    const SPAN: u64 = 61 * 86_400;
+    let db = TempDb::new().await;
+    let ch = db.clickhouse();
+    // 3,000 events in 3 parts, each seen on up to three relays; every seventh was pruned, every fifth is of a kind that the
+    // locator has in a partition of its own.
+    let events = format!(
+        "SELECT number, SHA256(toString(number)) AS id, {FROM} + cityHash64(number) % {SPAN} AS at, \
+         if(number % 5 = 0, 4, 1) AS kind FROM numbers(3000)"
+    );
+    for part in 0..3 {
+        for sql in [
+            format!(
+                "INSERT INTO id_index SELECT substring(id, 1, 8), at, kind, 'abcd' FROM ({events}) WHERE number % 3 = {part}"
+            ),
+            format!(
+                "INSERT INTO sightings (created_at, id, relay, method, src, first_seen, ins, kind) \
+                 SELECT at, id, relay, 'req', 0, now64(3), 20796, kind FROM ({events}) \
+                 ARRAY JOIN range(1, 2 + number % 3) AS relay WHERE number % 7 != 0 AND (number + relay) % 3 = {part}"
+            ),
+        ] {
+            ch.query(&sql).execute().await.unwrap();
+        }
+    }
+    let rows: Vec<(u64, String, u64, u16)> = ch
+        .query(&format!(
+            "SELECT number, hex(id), at, toUInt16(kind) FROM ({events}) ORDER BY number"
+        ))
+        .fetch_all()
+        .await
+        .unwrap();
+    let truth: HashMap<EventId, (u64, u16)> = rows
+        .iter()
+        .filter(|(n, ..)| n % 7 != 0)
+        .map(|(_, id, at, kind)| (event_id(id), (*at, *kind)))
+        .collect();
+    let collect = db.store_as("collect").await;
+    let ask = async |window: Window, ids: &[EventId]| {
+        let known = known_ids(&collect, Provenance::All, window, ids).await;
+        let mut known: Vec<_> = known
+            .unwrap()
+            .iter()
+            .map(|k| (k.id(), (k.created_at(), k.kind().0)))
+            .collect();
+        known.sort_unstable();
+        known
+    };
+    let mut seed = 0x3023_u64;
+    let mut draw = |n: u64| {
+        seed = seed
+            .wrapping_mul(6_364_136_223_846_793_005)
+            .wrapping_add(1_442_695_040_888_963_407);
+        (seed >> 33) % n
+    };
+    for round in 0..60_u64 {
+        let t_from = FROM + draw(SPAN);
+        let t_to = match round {
+            // An empty period, one second, all, and an end before the start.
+            0 => t_from,
+            1 => t_from + 1,
+            2 => u64::MAX,
+            3 => t_from - 1,
+            _ => t_from + draw([3_600, 86_400, SPAN][usize::try_from(round % 3).unwrap()]) + 1,
+        };
+        let window = Window { t_from, t_to };
+        let mut ids: Vec<EventId> = (0..[1, 3, 40][usize::try_from(draw(3)).unwrap()])
+            .map(|_| event_id(&rows[usize::try_from(draw(3_000)).unwrap()].1))
+            .collect();
+        ids.extend(
+            rows.iter()
+                .filter(|(_, _, at, _)| window.contains(*at) && round % 2 == 0)
+                .take(50)
+                .map(|(_, id, ..)| event_id(id)),
+        );
+        let mut near = ids[0];
+        near.0[31] ^= 1;
+        ids.push(near);
+        if round == 4 {
+            ids.extend((0..u32::try_from(BATCH).unwrap()).map(|n| {
+                let mut id = [7; 32];
+                id[..4].copy_from_slice(&n.to_le_bytes());
+                EventId(id)
+            }));
+        }
+        ids.sort_unstable();
+        ids.dedup();
+        let want: Vec<_> = ids
+            .iter()
+            .filter_map(|id| truth.get(id).map(|of| (*id, *of)))
+            .collect();
+        assert_eq!(ask(window, &ids).await, want, "{window:?}");
+    }
+    let reads = list_reads(&db, 30).await;
+    let by_period = reads.iter().filter(|r| r.0).count();
+    assert!(
+        by_period >= 10 && reads.len() - by_period >= 10,
+        "{by_period} of {} reads by the period",
+        reads.len()
+    );
+
+    // Two events that the locator lacks, one of them outside of the piece.
+    ch.query("TRUNCATE TABLE id_index").execute().await.unwrap();
+    let (_, id, at, kind) = &rows[1];
+    let window = Window {
+        t_from: *at,
+        t_to: at + 1,
+    };
+    let ids = [event_id(id), event_id(&rows[2].1)];
+    assert_eq!(ask(window, &ids).await, [(ids[0], (*at, *kind))]);
 }
 
 async fn pairs(db: &TempDb, sql: &str) -> Vec<(u64, EventId)> {
