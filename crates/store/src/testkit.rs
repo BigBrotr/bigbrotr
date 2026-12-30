@@ -246,10 +246,19 @@ impl TempDb {
         }
     }
 
-    /// An empty pair, for the tests of `migrate` itself.
+    /// An empty pair, for the tests of `migrate` itself and of a restore. It has `canon_loader`, the user as which the relay
+    /// map loads, as each installation has it in `deploy/clickhouse/users.d`.
     pub async fn unmigrated() -> TempDb {
-        let mut db = TempDb::unmigrated_on(clickhouse_admin(), postgres_url()).await;
+        // Boxed: this future is part of the future of each such test.
+        let mut db = Box::pin(TempDb::unmigrated_on(clickhouse_admin(), postgres_url())).await;
         db.shares = Shares::Both;
+        for sql in [
+            "CREATE USER IF NOT EXISTS canon_loader IDENTIFIED WITH no_password HOST IP '127.0.0.1', IP '::1'".to_owned(),
+            format!("GRANT SELECT ON {}.relay_canon TO canon_loader", db.name),
+        ] {
+            let made = db.clickhouse().query_raw(&sql).execute().await;
+            made.unwrap_or_else(|e| panic!("{sql}: {e}"));
+        }
         db
     }
 
@@ -395,6 +404,15 @@ impl TempDb {
     /// The connection of the store, in this database.
     pub fn postgres(&self) -> &tokio_postgres::Client {
         self.store.postgres()
+    }
+
+    /// Another PostgreSQL connection to this database: two locks that wait for each other need two sessions.
+    pub async fn postgres_beside(&self) -> tokio_postgres::Client {
+        let (pg, connection) = tokio_postgres::connect(&self.postgres_url(), tokio_postgres::NoTls)
+            .await
+            .expect("another connection to the test database");
+        tokio::spawn(connection);
+        pg
     }
 
     /// The PostgreSQL URL of this database, for a client that connects by URL (`Coordination::connect`). The database

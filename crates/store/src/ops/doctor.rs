@@ -33,6 +33,7 @@ use super::stop::Stop;
 use super::{Facts, PER_PARTITION, rebuild, reconcile, restore};
 use crate::applied::{self, Applied, File};
 use crate::calendar;
+use crate::canon;
 use crate::client::Client;
 use crate::disk_sync::EpochSync;
 use crate::migrations::{self, Mode, Step};
@@ -486,7 +487,8 @@ fn old_compose(found: &str) -> Option<Finding> {
 /// `doctor` with the `Args` of a test.
 #[cfg(feature = "testkit")]
 pub async fn run_with(store: &Store, args: Args) -> Result<DoctorDoc, Error> {
-    check(store, args).await
+    // Boxed: this future is part of the future of each such test.
+    Box::pin(check(store, args)).await
 }
 
 /// What a run reads of the record, once the schema is current.
@@ -505,6 +507,8 @@ struct Record {
     /// The epochs that a stopped collect cut after their bodies.
     cuts: Vec<Cut>,
     detached: u64,
+    /// The error code with which the relay map did not load.
+    map_failed: Option<String>,
     parts: Option<Parts>,
     prune: Option<Run>,
     /// The locators that lack rows of stored events until their whole rebuild ends (`rebuild::due`).
@@ -548,6 +552,7 @@ async fn check(store: &Store, args: Args) -> Result<DoctorDoc, Error> {
         };
         let kept = kept::count(&limits.client(store.clickhouse())).await?;
         let detached = broken_parts(store).await?;
+        let map_failed = canon::failure(store).await?;
         let parts = parts::snapshot(store).await?;
         let after = Run::running(store).await?.into_iter().next();
         let incomplete = rebuild::due(store.postgres()).await?;
@@ -562,6 +567,7 @@ async fn check(store: &Store, args: Args) -> Result<DoctorDoc, Error> {
             stored_days,
             cuts: found.cuts,
             detached,
+            map_failed,
             parts,
             prune: after.or(before),
             incomplete,
@@ -735,7 +741,7 @@ impl DoctorDoc {
             });
         }
         if let Some(r) = &record {
-            checks += 7 + u32::from(r.parts.is_some());
+            checks += 7 + u32::from(r.parts.is_some()) + u32::from(r.map_failed.is_some());
             for invariant in Invariant::ALL {
                 let n = r.invariants.get(invariant);
                 // A prune removes the rows that point to an event before the event: between its steps the two
@@ -797,6 +803,17 @@ impl DoctorDoc {
                         Service::Maintain.start(),
                         Service::Maintain.log(),
                     ],
+                });
+            }
+            if let Some(code) = &r.map_failed {
+                findings.push(Finding {
+                    key: "relay_map".to_owned(),
+                    severity: Severity::Problem,
+                    detail: format!(
+                        "ClickHouse did not load the relay map (code {code}): every count by relay ends with an error, \
+                         and no number is wrong; maintain tries again every 10 seconds, and its log says why it cannot"
+                    ),
+                    fix: vec![Service::Maintain.start(), Service::Maintain.log()],
                 });
             }
             if r.detached > 0 {

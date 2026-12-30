@@ -390,6 +390,14 @@ impl Maintain<'_> {
             })
             .ok()
         });
+        // Before the jobs, which read it.
+        match engine.of(canon::load_again(self.store)).await {
+            Some(Ok(true)) => tracing::info!("the relay map is loaded again"),
+            Some(Ok(false)) | None => {}
+            Some(Err(e)) => {
+                tracing::warn!(error = %e, "the relay map is not loaded; the next tick loads it again")
+            }
+        }
         engine.of(self.jobs.start(self.store, now)).await;
     }
 

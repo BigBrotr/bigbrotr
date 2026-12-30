@@ -1807,6 +1807,9 @@ async fn break_a_part_waits_for_a_detached_parts_read() {
                  UNION ALL SELECT 1 FROM numbers(120000) WHERE sleepEachRow(0.001) = 0) SETTINGS max_block_size = 100",
             )
             .with_setting("query_id", id)
+            // as `hold`: a failed test leaves no read behind
+            .with_setting("readonly", "2")
+            .with_setting("cancel_http_readonly_queries_on_client_close", "1")
             .execute()
             .await
         }
@@ -3279,7 +3282,9 @@ pub(crate) async fn kill(db: &TempDb, id: &str) {
 }
 
 /// A read of `ch` with the id `id` that runs until the test stops it: 1,200 blocks of 100 rows, each block 0.1 s of
-/// engine time, so the read of a failed test ends.
+/// engine time. It ends with its client, so a failed test leaves none: two of them hold every thread that the server of a
+/// hosted run has for reads, and a read of `doctor` in the next test ends at its bound. The engine ends such a read only
+/// under `readonly`, which `reader` has.
 fn hold(
     ch: clickhouse::Client,
     id: &str,
@@ -3290,6 +3295,7 @@ fn hold(
             "SELECT count() FROM numbers(120000) WHERE sleepEachRow(0.001) = 0 SETTINGS max_block_size = 100",
         )
         .with_setting("query_id", id)
+        .with_setting("cancel_http_readonly_queries_on_client_close", "1")
         .execute()
         .await
     })
@@ -3419,11 +3425,15 @@ async fn foreign_query_is_no_chain_insert() {
         (running(&db, &public).await, running(&db, &wrong).await),
         (1, 1)
     );
-    kill(&db, &public).await;
-    kill(&db, &wrong).await;
+    // as at the end of a failed test: the client goes, and nobody stops the query
     for h in held {
-        assert!(h.await.unwrap().is_err());
+        h.abort();
+        assert!(h.await.unwrap_err().is_cancelled());
     }
+    within("the queries of reader end with their client", async {
+        while running(&db, &public).await + running(&db, &wrong).await > 0 {}
+    })
+    .await;
 }
 
 // Property: a user that cannot read `system.processes` never takes the writer as stopped: with the lock free and a
