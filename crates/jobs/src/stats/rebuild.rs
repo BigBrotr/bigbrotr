@@ -592,10 +592,10 @@ pub async fn trigger(
         failed: Vec::new(),
         beside: Vec::new(),
     };
-    if !needed.tables.is_empty() {
-        if let Some(ran) = told(job, &needed.tables, Removed::Keep, now, limits, None).await? {
-            report = ran;
-        }
+    if !needed.tables.is_empty()
+        && let Some(ran) = told(job, &needed.tables, Removed::Keep, now, limits, None).await?
+    {
+        report = ran;
     }
     report.ended.splice(0..0, ended);
     let did = !report.ended.is_empty() || !report.failed.is_empty();
