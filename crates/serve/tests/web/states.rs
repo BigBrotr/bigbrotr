@@ -900,7 +900,9 @@ async fn the_home_page() {
     let checks = core(&db, Level::Skip, Relays::Discovered, Source::default()).await;
     let mut pages = Pages::of(private(&db, checks).await).await;
     pages.lacking = lacking;
-    pages.shows("/", &["The relays that answered in the last 30 days"]).await;
+    pages
+        .shows("/", &["The relays that answered in the last 30 days"])
+        .await;
     pages.end();
 }
 
