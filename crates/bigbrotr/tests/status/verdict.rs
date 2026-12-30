@@ -156,7 +156,7 @@ async fn views_of_another_build_say_migrate() {
     let before = json_of(&asked(&["status", "--json"]));
     assert_ne!(before["verdict"]["reason"], "SchemaBehind", "{before}");
 
-    let of_views = "SELECT now64(6), sha256, names FROM schema_views ORDER BY applied LIMIT 1";
+    let of_views = "SELECT now64(6), sha256, names FROM schema_views WHERE sha256 != '' ORDER BY applied LIMIT 1";
     for open in [
         "INSERT INTO schema_views SELECT now64(6), '', []",
         "INSERT INTO schema_views SELECT now64(6), 'of another build', []",
@@ -164,7 +164,7 @@ async fn views_of_another_build_say_migrate() {
         "INSERT INTO schema_statistics SELECT now64(6), name, if(name = 'kind_day', '', sha256), columns \
          FROM schema_statistics",
     ] {
-        let is_whole = open.contains("schema_views ORDER");
+        let is_whole = open.contains("ORDER BY");
         let done = f.db.clickhouse().query(open).execute().await;
         done.unwrap();
         let verdict = json_of(&asked(&["status", "--json"]))["verdict"].clone();

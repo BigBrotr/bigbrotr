@@ -91,7 +91,8 @@
       "$ref": "#/$defs/SchemaFiles",
       "default": {
         "clickhouse": [],
-        "postgres": []
+        "postgres": [],
+        "statistics": {}
       }
     },
     "tables": {
@@ -267,11 +268,21 @@
           "items": {
             "type": "string"
           }
+        },
+        "statistics": {
+          "title": "Statistics",
+          "description": "The columns of each statistics table of which the backup holds the numbers of a removed month: the name and the type of each one, in their order.",
+          "type": "object",
+          "additionalProperties": {
+            "type": "string"
+          },
+          "default": {}
         }
       },
       "required": [
         "clickhouse",
-        "postgres"
+        "postgres",
+        "statistics"
       ]
     },
     "SchemaVersions": {

@@ -221,6 +221,7 @@ async fn reader_reads_what_admin_reads() {
         ),
         format!("GRANT SELECT ON {}.schema_migrations TO {user}", db.name()),
         format!("GRANT SELECT ON {}.schema_views TO {user}", db.name()),
+        format!("GRANT SELECT ON {}.schema_statistics TO {user}", db.name()),
     ] {
         db.clickhouse().query_raw(&sql).execute().await.unwrap();
     }

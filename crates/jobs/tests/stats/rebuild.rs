@@ -2248,7 +2248,9 @@ async fn a_table_made_new_has_its_numbers_again() {
         "{e}"
     );
     assert!(e.to_string().contains("kind_day ("), "{e}");
-    asked(&rig, "kind_day", &[202_608, 202_609], D + 2).await;
+    // The months that the command of the refusal names, one before 2020 with them.
+    let leaving = rebuild::leaving(rig.job(), "kind_day").await.unwrap();
+    asked(&rig, "kind_day", &leaving.months, D + 2).await;
     let doc = migrate(&rig, &more).await.unwrap();
     assert!(
         doc.counted_again.contains(&"kind_day".to_owned()),
