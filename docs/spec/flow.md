@@ -955,4 +955,4 @@ The output above fixes the content of the report: one line per step with the sta
 
 What still waits for this test (the engine probe used one local driver over HTTP, no relays, no signature checks, no permits, no governor): the chain with the cold parts of history, `tags`, `sessions` and the PostgreSQL step; the permit occupancy and the 48 B per known copy; the socket reserve and the message pool; the history pool; the governor settling; the per-relay limits under hostile relays; the dedupe hit rate and the known read; NIP-77 bytes per id on real relays; collector memory under the share.
 
-Open: the full-density month and the multi-month test run first as studies, in the harden phase (`tools/longrun` job `density`); a result that changes the physical layout arrives before the freeze. The scale test of v1.0 repeats the month.
+Open: the full-density month and the multi-month test run first as studies (`tools/longrun` job `density`); a result that changes the physical layout arrives before the freeze. The scale test of v1.0 repeats the month.
