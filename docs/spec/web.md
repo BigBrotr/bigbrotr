@@ -862,7 +862,7 @@ The target is WCAG 2.2 AA. The design system measures the contrast of every pair
 - A target (a pager link, a filter, a tab, a box) is at least 24 px high.
 - Motion: none beyond a change of colour. The status page is the one page that updates by itself, and it can be paused ([#status](#status)).
 
-<a id="page-checkers"></a>**Two named checkers judge the pages** of a running installation, each page kind as an anonymous reader of `public` mode gets it, in `tests/acceptance/v0.6-docs.sh` ([../EXIT.md#v0.6](../EXIT.md#v0.6) row 8) and again at each later release: the Nu HTML Checker (`vnu-jar`, the W3C validator engine, MIT, run offline with a pinned version) must report 0 errors, and `axe-core` (through `@axe-core/cli` in headless Chromium, MPL-2.0, pinned version) must report 0 violations of the WCAG 2.2 A and AA rules. Both are test tools of the development host, never part of the image.
+<a id="page-checkers"></a>**Two named checkers judge the pages** of a running installation, each page kind as an anonymous reader of `public` mode gets it, in `tests/acceptance/pages.sh` ([../EXIT.md#release](../EXIT.md#release)): the Nu HTML Checker (`vnu-jar`, the W3C validator engine, MIT, run offline with a pinned version) must report 0 errors, and `axe-core` (through `@axe-core/cli` in headless Chromium, MPL-2.0, pinned version) must report 0 violations of the WCAG 2.2 A and AA rules. Both are test tools of the development host, never part of the image.
 
 <a id="releases"></a>
 ## What arrives when

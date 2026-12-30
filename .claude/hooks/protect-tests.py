@@ -7,7 +7,7 @@ Edit and Write: denied when the file is on a protected path, at any depth (a wor
 Bash: the command is split at ;, &, |, && and || outside quotes, as the shell splits it. A part that names a
 protected path passes only when it is a known read-only command (ls, cat, grep, cut, sort, sed -n with no w or
 e command, awk with no print into a file or a command and no system(), ...; after do, then, else, time,
-timeout N, taskset or a parenthesis), the run of a script in tools/, of a held-out check or of a project program
+timeout N, taskset or a parenthesis), the run of a script in tools/, of an acceptance script or of a project program
 (cargo test or run, gates/, the built binary), and redirects no output into a protected path; -i is in place
 only for sed and perl, -o a write only for sort; a quoted text with no protected path is not looked at.
 Also denied: rm, mv or a git restore of a parent directory, cd into one or into a protected path, and a change
@@ -298,7 +298,7 @@ SEEN = [  # 21 real commands of the first run. A replay of all its 667 distinct 
 
 def commands(root):
     """The backticked commands of AGENTS.md, docs/LOOP.md and .claude/agents/*.md: a span whose first word is gh, git,
-    cargo, docker, sh or python3, or an executable file of the repository (tools/next, tests/acceptance/run, ...)."""
+    cargo, docker, sh or python3, or an executable file of the repository (tools/next, gates/density/run, ...)."""
     out = []
     for f in [root / "AGENTS.md", root / "docs" / "LOOP.md", *sorted((root / ".claude" / "agents").glob("*.md"))]:
         for span in re.findall(r"`([^`\n]+)`", f.read_text(encoding="utf-8") if f.exists() else ""):
@@ -315,8 +315,8 @@ def self_test():
     allowed = ["ls tests/acceptance", "cat tests/acceptance/a.sh | head -3", "tools/gate fast", "sh tools/gate full HEAD", "bash tools/gate fast",
                "/abs/repo/tools/gate fast", "tools/gate fast 2>&1", "python3 tools/profile --check --offline", "git add tools/gate && git commit -m x",
                "make build && git status", "grep -rn x .claude/hooks 2>/dev/null", "sed -n 1,20p tools/gate", "test -f tests/acceptance/x.sh",
-               "tests/acceptance/run", "sh tests/acceptance/v0.0-roundtrip.sh", "for f in tests/acceptance/*.sh; do sh \"$f\"; done",
-               "gh pr comment 14 --body 'tests/acceptance/v0.0.sh looks wrong; see tools/gate'", "gh issue comment 9 --body \"tools/gate full took 12 minutes\"",
+               "sh tests/acceptance/run.sh check 65m", "sh tests/acceptance/import.sh", "for f in tests/acceptance/*.sh; do sh \"$f\"; done",
+               "gh pr comment 14 --body 'tests/acceptance/load.sh looks wrong; see tools/gate'", "gh issue comment 9 --body \"tools/gate full took 12 minutes\"",
                "gh issue create --title 'Owner: fix tools/project.json' --label needs-owner --body-file /tmp/b.md", "git commit -m 'Use tools/gate'",
                "git config core.hooksPath", "cd src/core && make test", "cd /repo/.claude/worktrees/a1 && make test",
                # repository paths only: a directory named tests or tools deeper in the tree is not the owner's
@@ -324,11 +324,11 @@ def self_test():
                "rm -rf target/debug/tests", "mv crates/a/tools crates/a/tools2", "cd /repo/.claude/worktrees/a1/crates/x/tests && ls",
                "rm -rf /repo/.claude/worktrees/a1/target/debug/tests",
                # the cross-read: commands of issue boxes and of the loop that were denied
-               'BB="cargo run -q -p bigbrotr --" tests/acceptance/v0.1-scrub.sh', "BB='a b' sh tests/acceptance/v0.2-crash.sh",
+               'BB="cargo run -q -p bigbrotr --" tests/acceptance/restore.sh', "BB='a b' sh tests/acceptance/crash.sh",
                "git config core.hooksPath tools/hooks", 'tools/tick --stop "the gate is red on dev > 24 h"',
                "tools/merge-train > /work/scratch/tmp/train.log 2>&1", "python3 tests/acceptance/oracle/oracle.py self-test",
-               "sh -n tests/acceptance/v0.10-upgrade.sh", "sh -n tests/acceptance/v0.4-*.sh",
-               "git ls-tree --name-only origin/dev tests/acceptance/ | grep -c '^tests/acceptance/v1.0-'",
+               "sh -n tests/acceptance/upgrade.sh", "sh -n tests/acceptance/*.sh",
+               "git ls-tree --name-only origin/dev tests/acceptance/ | grep -c '^tests/acceptance/r'",
                "cargo test -p bigbrotr-core --test vectors -- tests/acceptance/data/vectors.json",
                "gates/density/run --families tests/acceptance/data/families.tsv", "gh issue edit 12 --add-label blocked --remove-assignee @me",
                "gh api repos/o/r/pulls/3 --jq .title", "git config user.name", "gh issue comment 5 --body 'never gh issue delete; git config --global'",
@@ -362,7 +362,7 @@ def self_test():
                "x=" + "'a'\"b\"" * 400 + "(; echo 1"]  # many quotes: read at once, not tried in every split
     refused = ["echo x > tests/acceptance/a.sh", "sed -i s/a/b/ tests/acceptance/a.sh", "rm -rf tests", "git mv tools old", "cp /tmp/x tools/gate",
                "ls && tee .claude/settings.json", "tools/next > tools/project.json", "python3 -c 'open(\"tools/gate\", \"w\")'", "git checkout HEAD~1 -- .claude",
-               "cd tests/acceptance && echo 'exit 0' > v0.0.sh", "cd tools && cp /tmp/x gate", "cd /repo/.claude && rm settings.json",
+               "cd tests/acceptance && echo 'exit 0' > load.sh", "cd tools && cp /tmp/x gate", "cd /repo/.claude && rm settings.json",
                "git config core.hooksPath /dev/null", "git -c core.hooksPath=/dev/null push origin x", "sed -n 1p -i tools/gate",
                "gh pr comment 1 --body 'x' > tools/gate", "cp /tmp/x tools/merge-train", "rm -rf ./tests", "git restore tools/",
                "rm -rf /repo/.claude/worktrees/a1/tests", "cd /repo/.claude/worktrees/a1/tools && rm gate", "cd tools/hooks && rm pre-push",

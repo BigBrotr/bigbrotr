@@ -46,8 +46,8 @@ INLINE = re.compile(r"(`+)(?!`)(.+?)(?<!`)\1(?!`)")
 # lines that the check never read). A fenced block is shown as text, so only prose is searched.
 UNSAFE = re.compile(r"(?i)<\s*/?\s*(script|iframe|object|embed|style|link|meta|base|form|svg|math)\b|javascript:|\bon[a-z]+\s*=|\{\{#")
 SHELL_STOP = ("|", "&", ";", ">", "<")
-# The name of a held-out script: the files that tests/acceptance/run takes for a stage vX.Y, "$1/$2"-*.sh.
-HELD_OUT = re.compile(r"v[0-9]+\.[0-9]+-[^/\0]*\.sh")
+# The name of an acceptance script: a script by question of tests/acceptance. lib.sh holds their functions and runs no check.
+ACCEPTANCE = re.compile(r"(?!lib\.sh)[a-z]+\.sh")
 
 
 def pages(guide):
@@ -180,11 +180,11 @@ def script_lines(path):
 
 
 def test_script(root, marker):
-    """The held-out script that a marker names, or None: a file tests/acceptance/vX.Y-*.sh, named without its
-    folder. tests/acceptance/run runs exactly these, each with sh, so the mode of the file does not count; it runs
-    no other file (lib.sh, run, a load script, a page), so a command held only there runs in no test."""
+    """The acceptance script that a marker names, or None: a file tests/acceptance/<name>.sh, named without its
+    folder. Each runs with sh, so the mode of the file does not count; no other file (lib.sh, a load script, a page)
+    is a check, so a command held only there runs in no test."""
     path = root / "tests/acceptance" / marker
-    return path if HELD_OUT.fullmatch(marker) and path.is_file() else None
+    return path if ACCEPTANCE.fullmatch(marker) and path.is_file() else None
 
 
 def bigbrotr_args(line):
@@ -243,9 +243,8 @@ def check(guide, root=ROOT, binary=None):
     command shown runs in a test):
     - a block of language sh or console holds commands; the last line before it that is not blank is
       <!-- test: docs --> (the docs job of pages.yml runs it), <!-- test: run:<name> --> (the same job runs it on an
-      installation, in one session with the other blocks of the name) or <!-- test: <script> --> (a held-out script
-      that tests/acceptance/run runs, named vX.Y-<name>.sh without its folder, that holds each command line of the
-      block outside a comment line);
+      installation, in one session with the other blocks of the name) or <!-- test: <script> --> (a script of
+      tests/acceptance, named without its folder, that holds each command line of the block outside a comment line);
     - a block of any other language holds no "$ " line, so no command hides in an output block;
     - the prose holds no script, frame, style, form or event attribute, and no mdBook directive;
     - an image of BigBrotr in a page or in README.md has the version of the workspace;
@@ -278,7 +277,7 @@ def check(guide, root=ROOT, binary=None):
             elif marker != "docs" and not SESSION.fullmatch(marker):
                 script = test_script(root, marker)
                 if script is None:
-                    errors.append("%s: the test script %s is no held-out script: name a file vX.Y-<name>.sh of tests/acceptance/" % (where, marker))
+                    errors.append("%s: the test script %s is no acceptance script: name a file <name>.sh of tests/acceptance/" % (where, marker))
                     continue
                 held = script_lines(script)
                 for c in cmds:

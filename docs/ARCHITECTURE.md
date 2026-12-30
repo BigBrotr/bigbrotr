@@ -89,7 +89,7 @@ Measured on the whole test corpus (167.4 M events, 1.62 G pairs of an event and 
 
 The test corpus has short bodies: on staging, with real relays of 2026-12, `events` alone takes about 510 B an event ([spec/deploy.md#sizing](spec/deploy.md#sizing)), so an installation lies between the base and the heavy case.
 
-Planning size: 10 G events at about 10 M new events per day (estimate). The statistics grow with the events only once the monthly roll-up of old days runs, which is not built yet: #3082. Arithmetic in [spec/data.md#projection](spec/data.md#projection):
+Planning size: 10 G events at about 10 M new events per day (estimate). The statistics grow with the insert days too: [spec/statistics.md#roll-up](spec/statistics.md#roll-up). Arithmetic in [spec/data.md#projection](spec/data.md#projection):
 
 | Case | Per event | At 10 G events | Record only |
 |---|---|---|---|

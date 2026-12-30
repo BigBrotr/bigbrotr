@@ -13,7 +13,8 @@ use bigbrotr_core::{Access, Event, Kind, KindPolicy, Level, Method, Received, Re
 use bigbrotr_jobs::io::export::ExportCmd;
 use bigbrotr_jobs::io::folder::Manifest;
 use bigbrotr_jobs::io::keep::{self, Done, Keep, Limit, Plan, Removal, Round, Stays};
-use bigbrotr_jobs::stats::run::Job;
+use bigbrotr_jobs::stats::monthly;
+use bigbrotr_jobs::stats::run::{Job, Session};
 use bigbrotr_replay::fixtures::{keys, signed, synthetic_at};
 use bigbrotr_store::dedupe::fallback::{Key, resolve};
 use bigbrotr_store::dedupe::{Recent, Seen};
@@ -181,18 +182,29 @@ impl Rig {
         self.audited().await;
     }
 
-    /// Merges every table, so that no merge of the engine changes the bytes between a read of the test and a round.
+    /// Merges every table and takes out its parts with no row, so that nothing that the engine does later changes the
+    /// bytes between a read of the test and a round. A removal of a partition can leave such a part; the engine takes it
+    /// out within a minute, and at once with the next removal from that table, also of a partition that is not there.
     async fn merged(&self) {
-        let tables: Vec<String> = self
-            .db
-            .clickhouse()
-            .query("SELECT name FROM system.tables WHERE database = currentDatabase() AND engine LIKE '%MergeTree'")
-            .fetch_all()
-            .await
-            .unwrap();
-        for table in tables {
+        const EMPTY: &str = "SELECT DISTINCT table FROM system.parts \
+                             WHERE active AND database = currentDatabase() AND rows = 0";
+        let tables = "SELECT name FROM system.tables WHERE database = currentDatabase() AND engine LIKE '%MergeTree'";
+        for table in self.names(tables).await {
             self.ch(&format!("OPTIMIZE TABLE `{table}` FINAL")).await;
         }
+        let mut empty = self.names(EMPTY).await;
+        while !empty.is_empty() {
+            for table in empty {
+                self.ch(&format!("ALTER TABLE `{table}` DROP PARTITION ID 'none'"))
+                    .await;
+            }
+            empty = self.names(EMPTY).await;
+        }
+    }
+
+    async fn names(&self, sql: &str) -> Vec<String> {
+        let ch = self.db.clickhouse();
+        ch.query(sql).fetch_all().await.unwrap()
     }
 
     /// Builds the four locators again, as maintain does for the rows that a removal queues, and merges.
@@ -579,7 +591,7 @@ fn copy(e: &Event, relay: RelayId) -> Admitted {
     admit(&received, &KindPolicy::all(Level::Full), 1 << 20, |_| None).unwrap()
 }
 
-// Property (docs/EXIT.md#v0.4, row 11): with `keep = "4 months"` just after six whole months, two rounds remove the two
+// Property (docs/spec/config.md#keep): with `keep = "4 months"` just after six whole months, two rounds remove the two
 // oldest, one each, and a third removes none; the first second that a month is older than the duration is the first
 // second of a month in UTC. With a size below all ClickHouse data and above that data without the oldest month, one
 // round removes the oldest month and the next one none. After each case the record holds the planted events of every
@@ -1588,6 +1600,50 @@ async fn waits_for_the_statistics() {
     assert_eq!(round.not_counted_by, ["relay_day"]);
 }
 
+// Property: the month that a round announces is due in the monthly tables once it has 1% more than at its last run, though
+// that was days ago, so what came since is counted before the next round takes the month; a month that no round announced
+// waits its 30 days. Source of truth: docs/spec/statistics.md#monthly-hold, and the counts written here.
+#[tokio::test]
+async fn an_announced_month_is_counted_once_more() {
+    let rig = Rig::new().await;
+    let keep = months(4);
+    let counted = async |ins: u32, n: u32| {
+        let days =
+            ["2026-01-05", "2026-02-05"].map(|day| format!("('{day}', 1, {ins}, {n}, 0, 0)"));
+        rig.ch(&format!("INSERT INTO kind_day VALUES {}", days.join(", ")))
+            .await;
+        built(&rig.db, "kind_day", &format!("{ins}, 1, 0, 0, 'ok'")).await;
+    };
+    // The runs that the monthly job of maintain makes now.
+    let runs = async || {
+        let session = Session::open(rig.job()).await.unwrap();
+        let mut months = Vec::new();
+        for (month, tables) in monthly::waiting(rig.job(), &session).await.unwrap() {
+            let names: Vec<&str> = tables.iter().map(|table| table.name).collect();
+            assert_eq!(names, ["author_volume_month"]);
+            let ran = Box::pin(monthly::run(rig.job(), &session, &tables, month, 1_000)).await;
+            assert_eq!(ran.unwrap().failed.len(), 0);
+            months.push(month);
+        }
+        months
+    };
+    counted(20_795, 100).await;
+    assert_eq!(runs().await, [202_601, 202_602]);
+    counted(20_800, 1).await;
+    assert!(runs().await.is_empty());
+    rig.quiet(&keep, JULY).await;
+    assert_eq!(
+        rig.announced().await,
+        announced("2026-01", JULY + DAY, &keep)
+    );
+    assert_eq!(runs().await, [202_601]);
+    assert!(runs().await.is_empty());
+    // Before a month that has waited for longer: that one stays.
+    counted(20_826, 2).await;
+    assert_eq!(runs().await, [202_601, 202_602]);
+    rig.removes(&keep, JULY + DAY, "2026-01").await;
+}
+
 // Property (restricted: a full disk): past the history guard, where the day job goes on, a removal waits for the insert day
 // that the job brings next; under the collection guard, where the job stands still until space is free, the month goes, and
 // the round names the tables that lack the day. Source of truth: docs/spec/flow.md#days and #disk, the day of the record and
@@ -1689,8 +1745,9 @@ async fn asked(pg: &tokio_postgres::Client) {
 }
 
 // Property: a removal waits for the go-ahead of the governor, but a disk guard, which holds that back too, does not hold
-// the removal: on a disk below every guard the month goes. Source of truth: docs/spec/flow.md#disk ("Dropping whole
-// partitions … runs under every guard, also the collection guard"), and `prune_log`.
+// the removal: on a disk below every guard, whose engine refuses what comes, the month goes. Source of truth:
+// docs/spec/flow.md#disk ("Dropping whole partitions … runs under every guard, also the collection guard"), and
+// `prune_log`.
 #[tokio::test]
 async fn runs_under_the_disk_guards() {
     let rig = Rig::new().await;
@@ -1700,6 +1757,7 @@ async fn runs_under_the_disk_guards() {
         disk_free_min: DiskFreeMin::Bytes(u64::MAX / 4),
         ..rig.job()
     };
+    rig.db.refuse_inserts_under(u64::MAX / 4).await;
     let held = go::go_ahead(full.store, full.disk_free_min).await;
     assert_eq!(held, Bulk::Stop);
     let round = done(full, &keep, JULY + DAY).await;

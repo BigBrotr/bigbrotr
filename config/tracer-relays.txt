@@ -1,4 +1,4 @@
-# The 20 relays of the v0.1 tracer (docs/EXIT.md#v0.1), each in its canonical form. The same list is [collect] relays
+# The 20 relays of the tracer, each in its canonical form. The same list is [collect] relays
 # of config/tracer.toml; the test deploy::tracer_files_agree holds the two equal.
 # How chosen, on 2026-12-14: the clearnet relays (URLs with no path) with the most events in bucket 00 of the test
 # corpus that sent live events to a REQ with limit 0 within 45 s, with no AUTH; then the first relay of each software
