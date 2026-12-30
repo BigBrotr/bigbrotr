@@ -11,7 +11,6 @@ use std::collections::BTreeMap;
 use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::SystemTime;
 
-use bigbrotr_core::pace::RELAY_CONNS;
 use bigbrotr_core::url::{RelayUrl, canonical};
 use bigbrotr_core::{RelayId, unix_ms};
 use bigbrotr_store::Store;
@@ -251,7 +250,8 @@ impl Held {
     fn until_ms(self, at_ms: i64) -> i64 {
         match self {
             Held::Later(until) => unix_ms(until),
-            Held::Late => at_ms.saturating_add(RELAY_CONNS.whole_ms()),
+            // In the next pass.
+            Held::Late => at_ms,
         }
     }
 }
@@ -582,7 +582,11 @@ impl<'a, A: Asks> Tester<'a, A> {
             row.step = Step::RandomPath;
             if row.verdict == Verdict::Alias {
                 row.verdict = Verdict::Separate;
-                *relay = Some(who.shows.clone());
+                // `shown` finds its row once it is `active`.
+                *relay = Some(Shows {
+                    relay: None,
+                    ..who.shows.clone()
+                });
             }
         }
         self.keep(&who.key, *shown, at_ms);
@@ -617,8 +621,8 @@ impl<'a, A: Asks> Tester<'a, A> {
         })
     }
 
-    /// The kept answers of `key`, while the relay that the made-up path reaches is `active`; this run can have entered it
-    /// since.
+    /// The kept answers of `key`, while the relay that the made-up path reaches is `active`. An address that shows the same
+    /// is that relay only once it is `active`: until then its validation waits, and the path reaches none of the relays.
     fn shown(&self, view: &View<'_>, key: &EndpointKey, at_ms: i64) -> Option<Shown> {
         let mut shown = self.kept().get(key, at_ms)?.clone();
         if shown
@@ -629,8 +633,11 @@ impl<'a, A: Asks> Tester<'a, A> {
         }
         if let Some(relay) = &mut shown.relay {
             let of = view.registry.of_url(&relay.url);
-            let of = of.filter(|r| r.relay.state == State::Active)?;
-            (relay.relay, relay.checked) = (Some(of.relay.id), true);
+            match of.filter(|r| r.relay.state == State::Active) {
+                Some(of) => (relay.relay, relay.checked) = (Some(of.relay.id), true),
+                None if relay.relay.is_some() => return None,
+                None => shown.relay = None,
+            }
         }
         Some(shown)
     }
@@ -716,11 +723,8 @@ impl<'a, A: Asks> Tester<'a, A> {
         shown.relay = match reached {
             Reached::Relay(relay) => Some(*relay),
             Reached::None => None,
-            Reached::Silent => {
-                self.kept().remove(key);
-                wait(RELAY_CONNS.whole_ms());
-                return Ok(Some((Says::Nothing, row.verdict)));
-            }
+            // The next test asks them again, with the same made-up path.
+            Reached::Silent => return Ok(Some((Says::Nothing, row.verdict))),
         };
         shown.at_ms = Some(at_ms);
         self.keep(key, shown.clone(), at_ms);
@@ -888,7 +892,8 @@ impl<'a, A: Asks> Tester<'a, A> {
                 asked
             }
         };
-        of.document = Some(document);
+        // What did not come is unknown to this test alone.
+        of.document = Some(document).filter(|d| *d != Document::Unknown);
         Ok(document)
     }
 

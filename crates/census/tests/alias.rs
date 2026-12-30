@@ -974,6 +974,33 @@ async fn a_held_test_asks_nothing_twice() {
     assert_eq!(c.state(x).await, Some(("active".into(), None)));
 }
 
+// Property: a test whose budget was not read goes on in the next pass, that of a candidate and that of a relay. Source of
+// truth: "35 min away at most" of docs/spec/census.md#alias-room, which only a budget that was read gives; the state read
+// with SQL.
+#[tokio::test]
+async fn a_test_with_no_budget_read_goes_on_in_the_next_pass() {
+    let c = Census::new().await;
+    let asks = Recorded::new(&c.db);
+    let tester = Tester::new(&asks);
+    let [root, x, y] = ["", "/x", "/y"].map(|p| format!("wss://unread.test{p}"));
+    let of = c.put(active(&root)).await;
+    asks.show(&root, answer("", 0..20));
+    let once_late = || vec![Err(Held::Late), Ok(Some(answer("", 0..20)))];
+    asks.shows.put(&x, once_late());
+    asks.shows.put(&y, once_late());
+    c.candidates(&[&x]).await;
+    c.validate(&tester, T0).await;
+    assert_eq!(c.state(&x).await, None);
+    c.validate(&tester, T0 + 5 * MIN).await;
+    let alias = Some(("alias".to_owned(), Some(of)));
+    assert_eq!(c.state(&x).await, alias);
+    c.put(active(&y)).await;
+    c.retest(&tester, T0 + 10 * MIN).await;
+    assert_eq!(c.state(&y).await, Some(("active".into(), None)));
+    c.retest(&tester, T0 + 15 * MIN).await;
+    assert_eq!(c.state(&y).await, alias);
+}
+
 // Property: two addresses of one relay asked hours apart are one, whatever the relay got between, and two relays stay
 // two: the later address is asked up to the moment at which the kept answers were. The made-up path and the root are
 // asked at T0; each relay then gets 60 events, more than an answer holds; `/x` of the first relay and `/other` of the
@@ -2613,7 +2640,8 @@ async fn one_document_is_no_proof() {
 
 // Property: one look that fails of the relay that a made-up path reaches makes no second relay of it. The root has events of
 // its own; the made-up paths reach `/main`, which has an alias there. At the first test `/main` gives no answer, or other
-// events once; from then on it answers as ever. Source of truth: "The relay that it reaches" of
+// events once; from then on it answers as ever, and an address named after that test is its alias in the next pass, not
+// an undecided relay for a day. Source of truth: "The relay that it reaches" of
 // docs/spec/census.md#alias-test; rows by SQL.
 #[tokio::test]
 async fn one_failed_look_makes_no_second_relay() {
@@ -2623,22 +2651,28 @@ async fn one_failed_look_makes_no_second_relay() {
     let mut hosts = Vec::new();
     for (host, first) in [("silent", Ok(None)), ("moved", Ok(Some(overlap(7))))] {
         let root = format!("wss://{host}.test");
-        let [main, old, copy] = ["/main", "/old", "/copy"].map(|p| format!("{root}{p}"));
+        let paths = ["/main", "/old", "/copy", "/next"];
+        let [main, old, copy, next] = paths.map(|p| format!("{root}{p}"));
         c.put(active(&root)).await;
         asks.show(&root, answer("", 500..520));
         let of = c.put(active(&main)).await;
         asks.shows
             .put(&main, vec![first, Ok(Some(answer("", 0..20)))]);
         c.put(alias_of(&old, of)).await;
-        asks.copies(&[&old, &copy]);
+        asks.copies(&[&old, &copy, &next]);
         c.candidates(&[&copy]).await;
-        hosts.push((of, [main, old, copy]));
+        hosts.push((of, [main, old, copy], next));
     }
     c.validate(&tester, T0).await;
+    for (of, _, next) in &hosts {
+        c.candidates(&[next]).await;
+        c.validate(&tester, T0 + 5 * MIN).await;
+        assert_eq!(c.state(next).await, Some(("alias".into(), Some(*of))));
+    }
     for day in 0..3 {
         c.retest(&tester, T0 + 5 * MIN + day * DAY).await;
     }
-    for (of, [main, old, copy]) in hosts {
+    for (of, [main, old, copy], _) in hosts {
         assert_eq!(c.state(&main).await, Some(("active".into(), None)));
         for url in [old, copy] {
             assert_eq!(
@@ -2777,6 +2811,108 @@ async fn names_on_a_host_hold_no_relay_back() {
     assert!(
         times.iter().all(|(_, m)| m.is_some_and(|m| m <= 240)),
         "{times:?}"
+    );
+}
+
+// Property: the first address that shows what a made-up path shows enters, also when its validation has to wait for room:
+// what its test learned is still there then. The root has events of its own, every other path of the host reaches one relay
+// more, and in each hour others take 2 checks, 1 connection of live and up to 4 of history. The next address of that relay
+// is its alias. Source of truth: docs/spec/census.md#kept-answers; the state read with SQL and the made-up paths that the
+// replay relay counted.
+#[tokio::test]
+async fn the_relay_of_the_made_up_path_enters_beside_a_busy_root() {
+    let c = Census::new().await;
+    let net = on_paths(0, vec![(At::Exact("/".into()), 0), (At::Default, 1)]).await;
+    for (relay, events) in notes(60).chunks(30).enumerate() {
+        for event in events {
+            net.publish(relay, event.clone());
+        }
+    }
+    let root = format!("ws://unknown.test:{}", net.addr(0).port());
+    let dialer = c.net(&["unknown.test"]).await.beside_live(true);
+    let tester = Tester::new(&dialer);
+    let of = c.put(active(&root)).await;
+    let [x, y] = ["x", "y"].map(|p| format!("{root}/{p}"));
+    let others = Coordination::connect(&c.db.postgres_url()).await.unwrap();
+    // The budget of the root as 5 connections in one minute leave it.
+    for _ in 0..5 {
+        others.count_connection(of, at(T0)).await.unwrap();
+    }
+    c.candidates(&[&x]).await;
+    let mut entered = None;
+    for pass in 0..12 * 12 {
+        others_take(&c, &others, of, pass).await;
+        c.validate(&tester, T0 + pass * 5 * MIN).await;
+        if c.state(&x).await.is_some() {
+            entered = Some(pass * 5);
+            break;
+        }
+    }
+    let made_up = random_requests(&net, 1);
+    assert!(entered.is_some_and(|m| m <= 240), "{entered:?}");
+    assert!(made_up <= 2, "{made_up}");
+    c.candidates(&[&y]).await;
+    for pass in 0..12 {
+        c.validate(&tester, T0 + 12 * HOUR + pass * 5 * MIN).await;
+    }
+    let of = c.relay(&x).await.unwrap().0;
+    assert_eq!(c.state(&y).await, Some(("alias".into(), Some(of))));
+}
+
+// Property: an alias of before that shows what a made-up path shows, and not what the root does, is a relay after one
+// validation; one that waits asks nothing else again. Source of truth: docs/spec/census.md#kept-answers; what the recorded
+// relays were asked, and the state read with SQL.
+#[tokio::test]
+async fn an_alias_that_waits_for_its_validation_asks_nothing_again() {
+    let c = Census::new().await;
+    let asks = Recorded::new(&c.db);
+    let tester = Tester::new(&asks);
+    let [root, x, made_up] = ["", "/x", "/bb-"].map(|p| format!("wss://before.test{p}"));
+    let of = c.put(active(&root)).await;
+    asks.show(&root, answer("", 0..20));
+    asks.show(&made_up, answer("", 40..60));
+    asks.show(&x, answer("", 40..60));
+    let later = Outcome::Later(at(T0 + 5 * MIN));
+    asks.attempts.put(&x, vec![later, Outcome::Passed]);
+    c.put(alias_of(&x, of)).await;
+    c.retest(&tester, T0).await;
+    assert_eq!(c.state(&x).await, Some(("alias".into(), Some(of))));
+    asks.asked("before.test");
+    c.retest(&tester, T0 + 5 * MIN).await;
+    assert_eq!(asks.asked("before.test"), [format!("attempt {x}")]);
+    assert_eq!(c.state(&x).await, Some(("active".into(), None)));
+}
+
+// Property: a document of the made-up path that did not come decides nothing for the address that asked for it, and
+// nothing for the next one, which asks again. The root has events of its own, the made-up paths reach an empty relay, and
+// so do three addresses. Source of truth: "HTTP 429, a status of 500 or more or no answer says nothing of a document" of
+// docs/spec/census.md#document-rule; the state read with SQL.
+#[tokio::test]
+async fn a_document_that_did_not_come_is_asked_again() {
+    let c = Census::new().await;
+    let asks = Recorded::new(&c.db);
+    let tester = Tester::new(&asks);
+    let root = "wss://late-document.test";
+    let [a, b, d, made_up] = ["/a", "/b", "/d", "/bb-"].map(|p| format!("{root}{p}"));
+    c.put(active(root)).await;
+    asks.show(root, answer("", 0..20));
+    for url in [&a, &b, &d, &made_up] {
+        asks.show(url, answer("", 0..0));
+        asks.doc(url, Document::Of([1; 32]));
+    }
+    asks.doc(&made_up, Document::Unknown);
+    c.candidates(&[&a]).await;
+    c.validate(&tester, T0).await;
+    assert_eq!(said(&c, &a).await.1, "inconclusive");
+    asks.doc(&made_up, Document::Of([1; 32]));
+    c.candidates(&[&b, &d]).await;
+    c.validate(&tester, T0 + 5 * MIN).await;
+    let states = [c.state(&a).await, c.state(&b).await, c.state(&d).await];
+    let active = Some(("active".to_owned(), None));
+    let of_b = c.relay(&b).await.unwrap().0;
+    assert_eq!(
+        states,
+        [active.clone(), active, Some(("alias".into(), Some(of_b)))]
     );
 }
 
