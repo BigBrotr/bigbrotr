@@ -1074,7 +1074,7 @@ CREATE TABLE bigbrotr.id_index (
 PARTITION BY restricted
 ORDER BY (id8, created_at, kind, pk4)
 SETTINGS index_granularity = 256, min_compress_block_size = 4096,  -- a block for each granule, not for 32
-         min_rows_to_fsync_after_merge = 1, storage_policy = 'derived';
+         fsync_after_insert = 1, fsync_part_directory = 1, min_rows_to_fsync_after_merge = 1, storage_policy = 'derived';
 
 CREATE TABLE bigbrotr.tags (                     -- single-letter tags only (NIP-01)
   name       FixedString(1) CODEC(ZSTD(3)),
@@ -1087,7 +1087,7 @@ CREATE TABLE bigbrotr.tags (                     -- single-letter tags only (NIP
 ) ENGINE = ReplacingMergeTree
 PARTITION BY restricted
 ORDER BY (name, value, created_at, kind, pk4, id4)
-SETTINGS min_rows_to_fsync_after_merge = 1, storage_policy = 'derived',
+SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, min_rows_to_fsync_after_merge = 1, storage_policy = 'derived',
          primary_key_ratio_of_unique_prefix_values_to_skip_suffix_columns = 1;   -- else the index has no created_at
 
 CREATE TABLE bigbrotr.by_time (                  -- feed of a kind, newest first
@@ -1097,7 +1097,8 @@ CREATE TABLE bigbrotr.by_time (                  -- feed of a kind, newest first
   pk4        FixedString(4) CODEC(ZSTD(3))
 ) ENGINE = ReplacingMergeTree
 ORDER BY (kind, created_at, id8, pk4)
-SETTINGS index_granularity = 1024, min_rows_to_fsync_after_merge = 1, storage_policy = 'derived';
+SETTINGS index_granularity = 1024, fsync_after_insert = 1, fsync_part_directory = 1, min_rows_to_fsync_after_merge = 1,
+         storage_policy = 'derived';
 
 CREATE TABLE bigbrotr.by_author (                -- everything of an author, newest first
   pk8        FixedString(8) CODEC(ZSTD(3)),
@@ -1108,7 +1109,8 @@ CREATE TABLE bigbrotr.by_author (                -- everything of an author, new
 ) ENGINE = ReplacingMergeTree
 PARTITION BY restricted
 ORDER BY (pk8, created_at, kind, id8)
-SETTINGS index_granularity = 1024, min_compress_block_size = 16384, min_rows_to_fsync_after_merge = 1, storage_policy = 'derived',
+SETTINGS index_granularity = 1024, min_compress_block_size = 16384,
+         fsync_after_insert = 1, fsync_part_directory = 1, min_rows_to_fsync_after_merge = 1, storage_policy = 'derived',
          primary_key_ratio_of_unique_prefix_values_to_skip_suffix_columns = 1;
 ```
 
