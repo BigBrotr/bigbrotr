@@ -40,6 +40,7 @@ mod http;
 pub mod loadtest;
 mod neg;
 pub mod outage;
+pub mod serve;
 mod served;
 mod stall;
 mod store;
@@ -339,7 +340,15 @@ impl Server {
         if let Some(what) = what {
             return Err(io::Error::new(io::ErrorKind::InvalidInput, what));
         }
-        Self::spawn_all(ip, config, Vec::new(), Some(history)).await
+        Self::spawn_all(loopback(ip)?, config, Vec::new(), Some(history)).await
+    }
+
+    /// The normal relays of `config` on the one listener `at`, any address of this host: relay `i` at the path `/r<i>`
+    /// (docs/spec/code.md#replay-serve).
+    pub async fn spawn_beside(at: SocketAddr, config: Config) -> io::Result<Handle> {
+        let paths = (0..config.relays).map(|i| (At::Exact(format!("/r{i}")), i));
+        let paths = vec![paths.collect()];
+        Self::spawn_all(at, config, paths, None).await
     }
 
     /// `spawn_on`, with the relays of each entry of `ports` on one listener, each at its paths (`Paths`), and the
@@ -352,19 +361,17 @@ impl Server {
         config: Config,
         ports: Vec<Paths>,
     ) -> io::Result<Handle> {
-        Self::spawn_all(ip, config, ports, None).await
+        Self::spawn_all(loopback(ip)?, config, ports, None).await
     }
 
+    /// The listener of the first entry of `ports` binds `at`, each other one a free port of its address.
     async fn spawn_all(
-        ip: Ipv4Addr,
+        at: SocketAddr,
         config: Config,
         ports: Vec<Paths>,
         history: Option<History>,
     ) -> io::Result<Handle> {
-        if !ip.is_loopback() {
-            let what = format!("{ip} is not a loopback address");
-            return Err(io::Error::new(io::ErrorKind::InvalidInput, what));
-        }
+        let free = SocketAddr::from((at.ip(), 0));
         let Config {
             corpus,
             relays: normal,
@@ -388,8 +395,8 @@ impl Server {
         let placed = placed(&ports, normal, &hostile)?;
         let mut shared_ports = Vec::with_capacity(ports.len());
         let mut port_listeners = Vec::with_capacity(ports.len());
-        for paths in ports {
-            let listener = listen_on((ip, 0).into())?;
+        for (n, paths) in ports.into_iter().enumerate() {
+            let listener = listen_on(if n == 0 { at } else { free })?;
             shared_ports.push(PathPort {
                 addr: listener.socket.local_addr()?,
                 paths: Arc::new(paths),
@@ -415,12 +422,12 @@ impl Server {
                         v6 = Some(closed);
                         listener
                     } else {
-                        listen_on((ip, 0).into())?
+                        listen_on(free)?
                     };
                     let addr = first.socket.local_addr()?;
                     ports.push(first);
                     if let Some(Hostile::TwoPorts(_)) = mode {
-                        ports.push(listen_on((ip, 0).into())?);
+                        ports.push(listen_on(free)?);
                     }
                     addr
                 }
@@ -893,6 +900,15 @@ impl Drop for Listener {
     fn drop(&mut self) {
         let _ = self.stop.shutdown(std::net::Shutdown::Read);
     }
+}
+
+/// A free port of `ip`, which must be a loopback address: a test serves nobody else.
+fn loopback(ip: Ipv4Addr) -> io::Result<SocketAddr> {
+    if ip.is_loopback() {
+        return Ok((ip, 0).into());
+    }
+    let what = format!("{ip} is not a loopback address");
+    Err(io::Error::new(io::ErrorKind::InvalidInput, what))
 }
 
 /// A listener on `addr`; port 0 takes a free port. The backlog of `TcpListener::bind`. With `SO_REUSEPORT`, so

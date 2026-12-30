@@ -185,7 +185,7 @@ async fn import(db: &TempDb, blocks: impl IntoIterator<Item = Block>) {
 async fn import_at(db: &TempDb, at_ms: i64, blocks: impl IntoIterator<Item = Block>) {
     let first = Checkpoint::new();
     let writer = db.store().import(NonZeroU16::MIN, &first).await.unwrap();
-    let writer = writer.with_clock(Arc::new(Manual::new(at_ms)));
+    let mut writer = writer.with_clock(Arc::new(Manual::new(at_ms)));
     for block in blocks {
         writer.block(block, |_| Checkpoint::new()).await.unwrap();
     }
@@ -2232,7 +2232,7 @@ async fn statistics_jobs() {
     // An import that writes on 2027-06-02 and ends on the next day, at 00:22.
     let start = Checkpoint::new();
     let writer = db.store().import(NonZeroU16::MIN, &start).await.unwrap();
-    let writer = writer.with_clock(Arc::new(Manual::new(day(1) + 23 * HOUR_MS)));
+    let mut writer = writer.with_clock(Arc::new(Manual::new(day(1) + 23 * HOUR_MS)));
     let late = seen(&synthetic_at(5, may + 200), relay);
     Box::pin(writer.block(late, |_| Checkpoint::new()))
         .await
