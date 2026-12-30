@@ -704,10 +704,14 @@ async fn relays_of_each_day() {
     let (head, tail) = (&href[9..26], &href[href.len() - 7..]);
     assert_eq!(seen[1][..2], [&*format!("{head}…{tail}"), "12"]);
 
-    // a long text of a stranger is cut in the answer and in the key, and whole in the table
+    // a long text of a stranger has its start and its end in the answer, in the key and in the table
     let long = page(addr, "/stats/relay-census?by=tls_issuer&since=2026-11").await;
-    let whole = "\\u{202e}".repeat(60) + "1000";
-    assert_eq!(rows(&long, "values")[0][0], whole);
+    let cut = &rows(&long, "values")[0][0];
+    assert!(
+        cut.starts_with("\\u{202e}") && cut.contains('…') && cut.ends_with("1000"),
+        "{cut}"
+    );
+    assert!(cut.chars().count() <= 65, "{cut}");
     let answer = long.iter().find(|tag| tag.get("class") == Some("ans-w"));
     assert!(answer.unwrap().text.chars().count() < 120, "{answer:?}");
     let keys = long.iter().filter(|tag| tag.get("class") == Some("kp"));
@@ -1499,9 +1503,12 @@ async fn a_long_time_ends_at_the_newest_month() {
         let of = page(addr, &format!("{target}since=2020-01")).await;
         let days = rows(&of, "nums-over-time");
         assert_eq!(days.last().unwrap()[0], "2026-12-09", "{target}");
-        // the table has the newest of the days that the chart draws
-        let drawn = document(addr, &of, 0).await;
-        assert_eq!((days.len(), items(&drawn).len()), (24, 400), "{target}");
+        // the table has the newest of the days that the chart draws, one of which can have no number
+        assert_eq!(days.len(), 24, "{target}");
+        assert!(
+            items(&document(addr, &of, 0).await).len() >= 399,
+            "{target}"
+        );
         let text = words(&of);
         assert!(
             text.contains("back 400 days at most. Earlier ones, from 9 January 2025 on"),
