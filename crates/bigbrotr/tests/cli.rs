@@ -122,7 +122,7 @@ fn urls(db: &TempDb) -> (String, String) {
     )
 }
 
-/// The migrations of this checkout, read from the folders: (engine, version, name).
+/// The numbered files of this checkout, read from the folders: (engine, version, name).
 fn files() -> Vec<(String, u64, String)> {
     let mut out = Vec::new();
     for engine in ["clickhouse", "postgres"] {
@@ -130,7 +130,7 @@ fn files() -> Vec<(String, u64, String)> {
         let mut names: Vec<String> = std::fs::read_dir(dir)
             .unwrap()
             .map(|e| e.unwrap().file_name().into_string().unwrap())
-            .filter(|n| n.ends_with(".sql"))
+            .filter(|n| n.ends_with(".sql") && n != "views.sql")
             .collect();
         names.sort();
         for n in names {
@@ -188,6 +188,7 @@ async fn migrate_dry_run_applies_nothing() {
     let postgres_alone = Options {
         files: Files {
             clickhouse: &[],
+            views: None,
             ..Files::BINARY
         },
         ..Options::new()
@@ -252,6 +253,7 @@ async fn migrate_dry_run_applies_nothing() {
             format!(
                 "schema  clickhouse 0000 → 0001 · postgres 0001\n\
                  \x20 ch 0001_record  online  < 1 s\n\
+                 \x20 ch views        online  no row changes\n\
                  {config}\
                  backup  pre-{} not checked: no backup target is set\n\
                  at start: online migrations\n",
@@ -386,26 +388,8 @@ async fn migrate_applies_once() {
     );
 }
 
-/// The users that the migration files of this checkout give a password with `ALTER USER <user> IDENTIFIED`, one entry
-/// per statement, read from migrations/clickhouse/.
-fn migration_password_sets() -> Vec<String> {
-    let dir = format!("{}/../../migrations/clickhouse", env!("CARGO_MANIFEST_DIR"));
-    let mut users = Vec::new();
-    for entry in std::fs::read_dir(dir).unwrap() {
-        let text = std::fs::read_to_string(entry.unwrap().path()).unwrap();
-        for line in text.lines() {
-            if let Some(rest) = line.strip_prefix("ALTER USER ")
-                && let Some((user, _)) = rest.split_once(" IDENTIFIED")
-            {
-                users.push(user.to_owned());
-            }
-        }
-    }
-    users
-}
-
 /// The user that each `ALTER USER … IDENTIFIED` names in the query log of the database of `db`, sorted, once `n` are
-/// there (`TempDb::query_log`): one for each password that a migration file or the user step set in this database.
+/// there (`TempDb::query_log`): one for each password that the user step set in this database.
 async fn password_sets(db: &TempDb, n: usize) -> Vec<String> {
     let mut users: Vec<String> = db
         .query_log(
@@ -418,12 +402,9 @@ async fn password_sets(db: &TempDb, n: usize) -> Vec<String> {
     users
 }
 
-/// What the migration files set and what `runs` user steps set: each user of USERS once per step.
+/// What `runs` user steps set, and the files of the schema nothing: each user of USERS once per step.
 fn sets_after(runs: usize) -> Vec<String> {
-    let mut want = migration_password_sets();
-    for _ in 0..runs {
-        want.extend(USERS.map(str::to_owned));
-    }
+    let mut want: Vec<String> = USERS.repeat(runs).into_iter().map(str::to_owned).collect();
     want.sort();
     want
 }
@@ -462,9 +443,8 @@ fn maintain_takes_no_subcommand() {
 }
 
 // Property: `migrate` runs the user step after its migrations, at every start but `--dry-run`, which writes nothing and
-// exits 0 with `ch_census` missing. With `ch_census` missing, `migrate` applies the migrations (which set the password
-// of reader to the one of the engine URL), then exits 2 with a `config` problem that names `<dir>/ch_census` and says
-// that the step set no password, and the step sets none; so it does with `ch_census` of mode 0644, a link to that file,
+// exits 0 with `ch_census` missing. With `ch_census` missing, `migrate` applies the migrations, then exits 2 with a
+// `config` problem that names `<dir>/ch_census` and says that the step set no password, and none is set; so it does with `ch_census` of mode 0644, a link to that file,
 // and an empty file (hostile), each named by its rule and with no byte of the file in any output, and with
 // `ch_reader_public` missing; and without BIGBROTR_SECRETS_DIR the folder is /run/secrets. With every file (`ch_reader`
 // a link to a file of mode 0600) it exits 0 with nothing on stderr, and once more with nothing pending: each run sets
@@ -534,10 +514,6 @@ async fn migrate_sets_each_user_from_its_file() {
         u64::try_from(clickhouse_files).unwrap(),
         "the migrations ran first"
     );
-    // The migrations of the refused run set the password of reader to the one of the engine URL (review of #1943), so
-    // the problem says only that the step set none.
-    let migrations = sets_after(0);
-    assert_eq!(password_sets(&db, migrations.len()).await, migrations);
 
     let marked = format!("{MARKER}\n");
     secrets.file("loose", marked.as_bytes(), 0o644);

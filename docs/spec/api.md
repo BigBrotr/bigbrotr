@@ -1980,10 +1980,10 @@ Release: v0.3.
 <a id="sql-limits"></a>
 ### The reader users and their limits
 
-Two read-only users. `reader` serves the operator: the CLI reads, `bigbrotr sql`, BI tools, agents, and `serve` for requests with a token. `reader_public` serves only `serve`, for anonymous requests in `public` mode; nobody else gets its password, and it reads only the tables and views that an answer reads. A statement of the query core that reads another one needs its name in the grant of the schema file. The engine refuses every setting of a statement of `reader_public` (`readonly = 1`), so a statement of this user has none: for `reader` alone the limits of a request go beside the text, and a clause goes into it (test `schema::public::a_statement_of_the_core_has_no_setting`). Each has its own concurrency limit, so a crowd of anonymous requests cannot take the operator's slots.
+Two read-only users. `reader` serves the operator: the CLI reads, `bigbrotr sql`, BI tools, agents, and `serve` for requests with a token. `reader_public` serves only `serve`, for anonymous requests in `public` mode; nobody else gets its password, and it reads only the tables and views that an answer reads. A statement of the query core that reads another one needs its name in the grant of `views.sql`. The engine refuses every setting of a statement of `reader_public` (`readonly = 1`), so a statement of this user has none: for `reader` alone the limits of a request go beside the text, and a clause goes into it (test `schema::public::a_statement_of_the_core_has_no_setting`). Each has its own concurrency limit, so a crowd of anonymous requests cannot take the operator's slots.
 
 ```sql
--- migrations/clickhouse/0001_record.sql: the reader of v0.3. Each statement gives its object the definition of the
+-- migrations/clickhouse/views.sql: the reader of v0.3. Each statement gives its object the definition of the
 -- file on a server that has another one (data.md#global-objects). The password comes from the secret ch_reader at
 -- migrate time.
 CREATE SETTINGS PROFILE IF NOT EXISTS bb_reader;
@@ -1998,7 +1998,6 @@ ALTER SETTINGS PROFILE bb_reader SETTINGS
     use_statistics = 0,                        -- else each statement reads files of every part (#part-statistics)
     workload = 'reads_operator' CONST;
 CREATE USER IF NOT EXISTS reader IDENTIFIED WITH sha256_password BY '…';
-ALTER USER reader IDENTIFIED WITH sha256_password BY '…';   -- a reader that was there keeps no other password
 GRANT SELECT ON bigbrotr.* TO reader;
 GRANT SELECT ON bb.* TO reader;
 GRANT dictGet ON bigbrotr.canon TO reader;   -- the relay map that every read applies (data.md#canonical)
@@ -2063,9 +2062,6 @@ ALTER SETTINGS PROFILE bb_public SETTINGS
     workload = 'reads_public' CONST;
 CREATE USER IF NOT EXISTS reader_public IDENTIFIED WITH sha256_password BY '…';
 ALTER USER reader_public SETTINGS PROFILE 'bb_public';
-GRANT SELECT ON bigbrotr.events, … TO reader_public;   -- each table and view that an answer reads, by its name
-GRANT dictGet ON bigbrotr.canon TO reader_public;   -- the relay map that every read applies (data.md#canonical)
-
 -- the restricted kinds, not for a reader without a token (#without-a-token); a user with no policy reads every row
 CREATE ROW POLICY OR REPLACE restricted ON
     bigbrotr.events, bigbrotr.sightings, bigbrotr.by_time, bigbrotr.by_arrival, bigbrotr.current, bigbrotr.list_span,
@@ -2076,11 +2072,15 @@ CREATE ROW POLICY OR REPLACE restricted ON
 CREATE ROW POLICY OR REPLACE restricted ON
     bigbrotr.id_index, bigbrotr.tags, bigbrotr.by_author, bigbrotr.author_relay, bigbrotr.author_kind
   USING restricted = 0 TO reader_public;
+
+-- after the policies: no read passes before them
+GRANT SELECT ON bigbrotr.events, … TO reader_public;   -- each table and view that an answer reads, by its name
+GRANT dictGet ON bigbrotr.canon TO reader_public;   -- the relay map that every read applies (data.md#canonical)
 ```
 
 - `serve` connects as `reader` for token requests and as `reader_public` for anonymous ones, so every API read is inside the CPU share. The writer users (`collect`, `census`, `admin`) have no workload: ClickHouse does not schedule a query with none, so a writer never waits for a CPU slot, and the share of the reads is their limit alone.
 - `readonly = 2` lets a query of `reader` set every setting that the profile does not constrain, so each setting that would pass a limit of [flow.md](flow.md#reader-limits) has a constraint. Without one, on ClickHouse 26.8: `max_concurrent_queries_for_user = 1000` in the query ran 20 of 20 queries at once; `use_concurrency_control = 0` took the query out of `reads` (no CPU slot granted, 6 threads at peak); `max_execution_time = 0` passed `MAX 3600` and meant no time limit (measured). Settings that pass no limit stay free: `max_final_threads`, `max_streams_to_max_threads_ratio`, `aggregation_memory_efficient_merge_threads` and `max_download_threads` left a query at 4 cores of CPU time (CPU time over wall time 3.6 to 3.9), and `max_untracked_memory` with `memory_profiler_step` at 100 GB left the 4 GB cap in force (measured, the same engine).
-- The file sets the password of `reader` also when the user is already there. `CREATE USER IF NOT EXISTS` leaves such a user as it is, and a `reader` with another password then refuses every login with the password that `migrate` knows (`AUTHENTICATION_FAILED`; met on the shared test engine, where a hand had made `reader` before the file ran). The statement is `ALTER USER reader IDENTIFIED …` alone: it sets one password in place of every older one and names no `SETTINGS`, so the profile list of `reader` stays as it is, and a login beside it is never refused (measured on 26.8.59: 600 logins beside 200 runs of the two statements). Tests (v0.3): `stale_reader_takes_the_url_password`, `reader_logs_in_while_the_file_runs`.
+- The file sets the password of a user only when it makes the user: a `reader` that is there keeps the one of its secret file, so `status` logs in also after a `migrate` that stopped half way ([data.md#views-file](data.md#views-file)). The user step of `migrate` sets each password at every start, with `ALTER USER reader IDENTIFIED …` alone: it names no `SETTINGS`, so the profile list of `reader` stays as it is. A login beside the statements of the file is never refused. Tests: `a_reader_keeps_its_password`, `reader_logs_in_while_the_file_runs`.
 - <a id="part-statistics"></a>`use_statistics = 0`: ClickHouse 26.8 writes statistics of the columns into each part (`auto_statistics_types`), and a statement with two conditions or more reads those of every part of the table, before it reads a row. They are kept in memory only once a table had no new part for up to 300 s (`refresh_statistics_interval`), and one new part makes the next statements read those of all parts again; a table that collect fills always has a new part. Measured on 26.8.73, the same statements with the same rows: 40 parts and one new one, 125 files in place of 41 for an estimate and 206 in place of 82 for a read; a page of 100 events of a relay over 474 parts, 20 statements, 11,565 files in place of 479. The users `collect` and `census` have the setting too (`ALTER USER … MODIFY SETTINGS`): on an installation with 305 parts of `sightings` one read of collect by a range of `created_at` took 1,530 files and 21 ms with the statistics, 7 files and 6 ms without, and its reads opened 27.7 M files in an hour. The statements of maintain read them. A statement of the operator can set the value to 1 for a join (test `schema::reader::a_read_opens_no_statistics`).
 - `reader_public` has `readonly = 1` and its whole budget in the profile with `CONST`, so `serve` sends no setting for an anonymous request and ClickHouse refuses a read over the budget even when the core's estimate is wrong or skipped. A view that sets a setting inside its own definition still runs for this user, and so does a parametric view: on ClickHouse 26.8.59 a `readonly = 1` user ran a view and a parametric view whose definitions carry `SETTINGS do_not_merge_across_partitions_select_final = 1`, a query over the `CONST` row limit failed with `TOO_MANY_ROWS`, a query-level `SETTINGS` clause failed with `READONLY`, and `EXPLAIN ESTIMATE` worked (measured). It runs as a statement of its own only: `SELECT … FROM (EXPLAIN …)` needs the grant `CREATE TEMPORARY TABLE` and fails with `ACCESS_DENIED` for both readers (measured, the same engine). The row limit counts the rows of the whole statement: two subqueries of 15 M rows each fail together (measured). `EXPLAIN ESTIMATE` of a range over the `CONST` row limit fails with `TOO_MANY_ROWS` as the read does (measured on 26.8.59 with a profile of `max_rows_to_read = 100000 CONST`: 3.0 M counted) when the statement is a plain `SELECT` or has `FINAL`; one with `DISTINCT` or `ORDER BY` … `LIMIT` is estimated (3.1 M rows in 5 parts, the limit sent with the statement). So the core takes that error as an estimate that does not fit ([Read paths](#read-paths), "Slices").
 - <a id="public-slots"></a>**No anonymous client stops the other reads.** On 4 cores, the smallest machine, `reads_public` has one CPU slot. A thread of ClickHouse that sends rows keeps its slot while the client does not read, up to the send timeout of the server (30 s), and the time that a statement waits for a slot counts in its `max_execution_time`. So four things are set:

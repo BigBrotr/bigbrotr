@@ -283,14 +283,14 @@ mod tests {
         }
     }
 
-    // Property: the profile that the user step writes at each start is the statement of the schema file that sets
+    // Property: the profile that the user step writes at each start is the statement of `views.sql` that sets
     // `bb_reader` whole, with the derived values in place of its memory, threads, result and concurrency and the
     // memory of all queries after the memory of one, so a start sets no setting of the file to another value and drops
     // none; and the memory of one anonymous query at the start share is the one of the file. Source of truth: the text
     // of the file.
     #[test]
     fn statements_are_the_file_with_the_derived_values() {
-        let statements = crate::migrations::statements(crate::migrations::CLICKHOUSE[0].sql);
+        let statements = crate::migrations::statements(crate::migrations::VIEWS);
         let find = |head: &str| *statements.iter().find(|s| s.contains(head)).unwrap();
         let statement = find("ALTER SETTINGS PROFILE bb_reader SETTINGS");
         let words = |s: &str| -> Vec<String> {

@@ -47,6 +47,9 @@ impl MigrateCmd {
         for a in &doc.applied {
             tracing::info!(engine = %a.engine, version = a.version, name = %a.name, "migration applied");
         }
+        if doc.views == ViewsState::Applied {
+            tracing::info!("views.sql applied: the views, the rights and the limits of ClickHouse");
+        }
         Ok(doc)
     }
 }
@@ -62,6 +65,9 @@ pub struct MigrateDoc {
     pub applied: Vec<Applied>,
     /// With `--dry-run`: each pending migration, in the order of application; else empty.
     pub pending: Vec<Planned>,
+    // docs/spec/data.md#views-file.
+    /// The views, the rights and the limits of ClickHouse, which hold no row.
+    pub views: ViewsState,
     /// The check of the backup before the migrations.
     pub backup: BackupCheck,
     /// Each heavy migration in the ledger after the run, with the state of its rewrite.
@@ -84,6 +90,18 @@ pub struct Applied {
     pub version: u32,
     /// The name part of the file, `record` of `0001_record.sql`.
     pub name: String,
+}
+
+/// What a run did with the views, the rights and the limits of ClickHouse. A closed list.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "lowercase")]
+pub enum ViewsState {
+    /// They are those of this binary.
+    Current,
+    /// They were of another build, or a run stopped in them: this run made them again.
+    Applied,
+    /// The same with `--dry-run`: the next run makes them again.
+    Pending,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -163,14 +181,15 @@ pub struct Rewrite {
 /// `--dry-run`: reads the ledgers, the backup and the size of each rewrite; writes nothing and takes no lock.
 pub(super) async fn plan(store: &Store, o: &Options<'_>) -> Result<MigrateDoc, Error> {
     let pending = super::pending(store, o.files, super::On::Any).await?;
-    let backup = backup_check(store, o, &pending.todo).await?;
+    let backup = backup_check(store, o, &pending.todo.files).await?;
     // Before the first PostgreSQL file there is no `governor` table.
     let governed = !pending
         .todo
+        .files
         .iter()
         .any(|(engine, m)| *engine == Engine::Postgres && m.version == 1);
-    let mut planned = Vec::with_capacity(pending.todo.len());
-    for (engine, m) in &pending.todo {
+    let mut planned = Vec::with_capacity(pending.todo.files.len());
+    for (engine, m) in &pending.todo.files {
         planned.push(size(store, *engine, m, governed).await?);
     }
     Ok(MigrateDoc {
@@ -178,6 +197,10 @@ pub(super) async fn plan(store: &Store, o: &Options<'_>) -> Result<MigrateDoc, E
         ok: true,
         applied: Vec::new(),
         pending: planned,
+        views: match pending.todo.views {
+            Some(_) => ViewsState::Pending,
+            None => ViewsState::Current,
+        },
         backup,
         rewrites: rewrites(store, o.files, &pending.clickhouse).await?,
         schema: SchemaAfter {
@@ -199,6 +222,7 @@ pub(super) async fn doc(
         ok: true,
         applied: done
             .applied
+            .files
             .iter()
             .map(|(engine, m)| Applied {
                 engine: engine.name().to_owned(),
@@ -207,6 +231,10 @@ pub(super) async fn doc(
             })
             .collect(),
         pending: Vec::new(),
+        views: match done.applied.views {
+            Some(_) => ViewsState::Applied,
+            None => ViewsState::Current,
+        },
         backup: done.backup.clone(),
         rewrites: rewrites(store, o.files, &in_ledger).await?,
         schema: SchemaAfter {
