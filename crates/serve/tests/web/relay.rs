@@ -446,6 +446,14 @@ async fn relay_page_of_each_state() {
     ] {
         assert_eq!(asked(addr, target, OPS).await.status, status, "{target}");
     }
+    // an address that is no relay here has the answer of the box, with the ways forward
+    let block = async |target: &str| {
+        let page = tags(asked(addr, target, OPS).await.text());
+        said(within(&page, "next"))
+    };
+    let next = block("/relays/wss/nowhere.example").await;
+    assert!(next.contains("The known relays with this host"), "{next}");
+    assert_eq!(next, block("/go?q=nowhere.example").await);
 }
 
 // Property (`web::one_cause_of_no_events`): a relay that is not collected has one cause for it on its page, the one that is

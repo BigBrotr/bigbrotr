@@ -296,7 +296,7 @@ A name of this section is the name that a surface takes. Where a built document,
 | complete to | the newest insert day that the statistics job finished: the default cut | `complete_to` | "complete to 2026-12-08" | the line `complete` | A C W | "updated" (a page drawn today can be complete to three days ago) |
 | rebuilding | a statistics table is being built again; the answer is its last good state | `rebuilding {since_ms, good_as_of}` | "rebuilding since T; numbers as of D" | the same | A C W | an error |
 | failed | the last run of a statistics table failed, or it waits behind one that did ([statistics.md#failed](statistics.md#failed)) | `failed {table, waits_for, why, reason, months, since_ms, tries, tried_ms, next_ms}`, `roles.maintain.failed[]` | "overlap failed for 2019-12: there was not enough memory for it" | the same | A C W | "not yet", "being counted" |
-| cite | one line that lets a reader get the same number again; it names the installation | `cite`; `links.self` | "Use these numbers" is the block; the line keeps its name | the line `cite` | A C W X | "reference", "permalink" for the line |
+| cite | one line that lets a reader get the same number again; it names the installation | `cite`; `links.self` | "Cite, download, query" is the block; the line keeps its name | the line `cite` | A C W X | "reference", "permalink" for the line |
 | day · month | a UTC day or month of the axis that the document names | `day`, `month` (`"2026-11"`; a date in SQL) | "2026-11" | `--month 2026-11` | all | `202611` (a number that jumps on a chart axis) |
 | period | the grain of a series: `day`, `week` (ISO, from Monday), `month` | `params.period`; an item has `start` | "per day", "per week", "per month" | `--period` | A C W | `period` in each item; "interval", "bucket" |
 | last | a span that ends now or at the cut | `"last": "7d"`; a fixed definition may be a suffix (`events_30d`, `last_24h`) | "in 7 days", "30 d" | — | A C W | `window`, `d1` |
@@ -427,7 +427,7 @@ They have no field. [web.md](web.md) owns their use; they are here so that one s
 |---|---|---|
 | Directory · Collection | the two views of the relay list; "Collection" is also a tab of the relay page | "Record" (the vocabulary has the word), "Monitor" |
 | How it is counted | the block with `meaning`, the axis and what is left out; it links the methods page of the documentation | "Methodology", "Notes", "Caveats" |
-| Use these numbers | the block with the cite line, the permalink, JSON, CSV, SQL and the command | "Cite this" (one use of six), "Export", "Share" |
+| Cite, download, query | the block with the cite line, the permalink, JSON, CSV, SQL and the command | "Cite this" (one use of six), "Export", "Share" |
 | The numbers | the table twin of a chart | "Data", "Table" |
 | context line | the line of a page that says whose view this is and the time of the data | "banner", "header" |
 | operator login · log out | the token session | "sign in" (no account exists) |

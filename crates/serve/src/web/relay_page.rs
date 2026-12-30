@@ -6,6 +6,7 @@ use std::sync::Arc;
 
 use askama::Template;
 use axum::extract::{RawQuery, State};
+use axum::response::{IntoResponse, Response};
 use bigbrotr_core::doc::{
     CollectionRole, DayEvents, Health, HealthDay, MissingWord, Received, RelayAlert, RelayDoc,
     RelayState, SeenOnNoOther, StatsRelayDoc,
@@ -26,7 +27,7 @@ use super::html::Html;
 use super::page::{Page, Place};
 use super::relay_cells as cells;
 use super::relay_facts::{self, Fact};
-use super::{about, events, fmt, question, relay, relay_tabs, state};
+use super::{about, events, fmt, go, question, relay, relay_tabs, state};
 use crate::http::api::now_ms;
 use crate::http::params::{self, Params};
 use crate::http::{App, Problem, Relay, link};
@@ -126,7 +127,7 @@ pub(super) async fn relay(
     RawQuery(query): RawQuery,
     tables: Tables,
     mut p: Params,
-) -> Result<Html, Problem> {
+) -> Result<Response, Problem> {
     p.one("tables", params::word::<String>);
     let tab: Tab = p.one("view", params::word).unwrap_or_default();
     let list = relay_tabs::List::of(tab, &mut p);
@@ -143,10 +144,13 @@ pub(super) async fn relay(
     let (q, budget) = (visit.query(), visit.budget());
     let read = relay_tabs::read(tab, &of, &list);
     let (doc, read) = visit.both(q.relay(&url, budget), read).await;
-    let doc = doc?;
+    let doc = match doc {
+        Ok(doc) => doc,
+        Err(e) => return go::no_relay(&visit, &e).ok_or_else(|| e.into()),
+    };
     let base = page(visit.page(format!("{} · relay", url.host())), &url, &doc);
     if doc.state == RelayState::Alias {
-        return Ok(Html::of(&AliasPage::new(base, &of, &doc)));
+        return Ok(Html::of(&AliasPage::new(base, &of, &doc)).into_response());
     }
     let read = read?;
     let not_collected = not_collected(&visit, &doc).await;
@@ -188,7 +192,8 @@ pub(super) async fn relay(
             sources,
             ..base
         },
-    }))
+    })
+    .into_response())
 }
 
 /// The statistics of a relay that the summary reads: of the last 30 days, so that they do not count the overlap of every
