@@ -1663,7 +1663,12 @@ mod tests {
         let known = known_reads(&ch, &pg, &metrics);
         let known = known.await.unwrap();
         let ids = [bigbrotr_core::EventId([1; 32])];
-        let read = bigbrotr_store::dedupe::known::known_ids(&known, Provenance::All, &ids);
+        let read = bigbrotr_store::dedupe::known::known_ids(
+            &known,
+            Provenance::All,
+            bigbrotr_core::Window::EMPTY,
+            &ids,
+        );
         assert!(read.await.unwrap().is_empty());
         assert_eq!(held.len(), Places::HISTORY_READS.most);
     }

@@ -99,9 +99,10 @@ pub(super) type Read = Arc<dyn Fn(Vec<Key>, Vec<Key>) -> InFlight + Send + Sync>
 
 type InFlight = Pin<Box<dyn Future<Output = (HashSet<EventId>, Vec<Stored>)> + Send>>;
 
-/// The known read of the ids that a relay listed: those with a stored body. As `Read` else.
-pub(super) type Listed =
-    Arc<dyn Fn(Vec<EventId>) -> Pin<Box<dyn Future<Output = Vec<KnownId>> + Send>> + Send + Sync>;
+/// The known read of the ids that a relay listed for a piece: those with a stored body. As `Read` else.
+pub(super) type Listed = Arc<dyn Fn(bigbrotr_core::Window, Vec<EventId>) -> Found + Send + Sync>;
+
+type Found = Pin<Box<dyn Future<Output = Vec<KnownId>> + Send>>;
 
 /// A mark of W on its way to a place on the channel of live (`Stage::mark`).
 type Marking = Pin<Box<dyn Future<Output = ()> + Send>>;
@@ -824,10 +825,10 @@ pub(super) fn reads_of(store: Store, provenance: Provenance) -> (Read, Listed) {
             (known, retry(refetched.len(), failed, levels).await)
         })
     });
-    let listed: Listed = Arc::new(move |ids: Vec<EventId>| {
+    let listed: Listed = Arc::new(move |window, ids: Vec<EventId>| {
         let store = Arc::clone(&of_listed);
         Box::pin(async move {
-            let known = || known::known_ids(&store, provenance, &ids);
+            let known = || known::known_ids(&store, provenance, window, &ids);
             retry(ids.len(), failed, known).await
         })
     });
@@ -1736,7 +1737,7 @@ impl Stage {
             list.ids.iter().filter(|id| !told(id)).copied().collect()
         };
         self.listing = Some(self.tag());
-        let read = (self.listed)(left);
+        let read = (self.listed)(list.window, left);
         Some(Box::pin(async move { (list, read.await) }))
     }
 

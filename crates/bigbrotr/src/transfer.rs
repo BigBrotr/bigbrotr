@@ -181,7 +181,7 @@ fn signer() -> Result<Option<Signer>, io::Error> {
 }
 
 /// The command as it was typed: the steps after a stop or a refusal name it. A word that is no UTF-8 has no text to name.
-fn typed(words: impl Iterator<Item = OsString>) -> Result<String, io::Error> {
+pub(crate) fn typed(words: impl Iterator<Item = OsString>) -> Result<String, io::Error> {
     let mut line = "bigbrotr".to_owned();
     for word in words {
         let Some(word) = word.to_str() else {
