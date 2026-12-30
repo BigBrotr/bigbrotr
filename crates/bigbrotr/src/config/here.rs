@@ -113,6 +113,12 @@ fn needs(command: &Command) -> &'static [&'static str] {
             &["collect.max_event_size", "resources.disk_free_min"]
         }
         Command::Jobs(JobsCmd::Io(IoCmd::Refetch(_))) => &["resources.disk_free_min"],
+        // The probe judges the processor by the events that history brings at `bandwidth`.
+        Command::Store(StoreCmd::Ops(OpsCmd::Doctor { probe: true, .. })) => &[
+            "resources.memory",
+            "resources.disk_free_min",
+            "resources.bandwidth",
+        ],
         Command::Store(StoreCmd::Ops(OpsCmd::Doctor { .. })) => {
             &["resources.memory", "resources.disk_free_min"]
         }
@@ -123,7 +129,14 @@ fn needs(command: &Command) -> &'static [&'static str] {
             &["resources.disk_free_min"]
         }
         Command::Store(StoreCmd::Ops(OpsCmd::Prune(_))) => &["collect.since"],
-        Command::Relay(RelayCmd::Show(_) | RelayCmd::Check { .. } | RelayCmd::Sync(_)) => {
+        // It makes every check of the census.
+        Command::Relay(RelayCmd::Check { .. }) => &[
+            "collect.auth",
+            "resources.own_hosts",
+            "census.canary",
+            "census.write_probe",
+        ],
+        Command::Relay(RelayCmd::Show(_) | RelayCmd::Sync(_)) => {
             &["collect.auth", "resources.own_hosts"]
         }
         Command::Relay(RelayCmd::Add(_)) => &["resources.own_hosts"],
@@ -178,6 +191,30 @@ mod tests {
         assert_eq!(lacks(Some(&format!("maintain:{FILE}")), "mine.toml"), None);
     }
 
+    // Property: in the container of collect, whose file has most keys, `relay check` lacks the two of the census, which it
+    // would show and go by at their defaults ("not run: write_probe = false"); in that of maintain `doctor --probe` lacks
+    // `bandwidth`, by which it judges the processor, and `doctor` lacks nothing. Source of truth: the column "Read by" of
+    // docs/spec/config.md#reload; census.md#checks; deploy.md#host-probe.
+    #[test]
+    fn a_command_names_every_key_that_it_goes_by() {
+        for (service, words, names) in [
+            (
+                "collect",
+                "relay check wss://relay.example.com",
+                Some(vec!["canary", "write_probe"]),
+            ),
+            ("collect", "relay show 1", None),
+            ("collect", "doctor --probe", None),
+            ("maintain", "doctor --probe", Some(vec!["bandwidth"])),
+            ("maintain", "doctor", None),
+        ] {
+            let role_file = format!("{service}:{FILE}");
+            let needs = needs(&command(words));
+            let left_out = LeftOut::of(Path::new(FILE), Some(&role_file), |k| needs.contains(&k));
+            assert_eq!(left_out.map(|l| l.names), names, "{service}: {words}");
+        }
+    }
+
     // Property: each key that a command needs is one of the file; no role and no health check needs one, so none of them
     // ends for what its file leaves out. Source of truth: the table of the keys; the commands of the services in
     // `compose.yaml`.
@@ -209,8 +246,10 @@ mod tests {
             "export --out folder",
             "import folder",
             "doctor",
+            "doctor --probe",
             "backup run",
             "relay show 1",
+            "relay check wss://relay.example.com",
             "relay discover",
         ] {
             let needs = needs(&command(words));

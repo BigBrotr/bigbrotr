@@ -677,10 +677,7 @@ impl Inputs {
         let live_pool_full = self.live_pool > 0 && ninety(self.live_bytes, self.live_pool);
         let checks = [
             (Stage::Engine, self.engine_hot()),
-            (
-                Stage::Chain,
-                self.chain_hot() || late && self.slowed_by_the_engine(),
-            ),
+            (Stage::Chain, self.chain_hot()),
             (Stage::Writer, !late && self.cold_holds),
             (Stage::Dedupe, !late && self.known_read_full()),
             (Stage::Admission, self.verify_full()),
@@ -688,6 +685,9 @@ impl Inputs {
                 Stage::Wanted,
                 !late && wanted_full(self.wanted, self.wanted_max),
             ),
+            // A cut lasts for hours in the dead band of the governor, so it is no reason before a stage that is at its
+            // limit now, but for the live pool, which slow writes fill.
+            (Stage::Chain, late && self.slowed_by_the_engine()),
             (
                 Stage::Permits,
                 live_pool_full || !late && self.history_pool_full(),
@@ -1169,6 +1169,16 @@ mod tests {
                     ..staging(1, slow)
                 },
                 Stage::Engine,
+            ),
+            (
+                "the processor, with a cut of hours ago and a calm chain",
+                Inputs {
+                    chain: Some(0.3),
+                    live_chain_s: Some(0.31),
+                    verify_busy: Some(0.95),
+                    ..staging(1, slow)
+                },
+                Stage::Admission,
             ),
             (
                 "history at its bandwidth, and the writes slow",
