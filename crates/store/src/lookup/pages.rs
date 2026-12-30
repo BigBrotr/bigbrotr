@@ -122,32 +122,46 @@ pub(super) async fn checks(
     } else {
         String::new()
     };
-    let mut query = reads
-        .query(&check::select(&format!(
-            "WHERE host = ? AND (relay = ? OR relay = 0) AND (type != 'ssl' OR port = ?){kind}{}{after_sql} \
-             ORDER BY at DESC, toString(type), method, monitor, {ADDRESS} LIMIT ?",
-            window("at", place.at)
-        )))
-        .bind(r.host)
-        .bind(r.id)
-        .bind(url.port());
-    if let Some((at, t, method, monitor, ip)) = &place.after {
-        query = query
-            .bind(at)
-            .bind(at)
-            .bind(t)
-            .bind(method)
-            .bind(monitor)
-            .bind(ip.to_string());
-    }
-    let rows: Vec<Check> = query
-        .bind(limit.saturating_add(1))
-        .fetch_all()
-        .await
-        .map_err(ch_error("read a page of checks"))?;
+    let sql = check::select(&format!(
+        "WHERE host = ? AND (relay = ? OR relay = 0) AND (type != 'ssl' OR port = ?){kind}{}{after_sql} \
+         ORDER BY at DESC, toString(type), method, monitor, {ADDRESS} LIMIT ?",
+        window("at", place.at)
+    ));
     let key = |c: &Check| -> CheckKey {
         let ip = c.ip.map_or(Ipv6Addr::UNSPECIFIED, Ipv6Addr::from);
         (c.at_ms, c.kind.clone(), c.method, c.monitor, ip)
+    };
+    // A row can be there twice (docs/spec/data.md#equal-rows), beside its equal in this order. A `DISTINCT` would hold every
+    // check of the relay, so the page takes such rows as one here, and reads more when it came out short.
+    let mut most = limit.saturating_add(1);
+    let rows: Vec<Check> = loop {
+        let mut query = reads.query(&sql).bind(r.host).bind(r.id).bind(url.port());
+        if let Some((at, t, method, monitor, ip)) = &place.after {
+            query = query
+                .bind(at)
+                .bind(at)
+                .bind(t)
+                .bind(method)
+                .bind(monitor)
+                .bind(ip.to_string());
+        }
+        let read: Vec<Check> = query
+            .bind(most)
+            .fetch_all()
+            .await
+            .map_err(ch_error("read a page of checks"))?;
+        let is_all = read.len() < most;
+        let mut once: Vec<Check> = Vec::with_capacity(read.len());
+        for row in read {
+            let mut near = once.iter().rev().take_while(|c| key(c) == key(&row));
+            if !near.any(|c| *c == row) {
+                once.push(row);
+            }
+        }
+        if is_all || once.len() > limit {
+            break once;
+        }
+        most = most.saturating_mul(2);
     };
     let next = (rows.len() > limit)
         .then(|| rows.get(limit - 1).map(|c| place.next(key(c))))

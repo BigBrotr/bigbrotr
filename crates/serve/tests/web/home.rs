@@ -292,6 +292,10 @@ async fn a_block_fails_alone() {
 // the rows written here.
 #[tokio::test]
 async fn the_hours_stay_until_a_day_has_its_events() {
+    crate::first_day::in_one_hour(the_hours_stay).await;
+}
+
+async fn the_hours_stay() {
     let db = world_with(&[]).await;
     ch(&db, "TRUNCATE TABLE headline_log").await;
     crate::first_day::collecting(&db).await;
