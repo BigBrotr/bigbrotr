@@ -142,21 +142,10 @@ close   = the one close of the plan, of v1.0. The rule: the first milestone, in 
           its "Close" issue and whose close pass is not done: the close-pass comments it lacks (Dogfood:, Simplify:,
           Tests:, CI:; which ones: tools/profile), each with its arguments: the sweeper targets, "mutants" at stakes
           high. Later work goes on beside it. With no such milestone, the Close issue of the current one holds the
-          sweep and soak comments. Once the close pass is done and every record review is accepted: "close M #N <-
-          report" until a "Close report:" comment exists: the sweeper writes the report (the held-out scripts, the
-          commit to tag, the owner's exact commands); the owner tags and closes (the Close issue is OWNER).
+          sweep and soak comments. Once the close pass is done: "close M #N <- report" until a "Close report:" comment
+          exists: the sweeper writes the report (the scripts of tests/acceptance, the commit to tag, the owner's exact
+          commands); the owner tags and closes (the Close issue is OWNER).
           model= names a model above the agent's own (docs/LOOP.md).
-record  = with the close: the mechanisms of the exit row that starts with "Independent review of" of the milestone in
-          docs/EXIT.md (the backticked names after "for") with no accepted review: one reviewer run in mode record for
-          each. The last "Record review: <mechanism>:" comment on the Close issues of this and earlier
-          milestones, closed ones too, decides (docs/spec/code.md#review-rule). It needs a "Head: <commit>" line with a
-          commit of the repository and a "Paths: <path> ..." line, and no file of its paths changed since its head
-          (git diff Head..HEAD); else the mechanism is listed. "no must-fix": accepted. "must-fix": not listed while it
-          waits for its fix (a fix changes a path), and the close pass is not done.
-          Also, before the close: a mechanism of the table "| Mechanism | Stage | Lane |" of docs/spec/code.md
-          (#review-rule) whose stage has a closed "Hardening" issue of that lane and an open Close issue, with no
-          accepted review: "record <stage> #<its Close issue>". No stage of that table has an open Close issue (the
-          one Close issue is in v1.0), so no record line comes before the close. No table: only the exit row above.
 ci      = tools/profile has a CI signal (gate time doubled, a flaky train) and the Close issue has no "CI:" comment:
           at most once a milestone.
 sweep   = SWEEP merged PRs, or SWEEP_DAYS days with a merge, since the Close issue was opened or since the last
@@ -174,7 +163,7 @@ parked  = an issue for the phase harden: its title starts with "Hardening", "Clo
           ("ci/<job> failed", "flaky: <test>"), whatever its labels. A parked issue is no row of the wave: never RED,
           OWNER (parked beats the label needs-owner), READY, held, blocked or LOOSE. It holds no lane, lock or
           worker, waits for nothing, counts in no "blocks N", is in no bundle (its boxes take no room), gives its
-          place to no issue, is never the bottleneck, and has no fixes, study, replan, close or record line;
+          place to no issue, is never the bottleneck, and has no fixes, study, replan or close line;
           its lane is not dry. One line counts the parked issues by kind
           ("harden": the label; "longrun": the reporter issues); --all lists them. A parked issue that is FLIGHT
           (assigned, or an open PR closes it or says "Refs #N") stays FLIGHT under every rule of FLIGHT until its PR
@@ -189,7 +178,7 @@ bundle  = the issues in the lanes of the bundle, or with a section or file in co
           the order of READY above; BUNDLE, BOXES and every other rule of a bundle as above.
 start   = every free worker takes the next READY item of that order; no worker slot is kept. A replan line has an
           issue of any stage up to T, needs no free worker and says no "claim". No study line: a study is parked.
-close   = none, also for a milestone with only its Close issue open; no record line. A stage of the build needs no
+close   = none, also for a milestone with only its Close issue open. A stage of the build needs no
           Close issue: the first open Close issue in stage order (the one of v1.0) holds the "CI:" and "Sweep
           <target>:" comments, and the ci line is as above; with no open Close issue there is none. No soak line: the
           lead reads staging, by use, and writes what it finds as one issue for each theme.
@@ -760,45 +749,6 @@ def conflicts(prs, trusted):  # (PR, the issues it closes, "<anchor>: <reason>")
             out.append((p["number"], [c["number"] for c in p.get("closingIssuesReferences") or []], m.group(1).strip()))
     return out
 
-def mechanisms(exit_text, milestone):  # the backticked names after "for" in the "Independent review of" row of the milestone
-    part = re.search(r"^## %s\b[^\n]*\n(.*?)(?=^## |\Z)" % re.escape(milestone), exit_text, re.M | re.S)
-    for line in (part.group(1) if part else "").splitlines():
-        cells = [c.strip() for c in line.split("|")[1:-1]]
-        if len(cells) > 1 and cells[1].startswith("Independent review of"):
-            return re.findall(r"`([^`]+)`", cells[1].split(" for ", 1)[1]) if " for " in cells[1] else []
-    return []
-
-def mechanism_table(text):
-    """[(mechanism, stage, lane)] of the table with the header "| Mechanism | Stage | Lane |" (docs/spec/code.md#review-rule):
-    the mechanism in backticks, the stage as v0.N. No such table: []."""
-    out, on = [], False
-    for line in text.splitlines():
-        if not line.strip().startswith("|"):
-            if on:
-                break
-            continue
-        cells = [c.strip() for c in line.strip().split("|")[1:-1]]
-        if not on:
-            on = [c.lower() for c in cells[:3]] == ["mechanism", "stage", "lane"]
-            continue
-        name = re.fullmatch(r"`([^`]+)`", cells[0]) if cells else None
-        where = re.search(r"\bv\d+\.\d+\b", cells[1]) if len(cells) > 2 else None
-        if name and where and cells[2].strip("` "):
-            out.append((name.group(1), where.group(0), cells[2].strip("` ")))
-    return out
-
-def hardened(table, hardening, closes):
-    """[(milestone, [mechanisms])] whose record review may start now: the Hardening issue of the mechanism's lane in its
-    stage is closed and the Close issue of that stage is open. hardening: the issues whose title starts with
-    "Hardening", any state (number, title, body, milestone, state); closes: milestone -> its open Close issue."""
-    out = {}
-    for name, where, lane in table:
-        done = [h for h in hardening if (h.get("milestone") or {}).get("title") == where and lane in field(h.get("body"), "lane")
-                and (h.get("state") or "").upper() == "CLOSED"]
-        if done and where in closes:
-            out.setdefault(where, []).append(name)
-    return sorted(out.items(), key=lambda kv: stage(kv[0]))
-
 def diff_keys(p, files, table_keys, close_issues, studies):
     """The lanes and locks that the diff of open PR p holds. None for a PR whose body says "Refs #<a Close issue>" (a
     sweeper or close-pass PR: the train settles any overlap); only locks for a PR that closes a Study issue."""
@@ -819,35 +769,15 @@ def pushed(heads):  # issue number -> its branch "N-slug", from the names of "gi
             out.setdefault(int(m.group(1)), name)
     return out
 
-def changed(head, files):  # the files of files changed between the commit head and HEAD; None: head is not a commit
-    run = subprocess.run(["git", "-C", ROOT, "diff", "--name-only", head + "^{commit}", "HEAD", "--", *files], capture_output=True, text=True)
-    return run.stdout.split() if run.returncode == 0 else None
-
-def reviews(names, comments, diff=changed):
-    """mechanism -> "accepted", "must-fix" (waits for its fix) or "due" (a reviewer runs). comments: of the Close issues of
-    this and earlier milestones, in stage order, oldest first. The last "Record review: <m>:" comment of a mechanism
-    decides; it counts with a "Head: <commit>" and a "Paths: <path> ..." line and diff(head, paths) == []."""
-    out = {}
-    for m in names:
-        body = ([c.get("body") or "" for c in comments if (c.get("body") or "").startswith("Record review: %s:" % m)] or [""])[-1]
-        head = re.search(r"^Head: *([0-9a-f]{7,40})\s*$", body, re.M)
-        files = re.search(r"^Paths: *(.*)$", body, re.M)
-        files = [f.strip("`,") for f in files.group(1).split() if f.strip("`,")] if files else []
-        word = body.splitlines()[0][len("Record review: %s:" % m):].strip() if body else ""
-        same = bool(head and files) and word in ("no must-fix", "must-fix") and diff(head.group(1), files) == []
-        out[m] = ("accepted" if word == "no must-fix" else "must-fix") if same else "due"
-    return out
-
 def actions(rows, milestone, prof, now, close=None, comments=(), merged=0, restructure=False, days=0, first=False,
-            spec=(), record=(), soak=False, early=(), branches=None, publish=(), report=False, steps=None, build=False):
+            spec=(), soak=False, branches=None, publish=(), report=False, steps=None, build=False):
     """The action lines. milestone: the milestone of close; close: its open "Close" issue; comments: its comments,
     oldest first; merged, days: PRs merged and days since the last sweep or close-pass comment, or since close was
-    opened; first: "fixes first" is on; spec: conflicts(); record: the "due" names of reviews(); soak: the staging
-    instance exists; early: (milestone, its open Close issue number, the "due" names) of hardened(); branches: issue
+    opened; first: "fixes first" is on; spec: conflicts(); soak: the staging instance exists; branches: issue
     number -> a pushed branch "N-slug" (an earlier implementer ended with no PR: the next one continues it);
     publish: the unpublished files of plan/wave (unpublished()); report: the close pass of close is done, no report yet;
     steps: PR number -> its step of tools/merge-train (None: no step is known, every PR holds its worker place);
-    build: the phase build: no close or record line, a sweep only for a target of LEAN, and no line for a parked issue."""
+    build: the phase build: no close line, a sweep only for a target of LEAN, and no line for a parked issue."""
     out, model = [], prof["models"]
     # a study takes no worker slot (the planner runs it), but a claimed one of the next stage with no PR holds its worker (5)
     # a bundle or a PR of several issues holds one worker (plan(): "group"), and its place only while an agent works on
@@ -917,15 +847,13 @@ def actions(rows, milestone, prof, now, close=None, comments=(), merged=0, restr
     if close:
         # the phase build: no close pass, as while the milestone has open issues
         rest = build or [r for r in rows if r[1]["number"] != close["number"] and (r[1].get("milestone") or {}).get("title") == milestone]
-        lacking = [k for k in prof["close"] if not said(PREFIX[k])] if not rest else []  # record reviews: below
+        lacking = [k for k in prof["close"] if not said(PREFIX[k])] if not rest else []
         mutants = " mutants" * (prof["stakes"] == "high")
         args = {"dogfood": " model=" + model.get("escalation", model["deep"]), "simplify": " code+drift+tests" + mutants if prof["scale"] == "small" else " code",
                 "tests": mutants, "ci": ""}
         if lacking:
             out.append("  close   %s #%d  <- %s" % (milestone, close["number"], ", ".join(k + args[k] for k in lacking)))
-        if record and not rest:
-            out.append("  record  %s #%d  <- %s model=%s" % (milestone, close["number"], ", ".join(record), model["deep"]))
-        if report and not rest and not lacking and not record:
+        if report and not rest and not lacking:
             out.append("  close   %s #%d  <- report" % (milestone, close["number"]))
         if prof["ci_signal"] and not said("CI:") and "ci" not in lacking:
             out.append("  ci      #%d  <- %s" % (close["number"], ", ".join(prof["signals"]) or "a flaky train"))
@@ -940,10 +868,6 @@ def actions(rows, milestone, prof, now, close=None, comments=(), merged=0, restr
         if soak and not build and (hours is None or hours >= SOAK_HOURS):
             out.append("  soak    #%d  <- %s" % (close["number"], "no Soak: comment yet" if hours is None else
                                                  "%d h since the last Soak: comment" % hours))
-    shown = {(milestone, m) for l in out if l.startswith("  record  ") for m in l.split("<- ")[1].split(" model=")[0].split(", ")}
-    for m, number, names in () if build else early:  # the stage that completes a mechanism reviews it, once its Hardening issue is closed
-        names = [n for n in names if (m, n) not in shown]
-        out += ["  record  %s #%d  <- %s model=%s" % (m, number, ", ".join(names), model["deep"])] * bool(names)
     return out
 
 def unpublished(folder, opened, listed):
@@ -1437,32 +1361,7 @@ def self_test():
     spec = conflicts(prs, {"o"})
     assert spec == [(80, [9], "data.md#sessions: t_from has no value for neg")], spec
     assert "replan  PR #80 #9  <- Spec conflict: data.md#sessions: t_from has no value for neg model=opus/xhigh" in act(rows, spec=spec, restructure=True)
-    print("--- the record reviews of the exit table, once the milestone holds only its Close issue")
-    exit_text = ("## v0.1 tracer\n| # | Check |\n|---|---|\n| 1 | x |\n## v1.0 validate\n| # | Check | Pass |\n|---|---|---|\n"
-                 "| 8 | Independent review of the record path: reviewer mode `record` for `chain`, `backup` | `Record review: <m>: no must-fix` |\n")
-    assert mechanisms(exit_text, "v1.0") == ["chain", "backup"] and mechanisms(exit_text, "v0.1") == [], mechanisms(exit_text, "v1.0")
-    v07 = ("## v0.7 stable\n| # | Check | Pass |\n|---|---|---|\n| 4 | Independent review of the critical mechanisms: reviewer mode "
-           "`record` for `walk`, `nip77`, `dial-guard` ([code.md](spec/code.md#critical)) | `Record review: <m>: no must-fix` |\n")
-    assert mechanisms(v07, "v0.7") == ["walk", "nip77", "dial-guard"], mechanisms(v07, "v0.7")
     done = [{"body": p} for p in ("Dogfood: 0", "Simplify: 0", "Tests: 0")]
-    alone = plan([wave[0]], set(), "v0.1", [], now)
-    assert act(alone, close=wave[0], comments=done, record=["backup"], restructure=True)[1:] == [
-        "record  v0.1 #30  <- backup model=opus/xhigh"], act(alone, close=wave[0], comments=done, record=["backup"])
-    busy = plan([wave[0], issue(35, "open work", body="Lane: core")], set(), "v0.1", [], now)
-    assert not [l for l in act(busy, close=wave[0], comments=done, record=["backup"], restructure=True) if l.startswith("record")], \
-        "open issues in the milestone: no record review yet"
-    print("--- a record review counts from the Close issue of an earlier stage while no file of its Paths: changed")
-    edits = {"abc1234": [], "def5678": ["src/store/chain.rs"]}  # head -> the files changed since; no key: not a commit
-    diff = lambda head, files: edits.get(head) if head in edits else None
-    review = lambda m, word, head="abc1234", files="src/store/chain.rs src/store/epoch.rs": {"body": "Record review: %s: %s%s%s" % (
-        m, word, "\nHead: " + head if head else "", "\nPaths: " + files if files else "")}
-    v01 = [review("chain", "no must-fix"), review("backup", "no must-fix", head="def5678"), review("dedupe", "no must-fix", files="")]
-    v02 = [review("restore", "no must-fix", head="0123456"), review("url-identity", "must-fix"), review("walk", "no must-fix"), review("walk", "must-fix", head="def5678")]
-    got = reviews(["chain", "backup", "dedupe", "restore", "url-identity", "walk", "keys"], v01 + done + v02, diff)
-    assert got == {"chain": "accepted", "backup": "due", "dedupe": "due", "restore": "due", "url-identity": "must-fix", "walk": "due", "keys": "due"}, \
-        "accepted from an earlier Close; a path changed, no Paths:, a Head: that is no commit: due; must-fix waits; the last decides\n%s" % got
-    head = subprocess.run(["git", "-C", ROOT, "rev-parse", "HEAD"], capture_output=True, text=True).stdout.strip()
-    assert changed(head, ["tools/next"]) == [] and changed("0" * 40, ["tools/next"]) is None, "git: HEAD is a commit; 000... is not"
     print("--- lane_cap: a lane takes up to its cap of bundles at once, store-schema 1, a lock 1; an open PR of a FLIGHT issue counts once")
     cap = {"default": 2, "store-schema": 1}
     lane = lambda n, body, **more: dict({"number": n, "title": "t%d" % n, "body": body, "labels": [], "milestone": M1}, **more)
@@ -1608,24 +1507,6 @@ def self_test():
     rows = plan(FIXTURE, {1}, "v0.1", pr, now, trusted={"o"}, touched={"lane core": "PR #32"})
     assert act(rows, prof={"workers": 5, "workers_raised": 6}, branches={21: "21-wrong-sum"})[0] == \
         "start   #18 (-), #21 (ops) branch=21-wrong-sum, #4+#16 (ui), #13+#14 (net)  <- workers 6, 3 in flight"
-    print("--- record in the stage that completes a mechanism: its Hardening issue is closed (table of code.md#review-rule)")
-    code = ("text\n| Mechanism | Stage | Lane |\n|---|---|---|\n| `walk` | v0.3 | collect |\n| `nip77` | `v0.5` | net |\n| keys | v0.2 | core |\n"
-            "| `bad` | later | x |\n\nafter\n| `x` | v0.1 | y |\n")
-    table = mechanism_table(code)
-    assert table == [("walk", "v0.3", "collect"), ("nip77", "v0.5", "net")] and mechanism_table("no table here") == [], table
-    hard = [{"number": 1, "title": "Hardening v0.3: collect", "body": "Lane: collect", "milestone": {"title": "v0.3"}, "state": "CLOSED"},
-            {"number": 2, "title": "Hardening v0.5: net", "body": "Lane: net", "milestone": {"title": "v0.5"}, "state": "OPEN"},
-            {"number": 3, "title": "Hardening v0.5: core", "body": "Lane: core", "milestone": {"title": "v0.5"}, "state": "CLOSED"}]
-    assert hardened(table, hard, {"v0.3": {"number": 612}, "v0.5": {"number": 778}}) == [("v0.3", ["walk"])]
-    assert hardened(table, hard, {"v0.5": {"number": 778}}) == [], "the Close issue of v0.3 is closed: the v0.7 and v1.0 rows check it"
-    alone = plan([wave[0]], set(), "v0.1", [], now)
-    assert act(alone, restructure=True, early=[("v0.3", 612, ["walk"])])[-1] == "record  v0.3 #612  <- walk model=opus/xhigh"
-    assert not [l for l in act(alone, restructure=True, early=[("v0.3", 612, [])]) if l.startswith("record")], "accepted: no line"
-    both = act(alone, close=wave[0], comments=done, record=["backup"], restructure=True, early=[("v0.1", 30, ["backup", "walk"])])
-    assert [l for l in both if l.startswith("record")] == ["record  v0.1 #30  <- backup model=opus/xhigh", "record  v0.1 #30  <- walk model=opus/xhigh"], both
-    real = os.path.join(ROOT, "docs", "spec", "code.md")
-    if os.path.exists(real):
-        assert all(re.fullmatch(r"v\d+\.\d+", st) for _, st, _ in mechanism_table(open(real, encoding="utf-8").read())), "the table of code.md parses"
     print("--- publish: issue files of plan/wave with no issue; the close report; the lock process of ROADMAP.md")
     with tempfile.TemporaryDirectory() as tmp:
         for name, title in (("a.md", "Old one"), ("b.md", "New one"), ("c.md", "Closed one")):
@@ -1640,12 +1521,10 @@ def self_test():
     assert not [l for l in act(alone, first=True, publish=["b.md"]) if l.startswith("publish")], "not while fixes come first"
     closed = act([], close={"number": 30}, comments=done, restructure=True, report=True)
     assert "close   v0.1 #30  <- report" in closed, closed
-    assert not [l for l in act([], close={"number": 30}, comments=done, restructure=True, report=True, record=["walk"]) if l.endswith("<- report")], \
-        "the report waits for the record reviews"
     real = os.path.join(ROOT, "ROADMAP.md")
     if os.path.exists(real):
         keys = paths(open(real, encoding="utf-8").read())
-        assert touches(["tools/next", ".github/ISSUE_TEMPLATE/close.md"], keys) == ["lock process"], keys.get("lock process")
+        assert touches(["tools/next", ".github/ISSUE_TEMPLATE/task.md"], keys) == ["lock process"], keys.get("lock process")
         assert touches([".github/workflows/ci.yml"], keys) == ["lock ci"] and touches(["tools/gate"], keys) == [], "the core is in no lock"
     print("--- a bundle is capped by its boxes, the first issue included; an issue with no box counts 1; one that does not fit is passed over")
     box = lambda n, k, body="Lane: app", **more: lane(n, body + "\n\n**Acceptance**\n" + "- [ ] a box\n" * k, **more)
@@ -1788,7 +1667,7 @@ def self_test():
             one(714, "flaky: bb::cli a::b", "v0.1", "Lane: k", ["harden", "correctness"], author=BOT),
             one(715, "longrun/crash failed", None, "Lane: l", author=BOT), one(716, "needs the run", "v1.0", "Lane: m\nDepends on: #703"),
             one(717, "validate, and a study needs it", "v1.0", "Lane: n"), one(718, "Study: needs #717", "v0.2", "Depends on: #717"),
-            one(719, "Owner: the held-out script of the crash drill", "v0.2", lab=["harden", "needs-owner"])]
+            one(719, "Owner: the script of the crash drill", "v0.2", lab=["harden", "needs-owner"])]
     assert [parks(i, {"o"}) for i in wave] == [None, "Hardening", "Close", "Run", "Study", "harden", "harden", "harden", None, None, None, None, None,
                                                None, None, "longrun", None, None, "Study", "harden"], [parks(i, {"o"}) for i in wave]
     built = lambda wave, m="v0.1", prs=(), **k: plan(wave, set(), m, list(prs), now, trusted={"o"}, stages=long, through="v0.10", **k)
@@ -1902,10 +1781,10 @@ def self_test():
     listed = [n for ns in json.load(open(os.path.join(ROOT, "tools", "subjects.json"))).values() for n in ns] if os.path.exists(os.path.join(ROOT, "tools", "subjects.json")) else []
     assert len(listed) == len(set(listed)), "an issue stands in one feature"
     assert not [n for n in set(subjects_of().values()) if "," in n], "a name with a comma cannot stand on a line Feature:"
-    print("--- the phase build: no close, record, soak or study line; the ci line stays; a due sweep names simplify and tests in turn; a replan line of any stage, with no claim")
+    print("--- the phase build: no close, soak or study line; the ci line stays; a due sweep names simplify and tests in turn; a replan line of any stage, with no claim")
     end = one(730, "Close v0.1", "v0.1", lab=["needs-owner"], createdAt="2025-12-01T00:00:00Z")
     swept = [{"body": p} for p in ("Dogfood: 0", "Simplify: 0", "Tests: 0", "Sweep drift: none")]
-    more = dict(close=end, record=["backup"], report=True, merged=25, soak=True, restructure=True, early=[("v0.1", 730, ["walk"])], prof={"ci_signal": True})
+    more = dict(close=end, report=True, merged=25, soak=True, restructure=True, prof={"ci_signal": True})
     lean = lambda *last, **k: act(built([end, one(731, "Study: parked", "v0.1")]), build=True, comments=swept + [{"body": b} for b in last], **dict(more, **k))
     due = lambda target: "sweep   %s #730  <- 25 PRs merged in 0 d since the last sweep or close pass" % target
     assert act(built([end]), build=True, comments=[], **dict(more)) == lean() == [
@@ -1913,8 +1792,8 @@ def self_test():
     assert lean("Sweep simplify: 0")[2] == due("tests") and lean("Sweep simplify: 0", "Sweep tests: 0")[2] == due("simplify"), "the two targets, in turn"
     assert [l.split()[0] for l in lean(merged=24)] == ["start", "ci"], "under the rhythm: no sweep line"
     old = plan([end], set(), "v0.1", [], now, trusted={"o"}, stages=long)
-    assert [l.split()[0] for l in act(old, comments=[], **dict(more))] == ["start", "close", "record", "ci", "soak", "record"] and \
-        [l.split()[0] for l in act(old, comments=swept, **dict(more))] == ["start", "record", "ci", "sweep", "soak", "record"], "no phase build: as today"
+    assert [l.split()[0] for l in act(old, comments=[], **dict(more))] == ["start", "close", "ci", "soak"] and \
+        [l.split()[0] for l in act(old, comments=swept, **dict(more))] == ["start", "close", "ci", "sweep", "soak"], "no phase build: as today"
     asks = [one(770, "in flight", "v0.1", "Lane: a", assignees=[{"login": "a"}]), one(771, "question", "v0.9", "Lane: b", ["blocked"]),
             one(772, "Study: asked", "v0.9", lab=["blocked"]), one(773, "validate question", "v1.0", "Lane: c", ["blocked"]),
             one(774, "Hardening v0.9: b", "v0.9", "Lane: b", ["blocked"]), one(775, "waits", "v0.9", "Lane: d\nDepends on: #774")]
@@ -2084,22 +1963,15 @@ def main():
     after = next_row(train, current, closes, through)
     later = gh(1000, "issue", "list", *repo, "--state", "all", "--limit", "1000", "--search", 'milestone:"%s"' % after, "--json", "title,body") if after else []
     planned = {l for i in later for l in lanes_of(i)}
-    exit_text = open("docs/EXIT.md", encoding="utf-8").read() if os.path.exists("docs/EXIT.md") else ""
-    finals = {i["milestone"]["title"]: i for i in sorted(shut, key=lambda i: i["number"], reverse=True)
-              if (i.get("title") or "").startswith("Close ") and i.get("milestone")}
-    finals.update(closes)  # every milestone's Close issue, the open one first: the record reviews of earlier stages
     seen = {}  # milestone -> the comments of its Close issue, oldest first
     def view(m):
         if m not in seen:
-            seen[m] = json.loads(call(["issue", "view", str(finals[m]["number"]), *repo, "--json", "comments"]).stdout
-                                 or '{"comments": []}')["comments"] if m in finals else []
+            seen[m] = json.loads(call(["issue", "view", str(closes[m]["number"]), *repo, "--json", "comments"]).stdout
+                                 or '{"comments": []}')["comments"] if m in closes else []
         return seen[m]
     said = lambda m, prefix: any((c.get("body") or "").startswith(prefix) for c in view(m))
     alone = lambda m: m in closes and not [r for r in rows if r[1]["number"] != closes[m]["number"] and (r[1].get("milestone") or {}).get("title") == m]
-    def state(m):  # reviews() of the mechanisms of m, from the Close issues of m and earlier milestones
-        names = mechanisms(exit_text, m)
-        return reviews(names, [c for x in sorted(finals, key=stage) if stage(x) <= stage(m) for c in view(x)]) if names else {}
-    passed = lambda m: all(said(m, PREFIX[k]) for k in prof["close"]) and all(s == "accepted" for s in state(m).values())
+    passed = lambda m: all(said(m, PREFIX[k]) for k in prof["close"])
     done = lambda m: passed(m) and said(m, REPORT)  # the close is done once the run wrote its report
     # the close pass of the first milestone whose only open issue is its Close issue; later work goes on beside it
     target = keeper(titles, closes) if through else closing(titles, alone, done)  # the phase build: no close pass
@@ -2126,15 +1998,6 @@ def main():
     oldest = run.stdout.strip() if run.returncode == 0 else ""  # no main yet (before the first promote), or no dev
     lag = (now - stamp(oldest)).total_seconds() / 3600 if oldest else 0.0
     first, line = defects(rows, now, late, lag)
-    early = []  # the record reviews of the stage that completes each mechanism (the table of docs/spec/code.md#review-rule)
-    table = mechanism_table(open("docs/spec/code.md", encoding="utf-8").read() if os.path.exists("docs/spec/code.md") else "")
-    if table and not through:
-        hardening = gh(500, "issue", "list", *repo, "--state", "all", "--limit", "500", "--search", "Hardening in:title",
-                       "--json", "number,title,body,milestone,state")
-        hardening = [h for h in hardening if h["title"].startswith("Hardening")]
-        for m, names in hardened(table, hardening, closes):
-            got = reviews(names, [c for x in sorted(finals, key=stage) if stage(x) <= stage(m) for c in view(x)])
-            early.append((m, closes[m]["number"], [n for n in names if got[n] == "due"]))
     heads = subprocess.run(["git", "ls-remote", "--heads", "origin"], capture_output=True, text=True).stdout.split()
     branches = pushed([h[len("refs/heads/"):] for h in heads if h.startswith("refs/heads/")])
     shown = render(rows, current, lanes, train, planned, whole, inversions(issues, train, closed), sum("later" in labels(i) for i in issues),
@@ -2143,8 +2006,8 @@ def main():
     print("\n".join([shown] + lint(issues, unplanned, critical_lanes(text) if prof["stakes"] == "high" else [], rows, subjects if through else None)
                     + joins_of(diffs, {p["number"]: sum(boxes(i) for i in issues if i["number"] in {c["number"] for c in p.get("closingIssuesReferences") or []}) or 1
                                        for p in prs if (steps or {}).get(p["number"]) == "fix"}) + [line] * bool(line) + actions(rows, target, prof, now, close, comments, merged, restructure, days, first,
-                                                            conflicts(prs, trusted), [m for m, s in state(target).items() if s == "due"] if close and not through else [],
-                                                            os.path.exists(STAGING), early, branches,
+                                                            conflicts(prs, trusted),
+                                                            os.path.exists(STAGING), branches,
                                                             unpublished(os.path.join(ROOT, "plan", "wave"), {i["title"] for i in issues}, issues + shut),
                                                             not through and bool(close) and alone(target) and passed(target) and not said(target, REPORT), steps, bool(through))))
 

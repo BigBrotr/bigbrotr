@@ -1449,10 +1449,10 @@ def self_test():
         deny = denied_paths(json.dumps({"permissions": {"deny": ["Edit(**/tests/acceptance/**)", "Edit(**/tools/gate)", "Edit(//data/**)", "Bash(sudo *)"]}}))
         assert deny == ["tests/acceptance", "tools/gate"], deny
         held = [(pr(40, title="Plan the wave v0.6"), "review"), (pr(41, title="Plan the wave v0.7"), "review"),
-                (pr(42, files=[{"path": "tests/acceptance/v0.8-a.sh"}], comments=[late("2026-02-07T10:00:00Z")]), "owner"),
-                (pr(43, files=[{"path": "tests/acceptance/v0.8-b.sh"}], statusCheckRollup=[{"context": "gate/full", "state": "FAILURE"}],
+                (pr(42, files=[{"path": "tests/acceptance/a.sh"}], comments=[late("2026-02-07T10:00:00Z")]), "owner"),
+                (pr(43, files=[{"path": "tests/acceptance/b.sh"}], statusCheckRollup=[{"context": "gate/full", "state": "FAILURE"}],
                     comments=[{"body": "Review: no must-fix"}]), "owner"),
-                (pr(44, files=[{"path": "tests/acceptance/v0.8-c.sh"}], comments=[late("2026-02-07T10:00:00Z")]), "train"),
+                (pr(44, files=[{"path": "tests/acceptance/c.sh"}], comments=[late("2026-02-07T10:00:00Z")]), "train"),
                 (pr(45, files=[{"path": "crates/a.rs"}, {"path": "tests/acceptance/data/x"}], body="- [ ] not done", comments=[{"body": "Review: no must-fix"}]), "owner"),
                 (pr(46, files=[{"path": "crates/a.rs"}], comments=[late("2026-02-07T10:00:00Z")]), "fix")]
         got = steps([c for c, _ in held], critical=[], red=None, review="every", approved=(41, 44), protected=(), denied=deny)
@@ -1471,7 +1471,7 @@ def self_test():
                 (pr(62, body="Waits on: #71\n", comments=[{"body": "Review: no must-fix"}]), "train"),
                 (pr(63, body="see: Spec conflict: inline is not a line", comments=[{"body": "Review: no must-fix"}]), "train"),
                 (pr(64, body="Waits on: #70\n"), "wait"),  # no review yet: it waits, no reviewer starts
-                (pr(65, body="Waits on: #70\n", isDraft=True, files=[{"path": "tests/acceptance/v0.3-x.sh"}]), "wait")]
+                (pr(65, body="Waits on: #70\n", isDraft=True, files=[{"path": "tests/acceptance/x.sh"}]), "wait")]
         got = steps([c for c, _ in spec], critical=[], red=None, review="every", open_issues={70})
         assert [r["step"] for r in got] == [w for _, w in spec], got
         assert got[0]["reason"] == "spec conflict" and got[1]["reason"] == "waits on #70", got
@@ -1510,8 +1510,8 @@ def self_test():
         assert [r["step"] for r in steps([small], [], None)] == ["review"], "every plan PR gets the plan review"
         print("--- the core: tools/next, tools/longrun and .github/workflows train after review; tools/gate and .claude/agents wait")
         core = [(pr(90 + n, files=[{"path": f}], comments=[{"body": "Review: no must-fix"}]), w) for n, (f, w) in enumerate(
-            [("tools/next", "train"), ("tools/longrun", "train"), (".github/workflows/ci.yml", "train"), (".github/ISSUE_TEMPLATE/close.md", "train"),
-             ("tools/gate", "owner"), (".claude/agents/planner.md", "owner"), ("tools/profile", "owner"), ("tests/acceptance/v0.1-x.sh", "owner"),
+            [("tools/next", "train"), ("tools/longrun", "train"), (".github/workflows/ci.yml", "train"), (".github/ISSUE_TEMPLATE/task.md", "train"),
+             ("tools/gate", "owner"), (".claude/agents/planner.md", "owner"), ("tools/profile", "owner"), ("tests/acceptance/x.sh", "owner"),
              ("crates/store/CLAUDE.md", "owner"), ("crates/core/.cargo/config.toml", "owner"), (".cargo/config.toml", "owner"),
              ("crates/core/src/cargo.rs", "train"), ("docs/CLAUDE.md.txt", "train")])]
         got = {r["number"]: r["step"] for r in steps([c for c, _ in core], [], None)}

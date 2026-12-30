@@ -25,7 +25,7 @@ This folder is the specification of BigBrotr: the decided design, one version on
 | [code.md](code.md) | crates, dependency rules, interfaces between crates, errors, logs, metric names, tests, load test, replay server, gate |
 | [../ARCHITECTURE.md](../ARCHITECTURE.md) | one page: what freezes, the data model, the size budget; links into this folder |
 
-The plan (releases, issues, decisions) is in `ROADMAP.md` and `DECISIONS.md` at the root of the repository; the exit tables are in `docs/EXIT.md`.
+The plan (releases, issues, decisions) is in `ROADMAP.md` and `DECISIONS.md` at the root of the repository; what a release must show is in `docs/EXIT.md`.
 
 <a id="cite"></a>
 ## How to cite
@@ -78,7 +78,7 @@ Words: `deprecat-`, `legacy-`, `compat-`, `obsolete-`, `old_`, `_v2`.
 
 Dead code: `crates/net/src/addr/cdn.rs` (the build script).
 
-A failure names the file, the line and the rule. The v1.0 exit runs the test again on the release commit ([../EXIT.md#v1.0](../EXIT.md#v1.0) row 16).
+A failure names the file, the line and the rule.
 
 <a id="vocabulary"></a>
 ## Vocabulary

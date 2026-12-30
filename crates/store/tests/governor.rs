@@ -963,7 +963,7 @@ async fn held_epoch_halves_credit() {
 // Property: a governor that no writer feeds (both chain senders dropped, as for the tick of a job while collect is
 // stopped) reads L = 0, so its calm ticks raise the credit and give bulk work `may_start`.
 // Source of truth: the collect-stopped exception of docs/spec/flow.md#governor (the job goes ahead by the result of
-// its own tick; EXIT v0.4 row 3) and the failing sequence of PR #1103's second review (6 ticks of `pause`, L = 5.0).
+// its own tick) and the failing sequence of PR #1103's second review (6 ticks of `pause`, L = 5.0).
 #[tokio::test]
 async fn unfed_governor_lets_bulk_start() {
     let db = TempDb::new().await;

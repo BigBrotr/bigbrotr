@@ -1,7 +1,8 @@
 #!/bin/sh
 # Load test L on the development host (docs/spec/code.md#load-test): the harness bigbrotr-replay loadtest on the stack
 # of tests/load/compose.yaml and the test corpus, with the flags of this command; it prints rows_passed <n> last.
-# tools/longrun job loadtest runs it. The test corpus is read only: BB_CORPUS, default the archive of the dev host.
+# tools/longrun job loadtest runs it. BB_CORPUS names a copy of the test corpus, which is
+# only read; with none it ends with exit 2.
 #   tests/load/run [--rows 0-5] [--steps 1,10,50,100] [--minutes 20] [--memory 24GB] [--quick]
 #   tests/load/run --rows 6,7 [--quick]   the v0.3 rows: the id_index rebuild at 10 x live, and the guards and
 #                                   prune --before on an 8 GiB volume (tests/load/row7.yaml: ClickHouse privileged,
@@ -15,10 +16,13 @@
 #                                   setup.machine, beside the reports of the development host.
 set -eu
 cd "$(git rev-parse --show-toplevel)"
-corpus=${BB_CORPUS:-/work/archive/bigbrotr-python-2026}
+case " $* " in
+  *" --quick "*) ;; # makes its own events
+  *) [ -n "${BB_CORPUS:-}" ] || { echo "$0: BB_CORPUS is not set: name a copy of the test corpus, never the archive" >&2; exit 2; } ;;
+esac
 # 2,000 relay listeners and their sockets: a service manager can start this with a soft limit of 1,024 open files.
 ulimit -n "$(ulimit -Hn)"
 # The cores of measurements of the development host (tools/longrun, CPUS), for the containers too; a smaller host
 # uses every core.
 if [ -z "${BB_LOAD_CPUS+x}" ] && [ "$(nproc --all)" -gt 23 ]; then export BB_LOAD_CPUS=16-23; fi
-exec cargo run --release --locked --quiet -p bigbrotr-replay -- loadtest --compose tests/load/compose.yaml --corpus "$corpus" "$@"
+exec cargo run --release --locked --quiet -p bigbrotr-replay -- loadtest --compose tests/load/compose.yaml ${BB_CORPUS:+--corpus "$BB_CORPUS"} "$@"

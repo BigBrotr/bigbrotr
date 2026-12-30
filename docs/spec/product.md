@@ -187,7 +187,7 @@ The stages v0.1 to v0.10 are groups of features; each serves one need, and a sta
 | v0.8 | analytics | read the arrival spread of events across relays, the answers of relays to id checks (two rates), deletion compliance on relays that received the request, the events that no audited holder still has, and author-selective absence with its denominators and other explanations |
 | v0.9 | protocols | read and sync the archive as a Nostr relay (REQ, COUNT, NIP-77 server), and search text with NIP-50 |
 | v0.10 | graph | read the follow history (follows gained and lost) and measured counts per key, relay reach (availability and latency apart, from this installation), a ranking (personalized PageRank from declared seeds, recomputable at a past cut) beside those counts, the rank from any key on request, and zap receipt amounts (unverified, with medians and the classes counted apart); export the edge tables; publish NIP-85 assertions of the floor set with a derived service key, served and, when listed, pushed |
-| v1.0 | validate | install for real use and keep the data: every exit table and every long proof has passed (the 72 h and 7-day runs, the multi-month test, the full-density and scale runs, the run on the target disks, the upgrade and rollback with data kept, the restore drill at size, the seed list validated over days, the security review of the whole, the estimate check); the first production install ([../EXIT.md#v1.0](../EXIT.md#v1.0)) |
+| v1.0 | validate | install for real use and keep the data: every value of [../EXIT.md](../EXIT.md) has passed; the first production install |
 
 Later rows, each with the event that brings it back:
 
@@ -264,7 +264,7 @@ The project does not do these six things. Next to each, what the product still d
 | write privacy policies or legal texts | collects only public events; the user chooses relays and kinds |
 | handle removal requests or keep suppression lists | marks NIP-09 deletions at read time; lets the user block a relay and `prune` rows |
 | write a crawl policy for relays (terms, opt-out handling) | sends a fixed `User-Agent` that names BigBrotr, its version and the operators page, plus the user's contact when `[identity] contact` is set; the operators page says what BigBrotr asks, how often, and how to rate-limit or block it ([config.md#identity](config.md#identity)). The project cares for one list only, its own default seeds: a relay operator who asks leaves them (`config/seeds-exclude.txt`, read by the seed refresh, which never adds such a relay back, [census.md#seeds-exclude](census.md#seeds-exclude)). That file is not a suppression list for installations: an installation that already knows the relay, or finds it by discovery, still reads it, and the operator blocks it as the operators page says |
-| plan the owner's servers, disks or network | is tested on a staging instance on the development VM ([deploy.md#staging](deploy.md#staging)); the v1.0 exit names a disk class, not a machine, and the first production install is an owner step of v1.0 |
+| plan the owner's servers, disks or network | is tested on a staging instance on the development VM ([deploy.md#staging](deploy.md#staging)); [../EXIT.md](../EXIT.md) names a disk class, not a machine, and the first production install is an owner step of v1.0 |
 
 A web interface that a user hosts for their own instance is a product feature, not a data service.
 
