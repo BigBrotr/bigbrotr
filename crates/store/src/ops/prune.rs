@@ -1817,7 +1817,7 @@ async fn writers_stopped(
         };
         let waited = called.elapsed();
         if waited >= bound {
-            return Err(not_stopped(writer, runs, waited.as_secs()));
+            return Err(not_stopped(writer, runs, bound));
         }
         if said != Some(writer) {
             match writer {
@@ -1854,8 +1854,8 @@ impl std::fmt::Display for Writes {
     }
 }
 
-/// The error of a prune that gave up after `waited` seconds, while `runs` was left of `writer`.
-fn not_stopped(writer: Writes, runs: Runs, waited: u64) -> Error {
+/// The error of a prune that gave up at its `bound`, while `runs` was left of `writer`.
+fn not_stopped(writer: Writes, runs: Runs, bound: Duration) -> Error {
     let again = match writer {
         Writes::Collect => "docker compose logs collect --tail 50".to_owned(),
         Writes::Release => "docker compose logs maintain --tail 50".to_owned(),
@@ -1875,7 +1875,7 @@ fn not_stopped(writer: Writes, runs: Runs, waited: u64) -> Error {
         Runs::Lock | Runs::Nothing => "it still holds its lock".to_owned(),
     };
     Error::CollectNotStopped {
-        detail: format!("{writer} did not stop in {waited} s: {left}"),
+        detail: format!("{writer} did not stop in {} s: {left}", bound.as_secs()),
         fix,
     }
 }
