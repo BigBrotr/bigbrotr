@@ -62,7 +62,7 @@ impl<'a> FromSql<'a> for BodyWriter {
 
 /// The open row of an epoch sealed at `$1`. Its number: `$1`, or 1 above the highest number of `batch` and `open_epoch`
 /// when that is higher; never 0, as a writer starts at 1 with a clock at 1970.
-const TAKE_FROM: &str = "INSERT INTO open_epoch (epoch, writer, days) \
+const TAKE_FROM: &str = "INSERT INTO open_epoch (epoch, writer, authors) \
      SELECT greatest($1, 1, 1 + (SELECT max(epoch) FROM batch), 1 + (SELECT max(epoch) FROM open_epoch)), $2, $3";
 
 /// Takes the number of an epoch that `writer` sealed at `seal_ms` (`TAKE_FROM`). The lock `epoch_number` is held before
@@ -72,21 +72,21 @@ const TAKE_FROM: &str = "INSERT INTO open_epoch (epoch, writer, days) \
 /// it that is left at a seal is that of a take whose answer was lost, and nothing was sent under it. So its take runs
 /// on the connection that holds the lock of the lane.
 ///
-/// `days`: the insert days of the bodies of an import block, the read that gives them their locator rows
-/// when the block was cut looks at no other day; none for collect, whose journal has its bodies.
+/// `authors`: the public keys of the bodies of an import block, one after the other. With them the rows of `by_arrival`
+/// name the keys of these bodies, when the block is cut (`doubt::Blocks`); none for collect, whose journal has the keys.
 ///
 /// After an error the transaction can be open or committed: the caller closes the connection, or ends.
 pub async fn take(
     c: &Client,
     writer: BodyWriter,
     seal_ms: i64,
-    days: &[i32],
+    authors: &[u8],
 ) -> Result<u64, Error> {
     let name = writer.to_string();
     let values: [(&(dyn ToSql + Sync), Type); 3] = [
         (&seal_ms, Type::INT8),
         (&name, Type::TEXT),
-        (&days, Type::INT4_ARRAY),
+        (&authors, Type::BYTEA),
     ];
     let sql = format!("{TAKE_FROM} RETURNING epoch");
     let (row, _) = locked(c, &lost(writer), &sql, &values, "", &[]).await?;
@@ -105,7 +105,7 @@ pub(crate) async fn take_with_journal(
 ) -> Result<(u64, Option<Held>), Error> {
     let writer = BodyWriter::Collect(lane);
     let name = writer.to_string();
-    let days: &[i32] = &[];
+    let authors: &[u8] = &[];
     let sql = format!(
         "WITH taken AS ({TAKE_FROM} RETURNING epoch) SELECT epoch, \
          NOT EXISTS (SELECT 1 FROM epoch_journal AS j WHERE j.epoch = taken.epoch) FROM taken"
@@ -113,7 +113,7 @@ pub(crate) async fn take_with_journal(
     let values: [(&(dyn ToSql + Sync), Type); 3] = [
         (&seal_ms, Type::INT8),
         (&name, Type::TEXT),
-        (&days, Type::INT4_ARRAY),
+        (&authors, Type::BYTEA),
     ];
     let columns: Vec<_> = journal.into_iter().flat_map(Journal::columns).collect();
     let rows: Vec<Vec<(&(dyn ToSql + Sync), Type)>> = columns
@@ -145,12 +145,12 @@ pub(crate) async fn take_whole(
 ) -> Result<u64, Error> {
     let writer = BodyWriter::Collect(Lane::Live);
     let (name, ins) = (writer.to_string(), i32::from(ins));
-    let days: &[i32] = &[];
+    let authors: &[u8] = &[];
     let sql = format!("{TAKE_FROM} RETURNING epoch");
     let values: [(&(dyn ToSql + Sync), Type); 3] = [
         (&seal_ms, Type::INT8),
         (&name, Type::TEXT),
-        (&days, Type::INT4_ARRAY),
+        (&authors, Type::BYTEA),
     ];
     let parts: Vec<&[u8]> = whole.map_or(Vec::new(), |w| live_journal::parts(w).collect());
     let n = i32::try_from(parts.len()).unwrap_or(i32::MAX);
@@ -180,11 +180,11 @@ pub(crate) async fn take_whole(
 /// Unlike `take` it deletes no open row: before the first epoch of a run the epoch that a crash cut has one.
 pub(crate) async fn take_again(c: &Client, now_ms: i64) -> Result<u64, Error> {
     let name = BodyWriter::Collect(Lane::Live).to_string();
-    let days: &[i32] = &[];
+    let authors: &[u8] = &[];
     let values: [(&(dyn ToSql + Sync), Type); 3] = [
         (&now_ms, Type::INT8),
         (&name, Type::TEXT),
-        (&days, Type::INT4_ARRAY),
+        (&authors, Type::BYTEA),
     ];
     let sql = format!("{TAKE_FROM} RETURNING epoch");
     let (row, _) = locked(c, "", &sql, &values, "", &[]).await?;
@@ -208,7 +208,7 @@ pub(crate) async fn is_open(c: &impl GenericClient, epoch: u64) -> Result<bool, 
 pub(crate) async fn reopen(c: &Client, held: Held, now_ms: i64) -> Result<Held, Error> {
     let epoch = i64::try_from(held.epoch).unwrap_or(i64::MAX);
     let name = BodyWriter::Collect(Lane::Live).to_string();
-    let days: &[i32] = &[];
+    let authors: &[u8] = &[];
     let digests = held.digests();
     // Locked before the statement reads them: what it compares is what it moves.
     let lock = format!("SELECT FROM epoch_journal WHERE epoch = {epoch} ORDER BY part FOR UPDATE");
@@ -226,7 +226,7 @@ pub(crate) async fn reopen(c: &Client, held: Held, now_ms: i64) -> Result<Held, 
     let values: [(&(dyn ToSql + Sync), Type); 5] = [
         (&now_ms, Type::INT8),
         (&name, Type::TEXT),
-        (&days, Type::INT4_ARRAY),
+        (&authors, Type::BYTEA),
         (&epoch, Type::INT8),
         (&digests, Type::BYTEA_ARRAY),
     ];
@@ -342,14 +342,14 @@ pub(crate) async fn list(c: &impl GenericClient) -> Result<Vec<(i64, BodyWriter)
         .collect()
 }
 
-/// The open numbers of `writer`, each with the insert days of its bodies.
+/// The open numbers of `writer`, each with the authors of its bodies.
 pub(crate) async fn of_writer(
     c: &impl GenericClient,
     writer: BodyWriter,
-) -> Result<Vec<(i64, Vec<i32>)>, Error> {
+) -> Result<Vec<(i64, Vec<u8>)>, Error> {
     let at = "read the open numbers of a writer";
     c.query(
-        "SELECT epoch, days FROM open_epoch WHERE writer = $1 ORDER BY epoch",
+        "SELECT epoch, authors FROM open_epoch WHERE writer = $1 ORDER BY epoch",
         &[&writer.to_string()],
     )
     .await
@@ -381,7 +381,8 @@ pub async fn acknowledged(c: &impl GenericClient, epoch: u64) -> Result<(), Erro
 /// (docs/spec/data.md#writer-stopped): a row of the record that lands under a number later can be below a position
 /// that a walk by arrival has passed.
 ///
-/// For an import only after `doubt::blocks`: from here on nothing names the bodies whose locator rows a stop can have cut.
+/// For an import only after its `doubt::Blocks`: from here on nothing names the bodies whose locator rows a stop can have
+/// cut.
 pub async fn release(c: &impl GenericClient, writer: BodyWriter) -> Result<u64, Error> {
     let at = format!("release the epoch numbers of {writer}");
     c.execute(

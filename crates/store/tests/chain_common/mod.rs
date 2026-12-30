@@ -693,6 +693,45 @@ pub(crate) async fn locators(db: &TempDb) -> [Vec<u8>; 4] {
     out
 }
 
+/// 240,000 events of 5,000 authors in 12 months, the last of them the month of second 1,790,000,000, in one part a month.
+pub(crate) async fn a_year_of_others(db: &TempDb) {
+    let sql = "INSERT INTO events (kind, pubkey, created_at, id, sig, tags, content, content_len, level, ins) \
+               SELECT 1, SHA256(toString(number % 5000)), 1760000000 + number % 12 * 2678400, SHA256(toString(number)), \
+                 toFixedString('', 64), [['t', 'other']], '', 0, 'full', 1 FROM numbers(240000)";
+    db.clickhouse().query(sql).execute().await.unwrap();
+}
+
+/// The time of ClickHouse, for `marks_of_events`.
+pub(crate) async fn clock_us(db: &TempDb) -> i64 {
+    let sql = "SELECT toUnixTimestamp64Micro(now64(6))";
+    db.clickhouse().query(sql).fetch_one().await.unwrap()
+}
+
+/// The most granules that one statement since `from_us` opened, of those that read `events`; the granules of the largest
+/// month of `events`; and those of all months.
+pub(crate) async fn marks_of_events(db: &TempDb, from_us: i64) -> (u64, u64, u64) {
+    let read: Vec<u64> = db
+        .query_log(
+            &format!(
+                "SELECT ProfileEvents['SelectedMarks'] FROM system.query_log WHERE current_database = ? \
+                 AND type = 'QueryFinish' AND has(tables, concat(current_database, '.events')) \
+                 AND event_time_microseconds >= fromUnixTimestamp64Micro({from_us}) AND query_kind IN ('Select', 'Insert')"
+            ),
+            1,
+        )
+        .await;
+    let (month, all) = db
+        .clickhouse()
+        .query(
+            "SELECT max(marks), sum(marks) FROM (SELECT sum(marks) AS marks FROM system.parts \
+             WHERE database = currentDatabase() AND table = 'events' AND active GROUP BY partition_id)",
+        )
+        .fetch_one()
+        .await
+        .unwrap();
+    (read.into_iter().max().unwrap(), month, all)
+}
+
 /// The chain id of `table` in the live lane, in the form of docs/spec/data.md#writer-stopped, built here.
 pub(crate) fn chain_id(db: &TempDb, table: &str, token: &str) -> String {
     format!("chain:{}:{table}:live:{token}", db.name())

@@ -36,7 +36,7 @@ use crate::ops::rebuild;
 use crate::ops::text_index::ON_INSERT;
 use crate::pg::Connection;
 use crate::url::ClickHouseUrl;
-use crate::writer::doubt::DOUBT;
+use crate::writer::doubt::{self, DOUBT};
 use crate::writer::{
     Ack, Acked, CensusEpoch, ColdBytes, Epoch, Lane, Lanes, Refused, StateLogRow, Writer, lower,
     lower_to,
@@ -1613,9 +1613,12 @@ fn unix_s() -> u64 {
 /// Writes the rows of `locators` for the rows of `events` that `filter` keeps, as the chain does after its bodies: for the
 /// bodies that a test wrote by SQL.
 pub async fn locate(store: &Store, locators: &[Locator], filter: &str) {
-    rebuild::of_rows(store.clickhouse(), locators, filter, &[])
-        .await
-        .expect("the locator rows");
+    for &locator in locators {
+        let insert = rebuild::Rows::of_chain(locator).insert(filter);
+        doubt::insert(store.clickhouse().query(&insert))
+            .await
+            .expect("the locator rows");
+    }
 }
 
 /// `locator` waits for its whole rebuild from now on, or is whole again, as a rebuild says it.

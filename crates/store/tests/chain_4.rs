@@ -22,8 +22,9 @@ mod chain {
     use std::sync::Arc;
     use std::time::Duration;
 
-    use bigbrotr_core::EventId;
+    use bigbrotr_core::{EventId, Kind};
     use bigbrotr_core::nip19::Input;
+    use bigbrotr_replay::fixtures::{keys, signed};
     use bigbrotr_store::chain::{COLD_QUOTA_MAX, Inputs, Item};
     use bigbrotr_store::dedupe::Recent;
     use bigbrotr_store::locator::Locator;
@@ -409,6 +410,41 @@ mod chain {
             let rows = format!("SELECT count() FROM {table} FINAL");
             assert_eq!(ch_count(&db, &rows).await, times * 10, "{table}");
         }
+    }
+
+    // Property: the end of a cut epoch reads the bodies of the epoch by key: no statement opens more of `events` than the
+    // months of its bodies, one at a time, have. Source of truth: the granules in the query log of ClickHouse, and those of
+    // the parts.
+    #[tokio::test]
+    async fn the_end_of_a_cut_epoch_follows_what_it_held() {
+        let db = TempDb::without_fsync().await;
+        let relay = relays(&db, 1).await[0];
+        a_year_of_others(&db).await;
+        let tags = vec![vec!["t".to_owned(), "cut".to_owned()]];
+        let mut epoch = testkit::epoch(0);
+        for (n, month) in (0..20).zip([1_790_000_000, 1_780_000_000].into_iter().cycle()) {
+            let e = signed(
+                &keys()[0],
+                month + n,
+                Kind(1),
+                tags.clone(),
+                n.to_string(),
+            );
+            epoch.push(known_copy_at(&e, relay, 1, Level::Full), Seen::New);
+        }
+        testkit::seal(&mut epoch, SEAL_MS, W_MS);
+        refuse(&db, "tags").await;
+        let cut = testkit::commit(&mut db.writers().await.bulk, &mut epoch).await;
+        cut.unwrap_err();
+        allow(&db, "tags").await;
+
+        let from = clock_us(&db).await;
+        let mut start = db.writers().await.bulk;
+        assert_eq!(start.complete_journal().await.unwrap().len(), 1);
+        let (most, month, all) = marks_of_events(&db, from).await;
+        assert!(most <= month && month < all / 2, "{most} {month} {all}");
+        let tags = "SELECT count() FROM tags FINAL WHERE name = 't' AND value = 'cut'";
+        assert_eq!(ch_count(&db, tags).await, 20);
     }
 
     // Property: a kill between `events` and any of the four locators, in either lane, leaves no body without its locator

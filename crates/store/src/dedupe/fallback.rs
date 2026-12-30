@@ -14,9 +14,12 @@
 //! default of the engine keeps about 100 KB for each read that misses the page cache to the end of the query, so a full
 //! queue would pass the limit of the query on a large record and be sent again with no end.
 
+use std::collections::BTreeMap;
+
 use bigbrotr_core::{Event, EventId, Kind, Level, PubKey};
 use serde::{Deserialize, Serialize};
 
+use crate::calendar::partition;
 use crate::client::{Client, Query};
 use crate::{Error, Store, ch_error};
 
@@ -65,6 +68,17 @@ struct Row {
     ins: u16,
 }
 
+impl Row {
+    fn key(&self) -> Key {
+        Key {
+            kind: Kind(self.kind),
+            pubkey: PubKey(self.pubkey),
+            created_at: self.created_at,
+            id: EventId(self.id),
+        }
+    }
+}
+
 /// What `events` holds of an id: its richest level, as `events.level`, its first insert day, and whether one of its
 /// rows is lowered.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, clickhouse::Row, Serialize, Deserialize)]
@@ -105,16 +119,12 @@ pub async fn resolve(store: &Store, keys: &[Key]) -> Result<Vec<Found>, Error> {
 
 /// `resolve` with the client `ch`: the writer reads with its own user (`Writer::complete_journal`).
 pub(crate) async fn read(ch: &Client, keys: &[Key]) -> Result<Vec<Found>, Error> {
-    let rows: Vec<Row> = rows(ch, keys, "kind, pubkey, created_at, id, min(ins) AS ins").await?;
+    let columns = "kind, pubkey, created_at, id, min(ins) AS ins";
+    let rows: Vec<Row> = rows(ch, keys.chunks(BATCH).map(matching), columns).await?;
     Ok(rows
         .into_iter()
         .map(|r| Found {
-            key: Key {
-                kind: Kind(r.kind),
-                pubkey: PubKey(r.pubkey),
-                created_at: r.created_at,
-                id: EventId(r.id),
-            },
+            key: r.key(),
             ins: r.ins,
         })
         .collect())
@@ -128,20 +138,29 @@ pub async fn resolve_levels(store: &Store, keys: &[Key]) -> Result<Vec<Stored>, 
 /// `read` with the stored level of each key: an import and a refetch write a body again only at a richer level
 /// (docs/spec/data.md#import).
 pub(crate) async fn stored(ch: &Client, keys: &[Key]) -> Result<Vec<Stored>, Error> {
-    let columns = "id, max(level) AS level, min(ins) AS ins, max(lowered) AS lowered";
-    rows(ch, keys, columns).await
+    rows(ch, keys.chunks(BATCH).map(matching), STORED).await
 }
 
-/// `columns` of each key of `keys` that `events` holds, one row a key.
-async fn rows<R>(ch: &Client, keys: &[Key], columns: &str) -> Result<Vec<R>, Error>
+/// `stored` with a statement for each month, for what a stop left: its cost follows the keys, also in a large record.
+pub(crate) async fn stored_by_month(ch: &Client, keys: &[Key]) -> Result<Vec<Stored>, Error> {
+    rows(ch, by_month(keys).iter().map(OfMonth::filter), STORED).await
+}
+
+const STORED: &str = "id, max(level) AS level, min(ins) AS ins, max(lowered) AS lowered";
+
+/// `columns` of each key that `events` holds of those of `filters` (`matching`), one row a key.
+async fn rows<R>(
+    ch: &Client,
+    filters: impl Iterator<Item = (String, Vec<String>)>,
+    columns: &str,
+) -> Result<Vec<R>, Error>
 where
     R: clickhouse::RowOwned + clickhouse::RowRead,
 {
     let mut found = Vec::new();
-    for batch in keys.chunks(BATCH) {
-        let (rows, fields) = of_keys(batch);
+    for (filter, fields) in filters {
         let sql = format!(
-            "SELECT {columns} {rows} GROUP BY kind, pubkey, created_at, id \
+            "SELECT {columns} FROM events {filter} GROUP BY kind, pubkey, created_at, id \
              SETTINGS local_filesystem_read_method = 'pread'"
         );
         let rows: Vec<R> = with_fields(ch.query(&sql), &fields)
@@ -153,35 +172,101 @@ where
     Ok(found)
 }
 
-/// `FROM events` with the filter of `keys`, at most `BATCH`, and the parameters that it reads.
-pub(crate) fn of_keys(keys: &[Key]) -> (String, Vec<String>) {
+/// `keys` by the month of `events` that can hold them, at most `BATCH` in one. A read by key opens a granule for each key in
+/// each part that it asks, so one statement for keys of many months reads the ids of nearly the whole table.
+pub(crate) fn by_month(keys: &[Key]) -> Vec<OfMonth> {
+    let mut months: BTreeMap<u32, Vec<Key>> = BTreeMap::new();
+    for key in keys {
+        let month = partition(key.created_at);
+        months.entry(month).or_default().push(*key);
+    }
+    let batches = |(month, keys): (u32, Vec<Key>)| {
+        let batches: Vec<_> = keys.chunks(BATCH).map(<[Key]>::to_vec).collect();
+        batches.into_iter().map(move |keys| OfMonth { month, keys })
+    };
+    months.into_iter().flat_map(batches).collect()
+}
+
+/// Keys of one month partition of `events`.
+pub(crate) struct OfMonth {
+    pub(crate) month: u32,
+    pub(crate) keys: Vec<Key>,
+}
+
+impl OfMonth {
+    /// `matching` in this month.
+    pub(crate) fn filter(&self) -> (String, Vec<String>) {
+        let (filter, fields) = matching(&self.keys);
+        (
+            format!("{filter} AND _partition_id = '{}'", self.month),
+            fields,
+        )
+    }
+
+    /// The second half of the keys, which this one no longer has; `None` for one key.
+    pub(crate) fn split(&mut self) -> Option<OfMonth> {
+        let half = (self.keys.len() > 1).then(|| self.keys.split_off(self.keys.len() / 2))?;
+        Some(OfMonth {
+            month: self.month,
+            keys: half,
+        })
+    }
+}
+
+/// The keys that `events` holds and that begin like one of `starts`, keys whose id has its first 8 bytes and zeros.
+/// `indexHint` picks the granules: the rows of one start are neighbours, and lie between its lowest and its highest id. So
+/// an author with any number of events in the same second costs no more than another one.
+pub(crate) async fn begin(ch: &Client, starts: &[Key]) -> Result<Vec<Key>, Error> {
+    let mut keys = Vec::new();
+    for of in by_month(starts) {
+        let (table, fields) = as_table(&of.keys);
+        let sql = format!(
+            "SELECT kind, pubkey, created_at, id, min(ins) AS ins FROM events WHERE _partition_id = '{}' \
+             AND indexHint((kind, pubkey, created_at, id) IN (SELECT kind, pubkey, created_at, \
+               toFixedString(concat(substring(id, 1, 8), arrayJoin([repeat(unhex('00'), 24), repeat(unhex('ff'), 24)])), 32) \
+               FROM {table})) \
+             AND (kind, pubkey, created_at, toFixedString(substring(id, 1, 8), 8)) IN \
+               (SELECT kind, pubkey, created_at, toFixedString(substring(id, 1, 8), 8) FROM {table}) \
+             GROUP BY kind, pubkey, created_at, id",
+            of.month
+        );
+        let rows: Vec<Row> = with_fields(ch.query(&sql), &fields)
+            .fetch_all()
+            .await
+            .map_err(ch_error("read the events keys that begin like others"))?;
+        keys.extend(rows.iter().map(Row::key));
+    }
+    Ok(keys)
+}
+
+/// The filter of `keys`, at most `BATCH`, for a read of `events`, and the parameters that it reads.
+fn matching(keys: &[Key]) -> (String, Vec<String>) {
     let (bytes, fields) = bytes_of(&packed(keys));
     // The offsets are those of `KEY_BYTES`, from 1.
-    let rows = format!(
-        "FROM events \
-         PREWHERE id IN ({bytes} \
+    let filter = format!(
+        "PREWHERE id IN ({bytes} \
          SELECT toFixedString(substring(bytes, n * {KEY_BYTES} + 43, 32), 32) \
          FROM (SELECT arrayJoin(range(intDiv(length(bytes), {KEY_BYTES}))) AS n)) \
-         WHERE {}",
-        is_one_of(&bytes)
+         WHERE (kind, pubkey, created_at, id) IN ({})",
+        rows_in(&bytes)
     );
-    (rows, fields)
+    (filter, fields)
 }
 
-/// The filter of `keys`, at most `BATCH`, for the rows of `events`, and the parameters that it reads.
-pub(crate) fn of_these(keys: &[Key]) -> (String, Vec<String>) {
+/// `keys`, at most `BATCH`, as a table with the columns of the key, and the parameters that it reads.
+pub(crate) fn as_table(keys: &[Key]) -> (String, Vec<String>) {
     let (bytes, fields) = bytes_of(&packed(keys));
-    (is_one_of(&bytes), fields)
+    (format!("({})", rows_in(&bytes)), fields)
 }
 
-/// Whether a row of `events` has one of the keys that `bytes` joins.
-fn is_one_of(bytes: &str) -> String {
+/// The keys that `bytes` joins, one row each.
+fn rows_in(bytes: &str) -> String {
     format!(
-        "(kind, pubkey, created_at, id) IN ({bytes} \
-         SELECT reinterpretAsUInt16(substring(k, 1, 2)), toFixedString(substring(k, 3, 32), 32), \
-         reinterpretAsUInt64(substring(k, 35, 8)), toFixedString(substring(k, 43, 32), 32) \
+        "{bytes} \
+         SELECT reinterpretAsUInt16(substring(k, 1, 2)) AS kind, toFixedString(substring(k, 3, 32), 32) AS pubkey, \
+         reinterpretAsUInt64(substring(k, 35, 8)) AS created_at, toFixedString(substring(k, 43, 32), 32) AS id \
          FROM (SELECT arrayJoin(arrayMap(n -> substring(bytes, n * {KEY_BYTES} + 1, {KEY_BYTES}), \
-         range(intDiv(length(bytes), {KEY_BYTES})))) AS k))"
+         range(intDiv(length(bytes), {KEY_BYTES})))) AS k)"
     )
 }
 

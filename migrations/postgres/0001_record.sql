@@ -61,7 +61,7 @@ CREATE INDEX batch_ins ON batch (writer, ins);  -- for the last insert day of a 
 CREATE TABLE open_epoch (                -- one row per epoch number that is taken and not acknowledged: the walk by arrival ends below the lowest
   epoch    bigint PRIMARY KEY,           -- the millisecond of the seal, or 1 above the highest number of batch and open_epoch when that is higher
   writer   text NOT NULL,                -- live | bulk (the lanes of collect) | import:<id>
-  days     integer[] NOT NULL DEFAULT '{}' -- insert days of the bodies of an import block: only they are read for its locator rows when its writer stopped
+  authors  bytea NOT NULL DEFAULT ''     -- public keys of the bodies of an import block, 32 bytes each: they and by_arrival name these bodies when its writer stopped
 );
 
 CREATE TABLE job (                      -- jobs and positions, e.g. 'discover:event', 'rebuild:relay_day', 'import:<id>'

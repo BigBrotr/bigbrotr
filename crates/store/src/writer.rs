@@ -1167,6 +1167,7 @@ impl Writer {
             return Err(Error::CollectLocked);
         }
         for (part, rows) in again {
+            let part = i32::try_from(part).unwrap_or(i32::MAX);
             repeats::add(&tx, repeats::Table::Events, part, rows).await?;
         }
         tx.commit().await.map_err(pg_error(at))?;
@@ -1203,7 +1204,7 @@ impl Writer {
                 .and_modify(|s| s.first_seen = s.first_seen.min(e.first_seen))
                 .or_insert(*e);
         }
-        let stored: Found = fallback::stored(&self.ch, &journal_keys(row))
+        let stored: Found = fallback::stored_by_month(&self.ch, &journal_keys(row))
             .await?
             .into_iter()
             .map(|s| (s.id, s))

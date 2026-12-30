@@ -1233,6 +1233,76 @@ async fn cut_block_gets_its_locators() {
     }
 }
 
+// Property: `maintain` releases a cut block by the keys of its bodies, in slices: no statement opens more of `events` than
+// one month has, a tick that leaves slices releases nothing, and then each body has its rows in each locator and no other
+// row is there. Boundaries: more bodies of one author in one second than a slice holds, and more months than a tick
+// writes. Source of truth: `events`, the granules in the query log of ClickHouse, and those of the parts.
+#[tokio::test]
+async fn a_cut_block_is_released_in_slices_of_its_keys() {
+    const SECOND: u64 = 1_790_000_000;
+    let db = TempDb::without_fsync().await;
+    let relay = relays(&db, 1).await[0];
+    a_year_of_others(&db).await;
+    let before = "SELECT count() FROM events WHERE ins = 1";
+    assert_eq!(ch_count(&db, before).await, 240_000);
+    let event = |n: u64, at: u64| {
+        let tags = vec![vec!["t".to_owned(), format!("cut {}", n % 7)]];
+        signed(&keys()[0], at, Kind(1), tags, format!("text {n}"))
+    };
+    let mut events: Vec<Event> = (0..10_050).map(|n| event(n, SECOND)).collect();
+    events.extend((1..=6).map(|n| event(20_000 + n, SECOND - n * 2_678_400)));
+    let role = db.store_as("collect").await;
+    let run = import(&db, &role).await;
+    for locator in LOCATORS {
+        refuse(&db, locator.as_str()).await;
+    }
+    let cut = run
+        .block(block(&events, relay), |_| Checkpoint::new())
+        .await;
+    assert!(matches!(cut, Err(Error::ClickHouse { .. })), "{cut:?}");
+    drop(run);
+
+    // The process has gone, and its session: the first tick that says so writes the first slices.
+    let now = UNIX_EPOCH + Duration::from_millis(u64::try_from(SEAL_MS).unwrap());
+    let from = clock_us(&db).await;
+    let rows = "SELECT count() FROM by_time FINAL";
+    let mut seen = Vec::new();
+    let freed = loop {
+        let freed = db.store().free_stopped_writers(now).await.unwrap();
+        seen.push(ch_count(&db, rows).await);
+        if !freed.is_empty() {
+            break freed;
+        }
+        assert_eq!(open_rows(&db).await.len(), 1);
+    };
+    assert!(matches!(freed[..], [(_, Ok(1))]), "{freed:?}");
+    assert!(seen.iter().any(|n| (1..10_056).contains(n)), "{seen:?}");
+    let (most, month, all) = marks_of_events(&db, from).await;
+    assert!(most <= month && month < all / 2, "{most} {month} {all}");
+
+    // The bodies of the others came by SQL and have no locator row.
+    for (locator, key, of) in [
+        ("id_index", "id8, created_at, kind, pk4", "substring(id, 1, 8), created_at, kind, substring(pubkey, 1, 4)"),
+        ("by_time", "kind, created_at, id8, pk4", "kind, created_at, substring(id, 1, 8), substring(pubkey, 1, 4)"),
+        ("by_author", "pk8, created_at, kind, id8", "substring(pubkey, 1, 8), created_at, kind, substring(id, 1, 8)"),
+        (
+            "tags",
+            "name, value, created_at, kind, pk4, id4",
+            "'t', tags[1][2], created_at, kind, substring(pubkey, 1, 4), substring(id, 1, 4)",
+        ),
+    ] {
+        let all = format!("SELECT count() FROM {locator} FINAL");
+        let lacks = format!(
+            "SELECT count() FROM events FINAL WHERE ins != 1 AND ({of}) NOT IN (SELECT {key} FROM {locator})"
+        );
+        assert_eq!(
+            (ch_count(&db, &all).await, ch_count(&db, &lacks).await),
+            (10_056, 0),
+            "{locator}"
+        );
+    }
+}
+
 // Property: a disk that refuses each call, and a killed import that nobody runs again: the ticks of `maintain` leave a
 // bounded number of copies of its open block, however many they are. Source of truth: `events` by SQL.
 #[tokio::test]

@@ -7,8 +7,10 @@ use std::time::{Duration, SystemTime};
 
 use tokio_postgres::GenericClient;
 
-use super::{ChainIds, Form, ImportIds, Lane, doubt};
-use crate::disk_sync::{Ended, Rows};
+use super::doubt::Blocks;
+use super::{ChainIds, Form, ImportIds, Lane};
+use crate::disk_sync::{Ended, Rows, Since};
+use crate::ops::bulk;
 use crate::pg::Again;
 use crate::pg::lock::{self, Key};
 use crate::pg::rows::open_epoch::{self, BodyWriter};
@@ -27,15 +29,21 @@ const RUNNING_WAIT: Duration = Duration::from_secs(2);
 const AGAIN_FIRST: Duration = Duration::from_secs(10);
 const AGAIN_MOST: Duration = Duration::from_secs(3_600);
 
-/// By import, what was written again of it and waits for a call.
+/// The slices of the blocks of a stopped import (`doubt::Blocks`) that one tick writes (start value): the alerts and the
+/// heartbeat of `maintain` wait for the tick.
+const SLICES_OF_A_TICK: usize = 5;
+
+/// By import, how far the release of its numbers is.
 #[derive(Default)]
 pub(crate) struct Leaving(tokio::sync::Mutex<HashMap<BodyWriter, Left>>);
 
 struct Left {
-    blocks: Vec<i64>,
-    ended: Ended,
-    /// When it is written again, if the call fails, and the wait up to then.
-    next: SystemTime,
+    blocks: Blocks,
+    /// Before the first write.
+    since: Since,
+    /// Once every slice is written: the end of the writes, and when all goes again if the call fails.
+    ended: Option<(Ended, SystemTime)>,
+    /// The wait up to then.
     wait: Duration,
 }
 
@@ -176,42 +184,59 @@ impl Store {
         Ok(freed)
     }
 
+    /// The slices of one tick, then the release once a call covers them all. It asks for no go-ahead of the governor: every
+    /// walk by arrival ends below the number of the block until this is done, so it goes on in small steps, under the
+    /// limits of a job, also while bulk work waits.
     async fn free_import(&self, writer: BodyWriter, now: SystemTime) -> Result<u64, Error> {
         let mut leaving = self.leaving.0.lock().await;
         let mut wait = AGAIN_FIRST;
-        if let Some(left) = leaving.get(&writer) {
-            match self.disk.rows(left.ended) {
+        if let Some(left) = leaving.get(&writer)
+            && let Some((ended, next)) = left.ended
+        {
+            match self.disk.rows(ended) {
                 Rows::Waiting => return Ok(0),
                 Rows::OnDisk => {
-                    let freed = self.free(writer, now, Some(&left.blocks)).await?;
+                    let numbers = left.blocks.numbers();
+                    let freed = self.free(writer, now, Some(&numbers)).await?;
                     leaving.remove(&writer);
                     return Ok(freed);
                 }
-                Rows::Lost if now < left.next => return Ok(0),
+                Rows::Lost if now < next => return Ok(0),
                 Rows::Lost => wait = AGAIN_MOST.min(left.wait * 2),
             }
         }
         if !self.writer_stopped(writer).await? {
             return Ok(0);
         }
-        let since = self.disk.since();
         let blocks = self
-            .postgres_run(Again::Always, |pg| async move {
-                doubt::blocks(self.clickhouse(), pg, writer).await
-            })
+            .postgres_run(Again::Always, |pg| Blocks::of(pg, writer))
             .await?;
-        let ended = self.disk.ended(since);
-        if self.disk.rows(ended) == Rows::OnDisk {
-            return self.free(writer, now, Some(&blocks)).await;
-        }
-        let left = Left {
-            blocks,
-            ended,
-            next: now + wait,
-            wait,
+        let mut left = match leaving.remove(&writer) {
+            // Not those of a run that went on since the last tick and has stopped again.
+            Some(left) if left.ended.is_none() && left.blocks.numbers() == blocks.numbers() => left,
+            _ => Left {
+                blocks,
+                since: self.disk.since(),
+                ended: None,
+                wait,
+            },
         };
+        let ch = bulk::limited(self.clickhouse());
+        let mut written = Ok(());
+        for _ in 0..SLICES_OF_A_TICK {
+            if written.is_ok() && !left.blocks.is_done() {
+                written = left.blocks.next(&ch).await;
+            }
+        }
+        if left.blocks.is_done() {
+            let ended = self.disk.ended(left.since);
+            if self.disk.rows(ended) == Rows::OnDisk {
+                return self.free(writer, now, Some(&left.blocks.numbers())).await;
+            }
+            left.ended = Some((ended, now + left.wait));
+        }
         leaving.insert(writer, left);
-        Ok(0)
+        written.map(|()| 0)
     }
 
     /// The transaction of `free_stopped_writers` for `writer`; 0 when it has not stopped, or when it has other numbers than
