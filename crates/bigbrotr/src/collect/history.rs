@@ -1315,6 +1315,7 @@ impl Runner {
             let samples = Report::Samples {
                 session,
                 window,
+                saturated: Vec::new(),
                 reply,
             };
             if stage.send(samples).await.is_ok() {

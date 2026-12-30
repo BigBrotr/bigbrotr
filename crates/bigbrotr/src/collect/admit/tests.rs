@@ -656,6 +656,7 @@ async fn samples_of(s: &mut Stage, n: u64) -> Vec<EventId> {
     let samples = Report::Samples {
         session: SessionId(n),
         window: ALL,
+        saturated: Vec::new(),
         reply,
     };
     assert!(s.take(samples).await.is_ok());

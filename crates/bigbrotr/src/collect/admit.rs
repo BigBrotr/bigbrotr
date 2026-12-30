@@ -1361,6 +1361,7 @@ impl Stage {
             Report::Samples {
                 session,
                 window,
+                saturated,
                 reply,
             } => {
                 // An actor opens each session before it reports on it; a dropped reply gives the actor no ids.
@@ -1373,7 +1374,7 @@ impl Stage {
                         session,
                         relay: open.relay,
                         access: open.access,
-                        stretch: open.stretch(window, Vec::new(), named),
+                        stretch: open.stretch(window, saturated, named),
                         of_neg: Some(NegCheck {
                             sampled,
                             have,

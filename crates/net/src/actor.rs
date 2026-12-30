@@ -398,10 +398,12 @@ pub enum Report {
     /// NIP-77, with `Shared::samples`: `session` finished the stretch `window` of its window, the reports of its pieces came
     /// before, and it waits for the ids of its three samples on `reply` (docs/spec/collect.md#spot-checks). It asks
     /// them by id, reports what came of them (`Checked`), then ends with their result. A `reply` dropped unanswered
-    /// gives no ids: nothing to test, so the checks pass.
+    /// gives no ids: nothing to test, so the checks pass. The session claims nothing in the `saturated` seconds of the
+    /// stretch, so no id held elsewhere is of them (docs/spec/collect.md#neg-cut).
     Samples {
         session: SessionId,
         window: Window,
+        saturated: Vec<u64>,
         reply: oneshot::Sender<Samples>,
     },
     /// What came of each id of a spot check of `session` that collect gave (`Handle::check`, the reply of `Samples`, or

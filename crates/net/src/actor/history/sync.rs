@@ -32,7 +32,7 @@ use bigbrotr_core::permit::Permit;
 use bigbrotr_core::refusal::Closed;
 use bigbrotr_core::session::Status;
 use bigbrotr_core::time::Partition;
-use bigbrotr_core::verify::Admitted;
+use bigbrotr_core::verify::{Admitted, Reject};
 use bigbrotr_core::{EventId, Kind, Method, SessionId, Window};
 use tokio::sync::oneshot;
 use tokio_tungstenite::tungstenite::Message;
@@ -79,6 +79,9 @@ pub(super) struct Piece {
     /// It is what a piece left from the oldest second of its set down, as no request told whether the relay has more there
     /// (`Below::Unknown`): the ids that the set had in that second, its top one.
     unsure: Option<u64>,
+    /// It is what a piece left where nothing says that its set is cut: its length says nothing of the events of the relay,
+    /// so it sizes no piece after it (`Sized`).
+    rest: bool,
 }
 
 impl Piece {
@@ -87,6 +90,7 @@ impl Piece {
             w,
             count: None,
             unsure: None,
+            rest: false,
         }
     }
 }
@@ -301,6 +305,9 @@ const SURE: usize = 20;
 const CUT_LEAST: u64 = 200;
 /// After so many of them in one course the relay is not read by its sets.
 const CUTS: u32 = 3;
+/// After so many questions below its sets in a row that got no answer, the relay gets none in this course: each can cost
+/// a connection, and a session has few of them.
+const LOST: u32 = 2;
 
 /// The piece whose bodies the session asks: collect took it, and holds its ids.
 #[derive(Clone, Debug)]
@@ -310,8 +317,9 @@ struct Open {
     remote: u64,
     /// The `COUNT` of the relay proves that its set is whole.
     whole: bool,
-    /// `Piece::unsure`.
+    /// `Piece::unsure` and `Piece::rest`.
     unsure: Option<u64>,
+    rest: bool,
     /// The oldest ids of the set: those that the local set holds too, and with `done` those of every id of the piece.
     oldest: Option<Oldest>,
     /// Each id has its body, or its last attempt.
@@ -348,6 +356,8 @@ pub(super) struct Course {
     remote_ids: u64,
     /// The pieces whose cut set brought fewer than `CUT_LEAST` ids.
     cuts: u32,
+    /// The questions below its sets in a row that the relay left without an answer (`LOST`).
+    lost: u32,
     /// The seconds of the stretch in which a set can be cut and no request tells.
     saturated: Vec<Gap>,
     /// The spot checks of the stretch, once collect gave their ids.
@@ -374,6 +384,7 @@ impl Course {
             longest: u64::MAX,
             remote_ids: 0,
             cuts: 0,
+            lost: 0,
             saturated: Vec::new(),
             checks: None,
             started_ms: None,
@@ -421,7 +432,7 @@ impl Course {
     fn finished(&mut self, t_from: u64) {
         if let Some(open) = self.open.take() {
             self.stretch.t_from = t_from;
-            if open.served > 0 {
+            if open.served > 0 && !open.rest {
                 self.sized.served(open.served, open.time);
             }
         }
@@ -515,8 +526,10 @@ enum Below {
     Nothing,
     /// An event that the set lacks: the `created_at` of the newest one.
     More(u64),
-    /// No answer tells: the relay refuses the request, stayed silent twice, left out ids of its own set, or can have cut the
-    /// answer (`SURE`).
+    /// Events that prove nothing alone, down to this second: the set lacks nothing above it.
+    Past(u64),
+    /// No answer tells: the relay refuses the request, gave none twice in a row, left out ids of its own set, or can have cut
+    /// the answer (`SURE`).
     Unknown,
 }
 
@@ -869,41 +882,45 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
         let Some(open) = c.open.as_ref() else {
             return Ok(());
         };
-        let (w, remote) = (open.w, open.remote);
+        let (w, remote, whole, unsure) = (open.w, open.remote, open.whole, open.unsure);
         let top = w.t_to.saturating_sub(1);
         let oldest = open.oldest.clone();
         let full = oldest.as_ref().filter(|o| o.is_full()).map(|o| o.at);
         // A set that was cut above it had room for more ids of that second than these.
-        let told = open.unsure.is_some_and(|ids| remote <= ids);
-        let below = match open.whole || told {
+        let told = unsure.is_some_and(|ids| remote <= ids);
+        let below = match whole || told {
             true => Below::Nothing,
-            false => self.below(w, oldest.as_ref(), s, b).await?,
+            false => {
+                let below = self.below(w, oldest.as_ref(), &mut c.lost, s, b);
+                below.await?
+            }
         };
+        let past = matches!(below, Below::Past(_));
         // The second at which the set is cut, or can be; and whether the relay said so.
         let (at, cut) = match (&below, &oldest) {
             (Below::More(newest), None) => (*newest, true),
             (Below::More(_), Some(o)) => (o.at, true),
+            (Below::Past(second), _) => (*second, false),
             (Below::Unknown, Some(o)) => (o.at, false),
             // The relay lists nothing, and no answer speaks against it.
             (Below::Unknown, None) | (Below::Nothing, _) => {
-                if let Some(second) = full.filter(|_| !open.whole) {
-                    c.saturated.push(Gap::whole(second));
-                    let second = Window {
-                        t_from: second,
-                        t_to: second + 1,
-                    };
-                    self.unsaid(s.id, second, 0, set).await;
+                if let Some(second) = full.filter(|_| !whole) {
+                    self.passes(c, s.id, second, set).await;
                 }
                 c.finished(w.t_from);
                 return Ok(());
             }
         };
-        let passes = full.is_some() || at == top;
-        let ids = oldest.as_ref().map_or(0, Oldest::len);
+        let passes = at == top || full.is_some_and(|second| second == at);
+        if let Some(second) = full.filter(|second| *second != at) {
+            self.passes(c, s.id, second, set).await;
+        }
+        let there = oldest.as_ref().filter(|o| o.at == at);
+        let ids = there.map_or(0, Oldest::len);
         // The ids that the next piece names again.
         let again = if passes { 0 } else { ids };
         let above = remote.saturating_sub(again);
-        if above < CUT_LEAST && (cut || open.unsure.is_some()) {
+        if above < CUT_LEAST && !past && (cut || unsure.is_some()) {
             c.cuts += 1;
             tracing::debug!(
                 relay_id = self.ctx.relay.0,
@@ -933,11 +950,22 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
         c.finished(rest.t_to);
         if !rest.is_empty() {
             c.todo.pieces.push(Piece {
-                unsure: (!cut && !passes).then_some(ids),
+                unsure: (!cut && !past && !passes).then_some(ids),
+                rest: !cut,
                 ..Piece::of(rest)
             });
         }
         Ok(())
+    }
+
+    /// The row of the session `session` claims nothing in `second`.
+    async fn passes(&self, c: &mut Course, session: SessionId, second: u64, set: &Set) {
+        c.saturated.push(Gap::whole(second));
+        let second = Window {
+            t_from: second,
+            t_to: second + 1,
+        };
+        self.unsaid(session, second, 0, set).await;
     }
 
     /// Tells collect that the lists of the last piece say nothing of `window`; the relay's set names `ids` of it again.
@@ -958,6 +986,7 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
         &mut self,
         w: Window,
         oldest: Option<&Oldest>,
+        lost: &mut u32,
         s: &mut Running,
         b: &mut Bodies,
     ) -> Result<Below, Status> {
@@ -983,17 +1012,20 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
         let claims =
             |k: Kind| !k.is_restricted() && !claimed.iter().any(|kinds| kinds.contains(&k.0));
         self.set_max(self.ctx.shared.limits.message_max);
-        let mut silent = false;
         loop {
+            if *lost >= LOST {
+                return Ok(Below::Unknown);
+            }
             if self.paused() {
                 return Err(Status::Refused);
             }
             let reserve = self.reserve(limit.saturating_mul(EVENT_BYTES_START)).await;
             let mut reserve = Some(reserve.map_err(|answer| unsent(&answer))?);
-            // The ids of the oldest second that did not come again; the newest event that the set lacks; whether others
-            // came, which prove nothing.
+            // The ids of the oldest second that did not come again; the newest event that the set lacks; the oldest and the
+            // number of those that prove nothing; whether others came, of which no time is known.
             let mut left = there.map(|o| o.ids.clone()).unwrap_or_default();
             let (mut more, mut others) = (None, false);
+            let (mut low, mut n) = (None, 0);
             b.r.past = limit;
             let filter = filter.clone();
             let answer = self
@@ -1003,9 +1035,22 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
                     &mut b.r,
                     &mut reserve,
                     |copy| {
-                        let Ok(event) = copy.map(Admitted::event) else {
-                            others = true;
-                            return Fate::Seen;
+                        let mut nothing = |at: u64| {
+                            low = Some(low.map_or(at, |low: u64| low.min(at)));
+                            n += 1;
+                        };
+                        let event = match copy.map(Admitted::event) {
+                            Ok(event) => event,
+                            Err(Reject::Skipped { id, created_at }) => {
+                                if !left.remove(&id) && (w.t_from..=until).contains(&created_at) {
+                                    nothing(created_at);
+                                }
+                                return Fate::Seen;
+                            }
+                            Err(_) => {
+                                others = true;
+                                return Fate::Seen;
+                            }
                         };
                         let at = event.created_at;
                         if !(w.t_from..=until).contains(&at) {
@@ -1019,7 +1064,7 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
                         if claims(event.kind) {
                             more = more.max(Some(at));
                         } else {
-                            others = true;
+                            nothing(at);
                         }
                         Fate::New
                     },
@@ -1027,16 +1072,23 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
                 .await;
             s.asked = b.r.asked;
             others |= b.r.past < limit;
+            if more.is_some() || matches!(answer, Answer::Eose | Answer::Closed(_)) {
+                *lost = 0;
+            }
             if let Some(newest) = more {
                 return Ok(Below::More(newest));
             }
             return match answer {
-                Answer::Eose if left.is_empty() && !others && ids < SURE => Ok(Below::Nothing),
+                Answer::Eose if left.is_empty() && !others => Ok(match low {
+                    _ if ids + n < SURE => Below::Nothing,
+                    Some(second) => Below::Past(second),
+                    None => Below::Unknown,
+                }),
                 Answer::Eose | Answer::Closed(_) => Ok(Below::Unknown),
                 Answer::Lost if self.stopping() => Err(Status::Interrupted),
-                Answer::Lost if silent => Ok(Below::Unknown),
+                // Also over a session: the next one goes on with the count.
                 Answer::Lost => {
-                    silent = true;
+                    *lost += 1;
                     continue;
                 }
                 Answer::Violation => Err(Status::Violation),
@@ -1230,12 +1282,18 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
         }
         self.ctx.report(piece).await;
         c.remote_ids = c.remote_ids.saturating_add(remote_ids);
-        c.sized.took(p.length(), named, &took);
+        if p.rest {
+            c.sized.room = took.room;
+        } else {
+            c.sized.took(p.length(), named, &took);
+        }
         c.open = Some(Open {
             w: p.w,
             remote: remote_ids,
-            whole: p.size(self.counted).is_some_and(|n| n <= remote_ids),
+            // A count that the set does not have is of another time, or wrong.
+            whole: p.size(self.counted) == Some(remote_ids),
             unsure: p.unsure,
+            rest: p.rest,
             oldest,
             done: false,
             compared: false,
@@ -1751,6 +1809,7 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
                 let samples = Report::Samples {
                     session,
                     window: c.stretch,
+                    saturated: c.saturated.iter().map(|gap| gap.second).collect(),
                     reply,
                 };
                 self.ctx.report(samples).await;

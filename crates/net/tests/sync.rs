@@ -211,6 +211,8 @@ mod sync {
         dry: bool,
         /// The session starts anew, and no list of it came yet.
         anew: bool,
+        /// Ids that collect holds as skipped: it asks none of them.
+        skipped: BTreeSet<EventId>,
     }
 
     impl Stage {
@@ -232,6 +234,7 @@ mod sync {
                 again: Vec::new(),
                 dry: false,
                 anew: false,
+                skipped: BTreeSet::new(),
             }
         }
 
@@ -318,6 +321,7 @@ mod sync {
             self.named += ids.len();
             self.listed.clone_from(&ids);
             let new = ids.iter().filter(|id| !self.bodies.contains(id));
+            let new = new.filter(|id| !self.skipped.contains(id));
             let new: Vec<(EventId, u8)> = new.map(|id| (*id, 0)).collect();
             let wanted = u64::try_from(new.len()).unwrap();
             let taken = wanted <= self.room.min(most);
@@ -817,8 +821,8 @@ mod sync {
     }
 
     /// Property: events that the relay serves by `REQ` and leaves out of its set prove no cut when they are of a restricted
-    /// kind: with 150 of them below the set, more than the request asks, the window is covered after one more
-    /// `NEG-OPEN`. One of a kind that the session claims proves it. Source of truth: the replay relay, which keeps
+    /// kind: with 150 of them in one second below the set, more than the request asks, the window is covered after two more
+    /// `NEG-OPEN`s, down to that second and below it, and the row claims nothing in the second. One of a kind that the session claims proves it. Source of truth: the replay relay, which keeps
     /// the events out of its set by their ids (`Hostile::HideFromSet`).
     #[tokio::test(start_paused = true)]
     async fn a_restricted_kind_proves_no_cut() {
@@ -850,13 +854,268 @@ mod sync {
             let (end, _) = stage.session(&mut run, 101, w).await;
             let (negs, _) = asked(&tap);
             if cuts == 0 {
-                assert_eq!((end.status, end.window, negs), (Status::Ok, w, 2));
+                assert_eq!((end.status, end.window, negs), (Status::Ok, w, 3));
+                let second = format!(r#""saturated":[{{"second":{},"#, T0 + HOUR);
+                assert!(end.filter.contains(&second), "{}", end.filter);
                 assert_eq!(end.remote_ids, 300);
             } else {
                 // Its set names none of them, whatever the window.
                 assert_eq!((end.status, negs), (Status::Inconsistent, 4));
             }
         }
+    }
+
+    /// Property: rows that a relay leaves out of its sets after the limit prove no whole set: with 600 of them, of a
+    /// restricted kind, between its newest 300 events and 300 older ones, a relay that compares its newest 500 rows is not
+    /// read as whole while an older event did not come. Source of truth: the events of the relay; the window that the row
+    /// of the session claims.
+    #[tokio::test(start_paused = true)]
+    async fn left_out_rows_hide_no_cut() {
+        let hides = |e: &Event| e.id.0[0].is_multiple_of(2);
+        let key = &fixtures::keys()[0];
+        let of = |kind: u16, from: u64, every: u64, hidden: bool, n: u64| -> Vec<Event> {
+            (0..n)
+                .map(|i| {
+                    (0..)
+                        .map(|k| {
+                            let at = from + i * every;
+                            fixtures::signed(key, at, Kind(kind), Vec::new(), format!("{i} {k}"))
+                        })
+                        .find(|e| hides(e) == hidden)
+                        .unwrap()
+                })
+                .collect()
+        };
+        let w = Window {
+            t_from: T0,
+            t_to: T0 + DAY,
+        };
+        // One second for all of them, as a stranger can publish them, and one second for each.
+        for every in [0, 10] {
+            let mut events = of(1, T0 + HOUR, 10, false, 300);
+            events.extend(of(1, T0 + 12 * HOUR, 10, false, 300));
+            let shown = ids_of(&events);
+            events.extend(of(1_059, T0 + 6 * HOUR, every, true, 600));
+            let mut cfg = config(events, 0, vec![Hostile::HideFromSet { broad_req: false }]);
+            cfg.classes = vec![ReplayClass::Nip77(cuts_at(500, false))];
+            let net = replay(cfg).await;
+            let tap = Tap::play(net.addr(0), Play::pass()).await;
+            let mut run = spawn_limits(Some(tap.addr), None, limits());
+            assert_eq!(run.open().await.method, Method::Live);
+            let mut stage = Stage::new(u64::MAX);
+            let (end, _) = stage.session(&mut run, 101, w).await;
+            let came = shown.intersection(&stage.bodies).count();
+            assert!(
+                end.window != w || came == shown.len(),
+                "{every}: {:?} covers the window with {came} of {} events, {:?}",
+                end.status,
+                shown.len(),
+                asked(&tap)
+            );
+        }
+    }
+
+    /// Property: a `COUNT` that the set itself exceeds proves nothing: the question goes out. Source of truth: the
+    /// events of the relay; the tap, which writes 0 into each `COUNT` answer.
+    #[tokio::test(start_paused = true)]
+    async fn a_count_below_the_set_spares_nothing() {
+        let (events, w) = crowded(1_200, 3);
+        let all = ids_of(&events);
+        let play = Play {
+            down: Box::new(|text| {
+                Some(match text.starts_with(r#"["COUNT""#) {
+                    true => {
+                        let sub = text.split('"').nth(3).unwrap();
+                        format!(r#"["COUNT","{sub}",{{"count":0}}]"#)
+                    }
+                    false => text.to_owned(),
+                })
+            }),
+            ..Play::pass()
+        };
+        let relay = cuts_at(500, true);
+        let (_net, tap, mut run) = tapped_as(events, relay, play, limits()).await;
+        let mut stage = Stage::new(u64::MAX);
+        let (end, _) = stage.session(&mut run, 101, w).await;
+        let came = all.intersection(&stage.bodies).count();
+        assert!(
+            end.window != w || came == all.len(),
+            "{:?} covers the window with {came} of {} events, {:?}",
+            end.status,
+            all.len(),
+            asked(&tap)
+        );
+    }
+
+    /// Property: a whole relay whose sets have ids of a kind at `skip`, of which collect keeps the id alone, is covered by
+    /// its sets. Source of truth: the relay, whose sets are whole.
+    #[tokio::test(start_paused = true)]
+    async fn skipped_ids_are_no_cut() {
+        let key = &fixtures::keys()[0];
+        let skipped = |i: u64| i.is_multiple_of(2);
+        let events: Vec<Event> = (0..2_000)
+            .map(|i| {
+                let kind = Kind(if skipped(i) { 20_001 } else { 1 });
+                fixtures::signed(key, T0 + DAY + i * 600, kind, Vec::new(), format!("{i}"))
+            })
+            .collect();
+        let w = Window {
+            t_from: T0,
+            t_to: T0 + 20 * DAY,
+        };
+        let relay = cuts_at(usize::MAX, false);
+        let known = events.iter().filter(|e| e.kind == Kind(20_001));
+        let known: BTreeSet<EventId> = known.map(|e| e.id).collect();
+        let mut cfg = config(events, 1, Vec::new());
+        cfg.classes = vec![ReplayClass::Nip77(relay)];
+        let net = replay(cfg).await;
+        let tap = Tap::play(net.addr(0), Play::pass()).await;
+        // The policy of an installation: the ephemeral kinds are at `skip`.
+        let mut run = spawn_stored(Some(tap.addr), Stored::default(), None, None);
+        while !matches!(run.next().await, Report::SessionOpen(_)) {}
+        let mut stage = Stage::new(150);
+        stage.skipped = known;
+        let (end, _) = stage.session(&mut run, 101, w).await;
+        assert_eq!(
+            (end.status, end.window),
+            (Status::Ok, w),
+            "{} pieces, {:?}, {}",
+            stage.took.len(),
+            asked(&tap),
+            end.filter
+        );
+    }
+
+    /// Property: a whole relay whose answers below its sets prove nothing is not read in ever shorter pieces: it gets at
+    /// most two `NEG-OPEN`s for each one that it gets when the answers prove its sets, and two more. Source of truth: the
+    /// same relay behind a tap that passes the `REQ`s below the sets.
+    #[tokio::test(start_paused = true)]
+    async fn no_proof_keeps_the_size_of_the_pieces() {
+        let key = &fixtures::keys()[0];
+        let at = |i: u64| T0 + DAY + 600 * i;
+        let event = |i: u64| fixtures::signed(key, at(i), Kind(1), Vec::new(), format!("{i}"));
+        let events: Vec<Event> = (0..3_000).map(event).collect();
+        // Inside one month.
+        let w = Window {
+            t_from: T0,
+            t_to: T0 + 25 * DAY,
+        };
+        let mut negs = Vec::new();
+        for closed in [false, true] {
+            let play = Play {
+                up: Box::new(move |text| match is_below(text) && closed {
+                    true => {
+                        let sub = text.split('"').nth(3).unwrap();
+                        Up::Answer(format!(r#"["CLOSED","{sub}","error: too broad"]"#))
+                    }
+                    false => Up::Pass(text.to_owned()),
+                }),
+                ..Play::pass()
+            };
+            let of = Limits {
+                piece_first: 100,
+                ..limits()
+            };
+            let relay = cuts_at(usize::MAX, false);
+            let (_net, tap, mut run) = tapped_as(events.clone(), relay, play, of).await;
+            let mut stage = Stage::new(u64::MAX);
+            let (end, _) = stage.session(&mut run, 101, w).await;
+            negs.push(asked(&tap).0);
+            let came = stage.bodies.len();
+            assert_eq!(
+                (end.status, end.window),
+                (Status::Ok, w),
+                "{closed}: {came} events, NEG-OPENs: {negs:?}"
+            );
+            assert_eq!(stage.bodies, ids_of(&events));
+        }
+        assert!(negs[1] <= 2 * negs[0] + 2, "NEG-OPENs: {negs:?}");
+    }
+
+    /// Property: a whole relay that ends the connection at each `REQ` below its set is read to the bottom of the window by
+    /// its sets, though it has no more connections in a row than its budget: no question keeps a piece for ever. Source of
+    /// truth: the events of the relay; the tap, which closes at each such `REQ`. It gets two of them in a course: each
+    /// session that ended `ok` was one, as the others left theirs to the next.
+    #[tokio::test(start_paused = true)]
+    async fn a_question_that_ends_the_socket_ends() {
+        let key = &fixtures::keys()[0];
+        let at = |i: u64| T0 + DAY + 600 * i;
+        let event = |i: u64| fixtures::signed(key, at(i), Kind(1), Vec::new(), format!("{i}"));
+        let events: Vec<Event> = (0..3_000).map(event).collect();
+        let w = Window {
+            t_from: T0,
+            t_to: T0 + 25 * DAY,
+        };
+        let play = Play {
+            up: Box::new(|text| match is_below(text) {
+                true => Up::Close,
+                false => Up::Pass(text.to_owned()),
+            }),
+            ..Play::pass()
+        };
+        let of = Limits {
+            piece_first: 100,
+            ..limits()
+        };
+        let relay = cuts_at(usize::MAX, false);
+        let (_net, tap, mut run) = tapped_as(events.clone(), relay, play, of).await;
+        let mut stage = Stage::new(u64::MAX);
+        let (mut left, mut ends) = (w, Vec::new());
+        for n in 0..60 {
+            let (end, _) = stage.session(&mut run, 101 + n, left).await;
+            ends.push((end.status, end.window.t_to - end.window.t_from));
+            if end.status == Status::Ok {
+                left.t_to = end.window.t_from;
+            }
+            if left.is_empty() {
+                break;
+            }
+            tokio::time::advance(Duration::from_secs(300)).await;
+        }
+        assert!(
+            left.is_empty(),
+            "{} of 25 days left, {} events, {:?}: {ends:?}",
+            (left.t_to - left.t_from) / DAY,
+            stage.bodies.len(),
+            asked(&tap)
+        );
+        let courses = ends.iter().filter(|(s, _)| *s == Status::Ok).count();
+        assert!(asked(&tap).1 <= 2 * courses, "{:?}, {courses}", asked(&tap));
+    }
+
+    /// Property: an answer below a set that has the ids of its oldest second and no other can be one that the relay cut at a
+    /// limit of its own: it does not prove the set whole. Source of truth: a relay that compares its newest 400 events and
+    /// answers 50 a `REQ`, with 50 ids of its set in the second of the cut, 70 more there and 300 below it.
+    #[tokio::test(start_paused = true)]
+    async fn an_answer_as_long_as_a_limit_is_no_proof() {
+        let key = &fixtures::keys()[0];
+        let at = |t: u64, n: u64| fixtures::signed(key, t, Kind(1), Vec::new(), format!("{t} {n}"));
+        let second = T0 + 12 * HOUR;
+        let mut events: Vec<Event> = (1..=350).map(|n| at(second + 9 * n, n)).collect();
+        events.extend((0..120).map(|n| at(second, n)));
+        events.extend((1..=300).map(|n| at(second - 9 * n, n)));
+        let all = ids_of(&events);
+        let w = Window {
+            t_from: T0,
+            t_to: T0 + DAY,
+        };
+        let play = Play {
+            up: Box::new(|text| {
+                if !is_below(text) {
+                    return Up::Pass(text.to_owned());
+                }
+                let (head, limit) = text.rsplit_once(r#""limit":"#).unwrap();
+                let n: usize = limit.trim_end_matches(['}', ']']).parse().unwrap();
+                Up::Pass(format!(r#"{head}"limit":{}}}]"#, n.min(50)))
+            }),
+            ..Play::pass()
+        };
+        let relay = cuts_at(400, false);
+        let (_net, _tap, mut run) = tapped_as(events, relay, play, limits()).await;
+        let mut stage = Stage::new(u64::MAX);
+        let (end, _) = stage.session(&mut run, 101, w).await;
+        assert_eq!((end.status, end.window), (Status::Ok, w));
+        assert_eq!(stage.bodies, all);
     }
 
     /// Property: a second with as many ids as one page holds is not asked again: the session asks below it, covers the

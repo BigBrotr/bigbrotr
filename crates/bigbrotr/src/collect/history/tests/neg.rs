@@ -1158,6 +1158,60 @@ async fn a_cut_relay_is_read_whole() {
     }
 }
 
+// neg::a_passed_second_is_in_no_sample (docs/spec/collect.md#neg-cut). Property: a relay that compares its newest 500 events
+// alone, with 900 events in one second, is covered by its sets: the session claims nothing in that second, so no sample of
+// the ids held elsewhere has one of it, though another relay gave them all. Source of truth: the events of the relay;
+// `sessions FINAL` and `samples`, read with SQL.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_passed_second_is_in_no_sample() {
+    let key = &bigbrotr_replay::fixtures::keys()[0];
+    let at = |t: u64, n: u64| {
+        bigbrotr_replay::fixtures::signed(key, t, Kind(1), Vec::new(), format!("{t} {n}"))
+    };
+    let second = NOV_1 + 12 * 86_400;
+    let flood: Vec<Event> = (0..900).map(|n| at(second, n)).collect();
+    let beside = (1..=300).flat_map(|n| [at(second + 60 * n, n), at(second - 60 * n, n)]);
+    let events: Vec<Event> = beside.chain(flood.iter().cloned()).collect();
+    let db = TempDb::new().await;
+    let mut own = own::Own::default();
+    let class = ReplayClass::Nip77(Nip77 {
+        newest: 500,
+        ..Nip77::default()
+    });
+    let relay = own.add(&db, &events, class, None).await;
+    let a = db
+        .store()
+        .relay_id(&canonical("wss://a.example").unwrap(), "operator")
+        .await
+        .unwrap();
+    let held: Vec<(&Event, RelayId)> = flood.iter().map(|e| (e, a)).collect();
+    sightings_by_writer_as(&db, &held, Method::Live).await;
+    let mut role = Role::start(&db, &own.relays, NOV_1).await;
+    role.until("a session of 2023-11", || async {
+        let ended = covers(&db, relay, "neg").await;
+        let covered = |(status, from, to): &(String, u64, u64)| {
+            status == "inconsistent" || status == "ok" && *from <= second && *to > second
+        };
+        ended.iter().any(covered)
+    })
+    .await;
+    role.stop().await;
+    let ended = covers(&db, relay, "neg").await;
+    assert!(
+        ended.iter().all(|(status, ..)| status != "inconsistent"),
+        "{ended:?}"
+    );
+    let sampled: u64 = db
+        .clickhouse()
+        .query("SELECT count() FROM samples WHERE relay = ? AND created_at = ? AND toString(claim) = 'elsewhere'")
+        .bind(relay.0)
+        .bind(second)
+        .fetch_one()
+        .await
+        .unwrap();
+    assert_eq!(sampled, 0);
+}
+
 // neg::short_sets_leave_the_months_to_pages (docs/spec/collect.md#neg-cut). Property: a relay whose sets have 100 events
 // covers nothing by them: its sessions end `inconsistent`, and after three in a row its class is `paged` and its months are
 // covered by walks, with every event; no session asks its sets again before the next probe. Source of truth: the ids of the

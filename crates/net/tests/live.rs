@@ -801,7 +801,10 @@ mod live {
         assert_eq!((s.socket, s.live_since_ms), (Socket::Connected, None));
         let before = run.clock.unix_ms();
         run.actor.probe(Vec::new()).await.unwrap();
-        let open = next_live(&mut run).await;
+        let open = opened(&mut run).await;
+        let [open] = &open[..] else {
+            panic!("the probe proves nothing: {open:?}")
+        };
         assert!(open.started_ms >= before, "{open:?}");
         assert!(
             open.filter.contains(r#""start":"proof""#),
@@ -832,8 +835,10 @@ mod live {
         let now = unix_s(run.clock.unix_ms());
         net.publish(0, fixtures::synthetic_at(1, now).remove(0));
         let (mut copy, mut open) = (None, None);
+        let hour = Instant::now() + Duration::from_secs(3_600);
         while copy.is_none() || open.is_none() {
-            match run.next().await {
+            let report = tokio::time::timeout_at(hour, run.next()).await;
+            match report.expect("the event proves nothing") {
                 Report::Copy { copy: c, .. } => copy = Some((c.session(), c.method(), c.recv_ms())),
                 Report::SessionOpen(o) => open = Some(o),
                 _ => {}

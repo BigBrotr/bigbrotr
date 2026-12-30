@@ -1030,14 +1030,19 @@ async fn settled_by_the_first_session() {
         }
     }
     let (reply, _given) = oneshot::channel();
+    // One second of the stretch has more events than a set names.
+    let passed = compared - 7_200;
     let samples = Report::Samples {
         session: SessionId(8),
         window,
+        saturated: vec![passed],
         reply,
     };
     assert!(s.take(samples).await.is_ok());
     let check = checks.try_recv().unwrap();
     assert_eq!(check.stretch.settled().t_to, compared - 3_600 + 1);
+    let claims = |at| check.stretch.claims(at, Kind(1));
+    assert!(claims(passed - 1) && !claims(passed) && claims(passed + 1));
 }
 
 // Property: a session that goes on for an earlier one asks the targets of the requests up to 1 h before the start of that
