@@ -3,9 +3,10 @@
 //!
 //! The binary embeds the files, so an installer needs no source. Until the tag `1.0.0` each engine has one file,
 //! which a schema change edits in place; from that tag a file is never edited after it merges
-//! (docs/spec/data.md#fold). The ledger keeps the SHA-256 of each applied file, and a ledger that differs from the
-//! files of this binary, or that names a version above the last one it knows, is refused before anything is applied:
-//! so is a database that an earlier content of a file made.
+//! (docs/spec/data.md#fold). The ledger keeps the fingerprint of each applied file (`fingerprint`), and a ledger that
+//! differs from the files of this binary, or that names a version above the last one it knows, is refused before
+//! anything is applied: so is a database that an earlier content of a file made. What keeps no row in ClickHouse is in a
+//! file of its own, which runs again whole when it changed (`views`).
 //!
 //! Two versions never write at the same time (docs/spec/deploy.md#upgrade): with a migration pending, `migrate`
 //! checks the backup before it, writes the announcement, takes the schema lock in exclusive mode once every role has
@@ -16,6 +17,7 @@
 //! (`rewrite`).
 
 mod cmd;
+mod fingerprint;
 mod kinds;
 mod limits;
 mod lock;
@@ -30,16 +32,15 @@ use std::time::Duration;
 
 use bigbrotr_core::kinds::{LINES, Line, RESTRICTED};
 use serde::{Deserialize, Serialize};
-use sha2::{Digest, Sha256};
 
 pub use self::cmd::{
     Applied, BackupCheck, BackupResult, MigrateCmd, MigrateDoc, MigrateFormat, Planned, Rewrite,
-    SchemaAfter,
+    SchemaAfter, ViewsState,
 };
 pub use self::limits::{Machine, most_statements};
 pub(crate) use self::lock::SCHEMA;
 pub use self::lock::{SCHEMA_WAIT, SchemaLock, announcement};
-pub use self::views::view;
+pub use self::views::{VIEWS, view};
 use crate::chain::{Clock, Wall};
 use crate::client::Client;
 use crate::coordination::Coordination;
@@ -83,9 +84,9 @@ impl Migration {
         format!("{}.sql", self.full_name())
     }
 
-    /// The fingerprint of the ledger: the SHA-256 of the file bytes, lower-case hex.
+    /// The fingerprint of the ledger: the SHA-256 of the tokens of the file, lower-case hex.
     pub fn sha256(&self) -> String {
-        hex::encode(Sha256::digest(self.sql.as_bytes()))
+        fingerprint::of(self.sql)
     }
 
     /// `Heavy` when the first line is `-- heavy`; any other file is `Online`. The test `rewriting_alter_is_declared_heavy`
@@ -114,8 +115,8 @@ impl Migration {
     }
 }
 
-/// The files of `migrations/clickhouse/`, in order: until the tag `1.0.0` the one schema file, which a schema change
-/// edits in place (docs/spec/data.md#fold). The test `list_equals_directory` checks it against the folder.
+/// The numbered files of `migrations/clickhouse/`, in order: until the tag `1.0.0` the one file of the tables, which a
+/// schema change edits in place (docs/spec/data.md#fold). The test `list_equals_directory` checks it against the folder.
 pub const CLICKHOUSE: &[Migration] = &[Migration {
     version: 1,
     name: "record",
@@ -134,12 +135,16 @@ pub const POSTGRES: &[Migration] = &[Migration {
 pub struct Files<'a> {
     pub clickhouse: &'a [Migration],
     pub postgres: &'a [Migration],
+    /// What runs after the ClickHouse files, `VIEWS`. None: not all of them are here, as in a restore of an earlier
+    /// schema, whose next `migrate` runs it.
+    pub views: Option<&'a str>,
 }
 
 impl<'a> Files<'a> {
     pub const BINARY: Files<'static> = Files {
         clickhouse: CLICKHOUSE,
         postgres: POSTGRES,
+        views: Some(VIEWS),
     };
 
     pub fn of(self, engine: Engine) -> &'a [Migration] {
@@ -167,12 +172,24 @@ pub enum Mode {
     Check,
 }
 
-/// A migration that was pending: applied by `Apply`, still pending after `Check`.
+/// What was pending: applied by `Apply`, still pending after `Check`.
 #[derive(Debug, PartialEq, Eq)]
-pub struct Step {
-    pub engine: Engine,
-    pub version: u32,
-    pub name: &'static str,
+pub enum Step {
+    /// A numbered file.
+    File {
+        engine: Engine,
+        version: u32,
+        name: &'static str,
+    },
+    /// The file of the views, `VIEWS`.
+    Views,
+}
+
+impl Step {
+    /// The file `of` of `engine`.
+    pub(crate) fn is(&self, engine: Engine, of: &Migration) -> bool {
+        matches!(self, Step::File { engine: e, version, .. } if (*e, *version) == (engine, of.version))
+    }
 }
 
 /// The ledger tables of docs/spec/data.md#migrations. They are no migration: the first migration needs them.
@@ -256,12 +273,43 @@ struct Row {
 }
 
 /// Returns the steps that were pending, in the order of application: ClickHouse first, then PostgreSQL, each by
-/// version.
+/// version, then the views.
 pub async fn migrate(store: &Store, mode: Mode) -> Result<Vec<Step>, Error> {
     let files = Files::BINARY;
     match mode {
-        Mode::Check => Ok(steps(&pending(store, files, On::Any).await?.todo)),
-        Mode::Apply => Ok(steps(&run_locked(store, &Options::new()).await?.applied)),
+        Mode::Check => Ok(pending(store, files, On::Any).await?.todo.steps()),
+        Mode::Apply => Ok(run_locked(store, &Options::new()).await?.applied.steps()),
+    }
+}
+
+/// What a run applies.
+#[derive(Debug, Default)]
+pub(crate) struct Todo<'a> {
+    pub(crate) files: Vec<(Engine, &'a Migration)>,
+    /// The file of the views; none when the database has it.
+    pub(crate) views: Option<&'a str>,
+}
+
+impl Todo<'_> {
+    fn is_empty(&self) -> bool {
+        self.files.is_empty() && self.views.is_none()
+    }
+
+    fn steps(&self) -> Vec<Step> {
+        let files = self.files.iter().map(|(engine, m)| Step::File {
+            engine: *engine,
+            version: m.version,
+            name: m.name,
+        });
+        files.chain(self.views.map(|_| Step::Views)).collect()
+    }
+
+    /// The name of the last step, as the announcement says it.
+    fn last(&self) -> String {
+        match (self.views, self.files.last()) {
+            (None, Some((_, m))) => m.full_name(),
+            _ => "views".to_owned(),
+        }
     }
 }
 
@@ -276,7 +324,7 @@ pub async fn run(store: &Store, o: &Options<'_>) -> Result<MigrateDoc, Error> {
 
 /// What a run that applies did.
 struct Done<'a> {
-    applied: Vec<(Engine, &'a Migration)>,
+    applied: Todo<'a>,
     backup: BackupCheck,
 }
 
@@ -305,11 +353,11 @@ async fn locked<'a>(store: &Store, o: &Options<'a>) -> Result<Done<'a>, Error> {
         .confirm
         .map(|name| cmd::confirmed(o.files, name))
         .transpose()?;
-    let backup = cmd::backup_check(store, o, &todo).await?;
+    // The views hold no row, so they need no way back but the earlier build.
+    let backup = cmd::backup_check(store, o, &todo.files).await?;
     if !todo.is_empty() {
         let pg = store.postgres();
-        let last = todo.last().map(|(_, m)| m.full_name()).unwrap_or_default();
-        let announced = lock::announce(pg, last).await?;
+        let announced = lock::announce(pg, todo.last()).await?;
         let mut held = false;
         let applied = async {
             lock::exclusive(pg, o.wait, o.clock).await?;
@@ -344,7 +392,7 @@ async fn locked<'a>(store: &Store, o: &Options<'a>) -> Result<Done<'a>, Error> {
 
 /// The ledgers as read, and what is pending.
 struct Pending<'a> {
-    todo: Vec<(Engine, &'a Migration)>,
+    todo: Todo<'a>,
     /// The last version in the ledger of each engine, ClickHouse then PostgreSQL.
     last: [u32; 2],
     /// The versions in the ClickHouse ledger.
@@ -386,15 +434,20 @@ async fn pending<'a>(store: &Store, files: Files<'a>, on: On<'_>) -> Result<Pend
     for (engine, rows) in &ledgers {
         check_known(files, *engine, rows)?;
     }
-    let mut todo = Vec::new();
+    let mut todo = Todo::default();
     for (engine, rows) in &ledgers {
         for m in files
             .of(*engine)
             .iter()
             .filter(|m| !rows.iter().any(|r| r.version == m.version))
         {
-            todo.push((*engine, m));
+            todo.files.push((*engine, m));
         }
+    }
+    if let Some(file) = files.views
+        && views::wait(store.clickhouse(), file).await?
+    {
+        todo.views = Some(file);
     }
     let last = |rows: &[Row]| rows.iter().map(|r| r.version).max().unwrap_or(0);
     Ok(Pending {
@@ -417,9 +470,10 @@ fn check_known(files: Files<'_>, engine: Engine, rows: &[Row]) -> Result<(), Err
     }
 }
 
-/// Why this binary cannot use the record of the engines, as `migrate` and each role refuse it. For a command that says
-/// how an installation is or that changes its files, so a ClickHouse that does not answer in `NOW` and a ledger that
-/// cannot be read refuse nothing here. `clickhouse`: the URL of a user that reads its ledger.
+/// Why this binary cannot use the record of the engines, as `migrate` and each role refuse it, or that ClickHouse waits
+/// for `migrate` (`Error::Behind`): then a read of its views can fail with an error that names no way on. For a command
+/// that says how an installation is or that changes its files, so a ClickHouse that does not answer in `NOW` and a ledger
+/// that cannot be read refuse nothing here. `clickhouse`: the URL of a user that reads its ledger.
 pub async fn refused(c: &Coordination, clickhouse: Option<&str>) -> Option<Error> {
     let files = Files::BINARY;
     let checked = |engine, rows: &[Row]| {
@@ -436,11 +490,24 @@ pub async fn refused(c: &Coordination, clickhouse: Option<&str>) -> Option<Error
     };
     let clickhouse = async {
         let ch = clickhouse_at(clickhouse?)?;
-        let read = async { tokio::try_join!(clickhouse_open(&ch), clickhouse_ledger(&ch)) };
-        let ((open, tables), rows) = tokio::time::timeout(NOW, read).await.ok()?.ok()?;
+        let read = async {
+            tokio::try_join!(
+                clickhouse_open(&ch),
+                clickhouse_ledger(&ch),
+                views::wait(&ch, VIEWS)
+            )
+        };
+        let ((open, tables), rows, waits) = tokio::time::timeout(NOW, read).await.ok()?.ok()?;
+        let behind = || {
+            let what = "the views and the rights of clickhouse are of another build, or migrate stopped in them";
+            Error::Behind {
+                details: vec![what.to_owned()],
+            }
+        };
         checked(Engine::ClickHouse, &rows)
             .and_then(|()| check_half_built(files, &rows, &open, tables))
             .err()
+            .or_else(|| waits.then(behind))
     };
     let (clickhouse, postgres) = tokio::join!(clickhouse, postgres);
     clickhouse.or(postgres)
@@ -465,11 +532,12 @@ async fn set_mark(ch: &Client, mark: &str) -> Result<(), Error> {
     .map_err(ch_error("write the mark of the ClickHouse file"))
 }
 
-/// The mark of the ClickHouse ledger, empty with none, and the number of the other tables of the database.
+/// The mark of the ClickHouse ledger, empty with none, and the number of the tables of the database but its ledgers.
 async fn clickhouse_open(ch: &Client) -> Result<(String, u64), Error> {
     ch.query(
-        "SELECT anyIf(comment, name = 'schema_migrations'), countIf(name != 'schema_migrations') \
-             FROM system.tables WHERE database = currentDatabase()",
+        "SELECT anyIf(comment, name = 'schema_migrations'), \
+                countIf(name NOT IN ('schema_migrations', 'schema_views')) \
+         FROM system.tables WHERE database = currentDatabase()",
     )
     .fetch_one()
     .await
@@ -508,16 +576,6 @@ fn check_half_built(files: Files<'_>, rows: &[Row], open: &str, tables: u64) -> 
     refused(open.split(' ').nth(1))
 }
 
-fn steps(todo: &[(Engine, &Migration)]) -> Vec<Step> {
-    todo.iter()
-        .map(|(engine, m)| Step {
-            engine: *engine,
-            version: m.version,
-            name: m.name,
-        })
-        .collect()
-}
-
 /// Every ledger row up to the last known version names a file of this binary, with its name and its SHA-256.
 fn check_fingerprints(files: Files<'_>, engine: Engine, rows: &[Row]) -> Result<(), Error> {
     let known = files.last(engine);
@@ -541,13 +599,14 @@ fn check_fingerprints(files: Files<'_>, engine: Engine, rows: &[Row]) -> Result<
     Ok(())
 }
 
-/// Runs the files of `todo`, and asks nothing of an engine that has none there.
-pub(crate) async fn apply(store: &Store, todo: &[(Engine, &Migration)]) -> Result<(), Error> {
+/// Runs what `todo` has, and asks nothing of an engine that has nothing there.
+pub(crate) async fn apply(store: &Store, todo: &Todo<'_>) -> Result<(), Error> {
+    let of = |engine| todo.files.iter().any(|(e, _)| *e == engine);
     let mut target = Target {
         database: String::new(),
         reads_threads: 0,
     };
-    if todo.iter().any(|(e, _)| *e == Engine::ClickHouse) {
+    if of(Engine::ClickHouse) || todo.views.is_some() {
         let ch = store.clickhouse();
         ch.query_raw(LEDGER_CLICKHOUSE)
             .execute()
@@ -555,20 +614,23 @@ pub(crate) async fn apply(store: &Store, todo: &[(Engine, &Migration)]) -> Resul
             .map_err(ch_error("create the ledger"))?;
         target = Target::of(ch).await?;
     }
-    if todo.iter().any(|(e, _)| *e == Engine::Postgres) {
+    if of(Engine::Postgres) {
         store
             .postgres()
             .batch_execute(LEDGER_POSTGRES)
             .await
             .map_err(pg_error("create the ledger"))?;
     }
-    for (engine, m) in todo {
+    for (engine, m) in &todo.files {
         match engine {
             Engine::ClickHouse => apply_clickhouse(store, m, &target).await?,
             Engine::Postgres => apply_postgres(store, m).await?,
         }
     }
-    Ok(())
+    match todo.views {
+        Some(file) => views::apply(store, file, &target).await,
+        None => Ok(()),
+    }
 }
 
 /// The kinds of a row policy (docs/spec/security.md#public-mode).
@@ -714,11 +776,8 @@ fn code(statement: &str) -> String {
 
 /// ClickHouse has no transaction: the statements run one by one, and the ledger row is written after the last, so
 /// a file that stopped half way is not recorded as applied. Each statement of a file is safe to run again
-/// (`CREATE TABLE IF NOT EXISTS`, `CREATE OR REPLACE DICTIONARY`, `CREATE OR REPLACE VIEW`, `CREATE ... IF NOT
-/// EXISTS` of a database, user or profile, `CREATE OR REPLACE` of a resource or workload, `ALTER SETTINGS PROFILE`
-/// to fixed values, `ALTER USER ... IDENTIFIED` to the password of the engine URL, `ALTER USER ... SETTINGS PROFILE`
-/// to the whole list, `GRANT`, `REVOKE`; docs/spec/data.md#global-objects), so the next
-/// `migrate` runs the file again whole and writes its row (docs/spec/data.md#migrations; the test
+/// (`CREATE TABLE IF NOT EXISTS`, `CREATE MATERIALIZED VIEW IF NOT EXISTS`), so the next `migrate` runs the file again
+/// whole and writes its row (docs/spec/data.md#migrations; the test
 /// `migrate::stopped_file_finishes`). Only the same file goes on: its mark, written before the first statement, holds
 /// its fingerprint, and `pending` refuses a database that another content left half built (`check_half_built`).
 async fn apply_clickhouse(store: &Store, m: &Migration, target: &Target) -> Result<(), Error> {
@@ -847,38 +906,24 @@ pub fn statements(sql: &str) -> Vec<&str> {
     let b = sql.as_bytes();
     let (mut out, mut start, mut i, mut code) = (Vec::new(), 0, 0, false);
     while i < b.len() {
-        match b[i] {
-            b'-' if b.get(i + 1) == Some(&b'-') => {
-                i = b[i..]
-                    .iter()
-                    .position(|&c| c == b'\n')
-                    .map_or(b.len(), |p| i + p);
-                continue;
+        let comment = fingerprint::comment(&b[i..]);
+        if comment > 0 {
+            i += comment;
+            continue;
+        }
+        if let Some(quoted) = fingerprint::quoted(&b[i..]) {
+            code = true;
+            i += quoted;
+            continue;
+        }
+        if b[i] == b';' {
+            if code {
+                out.push(sql[start..i].trim());
             }
-            b'/' if b.get(i + 1) == Some(&b'*') => {
-                i = b[i + 2..]
-                    .windows(2)
-                    .position(|w| w == b"*/")
-                    .map_or(b.len(), |p| i + 2 + p + 2);
-                continue;
-            }
-            q @ (b'\'' | b'"' | b'`') => {
-                code = true;
-                i += 1;
-                while i < b.len() && b[i] != q {
-                    // A backslash escapes the next byte; a doubled quote is the quote itself and passes as two.
-                    i += if b[i] == b'\\' { 2 } else { 1 };
-                }
-            }
-            b';' => {
-                if code {
-                    out.push(sql[start..i].trim());
-                }
-                start = i + 1;
-                code = false;
-            }
-            c if !c.is_ascii_whitespace() => code = true,
-            _ => {}
+            start = i + 1;
+            code = false;
+        } else if !b[i].is_ascii_whitespace() {
+            code = true;
         }
         i += 1;
     }

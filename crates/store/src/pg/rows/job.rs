@@ -10,7 +10,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::num::NonZeroU16;
 use std::time::SystemTime;
 
-use bigbrotr_core::doc::every_key_required;
+use bigbrotr_core::doc::{FailedWhy, every_key_required};
 use bigbrotr_core::session::Status;
 use bigbrotr_core::{RelayId, Window, unix_ms};
 use schemars::JsonSchema;
@@ -85,6 +85,40 @@ pub async fn queue(
     .await
     .map_err(pg_error("queue the jobs"))?;
     Ok(())
+}
+
+/// What stands before the name of a table in the name of the job whose position says why it was not made
+/// (docs/spec/statistics.md#failed).
+pub const FAILED: &str = "failed:";
+
+/// Why something was not made, since when and how often, in the position of its job `failed:<name>`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Failure {
+    pub since_ms: i64,
+    pub tries: u32,
+    pub tried_ms: i64,
+    pub why: FailedWhy,
+    pub reason: String,
+    /// The table that this one reads and that was not made.
+    pub waits_for: Option<String>,
+    /// The next try, of a job that maintain does not run.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub next_ms: Option<i64>,
+}
+
+impl Failure {
+    /// The failure of a try at `now_ms`, after `last`, that of the try before it.
+    pub fn after(last: Option<&Failure>, now_ms: i64, (why, reason): (FailedWhy, String)) -> Self {
+        Failure {
+            since_ms: last.map_or(now_ms, |last| last.since_ms),
+            tries: last.map_or(0, |last| last.tries).saturating_add(1),
+            tried_ms: now_ms,
+            why,
+            reason,
+            waits_for: None,
+            next_ms: None,
+        }
+    }
 }
 
 /// A window of `created_at` that the operator asks of a relay (`relay sync`): its row waits or runs. Only the holder of
@@ -877,7 +911,7 @@ pub async fn end_backup(
 /// After a restore, which makes each statistics table again: a run that failed before it is over
 /// (docs/spec/statistics.md#failed).
 pub(crate) async fn without_failures(c: &impl GenericClient) -> Result<(), Error> {
-    c.execute("DELETE FROM job WHERE starts_with(name, 'failed:')", &[])
+    c.execute("DELETE FROM job WHERE starts_with(name, $1)", &[&FAILED])
         .await
         .map_err(pg_error("end the failures of the statistics of a restore"))?;
     Ok(())

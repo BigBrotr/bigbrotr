@@ -51,7 +51,7 @@ use bigbrotr_core::sign::Signer;
 use bigbrotr_core::url::{Network, RelayUrl};
 use bigbrotr_core::{RelayId, unix_ms};
 use bigbrotr_net::addr::{
-    Clock, Kind, LIVE_ONLY, LIVE_PER_HOST, LIVE_PER_RELAY, Part, RequestSlot, Table,
+    Clock, Counting, Kind, LIVE_ONLY, LIVE_PER_HOST, LIVE_PER_RELAY, Part, RequestSlot, Table,
 };
 use bigbrotr_net::dial::{self, Guard, Kept, Resolve, Socket};
 use bigbrotr_net::fetch::{DOCUMENT_MAX, Fail, Fetch, Fetched, HttpUrl, NIP11, NotFollowed, Step};
@@ -75,6 +75,7 @@ use crate::canary;
 use crate::cycle::SLICE_MS;
 use crate::documents::{Documents, Found};
 use crate::epochs::Contents;
+use crate::hold::{self, Content, Ended, Hold, Waited};
 use crate::installation::Installation;
 use crate::monitor::{self, Check, Document, NoDocument, Open, Read, ReadEnd, Reader, Subject};
 use crate::nip11::{self, Bad};
@@ -220,8 +221,8 @@ impl Turn {
         open: impl Future<Output = T>,
     ) -> Result<T, &'static str> {
         self.opened = true;
-        let reached = |url: &RelayUrl| self.table.reached(url);
-        let before: Vec<i64> = self.urls.iter().map(reached).collect();
+        let counting = self.urls.iter().map(|url| self.table.counting(url));
+        let counting: Vec<Counting> = counting.collect();
         let mut late = None;
         let any =
             |waits: fn(&Table, &RelayUrl) -> bool| self.urls.iter().any(|u| waits(&self.table, u));
@@ -246,8 +247,8 @@ impl Turn {
             .await
         };
         if !matches!(done, Err(NO_BUDGET)) {
-            let urls = self.urls.iter().zip(before);
-            let lost = urls.filter(|(url, before)| reached(url) == *before);
+            let urls = self.urls.iter().zip(&counting);
+            let lost = urls.filter(|(_, counting)| !counting.reached());
             let mut back = self.back.lock().unwrap_or_else(PoisonError::into_inner);
             back.extend(lost.map(|(url, _)| url.clone()));
         }
@@ -559,6 +560,24 @@ pub struct Checked {
     pub seen: Seen,
 }
 
+/// What checks side by side share.
+struct Shared<'h> {
+    checks: Semaphore,
+    /// The places of the `GET`s among them.
+    gets: Semaphore,
+    hold: &'h Hold<'h>,
+}
+
+impl<'h> Shared<'h> {
+    fn new(hold: &'h Hold<'h>) -> Shared<'h> {
+        Shared {
+            checks: Semaphore::new(PARALLEL),
+            gets: Semaphore::new(GETS),
+            hold,
+        }
+    }
+}
+
 impl Checked {
     /// Adds the rows of the checks of one relay.
     fn add(&mut self, made: Made) {
@@ -571,12 +590,28 @@ impl Checked {
         self.rows.extend(rows.into_iter().flatten());
         self.rows.extend(http);
         self.rows.extend(host.rows);
-        self.certs.extend(host.cert);
-        match nip11 {
-            Some(Got::Row(row)) => self.rows.push(row),
-            Some(Got::Document(found)) => self.documents.push(found),
-            None => {}
+        self.rows.extend(nip11);
+    }
+
+    /// Adds what the round holds at its end, and the rows of the checks that found no room, which it gives.
+    fn hold(&mut self, hold: Hold<'_>) -> Vec<Periodic> {
+        let Ended { kept, out } = hold.end();
+        for content in kept {
+            match content {
+                Content::Document(found) => self.documents.push(found),
+                Content::Certificate(row, cert) => {
+                    self.rows.push(row);
+                    self.certs.push(cert);
+                }
+            }
         }
+        self.no_room(out)
+    }
+
+    fn no_room(&mut self, out: Vec<(Option<Periodic>, CheckRow)>) -> Vec<Periodic> {
+        let (what, rows): (Vec<_>, Vec<_>) = out.into_iter().unzip();
+        self.rows.extend(rows);
+        what.into_iter().flatten().collect()
     }
 }
 
@@ -636,6 +671,9 @@ pub struct Checks<'n, R> {
     /// The stored checks of the runs before were read into `periodic` (at the first round).
     before_read: bool,
     documents: Documents,
+    /// The most bytes of documents and certificates that a round holds (`hold`).
+    hold: usize,
+    waited: Waited,
     periodic: HashMap<Periodic, i64>,
     places: Places,
     probes: Probes,
@@ -676,7 +714,8 @@ struct Made {
     /// The `open` and the `read` row; `None` when the probe has them.
     rows: Option<[CheckRow; 2]>,
     http: Option<CheckRow>,
-    nip11: Option<Got>,
+    /// None also of a document that the round holds.
+    nip11: Option<CheckRow>,
     host: OfHost,
 }
 
@@ -690,13 +729,6 @@ enum Done {
     Late,
     /// The relay became an alias or was blocked after the round began: no connection, no row.
     Left,
-}
-
-/// What a `nip11` check gave.
-enum Got {
-    /// No document: a failure, or a check that did not run.
-    Row(CheckRow),
-    Document(Found),
 }
 
 /// The room for one connection to a relay, which the shared budget counted: the row of the relay before it and the
@@ -733,6 +765,8 @@ impl<'n, R: Resolve + Sync> Checks<'n, R> {
             live_since: HashMap::new(),
             before_read: false,
             documents: Documents::default(),
+            hold: hold::MOST,
+            waited: Waited::new(),
             periodic: HashMap::new(),
             places: Places::default(),
             probes: Probes::new(of),
@@ -750,6 +784,12 @@ impl<'n, R: Resolve + Sync> Checks<'n, R> {
     /// The checks with the address databases and the vantage of `places`; without it there is no database.
     pub fn with_places(mut self, places: Places) -> Checks<'n, R> {
         self.places = places;
+        self
+    }
+
+    /// The checks whose round holds at most `bytes` of what relays send, in place of `hold::MOST`.
+    pub fn with_hold(mut self, bytes: usize) -> Checks<'n, R> {
+        self.hold = bytes;
         self
     }
 
@@ -964,10 +1004,11 @@ impl<'n, R: Resolve + Sync> Checks<'n, R> {
                 });
             }
         }
+        let hold = Hold::new(self.hold, &self.waited);
         let (made, is_made) = watch::channel(false);
         let due = async {
             let due = tokio::join!(
-                self.hosts(by_host, &probed, clock, finished),
+                self.hosts(by_host, &probed, clock, finished, &hold),
                 self.probes
                     .round(self.net, store, clock, to_probe, started, finished)
             );
@@ -976,7 +1017,14 @@ impl<'n, R: Resolve + Sync> Checks<'n, R> {
         };
         let ((mut hosts, probes), back) = tokio::join!(
             due,
-            self.unblocked(store, clock, (read_ms, finished), unblocked, plan, is_made)
+            self.unblocked(
+                store,
+                clock,
+                (read_ms, finished),
+                unblocked,
+                plan,
+                (is_made, &hold),
+            )
         );
         hosts.extend(back);
         self.late.clear();
@@ -991,11 +1039,10 @@ impl<'n, R: Resolve + Sync> Checks<'n, R> {
                     self.late.insert(r.id);
                 }
                 Done::Host(host) => {
-                    if !host.rows.is_empty() {
+                    if host.is_made() {
                         out.through.push(r.id);
                     }
                     out.rows.extend(host.rows);
-                    out.certs.extend(host.cert);
                 }
                 Done::Rows(made) => {
                     let (rows, host) = (&made.rows, &made.host);
@@ -1012,14 +1059,33 @@ impl<'n, R: Resolve + Sync> Checks<'n, R> {
                             _ => {}
                         }
                     }
-                    if rows.is_none() && !host.rows.is_empty() {
+                    if rows.is_none() && host.is_made() {
                         out.through.push(r.id);
                     }
                     out.add(*made);
                 }
             }
         }
+        let wait = out.hold(hold);
+        self.wait(wait);
         Ok(out)
+    }
+
+    /// The checks `what` found no room in their round: each weighs less in the next one.
+    fn wait(&mut self, what: Vec<Periodic>) {
+        let checks = what.len();
+        let longest = what.into_iter().map(|w| {
+            let waited = self.waited.entry(w).or_insert(0);
+            *waited = waited.saturating_add(1);
+            *waited
+        });
+        if let Some(longest) = longest.max() {
+            tracing::warn!(
+                "{checks} nip11 and ssl checks had no room in the {} KiB of documents and certificates that a round holds: \
+                 the next check of the relay makes each again, and the longest wait is of {longest} checks",
+                self.hold >> 10
+            );
+        }
     }
 
     /// The checks of the relays that a user unblocked from `from` on and that are not `known`, until the round ends at
@@ -1032,7 +1098,7 @@ impl<'n, R: Resolve + Sync> Checks<'n, R> {
         (from, finished): (i64, i64),
         mut known: HashSet<RelayId>,
         plan: impl Fn(&CensusRelay) -> HostPlan,
-        is_made: watch::Receiver<bool>,
+        (is_made, hold): (watch::Receiver<bool>, &Hold<'_>),
     ) -> Vec<(CensusRelay, Done)> {
         let mut out = Vec::new();
         let Some(every) = self.unblocked_every else {
@@ -1072,7 +1138,10 @@ impl<'n, R: Resolve + Sync> Checks<'n, R> {
                 }
             }
             if !by_host.is_empty() {
-                out.extend(self.hosts(by_host, &HashMap::new(), clock, finished).await);
+                out.extend(
+                    self.hosts(by_host, &HashMap::new(), clock, finished, hold)
+                        .await,
+                );
             }
         }
     }
@@ -1086,8 +1155,11 @@ impl<'n, R: Resolve + Sync> Checks<'n, R> {
         checked: &mut Checked,
     ) -> Result<Contents, Error> {
         let documents = std::mem::take(&mut checked.documents);
-        let settled = self.documents.settle(store, documents).await?;
+        let room = (self.hold, &self.waited);
+        let settled = self.documents.settle(store, documents, room).await?;
         checked.rows.extend(settled.rows);
+        let wait = checked.no_room(settled.out);
+        self.wait(wait);
         checked.seen.versions = settled.versions;
         checked.seen.changed = settled.changed;
         let looked = self
@@ -1151,7 +1223,10 @@ impl<'n, R: Resolve + Sync> Checks<'n, R> {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .extend(seen.changed);
-        self.periodic.extend(seen.periodic);
+        for (what, at_ms) in seen.periodic {
+            self.waited.remove(&what);
+            self.periodic.insert(what, at_ms);
+        }
         self.places.stored(seen.addresses);
         self.dormant_checked.extend(seen.dormant);
         self.first_done.extend(seen.first);
@@ -1239,12 +1314,13 @@ impl<'n, R: Resolve + Sync> Checks<'n, R> {
         probed: &HashMap<RelayId, Probed>,
         clock: &dyn chain::Clock,
         finished: i64,
+        hold: &Hold<'_>,
     ) -> Vec<(CensusRelay, Done)> {
+        let shared = &Shared::new(hold);
         let starts: BTreeSet<i64> = by_host.values().flatten().map(|d| d.at).collect();
         // One wait on the clock for the whole round, which every host follows. What is due now waits for nothing: the
         // hosts take their places in their order.
         let (reached, time) = watch::channel(clock.now_ms());
-        let places = [PARALLEL, GETS].map(Semaphore::new);
         // Of those due at once the oldest check goes first, on a host and between the hosts. By id, a host with more
         // `dormant` relays than its rest takes in a day would never ask the last ones, and at a pace that is lower than
         // the checks need the last hosts would never have a turn.
@@ -1256,7 +1332,7 @@ impl<'n, R: Resolve + Sync> Checks<'n, R> {
         let mut running: FuturesUnordered<_> = hosts
             .into_iter()
             .map(|relays| {
-                let (mut time, places) = (time.clone(), &places);
+                let mut time = time.clone();
                 async move {
                     let mut done = Vec::with_capacity(relays.len());
                     // The checks of the host that a relay of it made in this round.
@@ -1266,14 +1342,14 @@ impl<'n, R: Resolve + Sync> Checks<'n, R> {
                         let _ = time.wait_for(|t| *t >= due.at).await;
                         let r = due.relay;
                         let d = if due.host_only {
-                            let mut host = self.dns(&r, clock, places, &mut made).await;
-                            self.ssl(&r, clock, finished, places, &mut made, &mut host)
+                            let mut host = self.dns(&r, clock, shared, &mut made).await;
+                            self.ssl(&r, clock, finished, shared, &mut made, &mut host)
                                 .await;
                             Done::Host(Box::new(host))
                         } else {
                             let probe = probed.get(&r.id);
                             let when = (finished, due.get_ms);
-                            self.relay(&r, probe, clock, when, places, &mut made).await
+                            self.relay(&r, probe, clock, when, shared, &mut made).await
                         };
                         done.push((r, d));
                     }
@@ -1305,7 +1381,7 @@ impl<'n, R: Resolve + Sync> Checks<'n, R> {
     /// The check of one relay in the round that ends at `finished`: the `open` and the `read`, which `probe` replaces,
     /// with the `http` row that the `open` gives, then the `dns` check of its host, its `nip11` check and the `ssl`
     /// check of its host, each when it is due. It holds one of
-    /// the first `places` while it can have a connection, and of the second ones too for a `GET`. The turn of the host
+    /// the places of `shared` while it can have a connection, and of those of the `GET`s too for one. The turn of the host
     /// comes before the place: a check that waited with a place for the turn of a redirect, which waits for a place,
     /// could hold the round for ever.
     async fn relay(
@@ -1314,7 +1390,7 @@ impl<'n, R: Resolve + Sync> Checks<'n, R> {
         probe: Option<&Probed>,
         clock: &dyn chain::Clock,
         (finished, get_ms): (i64, i64),
-        places: &[Semaphore; 2],
+        shared: &Shared<'_>,
         made: &mut Vec<Periodic>,
     ) -> Done {
         let dialled = self.net.guard.dials(r.network);
@@ -1329,7 +1405,7 @@ impl<'n, R: Resolve + Sync> Checks<'n, R> {
             }
             Some(probe) => (None, probe.http.clone()),
             None => match self
-                .open_read(r, clock, finished, &places[0], &mut unit)
+                .open_read(r, clock, finished, &shared.checks, &mut unit)
                 .await
             {
                 Ok((rows, http)) => (Some(rows), Some(http)),
@@ -1344,7 +1420,7 @@ impl<'n, R: Resolve + Sync> Checks<'n, R> {
             }
             (None, None) => false,
         };
-        let mut host = self.dns(r, clock, places, made).await;
+        let mut host = self.dns(r, clock, shared, made).await;
         let nip11 = match (self.nip11_due(r, answered, get_ms, clock.now_ms()), &rows) {
             (false, _) => None,
             // The pause that skipped the check skips its `GET`.
@@ -1353,12 +1429,12 @@ impl<'n, R: Resolve + Sync> Checks<'n, R> {
                     true => Check::Paused(CheckKind::Nip11),
                     false => Check::NotApplicable(CheckKind::Nip11),
                 };
-                Some(Got::Row(why.row(of_relay(r, open.at_ms))))
+                Some(why.row(of_relay(r, open.at_ms)))
             }
-            (true, _) => self.nip11(r, clock, finished, places).await,
+            (true, _) => self.nip11(r, clock, finished, shared).await,
         };
         drop(unit);
-        self.ssl(r, clock, finished, places, made, &mut host).await;
+        self.ssl(r, clock, finished, shared, made, &mut host).await;
         Done::Rows(Box::new(Made {
             rows,
             http,
@@ -1368,21 +1444,19 @@ impl<'n, R: Resolve + Sync> Checks<'n, R> {
     }
 
     /// Every check of `r` now, whatever its times (`by_hand`).
-    pub(crate) async fn every(
-        &self,
-        r: &CensusRelay,
-        clock: &dyn chain::Clock,
-        places: &[Semaphore; 2],
-    ) -> Checked {
+    pub(crate) async fn every(&self, r: &CensusRelay, clock: &dyn chain::Clock) -> Checked {
         let whenever = (i64::MAX, periodic::PERIOD_MS);
+        let hold = Hold::new(self.hold, &self.waited);
+        let shared = Shared::new(&hold);
         let done = self
-            .relay(r, None, clock, whenever, places, &mut Vec::new())
+            .relay(r, None, clock, whenever, &shared, &mut Vec::new())
             .await;
         let mut out = Checked::default();
         // `Late` and `Left`: the budget let no connection go, and no check ran.
         if let Done::Rows(made) = done {
             out.add(*made);
         }
+        out.hold(hold);
         out
     }
 
@@ -1549,15 +1623,15 @@ impl<'n, R: Resolve + Sync> Checks<'n, R> {
     /// The `GET` of the NIP-11 document of `r` in the round that ends at `finished`, in a turn of its host `HOST_GAP`
     /// after the open before (docs/spec/census.md#pace, rule 2), and each redirect of it in a turn of the host that it
     /// leads to: collect counts on one connection a turn. An answer pauses no host: the `refused` class is of an upgrade
-    /// and of a request (docs/spec/census.md#refused). `None`: a connection of it was late, or the relay left, and the
-    /// log says which; the next check of the relay makes the `GET` again.
+    /// and of a request (docs/spec/census.md#refused). `None`: the round holds its document, or a connection of it was
+    /// late, or the relay left, and the log says which; then the next check of the relay makes the `GET` again.
     async fn nip11(
         &self,
         r: &CensusRelay,
         clock: &dyn chain::Clock,
         finished: i64,
-        places: &[Semaphore; 2],
-    ) -> Option<Got> {
+        shared: &Shared<'_>,
+    ) -> Option<CheckRow> {
         let none = |why: &'static str| {
             tracing::debug!(
                 relay_id = r.id.0,
@@ -1573,8 +1647,8 @@ impl<'n, R: Resolve + Sync> Checks<'n, R> {
         let (s, fetched) = loop {
             let url = get.url().relay().clone();
             let turn = self.net.get_turn(&url).await;
-            let _get = places[1].acquire().await;
-            let _place = self.place(&url, &places[0]).await;
+            let _get = shared.gets.acquire().await;
+            let _place = self.place(&url, &shared.checks).await;
             let now = clock.now_ms();
             let turn = turn.paced_within(left(now, finished.saturating_add(REDIRECT_MS)));
             let s = of_relay(r, *start.get_or_insert(now));
@@ -1595,7 +1669,7 @@ impl<'n, R: Resolve + Sync> Checks<'n, R> {
             let _unit = match budget {
                 Ok(unit) => unit,
                 Err(Held::Paused) => {
-                    return Some(Got::Row(Check::Paused(CheckKind::Nip11).row(s)));
+                    return Some(Check::Paused(CheckKind::Nip11).row(s));
                 }
                 Err(Held::Late) => return none("the budget let no connection of it go"),
                 Err(Held::Left) => return none("it is an alias or blocked now"),
@@ -1617,14 +1691,16 @@ impl<'n, R: Resolve + Sync> Checks<'n, R> {
                 Err(why) => return none(why),
             }
         };
-        Some(match document(fetched) {
+        match document(fetched) {
             Ok((document, body)) => {
                 let norm = document.doc_norm;
                 let row = Check::Nip11(Ok(document)).row(s);
-                Got::Document(self.documents.found(row, norm, body))
+                let found = self.documents.found(row, norm, body);
+                shared.hold.take(Content::Document(found));
+                None
             }
-            Err(why) => Got::Row(Check::Nip11(Err(why)).row(s)),
-        })
+            Err(why) => Some(Check::Nip11(Err(why)).row(s)),
+        }
     }
 }
 
@@ -2064,10 +2140,15 @@ mod tests {
         let by_host = (1..=RELAYS).map(|id| (id, vec![due(id)])).collect();
         let time = Manual::new(T0);
         let rows = HashMap::new();
-        let (done, ()) = tokio::join!(checks.hosts(by_host, &rows, &time, T0 + SLICE_MS), async {
-            tokio::task::yield_now().await;
-            time.set(T0 + 1);
-        });
+        let none = Waited::new();
+        let hold = Hold::new(hold::MOST, &none);
+        let (done, ()) = tokio::join!(
+            checks.hosts(by_host, &rows, &time, T0 + SLICE_MS, &hold),
+            async {
+                tokio::task::yield_now().await;
+                time.set(T0 + 1);
+            }
+        );
         let ids: Vec<u32> = done.iter().map(|(r, _)| r.id.0).collect();
         let mut want: Vec<u32> = (1..=RELAYS).filter(|id| *id != 7).collect();
         want.sort_by_key(|id| last(*id));

@@ -21,7 +21,7 @@ use bigbrotr_store::coordination::Coordination;
 use bigbrotr_store::disk::DiskFreeMin;
 use bigbrotr_store::locator::Locator;
 use bigbrotr_store::lookup::{self, LookupError};
-use bigbrotr_store::migrations::{self, CLICKHOUSE, Files, Migration, Options, POSTGRES};
+use bigbrotr_store::migrations::{self, CLICKHOUSE, Files, Migration, Options};
 use bigbrotr_store::ops::backup::read_by_backup;
 use bigbrotr_store::ops::backup::target::Target;
 use bigbrotr_store::ops::prune::{self, Action, Poorer, PruneDoc};
@@ -3389,7 +3389,7 @@ async fn migrated(db: &TempDb, heavy: &[Migration], confirm: Option<&str>) -> Fi
     let clickhouse: Vec<Migration> = CLICKHOUSE.iter().chain(heavy).copied().collect();
     let files = Files {
         clickhouse: clickhouse.leak(),
-        postgres: POSTGRES,
+        ..Files::BINARY
     };
     let o = Options {
         files,

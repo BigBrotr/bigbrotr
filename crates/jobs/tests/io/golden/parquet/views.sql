@@ -150,13 +150,15 @@ SELECT DISTINCT s.id, s.created_at, s.kind, coalesce(r.relay, s.relay) AS relay,
        s.asked_at, s.insert_day
 FROM read_parquet(folder.files('samples/*.parquet')) AS s LEFT JOIN folder.canonical AS r ON r.url = s.relay;
 
--- The latest check of each type per canonical relay up to the cut, the checks of its host included.
+-- The latest check of each type per canonical relay up to the cut, the checks of its host included. A nip11 or an ssl that
+-- the installation held back leaves the one before it, as in relay_latest of the instance.
 CREATE OR REPLACE VIEW bb.relay_check_latest AS
 WITH checks AS (SELECT c.host, c.url, coalesce(r.relay, c.relay) AS relay, c.type, c.port, c.checked_at, c.status,
                        c.reason, c.ms
                 FROM read_parquet(folder.files('checks/*.parquet')) AS c
                 LEFT JOIN folder.canonical AS r ON r.url = c.url
-                WHERE c.type <> 'live'),
+                WHERE c.type <> 'live' AND NOT (c.type IN ('nip11', 'ssl') AND c.status = 'skip'
+                                                AND c.reason IS NOT DISTINCT FROM 'monitor')),
      -- an ssl row is of the wss relays of its port; the one with no port of the relays with no public certificate. The
      -- port is the digits before the path or the end: the last group of an IPv6 host has a bracket after it
      hosts AS (SELECT DISTINCT c.host, c.relay,

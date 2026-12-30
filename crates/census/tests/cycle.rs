@@ -36,7 +36,7 @@ use bigbrotr_store::alias::{AliasTest, Step, Verdict};
 use bigbrotr_store::chain::{self, Inputs};
 use bigbrotr_store::coordination::Coordination;
 use bigbrotr_store::migrations::{
-    self as store_migrations, CLICKHOUSE, Files, Migration, Options, POSTGRES, SchemaLock,
+    self as store_migrations, CLICKHOUSE, Files, Migration, Options, SchemaLock,
 };
 use bigbrotr_store::testkit::{Manual, TempDb};
 use bigbrotr_store::writer::{CensusAck, CensusEpoch, CheckKind, CheckRow, RoundRow};
@@ -1367,7 +1367,7 @@ async fn migrate(
     let o = Options {
         files: Files {
             clickhouse,
-            postgres: POSTGRES,
+            ..Files::BINARY
         },
         clock,
         ..Options::new()

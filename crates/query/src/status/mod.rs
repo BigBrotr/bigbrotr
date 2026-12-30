@@ -862,7 +862,7 @@ pub struct Rule {
 impl Rule {
     /// The fix of its firing row: that of a rule of the roles names the role that its value names first, that of a rule on
     /// relays the relay, a `BackupLate` of a proof has its own one, since a new backup does not prove one, and a
-    /// `StatisticFailed` names the disk only when it has no room.
+    /// `StatisticFailed` or a `DiscoveryFailed` names the disk only when it has no room.
     pub fn fix_of(&self, row: &Alert) -> Vec<String> {
         match &row.value {
             Some(value) if self.name == ROLE_DOWN => down_fix(value),
@@ -871,7 +871,10 @@ impl Rule {
                 vec!["bigbrotr status backup".to_owned()]
             }
             // more space helps a run that lacks space alone
-            Some(value) if self.name == "StatisticFailed" && !is_of_space(value) => {
+            Some(value)
+                if ["StatisticFailed", "DiscoveryFailed"].contains(&self.name)
+                    && !is_of_space(value) =>
+            {
                 let fix = self.fix.iter().filter(|c| !c.contains("status disk"));
                 fix.cloned().collect()
             }
@@ -887,7 +890,7 @@ impl Rule {
     }
 }
 
-/// Whether the failure that the value of a `StatisticFailed` gives is for want of space.
+/// Whether the failure that the value of such an alert gives is for want of space.
 fn is_of_space(value: &str) -> bool {
     (FailedWhy::Space.reason()).is_some_and(|reason| value.contains(reason))
 }

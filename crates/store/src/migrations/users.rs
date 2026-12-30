@@ -2,8 +2,8 @@
 //! secret file `ch_<user>` at every start, so a new file takes effect at the next `migrate`. Each file is read under the
 //! file rules of docs/spec/security.md#secrets (`secret::read_secret`).
 //!
-//! The migration files create the users with the password of the engine URL, because their grants need the user;
-//! this step makes again what those files made for the users, then sets the password of each one. ClickHouse 26.8
+//! `views.sql` creates the users with the password of the engine URL, because their grants need the user; this step makes
+//! again what that file made for the users, then sets the password of each one. ClickHouse 26.8
 //! writes the file of a user, a settings profile or a workload with no fsync, so a power loss can empty such a file or
 //! take it back to an older state, while the ledger names its migration as applied (docs/spec/deploy.md#power-loss,
 //! #1969); the next start repairs it. The workloads get the CPU slots of the machine; last, the profiles get its other
@@ -15,7 +15,8 @@ use std::path::{Path, PathBuf};
 
 use super::limits::{self, Limits, Machine};
 use super::secret::read_secret;
-use super::{CLICKHOUSE, Target, clickhouse_ledger, code, run_statement, statements};
+use super::{Target, VIEWS, code, run_statement, statements, views};
+use crate::client::Client;
 use crate::{Error, Store, ch_error};
 
 /// The SQL users that `migrate` keeps, each with its secret file `ch_<user>`.
@@ -54,7 +55,7 @@ impl fmt::Display for UserError {
 
 impl std::error::Error for UserError {}
 
-/// The statements of the ClickHouse files that make what a SQL user needs: the user, its grants and revokes, its
+/// The statements of `views.sql` that make what a SQL user needs: the user, its grants and revokes, its
 /// row policies, its settings profiles, and the CPU resource and workloads that a profile names.
 const ACCESS: [&str; 9] = [
     "CREATE USER",
@@ -75,7 +76,7 @@ const UNREADABLE: &str = "Code: 515.";
 
 /// Makes each user of `users` again and sets its password from `<dir>/ch_<user>`. Every file is read before the first
 /// change, so a file that is missing or breaks the file rules changes no user. Then a user whose file ClickHouse cannot
-/// read is dropped, the statements of the applied ClickHouse files that make the users run again (`access`), and each
+/// read is dropped, the statements of `views.sql` that make the users run again (`access`), and each
 /// password is set. Last, with a `machine` (the ClickHouse share that the binary read from its configuration file),
 /// the reader limits of that machine; with none, the profile keeps the values of the file.
 pub async fn set_users(
@@ -94,22 +95,9 @@ pub async fn set_users(
         passwords.push((user, password));
     }
     let ch = store.clickhouse();
-    for (user, _) in &passwords {
-        // The name comes from the list of the binary, never from a file.
-        if let Err(e) = ch
-            .query(&format!("SHOW CREATE USER `{user}`"))
-            .execute()
-            .await
-            && e.to_string().contains(UNREADABLE)
-        {
-            tracing::warn!(user = %user, "the file of a SQL user cannot be read; the user is made again");
-            ch.query(&format!("DROP USER IF EXISTS `{user}`"))
-                .execute()
-                .await
-                .map_err(ch_error(format!("drop the unreadable user {user}")))
-                .map_err(UserError::Engine)?;
-        }
-    }
+    drop_unreadable(ch, users)
+        .await
+        .map_err(UserError::Engine)?;
     let limits = machine.map(Limits::of);
     access(store, limits.as_ref().map(|l| l.threads))
         .await
@@ -136,38 +124,52 @@ pub async fn set_users(
     Ok(())
 }
 
-/// Runs again, in file order, each statement of the applied ClickHouse files that makes what a SQL user needs
-/// (`ACCESS`), as `migrate` ran it, but those that set a password, which the user step sets from the secret files. So a
-/// user, a grant, a profile or a workload that a power loss took away comes back, with nothing to type. Each statement
-/// gives its object the definition of the file again (`CREATE ... IF NOT EXISTS`, `CREATE OR REPLACE`, `GRANT`,
-/// `REVOKE`, `ALTER` to the same values; docs/spec/data.md#global-objects), so a server that held another one, of an
-/// earlier content of the file, holds this one after a start. The workloads get `threads`, the CPU slots of the reads on
-/// this machine; with none, half the cores of the server.
+/// Drops each of `users` whose file ClickHouse cannot read, so that the statements of `views.sql` make it again.
+pub(super) async fn drop_unreadable(ch: &Client, users: &[&str]) -> Result<(), Error> {
+    for user in users {
+        // The name comes from the list of the binary, never from a file.
+        if let Err(e) = ch
+            .query(&format!("SHOW CREATE USER `{user}`"))
+            .execute()
+            .await
+            && e.to_string().contains(UNREADABLE)
+        {
+            tracing::warn!(user = %user, "the file of a SQL user cannot be read; the user is made again");
+            ch.query(&format!("DROP USER IF EXISTS `{user}`"))
+                .execute()
+                .await
+                .map_err(ch_error(format!("drop the unreadable user {user}")))?;
+        }
+    }
+    Ok(())
+}
+
+/// Runs again, in file order, each statement of `views.sql` that makes what a SQL user needs (`ACCESS`), as `migrate`
+/// ran it. So a user, a grant, a profile or a workload that a power loss took away comes back, with nothing to type.
+/// Each statement gives its object the definition of the file again (`CREATE ... IF NOT EXISTS`, `CREATE OR REPLACE`,
+/// `GRANT`, `REVOKE`, `ALTER` to the same values; docs/spec/data.md#global-objects), so a server that held another one,
+/// of an earlier content of the file, holds this one after a start. The workloads get `threads`, the CPU slots of the
+/// reads on this machine; with none, half the cores of the server.
 async fn access(store: &Store, threads: Option<u64>) -> Result<(), Error> {
-    let applied: Vec<u32> = clickhouse_ledger(store.clickhouse())
-        .await?
-        .iter()
-        .map(|r| r.version)
-        .collect();
+    // With another file there, its rights are not those of this one: `migrate` sets them.
+    if views::wait(store.clickhouse(), VIEWS).await? {
+        return Ok(());
+    }
     let mut target = Target::of(store.clickhouse()).await?;
     if let Some(threads) = threads {
         target.reads_threads = threads;
     }
-    for m in CLICKHOUSE.iter().filter(|m| applied.contains(&m.version)) {
-        for (i, statement) in statements(m.parts().0).into_iter().enumerate() {
-            let code = code(statement);
-            let password = code.starts_with("ALTER USER") && code.contains(" IDENTIFIED ");
-            if password || !ACCESS.iter().any(|k| code.starts_with(k)) {
-                continue;
-            }
-            run_statement(store, &target.statement(statement))
-                .await
-                .map_err(ch_error(format!(
-                    "make the users again: migrations/clickhouse/{} statement {}",
-                    m.file(),
-                    i + 1
-                )))?;
+    for (i, statement) in statements(VIEWS).into_iter().enumerate() {
+        let code = code(statement);
+        if !ACCESS.iter().any(|k| code.starts_with(k)) {
+            continue;
         }
+        run_statement(store, &target.statement(statement))
+            .await
+            .map_err(ch_error(format!(
+                "make the users again: migrations/clickhouse/views.sql statement {}",
+                i + 1
+            )))?;
     }
     Ok(())
 }

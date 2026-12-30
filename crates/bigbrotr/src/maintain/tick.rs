@@ -883,10 +883,11 @@ impl Maintain<'_> {
 }
 
 /// The failure with its next try, at the time from which the job that makes the table is due; none while that job runs.
+/// A job of another role says its own.
 fn tried_at(failed: Standing, next: &[NextJob]) -> FailedTable {
     let next = next.iter().find(|next| next.job == failed.job);
     FailedTable {
-        next_ms: next.map(|next| next.at_ms),
+        next_ms: next.map(|next| next.at_ms).or(failed.table.next_ms),
         ..failed.table
     }
 }

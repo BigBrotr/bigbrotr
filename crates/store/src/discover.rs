@@ -6,16 +6,17 @@
 //! `discover`, and every write runs on the session of that lock, so a pass that lost it writes nothing more. Two passes
 //! beside each other would each count the cap of a host for themselves.
 
-mod estimate;
+mod cut;
 
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use bigbrotr_core::doc::{DISCOVERY, FailedWhy};
 use bigbrotr_core::url::RelayUrl;
 use bigbrotr_core::{EventId, RelayId};
 use serde::{Deserialize, Serialize};
 
-use self::estimate::{OfAuthors, OfKind};
+pub use self::cut::{Cut, Place};
 use crate::client::Query;
 use crate::locator::Locator;
 use crate::locator::Look;
@@ -23,6 +24,7 @@ use crate::ops::doctor::Day;
 use crate::pg::Again;
 use crate::pg::lock::{JobLock, Key};
 use crate::pg::rows::candidate::Candidate;
+use crate::pg::rows::job::Failure;
 use crate::pg::rows::{batch, get, job, open_epoch, registry as rows};
 use crate::writer::COLLECT_METHOD;
 use crate::{Error, Store, ch_error, pg_error};
@@ -36,8 +38,8 @@ pub const READ_URLS: usize = 50_000;
 /// The bytes of these texts at most (start value): `READ_URLS` texts of a usual length take 2 MB, of the longest one
 /// hundreds.
 pub const READ_BYTES: usize = 16 << 20;
-/// The events of one read, about at most (start value, docs/spec/census.md#sources): its memory grows with them, 150 MiB
-/// for so many contact lists, and a statement of a job has 256 MiB in the smallest installation.
+/// The events of one read, about at most (start value, docs/spec/census.md#read-cut): its memory grows with them, 150
+/// MiB for so many contact lists, and a statement of a job has 256 MiB in the smallest installation.
 pub const READ_EVENTS: u64 = 250_000;
 /// A URL text is cut here, past the longest URL of the rules: the cut text is refused as too long.
 const TEXT_CHARS: usize = 2 * bigbrotr_core::url::MAX_CHARS;
@@ -46,7 +48,8 @@ const CAPPED: usize = 10_000;
 const DAY_MS: i64 = 86_400_000;
 
 /// The URLs that a source of stored events holds.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
 pub enum Events {
     /// The `r` tags of kind 10002 (NIP-65).
     RelayLists,
@@ -68,6 +71,16 @@ impl Events {
         }
     }
 
+    /// Whether `kind` is one of `kinds`.
+    fn has(self, kind: u16) -> bool {
+        match self {
+            Events::RelayLists => kind == 10_002,
+            Events::Contacts => kind == 3,
+            Events::Monitors => kind == 30_166,
+            Events::Links => !matches!(kind, 10_002 | 30_166),
+        }
+    }
+
     /// The levels that hold the URLs of the source. A `meta` row has no tag with a URL, and only a `full` one has content.
     fn levels(self) -> &'static str {
         match self {
@@ -79,11 +92,6 @@ impl Events {
     /// The rows of the source.
     fn rows(self) -> String {
         format!("{} AND {}", self.kinds(), self.levels())
-    }
-
-    /// The rows of `by_arrival` of the source with a number over `after`, up to `to`.
-    fn arrival_rows(self, after: u64, to: u64) -> String {
-        format!("epoch > {after} AND epoch <= {to} AND {}", self.kinds())
     }
 
     /// The word of `discovered_source` for a URL of the source.
@@ -121,8 +129,8 @@ pub struct Mention {
     pub from: Option<EventId>,
 }
 
-/// A URL text with its first event; `events`, `urls`, `capped` and `found` count only in the first row
-/// (`Store::mentions_in`).
+/// A URL text with its first event; `events`, `urls`, `capped`, `found` and `arrived` count only in the
+/// first row (`Store::mentions_in`).
 #[derive(clickhouse::Row, Deserialize)]
 struct MentionRow {
     text: String,
@@ -131,6 +139,7 @@ struct MentionRow {
     urls: u64,
     capped: Vec<[u8; 32]>,
     found: u64,
+    arrived: u64,
 }
 
 /// The answer of `Store::mentions`.
@@ -148,10 +157,17 @@ pub struct Mentions {
 const MENTIONS: &str = "read the URLs of the stored events";
 
 /// The position of a source in `job`: `discover:event`, `discover:links`, `discover:directory:<name>`.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Position {
     #[serde(flatten)]
     pub read: UpTo,
+    /// Of the insert day after `UpTo::Ins`, a closed one: every event up to this place, whatever cuts the next pass
+    /// makes. `None`: nothing of it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub place: Option<Place>,
+    /// What stands before the position and is not read, since the engine refused each read of it.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub left: Vec<Cut>,
     /// The time of the pass that wrote it.
     pub at_ms: i64,
 }
@@ -167,121 +183,14 @@ pub enum UpTo {
 }
 
 /// The events that a step of a pass takes.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Arrived {
     /// The insert days, the first and the last one: the whole days, or where the events of `epochs` are looked for first.
     pub days: (Day, Day),
     /// Every event that `by_arrival` has with a number over the first one, up to the second one, of any insert day;
     /// `None`: the whole days.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub epochs: Option<(u64, u64)>,
-}
-
-/// One read of `Store::mentions`: the events of a source in an `Arrived`, of the kinds `kinds` and of the authors whose
-/// first byte is one of `authors`, each the first and the last one. The key of `events` is the kind and then the author,
-/// so a read of several kinds takes every author: with a part of them it would open every one of its kinds in every part
-/// of the table, and so would each read after it.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Cut {
-    pub source: Events,
-    /// `None`: every kind of the source, which has one alone.
-    pub kinds: Option<(u16, u16)>,
-    pub authors: (u8, u8),
-    /// The events that arrived; of whole days the rows, so an event with two copies counts twice.
-    pub events: u64,
-}
-
-impl Cut {
-    /// The condition on the kind, after another one.
-    fn kinds_in(&self) -> String {
-        match self.kinds {
-            None => String::new(),
-            Some((first, last)) if first == last => format!(" AND kind = {first}"),
-            Some((first, last)) => format!(" AND kind BETWEEN {first} AND {last}"),
-        }
-    }
-
-    /// The condition on the author in `column`, after another one.
-    fn authors_in(&self, column: &str) -> String {
-        let (first, last) = self.authors;
-        let from = (first > 0).then(|| format!(" AND {column} >= unhex('{first:02x}')"));
-        let end = last.checked_add(1);
-        let to = end.map(|end| format!(" AND {column} < unhex('{end:02x}')"));
-        from.into_iter().chain(to).collect()
-    }
-}
-
-/// The events that arrived for each source, of the authors with one first byte.
-#[derive(clickhouse::Row, Deserialize)]
-struct Counted {
-    author: u8,
-    events: Vec<u64>,
-}
-
-/// The reads of `source` in the order of the key of `events`: kinds that follow each other share one of about `most`
-/// events, and a kind with more has its own, by the first byte of the author. `kinds`: the rows of each kind, in order;
-/// `authors`: those of each kind over `most`.
-fn cuts_by_kind(source: Events, kinds: &[OfKind], authors: &[OfAuthors], most: u64) -> Vec<Cut> {
-    let mut cuts: Vec<Cut> = Vec::new();
-    // The last cut takes more kinds.
-    let mut open = false;
-    for of in kinds {
-        if of.rows > most {
-            let mine = authors.iter().filter(|a| a.kind == of.kind);
-            let mine = mine.map(|a| (a.author, a.rows));
-            cuts.extend(cuts_by_author(source, Some((of.kind, of.kind)), mine, most));
-            open = false;
-            continue;
-        }
-        match cuts.last_mut() {
-            Some(Cut {
-                kinds: Some((_, last)),
-                events,
-                ..
-            }) if open && *events + of.rows <= most => {
-                *last = of.kind;
-                *events += of.rows;
-            }
-            _ => cuts.push(Cut {
-                source,
-                kinds: Some((of.kind, of.kind)),
-                authors: (0, u8::MAX),
-                events: of.rows,
-            }),
-        }
-        open = true;
-    }
-    cuts
-}
-
-/// The reads of the kinds `kinds` of `source`, in the order of the authors: about `most` events in each, or those of one
-/// first byte that has more. `counts`: the events of each first byte, in order.
-fn cuts_by_author(
-    source: Events,
-    kinds: Option<(u16, u16)>,
-    counts: impl Iterator<Item = (u8, u64)>,
-    most: u64,
-) -> Vec<Cut> {
-    let mut cuts: Vec<Cut> = Vec::new();
-    for (byte, events) in counts.filter(|(_, events)| *events > 0) {
-        let first = match cuts.last_mut() {
-            Some(cut) if cut.events + events <= most => {
-                cut.events += events;
-                continue;
-            }
-            Some(cut) => {
-                cut.authors.1 = byte - 1;
-                byte
-            }
-            None => 0,
-        };
-        cuts.push(Cut {
-            source,
-            kinds,
-            authors: (first, u8::MAX),
-            events,
-        });
-    }
-    cuts
 }
 
 /// A read of what arrived after a position, with the position after it.
@@ -362,6 +271,12 @@ pub struct Entered {
     pub again: u64,
 }
 
+/// Whether `by_arrival` holds each row with a number over `after` at this look.
+fn holds(look: &Look, after: u64) -> bool {
+    let kept = look.first_kept().is_none_or(|first| after + 1 >= first);
+    kept && look.complete().is_ok()
+}
+
 impl Store {
     /// The insert day of the first event of `sources`; `None` with no event.
     pub async fn first_day(&self, sources: &[Events]) -> Result<Option<Day>, Error> {
@@ -408,9 +323,7 @@ impl Store {
         let Some(look) = look else {
             return Ok(none());
         };
-        let is_known = read.is_some()
-            && look.complete().is_ok()
-            && look.first_kept().is_none_or(|first| after + 1 >= first);
+        let is_known = read.is_some() && holds(&look, after);
         let first = match read {
             Some(_) => None,
             None => match self.first_day(sources).await? {
@@ -424,9 +337,34 @@ impl Store {
         })
     }
 
+    /// How `cut`, which an earlier pass left, is read now: by number while `by_arrival` holds what arrived in it, else by
+    /// whole insert days (`Cut::of_every_day`). After the read `took_all` of the other value says whether it did.
+    pub async fn left_now(
+        &self,
+        queue: Option<&Queue>,
+        cut: Cut,
+    ) -> Result<(Cut, Arrivals), Error> {
+        let mut look = None;
+        if let Some((after, _)) = cut.arrived.epochs {
+            let now = self
+                .discovery_read(queue, |pg| Look::take(pg, Locator::ByArrival))
+                .await?;
+            look = holds(&now, after).then_some(now);
+        }
+        let now = match look {
+            Some(_) => cut,
+            None => cut.of_every_day(),
+        };
+        let arrivals = Arrivals {
+            steps: Vec::new(),
+            look,
+        };
+        Ok((now, arrivals))
+    }
+
     /// Whether the reads of `arrivals` until now took every event that arrived. `false`: a rebuild has emptied
-    /// `by_arrival` since `arrived_after`, or a week of it went, so a read beside it can lack rows, and no position may
-    /// pass them (`Look::proves_miss`).
+    /// `by_arrival` since the look of `arrivals`, or a week of it went, so a read beside it can lack rows, and no position
+    /// may pass them (`Look::proves_miss`).
     pub async fn took_all(
         &self,
         queue: Option<&Queue>,
@@ -441,111 +379,48 @@ impl Store {
         Ok(look.proves_miss(&later).is_ok())
     }
 
-    /// The reads that take what `arrived` for `sources`, of about `most` events each: none for a source that got nothing.
-    /// One read of `by_arrival` counts the events of all of them; whole days are counted in `events` (`whole_days`).
-    pub async fn arrived_of(
-        &self,
-        sources: &[Events],
-        arrived: Arrived,
-        most: u64,
-    ) -> Result<Vec<Cut>, Error> {
-        let each = |form: &dyn Fn(Events) -> String, by: &str| -> String {
-            let of: Vec<String> = sources.iter().map(|&source| form(source)).collect();
-            of.join(by)
-        };
-        let Some((after, to)) = arrived.epochs else {
-            let mut cuts = Vec::new();
-            for &source in sources {
-                cuts.append(&mut self.whole_days(source, arrived.days, most).await?);
-            }
-            return Ok(cuts);
-        };
-        let sql = format!(
-            "SELECT reinterpretAsUInt8(substring(pk4, 1, 1)) AS author, [{}] AS events FROM by_arrival \
-             WHERE epoch > {after} AND epoch <= {to} AND ({}) GROUP BY author ORDER BY author",
-            each(
-                &|s| format!("uniqExactIf(reinterpretAsUInt64(id8), {})", s.kinds()),
-                ", "
-            ),
-            each(&|s| s.kinds().to_owned(), " OR ")
-        );
-        let counts: Vec<Counted> = self
-            .pass_query(&sql)
-            .await?
-            .fetch_all()
-            .await
-            .map_err(ch_error("count the events that arrived"))?;
-        let of = |(i, &source): (usize, &Events)| {
-            let counts = counts
-                .iter()
-                .map(move |c| (c.author, c.events.get(i).copied().unwrap_or(0)));
-            cuts_by_author(source, None, counts, most)
-        };
-        Ok(sources.iter().enumerate().flat_map(of).collect())
-    }
-
-    /// The reads that take the events of `source` on the whole insert days `days`, of about `most` events each. The authors
-    /// are counted for the kinds that need more than one read alone, so an answer has at most one row for each kind.
-    async fn whole_days(
-        &self,
-        source: Events,
-        (from, to): (Day, Day),
-        most: u64,
-    ) -> Result<Vec<Cut>, Error> {
-        let rows = format!("ins BETWEEN {from} AND {to} AND {}", source.rows());
-        let kinds = self.rows_by_kind(&rows).await?;
-        let large = kinds.iter().filter(|of| of.rows > most);
-        let large: Vec<u16> = large.map(|of| of.kind).collect();
-        let authors = self.rows_by_author(&rows, &large).await?;
-        Ok(cuts_by_kind(source, &kinds, &authors, most))
-    }
-
-    /// The URLs that the events of `cut` in `arrived` name, by arrival and never by `created_at`, so an old event that
-    /// arrived today is read today. Each text comes once, the ones that the most events name first: at most `READ_URLS`
-    /// of them and `READ_BYTES`. The statement has ended when they are here: the engine waits 30 s for a client that
-    /// reads slowly, and what a pass does with a text can take longer.
+    /// The URLs that the events of `cut` name, by arrival and never by `created_at`, so an old event that arrived today
+    /// is read today. Each text comes once, the ones that the most events name first: at most `READ_URLS` of them and
+    /// `READ_BYTES`. The statement has ended when they are here: the engine waits 30 s for a client that reads slowly,
+    /// and what a pass does with a text can take longer.
     ///
     /// The insert days of what arrived bound the read. They are those of the epochs, and some bodies have an older one: a
     /// richer body keeps the first insert day of its id (docs/spec/data.md#events), and a cut epoch that collect completes
     /// later has no `batch` row. So a read that found fewer events than arrived runs again over every day.
-    pub async fn mentions(&self, arrived: Arrived, cut: &Cut) -> Result<Mentions, Error> {
-        let (mentions, found) = self
-            .mentions_in(cut, Some(arrived.days), arrived.epochs)
-            .await?;
-        if arrived.epochs.is_none() || found >= cut.events {
+    pub async fn mentions(&self, cut: &Cut) -> Result<Mentions, Error> {
+        let (mentions, found_all) = self.mentions_in(cut, true).await?;
+        if found_all {
             return Ok(mentions);
         }
-        let (mentions, _) = self.mentions_in(cut, None, arrived.epochs).await?;
+        let (mentions, _) = self.mentions_in(cut, false).await?;
         Ok(mentions)
     }
 
-    /// `mentions` of the insert days `days`, all of them with `None`, and of `epochs`, as in `Arrived`; with how many of
-    /// the events that arrived it found, at any level.
-    async fn mentions_in(
-        &self,
-        cut: &Cut,
-        days: Option<(Day, Day)>,
-        epochs: Option<(u64, u64)>,
-    ) -> Result<(Mentions, u64), Error> {
+    /// `mentions` of the insert days of `cut`, or of every one; with whether it found every event that arrived, at any
+    /// level.
+    async fn mentions_in(&self, cut: &Cut, of_days: bool) -> Result<(Mentions, bool), Error> {
         let source = cut.source;
         let (levels, urls) = (source.levels(), source.urls());
-        let mut wanted = vec![format!(
-            "{}{}{}",
-            source.kinds(),
-            cut.kinds_in(),
-            cut.authors_in("pubkey")
-        )];
-        if let Some((from, to)) = days {
+        let mut wanted = vec![format!("{}{}", source.kinds(), cut.in_events())];
+        if of_days {
+            let (from, to) = cut.arrived.days;
             wanted.push(format!("ins BETWEEN {from} AND {to}"));
         }
-        match epochs {
+        let mut arrived = format!("toUInt64({})", cut.events.unwrap_or(0));
+        match cut.arrived.epochs {
             // `created_at` and the start of the id come before the tags and the content, which only the rows that
             // arrived give. With none, the engine reads no row of `events`: `created_at` is in its key.
-            Some((after, to)) => wanted.push(format!(
-                "(created_at, substring(id, 1, 8)) IN (SELECT created_at, id8 FROM by_arrival WHERE {}{})",
-                source.arrival_rows(after, to),
-                cut.authors_in("pk4")
-            )),
+            Some(epochs) => {
+                let rows = cut.in_arrivals(epochs);
+                wanted.push(format!(
+                    "(created_at, substring(id, 1, 8)) IN (SELECT created_at, id8 FROM by_arrival WHERE {rows})"
+                ));
+                if cut.events.is_none() {
+                    arrived = format!(
+                        "assumeNotNull((SELECT uniqExact(reinterpretAsUInt64(id8)) FROM by_arrival WHERE {rows}))"
+                    );
+                }
+            }
             None => wanted.push(levels.to_owned()),
         }
         let wanted = wanted.join(" AND ");
@@ -559,7 +434,7 @@ impl Store {
                     "SELECT toValidUTF8(item.2) AS text, argMin(id, (created_at, id)) AS from, countIf(holds) AS events, \
                        sum(least(n, {EVENT_URLS})) AS urls, \
                        groupArrayIf({CAPPED})(id, item.1 AND n > {EVENT_URLS}) AS capped, \
-                       uniqExactIf(reinterpretAsUInt64(substring(id, 1, 8)), item.1) AS found \
+                       uniqExactIf(reinterpretAsUInt64(substring(id, 1, 8)), item.1) AS found, {arrived} AS arrived \
                      FROM (SELECT id, created_at, holds, length(named) AS n, \
                              arrayJoin(arrayConcat([(true, '')], \
                                arrayMap(v -> (false, substringUTF8(v, 1, {TEXT_CHARS})), arraySlice(named, 1, {EVENT_URLS})) \
@@ -572,9 +447,13 @@ impl Store {
             .await?
             .fetch::<MentionRow>();
         let counts = rows.next().await.map_err(ch_error(MENTIONS))?;
-        let (events, urls, capped, found) = counts.map_or((0, 0, Vec::new(), 0), |c| {
-            (c.events, c.urls, c.capped, c.found)
-        });
+        // With no row there is no count of what arrived, and a cut of what arrived is never empty.
+        let found_all = match &counts {
+            Some(counts) => counts.found >= counts.arrived,
+            None => cut.arrived.epochs.is_none(),
+        };
+        let (events, urls, capped) =
+            counts.map_or((0, 0, Vec::new()), |c| (c.events, c.urls, c.capped));
         let mut texts = Vec::new();
         let mut bytes = 0;
         while let Some(row) = rows.next().await.map_err(ch_error(MENTIONS))? {
@@ -593,7 +472,7 @@ impl Store {
             capped: capped.into_iter().map(EventId).collect(),
             texts,
         };
-        Ok((mentions, found))
+        Ok((mentions, found_all))
     }
 
     /// The read `sql` of a pass of the record, with a bulk id. The census reads under the limits of a job
@@ -710,6 +589,9 @@ impl Store {
     }
 }
 
+/// The key of a failure of discovery in its position, as each statistics table has one for each of its pieces.
+const PIECE: &str = "pass";
+
 /// The kind of the bulk ids of discovery: a read of a whole insert day ends when a `migrate` is announced.
 const KIND: &str = "discover";
 
@@ -782,6 +664,34 @@ impl Queue {
         job::set_position(&self.lock.pg, name, &checkpoint, at).await
     }
 
+    /// Writes how the pass that ends at `now_ms` went, where every role reads what failed
+    /// (docs/spec/statistics.md#failed): why it did not read some events, and when the next pass tries them; `None`: it
+    /// left nothing, and after such a pass this writes nothing.
+    pub async fn outcome(
+        &self,
+        failed: Option<(FailedWhy, String)>,
+        now_ms: i64,
+        next_ms: i64,
+    ) -> Result<(), Error> {
+        let name = format!("{}{DISCOVERY}", job::FAILED);
+        let last = job::position(&self.lock.pg, &name).await?;
+        let last: BTreeMap<String, Failure> = last
+            .and_then(|last| serde_json::from_value(last).ok())
+            .unwrap_or_default();
+        if failed.is_none() && last.is_empty() {
+            return Ok(());
+        }
+        let after = |why| Failure {
+            next_ms: Some(next_ms),
+            ..Failure::after(last.get(PIECE), now_ms, why)
+        };
+        let now = failed.map(|why| (PIECE, after(why)));
+        let now: BTreeMap<&str, Failure> = now.into_iter().collect();
+        let now = serde_json::to_value(now).unwrap_or_default();
+        let at = UNIX_EPOCH + Duration::from_millis(u64::try_from(now_ms).unwrap_or(0));
+        job::set_position(&self.lock.pg, &name, &now, at).await
+    }
+
     /// Ends the pass: the next one can start at once.
     pub async fn close(self) -> Result<(), Error> {
         self.lock.release("end a discovery pass").await
@@ -807,82 +717,42 @@ pub fn candidate(url: RelayUrl, source: &str, from: Option<EventId>, at: SystemT
 mod tests {
     use super::*;
 
-    // Property (`store::cuts_take_each_author_once`): the reads of a source take each first byte of an author once, in
-    // order, and none has more events than the bound but one of a single byte. With few events one read takes every
-    // author, with no condition on it. Source of truth: the counts written here.
+    // Property (`store::a_position_is_read_back`): a checkpoint of the form with no place, as every installation has
+    // it, is the end of a day, and one with a place in a day and with what is left is read back whole. Source of truth:
+    // the texts written here.
     #[test]
-    fn cuts_take_each_author_once() {
-        let cut = |counts: &[(u8, u64)], most| -> Vec<((u8, u8), u64)> {
-            let cuts = cuts_by_author(Events::Contacts, None, counts.iter().copied(), most);
-            cuts.iter().map(|c| (c.authors, c.events)).collect()
+    fn a_position_is_read_back() {
+        let read = |text: &str| -> Position { serde_json::from_str(text).unwrap() };
+        let day = |read, place, left| Position {
+            read,
+            place,
+            left,
+            at_ms: 5,
         };
-        assert_eq!(cut(&[], 10), []);
-        assert_eq!(cut(&[(7, 0)], 10), []);
-        assert_eq!(cut(&[(7, 3), (9, 0), (200, 7)], 10), [((0, 255), 10)]);
-        let counts = [(0, 6), (1, 5), (2, 40), (9, 4), (254, 6), (255, 1)];
-        let of = [
-            ((0, 0), 6),
-            ((1, 1), 5),
-            ((2, 8), 40),
-            ((9, 254), 10),
-            ((255, 255), 1),
-        ];
-        assert_eq!(cut(&counts, 10), of);
-        let authors = |authors| Cut {
-            source: Events::Contacts,
-            kinds: None,
-            authors,
-            events: 1,
+        let (ins, epoch) = (UpTo::Ins(20_815), UpTo::Epoch(9));
+        assert_eq!(read(r#"{"ins":20815,"at_ms":5}"#), day(ins, None, vec![]));
+        assert_eq!(read(r#"{"epoch":9,"at_ms":5}"#), day(epoch, None, vec![]));
+        let place = Place {
+            kind: 1_066,
+            author: [0x9b; 32],
+            created_at: u64::MAX,
+            id: [0xff; 32],
         };
-        assert_eq!(authors((0, 255)).authors_in("pk4"), "");
-        assert_eq!(
-            authors((9, 254)).authors_in("pk4"),
-            " AND pk4 >= unhex('09') AND pk4 < unhex('ff')"
+        let arrived = Arrived {
+            days: (20_815, 20_816),
+            epochs: Some((7, 9)),
+        };
+        let left = Cut {
+            to: Some(place),
+            ..Cut::all(Events::RelayLists, arrived)
+        };
+        let whole = day(ins, Some(place), vec![left, left.of_every_day()]);
+        let text = serde_json::to_string(&whole).unwrap();
+        assert_eq!(read(&text), whole);
+        let (author, id) = ("9b".repeat(32), "ff".repeat(32));
+        let at = format!(
+            r#""place":{{"kind":1066,"author":"{author}","created_at":18446744073709551615,"id":"{id}"}}"#
         );
-    }
-
-    // Property (`store::cuts_follow_the_key`): the reads of whole days take each kind once and in order. Kinds that follow
-    // each other share a read up to the bound, with every author; a kind over the bound has reads of its own, by first
-    // byte, and no kind goes into a read before it or after it. Source of truth: the counts written here.
-    #[test]
-    fn cuts_follow_the_key() {
-        let of = |kinds: &[(u16, u64)], authors: &[(u16, u8, u64)]| -> Vec<_> {
-            let kinds: Vec<OfKind> = kinds
-                .iter()
-                .map(|&(kind, rows)| OfKind { kind, rows })
-                .collect();
-            let authors: Vec<OfAuthors> = authors
-                .iter()
-                .map(|&(kind, author, rows)| OfAuthors { kind, author, rows })
-                .collect();
-            let cuts = cuts_by_kind(Events::Links, &kinds, &authors, 10);
-            cuts.iter()
-                .map(|c| (c.kinds.unwrap(), c.authors, c.events))
-                .collect()
-        };
-        assert_eq!(of(&[], &[]), []);
-        let all = (0, 255);
-        let kinds = [(0, 4), (1, 25), (3, 6), (5, 4), (7, 1), (9, 10), (11, 1)];
-        let authors = [(1, 0, 6), (1, 9, 7), (1, 200, 12)];
-        let want = [
-            ((0, 0), all, 4),
-            ((1, 1), (0, 8), 6),
-            ((1, 1), (9, 199), 7),
-            ((1, 1), (200, 255), 12),
-            ((3, 5), all, 10),
-            ((7, 7), all, 1),
-            ((9, 9), all, 10),
-            ((11, 11), all, 1),
-        ];
-        assert_eq!(of(&kinds, &authors), want);
-        let cut = |kinds| Cut {
-            source: Events::Links,
-            kinds,
-            authors: all,
-            events: 1,
-        };
-        assert_eq!(cut(None).kinds_in(), "");
-        assert_eq!(cut(Some((7, 7))).kinds_in(), " AND kind = 7");
-        assert_eq!(cut(Some((3, 5))).kinds_in(), " AND kind BETWEEN 3 AND 5");
+        assert!(text.contains(&at), "{text}");
     }
 }

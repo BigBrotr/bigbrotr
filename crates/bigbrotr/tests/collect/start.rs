@@ -15,7 +15,7 @@ use bigbrotr_core::url::canonical;
 use bigbrotr_replay::fixtures::synthetic_at;
 use bigbrotr_replay::{Hostile, Rate};
 use bigbrotr_store::migrations::{
-    self, CLICKHOUSE, Files, MigrateDoc, Migration, Mode, Options, POSTGRES, SchemaLock,
+    self, CLICKHOUSE, Files, MigrateDoc, Migration, Mode, Options, SchemaLock,
 };
 use bigbrotr_store::testkit::{Manual, TempDb};
 use bigbrotr_store::{Error, Store};
@@ -1351,7 +1351,7 @@ fn migrate_ahead(db: &TempDb) -> (JoinHandle<Result<MigrateDoc, Error>>, Arc<Man
         let o = Options {
             files: Files {
                 clickhouse: &clickhouse,
-                postgres: POSTGRES,
+                ..Files::BINARY
             },
             clock: &*of_run,
             ..Options::new()
@@ -1655,8 +1655,8 @@ async fn unmigrated_waits_then_starts() {
 
     let half = Options {
         files: Files {
-            clickhouse: CLICKHOUSE,
             postgres: &[],
+            ..Files::BINARY
         },
         ..Options::new()
     };

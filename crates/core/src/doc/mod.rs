@@ -84,7 +84,7 @@ pub use event::{
     Stored, Transition, TransitionState, UnknownReason, Verified, VerifiedAt,
 };
 pub use events::{EventItem, EventsDoc, EventsFormat, SeenOn};
-pub use failed::{FailedTable, FailedWhy, failed_first};
+pub use failed::{DISCOVERY, FailedTable, FailedWhy, failed_first};
 pub use fields::labels;
 pub use hidden::NamesRelays;
 pub use index::{
