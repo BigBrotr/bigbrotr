@@ -224,6 +224,8 @@ async fn kept_from(job: Job<'_>) -> Result<u16, Error> {
 mod tests {
     #![allow(clippy::unwrap_used)]
 
+    use bigbrotr_core::doc::Headline;
+
     use super::{FILE, HEADLINES};
     use crate::stats::sql;
 
@@ -259,5 +261,12 @@ mod tests {
             );
         }
         assert_eq!(text.matches(" AS name").count(), listed.len());
+        // a reader of the log knows by the same list which numbers have a coverage
+        for (_, coverage, names) in HEADLINES {
+            for name in *names {
+                let of = Headline::ALL.iter().find(|of| of.as_str() == *name);
+                assert_eq!(of.unwrap().has_coverage(), *coverage, "{name}");
+            }
+        }
     }
 }

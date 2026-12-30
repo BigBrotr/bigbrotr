@@ -97,6 +97,12 @@ impl Headline {
         self.is().2
     }
 
+    /// Whether the value is of the relays that covered its period (docs/spec/statistics.md#coverage): not one of all time,
+    /// and not the relays that answered, which the census counts.
+    pub fn has_coverage(self) -> bool {
+        self.grain() != Grain::Whole && self != Headline::RelaysAnswered
+    }
+
     fn is(self) -> (&'static str, Grain, Unit) {
         match self {
             Headline::EventsTotal => ("events_total", Grain::Whole, Unit::Events),

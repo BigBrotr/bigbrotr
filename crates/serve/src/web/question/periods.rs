@@ -1,7 +1,7 @@
 //! What is known of a period of a question (docs/spec/web.md#state-of-a-period): one rule for its charts, its tables and
 //! its answer, so that nothing but a counted 0 reads as "none seen".
 
-use bigbrotr_core::doc::{LEFT_OUT, MissingWord, MonthCoverage, Period};
+use bigbrotr_core::doc::{LEFT_OUT, MissingWord, MonthCoverage, Period, SummaryItem};
 use bigbrotr_core::time::Date;
 
 use super::own::{Own, month_of};
@@ -199,6 +199,11 @@ impl Periods<'_> {
 /// month is whole because it is missing there: history asked no relay for it, and its number is of what came by the way.
 pub(in crate::web) fn is_low(low_coverage: Option<bool>) -> bool {
     low_coverage.unwrap_or(true)
+}
+
+/// `is_low` of a number of the headline log.
+pub(in crate::web) fn is_low_number(item: &SummaryItem) -> bool {
+    item.name.has_coverage() && is_low(item.coverage.map(|of| of.low_coverage))
 }
 
 /// How the month of `start` was read; `None`: history did not ask for it.
