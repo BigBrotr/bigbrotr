@@ -557,10 +557,10 @@ async fn home_by_shape() {
         .iter()
         .find(|tag| tag.get("href") == Some("/relays?health=up&scope=known"));
     assert!(link.is_some(), "{text}");
-    let days: Vec<String> = crate::questions::rows(&page, "nums-relays-answered")
-        .into_iter()
-        .map(|row| row[1].clone())
-        .collect();
+    // the log has no coverage of what the census counts, and so no day has the mark of a low one
+    let days = crate::questions::rows(&page, "nums-relays-answered");
+    assert!(!format!("{days:?}").contains("low coverage"), "{days:?}");
+    let days: Vec<&str> = days.iter().map(|row| &*row[1]).collect();
     assert_eq!(days, ["4", "3", "2"], "{text}");
     for absent in ["Events stored", "Events seen", "0 events", "New events"] {
         assert!(!text.contains(absent), "{absent}: {text}");

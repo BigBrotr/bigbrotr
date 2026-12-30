@@ -673,6 +673,7 @@ fn the_bar_hides_what_is_closed() {
     let public = [
         "/relays",
         "/events",
+        "/kinds",
         "/stats",
         "/coverage",
         "/rank",
