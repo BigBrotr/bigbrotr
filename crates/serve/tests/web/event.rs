@@ -102,8 +102,9 @@ async fn no_read_is_there_twice() {
 // Property: a read of the page that the budget refuses takes its own block alone: the event stands there, the notice says what
 // was not read, and no number and no word speaks for it. The event itself is no block: with its read refused the page is an
 // error. The reader is the operator, whose budget goes with each statement: that of a visitor is in the profile of the
-// engine. Source of truth: docs/spec/web.md#speed, "A block whose read fails"; for each read, more rows than the budget in
-// the one place that this read takes them from.
+// engine. And nobody keeps the page of a visitor that lacks a block, as they do one that is whole. Source of truth:
+// docs/spec/web.md#speed, "A block whose read fails"; for each read, more rows than the budget in the one place that this
+// read takes them from, and for the visitor a table that only this read needs, and that is not there.
 #[tokio::test]
 async fn one_read_over_the_budget_takes_its_block() {
     let small = Limits {
@@ -196,10 +197,31 @@ async fn one_read_over_the_budget_takes_its_block() {
         },
         ..HOUR
     };
-    let app = limited(&db, none, Trust::default()).await;
-    let addr = start(app, http::api(), web::pages()).await;
-    let page = asked(addr, &format!("/events/{}", id(NOTE)), OPS).await;
+    let poor = limited(&db, none, Trust::default()).await;
+    let addr = start(poor, http::api(), web::pages()).await;
+    let target = format!("/events/{}", id(NOTE));
+    let page = asked(addr, &target, OPS).await;
     assert_eq!(page.status, 422, "{}", page.text());
+
+    // a visitor's page is kept by who carries it, and one that lacks a block is not
+    let addr = start(app(&db).await, http::api(), web::pages()).await;
+    let page = async || {
+        let page = get(addr, &target).await;
+        assert_eq!(page.status, 200, "{}", page.text());
+        let kept = page.header("cache-control").unwrap().to_owned();
+        (words(&tags(page.text())), kept)
+    };
+    let notice = "Marks, versions and what cites it: not read this time";
+    let (whole, kept) = page().await;
+    assert!(!whole.contains(notice), "{whole}");
+    assert_eq!(kept, "public, max-age=60");
+    ch(&db, "DROP TABLE deletion SYNC").await;
+    let (left, kept) = page().await;
+    assert!(
+        left.contains(notice) && left.contains("Ran the numbers again."),
+        "{left}"
+    );
+    assert_eq!(kept, "no-store");
 }
 
 // Property: the SQL that the page of the relays shows runs as it stands for the reader, and gives every relay of the page
