@@ -39,6 +39,9 @@
 {{ page.context_line() }}
 <main id="main" class="wrap{% block main_class %}{% endblock %}">
 {% block main %}{% endblock %}
+{%- block go_on %}{% if !page.go_on.is_empty() %}
+<section class="block" id="related" aria-labelledby="h-related">{% include "go-on.html" %}</section>
+{%- endif %}{% endblock %}
 {% include "folds.html" %}
 </main>
 <footer class="foot-web"><div class="wrap">

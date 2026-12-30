@@ -55,6 +55,7 @@ use super::address::Address;
 use super::blocks::{Choices, Field, Info, Notice, Source, Title, Tone, failed};
 use super::chart::{Chart, Tables};
 use super::fmt::{self, DAY_MS, To};
+use super::go_on::Go;
 use super::head::{Context, Share, Visit};
 use super::home::all;
 use super::html::Html;
@@ -112,6 +113,8 @@ trait Asks: Sized + Send + Sync + 'static {
     const PATH: &'static str;
     /// Its numbers, in the sentence that says why there are none: "The events by day and by month".
     const NUMBERS: &'static str;
+    /// What a reader of the page asks next.
+    const GO_ON: [Go; 3];
     /// What its numbers are of: with no number the reason is that of this part.
     const PART: Part = Part::Record;
     /// The items that its document has at most, where the reader asks for no other number.
@@ -412,12 +415,6 @@ struct Method {
     href: String,
 }
 
-/// A page to go on to.
-struct Next {
-    href: String,
-    words: String,
-}
-
 /// A block as the template places it.
 struct Shown {
     id: &'static str,
@@ -453,7 +450,6 @@ struct QuestionPage<'a> {
     /// The blocks under the chart: those over the whole width, and those beside the pages to go on to.
     wide: Vec<Shown>,
     parts: Vec<Shown>,
-    related: Vec<Next>,
 }
 
 /// The page of a question. `counted`: none while there is no number of it at all; `errors`: the values of the request that
@@ -561,7 +557,7 @@ fn page<Q: Asks>(
             description: meaning.to_owned(),
         }),
         sources: question.sources,
-        ..base
+        ..base.going_on(&Q::GO_ON)
     };
     let groups = &question.choices.groups;
     let is_chosen = groups
@@ -609,12 +605,18 @@ fn page<Q: Asks>(
         under: question.under,
         wide,
         parts,
-        related: related(Q::NAME)
-            .iter()
-            .filter_map(|next| next.of(context))
-            .collect(),
         page,
     })
+}
+
+/// The page of the question `name`.
+pub(super) fn path(name: &str) -> String {
+    format!("{INDEX}/{}", name.replace('_', "-"))
+}
+
+/// The question `name` in words, as each link to it has them.
+pub(super) fn asks(name: &str) -> Option<&'static str> {
+    Some(named(name)?.asks)
 }
 
 fn named(name: &str) -> Option<&'static StatsQuestion> {
@@ -629,126 +631,6 @@ fn words(theme: Theme) -> (&'static str, &'static str) {
         Theme::Relays => ("relays", "The relays"),
         Theme::Spread => ("spread", "Where the events are"),
         Theme::Removal => ("removal", "What is deleted or missing"),
-    }
-}
-
-/// A place that a question leads to.
-enum Go {
-    /// Another question, by its name.
-    Question(&'static str),
-    /// Another page, with what it answers.
-    Page(Place),
-}
-
-impl Go {
-    /// The link, where this serve has the page.
-    fn of(&self, context: &Context) -> Option<Next> {
-        let (path, words) = match *self {
-            Go::Question(name) => (
-                format!("{INDEX}/{}", name.replace('_', "-")),
-                named(name)?.asks.to_owned(),
-            ),
-            Go::Page(place) => (place.path().to_owned(), place.with_answer()),
-        };
-        let href = context.to(&path, "")?;
-        Some(Next { href, words })
-    }
-}
-
-/// Three pages that a reader of the question `name` goes on to.
-fn related(name: &str) -> &'static [Go] {
-    match name {
-        "summary" => &[
-            Go::Question("events"),
-            Go::Question("authors"),
-            Go::Question("replication"),
-        ],
-        "events" => &[
-            Go::Question("authors"),
-            Go::Page(Place::Kinds),
-            Go::Page(Place::Coverage),
-        ],
-        "authors" => &[
-            Go::Question("author_volume"),
-            Go::Question("events"),
-            Go::Question("cited"),
-        ],
-        "author_volume" => &[
-            Go::Question("authors"),
-            Go::Question("events"),
-            Go::Question("replication"),
-        ],
-        "replication" => &[
-            Go::Question("overlap"),
-            Go::Question("delay"),
-            Go::Page(Place::Coverage),
-        ],
-        "delay" => &[
-            Go::Question("arrival_spread"),
-            Go::Question("replication"),
-            Go::Question("events"),
-        ],
-        "overlap" => &[
-            Go::Question("replication"),
-            Go::Question("relay_reach"),
-            Go::Page(Place::Relays),
-        ],
-        "arrival_spread" => &[
-            Go::Question("delay"),
-            Go::Question("replication"),
-            Go::Question("events"),
-        ],
-        "spot_checks" => &[
-            Go::Question("deletion_compliance"),
-            Go::Question("selective_absence"),
-            Go::Page(Place::Coverage),
-        ],
-        "deletion_compliance" => &[
-            Go::Question("deletions"),
-            Go::Question("spot_checks"),
-            Go::Question("no_holder_left"),
-        ],
-        "no_holder_left" => &[
-            Go::Question("replication"),
-            Go::Question("deletion_compliance"),
-            Go::Question("selective_absence"),
-        ],
-        "selective_absence" => &[
-            Go::Question("spot_checks"),
-            Go::Question("no_holder_left"),
-            Go::Page(Place::Coverage),
-        ],
-        "relay_reach" => &[
-            Go::Page(Place::Relays),
-            Go::Page(Place::Map),
-            Go::Question("relay_census"),
-        ],
-        "relay_census" => &[
-            Go::Page(Place::Relays),
-            Go::Page(Place::Map),
-            Go::Question("relay_reach"),
-        ],
-        "one_group" => &[
-            Go::Question("replication"),
-            Go::Question("overlap"),
-            Go::Question("relay_census"),
-        ],
-        "deletions" => &[
-            Go::Question("deletion_compliance"),
-            Go::Question("no_holder_left"),
-            Go::Question("events"),
-        ],
-        "zaps" => &[
-            Go::Question("cited"),
-            Go::Question("authors"),
-            Go::Question("events"),
-        ],
-        "cited" => &[
-            Go::Question("zaps"),
-            Go::Question("events"),
-            Go::Page(Place::Ranking),
-        ],
-        _ => &[],
     }
 }
 

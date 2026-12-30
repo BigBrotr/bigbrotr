@@ -20,6 +20,7 @@ use crate::http::api::stats::one_group_of;
 use crate::http::params::Params;
 use crate::web::blocks::{Answer, Choice, Choices, Source, failed};
 use crate::web::chart::Value;
+use crate::web::go_on::Go;
 use crate::web::head::{Context, Visit};
 use crate::web::home::{all, month_said};
 use crate::web::html::Html;
@@ -64,6 +65,11 @@ impl Asks for Alone {
     const NAME: &'static str = "one_group";
     const PATH: &'static str = "/stats/one-group";
     const NUMBERS: &'static str = "The events on the relays of one group";
+    const GO_ON: [Go; 3] = [
+        Go::Question("replication"),
+        Go::Question("overlap"),
+        Go::Question("relay_census"),
+    ];
     type Read = Read;
 
     /// A month has a row for each property, and fewer rows would leave out that of the chart.

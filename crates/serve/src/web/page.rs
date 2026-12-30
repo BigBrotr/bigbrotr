@@ -7,6 +7,7 @@ use super::assets;
 use super::blocks::Source;
 use super::chart::Tables;
 use super::fmt;
+use super::go_on::Next;
 use super::head::{Context, Share};
 use super::html::Html;
 use super::login;
@@ -181,6 +182,8 @@ pub struct Page {
     pub cli: Option<String>,
     /// Of a page of the statistics.
     pub cited: Option<Cited>,
+    /// The links at its end.
+    pub go_on: Vec<Next>,
 }
 
 /// How to cite the numbers of a statistics page and how to keep them (docs/spec/web.md#stats-page).
@@ -239,7 +242,8 @@ impl Page {
         let is_known = self.instant.is_some() || self.cli.is_some() || self.cited.is_some();
         // a file, a statement, or a view that a reader can ask: the name of a table alone leads nowhere
         let is_view = |s: &Source| s.views.iter().any(|name| name.starts_with("bb."));
-        let leads = |s: &Source| is_view(s) || s.json.is_some() || s.csv.is_some() || s.sql.is_some();
+        let leads =
+            |s: &Source| is_view(s) || s.json.is_some() || s.csv.is_some() || s.sql.is_some();
         is_known || self.sources.iter().any(leads) || !self.other_json().is_empty()
     }
 

@@ -15,9 +15,11 @@ use crate::http::api::stats::spot_checks_of;
 use crate::http::params::Params;
 use crate::web::blocks::{Answer, Choice, Choices, Source};
 use crate::web::fmt;
+use crate::web::go_on::Go;
 use crate::web::head::{Context, Visit};
 use crate::web::home::{all, month_said};
 use crate::web::html::Html;
+use crate::web::page::Place;
 use crate::web::{relay_cells as cells, state};
 
 const HOW: [&str; 4] = [
@@ -47,6 +49,11 @@ impl Asks for Answers {
     const NAME: &'static str = "spot_checks";
     const PATH: &'static str = "/stats/spot-checks";
     const NUMBERS: &'static str = "The answers to the spot checks";
+    const GO_ON: [Go; 3] = [
+        Go::Question("deletion_compliance"),
+        Go::Question("selective_absence"),
+        Go::Place(Place::Coverage),
+    ];
     type Read = Found<SpotChecksDoc>;
 
     fn rows(&self) -> u16 {

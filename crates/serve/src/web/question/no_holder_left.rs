@@ -22,6 +22,7 @@ use crate::http::params::Params;
 use crate::web::blocks::{Answer, Choices, Source, failed};
 use crate::web::chart::Value;
 use crate::web::fmt;
+use crate::web::go_on::Go;
 use crate::web::head::{Context, Visit};
 use crate::web::home::{all, month_said};
 use crate::web::html::Html;
@@ -57,6 +58,11 @@ impl Asks for NoneLeft {
     const NAME: &'static str = "no_holder_left";
     const PATH: &'static str = "/stats/no-holder-left";
     const NUMBERS: &'static str = "The events that no audited holder still has";
+    const GO_ON: [Go; 3] = [
+        Go::Question("replication"),
+        Go::Question("deletion_compliance"),
+        Go::Question("selective_absence"),
+    ];
     type Read = Read;
 
     fn of(own: Own, p: &mut Params) -> NoneLeft {

@@ -23,9 +23,11 @@ use crate::http::params::{self, Params};
 use crate::web::blocks::{Answer, Choice, Choices, Source, failed};
 use crate::web::chart::{self, Axis, Chart, Frame, Plot, Series, Value};
 use crate::web::fmt;
+use crate::web::go_on::Go;
 use crate::web::head::{Context, Visit};
 use crate::web::home::{all, month_said};
 use crate::web::html::Html;
+use crate::web::page::Place;
 use crate::web::state;
 
 /// The rows of the table of a month; the document has them all.
@@ -76,6 +78,11 @@ impl Asks for OnRelays {
     const NAME: &'static str = "replication";
     const PATH: &'static str = "/stats/replication";
     const NUMBERS: &'static str = "The relays of each event";
+    const GO_ON: [Go; 3] = [
+        Go::Question("overlap"),
+        Go::Question("delay"),
+        Go::Place(Place::Coverage),
+    ];
     type Read = Read;
 
     fn of(own: Own, p: &mut Params) -> OnRelays {

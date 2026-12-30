@@ -21,9 +21,9 @@ use bigbrotr_query::{KindsAsk, ReadError};
 use super::author_volume::Volume;
 use super::count::{Denominator, Then, reading, then_said};
 use super::delay::under;
+use super::events::months_with_events;
 use super::kind_list::{self, kept};
 use super::over_time::{Line, MOST_DAYS, OverTime};
-use super::events::months_with_events;
 use super::own::Own;
 use super::periods::{Periods, State};
 use super::{Counted, behind, no_document, not_yet, unfinished, unread};
@@ -122,7 +122,7 @@ pub(super) async fn kind(
     };
     let base = Page {
         tables,
-        ..visit.page(titled(of))
+        ..visit.page(titled(of)).going_on(Place::Kinds.go_on())
     };
     let mut notices = Vec::new();
     let mut read = None;

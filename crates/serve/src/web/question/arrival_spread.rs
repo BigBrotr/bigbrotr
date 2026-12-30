@@ -25,6 +25,7 @@ use crate::http::params::Params;
 use crate::web::blocks::{Answer, Choices, Source, failed};
 use crate::web::chart::{self, Axis, Chart, Frame, Plot, Series, Value};
 use crate::web::fmt;
+use crate::web::go_on::Go;
 use crate::web::head::{Context, Visit};
 use crate::web::home::{all, month_said};
 use crate::web::html::Html;
@@ -65,6 +66,11 @@ impl Asks for Spread {
     const NAME: &'static str = "arrival_spread";
     const PATH: &'static str = "/stats/arrival-spread";
     const NUMBERS: &'static str = "The time between the arrivals";
+    const GO_ON: [Go; 3] = [
+        Go::Question("delay"),
+        Go::Question("replication"),
+        Go::Question("events"),
+    ];
     type Read = Read;
 
     fn of(own: Own, p: &mut Params) -> Spread {

@@ -20,6 +20,7 @@ use crate::http::params::Params;
 use crate::web::blocks::{Answer, Choices, Source, failed};
 use crate::web::chart::{self, Axis, Chart, Frame, Plot, Series, Value};
 use crate::web::fmt;
+use crate::web::go_on::Go;
 use crate::web::head::{Context, Visit};
 use crate::web::home::{all, month_said};
 use crate::web::html::Html;
@@ -64,6 +65,11 @@ impl Asks for Delays {
     const NAME: &'static str = "delay";
     const PATH: &'static str = "/stats/delay";
     const NUMBERS: &'static str = "The delay of the events";
+    const GO_ON: [Go; 3] = [
+        Go::Question("arrival_spread"),
+        Go::Question("replication"),
+        Go::Question("events"),
+    ];
     type Read = Read;
 
     fn of(own: Own, p: &mut Params) -> Delays {

@@ -1,42 +1,42 @@
 $ bigbrotr stats -v
-                                                 NOVEMBER 2026  CHANGE
-events         How many events were published?      56,204,118  +7.7 %
+                                                         NOVEMBER 2026  CHANGE
+events         How many events were published?              56,204,118  +7.7 %
   Published events by kind, NIP or family, or all together, and by the day or
   month that their author wrote in them, among the events that this installation
   stored.
-replication    How many notes are on one relay?         46.6 %  -3.0 %
+authors        How many keys published?                        431,877  +4.8 %
+  Authors with a published event in a day, week or month, by the date that they
+  wrote in it, among the authors that this installation stored; a key with only
+  events of the kinds that one-time keys sign is no author.
+author-volume  Who writes the most: a few keys or many?        412,806  +4.2 %
+  Authors with a published event of a kind, a NIP or a family in a month, by the
+  date that they wrote in it, and how those events are spread over them, among
+  the events that this installation stored; an author counts once in each group,
+  and the kinds that one-time keys sign are left out.
+replication    How many notes are on one relay only?            46.6 %  -3.0 %
   Published events by kind and by the month that their author wrote in them, by
   the number of relays on which this installation saw each one at any time;
   counted at the last audit, by the number of these relays less those where an
   audit found it gone; counted by content group, by the number of distinct
   content groups of these relays.
-authors        How many keys published?                431,877  +4.8 %
-  Authors with a published event in a day, week or month, by the date that they
-  wrote in it, among the authors that this installation stored; a key with only
-  events of the kinds that one-time keys sign is no author.
-author-volume  How many keys published a note?         412,806  +4.2 %
-  Authors with a published event of a kind, a NIP or a family in a month, by the
-  date that they wrote in it, and how those events are spread over them, among
-  the events that this installation stored; an author counts once in each group,
-  and the kinds that one-time keys sign are left out.
 
-cited          Which events do the most authors cite?
+cited          Which events were cited the most?
   The most cited events of one insert day: how many different authors, the
   author of the event left out, referred to each one in the published events
   that reached this installation on that day. An author is a key, and one person
   can hold many.
-delay          How late does an event arrive here?
+relay          What was seen on one relay?
+  One relay, by the published events that this installation saw on it.
+overlap        Which relays hold the same events?
+  Pairs of relays by the published events that this installation saw on both, by
+  the month that their author wrote in them.
+delay          How fast do events arrive here?
   Published events by kind and by the month that their author wrote in them, by
   the time from that date to their first live arrival at this installation, by
   the clock of its host, also while that clock was wrong.
 deletions      How many deletions do authors ask for?
   Published deletion and vanish requests by the month that their author wrote in
   them, among the events that this installation stored.
-overlap        Which relays hold the same events?
-  Pairs of relays by the published events that this installation saw on both, by
-  the month that their author wrote in them.
-relay          What was seen on one relay?
-  One relay, by the published events that this installation saw on it.
 
 missing    delay: not recorded
 complete   to 2026-12-09

@@ -20,6 +20,7 @@ use crate::http::params::{self, Params};
 use crate::web::blocks::{Answer, Choice, Choices, Notice, Source, failed};
 use crate::web::chart::Value;
 use crate::web::fmt;
+use crate::web::go_on::Go;
 use crate::web::head::{Context, Visit};
 use crate::web::home::{all, month_said};
 use crate::web::html::Html;
@@ -88,6 +89,11 @@ impl Asks for Amounts {
     const NAME: &'static str = "zaps";
     const PATH: &'static str = "/stats/zaps";
     const NUMBERS: &'static str = "The amounts of the receipts";
+    const GO_ON: [Go; 3] = [
+        Go::Question("cited"),
+        Go::Question("authors"),
+        Go::Question("events"),
+    ];
     type Read = Read;
 
     fn of(own: Own, p: &mut Params) -> Amounts {

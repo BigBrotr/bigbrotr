@@ -21,6 +21,7 @@ use crate::http::api::stats::range;
 use crate::http::params::{self, Params};
 use crate::web::blocks::{Choice, Choices, Source, failed};
 use crate::web::fmt;
+use crate::web::go_on::Go;
 use crate::web::head::{Context, Visit};
 use crate::web::home::{all, month_said};
 use crate::web::html::Html;
@@ -64,6 +65,11 @@ impl Asks for Volume {
     const NAME: &'static str = "author_volume";
     const PATH: &'static str = "/stats/author-volume";
     const NUMBERS: &'static str = "The keys of each kind";
+    const GO_ON: [Go; 3] = [
+        Go::Question("authors"),
+        Go::Question("events"),
+        Go::Question("replication"),
+    ];
     type Read = Read;
 
     fn of(own: Own, p: &mut Params) -> Volume {

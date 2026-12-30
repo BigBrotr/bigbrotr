@@ -16,6 +16,7 @@ use crate::http::params::{self, Params};
 use crate::web::blocks::{Choices, Source};
 use crate::web::chart::Value;
 use crate::web::fmt;
+use crate::web::go_on::Go;
 use crate::web::head::{Context, Visit};
 use crate::web::home::all;
 use crate::web::html::Html;
@@ -47,6 +48,11 @@ impl Asks for Authors {
     const NAME: &'static str = "authors";
     const PATH: &'static str = "/stats/authors";
     const NUMBERS: &'static str = "The keys that signed an event";
+    const GO_ON: [Go; 3] = [
+        Go::Question("author_volume"),
+        Go::Question("events"),
+        Go::Question("cited"),
+    ];
     type Read = Read;
 
     fn of(own: Own, p: &mut Params) -> Authors {
@@ -71,7 +77,9 @@ impl Asks for Authors {
         let whole = whole_of(&over_time, stats::authors(q, &ask, all(), budget)).await?;
         let counted = |doc: &AuthorsDoc| {
             let items = doc.items.iter().flatten();
-            items.filter_map(|item| self.month(&item.start, as_of)).collect()
+            items
+                .filter_map(|item| self.month(&item.start, as_of))
+                .collect()
         };
         let docs = (&over_time, whole.as_ref());
         let month = match self.own.month_of_answer(as_of, docs, counted) {

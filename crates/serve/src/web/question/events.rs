@@ -19,9 +19,11 @@ use crate::http::params::{self, Params};
 use crate::web::blocks::{Choice, Choices, Source, failed};
 use crate::web::chart::{self, Compared, Frame, Rank, Ranking, Whole};
 use crate::web::fmt;
+use crate::web::go_on::Go;
 use crate::web::head::{Context, Visit};
 use crate::web::home::{all, month_said};
 use crate::web::html::Html;
+use crate::web::page::Place;
 use crate::web::state;
 
 /// The rows of the list of what the answer is made of; the document has them all.
@@ -76,6 +78,11 @@ impl Asks for Events {
     const NAME: &'static str = "events";
     const PATH: &'static str = "/stats/events";
     const NUMBERS: &'static str = "The events by day and by month";
+    const GO_ON: [Go; 3] = [
+        Go::Question("authors"),
+        Go::Place(Place::Kinds),
+        Go::Place(Place::Coverage),
+    ];
     type Read = Read;
 
     fn of(own: Own, p: &mut Params) -> Events {

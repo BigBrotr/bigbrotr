@@ -18,6 +18,7 @@ use crate::http::params::{self, Params};
 use crate::web::blocks::{Choices, Source};
 use crate::web::chart::{Axis, Frame, Plot, Series, Value, sparklines};
 use crate::web::fmt;
+use crate::web::go_on::Go;
 use crate::web::head::{Context, Visit};
 use crate::web::home::{all, month_before};
 use crate::web::html::Html;
@@ -113,6 +114,11 @@ impl Asks for Summary {
     const NAME: &'static str = "summary";
     const PATH: &'static str = "/stats/summary";
     const NUMBERS: &'static str = "The headline numbers";
+    const GO_ON: [Go; 3] = [
+        Go::Question("events"),
+        Go::Question("authors"),
+        Go::Question("replication"),
+    ];
     type Read = Read;
 
     fn words() -> Words {

@@ -22,9 +22,11 @@ use crate::http::params::Params;
 use crate::web::blocks::{Answer, Choice, Choices, Source, failed};
 use crate::web::chart::Value;
 use crate::web::fmt;
+use crate::web::go_on::Go;
 use crate::web::head::{Context, Visit};
 use crate::web::home::all;
 use crate::web::html::Html;
+use crate::web::page::Place;
 use crate::web::person::Person;
 use crate::web::state;
 
@@ -69,6 +71,11 @@ impl Asks for Census {
     const NAME: &'static str = "relay_census";
     const PATH: &'static str = "/stats/relay-census";
     const NUMBERS: &'static str = "The relays of each day";
+    const GO_ON: [Go; 3] = [
+        Go::Place(Place::Relays),
+        Go::Place(Place::Map),
+        Go::Question("relay_reach"),
+    ];
     const PART: Part = Part::Census;
     type Read = Read;
 

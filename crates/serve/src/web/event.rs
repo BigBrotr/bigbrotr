@@ -23,6 +23,7 @@ use serde_json::Value;
 use super::blocks::{Answer, First, Notice, Source, Title};
 use super::chart::{self, Arrival, Frame, Part, Rest, Share as Of, Tables};
 use super::fmt::{self, To};
+use super::go_on::Go;
 use super::head::{Context, Share, Visit};
 use super::html::{self, Html};
 use super::page::{Page, Place};
@@ -144,7 +145,14 @@ async fn one(visit: &Visit, at_ms: Option<i64>, view: &View) -> Result<Html, Pro
         as_of_ms,
     };
     Ok(Html::of(&EventPage::new(
-        visit.page(String::new()),
+        visit.page(String::new()).going_on(&[
+            Go::Thing("/authors/{pubkey}", person.path(), "Its author"),
+            Go::Thing(
+                "/kinds/{kind}",
+                format!("/kinds/{}", doc.event.kind),
+                "Its kind",
+            ),
+        ]),
         &doc,
         view,
         known,

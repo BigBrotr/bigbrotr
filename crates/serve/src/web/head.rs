@@ -224,7 +224,7 @@ impl Visit {
     pub fn at(&self, place: Place) -> Page {
         Page {
             place: Some(place),
-            ..self.page(place.name())
+            ..self.page(place.name()).going_on(place.go_on())
         }
     }
 

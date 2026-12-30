@@ -20,9 +20,11 @@ use crate::http::params::Params;
 use crate::web::blocks::{Answer, Choice, Choices, Source, failed};
 use crate::web::chart::{self, Compared, Frame, Rank, Ranking, Value, Whole};
 use crate::web::fmt;
+use crate::web::go_on::Go;
 use crate::web::head::{Context, Visit};
 use crate::web::home::{all, month_said};
 use crate::web::html::Html;
+use crate::web::page::Place;
 use crate::web::{relay, state};
 
 /// The relays of the matrix, and those that a list has for one relay (docs/spec/web.md#stats, "The pages").
@@ -65,6 +67,11 @@ impl Asks for Pairs {
     const NAME: &'static str = "overlap";
     const PATH: &'static str = "/stats/overlap";
     const NUMBERS: &'static str = "The events that two relays share";
+    const GO_ON: [Go; 3] = [
+        Go::Question("replication"),
+        Go::Question("relay_reach"),
+        Go::Place(Place::Relays),
+    ];
     type Read = Read;
 
     fn rows(&self) -> u16 {

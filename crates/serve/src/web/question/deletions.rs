@@ -16,6 +16,7 @@ use crate::http::api::stats::range;
 use crate::http::params::{self, Params};
 use crate::web::blocks::{Choices, Source};
 use crate::web::fmt;
+use crate::web::go_on::Go;
 use crate::web::head::{Context, Visit};
 use crate::web::home::all;
 use crate::web::html::Html;
@@ -47,6 +48,11 @@ impl Asks for Requests {
     const NAME: &'static str = "deletions";
     const PATH: &'static str = "/stats/deletions";
     const NUMBERS: &'static str = "The requests of each month";
+    const GO_ON: [Go; 3] = [
+        Go::Question("deletion_compliance"),
+        Go::Question("no_holder_left"),
+        Go::Question("events"),
+    ];
     type Read = Read;
 
     fn of(own: Own, p: &mut Params) -> Requests {
