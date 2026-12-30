@@ -11,7 +11,7 @@ use std::time::Duration;
 use axum::http::{HeaderMap, HeaderName, HeaderValue};
 use bigbrotr_core::doc::Quota;
 use bigbrotr_query::{Budget, RowCount, in_a_slot};
-use tokio::sync::{OwnedSemaphorePermit, Semaphore, SemaphorePermit};
+use tokio::sync::{Notify, OwnedSemaphorePermit, Semaphore, SemaphorePermit};
 use tokio::time::Instant;
 
 use super::problem::Problem;
@@ -86,6 +86,8 @@ struct Window {
     logins: u64,
     /// The requests of now (`Open`), which no window ends.
     open: usize,
+    /// Those of them that have a slot or wait for one in the queue (`Turn`).
+    turns: usize,
 }
 
 impl Window {
@@ -95,6 +97,7 @@ impl Window {
             rows: 0,
             logins: 0,
             open: 0,
+            turns: 0,
         }
     }
 
@@ -155,6 +158,7 @@ impl Windows {
         if window.ends <= now {
             *window = Window {
                 open: window.open,
+                turns: window.turns,
                 ..new
             };
         }
@@ -185,6 +189,8 @@ struct Queue {
     slots: Arc<Semaphore>,
     /// Half of the slots.
     half: usize,
+    /// Wakes the requests that wait for a turn of their address, at the end of each turn.
+    ended: Notify,
 }
 
 impl Queue {
@@ -193,6 +199,7 @@ impl Queue {
             places: Arc::new(Semaphore::new(slots + waiting)),
             slots: Arc::new(Semaphore::new(slots)),
             half: slots.div_ceil(2),
+            ended: Notify::new(),
         }
     }
 
@@ -203,11 +210,12 @@ impl Queue {
         Some(Slot {
             _place: place,
             _slot: slot,
+            _turn: None,
         })
     }
 
     /// A second slot for a request that has one, when half of the slots stay free after it; it waits for none. So no more
-    /// than a quarter of the slots are second ones, and the 4 requests at once of one address leave slots to the others.
+    /// than a quarter of the slots are second ones.
     fn second(&self) -> Option<SemaphorePermit<'_>> {
         // looked at after it is taken: two requests at one instant see the slot of each other
         let second = self.slots.try_acquire().ok()?;
@@ -218,6 +226,24 @@ impl Queue {
 struct Slot {
     _place: OwnedSemaphorePermit,
     _slot: OwnedSemaphorePermit,
+    /// Of an anonymous request. After the slot, which is free when the turn ends.
+    _turn: Option<Turn>,
+}
+
+/// The right of one request of an address to a slot, from its place in the queue on (`Shares::turn`).
+struct Turn {
+    shares: Arc<Shares>,
+    payer: Payer,
+}
+
+impl Drop for Turn {
+    fn drop(&mut self) {
+        let mut windows = self.shares.windows();
+        let window = windows.at(&self.payer, Instant::now());
+        window.turns = window.turns.saturating_sub(1);
+        drop(windows);
+        self.shares.anonymous.ended.notify_waiters();
+    }
 }
 
 /// Whether a request holds its second slot now.
@@ -294,15 +320,43 @@ impl Shares {
     ) -> Result<Pass, Problem> {
         // From here the pass counts, also while it waits: a client that goes away gives its place back.
         let mut pass = self.open(holder, address, rows)?;
-        let queue = match holder {
-            Some(_) => &self.operator,
-            None => &self.anonymous,
+        let (queue, turn) = match (holder, pass.payers.first()) {
+            (None, Some(payer)) => (&self.anonymous, Some(self.turn(payer).await)),
+            _ => (&self.operator, None),
         };
-        pass.slot = queue.enter().await;
-        match pass.slot {
-            Some(_) => Ok(pass),
-            None => Err(Problem::busy()),
+        let slot = queue.enter().await.ok_or_else(Problem::busy)?;
+        pass.slot = Some(Slot {
+            _turn: turn,
+            ..slot
+        });
+        Ok(pass)
+    }
+
+    /// Waits until the address `payer` may take one more slot: while it has none, or no more with it than stay free. So one
+    /// address alone gets half of the slots, a new one finds a slot as a rule, and the queue holds one request of each at
+    /// most: the first read of an address never waits behind several of another.
+    async fn turn(self: &Arc<Self>, payer: &Payer) -> Turn {
+        loop {
+            let ended = self.anonymous.ended.notified();
+            if self.begins_turn(payer) {
+                return Turn {
+                    shares: Arc::clone(self),
+                    payer: payer.clone(),
+                };
+            }
+            ended.await;
         }
+    }
+
+    fn begins_turn(&self, payer: &Payer) -> bool {
+        let mut windows = self.windows();
+        let window = windows.at(payer, Instant::now());
+        let free = self.anonymous.slots.available_permits();
+        let begins = window.turns == 0 || window.turns + 1 < free;
+        if begins {
+            window.turns += 1;
+        }
+        begins
     }
 
     /// The results of two reads of one request, which has a slot: side by side when the queue of its class gives a second
@@ -617,31 +671,71 @@ mod tests {
         assert_eq!(free(), 7);
     }
 
-    // Property: one address with all its requests at once open, each with two reads, leaves slots to another address; the
-    // reads of a visitor who goes away give theirs back. Source of truth: the start values of docs/spec/api.md#budget, 4
-    // requests at once and 8 slots.
-    #[tokio::test]
+    // Property: at every number of slots an address whose requests never end, each with two reads, leaves a slot to the first
+    // request of another address; when they go away, all slots are free. Source of truth: the numbers of slots of
+    // docs/spec/deploy.md#places, 2 to 8, and the 4 requests at once of docs/spec/api.md#access.
+    #[tokio::test(start_paused = true)]
     async fn one_address_leaves_slots() {
-        let shares = Arc::new(Shares::new(Limits::START));
-        let free = || shares.anonymous.slots.available_permits();
-        let slots: [SecondSlot; 4] = Default::default();
-        let mut open = Vec::new();
-        for slot in &slots {
-            let pass = shares.enter(None, address(1), RowCount::new(1)).await;
-            let endless = || std::future::pending::<()>();
-            let mut reads = Box::pin(shares.both(false, slot, endless(), endless()));
-            tokio::select! {
-                biased;
-                _ = &mut reads => unreachable!("a read with no end"),
-                () = std::future::ready(()) => {}
+        for (slots, held) in [(2, 1), (3, 1), (4, 2), (6, 3), (8, 5)] {
+            let shares = Arc::new(Shares::new(Limits {
+                anonymous_slots: slots,
+                ..Limits::START
+            }));
+            let free = || shares.anonymous.slots.available_permits();
+            let endless = || {
+                let shares = Arc::clone(&shares);
+                tokio::spawn(async move {
+                    let _pass = shares.enter(None, address(1), RowCount::new(1)).await;
+                    let second = SecondSlot::default();
+                    let read = std::future::pending::<()>;
+                    shares.both(false, &second, read(), read()).await
+                })
+            };
+            let open: Vec<_> = (0..4).map(|_| endless()).collect();
+            // the clock goes on when nothing else can
+            tokio::time::sleep(Duration::from_secs(1)).await;
+            assert_eq!(free(), slots - held, "{slots} slots");
+            let other = shares.enter(None, address(2), RowCount::new(1));
+            let other = tokio::time::timeout(Duration::ZERO, other).await;
+            assert!(other.unwrap().is_ok(), "{slots} slots");
+            for request in open {
+                request.abort();
+                assert!(request.await.is_err());
             }
-            open.push((pass.unwrap(), reads));
+            assert_eq!(free(), slots);
         }
-        assert_eq!(free(), 2);
-        let other = shares.enter(None, address(2), RowCount::new(1));
-        assert!(other.await.is_ok());
-        drop(open);
-        assert_eq!(free(), 8);
+    }
+
+    // Property: on the smallest machine two addresses that read without end, each with all its requests at once, let every
+    // request of a third one through after one of their reads at most. Source of truth: 2 slots
+    // (docs/spec/deploy.md#places), and reads of 5 s on a clock that stands still while anything runs.
+    #[tokio::test(start_paused = true)]
+    async fn addresses_take_turns() {
+        const READ: Duration = Duration::from_secs(5);
+        let shares = Arc::new(Shares::new(Limits {
+            anonymous_slots: 2,
+            ..Limits::START
+        }));
+        let mut greedy = tokio::task::JoinSet::new();
+        for of in [1, 1, 1, 1, 2, 2, 2, 2] {
+            let shares = Arc::clone(&shares);
+            greedy.spawn(async move {
+                loop {
+                    let pass = shares.enter(None, address(of), RowCount::new(1)).await;
+                    tokio::time::sleep(READ).await;
+                    drop(pass);
+                }
+            });
+        }
+        for _ in 0..20 {
+            // at another moment of their reads each time
+            tokio::time::sleep(Duration::from_millis(3_700)).await;
+            let asked = Instant::now();
+            let pass = shares.enter(None, address(3), RowCount::new(1)).await;
+            assert!(pass.is_ok());
+            assert!(asked.elapsed() <= READ, "{:?}", asked.elapsed());
+        }
+        assert!(greedy.try_join_next().is_none());
     }
 
     // Property: rows count for one minute from the first request of their payer, and no longer; what is open stays open
