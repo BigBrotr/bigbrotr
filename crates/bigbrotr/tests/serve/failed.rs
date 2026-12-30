@@ -325,7 +325,11 @@ async fn a_failed_discovery_is_said_everywhere() {
     let served: Value = serde_json::from_str(&surfaces.served("/v1/status")).unwrap();
     let of_maintain = &served["roles"]["maintain"]["failed"];
     assert_eq!(of_maintain[0]["table"], "discovery");
-    let (_, _, text) = page(surfaces.addr, "/v1/stats/overlap", &[&surfaces.bearer()]);
+    // the index waits for any statistic, the question for its own table: neither waits for the discovery
+    let index: Value = serde_json::from_str(&surfaces.served("/v1/stats")).unwrap();
+    let wait = &index["first_count"];
+    assert!(wait.is_object() && wait["failed"].is_null(), "{index}");
+    let text = surfaces.served("/v1/stats/overlap");
     assert!(!text.contains("discovery failed"), "{text}");
 
     assert!(pass(db.store()).await);
