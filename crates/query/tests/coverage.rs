@@ -7,8 +7,8 @@ mod common;
 
 use bigbrotr_core::Method;
 use bigbrotr_core::doc::{
-    CoverageDoc, CoverageItems, HistoryReach, MonthRelayCounts, Network, RelayCoverage, RelayState,
-    Window,
+    CoverageDoc, CoverageItems, HistoryReach, MissingWord, MonthRelayCounts, Network,
+    RelayCoverage, RelayState, Window,
 };
 use bigbrotr_core::session::Status;
 use bigbrotr_core::url::canonical;
@@ -821,6 +821,35 @@ async fn a_failed_count_is_said() {
             assert!(doc.complete_to.is_some());
             let said = doc.failed.map(|failed| failed.table);
             assert_eq!(said.as_deref(), is_said.then_some(table), "{by:?}");
+        }
+    }
+}
+
+// Property: while maintain has not read the state of its jobs, no list says that no count failed: `failed` is null with the
+// word `not_read`. Source of truth: docs/spec/api.md#res-coverage, docs/spec/statistics.md#failed.
+#[tokio::test]
+async fn an_unknown_failure_is_said() {
+    let db = database().await;
+    relays(&db, 1).await;
+    config(&db, OCTOBER * DAY).await;
+    close(&db).await;
+    let q = query(&db).await;
+    let every = CoverageFilter::default();
+    let said = async |by: By| {
+        let doc = page(&q, by, &every, 5, None).await;
+        assert!(doc.complete_to.is_some() && doc.failed.is_none(), "{by:?}");
+        doc.missing.0
+    };
+    let not_read = [("failed".to_owned(), MissingWord::NotRead)];
+    for (fields, words) in [(r#"{"failed": []}"#, &[][..]), ("{}", &not_read[..])] {
+        let sql = format!(
+            "INSERT INTO role_status (role, at, state, since, fields) VALUES \
+             ('maintain', now(), 'running', now(), '{fields}') \
+             ON CONFLICT (role) DO UPDATE SET fields = EXCLUDED.fields"
+        );
+        db.postgres().batch_execute(&sql).await.unwrap();
+        for by in [By::Relay, By::Month] {
+            assert_eq!(said(by).await, words, "{by:?}, {fields}");
         }
     }
 }

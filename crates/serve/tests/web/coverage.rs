@@ -166,10 +166,11 @@ async fn one_row_per_relay() {
 }
 
 // Property (docs/spec/web.md, "Statistic that failed"): the page and the relay page say that the last count of the windows
-// failed, also for one relay alone, with the reason and how far the numbers go; and nothing when no count failed. Source of
-// truth: the failure written here.
+// failed, also for one relay alone, with the reason and how far the numbers go; once that nobody knows it, while maintain has
+// not read the state of its jobs; and nothing when no count failed. Source of truth: the failure written here.
 #[tokio::test]
 async fn a_failed_count_is_said() {
+    const IN_DOUBT: &str = "It is not known now whether the last count of these numbers failed";
     let db = world().await;
     let reason = "there was not enough memory for relay 1 alone";
     let failed = serde_json::json!([{ "table": "coverage_span", "waits_for": null, "why": "memory", "months": [],
@@ -189,7 +190,19 @@ async fn a_failed_count_is_said() {
             for wanted in ["The last count of these numbers failed", reason] {
                 assert_eq!(words.contains(wanted), is_said, "{path}, {wanted}: {words}");
             }
+            assert!(!words.contains(IN_DOUBT), "{path}: {words}");
         }
+    }
+    pg(
+        &db,
+        "UPDATE role_status SET fields = fields - 'failed' WHERE role = 'maintain'",
+    )
+    .await;
+    let addr = start(app(&db).await, http::api(), web::pages()).await;
+    for path in ["/coverage", "/relays/wss/r1.example?view=collection"] {
+        let page = asked(addr, path, OPS).await;
+        let words = said(&tags(page.text()));
+        assert_eq!(words.matches(IN_DOUBT).count(), 1, "{path}: {words}");
     }
 }
 

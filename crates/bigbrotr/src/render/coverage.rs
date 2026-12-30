@@ -13,7 +13,7 @@ use super::form::{
 };
 use super::inert::{inert, inert_line};
 use super::screen::{WIDTH, words};
-use super::stats::first_day;
+use super::stats::{first_day, missing};
 use crate::cli::Style;
 
 /// The windows that a terminal names for a relay.
@@ -111,6 +111,9 @@ pub(crate) fn coverage(doc: &CoverageDoc, style: &Style, listing: &mut Listing) 
             if let Some(failed) = &doc.failed {
                 let tried = [failed.tried(), failed.next_at()].join(DOT);
                 let _ = writeln!(s, "{}\n{tried}", inert_line(&failed.says()));
+            }
+            for (label, words) in missing(&doc.missing) {
+                let _ = writeln!(s, "{label} {}", words.join(", "));
             }
         }
     }

@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 
 use bigbrotr_core::Method;
 use bigbrotr_core::doc::{
-    Cost, CoverageDoc, CoverageFormat, CoverageItems, HistoryReach, Link, MethodCoverage,
+    Cost, CoverageDoc, CoverageFormat, CoverageItems, HistoryReach, Link, MethodCoverage, Missing,
     MonthRelayCounts, MonthRelays, Network, Page, ProblemField, RelayCoverage, RelayState, Sought,
     Window, share,
 };
@@ -236,11 +236,18 @@ impl Query {
                 By::Relay => &["coverage_span"],
                 By::Month => &["coverage_month", "kind_day", "relay_day"],
             };
-            let failed = self.failed(rest).await.unwrap_or_default();
-            let failed = failed::of(&failed, |table| tables.contains(&table), None).cloned();
+            let failed = self.failed(rest).await;
+            let missing = Missing(failed::not_read(failed.as_ref()).into_iter().collect());
+            let failed = failed::of(
+                &failed.unwrap_or_default(),
+                |table| tables.contains(&table),
+                None,
+            )
+            .cloned();
             Ok(CoverageDoc {
                 format: CoverageFormat::V1,
                 items,
+                missing,
                 complete_to,
                 failed,
                 first_count,

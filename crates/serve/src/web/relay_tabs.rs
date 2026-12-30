@@ -23,7 +23,6 @@ use super::coverage;
 use super::filters::Filters;
 use super::fmt::{self, To};
 use super::html::{self, Html};
-use super::question::failure;
 use super::question::of_relay::{self, Answered, OfRelay};
 use super::relay_cells as cells;
 use super::relay_facts as facts;
@@ -501,7 +500,7 @@ struct Collection {
     declared: Option<String>,
     delays: Vec<Delay>,
     vantage: Option<String>,
-    /// The count of the bands failed, for this relay or for every one.
+    /// The count of the bands failed, for this relay or for every one, or nobody can say it.
     failed: Option<Html>,
     bands: Option<Html>,
     /// How far back it is read, in words.
@@ -627,11 +626,7 @@ fn of_collection(
                 .unwrap_or_default(),
         ),
         vantage: cells::vantage(&doc.latency.vantage),
-        failed: coverage
-            .failed
-            .as_ref()
-            .zip(coverage.complete_to.as_deref())
-            .map(|(failed, to)| failure(failed, to)),
+        failed: coverage::not_counted(coverage),
         bands,
         history: fmt::said(&history.map(|h| h.reach).unwrap_or_default().to_string()),
         is_asked: history.is_some_and(|h| h.reach.t_from.is_some()),
