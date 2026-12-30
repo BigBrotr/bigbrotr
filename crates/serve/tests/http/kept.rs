@@ -419,12 +419,7 @@ async fn the_answers_stay_without_postgres() {
     for target in targets {
         before.push(document(addr, target).await);
     }
-    let name = db.name();
-    let gone = format!(
-        "UPDATE pg_database SET datallowconn = false WHERE datname = '{name}'; \
-         SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = '{name}' AND pid != pg_backend_pid()"
-    );
-    db.postgres().batch_execute(&gone).await.unwrap();
+    common::without_postgres(&db).await;
     assert_eq!(answer(addr, "/v1/stats/summary").await.status, 503);
     for (target, mut before) in targets.into_iter().zip(before) {
         assert_eq!(before["failed"], Value::Null, "{target}");

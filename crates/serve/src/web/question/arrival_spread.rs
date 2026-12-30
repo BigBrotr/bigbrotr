@@ -135,6 +135,7 @@ impl Asks for Spread {
         let counted = Counted {
             complete: &doc.complete,
             citation: &doc.citation,
+            missing: &doc.missing,
         };
         let periods = periods(read);
         let bands = self.bands(read);
