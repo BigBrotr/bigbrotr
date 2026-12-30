@@ -1463,7 +1463,7 @@ fn a_wrong_value_is_shown() {
         "ws://localhost:7777/inbox",
     ] {
         assert_eq!(quoted(hidden), None, "{hidden}");
-        assert_eq!(said(hidden, "not a day"), "not a day");
+        assert_eq!(said(hidden, "not a day"), "it is not a day");
     }
     let control = quoted("a\u{1b}[31m\u{202e}\n").unwrap();
     assert!(!control.contains(['\u{1b}', '\u{202e}', '\n']), "{control}");
