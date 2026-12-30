@@ -1551,6 +1551,44 @@ async fn more_lines_than_the_manifest_names() {
     assert_eq!(here.ch("SELECT toString(count()) FROM events").await, ["0"]);
 }
 
+// Property: a person reads before the start that the sightings of a folder of JSON lines do not come in, when an older
+// version wrote them, with no `created_at` of the event; the import then writes none of them. With that column the plan
+// does not say it. Source of truth: the lines and the two manifests written here, and the table.
+#[tokio::test]
+async fn says_that_no_sighting_comes_in() {
+    let e = stored(1, NOV + 1, 1, &[], "text", CUT);
+    let here = Here::new().await;
+    let pack = |line: Value| zstd::encode_all(format!("{line}\n").as_bytes(), 3).unwrap();
+    let old = json!({
+        "id": e.id(), "url": "wss://a.example", "relay": "wss://a.example", "method": "req", "access": "anon",
+        "import_id": null, "first_seen_ms": (NOV + 2) * 1000
+    });
+    let mut new = old.clone();
+    (new["created_at"], new["kind"]) = (json!(NOV + 1), json!(1));
+    for (name, sighting, written) in [("old", old, 0), ("new", new, 1)] {
+        let columns: Vec<Value> = (sighting.as_object().unwrap().keys())
+            .map(|name| json!({ "name": name, "type": "VARCHAR", "meaning": "" }))
+            .collect();
+        let events = zstd::encode_all(format!("{}\n", line(&e)).as_bytes(), 3).unwrap();
+        let folder = own_folder(
+            &here,
+            name,
+            &[
+                ("events/part-0000.jsonl.zst", events, 1),
+                ("sightings/part-0000.jsonl.zst", pack(sighting), 1),
+            ],
+        );
+        let mut manifest = manifest_of(&folder);
+        manifest["tables"] = json!({ "sightings": { "rows": 1, "files": 1, "columns": columns } });
+        tell(&folder, &manifest);
+        let (report, text) = here.import(&folder, None).await.unwrap();
+        let said = "! no sighting comes in: an older version wrote them without\n          the created_at of the event\n";
+        assert_eq!(text.contains(said), written == 0, "{text}");
+        assert_eq!(report.sightings.written, written);
+        assert_eq!(report.exit_code(), if written == 0 { 3 } else { 0 });
+    }
+}
+
 // Property: a line of a folder of JSON lines that is not as `export` writes it never ends the import and is never a
 // false row. A line of a sighting with a time that is no number, below zero or after the cut, of an unknown event, of
 // no method, on an address that the URL rules refuse or that is no JSON is left out and counted, and the good line
@@ -3689,6 +3727,7 @@ fn prints_the_examples() {
             signed_by: Some(NPUB.to_owned()),
             events: 41_220_318,
             sightings: 402_881_940,
+            undated: false,
             relays: relays.clone(),
             conflicts: 2,
             not_read: not_read.clone(),
@@ -3733,7 +3772,7 @@ fn prints_the_examples() {
         not_read: Some(not_read),
     };
     let lowered =
-        "[collect.kinds] here keeps no content of kinds 4, 13, 1059; no event of kinds 22242";
+        "[collect.kinds] here keeps no content of kinds 4, 13, 1059; no event of kinds 30078";
     let file = Plan {
         import_id: 2,
         what: What::File {
@@ -3826,6 +3865,7 @@ fn prints_the_examples() {
             written_by: Some("0".repeat(46)),
             events: large,
             sightings: large,
+            undated: true,
             relays: Relays {
                 new: 999_999,
                 known: 999_999,

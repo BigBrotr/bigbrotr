@@ -881,7 +881,7 @@ import    number 2 · sightings go to import:archive-2024
 checks    every event: id computed again, signature verified
           failures go to rejects/
 levels    [collect.kinds] here keeps no content of kinds 4, 13, 1059; no
-          event of kinds 22242
+          event of kinds 30078
 pace      starts only when governor credit is high;
           live collection is never slowed
 disk      needs about 2.7 GB in ClickHouse · free 2.3 TB

@@ -166,6 +166,8 @@ pub enum What {
         signed_by: Option<String>,
         events: u64,
         sightings: u64,
+        /// The sightings do not say the `created_at` of their events, so all are left out.
+        undated: bool,
         relays: Relays,
         conflicts: u64,
         not_read: NotRead,
@@ -461,6 +463,7 @@ impl ImportCmd {
                 signed_by: export.manifest.signed_by(),
                 events: export.events_rows(),
                 sightings: export.rows("sightings"),
+                undated: export.manifest.undated,
                 relays: found.counts.clone(),
                 conflicts: count(found.conflicts.len()),
                 not_read: export.not_read(),
@@ -631,7 +634,7 @@ fn lowered(policy: &KindPolicy) -> Option<String> {
             .map(|kinds| format!("no content of kinds {kinds}")),
         most.map(|most| {
             format!(
-                "no content over {} bytes (content_max)",
+                "no content over {} bytes of a kind that people do not read (content_max)",
                 thousands(most.into())
             )
         }),
@@ -1154,6 +1157,7 @@ impl fmt::Display for Plan {
                 signed_by,
                 events,
                 sightings,
+                undated,
                 relays,
                 conflicts,
                 not_read,
@@ -1179,6 +1183,13 @@ impl fmt::Display for Plan {
                     thousands(*sightings),
                     thousands(urls + relays.refused + relays.replaced)
                 )?;
+                if *undated {
+                    writeln!(
+                        f,
+                        "          ! no sighting comes in: an older version wrote them without\n          \
+                         the created_at of the event"
+                    )?;
+                }
                 writeln!(
                     f,
                     "import    number {n} · every row gets src = {n} · shown as imported, never\n          as local"
@@ -1277,9 +1288,31 @@ impl fmt::Display for Plan {
 
 #[cfg(test)]
 mod tests {
+    #![allow(clippy::unwrap_used)]
+
     use std::future::{pending, ready};
 
-    use super::{Writing, interrupt};
+    use bigbrotr_core::policy::Selector;
+
+    use super::{Kind, KindPolicy, Level, Writing, interrupt, lowered};
+
+    // Property: the plan names each rule here that keeps less than an event has, and only the kinds that it is of: the
+    // articles of 30023 keep a content of any size beside `content_max`. Nothing to say, no line. Source of truth: the
+    // rules written here, and docs/spec/config.md#content-max.
+    #[test]
+    fn the_plan_says_what_is_not_kept() {
+        let of = |kind| Selector::Kind(Kind(kind));
+        let rules = [(of(4), Level::Meta), (of(30078), Level::Skip)];
+        let policy = KindPolicy::new(&rules, Level::Full).unwrap();
+        let policy = policy.with_content_max(Some(16_384));
+        assert_eq!(policy.content_max(Kind(30023)), None);
+        assert_eq!(
+            lowered(&policy).unwrap(),
+            "[collect.kinds] here keeps no content of kinds 4; no content over 16,384 bytes of a kind that people do \
+             not read (content_max); no event of kinds 30078"
+        );
+        assert_eq!(lowered(&KindPolicy::all(Level::Full)), None);
+    }
 
     // Property: a stop with no block in flight ends at once; with one it says so and ends when the block does, or at the
     // second stop. Source of truth: the lock that the test holds as the block.
