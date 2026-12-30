@@ -59,7 +59,7 @@ async fn given_before(db: &TempDb, copies: &[(&Event, RelayId)], seconds: u64) {
 
 /// `relay` announced the event `of`, whose body the record has, to an authenticated session before the first step.
 async fn announced_to_auth(db: &TempDb, relay: RelayId, of: &Event) {
-    let known = known_ids(db.store(), Provenance::All, &[of.id]).await;
+    let known = known_ids(db.store(), Provenance::All, Window::EMPTY, &[of.id]).await;
     let at = i64::try_from((START_S - HOUR_S) * 1_000).unwrap();
     in_next_epoch(db, |epoch| {
         for id in known.unwrap() {
