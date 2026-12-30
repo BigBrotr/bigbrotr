@@ -742,16 +742,13 @@ async fn the_pages_without_clickhouse() {
     for target in ["/", "/events"] {
         let answer = get(addr, target).await;
         assert_eq!(answer.status, 503, "{target}");
-        let page = said(&tags(answer.text()));
-        assert!(
-            page.contains("It had stopped answering before 2026-12-09 10:36 UTC"),
-            "{page}"
-        );
+        let sentences = [
+            "It had stopped answering before 2026-12-09 10:36 UTC.",
+            "About still answers.",
+        ];
+        assert_eq!(lacks(target, answer.text(), &sentences), [""; 0]);
         // a visitor gets no way to a page that asks for a token
-        assert!(
-            page.contains("About still answers.") && !page.contains("Status and"),
-            "{page}"
-        );
+        assert!(!answer.text().contains("and so do"), "{target}");
     }
     pg(
         &db,
