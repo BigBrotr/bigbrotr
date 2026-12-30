@@ -1,4 +1,5 @@
 use std::collections::BTreeSet;
+use std::io::Read as _;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -19,6 +20,8 @@ use bigbrotr_store::chain::Wall;
 use bigbrotr_store::coordination::Coordination;
 use bigbrotr_store::locator::Locator;
 use bigbrotr_store::testkit::{self, TempDb, without_cost};
+use flate2::Compression;
+use flate2::read::{GzDecoder, GzEncoder};
 use serde_json::{Value, json};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
@@ -1432,10 +1435,25 @@ async fn cache_rules() {
     }
 }
 
-// Property: a body of 1 KiB or more comes as `zstd` to a client that names it, and is the plain body after decoding; a
-// smaller one, one for a client that names another encoding or gives `zstd` the weight 0, and one of a font come as they
-// are. `HEAD` has the headers of the `GET` in each encoding and no body, and a `304` has no encoding. Source of truth:
-// docs/spec/api.md#conventions ("Headers"), RFC 9110, 9.3.2 and 12.5.3, and the bodies written here.
+/// The body as the client reads it.
+fn unpacked(answer: &Answer) -> Vec<u8> {
+    let body = answer.body.as_slice();
+    match answer.header("content-encoding") {
+        Some("zstd") => zstd::decode_all(body).unwrap(),
+        Some("gzip") => {
+            let mut plain = Vec::new();
+            GzDecoder::new(body).read_to_end(&mut plain).unwrap();
+            plain
+        }
+        _ => body.to_vec(),
+    }
+}
+
+// Property: a body of 1 KiB or more, also that of an error, comes as `zstd` to a client that names it, else as `gzip` to
+// one that names that, and is the plain body after decoding; a smaller one, one for a client that names neither or gives
+// them the weight 0, and one of a font come as they are. A file of the build comes the same way, in no more bytes than the
+// encoders make of it at their usual levels. `HEAD` has the headers of the `GET` in each encoding and no body, and a `304`
+// has no encoding. Source of truth: RFC 9110, 9.3.2 and 12.5.3, the decoders of both codings, and the bodies written here.
 #[tokio::test]
 async fn compression() {
     #[utoipa::path(get, path = "/v1/probe/bytes/{n}")]
@@ -1449,33 +1467,33 @@ async fn compression() {
     let plain = get(addr, large).await;
     assert_eq!(plain.header("content-encoding"), None);
     assert!(plain.body.len() > 100 * 1024 - 6);
-    for (takes, is_packed) in [
-        ("zstd", true),
-        ("gzip, deflate, br, zstd", true),
-        ("gzip;q=1.0, ZSTD;q=0.5", true),
-        ("gzip", false),
-        ("*", false),
-        ("zstd;q=0", false),
-        ("zstd; q=0.000, gzip", false),
-        ("identity", false),
+    for (takes, coding) in [
+        ("zstd", Some("zstd")),
+        ("gzip, deflate, br, zstd", Some("zstd")),
+        ("gzip;q=1.0, ZSTD;q=0.5", Some("zstd")),
+        ("gzip", Some("gzip")),
+        ("deflate, GZIP;q=0.5, br", Some("gzip")),
+        ("zstd; q=0.000, gzip", Some("gzip")),
+        ("*", None),
+        ("zstd;q=0", None),
+        ("gzip;q=0, zstd;q=0", None),
+        ("br, deflate", None),
+        ("identity", None),
     ] {
         let takes = format!("accept-encoding: {takes}");
         let answer = send(addr, "GET", large, &[&takes], "").await;
         let encoding = answer.header("content-encoding");
-        assert_eq!(encoding, is_packed.then_some("zstd"), "{takes}");
+        assert_eq!(encoding, coding, "{takes}");
         let length = answer.body.len().to_string();
         assert_eq!(
             answer.header("content-length"),
             Some(length.as_str()),
             "{takes}"
         );
-        let body = if is_packed {
+        if coding.is_some() {
             assert!(answer.body.len() < 10 * 1024, "{length}");
-            zstd::decode_all(answer.body.as_slice()).unwrap()
-        } else {
-            answer.body.clone()
-        };
-        assert!(body == plain.body, "{takes}: another body");
+        }
+        assert!(unpacked(&answer) == plain.body, "{takes}: another body");
         assert_eq!(answer.header("etag"), plain.header("etag"));
 
         let head = send(addr, "HEAD", large, &[&takes], "").await;
@@ -1499,13 +1517,42 @@ async fn compression() {
     let page = get(addr, "/login").await;
     let packed = send(addr, "GET", "/login", &takes, "").await;
     assert_eq!(packed.header("content-encoding"), Some("zstd"));
-    assert_eq!(zstd::decode_all(packed.body.as_slice()).unwrap(), page.body);
+    assert_eq!(unpacked(&packed), page.body);
+    let takes_gzip = ["accept-encoding: gzip"];
+    let error = send(addr, "GET", "/no-such-page", &takes_gzip, "").await;
+    let seen = (error.status, error.header("content-encoding"));
+    assert_eq!(seen, (404, Some("gzip")));
+    assert!(unpacked(&error).trim_ascii_end().ends_with(b"</html>"));
+
     let style = page
         .text()
         .split('"')
         .find(|t| t.ends_with(".css"))
         .unwrap();
     let sheet = get(addr, style).await;
+    assert_eq!(sheet.header("content-encoding"), None);
+    let zstd = zstd::encode_all(sheet.body.as_slice(), 3).unwrap();
+    let mut gzip = Vec::new();
+    GzEncoder::new(sheet.body.as_slice(), Compression::default())
+        .read_to_end(&mut gzip)
+        .unwrap();
+    for (coding, usual) in [("zstd", zstd), ("gzip", gzip)] {
+        let takes = format!("accept-encoding: {coding}");
+        for method in ["GET", "HEAD"] {
+            let packed = send(addr, method, style, &[&takes], "").await;
+            assert_eq!(packed.header("content-encoding"), Some(coding));
+            assert_eq!(packed.header("content-type"), sheet.header("content-type"));
+            assert_eq!(
+                packed.header("cache-control"),
+                sheet.header("cache-control")
+            );
+            let length: usize = packed.header("content-length").unwrap().parse().unwrap();
+            assert!(length <= usual.len(), "{coding}: {length}");
+            if method == "GET" {
+                assert!(unpacked(&packed) == sheet.body, "{coding}: another sheet");
+            }
+        }
+    }
     let font = sheet.text().split("url(").find_map(|t| {
         let name = t.split(')').next()?.trim_matches('"');
         name.ends_with(".woff2").then(|| name.to_owned())

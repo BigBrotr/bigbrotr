@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
 use bigbrotr_core::kinds::RESTRICTED;
-use bigbrotr_store::migrations::{CLICKHOUSE, VIEWS, statements, view};
+use bigbrotr_store::migrations::{CLICKHOUSE, STATISTICS, VIEWS, statements, view};
 use bigbrotr_store::testkit::TempDb;
 use regex::Regex;
 
@@ -423,7 +423,9 @@ fn a_statement_of_the_core_has_no_setting() {
 // and those functions, the views of the schema file, and `OF_THE_OPERATOR`.
 #[test]
 fn the_grants_are_what_an_answer_reads() {
-    let statements = [CLICKHOUSE[0].sql, VIEWS].map(statements).concat();
+    let statements = [CLICKHOUSE[0].sql, STATISTICS, VIEWS]
+        .map(statements)
+        .concat();
     let made =
         Regex::new(r"(?m)^CREATE (?:TABLE IF NOT EXISTS|OR REPLACE VIEW) (bb\.)?(\w+)").unwrap();
     let name = |c: &regex::Captures<'_>| {

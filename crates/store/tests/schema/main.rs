@@ -22,6 +22,7 @@ mod role_status;
 mod rows;
 mod settled;
 mod statistics;
+mod statistics_file;
 mod statistics_views;
 mod text_index;
 mod users;
@@ -32,7 +33,7 @@ use std::path::{Path, PathBuf};
 
 use bigbrotr_replay::cases::Cases;
 use bigbrotr_store::Engine;
-use bigbrotr_store::migrations::{Migration, Target, VIEWS, list, statements};
+use bigbrotr_store::migrations::{Migration, STATISTICS, Target, VIEWS, list, statements};
 use bigbrotr_store::testkit::TempDb;
 
 /// The user `canon_loader` of docs/spec/security.md#secrets, which the dictionary `canon` logs in as: no password,
@@ -62,7 +63,7 @@ fn differences(list: &[Migration], dir: &Path) -> Vec<String> {
     let mut files: Vec<String> = std::fs::read_dir(dir)
         .unwrap()
         .map(|e| e.unwrap().file_name().into_string().unwrap())
-        .filter(|f| f.ends_with(".sql") && f != "views.sql")
+        .filter(|f| f.ends_with(".sql") && f != "statistics.sql" && f != "views.sql")
         .collect();
     files.sort();
     for f in &files {
@@ -99,8 +100,10 @@ fn list_equals_directory() {
             "{engine}"
         );
     }
-    let views = migrations_dir(Engine::ClickHouse).join("views.sql");
-    assert_eq!(std::fs::read_to_string(views).unwrap(), VIEWS);
+    for (file, text) in [("statistics.sql", STATISTICS), ("views.sql", VIEWS)] {
+        let file = migrations_dir(Engine::ClickHouse).join(file);
+        assert_eq!(std::fs::read_to_string(file).unwrap(), text);
+    }
 
     let copy = Path::new(env!("CARGO_TARGET_TMPDIR"))
         .join(format!("list_equals_directory_{}", std::process::id()));

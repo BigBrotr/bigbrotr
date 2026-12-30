@@ -93,6 +93,8 @@ pub enum Cli {
     CrashDrill(crash::Args),
     /// N valid signed events with the shape of the test corpus, as zstd JSON lines (docs/spec/flow.md#event-generator).
     Generate(crate::generate::Args),
+    /// The signed events of a file as relays, until it is stopped (docs/spec/code.md#replay-serve).
+    Serve(crate::serve::Args),
 }
 
 #[derive(clap::Args, Clone, Debug)]

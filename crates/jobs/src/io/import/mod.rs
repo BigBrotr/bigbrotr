@@ -20,8 +20,9 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant, SystemTime};
 
 use bigbrotr_core::doc::thousands;
+use bigbrotr_core::policy::EPHEMERAL;
 use bigbrotr_core::time::{at_second, unix_ms};
-use bigbrotr_core::{KindPolicy, RelayId};
+use bigbrotr_core::{Kind, KindPolicy, Level, RelayId};
 use bigbrotr_store::governor::{self, Bulk};
 use bigbrotr_store::ops::stop::Stop as MayStop;
 use bigbrotr_store::writer::{Block, BlockAck, Checkpoint, ImportWriter, Turn};
@@ -37,7 +38,7 @@ use self::folder::Source as Export;
 use self::registry::Entered;
 use self::rejects::Rejects;
 use self::report::{
-    Events, Levels, ManifestRows, NotRead, Relays, Report, ReportFormat, Sightings, judged,
+    Events, ManifestRows, NotRead, Relays, Report, ReportFormat, Sightings, judged,
 };
 use super::folder::{FileEntry, MANIFEST};
 use super::text::{TEXT, counted, labelled, size, stop};
@@ -148,7 +149,8 @@ pub struct Plan {
     pub free: u64,
     /// The rows that an earlier process of the run read already.
     pub read: u64,
-    pub levels: Levels,
+    /// What `[collect.kinds]` and `content_max` here do not keep (`lowered`).
+    pub lowered: Option<String>,
     pub stop: MayStop,
 }
 
@@ -164,6 +166,8 @@ pub enum What {
         signed_by: Option<String>,
         events: u64,
         sightings: u64,
+        /// The sightings do not say the `created_at` of their events, so all are left out.
+        undated: bool,
         relays: Relays,
         conflicts: u64,
         not_read: NotRead,
@@ -205,7 +209,6 @@ struct Progress {
     nth: u32,
     /// The new events of its earlier readings: the counts of a reading start at 0.
     new_before: u64,
-    levels: Levels,
     /// The steps of a folder that are done (`Work::folder`), or the bytes of the text of a file that are read.
     done: u64,
     events: Events,
@@ -229,13 +232,12 @@ struct Key {
 }
 
 impl Progress {
-    fn new(source: Key, now_ms: i64, nth: u32, levels: Levels) -> Progress {
+    fn new(source: Key, now_ms: i64, nth: u32) -> Progress {
         Progress {
             source,
             started_ms: now_ms,
             nth,
             new_before: 0,
-            levels,
             done: 0,
             events: Events::default(),
             sightings: Sightings::default(),
@@ -335,14 +337,6 @@ impl ImportCmd {
         }
         let (record, beside) = need(&source, goes_on.map_or(0, |e| e.progress.done));
         let free = room(job, record.saturating_add(beside)).await?;
-        let levels = match (goes_on, &source) {
-            (Some(earlier), _) => Ok(earlier.progress.levels),
-            (None, Source::Folder(export)) => {
-                export.levels(job, run.policy, run.max_event_size).await
-            }
-            (None, Source::File(dump, _)) => dump.levels(run.policy, run.max_event_size).await,
-        };
-        let levels = levels.map_err(before)?;
         let nth = earlier
             .as_ref()
             .map_or(1, |e| e.progress.nth + u32::from(e.done && !e.goes_on));
@@ -363,7 +357,7 @@ impl ImportCmd {
             beside,
             free,
             read,
-            levels,
+            lowered: lowered(run.policy),
             stop: may_stop(),
         };
         said(Said::Plan(&plan));
@@ -377,11 +371,11 @@ impl ImportCmd {
                 fix: format!("{}\nit goes on after its last whole block", run.command),
             },
         };
-        let mut first = Progress::new(key, run.now_ms, nth, levels);
+        let mut first = Progress::new(key, run.now_ms, nth);
         if let Some(earlier) = earlier.as_ref().filter(|e| !e.goes_on) {
             first.new_before = earlier.progress.new_before + earlier.progress.events.new;
         }
-        let writer = job
+        let mut writer = job
             .store
             .import(number, &first.checkpoint())
             .await
@@ -397,14 +391,16 @@ impl ImportCmd {
                 progress.rejects,
             )
             .map_err(|e| stopped(Stop::Disk(e)))?,
-            writer: &writer,
+            job: writer.job(),
             progress,
             admission: Admission::new(run.policy, run.max_event_size),
             told: Instant::now(),
             placeholder: None,
             aliases: false,
         };
-        let done = work.all(&source, &mut session.pg, &found, said).await;
+        let done = work
+            .all(&source, &mut writer, &mut session.pg, &found, said)
+            .await;
         let report = done.map_err(stopped)?;
         writer.finish().await.map_err(|e| stopped(e.into()))?;
         said(Said::Done(&report));
@@ -467,6 +463,7 @@ impl ImportCmd {
                 signed_by: export.manifest.signed_by(),
                 events: export.events_rows(),
                 sightings: export.rows("sightings"),
+                undated: export.manifest.undated,
                 relays: found.counts.clone(),
                 conflicts: count(found.conflicts.len()),
                 not_read: export.not_read(),
@@ -529,13 +526,43 @@ async fn earlier(pg: &Client, key: &Key) -> Result<Option<Earlier>, Error> {
         )
         .await
         .map_err(pg_failed(at))?;
-    Ok(row.and_then(|row| {
-        Some(Earlier {
-            run: number(row.get::<_, Option<i32>>(0)?.into())?,
-            done: row.get(1),
-            goes_on: row.get(2),
-            progress: serde_json::from_str(row.get(3)).ok()?,
-        })
+    let Some(row) = row else {
+        return Ok(None);
+    };
+    let (run, done): (Option<i32>, bool) = (row.get(0), row.get(1));
+    let progress = serde_json::from_str(row.get(3)).ok();
+    // The checkpoint of a version that counted other things. Its number has the sightings that it wrote, so the source
+    // gets no second one.
+    let (Some(run), Some(progress)) = (run.and_then(|run| number(run.into())), progress) else {
+        let run = run.unwrap_or_default();
+        let prune = format!("bigbrotr prune --import {run}");
+        return Err(match done {
+            true => Error::Refused {
+                reason: format!(
+                    "import {run} brought this source to its end with another version of bigbrotr; its report is \
+                     imports/{run}.json"
+                ),
+                fix: format!(
+                    "nothing to do: the record has its events. To read the source once more: {prune} takes out what it \
+                     wrote, then the import starts from the beginning"
+                ),
+            },
+            false => Error::Refused {
+                reason: format!(
+                    "import {run} read a part of this source, and another version of bigbrotr wrote how far it came: \
+                     this one cannot read that"
+                ),
+                fix: format!(
+                    "{prune} takes out what it wrote, then the import starts from the beginning"
+                ),
+            },
+        });
+    };
+    Ok(Some(Earlier {
+        run,
+        done,
+        goes_on: row.get(2),
+        progress,
     }))
 }
 
@@ -584,6 +611,41 @@ fn need(source: &Source, done: u64) -> (u64, u64) {
     }
 }
 
+/// What `policy` does not keep, for the plan: the rule alone, as no event is read yet; the result counts the events that
+/// it met. `None`: it keeps all but the ephemeral kinds, which no installation stores.
+fn lowered(policy: &KindPolicy) -> Option<String> {
+    /// The most runs of kinds that a line names.
+    const NAMED: usize = 12;
+    let kinds = |of: fn(Level) -> bool| {
+        let mut names: Vec<String> = policy
+            .runs()
+            .filter(|(run, level)| of(*level) && !EPHEMERAL.contains(run.start()))
+            .map(|(run, _)| match run.into_inner() {
+                (from, to) if from == to => from.to_string(),
+                (from, to) => format!("{from}-{to}"),
+            })
+            .collect();
+        let more = names.len().saturating_sub(NAMED);
+        names.truncate(NAMED);
+        let more = (more > 0).then(|| format!(" and {more} more"));
+        (!names.is_empty()).then(|| format!("{}{}", names.join(", "), more.unwrap_or_default()))
+    };
+    let most = (0..=u16::MAX).find_map(|kind| policy.content_max(Kind(kind)));
+    let parts = [
+        kinds(|level| matches!(level, Level::Lean | Level::Meta))
+            .map(|kinds| format!("no content of kinds {kinds}")),
+        most.map(|most| {
+            format!(
+                "no content over {} bytes of a kind that people do not read (content_max)",
+                thousands(most.into())
+            )
+        }),
+        kinds(|level| level == Level::Skip).map(|kinds| format!("no event of kinds {kinds}")),
+    ];
+    let parts: Vec<String> = parts.into_iter().flatten().collect();
+    (!parts.is_empty()).then(|| format!("[collect.kinds] here keeps {}", parts.join("; ")))
+}
+
 /// The free bytes of the disk of the record; an error when `need` bytes would take it below the guard that stops
 /// history (docs/spec/flow.md#disk).
 async fn room(job: Job<'_>, need: u64) -> Result<u64, Error> {
@@ -627,7 +689,8 @@ fn steps(export: &Export) -> impl Iterator<Item = Step<'_>> {
 struct Work<'s> {
     run: Run<'s>,
     number: NonZeroU16,
-    writer: &'s ImportWriter,
+    /// The id of the `job` row of the run.
+    job: i64,
     progress: Progress,
     rejects: Rejects,
     admission: Admission,
@@ -644,6 +707,7 @@ impl<'s> Work<'s> {
     async fn all(
         &mut self,
         source: &Source,
+        writer: &mut ImportWriter,
         pg: &mut Client,
         found: &registry::Found,
         said: &mut dyn FnMut(Said<'_>),
@@ -651,13 +715,13 @@ impl<'s> Work<'s> {
         match source {
             Source::Folder(export) => {
                 self.row(source, None).await?;
-                self.folder(export, pg, found, said).await?;
+                self.folder(export, writer, pg, found, said).await?;
             }
             Source::File(dump, name) => {
                 let url = registry::placeholder_of(name);
                 let relay = self.placeholder(pg, &url).await?;
                 self.row(source, None).await?;
-                self.file(dump, relay, said).await?;
+                self.file(dump, writer, relay, said).await?;
                 said(Said::Counts);
                 self.progress.sightings.written = self.in_record(&url).await?.0;
             }
@@ -690,7 +754,6 @@ impl<'s> Work<'s> {
             rejects_full: self.rejects.is_full(),
             events,
             sightings,
-            levels: self.progress.levels,
             not_read: match source {
                 Source::Folder(export) => Some(export.not_read()),
                 Source::File(..) => None,
@@ -707,7 +770,7 @@ impl<'s> Work<'s> {
         };
         self.write_report(&report)?;
         self.progress.report = Some(report.clone());
-        self.writer.note(&self.progress.checkpoint()).await?;
+        writer.note(&self.progress.checkpoint()).await?;
         Ok(report)
     }
 
@@ -725,6 +788,7 @@ impl<'s> Work<'s> {
     async fn folder(
         &mut self,
         export: &Export,
+        writer: &mut ImportWriter,
         pg: &mut Client,
         found: &registry::Found,
         said: &mut dyn FnMut(Said<'_>),
@@ -740,7 +804,7 @@ impl<'s> Work<'s> {
             }
         };
         let relays = registry::enter(pg, number, found, &open, now_ms, &mut entered).await?;
-        self.writer.brings(relays.relays()).await;
+        writer.brings(relays.relays());
         let placeholder = export.manifest.placeholder();
         self.tell("relays", addresses, addresses, said);
         let (mut read, mut seen, mut looked) = (0, 0, 0);
@@ -750,14 +814,14 @@ impl<'s> Work<'s> {
                 Step::Events(file) => {
                     read += file.rows.unwrap_or(0);
                     if todo {
-                        self.events(export, file, n, said).await?;
+                        self.events(export, writer, file, n, said).await?;
                     }
                     self.tell("events", read, export.events_rows(), said);
                 }
                 Step::Sightings(file) => {
                     seen += file.rows.unwrap_or(0);
                     if todo {
-                        self.sightings(export, file, &relays, &placeholder, n, said)
+                        self.sightings(export, writer, (file, n), &relays, &placeholder, said)
                             .await?;
                     }
                     self.tell("sightings", seen, export.rows("sightings"), said);
@@ -765,7 +829,8 @@ impl<'s> Work<'s> {
                 Step::Unseen(file) => {
                     looked += file.rows.unwrap_or(0);
                     if todo {
-                        self.unseen(export, file, pg, &placeholder, n, said).await?;
+                        self.unseen(export, writer, (file, n), pg, &placeholder, said)
+                            .await?;
                     }
                     self.tell(NO_RELAY, looked, export.events_rows(), said);
                 }
@@ -786,11 +851,12 @@ impl<'s> Work<'s> {
     async fn events(
         &mut self,
         export: &Export,
+        writer: &mut ImportWriter,
         file: &FileEntry,
         n: u64,
         said: &mut dyn FnMut(Said<'_>),
     ) -> Result<(), Stop> {
-        let turn = self.turn().await?;
+        let turn = self.turn(writer).await?;
         let (block, tally) = export
             .events(self.run.job, file, &self.admission, &mut self.rejects)
             .await?;
@@ -803,13 +869,13 @@ impl<'s> Work<'s> {
     async fn sightings(
         &mut self,
         export: &Export,
-        file: &FileEntry,
+        writer: &mut ImportWriter,
+        (file, n): (&FileEntry, u64),
         relays: &Entered,
         placeholder: &str,
-        n: u64,
         said: &mut dyn FnMut(Said<'_>),
     ) -> Result<(), Stop> {
-        let turn = self.turn().await?;
+        let turn = self.turn(writer).await?;
         let (block, rows) = export
             .sightings(self.run.job, file, relays, placeholder, &mut self.rejects)
             .await?;
@@ -827,13 +893,13 @@ impl<'s> Work<'s> {
     async fn unseen(
         &mut self,
         export: &Export,
-        file: &FileEntry,
+        writer: &mut ImportWriter,
+        (file, n): (&FileEntry, u64),
         pg: &Client,
         placeholder: &str,
-        n: u64,
         said: &mut dyn FnMut(Said<'_>),
     ) -> Result<(), Stop> {
-        let turn = self.turn().await?;
+        let turn = self.turn(writer).await?;
         let events = export.unseen(self.run.job, file, self.number).await?;
         let mut block = Block::default();
         if !events.is_empty() {
@@ -849,6 +915,7 @@ impl<'s> Work<'s> {
     async fn file(
         &mut self,
         dump: &Dump,
+        writer: &mut ImportWriter,
         relay: RelayId,
         said: &mut dyn FnMut(Said<'_>),
     ) -> Result<(), Stop> {
@@ -857,7 +924,7 @@ impl<'s> Work<'s> {
             .await
             .map_err(Stop::Disk)?;
         loop {
-            let turn = self.turn().await?;
+            let turn = self.turn(writer).await?;
             let block = lines
                 .block(
                     &self.admission,
@@ -903,24 +970,21 @@ impl<'s> Work<'s> {
     /// the go-ahead has no bound under a disk guard: each try is a turn of its own, so the run gives way to each prune,
     /// which is the way out of a full disk (docs/spec/flow.md#disk). What a prune removed by name is read inside the turn
     /// too, so the block brings none of it back (docs/spec/data.md#stays-removed).
-    async fn turn(&mut self) -> Result<Turn<'s>, Stop> {
-        let (job, writer) = (self.run.job, self.writer);
-        loop {
-            let turn = writer.turn().await?;
-            if governor::go_ahead(job.store, job.disk_free_min).await == Bulk::MayStart {
-                self.admission.leaves_out(job.store.removed().await?);
-                return Ok(turn);
-            }
-            drop(turn);
-            tokio::time::sleep(run::GO_AHEAD_POLL).await;
+    async fn turn<'w>(&mut self, writer: &'w mut ImportWriter) -> Result<Turn<'w>, Stop> {
+        let job = self.run.job;
+        let mut turn = writer.turn().await?;
+        while governor::go_ahead(job.store, job.disk_free_min).await != Bulk::MayStart {
+            turn = turn.later(run::GO_AHEAD_POLL).await?;
         }
+        self.admission.leaves_out(job.store.removed().await?);
+        Ok(turn)
     }
 
     /// Writes `block` in its `turn` with the checkpoint after it: `done`, and the counts that `add` takes from what was
     /// written.
     async fn block(
         &mut self,
-        turn: Turn<'s>,
+        turn: Turn<'_>,
         block: Block,
         done: u64,
         said: &mut dyn FnMut(Said<'_>),
@@ -930,27 +994,18 @@ impl<'s> Work<'s> {
         next.done = done;
         next.rejects = self.rejects.sync()?;
         let _whole = self.run.writing.0.lock().await;
-        let written = turn.block(block, |ack| {
+        let checkpoint = |ack: &BlockAck| {
             add(&mut next, ack);
             next.checkpoint()
-        });
-        let mut written = Box::pin(written);
-        loop {
-            match tokio::time::timeout(PROGRESS, &mut written).await {
-                Ok(written) => {
-                    written?;
-                    break;
-                }
-                Err(_) => {
-                    if let Some(since) = self.writer.waits_for_disk()
-                        && since.elapsed().is_ok_and(|waits| waits >= PROGRESS)
-                    {
-                        said(Said::WaitsForDisk(since));
-                    }
-                }
+        };
+        let told = &mut self.told;
+        let waits = |since: SystemTime| {
+            if since.elapsed().is_ok_and(|waits| waits >= PROGRESS) && told.elapsed() >= PROGRESS {
+                *told = Instant::now();
+                said(Said::WaitsForDisk(since));
             }
-        }
-        drop(written);
+        };
+        Box::pin(turn.block(block, checkpoint, waits)).await?;
         self.progress = next;
         Ok(())
     }
@@ -992,7 +1047,7 @@ impl<'s> Work<'s> {
         let count = |n: u64| if ended_ms.is_some() { n } else { 0 };
         let params: [(&str, Value); 12] = [
             ("id", self.number.get().into()),
-            ("job", self.writer.job().into()),
+            ("job", self.job.into()),
             ("source", progress.source.name.as_str().into()),
             ("format", format.into()),
             ("relay", self.placeholder.map_or(0, |r| r.0).into()),
@@ -1054,11 +1109,7 @@ impl fmt::Display for Said<'_> {
             ),
             Said::Reads { bytes } => match bytes {
                 ..READS => Ok(()),
-                _ => writeln!(
-                    f,
-                    "reads     {} once, against its sums and the levels here",
-                    size(*bytes)
-                ),
+                _ => writeln!(f, "reads     {} once, against its sums", size(*bytes)),
             },
             Said::Plan(plan) => plan.fmt(f),
             Said::Progress {
@@ -1108,6 +1159,7 @@ impl fmt::Display for Plan {
                 signed_by,
                 events,
                 sightings,
+                undated,
                 relays,
                 conflicts,
                 not_read,
@@ -1133,6 +1185,13 @@ impl fmt::Display for Plan {
                     thousands(*sightings),
                     thousands(urls + relays.refused + relays.replaced)
                 )?;
+                if *undated {
+                    writeln!(
+                        f,
+                        "          ! no sighting comes in: an older version wrote them without\n          \
+                         the created_at of the event"
+                    )?;
+                }
                 writeln!(
                     f,
                     "import    number {n} · every row gets src = {n} · shown as imported, never\n          as local"
@@ -1202,8 +1261,8 @@ impl fmt::Display for Plan {
                 )?;
             }
         }
-        if let Some(text) = self.levels.words() {
-            f.write_str(&labelled("levels", TEXT, &text))?;
+        if let Some(text) = &self.lowered {
+            f.write_str(&labelled("levels", TEXT, text))?;
         }
         if self.read > 0 {
             writeln!(
@@ -1231,9 +1290,31 @@ impl fmt::Display for Plan {
 
 #[cfg(test)]
 mod tests {
+    #![allow(clippy::unwrap_used)]
+
     use std::future::{pending, ready};
 
-    use super::{Writing, interrupt};
+    use bigbrotr_core::policy::Selector;
+
+    use super::{Kind, KindPolicy, Level, Writing, interrupt, lowered};
+
+    // Property: the plan names each rule here that keeps less than an event has, and only the kinds that it is of: the
+    // articles of 30023 keep a content of any size beside `content_max`. Nothing to say, no line. Source of truth: the
+    // rules written here, and docs/spec/config.md#content-max.
+    #[test]
+    fn the_plan_says_what_is_not_kept() {
+        let of = |kind| Selector::Kind(Kind(kind));
+        let rules = [(of(4), Level::Meta), (of(30078), Level::Skip)];
+        let policy = KindPolicy::new(&rules, Level::Full).unwrap();
+        let policy = policy.with_content_max(Some(16_384));
+        assert_eq!(policy.content_max(Kind(30023)), None);
+        assert_eq!(
+            lowered(&policy).unwrap(),
+            "[collect.kinds] here keeps no content of kinds 4; no content over 16,384 bytes of a kind that people do \
+             not read (content_max); no event of kinds 30078"
+        );
+        assert_eq!(lowered(&KindPolicy::all(Level::Full)), None);
+    }
 
     // Property: a stop with no block in flight ends at once; with one it says so and ends when the block does, or at the
     // second stop. Source of truth: the lock that the test holds as the block.

@@ -695,9 +695,10 @@ async fn one_lock_session_lost_lets_no_other_in() {
             !now.is_empty() && now.is_disjoint(&lost)
         })
         .await;
+        // The first session can go before collect has acknowledged any epoch.
         let newest: i64 = db
             .postgres()
-            .query_one("SELECT max(epoch) FROM batch", &[])
+            .query_one("SELECT coalesce(max(epoch), 0) FROM batch", &[])
             .await
             .unwrap()
             .get(0);

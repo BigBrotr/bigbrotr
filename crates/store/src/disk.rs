@@ -63,10 +63,34 @@ pub struct PartitionSize {
 /// (docs/spec/statistics.md#in-place, #parts).
 pub(crate) const OF_A_STEP: [&str; 6] = ["_next", "_part", "_slice", "_was", "_now", "_whole"];
 
-/// The partitions of the tables that stay: every one but those of a step. These can be the largest for some minutes, and
-/// are no growth.
+/// The working tables: each run of a job of the statistics or of the ranking makes its own new before it fills them, and
+/// the rows of the last run can stay in them until then (docs/spec/statistics.md#working-new).
+pub const WORKING: [&str; 17] = [
+    "day_bodies",
+    "day_pairs",
+    "day_events",
+    "day_new",
+    "day_tags",
+    "day_faults",
+    "list_versions",
+    "month_bodies",
+    "month_events",
+    "author_month_work",
+    "holder_groups",
+    "absence_pairs",
+    "rank_seeds",
+    "rank_targets",
+    "rank_follows",
+    "rank_nodes",
+    "rank_scores",
+];
+
+/// The partitions of the tables that stay: every one but those of a step and the working tables. These can be the largest
+/// for some hours, and are no growth.
 fn staying(parts: &[PartitionSize]) -> impl Iterator<Item = &PartitionSize> {
-    let stays = |p: &&PartitionSize| !OF_A_STEP.iter().any(|end| p.table.ends_with(end));
+    let stays = |p: &&PartitionSize| {
+        !WORKING.contains(&p.table.as_str()) && !OF_A_STEP.iter().any(|end| p.table.ends_with(end))
+    };
     parts.iter().filter(stays)
 }
 

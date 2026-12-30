@@ -172,7 +172,7 @@ mod errors {
             (
                 Error::Store(behind),
                 ("schema-mismatch", 409, 3),
-                "the schema is older than this binary",
+                "the schema is not the one of this binary",
                 &["bigbrotr migrate"],
             ),
         ] {

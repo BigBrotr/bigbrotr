@@ -678,7 +678,7 @@ impl Work<'_> {
             let mut n = 0;
             for span in source.spans(self.job, &select).await? {
                 for file in source.files(self.job, &span, self.form).await? {
-                    self.file(source, &folder, n, &span, Some(&file)).await?;
+                    total.rows += self.file(source, &folder, n, &span, Some(&file)).await?;
                     if name == "events"
                         && let Some(asked) = &self.asked
                     {
@@ -686,7 +686,6 @@ impl Work<'_> {
                     }
                     self.imports
                         .extend(file.srcs.iter().filter(|src| **src != 0));
-                    total.rows += file.rows;
                     n += 1;
                 }
             }
@@ -717,7 +716,7 @@ impl Work<'_> {
             .collect()
     }
 
-    /// Writes one file: the rows of `file`, or with `None` the columns alone.
+    /// Writes one file: the rows of `file`, or with `None` the columns alone. Gives its rows.
     async fn file(
         &mut self,
         source: &Source,
@@ -725,7 +724,7 @@ impl Work<'_> {
         n: u64,
         select: &Select,
         file: Option<&Rows>,
-    ) -> Result<(), Stop> {
+    ) -> Result<u64, Stop> {
         let (form, _) = source.table.columns(self.form);
         let (sql, params) = source.file(select, self.form, file);
         let mut part = self
@@ -754,7 +753,9 @@ impl Work<'_> {
         };
         self.no_prune().await?;
         let rows = file.map_or(0, |f| f.rows);
-        if written != rows {
+        // The level of an event can change at any time, by `prune --marked` or a refetch: a file of the full ones holds
+        // those of the time of its write.
+        if written != rows && !source.is_full_only(self.form) {
             // A prune of `samples` months alone writes no row of `prune_log`.
             return Err(Stop::Text(format!(
                 "{folder} had {rows} rows when its files were planned and {written} when they were written: the \
@@ -762,9 +763,10 @@ impl Work<'_> {
             )));
         }
         let created_at = file
-            .filter(|_| source.table.monthly)
+            .filter(|_| source.table.monthly && written > 0)
             .map(|f| [f.created_from, f.created_to]);
-        Ok(self.folder.end(part, Some(rows), created_at)?)
+        self.folder.end(part, Some(written), created_at)?;
+        Ok(written)
     }
 
     /// Stops the export once an action of `prune_log` began after its plan, whatever the action takes: `sightings` are

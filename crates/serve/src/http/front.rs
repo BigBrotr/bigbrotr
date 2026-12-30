@@ -21,6 +21,7 @@ use super::caller::App;
 use super::conn::Peer;
 use super::document;
 use super::origins::{Crossing, Operator, is_preflight};
+use super::pack::{Coding, Kept};
 use super::params;
 use super::problem::{LOG_IN, Problem};
 use super::relay_path;
@@ -33,9 +34,6 @@ use crate::web::{self, Context, Reader};
 const MAX_HEADERS: usize = 16 * 1024;
 /// The most bytes of the text of a library in the log.
 const MAX_CAUSE: usize = 1024;
-
-/// The smallest body that is compressed.
-const MIN_PACKED: usize = 1024;
 
 const REQUEST_ID: HeaderName = HeaderName::from_static("x-request-id");
 const ROBOTS_TAG: HeaderName = HeaderName::from_static("x-robots-tag");
@@ -152,7 +150,7 @@ pub(super) async fn front(
             (Some(_), Reader::Visitor) => "public, max-age=60",
             _ => "no-store",
         },
-        takes_zstd: takes_zstd(request.headers()),
+        coding: Coding::asked(request.headers()),
         crossing: if api {
             Crossing::of(&app, request.headers(), is_preflight)
         } else {
@@ -234,7 +232,8 @@ struct Head {
     robots: Option<HeaderValue>,
     /// `cache-control` of an answer that states what a resource is.
     cache: &'static str,
-    takes_zstd: bool,
+    /// What the client takes its body in; `None`: plain.
+    coding: Option<Coding>,
     crossing: Crossing,
 }
 
@@ -324,14 +323,17 @@ impl Head {
         let (mut parts, body) = response.into_parts();
         // Every body of serve is whole in memory.
         let mut body = to_bytes(body, usize::MAX).await.unwrap_or_default();
-        if self.takes_zstd && body.len() >= MIN_PACKED && is_text(&parts.headers) {
-            // A fault of the encoder: the plain body is as right.
-            if let Ok(packed) = zstd::bulk::compress(&body, zstd::DEFAULT_COMPRESSION_LEVEL) {
-                body = packed.into();
-                parts
-                    .headers
-                    .insert(header::CONTENT_ENCODING, HeaderValue::from_static("zstd"));
-            }
+        let media = parts.headers.get(header::CONTENT_TYPE);
+        let media = media.and_then(|m| m.to_str().ok()).unwrap_or_default();
+        let kept = parts.extensions.get::<Kept>();
+        let packed = self
+            .coding
+            .and_then(|coding| Some((coding.name(), coding.pack(media, &body, kept)?)));
+        if let Some((name, packed)) = packed {
+            body = packed;
+            parts
+                .headers
+                .insert(header::CONTENT_ENCODING, HeaderValue::from_static(name));
         }
         parts
             .headers
@@ -402,36 +404,6 @@ async fn take_body(request: Request) -> Result<Request, Problem> {
     let (parts, body) = request.into_parts();
     let body = params::read(&parts.headers, body).await?;
     Ok(Request::from_parts(parts, Body::from(body)))
-}
-
-/// Whether `accept-encoding` names `zstd`, with a weight that is not 0 (RFC 9110, 12.5.3).
-fn takes_zstd(headers: &HeaderMap) -> bool {
-    headers
-        .get_all(header::ACCEPT_ENCODING)
-        .iter()
-        .filter_map(|v| v.to_str().ok())
-        .flat_map(|v| v.split(','))
-        .any(|coding| {
-            let mut parts = coding.split(';').map(str::trim);
-            let is_zstd = parts.next().is_some_and(|c| c.eq_ignore_ascii_case("zstd"));
-            let weight = parts.find_map(|p| p.strip_prefix("q=").or_else(|| p.strip_prefix("Q=")));
-            is_zstd && weight.is_none_or(|q| q.parse::<f32>().is_ok_and(|q| q > 0.0))
-        })
-}
-
-/// Whether a body is text: the fonts and the images are packed already.
-fn is_text(headers: &HeaderMap) -> bool {
-    let media = headers.get(header::CONTENT_TYPE);
-    media.and_then(|m| m.to_str().ok()).is_some_and(|m| {
-        [
-            "text/",
-            "application/json",
-            "application/problem+json",
-            "image/svg+xml",
-        ]
-        .iter()
-        .any(|text| m.starts_with(text))
-    })
 }
 
 /// The text of a library that failed, in the log: the problem sends the reader there. Escaped, for it can hold bytes of

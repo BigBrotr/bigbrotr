@@ -15,6 +15,9 @@ use bigbrotr_query::stats::{
     self, AuthorVolumeAsk, NoHolderLeftAsk, OverlapAsk, Paging, SelectiveAbsenceAsk,
 };
 use bigbrotr_store::governor::Turns;
+use bigbrotr_store::migrations::{
+    self, FileState, Files, MigrateDoc, Options, STATISTICS, statements,
+};
 use bigbrotr_store::ops::backup::{self, ConfigFile, Run};
 use bigbrotr_store::ops::prune::statistics::{self, Kept};
 use bigbrotr_store::ops::prune::{self, Action, History, Month};
@@ -1692,60 +1695,21 @@ async fn triggers() {
     assert_eq!(rig.read(AUTHORS).await, rig.read(&direct(D + 2)).await);
 }
 
-// Property: a raise of kind 5 from `meta` rebuilds `deletion` one day after it and not before, with the targets of the
-// request that is richer now; its mark is `done` then, and nothing runs again. Source of truth:
-// docs/spec/statistics.md#level-raise, with the times written here.
+// Property: a table keeps the richer rows that it counted when it ends and not when the run does, so a run that stops
+// after the table leaves no second rebuild of it: `deletion` had ended. Source of truth: the epochs, one more for each run
+// that began a table.
 #[tokio::test]
-async fn trigger_after_a_level_raise() {
-    let rig = rig().await;
-    let at =
-        |day: i32| UNIX_EPOCH + Duration::from_secs(u64::try_from(day).unwrap() * DAY + DAY + 900);
-    let secs = |t: SystemTime| t.duration_since(UNIX_EPOCH).unwrap().as_secs();
-    let request = Ev::new(5, &hex32(1, 1), T, &hex32(2, 2), D);
-    rig.write(&[request.clone().level("meta")]).await;
-    rig.run(D).await;
-    rig.write(&[request.tag(&["e", &hex32(3, 3)])]).await;
-    let targets = "SELECT lower(hex(target)) FROM deletion";
-    let mark = |raised: u64| {
-        let pg = format!(
-            "INSERT INTO level_raise (tbl, kind, raised, state) VALUES ('deletion', 5, to_timestamp({raised}), 'waiting')"
-        );
-        let rig = &rig;
-        async move { rig.pg(&pg).await }
-    };
-    let state = async || -> String {
-        let sql = "SELECT concat_ws(' ', state, late, extract(epoch FROM rebuilt_at)::bigint) FROM level_raise";
-        rig.db.postgres().query_one(sql, &[]).await.unwrap().get(0)
-    };
-    mark(secs(at(D)) - DAY + 1).await;
-    assert!(trigger(&rig, D).await.is_none());
-    rig.pg("UPDATE level_raise SET raised = raised - interval '1 second'")
-        .await;
-    assert_eq!(rig.read(targets).await, Vec::<String>::new());
-    assert!(trigger(&rig, D).await.unwrap().failed.is_empty());
-    assert_eq!(rebuilt(&rig).await, ["deletion"]);
-    assert_eq!(rig.read(targets).await, [hex32(3, 3)]);
-    assert_eq!(state().await, format!("done 0 {}", secs(at(D))));
-    assert!(trigger(&rig, D).await.is_none());
-}
-
-// Property: the mark of a level raise ends with its table and not with the run, so a run that stops after the table leaves
-// no second rebuild of it: `deletion` had ended, and the next run makes `list_span` alone. Source of truth: the epochs, one
-// more for each run that began a table.
-#[tokio::test]
-async fn a_raise_ends_with_its_table() {
+async fn richer_rows_end_with_their_table() {
     let rig = rig().await;
     rig.write(&[Ev::new(5, &hex32(1, 1), T, &hex32(2, 2), D)])
         .await;
-    rig.pg("INSERT INTO level_raise (tbl, kind, raised, state) VALUES ('deletion', 5, to_timestamp(0), 'waiting'); \
-            DELETE FROM derived WHERE tbl = 'list_span'")
+    rig.pg("INSERT INTO richer_rows VALUES (5, 1); DELETE FROM derived WHERE tbl = 'list_span'")
         .await;
     let reached = "SELECT EXISTS (SELECT 1 FROM derived WHERE tbl = 'deletion' AND epoch = 4 AND state = 'ok')";
     killed(&rig, rebuild::trigger(rig.job(), after(D), ONE), reached).await;
     let report = trigger(&rig, D).await.unwrap();
     assert!(report.failed.is_empty(), "{:?}", report.failed);
-    let made: Vec<&str> = report.ended.iter().map(|ended| ended.table).collect();
-    assert_eq!(made, ["list_span"]);
+    assert!(report.ended.iter().any(|ended| ended.table == "list_span"));
     assert!(has(&rig, "derived WHERE tbl = 'deletion' AND epoch = 4").await);
 }
 
@@ -2111,25 +2075,52 @@ async fn waits_or_changes_nothing() {
         tokio::task::yield_now().await;
     }
     let waiting = async {
-        let sql = "SELECT count(*) FROM pg_locks WHERE locktype = 'advisory' AND NOT granted \
-                   AND database = (SELECT oid FROM pg_database WHERE datname = current_database())";
-        while rig
-            .db
-            .postgres()
-            .query_one(sql, &[])
-            .await
-            .unwrap()
-            .get::<_, i64>(0)
-            == 0
-        {
-            tokio::task::yield_now().await;
-        }
+        one_waits(&rig).await;
         assert_eq!(checkpoints(&rig).await, start);
         other.unlock("day_pass").await.unwrap();
     };
     let ((_, said), ()) = tokio::join!(asked(&rig, "kind_day", &[], D), waiting);
     assert_eq!(said[0], Said::Waits);
     assert_eq!(rebuilt(&rig).await, ["kind_day"]);
+}
+
+/// Until a session waits for an advisory lock of the database.
+async fn one_waits(rig: &Rig) {
+    let sql = "SELECT count(*) FROM pg_locks WHERE locktype = 'advisory' AND NOT granted \
+               AND database = (SELECT oid FROM pg_database WHERE datname = current_database())";
+    let waits = async || -> i64 {
+        let row = rig.db.postgres().query_one(sql, &[]).await;
+        row.unwrap().get(0)
+    };
+    while waits().await == 0 {
+        tokio::task::yield_now().await;
+    }
+}
+
+// Property (race): a rebuild that a person started and that waited while `migrate` of another build made a table new
+// changes nothing: it would count with the statements of its own build. Source of truth: the lock that `migrate` holds
+// (docs/spec/data.md#statistics-file) and the mark that it writes, both made here by hand; the checkpoints.
+#[tokio::test]
+async fn a_rebuild_that_waited_for_another_build_changes_nothing() {
+    let rig = rig().await;
+    rig.write(&[Ev::new(1, &hex32(1, 1), T, &hex32(1, 1), D)])
+        .await;
+    let other = Session::open(rig.job()).await.unwrap();
+    assert!(other.try_lock("day_pass").await.unwrap());
+    let start = checkpoints(&rig).await;
+    let migrates = async {
+        one_waits(&rig).await;
+        let sql = "ALTER TABLE kind_day MODIFY COMMENT 'statistics.sql of another build'";
+        let written = rig.db.clickhouse().query(sql).execute().await;
+        written.unwrap();
+        other.unlock("day_pass").await.unwrap();
+    };
+    let asked = rebuild::asked(rig.job(), "kind_day", &[], after(D), ONE, &|_| {});
+    let (ran, ()) = tokio::join!(asked, migrates);
+    let e = ran.unwrap_err();
+    let behind = matches!(e, Error::Store(bigbrotr_store::Error::Behind { .. }));
+    assert!(behind, "{e}");
+    assert_eq!(checkpoints(&rig).await, start);
 }
 
 // stats::the_first_month (the jobs). Property: the first rebuild of an installation gives each table of the months its last
@@ -2171,4 +2162,116 @@ async fn a_first_month_after_the_first_rebuild() {
     for refused in answers().await {
         assert!(refused.is_none(), "{refused:?}");
     }
+}
+
+/// `migrate` of a build whose `statistics.sql` is `file`.
+async fn migrate(rig: &Rig, file: &str) -> Result<MigrateDoc, bigbrotr_store::Error> {
+    let o = Options {
+        files: Files {
+            statistics: Some(file),
+            ..Files::BINARY
+        },
+        reads: &rebuild::reads().unwrap(),
+        ..Options::new()
+    };
+    Box::pin(migrations::run(rig.db.store(), &o)).await
+}
+
+/// `STATISTICS` with `from`, which the statement of each of `tables` has once, as `to`.
+fn another(tables: &[&str], from: &str, to: &str) -> String {
+    let mut file = STATISTICS.to_owned();
+    for table in tables {
+        let head = format!("CREATE TABLE IF NOT EXISTS {table} (");
+        let one = statements(STATISTICS)
+            .into_iter()
+            .find(|s| s.contains(&head));
+        let one = one.unwrap();
+        assert_eq!(one.matches(from).count(), 1, "{table}");
+        file = file.replacen(one, &one.replace(from, to), 1);
+    }
+    file
+}
+
+// Property: the tables that a newer build made new, and those made from them, have after the next run of maintain the
+// rows that they had, those of a month that `prune --before` removed too; no other table is counted. A build with other
+// columns of a table with such a month is refused, and goes on once `rebuild --drop-removed` gave the month up in this one
+// table; the plan of that command is the same while the table waits for its count. Source of truth: the rows of the jobs
+// and the plans before.
+#[tokio::test]
+async fn a_table_made_new_has_its_numbers_again() {
+    let (rig, _) = Box::pin(days_and_months()).await;
+    prune_before(&rig, "2026-10").await;
+    let removed = "SELECT DISTINCT tbl FROM prune_stats WHERE row = '' AND tbl IN ('kind_day', 'relay_day') ORDER BY tbl";
+    assert_eq!(rig.read(removed).await, ["kind_day", "relay_day"]);
+    // The lists are due after a prune whatever `migrate` does.
+    trigger(&rig, D + 2).await.unwrap();
+    let before = every_row(&rig).await;
+    let made = ["kind_day", "zap_invoice", "relay_day"];
+    let sql =
+        "SELECT name, comment FROM system.tables WHERE database = currentDatabase() AND name IN ?";
+    let marks = rig.db.clickhouse().query(sql).bind(made).fetch_all();
+    let marks: Vec<(String, String)> = marks.await.unwrap();
+    let sync = "min_rows_to_fsync_after_merge = 1";
+    let file = another(&made, sync, &format!("{sync}, merge_max_block_size = 4096"));
+    let leaving = async || {
+        let mut plans = Vec::new();
+        for table in made {
+            plans.push(rebuild::leaving(rig.job(), table).await.unwrap());
+        }
+        plans
+    };
+    let plans = leaving().await;
+    assert!(plans.iter().any(|plan| plan.rows > 0), "{plans:?}");
+    let doc = migrate(&rig, &file).await.unwrap();
+    for table in made {
+        assert_eq!(rows(&rig, table).await, Vec::<String>::new(), "{table}");
+    }
+    assert_eq!(leaving().await, plans);
+    let of = |rig: &BTreeMap<String, String>| -> BTreeMap<String, String> {
+        let epoch = |at: &String| at.split(' ').next().unwrap().to_owned();
+        rig.iter()
+            .map(|(table, at)| (table.clone(), epoch(at)))
+            .collect()
+    };
+    let waits = checkpoints(&rig).await;
+    let report = trigger(&rig, D + 2).await.unwrap();
+    assert!(report.failed.is_empty(), "{:?}", report.failed);
+    let after = every_row(&rig).await;
+    for (table, rows) in &before {
+        assert_eq!(&after[table], rows, "{table}");
+    }
+    let (was, now) = (of(&waits), of(&checkpoints(&rig).await));
+    let counted: Vec<&String> = was
+        .keys()
+        .filter(|table| was[*table] != now[*table])
+        .collect();
+    assert_eq!(counted, doc.counted_again.iter().collect::<Vec<_>>());
+
+    // Each table that a count put in place is still that of the build that made it.
+    let again = migrate(&rig, &file).await.unwrap();
+    assert_eq!(again.statistics, FileState::Current);
+    // The build of this test, which rebuilds only its own tables, is that of the first run: the tables differ from it in a
+    // setting of the merges.
+    for (table, mark) in marks {
+        let sql = format!("ALTER TABLE {table} MODIFY COMMENT '{mark}'");
+        let done = rig.db.clickhouse().query(&sql).execute().await;
+        done.unwrap();
+    }
+    let more = another(&["kind_day"], ") ENGINE", ", more UInt8) ENGINE");
+    let e = migrate(&rig, &more).await.unwrap_err();
+    assert!(
+        matches!(e, bigbrotr_store::Error::MigrateRefused { .. }),
+        "{e}"
+    );
+    assert!(e.to_string().contains("kind_day ("), "{e}");
+    // The months that the command of the refusal names, one before 2020 with them.
+    let leaving = rebuild::leaving(rig.job(), "kind_day").await.unwrap();
+    asked(&rig, "kind_day", &leaving.months, D + 2).await;
+    let doc = migrate(&rig, &more).await.unwrap();
+    assert!(
+        doc.counted_again.contains(&"kind_day".to_owned()),
+        "{doc:?}"
+    );
+    assert_eq!(rows(&rig, "author_day").await, before["author_day"]);
+    assert_eq!(rig.read(removed).await, ["relay_day"]);
 }
