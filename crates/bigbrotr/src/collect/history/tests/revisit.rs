@@ -655,6 +655,56 @@ async fn a_killed_walk_of_a_joined_kind_starts_again() {
     assert!(got.is_superset(&want), "not asked: {walks:?}");
 }
 
+// Property: a whole walk of a joined kind says nothing of the time below its own start: when the relay is asked further back
+// again, where only a session with the old list ever read, the event of the kind there comes. Source of truth: the event that
+// the relay holds; `sightings`, read with SQL.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_joined_kind_is_asked_below_the_start_of_a_whole_walk() {
+    let db = TempDb::new().await;
+    let (lists, _) = watch::channel(lists_of(&[]));
+    let event = of_kind(UNLISTED, START_S - 2 * DAY_S);
+    let want = hex_ids(std::slice::from_ref(&event));
+    let mut corpus = synthetic_at(20, START_S - 3_000);
+    corpus.push(event);
+    let (_net, relays, mut role) = live_by_list(&db, corpus, &lists).await;
+    let relay = relays[0].0;
+    steps_on(&mut role, 6).await;
+    let first_step = role.steps() + 3;
+    role.stop().await;
+    // An earlier configuration began two days lower, and its history read them with the old list.
+    let (from, to) = (START_S - 3 * DAY_S, START_S - DAY_S);
+    let earlier = format!(
+        "INSERT INTO sessions (id, relay, access, method, filter, t_from, t_to, started, ended, status) \
+         SELECT 1000000, {}, 'anon', 'req', '{{\"since\":{from},\"until\":{},\"listed\":\"{}\",\"kept\":[[1,1]]}}', {from}, {to}, \
+           min(started), min(started) + 1, 'ok' FROM sessions",
+        relay.0,
+        to - 1,
+        lists.borrow().known.name()
+    );
+    db.clickhouse().query(&earlier).execute().await.unwrap();
+    let list = lists_of(&[UNLISTED]);
+    log(&db, &list).await;
+    lists.send_replace(list);
+    let mut role = Role::start_with(&db, &relays, to, by_list(&lists, first_step)).await;
+    steps_on(&mut role, 2 * 24).await;
+    let first_step = role.steps();
+    role.stop().await;
+    let whole = joined(&db, relay).await;
+    assert!(whole.iter().any(|(status, ..)| status == "ok"), "{whole:?}");
+
+    let mut role = Role::start_with(&db, &relays, from, by_list(&lists, first_step)).await;
+    steps_on(&mut role, 3 * 24).await;
+    role.stop().await;
+    let walks: Vec<(String, String)> = db
+        .clickhouse()
+        .query("SELECT toString(status), filter FROM sessions FINAL WHERE method = 'req' AND status != 'open' ORDER BY id")
+        .fetch_all()
+        .await
+        .unwrap();
+    let got = sighted(&db, relay).await;
+    assert!(got.is_superset(&want), "not asked: {walks:#?}");
+}
+
 /// A session of an earlier configuration asked `relay` from 0 with the list of `lists`.
 async fn asked_from_0(db: &TempDb, relay: RelayId, lists: &watch::Sender<Arc<LiveLists>>) {
     let earlier = format!(

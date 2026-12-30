@@ -1584,9 +1584,9 @@ fn written_row(
 
 // Property: what all sessions of a relay that named a list asked is the kinds that each of their lists has, from the lowest
 // second that one of them asked: the start of a live one, `since` of a request. A whole walk of the kinds that joined a list
-// leaves out the sessions that ended before the clock of its note, and keeps one that ended after it; one that is not whole
-// leaves nothing out. A list with no row names no kind; an open session and one with no list are not in it. Source of truth:
-// the kinds by hand; docs/spec/collect.md#joined-kinds.
+// leaves out the sessions that ended before the clock of its note and asked nothing below it, and keeps one that ended after
+// it; one that is not whole leaves nothing out. A list with no row names no kind; an open session and one with no list are
+// not in it. Source of truth: the kinds by hand; docs/spec/collect.md#joined-kinds.
 #[tokio::test]
 async fn kinds_that_every_list_has() {
     use bigbrotr_store::kind_lists::Asked;
@@ -1637,6 +1637,13 @@ async fn kinds_that_every_list_has() {
         // Relay 9: a kill cut its only walk.
         live(20, 9, "a", (0, 24)),
         asked(21, 9, &killed("b", 25), 26, "interrupted"),
+        // Relay 11: its list was asked lower than its whole walk went.
+        live(25, 11, "a", (0, 23)),
+        Row {
+            filter: r#"{"since":300,"until":599,"listed":"a"}"#.to_owned(),
+            ..req(26, 11, 600, 600, AT + 23 * H, "ok")
+        },
+        asked(27, 11, &joined("c", 24, 500), 26, "ok"),
         // Relay 10: as relay 2, but the last place that its walk came to gave nothing that the record keeps.
         live(22, 10, "a", (0, 23)),
         live(23, 10, "b", (0, 24)),
@@ -1667,8 +1674,12 @@ async fn kinds_that_every_list_has() {
         of(9, &[1, 3], 500),
         of(10, &[1, 4], 500),
     ];
-    let got = db.store_as("collect").await.asked_kinds().await.unwrap();
-    assert_eq!(got, want.into());
+    // Asked from 500 on, the walk of relay 11 went down to where its list is asked; asked from 0 on, it did not.
+    for (since, of_11) in [(500, of(11, &[1, 4, 5], 500)), (0, of(11, &[1], 300))] {
+        let want: HashMap<_, _> = want.iter().cloned().chain([of_11]).collect();
+        let got = db.store_as("collect").await.asked_kinds(since).await;
+        assert_eq!(got.unwrap(), want, "from {since}");
+    }
 }
 
 // Property: the history ends of a relay since an instant are its closed `req` and `neg` sessions that ended at or

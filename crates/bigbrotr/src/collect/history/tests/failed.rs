@@ -1,7 +1,7 @@
 //! A window whose session failed its check, through the role (docs/spec/collect.md#history-wait).
 
 use super::super::{Again, Revisit};
-use super::asks::{next_report, rows, runner_alone, whole_step, write_class};
+use super::asks::{next_end, rows, runner_alone, whole_step, write_class};
 use super::*;
 
 const SEP_1: u64 = OCT_1 - 30 * 86_400;
@@ -287,13 +287,7 @@ async fn ok_revisit_ends_no_wait() {
                 .launch(r, (window, window), class, local, charge, revisit)
                 .await
         );
-        let mut end = loop {
-            if let Report::SessionEnd(e) = next_report(&mut reports).await
-                && e.method == Method::Neg
-            {
-                break e;
-            }
-        };
+        let mut end = next_end(&mut reports, |e| e.method == Method::Neg).await;
         assert_eq!((end.status, end.window), (Status::Ok, window));
         if failed {
             end.status = Status::Violation;

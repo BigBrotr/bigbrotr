@@ -31,7 +31,7 @@ use bigbrotr_core::permit::{Permit, PoolKind};
 use bigbrotr_core::session::Status;
 use bigbrotr_core::time::Partition;
 use bigbrotr_core::verify::Admitted;
-use bigbrotr_core::{Access, Event, EventId, Method, RelayId, SessionId};
+use bigbrotr_core::{Access, Event, EventId, Method, RelayId, SessionId, Window};
 use bigbrotr_net::actor::{
     CheckedId, Fingerprints, IdOutcome, Judged, Missed, Next, Report, Retry, Samples, SessionEnd,
     SessionOpen, Sinks, Skipped, Took,
@@ -100,7 +100,7 @@ pub(super) type Read = Arc<dyn Fn(Vec<Key>, Vec<Key>) -> InFlight + Send + Sync>
 type InFlight = Pin<Box<dyn Future<Output = (HashSet<EventId>, Vec<Stored>)> + Send>>;
 
 /// The known read of the ids that a relay listed for a piece: those with a stored body. As `Read` else.
-pub(super) type Listed = Arc<dyn Fn(bigbrotr_core::Window, Vec<EventId>) -> Found + Send + Sync>;
+pub(super) type Listed = Arc<dyn Fn(Window, Vec<EventId>) -> Found + Send + Sync>;
 
 type Found = Pin<Box<dyn Future<Output = Vec<KnownId>> + Send>>;
 
@@ -690,17 +690,15 @@ impl Hub {
         self.state().audited.remove(&session)
     }
 
-    /// Takes out of the end `e` of a session what `unproved` said of it: the session covers only what lies above that
-    /// top, so a NIP-77 session nothing, and is not `ok`. `false`: it said nothing.
+    /// Takes out of the end `e` of a session what `unproved` said of it: only what the session read above that top counts,
+    /// so of a NIP-77 session nothing, and it is not `ok`, nor `refused_size` for sets that it read. `false`: it said
+    /// nothing.
     pub(super) fn cut_unproved(&self, e: &mut SessionEnd) -> bool {
         let Some(top) = self.state().unproved.remove(&e.session) else {
             return false;
         };
-        if e.window.t_from < top {
-            e.window.t_from = top.min(e.window.t_to);
-            if e.status == Status::Ok {
-                e.status = Status::Interrupted;
-            }
+        if e.takes_back(top) && matches!(e.status, Status::Ok | Status::RefusedSize) {
+            e.status = Status::Interrupted;
         }
         true
     }
@@ -739,9 +737,8 @@ impl Hub {
 /// The end of a session that the runner takes no more, as it has ended. A NIP-77 one covers nothing: its actor can have got
 /// no ids for its samples, and nobody reads what an audit finds gone.
 fn interrupted(mut e: SessionEnd) -> SessionEnd {
-    if e.method == Method::Neg && (e.status == Status::Ok || !e.window.is_empty()) {
+    if e.method == Method::Neg && (e.takes_back(e.window.t_to) || e.status == Status::Ok) {
         e.status = Status::Interrupted;
-        e.window.t_from = e.window.t_to;
     }
     e
 }
@@ -1027,7 +1024,7 @@ pub(super) fn acknowledged(
 /// (`Stage::need`).
 struct NeedList {
     session: SessionId,
-    window: bigbrotr_core::Window,
+    window: Window,
     remote_ids: u64,
     local: u64,
     shared: Option<u64>,
@@ -1166,7 +1163,7 @@ impl Open {
     }
 
     /// What this session claims of `window` at a spot check.
-    fn stretch(&self, window: bigbrotr_core::Window, saturated: Vec<u64>, named: Named) -> Stretch {
+    fn stretch(&self, window: Window, saturated: Vec<u64>, named: Named) -> Stretch {
         Stretch {
             window,
             started: u64::try_from(self.started_ms / 1_000).unwrap_or(0),
@@ -1854,7 +1851,7 @@ impl Stage {
     fn spot_check(
         &mut self,
         session: SessionId,
-        window: bigbrotr_core::Window,
+        window: Window,
         saturated: Vec<u64>,
     ) -> Option<SpotCheck> {
         let open = self.sessions.get_mut(&session)?;
@@ -2106,8 +2103,8 @@ impl Stage {
                 }
             }
         }
-        if !matches!(e.status, Status::Ok | Status::NoCredit) {
-            e.window.t_from = e.window.t_to;
+        if !passed && e.status != Status::NoCredit {
+            e.takes_back(e.window.t_to);
         }
         let (ids, audited) = claims.ends(passed.then_some(e.window));
         if !ids.is_empty() {
@@ -2695,10 +2692,21 @@ impl Stage {
         let missing_known = self.hub.as_ref().map(|h| h.take_missing(e.session));
         // The runner has ended the session already (`Hub::end`), so the hub has no note of the call above.
         let asked = self.hub.as_ref().and_then(|h| h.take_targeted(e.session));
-        let filter = match asked.or(once_ok) {
-            Some(to_ms) => targets_to(&e.filter, to_ms),
-            None => e.filter,
+        // Here and nowhere before: the last verdict decides what the session read.
+        let window = |key: &str, w: Option<Window>| {
+            w.map(|w| format!(r#""{key}":[{},{}]"#, w.t_from, w.t_to))
         };
+        let notes = [
+            window("unclaimed", e.unclaimed),
+            window("cut", e.cut),
+            e.read.map(|read| format!(r#""read":{read}"#)),
+            // The targets of the deletion requests that came up to then were asked: a process that starts later asks the
+            // others (docs/spec/collect.md#sessions, the key `targets_to`).
+            asked
+                .or(once_ok)
+                .map(|to_ms| format!(r#""targets_to":{to_ms}"#)),
+        ];
+        let filter = noted(&e.filter, notes.into_iter().flatten());
         Some(SessionRow {
             id: e.session,
             relay: e.relay,
@@ -2759,12 +2767,12 @@ fn names_none(map: &Recent, e: &Event) -> bool {
     e.kind.0 == 5 && named("a").next().is_none() && !named("e").any(stored)
 }
 
-/// `filter` with the note that its session asked the targets of the deletion requests that came up to `to_ms`: a process that
-/// starts later asks the others (docs/spec/collect.md#sessions, the key `targets_to`).
-fn targets_to(filter: &str, to_ms: i64) -> String {
-    let members = filter.trim_end_matches('}');
-    let comma = if members.ends_with('{') { "" } else { "," };
-    format!(r#"{members}{comma}"targets_to":{to_ms}}}"#)
+/// `filter` with the members `notes`.
+fn noted(filter: &str, notes: impl Iterator<Item = String>) -> String {
+    let members = filter.strip_prefix('{').and_then(|f| f.strip_suffix('}'));
+    let members = members.filter(|m| !m.is_empty()).map(str::to_owned);
+    let members: Vec<String> = members.into_iter().chain(notes).collect();
+    format!("{{{}}}", members.join(","))
 }
 
 /// `ids` fly no more for one session.

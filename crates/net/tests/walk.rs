@@ -2124,13 +2124,6 @@ async fn an_event_that_is_not_kept_stands_in_no_way() {
         assert_eq!(end.window.is_empty(), !covers);
         let gapped = end.filter.contains(r#""gap":"message_limit""#);
         assert_eq!(gapped, gap, "{}", end.filter);
-        let named = unclaimed.map(|w| format!(r#""unclaimed":[{},{}]"#, w.t_from, w.t_to));
-        assert_eq!(
-            named.is_some_and(|n| end.filter.contains(&n)),
-            unclaimed.is_some(),
-            "{}",
-            end.filter
-        );
     }
 }
 
@@ -2429,9 +2422,9 @@ async fn recent_walk_stops_at_its_pages() {
     assert!(!end.filter.contains("revisit"), "{}", end.filter);
 }
 
-/// Property: the row of a walk of joined kinds says at its end, and not before, how far down it read, whatever ended the walk:
-/// every event from `read` up came. It is never the second it began at when a page came, and it claims no window. The relay
-/// holds 200 events and gives 10 a page; the end comes at the sixth request. Source of truth: the replay corpus.
+/// Property: a walk of joined kinds says at its end how far down it read, whatever ended the walk: every event from `read` up
+/// came. It is never the second it began at when a page came, and it claims no window. The relay holds 200 events and gives
+/// 10 a page; the end comes at the sixth request. Source of truth: the replay corpus.
 #[tokio::test(start_paused = true)]
 async fn a_walk_of_joined_kinds_says_how_far_it_read() {
     let corpus = fixtures::synthetic(200);
@@ -2485,7 +2478,6 @@ async fn a_walk_of_joined_kinds_says_how_far_it_read() {
         let pages = if cause == "pages" { 5 } else { 1_000 };
         run.actor.joined(w, SessionId(101), (kinds, 7), pages);
         let mut copies = HashSet::new();
-        let mut open = None;
         let end = loop {
             let report = tokio::select! {
                 report = run.next() => report,
@@ -2500,7 +2492,6 @@ async fn a_walk_of_joined_kinds_says_how_far_it_read() {
             };
             match report {
                 Report::Copy { copy, .. } => drop(copies.insert(copy.event().id)),
-                Report::SessionOpen(o) if o.session == SessionId(101) => open = Some(o.filter),
                 Report::SessionEnd(e) if e.session == SessionId(101) => break e,
                 Report::Checkpoint { .. } => {
                     panic!("{cause}: a check of a walk that claims nothing")
@@ -2508,13 +2499,11 @@ async fn a_walk_of_joined_kinds_says_how_far_it_read() {
                 _ => {}
             }
         };
-        assert!(!open.unwrap().contains(r#""read""#), "{cause}");
         assert!(end.window.is_empty() && end.unclaimed.is_none(), "{cause}");
         let since = format!(r#""since":{},"#, w.t_from);
         let claims = end.filter.contains(r#""until""#) || !end.filter.contains(&since);
         assert!(!claims, "{cause}: {}", end.filter);
-        let (_, read) = end.filter.split_once(r#""read":"#).unwrap();
-        let read: u64 = read[..read.find([',', '}']).unwrap()].parse().unwrap();
+        let read = end.read.unwrap();
         assert_eq!(end.status, status, "{cause}: {}", end.filter);
         assert_eq!(read == w.t_from, cause == "none", "{cause}: {read}");
         assert!(read < w.t_to - 30, "{cause}: {read}");

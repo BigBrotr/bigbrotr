@@ -83,6 +83,7 @@ fn end_with(
         parked: false,
         unclaimed: None,
         cut: None,
+        read: None,
     })
 }
 
@@ -320,7 +321,8 @@ async fn sightings_of(db: &TempDb, e: &Event) -> u64 {
 // stretch, and is not `ok`, whoever writes its end: the runner (`Hub::cut_unproved`), or the stage once the runner
 // has ended (`Hub::ended`), as when collect stops between the failed read and the end of the walk. An end takes
 // the mark once; a session that the runner does not run gets none. Race: the stop of the runner comes between the
-// two. Source of truth: the window of a walk's row, "the stretch read and checked" (`bigbrotr_net::walk::Outcome`).
+// two. The same holds for the sets of a relay that refuses broad filters, which no session claims: they are read again.
+// Source of truth: the window of a walk's row, "the stretch read and checked" (`bigbrotr_net::walk::Outcome`).
 #[test]
 fn unread_check_covers_nothing_across_a_stop() {
     let (hub, _toward, _checks) = Hub::new();
@@ -360,6 +362,26 @@ fn unread_check_covers_nothing_across_a_stop() {
     assert_eq!(of_stage(3), (Status::Ok, 100, 500), "every stretch read");
     assert_eq!(of_stage(4), (Status::Ok, 100, 500), "not of the runner");
     assert!(hub.state().unproved.is_empty());
+
+    let (hub, _toward, _checks) = Hub::new();
+    let sets = |id| {
+        let mut e = walk(id);
+        (e.method, e.status) = (Method::Neg, Status::RefusedSize);
+        e.unclaimed = Some(e.window);
+        e.window.t_from = e.window.t_to;
+        e
+    };
+    for id in [5, 6] {
+        hub.run(SessionId(id));
+        hub.unproved(SessionId(id), 500);
+    }
+    let mut of_runner = sets(5);
+    hub.cut_unproved(&mut of_runner);
+    hub.close();
+    let of_stage = hub.ended(sets(6), false).expect("the stage writes it");
+    for e in [of_runner, of_stage] {
+        assert_eq!((e.status, e.unclaimed), (Status::Interrupted, None));
+    }
 }
 
 /// A stage with a hub, as the runner has it, and the URL of each relay `n` below 10 on its board: relays 1 and 2 are

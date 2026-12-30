@@ -2089,6 +2089,7 @@ fn end_of_november(c: &Checker, relay: RelayId) -> (Status, u64) {
         parked: false,
         unclaimed: None,
         cut: None,
+        read: None,
     };
     c.hub.cut_unproved(&mut e);
     (e.status, e.window.t_from)

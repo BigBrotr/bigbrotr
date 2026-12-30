@@ -50,10 +50,11 @@ impl Store {
         Ok(kinds.into_iter().map(Kind).collect())
     }
 
-    /// Per relay whose sessions named a list, what they all asked, since the last whole walk of the kinds that joined one
-    /// (docs/spec/collect.md#joined-kinds): its row has the clock at which this was read for it. A list with no row here
-    /// names no kind. An open session is not in it: its list is the one that the relay is asked now.
-    pub async fn asked_kinds(&self) -> Result<HashMap<RelayId, Asked>, Error> {
+    /// Per relay whose sessions named a list, what they all asked, but for a list that a whole walk of the kinds that joined
+    /// one makes good (docs/spec/collect.md#joined-kinds): its sessions ended before the clock in the row of the walk, and
+    /// the walk went down to the lowest second that they asked, or to `since`, below which nothing is asked. A list with
+    /// no row here names no kind. An open session is not in it: its list is the one that the relay is asked now.
+    pub async fn asked_kinds(&self, since: u64) -> Result<HashMap<RelayId, Asked>, Error> {
         let at = "read the kinds that each relay was asked";
         let lists = "SELECT name, kinds FROM kind_lists FINAL";
         let lists: Vec<ListRow> = self
@@ -75,11 +76,13 @@ impl Store {
                       min(if(method = 'live' OR NOT JSONHas(filter, 'since'), toUInt64(toUnixTimestamp(started)), \
                         JSONExtractUInt(filter, 'since'))) AS since, \
                       max(toUnixTimestamp64Milli(ended)) AS last, \
-                      max(maxIf(joined, is_read AND NOT is_cut)) OVER (PARTITION BY relay) AS whole, \
+                      groupArrayArray(groupArrayIf((joined, JSONExtractUInt(filter, 'since')), is_read AND NOT is_cut)) \
+                        OVER (PARTITION BY relay) AS wholes, \
                       max(maxIf((id, toBool(is_cut), read, joined), is_read)) OVER (PARTITION BY relay) AS newest \
                     FROM sessions FINAL WHERE status != 'open' AND JSONHas(filter, 'listed') GROUP BY relay, listed) \
-                 WHERE last >= whole ORDER BY relay",
+                 WHERE NOT arrayExists(w -> last < w.1 AND w.2 <= greatest(since, ?), wholes) ORDER BY relay",
             )
+            .bind(since)
             .fetch_all()
             .await
             .map_err(ch_error(at))?;
