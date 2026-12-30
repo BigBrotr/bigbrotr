@@ -62,6 +62,7 @@ pub use asks::HistoryAsks;
 use asks::HistoryFilter;
 use history::{Check, History, Work};
 use live::Actor;
+pub use live::UNHEARD;
 use own::Own;
 pub use own::OwnFault;
 use status::{Fault, NoLive, Outcome, ReqFilter};

@@ -144,6 +144,8 @@ struct Said {
     refused: BTreeMap<(u8, u64), i64>,
     recovered: Vec<Window>,
     revisited: Option<u64>,
+    /// What the revisits asked and no session covered.
+    left: Vec<Window>,
     top: Option<u64>,
 }
 
@@ -155,6 +157,7 @@ impl From<History> for Said {
             top: h.top(),
             covered: h.covered(None, false),
             present: h.present(None, false),
+            left: h.left(u64::MAX, None).1.to_vec(),
             recovered: h.recovered,
             revisited: h.revisited,
         }
@@ -216,10 +219,46 @@ fn said(rows: &[Row], relay: u32) -> Said {
             .filter(|r| r.t_from < r.t_to || r.filter.contains(r#""unclaimed":["#))
             .map(|r| r.t_to)
             .max(),
+        left: left(&revisits, &covered),
         top: first.map(|r| r.t_to),
         covered,
         present: union(present.iter().filter_map(covers).collect()),
     }
+}
+
+/// The seconds that `revisits` asked and `covered` lacks, but for those that the relay refused, for audits and for walks of
+/// joined kinds (docs/spec/collect.md#the-rest).
+fn left(revisits: &[&Row], covered: &[Window]) -> Vec<Window> {
+    let asked = revisits.iter().filter(|r| {
+        let notes = [r#""audit":true"#, r#""joined":"#, r#""cut":"#];
+        !r.status.starts_with("refused_") && !notes.iter().any(|n| r.filter.contains(n))
+    });
+    let asked: Vec<Window> = asked
+        .filter_map(|r| {
+            let t_from = since(&r.filter)?;
+            (t_from < r.t_to).then_some(Window {
+                t_from,
+                t_to: r.t_to,
+            })
+        })
+        .collect();
+    let mut bounds: Vec<u64> = asked
+        .iter()
+        .chain(covered)
+        .flat_map(|w| [w.t_from, w.t_to])
+        .collect();
+    bounds.sort_unstable();
+    let holds = |windows: &[Window], s: u64| windows.iter().any(|w| w.t_from <= s && s < w.t_to);
+    let parts = bounds.windows(2).filter(|p| p[0] < p[1]);
+    let parts = parts.filter(|p| holds(&asked, p[0]) && !holds(covered, p[0]));
+    union(
+        parts
+            .map(|p| Window {
+                t_from: p[0],
+                t_to: p[1],
+            })
+            .collect(),
+    )
 }
 
 fn served(rows: &[Row], at_ms: i64) -> BTreeMap<RelayId, u64> {
@@ -2058,6 +2097,63 @@ async fn history_received() {
 
     optimize(&db).await;
     assert_eq!(sums(&coverage(&collect).await), want);
+}
+
+// Property: a relay whose revisits left more windows than it may keep loses none: the nearest are asked as one, with what
+// lies between them, and the order of the sessions does not matter for a second that is owed. Source of truth: the windows
+// asked, by hand: 200 of 10 s, 100 s apart, but the last two, 20 s apart. Hostile: a relay that cuts each session.
+#[test]
+fn no_rest_is_forgotten() {
+    let asked = |i: u64| {
+        let t_from = 1_000 + if i == 199 { 198 * 100 + 30 } else { i * 100 };
+        Window {
+            t_from,
+            t_to: t_from + 10,
+        }
+    };
+    let left = |order: Vec<u64>| {
+        let mut coverage = Coverage::default();
+        for i in order {
+            let w = asked(i);
+            coverage.add(&Closed {
+                id: SessionId(i),
+                relay: RelayId(1),
+                method: SessionMethod::Req,
+                status: Status::Interrupted,
+                revisit: true,
+                audit: false,
+                present: false,
+                sync: false,
+                retry: false,
+                since: Some(w.t_from),
+                window: Window {
+                    t_from: w.t_to,
+                    ..w
+                },
+                unclaimed: None,
+                cut: None,
+                started_ms: AT,
+                ended_ms: AT,
+                found: 0,
+                missing: 0,
+                bytes: 0,
+            });
+        }
+        coverage.of(RelayId(1), []).left(u64::MAX, None).1.to_vec()
+    };
+    let up = left((0..200).collect());
+    for windows in [&up, &left((0..200).rev().collect())] {
+        assert!(windows.len() <= 64, "{}", windows.len());
+        for i in 0..200 {
+            let w = asked(i);
+            let held = |l: &Window| l.t_from <= w.t_from && w.t_to <= l.t_to;
+            assert!(windows.iter().any(held), "{w:?} is forgotten");
+        }
+    }
+    assert!(up.contains(&Window {
+        t_from: 1_000 + 198 * 100,
+        t_to: 1_000 + 198 * 100 + 40,
+    }));
 }
 
 // Property: a revisit, the row whose `filter` says `"revisit":true`, is told from a history session by that note alone.

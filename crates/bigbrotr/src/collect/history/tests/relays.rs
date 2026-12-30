@@ -3,6 +3,7 @@
 //! each replay relay counts; the sessions and the cursors are read with the SQL of this file.
 
 use std::net::SocketAddr;
+use std::sync::atomic::AtomicBool;
 
 use bigbrotr_net::addr::OTHER_SOCKETS;
 use bigbrotr_replay::fixtures;
@@ -948,14 +949,29 @@ async fn a_smaller_pool_waits_for_its_sessions() {
 }
 
 // Property: the first live session of a relay asks the time since the walks of its history stopped: when the relay gets a live
-// place in the run that met it, and when collect starts again in between. Source of truth: the requests that the relay got;
-// the top of the last walk and the start of the live session, read with SQL.
+// place in the run that met it, when collect starts again in between, and when a kill comes after the row of that session and
+// before the answer of its recovery. Source of truth: the requests that the relay got; the top of the last walk and the start
+// of the live session, read with SQL.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn the_first_live_session_goes_on_where_the_walks_stopped() {
-    for restarts in [false, true] {
+    for (restarts, killed) in [(false, false), (true, false), (false, true)] {
         let db = TempDb::new().await;
         let net = replay(2, synthetic(20), ReplayClass::Paged).await;
-        let relays = relays(&db, &net).await;
+        // The second relay answers no recovery while it is mute.
+        let mute = Arc::new(AtomicBool::new(killed));
+        let is_mute = Arc::clone(&mute);
+        let port = front(net.addr(1), move |text| {
+            match text.starts_with(r#"["REQ","gap"#) && is_mute.load(Ordering::SeqCst) {
+                true => Up::Later(Vec::new()),
+                false => Up::Pass(text.to_owned()),
+            }
+        })
+        .await;
+        let mut relays = Vec::new();
+        for port in [net.addr(0).port(), port] {
+            let url = canonical(&format!("ws://r{port}.replay.test:{port}")).unwrap();
+            relays.push((db.store().relay_id(&url, "operator").await.unwrap(), url));
+        }
         let [a, out] = [0, 1].map(|i: usize| relays[i].0);
         let wiring = |first_step| Wiring {
             seeds: [0, 1].map(|i: usize| relays[i].1.clone()).to_vec(),
@@ -983,6 +999,16 @@ async fn the_first_live_session_goes_on_where_the_walks_stopped() {
             !live_sessions(&db, out).await.is_empty()
         })
         .await;
+        if killed {
+            let first_step = role.steps();
+            role.kill().await;
+            mute.store(false, Ordering::SeqCst);
+            role = Role::start_with(&db, &relays, NOV_1, wiring(first_step)).await;
+            role.until("its next live session", || async {
+                live_sessions(&db, out).await.len() > 1
+            })
+            .await;
+        }
         for _ in 0..3 {
             role.steps_on().await;
         }
@@ -1003,7 +1029,7 @@ async fn the_first_live_session_goes_on_where_the_walks_stopped() {
         });
         assert!(
             asked,
-            "restarts {restarts}: walks up to {top}, live from {live}"
+            "restarts {restarts}, killed {killed}: walks up to {top}, live from {live}"
         );
     }
 }

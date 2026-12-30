@@ -321,15 +321,15 @@ async fn refused_size_window_goes_to_req() {
     let mut rows = rows(&db, relay).await;
     let top = rows[0].3;
     assert!(top >= SETTLED, "{rows:?}");
-    // Each later hour asks its last 48 h by NIP-77 again. It covers the empty part above the events when its visit ends
-    // there, and is refused, or ended by the stop of the role.
+    // Each later hour asks what is new and what an earlier one left, by NIP-77. It covers the empty part above the events, or
+    // is refused, or ended by the stop of the role.
     rows.retain(|(m, s, f, t)| {
         let revisit = *t > top;
         assert!(
             !revisit
                 || m == "neg"
                     && match s.as_str() {
-                        "no_credit" => f < t && *f >= START_S - 660,
+                        "ok" | "no_credit" => f < t && *f >= START_S - 660,
                         s => f == t && (s == "refused_size" || s == "interrupted"),
                     },
             "{m} {s} {f} {t}"

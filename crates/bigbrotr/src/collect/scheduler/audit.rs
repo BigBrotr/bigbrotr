@@ -225,6 +225,8 @@ mod tests {
             covered,
             present: Vec::new(),
             revisited: None,
+            rest: None,
+            denied: None,
             broad_filters: false,
             probed_at: None,
             refused: Vec::new(),

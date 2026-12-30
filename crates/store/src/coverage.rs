@@ -34,7 +34,7 @@ use crate::{Error, Store, ch_error};
 
 pub use deletion::{Given, GivenBefore, Target, is_old, place};
 pub use denominators::{Count, Denominators, denominators, weighed};
-pub use history::{Closed, Coverage, History, Pace, Received, Refused};
+pub use history::{Closed, Coverage, History, Pace, Received, Refused, gaps};
 pub(crate) use history::{Note, Row};
 pub use window::{CoverageAt, Covered};
 
@@ -520,13 +520,12 @@ impl Store {
         Ok(removed)
     }
 
-    /// Of each of `relays` that no live session ever read, the top of the newest window that a session of its history or a
-    /// revisit covered: from there on nobody asked it (docs/spec/collect.md#first-live). A window of the operator says
-    /// nothing of the time below it.
-    pub async fn tops_before_live(
-        &self,
-        relays: &[RelayId],
-    ) -> Result<HashMap<RelayId, u64>, Error> {
+    /// The start of the gap of each of `relays` that no live session ever read, in Unix milliseconds: the top of the newest
+    /// window that a session of its history or a revisit covered, as from there on nobody asked it
+    /// (docs/spec/collect.md#first-live), or its `pos` when that is earlier. A window of the operator says nothing of the
+    /// time below it. Each is the `pos` of its relay from here on, so before the first live row: a kill between that row and
+    /// the answer of the recovery leaves the gap where the next start reads it.
+    pub async fn first_gaps(&self, relays: &[RelayId]) -> Result<HashMap<RelayId, i64>, Error> {
         let relays: Vec<u32> = relays.iter().map(|r| r.0).collect();
         let rows: Vec<(u32, u64)> = self
             .clickhouse()
@@ -540,7 +539,12 @@ impl Store {
             .fetch_all()
             .await
             .map_err(ch_error("read what history covered before live"))?;
-        Ok(rows.into_iter().map(|(r, top)| (RelayId(r), top)).collect())
+        let ms = |top: u64| i64::try_from(top.saturating_mul(1_000)).unwrap_or(i64::MAX);
+        let tops: Vec<(RelayId, i64)> = rows
+            .iter()
+            .map(|(r, top)| (RelayId(*r), ms(*top)))
+            .collect();
+        self.open_gaps(&tops).await
     }
 
     /// Per relay, its newest closed revisit of the recent window that ended at or after `since`: no audit, and no walk of the

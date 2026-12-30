@@ -1182,7 +1182,7 @@ impl Runner {
         let stated = self.stated(&ids).await;
         let of_live = new.iter().filter(|(.., live)| *live);
         let of_live: Vec<RelayId> = of_live.map(|(relay, ..)| *relay).collect();
-        let tops = self.parts.store.tops_before_live(&of_live).await?;
+        let firsts = self.parts.store.first_gaps(&of_live).await?;
         for (relay, url, live) in new {
             let probed = probes.get(&relay);
             let mut stored = Stored {
@@ -1199,13 +1199,11 @@ impl Runner {
                 stated: stated.get(&relay).copied().unwrap_or_default(),
             };
             // Also of a relay with no live place: its revisits go on from there (`unread`).
-            let gap_from_ms = match self.parts.board.gap_of(relay) {
-                Some(from) => from,
-                None => self.parts.store.cursor(relay).await?,
+            let gap_from_ms = match (firsts.get(&relay), self.parts.board.gap_of(relay)) {
+                (Some(first), _) => Some(*first),
+                (None, Some(from)) => from,
+                (None, None) => self.parts.store.cursor(relay).await?,
             };
-            let top = tops.get(&relay);
-            let top = top.and_then(|s| i64::try_from(s.saturating_mul(1_000)).ok());
-            let gap_from_ms = gap_from_ms.into_iter().chain(top).min();
             self.parts.board.gap(relay, gap_from_ms);
             if live {
                 stored.gap_from_ms = gap_from_ms;
@@ -1760,6 +1758,10 @@ impl Runner {
             let closed = class == Class::Nip77 && self.logins.contains_key(&relay);
             let sync = syncs.get(&relay).copied();
             let sync = sync.filter(|(id, _)| !(closed && self.syncs.is_refused(*id, clock)));
+            // The rest of the revisits: history asks what is older than the recent window.
+            let recent = plan::newest(class, clock).saturating_sub(revisit::RECENT_S);
+            let (rest, old) = of.left(recent, probed_at);
+            let recovered = [&of.recovered, old].concat();
             relays.push(plan::Relay {
                 id: relay,
                 class,
@@ -1769,10 +1771,12 @@ impl Runner {
                 covered: of.covered(probed_at, broad_filters),
                 present: of.present(probed_at, broad_filters),
                 revisited: of.revisited,
+                rest: rest.map(|(w, _)| w),
+                denied: rest.and_then(|(_, denied)| denied),
                 broad_filters,
                 probed_at,
                 refused: of.refused,
-                recovered: of.recovered,
+                recovered,
                 range: self.ranges.of(relay),
                 walks_history: !self.walked.contains(&relay),
                 sync,
@@ -2397,6 +2401,10 @@ impl Runner {
         } = coming;
         match (ready, revisit) {
             (Ready::Set(part, set, asks), revisit) if may => {
+                if matches!(&revisit, Some(r) if r.what == Again::Recent) {
+                    // The room of the set holds the newest part alone.
+                    self.leave(relay, window.t_from, part.t_from);
+                }
                 let class = (Class::Nip77, of, what);
                 let local = Some((set, asks));
                 self.launch(relay, (part, window), class, local, charge, revisit)
@@ -2432,6 +2440,13 @@ impl Runner {
                 false
             }
             _ => false,
+        }
+    }
+
+    /// A revisit of `relay` did not ask `[t_from, t_to)` of its window (`Coverage::leave`).
+    fn leave(&mut self, relay: RelayId, t_from: u64, t_to: u64) {
+        if let Some(coverage) = &mut self.coverage {
+            coverage.leave(relay, Window { t_from, t_to });
         }
     }
 
@@ -2608,6 +2623,15 @@ impl Runner {
                 missing: e.missing,
             };
             self.sent.insert(session, sent);
+        }
+        // Where no live socket brings what a cut set lacks, pages ask it (docs/spec/collect.md#set-proof).
+        let is_cut = e.cut.is_some() || e.status == Status::RefusedSize;
+        if run.class == Class::Nip77
+            && is_cut
+            && matches!(&run.revisit, Some(r) if r.what == Again::Recent)
+            && !self.live_brings(run.relay, run.of)
+        {
+            self.leave(run.relay, e.asked_from, e.window.t_to);
         }
         tracing::debug!(
             relay_id = run.relay.0,

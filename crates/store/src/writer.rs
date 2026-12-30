@@ -1794,12 +1794,18 @@ impl Writer {
     }
 
     /// The `pos` statement of a start (docs/spec/collect.md#live): sets the live `pos` of each relay of `relays`, and
-    /// of each relay with a cursor, to the earliest of W, its `pinned` time and its `pos`, in one statement that
-    /// also reads W. The gap of the stop starts where it ended the live coverage of the relay: at W, or at `pinned`
-    /// when the stop lost its cold rows; an older gap that no recovery answered keeps its start. With no `batch` row
+    /// of each relay with a cursor, to the earliest of W less `unheard`, its `pinned` time and its `pos`, in one
+    /// statement that also reads W. The gap of the stop starts where it ended the live coverage of the relay: at W, but
+    /// a socket can have been dead for `unheard` by then, with no row that says so; or at `pinned` when the stop lost
+    /// its cold rows; an older gap that no recovery answered keeps its start. With no `batch` row
     /// of collect, or a W of 0, it writes nothing: no live row was confirmed, and no gap is asked. Runs between
     /// epochs, on the connection of the collect lock. Returns the `pos` of each relay of `relays` that has one.
-    pub async fn live_gaps(&mut self, relays: &[RelayId]) -> Result<HashMap<RelayId, i64>, Error> {
+    pub async fn live_gaps(
+        &mut self,
+        relays: &[RelayId],
+        unheard: Duration,
+    ) -> Result<HashMap<RelayId, i64>, Error> {
+        let unheard = i64::try_from(unheard.as_millis()).unwrap_or(i64::MAX);
         let keys = relays
             .iter()
             .map(|&r| pg::relay_key(r))
@@ -1812,12 +1818,12 @@ impl Writer {
                 "WITH w AS (SELECT (extract(epoch FROM max(w)) * 1000)::bigint AS ms FROM batch \
                             WHERE writer = 'live') \
                  INSERT INTO cursor (relay, pos) \
-                 SELECT r, w.ms \
+                 SELECT r, GREATEST(w.ms - $2, 0) \
                  FROM w, (SELECT unnest($1::integer[]) UNION SELECT relay FROM cursor) AS run(r) \
                  WHERE w.ms > 0 \
                  ON CONFLICT (relay) DO UPDATE SET pos = LEAST(EXCLUDED.pos, cursor.pinned, cursor.pos) \
                  RETURNING relay, pos",
-                &[&keys],
+                &[&keys, &unheard],
             )
             .await
             .map_err(pg_error("set the live gap starts"))?;
@@ -2531,6 +2537,7 @@ impl SessionRecord {
             present: note.present,
             sync: note.sync,
             retry: note.retry,
+            joined: note.joined.is_some(),
             since: note.since,
             unclaimed: note.unclaimed,
             cut: note.cut,

@@ -72,6 +72,8 @@ fn end(net: &[Made], places: usize, bandwidth: u64, every: u64, again: bool) -> 
             covered: Vec::new(),
             present: Vec::new(),
             revisited: None,
+            rest: None,
+            denied: None,
             broad_filters: false,
             probed_at: None,
             refused: Vec::new(),

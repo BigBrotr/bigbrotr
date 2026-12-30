@@ -36,10 +36,10 @@ pub(crate) struct Last {
     /// The top of its newest session that ended `refused_auth`, `refused_size` or `refused_age`: it covered nothing, and
     /// the relay is not asked again before the next revisit is due.
     pub(crate) refused: Option<u64>,
-    /// The part of the window of its last revisit that this one did not cover.
-    pub(crate) rest: Option<Window>,
-    /// The start of its last revisit, when it covered nothing: the relay is asked again no earlier than `HOUR_S` later, so
-    /// its history goes on in between.
+    /// The newest window that its revisits asked and no session covered, and the class of the method that asks it.
+    pub(crate) rest: Option<(Class, Window)>,
+    /// The start of its last revisit, when it covered nothing and the relay did not refuse it: the relay is asked again no
+    /// earlier than `HOUR_S` later, so its history goes on in between.
     pub(crate) failed: Option<u64>,
     /// No revisit of the relay starts up to this second: its history has its turn, for as long as the last revisit took
     /// and at most `HOUR_S`. Else a relay whose revisits take longer than the time between two gets no history.
@@ -52,9 +52,6 @@ pub(crate) struct Last {
     pub(crate) unread: Option<u64>,
     /// So many seconds before its hour the next one is due, but for a daily walk: `EARLY_S` or 0.
     pub(crate) early: u64,
-    /// Its last revisit compared a set that is not shown whole, or that the relay refused for its size: the hourly sets of
-    /// this NIP-77 relay cover nothing.
-    pub(crate) cut: bool,
 }
 
 /// The top that `r` covered when it asked all of the recent window and covered a part of it: what it left is its rest,
@@ -68,17 +65,22 @@ pub(crate) fn whole(r: &Revisited) -> Option<u64> {
 impl Last {
     /// Of `relay` with its last `revisit`; `history`: it still has a window to ask it. A session of history above the top
     /// of the range is one on the window of a live recovery and does not count: it would put the revisit off at each
-    /// reconnection. After a
-    /// revisit that covered nothing, the next one asks up to the clock again; but what such a one asked below the top
-    /// is the rest of the one before, and stays the rest, unless the relay refused it.
+    /// reconnection.
     pub(crate) fn of(relay: &plan::Relay, revisit: Option<&Revisited>, history: bool) -> Last {
         let of_history = relay.top.and_then(|top| {
             let below = relay.covered.iter().filter(|w| w.t_from < top);
             below.map(|w| w.t_to.min(top)).max()
         });
+        // What the relay refused is asked by a method that it did not refuse, or after the next probe.
+        let by = match relay.denied {
+            None => Some(relay.class),
+            Some(Status::RefusedSize) if !relay.broad_filters => Some(Class::Paged),
+            Some(_) => None,
+        };
         let mut last = Last {
             top: of_history.max(relay.revisited),
             refused: relay.refused.iter().map(|r| r.top).max(),
+            rest: by.zip(relay.rest),
             ..Last::default()
         };
         let Some(r) = revisit else {
@@ -88,86 +90,52 @@ impl Last {
         last.turn = history.then(|| r.ended.saturating_add(took.min(HOUR_S)));
         if !r.written.is_empty() {
             last.top = last.top.max(Some(r.written.t_to));
-            last.rest = Some(Window {
-                t_from: r.asked.t_from,
-                t_to: r.written.t_from,
-            });
-            return last;
-        }
-        last.failed = Some(r.started);
-        if matches!(
+        } else if matches!(
             r.status,
             Status::RefusedAge | Status::RefusedAuth | Status::RefusedSize
         ) {
-            last.cut = r.status == Status::RefusedSize
-                && relay.class == Class::Nip77
-                && !relay.broad_filters;
             last.refused = last.refused.max(Some(r.asked.t_to));
-        } else if last.top.is_some_and(|top| r.asked.t_to <= top) {
-            last.rest = Some(r.asked);
+        } else {
+            last.failed = Some(r.started);
         }
         last
     }
 }
 
-/// The revisit that is due at `now` of a relay of `class`, with the class of its method; `None`: none is. A NIP-77 relay
-/// with no live place whose sets cover nothing (`Last::cut`) gets the daily walk of a paged one beside its hourly set: no one
-/// else covers its recent window (docs/spec/collect.md#set-proof).
+/// The revisit that is due at `now` of a relay of `class`, with the class of its method; `None`: none is. The rest of the
+/// ones before comes after it: a part that fails each time, or is larger than the quarter of its host, keeps no newer event
+/// away.
 pub(crate) fn due(class: Class, live: bool, last: Last, now: u64) -> Option<(Class, Window)> {
-    let walk = (last.cut && !live).then(|| {
-        // The hourly set, which covered nothing, does not put the walk off.
-        let last = Last {
-            refused: None,
-            failed: None,
-            ..last
-        };
-        due_by(Class::Paged, live, last, now)
-    });
-    let window = |of: Class| move |w: Window| (of, w);
-    let walk = walk.flatten().map(window(Class::Paged));
-    walk.or_else(|| due_by(class, live, last, now).map(window(class)))
-}
-
-/// The window of the revisit that is due at `now` by the method of `class`. A relay of class `nip77` is
-/// asked every hour, by NIP-77, up to the last settled second (`plan::newest`): its last 48 h, more when nothing read
-/// it for longer (`Last::unread`), and for a day after a revisit of all of them the time from 1 h below its last top
-/// (`Last::whole`). Any other one gets a `REQ` walk a day from 1 h below the top of its last one, and none while it
-/// is `live`: its live socket brings each event as it arrives, also the late ones. What the last revisit left of its
-/// window comes before a new one; when it was asked and covered nothing, the new one asks it too, so a part that
-/// fails each time does not keep the newest events away.
-fn due_by(class: Class, live: bool, last: Last, now: u64) -> Option<Window> {
-    let by_neg = class == Class::Nip77;
-    let newest = plan::newest(class, now);
-    let recent = newest.saturating_sub(RECENT_S);
-    // What a longer one left is asked whole too.
-    let left = last.rest.filter(|r| !r.is_empty());
-    let unread = |from: u64| left.map_or(from, |r| r.t_from.min(from));
-    let oldest = last.unread.map_or(recent, |from| unread(from).min(recent));
-    if (live && !by_neg)
-        || last.turn.is_some_and(|until| now <= until)
-        || (last.failed).is_some_and(|at| now + last.early < at.saturating_add(HOUR_S))
-    {
+    let waits = last.turn.is_some_and(|until| now <= until)
+        || (last.failed).is_some_and(|at| now + last.early < at.saturating_add(HOUR_S));
+    if waits {
         return None;
     }
-    let from = |t_from: u64, t_to: u64| Window {
-        t_from: t_from.max(oldest),
-        t_to,
-    };
+    let next = next(class, live, last, now).map(|w| (class, w));
+    next.or(last.rest)
+}
+
+/// The window up to the newest second that a revisit of a relay of `class` asks when it is due at `now`. A relay of class
+/// `nip77` is asked every hour, by NIP-77, up to the last settled second (`plan::newest`): its last 48 h, more when nothing
+/// read it for longer (`Last::unread`), and for a day after a revisit of all of them the time from 1 h below its last top
+/// (`Last::whole`). Any other one gets a `REQ` walk a day from 1 h below the top of its last one, and none while it is
+/// `live`: its live socket brings each event as it arrives, also the late ones.
+fn next(class: Class, live: bool, last: Last, now: u64) -> Option<Window> {
+    let by_neg = class == Class::Nip77;
+    let newest = plan::newest(class, now);
     let every = if by_neg { HOUR_S - last.early } else { DAY_S };
     let waits = (last.top.max(last.refused)).is_some_and(|t| newest < t.saturating_add(every));
-    let rest = (last.rest)
-        .map(|r| from(r.t_from, r.t_to))
-        .filter(|r| !r.is_empty());
-    if waits || (rest.is_some() && last.failed.is_none()) {
-        return rest;
+    if waits || (live && !by_neg) {
+        return None;
     }
+    let recent = newest.saturating_sub(RECENT_S);
+    let oldest = last.unread.map_or(recent, |from| from.min(recent));
     let day = (last.whole).is_some_and(|top| newest < top.saturating_add(DAY_S));
-    let from_top = !by_neg || day;
-    let below_top = (last.top.filter(|_| from_top)).map_or(0, |top| top.saturating_sub(HOUR_S));
-    Some(from(
-        rest.map_or(below_top, |r| r.t_from.min(below_top)),
-        newest,
-    ))
+    let below_top = (last.top.filter(|_| !by_neg || day)).map_or(0, |t| t.saturating_sub(HOUR_S));
+    Some(Window {
+        t_from: below_top.max(oldest),
+        t_to: newest,
+    })
 }
 
 /// What a daily walk of `window` asks when its relay counts `count` events there and its host has `left` requests: the
@@ -258,10 +226,11 @@ fn past(at: u64, now: u64) -> bool {
 mod tests {
     use std::time::{Duration, UNIX_EPOCH};
 
+    use bigbrotr_core::SessionId;
     use bigbrotr_core::session::Status;
-
-    use bigbrotr_store::coverage::Refused;
+    use bigbrotr_store::coverage::{Closed, Coverage, Refused};
     use bigbrotr_store::transfer::MonthCount;
+    use bigbrotr_store::writer::SessionMethod;
 
     use super::super::range::Range;
     use super::*;
@@ -396,42 +365,6 @@ mod tests {
         assert_eq!(whole(&goes_on), Some(at(49)));
     }
 
-    // Property: a NIP-77 relay whose last hourly set covered nothing, as it is not shown whole, gets a walk by pages of the
-    // time from 1 h below its last top once a day, and its hourly set in between; one with a live place gets the set alone,
-    // as its live session covers the time. Source of truth: docs/spec/collect.md#set-proof; the hours, by hand.
-    #[test]
-    fn a_cut_set_brings_a_daily_walk() {
-        let set_at = NOW - 2 * HOUR_S;
-        let cut = |top| Last {
-            top: Some(top),
-            refused: Some(set_at),
-            failed: Some(set_at),
-            cut: true,
-            ..Last::default()
-        };
-        let (day, hours) = (NOW - DAY_S, NOW - 5 * HOUR_S);
-        let walk = Window {
-            t_from: day - HOUR_S,
-            t_to: NOW,
-        };
-        assert_eq!(
-            due(Class::Nip77, false, cut(day), NOW),
-            Some((Class::Paged, walk))
-        );
-        for (live, top) in [(true, day), (false, hours)] {
-            let (class, _) = due(Class::Nip77, live, cut(top), NOW).unwrap();
-            assert_eq!(class, Class::Nip77, "live {live}, top {top}");
-        }
-        let whole = Last {
-            cut: false,
-            ..cut(day)
-        };
-        assert_eq!(
-            due(Class::Nip77, false, whole, NOW).unwrap().0,
-            Class::Nip77
-        );
-    }
-
     // Property: a walk that lasts 20 h, or longer than a day, leaves no hour between it and the next: each window starts 1 h
     // below the top of the one before. Source of truth: docs/spec/collect.md#recent-walk, the window rule.
     #[test]
@@ -472,7 +405,7 @@ mod tests {
             let part = Last {
                 top: Some(newest),
                 unread: Some(newest - HOUR_S),
-                rest: Some(rest),
+                rest: Some((class, rest)),
                 ..last
             };
             assert_eq!(window_due(class, false, part, NOW), Some(rest));
@@ -500,6 +433,8 @@ mod tests {
             covered,
             present: Vec::new(),
             revisited: None,
+            rest: None,
+            denied: None,
             broad_filters: false,
             probed_at: None,
             refused: Vec::new(),
@@ -641,10 +576,11 @@ mod tests {
                 }
                 let reached = asked.t_to - length;
                 last.top = last.top.max(Some(asked.t_to));
-                last.rest = Some(Window {
+                let rest = Window {
                     t_from: asked.t_from,
                     t_to: reached,
-                });
+                };
+                last.rest = (!rest.is_empty()).then_some((Class::Paged, rest));
                 if reached == asked.t_from {
                     below = last.top.unwrap();
                 }
@@ -667,66 +603,161 @@ mod tests {
         }
     }
 
-    // Property: what a revisit left is asked at once, clipped to the last 48 h, and not of a paged relay whose live socket
-    // came back; a revisit that covered nothing puts the next one off by 1 h, which then asks up to its clock, but the rest
-    // of the one before stays the rest, and joins the next walk when it failed until that one is due; a relay that refused
-    // is asked again when the next one is due, and a refused rest never. Source of truth: docs/spec/collect.md#recent-walk,
-    // "How the revisits run", by hand.
+    /// The closed session of `r`, by a set or by pages; `cut`: the piece of it that is not shown whole.
+    fn closed(r: &Revisited, method: SessionMethod, cut: Option<Window>) -> Closed {
+        let ms = |s: u64| i64::try_from(s * 1_000).unwrap();
+        Closed {
+            id: SessionId(r.started),
+            relay: RelayId(1),
+            method,
+            status: r.status,
+            revisit: true,
+            audit: false,
+            present: false,
+            sync: false,
+            retry: false,
+            since: Some(r.asked.t_from),
+            window: r.written,
+            unclaimed: None,
+            cut,
+            started_ms: ms(r.started),
+            ended_ms: ms(r.ended),
+            found: 0,
+            bytes: 0,
+            missing: 0,
+        }
+    }
+
+    /// The relay of `relay` whose history covered the hours 0 to 10, as `coverage` says it at the hour `h`.
+    fn covered(coverage: &Coverage, class: Class, probed_at: Option<i64>, h: u64) -> plan::Relay {
+        let of = coverage.of(RelayId(1), []);
+        let mut covered = of.covered(None, false);
+        covered.push(hours(0, 10));
+        let (rest, _) = of.left(NOW + h * HOUR_S - RECENT_S, probed_at);
+        plan::Relay {
+            class,
+            covered,
+            top: Some(NOW + 10 * HOUR_S),
+            revisited: of.revisited,
+            rest: rest.map(|(w, _)| w),
+            denied: rest.and_then(|(_, denied)| denied),
+            ..relay(Vec::new())
+        }
+    }
+
+    // Property: a revisit goes first when it is due, from 1 h below the top of the last one that covered a part, and what the
+    // ones before left comes after it, whole, until a session covers it: also when a later one covered nothing, was refused,
+    // or is of another method. A revisit that covered nothing puts the next one off by 1 h; one that the relay refused is
+    // asked again when the next one is due, and a refused rest after the next probe alone, but by pages when a set was refused
+    // for its size. A paged relay that live reads is asked its rest and no more. A rest older than 48 h is history's. Source
+    // of truth: docs/spec/collect.md#the-rest, by hand. Each case is a fold of closed rows, as a start of collect reads them.
     #[test]
     fn after_a_revisit() {
-        // The relay covered the hours 0 to 10, then the revisit of the hours 9 to 34 went down to the hour 20.
-        let covered = vec![hours(0, 10), hours(20, 34)];
-        let at = |class, live, r: &Revisited, h: u64| {
-            window_due(
+        let neg = |r: &Revisited, cut| closed(r, SessionMethod::Neg, cut);
+        let req = |r: &Revisited| closed(r, SessionMethod::Req, None);
+        let of = |rows: &[Closed]| {
+            // Backwards: the order of the rows says nothing.
+            let mut coverage = Coverage::default();
+            rows.iter().rev().for_each(|s| coverage.add(s));
+            coverage
+        };
+        let at = |class, live, coverage: &Coverage, last: &Revisited, h: u64| {
+            let relay = covered(coverage, class, None, h);
+            due(
                 class,
                 live,
-                Last::of(&relay(covered.clone()), Some(r), false),
+                Last::of(&relay, Some(last), false),
                 NOW + h * HOUR_S,
             )
         };
-        let paged = |r: &Revisited, h| at(Class::Paged, false, r, h);
+        let paged = |rows: &[&Revisited], h| {
+            let coverage = of(&rows.iter().map(|r| req(r)).collect::<Vec<_>>());
+            let due = at(Class::Paged, false, &coverage, rows[rows.len() - 1], h);
+            due.map(|(class, w)| {
+                assert_eq!(class, Class::Paged);
+                w
+            })
+        };
+        // The relay covered the hours 0 to 10, then the revisit of the hours 9 to 34 went down to the hour 20.
         let early = ended(Status::Interrupted, hours(9, 34), 20);
-        assert_eq!(paged(&early, 35), Some(hours(9, 20)));
-        assert_eq!(paged(&early, 60), Some(hours(12, 20)));
-        assert_eq!(
-            paged(&early, 68),
-            Some(hours(33, 68)),
-            "nothing is left of it"
-        );
-        assert_eq!(at(Class::Paged, true, &early, 35), None);
-        assert_eq!(at(Class::Nip77, true, &early, 35), Some(hours(9, 20)));
-        let whole = ended(Status::Ok, hours(9, 34), 9);
-        assert_eq!(paged(&whole, 57), None);
-        assert_eq!(paged(&whole, 58), Some(hours(33, 58)));
+        let rest = hours(9, 20);
+        assert_eq!(paged(&[&early], 35), Some(rest));
+        assert_eq!(paged(&[&early], 57), Some(rest));
+        assert_eq!(paged(&[&early], 58), Some(hours(33, 58)));
+        let whole = ended(Status::Ok, hours(33, 58), 33);
+        assert_eq!(paged(&[&early, &whole], 58), Some(rest));
+        assert_eq!(paged(&[&early, &whole], 67), Some(rest));
+        assert_eq!(paged(&[&early, &whole], 68), None, "history has it");
+        let relay = of(&[req(&early), req(&whole)]).of(RelayId(1), []);
+        assert_eq!(relay.left(NOW + 20 * HOUR_S, None).1, [hours(9, 20)]);
+        let done = ended(Status::Ok, rest, 9);
+        assert_eq!(paged(&[&early, &done], 35), None);
 
         let failed = |status, asked: Window, started| Revisited {
             started: NOW + started * HOUR_S,
             ended: NOW + started * HOUR_S + 1,
             ..ended(status, asked, (asked.t_to - NOW) / HOUR_S)
         };
-        // The rest failed at hour 36.
-        let rest = failed(Status::Interrupted, hours(9, 20), 36);
-        assert_eq!(paged(&rest, 36), None);
-        assert_eq!(paged(&rest, 37), Some(hours(9, 20)));
-        assert_eq!(paged(&rest, 57), Some(hours(9, 20)));
-        assert_eq!(paged(&rest, 58), Some(hours(10, 58)), "with the next walk");
-        let refused = failed(Status::RefusedAuth, hours(9, 20), 36);
-        assert_eq!(paged(&refused, 57), None);
-        assert_eq!(paged(&refused, 58), Some(hours(33, 58)));
-        // The whole walk of hour 58 failed.
+        // The rest failed at hour 36, and the walk of hour 58 too.
+        let again = failed(Status::Interrupted, rest, 36);
+        assert_eq!(paged(&[&early, &again], 36), None);
+        assert_eq!(paged(&[&early, &again], 37), Some(rest));
+        assert_eq!(paged(&[&early, &again], 58), Some(hours(33, 58)));
         let nothing = failed(Status::Inconsistent, hours(33, 58), 58);
-        assert_eq!(paged(&nothing, 58), None);
-        assert_eq!(paged(&nothing, 59), Some(hours(33, 59)));
+        assert_eq!(paged(&[&early, &again, &nothing], 58), None);
+        assert_eq!(paged(&[&early, &again, &nothing], 59), Some(hours(33, 59)));
+        let whole = ended(Status::Ok, hours(33, 59), 33);
+        assert_eq!(paged(&[&early, &again, &nothing, &whole], 59), Some(rest));
+        // The relay refused the walk of hour 58: asked again a day later, and the rest after the next probe.
         let refused = failed(Status::RefusedAuth, hours(33, 58), 58);
-        assert_eq!(paged(&refused, 81), None);
-        assert_eq!(paged(&refused, 82), Some(hours(34, 82)));
-        // By NIP-77 up to 10 minutes before the clock, so an hour after that top.
-        assert_eq!(at(Class::Nip77, true, &refused, 59), None);
-        let next = Window {
-            t_from: NOW + 12 * HOUR_S - 600,
-            t_to: NOW + 60 * HOUR_S - 600,
+        let rows = [&early, &again, &refused];
+        assert_eq!(paged(&rows, 81), None);
+        assert_eq!(paged(&rows, 82), Some(hours(34, 82)));
+        let coverage = of(&rows.map(req));
+        let of_probe = |hour: u64| {
+            let probed_at = i64::try_from((NOW + hour * HOUR_S) * 1_000).unwrap();
+            let relay = covered(&coverage, Class::Paged, Some(probed_at), 60);
+            due(
+                Class::Paged,
+                false,
+                Last::of(&relay, Some(&refused), false),
+                NOW + 60 * HOUR_S,
+            )
         };
-        assert_eq!(at(Class::Nip77, true, &refused, 60), Some(next));
+        assert_eq!(of_probe(57), None);
+        assert_eq!(of_probe(59), Some((Class::Paged, rest)));
+
+        // A paged relay that got a live place, and a NIP-77 one, which live never excuses from its hour.
+        let coverage = of(&[req(&early)]);
+        let live = |class, h| at(class, true, &coverage, &early, h);
+        assert_eq!(live(Class::Paged, 60), Some((Class::Paged, rest)));
+        assert_eq!(live(Class::Nip77, 34), Some((Class::Nip77, rest)));
+        // Its set for the rest is not shown whole, and the next hourly set is cut too: pages ask it.
+        let set = failed(Status::RefusedSize, rest, 35);
+        let hourly = Revisited {
+            started: NOW + 36 * HOUR_S,
+            ..ended(Status::Ok, hours(0, 36), 30)
+        };
+        let rows = [
+            req(&early),
+            neg(&set, Some(rest)),
+            neg(&hourly, Some(hours(20, 30))),
+        ];
+        assert_eq!(
+            at(Class::Nip77, true, &of(&rows), &hourly, 36),
+            Some((Class::Paged, rest))
+        );
+        assert_eq!(
+            at(Class::Nip77, true, &of(&rows[..2]), &set, 35),
+            Some((Class::Paged, rest))
+        );
+        // It has no live place: its hourly set leaves its window to pages.
+        let mut coverage = of(&[neg(&hourly, Some(hours(20, 30)))]);
+        coverage.leave(RelayId(1), hours(0, 36));
+        assert_eq!(
+            at(Class::Nip77, false, &coverage, &hourly, 36),
+            Some((Class::Paged, hours(0, 30)))
+        );
     }
 
     // Property: after a revisit the history of its relay has its turn for as long as that one took, at most 1 h, when it
@@ -740,12 +771,16 @@ mod tests {
                 ended: end,
                 ..ended(Status::Ok, hours(9, 34), 20)
             };
-            let last = |history| Last::of(&relay(vec![hours(20, 34)]), Some(&part), history);
+            let relay = plan::Relay {
+                rest: Some(hours(9, 20)),
+                ..relay(vec![hours(20, 34)])
+            };
+            let last = |history| Last::of(&relay, Some(&part), history);
             for class in [Class::Nip77, Class::Paged] {
                 let at = |history, now| window_due(class, false, last(history), now);
                 assert_eq!(at(true, end + turn), None);
-                assert_eq!(at(true, end + turn + 1), Some(hours(9, 20)));
-                assert_eq!(at(false, end), Some(hours(9, 20)));
+                assert!(at(true, end + turn + 1).is_some());
+                assert!(at(false, end).is_some());
             }
         }
     }

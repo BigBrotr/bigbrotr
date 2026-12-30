@@ -9,12 +9,16 @@ use bigbrotr_core::session::Status;
 use bigbrotr_core::{RelayId, SessionId, Window, unix_ms};
 use serde::Deserialize;
 
-use super::{AUDIT, PRESENT, RETRY, REVISIT, SYNC};
+use super::{AUDIT, JOINED, PRESENT, RETRY, REVISIT, SYNC};
 use crate::writer::SessionMethod;
 use crate::{Error, Store, ch_error};
 
 /// The bytes served count the sessions that ended in this span (docs/spec/collect.md#scheduler, rule 3).
 const SERVED_MS: i64 = 86_400_000;
+
+/// The most windows that a relay's `History::left` has (start value): past them the two that are nearest become one, so
+/// what lies between them is asked twice.
+const LEFT_MAX: usize = 64;
 
 /// A closed session, as the coverage of its relay reads it.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -37,7 +41,8 @@ pub struct Closed {
     pub sync: bool,
     /// Refused for AUTH, and asked again (`retry` of its `filter`): the refusal stops nothing.
     pub retry: bool,
-    /// `since` of its `filter`: the bottom of the window that it asked.
+    /// `since` of its `filter`: the bottom of the window that it asked. `None`: the row says none, or it asked the kinds
+    /// that joined a list alone (docs/spec/collect.md#joined-kinds).
     pub since: Option<u64>,
     /// The written window: exactly what the session covers.
     pub window: Window,
@@ -184,6 +189,11 @@ pub struct History {
     /// The highest top down from which a revisit read, but no audit: it covered a window there, or does not claim it
     /// (`Closed::unclaimed`).
     pub revisited: Option<u64>,
+    /// What its revisits asked and no session covered (docs/spec/collect.md#recent-walk, "The rest"), but those that the
+    /// relay refused or whose set was cut: sorted, no two that touch, at most `LEFT_MAX`.
+    left: Vec<Window>,
+    /// The last revisit that it refused.
+    denied: Option<Refused>,
     /// Its first history session with an answer (`Closed::tells`) that the operator did not ask: the start, the id and
     /// the top of the window.
     first: Option<(i64, SessionId, u64)>,
@@ -210,6 +220,24 @@ impl History {
         self.present.covered(probed_at, refuses)
     }
 
+    /// What its revisits asked and no session covered (docs/spec/collect.md#recent-walk, "The rest"): the newest window with
+    /// a second at `recent` or later, which the revisits ask, with the status by which the relay refused it since its last
+    /// probe at `probed_at`, Unix milliseconds; and the ones below `recent`, which history asks.
+    pub fn left(
+        &self,
+        recent: u64,
+        probed_at: Option<i64>,
+    ) -> (Option<(Window, Option<Status>)>, &[Window]) {
+        let (old, new) = (self.left).split_at(self.left.partition_point(|w| w.t_to <= recent));
+        let rest = new.last().map(|rest| {
+            let holds = |r: &Refused| {
+                r.top >= rest.t_to && probed_at.is_none_or(|probed| r.started_ms >= probed)
+            };
+            (*rest, self.denied.filter(holds).map(|r| r.status))
+        });
+        (rest, old)
+    }
+
     /// Takes one session more. The order of the sessions changes nothing, and neither does a session that comes twice.
     fn add(&mut self, s: &Closed) {
         if s.present {
@@ -225,6 +253,7 @@ impl History {
                 let read = !s.window.is_empty() || s.unclaimed.is_some();
                 let top = (read && !s.audit).then_some(s.window.t_to);
                 self.revisited = self.revisited.max(top);
+                self.leaves(s);
             } else {
                 let begins = s.tells() && !s.sync;
                 let first = begins.then_some((s.started_ms, s.id, s.window.t_to));
@@ -232,6 +261,7 @@ impl History {
                 self.refuse(s);
             }
         }
+        self.keep_left();
         if let Some(w) = s.recovery()
             && let Err(at) = (self.recovered).binary_search_by_key(&key(&w), key)
         {
@@ -239,6 +269,46 @@ impl History {
         }
         let whole = &self.every.whole;
         self.recovered.retain(|w| !holds(whole, w));
+    }
+
+    /// The revisit `s` leaves what it asked, but for what the relay refused.
+    fn leaves(&mut self, s: &Closed) {
+        let asked = Window {
+            t_from: s.since.unwrap_or(s.window.t_to),
+            t_to: s.window.t_to,
+        };
+        let is_refused = matches!(
+            s.status,
+            Status::RefusedAge | Status::RefusedAuth | Status::RefusedSize
+        );
+        let (status, top) = match s.cut {
+            _ if s.audit => return,
+            Some(cut) => (Status::RefusedSize, cut.t_to),
+            None if is_refused => (s.status, asked.t_to),
+            None => return cover(&mut self.left, asked),
+        };
+        let refused = Refused {
+            status,
+            top,
+            started_ms: s.started_ms,
+        };
+        let at = |r: &Refused| (r.started_ms, r.top, u8::from(r.status));
+        self.denied = self.denied.into_iter().chain([refused]).max_by_key(at);
+    }
+
+    /// `left` loses what a session covered since.
+    fn keep_left(&mut self) {
+        if self.left.is_empty() {
+            return;
+        }
+        self.left = gaps(&self.left, &self.every.covered(None, true));
+        while self.left.len() > LEFT_MAX {
+            let between = |i: &usize| self.left[i + 1].t_from - self.left[*i].t_to;
+            let Some(nearest) = (0..self.left.len() - 1).min_by_key(between) else {
+                return;
+            };
+            self.left[nearest].t_to = self.left.remove(nearest + 1).t_to;
+        }
     }
 
     /// A refused range of several months says nothing of the months: history asks the newest of them alone, and that
@@ -304,6 +374,32 @@ fn cover(covered: &mut Vec<Window>, mut w: Window) {
     covered.splice(touched, [w]);
 }
 
+/// The parts of `asked` that no window of `covered` holds, the oldest first. Both are sorted with no two windows that
+/// touch.
+pub fn gaps(asked: &[Window], covered: &[Window]) -> Vec<Window> {
+    let mut gaps = Vec::new();
+    for part in asked {
+        let mut at = part.t_from;
+        let from = covered.partition_point(|c| c.t_to <= at);
+        for c in covered[from..].iter().take_while(|c| c.t_from < part.t_to) {
+            if at < c.t_from {
+                gaps.push(Window {
+                    t_from: at,
+                    t_to: c.t_from,
+                });
+            }
+            at = c.t_to;
+        }
+        if at < part.t_to {
+            gaps.push(Window {
+                t_from: at,
+                t_to: part.t_to,
+            });
+        }
+    }
+    gaps
+}
+
 /// The coverage of every relay.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Coverage {
@@ -351,6 +447,14 @@ pub struct Pace {
 impl Coverage {
     pub fn add(&mut self, s: &Closed) {
         self.add_since(s, i64::MIN);
+    }
+
+    /// A revisit of `relay` was to ask `w` and did not (docs/spec/collect.md#recent-walk, "The rest"). No row says so: after
+    /// a restart the revisits ask it only as far as the recent window goes.
+    pub fn leave(&mut self, relay: RelayId, w: Window) {
+        let of = self.relays.entry(relay).or_default();
+        cover(&mut of.left, w);
+        of.keep_left();
     }
 
     /// `add`, with what a session that ended at `oldest_ms` or later gave in the last 24 h alone.
@@ -463,6 +567,7 @@ pub(crate) struct Row {
     pub(crate) present: bool,
     pub(crate) sync: bool,
     pub(crate) retry: bool,
+    pub(crate) joined: bool,
     pub(crate) since: Option<u64>,
     pub(crate) unclaimed: Vec<u64>,
     pub(crate) cut: Vec<u64>,
@@ -489,6 +594,7 @@ pub(crate) struct Note {
     pub(crate) sync: bool,
     #[serde(default)]
     pub(crate) retry: bool,
+    pub(crate) joined: Option<i64>,
     #[serde(default)]
     pub(crate) unclaimed: Vec<u64>,
     #[serde(default)]
@@ -521,7 +627,7 @@ impl Row {
             present: self.present,
             sync: self.sync,
             retry: self.retry,
-            since: self.since,
+            since: self.since.filter(|_| !self.joined),
             window: Window {
                 t_from: self.t_from,
                 t_to: self.t_to,
@@ -548,7 +654,7 @@ impl Store {
             .query(&format!(
                 "SELECT id, relay, toInt8(method) AS of_method, toInt8(status) AS of_status, {REVISIT} AS revisit, {AUDIT} AS audit, \
                    {PRESENT} AS present, \
-                   {SYNC} AS sync, {RETRY} AS retry, \
+                   {SYNC} AS sync, {RETRY} AS retry, {JOINED} AS joined, \
                    if(JSONType(filter, 'since') IN ('Int64', 'UInt64'), \
                      JSONExtract(filter, 'since', 'Nullable(UInt64)'), NULL) AS since, \
                    JSONExtract(filter, 'unclaimed', 'Array(UInt64)') AS unclaimed, \

@@ -38,6 +38,8 @@ use crate::msg::{ClientMsg, Filter};
 const PING_EVERY: Duration = Duration::from_secs(60);
 /// Pings in a row that got no pong before the next ping time: the socket closes.
 const MISSED_PONGS: u32 = 2;
+/// The longest that a live socket can be dead before its session ends, at the frame that came last.
+pub const UNHEARD: Duration = PING_EVERY.saturating_mul(MISSED_PONGS + 1);
 /// With no `EOSE` this long after the live `REQ`, the live session starts at the next event.
 pub(super) const EOSE_WAIT: Duration = Duration::from_secs(30);
 /// A `NOTICE` names no subscription, so the `EOSE` of the `REQ` before it can still come for this long (start value);
@@ -120,12 +122,19 @@ pub(super) struct Actor<R> {
     counted: Counted,
 }
 
-/// What woke the read loop: a frame, the live permit of the message that waits, or the bytes of the message pool
-/// that its frame waits for.
+/// What woke the read loop.
 enum Next {
     Frame(Option<Result<Message, tungstenite::Error>>),
+    /// The live permit of the message that waits.
     Permit(Option<Permit>),
+    /// The bytes of the message pool that its frame waits for.
     Pooled(Option<Permit>),
+    /// The answer to the slot that a request waits for.
+    Slot(Result<RequestSlot, Pause>),
+    /// A timer or a wish of collect: the next turn of the loop sees what it is.
+    Turn,
+    /// `stop`, or the handle dropped.
+    Stop,
 }
 
 /// How a socket ended.
@@ -157,6 +166,8 @@ enum Cause {
     MessageLimit,
     MissedPongs,
     SendFailed,
+    /// The machine did not run for longer than a live session may go unread (`Actor::slept`).
+    MachineSlept,
     /// The probe flagged the relay `broad filters refused` (docs/spec/collect.md#class).
     BroadFiltersRefused,
     /// A `CLOSED` of the live subscription, by its prefix (`Closed::label`).
@@ -185,6 +196,7 @@ impl Cause {
             | Cause::Closed(_)
             | Cause::BroadFiltersRefused
             | Cause::Stop
+            | Cause::MachineSlept
             | Cause::PauseLimit
             | Cause::LiveClosed => None,
         }
@@ -199,6 +211,7 @@ impl std::fmt::Display for Cause {
             Cause::MessageLimit => "message_limit",
             Cause::MissedPongs => "missed_pongs",
             Cause::SendFailed => "send_failed",
+            Cause::MachineSlept => "machine_slept",
             Cause::BroadFiltersRefused => "broad_filters_refused",
             Cause::Closed(closed) => return write!(f, "closed:{}", closed.label()),
             Cause::Violation => "violation",
@@ -332,6 +345,8 @@ struct Conn {
     slot: Option<SlotWait>,
     /// Unix milliseconds of the last frame: proof that the relay was there.
     last_frame_ms: i64,
+    /// How far the wall clock was ahead of the clock that stands still in a sleep, at the last look (`Actor::slept`).
+    ahead_ms: i64,
     /// A send failed or ran out of time: what the socket holds of it is unknown, so nothing more is written on it
     /// and it only drops.
     broken: bool,
@@ -559,7 +574,7 @@ impl<R: Resolve + Send + Sync + 'static> Actor<R> {
             Ok(open) => {
                 self.ctx.dialled(None);
                 self.socket(SocketState::Connected, None);
-                self.read(open.socket).await
+                Box::pin(self.read(open.socket)).await
             }
             Err(e) => {
                 if self.ctx.refused_dial(&e).await {
@@ -626,6 +641,7 @@ impl<R: Resolve + Send + Sync + 'static> Actor<R> {
             want_gap: false,
             slot: None,
             last_frame_ms: self.ctx.shared.clock.unix_ms(),
+            ahead_ms: self.ctx.shared.clock.ahead_ms(),
             broken: false,
             dropping: None,
             pauses: Pauses::new(now),
@@ -695,24 +711,30 @@ impl<R: Resolve + Send + Sync + 'static> Actor<R> {
                 f = c.socket.ws.next(), if reading => Next::Frame(f),
                 p = self.ctx.permit(PoolKind::Live, waiting.unwrap_or(0)), if waiting.is_some() => Next::Permit(p),
                 p = self.ctx.permit(PoolKind::Message, wants.unwrap_or(0)), if wants.is_some() => Next::Pooled(p),
-                slot = slot(&mut c.slot) => {
-                    c.slot = None;
-                    match self.asked(c, slot).await {
-                        Ok(()) => continue,
-                        Err(()) => return self.lost(c).await,
-                    }
-                }
-                () = self.ctx.shared.clock.sleep(wake.saturating_sub(now)) => continue,
-                changed = self.control.changed() => match changed {
-                    Ok(()) => continue,
-                    // The handle dropped.
-                    Err(_) => return self.goodbye(c).await,
-                },
-                () = stop_signal(&mut self.stopped) => return self.goodbye(c).await,
+                slot = slot(&mut c.slot) => Next::Slot(slot),
+                () = self.ctx.shared.clock.sleep(wake.saturating_sub(now)) => Next::Turn,
+                // The handle dropped.
+                changed = self.control.changed() => changed.map_or(Next::Stop, |()| Next::Turn),
+                () = stop_signal(&mut self.stopped) => Next::Stop,
                 // The loop ends the socket at its next turn.
-                _ = no_live.changed() => continue,
+                _ = no_live.changed() => Next::Turn,
             };
+            // Before what woke the actor counts: no frame and no end of the socket says anything of a time in which nobody
+            // read it.
+            if self.slept(c) {
+                let at = c.last_frame_ms;
+                return self.close(c, at, Cause::MachineSlept).await;
+            }
             let frame = match next {
+                Next::Turn => continue,
+                Next::Stop => return self.goodbye(c).await,
+                Next::Slot(slot) => {
+                    c.slot = None;
+                    if self.asked(c, slot).await.is_err() {
+                        return self.lost(c).await;
+                    }
+                    continue;
+                }
                 Next::Frame(frame) => frame,
                 Next::Permit(permit) => {
                     let Some((text, at)) = c.pending.take() else {
@@ -796,6 +818,15 @@ impl<R: Resolve + Send + Sync + 'static> Actor<R> {
                 return after;
             }
         }
+    }
+
+    /// The machine slept since the last look, for longer than a live session may go unread (`PAUSE_LIMIT`): its wall clock
+    /// went on and the other one stood still (docs/spec/collect.md#sleep). A wall clock that is set forward by more looks
+    /// the same, and ends the session at its last frame; one that is set back is no sleep.
+    fn slept(&self, c: &mut Conn) -> bool {
+        let ahead = self.ctx.shared.clock.ahead_ms();
+        let before = std::mem::replace(&mut c.ahead_ms, ahead);
+        ahead.saturating_sub(before) > millis(PAUSE_LIMIT)
     }
 
     /// What the clock and the brakes decide before the next read: the pause limit, whether the socket is read, the

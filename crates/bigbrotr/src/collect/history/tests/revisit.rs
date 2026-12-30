@@ -753,7 +753,7 @@ async fn the_rest_is_asked_next() {
         .collect();
     let early = (true, "interrupted");
     assert_eq!(status, [(false, "ok"), early, early, (true, "ok")]);
-    let from = rows[0].written.1 - HOUR_S;
+    let mut from = rows[0].written.1 - HOUR_S;
     assert!(rows[1].asked.1 >= rows[0].written.1 + DAY_S);
     let mut reached = rows[1].asked.1;
     for r in &rows[1..] {
@@ -761,9 +761,212 @@ async fn the_rest_is_asked_next() {
         assert!(from <= r.written.0 && r.written.0 < reached, "{rows:?}");
         assert_eq!(r.written.1, reached, "{rows:?}");
         reached = r.written.0;
+        // The hour below the top of the history is no rest: that session covered it.
+        from = rows[0].written.1;
     }
     assert_eq!(reached, from);
     assert_eq!(sighted(&db, relay).await, hex_ids(&events));
+}
+
+/// What follows the walk that left a rest, before the relay answers again.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Then {
+    /// The rest fails, then the walk of the next day covers nothing.
+    Fails,
+    /// The rest fails, then the relay refuses the walk of the next day.
+    Refuses,
+    /// The relay gets its first live place.
+    Live,
+    /// The sets of the relay are cut, so that its rest is asked by one that is refused.
+    CutSets,
+}
+
+/// How a relay with a rest answers its pages.
+const WHOLE: u64 = 0;
+const CLOSES_AT_120: u64 = 1;
+const CLOSES: u64 = 2;
+const REFUSES: u64 = 3;
+/// It closes at the pages of the first day alone, so not at the recovery of a live session.
+const CLOSES_BELOW: u64 = 4;
+
+/// A relay with no live place whose first daily walk its socket ends at page 120, then what `then` says, then a relay that
+/// answers: each event of the rest is asked and the time is covered, once `role` has started again or not in between.
+async fn rest_after(then: Then, restarts: bool) {
+    let db = TempDb::new().await;
+    let events = synthetic_at(2_600, START_S + 40_000);
+    let class = match then {
+        Then::CutSets => ReplayClass::Nip77(Nip77 {
+            newest: 5,
+            ..Nip77::default()
+        }),
+        _ => ReplayClass::Paged,
+    };
+    let net = bigbrotr_replay::Server::spawn(Config {
+        corpus: events.clone(),
+        relays: 2,
+        rate: Rate::off(),
+        hostile: Vec::new(),
+        classes: vec![ReplayClass::Paged, class],
+        served_log: None,
+    })
+    .await
+    .unwrap();
+    let (mode, pages) = (
+        Arc::new(AtomicU64::new(CLOSES_AT_120)),
+        Arc::new(AtomicU64::new(0)),
+    );
+    let (says, asked) = (Arc::clone(&mode), Arc::clone(&pages));
+    let port = front(net.addr(1), move |text| {
+        let number = |key: &str| {
+            let (_, after) = text.split_once(key)?;
+            after.split([',', '}']).next()?.parse::<u64>().ok()
+        };
+        let limit = number(r#""limit":"#);
+        // No page: live, a request by ids, and the question that proves a set.
+        if !text.starts_with(r#"["REQ""#) || by_id(text) || limit.is_none_or(|l| l <= 20) {
+            return Up::Pass(text.to_owned());
+        }
+        let n = asked.fetch_add(1, Ordering::SeqCst) + 1;
+        match says.load(Ordering::SeqCst) {
+            CLOSES => Up::Close,
+            CLOSES_BELOW if number(r#""until":"#).is_some_and(|u| u < START_S + DAY_S) => Up::Close,
+            CLOSES_AT_120 if n >= 120 => Up::Close,
+            REFUSES => closed(text, "restricted: not now"),
+            _ => Up::Pass(lower_limit(text, 21)),
+        }
+    })
+    .await;
+    // The first relay takes the one live place until it goes.
+    let mut relays = Vec::new();
+    for (host, port, class) in [
+        ("a", net.addr(0).port(), Class::Paged),
+        (
+            "b",
+            port,
+            if then == Then::CutSets {
+                Class::Nip77
+            } else {
+                Class::Paged
+            },
+        ),
+    ] {
+        let url = canonical(&format!("ws://{host}.replay.test:{port}")).unwrap();
+        let relay = db.store().relay_id(&url, "operator").await.unwrap();
+        write_class(&db, relay, class).await;
+        relays.push((relay, url));
+    }
+    let [taker, relay] = [0, 1].map(|i: usize| relays[i].0);
+    let wiring = |first_step| Wiring {
+        plan_net: true,
+        every: Duration::from_millis(50),
+        first_step,
+        ..discovered(1)
+    };
+    let mut role = Role::start_with(&db, &relays, START_S - HOUR_S, wiring(0)).await;
+    each_has(&mut role, &db, &relays[1..], 1).await;
+    role.skip(DAY_S / STEP_S + 1);
+    let covers = async |at: u64| {
+        let written = written(&db).await;
+        written.get(&relay.0).is_some_and(|w| holds(w, at, at + 1))
+    };
+    let last = START_S + 40_000 + 2_599;
+    role.until("a part of the first daily walk", || covers(last))
+        .await;
+    assert!(!covers(START_S + 40_000).await, "no rest");
+    let next = match then {
+        Then::Fails | Then::Refuses => CLOSES,
+        Then::Live => CLOSES_BELOW,
+        Then::CutSets => CLOSES_AT_120,
+    };
+    mode.store(next, Ordering::SeqCst);
+
+    let failed = async |status: &str| {
+        let rows = ended(&db, relay).await;
+        rows.iter()
+            .filter(|r| r.revisit && r.status == status && r.written.0 >= r.written.1)
+            .count()
+    };
+    match then {
+        Then::Fails | Then::Refuses => {
+            role.until("the rest asked in vain", || async {
+                failed("interrupted").await >= 1
+            })
+            .await;
+            let (says, status) = match then {
+                Then::Fails => (CLOSES, "interrupted"),
+                _ => (REFUSES, "refused_auth"),
+            };
+            mode.store(says, Ordering::SeqCst);
+            role.skip(DAY_S / STEP_S + 1);
+            let day = START_S + 2 * DAY_S;
+            role.until("the walk of the next day in vain", || async {
+                let rows = ended(&db, relay).await;
+                rows.iter()
+                    .any(|r| r.revisit && r.asked.1 >= day && r.status == status)
+            })
+            .await;
+        }
+        Then::Live => set_state(&db, taker, "dormant").await,
+        Then::CutSets => {
+            role.until("a set for the rest", || async {
+                failed("refused_size").await >= 3
+            })
+            .await;
+        }
+    }
+    if then == Then::Live {
+        role.until("the first live session", || async {
+            !live_sessions(&db, relay).await.is_empty()
+        })
+        .await;
+    }
+    if restarts {
+        let first_step = role.steps();
+        role.stop().await;
+        role = Role::start_with(&db, &relays, START_S - HOUR_S, wiring(first_step)).await;
+    }
+    mode.store(WHOLE, Ordering::SeqCst);
+    let lacks = async || {
+        hex_ids(&events)
+            .difference(&sighted(&db, relay).await)
+            .count()
+    };
+    role.until("every event of the rest", || async { lacks().await == 0 })
+        .await;
+    role.until("the time of the rest", || covers(START_S + 40_000))
+        .await;
+    role.stop().await;
+}
+
+// Property: what a revisit asked and no session covered is asked until one covers it, whatever comes after it, in one run
+// and with a start in between. Source of truth: the 2,600 events that the relay holds, of which the first walk read the
+// newest; `sightings` and `sessions FINAL`, read with SQL of these tests.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_rest_outlives_a_failed_walk() {
+    for restarts in [false, true] {
+        rest_after(Then::Fails, restarts).await;
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_rest_outlives_a_refused_walk() {
+    for restarts in [false, true] {
+        rest_after(Then::Refuses, restarts).await;
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_rest_outlives_a_live_place() {
+    for restarts in [false, true] {
+        rest_after(Then::Live, restarts).await;
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_rest_outlives_cut_sets() {
+    for restarts in [false, true] {
+        rest_after(Then::CutSets, restarts).await;
+    }
 }
 
 // Property: a revisit that covers nothing stops no history of its relay. One relay closes the socket at each page of its

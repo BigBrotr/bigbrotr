@@ -1362,23 +1362,25 @@ mod writer {
         assert_eq!(pg_count(&db, "SELECT count(*) FROM batch").await, 1);
     }
 
-    // Property: the `pos` statement of a start sets the live `pos` of each relay to the earliest of W, its `pinned`
-    // time and its `pos`: a relay with no cursor row or no position gets W, an older gap keeps its start, a `pinned`
-    // time before W wins and stays. A relay outside the run with a cursor gets the same, and is not returned.
+    // Property: the `pos` statement of a start sets the live `pos` of each relay to the earliest of the time W less
+    // the longest that a dead socket goes unseen, its `pinned` time and its `pos`: a relay with no cursor row or no position
+    // gets the first, an older gap keeps its start, a `pinned` time before it wins and stays. A relay outside the run with a cursor gets the same, and is not returned.
     // With no `batch` row of collect, or with only rows of `w` 0, nothing is written. Source of truth:
     // docs/spec/collect.md#live (the `pos` statement), the `cursor` rows read by SQL against the values the test set.
     #[tokio::test]
     async fn live_gaps_take_the_earliest() {
+        const UNHEARD: std::time::Duration = std::time::Duration::from_secs(180);
+        const FROM: i64 = W_MS - 180_000;
         let db = TempDb::without_fsync().await;
         let r = relays(&db, 6).await;
         let key = |r: RelayId| i32::try_from(r.0).unwrap();
         let pg = db.postgres();
-        // r[0] no position; r[1] a gap 100 ms before W; r[2] `pinned` before W; r[3] `pinned` after W; r[4] no row;
+        // r[0] no position; r[1] a gap 100 ms before `FROM`; r[2] `pinned` before it; r[3] `pinned` after W; r[4] no row;
         // r[5] outside the run, with no position.
         for (relay, pos, pinned) in [
             (r[0], None, None),
-            (r[1], Some(W_MS - 100), None),
-            (r[2], Some(W_MS - 100), Some(W_MS - 200)),
+            (r[1], Some(FROM - 100), None),
+            (r[2], Some(FROM - 100), Some(FROM - 200)),
             (r[3], None, Some(W_MS + 1)),
             (r[5], None, None),
         ] {
@@ -1392,33 +1394,33 @@ mod writer {
         let run = &r[..5];
         let before = live_cursors(&db).await;
         let mut w = db.writer().await;
-        assert_eq!(w.live_gaps(run).await.unwrap(), HashMap::new());
+        assert_eq!(w.live_gaps(run, UNHEARD).await.unwrap(), HashMap::new());
         let mut zero = testkit::epoch(1);
         testkit::seal(&mut zero, SEAL_MS, 0);
         w.commit(&zero).await.unwrap();
-        assert_eq!(w.live_gaps(run).await.unwrap(), HashMap::new());
+        assert_eq!(w.live_gaps(run, UNHEARD).await.unwrap(), HashMap::new());
         assert_eq!(live_cursors(&db).await, before);
 
         let mut epoch = testkit::epoch(2);
         testkit::seal(&mut epoch, SEAL_MS, W_MS);
         w.commit(&epoch).await.unwrap();
         let want = HashMap::from([
-            (r[0], W_MS),
-            (r[1], W_MS - 100),
-            (r[2], W_MS - 200),
-            (r[3], W_MS),
-            (r[4], W_MS),
+            (r[0], FROM),
+            (r[1], FROM - 100),
+            (r[2], FROM - 200),
+            (r[3], FROM),
+            (r[4], FROM),
         ]);
-        assert_eq!(w.live_gaps(run).await.unwrap(), want);
+        assert_eq!(w.live_gaps(run, UNHEARD).await.unwrap(), want);
         assert_eq!(
             live_cursors(&db).await,
             vec![
-                (key(r[0]), Some(W_MS), None),
-                (key(r[1]), Some(W_MS - 100), None),
-                (key(r[2]), Some(W_MS - 200), Some(W_MS - 200)),
-                (key(r[3]), Some(W_MS), Some(W_MS + 1)),
-                (key(r[4]), Some(W_MS), None),
-                (key(r[5]), Some(W_MS), None),
+                (key(r[0]), Some(FROM), None),
+                (key(r[1]), Some(FROM - 100), None),
+                (key(r[2]), Some(FROM - 200), Some(FROM - 200)),
+                (key(r[3]), Some(FROM), Some(W_MS + 1)),
+                (key(r[4]), Some(FROM), None),
+                (key(r[5]), Some(FROM), None),
             ]
         );
     }

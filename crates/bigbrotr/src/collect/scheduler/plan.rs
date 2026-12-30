@@ -13,7 +13,7 @@ use bigbrotr_core::session::Status;
 use bigbrotr_core::time::Partition;
 use bigbrotr_core::{Class, RelayId, Window};
 use bigbrotr_store::alias::Registry;
-use bigbrotr_store::coverage::Refused;
+use bigbrotr_store::coverage::{self, Refused};
 use bigbrotr_store::pg::rows::endpoint::Step1;
 use bigbrotr_store::pg::{RelayEndpoint, State};
 
@@ -43,6 +43,10 @@ pub(crate) struct Relay {
     pub(crate) present: Vec<Window>,
     /// The highest top down from which a revisit read (`History::revisited`).
     pub(crate) revisited: Option<u64>,
+    /// The newest window that its revisits asked and no session covered, and the status with which the relay refused it
+    /// since its last probe (`History::rest`).
+    pub(crate) rest: Option<Window>,
+    pub(crate) denied: Option<Status>,
     /// `relay_status.broad_filters_refused` is true: the relay gets no paged `REQ` walk (docs/spec/collect.md#class).
     pub(crate) broad_filters: bool,
     /// `relay_status.probed_at`, Unix milliseconds: a refused window that started before it is asked once more.
@@ -375,28 +379,7 @@ pub(super) fn merged(windows: impl Iterator<Item = Window>) -> Vec<Window> {
 /// The stretches of `asked` that no covered window holds, the oldest first. History walks from the newest back
 /// (docs/spec/collect.md#scheduler).
 fn gaps(asked: &[Window], covered: &[Window]) -> Vec<Window> {
-    let covered = merged(covered.iter().copied());
-    let mut gaps = Vec::new();
-    for part in asked {
-        let mut at = part.t_from;
-        let from = covered.partition_point(|c| c.t_to <= at);
-        for c in covered[from..].iter().take_while(|c| c.t_from < part.t_to) {
-            if at < c.t_from {
-                gaps.push(Window {
-                    t_from: at,
-                    t_to: c.t_from,
-                });
-            }
-            at = c.t_to;
-        }
-        if at < part.t_to {
-            gaps.push(Window {
-                t_from: at,
-                t_to: part.t_to,
-            });
-        }
-    }
-    gaps
+    coverage::gaps(asked, &merged(covered.iter().copied()))
 }
 
 #[cfg(test)]
@@ -487,6 +470,8 @@ mod tests {
             covered: Vec::new(),
             present: Vec::new(),
             revisited: None,
+            rest: None,
+            denied: None,
             broad_filters: false,
             probed_at: None,
             refused: Vec::new(),

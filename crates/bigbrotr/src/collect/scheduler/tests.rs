@@ -99,6 +99,8 @@ async fn overflow_window_covers() {
                 covered,
                 present: Vec::new(),
                 revisited: None,
+                rest: None,
+                denied: None,
                 broad_filters: false,
                 probed_at: None,
                 refused: Vec::new(),
