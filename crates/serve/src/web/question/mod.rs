@@ -753,7 +753,7 @@ fn related(name: &str) -> &'static [Go] {
 }
 
 /// `8 December 2026`, from `2026-12-08`.
-fn said(day: &str) -> String {
+pub(in crate::web) fn said(day: &str) -> String {
     Date::parse_day(day).map_or_else(|| day.to_owned(), |day| fmt::day_said(day.days()))
 }
 

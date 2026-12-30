@@ -263,6 +263,13 @@ impl Known {
         Some(&doc.complete.complete_to)
     }
 
+    /// `9 December 2026`: the last day of the numbers, where the events by day end before it.
+    fn ended(&self) -> Option<String> {
+        let to = self.day()?;
+        let last = self.of(Headline::EventsDay).pop()?.start.as_deref()?;
+        (last < to).then(|| question::said(to))
+    }
+
     /// What the page shows as it was a day before, because the job of the last day has not counted it yet.
     fn to_come(&self) -> Vec<&'static str> {
         let docs = self.months.iter().chain(&self.days);
@@ -446,7 +453,12 @@ impl HomePage {
             }),
             so_far,
             hours: by_hour.map(|(head, chart)| (head, chart.figure)),
-            days: by_day.map(|chart| chart.figure),
+            days: by_day.map(|chart| {
+                Html::of(&Days {
+                    figure: chart.figure,
+                    ended: known.ended(),
+                })
+            }),
             families,
             changes: sentences(context, changes),
             notices: notice(known, now_ms)
@@ -615,6 +627,17 @@ fn days(items: &[&SummaryItem]) -> Option<(Plot<'static>, Vec<Value>)> {
         unit: "events",
     };
     Some((plot, values.collect()))
+}
+
+/// The chart of the days, and why it ends before the day that the page names as its last one.
+#[derive(Template)]
+#[template(
+    source = r#"{{ figure }}{% if let Some(day) = ended %}<p class="cap">The events of {{ day }} are not counted here yet.</p>{% endif %}"#,
+    ext = "html"
+)]
+struct Days {
+    figure: Html,
+    ended: Option<String>,
 }
 
 /// The families of the month with their part of its events.

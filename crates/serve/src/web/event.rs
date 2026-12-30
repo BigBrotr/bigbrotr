@@ -855,7 +855,7 @@ impl<'a> EventPage<'a> {
             .collect();
         let frame = Frame {
             id: "timeline",
-            what: "When each relay first gave the event live, after its date",
+            what: "When each relay had it first",
             is_narrow: false,
         };
         // its axis is the time after the date: a time before it has no place there
