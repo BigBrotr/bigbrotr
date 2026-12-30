@@ -257,9 +257,9 @@ async fn relay_list_equals_direct() {
 }
 
 // Property: `list_span` and `write_relay_span` made in parts of few authors equal the lists that one statement reads
-// over all winners, with authors at the first and the last key of a part, at 0x00 and at 0xff; the parts have at most K
-// rows, each first byte above K alone. Source of truth: the test's own statement over all winners (each URL here is
-// canonical already), and `system.query_log`.
+// over all winners, with authors at the first and the last key of a part, at 0x00 and at 0xff; the parts of
+// `write_relay_span` have at most K rows and those of `list_span` half of K, each first byte above that alone. Source of
+// truth: the test's own statement over all winners (each URL here is canonical already), and `system.query_log`.
 #[tokio::test]
 async fn lists_in_parts() {
     let rig = Rig::new().await;
@@ -284,7 +284,7 @@ async fn lists_in_parts() {
         }
     }
     rig.write(&events).await;
-    // Two first bytes have 20 rows of kind 3: a version and its keys.
+    // One first byte has 10 rows of a kind, versions and what they name: two of them are under K, and one is under its half.
     let report = rig.run_k(D, 24).await;
     assert!(report.failed.is_empty(), "{:?}", report.failed);
     let one = |kind: u16, columns: &str, name: &str| {
@@ -312,7 +312,7 @@ async fn lists_in_parts() {
     assert_eq!(
         kinds,
         [
-            ("list_span".to_owned(), 3),
+            ("list_span".to_owned(), 6),
             ("write_relay_span".to_owned(), 3)
         ]
     );

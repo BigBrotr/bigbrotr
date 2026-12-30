@@ -7,15 +7,14 @@
 mod common;
 
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::time::{Duration, SystemTime};
+use std::time::Duration;
 
 use bigbrotr_core::EventId;
 use bigbrotr_core::doc::EventsDoc;
 use bigbrotr_core::nip19::Input;
 use bigbrotr_query::{Budget, Cursor, Filter, Newest, Query, ReadError, plan};
-use bigbrotr_store::ops::{Hooks, repair};
-use bigbrotr_store::pg::rows::marked_day::{self, Locator};
-use bigbrotr_store::testkit::TempDb;
+use bigbrotr_store::locator::Locator;
+use bigbrotr_store::testkit::{self, TempDb};
 use common::fixture::{A2, A3, A4, Ev, TWIN1, fixture, id_of, insert_events, tag};
 use common::whole::Whole as _;
 use common::{
@@ -927,8 +926,9 @@ async fn many(db: &TempDb, n: u64) {
 
 // Property: a filter whose estimate is over the budget gets `422 query-too-broad` with the budget, the estimate and
 // what makes it pass, a narrower window but for an address, whose versions are read at every `created_at`; and
-// ClickHouse ran no read for it: the query log of the reader holds the `EXPLAIN ESTIMATE` of
-// the path and nothing else, while the same filter inside the budget shows its reads there. The versions of an
+// ClickHouse ran no read for it: the query log of the reader holds the `EXPLAIN ESTIMATE` of the path, for a count also the
+// look for one row of the range that fits, and nothing else, while the same filter inside the budget shows its reads
+// there. The versions of an
 // address are such a read, on the path of `coordinates` and on the path of `ids` with `coordinates`. The statements of the
 // page inside the operator budget carry its limits. Source of truth: `system.query_log` of the engine, read as admin,
 // and docs/spec/api.md#budget.
@@ -1079,17 +1079,18 @@ async fn budget_refuses_before_running() {
                  WHERE current_database = ? AND user = '{reader}' AND type = 'QueryFinish' \
                  AND startsWith(log_comment, 'query ') ORDER BY event_time_microseconds"
             ),
-            133,
+            134,
         )
         .await;
     let comments: Vec<&str> = log.iter().map(|r| r.0.as_str()).collect();
-    // each refusal (a page, then a count, of each filter) ran estimates and nothing else. A page: the whole range, then
-    // the hour and its 12 halves down to one second. An author with a kind has three paths, each estimated every time, and
-    // `events` in key order first, for the hour and four halves. A count: the whole range, 1970 to `until`, by each path,
-    // then by the best one, with its halves for the `since` that fits: 31 down to one second of `by_time`, whose granule
-    // never does, and 23 to the last granule of `events`, of 226 rows. `address`: one. The page of `ids` with
-    // `coordinates` read the `id_index` rows and the body of its id, and ended at the estimate of the versions; then the page inside the budget: the estimate of
-    // the range of `by_time`, its batch, then the bodies and their marks. A read by a few keys has no estimate
+    // each refusal (a page, then a count, of each filter) ran estimates, and one of them a read of one row. A page: the
+    // whole range, then the hour and its 12 halves down to one second. An author with a kind has three paths, each
+    // estimated every time, and `events` in key order first, for the hour and four halves. A count: the whole range, 1970 to
+    // `until`, by each path, then by the best one, with its halves for the `since` that fits: 31 down to one second of
+    // `by_time`, whose granule never does, and 23 to the last granule of `events`, of 226 rows, and the look for an event in
+    // it. `address`: one. The page of `ids` with `coordinates` read the `id_index` rows and the body of its id, and ended at
+    // the estimate of the versions; then the page inside the budget: the estimate of the range of `by_time`, its batch,
+    // then the bodies and their marks. A read by a few keys has no estimate
     let mut expected = vec!["query by_time estimate"; 1 + 13];
     expected.extend(["query by_time estimate"; 1 + 31]);
     let paths = [
@@ -1102,6 +1103,7 @@ async fn budget_refuses_before_running() {
     expected.extend(paths.repeat(13));
     expected.extend(paths);
     expected.extend([paths[0]; 1 + 23]);
+    expected.push("query events_key read");
     let address = "query address estimate";
     expected.extend([address, address].repeat(2));
     expected.extend([
@@ -1144,10 +1146,9 @@ async fn budget_refuses_before_running() {
     assert!(failed.is_empty(), "{failed:?}");
 }
 
-// Property: a miss while an insert day of `id_index` is marked is `503 index-incomplete` naming that day, for one event
-// and for a page of ids, a list on a marked `tags` day too; after the rebuild of the day the same miss is `404`, and an
-// event that the locator lacked is found. Source of truth: docs/spec/api.md#read-paths ("never 404") and the
-// mark and rebuild of maintain (docs/spec/data.md#locators).
+// Property: a miss while `id_index` waits for its whole rebuild is `503 index-incomplete`, for one event and for a page of
+// ids, and so is a list on `tags` then; after the rebuild the same miss is `404`, and an event that the locator lacked is
+// found. Source of truth: docs/spec/api.md#read-paths ("never 404") and the states written here.
 #[tokio::test]
 async fn incomplete_not_absent() {
     let db = database().await;
@@ -1161,7 +1162,7 @@ async fn incomplete_not_absent() {
     };
     run(&db, &insert_events(&[first])).await;
     rebuild(&db, &ALL).await;
-    // a body whose locator rows were skipped: the chain marks its day
+    // a body that no locator has
     let skipped = Ev {
         id: id_of(2),
         pubkey: A2,
@@ -1172,9 +1173,7 @@ async fn incomplete_not_absent() {
     };
     run(&db, &insert_events(&[skipped])).await;
     for l in [Locator::IdIndex, Locator::Tags] {
-        marked_day::mark(db.postgres(), l, INS, SystemTime::now())
-            .await
-            .unwrap();
+        testkit::is_whole(db.postgres(), l, false).await;
     }
     let q = query(&db).await;
     let id = |hex: &str| Input::Hex(EventId(hex::decode(hex).unwrap().try_into().unwrap()));
@@ -1182,7 +1181,7 @@ async fn incomplete_not_absent() {
     for hex in [id_of(2), MISSING.to_owned()] {
         let err = q.event(&id(&hex), None, ANSWER).await.unwrap_err();
         assert!(
-            matches!(&err, ReadError::IndexIncomplete(l) if (l.locator, &l.days[..]) == (Locator::IdIndex, &[INS])),
+            matches!(&err, ReadError::IndexIncomplete(l) if l.locator == Locator::IdIndex),
             "{err:?}"
         );
         let p = err.problem();
@@ -1190,16 +1189,14 @@ async fn incomplete_not_absent() {
             (p.status, p.kind.as_str()),
             (503, "/docs/problems#index-incomplete")
         );
-        assert!(p.detail.contains("2026-11-28"), "{}", p.detail);
-        let waits = (p.insert_days.unwrap(), p.progress, p.retry_after_s);
-        assert_eq!(waits, (vec!["2026-11-28".to_owned()], Some(0), Some(60)));
+        assert_eq!((p.progress, p.retry_after_s), (Some(0), Some(60)));
     }
     let ids = filter(&format!(r#"{{"ids": ["{}", "{MISSING}"]}}"#, id_of(2)));
     assert!(matches!(
         q.events(&ids, Newest::OfAnyDate, None, ANSWER).await,
         Err(ReadError::IndexIncomplete(l)) if l.locator == Locator::IdIndex
     ));
-    // a found id is no miss: the page answers while the day is marked
+    // a found id is no miss: the page answers all the same
     let found = filter(&format!(r#"{{"ids": ["{}"]}}"#, id_of(1)));
     let page = q
         .events(&found, Newest::OfAnyDate, None, ANSWER)
@@ -1212,13 +1209,14 @@ async fn incomplete_not_absent() {
         .await
         .unwrap_err();
     assert!(
-        matches!(&err, ReadError::IndexIncomplete(l) if (l.locator, &l.days[..]) == (Locator::Tags, &[INS])),
+        matches!(&err, ReadError::IndexIncomplete(l) if l.locator == Locator::Tags),
         "{err:?}"
     );
 
-    repair::rebuild_marked_with(db.store(), None, Hooks::default())
-        .await
-        .unwrap();
+    testkit::locate(db.store(), &ALL, "1").await;
+    for l in [Locator::IdIndex, Locator::Tags] {
+        testkit::is_whole(db.postgres(), l, true).await;
+    }
     assert_eq!(
         q.event(&id(&id_of(2)), None, ANSWER)
             .await

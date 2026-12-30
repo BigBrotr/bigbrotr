@@ -479,7 +479,7 @@ fn near(a: f64, b: f64, by: f64) -> bool {
 }
 
 // Property: the table of each form holds the values that its marks draw, in both boxes: a bar by its height, a line by
-// its place, a part by its width, and a period with no value has its words in the table and no mark but the hatch.
+// its place, a part by its width, and a period with no value has its words in the table and no mark.
 // Source of truth: the numbers of the table, against the geometry of the SVG as a browser places it.
 #[test]
 fn table_twin_equals_marks() {
@@ -494,25 +494,26 @@ fn table_twin_equals_marks() {
     ];
     let mut values = whole(&given);
     values.insert(3, Value::None("not recorded"));
-    values.insert(5, Value::Low(5_000_000.0));
+    values.insert(5, Value::None("not recorded"));
+    values.insert(7, Value::Low(5_000_000.0));
     values.push(Value::Part(
         3_712_408.0,
         PartOf::Running("until 09:14 UTC".to_owned()),
     ));
-    let n = 10.0;
+    let n = 11.0;
 
     // columns: each height is its value on one scale
     let found = tags(columns(&frame("c"), &days(20_785), &values).as_str());
     let rows = table(&found);
-    assert_eq!(rows.len(), 10);
-    assert!(rows[3][1].contains("not recorded") && rows[3].len() == 2);
-    assert_eq!(rows[5][2], "low coverage");
-    assert_eq!(rows[9], ["2026-12-07", "3,712,408", "until 09:14 UTC"]);
+    assert_eq!(rows.len(), 11);
+    for gap in [&rows[3], &rows[5]] {
+        assert!(gap[1] == "not recorded" && gap.len() == 2, "{gap:?}");
+    }
+    assert_eq!(rows[7][2], "low coverage");
+    assert_eq!(rows[10], ["2026-12-08", "3,712,408", "until 09:14 UTC"]);
     for (form, width) in [("chart-w", 720.0), ("chart-n", 236.0)] {
-        let marks = marks(&found, form, width);
-        let (gaps, mut bars): (Vec<_>, Vec<_>) =
-            marks.iter().partition(|m| m.title.contains("not recorded"));
-        assert_eq!((gaps.len(), bars.len()), (1, 9), "{form}");
+        let mut bars = marks(&found, form, width);
+        assert_eq!(bars.len(), 9, "{form}");
         // the whole ones are one path, after the others
         bars.sort_by(|a, b| a.at[0].0.total_cmp(&b.at[0].0));
         let floor = bars[0].at[1].1;
@@ -539,7 +540,7 @@ fn table_twin_equals_marks() {
         }
     }
 
-    // a line: each point is at the middle of its day, and as high as its value; the hatch of the low day has its height
+    // a line: each point is at the middle of its day, and as high as its value, that of the low day over its hatched band
     let lines = [Series {
         name: "seen",
         values: values.clone(),
@@ -555,24 +556,24 @@ fn table_twin_equals_marks() {
             .collect();
         let area = marks.iter().find(|m| m.class.starts_with("area")).unwrap();
         let floor = area.at[0].1;
-        let low = marks
-            .iter()
-            .find(|m| m.title.contains("low coverage"))
-            .unwrap();
+        let low = marks.iter().filter(|m| m.class == "hatchbox lowband");
+        let [low] = low.collect::<Vec<_>>()[..] else {
+            panic!("one band: {marks:?}")
+        };
         let ring = marks.iter().find(|m| m.class.contains("band-out"));
         let ring = ring.unwrap();
         // the day alone between two gaps goes to itself, wider than the line
         let alone = marks.iter().find(|m| m.class.contains("alone")).unwrap();
         let unit = (floor - line.iter().map(|p| p.1).fold(f64::MAX, f64::min)) / 10_425_010.0;
-        let plot = 2.0 * line[0].0 * n;
+        let svg = &svgs(of_form(&found, form))[0][0];
+        let plot = width - f64::from(svg.padding("pl-") + svg.padding("pr-"));
         let mut points = line.iter();
         for (k, row) in rows.iter().enumerate().filter(|(_, r)| r.len() == 3) {
             let k = f64::from(u32::try_from(k).unwrap());
             let value = number(&row[1]);
             let (x, y) = match row[2].as_str() {
-                "low coverage" => (f64::midpoint(low.at[0].0, low.at[1].0), low.at[0].1),
                 "" if (k - 4.0).abs() < 0.5 => alone.at[0],
-                "" => *points.next().unwrap(),
+                "" | "low coverage" => *points.next().unwrap(),
                 // the day that runs is a ring beside the line
                 _ => ring.at[0],
             };
@@ -580,13 +581,19 @@ fn table_twin_equals_marks() {
             assert!(near(floor - y, value * unit, 0.02), "{form} {row:?}: {y}");
         }
         assert!(points.next().is_none());
+        let [from, to] = [7.0, 8.0].map(|day| day / n * plot);
+        assert!(
+            near(low.at[0].0, from, 0.02) && near(low.at[1].0, to, 0.02),
+            "{low:?}"
+        );
+        assert!(near(low.at[0].1, TOP, 0.02) && near(low.at[1].1, floor, 0.02));
     }
 
     // sparklines: one table for all, a column for each
     let spark = sparklines(
         &frame("p"),
         &days(20_785),
-        &[one("a", values.clone()), one("b", whole(&[0.5; 10]))],
+        &[one("a", values.clone()), one("b", whole(&[0.5; 11]))],
     );
     let rows = table(&tags(spark.numbers.as_str()));
     let marks = marks(&tags(spark.lines[0].as_str()), "", 112.0);
@@ -599,33 +606,31 @@ fn table_twin_equals_marks() {
     let unit = (20.0 - line.iter().map(|p| p.1).fold(f64::MAX, f64::min)) / 10_425_010.0;
     let drawn: Vec<&Vec<String>> = rows
         .iter()
-        .filter(|r| r[1] != "not recorded" && r[3].is_empty())
+        .filter(|r| r[1] != "not recorded" && r[3] != "until 09:14 UTC")
         .collect();
     assert_eq!(line.len(), drawn.len());
     // the day that runs is a ring at its value, and no point of the line
     let ring = marks.iter().find(|m| m.class.contains("band-out"));
-    let runs = number(&rows[9][1]) * unit;
+    let runs = number(&rows[10][1]) * unit;
     assert!(near(20.0 - ring.unwrap().at[0].1, runs, 0.02), "{runs}");
     for ((_, y), row) in line.iter().zip(drawn) {
         assert!(near(20.0 - y, number(&row[1]) * unit, 0.02), "{row:?}: {y}");
         assert_eq!(row[2], "0.5");
     }
-    // the day of low coverage is a hatch as high as its value, and says so
+    // the day of low coverage has a hatched band under the line, over the whole height, and says so
     let low: Vec<&Mark> = marks
         .iter()
-        .filter(|m| m.class == "hatchbox lowbar")
+        .filter(|m| m.class == "hatchbox lowband")
         .collect();
     let flagged: Vec<&Vec<String>> = rows.iter().filter(|r| r[3] == "low coverage").collect();
     assert_eq!((low.len(), flagged.len()), (1, 1));
     let (low, flagged) = (low[0], flagged[0]);
+    let middle = (low.at[0].0 + low.at[1].0) / 2.0;
     assert!(
-        near(low.at[1].1 - low.at[0].1, number(&flagged[1]) * unit, 0.02),
+        near(middle, line[5].0, 1.0) && low.at[1].1 - low.at[0].1 > 18.0,
         "{low:?}"
     );
-    assert_eq!(
-        low.title,
-        format!("{} · {} · low coverage", flagged[0], flagged[1])
-    );
+    assert_eq!(low.title, format!("low coverage · {}", flagged[0]));
 
     // the meter: a width for each count
     let given = [
@@ -833,20 +838,18 @@ fn health_twins() -> [(&'static str, Vec<(String, String)>); 4] {
         let days = seen_days(svg, width, 7);
         let days = days.iter().zip(WEEK).zip(ROUNDS);
         days.flat_map(|((marks, day), all)| {
-            marks.iter().map(move |mark| match &mark.title {
-                gap if gap.starts_with("census stopped") => format!("{of}{gap}"),
-                outcome => {
-                    let outcome = outcome.split(" rounds · ").next().unwrap();
-                    let rounds = (mark.at[1].1 - mark.at[0].1) / 40.0 * all;
-                    format!("{of}{day} · {outcome} {rounds:.0}")
-                }
+            marks.iter().map(move |mark| {
+                let outcome = mark.title.split(" rounds · ").next().unwrap();
+                let rounds = (mark.at[1].1 - mark.at[0].1) / 40.0 * all;
+                format!("{of}{day} · {outcome} {rounds:.0}")
             })
         })
         .collect()
     };
     let outcomes = |of: &str, row: &[String]| -> Vec<String> {
+        // a day with no round has no mark
         let [day, all, answered, limited, refused, failed, unknown, ..] = row else {
-            return vec![format!("{of}{} · {}", row[1], row[0])];
+            return Vec::new();
         };
         let rounds = [
             ("answered", answered),
@@ -1149,11 +1152,11 @@ fn same_marks_as_reference() {
     }
 }
 
-// Property: days without provenance are one hatch with their words, and no line goes from the day before them to the
-// day after; a month with low coverage is a hatch as high as its value, with its words. Source of truth: "no line
-// crosses a gap", "a time with no data is hatched and named" and the two meanings of a hatch in docs/spec/web.md#charts.
+// Property: days without provenance are an empty place with their words in it or over it, and no line goes from the day
+// before them to the day after; a month with low coverage, and nothing else, is a hatch as high as its value, with its
+// words. Source of truth: the table of the states of a period and "no line crosses a gap" in docs/spec/web.md#charts.
 #[test]
-fn gap_is_hatched() {
+fn a_gap_is_an_empty_place() {
     let unrecorded = MissingWord::NotRecorded.label();
     assert_eq!(unrecorded, "not recorded");
     let mut values = whole(&[5.0, 6.0, 0.0, 0.0, 7.0, 8.0, 9.0]);
@@ -1166,19 +1169,16 @@ fn gap_is_hatched() {
     let found = tags(series(&frame("d"), &days(20_785), &lines).as_str());
     for (form, width) in [("chart-w", 720.0), ("chart-n", 236.0)] {
         let marks = marks(&found, form, width);
-        let hatches: Vec<&Mark> = marks.iter().filter(|m| m.class == "hatchbox").collect();
-        assert_eq!(hatches.len(), 1);
-        assert_eq!(hatches[0].title, "30 November 2026 · not recorded");
-        let (from, to) = (hatches[0].at[0].0, hatches[0].at[1].0);
+        assert!(marks.iter().all(|m| !m.class.contains("hatchbox")));
+        let left = f64::from(svgs(of_form(&found, form))[0][0].padding("pl-"));
+        let right = f64::from(svgs(of_form(&found, form))[0][0].padding("pr-"));
+        let [from, to] = [2.0, 4.0].map(|day| day / 7.0 * (width - left - right));
         let line: Vec<&Mark> = marks
             .iter()
             .filter(|m| m.class.starts_with("line"))
             .collect();
         assert_eq!(line.iter().map(|m| m.at.len()).collect::<Vec<_>>(), [2, 3]);
-        for piece in marks
-            .iter()
-            .filter(|m| m.class.starts_with("line") || m.class.starts_with("area"))
-        {
+        for piece in &marks {
             let all_before = piece.at.iter().all(|(x, _)| *x <= from);
             let all_after = piece.at.iter().all(|(x, _)| *x >= to);
             assert!(
@@ -1186,28 +1186,35 @@ fn gap_is_hatched() {
                 "{form}: {piece:?} crosses {from} to {to}"
             );
         }
+        // in the empty place where that is as wide as the words, else over it with a line down to it
+        let labels = texts(&at_rest(found.clone()), form, width);
+        let words: Vec<_> = (labels.iter())
+            .filter(|(.., text)| text == unrecorded)
+            .collect();
+        let [(start, end, _)] = words[..] else {
+            panic!("{form}: {labels:?}")
+        };
+        let middle = f64::midpoint(*start, *end) - left;
+        assert!(near(middle, f64::midpoint(from, to), 4.0), "{middle}");
+        let is_inside = start - left >= from && end - left <= to;
+        let leads = of_form(&found, form).iter().filter(|t| t.is("lead"));
+        assert_eq!(
+            (is_inside, leads.count()),
+            (form == "chart-w", usize::from(form != "chart-w"))
+        );
     }
-    let words = |tags: &[Tag], text: &str| tags.iter().filter(|t| t.text == text).count();
-    // over the hatch, in each of the two drawings
-    let over = found
-        .iter()
-        .filter(|t| t.is("note") && t.text == "not recorded");
-    assert_eq!(over.count(), 2);
 
-    // the label of the last value ends before the hatch of the period after it
+    // the label of the last value ends before the empty place of the period after it
     let mut late = whole(&[70.0, 80.0, 90.0, 10_100.0]);
     late.push(Value::None("not yet"));
     let found = tags(columns(&frame("n"), &days(20_785), &late).as_str());
-    let hatch = marks(&found, "chart-w", 720.0);
-    let hatch = hatch.iter().find(|m| m.class == "hatchbox").unwrap();
     let labels = texts(&found, "chart-w", 720.0);
     let label = labels.iter().find(|(.., text)| text.starts_with("10,100"));
     let (_, end, text) = label.unwrap();
-    let left = f64::from(svgs(of_form(&found, "chart-w"))[0][0].padding("pl-"));
-    assert!(
-        *end - left <= hatch.at[0].0 + 0.5,
-        "{text}: {end} over {hatch:?}"
-    );
+    let svg = &svgs(of_form(&found, "chart-w"))[0][0];
+    let [left, right] = ["pl-", "pr-"].map(|side| f64::from(svg.padding(side)));
+    let from = left + 0.8 * (720.0 - left - right);
+    assert!(*end <= from + 0.5, "{text}: {end} over {from}");
 
     let months = Plot {
         x: Axis::Months {
@@ -1240,7 +1247,63 @@ fn gap_is_hatched() {
         assert!(near(height(low[0]) / height(highest), 20.0 / 58.0, 0.01));
     }
     // the key of the hatch, the note of the table, and under a pointer in each of the two drawings
-    assert_eq!(words(&found, "low coverage"), 4);
+    let said = found.iter().filter(|t| t.text == "low coverage");
+    assert_eq!(said.count(), 4);
+}
+
+// Property: a day with no census near the end of a chart hides no other day, in a box of any width: over the last day stands
+// its own column alone, and each drawing says of which day it has no number. Source of truth: the days written here.
+#[test]
+fn a_missing_day_hides_no_other() {
+    let why = "not measured by this installation";
+    let mut values = whole(&[2_000.0; 70]);
+    values[68] = Value::None(why);
+    let found = tags(columns(&frame("c"), &days(20_727), &values).as_str());
+    for (form, width) in [
+        ("chart-w", 720.0),
+        ("chart-w", 1_200.0),
+        ("chart-n", 236.0),
+        ("chart-n", 719.0),
+    ] {
+        let svg = &svgs(of_form(&found, form))[0][0];
+        let plot = width - f64::from(svg.padding("pl-") + svg.padding("pr-"));
+        let marks = marks(&found, form, width);
+        let over = |day: f64| {
+            let (from, to) = (day / 70.0 * plot, (day + 1.0) / 70.0 * plot);
+            let there = marks
+                .iter()
+                .filter(move |m| m.at[1].0 > from && m.at[0].0 < to);
+            there.map(|m| m.class.as_str()).collect::<Vec<_>>()
+        };
+        assert_eq!(over(69.0), ["bar"], "{form} {width}");
+        assert_eq!(over(68.0), [""; 0], "{form} {width}");
+        let drawn = at_rest(of_form(&found, form).to_vec());
+        let is_named = drawn.iter().any(|t| t.text == why) && drawn.iter().any(|t| t.is("lead"));
+        let under = format!("No number: 8 December 2026 ({why})");
+        assert_ne!(is_named, drawn.iter().any(|t| t.text == under), "{form}");
+    }
+}
+
+// Property: a chart with many empty places says each reason a few times and not at each place, and the words under it name the
+// first ones that have none and how many more there are. Source of truth: the values here.
+#[test]
+fn many_gaps_have_few_words() {
+    let of = |k: u32| match k % 6 {
+        3 => Value::None("no event seen"),
+        _ => Value::Whole(f64::from(k + 1)),
+    };
+    let values: Vec<Value> = (0..60).map(of).collect();
+    let found = tags(columns(&frame("c"), &days(20_727), &values).as_str());
+    let wide = at_rest(of_form(&found, "chart-w").to_vec());
+    let said = wide.iter().filter(|t| t.text == "no event seen").count();
+    assert!((1..=3).contains(&said), "{said}");
+    let under = wide.iter().find(|t| t.text.starts_with("No number: "));
+    let under = &under.unwrap().text;
+    let more = 10 - said - 3;
+    assert!(
+        under.ends_with(&format!(" and {more} more (no event seen)")),
+        "{under}"
+    );
 }
 
 /// The labels of the y axis of a form, each with its height, from the lowest.
@@ -1850,7 +1913,7 @@ fn geometry_is_attributes() {
             }
         }
     }
-    assert!(hatched > 20, "{hatched}");
+    assert!(hatched > 10, "{hatched}");
     assert!(narrow > 20);
 }
 
@@ -1876,10 +1939,10 @@ fn odd_values_are_named() {
     assert!(empty.iter().any(|t| t.text == "No period to draw."));
     assert!(empty.iter().all(|t| t.name != "path" && t.name != "table"));
 
-    // one value alone is no chart; two lines of one value each are
+    // a value alone between two gaps is seen
     let two = ["all", "new"].map(|name| Series {
         name,
-        values: whole(&[7.0]),
+        values: vec![Value::Whole(7.0), Value::None("not yet"), Value::Whole(7.0)],
     });
     let one = tags(series(&frame("s"), &days(20_785), &two).as_str());
     let one = marks(&one, "chart-w", 720.0);
@@ -1887,7 +1950,8 @@ fn odd_values_are_named() {
         .iter()
         .find(|m| m.class.starts_with("mk") || m.class == "mk")
         .unwrap();
-    let piece = one.iter().find(|m| m.class.starts_with("line")).unwrap();
+    let mut lines = one.iter().filter(|m| m.class.starts_with("line"));
+    let piece = lines.next_back().unwrap();
     assert!(near(dot.at[0].0, piece.at[0].0, 0.02) && near(dot.at[0].1, piece.at[0].1, 0.02));
     assert!(dot.at[0].1 > TOP && dot.at[0].1 < TOP + 150.0);
 
@@ -1898,7 +1962,8 @@ fn odd_values_are_named() {
 
     let found = line(whole(&[1.0, f64::NAN, f64::NEG_INFINITY, -4.0, 2.0]));
     let drawn = marks(&found, "chart-w", 720.0);
-    assert_eq!(drawn.iter().filter(|m| m.class == "hatchbox").count(), 1);
+    assert!(drawn.iter().all(|m| m.class != "hatchbox"));
+    assert!(words(of_form(&found, "chart-w")).contains("no value"));
     let rows = table(&found);
     assert!(
         rows[1..4]
@@ -2743,8 +2808,10 @@ fn seen_days(svg: &[Tag], width: f64, n: u32) -> Vec<Vec<Mark>> {
             .all(|two| near(two[0].at[1].1, two[1].at[0].1, 0.05));
         let high: f64 = there.iter().map(|m| m.at[1].1 - m.at[0].1).sum();
         let titled = there.iter().all(|m| !m.title.is_empty());
+        // a day with no round is an empty place
+        let whole = there.is_empty() || near(high, 40.0, 0.05);
         assert!(
-            joined && titled && near(high, 40.0, 0.05),
+            joined && titled && whole,
             "day {k} of {n} at {x} of {width} px: {there:?}"
         );
         there
@@ -2758,11 +2825,11 @@ fn seen_days(svg: &[Tag], width: f64, n: u32) -> Vec<Vec<Mark>> {
     (0..n).map(of).collect()
 }
 
-// Property: a day with no round is grey, the hatch over the whole day with "census stopped: unknown", in the drawing and
-// in the table, and never the colour of a failed one; a day whose rounds failed has that colour over its whole height.
-// Source of truth: docs/spec/web.md#relay and the days of the fixture.
+// Property: a day with no round is an empty place with "census stopped: unknown", in the drawing and in the table, and never
+// the colour of a failed one; a day whose rounds failed has that colour over its whole height. Source of truth:
+// docs/spec/web.md#relay and the days of the fixture.
 #[test]
-fn health_strip_unknown_grey() {
+fn health_strip_stopped_is_empty() {
     let stopped = "census stopped: unknown";
     let relay = Health {
         relay: "wss://relay.damus.io",
@@ -2793,11 +2860,9 @@ fn health_strip_unknown_grey() {
         for ((k, day), marks) in WEEK.iter().enumerate().zip(&days) {
             if k == 3 || k == 5 {
                 assert_eq!(rows[k], [*day, stopped]);
-                assert_eq!(marks.len(), 1);
-                assert_eq!(marks[0].class, "hatchbox");
-                assert_eq!(marks[0].title, format!("{stopped} · {day}"));
+                assert!(marks.is_empty(), "{marks:?}");
             } else {
-                assert!(!marks.iter().any(|m| m.title.contains(stopped)));
+                assert!(!marks.is_empty());
             }
         }
         let classes =
@@ -2811,16 +2876,25 @@ fn health_strip_unknown_grey() {
         assert_eq!(days[6][0].title, "unknown rounds · 2026-12-04");
         assert!(near(high(&days[6][0]), 4.0, 0.05));
     }
-    // two such days: the words over the second one have no room in a narrow box, so the key has them
+    // two such days: the words over the second one have no room in a narrow box, so they stand under it with their day
+    let under = |form: &str| {
+        let form = of_form(&found, form);
+        let under = form.iter().filter(|t| t.text.starts_with("No number: "));
+        under.map(|t| t.text.clone()).collect::<Vec<_>>()
+    };
+    let second = format!("No number: 3 December 2026 ({stopped})");
     assert_eq!(
-        key(&found)[..6],
+        (under("chart-w").len(), under("chart-n")),
+        (0, vec![second])
+    );
+    assert_eq!(
+        key(&found)[..5],
         pairs_of(&[
             ("seg-ans", "answered"),
             ("seg-lim", "limited"),
             ("seg-ref", "refused"),
             ("seg-fail", "failed"),
             ("hatchbox", "unknown"),
-            ("hatchbox", stopped),
         ])
     );
     let heads = found.iter().filter(|t| t.name == "th");
@@ -2834,7 +2908,7 @@ fn health_strip_unknown_grey() {
             .iter()
             .any(|(.., text)| text == "280 of 288 answered")
     );
-    // the medians have the same hatch, and another word where the day had rounds
+    // the medians have the same empty places, and another word where the day had rounds
     let lines = marks(&found, "chart-w", 720.0);
     let lines = lines.iter().filter(|m| m.class.starts_with("line")).count();
     assert_eq!(lines, 2 * 3);
@@ -2873,7 +2947,10 @@ fn health_of_odd_relays() {
     // times whose ticks are thousands say so, as in the other forms
     let slow = Health {
         relay: ONION,
-        days: vec![day(WEEK[0], [9, 0, 0, 0, 0], Some((900, 30_000)))],
+        days: WEEK[..2]
+            .iter()
+            .map(|of| day(of, [9, 0, 0, 0, 0], Some((900, 30_000))))
+            .collect(),
     };
     let slow = health_strip(&frame("h"), 20_785, 7, &[slow]);
     assert!(slow.as_str().contains("in ms; k is a thousand"));
@@ -2902,14 +2979,16 @@ fn health_of_odd_relays() {
             .iter()
             .all(|x| second.iter().any(|other| near(*x, *other, 0.01)))
     );
-    let none = said(strips[2], 720.0);
-    assert_eq!(none.len(), 1);
-    assert_eq!(
-        none[0].title,
-        "census stopped: unknown · 2026-11-28 to 2026-12-04"
+    // the relay with no round has no mark, and the words of its empty place in the middle of it
+    assert!(said(strips[2], 720.0).is_empty());
+    assert!(
+        strips[2]
+            .iter()
+            .any(|t| t.text == "census stopped: unknown")
     );
-    // the words of a gap have no room over a strip here, so the key has them
-    assert!(key(&found).contains(&("hatchbox".to_owned(), "census stopped: unknown".to_owned())));
+    // the days of the first one have no room for them
+    let under = "An empty place has no number: census stopped: unknown";
+    assert!(found.iter().any(|t| t.text == under), "{}", words(&found));
     let days = svgs(&found);
     let days = days.iter().find(|svg| svg[0].is("ch-yticks")).unwrap();
     assert!(days.iter().any(|t| t.text == "28 Nov"));
@@ -2932,7 +3011,7 @@ fn health_of_odd_relays() {
 }
 
 // Property: in a box of any width, the hatch of a day covers the column of that day, at the first and the last place of
-// the strip and beside another one too. Source of truth: the days of the fixture, of which four have 144 unknown rounds
+// the strip and beside another one too, and over a day with no round stands nothing. Source of truth: the days of the fixture, of which four have 144 unknown rounds
 // of 288, or no round.
 #[test]
 fn health_hatches_cover_their_days() {
@@ -2953,7 +3032,7 @@ fn health_hatches_cover_their_days() {
             days(Some([144, 0, 0, 0, 144])),
             &["hatchbox", "seg-ans"][..],
         ),
-        (days(None), &["hatchbox"]),
+        (days(None), &[]),
     ] {
         let relays = vec![
             Health {
@@ -3432,11 +3511,9 @@ fn multiples_share_x() {
     let mut first: Option<Vec<(f64, f64)>> = None;
     for (((over, svg, under), values), name) in charts.iter().zip(&given).zip(names) {
         let count = |v: f64| fmt::count(format!("{v}").parse().unwrap());
-        assert_eq!(*over, format!("{name} {}", count(values[3])));
-        assert_eq!(
-            *under,
-            format!("Jan 2027largest {}, Feb 2027Apr 2027", count(values[1]))
-        );
+        let [last, largest] = [values[3], values[1]].map(count);
+        assert_eq!(*over, format!("{name} {last}largest {largest}, Feb 2027"));
+        assert_eq!(*under, "Jan 2027Apr 2027");
         let bars = said(svg, 240.0);
         let across: Vec<(f64, f64)> = bars.iter().map(|b| (b.at[0].0, b.at[1].0)).collect();
         assert_eq!(first.get_or_insert_with(|| across.clone()), &across);
@@ -3470,7 +3547,7 @@ fn multiples_share_x() {
     assert!(shown.contains("Delay\u{a0}· log scale"), "{shown}");
 }
 
-// Property: with 80 series each has its chart, its column in the table and hatches of its own; a series with no value,
+// Property: with 80 series each has its chart, its column in the table and a hatch of its own; a series with no value,
 // with zeros only or shorter than the others is no chart of another shape. Source of truth: the count of the series, and
 // "unknown is not zero" (docs/spec/web.md#states).
 #[test]
@@ -3492,18 +3569,14 @@ fn multiples_of_many() {
         zeros.len() == 3 && zeros.iter().all(|m| near(m.at[0].1, m.at[1].1, 0.01)),
         "{zeros:?}"
     );
-    assert!(charts[0].2.contains("largest 0,"));
-    let hatch = marks(charts[1].1, "", 240.0);
-    assert!(
-        !hatch.is_empty() && hatch.iter().all(|m| m.class == "hatchbox"),
-        "{hatch:?}"
-    );
-    assert!(charts[1].0.ends_with("not recorded") && !charts[1].2.contains("largest"));
+    assert!(charts[0].0.contains("largest 0,"));
+    assert!(marks(charts[1].1, "", 240.0).is_empty());
+    assert_eq!(charts[1].0.trim(), "kind 1 not recorded");
+    assert_eq!(words(charts[1].1), "");
     let short = marks(charts[2].1, "", 240.0);
-    let (gap, bars): (Vec<&Mark>, Vec<&Mark>) = short.iter().partition(|m| m.class == "hatchbox");
-    assert!(!gap.is_empty() && bars.len() == 1, "{short:?}");
-    assert!(charts[2].0.ends_with("no value"));
-    assert!(charts[3].2.contains("largest 9, low coverage, Feb 2027"));
+    assert!(short.len() == 1 && short[0].class == "bar", "{short:?}");
+    assert!(charts[2].0.contains("no value"));
+    assert!(charts[3].0.contains("largest 9, low coverage, Feb 2027"));
     assert!(
         marks(charts[3].1, "", 240.0)
             .iter()
@@ -3514,7 +3587,9 @@ fn multiples_of_many() {
         .filter(|t| t.name == "/svg" && !t.text.is_empty())
         .map(|t| t.text.as_str())
         .collect();
-    assert_eq!(key[..3], ["not recorded", "no value", "low coverage"]);
+    assert_eq!(key[..1], ["low coverage"]);
+    // the words of the empty places stand in them
+    assert!(words(charts[2].1).contains("no value"));
     assert!(
         multiples(&frame("m"), &months(), &[])
             .as_str()
@@ -3590,7 +3665,7 @@ fn stacked_parts_add_up() {
     }
 }
 
-// Property: a month in which a part has no value has no whole and is a gap, one with low coverage is one hatch as high
+// Property: a month in which a part has no value has no whole and is an empty place, one with low coverage is one hatch as high
 // as its whole, a seventh part goes with the last ones into "others", and the numbers print what is drawn. Source of
 // truth: the row "events gone by cause" and the rules of docs/spec/web.md#charts, and the sums of the fixture.
 #[test]
@@ -3635,8 +3710,8 @@ fn stacked_of_odd_parts() {
             let parts = of(month).into_iter().filter(|m| m.class != "bar-part");
             parts.map(high).sum()
         };
-        let gap = of("2027-02");
-        assert!(!gap.is_empty() && gap.iter().all(|m| m.class == "hatchbox"));
+        assert!(of("2027-02").is_empty());
+        assert!(words(&at_rest(of_form(&found, form).to_vec())).contains("not audited"));
         assert_eq!(
             (of("2027-03").len(), of("2027-03")[0].class.as_str()),
             (1, "hatchbox lowbar")
@@ -3654,7 +3729,11 @@ fn stacked_of_odd_parts() {
         );
     }
     let zero = tags(stacked(&frame("s"), &months(), &[one("a", whole(&[0.0]))]).as_str());
-    assert!(marks(&zero, "chart-w", 720.0).is_empty());
+    assert!(
+        words(&zero).contains("0 events January 2027"),
+        "{}",
+        words(&zero)
+    );
     assert_eq!(table(&zero), [["2027-01", "0", "0"]]);
 }
 
@@ -3737,8 +3816,9 @@ fn names_are_text() {
 }
 
 // Property (docs/spec/web.md#one-point): a chart over time with one value is the value with its unit and its period, and says
-// what the other periods lack; with one period and no value it is the reason; its numbers stay the table that they are. With
-// two values, and on buckets, it is drawn. Source of truth: the values here.
+// what the other periods lack; several values of one period stand beside each other, each with its name; with no value at all
+// it is the reason; its numbers stay the table that they are. The small chart of a headline is nothing then, for the headline
+// has it. With two values it is drawn. Source of truth: the values here.
 #[test]
 fn a_chart_begins_with_its_second_point() {
     // 2026-12-08 05:00 UTC
@@ -3765,7 +3845,12 @@ fn a_chart_begins_with_its_second_point() {
         chart::series(&frame("one"), &of(hours(), "MB"), &[line])
     };
     let is_drawn = |chart: &Chart| chart.figure.as_str().contains("<figure");
-    let one = [
+    let bucket = Axis::Buckets {
+        names: vec!["05:00 to 06:00".to_owned()],
+        log: false,
+        marks: Vec::new(),
+    };
+    let all = [
         (
             chart::columns(
                 &frame("one"),
@@ -3786,18 +3871,58 @@ fn a_chart_begins_with_its_second_point() {
             line(vec![Value::None("not measured yet")]),
             "Events per insert day: not measured yet 2026-12-08 05:00 UTC",
         ),
+        (
+            line(vec![
+                Value::None("not measured yet"),
+                Value::None("not measured yet"),
+                Value::None("no session"),
+            ]),
+            "Events per insert day: not measured yet; no session 2026-12-08 05:00 UTC to 2026-12-08 07:00 UTC",
+        ),
+        (
+            chart::multiples(
+                &frame("one"),
+                &of(hours(), "events"),
+                &[
+                    one("kind 1", vec![Value::Low(12.0), Value::None("not yet")]),
+                    one(
+                        "kind 7",
+                        vec![Value::None("no event seen"), Value::None("not yet")],
+                    ),
+                ],
+            ),
+            "Events per insert day: kind 1: 12 events; kind 7: no event seen 2026-12-08 05:00 UTC · low coverage · the rest: not yet",
+        ),
+        (
+            chart::series(
+                &frame("one"),
+                &of(hours(), "keys"),
+                &[
+                    one("signed an event", whole(&[12.0])),
+                    one("on two days or more", whole(&[4.0])),
+                ],
+            ),
+            "Events per insert day: signed an event: 12 keys; on two days or more: 4 keys 2026-12-08 05:00 UTC",
+        ),
+        (
+            chart::stacked(
+                &frame("one"),
+                &of(hours(), "events"),
+                &[one("live", whole(&[3.0])), one("asked", whole(&[1.0]))],
+            ),
+            "Events per insert day: live: 3 events; asked: 1 event; All: 4 events 2026-12-08 05:00 UTC",
+        ),
+        (
+            chart::columns(&frame("one"), &of(bucket, "events"), &[Value::Whole(4.0)]),
+            "Events per insert day: 4 events 05:00 to 06:00",
+        ),
     ];
-    for (chart, words) in &one {
+    for (chart, words) in &all {
         assert_eq!(said(chart), *words);
         assert!(!is_drawn(chart));
         assert!(chart.numbers.as_str().contains("05:00"));
     }
     assert!(is_drawn(&line(vec![Value::Whole(1.0), Value::Whole(2.0)])));
-    let buckets = Axis::Buckets {
-        names: vec!["1".to_owned()],
-        log: false,
-        marks: Vec::new(),
-    };
-    let chart = chart::columns(&frame("one"), &of(buckets, "events"), &[Value::Whole(4.0)]);
-    assert!(is_drawn(&chart));
+    let tile = chart::small(&frame("one"), &of(hours(), "events"), &whole(&[4.0]));
+    assert!(tile.figure.as_str().is_empty() && tile.numbers.as_str().contains("05:00"));
 }

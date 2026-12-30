@@ -21,13 +21,6 @@
         "$ref": "#/$defs/Damaged"
       }
     },
-    "days_marked": {
-      "title": "Days marked",
-      "description": "The insert days at and after the cut marked for the locators.",
-      "type": "integer",
-      "format": "uint64",
-      "minimum": 0
-    },
     "format": {
       "title": "Format",
       "description": "The name of the document and its major version.",
@@ -149,7 +142,6 @@
     "reconcile",
     "scrub",
     "orphans_removed",
-    "days_marked",
     "statistics_queued",
     "statistics_unknown",
     "config",

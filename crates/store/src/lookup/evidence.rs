@@ -9,8 +9,8 @@ use std::collections::{HashMap, HashSet};
 use std::time::Duration;
 
 use bigbrotr_core::doc::{
-    Asks, CheckStatus, Limitation, LimitedAnswer, LimitedRounds, OpenSuccess, ProbeRead,
-    ProbeWrite, RefusedAnswer, RefusedBy, RelayAccess, RelayWrites, RetentionEntry,
+    Asks, CheckStatus, Limitation, Limited, LimitedAnswer, OpenSuccess, ProbeRead, ProbeWrite,
+    RefusedAnswer, RefusedBy, RelayAccess, RelayWrites, RetentionEntry,
 };
 use bigbrotr_core::refusal::Refusal;
 use bigbrotr_core::relay_state::{
@@ -556,7 +556,7 @@ pub(super) struct Judged {
     /// The census rounds of 7 days.
     pub(super) open_success: OpenSuccess,
     /// Those of 24 h that are `limited`.
-    pub(super) limited: LimitedRounds,
+    pub(super) limited: Limited,
     /// The relay after the last slice: its run of refusals with the facts of its words.
     pub(super) relay: Relay,
 }
@@ -591,7 +591,7 @@ pub(super) fn judge(
         refused: 0,
         unknown: 0,
     };
-    let mut limited = LimitedRounds {
+    let mut limited = Limited {
         last: "24h".to_owned(),
         count: 0,
         answer: None,
@@ -686,11 +686,8 @@ fn answer(inside: &[Connection<'_>], round: &Round) -> Result<LimitedAnswer, Loo
     let http_status = row
         .http_status
         .filter(|_| http && reason == CheckReason::Http);
-    Ok(LimitedAnswer {
-        reason,
-        http_status,
-        retry_after: row.retry_after.clone().filter(|_| http_status.is_some()),
-    })
+    let retry_after = row.retry_after.clone().filter(|_| http_status.is_some());
+    LimitedAnswer::new(reason, http_status, retry_after).map_err(|e| bad(e.to_string()))
 }
 
 fn bad(detail: String) -> LookupError {

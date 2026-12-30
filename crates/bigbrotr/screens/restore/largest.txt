@@ -41,7 +41,6 @@ indexes     no backup holds them: maintain builds each one again, id_index
             first and by_arrival last; until then a search that misses says
             "index incomplete", never "not found"
             to build one now: bigbrotr rebuild <index>
-            9,999,999,999,999 insert days marked for them
             statistics after them: a_table_with_a_name_of_forty_characters_,
             a_table_with_a_name_of_forty_characters_,
             a_table_with_a_name_of_forty_characters_ … 1 more

@@ -6,9 +6,9 @@
 use bigbrotr_core::Kind;
 use bigbrotr_core::doc::{EventBody, EventDoc, EventRequest, MissingWord};
 use bigbrotr_core::policy::KindClass;
+use bigbrotr_store::locator::Locator;
 use bigbrotr_store::lookup::LookupError;
 use bigbrotr_store::periods::{Of, Periods};
-use bigbrotr_store::pg::rows::marked_day::Locator;
 
 use crate::Query;
 use crate::doors::Rest;

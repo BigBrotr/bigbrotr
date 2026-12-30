@@ -178,14 +178,9 @@ async fn exit_codes() {
     let out = bigbrotr(&["--json", "event", &missing], &env, "");
     assert_eq!(out.status.code(), Some(4), "{}", text(&out.stderr));
     assert_eq!(problem(&out), "/docs/problems#not-found");
-    record::pg(
-        &db,
-        &format!(
-            "INSERT INTO marked_day (tbl, ins, since) VALUES ('id_index', {}, now())",
-            record::now_ms() / DAY
-        ),
-    )
-    .await;
+    let waits = "INSERT INTO derived (tbl, done_ins, state, since, updated) \
+                 VALUES ('id_index', 0, 'rebuilding', now(), now())";
+    record::pg(&db, waits).await;
     let out = bigbrotr(&["--json", "event", &missing], &env, "");
     assert_eq!(out.status.code(), Some(1), "{}", text(&out.stderr));
     assert_eq!(problem(&out), "/docs/problems#index-incomplete");

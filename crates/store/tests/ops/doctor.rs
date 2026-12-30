@@ -1430,6 +1430,42 @@ async fn unclean_stop_named() {
     assert_eq!(report.exit_code(), 0);
 }
 
+// Property: an import whose process ended with open blocks is a warning that names the run, how many and since when, and
+// exit 0; an import that runs, and an open number of collect, are none. Source of truth: the rows and the lock of this
+// test, docs/spec/cli.md#doctor.
+#[tokio::test]
+async fn an_import_that_left_blocks_open_is_named() {
+    let db = TempDb::new().await;
+    collect_ran(&db).await;
+    let warnings = |doc: &DoctorDoc| -> Vec<String> {
+        let of = doc.findings.iter().filter(|f| f.key == "imports");
+        of.map(|f| {
+            assert_eq!(f.severity, Severity::Warning);
+            f.detail.clone()
+        })
+        .collect()
+    };
+    let open = format!(
+        "INSERT INTO open_epoch VALUES ({W_MS}, 'live'), ({W_MS} + 1000, 'import:7'), ({W_MS} + 2000, 'import:7'), \
+                                       ({W_MS} + 3000, 'import:8')"
+    );
+    db.postgres().batch_execute(&open).await.unwrap();
+    let runs = pg_session(&db).await;
+    let lock = "SELECT pg_advisory_lock(hashtext('import:8')::bigint)";
+    runs.batch_execute(lock).await.unwrap();
+    let (report, doc) = doctor(&db).await;
+    let named = warnings(&doc);
+    assert_eq!(named.len(), 1, "{named:?}");
+    let begins =
+        "import:7 ended in the middle of a write: 2 of its blocks are open, the first since ";
+    assert!(named[0].starts_with(begins), "{named:?}");
+    assert_eq!(report.exit_code(), 0);
+    drop(runs);
+    let closed = "DELETE FROM open_epoch WHERE writer = 'import:7'";
+    db.postgres().batch_execute(closed).await.unwrap();
+    while warnings(&doctor(&db).await.1).is_empty() {}
+}
+
 // Property: a collect that starts in the pause of a prune is no unclean stop. Collect stopped cleanly after a batch of
 // D - 1; a session holds `prune_pause`; a start of collect takes the collect lock, which clears the clean-stop mark,
 // and frees it to wait for the end of the pause: doctor on D gives no `collect-unclean-stop`, and exit 0. Restricted:
@@ -3414,7 +3450,7 @@ async fn foreign_query_is_no_chain_insert() {
 
     let report = within(
         "doctor ends beside the queries of reader",
-        doctor_as(&db, "collect", D),
+        Box::pin(doctor_as(&db, "collect", D)),
     )
     .await
     .unwrap();

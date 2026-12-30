@@ -1,87 +1,38 @@
 -- What each relay did with the targets of the deletion requests that it has, for the targets of one slice {a} to {b} of
 -- the month {m} with the ids {i} to {j} (docs/spec/statistics.md#deletion-compliance). No target of a restricted kind: no
--- check samples it and no audit marks it gone, and beside the public request its count would say what its author has.
+-- check samples it and no audit marks it gone, and beside the public request its count would say what its author has. The
+-- requests and the checks stand in tables that are made once for the month: deletion_asked, _vanished and _checked.
 INSERT INTO deletion_compliance_slice
 WITH
-  '^[0-9a-f]{64}$' AS id_form,
-  -- what a request can name of each event: its id, its coordinate and its author. A kind 5 has no effect on a request
-  refs AS (
-    SELECT created_at, id, kind, ref.1 AS tk, ref.2 AS target, ref.3 AS author
-    FROM (SELECT created_at, id, kind, pubkey, d FROM month_events
-          WHERE created_at BETWEEN {a:UInt64} AND {b:UInt64} AND id BETWEEN unhex({i:String}) AND unhex({j:String})
-            AND NOT restricted)
-    ARRAY JOIN arrayConcat(
-      [('v', substring(pubkey, 1, 32), pubkey)],
-      if(kind IN (5, 62), [], [('e', substring(id, 1, 32), pubkey)]),
-      if(kind IN (0, 3) OR kind BETWEEN 10000 AND 19999 OR kind BETWEEN 30000 AND 39999,
-         [('a', concat(toString(kind), ':', lower(hex(pubkey)), ':', d), pubkey)], [])) AS ref),
-  -- the targets, each with its requests: of the requests of one author that name it in one way, the last one. A request
-  -- to vanish names an author in the way of its scope, and `last` is the id of that request. A scope and a target can be
-  -- as long as an event, and many relays give a request, so from here on a hash stands for each; the way '' is every relay
-  hit AS (
-    SELECT t.created_at AS created_at, t.id AS id, t.kind AS kind, t.tk AS tk, sipHash128(t.target) AS target,
-           t.author AS author, d.way AS way, d.until_ca AS until_ca, d.last AS last
-    FROM refs AS t
-    INNER JOIN (SELECT toString(s.tk) AS tk, s.target AS target, s.author AS author,
-                       if(s.scope = '', '', hex(sipHash128(s.scope))) AS way, max(s.del_ca) AS until_ca, max(s.last).2 AS last
-                FROM deletion AS s
-                WHERE (s.tk, s.target) IN (SELECT tk, target FROM refs) AND s.scope != 'none'
-                GROUP BY tk, target, author, way
-                -- a scope can be as long as an event: a condition on it after the read holds fewer of them at once
-                SETTINGS optimize_move_to_prewhere = 0) AS d
-      ON d.tk = t.tk AND d.target = t.target AND d.author = t.author
-    WHERE t.tk = 'e' OR d.until_ca >= t.created_at),
-  -- those requests, a row for each target of the slice that one names
-  requests AS (
-    SELECT DISTINCT author, way, until_ca AS created_at, last AS id, tk, target FROM hit WHERE tk = 'v'
-    UNION ALL
-    SELECT pubkey, '', created_at, id, ref.1, sipHash128(ref.2)
-    FROM (SELECT pubkey, created_at, id, argMax(e.tags, e.ver) AS tags
-          FROM events AS e
-          WHERE e.kind = 5 AND (pubkey, created_at) IN (SELECT author, until_ca FROM hit WHERE tk != 'v')
-            AND ins <= {d:UInt16}
-          GROUP BY pubkey, created_at, id)
-    ARRAY JOIN arrayMap(t -> if(t[1] = 'e', ('e', unhex(t[2])), ('a', t[2])),
-                        arrayFilter(t -> t[1] = 'a' OR t[1] = 'e' AND match(t[2], id_form), tags)) AS ref
-    WHERE (ref.1, sipHash128(ref.2)) IN (SELECT tk, sipHash128(target) FROM refs)),
-  -- the first time that each relay gave each of them
-  given AS (
-    SELECT q.author AS author, q.way AS way, q.created_at AS created_at, q.tk AS tk, q.target AS target, s.r AS r, s.at AS at
-    FROM (SELECT created_at, id, dictGetOrDefault('canon', 'canonical', toUInt64(relay), relay) AS r, min(first_seen) AS at
-          FROM sightings
-          -- the kinds of a request first: the engine reads no other id
-          WHERE kind IN (5, 62) AND (created_at, id) IN (SELECT created_at, id FROM requests) AND src = 0
-            AND ins <= {d:UInt16}
-          GROUP BY created_at, id, r) AS s
-    INNER JOIN requests AS q ON q.created_at = s.created_at AND q.id = s.id),
-  -- of the relays that a scope names those that gave it, for many scopes can name every relay: one that names any address
-  -- of a relay names the relay
-  scopes AS (
-    SELECT DISTINCT s.author AS author, s.way AS way, dictGetOrDefault('canon', 'canonical', toUInt64(r.id), r.id) AS relay
-    FROM (SELECT author, way, url
-          FROM (SELECT author, hex(sipHash128(scope)) AS way, splitByChar(' ', scope) AS urls FROM deletion
-                WHERE tk = 'v' AND scope NOT IN ('', 'none') AND target IN (SELECT target FROM refs WHERE tk = 'v'))
-          ARRAY JOIN urls AS url) AS s
-    INNER JOIN relays AS r ON r.url = s.url
-    WHERE (author, way, relay) IN (SELECT author, way, r FROM given WHERE way != '')),
-  -- the first time that each relay gave a request of the target
-  asked AS (
-    SELECT h.created_at AS created_at, h.id AS id, any(h.kind) AS kind, q.r AS r, min(q.at) AS t_req
-    FROM given AS q
-    INNER JOIN hit AS h ON h.author = q.author AND h.way = q.way AND h.until_ca = q.created_at AND h.tk = q.tk
-                       AND h.target = q.target
-    WHERE h.way = '' OR (h.author, h.way, q.r) IN (SELECT author, way, relay FROM scopes)
-    GROUP BY created_at, id, r),
-  -- the first time of each method that gave the target to this installation; the request came after one of them
+  toDateTime64('2299-12-31 00:00:00', 3, 'UTC') AS never,
+  -- each target on each relay that held it, with the first time of each method that gave it to this installation
+  copies AS (
+    SELECT created_at, id, kind, pubkey, superseded, copy.1 AS r, copy.2 AS seen, copy.3 AS open
+    FROM month_events ARRAY JOIN arrayZip(copies.relay, copies.own, copies.open) AS copy
+    WHERE created_at BETWEEN {a:UInt64} AND {b:UInt64} AND id BETWEEN unhex({i:String}) AND unhex({j:String})
+      AND NOT restricted AND (deleted OR notEmpty(vanished)) AND notEmpty(copy.2)),
+  hits AS (
+    SELECT created_at, id, author, until_ca, tk, target FROM deletion_hits_part
+    WHERE created_at BETWEEN {a:UInt64} AND {b:UInt64} AND id BETWEEN unhex({i:String}) AND unhex({j:String})),
+  -- the first time that the relay gave a request of the target; the request came after a copy
   held AS (
-    SELECT s.created_at AS created_at, s.id AS id, q.kind AS kind, s.r AS r, q.t_req AS t_req, s.seen AS seen,
-           s.superseded AS superseded, s.open AS open
-    FROM (SELECT created_at, id, superseded, copy.1 AS r, copy.2 AS seen, copy.3 AS open
-          FROM month_events ARRAY JOIN arrayZip(copies.relay, copies.own, copies.open) AS copy
-          WHERE created_at BETWEEN {a:UInt64} AND {b:UInt64} AND id BETWEEN unhex({i:String}) AND unhex({j:String})
-            AND notEmpty(copy.2)) AS s
-    INNER JOIN asked AS q ON q.created_at = s.created_at AND q.id = s.id AND q.r = s.r
-    WHERE arrayMin(s.seen) < q.t_req),
+    SELECT s.created_at AS created_at, s.id AS id, s.kind AS kind, s.r AS r, s.seen AS seen, s.superseded AS superseded,
+           s.open AS open, least(if(q.hit = 1, q.at, never), if(v.hit = 1, v.at, never)) AS t_req
+    FROM copies AS s
+    LEFT JOIN (SELECT h.created_at AS created_at, h.id AS id, a.relay AS relay, min(a.at) AS at, 1 AS hit
+               FROM hits AS h
+               INNER JOIN (SELECT * FROM deletion_asked_part
+                           WHERE (author, until_ca, tk, target) IN (SELECT author, until_ca, tk, target FROM hits)) AS a
+                 ON a.author = h.author AND a.until_ca = h.until_ca AND a.tk = h.tk AND a.target = h.target
+               GROUP BY created_at, id, relay) AS q ON q.created_at = s.created_at AND q.id = s.id AND q.relay = s.r
+    -- of the requests to vanish at or after the target the one that came first. Those after the slice count as one: an
+    -- author can have many
+    ASOF LEFT JOIN (SELECT author, relay, up_to, min(first) OVER (PARTITION BY author, relay ORDER BY up_to DESC) AS at, 1 AS hit
+                    FROM (SELECT author, relay, least(until_ca, {b:UInt64}) AS up_to, min(at) AS first FROM deletion_vanished_part
+                          WHERE until_ca >= {a:UInt64} AND author IN (SELECT pubkey FROM copies)
+                          GROUP BY author, relay, up_to)) AS v
+      ON v.author = s.pubkey AND v.relay = s.r AND v.up_to >= s.created_at
+    WHERE t_req < never AND arrayMin(s.seen) < t_req),
   -- served: the relay gave the event to the session, in its pages or by its id
   moves AS (
     SELECT created_at, id, dictGetOrDefault('canon', 'canonical', toUInt64(relay), relay) AS r,
@@ -92,19 +43,17 @@ WITH
                WHERE created_at BETWEEN {a:UInt64} AND {b:UInt64} AND id BETWEEN unhex({i:String}) AND unhex({j:String})
                  AND state = 'back'))
              OR (created_at, id, relay, session) IN (
-               SELECT created_at, id, relay, session FROM samples FINAL
-               WHERE claim = 'deleted_target' AND outcome = 'served' AND ins <= {d:UInt16}
-                 AND created_at BETWEEN {a:UInt64} AND {b:UInt64} AND id BETWEEN unhex({i:String}) AND unhex({j:String})),
+               SELECT created_at, id, relay, session FROM deletion_checked_part
+               WHERE is_served AND created_at BETWEEN {a:UInt64} AND {b:UInt64} AND id BETWEEN unhex({i:String}) AND unhex({j:String})),
              ended)) AS rows
     FROM transitions
     WHERE created_at BETWEEN {a:UInt64} AND {b:UInt64} AND id BETWEEN unhex({i:String}) AND unhex({j:String}) AND ins <= {d:UInt16}
     GROUP BY created_at, id, r),
   checks AS (
     SELECT created_at, id, dictGetOrDefault('canon', 'canonical', toUInt64(relay), relay) AS r,
-           groupArray((asked_at, outcome = 'served')) AS rows
-    FROM samples FINAL
-    WHERE claim = 'deleted_target' AND outcome != 'not_checkable' AND ins <= {d:UInt16}
-      AND created_at BETWEEN {a:UInt64} AND {b:UInt64} AND id BETWEEN unhex({i:String}) AND unhex({j:String})
+           groupArray((at, is_served)) AS rows
+    FROM deletion_checked_part
+    WHERE is_known AND created_at BETWEEN {a:UInt64} AND {b:UInt64} AND id BETWEEN unhex({i:String}) AND unhex({j:String})
     GROUP BY created_at, id, r),
   -- every one, as the first says whether a target was gone when its request came
   horizons AS (
@@ -153,4 +102,4 @@ FROM (
   WHERE arrayLast(k -> k.3 <= t_req, states).2 != 1)
 GROUP BY r, kind
 -- a target carries each audit and each horizon of its relay: small blocks bound them
-SETTINGS max_block_size = 1024, max_joined_block_size_rows = 1024
+SETTINGS max_block_size = 1024, max_joined_block_size_rows = 1024, join_use_nulls = 0

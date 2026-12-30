@@ -1,0 +1,4 @@
+{#- The given addresses that have no facts here, one line for each. -#}
+{%- if !unknown.is_empty() -%}
+<ul class="changes" id="unknown">{% for of in unknown %}<li>{{ of.name }}: {% if let Some(why) = of.why %}no address of a relay: {{ why }}{% else %}{{ of.words }}{% if !of.rules.is_empty() %}. The URL rules changed what was given: {% for rule in of.rules %}{% if !loop.first %}; {% endif %}{{ rule.what }}{% endfor %}{% endif %}{% endif %}.</li>{% endfor %}</ul>
+{%- endif -%}

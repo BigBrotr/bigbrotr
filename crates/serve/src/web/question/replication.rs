@@ -15,7 +15,7 @@ use super::kinds::{Kinds, listed};
 use super::one_month::{both_if_counted, of_list};
 use super::over_time::{Line, MOST_DAYS, OverTime};
 use super::own::Own;
-use super::periods::{Periods, State, ended_by};
+use super::periods::{Periods, State, ended_by, not_recorded};
 use super::table::{Cell, Head, Table};
 use super::{Asks, Block, Body, Counted, Question};
 use crate::http::api::stats::range;
@@ -33,7 +33,6 @@ const ROWS: usize = 12;
 /// The first number of relays of each of `Bars`: a document has one bucket for each number. The first one is of the
 /// events that every relay removed, which only the count at the last audit has.
 const FROM: [u32; 10] = [0, 1, 2, 3, 6, 11, 21, 51, 101, 201];
-const NOT_RECORDED: &str = "not recorded";
 const HELD: &str = "held_at_last_audit";
 const CONTENTS: &str = "content_groups";
 
@@ -202,6 +201,7 @@ impl Asks for OnRelays {
         let counted = Counted {
             complete: &doc.complete,
             citation: &doc.citation,
+            missing: &doc.missing,
         };
         let span = self.own.span(&doc.range, Period::Month);
         let kind = self.kinds.first();
@@ -294,9 +294,9 @@ impl OnRelays {
         let starts = || items().map(|item| &*item.month);
         let (last, next) = self.own.cut(doc.page.next.as_deref(), starts());
         let span = self.own.span(&doc.range, Period::Month);
-        // nothing is known of the months after the last one of a document that goes on
-        let end = next.as_ref().and_then(|_| last.or(starts().next_back()));
-        let end = end.and_then(day_of).map_or(span.1, |day| day - 1);
+        // with `compare` the list has the months that those of the request stand against too
+        let of_page = (last, next.is_some());
+        let off = not_recorded(&self.own, &doc.not_recorded, span, of_page, starts());
         let line = |kind: u16| {
             let own = || {
                 let of_kind = items().filter(move |item| item.kind == kind);
@@ -311,10 +311,7 @@ impl OnRelays {
             let mut values: Vec<(i64, Value)> = own()
                 .filter_map(|item| Some((day_of(&item.month)?, value(item))))
                 .collect();
-            // with `compare` the list has the months that those of the request stand against too
-            let off = doc.not_recorded.iter().filter_map(|month| day_of(month));
-            let off = off.filter(|day| (span.0..=span.1.min(end)).contains(day));
-            values.extend(off.map(|day| (day, Value::None(NOT_RECORDED))));
+            values.extend(off.iter().cloned());
             values.sort_by_key(|(day, _)| *day);
             let cells = |item: &Replication| {
                 let n = &item.numbers;

@@ -11,8 +11,8 @@ use std::iter;
 
 use bigbrotr_core::EventId;
 use bigbrotr_core::doc::EventItem;
+use bigbrotr_store::locator::Locator;
 use bigbrotr_store::locator::Look;
-use bigbrotr_store::pg::rows::marked_day::Locator;
 use serde::Deserialize;
 
 use self::tail::{By, is_new};
@@ -261,7 +261,7 @@ impl Reads<'_> {
             }
             done => done?,
         }
-        let not_found = self.not_found(absent, &out.items).await?;
+        let not_found = self.not_found(None, absent, &out.items).await?;
         self.q.missed(&before).await?;
         Ok(Read {
             not_found,
@@ -474,14 +474,18 @@ impl Reads<'_> {
         let (f, relay) = (c.f, self.relay.clone());
         let groups: Vec<Group> = rows.iter().map(|r| (r.epoch, r.idp.clone())).collect();
         let keys: Vec<Group> = rows.iter().map(|r| (r.created_at, r.idp.clone())).collect();
-        let seen = |n: usize| f.relay.is_some().then(|| sightings(&relay, &keys[..n]));
+        let seen = |n, run| {
+            f.relay
+                .is_some()
+                .then(|| sightings(&relay, &keys[..n], run))
+        };
         let of_seen = if f.relay.is_some() { OF_SEEN } else { 0 };
         let by_keys = |n: usize| of_keys(n, OF_BODY + of_seen);
         let room = self.room();
         let (n, run) = self
             .fitting(f, &groups, (RUN, by_keys(rows.len())), |n, run| {
                 let bodies = c.bodies(&rows[..n], None, run, room);
-                iter::once(bodies).chain(seen(n)).collect()
+                iter::once(bodies).chain(seen(n, run)).collect()
             })
             .await?;
         let is_all = n == rows.len();

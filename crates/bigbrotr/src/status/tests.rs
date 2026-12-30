@@ -11,7 +11,6 @@ use bigbrotr_store::pg::rows::alert_state::{self, Alert};
 use bigbrotr_store::pg::rows::batch::Batch;
 use bigbrotr_store::pg::rows::governor::{self as row, Bulk, Governor, Guard, Live};
 use bigbrotr_store::pg::rows::job::{self, BackupRun, BackupStatus};
-use bigbrotr_store::pg::rows::marked_day::{self, Locator};
 use bigbrotr_store::pg::rows::relay_status::{self, Class, Socket, Tick};
 use bigbrotr_store::pg::rows::role_status::{
     self, PRUNE_PAUSE, REMOVAL, Role, RoleStatus, Sessions, State,
@@ -203,7 +202,6 @@ pub(crate) fn rows(g: Governor) -> Rows {
     Rows {
         governor: Some(g),
         epochs: Vec::new(),
-        marked_days: 0,
         ledger: Ledger {
             version: Some(5),
             made: None,
@@ -1264,7 +1262,7 @@ async fn seen_days() {
 }
 
 // Property: a read while collect commits tick after tick sees one tick whole: every number of the view comes from the
-// same commit, the governor row, the newest epoch, the chain times of the newest 30 epochs and the marked days alike.
+// same commit, the governor row, the newest epoch and the chain times of the newest 30 epochs alike.
 // Source of truth: the version written into each row of one transaction here, and the nearest-rank p95 of the chain
 // times `start..=v` of the epochs that a reader of version `v` sees, worked out by hand (docs/spec/flow.md#status).
 #[tokio::test]
@@ -1282,7 +1280,7 @@ async fn one_tick_per_read() {
     };
     row::upsert(db.postgres(), &write(0)).await.unwrap();
     let pg = db.postgres();
-    // Tick `v`: the governor row, epoch `v` with a chain time of `v` ms, and insert day `v` marked, in one commit.
+    // Tick `v`: the governor row, and epoch `v` with a chain time of `v` ms, in one commit.
     let writes = async {
         for v in 1..=300 {
             pg.batch_execute("BEGIN").await.unwrap();
@@ -1294,9 +1292,6 @@ async fn one_tick_per_read() {
             )
             .await
             .unwrap();
-            marked_day::mark(pg, Locator::IdIndex, chain, at(NOW))
-                .await
-                .unwrap();
             pg.batch_execute("COMMIT").await.unwrap();
         }
     };
@@ -1317,7 +1312,6 @@ async fn one_tick_per_read() {
                 Some(version.unsigned_abs())
             );
             assert_eq!(v.collect.unwrap().at_ms, NOW + version);
-            assert_eq!(v.marked_days, version.unsigned_abs());
             if version == 0 {
                 assert_eq!((v.epoch, v.doc.lag.chain_s), (None, None));
             } else {

@@ -4,13 +4,13 @@
 
 use bigbrotr_core::doc::{
     AuthorCell, Explanation, MissingWord, Period, SelectiveAbsence, SelectiveAbsenceDoc,
-    SelectiveAbsenceItem, StatedLimit,
+    StatedLimit,
 };
 use bigbrotr_query::ReadError;
 use bigbrotr_query::stats::{self, SelectiveAbsenceAsk, Sort};
 
 use super::kinds::Kinds;
-use super::one_month::{ByMonth, Found, RELAYS, found, months_of, not_recorded};
+use super::one_month::{ByMonth, Found, RELAYS, found, months_of, with_not_recorded};
 use super::over_time::csv_of;
 use super::own::Own;
 use super::periods::Periods;
@@ -121,6 +121,7 @@ impl Asks for Expected {
         let counted = Counted {
             complete: &doc.complete,
             citation: &doc.citation,
+            missing: &doc.missing,
         };
         let span = self.own.span(&doc.range, Period::Month);
         let why = periods(doc).why_none(&self.own, Some(self.kinds.first()), span);
@@ -146,8 +147,7 @@ impl Asks for Expected {
             question.answer = self.answer(items(read.of_answer()), month);
             let csv = csv_of(&question.sources).map(str::to_owned);
             let to = |month: &str| self.own.month_cell(month, periods(doc).state_of(month));
-            let every = doc.items.iter().flat_map(|items| items.iter());
-            let table = months(every, has_kinds.then_some(context), to, csv.as_deref());
+            let table = months(doc, has_kinds.then_some(context), to, csv.as_deref());
             question.parts.extend(table.map(|table| Block {
                 id: "months",
                 head: "Month by month".to_owned(),
@@ -185,11 +185,7 @@ impl Asks for Expected {
 }
 
 fn items(doc: &SelectiveAbsenceDoc) -> impl Iterator<Item = &SelectiveAbsence> {
-    let items = doc.items.iter().flat_map(|items| items.iter());
-    items.filter_map(|item| match item {
-        SelectiveAbsenceItem::Counted(item) => Some(item),
-        SelectiveAbsenceItem::NotRecorded(_) => None,
-    })
+    doc.items.iter().flatten()
 }
 
 fn periods(doc: &SelectiveAbsenceDoc) -> Periods<'_> {
@@ -269,8 +265,8 @@ fn what(item: &SelectiveAbsence) -> [Cell; 5] {
 
 /// The months of one relay, the oldest first, with the kinds of each where there is a context for their links: on this page and
 /// on the page of the relay.
-pub(super) fn months<'a>(
-    items: impl Iterator<Item = &'a SelectiveAbsenceItem>,
+pub(super) fn months(
+    doc: &SelectiveAbsenceDoc,
     kinds: Option<&Context>,
     to: impl Fn(&str) -> Cell,
     csv: Option<&str>,
@@ -281,17 +277,13 @@ pub(super) fn months<'a>(
         .chain(kind)
         .chain(WHAT)
         .collect();
-    let row = |item: &SelectiveAbsenceItem| match item {
-        SelectiveAbsenceItem::Counted(item) => {
-            let kind = kinds.map(|context| Cell::kind(context, item.kind));
-            let cells = [to(&item.month)].into_iter().chain(kind).chain(what(item));
-            (item.month.clone(), cells.collect())
-        }
-        SelectiveAbsenceItem::NotRecorded(item) => {
-            (item.month.clone(), not_recorded(&item.month, heads.len()))
-        }
+    let row = |item: &SelectiveAbsence| {
+        let kind = kinds.map(|context| Cell::kind(context, item.kind));
+        let cells = [to(&item.month)].into_iter().chain(kind).chain(what(item));
+        (item.month.clone(), cells.collect())
     };
-    let rows: Vec<(String, Vec<Cell>)> = items.map(row).collect();
+    let rows = items(doc).map(row).collect();
+    let rows = with_not_recorded(rows, &doc.not_recorded, doc.goes_on(), heads.len());
     let name = "The events expected on the relay, month by month";
     (!rows.is_empty()).then(|| by_month(name, &heads, rows, csv))
 }

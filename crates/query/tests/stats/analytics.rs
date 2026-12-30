@@ -228,7 +228,6 @@ async fn arrival_spread_percentiles() {
                 "p95_ms": bounds(spreads[rank(95) - 1]),
                 "max_ms": bounds(*spreads.last().unwrap()),
                 "buckets": buckets,
-                "missing": {},
             });
             assert_eq!(item, &expected);
         }
@@ -589,12 +588,12 @@ async fn cells_of_a_page() {
     );
 }
 
-// Property: while provenance is off a month is not known: one item stands for it in its place, with a word for each
-// column, and is a row of a page as any other; an answer of such months alone still has its list. The spot checks ask
-// relays, so they lose no month. Source of truth: the insert days of `world`; rule 7 of docs/spec/statistics.md#rules,
-// and #arrival-spread for the first rows of the spread.
+// Property: while provenance is off a month is not known: no item is of it and `not_recorded` names it on every page, the items
+// of the other months stay as they were, and the list of such months alone is null with the word. The spot checks ask relays,
+// so they lose no month. Source of truth: the insert days of `world`; rule 7 of docs/spec/statistics.md#rules, and
+// #arrival-spread for the first rows of the spread.
 #[tokio::test]
-async fn a_month_not_recorded_is_an_item() {
+async fn a_month_not_recorded_is_listed() {
     let db = world().await;
     let q = query(&db).await;
     let october = |doc: &Value| -> Vec<Value> {
@@ -606,10 +605,13 @@ async fn a_month_not_recorded_is_an_item() {
         "deletion-compliance",
         "no-holder-left",
         "selective-absence",
+        "one-group",
     ];
     let mut before = Vec::new();
     for command in sources {
-        before.push(october(&whole(&db, &q, command).await));
+        let doc = whole(&db, &q, command).await;
+        assert_eq!(doc["not_recorded"], json!([]), "{command}");
+        before.push(october(&doc));
     }
     let checks = whole(&db, &q, "spot-checks").await;
     provenance_off(&db).await;
@@ -617,34 +619,15 @@ async fn a_month_not_recorded_is_an_item() {
         whole(&db, &q, "spot-checks").await["items"],
         checks["items"]
     );
+    let lost = json!(["2026-11", "2026-12"]);
     for (command, recorded) in sources.iter().zip(before) {
         let doc = whole(&db, &q, command).await;
-        assert_eq!(october(&doc), recorded, "{command}");
-        let months = doc["items"].as_array().unwrap()[recorded.len()..].to_vec();
-        let names: Vec<&Value> = months.iter().map(|i| &i["month"]).collect();
-        assert_eq!(names, ["2026-11", "2026-12"], "{command}");
-        for month in &months {
-            let columns = month.as_object().unwrap().iter();
-            let columns =
-                columns.filter(|(name, _)| !["month", "missing"].contains(&name.as_str()));
-            let mut count = 0;
-            for (name, value) in columns {
-                assert_eq!(
-                    (value, &month["missing"][name]),
-                    (&Value::Null, &json!("not_recorded"))
-                );
-                count += 1;
-            }
-            assert_eq!(
-                month["missing"].as_object().unwrap().len(),
-                count,
-                "{month}"
-            );
-            assert!(count > 4, "{month}");
-        }
+        assert_eq!(doc["items"], json!(recorded), "{command}");
+        assert_eq!(doc["not_recorded"], lost, "{command}");
         assert_eq!((&doc["missing"], &doc["next"]), (&json!({}), &Value::Null));
         for limit in 1..=3 {
             let pages = walk(&db, &q, command, limit).await;
+            assert!(pages.iter().all(|p| p["not_recorded"] == lost), "{command}");
             let list = |p: &Value| p["items"].as_array().unwrap().clone();
             let walked: Vec<Value> = pages.iter().flat_map(list).collect();
             assert_eq!(json!(walked), doc["items"], "{command} by {limit}");
@@ -661,8 +644,11 @@ async fn a_month_not_recorded_is_an_item() {
             (&none.0, &none.1),
             "{command}"
         );
+        assert_eq!(january["not_recorded"], json!([]), "{command}");
         let november = whole(&db, &q, &format!("{command} --month 2026-11")).await;
-        assert_eq!(november["items"], json!(months[..1]), "{command}");
+        assert_eq!(november["items"], Value::Null, "{command}");
+        assert_eq!(november["missing"]["items"], "not_recorded", "{command}");
+        assert_eq!(november["not_recorded"], json!(["2026-11"]), "{command}");
     }
 }
 

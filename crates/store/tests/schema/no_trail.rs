@@ -1,7 +1,7 @@
 //! `schema::no_trail`: nothing built on the way leaves a trail (docs/spec/README.md#no-trail). The test reads its
 //! marks, its words and the files that may allow dead code from that section, and the files of the repository as they
 //! are. The table part of check 4 (no table that nothing reads) is not here before the tag `0.1.0` (#2246): in the
-//! build phase a table is built before the code that reads it.
+//! first release a table may be built before the code that reads it.
 
 use std::collections::BTreeSet;
 use std::path::Path;

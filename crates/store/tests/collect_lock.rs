@@ -304,7 +304,7 @@ async fn doctor_waits_for_the_epoch_of_a_lock_taken_again() {
     w.commit(&empty(1)).await.unwrap();
 
     let live = BodyWriter::Collect(Lane::Live);
-    let number = open_epoch::take(db.postgres(), live, 2, &[]).await.unwrap();
+    let number = open_epoch::take(db.postgres(), live, 2).await.unwrap();
     let epoch = bodies(&db, number).await;
     let held = "ALTER TABLE sightings ADD CONSTRAINT held CHECK relay = 0";
     db.clickhouse().query(held).execute().await.unwrap();

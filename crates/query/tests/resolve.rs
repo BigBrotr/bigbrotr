@@ -5,15 +5,13 @@
 
 mod common;
 
-use std::time::SystemTime;
-
 use bigbrotr_core::nip19::{Coordinate, Input, encode};
 use bigbrotr_core::url::canonical;
 use bigbrotr_core::{EventId, Kind, PubKey};
 use bigbrotr_query::ReadError;
 use bigbrotr_query::resolve::Target;
-use bigbrotr_store::pg::rows::marked_day::{self, Locator};
-use bigbrotr_store::testkit::TempDb;
+use bigbrotr_store::locator::Locator;
+use bigbrotr_store::testkit::{self, TempDb};
 
 use common::{ANSWER, INS, Reads, T0, database, query, rebuild, run};
 
@@ -130,9 +128,7 @@ async fn table() {
 
     // a day that the locators can lack: what is found is an answer, a miss is none
     for locator in [Locator::IdIndex, Locator::ByAuthor] {
-        marked_day::mark(db.postgres(), locator, INS, SystemTime::now())
-            .await
-            .unwrap();
+        testkit::is_whole(db.postgres(), locator, false).await;
     }
     let found = q.resolve(&hex::encode(EVENT), ANSWER).await.unwrap();
     assert_eq!(found, Target::Event(EventId(EVENT)));

@@ -1,23 +1,20 @@
 //! `bigbrotr.stats.relay_reach/1`: the reachable_share and the latency of each relay from this installation
 //! (`relay_reach`, docs/spec/statistics.md#relay-reach). The two are apart in every item, never one score.
 
-use std::collections::BTreeSet;
-use std::ops::Deref;
-
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use super::{AnalyticsError, RelayReachMeaning, same_share, share, sum};
+use super::{RelayReachMeaning, share, sum};
 use crate::doc::page::costed;
 use crate::doc::{Citation, Complete, Missing, Network, StatsPage};
 
 format_word!(RelayReachFormat, "bigbrotr.stats.relay_reach/1");
-costed!(RelayReachDoc: 0.page.cost);
+costed!(RelayReachDoc: page.cost);
 
-/// A page of the reach of the relays, as given; `RelayReachDoc::try_from` checks each `reachable_share` against its
-/// seconds and `params.min_checks`.
+/// A page of the reach of the relays: one item per relay, whose `reachable_share` is the one its seconds, its checks and
+/// `params.min_checks` give.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
-pub struct RelayReachDocFields {
+pub struct RelayReachDoc {
     pub format: RelayReachFormat,
     pub meaning: RelayReachMeaning,
     pub params: RelayReachParams,
@@ -33,63 +30,11 @@ pub struct RelayReachDocFields {
     pub page: StatsPage,
 }
 
-/// A page of the reach of the relays: one item per relay, whose `reachable_share` is the one its seconds, its checks and
-/// `params.min_checks` give.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
-#[serde(try_from = "RelayReachDocFields", into = "RelayReachDocFields")]
-pub struct RelayReachDoc(RelayReachDocFields);
-
-impl Deref for RelayReachDoc {
-    type Target = RelayReachDocFields;
-
-    fn deref(&self) -> &RelayReachDocFields {
-        &self.0
-    }
-}
-
-impl From<RelayReachDoc> for RelayReachDocFields {
-    fn from(d: RelayReachDoc) -> RelayReachDocFields {
-        d.0
-    }
-}
-
 impl RelayReachDoc {
     /// The relay of each item.
     pub(in crate::doc) fn relays_mut(&mut self) -> impl Iterator<Item = &mut String> {
-        self.0
-            .items
-            .iter_mut()
-            .flatten()
-            .map(|item| &mut item.relay)
-    }
-}
-
-impl TryFrom<RelayReachDocFields> for RelayReachDoc {
-    type Error = AnalyticsError;
-
-    fn try_from(f: RelayReachDocFields) -> Result<RelayReachDoc, AnalyticsError> {
-        let mut relays = BTreeSet::new();
-        for item in f.items.iter().flatten() {
-            let bad = |rule| {
-                Err(AnalyticsError {
-                    row: item.relay.clone(),
-                    rule,
-                })
-            };
-            if !relays.insert(&item.relay) {
-                return bad("no two items have one relay");
-            }
-            if !same_share(
-                item.reachable_share,
-                item.measured_share(f.params.min_checks),
-            ) {
-                return bad(
-                    "reachable_share is reachable_s / (reachable_s + unreachable_s), and null under \
-                     params.min_checks checks or with no judged second",
-                );
-            }
-        }
-        Ok(RelayReachDoc(f))
+        let items = self.items.iter_mut().flatten();
+        items.map(|item| &mut item.relay)
     }
 }
 

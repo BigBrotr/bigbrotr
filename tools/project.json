@@ -3,13 +3,12 @@
   "budget": "high",
   "stakes": "high",
   "phase": {
-    "name": "build",
-    "through": "v0.10"
+    "name": "harden"
   },
-  "host_slots": 15,
-  "open_issues": 520,
-  "worker_ceiling": 15,
-  "worker_start": 15,
+  "host_slots": 8,
+  "open_issues": 100,
+  "worker_ceiling": 8,
+  "worker_start": 8,
   "worker_full_after": 0,
   "lane_cap": {
     "default": 5,

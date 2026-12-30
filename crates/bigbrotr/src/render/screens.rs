@@ -889,8 +889,8 @@ const SILENT: &[(&str, &str, &str)] = &[
     ),
     (
         "bigbrotr.author/1",
-        "a relay without a marker is for reads too, and `--json` says since when each relay is declared and found",
-        "/relay_list/*/marker /relay_list/*/declared_since /found_on/*/first_insert_day",
+        "`--json` says since when each relay is declared and found",
+        "/relay_list/*/declared_since /found_on/*/first_insert_day",
     ),
     (
         "bigbrotr.author/1",
@@ -989,11 +989,6 @@ const SILENT: &[(&str, &str, &str)] = &[
         "bigbrotr.stats.relay_reach/1",
         "the line `window` has it once for every relay",
         "/items/*/days",
-    ),
-    (
-        "bigbrotr.stats.relay_reach/1",
-        "the parser takes only the seconds of the share: a pipe has them",
-        "/items/*/unreachable_s",
     ),
     (
         "bigbrotr.stats.replication/1",
@@ -1218,11 +1213,6 @@ const SILENT: &[(&str, &str, &str)] = &[
         "/refused/count /refused/last_ms /refused/answer/server /refused/answer/via",
     ),
     (
-        "bigbrotr.relay/1",
-        "the line `pace` stands only when it is true",
-        "/pace/stretched",
-    ),
-    (
         "bigbrotr.relays/1",
         "`relay show` prints it for one relay",
         "/items/*/cdn /items/*/country /items/*/declared_nips /items/*/history /items/*/removals \
@@ -1276,9 +1266,15 @@ const SILENT: &[(&str, &str, &str)] = &[
         "/first_count/failed/months /first_count/failed/tried_ms /first_count/failed/waits_for /first_count/failed/why",
     ),
     (
+        "bigbrotr.stats/1",
+        "it has one word, and `stats/first-day-in-doubt` is the sentence of it",
+        "/first_count/missing/failed",
+    ),
+    (
         "bigbrotr.coverage/1",
-        "the sentence of the first count is one for all, and `stats/first-day-failed` has a failure in it",
-        "/first_count/failed",
+        "the sentence of the first count is one for all, `stats/first-day-failed` has a failure in it, and \
+         `stats/first-day-in-doubt` says that nobody knows",
+        "/first_count/failed /first_count/missing",
     ),
     (
         "bigbrotr.status/1",

@@ -35,7 +35,6 @@ use crate::pg::rows::candidate;
 use crate::pg::rows::governor::{self, Governor};
 use crate::pg::rows::health::{self, Words};
 use crate::pg::rows::job;
-use crate::pg::rows::marked_day::{self, Mark};
 use crate::pg::rows::open_epoch::{self, BodyWriter};
 use crate::pg::rows::own_events::{self, Publication};
 use crate::pg::rows::path_pace;
@@ -65,8 +64,6 @@ pub struct Snapshot {
     pub governor: Option<Governor>,
     /// The newest `batch` rows of the live lane, the highest epoch first.
     pub epochs: Vec<Batch>,
-    /// The insert days marked for a locator rebuild, by table and day.
-    pub marked_days: Vec<Mark>,
     /// The `role_status` row of each role but collect that ever ran, in role order.
     pub roles: Vec<RoleStatus>,
     /// The roles whose process lives.
@@ -181,7 +178,7 @@ impl Coordination {
         }
     }
 
-    /// The governor row, the newest `n` epochs of the live lane, the marked days, the role rows and what collect has
+    /// The governor row, the newest `n` epochs of the live lane, the role rows and what collect has
     /// seen, from one snapshot: a tick that commits while the read runs is in all or in none
     /// (docs/spec/data.md#postgresql, `role_status`).
     pub async fn snapshot(&mut self, n: u32) -> Result<Snapshot, Error> {
@@ -441,9 +438,9 @@ impl Coordination {
         .await
     }
 
-    /// The acknowledged epochs of `lane` from the number `from` on, at most `limit`, the lowest first. An epoch that
-    /// another writer holds open does not end them, as it ends the walk by arrival.
-    pub async fn epochs(&self, lane: Lane, from: u64, limit: i64) -> Result<Vec<u64>, Error> {
+    /// The epochs of `lane`, the acknowledged ones from the number `from` on, at most `limit`. An epoch that another
+    /// writer holds open does not end them, as it ends the walk by arrival.
+    pub async fn epochs(&self, lane: Lane, from: u64, limit: i64) -> Result<batch::Epochs, Error> {
         self.run(Again::Always, |c| async move {
             let epochs = batch::epochs_from(&c, BodyWriter::Collect(lane), from, limit).await;
             (c, epochs)
@@ -840,7 +837,6 @@ async fn snapshot(c: &mut Client, n: u32) -> Result<Snapshot, Error> {
     let snapshot = Snapshot {
         governor: governor::read(&tx).await?,
         epochs: batch::newest(&tx, BodyWriter::Collect(Lane::Live), n).await?,
-        marked_days: marked_day::list(&tx).await?,
         roles: role_status::list(&tx).await?,
         sessions: role_status::sessions(&tx).await?,
         open_epoch: open_epoch::of_collect(&tx).await?,

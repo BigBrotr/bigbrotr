@@ -7,7 +7,7 @@
 {%- endfor -%}
 </tr></thead><tbody>
 {%- for row in rows -%}
-<tr{% if crate::web::chart::unrecorded(row) %} class="unrec"{% endif %}>
+<tr>
 {%- for cell in row -%}
 {%- match cell -%}
 {%- when Cell::Text(text) -%}<td{% if !loop.first %} class="t"{% endif %}>{{ text }}</td>
@@ -16,7 +16,7 @@
 {%- when Cell::Quantity(quantity) -%}<td>{{ quantity }}</td>
 {%- when Cell::Missing(words) -%}<td class="w unk">{{ words }}</td>
 {%- when Cell::Note(note) -%}<td class="w muted">{{ note }}</td>
-{%- when Cell::Gap(columns, words) -%}<td{% if *columns > 1 %} colspan="{{ columns }}"{% endif %} class="hatch"><span class="on-hatch">{{ crate::web::state::unknown(words) }}</span></td>
+{%- when Cell::Gap(columns, words) -%}<td{% if *columns > 1 %} colspan="{{ columns }}"{% endif %} class="w unk">{{ words }}</td>
 {%- endmatch -%}
 {%- endfor -%}
 </tr>
