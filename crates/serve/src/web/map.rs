@@ -9,7 +9,7 @@ use bigbrotr_core::doc::{
     CensusFact, CollectionRole, CollectionScope, MissingWord, Network, RelayCensus, RelayCensusDoc,
     RelayCount, RelayCountsDoc, RelayScope, RelaysBy, ScopeCounts,
 };
-use bigbrotr_query::missing::{self, Part, Reason};
+use bigbrotr_query::missing::{Part, Reason};
 use bigbrotr_query::stats::{self, RelayCensusAsk};
 use bigbrotr_query::{ReadError, RelayFilter};
 
@@ -19,7 +19,7 @@ use super::chart::{
     self, Axis, Chart, Compared, Frame, Plot, Rank, Ranking, Series, Tables, Under, Value, Whole,
 };
 use super::fmt;
-use super::head::{Share, Visit};
+use super::head::{Context, Share, Visit};
 use super::home::all;
 use super::html::Html;
 use super::page::{Page, Place};
@@ -82,7 +82,11 @@ pub(super) async fn map(
         runs: here.roles.contains(&CollectionRole::Census),
         has_geo: app.installation.about.geo,
     };
-    let per_day = PerDay::new(&here, stats::relay_census(q, &ask, all(), budget).await);
+    let per_day = PerDay::new(
+        visit.context(),
+        &here,
+        stats::relay_census(q, &ask, all(), budget).await,
+    );
     let base = visit.page(TITLE);
     let page = MapPage::new(
         base,
@@ -112,14 +116,18 @@ struct PerDay {
 }
 
 impl PerDay {
-    fn new(here: &CollectionScope, read: Result<RelayCensusDoc, ReadError>) -> PerDay {
+    fn new(
+        context: &Context,
+        here: &CollectionScope,
+        read: Result<RelayCensusDoc, ReadError>,
+    ) -> PerDay {
         let (word, why) = match read {
             Ok(RelayCensusDoc {
                 items: Some(items), ..
             }) if !items.is_empty() => return PerDay::of(&items),
             Ok(doc) => {
                 let word = state::word("items", &doc.missing).unwrap_or(MissingWord::NotYet);
-                (word, missing::reason(word, Part::Census, here))
+                (word, context.why(word, Part::Census, here))
             }
             Err(ReadError::NoStatistics(first)) => {
                 let (text, fix) = (first.when(), None);

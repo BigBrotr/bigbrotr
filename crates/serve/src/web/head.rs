@@ -7,7 +7,8 @@ use askama::Template;
 use axum::extract::FromRequestParts;
 use axum::http::request::Parts;
 use axum::http::{HeaderMap, header};
-use bigbrotr_core::doc::{CallerLimits, Verdict};
+use bigbrotr_core::doc::{CallerLimits, CollectionScope, MissingWord, Verdict};
+use bigbrotr_query::missing::{self, Part, Reason};
 use bigbrotr_query::{Budget, Query};
 
 use super::blocks::First;
@@ -50,6 +51,15 @@ impl Context {
             config: ops.then(|| app.installation.config_hash().to_owned()),
             verdict: None,
             mounted,
+        }
+    }
+
+    /// Why `part` has the `word` here (`missing::reason`); the command that changes it is for an operator alone.
+    pub fn why(&self, word: MissingWord, part: Part, here: &CollectionScope) -> Reason {
+        let why = missing::reason(word, part, here);
+        Reason {
+            fix: why.fix.filter(|_| self.reader.is_ops()),
+            ..why
         }
     }
 

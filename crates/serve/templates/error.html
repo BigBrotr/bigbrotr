@@ -13,7 +13,7 @@
 {% call b::block("next", "Ways forward") %}<ul class="marks">
 {% call b::line() %}The numbers of this page are <b>unknown now</b>, not zero. Load it again in a minute: nothing else is needed when the store comes back.{% endcall %}
 {% if page.context.leads("/about") %}{% call b::line() %}<a href="/about">About</a> still answers{% if page.context.reader.is_ops() && page.context.leads("/status") %}, and so do <a href="/status">Status</a> and <a href="/config">Config</a>{% endif %}.{% endcall %}{% endif %}
-{% call b::line() %}If you run this installation, <code>bigbrotr doctor</code> says why.{% endcall %}
+{% if page.context.reader.is_ops() %}{% call b::line() %}On the host, <code>bigbrotr doctor</code> says why.{% endcall %}{% endif %}
 </ul>{% endcall %}
 {% else if kind == "not-found" && !page.places().is_empty() %}
 {% call b::block("places", "Pages that exist") %}<ul class="marks">

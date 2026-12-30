@@ -17,7 +17,7 @@ use bigbrotr_core::time::{created, created_day};
 use bigbrotr_core::url::escape;
 use bigbrotr_core::{EventId, Kind, shell_word};
 use bigbrotr_query::filter::DEFAULT_LIMIT;
-use bigbrotr_query::missing::{self, Part};
+use bigbrotr_query::missing::Part;
 use bigbrotr_query::resolve::is_secret;
 use bigbrotr_query::search::SearchNow;
 use bigbrotr_query::{Budget, EventSort, Filter, Newest, NoSearch, Query, ReadError, Wait};
@@ -240,7 +240,9 @@ pub(super) async fn events(
         total,
         behind,
         later,
-        uncollected: here.as_ref().and_then(uncollected),
+        uncollected: here
+            .as_ref()
+            .and_then(|here| uncollected(visit.context(), here)),
     };
     let page = EventsPage::new(visit.page("Events"), &asked, form, &list);
     Ok(Html::of(&page).into_response())
@@ -758,10 +760,10 @@ struct Shown<'a> {
 }
 
 /// In an installation that reads no relay, no event comes: an empty list is not the absence of one.
-fn uncollected(here: &CollectionScope) -> Option<Html> {
+fn uncollected(context: &Context, here: &CollectionScope) -> Option<Html> {
     let word = MissingWord::NotCollected;
     let collects = here.roles.contains(&CollectionRole::Collect);
-    let why = missing::reason(word, Part::Record, here);
+    let why = context.why(word, Part::Record, here);
     (!collects).then(|| state::block("Events", word, &why))
 }
 
@@ -1296,7 +1298,10 @@ fn refused(
         notice: notice.into(),
         status: doc.status,
         kind: doc.kind.rsplit('#').next().unwrap_or_default().to_owned(),
-        estimate: doc.estimate.map(|e| (thousands(e.rows), e.plan)),
+        estimate: doc
+            .estimate
+            .filter(|_| is_ops)
+            .map(|e| (thousands(e.rows), e.plan)),
         has_forms: matches!(e, ReadError::SearchUnavailable(NoSearch::Off)),
     })
 }

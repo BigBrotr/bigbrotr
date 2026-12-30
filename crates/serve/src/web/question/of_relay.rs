@@ -8,7 +8,7 @@ use bigbrotr_core::doc::{
 };
 use bigbrotr_core::url::RelayUrl;
 use bigbrotr_query::ReadError;
-use bigbrotr_query::missing::{self, Part, Reason};
+use bigbrotr_query::missing::{Part, Reason};
 use bigbrotr_query::stats::{
     self, DeletionComplianceAsk, Paging, Range, SelectiveAbsenceAsk, Since, Sort, SpotCheckSort,
     SpotChecksAsk, When,
@@ -105,7 +105,7 @@ pub(in crate::web) async fn read(visit: &Visit, url: &RelayUrl, yesterday: i64) 
     let no_deletions = match word {
         Some(word) => {
             let here = q.collection().await.ok();
-            here.map(|here| missing::reason(word, Part::Record, &here))
+            here.map(|here| visit.context().why(word, Part::Record, &here))
         }
         None => None,
     };

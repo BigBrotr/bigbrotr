@@ -50,7 +50,7 @@ use bigbrotr_core::unix_ms;
 use bigbrotr_core::url::{RelayUrl, escape};
 use bigbrotr_net::site;
 use bigbrotr_query::ReadError;
-use bigbrotr_query::missing::{self, Part, Reason};
+use bigbrotr_query::missing::{Part, Reason};
 
 use super::address::Address;
 use super::blocks::{
@@ -343,7 +343,7 @@ async fn answer<Q: Asks>(
             let mut here = None;
             if let Some(word) = question.silent {
                 let of = visit.query().collection().await?;
-                let why = missing::reason(word, Q::PART, &of);
+                let why = base.context.why(word, Q::PART, &of);
                 question.notices.push(state::block(Q::NUMBERS, word, &why));
                 here = Some(of);
             } else if let Some((lead, why)) = question.nothing.take()
@@ -365,7 +365,7 @@ async fn answer<Q: Asks>(
                         Some(of) => of,
                         None => visit.query().collection().await?,
                     };
-                    let why = missing::reason(*word, Part::Record, &of);
+                    let why = base.context.why(*word, Part::Record, &of);
                     let words = state::block(&block.head, *word, &why);
                     let lines = [Some(words), more.clone()].into_iter().flatten().collect();
                     block.body = Body::Html(Html::of(&Lines { lines }));

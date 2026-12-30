@@ -686,7 +686,7 @@ Test: `web::search_page`, `web::search_over_budget`, `web::box_routes_free_text`
 <a id="states"></a>
 ## When data is missing
 
-One rule: unknown is not zero. Each block knows why it has no number and says three things: what is missing, why, what to do. The word of a missing value comes from the `missing` field of the document ([api.md#conventions](api.md#conventions)) or from `/v1/meta`, never from a page's own logic.
+One rule: unknown is not zero. Each block knows why it has no number and says three things: what is missing, why, what to do. A command for the host stands on the pages of an operator alone; another reader is told what the operator can do. The word of a missing value comes from the `missing` field of the document ([api.md#conventions](api.md#conventions)) or from `/v1/meta`, never from a page's own logic.
 
 | Case | How the page knows | What it shows | What it never shows |
 |---|---|---|---|

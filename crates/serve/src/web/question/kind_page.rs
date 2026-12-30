@@ -12,7 +12,7 @@ use bigbrotr_core::doc::{
 use bigbrotr_core::policy::KindClass;
 use bigbrotr_core::time::Date;
 use bigbrotr_core::{Level, unix_ms};
-use bigbrotr_query::missing::{self, Part};
+use bigbrotr_query::missing::Part;
 use bigbrotr_query::stats::{
     self, AuthorVolumeAsk, DelayAsk, EventsAsk, GIFT_WRAP, GroupsAsk, Range, ReplicationAsk, Sort,
 };
@@ -138,7 +138,7 @@ pub(super) async fn kind(
             Ok(found) => match state::word("items", &found.events.missing) {
                 Some(word) => {
                     let here = visit.query().collection().await?;
-                    let why = missing::reason(word, Part::Record, &here);
+                    let why = visit.context().why(word, Part::Record, &here);
                     notices.push(state::block(NUMBERS, word, &why));
                 }
                 None => read = Some(found),

@@ -13,7 +13,7 @@ use bigbrotr_core::doc::{
 use bigbrotr_core::kinds::Family;
 use bigbrotr_core::unix_ms;
 use bigbrotr_core::{Kind, Level};
-use bigbrotr_query::missing::{self, Part, Reason};
+use bigbrotr_query::missing::{Part, Reason};
 use bigbrotr_query::stats::{
     self, AuthorVolumeAsk, EventsAsk, GroupsAsk, Paging, Range, Since, Sort, When,
 };
@@ -125,7 +125,8 @@ pub(super) async fn kinds(
     if let Ok(read) = &read
         && let Some(word) = state::word("items", &read.of_month.missing)
     {
-        let why = missing::reason(word, Part::Record, &visit.query().collection().await?);
+        let here = visit.query().collection().await?;
+        let why = visit.context().why(word, Part::Record, &here);
         silent = Some(state::block(NUMBERS, word, &why));
     }
     Ok(shown(&visit, base, &own, &families, read, silent))

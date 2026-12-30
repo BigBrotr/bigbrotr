@@ -16,7 +16,7 @@ use bigbrotr_core::policy::KindClass;
 use bigbrotr_core::time::{Time, created_day};
 use bigbrotr_core::url::escape;
 use bigbrotr_core::{EventId, Kind, Method, PubKey};
-use bigbrotr_query::missing::{self, Part as Origin, Reason};
+use bigbrotr_query::missing::{Part as Origin, Reason};
 use bigbrotr_query::{FirstRelays, Query, ReadError};
 use serde_json::Value;
 
@@ -161,7 +161,7 @@ async fn one(visit: &Visit, at_ms: Option<i64>, view: &View) -> Result<Html, Pro
             (p.counts.relays == 0).then(uncounted),
         ),
         (None, Some(unseen)) => (as_of_ms, Some(unseen)),
-        (None, None) => (as_of_ms, Some(unrecorded(q, &doc).await?)),
+        (None, None) => (as_of_ms, Some(unrecorded(visit, &doc).await?)),
     };
     let roles = q.collection().await?.roles;
     let known = Beside {
@@ -262,10 +262,11 @@ fn not_read(doc: &EventDoc) -> Option<MissingWord> {
 }
 
 /// Why the document has no presence.
-async fn unrecorded(q: &Query, doc: &EventDoc) -> Result<Html, ReadError> {
+async fn unrecorded(visit: &Visit, doc: &EventDoc) -> Result<Html, ReadError> {
     let word = doc.missing.0.iter().find(|(field, _)| field == "presence");
     let word = word.map_or(bigbrotr_core::doc::MissingWord::NotRecorded, |(_, w)| *w);
-    let why: Reason = missing::reason(word, Origin::Record, &q.collection().await?);
+    let here = visit.query().collection().await?;
+    let why = visit.context().why(word, Origin::Record, &here);
     Ok(state::block("Which relays had it", word, &why))
 }
 

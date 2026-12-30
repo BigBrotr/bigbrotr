@@ -401,3 +401,23 @@ async fn a_refused_value_leads_out() {
         assert_eq!(asked(addr, rest, OPS).await.status, 200, "{target}: {rest}");
     }
 }
+
+// Property: a command for the host stands on a page of the one who can run it, and on none of a visitor, who has the
+// words that say who can. Source of truth: docs/spec/web.md#states, and
+// the two pages of one address.
+#[tokio::test]
+async fn a_visitor_gets_no_command() {
+    let db = small().await;
+    let addr = start(crate::common::app(&db).await, http::api(), web::pages()).await;
+    let target = "/go?q=nowhere.example";
+    let both = [get(addr, target).await, asked(addr, target, OPS).await];
+    let [visitor, operator] = both.map(|answer| words(&tags(answer.text())));
+    let says = "the operator of this installation adds it on the host";
+    assert!(
+        visitor.contains(says) && operator.contains(says),
+        "{visitor}"
+    );
+    let command = "bigbrotr relay add";
+    assert!(operator.contains(command), "{operator}");
+    assert!(!visitor.contains(command), "{visitor}");
+}
