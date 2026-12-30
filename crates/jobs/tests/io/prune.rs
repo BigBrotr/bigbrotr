@@ -2,6 +2,7 @@
 //! run").
 
 use std::cell::Cell;
+use std::num::NonZeroU16;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -13,7 +14,9 @@ use bigbrotr_store::pg::rows::governor::Bulk;
 use bigbrotr_store::pg::rows::seen;
 
 use crate::fixture::{CUT, NOV, OCT, Stored, stored};
-use crate::import::{Here, collect, folder_of, line, session, waits_for_go_ahead, write_dump};
+use crate::import::{
+    Here, collect, folder_of, line, refused, session, waits_for_go_ahead, write_dump,
+};
 
 /// `doctor --full` finds nothing, and exits 0: no day job checks the days of these tests.
 async fn doctor_clean(here: &Here) {
@@ -90,6 +93,56 @@ async fn passes_an_import_that_waits() {
     let log = "SELECT concat(what, ' ', state) FROM prune_log FINAL";
     assert_eq!(here.ch(log).await, ["months done"]);
     here.db.known_by_the_rule().await;
+}
+
+// Property: a source whose run wrote a checkpoint that this version cannot read is never read under a second number beside
+// the rows of the first. When that run ended, there is nothing to do, and the refusal says so; when it did not, it names
+// the way on, and that way leads to a whole import. Source of truth: the lines written here, a checkpoint without one of
+// its counts, and the job rows by SQL.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_checkpoint_of_another_version() {
+    let e = |at| line(&stored(1, NOV + at, 1, &[], "a line", CUT));
+    let here = Here::new().await;
+    let file = here.file("dump.jsonl");
+    write_dump(&file, &[e(1), e(2)]);
+    here.import(&file, Some("dump")).await.unwrap();
+    let pg = here.db.postgres();
+    let prunes = "bigbrotr prune --import 1 takes out what it wrote";
+    for (older, says) in [
+        (
+            "checkpoint = checkpoint #- '{events,known}'",
+            [
+                "import 1 brought this source to its end with another version of bigbrotr; its report is imports/1.json",
+                "nothing to do: the record has its events",
+                prunes,
+            ],
+        ),
+        (
+            "state = 'running'",
+            [
+                "import 1 read a part of this source",
+                "another version of bigbrotr wrote how far it came",
+                prunes,
+            ],
+        ),
+    ] {
+        let older = format!("UPDATE job SET {older} WHERE name = 'import:1'");
+        pg.batch_execute(&older).await.unwrap();
+        let refusal = refused(here.import(&file, Some("dump")).await);
+        for part in says {
+            assert!(refusal.contains(part), "{refusal}");
+        }
+    }
+    let runs = "SELECT count(*) FROM job WHERE name LIKE 'import:%'";
+    let runs: i64 = pg.query_one(runs, &[]).await.unwrap().get(0);
+    assert_eq!(runs, 1);
+
+    let run = Action::Import(NonZeroU16::MIN);
+    prune::apply(here.db.store(), run, Some("1"), false)
+        .await
+        .unwrap();
+    let (report, _) = here.import(&file, Some("dump")).await.unwrap();
+    assert_eq!((report.import_id, report.events.new), (2, 2));
 }
 
 // Property: once `prune --import 2` has removed an import, the same command imports the same file again, as a new run that

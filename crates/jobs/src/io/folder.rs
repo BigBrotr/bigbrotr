@@ -34,18 +34,6 @@ pub(super) fn month_of(partition: Partition) -> String {
     }
 }
 
-/// The partition of the folder `month=<month>`.
-pub(super) fn partition_of(month: &str) -> Option<Partition> {
-    match month {
-        BEFORE_2020 => Some(Partition::BEFORE_2020),
-        FROM_2040 => Some(Partition::FROM_2040),
-        _ => {
-            let (year, month) = month.split_once('-')?;
-            Partition::new(year.parse::<u32>().ok()? * 100 + month.parse::<u32>().ok()?)
-        }
-    }
-}
-
 /// The file of the rows of a table: Parquet with every table, or JSON lines of the signed events and the sightings.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, clap::ValueEnum)]
 pub enum Form {
@@ -263,7 +251,8 @@ pub struct FileEntry {
     pub bytes: u64,
     /// `None` for a file that is no table.
     pub rows: Option<u64>,
-    /// The first and the last `created_at` of the rows; `None` for a table with no such column and for no row.
+    /// The first and the last `created_at` of the rows as the table was cut into files; `None` for a table with no such
+    /// column and for no row.
     pub created_at: Option<[u64; 2]>,
     pub sha256: String,
 }
@@ -864,6 +853,8 @@ pub const TABLES: [Table; 9] = [
         ],
         jsonl: Some(&[
             ID,
+            CREATED_AT,
+            KIND,
             URL,
             RELAY,
             METHOD,

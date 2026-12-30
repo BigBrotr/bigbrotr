@@ -1,4 +1,4 @@
-# Arbitrary test keys for docs/EXIT.md#v0.10 rows 3 and 4, not a recommendation of whom to trust (docs/spec/statistics.md#rank-seeds).
+# Arbitrary test keys for tests/acceptance/rank.sh, not a recommendation of whom to trust (docs/spec/statistics.md#rank-seeds).
 # 10 keys drawn from the 1,000 keys with the most followers in the test corpus graph (numpy default_rng(7)); the first drawn is the source.
 # role<TAB>public key (hex)
 seed	c6f7077f1699d50cf92a9652bfebffac05fc6842b9ee391089d959b8ad5d48fd

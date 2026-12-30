@@ -38,6 +38,8 @@ clap = { version = "=4.6.10", features = ["derive", "env"] }  # env: BIGBROTR_CO
 clap_complete = "=4.6.12"
 # Plain HTTP on the internal network of the host: no TLS, no compression.
 clickhouse = { version = "=0.15.3", default-features = false }
+# gzip of an answer (DECISIONS.md, "gzip of an answer"): the backend in Rust, so no second C library.
+flate2 = { version = "=1.2.0", default-features = false, features = ["rust_backend"] }
 # sink, std: StreamExt::next and SinkExt::send, the only read and write of a WebSocketStream; tokio-tungstenite
 # builds the crate with the same features, so the tree gains none.
 futures-util = { version = "=0.3.34", default-features = false, features = ["sink", "std"] }

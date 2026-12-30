@@ -528,7 +528,7 @@ fn repeats(root: &Path) -> BTreeMap<(String, &'static str), Vec<usize>> {
             texts.push((path, text));
         }
     }
-    for file in ["0001_record.sql", "views.sql"] {
+    for file in ["0001_record.sql", "statistics.sql", "views.sql"] {
         let path = root.join("migrations/clickhouse").join(file);
         let text = std::fs::read_to_string(&path).unwrap();
         texts.push((path, text));

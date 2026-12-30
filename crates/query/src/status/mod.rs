@@ -711,6 +711,8 @@ pub struct GovernorRow {
     /// `disk_free_min` of the last governor tick, the one source of the disk thresholds (`guards`): the file gives
     /// `"auto"` only its floor.
     pub disk_free_min_bytes: u64,
+    /// The engine refusal is off on a disk under `disk_free_min` (docs/spec/flow.md#disk).
+    pub refusal_off: bool,
     /// What the governor adds to the sizes when it knows it; each `None` when the row does not hold it.
     pub credit_zero_since_ms: Option<i64>,
     /// What lowered the credit last, while it is below its cap (docs/spec/flow.md#credit-cut).
@@ -1099,6 +1101,7 @@ fn governor_row(g: &Governor, limits: &Limits, now_ms: i64) -> Result<GovernorRo
         reason: g.reason.clone(),
         tables_bytes: size("tables_bytes")?,
         disk_free_min_bytes: size("disk_free_min_bytes")?,
+        refusal_off: read_part(&g.stages, "store", "refusal_off").unwrap_or(false),
         credit_zero_since_ms: read_part(&g.stages, "store", "credit_zero_since_ms"),
         credit_cut: read_part(&g.stages, "store", "credit_cut"),
         largest_partition: read_part(&g.stages, "store", "largest_partition"),

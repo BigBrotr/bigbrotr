@@ -501,7 +501,7 @@ async fn statuses(db: &TempDb, relay: u32) -> Vec<String> {
         .unwrap()
 }
 
-// flow::history_pool_returns_to_zero (#1860, ../EXIT.md#v0.2 row 10). Property: no history permit outlives its
+// flow::history_pool_returns_to_zero (#1860). Property: no history permit outlives its
 // session, whatever way the session ends, and a dial that waits holds none (#1861): after history sessions that end
 // `ok`, `refused`, `interrupted` by the stop of their relay and with a failed fetch, and 2 whose dial waits for a place,
 // the history pool reads 0 once the relays are stopped and the store is idle. 14 paged replay relays on `FULL_AT` hold

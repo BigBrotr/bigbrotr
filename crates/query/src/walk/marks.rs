@@ -9,6 +9,7 @@ use std::collections::HashMap;
 use bigbrotr_core::Kind;
 use bigbrotr_core::doc::{Marks, MissingWord};
 use bigbrotr_core::policy::KindClass;
+use bigbrotr_store::lookup::{WHOLE_TEXT, is_text, text_hash};
 use bigbrotr_store::periods::{PeriodRow, Periods};
 
 use super::estimate::of_keys;
@@ -21,8 +22,6 @@ use crate::presence::{DELETION, VANISH};
 /// The parts of the rows and of the time of a page that its other reads leave for the marks.
 const KEPT: u64 = 16;
 const KEPT_TIME: u32 = 8;
-/// A `d` over this many bytes goes into a statement as its first bytes and its hash: it can be longer than a statement.
-const WHOLE_D: usize = 128;
 /// The most bytes of keys in one statement, under the 256 KiB of `max_query_size`.
 const KEYS: usize = 200_000;
 
@@ -90,7 +89,7 @@ impl<'b> Versioned<'b> {
         let Versioned {
             kind, pubkey, d, ..
         } = self;
-        if d.len() <= WHOLE_D {
+        if d.len() <= WHOLE_TEXT {
             Term::Tuple(format!(
                 "({kind}, unhex('{pubkey}'), unhex('{}'))",
                 hex::encode(d)
@@ -98,14 +97,18 @@ impl<'b> Versioned<'b> {
         } else {
             Term::Condition(format!(
                 "(kind = {kind} AND pubkey = unhex('{pubkey}') AND {})",
-                long("d", d, 0)
+                is_text("d", d, 0)
             ))
         }
     }
 
     /// Whether `winners` holds another version that comes before this one.
     pub(super) fn is_replaced(&self, winners: &Winners) -> bool {
-        let key = (self.kind, self.pubkey.to_owned(), hash(self.d.as_bytes()));
+        let key = (
+            self.kind,
+            self.pubkey.to_owned(),
+            text_hash(self.d.as_bytes()),
+        );
         winners.get(&key).is_some_and(|(at, id)| {
             (*at, Reverse(id.as_str())) > (self.created_at, Reverse(self.id))
         })
@@ -148,11 +151,11 @@ impl Of<'_> {
             terms.push(bytes("e", id));
         }
         match self.d() {
-            Some(d) if d.len() <= WHOLE_D => {
+            Some(d) if d.len() <= WHOLE_TEXT => {
                 terms.push(bytes("a", &hex::encode(self.address(d))));
             }
             Some(d) => {
-                let is_target = long("target", &self.address(d), self.address("").len());
+                let is_target = is_text("target", &self.address(d), self.address("").len());
                 terms.push(Term::Condition(format!(
                     "(tk = 'a' AND {is_target} AND author = unhex('{pubkey}'))"
                 )));
@@ -206,22 +209,7 @@ impl Body {
 
 /// The time of the newest request of this kind and target.
 fn at(requests: &Requests, tk: &str, target: &[u8]) -> Option<u64> {
-    requests.get(&(tk.to_owned(), hash(target))).copied()
-}
-
-/// The condition for a long text in a column of a key: its start, which the key reads, and its hash. `head` is the
-/// length of what comes before the `d` in it.
-fn long(column: &str, text: &str, head: usize) -> String {
-    let start = &text.as_bytes()[..head + WHOLE_D];
-    format!(
-        "startsWith({column}, unhex('{}')) AND BLAKE3({column}) = unhex('{}')",
-        hex::encode(start),
-        hash(text.as_bytes())
-    )
-}
-
-fn hash(bytes: &[u8]) -> String {
-    blake3::hash(bytes).to_hex().to_string()
+    requests.get(&(tk.to_owned(), text_hash(target))).copied()
 }
 
 /// The conditions that select `terms`, keys of `columns`: a statement for each `KEYS` bytes of them.

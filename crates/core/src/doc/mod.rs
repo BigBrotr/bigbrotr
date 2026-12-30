@@ -1,7 +1,7 @@
 //! The documents of docs/spec/api.md#documents: one Rust type per schema, serde and schemars. The CLI renders text
 //! from them; serve writes them as JSON; neither adds a fact.
 //!
-//! A document that a held-out script reads has its generated schema committed as
+//! A document that an acceptance script reads has its generated schema committed as
 //! `crates/core/schemas/<name>-<major>.json` (docs/spec/code.md#migrations).
 
 use std::collections::{BTreeMap, BTreeSet};

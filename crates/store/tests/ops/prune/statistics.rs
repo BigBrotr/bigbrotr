@@ -492,6 +492,20 @@ async fn a_prune_waits_for_the_day_job() {
     assert_eq!(copied(&db).await, (80, 80));
 }
 
+// Property (race): a prune looks at the schema under its lock, which `migrate` takes too, so one that began before
+// `migrate` of another build made the statistics new removes nothing: it would copy a table that waits for its count.
+// Source of truth: the mark that such a `migrate` leaves (docs/spec/data.md#statistics-file), written here by hand.
+#[tokio::test]
+async fn a_prune_beside_another_build_removes_nothing() {
+    let db = with_two_tables().await;
+    let sql = "ALTER TABLE kind_day MODIFY COMMENT 'statistics.sql of another build'";
+    db.clickhouse().query(sql).execute().await.unwrap();
+    let e = prune_m(db.store()).await.unwrap_err();
+    assert!(matches!(e, Error::Behind { .. }), "{e}");
+    assert!(log(&db).await.is_empty());
+    assert_eq!(of(&db, "kind_day").await, []);
+}
+
 // Property (restricted: a full disk): `prune --before` does not wait for a holder of that lock that stands still until a
 // removal frees space: the day job while the governor says `stop`, and a rebuild, which has no lock `day_job`, past the
 // history guard. Source of truth: docs/spec/flow.md#disk ("The guards must not block the way out").
@@ -510,7 +524,7 @@ async fn a_prune_on_a_full_disk_waits_for_no_one_that_stands_still() {
         } else {
             free / 3 * 2
         };
-        engine_refusal(&db, refuse).await;
+        db.refuse_inserts_under(refuse).await;
         let doc = within("a prune under a disk guard", prune_m(db.store())).await;
         assert_eq!(doc.unwrap().id, Some(1));
         assert_eq!(copied(&db).await, (70, 40));
@@ -528,7 +542,7 @@ async fn a_removal_waits_for_a_day_that_no_tick_stops() {
         db.postgres().execute(lock, &[]).await.unwrap();
     }
     let refuse = u64::MAX / 2;
-    engine_refusal(&db, refuse).await;
+    db.refuse_inserts_under(refuse).await;
     let goes = async || {
         let min = DiskFreeMin::Bytes(refuse);
         beside(db.store(), min).await.unwrap().is_some()

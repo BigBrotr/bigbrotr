@@ -529,7 +529,16 @@ fn machine(cmd: &StoreCmd, global: &Global, out: &Out) -> Result<Option<Machine>
 /// `reader` its own from `pg_reader`, at every start but `--dry-run`, which writes nothing. The step is here, not in
 /// `migrations::migrate`: the test kit runs that for every test database, and SQL users are global on the shared engine
 /// (docs/spec/code.md#isolation).
-fn store(cmd: StoreCmd, global: &Global, out: &Out) -> u8 {
+fn store(mut cmd: StoreCmd, global: &Global, out: &Out) -> u8 {
+    if let StoreCmd::Migrate(migrate) = &mut cmd {
+        migrate.reads = match bigbrotr_jobs::stats::rebuild::reads() {
+            Ok(reads) => reads,
+            Err(e) => {
+                let what = "the steps of the statistics cannot be read";
+                return Failure::internal(what.into(), e.to_string()).print(out);
+            }
+        };
+    }
     let users = matches!(&cmd, StoreCmd::Migrate(m) if !m.dry_run);
     let machine = match machine(&cmd, global, out) {
         Ok(machine) => machine,

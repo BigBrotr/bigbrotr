@@ -6,12 +6,13 @@
 
 mod common;
 
+use std::num::NonZeroU64;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
-use bigbrotr_core::EventId;
 use bigbrotr_core::doc::EventsDoc;
-use bigbrotr_core::nip19::Input;
+use bigbrotr_core::nip19::{Coordinate, Input};
+use bigbrotr_core::{EventId, Kind, PubKey};
 use bigbrotr_query::{Budget, Cursor, Filter, Newest, Query, ReadError, plan};
 use bigbrotr_store::locator::Locator;
 use bigbrotr_store::testkit::{self, TempDb};
@@ -560,6 +561,95 @@ async fn addresses_at_meta() {
     assert_eq!(walk(&q, &filter(&json)).await.0, [id_of(3)]);
 }
 
+// Property: the current versions of a few addresses cost their own versions, whatever else their author wrote: a page of
+// them, by either order, and their count stay inside a budget that the 300,000 other addresses of the key pass five times
+// over; so for a `d` that is longer than a statement takes whole. Source of truth: docs/spec/data.md#current-state ("the
+// other addresses of the author cost nothing") and the two versions of each address written here.
+#[tokio::test]
+async fn an_address_among_many() {
+    let db = database().await;
+    let author = format!("unhex('{A5}')");
+    let at = |plus: &str| format!("{INS} * 86400 + number % 9000 + {plus}");
+    let others = "[['d', lower(hex(SHA256(toString(number))))]]";
+    bodies(&db, "o", 300_000, ["30382", &author, &at("0"), others]).await;
+    let long = "k".repeat(200);
+    let asked = format!("[['d', concat('{long}', toString(number))]]");
+    for (salt, plus) in [("a", "1"), ("b", "2")] {
+        bodies(&db, salt, 10, ["30382", &author, &at(plus), &asked]).await;
+    }
+    rebuild(&db, &ALL).await;
+    for table in ["events", "tags"] {
+        run(&db, &format!("OPTIMIZE TABLE {table} FINAL")).await;
+    }
+    let q = query(&db).await;
+    let newest: Vec<String> = db
+        .clickhouse()
+        .query(
+            "SELECT lower(hex(argMax(id, created_at))) AS newest FROM events WHERE startsWith(tags[1][2], 'kkk') \
+             GROUP BY tags[1][2] ORDER BY max(created_at) DESC",
+        )
+        .fetch_all()
+        .await
+        .unwrap();
+    assert_eq!(newest.len(), 10);
+    let list: Vec<String> = (0..10)
+        .map(|n| format!("\"30382:{A5}:{long}{n}\""))
+        .collect();
+    let f = filter(&format!(
+        r#"{{"coordinates": [{}], "limit": 500}}"#,
+        list.join(", ")
+    ));
+    let page = q.events(&f, Newest::OfAnyDate, None, budget(60_000)).await;
+    assert_eq!(ids_of(&page.unwrap()), newest);
+    let count = q.count(&f, None, budget(60_000)).await.unwrap();
+    assert_eq!(count.count, Some(10));
+}
+
+// Property: every door gives one current version of a coordinate: the filter `coordinates`, the address, and the profile of
+// the author. The newest version here is dated two days ahead, has no sighting, and its body is stored on its insert day and
+// again two days later: it arrived on the first of them, so it does not compete, and the older version is the current one.
+// Source of truth: docs/spec/data.md#current-state (the future rule) and the three rows written here.
+#[tokio::test]
+async fn every_door_has_one_current_version() {
+    let db = database().await;
+    run(&db, "SYSTEM STOP MERGES events").await;
+    let day = u64::try_from(INS).unwrap() * 86_400;
+    for (n, created_at, ins) in [
+        (1, day, INS),
+        (2, day + 2 * 86_400 + 100, INS),
+        (2, day + 2 * 86_400 + 100, INS + 2),
+    ] {
+        let id = id_of(n);
+        run(
+            &db,
+            &format!(
+                "INSERT INTO events (kind, pubkey, created_at, id, sig, tags, content, content_len, level, ins) VALUES \
+                 (0, unhex('{A1}'), {created_at}, unhex('{id}'), unhex(repeat('00', 64)), [], '{{}}', 2, 'full', {ins})"
+            ),
+        )
+        .await;
+    }
+    rebuild(&db, &ALL).await;
+    let q = query(&db).await;
+    let f = filter(&format!(r#"{{"coordinates": ["0:{A1}:"]}}"#));
+    let page = q.events(&f, Newest::OfAnyDate, None, ANSWER).await.unwrap();
+    let pubkey = PubKey(hex::decode(A1).unwrap().try_into().unwrap());
+    let address = Input::Address(Coordinate {
+        kind: Kind(0),
+        pubkey,
+        d: String::new(),
+    });
+    let event = q.event(&address, None, ANSWER).await.unwrap();
+    let author = q.author(&pubkey, ANSWER).await.unwrap();
+    let profile = author.profile.unwrap();
+    assert_eq!(
+        [ids_of(&page), vec![event.event.id], vec![profile.id]],
+        [[id_of(1)], [id_of(1)], [id_of(1)]]
+    );
+    assert_eq!(event.versions.map(NonZeroU64::get), Some(2));
+    assert_eq!(profile.versions.get(), 2);
+}
+
 // Property: each page item has the fields of its level, `as_of_ms` and `plan` are on every page, and the boundary
 // cases of a page answer without an error: `limit` 0, no match, an unknown relay (404), the shapes that this build
 // does not read (`422` or `400` naming the field, before any read), a cursor of another filter (`400`), and a cursor
@@ -812,7 +902,7 @@ async fn limits_run() {
     let list: Vec<String> = (0..1_000).map(|i| format!("\"30023:{A5}:d{i}\"")).collect();
 
     // 1,000 ids with the 1,000 addresses: 500 current versions and 500 older ones by id give the 500 current ones
-    rebuild(&db, &[Locator::IdIndex]).await;
+    rebuild(&db, &[Locator::IdIndex, Locator::Tags]).await;
     let asked: Vec<String> = db
         .clickhouse()
         .query(&format!(
@@ -859,40 +949,55 @@ async fn limits_run() {
 
     // The address reads ran under the budget, on the path of `coordinates` and on the path of `ids` with `coordinates`:
     // each statement has the time left of the budget as its time limit (over the 600 s that the profile of the reader sets
-    // by itself), and each read the row limit of the budget. Their number does not follow the number of coordinates: a
-    // request of the 1,000 addresses is 8 reads (the versions of the one (kind, pubkey), the arrivals of the 2,010 versions
-    // in 5 chunks, the bodies of the 1,000 winners in 2) and one estimate, that of the versions, as the others read by few
-    // keys. There were 10 (for each of the two filters page 1, page 2 three times in `walk`, and the count); each of the 8
-    // pages has 2 more reads for the marks of its 500 items. These need no estimate: one granule of 8,192 rows and three of
-    // 1,024 for each item are 5.6 M rows in one part and 90 M in 16, which the row limit of the budget holds.
+    // by itself), and a row limit, that of the budget or what the versions may take of it. Their number does not follow the
+    // number of coordinates: the versions of 1,000 addresses are read 200 at a time, and once more for the 10 whose newest
+    // one is from the future, each time with their arrivals, so 12 reads for each of 12 requests (for each of the two
+    // filters page 1 and page 2 in `walk`, twice, and the count; and the page and the count of the ids). A page has 2 reads
+    // of its bodies and 2 of the marks of its 500 items, a count 2 of the bodies. These need no estimate: one granule of
+    // 8,192 rows and three of 1,024 for each item are 5.6 M rows in one part and 90 M in 16, which the row limit of the
+    // budget holds.
     let reader = db.reader().await;
-    let (reads, estimates) = (10 * 8 + 16, 10);
-    for (plan, n) in [("address", reads + estimates), ("id_index", 2)] {
+    let of_address = "startsWith(log_comment, 'query address ')";
+    let of_ids = "startsWith(log_comment, 'query id_index ')";
+    let of_versions = "(query LIKE '%PARTITION BY kind, pubkey, address%' OR query LIKE '%min(first_seen)%') \
+                       AND query NOT LIKE '%query_log%'";
+    for (cond, n, is_all) in [
+        (of_address, 8 * 4 + 2 * 2, true),
+        (of_ids, 2, false),
+        (of_versions, 12 * 12, true),
+    ] {
         let log: Vec<(String, String, String)> = db
             .query_log(
                 &format!(
                     "SELECT log_comment, Settings['max_execution_time'], Settings['max_rows_to_read'] \
                      FROM system.query_log WHERE current_database = ? AND user = '{reader}' \
-                     AND type = 'QueryFinish' AND startsWith(log_comment, 'query {plan} ')"
+                     AND type = 'QueryFinish' AND {cond}"
                 ),
                 n,
             )
             .await;
-        if plan == "address" {
-            let of = |step: &str| log.iter().filter(|(of, ..)| of.ends_with(step)).count();
-            assert_eq!((of(" read"), of(" estimate")), (reads, estimates));
-            assert_eq!(log.len(), n);
+        if is_all {
+            assert_eq!(log.len(), n, "{cond}");
         }
         for (step, seconds, max_rows) in &log {
             let seconds: u64 = seconds.parse().unwrap_or(0);
             assert!((601..=3_600).contains(&seconds), "{step}: {seconds} s");
-            if step.ends_with(" read") {
-                assert_eq!(*max_rows, ANSWER.max_rows_to_read.to_string());
-            }
+            assert!(!step.ends_with(" estimate"), "{step}");
+            let max_rows: u64 = max_rows.parse().unwrap_or(0);
+            let of_budget = ANSWER.max_rows_to_read;
+            assert!(
+                (1..=of_budget).contains(&max_rows),
+                "{step}: {max_rows} rows"
+            );
+            assert!(
+                step.is_empty() || max_rows == of_budget,
+                "{step}: {max_rows}"
+            );
         }
     }
 
-    // A budget that holds the marks of one part but not of 16: each of their 2 reads has an estimate first.
+    // A budget that holds the marks of one part but not of 16: each of their 2 reads has an estimate first, beside the 2 of
+    // the bodies.
     let f = filter(&format!(
         r#"{{"coordinates": [{}], "limit": 500}}"#,
         list.join(", ")
@@ -903,11 +1008,7 @@ async fn limits_run() {
     let sent = sent.all_so_far(&db).await;
     let estimates = sent.iter().filter(|r| r.sql.starts_with("EXPLAIN"));
     let estimates = estimates.count();
-    assert_eq!(
-        (sent.len() - estimates, estimates),
-        (8 + 2, 1 + 2),
-        "{sent:?}"
-    );
+    assert_eq!((sent.len() - estimates, estimates), (2 + 2, 2), "{sent:?}");
 }
 
 /// `n` bodies of kind 1 by A1, one a second from T0, and their locators.
@@ -928,8 +1029,8 @@ async fn many(db: &TempDb, n: u64) {
 // what makes it pass, a narrower window but for an address, whose versions are read at every `created_at`; and
 // ClickHouse ran no read for it: the query log of the reader holds the `EXPLAIN ESTIMATE` of the path, for a count also the
 // look for one row of the range that fits, and nothing else, while the same filter inside the budget shows its reads
-// there. The versions of an
-// address are such a read, on the path of `coordinates` and on the path of `ids` with `coordinates`. The statements of the
+// there. The read of the versions of an address has no estimate, on the path of `coordinates` and on the path of `ids` with
+// `coordinates`: the engine refuses it by its row limit, before its first row. The statements of the
 // page inside the operator budget carry its limits. Source of truth: `system.query_log` of the engine, read as admin,
 // and docs/spec/api.md#budget.
 #[tokio::test]
@@ -978,19 +1079,20 @@ async fn budget_refuses_before_running() {
         let estimate = p.estimate.unwrap();
         assert_eq!(estimate.plan, plan);
         assert!(estimate.rows >= at_least, "{json}: {}", estimate.rows);
-        let is_lookup = ["address", "id_index"].contains(&plan);
-        if is_lookup {
-            assert_eq!(p.fix, ["use SQL for scans"], "{json}");
-        } else {
-            let narrow = p.fix.iter().any(|f| f == "narrow since/until");
-            assert!(narrow, "{json}: {:?}", p.fix);
-        }
+        let narrow = p.fix.iter().any(|f| f == "narrow since/until");
+        assert!(narrow, "{json}: {:?}", p.fix);
         assert_eq!(err.exit_code(), 2);
-        estimate.rows
+    };
+    // the engine counts the versions of an address by itself: the refusal has no estimate
+    let of_versions = |err: &ReadError, json: &str| {
+        let (rows, fix) = too_broad(err);
+        assert_eq!((rows, err.exit_code()), (None, 2), "{json}");
+        assert_eq!(fix, ["use SQL for scans"], "{json}");
+        let why = "to tell which version of each address is current takes more rows than this request has left";
+        assert!(err.to_string().starts_with(why), "{json}: {err}");
     };
     // a page is refused at a slice of one second, a granule at least, over the three quarters that slices may take
     let until = T0 + 5_089;
-    let mut versions = 0;
     for (json, plan, at_least) in [
         (
             format!(r#"{{"kinds": [1], "until": {until}}}"#),
@@ -1002,25 +1104,24 @@ async fn budget_refuses_before_running() {
             "events_key",
             226,
         ),
-        (
-            format!(r#"{{"coordinates": ["30023:{A2}:a"]}}"#),
-            "address",
-            5_000,
-        ),
-        // one second, and still every version
-        (
-            format!(r#"{{"coordinates": ["30023:{A2}:a"], "since": {until}, "until": {until}}}"#),
-            "address",
-            5_000,
-        ),
     ] {
         let err = q
             .events(&filter(&json), Newest::OfAnyDate, None, small)
             .await
             .unwrap_err();
-        versions = refused(&err, &json, plan, at_least);
+        refused(&err, &json, plan, at_least);
         let counted = q.count(&filter(&json), None, small).await.unwrap_err();
         assert_eq!(counted.problem().status, 422);
+    }
+    for json in [
+        format!(r#"{{"coordinates": ["30023:{A2}:a"]}}"#),
+        // one second, and still every version
+        format!(r#"{{"coordinates": ["30023:{A2}:a"], "since": {until}, "until": {until}}}"#),
+    ] {
+        let f = filter(&json);
+        let page = q.events(&f, Newest::OfAnyDate, None, small).await;
+        of_versions(&page.unwrap_err(), &json);
+        of_versions(&q.count(&f, None, small).await.unwrap_err(), &json);
     }
     // `ids` with `coordinates`: the `id_index` rows of the note and its body are inside the budget, the versions of the
     // address are not
@@ -1032,8 +1133,7 @@ async fn budget_refuses_before_running() {
         .events(&filter(&json), Newest::OfAnyDate, None, small)
         .await
         .unwrap_err();
-    // the estimate is that of the read of the versions, without the two reads before it
-    assert_eq!(refused(&err, &json, "id_index", 5_000), versions);
+    of_versions(&err, &json);
     // a request with no time left is refused before its first statement: the log below holds none of these
     let late = Budget {
         max_time: Duration::ZERO,
@@ -1079,7 +1179,7 @@ async fn budget_refuses_before_running() {
                  WHERE current_database = ? AND user = '{reader}' AND type = 'QueryFinish' \
                  AND startsWith(log_comment, 'query ') ORDER BY event_time_microseconds"
             ),
-            134,
+            129,
         )
         .await;
     let comments: Vec<&str> = log.iter().map(|r| r.0.as_str()).collect();
@@ -1088,8 +1188,8 @@ async fn budget_refuses_before_running() {
     // estimated every time, and `events` in key order first, for the hour and four halves. A count: the whole range, 1970 to
     // `until`, by each path, then by the best one, with its halves for the `since` that fits: 31 down to one second of
     // `by_time`, whose granule never does, and 23 to the last granule of `events`, of 226 rows, and the look for an event in
-    // it. `address`: one. The page of `ids` with `coordinates` read the `id_index` rows and the body of its id, and ended at
-    // the estimate of the versions; then the page inside the budget: the estimate of the range of `by_time`, its batch,
+    // it. The page of `ids` with `coordinates` read the `id_index` rows and the body of its id, and ended at the versions,
+    // which the engine refused as it did for the pages of the address (below); then the page inside the budget: the estimate of the range of `by_time`, its batch,
     // then the bodies and their marks. A read by a few keys has no estimate
     let mut expected = vec!["query by_time estimate"; 1 + 13];
     expected.extend(["query by_time estimate"; 1 + 31]);
@@ -1104,14 +1204,11 @@ async fn budget_refuses_before_running() {
     expected.extend(paths);
     expected.extend([paths[0]; 1 + 23]);
     expected.push("query events_key read");
-    let address = "query address estimate";
-    expected.extend([address, address].repeat(2));
     expected.extend([
         "query id_index estimate",
         "query id_index read",
         "query id_index estimate",
         "query id_index read",
-        "query id_index estimate",
         "query by_time estimate",
         "query by_time read",
         "query by_time read",
@@ -1137,13 +1234,16 @@ async fn budget_refuses_before_running() {
     let failed: Vec<String> = db
         .query_log(
             &format!(
-                "SELECT toString(type) FROM system.query_log WHERE current_database = ? AND user = '{reader}' \
+                "SELECT concat(toString(type), ' ', toString(exception_code)) FROM system.query_log \
+                 WHERE current_database = ? AND user = '{reader}' \
                  AND type != 'QueryStart' AND type != 'QueryFinish'"
             ),
-            0,
+            5 * 3,
         )
         .await;
-    assert!(failed.is_empty(), "{failed:?}");
+    // the versions of an address: a page and a count of each of its two filters, and the page of the ids. The engine
+    // counted the rows (TOO_MANY_ROWS) and read none: for the two estimates, by `tags` and by the author, and for the read
+    assert_eq!(failed, ["ExceptionBeforeStart 158"; 5 * 3]);
 }
 
 // Property: a miss while `id_index` waits for its whole rebuild is `503 index-incomplete`, for one event and for a page of

@@ -183,7 +183,7 @@ pub fn check(text: &str, exclude: &Exclude) -> Result<usize, String> {
         return Err("the list has no relay".to_owned());
     }
     let (mut hosts, mut above) = (HashSet::new(), 0.0);
-    for (n, (address, share, _)) in rows.iter().enumerate() {
+    for (n, (address, share, mean)) in rows.iter().enumerate() {
         let n = n + 1;
         let url = canonical(address)
             .ok_or_else(|| format!("relay {n}: the URL is not in its canonical form"))?;
@@ -206,6 +206,11 @@ pub fn check(text: &str, exclude: &Exclude) -> Result<usize, String> {
         if *share < above || *share > 1.0 {
             return Err(format!(
                 "relay {n}, {address}: the share is below the line above or over 1"
+            ));
+        }
+        if *share <= 0.0 || *mean < 1.0 {
+            return Err(format!(
+                "relay {n}, {address}: the share is 0 or an event has under one relay"
             ));
         }
         above = *share;

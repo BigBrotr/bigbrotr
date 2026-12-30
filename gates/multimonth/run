@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# The multi-month test (docs/spec/code.md#load-test, row "Many months"; EXIT v1.0 row 7; the study #950). No product
+# The multi-month test (docs/spec/code.md#load-test, row "Many months", docs/EXIT.md#days; the study #950). No product
 # code: the record tables of `bigbrotr migrate`, the month generator of gates/density/month.sh.
 #
 # usage: gates/multimonth/run [--quick] [--self-test] [--sync-rows N]
@@ -49,7 +49,7 @@
 # It prints "months N" once, at the end (N: the months filled; the count of the tools/longrun job, which takes the
 # first match of "months (\d+)": no other line may match it). The report (docs/spec/code.md#load-report), measured
 # values and no pass mark: report.json and report.md in $BB_SCRATCH/multimonth/<UTC time>/, beside the run log, the
-# series and the read keys. The held-out check of EXIT v1.0 row 7 takes the newest report of the row in
+# series and the read keys. `load.sh multimonth` takes the newest report of the row in
 # <git common directory>/loadtest/ and reads neither its flags nor its partial mark. So only the test of the row
 # copies its report there, into loadtest/<UTC time>/: a run with no flag whose report is not partial (publish).
 set -euo pipefail
@@ -268,7 +268,7 @@ report() {
   log "report: $OUT/report.json"
   publish
 }
-publish() {  # the report of the test of the row, whole, goes where the held-out check reads; no other report does
+publish() {  # the report of the test of the row, whole, goes where `load.sh multimonth` reads; no other report does
   if [ -n "$ARGS" ] || [ "$(jq .partial "$OUT/report.json")" != false ]; then return 0; fi
   local to=$LOADTEST/$STAMP
   mkdir -p "$to"
@@ -747,7 +747,7 @@ self_test_tag_key() {  # a row whose first single-letter tag has an empty value 
     [ "$KEY_PART" = 202611 ] && [[ $KEY_SQL == *"name = unhex('70') AND value = unhex('76')"* ]] ) \
     || { log "self-test: a first tag with an empty value made no read of the next tag"; return 1; }
 }
-self_test_measures() {  # after step_measures: the measures the held-out check reads, and the failed read
+self_test_measures() {  # after step_measures: the measures that `load.sh multimonth` reads, and the failed read
   local f=$OUT/measures.jsonl bad=0 path n m
   for path in $PATHS; do
     for m in read_ms read_p50_ms; do

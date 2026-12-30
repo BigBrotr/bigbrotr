@@ -29,7 +29,7 @@ pub enum Of<'a> {
     /// The events as they stood at this time, in Unix milliseconds: a table that a job counts anew each day.
     EventsAt(i64),
     /// A table that a job made of them, as it stands. It has the tags of a raised event only from its next rebuild on
-    /// (docs/spec/statistics.md#level-raise).
+    /// (docs/spec/statistics.md#richer-rows).
     Table(&'a str),
     /// The table as it stood at this time, in Unix milliseconds: a run of the ranking keeps what it read.
     TableAt(&'a str, i64),
