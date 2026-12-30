@@ -131,11 +131,11 @@ CLAUDE_FILES = [".claude/settings.json", ".claude/settings.local.json", ".claude
                 ".claude/rules", ".claude/commands", ".claude/skills", ".mcp.json"]  # what Claude Code reads in a repository (CLAUDE.md: any)
 PROTECTED = {"normal": ["tests/acceptance", *CLAUDE_FILES, "tools/project.json"],
              "high": ["tests/acceptance", *CLAUDE_FILES, "tools/project.json", "tools/profile", "tools/gate", "tools/merge-train",
-                      "tools/promote", "tools/tick", "tools/hooks", ".cargo", "rust-toolchain.toml", ".git/green-trees", ".git/loop.log"]}  # the core;
+                      "tools/promote", "tools/tick", "tools/hooks", ".cargo", "rust-toolchain.toml", ".git/green-trees", ".git/loop.log", ".git/loop.session"]}  # the core;
 # .cargo and rust-toolchain.toml set what every check runs (runner, flags, the toolchain). The other process
 # files (tools/next, status, longrun, publish-issues, signs, .github/ISSUE_TEMPLATE) are under the lock process of ROADMAP.md, and
 # .github/workflows under the lock ci: the run changes them by a reviewed PR. The Edit deny rules of .claude/settings.json are the same
-# list. .git/green-trees (a tree listed there skips the full gate) and .git/loop.log (its lines set the workers) only tools write.
+# list. .git/green-trees (a tree listed there skips the full gate) and .git/loop.log (its lines set the workers) only tools write; .git/loop.session (the session that is resumed) only the hook of the beat.
 OWNER_PATHS = PROTECTED["high"]  # at stakes normal a PR on one of these that is not PROTECTED gets the reviewer
 # Every file an agent reads at each start has a cap: it protects the attention and cost of every session start.
 # docs/EXIT.md has none: a reference file, of which an agent reads only the rows of its milestone.

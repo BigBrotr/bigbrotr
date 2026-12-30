@@ -135,7 +135,8 @@ def supervise(poll=POLL, pause=PAUSE, fast=FAST, beat=BEAT):
             log("stop: .git/loop.session is empty")
             break
         child = subprocess.Popen(command(model, same), cwd=ROOT, env=environment())
-        log("session start: pid %d%s%s" % (child.pid, ", resumes %s" % same if same else "", ", model %s" % model if model else ""))
+        named = model or (settings_model() if same else None)
+        log("session start: pid %d%s%s" % (child.pid, ", resumes %s" % same if same else "", ", model %s" % named if named else ""))
         why = "ended"
         while child.poll() is None:
             for name, reason in (("loop.stop", "stop"), ("loop.restart", "restart")):
@@ -163,6 +164,8 @@ def supervise(poll=POLL, pause=PAUSE, fast=FAST, beat=BEAT):
                 if os.path.exists(at("loop.stop")):
                     break
                 time.sleep(1)
+        else:  # it lasted until something ended it: the next start is a normal one
+            quick, model = 0, None
     os.path.exists(at("loop.pid")) and os.remove(at("loop.pid"))
 
 def trusted(path, config=None):
@@ -320,6 +323,10 @@ def self_test():
         write_id("same\n"); os.remove(g("loop.log")); tick("--start", "v0.1")
         text = until("exec sleep 300", lambda t: t.count("session start") >= 2 or (tick("--restart") and False))
         assert text.count("resumes same") >= 2, "11. a restart keeps the id: %s" % text
+        os.remove(g("loop.log"))
+        text = until('echo "$@" >> %s; [ $(wc -l < %s) -le 2 ] && exit 1; exec sleep 300' % (g("args"), g("args")),
+                     lambda t: os.path.exists(g("args")) and len(open(g("args")).readlines()) >= 4)
+        assert open(g("args")).read().splitlines()[2:4] == ["--model opus --effort high --resume same", "--resume same"], "11. after a fallback that lasted, a normal start: %s" % text
         os.makedirs(os.path.join(tmp, ".claude"))
         with open(os.path.join(tmp, ".claude", "settings.json"), "w") as f:
             f.write('{"model": "opus", "effortLevel": "high"}')
