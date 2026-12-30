@@ -306,16 +306,24 @@ An address is an alias when it answers as a path that cannot exist on its endpoi
 | It gives | What this says of the paths beside it |
 |---|---|
 | No upgrade, with an HTTP status below 500 other than 429 (404, 403) | The endpoint **routes by path** there: each path that answers is a relay of its own, and nothing is compared. Known for 30 days |
-| A valid NIP-01 answer ([validation](#validation), step 2) other than `CLOSED` with `rate-limited:` | The endpoint is **catch-all** there: its paths are compared, as below |
-| Anything else: no HTTP answer, HTTP 429, a status of 500 or more, `CLOSED` with `rate-limited:`, an upgrade with no valid answer | Nothing. It is asked again in a day, and a path is undecided meanwhile |
+| [An answer](#no-answer) to the `REQ` | The endpoint is **catch-all** there: its paths are compared, as below |
+| Anything else | Nothing. It is asked again in a day, and a path is undecided meanwhile |
 
 A 429 says "slow down" and nothing of the path: 4 endpoints with 52 bot URLs answered it in both runs (measured). A 403 is the answer of a host that refuses what it does not know: on 1 of 3 such endpoints a real path answers (measured).
+
+<a id="no-answer"></a>**An answer** of this test is one that says what the relay shows, and there are three:
+
+- an `EOSE`, with events before it or with none;
+- 10 events or more, also where no `EOSE` comes: one endpoint gave 50 events and no `EOSE` in each of its 13 looks (measured);
+- a `CLOSED` that no wait changes: `auth-required:`, `restricted:`, `blocked:`.
+
+**Everything else is no answer**, also where it is one for [validation](#validation): an `AUTH` challenge alone, every other `CLOSED`, a few events with no `EOSE`, silence. A made-up path that gives it has no result, and an address that gives it is undecided. Two relays of one host with one fault would show the same, and one fault is no proof that they are one (test `a_relay_that_does_not_answer_is_no_empty_one`). The live run holds such answers of relays that gave 45 to 50 events in their other looks: 4 with a challenge alone, 2 cut at 6 and at 8 events, and 3 closed with a text of the relay, two of them the two sides of one look (measured).
 
 **The relay that it reaches** is the first that gives the same: at most 4 are asked (start value), the reference of the endpoint, then the relays with aliases there, then the others, the newest first. The **reference of an endpoint** is its root URL while that is an `active` relay; else, when the root is an alias, the end of its `alias_of` chain in the registry ([data.md#canonical](data.md#canonical)) while that is `active`; else the oldest `active` URL there. With no reference no test runs: the candidate is the first relay of its endpoint. When none gives the same at the first look, the first two get [a second one](#second-look). When one of those asked is silent and not `down`, nobody can say what the made-up path reaches: a path is undecided, and the next test there asks them again. Else the first address that shows the same is that relay, and the later ones are its aliases: a host whose unknown paths give an empty relay, beside a root and two paths with events of their own, has four relays (test `empty_addresses_are_one_relay`).
 
 **The comparison** of an address with that relay:
 
-1. Another access answer (an `AUTH` challenge or a `CLOSED` prefix on one of the two): another relay.
+1. Another access answer (an `AUTH` challenge or a refusal on one of the two): another relay.
 2. 10 events or more on both sides: a Jaccard overlap of the ids of 0.9 or more is an alias, one below 0.5 another relay, one between them undecided.
 3. Else the [document](#document-rule) decides.
 
@@ -332,7 +340,7 @@ HTTP 429, a status of 500 or more or no answer says nothing of a document. The d
 
 **Undecided is a relay.** What no test decides is an `active` relay and its events are collected, so a doubt never costs an event. It is tested again a day later, and then once a week (start values).
 
-**What nothing outside tells apart.** Two relays of one endpoint that refuse a reader without a key in the same words, or that are both empty, and that give one document count as one. `relay alias <url> --none` parts them ([cli.md#relay](cli.md#relay)).
+**What nothing outside tells apart.** Two relays of one endpoint that refuse a reader without a key in the same words, or that both have no event of the four kinds, and that give one document count as one. `relay alias <url> --none` parts them ([cli.md#relay](cli.md#relay)).
 
 <a id="kept-answers"></a>**An address costs one connection.** What the made-up path and its relay answered serves every test of the endpoint for two hours, in memory (start value). An address then costs its own connection, and one `GET` where events prove nothing; an alias needs no [validation](#validation).
 
@@ -360,7 +368,7 @@ The answers of 2,000 endpoints and 2,000 tests are kept at most (start value). W
 
 | Fact | Number |
 |---|---|
-| Step 1 | catch-all 384 and 390 endpoints, routes by path 193 and 187. It changed on 8 endpoints: 7 went from a 502, a 503 or an upgrade with no answer to catch-all. The 100 endpoints that refused with a status below 500 other than 429 did so in both runs. 3 of them answered 403 (49 bot URLs): on 1 a path answers while the root and the random path get 403; on 2 every URL asked gets 403. 4 more endpoints answered 429 in both runs (52 bot URLs; 2 are haven endpoints); the probe ended an endpoint there, so no pair of them is measured. No step 1 got a 503 with `Retry-After` or a `CLOSED` with `rate-limited:`; 1 got a `NOTICE` and no answer to the `REQ`, and the probe keeps no text of it. The probe did not count an upgrade answered only by an `AUTH` challenge as a valid answer (4 and 3 endpoints, counted as routes by path); the test does ([validation](#validation), step 2) |
+| Step 1 | catch-all 384 and 390 endpoints, routes by path 193 and 187. It changed on 8 endpoints: 7 went from a 502, a 503 or an upgrade with no answer to catch-all. The 100 endpoints that refused with a status below 500 other than 429 did so in both runs. 3 of them answered 403 (49 bot URLs): on 1 a path answers while the root and the random path get 403; on 2 every URL asked gets 403. 4 more endpoints answered 429 in both runs (52 bot URLs; 2 are haven endpoints); the probe ended an endpoint there, so no pair of them is measured. No step 1 got a 503 with `Retry-After` or a `CLOSED` with `rate-limited:`; 1 got a `NOTICE` and no answer to the `REQ`, and the probe keeps no text of it. The probe did not count an upgrade answered only by an `AUTH` challenge as a valid answer (4 and 3 endpoints, counted as routes by path); nor does the test ([no answer](#no-answer)) |
 | A bot path that answers where the random path is refused with a status below 500 | at the root: 0 endpoints. Below a parent path (`/v1/<words>`): 11 endpoints; step 3 says alias on 25 and 19 of their 50 pairs. Step 1 at the root does not see these, so the made-up path is below the parent path ([the second run](#alias-no-event)) |
 | Known aliases with 10 or more events on both sides | overlap 1.0 on 1,197 of 1,220 pairs and on 1,199 of 1,229; 0.9 or more on 99.4% and 98.9%. All 21 pairs with 10 to 19 events: 1.0 |
 | One relay, asked the same `REQ` again some seconds later (the reference of an endpoint, once per pair) | another answer on 20 of 273 and 36 of 272 endpoints: the `until` does not freeze the answer. The cause is not measured |

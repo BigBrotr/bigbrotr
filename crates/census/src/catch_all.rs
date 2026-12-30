@@ -13,6 +13,7 @@ use bigbrotr_core::url::{RelayUrl, canonical};
 use bigbrotr_net::dial::DialError;
 use bigbrotr_store::pg::rows::endpoint::{Endpoint, Random, Step1};
 
+use crate::alias::EVENTS;
 use crate::monitor::{Open, Read, ReadEnd};
 
 /// What a made-up path said is asked again after this time (start value, docs/spec/census.md#alias-retest).
@@ -40,11 +41,9 @@ pub fn random_path(relay: &RelayUrl, parent: &str, random: u64) -> Option<RelayU
 
 /// What the `open` and the `read` of a made-up path say (docs/spec/census.md#alias-test):
 /// - no upgrade, with an HTTP status below 500 other than 429: the host routes by path there;
-/// - a valid NIP-01 answer (`EOSE`, an `EVENT`, a `CLOSED` with a message, or an `AUTH` challenge, as validation step 2
-///   reads it) other than `CLOSED` with `rate-limited:`: catch-all, with its access answer (the word of a `CLOSED`
-///   prefix, else `auth` after a challenge, else `""`) and whether an `EVENT` came;
-/// - every other case is no result: no HTTP answer, HTTP 429 or 500 and above, `CLOSED` with `rate-limited:`, a
-///   refusing `NOTICE`, or an upgrade with no valid answer.
+/// - an answer to the `REQ` that says what the path shows (`access`): catch-all, with its access and whether an `EVENT`
+///   came;
+/// - every other case is no result.
 ///
 /// `None` when nothing was asked: the pause of the host began before the dial or the `REQ`.
 pub fn reading(open: &Open, read: Option<&Read>) -> Option<Step1> {
@@ -73,20 +72,19 @@ pub fn reading(open: &Open, read: Option<&Read>) -> Option<Step1> {
     })
 }
 
-/// The access answer of a valid NIP-01 answer: the word of its `CLOSED` prefix, else `auth` after a challenge, else
-/// `""`. `None`: no valid answer, or one of the `refused` class.
+/// The access of what a relay answered to the `REQ` of the alias test, for the few answers that say what it shows
+/// (docs/spec/census.md#no-answer): `""`, or `auth` after a login challenge, for an answer that came to its `EOSE` or has
+/// events enough to compare; the word of a refusal that no wait changes. `None`: every other one, as two relays with one
+/// fault would show the same.
 pub(crate) fn access(read: &Read) -> Option<&'static str> {
-    let challenge = read.auth_challenge.then_some("auth");
+    let served = if read.auth_challenge { "auth" } else { "" };
     match &read.end {
-        ReadEnd::Eose | ReadEnd::Event => Some(challenge.unwrap_or("")),
-        ReadEnd::Closed { message, .. } => match Closed::parse(message) {
-            Closed::RateLimited => None,
-            // An empty `CLOSED` is no answer of its own.
-            _ if message.is_empty() => challenge,
-            prefix => Some(prefix.label()),
-        },
-        ReadEnd::Silent | ReadEnd::Broken => challenge,
-        ReadEnd::RefusedNotice(_) | ReadEnd::Paused => None,
+        ReadEnd::Eose => Some(served),
+        ReadEnd::Event if usize::try_from(read.events).is_ok_and(|n| n >= EVENTS) => Some(served),
+        ReadEnd::Closed { message, .. } => Some(Closed::parse(message))
+            .filter(|c| c.is_fixed())
+            .map(Closed::label),
+        _ => None,
     }
 }
 
@@ -133,13 +131,12 @@ mod tests {
     }
 
     // Property: a made-up path reads an upgrade refused with a status below 500 but 429 (404, 403, a redirect, 499) as "routes
-    // by path"; 429, a status of 500 or more, a failed connection of any kind, a `CLOSED` with `rate-limited:`, a
-    // refusing `NOTICE`, an empty `CLOSED` and an upgrade with no answer as no result; any valid NIP-01 answer as
-    // catch-all, with the word of its `CLOSED` prefix (`other` for none of the list), else `auth` after a challenge,
-    // else `""`, and whether an `EVENT` came; and a pause that held the dial or the `REQ` as nothing asked. Source of
-    // truth: "The made-up path" of docs/spec/census.md#alias-test, validation step 2 of docs/spec/census.md#validation
-    // (an `AUTH` challenge is an answer, a `NOTICE` alone is not), the column comment of `random_access` in
-    // docs/spec/data.md#postgresql; the cases written out here.
+    // by path"; 429, a status of 500 or more and a failed connection of any kind as no result; and a pause that held the
+    // dial or the `REQ` as nothing asked. Of the answers to a `REQ` a few say what the relay shows, each with its access
+    // and whether an `EVENT` came: an `EOSE`, 10 events, and a refusal that no wait changes. Every other one is no result,
+    // with and without a login challenge: each other prefix, a word that no NIP has, a text with no prefix, none, events
+    // cut before the tenth, silence. Source of truth: the prefixes of NIP-01 and NIP-42 with their meanings there; the
+    // cases written out here.
     #[test]
     fn readings() {
         let pause = Pause {
@@ -173,42 +170,50 @@ mod tests {
             assert_eq!(reading(&failed(e), None), None, "{e}");
         }
         let up = Open::default();
-        let cases = [
-            (read(ReadEnd::Eose, 1, false), catch_all("", true)),
-            (read(ReadEnd::Eose, 0, true), catch_all("auth", false)),
-            (read(ReadEnd::Event, 1, true), catch_all("auth", true)),
+        for (end, events, access) in [
+            (ReadEnd::Eose, 0, None),
+            (ReadEnd::Eose, 1, None),
+            (ReadEnd::Event, 10, None),
             (
-                read(closed("auth-required: members only"), 0, true),
-                catch_all("auth-required", false),
+                closed("auth-required: members only"),
+                0,
+                Some("auth-required"),
             ),
-            (
-                read(closed("restricted: no"), 0, false),
-                catch_all("restricted", false),
-            ),
-            (read(closed("go away"), 0, false), catch_all("other", false)),
-            (read(closed(""), 0, true), catch_all("auth", false)),
-            (read(ReadEnd::Silent, 0, true), catch_all("auth", false)),
-            (read(ReadEnd::Broken, 0, true), catch_all("auth", false)),
-            (
-                read(closed("rate-limited: slow down"), 0, true),
-                Some(Step1::NoResult),
-            ),
-            (read(closed(""), 0, false), Some(Step1::NoResult)),
-            (
-                read(
-                    ReadEnd::RefusedNotice(Refusal::Notice(RateWord::Rate)),
-                    0,
-                    true,
-                ),
-                Some(Step1::NoResult),
-            ),
-            (read(ReadEnd::Silent, 0, false), Some(Step1::NoResult)),
-            (read(ReadEnd::Broken, 0, false), Some(Step1::NoResult)),
-            (read(ReadEnd::Paused, 0, false), None),
-        ];
-        for (r, want) in cases {
-            assert_eq!(reading(&up, Some(&r)), want, "{r:?}");
+            (closed("restricted: no"), 0, Some("restricted")),
+            (closed("blocked: not you"), 0, Some("blocked")),
+        ] {
+            for (challenge, served) in [(false, ""), (true, "auth")] {
+                let r = read(end.clone(), events, challenge);
+                let want = catch_all(access.unwrap_or(served), events > 0);
+                assert_eq!(reading(&up, Some(&r)), want, "{r:?}");
+            }
         }
+        let words = [
+            "rate-limited",
+            "error",
+            "invalid",
+            "unsupported",
+            "pow",
+            "mute",
+            "duplicate",
+            "payment-required",
+            "whatever",
+        ];
+        let texts = words.map(|word| format!("{word}: no")).into_iter();
+        let texts = texts.chain(["go away".to_owned(), String::new()]);
+        let nothing = texts.map(|text| (closed(&text), 0)).chain([
+            (ReadEnd::Event, 9),
+            (ReadEnd::Silent, 0),
+            (ReadEnd::Broken, 0),
+            (ReadEnd::RefusedNotice(Refusal::Notice(RateWord::Rate)), 0),
+        ]);
+        for (end, events) in nothing {
+            for challenge in [false, true] {
+                let r = read(end.clone(), events, challenge);
+                assert_eq!(reading(&up, Some(&r)), Some(Step1::NoResult), "{r:?}");
+            }
+        }
+        assert_eq!(reading(&up, Some(&read(ReadEnd::Paused, 0, false))), None);
         assert_eq!(reading(&up, None), Some(Step1::NoResult));
     }
 

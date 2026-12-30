@@ -1072,6 +1072,98 @@ async fn a_relay_with_new_events_is_no_alias_of_an_empty_one() {
     assert_eq!(c.state(&new).await, Some(("active".into(), None)));
 }
 
+/// A host of two relays with one document, which ask each socket for a login. `/` and the unknown paths reach the first,
+/// `/other` the second. Each gives its message to a `REQ`: the verb and what follows the id of the subscription. `None`
+/// closes the socket.
+fn login_host(first: Option<[&'static str; 2]>, second: Option<[&'static str; 2]>) -> u16 {
+    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let serve = move |tcp: TcpStream| {
+        let mut head = [0; 2_048];
+        let n = tcp.peek(&mut head).unwrap_or_default();
+        let head = String::from_utf8_lossy(&head[..n]).to_lowercase();
+        if !head.contains("upgrade: websocket") {
+            let _ = (&tcp).read(&mut [0; 2_048]);
+            let doc = r#"{"name":"one program"}"#;
+            let length = doc.len();
+            let head = "HTTP/1.1 200 OK\r\ncontent-type: application/nostr+json";
+            let answer = format!("{head}\r\ncontent-length: {length}\r\n\r\n{doc}");
+            let _ = (&tcp).write_all(answer.as_bytes());
+            return;
+        }
+        let gives = match head.starts_with("get /other ") {
+            true => second,
+            false => first,
+        };
+        let Ok(mut ws) = tokio_tungstenite::tungstenite::accept(tcp) else {
+            return;
+        };
+        let _ = ws.send(Message::text(r#"["AUTH","a challenge"]"#));
+        while let Ok(message) = ws.read() {
+            let Message::Text(text) = message else {
+                continue;
+            };
+            let req: serde_json::Value = serde_json::from_str(&text).unwrap();
+            let answer = match gives {
+                Some(["EOSE", _]) => serde_json::json!(["EOSE", req[1]]),
+                Some([verb, text]) => serde_json::json!([verb, req[1], text]),
+                None => return,
+            };
+            if req[0] == "REQ" {
+                let _ = ws.send(Message::text(answer.to_string()));
+            }
+        }
+    };
+    std::thread::spawn(move || {
+        for tcp in listener.incoming().flatten() {
+            std::thread::spawn(move || serve(tcp));
+        }
+    });
+    port
+}
+
+// Property: a relay that gives no answer to the `REQ`, no reason for its `CLOSED`, a fault of its own, or a text with no
+// prefix, said nothing of its events: it is no alias of another one with the same document, which is empty or says the same. The unknown paths of
+// an empty relay are its aliases. Source of truth: the frames that the host of the test sends; NIP-01, whose example of
+// `error:` is a database that does not answer; the state read with SQL.
+#[tokio::test]
+async fn a_relay_that_does_not_answer_is_no_empty_one() {
+    let c = Census::new().await;
+    let empty = Some(["EOSE", ""]);
+    let fault = Some(["CLOSED", "error: could not connect to the database"]);
+    let unnamed = Some(["CLOSED", "try later"]);
+    let hosts = [
+        ("drops.test", empty, None),
+        ("no-reason.test", empty, Some(["CLOSED", ""])),
+        ("fault.test", fault, fault),
+        ("unnamed.test", unnamed, unnamed),
+    ];
+    let dialer = c.net(&hosts.map(|(host, ..)| host)).await;
+    let tester = Tester::new(&dialer);
+    let mut states = Vec::new();
+    for (host, first, second) in hosts {
+        let root = format!("ws://{host}:{}", login_host(first, second));
+        let of = c.put(active(&root)).await;
+        let [other, x] = ["/other", "/x"].map(|p| format!("{root}{p}"));
+        // One pass for each, as both take more connections than the root has for a test at once.
+        for (hour, url) in [&other, &x].into_iter().enumerate() {
+            c.candidates(&[url]).await;
+            let at = T0 + i64::try_from(hour).unwrap() * HOUR;
+            c.validate(&tester, at).await;
+        }
+        if first == empty {
+            assert_eq!(
+                c.state(&x).await,
+                Some(("alias".into(), Some(of))),
+                "{host}"
+            );
+        }
+        states.push((host, c.state(&other).await.map(|(state, _)| state)));
+    }
+    let active = Some("active".to_owned());
+    assert_eq!(states, hosts.map(|(host, ..)| (host, active.clone())));
+}
+
 // Property: an address that no test decides is a relay, so its events are collected; it is tested again a day later and
 // then once a week, and is an alias as soon as a test says so. Source of truth: "Undecided" of
 // docs/spec/census.md#alias-test; `state` and `recheck_at` read with SQL.
