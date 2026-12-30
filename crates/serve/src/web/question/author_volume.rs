@@ -308,7 +308,7 @@ impl Volume {
         let heads = heads.chain(keys.into_iter().flatten());
         let over_time = OverTime {
             periods,
-            what: "Events from the 100 most active keys",
+            what: "Share of the events from the 100 most active keys",
             unit: "% from the 100 most active keys",
             span: self.own.span(&doc.range, Period::Month),
             most_days: MOST_DAYS,

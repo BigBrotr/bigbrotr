@@ -3023,13 +3023,14 @@ fn health_of_odd_relays() {
     let days = days.iter().find(|svg| svg[0].is("ch-yticks")).unwrap();
     assert!(days.iter().any(|t| t.text == "28 Nov"));
     let rows = table(&found);
-    assert_eq!(rows.len(), 21);
+    // the seven days of the relay with no round have one reason, so they are one row
+    assert_eq!(rows.len(), 15);
     assert_eq!(rows[7][0], ONION);
     assert_eq!(
-        rows[20],
+        rows[14],
         [
             "wss://none.example",
-            "2026-12-04",
+            "2026-11-28 to 2026-12-04",
             "census stopped: unknown"
         ]
     );
@@ -3748,10 +3749,11 @@ fn a_line_has_its_name() {
     }
     let marks = marks(&found, "chart-w", 720.0);
     let way: Vec<&Mark> = marks.iter().filter(|m| m.class == "lead-r").collect();
-    let dot = marks.iter().rfind(|m| m.class.contains("cp-2")).unwrap();
+    let line = marks.iter().find(|m| m.class == "line cp-2").unwrap();
+    let last = line.at.last().unwrap().0;
     assert!(
-        way.len() == 1 && near(way[0].at[0].0, dot.at[0].0, 0.6),
-        "{way:?} {dot:?}"
+        way.len() == 1 && near(way[0].at[0].0, last, 0.6),
+        "{way:?} {line:?}"
     );
     // two lines on one place have no room for two names
     let near_lines = [
@@ -3803,7 +3805,7 @@ fn spread_has_two_marks() {
             }
         }
         let said = texts(&found, form, width);
-        for wanted in ["3 to 4 relays", "half 512 ms, 95 % 8 s"] {
+        for wanted in ["3 to 4 relays", "half 512 ms, 95 % ≈8 s"] {
             assert!(said.iter().any(|(.., text)| text == wanted), "{said:?}");
         }
     }

@@ -39,7 +39,7 @@ const HOW: [&str; 4] = [
     "Seen: this installation received it from a relay or from an import. An event that was deleted or removed later \
      stays in the count. A kind that the configuration skips has none.",
     "Low coverage: fewer than 0.8 of the collected relays gave the month, by their number or weighted by their events. \
-     Its columns are hatched: they can be low because this installation read less.",
+     A chart hatches it: its numbers can be low because this installation read less.",
     "A change is between two closed months. It has no percent when the two were read from different parts of the relays.",
 ];
 

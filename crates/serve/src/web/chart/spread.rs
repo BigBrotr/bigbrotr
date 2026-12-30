@@ -92,17 +92,18 @@ impl Log {
     }
 }
 
-/// The time in one unit: the mark has the exact place, and the numbers have every digit.
+/// The time in one unit, `≈5 h` where it is not a whole one: the mark has the exact place, and the numbers have every digit.
 fn about(ms: u64) -> [Part; 2] {
-    let to = |unit: u64| (ms + unit / 2) / unit;
-    let (n, unit) = match ms {
-        0..1_000 => (ms, "ms"),
-        1_000..60_000 => (to(1_000), "s"),
-        60_000..3_600_000 => (to(60_000), "min"),
-        3_600_000..86_400_000 => (to(3_600_000), "h"),
-        _ => (to(86_400_000), "d"),
+    let (unit, name) = match ms {
+        0..1_000 => (1, "ms"),
+        1_000..60_000 => (1_000, "s"),
+        60_000..3_600_000 => (60_000, "min"),
+        3_600_000..86_400_000 => (3_600_000, "h"),
+        _ => (86_400_000, "d"),
     };
-    [("val", fmt::count(n)), ("u", format!(" {unit}"))]
+    let n = fmt::count((ms + unit / 2) / unit);
+    let sign = if ms % unit == 0 { "" } else { "≈" };
+    [("val", format!("{sign}{n}")), ("u", format!(" {name}"))]
 }
 
 fn draw(rows: &[Spread], narrow: bool) -> Drawing {

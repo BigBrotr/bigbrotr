@@ -217,6 +217,9 @@ type Column = (String, Vec<Value>);
 /// Periods beside each other with no value, `first..=last`, and their one reason.
 type Run = (usize, usize, &'static str);
 
+/// The periods `first..=last` of one row of a table: one with a value, or those of a run with its reason.
+type Row = (usize, usize, Option<&'static str>);
+
 /// The columns of `series`, and their periods: as many as the longest one has.
 fn named(series: &[Series<'_>]) -> (Vec<Column>, usize) {
     let n = series.iter().map(|s| s.values.len()).max().unwrap_or(0);
@@ -276,20 +279,38 @@ fn table(frame: &Frame<'_>, head: Vec<Head>, rows: Vec<Vec<Cell>>) -> Html {
     })
 }
 
-/// The table of the values of `columns`: a row for each period, with the words of its values at its end.
+/// The table of the values of `columns`: a row for each period, with the words of its values at its end, and one row for
+/// periods side by side that have no value for one reason.
 fn numbers(frame: &Frame<'_>, plot: &Plot<'_>, n: usize, columns: &[Column]) -> Html {
     let (head, rows) = numbers_of(plot, n, columns);
-    table(frame, head, rows)
+    table(frame, head, rows.into_iter().map(|(_, row)| row).collect())
 }
 
-/// The head and the rows of `numbers`.
-fn numbers_of(plot: &Plot<'_>, n: usize, columns: &[Column]) -> (Vec<Head>, Vec<Vec<Cell>>) {
-    let mut rows: Vec<Vec<Cell>> = Vec::new();
-    let mut notes: Vec<String> = Vec::new();
+/// The rows of `n` periods: the runs that `reason` has words for, and each other period alone.
+fn by_reason(n: usize, reason: impl Fn(usize) -> Option<&'static str>) -> Vec<Row> {
+    let mut rows: Vec<Row> = Vec::new();
     for k in 0..n {
-        let mut row = vec![Cell::Text(plot.x.key(k))];
+        let why = reason(k);
+        match rows.last_mut() {
+            Some((_, last, words)) if why.is_some() && *words == why => *last = k,
+            _ => rows.push((k, k, why)),
+        }
+    }
+    rows
+}
+
+/// The head and the rows of `numbers`, each with its first period.
+fn numbers_of(
+    plot: &Plot<'_>,
+    n: usize,
+    columns: &[Column],
+) -> (Vec<Head>, Vec<(usize, Vec<Cell>)>) {
+    let mut rows: Vec<(usize, Vec<Cell>)> = Vec::new();
+    let mut notes: Vec<String> = Vec::new();
+    for (k, last, why) in by_reason(n, |k| silent(columns, k)) {
+        let mut row = vec![Cell::Text(run(plot, k, last))];
         let mut words: Vec<&str> = Vec::new();
-        if let Some(why) = silent(columns, k) {
+        if let Some(why) = why {
             row.push(Cell::Gap(columns.len(), why));
         } else {
             for value in columns.iter().filter_map(|(_, values)| values.get(k)) {
@@ -301,14 +322,14 @@ fn numbers_of(plot: &Plot<'_>, n: usize, columns: &[Column]) -> (Vec<Head>, Vec<
                 words.extend(note.filter(|note| !words.contains(note)));
             }
         }
-        rows.push(row);
+        rows.push((k, row));
         notes.push(words.join("; "));
     }
     let mut head = vec![Head::Words(plot.x.head(plot.period))];
     head.extend(columns.iter().map(|(name, _)| Head::Number(name.clone())));
     if notes.iter().any(|note| !note.is_empty()) {
         head.push(Head::Words("Note".to_owned()));
-        for (row, note) in rows.iter_mut().zip(notes) {
+        for ((_, row), note) in rows.iter_mut().zip(notes) {
             match row.last_mut() {
                 Some(Cell::Gap(columns, _)) => *columns += 1,
                 _ => row.push(Cell::Note(note)),
@@ -335,17 +356,17 @@ pub fn numbers_beside(
     for (at, cells) in cells.iter().enumerate().rev() {
         let after = at + 2;
         head.splice(after..after, heads.iter().cloned().map(Head::Number));
-        for (k, row) in rows.iter_mut().enumerate() {
+        for (k, row) in &mut rows {
             if let Some(Cell::Gap(columns, _)) = row.last_mut() {
                 *columns += heads.len();
                 continue;
             }
-            let mut own = cells.get(k).cloned().unwrap_or_default();
+            let mut own = cells.get(*k).cloned().unwrap_or_default();
             own.resize(heads.len(), String::new());
             row.splice(after..after, own.into_iter().map(Cell::Number));
         }
     }
-    table(frame, head, rows)
+    table(frame, head, rows.into_iter().map(|(_, row)| row).collect())
 }
 
 /// The reason why no column has a value in period `k`.
@@ -641,15 +662,9 @@ fn number(v: f64) -> String {
 
 /// The runs of periods that `reason` has words for, each with its one reason.
 fn gaps(n: usize, reason: impl Fn(usize) -> Option<&'static str>) -> Vec<Run> {
-    let mut runs: Vec<Run> = Vec::new();
-    for k in 0..n {
-        let Some(why) = reason(k) else { continue };
-        match runs.last_mut() {
-            Some((_, last, words)) if *last + 1 == k && *words == why => *last = k,
-            _ => runs.push((k, k, why)),
-        }
-    }
-    runs
+    let rows = by_reason(n, reason).into_iter();
+    rows.filter_map(|(first, last, why)| Some((first, last, why?)))
+        .collect()
 }
 
 /// The runs of periods in which a column has low coverage: the hatched bands under a line.
