@@ -147,12 +147,9 @@ fn relay_references() -> Vec<Reference> {
         .into();
     let mut largest_sessions: SessionsDoc = golden("sessions");
     // A window to the second, and the longest status.
-    largest_sessions.items[0].t_from += 1;
-    largest_sessions.items[0].t_to += 1;
-    (
-        largest_sessions.items[0].id,
-        largest_sessions.items[0].found,
-    ) = (9_999_999_999, 9_999_999_999);
+    let longest = &mut largest_sessions.items[0];
+    (longest.t_from, longest.t_to) = (Some(1_795_824_001), Some(1_795_910_401));
+    (longest.id, longest.found) = (9_999_999_999, 9_999_999_999);
     let mut largest_checks: ChecksDoc = golden("checks");
     largest_checks.items[1].reason_text = Some(words);
 

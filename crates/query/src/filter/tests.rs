@@ -188,6 +188,30 @@ fn every_field_named() {
     assert_eq!(refused(&json!({ "authors": [note] })).1, ["authors"]);
 }
 
+// Property: a filter with many refused fields names the first 20 and how many more there are, so a stranger gets no more
+// than he sends. Source of truth: docs/spec/api.md#errors, the count of the fields written here.
+#[test]
+fn twenty_refused_fields_are_named() {
+    for (n, more) in [
+        (20, None),
+        (21, Some("and 1 more")),
+        (8_000, Some("and 7980 more")),
+    ] {
+        let fields: Vec<String> = (0..n).map(|i| format!("\"{i:x}\":0")).collect();
+        let body = format!("{{{}}}", fields.join(","));
+        let problem = Filter::parse(body.as_bytes(), NOW_MS)
+            .unwrap_err()
+            .problem();
+        let named = problem.errors.iter().map(|e| e.field.clone());
+        let mut want: Vec<String> = (0..20).map(|i| format!("{i:x}")).collect();
+        want.extend(more.map(|_| String::new()));
+        assert_eq!(named.collect::<Vec<_>>(), want, "{n}");
+        assert_eq!(more, problem.errors.get(20).map(|e| e.reason.as_str()));
+        let answer = serde_json::to_string(&problem).unwrap();
+        assert!(answer.len() < 4_096, "{n}: {} bytes", answer.len());
+    }
+}
+
 // Property: a body that is not a JSON object is one error on the whole filter, never a panic. Source of truth: RFC 8259
 // (the grammar of JSON) and NIP-01 (a filter is an object).
 #[test]

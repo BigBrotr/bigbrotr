@@ -1006,6 +1006,48 @@ async fn slow_clients_end() {
     assert!(answer.len() < 64 * 1024 * 1024, "{}", answer.len());
 }
 
+// Property: a client that has not sent its whole request holds the door against nobody: with every place taken, all but one
+// by the half of a body, a new client gets its answer in the place of the one that waits the longest, which gets none. The
+// request on which serve works, older than all of them, gets its answer whole. Source of truth: "at most 1,024 open
+// connections", and 10 s for a body, whose end is a `408` (docs/spec/security.md#hostile-reader).
+#[tokio::test(flavor = "multi_thread")]
+async fn half_a_request_holds_no_door() {
+    let (entered, asked) = tokio::sync::oneshot::channel::<()>();
+    let (release, held) = tokio::sync::oneshot::channel::<()>();
+    let once = Arc::new(Mutex::new(Some((entered, held))));
+    let held = move || {
+        let (entered, held) = once.lock().unwrap().take().unwrap();
+        async move {
+            entered.send(()).unwrap();
+            held.await.unwrap();
+            "whole"
+        }
+    };
+    let web = Pages::default()
+        .public("/held", axum::routing::get(held))
+        .public("/page", axum::routing::get(async || "a page"));
+    let db = TempDb::unmigrated().await;
+    let api = Routes::default().public(__path_echo, echo);
+    let addr = start(bare(&db).await, api, web).await;
+    let at_work = tokio::spawn(async move { get(addr, "/held").await });
+    asked.await.unwrap();
+    let half = "POST /v1/probe/asked HTTP/1.1\r\nhost: s\r\ncontent-length: 9\r\n\r\n{";
+    let mut waiting = Vec::new();
+    for _ in 1..1024 {
+        let mut stream = TcpStream::connect(addr).await.unwrap();
+        stream.write_all(half.as_bytes()).await.unwrap();
+        waiting.push(stream);
+    }
+
+    assert_eq!(get(addr, "/page").await.text(), "a page");
+    let mut answer = Vec::new();
+    // its end can be a reset
+    let _ = waiting[0].read_to_end(&mut answer).await;
+    assert_eq!(String::from_utf8(answer).unwrap(), "");
+    release.send(()).unwrap();
+    assert_eq!(at_work.await.unwrap().text(), "whole");
+}
+
 // Property: a stop ends no answer in the middle and takes no new connection. Source of truth: a client that asked
 // before the stop, and docs/spec/code.md#roles (a role ends clean on its signal).
 #[tokio::test]

@@ -431,7 +431,7 @@ async fn a_count_of_a_kind_that_is_not_stored_whole() {
         ),
         (
             vec![of(&[1, 6], "none"), of(&[1, 7], "none")],
-            closed("kinds 6, 7 are not stored in full here"),
+            closed("kinds 6-7 are not stored in full here"),
         ),
         (
             vec![of(&[1], "nostr"), of(&[1, 7], "none")],
@@ -439,5 +439,55 @@ async fn a_count_of_a_kind_that_is_not_stored_whole() {
         ),
     ] {
         assert_eq!(client.count(&filters).await, want, "{filters:?}");
+    }
+}
+
+// Property: a `COUNT` that names no kind asks for each one that the client gets, so where one is not stored in full the
+// number is `approximate`, and nothing found is a `CLOSED` with the kinds, never 0. A kind that a client without a login
+// never gets, and the ephemeral ones, which no relay keeps, change nothing. Source of truth: docs/spec/api.md#archive-relay,
+// the levels and the bodies of the fixture.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_count_that_names_no_kind() {
+    let db = world().await;
+    let (seven, gift_wrap) = (Selector::Kind(Kind(7)), Selector::Kind(Kind(1059)));
+    let of = |tag: &str| json!({ "#t": [tag] });
+    let of_notes = json!({ "kinds": [1], "#t": ["nostr"] });
+    for (rules, default, lacks) in [
+        (
+            vec![(Selector::Kind(Kind(1)), Level::Full)],
+            Level::Skip,
+            Some("unsupported: kinds 0, 2-3, 5-"),
+        ),
+        (
+            vec![(seven, Level::Skip)],
+            Level::Full,
+            Some("unsupported: kind 7 is not stored in full here"),
+        ),
+        (vec![(gift_wrap, Level::Skip)], Level::Full, None),
+    ] {
+        let kinds = KindPolicy::new(&rules, default).unwrap();
+        let store = async || db.store_as(&db.reader().await).await;
+        let operator = common::query_storing(&db, store().await, kinds.clone()).await;
+        let visitor = common::query_storing(&db, store().await, kinds).await;
+        let installation = Box::pin(common::installation(&db.postgres_url())).await;
+        let app = App::public(common::access(), operator, visitor, installation);
+        let addr = start(std::sync::Arc::new(app.limited(common::HOUR))).await;
+        let mut client = Client::open(addr).await;
+        let found = client.count(&[of("nostr")]).await;
+        assert!(found[2]["count"].as_u64().unwrap() > 0, "{found}");
+        assert_eq!(found[2]["approximate"] == true, lacks.is_some(), "{found}");
+        let none = client.count(&[of("none")]).await;
+        match lacks {
+            Some(why) => {
+                assert_eq!(none[0], "CLOSED");
+                let said = none[2].as_str().unwrap();
+                assert!(said.starts_with(why), "{said}");
+                assert!(said.ends_with("not stored in full here"), "{said}");
+            }
+            None => assert_eq!(none, json!(["COUNT", "s", { "count": 0 }])),
+        }
+        // one that names the kind that is whole
+        let notes = client.count(std::slice::from_ref(&of_notes)).await;
+        assert_eq!(notes[2].get("approximate"), None, "{notes}");
     }
 }

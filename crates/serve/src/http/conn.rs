@@ -1,21 +1,23 @@
 //! The connections of serve (docs/spec/security.md#hostile-reader): at most `MAX_CONNECTIONS` open at once, and a
 //! deadline on every state in which a connection waits for its client. A head arrives in 10 s and holds at most 64 KiB;
-//! a connection with no request, and one whose client does not read its answer, ends after 60 s without a byte.
+//! a connection with no request, and one whose client does not read its answer, ends after 60 s without a byte. With all
+//! places taken a new connection gets that of the one that waits the longest for its client.
 
 use std::io;
 use std::net::SocketAddr;
 use std::pin::Pin;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::task::{Context, Poll, ready};
 use std::time::Duration;
 
 use axum::extract::connect_info::Connected;
 use axum::serve::{IncomingStream, Listener};
+use futures_util::task::AtomicWaker;
 use socket2::SockRef;
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 use tokio::net::{TcpListener, TcpStream};
-use tokio::sync::{OwnedSemaphorePermit, Semaphore};
+use tokio::sync::Notify;
 use tokio::time::{Instant, Sleep};
 
 const MAX_CONNECTIONS: usize = 1024;
@@ -32,17 +34,88 @@ const MAX_HEAD_BYTES: usize = 64 * 1024;
 /// so a client that reads is as fast as before.
 const MAX_UNSENT_BYTES: u32 = 64 * 1024;
 
-/// The listener of serve. Beyond the limit a new connection waits in the queue of the kernel until one ends.
+/// The listener of serve.
 pub(super) struct Door {
     listener: TcpListener,
-    slots: Arc<Semaphore>,
+    most: usize,
+    places: Vec<Arc<Place>>,
+    /// A place is free, or one more connection waits for its client.
+    moved: Arc<Notify>,
 }
 
 impl Door {
     pub(super) fn new(listener: TcpListener) -> Door {
         Door {
             listener,
-            slots: Arc::new(Semaphore::new(MAX_CONNECTIONS)),
+            most: MAX_CONNECTIONS,
+            places: Vec::new(),
+            moved: Arc::default(),
+        }
+    }
+
+    /// Whether a place is free. With none, the connection that waits the longest for its client is to give its own, one
+    /// at a time.
+    fn has_place(&mut self) -> bool {
+        self.places.retain(|place| place.now().held != Held::Free);
+        if self.places.len() < self.most {
+            return true;
+        }
+        let mut longest: Option<(&Place, MutexGuard<'_, Now>)> = None;
+        for place in &self.places {
+            let now = place.now();
+            if now.held == Held::AskedBack {
+                return false;
+            }
+            let is_longer = |of: &(_, MutexGuard<'_, Now>)| now.since < of.1.since;
+            if now.works == 0 && longest.as_ref().is_none_or(is_longer) {
+                longest = Some((place, now));
+            }
+        }
+        if let Some((place, mut now)) = longest {
+            now.held = Held::AskedBack;
+            drop(now);
+            place.task.wake();
+        }
+        false
+    }
+}
+
+/// The place of one connection.
+struct Place {
+    now: Mutex<Now>,
+    /// The task of the connection.
+    task: AtomicWaker,
+    moved: Arc<Notify>,
+}
+
+struct Now {
+    /// The requests that are here whole and have no answer yet, and the session of a relay socket: while there is one, the
+    /// connection keeps its place.
+    works: usize,
+    /// Since when it waits for its client with nothing to work on: for a request, whose bytes count for nothing until the
+    /// last one is here, or to take the next byte of an answer.
+    since: Instant,
+    held: Held,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Held {
+    Taken,
+    AskedBack,
+    Free,
+}
+
+impl Place {
+    fn now(&self) -> MutexGuard<'_, Now> {
+        self.now.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// `Err` once the door has asked for the place: the connection ends, whatever it does.
+    fn is_kept(&self, cx: &Context<'_>) -> io::Result<()> {
+        self.task.register(cx.waker());
+        match self.now().held {
+            Held::AskedBack => Err(io::ErrorKind::ConnectionAborted.into()),
+            _ => Ok(()),
         }
     }
 }
@@ -52,15 +125,24 @@ impl Listener for Door {
     type Addr = SocketAddr;
 
     async fn accept(&mut self) -> (Conn, SocketAddr) {
-        let Ok(permit) = Arc::clone(&self.slots).acquire_owned().await else {
-            // Nothing closes the semaphore.
-            return std::future::pending().await;
-        };
         let (stream, addr) = Listener::accept(&mut self.listener).await;
+        while !self.has_place() {
+            self.moved.notified().await;
+        }
         // An answer is written whole; without this the last part of it can wait for an acknowledgement.
         let _ = stream.set_nodelay(true);
         let _ = SockRef::from(&stream).set_tcp_notsent_lowat(MAX_UNSENT_BYTES);
-        (Conn::new(stream, permit), addr)
+        let place = Arc::new(Place {
+            now: Mutex::new(Now {
+                works: 0,
+                since: Instant::now(),
+                held: Held::Taken,
+            }),
+            task: AtomicWaker::new(),
+            moved: Arc::clone(&self.moved),
+        });
+        self.places.push(Arc::clone(&place));
+        (Conn::new(stream, place), addr)
     }
 
     fn local_addr(&self) -> io::Result<SocketAddr> {
@@ -73,10 +155,11 @@ impl Listener for Door {
 type Steps = Arc<AtomicUsize>;
 
 /// The client of a request: its address, for the debug log, and the state of its connection.
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 pub(crate) struct Peer {
     addr: SocketAddr,
     steps: Steps,
+    place: Arc<Place>,
 }
 
 impl Peer {
@@ -89,6 +172,12 @@ impl Peer {
         self.steps.fetch_add(1, Ordering::Relaxed);
         Answering(Arc::clone(&self.steps))
     }
+
+    /// The connection keeps its place until the guard goes.
+    pub(crate) fn working(&self) -> Working {
+        self.place.now().works += 1;
+        Working(Arc::clone(&self.place))
+    }
 }
 
 pub(crate) struct Answering(Steps);
@@ -99,11 +188,24 @@ impl Drop for Answering {
     }
 }
 
+pub(crate) struct Working(Arc<Place>);
+
+impl Drop for Working {
+    fn drop(&mut self) {
+        let mut now = self.0.now();
+        now.works -= 1;
+        now.since = Instant::now();
+        drop(now);
+        self.0.moved.notify_one();
+    }
+}
+
 impl Connected<IncomingStream<'_, Door>> for Peer {
     fn connect_info(stream: IncomingStream<'_, Door>) -> Peer {
         Peer {
             addr: *stream.remote_addr(),
             steps: Arc::clone(&stream.io().steps),
+            place: Arc::clone(&stream.io().place),
         }
     }
 }
@@ -117,18 +219,25 @@ pub(super) struct Conn {
     steps: Steps,
     /// `steps` when this connection last looked.
     seen: usize,
-    _permit: OwnedSemaphorePermit,
+    place: Arc<Place>,
+}
+
+impl Drop for Conn {
+    fn drop(&mut self) {
+        self.place.now().held = Held::Free;
+        self.place.moved.notify_one();
+    }
 }
 
 impl Conn {
-    fn new(stream: TcpStream, permit: OwnedSemaphorePermit) -> Conn {
+    fn new(stream: TcpStream, place: Arc<Place>) -> Conn {
         Conn {
             stream,
             deadline: Box::pin(tokio::time::sleep(HEAD_TIME)),
             head: Some(0),
             steps: Steps::default(),
             seen: 0,
-            _permit: permit,
+            place,
         }
     }
 
@@ -163,6 +272,7 @@ impl Conn {
     ) -> Poll<io::Result<usize>> {
         if written.is_ready() {
             self.arm(IDLE_TIME);
+            self.place.now().since = Instant::now();
             return written;
         }
         Poll::Ready(Err(ready!(self.overdue(cx))))
@@ -175,6 +285,7 @@ impl AsyncRead for Conn {
         cx: &mut Context<'_>,
         buf: &mut ReadBuf<'_>,
     ) -> Poll<io::Result<()>> {
+        self.place.is_kept(cx)?;
         if self.working() {
             // The body of the request has the deadline of its reader (`params`).
             return Pin::new(&mut self.stream).poll_read(cx, buf);
@@ -202,6 +313,7 @@ impl AsyncWrite for Conn {
         cx: &mut Context<'_>,
         buf: &[u8],
     ) -> Poll<io::Result<usize>> {
+        self.place.is_kept(cx)?;
         self.working();
         let written = Pin::new(&mut self.stream).poll_write(cx, buf);
         self.wrote(cx, written)
@@ -212,6 +324,7 @@ impl AsyncWrite for Conn {
         cx: &mut Context<'_>,
         bufs: &[io::IoSlice<'_>],
     ) -> Poll<io::Result<usize>> {
+        self.place.is_kept(cx)?;
         self.working();
         let written = Pin::new(&mut self.stream).poll_write_vectored(cx, bufs);
         self.wrote(cx, written)

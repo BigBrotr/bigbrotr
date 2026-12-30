@@ -353,11 +353,12 @@ fn lines(doc: &RelayDoc, now_ms: i64) -> Vec<Html> {
     lines
 }
 
-/// The alert `RelayDown since 2026-12-08 14:05 UTC: …`.
+/// The alert `ListedRelayDown since 2026-12-08 14:05 UTC: …`, with no time where nobody knows its start.
 fn alert(alert: &RelayAlert) -> Html {
-    let at = fmt::moment(alert.since_ms, fmt::To::Minute);
+    let since = alert.since_ms.map(|at| fmt::moment(at, fmt::To::Minute));
+    let since = since.map_or_else(String::new, |at| format!(" since {at} UTC"));
     fmt::said(&format!(
-        "Alert {} since {at} UTC: {}",
+        "Alert {}{since}: {}",
         fmt::visible(&alert.name),
         cells::cut(&fmt::visible(&alert.value), 200)
     ))
