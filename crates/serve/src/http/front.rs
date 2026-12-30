@@ -362,8 +362,7 @@ impl Head {
             let body = serde_json::to_vec(&doc).unwrap_or_default();
             ("application/problem+json", body)
         } else {
-            let context = self.context.clone().with_verdict(app).await;
-            let page = web::error::page(&doc, context);
+            let page = web::error::page(app, &doc, self.context.clone()).await;
             (web::HTML, page.as_str().as_bytes().to_vec())
         };
         parts

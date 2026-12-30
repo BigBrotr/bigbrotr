@@ -1202,9 +1202,6 @@ main.wrap { padding-top: var(--s-6); padding-bottom: var(--s-8); }
 .block .figs + * { margin-top: var(--s-3); }
 /* a figure that links to its page: violet is the sign of a link, the line comes under the pointer */
 .fig-num a { text-decoration: none; }
-/* last known values, not current: the figures lose the accent and keep their ink */
-.last-known { display: contents; }
-.last-known .fig-num, .last-known .fig-num a { color: var(--ink-2); }
 .fig-num a:hover { text-decoration: underline; text-decoration-thickness: 2px; }
 /* the overview of the home: a heading over its blocks */
 .ov-h { margin-top: var(--s-7); }

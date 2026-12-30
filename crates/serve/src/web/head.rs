@@ -109,7 +109,7 @@ impl Context {
         self.leads("/docs").then_some(document)
     }
 
-    pub(crate) async fn with_verdict(mut self, app: &App) -> Context {
+    async fn with_verdict(mut self, app: &App) -> Context {
         if self.reader.is_ops() {
             self.verdict = app.installation.status().await.ok().map(|doc| doc.verdict);
         }

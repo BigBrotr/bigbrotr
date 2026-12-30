@@ -114,6 +114,11 @@ async fn open(db: &TempDb, user: &str, ranks: bool) -> App {
 pub(crate) async fn public(db: &TempDb) -> App {
     let operator = Box::pin(query(db, &db.reader().await)).await;
     let anonymous = Box::pin(query(db, &visitor(db).await)).await;
+    public_over(db, operator, anonymous).await
+}
+
+/// The same with the two queries given.
+pub(crate) async fn public_over(db: &TempDb, operator: Query, anonymous: Query) -> App {
     let mut installation = Box::pin(installation(&db.postgres_url())).await;
     installation.about.access_mode = AccessMode::Public;
     App::public(access(), operator, anonymous, installation).limited(HOUR)
