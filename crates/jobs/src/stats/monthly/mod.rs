@@ -14,7 +14,6 @@ use std::ops::RangeInclusive;
 
 use bigbrotr_core::policy::RESTRICTED;
 use bigbrotr_core::time::Partition;
-use bigbrotr_core::{clock, unix_ms};
 use bigbrotr_store::ops::doctor::Day;
 use bigbrotr_store::pg::rows::derived::{self, Derived, State};
 use bigbrotr_store::pg::rows::job::monthly;
@@ -303,15 +302,7 @@ impl Reads {
                 const GROUPS: &str = "holder_groups";
                 run::statement(job, session, sql::load(FILE)?, of, FILE).await?;
                 place::renew(job.store, GROUPS).await?;
-                let at = [("at", unix_ms(clock::now()).into())];
-                run::statement(
-                    job,
-                    session,
-                    sql::load(GROUPS)?,
-                    &[of, &at].concat(),
-                    GROUPS,
-                )
-                .await?;
+                run::statement(job, session, sql::load(GROUPS)?, of, GROUPS).await?;
                 Ok(Vec::new())
             }
             Reads::Requests => {

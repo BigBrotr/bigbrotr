@@ -4,7 +4,6 @@
 
 use std::collections::BTreeSet;
 
-use bigbrotr_core::{clock, unix_ms};
 use bigbrotr_store::ops::doctor::Day;
 use bigbrotr_store::pg::rows::derived::{self, State};
 use bigbrotr_store::pg::rows::job::{HEADLINE, Headlines};
@@ -181,11 +180,10 @@ impl Mark {
 /// One `INSERT` with the rows `names` of `day`.
 async fn write(job: Job<'_>, session: &Session, day: Day, names: &[&str]) -> Result<(), Error> {
     let d = u16::try_from(day).map_err(|_| Error::NoInsertDay { day })?;
-    let params: [(&str, Value); 4] = [
+    let params: [(&str, Value); 3] = [
         ("d", d.into()),
         ("names", names.into()),
         ("kept_from", kept_from(job).await?.into()),
-        ("at", unix_ms(clock::now()).into()),
     ];
     let sql = job.store.job_views(sql::load(FILE)?)?;
     run::statement(job, session, &sql, &params, FILE).await

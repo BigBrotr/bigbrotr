@@ -88,7 +88,7 @@ async fn count(job: Job<'_>, session: &Session, mut row: Derived) -> Result<(), 
     look_up(job, session, d).await?;
     let (stored, not_stored, coordinates, vanish) = targets(job).await?;
     let (by_id, by_coordinate, by_vanish) = marked(job).await?;
-    let params: [(&str, Value); 9] = [
+    let params: [(&str, Value); 8] = [
         ("d", d.into()),
         ("ids_stored", stored.into()),
         ("ids_not_stored", not_stored.into()),
@@ -97,7 +97,6 @@ async fn count(job: Job<'_>, session: &Session, mut row: Derived) -> Result<(), 
         ("marked_by_id", by_id.into()),
         ("marked_by_coordinate", by_coordinate.into()),
         ("marked_by_vanish", by_vanish.into()),
-        ("at", unix_ms(clock::now()).into()),
     ];
     run::statement(job, session, sql::load(TABLE)?, &params, TABLE).await?;
     // The row names no relay, but an answer gives the oldest map version of its tables.

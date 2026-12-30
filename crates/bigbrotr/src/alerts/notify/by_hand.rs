@@ -15,7 +15,7 @@ use super::{
 };
 use crate::cli::{Failure, Global, Out, Style};
 use crate::config::{self, seeds::Seeds};
-use crate::date::{today, unix_ms};
+use crate::date::{self, unix_ms};
 use crate::https::HttpsClient;
 use crate::key::shown;
 
@@ -96,7 +96,7 @@ fn test(global: &Global, out: &Out) -> Result<u8, Failure> {
         ));
     }
     // A file that maintain refuses still leaves the targets to try, under the name of the install folder.
-    let checked = config::check(&global.config, today(), Seeds::load());
+    let checked = config::check(&global.config, date::today(), Seeds::load());
     let config = checked
         .sound()
         .map(|(config, _)| config)

@@ -657,10 +657,18 @@ const OF_THE_ENGINE: &[&str] = &[
 ];
 
 /// One clock on a tree: a read of the host's time outside `core::clock`, and a statement that asks an engine for the
-/// time. In Rust a bare `now()` is SQL: the function of ours has its module before it, or its unit in its name. Tests,
-/// the fake relays and the test kit have the time of the host.
+/// time. The `elapsed` of a `SystemTime` reads the host too: it gives a `Result`, that of an `Instant` does not. In Rust
+/// a bare `now()` or `today()` is SQL: the function of ours has its module before it, or its unit in its name. Tests, the
+/// fake relays and the test kit have the time of the host.
 fn clock_findings(root: &Path) -> Vec<String> {
-    let of_host = ["SystemTime::now", "UNIX_EPOCH.elapsed"];
+    let of_host = |line: &str| {
+        let on_result = [
+            "?", ".is_ok", ".is_err", ".ok()", ".unwrap", ".expect", ".map",
+        ];
+        let mut elapsed = line.split(".elapsed()").skip(1);
+        line.contains("SystemTime::now")
+            || elapsed.any(|after| on_result.iter().any(|call| after.starts_with(call)))
+    };
     let of_engine = [
         "now64(",
         "yesterday()",
@@ -697,12 +705,9 @@ fn clock_findings(root: &Path) -> Vec<String> {
         let mut marks = text.match_indices("\n#[cfg(test)]\n");
         let end = marks.find(is_tests).map_or(text.len(), |(at, _)| at);
         for (n, line) in code_lines(&text[..end]) {
-            let has = |calls: &[&str]| calls.iter().any(|call| line.contains(call));
-            // `today()` in Rust is the function of ours.
-            let asks_engine = bare(line, "now()")
-                || path.ends_with(".sql") && bare(line, "today()")
-                || has(&of_engine);
-            if has(&of_host) || asks_engine && !OF_THE_ENGINE.contains(&path.as_str()) {
+            let asks_engine = ["now()", "today()"].iter().any(|call| bare(line, call))
+                || of_engine.iter().any(|call| line.contains(call));
+            if of_host(line) || asks_engine && !OF_THE_ENGINE.contains(&path.as_str()) {
                 found.push(format!("{path}:{n}: {}", line.trim()));
             }
         }
@@ -926,7 +931,7 @@ fn scanners_find_planted_violations() {
     let fuzzed: &[(&str, &str)] = &[("parse", "event_parse")];
     write(
         "crates/serve/src/age.rs",
-        "fn now() -> SystemTime { clock::now() }\n// SystemTime::now\nlet at = self.now();\n",
+        "fn now() -> SystemTime { clock::now() }\n// SystemTime::now\nlet at = self.now();\nstart.elapsed().as_secs()\n",
     );
     assert!(lookup_findings(&root).is_empty());
     assert_eq!(clock_findings(&root), Vec::<String>::new());
@@ -964,7 +969,10 @@ fn scanners_find_planted_violations() {
         "migrations/clickhouse/0001_record.sql",
         "CREATE VIEW v AS SELECT id FROM t GROUP BY id\nSETTINGS optimize_aggregation_in_order = 1;\n",
     );
-    write("crates/serve/src/age.rs", "let at = SystemTime::now();\n");
+    write(
+        "crates/serve/src/age.rs",
+        "let at = SystemTime::now();\nsince.elapsed().is_ok_and(|age| age > DAY)\n\"WHERE day = today()\"\n",
+    );
     write(
         "crates/query/sql/age.sql",
         "SELECT created_at <= toUnixTimestamp(now()) FROM bigbrotr.events\n",
@@ -995,6 +1003,8 @@ fn scanners_find_planted_violations() {
         [
             "crates/query/sql/age.sql:1: SELECT created_at <= toUnixTimestamp(now()) FROM bigbrotr.events",
             "crates/serve/src/age.rs:1: let at = SystemTime::now();",
+            "crates/serve/src/age.rs:2: since.elapsed().is_ok_and(|age| age > DAY)",
+            "crates/serve/src/age.rs:3: \"WHERE day = today()\"",
         ]
     );
     assert_eq!(lookups, ["crates/bigbrotr/src/event.rs:1: lookup::event"]);

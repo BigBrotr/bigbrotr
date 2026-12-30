@@ -1000,7 +1000,8 @@ impl<'s> Work<'s> {
         };
         let told = &mut self.told;
         let waits = |since: SystemTime| {
-            if since.elapsed().is_ok_and(|waits| waits >= PROGRESS) && told.elapsed() >= PROGRESS {
+            let waited = clock::now().duration_since(since);
+            if waited.is_ok_and(|waited| waited >= PROGRESS) && told.elapsed() >= PROGRESS {
                 *told = Instant::now();
                 said(Said::WaitsForDisk(since));
             }

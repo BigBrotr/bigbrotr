@@ -14,6 +14,7 @@ mod slices;
 
 use std::time::{Duration, Instant};
 
+use bigbrotr_core::{clock, unix_ms};
 use bigbrotr_store::Store;
 use bigbrotr_store::client::{Query, RowStream};
 use bigbrotr_store::disk::DiskFreeMin;
@@ -122,7 +123,8 @@ pub(crate) async fn settled(
     place::settle(job.store, next).await
 }
 
-/// Sends `query`, a block that fills a table (`statement`), and says how long the engine worked on it.
+/// Sends `query`, a block that fills a table (`statement`), and says how long the engine worked on it. `{now:Int64}` of
+/// its SQL is the time of the send, Unix ms: a value of the caller would be that before the wait.
 async fn send(
     job: Job<'_>,
     session: &Session,
@@ -131,6 +133,7 @@ async fn send(
 ) -> Result<Duration, Error> {
     let _turn = may_start(job).await?;
     session.prove().await?;
+    let query = query.param("now", unix_ms(clock::now()));
     let start = Instant::now();
     query.execute().await.map_err(failed(kind))?;
     Ok(start.elapsed())
