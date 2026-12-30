@@ -1590,13 +1590,12 @@ fn insert_day(day: Day) -> Result<u16, Error> {
 mod tests {
     #![allow(clippy::unwrap_used)]
 
-    use bigbrotr_store::ops::prune::statistics::{By, Of, TABLES};
+    use bigbrotr_store::ops::prune::statistics::{Of, TABLES};
 
     use super::{FROM_SIGHTINGS, Table, tables};
 
     // Property: a removal copies the rows of exactly those tables whose months a rebuild takes from the copies, by the same
-    // month of a row, for the same removals and after the days of the same job. Source of truth: the steps and the monthly
-    // tables.
+    // month of a row and for the same removals. Source of truth: the steps and the monthly tables.
     #[test]
     fn a_removal_copies_each_table_that_keeps_its_months() {
         let mut keep: Vec<_> = (tables().unwrap().into_iter())
@@ -1607,8 +1606,7 @@ mod tests {
                     _ if table.removals() == FROM_SIGHTINGS => "sightings",
                     _ => "events",
                 };
-                let is_monthly = !matches!(table, Table::Day(_));
-                (table.name(), table.of_months().unwrap().0, of, is_monthly)
+                (table.name(), table.of_months().unwrap().0, of)
             })
             .collect();
         let mut copied: Vec<_> = (TABLES.iter())
@@ -1618,7 +1616,7 @@ mod tests {
                     Of::Sightings => "sightings",
                     Of::Samples => "samples",
                 };
-                (table.table, table.month, of, table.by == By::Month)
+                (table.table, table.month, of)
             })
             .collect();
         keep.sort_unstable();

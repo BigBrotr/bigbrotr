@@ -210,9 +210,7 @@ async fn a_removal_stays_in_the_part() {
                 concat(hex(sipHash128(number)), repeat('-', 200)), {D}, 1, 1 FROM numbers(200000)"
     ))
     .await;
-    // The second round comes a day later, and waits for no day.
-    rig.pg(&format!("UPDATE derived SET done_ins = {}", D + 1))
-        .await;
+    rig.pg(&format!("UPDATE derived SET done_ins = {D}")).await;
     let before = Before::now();
     // The newest profile, contact list and relay list of an author stay, and the requests to vanish of an author of one
     // of them (docs/spec/data.md#present-state). No request of kind 5 names one here.
@@ -229,14 +227,11 @@ async fn a_removal_stays_in_the_part() {
     };
     let round = async |day| {
         let round = Box::pin(keep::round(rig.job(), &keep, after(day)));
-        round.await.unwrap()
+        round.await.unwrap().unwrap()
     };
     round(D).await;
     let last = round(D + 1).await;
-    assert!(
-        matches!(&last, keep::Round::Done(done) if done.removed.is_some()),
-        "{last:?}"
-    );
+    assert!(last.removed.is_some(), "{last:?}");
     assert_eq!(rig.read(months).await[0], "202606");
     let action = Action::Before {
         month: Month::parse("2026-07").unwrap(),
