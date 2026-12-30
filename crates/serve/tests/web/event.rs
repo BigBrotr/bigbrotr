@@ -197,8 +197,8 @@ async fn one_read_over_the_budget_takes_its_block() {
         },
         ..HOUR
     };
-    let app = limited(&db, none, Trust::default()).await;
-    let addr = start(app, http::api(), web::pages()).await;
+    let poor = limited(&db, none, Trust::default()).await;
+    let addr = start(poor, http::api(), web::pages()).await;
     let target = format!("/events/{}", id(NOTE));
     let page = asked(addr, &target, OPS).await;
     assert_eq!(page.status, 422, "{}", page.text());
