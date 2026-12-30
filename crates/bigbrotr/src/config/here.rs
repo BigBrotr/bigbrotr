@@ -15,8 +15,8 @@ use crate::cli::{Command, ConfigCmd, Failure, RelayCmd, StatusPart};
 use crate::render::form::few;
 
 /// The variable that `config env` gives the container of a role beside its file: `<service>:<path of the file>`. No role
-/// reads it. Without it a command takes the file for a whole one.
-pub(crate) const ROLE_FILE: &str = "BIGBROTR_ROLE_FILE";
+/// reads it. Without it a command takes the file for a whole one. A name that ends with `_FILE` is that of a secret.
+pub(crate) const FILE_OF_ROLE: &str = "BIGBROTR_FILE_OF_ROLE";
 
 /// The keys of the first screen of `status` that a role can lack: it answers in the container of each one all the same.
 const OF_STATUS: &[&str] = &["resources.bandwidth", "resources.transfer_per_month"];
@@ -30,7 +30,7 @@ pub(crate) struct LeftOut {
 }
 
 impl LeftOut {
-    /// Those of the keys `needs` that the file at `path` leaves out; `role_file` is the value of `ROLE_FILE`. `None` for a
+    /// Those of the keys `needs` that the file at `path` leaves out; `role_file` is the value of `FILE_OF_ROLE`. `None` for a
     /// file with all of them, as a whole one.
     pub(crate) fn of(
         path: &Path,
@@ -66,13 +66,13 @@ impl LeftOut {
 
 /// Those of `OF_STATUS` that the file at `path` leaves out.
 pub(crate) fn of_status(path: &Path) -> Option<LeftOut> {
-    let role_file = crate::env(ROLE_FILE);
+    let role_file = crate::env(FILE_OF_ROLE);
     LeftOut::of(path, role_file.as_deref(), |key| OF_STATUS.contains(&key))
 }
 
 /// What `command` shows of the file at `path`, or works by, and that file leaves out.
 pub(crate) fn left_out(command: &Command, path: &Path) -> Option<LeftOut> {
-    let role_file = crate::env(ROLE_FILE);
+    let role_file = crate::env(FILE_OF_ROLE);
     let every = matches!(
         command,
         Command::Config(ConfigCmd::Check { file: None, .. })

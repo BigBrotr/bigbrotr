@@ -423,22 +423,22 @@ services:
     command: [postgres, -c, shared_buffers=32MB, -c, work_mem=1024kB, …]   # from its part of memory
   migrate:                           # reads the target: the backup before an upgrade (#upgrade)
     environment: {BIGBROTR_BACKUP_URL: "file:///mnt/usb/bigbrotr-backups",
-                  BIGBROTR_ROLE_FILE: "migrate:/etc/bigbrotr/bigbrotr.toml"}   # config.md#in-a-role
+                  BIGBROTR_FILE_OF_ROLE: "migrate:/etc/bigbrotr/bigbrotr.toml"}   # config.md#in-a-role
     volumes:
       - {<<: *file, source: ./deploy/roles/migrate.0c94e1b7a25d3f68.toml}
       - {type: bind, source: "/mnt/usb/bigbrotr-backups", target: "/backups", bind: {create_host_path: true}}
   collect:
     cpus: 3.75
-    environment: {BIGBROTR_ROLE_FILE: "collect:/etc/bigbrotr/bigbrotr.toml"}
+    environment: {BIGBROTR_FILE_OF_ROLE: "collect:/etc/bigbrotr/bigbrotr.toml"}
     volumes: [{<<: *file, source: ./deploy/roles/collect.5be091c2d7a4e630.toml}]
   census:
     secrets: [identity_key]          # [census.publish] enabled = true
-    environment: {BIGBROTR_ROLE_FILE: "census:/etc/bigbrotr/bigbrotr.toml",
+    environment: {BIGBROTR_FILE_OF_ROLE: "census:/etc/bigbrotr/bigbrotr.toml",
                   BIGBROTR_IDENTITY_KEY_FILE: /run/secrets/identity_key}
     volumes: [{<<: *file, source: ./deploy/roles/census.a81f3c5e09b7d264.toml}]
   maintain:
     environment: {BIGBROTR_BACKUP_URL: "file:///mnt/usb/bigbrotr-backups", BIGBROTR_INSTANCE: "bigbrotr",
-                  BIGBROTR_ROLE_FILE: "maintain:/etc/bigbrotr/bigbrotr.toml"}
+                  BIGBROTR_FILE_OF_ROLE: "maintain:/etc/bigbrotr/bigbrotr.toml"}
     volumes:
       - {<<: *file, source: ./deploy/roles/maintain.63d7b0a9f1c2e845.toml}
       - {<<: *file, source: ./deploy/config, target: /etc/bigbrotr/install}   # what a backup copies
@@ -447,7 +447,7 @@ services:
     environment: {BIGBROTR_BACKUP_URL: "file:///mnt/usb/bigbrotr-backups", BIGBROTR_INSTANCE: "bigbrotr",
                   BIGBROTR_ROLES: "migrate:0c94e1b7… collect:5be091c2… census:a81f3c5e… maintain:63d7b0a9…"}   # each hash in full
   serve:                             # v0.6
-    environment: {BIGBROTR_ROLE_FILE: "serve:/etc/bigbrotr/bigbrotr.toml"}
+    environment: {BIGBROTR_FILE_OF_ROLE: "serve:/etc/bigbrotr/bigbrotr.toml"}
     volumes: [{<<: *file, source: ./deploy/roles/serve.7a1d0e4b93c65f12.toml}]
   cli:
     environment: {BIGBROTR_BACKUP_URL: "file:///mnt/usb/bigbrotr-backups", BIGBROTR_INSTANCE: "bigbrotr"}

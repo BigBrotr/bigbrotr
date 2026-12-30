@@ -31,7 +31,7 @@ use crate::alerts::rules_file::rules_file;
 use crate::caller::{NOT_WITH, OWN, ROLE_HASHES};
 use crate::cli::{Class, Failure};
 use crate::config::{
-    BACKUP_URL, Checked, Config, Cpus, GB, Given, IDENTITY_NPUB, INSTANCE, ROLE_FILE, Service,
+    BACKUP_URL, Checked, Config, Cpus, FILE_OF_ROLE, GB, Given, IDENTITY_NPUB, INSTANCE, Service,
     Split, role_file, role_hash, shown_file,
 };
 use crate::key::{KeyFile, MOUNTED};
@@ -1380,7 +1380,7 @@ impl Added {
             &mut serve,
         ];
         for ((service, hash), added) in roles.iter().zip(of_roles) {
-            added.line(ROLE_FILE, &format!("{}:{MOUNTED_FILE}", service.name()));
+            added.line(FILE_OF_ROLE, &format!("{}:{MOUNTED_FILE}", service.name()));
             added
                 .volumes
                 .push(format!("{{<<: *file, source: ./{}}}", path(*service, hash)));

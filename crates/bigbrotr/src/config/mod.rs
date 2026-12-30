@@ -75,7 +75,7 @@ pub(crate) use derived::{COLD_PER_RELAY, part_for};
 use estimate::Estimate;
 pub(crate) use estimate::{Cause, HistoryDownload, IndexRow, Text, index_bytes};
 use filters::Filters;
-pub(crate) use here::{ROLE_FILE, left_out, of_status};
+pub(crate) use here::{FILE_OF_ROLE, left_out, of_status};
 pub(crate) use identity::{IDENTITY_NPUB, Identity, alone, needs, source};
 pub(crate) use keys::INSTALLED;
 use kinds::{Kinds, Left, Rule, Search, SearchKinds};

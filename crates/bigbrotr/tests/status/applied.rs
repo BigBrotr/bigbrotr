@@ -262,13 +262,13 @@ async fn a_role_names_the_setting_that_it_has_not() {
         let own = f.dir.join(name).display().to_string();
         let mounted = format!("{role}:/etc/bigbrotr/bigbrotr.toml");
         assert!(
-            compose.contains(&format!("BIGBROTR_ROLE_FILE: \"{mounted}\"")),
+            compose.contains(&format!("BIGBROTR_FILE_OF_ROLE: \"{mounted}\"")),
             "{compose}"
         );
         let here = format!("{role}:{own}");
         let mut env = vec![("BIGBROTR_POSTGRES_URL", &*url)];
         if in_container {
-            env.push(("BIGBROTR_ROLE_FILE", &here));
+            env.push(("BIGBROTR_FILE_OF_ROLE", &here));
         }
         let file = if file.is_empty() { &own } else { file };
         let out = with_file(file, args, &env);
