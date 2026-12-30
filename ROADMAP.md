@@ -40,15 +40,15 @@ The code, its tests, its tables and its texts are written again, each part in th
 | Part | Issue | Holds |
 |---|---|---|
 | 1 | #2655 | A session, from its order to its row; the live subscription as one state |
-| 2 | #2794 | The epoch and what writes beside it: what an import writes, prune, the start after a stop |
+| 2 | #3066 | The epoch and what writes beside it: what an import writes, prune, the start after a stop |
 | 3 | #2947 | Reads: one current version, one cursor, one time for a request; the walk of a query |
 | 4 | #3063 | Statistics: what a step says once; what is counted again, and when |
 | 5 | #3055 | The census: the one rule of the aliases, one budget of connections, one verdict |
 | 6 | #3064 | The documents of the API, settings |
-| 7 | #2751 | The files of export and import, doctor, backup and restore |
-| 8 | #2749 | Pages: words, names, one skeleton, tables |
-| 9 | #2749 | Pages: charts and home |
-| 10 | #2749 | Pages: event, author, relay; failed and unknown answers |
+| 7 | #3067 | The files of export and import, doctor, backup and restore |
+| 8 | #3068 | Pages: words, names, one skeleton, tables |
+| 9 | #3069 | Pages: charts and home |
+| 10 | #3070 | Pages: event, author, relay; failed and unknown answers |
 
 Then fresh readers read everything again, and what they prove is written again.
 
