@@ -1525,7 +1525,7 @@ async fn no_richer_row_comes_back_with_a_cut_block() {
     let mut release = None;
     let begins = async { release = Some(release_beside(&db).await) };
     let doc = prune::apply_with(db.store(), to_lean(), Hooks::awaiting(2, begins)).await;
-    assert_eq!(doc.unwrap().finished, []);
+    assert!(doc.unwrap().finished.is_empty());
     release.unwrap().was_awaited().await;
     let richer = "SELECT count() FROM events WHERE level = 'full'";
     assert_eq!(ch_count(&db, richer).await, 0);

@@ -30,6 +30,7 @@ pub mod statistics;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write;
 use std::num::NonZeroU16;
+use std::pin::Pin;
 use std::sync::PoisonError;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -1492,13 +1493,15 @@ impl Lock {
     }
 
     /// Runs the statement `removal`, which removes rows of the record, while nothing writes stored rows again
-    /// (`writer::copies`), and under a proof of the lock.
-    async fn remove<T>(&self, removal: impl Future<Output = Result<T, Error>>) -> Result<T, Error> {
-        let proved = async {
+    /// (`writer::copies`), and under a proof of the lock. Boxed: every step has its future inside its own.
+    fn remove<'a, T: Send + 'a>(
+        &'a self,
+        removal: impl Future<Output = Result<T, Error>> + Send + 'a,
+    ) -> Pin<Box<dyn Future<Output = Result<T, Error>> + Send + 'a>> {
+        Box::pin(self.removals.alone(async {
             self.prove().await?;
             removal.await
-        };
-        self.removals.alone(proved).await
+        }))
     }
 
     /// Proves that the lock is still held (docs/spec/data.md#prune-restart). The client never connects again and
