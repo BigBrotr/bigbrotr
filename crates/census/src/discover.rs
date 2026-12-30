@@ -387,7 +387,15 @@ impl<'a> Sorter<'a> {
         self.left = left;
         for _ in 0..self.left.len() {
             let cut = self.left.remove(0);
-            self.read(&[cut.of_every_day()], None).await?;
+            let now = self.store.left_now(self.queue.as_deref(), cut).await;
+            let (now, arrivals) = now.map_err(Error::Store)?;
+            let others = self.left.clone();
+            self.read(&[now], None).await?;
+            let took_all = self.store.took_all(self.queue.as_deref(), &arrivals).await;
+            if !took_all.map_err(Error::Store)? {
+                self.left = others;
+                self.read(&[cut.of_every_day()], None).await?;
+            }
             self.done(name, read, place, &self.left).await?;
         }
         Ok(Some((read, place)))

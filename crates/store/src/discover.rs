@@ -271,6 +271,12 @@ pub struct Entered {
     pub again: u64,
 }
 
+/// Whether `by_arrival` holds each row with a number over `after` at this look.
+fn holds(look: &Look, after: u64) -> bool {
+    let kept = look.first_kept().is_none_or(|first| after + 1 >= first);
+    kept && look.complete().is_ok()
+}
+
 impl Store {
     /// The insert day of the first event of `sources`; `None` with no event.
     pub async fn first_day(&self, sources: &[Events]) -> Result<Option<Day>, Error> {
@@ -317,9 +323,7 @@ impl Store {
         let Some(look) = look else {
             return Ok(none());
         };
-        let is_known = read.is_some()
-            && look.complete().is_ok()
-            && look.first_kept().is_none_or(|first| after + 1 >= first);
+        let is_known = read.is_some() && holds(&look, after);
         let first = match read {
             Some(_) => None,
             None => match self.first_day(sources).await? {
@@ -333,9 +337,34 @@ impl Store {
         })
     }
 
+    /// How `cut`, which an earlier pass left, is read now: by number while `by_arrival` holds what arrived in it, else by
+    /// whole insert days (`Cut::of_every_day`). After the read `took_all` of the other value says whether it did.
+    pub async fn left_now(
+        &self,
+        queue: Option<&Queue>,
+        cut: Cut,
+    ) -> Result<(Cut, Arrivals), Error> {
+        let mut look = None;
+        if let Some((after, _)) = cut.arrived.epochs {
+            let now = self
+                .discovery_read(queue, |pg| Look::take(pg, Locator::ByArrival))
+                .await?;
+            look = holds(&now, after).then_some(now);
+        }
+        let now = match look {
+            Some(_) => cut,
+            None => cut.of_every_day(),
+        };
+        let arrivals = Arrivals {
+            steps: Vec::new(),
+            look,
+        };
+        Ok((now, arrivals))
+    }
+
     /// Whether the reads of `arrivals` until now took every event that arrived. `false`: a rebuild has emptied
-    /// `by_arrival` since `arrived_after`, or a week of it went, so a read beside it can lack rows, and no position may
-    /// pass them (`Look::proves_miss`).
+    /// `by_arrival` since the look of `arrivals`, or a week of it went, so a read beside it can lack rows, and no position
+    /// may pass them (`Look::proves_miss`).
     pub async fn took_all(
         &self,
         queue: Option<&Queue>,

@@ -1078,8 +1078,8 @@ async fn one_author_with_more_than_a_read_holds() {
 // its memory is cut again, and only an event that does not fit alone is left; the others of its day and of the next day
 // are read in the same pass, and so are the sources beside a list that is left. After three refusals with no read
 // between them the rest of the day waits as a range of its own, so the next pass goes on after them. A pass tries what
-// is left and nothing else, and the first one with the memory for it reads it. Source of truth: docs/spec/census.md
-// (read-cut); the events written here, 4 MB of tags each, some 60 MB, for a statement of 40 MB; the statements in
+// is left and nothing else, and the first one with the memory for it reads it, also when `by_arrival` lost the row of
+// the list meanwhile. Source of truth: docs/spec/census.md (read-left); the events written here, 4 MB of tags each, some 60 MB, for a statement of 40 MB; the statements in
 // `system.query_log`.
 #[tokio::test]
 async fn what_does_not_fit_holds_nothing() {
@@ -1095,7 +1095,8 @@ async fn what_does_not_fit_holds_nothing() {
 
     let text = |mb: u32| {
         format!(
-            "arrayStringConcat(arrayMap(i -> repeat(toString(1000000000 + number), 400000), range({mb} / 4)))"
+            "arrayStringConcat(arrayMap(i -> repeat(toString(1000000000 + number), 400000), range({})))",
+            mb / 4
         )
     };
     for n in [0..21, 22..40, 100..110] {
@@ -1170,16 +1171,41 @@ async fn what_does_not_fit_holds_nothing() {
     }
     assert_eq!(ended[0], ended[1], "the reads that the engine took");
 
-    in_reads(&store, T0 + 2 * MIN, 8).await.unwrap();
+    // With the memory for all of it, a rebuild empties `by_arrival` beside the read of the list by its number: the pass
+    // reads it again by insert day, with the list of an older one.
+    let pg = db.postgres();
+    pg.batch_execute(
+        "CREATE TABLE saved AS SELECT checkpoint FROM job WHERE name = 'discover:event'; \
+         CREATE FUNCTION rebuild() RETURNS trigger LANGUAGE plpgsql SECURITY DEFINER AS 'BEGIN \
+           INSERT INTO derived (tbl, done_ins, state, updated) VALUES (''by_arrival'', 0, ''rebuilding'', now()); \
+           RETURN NEW; END'; \
+         CREATE TRIGGER rebuild BEFORE INSERT ON candidate FOR EACH ROW WHEN (NEW.url = 'wss://list.example.com') \
+           EXECUTE FUNCTION rebuild()",
+    )
+    .await
+    .unwrap();
+    let report = in_reads(&store, T0 + 2 * MIN, 8).await.unwrap();
+    assert_eq!(report.read[0].events, 1 + 2);
     want.extend(of(21..22));
     want.extend(of(110..120));
     want.insert("wss://list.example.com".to_owned());
     assert_eq!(candidates(&db, "%").await, want);
-    assert_eq!(
-        (left("discover:event").await, left("discover:links").await),
-        (0, 0)
-    );
+    let waits = async || (left("discover:event").await, left("discover:links").await);
+    assert_eq!(waits().await, (0, 0));
     assert_eq!(failure().await, serde_json::Value::Null);
+
+    // `by_arrival` keeps no row of that day any more.
+    let gone = format!(
+        "DROP TRIGGER rebuild ON candidate; UPDATE derived SET state = 'ok', rolled = {TODAY}; \
+         UPDATE job SET checkpoint = (SELECT checkpoint FROM saved) WHERE name = 'discover:event'"
+    );
+    pg.batch_execute(&gone).await.unwrap();
+    let empty = "TRUNCATE TABLE by_arrival";
+    db.clickhouse().query(empty).execute().await.unwrap();
+    assert_eq!(waits().await, (1, 0));
+    let report = in_reads(&store, T0 + 3 * MIN, 8).await.unwrap();
+    assert_eq!((report.read[0].events, report.known), (2, 1));
+    assert_eq!(waits().await, (0, 0));
 }
 
 // Property: no read of a pass is open while the pass writes, however long a write takes: a write that waits holds no
