@@ -434,6 +434,14 @@ async fn relay_page_of_each_state() {
     ] {
         assert_eq!(asked(addr, target, OPS).await.status, status, "{target}");
     }
+    // an address that is no relay here has the answer of the box, with the ways forward
+    let block = async |target: &str| {
+        let page = tags(asked(addr, target, OPS).await.text());
+        said(within(&page, "next"))
+    };
+    let next = block("/relays/wss/nowhere.example").await;
+    assert!(next.contains("The known relays with this host"), "{next}");
+    assert_eq!(next, block("/go?q=nowhere.example").await);
 }
 
 // Property (`web::relay_unblocked`): a relay that a user blocked and unblocked is "unblocked, being checked" on its page

@@ -122,6 +122,21 @@ fn page(visit: &Visit, input: &str, answer: Answer) -> Response {
     super::answer(status, page)
 }
 
+/// The answer of the box for the relay of an address that this installation does not know, or not yet; `None` for any
+/// other refusal.
+pub(super) fn no_relay(visit: &Visit, refused: &ReadError) -> Option<Response> {
+    let (url, answer) = match refused {
+        ReadError::NoRelay { url } => {
+            let rules = Vec::new();
+            let url = url.clone();
+            (url.shown(), Answer::NoRelay { url, rules })
+        }
+        ReadError::RelayWaits { url } => (url.shown(), Answer::Waits(url.clone())),
+        _ => return None,
+    };
+    Some(page(visit, &url, answer))
+}
+
 fn to(path: &str) -> Response {
     let to = HeaderValue::from_str(path).unwrap_or(HeaderValue::from_static("/"));
     (StatusCode::SEE_OTHER, [(header::LOCATION, to)]).into_response()
