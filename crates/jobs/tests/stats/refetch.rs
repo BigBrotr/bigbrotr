@@ -44,10 +44,10 @@ async fn a_table_waits_for_the_end_of_a_refetch() {
     rig.run(D).await;
 
     command(&rig, false).await;
-    rig.write(&[request.tag(&["e", &hex32(3, 3)])]).await;
     rig.pg("INSERT INTO richer_rows VALUES (5, 1)").await;
     assert!(trigger(&rig, D).await.is_none(), "it waits");
     assert_eq!(step(&rig).await, Step::Runs(Kind(5)));
+    rig.write(&[request.tag(&["e", &hex32(3, 3)])]).await;
     assert!(trigger(&rig, D).await.is_none(), "it runs");
     rig.pg("DELETE FROM refetch").await;
     let Step::Ended { end, .. } = step(&rig).await else {
