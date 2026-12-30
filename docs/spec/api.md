@@ -1604,7 +1604,7 @@ Release: v0.3 (the data, `identity`); v0.6 (HTTP, `bigbrotr meta`); v0.9 (`searc
 ```text
 $ curl -s -H "authorization: Bearer $OPS" http://localhost:7070/v1/status
 { "format": "bigbrotr.status/1", "bigbrotr": "0.6.0", "as_of_ms": 1815126000000,
-  "verdict": { "state": "fail", "reason": "CollectionPaused", "value": "41 GB free, live stops below 41 GB",
+  "verdict": { "state": "fail", "reason": "CollectionPaused", "value": "41.0 GB free, live stops below 41.3 GB",
                "fix": ["bigbrotr status disk"] },
   "setup": [ { "id": "heartbeat", "state": "off",
                "fix": ["write the URL into the secret file secrets/heartbeat_url", "bigbrotr config env",
@@ -1658,7 +1658,7 @@ $ curl -s -H "authorization: Bearer $OPS" http://localhost:7070/v1/status
   "notify": { "on": true, "last_sent_ms": 1815124320000, "last_error": null },
   "heartbeat": { "on": false, "last_sent_ms": null, "last_error": null },
   "alerts": [ { "name": "CollectionPaused", "severity": "critical", "since_ms": 1815124320000,
-                "value": "41 GB free, live stops below 41 GB", "fix": ["bigbrotr status disk"],
+                "value": "41.0 GB free, live stops below 41.3 GB", "fix": ["bigbrotr status disk"],
                 "doc": "https://bigbrotr.com/docs/0.6/alerts#collection-paused" },
               { "name": "DiskLow", "severity": "warn", "since_ms": 1814872800000,
                 "value": "41 GB free, below 62 GB", "fix": ["bigbrotr status disk"],

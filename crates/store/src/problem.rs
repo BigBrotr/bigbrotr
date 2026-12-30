@@ -293,6 +293,15 @@ impl Error {
     /// The problem of a ClickHouse request that failed at the step `at`.
     fn clickhouse(&self, at: &str, source: &clickhouse::error::Error) -> ProblemDoc {
         let text = source.to_string();
+        // Not the user of the URL: the dictionary of the relay map logs in as its own, when ClickHouse makes or loads it.
+        if text.contains("canon_loader") && (login_refused(&text) || grant_missing(&text)) {
+            return ProblemDoc::new(
+                ProblemType::StorePrivilege,
+                "ClickHouse has no user canon_loader that may read the relay map".into(),
+                self.to_string(),
+                vec![APPLY.into()],
+            );
+        }
         // A refused login is not an engine that does not answer: the fix is the URL or the secret file, not the engine.
         if login_refused(&text) {
             return ProblemDoc::new(

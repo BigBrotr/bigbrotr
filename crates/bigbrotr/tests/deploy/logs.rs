@@ -37,7 +37,7 @@ fn clickhouse(install: &Install, path: &str, ports: &str) -> String {
 }
 
 /// An install folder that `config env` has written.
-fn generated() -> Install {
+pub(super) fn generated() -> Install {
     let install = Install::new();
     install.config_env();
     install
@@ -221,6 +221,21 @@ fn query_log_has_one_short_row_per_query(project: &Project) {
 #[test]
 fn release_clickhouse_keeps_two_logs_with_a_ttl() {
     let install = generated();
+    let project = Project::new(&released(&install, ""));
+    project.up(&["clickhouse"]);
+    project.query("SYSTEM FLUSH LOGS");
+    let mut cases = Cases::default();
+    cases.run("two_logs_with_a_ttl", || two_logs_with_a_ttl(&project));
+    cases.run("query_log_has_one_short_row_per_query", || {
+        query_log_has_one_short_row_per_query(&project);
+    });
+    cases.run("the_ttl_keeps_the_last_14_days_under_reads", || {
+        the_ttl_keeps_the_last_14_days_under_reads(&project);
+    });
+}
+
+/// `clickhouse` with the whole generated `config.d`, `ports`, and the generated users beside the admin of compose.yaml.
+pub(super) fn released(install: &Install, ports: &str) -> String {
     // The generated file is for the user of the release container only; the server of this one runs as another user.
     let users = install.dir.join("users.xml");
     fs::copy(
@@ -233,19 +248,7 @@ fn release_clickhouse_keeps_two_logs_with_a_ttl() {
         "{}:/etc/clickhouse-server/users.d/users.xml:ro",
         users.display()
     );
-    let services = clickhouse(&install, "", "")
-        .replace("    volumes: [", &format!("    volumes: [{mount:?}, "));
-    let project = Project::new(&services);
-    project.up(&["clickhouse"]);
-    project.query("SYSTEM FLUSH LOGS");
-    let mut cases = Cases::default();
-    cases.run("two_logs_with_a_ttl", || two_logs_with_a_ttl(&project));
-    cases.run("query_log_has_one_short_row_per_query", || {
-        query_log_has_one_short_row_per_query(&project);
-    });
-    cases.run("the_ttl_keeps_the_last_14_days_under_reads", || {
-        the_ttl_keeps_the_last_14_days_under_reads(&project);
-    });
+    clickhouse(install, "", ports).replace("    volumes: [", &format!("    volumes: [{mount:?}, "))
 }
 
 /// The levels of the lines of the server log file of the ClickHouse of `project`, with the number of lines of each.
@@ -421,7 +424,7 @@ fn release_roles_read_no_system_log() {
     let install = generated();
     let project = Project::new(&format!(
         "{}  postgres: {{ports: !override ['127.0.0.1::5432']}}\n",
-        clickhouse(&install, "", "'127.0.0.1::8123'")
+        released(&install, "'127.0.0.1::8123'")
     ));
     project.up(&["clickhouse", "postgres"]);
     // The secret files of the user step of migrate (docs/spec/deploy.md#secrets): a copy of those of compose.yaml.

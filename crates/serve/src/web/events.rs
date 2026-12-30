@@ -28,7 +28,7 @@ use super::event::{cut, level};
 use super::fmt::{self, To, Whole};
 use super::head::{Context, Share, Visit};
 use super::html::Html;
-use super::page::{Page, Place};
+use super::page::{Page, Place, Reader};
 use super::person::Person;
 use super::state::{self, Lens};
 use crate::http::api::now_ms;
@@ -877,6 +877,13 @@ impl<'a> EventsPage<'a> {
         }
     }
 
+    /// The number of the events of the filter. A 0 is not known of kinds that the list leaves out, stored or not.
+    fn said_total(&self) -> Option<&Total> {
+        let is_left_out = !self.list.restricted_kinds.is_empty();
+        let total = self.total.as_ref();
+        total.filter(|_| self.rows != Some(0) || !is_left_out)
+    }
+
     /// The next page has rows, or the reader asks it for new events.
     fn next_words(&self) -> &'static str {
         if self.is_at_end {
@@ -907,10 +914,16 @@ impl<'a> EventsPage<'a> {
         fmt::instant(self.list.page.as_of_ms, To::Minute)
     }
 
-    /// `Not stored here: a, b and 3 more`, each list of names with its words.
+    /// `Not stored here: a, b and 3 more`, each list of names with its words. To a reader without a token the document says
+    /// of a private message what it says of an id that nothing has, whatever the kinds of the filter are, and so does the
+    /// page.
     fn names(&self) -> [(&'static str, Vec<String>, usize); 2] {
+        let not_found = match self.page.context.reader {
+            Reader::Token { .. } => "Not stored here",
+            Reader::Visitor | Reader::Stranger => "Not stored here, or shown only with a token",
+        };
         [
-            ("Not stored here", &self.not_found),
+            (not_found, &self.not_found),
             ("Shown only with a token", &self.restricted),
         ]
         .map(|(words, names)| {
@@ -1366,7 +1379,6 @@ mod tests {
     use bigbrotr_core::doc::{KindRange, MissingWord};
     use bigbrotr_core::policy::KindRuns;
 
-    use super::super::Reader;
     use super::super::html::read;
     use super::*;
 
@@ -1455,9 +1467,9 @@ mod tests {
         assert!(page.contains(total), "{page}");
     }
 
-    // Property: a reader without a token is told which kinds the list leaves out, and which of the asked ids need a token; a
-    // filter of such kinds alone has no list, and the page does not say that none is stored. With a token no word of it is
-    // there. Source of truth: docs/spec/security.md#public-mode.
+    // Property: a reader without a token is told which kinds the list leaves out, and which of the asked coordinates need a
+    // token; an id that is not found can be that of a private message, and no word says that it is not stored; a filter of
+    // such kinds alone has no list. With a token no word of it is there. Source of truth: docs/spec/security.md#public-mode.
     #[test]
     fn a_visitor_reads_what_is_left_out() {
         let visitor = |doc: &mut EventsDoc| {
@@ -1481,6 +1493,29 @@ mod tests {
             !page.contains("id=\"list\"") && !page.contains("not collected"),
             "{page}"
         );
+        let asked = |kinds: &'static [u16]| {
+            move |doc: &mut EventsDoc| {
+                doc.restricted_kinds = kinds.to_vec();
+                doc.not_found = Some(vec!["cd".repeat(32)]);
+                doc.items = Some(Vec::new());
+            }
+        };
+        let id = "cd".repeat(32);
+        let of_id = format!("ids={id}");
+        let page = read(&page_of(&of_id, asked(&[4, 78]), Some(Total::Is(0))));
+        for words in [
+            "Not stored here, or shown only with a token: cdcd",
+            "No event that is shown without a token matches this filter.",
+        ] {
+            assert!(page.contains(words), "{words}: {page}");
+        }
+        for words in ["No stored event", "0 events"] {
+            assert!(!page.contains(words), "{words}: {page}");
+        }
+        // the id can be of a kind that the filter does not have
+        let page = read(&page_of(&format!("ids={id}&kinds=1"), asked(&[]), None));
+        let words = "Not stored here, or shown only with a token: cdcd";
+        assert!(page.contains(words), "{page}");
         let page = page_of("kinds=1", |_| {}, None);
         assert!(!page.contains("only with a token"), "{page}");
     }
