@@ -2958,6 +2958,12 @@ pub(crate) async fn with_secret_paths() -> TempDb {
              ('nip11', 3, 8, {at}, 4, 1, 1, 'ok', unhex(repeat('d3', 32)))",
             at = format_args!("fromUnixTimestamp64Milli({})", i64::from(CUT) * 86_400_000 + 9),
         ),
+        // it did not run, so the document before it stands
+        format!(
+            "INSERT INTO checks (type, host, relay, at, round, monitor, method, status, reason) VALUES \
+             ('nip11', 2, 3, {at}, 5, 1, 1, 'skip', 'monitor')",
+            at = format_args!("fromUnixTimestamp64Milli({})", i64::from(CUT) * 86_400_000 + 10),
+        ),
     ] {
         exec(&db, &sql).await;
     }

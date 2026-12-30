@@ -4,7 +4,8 @@
 //! A document that differs from the version before it, of the same relay, in no more than its volatile fields
 //! (`doc_norm`) is that version: its row names the stored body, and nothing is written. Another one is a new version,
 //! under the sha256 of its body; a body that another relay gave before keeps its first time. When older rules made the
-//! facts of the version, its stored body is written again with those of `nip11::RULE_VERSION`.
+//! facts of the version, its stored body is written again with those of `nip11::RULE_VERSION`, in a round that has room
+//! for it: these bodies have the bound of those that the round got (`hold`).
 //!
 //! `settle` reads what is stored, so it comes once every row of the rounds before is (`Epochs::open`). Two relays with
 //! one new body in a round give one row, with the time of the first.
@@ -13,10 +14,11 @@ use std::collections::{HashMap, HashSet};
 
 use bigbrotr_core::{Digest, RelayId, Sha256};
 use bigbrotr_store::Store;
-use bigbrotr_store::census_reads::{DocVersion, StoredDoc};
+use bigbrotr_store::census_reads::{DocVersion, Periodic, StoredDoc};
 use bigbrotr_store::writer::{CheckRow, DocRow};
 
 use crate::Error;
+use crate::hold::{self, Waited};
 use crate::nip11::{self, RULE_VERSION};
 
 /// The `nip11` row of a document, before it names a version.
@@ -33,6 +35,11 @@ impl Found {
     /// The `nip11` row of the document.
     pub fn row(&self) -> &CheckRow {
         &self.row
+    }
+
+    /// The bytes that it holds.
+    pub(crate) fn bytes(&self) -> usize {
+        self.body.as_ref().map_or(0, String::len)
     }
 
     /// The row of a check by hand and the document that it names, as the relay gave it: no version before it is read.
@@ -58,6 +65,8 @@ pub struct Settled {
     pub versions: Vec<(RelayId, DocVersion)>,
     /// The host of each relay that had another version before.
     pub changed: Vec<u32>,
+    /// The checks whose version is a stored body that found no room to be written again, each with the row that says so.
+    pub(crate) out: Vec<(Option<Periodic>, CheckRow)>,
 }
 
 /// The version that each relay had at its last document in a stored round of this run.
@@ -69,7 +78,9 @@ pub struct Documents {
 impl Documents {
     /// The document `body` that the check `row` got, with its `doc_norm`. The body of a version that is stored already
     /// is not kept: a round holds only what it can write.
-    pub fn found(&self, row: CheckRow, doc_norm: [u8; 32], body: String) -> Found {
+    pub(crate) fn found(&self, row: CheckRow, doc_norm: [u8; 32], mut body: String) -> Found {
+        // It grew by doubling.
+        body.shrink_to_fit();
         let known = self
             .last
             .get(&RelayId(row.relay))
@@ -82,8 +93,14 @@ impl Documents {
         }
     }
 
-    /// Gives each document of `found` its version, in the order of their checks.
-    pub async fn settle(&self, store: &Store, mut found: Vec<Found>) -> Result<Settled, Error> {
+    /// Gives each document of `found` its version, in the order of their checks. The stored bodies that it writes again
+    /// take `most` bytes at most, and how often each check `waited` decides among them (`hold`).
+    pub(crate) async fn settle(
+        &self,
+        store: &Store,
+        mut found: Vec<Found>,
+        (most, waited): (usize, &Waited),
+    ) -> Result<Settled, Error> {
         found.sort_by_key(|f| f.row.at_ms);
         let unread: Vec<(RelayId, u32)> = found
             .iter()
@@ -117,34 +134,63 @@ impl Documents {
             .into_iter()
             .map(|d| (d.sha256, d))
             .collect();
+        // The document that the row of `f` names. The body of a known version is not at hand, and the version is stored.
+        let named = |f: &Found| match same(f) {
+            Some(v) if f.body.is_none() || stored.contains_key(&v.doc) => v.doc,
+            _ => f.sha256,
+        };
+        let mut old: HashMap<[u8; 32], (u64, usize)> = HashMap::new();
+        for f in &found {
+            let doc = named(f);
+            if let Some(bytes) = stored.get(&doc).and_then(|d| d.old_bytes) {
+                let bytes = usize::try_from(bytes).unwrap_or(usize::MAX);
+                let waited = waited.get(&Periodic::Nip11(f.row.relay)).copied();
+                let weight = hold::weight(bytes, waited.unwrap_or(0));
+                let least = old.entry(doc).or_insert((weight, bytes));
+                least.0 = least.0.min(weight);
+            }
+        }
+        let mut old: Vec<_> = old.into_iter().map(|(doc, (w, b))| (w, doc, b)).collect();
+        old.sort_unstable();
+        let mut room = most;
+        old.retain(|(_, _, bytes)| match room.checked_sub(*bytes) {
+            Some(left) => {
+                room = left;
+                true
+            }
+            None => false,
+        });
+        let again: Vec<[u8; 32]> = old.into_iter().map(|(_, doc, _)| doc).collect();
+        let mut again: HashMap<[u8; 32], String> = store
+            .doc_bodies(&again)
+            .await
+            .map_err(Error::Store)?
+            .into_iter()
+            .collect();
         let mut out = Settled::default();
         let mut written: HashSet<[u8; 32]> = HashSet::new();
         for f in found {
-            if before(&f).is_some_and(|v| v.doc_norm != f.doc_norm) {
-                out.changed.push(f.row.host);
-            }
-            let before = same(&f).map(|v| v.doc);
+            let doc = named(&f);
+            let is_other = before(&f).is_some_and(|v| v.doc_norm != f.doc_norm);
             let mut row = f.row;
-            let doc = match (before, f.body) {
-                (Some(doc), None) => doc,
-                (Some(doc), Some(_)) if stored.contains_key(&doc) => doc,
-                (_, body) => {
-                    if !stored.contains_key(&f.sha256) && written.insert(f.sha256) {
-                        out.docs
-                            .extend(body.and_then(|b| version(f.sha256, b, row.at_ms)));
-                    }
-                    f.sha256
+            match stored.get(&doc) {
+                Some(old) if old.old_bytes.is_some() && !written.contains(&doc) => {
+                    let Some(body) = again.remove(&doc) else {
+                        let what = Periodic::Nip11(row.relay);
+                        out.out.push((Some(what), hold::no_room(&row)));
+                        continue;
+                    };
+                    written.insert(doc);
+                    out.docs.extend(version(doc, body, old.first_at_ms));
                 }
-            };
-            // `body`: older rules made the facts of the stored row.
-            if let Some(StoredDoc {
-                body: Some(body),
-                first_at_ms,
-                ..
-            }) = stored.get(&doc)
-                && written.insert(doc)
-            {
-                out.docs.extend(version(doc, body.clone(), *first_at_ms));
+                None if doc == f.sha256 && written.insert(doc) => {
+                    out.docs
+                        .extend(f.body.and_then(|b| version(doc, b, row.at_ms)));
+                }
+                _ => {}
+            }
+            if is_other {
+                out.changed.push(row.host);
             }
             out.versions.push((
                 RelayId(row.relay),

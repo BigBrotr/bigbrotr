@@ -484,6 +484,38 @@ fn an_ssl_check_is_of_its_port() {
     std::fs::remove_dir_all(&folder).unwrap();
 }
 
+// Property: a `nip11` and an `ssl` check that the installation held back are not the latest ones, as on the instance: the
+// check before each stays, while an `open` held back is one. Source of truth: docs/spec/data.md#census-derived
+// (`relay_latest`), on copies of the rows of the golden folder.
+#[test]
+fn a_check_held_back_is_not_the_latest() {
+    if !has_duckdb() {
+        return;
+    }
+    let folder =
+        Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("held-{}", std::process::id()));
+    copy(&golden("parquet"), &folder);
+    let ssl = "SELECT c.* REPLACE ('ssl' AS type, 443 AS port) FROM read_parquet('checks/part-0000.parquet') AS c WHERE type = 'dns'";
+    let held = format!(
+        "SELECT * REPLACE (checked_at + INTERVAL 1 HOUR AS checked_at, 'skip' AS status, 'monitor' AS reason) \
+         FROM (SELECT * FROM read_parquet('checks/part-0000.parquet') WHERE type IN ('open', 'nip11') UNION ALL {ssl})"
+    );
+    let rows = format!("{ssl} UNION ALL {held}");
+    let file = "checks/part-0001.parquet";
+    duckdb(
+        &folder,
+        &format!("COPY ({rows}) TO '{file}' (FORMAT parquet)"),
+    );
+    assert_eq!(
+        duckdb(
+            &folder,
+            "SELECT type, status FROM bb.relay_check_latest WHERE relay = 'wss://a.example' ORDER BY ALL"
+        ),
+        ["dns,ok", "nip11,ok", "open,skip", "ssl,ok"]
+    );
+    std::fs::remove_dir_all(&folder).unwrap();
+}
+
 // Property: SCHEMA.md of a folder names each column of its files with the type that DuckDB reads. Source of truth:
 // DuckDB, `DESCRIBE` over each file.
 #[test]
