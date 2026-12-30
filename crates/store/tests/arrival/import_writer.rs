@@ -1266,6 +1266,9 @@ async fn cut_block_gets_its_locators() {
 async fn a_cut_block_is_released_in_slices_of_its_keys() {
     const SECOND: u64 = 1_790_000_000;
     let db = TempDb::without_fsync().await;
+    // The granules of a month then count each copy of a body that a release writes again.
+    let stop = "SYSTEM STOP MERGES events";
+    db.clickhouse().query(stop).execute().await.unwrap();
     a_year_of_others(&db).await;
     let before = "SELECT count() FROM events WHERE ins = 1";
     assert_eq!(ch_count(&db, before).await, 240_000);
