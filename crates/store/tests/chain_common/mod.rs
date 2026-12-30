@@ -19,7 +19,7 @@ use bigbrotr_store::dedupe::Seen;
 use bigbrotr_store::ops::{LOCATORS, doctor};
 use bigbrotr_store::testkit::{self, Manual, TempDb};
 use bigbrotr_store::writer::{
-    Ack, Acked, Change, Cold, ColdBytes, CursorMove, Epoch, Hot, Retention, SessionMethod,
+    Ack, Acked, Change, Cold, ColdBytes, CursorMove, Epoch, Hot, Most, Retention, SessionMethod,
     SessionRow, Transition, Writer,
 };
 use sha2::{Digest, Sha256};
@@ -551,6 +551,18 @@ impl Run {
         cold_quota: u64,
         hot: Hot,
     ) -> Run {
+        Run::with_most(db, w, clock_ms, cold_quota, hot, Most::default()).await
+    }
+
+    /// `of`, whose epochs have at most `most`.
+    pub(crate) async fn with_most(
+        db: &TempDb,
+        w: Writer,
+        clock_ms: i64,
+        cold_quota: u64,
+        hot: Hot,
+        most: Most,
+    ) -> Run {
         let clock = Manual::new(clock_ms);
         let (told, acked) = tokio::sync::mpsc::unbounded_channel();
         let mut registry = prometheus_client::registry::Registry::default();
@@ -559,6 +571,7 @@ impl Run {
             hot,
             cold_quota: Quota::new(cold_quota),
             clock: Arc::new(clock.clone()),
+            most,
         });
         let cold = w.cold();
         let running = Some(w.chain_running());

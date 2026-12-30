@@ -6,6 +6,7 @@ use bigbrotr_core::path::{self, Kept, Learned};
 use bigbrotr_core::url::canonical;
 use bigbrotr_query::Query;
 use bigbrotr_store::coordination::Ledger;
+use bigbrotr_store::ops::APPLY;
 use bigbrotr_store::pg::rows::alert_state::{self, Alert};
 use bigbrotr_store::pg::rows::batch::Batch;
 use bigbrotr_store::pg::rows::governor::{self as row, Bulk, Governor, Guard, Live};
@@ -1164,6 +1165,7 @@ async fn one_builder() {
         row::upsert(db.postgres(), &g).await.unwrap();
         let limits = derived.limits();
         let mut command = Source {
+            no_bandwidth: false,
             part: None,
             // the core has read no ClickHouse
             engines: Engines {
@@ -2540,7 +2542,8 @@ fn starts_of_a_clock_ahead() {
 // An epoch of live open for more than 5 s is the lag of live, in the document and in the rule `LiveLagHigh`, and the
 // time of its chain: `status collect` says that collect is behind because of the database, and names the chain. An epoch
 // of history open for as long is no lag of live: its share L names the chain, holds `ChainSlow`, and is on the line of
-// history. An epoch at the bound, one sealed after this instant (a clock that was set back) and one of a collect whose
+// history. A write of live of more than a minute can be one that the database refuses: the answer says how long it takes
+// and names the log of collect, no faster disk. An epoch at the bound, one sealed after this instant (a clock that was set back) and one of a collect whose
 // process is gone, which `RoleDown` judges, change no number. Source of truth: docs/spec/flow.md#status (the
 // bottleneck, step 2), docs/spec/api.md#res-status (`lag`); the ages written here, one ms at each side of the bound.
 #[test]
@@ -2582,11 +2585,22 @@ fn a_lane_that_stands_still_says_so() {
     let (lag, answer, screen, holds) = of(live(40_000), 0.16, true);
     assert_eq!((lag.live_p95_s, lag.chain_s), (Some(40.0), Some(40.0)));
     assert!(
-        answer.contains("Collect is behind: a new event is stored 40 s after it arrives. The database writes too slowly"),
+        answer.contains(
+            "Collect is behind: a new event is stored 40 s after it arrives. The writes of the database take too long. \
+             Mostly the disk is slow"
+        ),
         "{answer}"
     );
     assert!(screen.ends_with("bottleneck now: chain.\n"), "{screen}");
     assert_eq!(holds, ["LiveLagHigh"]);
+    for (age_ms, refused) in [(60_000, false), (60_001, true)] {
+        let (_, answer, screen, _) = of(live(age_ms), 0.16, true);
+        let takes = "take too long. One takes 1 min. When the database refuses it, collect sends it again by itself";
+        assert_eq!(answer.contains(takes), refused, "{answer}");
+        assert_eq!(answer.contains("faster disk"), !refused, "{answer}");
+        let log = "docker compose logs collect --tail 50\n";
+        assert_eq!(screen.contains(log), refused, "{screen}");
+    }
 
     let bulk = Lanes {
         live: None,
@@ -2612,6 +2626,90 @@ fn a_lane_that_stands_still_says_so() {
     }
     let (lag, ..) = of(live(5_001), 0.16, true);
     assert_eq!((lag.live_p95_s, lag.chain_s), (Some(5.001), Some(5.001)));
+}
+
+// status::a_late_live_has_one_reason_everywhere. Property: with live late, `bottleneck` of the document, the sentence of
+// `status collect` and the value of `LiveLagHigh`, which every reader of the alerts shows, name one reason: the writes of
+// the database when the governor cut history for them, and then no setting of the memory; the memory when the pool of
+// live is full; none when the credit is low for another reason, or when the row does not say why. Source of truth:
+// docs/spec/flow.md#late-stage; the numbers of staging, where the pool of history was full and that of live at 2 %.
+#[test]
+fn a_late_live_has_one_reason_everywhere() {
+    let of = |live_bytes: u64, cut: Option<&str>| {
+        let mut part = part(NOW);
+        part["lag"]["live_p95_s"] = json!(9.7);
+        part["sizes"]["live_pool_bytes"] = json!(25_000_000);
+        part["stages"]["permits"] =
+            json!({ "live_bytes": live_bytes, "history_bytes": 28_000_000 });
+        let mut g = governor(NOW, Some(part));
+        (g.credit, g.cap) = (30_000_000, 50_000_000);
+        if let Some(cut) = cut {
+            g.stages["store"]["credit_cut"] = json!(cut);
+        }
+        let rows = rows(g);
+        let v = build(&rows, &derived().limits(), NOW).unwrap();
+        let i = alerts::inputs(&rows, &[], &derived(), &alerts::Beside::default(), NOW).unwrap();
+        let mut rules = alerts::RULES.iter();
+        let rule = rules.find(|rule| rule.name == "LiveLagHigh").unwrap();
+        let screen = text::collect(&v.collect_part().unwrap(), &PIPE);
+        let word = v.doc.roles.collect.unwrap().bottleneck;
+        (word, (rule.condition)(&i).unwrap(), screen)
+    };
+    let unknown = "Nothing here is at its limit, so the cause is not known. If it lasts: doctor looks at the rest.";
+    let doctor = "more\tbigbrotr doctor";
+    for (live_bytes, cut, word, value, says, next) in [
+        (
+            500_000,
+            Some("database"),
+            "chain",
+            "live lag 9.70 s: the writes of the database take too long",
+            "The writes of the database take too long. ",
+            "more\tbigbrotr doctor --probe",
+        ),
+        (
+            23_000_000,
+            Some("start"),
+            "permits",
+            "live lag 9.70 s: the memory for the events on their way is full",
+            "The memory for the events on their way is full. ",
+            &*format!("fix\t{APPLY}"),
+        ),
+        (
+            500_000,
+            Some("start"),
+            "sockets",
+            "live lag 9.70 s",
+            unknown,
+            doctor,
+        ),
+        (
+            500_000,
+            Some("disk"),
+            "sockets",
+            "live lag 9.70 s",
+            unknown,
+            doctor,
+        ),
+        (
+            500_000,
+            Some("transfer"),
+            "sockets",
+            "live lag 9.70 s",
+            unknown,
+            doctor,
+        ),
+        (500_000, None, "sockets", "live lag 9.70 s", unknown, doctor),
+    ] {
+        let (found, alert, screen) = of(live_bytes, cut);
+        assert_eq!((&*found, &*alert), (word, value), "{cut:?}");
+        assert!(screen.contains(says), "{cut:?}: {screen}");
+        assert_eq!(screen.lines().nth(1).unwrap(), next, "{cut:?}: {screen}");
+        assert_eq!(
+            screen.contains("a higher memory"),
+            word == "permits",
+            "{screen}"
+        );
+    }
 }
 
 // status::an_epoch_of_the_process_before_says_nothing. Property: a collect that starts after a kill finds the open epoch

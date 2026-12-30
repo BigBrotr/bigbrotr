@@ -2,6 +2,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::num::NonZeroU16;
 use std::pin::pin;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use bigbrotr_core::nip19::Input;
@@ -451,7 +452,7 @@ async fn the_blocks_of_a_stopped_import_go_onto_the_disk() {
         let calls = Arc::new(std::sync::atomic::AtomicU32::new(0));
         let called = Arc::clone(&calls);
         db.sync_with(move || {
-            called.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            called.fetch_add(1, Ordering::SeqCst);
             answers.recv().unwrap()
         });
         let good = || answer.send(Ok(())).unwrap();
@@ -1730,6 +1731,54 @@ async fn held_release(db: &Arc<TempDb>) -> tokio::task::JoinHandle<u64> {
     }
 }
 
+/// A release in the middle of a prune, for `Hooks::awaiting`: its insert into `events` has read the rows of the cut block
+/// at the return, and lands them once the prune waits for it. The insert of a copy that comes later waits for nothing.
+struct Beside {
+    release: tokio::task::JoinHandle<()>,
+    was_awaited: Arc<AtomicBool>,
+}
+
+impl Beside {
+    /// After the prune: it waited for the release, which is over at the return.
+    async fn was_awaited(self) {
+        assert!(
+            self.was_awaited.load(Ordering::SeqCst),
+            "the prune waited for no copy"
+        );
+        self.release.await.unwrap();
+    }
+}
+
+async fn release_beside(db: &Arc<TempDb>) -> Beside {
+    let hold = hold_landing(db, "events", "kind").await;
+    let release = held_release(db).await;
+    drop_hold(db).await;
+    let was_awaited = Arc::new(AtomicBool::new(false));
+    let (db, awaited) = (Arc::clone(db), Arc::clone(&was_awaited));
+    let release = tokio::spawn(async move {
+        let waits = "SELECT count(*) FROM pg_stat_activity WHERE datname = current_database() \
+                     AND wait_event_type = 'Lock' AND application_name = 'bigbrotr:lock:copies'";
+        while pg_count(&db, waits).await == 0 {}
+        awaited.store(true, Ordering::SeqCst);
+        drop(hold);
+        release.await.unwrap();
+    });
+    Beside {
+        release,
+        was_awaited,
+    }
+}
+
+/// No later insert waits on the hold of the test; one that waits keeps the constraint that it began with.
+async fn drop_hold(db: &TempDb) {
+    let free = "ALTER TABLE events DROP CONSTRAINT held";
+    db.clickhouse().query(free).execute().await.unwrap();
+}
+
+/// The error of a prune that gave up its wait for a copy, at a bound of 0 s.
+const COPY_RUNS: &str = "a statement that writes stored rows again, of collect, an import, maintain or a prune that was \
+                         stopped, did not end in 0 s; the prune removed nothing more";
+
 /// The prune of every event of `synthetic`: a dropped partition, or a `DELETE` by kind.
 fn prune_all(by_kind: bool) -> Action {
     if !by_kind {
@@ -1747,92 +1796,73 @@ fn prune_all(by_kind: bool) -> Action {
     }
 }
 
-// Property (race): a prune and the release of a cut block never run beside each other, for a dropped partition and for a
-// `DELETE`. The insert of a release reads its rows at its start and writes them at its end, so beside a removal it brings
-// the removed events back. When the release began first, the prune says at its bound what it waits for and has removed
-// nothing; when the prune began first, the release writes nothing. After both no removed event is there. Source of truth:
-// `events` by SQL, and the insert that this test holds.
+// Property (race): no removed event comes back with the copy that a release makes of a cut block, for a dropped partition
+// and for a `DELETE`. Its insert reads its rows at its start and writes them at its end. When it runs before the prune,
+// the prune says so at its bound and has removed nothing; when it begins between two steps, the prune waits for it. Source
+// of truth: `events` by SQL, and the insert that this test holds.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn no_removed_event_comes_back_with_a_cut_block() {
     let rows = "SELECT count() FROM events";
+    let cut = async || {
+        let db = Arc::new(TempDb::without_fsync().await);
+        cut_after_its_bodies(&db, &synthetic(4)).await;
+        db
+    };
     for by_kind in [false, true] {
-        for prune_first in [false, true] {
-            let case = format!("by kind {by_kind}, the prune first {prune_first}");
-            let db = Arc::new(TempDb::without_fsync().await);
-            cut_after_its_bodies(&db, &synthetic(4)).await;
-            let hold = hold_landing(&db, "events", "kind").await;
-            let release = if prune_first {
-                let mut release = None;
-                let begins = async {
-                    let mut tick = tick_of(&db);
-                    tokio::select! {
-                        _ = waiting(&db) => release = Some(tick),
-                        freed = &mut tick => assert_eq!(freed.unwrap(), 0, "{case}"),
-                    }
-                };
-                let hooks = Hooks::awaiting(2, begins);
-                let doc = prune::apply_with(db.store(), prune_all(by_kind), hooks).await;
-                assert!(doc.unwrap().rows >= 4, "{case}");
-                release
-            } else {
-                let release = held_release(&db).await;
-                let hooks = Hooks::bounded(Duration::ZERO);
-                let beside = prune::apply_with(db.store(), prune_all(by_kind), hooks).await;
-                if let Err(e) = beside {
-                    assert_eq!(
-                        e.to_string(),
-                        "the release of a stopped import, in maintain, did not stop in 0 s: it still holds its \
-                         lock; the prune removed nothing more"
-                    );
-                    assert!(ch_count(&db, rows).await >= 4, "{case}");
-                    drop(hold);
-                    release.await.unwrap();
-                    let doc = prune::apply_with(db.store(), prune_all(by_kind), Hooks::default());
-                    assert!(doc.await.unwrap().rows >= 4, "{case}");
-                    assert_eq!(ch_count(&db, rows).await, 0, "{case}");
-                    continue;
-                }
-                Some(release)
-            };
-            drop(hold);
-            if let Some(release) = release {
-                release.await.unwrap();
-            }
-            assert_eq!(ch_count(&db, rows).await, 0, "{case}: they are back");
-            assert!(prune_first, "{case}: the prune did not wait");
-            while !open_rows(&db).await.is_empty() {
-                tick_of(&db).await.unwrap();
-            }
-            assert_eq!(ch_count(&db, rows).await, 0, "{case}");
+        let db = cut().await;
+        let hold = hold_landing(&db, "events", "kind").await;
+        let release = held_release(&db).await;
+        let bounded = Hooks::bounded(Duration::ZERO);
+        let beside = prune::apply_with(db.store(), prune_all(by_kind), bounded).await;
+        let beside = beside.map(|doc| doc.rows).unwrap_err();
+        assert_eq!(beside.to_string(), COPY_RUNS, "by kind {by_kind}");
+        assert!(ch_count(&db, rows).await >= 4, "by kind {by_kind}");
+        drop(hold);
+        release.await.unwrap();
+        let after = prune::apply_with(db.store(), prune_all(by_kind), Hooks::default()).await;
+        assert!(after.unwrap().rows >= 4, "by kind {by_kind}");
+        assert_eq!(ch_count(&db, rows).await, 0, "by kind {by_kind}");
+
+        let db = cut().await;
+        let mut release = None;
+        let begins = async { release = Some(release_beside(&db).await) };
+        let hooks = Hooks::awaiting(2, begins);
+        let doc = prune::apply_with(db.store(), prune_all(by_kind), hooks).await;
+        assert!(doc.unwrap().rows >= 4, "by kind {by_kind}");
+        release.unwrap().was_awaited().await;
+        assert_eq!(ch_count(&db, rows).await, 0, "by kind {by_kind}");
+        while !open_rows(&db).await.is_empty() {
+            tick_of(&db).await.unwrap();
         }
+        assert_eq!(ch_count(&db, rows).await, 0, "by kind {by_kind}");
     }
 }
 
-// Property (race): the insert of a release whose process died goes on in ClickHouse, and its lock is free. A prune counts
-// it by its id and waits, also when a `prune --import` of another run has set the job of this one to `failed`. Source of
-// truth: the insert that this test holds, and `events` by SQL.
+// Property (race): the copy of a release whose process died goes on in ClickHouse, and its lock is free. A prune finds it
+// by its id and waits, also when a `prune --import` of another run has set the job of its run to `failed`, and when the
+// run went on, ended and freed its numbers beside it. Source of truth: the insert that this test holds, and `events` by
+// SQL.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_prune_waits_for_the_insert_of_a_dead_release() {
-    for state in ["running", "failed"] {
+    for state in ["running", "failed", "done"] {
         let db = Arc::new(TempDb::without_fsync().await);
         cut_after_its_bodies(&db, &synthetic(4)).await;
         let set = format!("UPDATE job SET state = '{state}' WHERE name = 'import:7'");
-        db.postgres().batch_execute(&set).await.unwrap();
         let hold = hold_landing(&db, "events", "kind").await;
         let release = held_release(&db).await;
         release.abort();
         assert!(release.await.unwrap_err().is_cancelled());
         let pg = session(&db).await;
-        while !key_is_free(&pg, "hashtext('release')::bigint").await {}
+        while !key_is_free(&pg, COPIES).await {}
+        db.postgres().batch_execute(&set).await.unwrap();
+        if state == "done" {
+            let freed = "DELETE FROM open_epoch";
+            db.postgres().batch_execute(freed).await.unwrap();
+        }
         let hooks = Hooks::bounded(Duration::ZERO);
         let beside = prune::apply_with(db.store(), prune_all(false), hooks).await;
-        assert_eq!(
-            beside.unwrap_err().to_string(),
-            "import 7 did not stop in 0 s: its lock is free and 1 of its inserts still run in ClickHouse; the prune \
-             removed nothing more"
-        );
-        // Its next tick writes nothing beside that insert.
-        assert_eq!(tick_of(&db).await.unwrap(), 0);
+        let beside = beside.map(|doc| doc.rows).unwrap_err();
+        assert_eq!(beside.to_string(), COPY_RUNS, "{state}");
         drop(hold);
         let doc = prune::apply_with(db.store(), prune_all(false), Hooks::default()).await;
         assert!(doc.unwrap().rows >= 4, "{state}");
@@ -1840,19 +1870,22 @@ async fn a_prune_waits_for_the_insert_of_a_dead_release() {
     }
 }
 
-// Property: while a session holds `prune_pause` nothing writes a cut block again. The ticks of maintain free no number;
-// the run that goes on waits with its job lock free, so the prune goes on. After the pause it writes the block and frees
-// the number. Source of truth: the lock held here, the rows of `events` by SQL.
+/// The lock of whoever writes stored rows again, and of a statement that removes rows.
+const COPIES: &str = "hashtext('copies')::bigint";
+
+// Property: while a statement removes rows, nothing writes a cut block again. The ticks of maintain wait for nothing and
+// free no number; a run that goes on waits. After it the run writes the block and frees the number. Source of truth: the
+// lock held here, the rows of `events` by SQL.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_cut_block_waits_for_a_prune() {
+async fn a_cut_block_waits_for_a_removal() {
     let db = Arc::new(TempDb::without_fsync().await);
     let stop = format!("SYSTEM STOP MERGES {}.events", db.name());
     db.clickhouse().query(&stop).execute().await.unwrap();
     cut_after_its_bodies(&db, &synthetic(4)).await;
-    let prune = session(&db).await;
+    let removal = session(&db).await;
     let lock = async |f: &str| {
-        let sql = format!("SELECT {f}(hashtext('prune_pause')::bigint)");
-        prune.batch_execute(&sql).await.unwrap();
+        let sql = format!("SELECT {f}({COPIES})");
+        removal.batch_execute(&sql).await.unwrap();
     };
     let rows = "SELECT count() FROM events";
     lock("pg_advisory_lock").await;
@@ -1863,22 +1896,92 @@ async fn a_cut_block_waits_for_a_prune() {
         let db = Arc::clone(&db);
         async move { drop(import(&db, db.store()).await) }
     });
-    // Its lock is taken, then free again: the run has read the pause.
-    let pg = session(&db).await;
-    let reads = "SELECT count(*) FROM pg_stat_activity WHERE datname = current_database() AND state = 'idle' \
-                 AND application_name = 'bigbrotr:lock:import:7' AND query LIKE 'SELECT EXISTS%prune_pause%'";
-    let waits = async { while pg_count(&db, reads).await == 0 || !lock_is_free(&pg).await {} };
     tokio::select! {
-        _ = &mut goes_on => panic!("the run went on beside a prune"),
-        () = waits => {}
+        _ = &mut goes_on => panic!("the run went on beside a removal"),
+        _ = waiting(&db) => {}
     }
-    assert!(db.store().import_stopped(RUN).await.unwrap());
     assert_eq!(ch_count(&db, rows).await, 4);
     assert_eq!(open_rows(&db).await.len(), 1);
     lock("pg_advisory_unlock").await;
     goes_on.await.unwrap();
     assert_eq!(ch_count(&db, rows).await, 8);
     assert_eq!(open_rows(&db).await, []);
+}
+
+/// `prune --kinds 1,6,7,1111 --to lean`.
+fn to_lean() -> Action {
+    let list = KindList::parse("1,6,7,1111").unwrap();
+    Action::Kinds {
+        stores: vec![Level::Lean; list.kinds().len()],
+        list,
+        to: Some(Poorer::Lean),
+        before: None,
+    }
+}
+
+// Property (race): a `prune --to` takes no pause, and a release that copies a cut block between its two steps has read the
+// richer rows. The delete waits for that copy, so no event is richer than the target. Source of truth: `events` by SQL, and
+// the insert that this test holds.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn no_richer_row_comes_back_with_a_cut_block() {
+    let db = Arc::new(TempDb::without_fsync().await);
+    cut_after_its_bodies(&db, &synthetic(4)).await;
+    let mut release = None;
+    let begins = async { release = Some(release_beside(&db).await) };
+    let doc = prune::apply_with(db.store(), to_lean(), Hooks::awaiting(2, begins)).await;
+    assert!(doc.unwrap().finished.is_empty());
+    release.unwrap().was_awaited().await;
+    let richer = "SELECT count() FROM events WHERE level = 'full'";
+    assert_eq!(ch_count(&db, richer).await, 0);
+    assert_eq!(ch_count(&db, "SELECT count() FROM events FINAL").await, 4);
+}
+
+// Property (race): a merge between the two steps of a `prune --to` keeps the richer row and not its poorer copy. The run
+// writes the copy again, so no event is richer than the target after it. Source of truth: `events` by SQL.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_merge_between_the_steps_keeps_no_richer_row() {
+    let db = Arc::new(TempDb::without_fsync().await);
+    cut_after_its_bodies(&db, &synthetic(4)).await;
+    let merge = async {
+        let sql = "OPTIMIZE TABLE events FINAL";
+        db.clickhouse().query(sql).execute().await.unwrap();
+    };
+    let hooks = Hooks::awaiting(2, merge);
+    prune::apply_with(db.store(), to_lean(), hooks)
+        .await
+        .unwrap();
+    let richer = "SELECT count() FROM events WHERE level = 'full'";
+    assert_eq!(ch_count(&db, richer).await, 0);
+}
+
+// Property (race): the copy of a `prune --to` whose process died goes on in ClickHouse, and the lock `prune` is free. The
+// next prune waits for it, so no event that it removes comes back. Source of truth: the copy that this test holds, and
+// `events` by SQL.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_prune_waits_for_the_copy_of_a_dead_one() {
+    let db = Arc::new(TempDb::without_fsync().await);
+    cut_after_its_bodies(&db, &synthetic(4)).await;
+    let hold = hold_landing(&db, "events", "kind").await;
+    let mut dead = tokio::spawn({
+        let db = Arc::clone(&db);
+        async move { prune::apply_with(db.store(), to_lean(), Hooks::default()).await }
+    });
+    tokio::select! {
+        _ = waiting(&db) => {}
+        ended = &mut dead => panic!("no copy waits: {:?}", ended.unwrap().map(|doc| doc.rows)),
+    }
+    dead.abort();
+    assert!(dead.await.unwrap_err().is_cancelled());
+    let pg = session(&db).await;
+    while !key_is_free(&pg, "hashtext('prune')::bigint").await {}
+    drop_hold(&db).await;
+    let beside = prune::apply_with(db.store(), prune_all(false), Hooks::bounded(Duration::ZERO));
+    let beside = beside.await.map(|doc| doc.rows).unwrap_err();
+    assert_eq!(beside.to_string(), COPY_RUNS);
+    drop(hold);
+    let doc = prune::apply_with(db.store(), prune_all(false), Hooks::default());
+    assert!(doc.await.unwrap().rows >= 4);
+    assert_eq!(ch_count(&db, "SELECT count() FROM events").await, 0);
 }
 
 // Property: a power cut in the middle of the call of a block takes its bodies and not its sightings, as the kernel writes
@@ -1892,7 +1995,7 @@ async fn bodies_of_a_block_that_a_cut_took_are_not_known() {
     let calls = Arc::new(std::sync::atomic::AtomicU32::new(0));
     let called = Arc::clone(&calls);
     db.sync_with(move || {
-        called.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        called.fetch_add(1, Ordering::SeqCst);
         answers.recv().unwrap()
     });
     let events = synthetic(6);
@@ -1901,7 +2004,7 @@ async fn bodies_of_a_block_that_a_cut_took_are_not_known() {
     let task = tokio::spawn(async move {
         let _ = run.block(of, |_| Checkpoint::new()).await;
     });
-    while calls.load(std::sync::atomic::Ordering::SeqCst) == 0 {
+    while calls.load(Ordering::SeqCst) == 0 {
         tokio::task::yield_now().await;
     }
     task.abort();
@@ -2002,7 +2105,7 @@ async fn live_counts_on_no_body_of_an_open_block() {
     let calls = Arc::new(std::sync::atomic::AtomicU32::new(0));
     let called = Arc::clone(&calls);
     db.sync_with(move || {
-        called.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        called.fetch_add(1, Ordering::SeqCst);
         answers.recv().unwrap()
     });
     let events = synthetic(4);
@@ -2016,7 +2119,7 @@ async fn live_counts_on_no_body_of_an_open_block() {
         run.block(second, |_| Checkpoint::new()).await.unwrap();
         run
     });
-    while calls.load(std::sync::atomic::Ordering::SeqCst) < 3 {
+    while calls.load(Ordering::SeqCst) < 3 {
         tokio::task::yield_now().await;
     }
     assert_eq!(ch_count(&db, "SELECT count() FROM events").await, 4);

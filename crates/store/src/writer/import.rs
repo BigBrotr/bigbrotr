@@ -153,11 +153,11 @@ struct Copied {
 impl Store {
     /// The writer of the import run `run` (`imports.id`, taken from the sequence `import_id`). It takes the job lock
     /// `import:<run>`, writes the `running` row of the job or takes over the row of an earlier process, waits until no
-    /// insert of that process runs, and releases the epoch numbers that it left open once no prune holds `prune_pause`
-    /// (docs/spec/flow.md#epoch-number, rule 3). A run that does not go on starts at the checkpoint `first`: a new one, one
-    /// that is `done` and is written again, and one that a `prune --import` of another run set `failed`. The statement that
-    /// sets the row `running` writes it, so a stop at any moment leaves a row that names its source. An error while another
-    /// process holds the lock: nothing is written. An error too when an earlier insert outlasts the wait:
+    /// insert of that process runs, and releases the epoch numbers that it left open (docs/spec/flow.md#epoch-number,
+    /// rule 3). A run that does not go on starts at the checkpoint `first`: a new one, one that is `done` and is written
+    /// again, and one that a `prune --import` of another run set `failed`. The statement that sets the row `running` writes
+    /// it, so a stop at any moment leaves a row that names its source. An error while
+    /// another process holds the lock: nothing is written. An error too when an earlier insert outlasts the wait:
     /// nothing is written to the record, and the job row is `running` by then. The caller writes the `imports` row
     /// before the first block: a block with a body at `meta` puts its kind there.
     pub async fn import(&self, run: NonZeroU16, first: &Checkpoint) -> Result<ImportWriter, Error> {
@@ -175,8 +175,26 @@ impl Store {
             }
             tokio::time::sleep(POLL).await;
         }
+        let since = self.disk.since();
+        let writer = BodyWriter::Import(run);
+        let mut blocks = Blocks::of(&lock.pg, run).await?;
+        while !blocks.is_done() {
+            // A removal goes between two slices.
+            blocks.next(&self.copy_door().await?).await?;
+        }
+        if !blocks.numbers().is_empty() {
+            self.disk.sync(since).await?;
+        }
+        let freed = open_epoch::release(&lock.pg, writer).await?;
+        if freed > 0 {
+            tracing::info!(
+                run,
+                freed,
+                "open epoch numbers of the earlier process released"
+            );
+        }
         let (relays, hosts) = copied_ids(&ch).await?;
-        let writer = ImportWriter {
+        Ok(ImportWriter {
             run,
             job,
             checkpoint,
@@ -193,9 +211,7 @@ impl Store {
             ids,
             session: Mutex::new(Some(lock)),
             gate: RwLock::new(()),
-        };
-        writer.free_earlier().await?;
-        Ok(writer)
+        })
     }
 }
 
@@ -358,38 +374,6 @@ impl ImportWriter {
     pub async fn brings(&self, relays: impl IntoIterator<Item = RelayId>) {
         let relays = relays.into_iter().map(|r| r.0);
         self.copied.lock().await.of_source.extend(relays);
-    }
-
-    /// Writes the blocks that the earlier process left open again, and frees their numbers once the disk has them. It
-    /// waits for a prune as a block does: what it copies would come back after the prune took it.
-    async fn free_earlier(&self) -> Result<(), Error> {
-        let _gate = self.pass_the_gate().await?;
-        let since = self.disk.since();
-        let written = {
-            let session = self.session.lock().await;
-            let lock = session.as_ref().ok_or_else(|| self.ended())?;
-            let mut blocks = Blocks::of(&lock.pg, self.run).await?;
-            while !blocks.is_done() {
-                blocks.next(&self.ch, lock, &self.ids).await?;
-            }
-            blocks.numbers()
-        };
-        if !written.is_empty() {
-            self.disk.sync(since).await?;
-        }
-        let of = BodyWriter::Import(self.run);
-        let at = "release the numbers of the earlier process";
-        let freed = self
-            .on_session(at, async |pg| open_epoch::release(pg, of).await)
-            .await?;
-        if freed > 0 {
-            tracing::info!(
-                run = self.run,
-                freed,
-                "open epoch numbers of the earlier process released"
-            );
-        }
-        Ok(())
     }
 
     /// The turn of one block. While a prune holds `prune_pause` it waits, with the job lock free
@@ -574,9 +558,10 @@ impl ImportWriter {
         // Alone once the blocks in flight have ended.
         let alone = self.gate.write().await;
         while self.prune_pause().await? {
-            tracing::info!(
+            // A command shows its warnings.
+            tracing::warn!(
                 run = self.run,
-                "the import waits: a prune holds prune_pause"
+                "the import waits for a prune, and goes on when it ends"
             );
             self.wait_unlocked().await?;
         }

@@ -6,7 +6,7 @@ mod chain_common;
 
 use bigbrotr_core::permit::{Permit, Pool, PoolKind};
 use bigbrotr_core::session::Status;
-use bigbrotr_core::{Event, Level, RelayId};
+use bigbrotr_core::{Access, Event, Level, RelayId};
 use bigbrotr_replay::fixtures::{synthetic, synthetic_at};
 use bigbrotr_store::dedupe::Seen;
 use bigbrotr_store::testkit::{self, Manual, TempDb};
@@ -23,7 +23,7 @@ mod chain {
     use bigbrotr_store::metrics::StoreMetrics;
     use bigbrotr_store::pg::rows::epoch_journal::{AT_ONCE, PART};
     use bigbrotr_store::pg::rows::open_epoch;
-    use bigbrotr_store::writer::{Acked, Hot, Writer};
+    use bigbrotr_store::writer::{Acked, Hot, Most, Writer};
     use tokio::sync::{mpsc, watch};
 
     use super::*;
@@ -46,12 +46,18 @@ mod chain {
         }
 
         fn start_with(writers: Lanes<Writer>, at_ms: i64, hot: Hot) -> Both {
+            Both::start_most(writers, at_ms, hot, Most::default())
+        }
+
+        /// `start_with`, whose epochs have at most `most`.
+        fn start_most(writers: Lanes<Writer>, at_ms: i64, hot: Hot, most: Most) -> Both {
             let clocks = Lanes::each(|_| Manual::new(at_ms));
             let metrics = StoreMetrics::default();
             let of = |w: Writer, clock: &Manual| {
                 w.with_metrics(metrics.clone()).with_inputs(Inputs {
                     hot,
                     clock: Arc::new(clock.clone()),
+                    most,
                     ..Inputs::default()
                 })
             };
@@ -267,6 +273,109 @@ mod chain {
         assert_eq!(end, Some(last));
         drop(both.rows);
         both.run.await.unwrap().unwrap();
+        assert_eq!(broken(&db).await, []);
+    }
+
+    // Property: live waits for no part of history, whatever number of its sightings wait for bodies of an epoch of history
+    // that is held: a new live event goes out with the next epoch of its lane, the lane seals none before it is due, and
+    // the sightings follow the body, in epochs inside their bound. Hostile: a relay gives old events to history and sends
+    // them to live over many relays. Source of truth: the lock that this test holds, the rows of both engines by SQL,
+    // docs/spec/flow.md#lanes; the bound is made small, 10 rows for the lane of live.
+    #[tokio::test]
+    async fn live_does_not_wait_for_the_bodies_of_history() {
+        const MOST: Most = Most {
+            bytes: 1 << 40,
+            rows: 80,
+            cold: 10,
+        };
+        let db = TempDb::without_fsync().await;
+        let relays = relays(&db, 41).await;
+        let events = synthetic(2);
+        let held = format!("id = unhex('{}')", hex::encode(events[0].id.0));
+        let release = hold_inserts(&db, "events", &held).await;
+        let mut both = Both::start_most(db.writers().await, SEAL_MS, Hot::Every, MOST);
+        let body = copy(&events[0], relays[40], SEAL_MS);
+        both.send(Item::Copy(body, Seen::New, permit_of(Lane::Bulk)));
+        both.due(Lane::Bulk).await;
+        while open_of_bulk(&db).await.is_empty() {
+            assert!(!both.run.is_finished());
+        }
+        for &relay in &relays[..40] {
+            let known = known_copy(&events[0], relay, SEAL_MS + 1);
+            let seen = Seen::Known { sig8: None };
+            both.send(Item::Copy(known, seen, permit_of(Lane::Live)));
+        }
+        let of_live = "SELECT count(*) FROM batch WHERE writer = 'live'";
+        // The chain is in the runtime of this test: each statement gives it as many turns as it wants.
+        for _ in 0..50 {
+            assert_eq!(pg_count(&db, of_live).await, 0, "sealed before it was due");
+        }
+        let new = copy(&events[1], relays[0], SEAL_MS + 2);
+        both.send(Item::Copy(new, Seen::New, permit_of(Lane::Live)));
+        both.epoch(Lane::Live).await;
+        assert!(sighted(&db, &events[1], relays[0]).await);
+        assert!(!sighted(&db, &events[0], relays[0]).await);
+
+        release.send(()).unwrap();
+        drop(both.rows);
+        both.run.await.unwrap().unwrap();
+        for &relay in &relays {
+            assert!(sighted(&db, &events[0], relay).await);
+        }
+        let largest = "SELECT max(rows)::bigint FROM batch WHERE writer = 'live'";
+        assert!(pg_count(&db, largest).await <= 20);
+        assert_eq!(broken(&db).await, []);
+    }
+
+    // Property: the ids that relays list while their body is in an epoch of live that is held wait in the lane of history up to
+    // its bound, 10 rows here; the others stay in its queue, so with the session that hands them over. The lane seals no
+    // epoch before it is due meanwhile, and each id goes out after the body. Restricted: such a row has no permit, so
+    // nothing else holds its sender back. Source of truth: the lock that this test holds, the rows that wait in the queue,
+    // those of both engines by SQL, docs/spec/flow.md#cold-quota (rule 3).
+    #[tokio::test]
+    async fn announced_ids_wait_inside_their_bound() {
+        const MOST: Most = Most {
+            bytes: 1 << 40,
+            rows: 80,
+            cold: 10,
+        };
+        let db = TempDb::without_fsync().await;
+        let relays = relays(&db, 41).await;
+        let event = &synthetic(1)[0];
+        let held = format!("id = unhex('{}')", hex::encode(event.id.0));
+        let release = hold_inserts(&db, "events", &held).await;
+        let both = Both::start_most(db.writers().await, SEAL_MS, Hot::Every, MOST);
+        let body = copy(event, relays[40], SEAL_MS);
+        let mut map = Recent::default();
+        map.enter(&body, 0);
+        let id = map.known_id(&event.id).unwrap();
+        both.send(Item::Copy(body, Seen::New, permit_of(Lane::Live)));
+        both.due(Lane::Live).await;
+        let of_live = "SELECT count(*) FROM open_epoch WHERE writer = 'live'";
+        while pg_count(&db, of_live).await == 0 {
+            assert!(!both.run.is_finished());
+        }
+        for &relay in &relays[..40] {
+            both.send(Item::Announced {
+                id,
+                relay,
+                access: Access::Anon,
+                recv_ms: SEAL_MS + 1,
+            });
+        }
+        let of_bulk = "SELECT count(*) FROM batch WHERE writer = 'bulk'";
+        // The chain is in the runtime of this test: each statement gives it as many turns as it wants.
+        for _ in 0..50 {
+            assert_eq!(pg_count(&db, of_bulk).await, 0, "sealed before it was due");
+        }
+        assert_eq!(both.rows.queued(Lane::Bulk), 30);
+
+        release.send(()).unwrap();
+        drop(both.rows);
+        both.run.await.unwrap().unwrap();
+        for &relay in &relays {
+            assert!(sighted(&db, event, relay).await);
+        }
         assert_eq!(broken(&db).await, []);
     }
 

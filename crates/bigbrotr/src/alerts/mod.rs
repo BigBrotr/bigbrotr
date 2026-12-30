@@ -29,7 +29,7 @@ use bigbrotr_store::pg::rows::role_status::Role;
 use crate::config::FromKeys;
 use crate::render::form::{age, few, mb, size};
 use crate::site::here;
-use crate::status::stages::{CHAIN_HOT, LIVE_LAG_S, PARTS_HOT};
+use crate::status::stages::{CHAIN_HOT, LIVE_LAG_S, Late, PARTS_HOT};
 use crate::status::{self, FAILED, GovernorRow, PRUNE, Rows, STALE_MS, Unread};
 
 pub(crate) use bigbrotr_query::status::Severity;
@@ -221,6 +221,8 @@ pub(crate) struct Inputs {
     pub(crate) paused: Option<bool>,
     /// `lag.live_p95_s` of the document.
     pub(crate) live_lag_p95_s: Option<f64>,
+    /// Why live is late, by `roles.collect.bottleneck` of the document; `None` when no stage of live is at its limit.
+    pub(crate) late: Option<Late>,
     /// The history credit of collect, bytes; `None` without a fresh part of collect: the tick of a job writes credit 0
     /// into a fresh row (docs/spec/flow.md#governor).
     pub(crate) credit: Option<u64>,
@@ -542,15 +544,19 @@ pub(crate) const RULES: &[Rule] = &[
         when: "live lag above 5 s for 5 min",
         condition: |i| {
             let lag = i.live_lag_p95_s.filter(|s| *s > LIVE_LAG_S)?;
-            Some(format!("live lag {lag:.2} s"))
+            let why = i
+                .late
+                .map_or(String::new(), |late| format!(": {}", late.as_str()));
+            Some(format!("live lag {lag:.2} s{why}"))
         },
         hold_s: 5 * 60,
         at_once: None,
         exists: while_collect_runs,
         because: &CAUSES,
         read: |i, _| i.live_lag_p95_s.is_some(),
-        says: "the chain of live or the engine cannot keep up, as on a slow disk while a heavy job runs",
-        fix: "`bigbrotr status collect` names the slow stage; with parts high, `bigbrotr status history`",
+        says: "what the relays send now is stored late; the value says what holds it when a stage is at its limit: the \
+               database, as on a slow disk while a heavy job runs, the processor or the memory",
+        fix: "`bigbrotr status collect` says what to do; with parts high, `bigbrotr status history`",
     },
     Rule {
         name: "HistoryCreditZero",
@@ -1230,6 +1236,7 @@ pub(crate) fn inputs(
             let is_young = now_ms.saturating_sub(c.since_ms) <= STARTS_MS;
             lag.or((c.relays.live > 0 || !is_young).then_some(0.0))
         }),
+        late: collect_doc.and_then(|c| Late::of(&c.bottleneck)),
         credit: collect.and(g).map(|g| g.credit),
         rejected_total: rows
             .governor

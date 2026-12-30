@@ -19,7 +19,8 @@ use crate::pg::Again;
 use crate::pg::rows::derived::{self, Derived, State};
 use crate::pg::rows::open_epoch;
 use crate::pg::rows::{batch, job};
-use crate::writer::doubt::Sender;
+use crate::writer::CopyDoor;
+use crate::writer::doubt::in_one_go;
 use crate::{Error, Store, ch_error, pg_error};
 
 /// How often a rebuild that waits for the go-ahead asks for it again. While collect runs an ask reads one PostgreSQL row,
@@ -135,18 +136,13 @@ impl Rows {
 /// after its bodies: those that the chain writes for them. The key of a body gives them but its tags, which are read by
 /// key. `LocatorRows` when one of the three with a row for each body lacks some afterwards: the caller then closes
 /// nothing.
-pub(crate) async fn of_bodies(
-    ch: &client::Client,
-    by: &Sender<'_>,
-    keys: &[Key],
-) -> Result<(), Error> {
+pub(crate) async fn of_bodies(door: &CopyDoor, keys: &[Key]) -> Result<(), Error> {
+    let ch = door.ch();
     let send = async |tbl: Locator, table: &str, filter: &str, fields: &[String]| {
         let insert = Rows::of_chain(tbl).insert_from(table, filter);
-        by.send(
-            tbl.as_str(),
-            fallback::with_fields(ch.query(&insert), fields),
-        )
-        .await
+        let query = in_one_go(fallback::with_fields(ch.query(&insert), fields));
+        let at = format!("write the {} rows of stored bodies", tbl.as_str());
+        door.send(&at, query).await
     };
     for batch in keys.chunks(fallback::BATCH) {
         let (table, fields) = fallback::as_table(batch);

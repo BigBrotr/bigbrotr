@@ -11,11 +11,34 @@ use bigbrotr_core::EventId;
 use bigbrotr_core::permit::PoolKind;
 use tokio::sync::watch;
 
-use super::{EPOCH_BYTES, EPOCH_ROWS, Stream};
+use super::Stream;
 
 /// The live lane has 1/8 of the memory of the two (start value): its epoch of 2 s holds a few thousand rows, and the
 /// recoveries of a long gap go out in more epochs.
 const LIVE_PART: u64 = 8;
+
+/// What the rows that wait for a chain may take (start values, docs/spec/flow.md#epoch). A relay, a cold month and a gap of
+/// live each bring any number of rows, so the bound is of the epoch and not of who brings them.
+#[derive(Clone, Copy, Debug)]
+pub struct Most {
+    /// The bytes of `events` rows at which the epochs of the two lanes are full together (`Lane::part`).
+    pub bytes: u64,
+    /// The rows of one table at which they are. 1,000,000 sightings take 110 MB (computed: slots of 105 B, 7 in 8 full).
+    pub rows: u64,
+    /// The rows at which a cold month goes out also when its epoch has its cold parts, and those that may wait with
+    /// neither a permit nor a place in the cold quota.
+    pub cold: usize,
+}
+
+impl Default for Most {
+    fn default() -> Most {
+        Most {
+            bytes: 128_000_000,
+            rows: 1_000_000,
+            cold: 65_536,
+        }
+    }
+}
 
 /// A lane of the writer of collect. The lane of a row is that of its session (`Stream::lane`). Only live has a cursor,
 /// so one lane moves it, and the order of its moves holds (docs/spec/flow.md#move-order).
@@ -72,12 +95,6 @@ impl Lane {
             Lane::Live => live,
             Lane::Bulk => total - live,
         }
-    }
-
-    /// The bytes of `events` rows, and the rows of one buffer, at which its open epoch is full.
-    pub(super) fn full_at(self) -> (u64, usize) {
-        let rows = usize::try_from(self.part(EPOCH_ROWS)).unwrap_or(usize::MAX);
-        (self.part(EPOCH_BYTES), rows)
     }
 
     /// The lane of a copy whose bytes are in a permit of `pool`.

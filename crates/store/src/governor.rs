@@ -11,7 +11,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use bigbrotr_core::permit::{Credit, Pool};
 use bigbrotr_core::unix_ms;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use tokio::sync::{Mutex, MutexGuard, mpsc, watch};
 
 use crate::disk::{self, DiskFreeMin, Guards, PartitionSize, TableSize, Volume};
@@ -52,6 +52,8 @@ const GIVES_WAY: &str = "gives_way";
 /// The key of the part `store` of the row while the quota gives history nothing more this day (`MonthCount::stops`,
 /// docs/spec/flow.md#transfer).
 pub(crate) const QUOTA_USED: &str = "quota_used";
+/// The key of the part `store` of the row while the credit is below its cap: the `Cut` that lowered it last.
+const CREDIT_CUT: &str = "credit_cut";
 /// A `governor` row older than this is no go-ahead: collect stopped or cannot write it.
 pub(crate) const ROW_FRESH: Duration = Duration::from_secs(30);
 /// L reads the median of the chain times of this many epochs of the bulk lane, the last ones: 1 min. Fewer have no
@@ -127,6 +129,20 @@ impl State {
             self.with_credit(c)
         }
     }
+}
+
+/// What lowered the history credit last, until it is at its cap again (docs/spec/flow.md#credit-cut).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Cut {
+    /// The credit of a governor that starts is 0.
+    Start,
+    /// A disk guard.
+    Disk,
+    /// History used what has come of its quota.
+    Transfer,
+    /// A hot signal of the engine, or an engine that could not be read.
+    Database,
 }
 
 /// The branch of the rule that decided a tick: the reason of a change.
@@ -266,6 +282,8 @@ pub struct Step {
     pub reason: Option<String>,
     /// What the rule says of these signals, also when the state did not change; empty: nothing.
     pub why: String,
+    /// What holds the credit down at this tick; `None` when the rule let it rise or left it as it was.
+    pub cut: Option<Cut>,
 }
 
 /// `decide`, then the rule of the monthly transfer: `used`, history used what has come of the quota of the day, sets the
@@ -324,6 +342,12 @@ pub fn step(s: &Signals, now: &State, max: u64, g: &Guards, used: bool) -> Step 
         state: next,
         reason: (next != *now).then(|| why.clone()),
         why,
+        cut: match rule {
+            Rule::CollectionGuard | Rule::HistoryGuard => Some(Cut::Disk),
+            _ if used => Some(Cut::Transfer),
+            Rule::PartsStop | Rule::Halve => Some(Cut::Database),
+            Rule::CreditUp | Rule::DeadBand => None,
+        },
     }
 }
 
@@ -695,6 +719,8 @@ pub struct Governor {
     said: Option<State>,
     /// Since when the credit is 0; `None` while it is not, and for a governor with no history pool.
     zero_since: Option<SystemTime>,
+    /// `None` while the credit is at its cap.
+    cut: Option<Cut>,
     /// The last signals and sizes read; a tick that cannot read the engines writes these. `None` before the first
     /// read: no row is written then, as the row would give an unread disk and no refetch as facts.
     last: Option<(Signals, Sizes, u64)>,
@@ -740,6 +766,7 @@ impl Governor {
             reason: "start".to_owned(),
             said: None,
             zero_since: None,
+            cut: Some(Cut::Start),
             last: None,
             collect,
             counters: None,
@@ -837,7 +864,7 @@ impl Governor {
         };
         // The first read of the counters is only the base of the next difference.
         let based = self.counters.is_some();
-        let (next, reason, read) = match read(store).await {
+        let (next, reason, cut, read) = match read(store).await {
             Ok(r) => {
                 let s = self.signals(&r, chain);
                 let mut sizes = Sizes::of(self.limits.disk_free_min, r.volume, &r.partitions, at);
@@ -850,7 +877,7 @@ impl Governor {
                 // row names that limit all the same.
                 let first = Some(step.why).filter(|why| self.last.is_none() && !why.is_empty());
                 let reason = step.reason.or(first);
-                (step.state, reason, Some((s, sizes, r.refetch)))
+                (step.state, reason, step.cut, Some((s, sizes, r.refetch)))
             }
             Err(e) => {
                 self.metrics.engines.looked(Err::<(), _>(e.line()));
@@ -861,7 +888,8 @@ impl Governor {
                 }
                 let reason =
                     (next != self.state).then(|| format!("halve: engine read failed: {e}"));
-                (next, reason, None)
+                let cut = if used { Cut::Transfer } else { Cut::Database };
+                (next, reason, Some(cut), None)
             }
         };
         if let Some(reason) = reason {
@@ -896,6 +924,7 @@ impl Governor {
             }
         }
         self.credit.set(next.credit);
+        self.cut = cut.or(self.cut).filter(|_| next.credit < max);
         self.zero_since = (max > 0 && next.credit == 0).then(|| self.zero_since.unwrap_or(at));
         self.state = next;
         let known = read.is_some();
@@ -939,6 +968,9 @@ impl Governor {
         }
         if let Some(since) = self.zero_since {
             stages["store"]["credit_zero_since_ms"] = unix_ms(since).into();
+        }
+        if let Some(cut) = self.cut {
+            stages["store"][CREDIT_CUT] = serde_json::json!(cut);
         }
         // The longer limit of the epoch transactions of the two lanes, which the writers set on the metrics that
         // collect gives them too: the row carries it for `CommitSlow` (docs/spec/flow.md#commit-limit). 0: no writer,

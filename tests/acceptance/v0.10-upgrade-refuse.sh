@@ -20,13 +20,13 @@
 #    - one line of the message names the rebuild with the words BIGBROTR_DATA and delete (docs/spec/deploy.md#upgrade).
 # Every install gets its own Compose project and edge subnet (lib.sh install): no fixed port or subnet.
 # The install folder stays in $ACC_WORK/v0.10-upgrade-refuse to read after a failure; its stack is stopped at the end.
-# Tools: docker compose, gh, git, jq, sha256sum, timeout.
+# Tools: docker compose, gh, git, jq, python3, sha256sum, timeout.
 set -eu
 ACC_NAME=v0.10-upgrade-refuse
 COLLECT_S=600
 # shellcheck source=tests/acceptance/lib.sh
 . tests/acceptance/lib.sh
-need "docker compose" gh git jq sha256sum timeout
+need "docker compose" gh git jq python3 sha256sum timeout
 s=$(sha) || exit 1
 new=$(artefact candidate) || exit 1
 prev=${PREV:-}
@@ -99,7 +99,7 @@ for e in clickhouse postgres; do
   f="migrations/$e/0001_record.sql"
   git cat-file -e "$s:$f" 2> /dev/null || continue
   found=1
-  want=$(git show "$s:$f" | sha256sum | cut -c1-64)
+  want=$(git show "$s:$f" | fingerprint)
   if [ "$e" = clickhouse ]; then
     got=$(ch "$d" "SELECT sha256 FROM bigbrotr.schema_migrations WHERE version = 1 AND name = 'record'") || acc_fail "the ClickHouse ledger of $prev cannot be read"
   else

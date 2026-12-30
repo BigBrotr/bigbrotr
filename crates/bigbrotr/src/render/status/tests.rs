@@ -1368,6 +1368,31 @@ fn the_last_line_says_no_more_than_the_rule() {
     );
 }
 
+// Property: with live late the last line names no bandwidth of history, which the first sentence does not blame either.
+// Source of truth: docs/spec/flow.md#status, the bottleneck, step 1.
+#[test]
+fn a_late_live_is_no_limit_of_history() {
+    let mut doc = stages();
+    doc.collect.as_mut().unwrap().history.held_by = Some("bandwidth".to_owned());
+    for (lag, word, says) in [
+        (
+            0.3,
+            "sockets",
+            "bottleneck now: history bandwidth (60MB/s).",
+        ),
+        (5.1, "chain", "bottleneck now: chain."),
+        (
+            5.1,
+            "sockets",
+            "no bottleneck now: no stage is at its limit.",
+        ),
+    ] {
+        doc.lag.live_p95_s = Some(lag);
+        doc.collect.as_mut().unwrap().bottleneck = word.to_owned();
+        assert_eq!(collect(&doc, &DETAIL).lines().last(), Some(says));
+    }
+}
+
 /// The last backup failed.
 pub(in crate::render) fn failed_backup() -> BackupDoc {
     let hour = 3_600_000;
@@ -2854,7 +2879,8 @@ fn history_of_no_relay_says_why() {
 
 // Property: `status collect` says what limits collect in the words of a person: for each stage that the rule can name, a
 // sentence while live keeps up, with nothing to do, and another one while a new event waits over 5 s: what to change with
-// the way to apply it where a person can change it, else that it catches up by itself.
+// the way to apply it where a person can change it, a look at the disk where the database is slow, else that it catches up
+// by itself: a limit of history is no reason of it.
 // Source of truth: the stages of docs/spec/flow.md#status, and the target of the live lag of docs/spec/flow.md#alerts.
 #[test]
 fn collect_says_what_limits_it() {
@@ -2875,8 +2901,19 @@ fn collect_says_what_limits_it() {
     ] {
         doc.collect.as_mut().unwrap().bottleneck = stage.to_owned();
         let behind = match stage {
-            "sockets" | "hosts" | "none" => ": it catches up by itself. Nothing to do.\ncollect\t",
-            _ => " in bigbrotr.toml, once the file is applied.\nfix\tbigbrotr config env && ",
+            "engine" | "chain" => {
+                " The writes of the database take too long. Mostly the disk is slow,"
+            }
+            "admission" => {
+                " fewer relays or kinds in bigbrotr.toml, once the file is applied.\nfix\tbigbrotr config env && "
+            }
+            "permits" => {
+                " in bigbrotr.toml, once the file is applied.\nfix\tbigbrotr config env && "
+            }
+            // no stage that a live event goes through
+            _ => {
+                " Nothing here is at its limit, so the cause is not known. If it lasts: doctor looks at the rest.\nmore\tbigbrotr doctor\n"
+            }
         };
         for (lag, starts, does) in [
             (
@@ -2891,6 +2928,10 @@ fn collect_says_what_limits_it() {
             assert!(text.starts_with(starts), "{stage}: {text}");
             assert!(text.contains(does), "{stage}: {text}");
             assert!(!text.contains(&format!("{stage}\t")), "{stage}: {text}");
+            if lag > 5.0 && ["engine", "chain"].contains(&stage) {
+                assert!(text.contains("\nmore\tbigbrotr doctor --probe\n"), "{text}");
+                assert!(!text.contains("memory under"), "{stage}: {text}");
+            }
         }
     }
 }

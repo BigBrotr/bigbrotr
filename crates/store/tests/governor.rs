@@ -747,6 +747,72 @@ async fn one_slow_chain_holds_nothing() {
     assert_eq!(pool.credit().get(), before / 2, "{reason}");
 }
 
+// Property: the row says what lowered the credit last, until it is at its cap again: the start, whose credit is 0; a hot
+// signal, over the start, and the rise after it does not take the word away; the quota of the day and a guard of the disk,
+// whatever the engine says. At the cap there is no word, and none in the row of a job, which has no credit. Source of
+// truth: docs/spec/flow.md#credit-cut; the `governor` row.
+#[tokio::test]
+async fn the_row_says_what_cut_the_credit() {
+    async fn cut(db: &TempDb) -> serde_json::Value {
+        let r = row::read(db.postgres()).await.unwrap().unwrap();
+        r.stages["store"]["credit_cut"].clone()
+    }
+    let db = TempDb::new().await;
+    let pool = Pool::new(MB, MAX, MB);
+    let none = metrics::StoreMetrics::default;
+    let (mut g, w) = new_governor(&pool, none());
+    // The first tick has no count of the delayed inserts of the engine that every test shares, so no other test makes it
+    // hot.
+    run(&mut g, &db, &[4_000]).await;
+    assert_eq!(
+        (pool.credit().get(), cut(&db).await),
+        (50 * MB, "start".into())
+    );
+    for _ in 0..6 {
+        w.ended.send_modify(|t| t.push(Duration::from_secs(30)));
+    }
+    run(&mut g, &db, &[4_010]).await;
+    assert_eq!(
+        (pool.credit().get(), cut(&db).await),
+        (25 * MB, "database".into())
+    );
+    for _ in 0..6 {
+        w.ended.send_modify(|t| t.push(CALM_CHAIN));
+    }
+    let mut t = 4_020;
+    while pool.credit().get() < MAX {
+        assert!(t < 7_000, "the engine is busy: no 20 calm ticks");
+        assert_eq!(cut(&db).await, "database");
+        run(&mut g, &db, &[t]).await;
+        t += 10;
+    }
+    assert_eq!(cut(&db).await, serde_json::Value::Null);
+
+    let received = Received::default();
+    let (mut g, _w) = transfer_governor(&pool, 1_919_191_919, received.clone(), none());
+    received.history(100 * MB);
+    run(&mut g, &db, &[DEC_13_NOON]).await;
+    assert_eq!(
+        (pool.credit().get(), cut(&db).await),
+        (0, "transfer".into())
+    );
+
+    for (disk_free_min, ..) in under_guards(free_space(&db).await) {
+        let limits = Limits {
+            disk_free_min,
+            transfer_per_month: 0,
+        };
+        let (mut g, _w) = governor_of(&pool, limits, Received::default(), none());
+        run(&mut g, &db, &[4_000]).await;
+        assert_eq!((pool.credit().get(), cut(&db).await), (0, "disk".into()));
+    }
+
+    let no_pool = Pool::new(0, 0, 0);
+    let (mut g, _w) = new_governor(&no_pool, none());
+    run(&mut g, &db, &[4_000]).await;
+    assert_eq!(cut(&db).await, serde_json::Value::Null);
+}
+
 /// A governor of `pool` on the writer of the bulk lane of `db`, whose chain has the clock `clock`; and that writer.
 async fn fed_governor(
     db: &TempDb,
@@ -1820,7 +1886,7 @@ async fn row_carries_collect_part() {
     assert!(s.get("collect").is_none(), "{s}");
     assert_eq!(
         s["store"],
-        serde_json::json!({"tables_bytes": tables, "volume_bytes": volume, "disk_free_min_bytes": 0, "wanted_max": 0,
+        serde_json::json!({"tables_bytes": tables, "volume_bytes": volume, "disk_free_min_bytes": 0, "wanted_max": 0, "credit_cut": "start",
             "most_parts": {"table": "tags", "partition": "0"}, "tables": of_each,
             "months": {"count": 1, "events_bytes": events, "sightings_bytes": 0,
                        "oldest": [{"month": "before 2020", "events_bytes": events, "sightings_bytes": 0}]}})

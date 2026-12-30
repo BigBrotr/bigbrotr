@@ -8,12 +8,11 @@ use std::num::NonZeroU16;
 
 use tokio_postgres::GenericClient;
 
-use super::{ImportIds, Writer};
-use crate::client::{Client, Query};
+use super::CopyDoor;
+use crate::client::Query;
 use crate::dedupe::fallback::{self, Key, OfMonth};
 use crate::disk_sync::DiskSync;
 use crate::ops::rebuild;
-use crate::pg::lock::JobLock;
 use crate::pg::rows::open_epoch::{self, OpenBlock};
 use crate::{Error, Store, ch_error};
 
@@ -31,46 +30,11 @@ pub(crate) const OF_CENSUS: [&str; 3] = ["docs", "certs", "ip_info"];
 /// no partition id here has a `_`. ClickHouse reads no part that the filter leaves out.
 pub(crate) const DOUBT: &str = "(splitByChar('_', _part)[2] = splitByChar('_', _part)[3])";
 
-/// Who sends the INSERT … SELECT of a rewrite. It reads its rows at its start and writes them at its end, and ClickHouse
-/// goes on with it when its client has died: beside a removal it brings back what the removal took. So one that a removal
-/// waits for carries the id by which the removal finds it (docs/spec/data.md#writer-stopped).
-pub(crate) enum Sender<'a> {
-    /// One that no removal waits for: the census, whose rows none takes, a restore, or the removal itself.
-    Plain,
-    /// The start of collect, with its chain ids.
-    Collect(&'a Writer),
-    /// The blocks of an import run, each insert after an answer on the session of the lock that keeps a prune out.
-    Import(&'a JobLock, &'a ImportIds),
-}
-
-impl Sender<'_> {
-    pub(crate) async fn send(&self, table: &'static str, query: Query) -> Result<(), Error> {
-        let at = format!("write the rows of {table} again");
-        let query = in_one_go(query);
-        match self {
-            Sender::Plain => query.execute().await.map_err(ch_error(at)),
-            Sender::Collect(writer) => {
-                let send = |id| query.clone().with_setting("query_id", id).execute();
-                writer.chain_send(table, &at, send).await
-            }
-            Sender::Import(lock, ids) => {
-                lock.prove("prove the lock that keeps a prune out").await?;
-                let query = query.with_setting("query_id", ids.next());
-                query.execute().await.map_err(|e| ids.error(&at, e))
-            }
-        }
-    }
-}
-
 /// Whether `table` has a row that `filter` keeps, which is then in the table twice: as it was, and in a part that the
 /// next call covers. The two have one key, so a merge takes one away; no plain MergeTree may come here. `DISTINCT`: what
 /// an earlier try wrote goes in once, so each try adds one copy, however many failed before it.
-pub(crate) async fn again(
-    ch: &Client,
-    by: &Sender<'_>,
-    table: &'static str,
-    filter: &str,
-) -> Result<bool, Error> {
+pub(crate) async fn again(door: &CopyDoor, table: &str, filter: &str) -> Result<bool, Error> {
+    let ch = door.ch();
     let rows: u64 = ch
         .query(&format!("SELECT count() FROM {table} WHERE {filter}"))
         .fetch_one()
@@ -85,20 +49,17 @@ pub(crate) async fn again(
         "rows that can be missing on the disk are written again"
     );
     let sql = format!("INSERT INTO {table} SELECT DISTINCT * FROM {table} WHERE {filter}");
-    by.send(table, ch.query(&sql)).await?;
+    let at = format!("write the rows of {table} again");
+    door.send(&at, in_one_go(ch.query(&sql))).await?;
     Ok(true)
 }
 
 /// `again` of the bodies of `keys`. Returns the rows in doubt, by partition.
-pub(super) async fn bodies(
-    ch: &Client,
-    by: &Sender<'_>,
-    keys: &[Key],
-) -> Result<BTreeMap<u32, u64>, Error> {
+pub(super) async fn bodies(door: &CopyDoor, keys: &[Key]) -> Result<BTreeMap<u32, u64>, Error> {
     let mut again = BTreeMap::new();
     let mut months = fallback::by_month(keys);
     while let Some(of) = months.pop() {
-        match of_month(ch, by, &of).await {
+        match of_month(door, &of).await {
             Ok(0) => {}
             Ok(rows) => *again.entry(of.month).or_default() += rows,
             Err(e) => fallback::in_halves(&mut months, of, e)?,
@@ -107,24 +68,24 @@ pub(super) async fn bodies(
     Ok(again)
 }
 
-async fn of_month(ch: &Client, by: &Sender<'_>, of: &OfMonth) -> Result<u64, Error> {
+async fn of_month(door: &CopyDoor, of: &OfMonth) -> Result<u64, Error> {
     let (filter, fields) = of.filter();
     let sql = format!("SELECT count() FROM events {filter} AND {DOUBT}");
-    let rows: u64 = fallback::with_fields(ch.query(&sql), &fields)
+    let rows: u64 = fallback::with_fields(door.ch().query(&sql), &fields)
         .fetch_one()
         .await
         .map_err(ch_error("read the bodies in doubt"))?;
     if rows > 0 {
         let sql = format!("INSERT INTO events SELECT DISTINCT * FROM events {filter} AND {DOUBT}");
-        by.send("events", fallback::with_fields(ch.query(&sql), &fields))
-            .await?;
+        let query = in_one_go(fallback::with_fields(door.ch().query(&sql), &fields));
+        door.send("write the bodies in doubt again", query).await?;
     }
     Ok(rows)
 }
 
 /// An INSERT … SELECT is acknowledged after its parts are there, and a table has more partitions than one insert may
 /// write by default.
-fn in_one_go(query: Query) -> Query {
+pub(crate) fn in_one_go(query: Query) -> Query {
     query
         .with_setting("async_insert", "0")
         .with_setting("max_partitions_per_insert_block", "0")
@@ -132,16 +93,11 @@ fn in_one_go(query: Query) -> Query {
 
 /// Every row in doubt of `tables`, which the caller alone writes, again and onto the disk. A merge of the two copies ends
 /// the doubt, so a start writes what came since the last merge.
-pub(crate) async fn whole(
-    ch: &Client,
-    by: &Sender<'_>,
-    disk: &DiskSync,
-    tables: &[&'static str],
-) -> Result<(), Error> {
+pub(crate) async fn whole(door: &CopyDoor, disk: &DiskSync, tables: &[&str]) -> Result<(), Error> {
     let since = disk.since();
     let mut wrote = false;
     for table in tables {
-        wrote |= again(ch, by, table, DOUBT).await?;
+        wrote |= again(door, table, DOUBT).await?;
     }
     match wrote {
         true => disk.sync(since).await,
@@ -190,13 +146,8 @@ impl Blocks {
     }
 
     /// Writes the next row of keys. After an error the next call writes the same one. The caller makes the call of the
-    /// disk. It holds `lock`, which keeps a prune out.
-    pub(crate) async fn next(
-        &mut self,
-        ch: &Client,
-        lock: &JobLock,
-        ids: &ImportIds,
-    ) -> Result<(), Error> {
+    /// disk.
+    pub(crate) async fn next(&mut self, door: &CopyDoor) -> Result<(), Error> {
         let Some(&block) = self.open.get(self.written) else {
             return Ok(());
         };
@@ -208,9 +159,9 @@ impl Blocks {
             });
         }
         if self.parts < block.parts {
-            let keys = open_epoch::keys(&lock.pg, block.epoch, self.parts).await?;
+            let keys = open_epoch::keys(door.pg(), block.epoch, self.parts).await?;
             // A block that was cut before its bodies names some that nobody stored.
-            let stored: HashSet<[u8; 32]> = fallback::stored_by_month(ch, &keys)
+            let stored: HashSet<[u8; 32]> = fallback::stored_by_month(door.ch(), &keys)
                 .await?
                 .into_iter()
                 .map(|s| s.id)
@@ -220,10 +171,9 @@ impl Blocks {
                 .into_iter()
                 .filter(|key| stored.contains(&key.id.0))
                 .collect();
-            let by = Sender::Import(lock, ids);
-            bodies(ch, &by, &keys).await?;
-            rebuild::of_bodies(ch, &by, &keys).await?;
-            arrivals(ch, &by, block.epoch, &keys).await?;
+            bodies(door, &keys).await?;
+            rebuild::of_bodies(door, &keys).await?;
+            arrivals(door, block.epoch, &keys).await?;
             (self.parts, self.stored) = (self.parts + 1, self.stored + keys.len());
         }
         if self.parts == block.parts {
@@ -242,14 +192,15 @@ impl Blocks {
 
 /// The rows of `by_arrival` of the bodies of `keys` under the open number `epoch`, as the chain writes them: no walk has
 /// passed it.
-async fn arrivals(ch: &Client, by: &Sender<'_>, epoch: i64, keys: &[Key]) -> Result<(), Error> {
+async fn arrivals(door: &CopyDoor, epoch: i64, keys: &[Key]) -> Result<(), Error> {
     for batch in keys.chunks(fallback::BATCH) {
         let (table, fields) = fallback::as_table(batch);
         let sql = format!(
             "INSERT INTO by_arrival (epoch, id8, kind, created_at, pk4) SELECT {epoch}, substring(id, 1, 8), kind, \
              created_at, substring(pubkey, 1, 4) FROM {table}"
         );
-        by.send("by_arrival", fallback::with_fields(ch.query(&sql), &fields))
+        let query = in_one_go(fallback::with_fields(door.ch().query(&sql), &fields));
+        door.send("write the arrivals of a cut block again", query)
             .await?;
     }
     Ok(())
@@ -259,7 +210,8 @@ async fn arrivals(ch: &Client, by: &Sender<'_>, epoch: i64, keys: &[Key]) -> Res
 /// `whole` again. A merge of a partition with one more of its rows spans two numbers. A merge that ClickHouse does not
 /// make now costs that start its time, and no row.
 pub(crate) async fn merge_restored(store: &Store) -> Result<(), Error> {
-    let ch = store.clickhouse();
+    let door = store.copy_door().await?;
+    let ch = door.ch();
     for table in OF_COLLECT.into_iter().chain(OF_CENSUS) {
         let partitions: Vec<String> = ch
             .query(&format!(
@@ -272,7 +224,8 @@ pub(crate) async fn merge_restored(store: &Store) -> Result<(), Error> {
             let row = format!(
                 "INSERT INTO {table} SELECT * FROM {table} WHERE _partition_id = ? LIMIT 1"
             );
-            Sender::Plain.send(table, ch.query(&row).bind(&p)).await?;
+            let at = format!("write a row of {table} again");
+            door.send(&at, in_one_go(ch.query(&row).bind(&p))).await?;
             ch.query(&format!("OPTIMIZE TABLE {table} PARTITION ID '{p}' FINAL"))
                 .execute()
                 .await

@@ -39,9 +39,9 @@ impl Key {
     pub(crate) const PRUNE: Key = Key::new("prune", "hashtext('prune')::bigint");
     /// Collect pauses while a session holds it (docs/spec/collect.md#prune-pause).
     pub(crate) const PRUNE_PAUSE: Key = Key::new("prune_pause", "hashtext('prune_pause')::bigint");
-    /// maintain holds it while it writes the blocks of a stopped import again: a prune waits for it, and maintain does
-    /// not begin while a session holds `PRUNE_PAUSE` (docs/spec/data.md#postgresql, "The release and the prune").
-    pub(crate) const RELEASE: Key = Key::new("release", "hashtext('release')::bigint");
+    /// Whoever writes stored rows again holds it in shared mode, and a prune takes it alone for each statement that
+    /// removes rows (`writer::copies`).
+    pub(crate) const COPIES: Key = Key::new("copies", "hashtext('copies')::bigint");
     /// A collect that waits for a prune holds it in shared mode, and nothing waits for it: the session says that the
     /// process lives (`prune::Waiting`).
     pub(crate) const PRUNE_WAITS: Key = Key::new("prune_waits", "hashtext('prune_waits')::bigint");
@@ -140,24 +140,44 @@ pub(crate) struct JobLock {
 }
 
 impl JobLock {
+    /// A session for the lock, which it does not hold yet.
+    pub(crate) async fn open(config: &tokio_postgres::Config, key: Key) -> Result<JobLock, Error> {
+        let pg = session(config, &key).await?;
+        Ok(JobLock { pg, key })
+    }
+
     /// The lock when it is free; `None` while another session holds it.
     pub(crate) async fn try_take(store: &Store, key: Key) -> Result<Option<JobLock>, Error> {
-        let pg = session(&store.pg_config, &key).await?;
-        let got: bool = pg
-            .query_one(&format!("SELECT pg_try_advisory_lock({})", key.sql), &[])
-            .await
-            .map_err(pg_error(format!("take the job lock {}", key.name)))?
-            .get(0);
-        Ok(got.then_some(JobLock { pg, key }))
+        let lock = JobLock::open(&store.pg_config, key).await?;
+        let got: bool = lock.ask("pg_try_advisory_lock").await?.get(0);
+        Ok(got.then_some(lock))
     }
 
     /// The lock, waited for with no bound.
     pub(crate) async fn take(store: &Store, key: Key) -> Result<JobLock, Error> {
-        let pg = session(&store.pg_config, &key).await?;
-        pg.execute(&format!("SELECT pg_advisory_lock({})", key.sql), &[])
+        let lock = JobLock::open(&store.pg_config, key).await?;
+        lock.ask("pg_advisory_lock").await?;
+        Ok(lock)
+    }
+
+    /// Takes the lock in shared mode, waited for with no bound.
+    pub(crate) async fn share(&self) -> Result<(), Error> {
+        self.ask("pg_advisory_lock_shared").await.map(drop)
+    }
+
+    /// `share` with no wait; false while a session holds the lock alone or waits for it so.
+    pub(crate) async fn try_share(&self) -> Result<bool, Error> {
+        let got = self.ask("pg_try_advisory_lock_shared").await?;
+        Ok(got.get(0))
+    }
+
+    /// The answer of the lock function `f` for the key.
+    async fn ask(&self, f: &str) -> Result<tokio_postgres::Row, Error> {
+        let Key { sql, name } = &self.key;
+        self.pg
+            .query_one(&format!("SELECT {f}({sql})"), &[])
             .await
-            .map_err(pg_error(format!("take the job lock {}", key.name)))?;
-        Ok(JobLock { pg, key })
+            .map_err(pg_error(format!("take the job lock {name}")))
     }
 
     /// The lock, waited for up to `wait`; `None` at the bound. A bound of 0 waits 1 ms: `lock_timeout` 0 is no bound.
@@ -166,8 +186,7 @@ impl JobLock {
         key: Key,
         wait: Duration,
     ) -> Result<Option<JobLock>, Error> {
-        let pg = session(&store.pg_config, &key).await?;
-        let lock = JobLock { pg, key };
+        let lock = JobLock::open(&store.pg_config, key).await?;
         Ok(lock.lock_within(wait).await?.then_some(lock))
     }
 

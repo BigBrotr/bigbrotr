@@ -4,7 +4,7 @@
 
 use std::num::NonZeroU16;
 use std::process::{Command, Output, Stdio};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use bigbrotr_core::{KindPolicy, Level, verify};
 use bigbrotr_replay::fixtures::{received, synthetic_at};
@@ -196,4 +196,150 @@ async fn keep_of_the_file() {
     let left = "SELECT count() FROM events";
     let left: u64 = db.clickhouse().query(left).fetch_one().await.unwrap();
     assert_eq!(left, 4);
+}
+
+// maintain::prune_waits_for_its_release. Property: the commands beside the release of a cut import block of a real
+// maintain, whose insert into `events` this test holds after its read: `prune --before` says that it waits for it, and
+// waits on after a SIGKILL of maintain, as the insert runs on; then it removes the month, and no event of it comes back,
+// also not after the next maintain has freed the number. `import` beside a held `prune_pause` says that it waits, and
+// SIGINT ends it with exit 130 and the pause as it was. Source of truth: docs/spec/data.md#no-row-comes-back, the rows
+// written and read here with SQL.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn prune_waits_for_its_release() {
+    let db = TempDb::new().await;
+    let count = async || -> u64 {
+        let rows = db.clickhouse().query("SELECT count() FROM events");
+        rows.fetch_one().await.unwrap()
+    };
+    let is = async |sql: &str| -> bool {
+        // The session is inside the transaction that holds the insert.
+        let pg = db.postgres();
+        pg.batch_execute("SELECT pg_stat_clear_snapshot()")
+            .await
+            .unwrap();
+        let sql = format!("SELECT {sql}");
+        pg.query_one(&sql, &[]).await.unwrap().get(0)
+    };
+    let holds = |key: &str| {
+        format!(
+            "EXISTS (SELECT FROM pg_locks l WHERE l.locktype = 'advisory' AND l.granted AND l.objsubid = 1 \
+             AND l.mode = 'ExclusiveLock' AND l.database = (SELECT oid FROM pg_database WHERE datname = current_database()) \
+             AND ((l.classid::bigint << 32) | l.objid::bigint) = hashtext('{key}')::bigint)"
+        )
+    };
+    let (day, number) = (20_700, 1_788_480_000_000_i64);
+    let url = db.postgres_url();
+    let login = url.split_once("//").unwrap().1.split_once('@').unwrap().0;
+    let (user, password) = login.split_once(':').unwrap();
+    let name = db.name();
+    // The kind, the author, the second and the id of each body below, little-endian.
+    let key = |n: u8| {
+        let second = hex::encode((1_704_100_000 + u64::from(n)).to_le_bytes());
+        let id = hex::encode([n + 1; 32]);
+        format!("0100{}{second}{id}", "11".repeat(32))
+    };
+    let keys: String = (0..4).map(key).collect();
+    db.postgres()
+        .batch_execute(&format!(
+            "INSERT INTO open_epoch (epoch, writer, bodies) VALUES ({number}, 'import:7', 4); \
+             INSERT INTO open_body (epoch, part, keys) VALUES ({number}, 0, decode('{keys}', 'hex')); \
+             INSERT INTO job (name, state, started, checkpoint) VALUES ('import:7', 'running', now(), '{{}}'); \
+             CREATE TABLE events_hold (n bigint PRIMARY KEY)"
+        ))
+        .await
+        .unwrap();
+    for sql in [
+        format!(
+            "INSERT INTO events (kind, pubkey, created_at, id, sig, tags, content, content_len, level, ins) \
+             SELECT 1, unhex(repeat('11', 32)), 1704100000 + number, unhex(repeat(hex(toUInt8(number + 1)), 32)), \
+             unhex(repeat('22', 64)), [], 'x', 1, 'full', {day} FROM numbers(4)"
+        ),
+        format!(
+            "INSERT INTO by_arrival (epoch, id8, kind, created_at, pk4) SELECT {number}, substring(id, 1, 8), kind, \
+             created_at, substring(pubkey, 1, 4) FROM events"
+        ),
+        format!(
+            "CREATE DICTIONARY events_hold (n UInt64, one UInt8 EXPRESSION 1) PRIMARY KEY n \
+             SOURCE(POSTGRESQL(HOST 'postgres' PORT 5432 USER '{user}' PASSWORD '{password}' DB '{name}' \
+             TABLE 'events_hold')) LAYOUT(DIRECT())"
+        ),
+        format!(
+            "ALTER TABLE events ADD CONSTRAINT held CHECK dictHas('{name}.events_hold', toUInt64(kind)) >= 0"
+        ),
+    ] {
+        db.clickhouse().query(&sql).execute().await.unwrap();
+    }
+    let file = format!("{}/release_{name}.toml", env!("CARGO_TARGET_TMPDIR"));
+    let of_file = "[collect]\nrelays = [\"wss://relay.example.com\"]\nsince = \"none\"\n[resources]\nmemory = \"6GB\"\n\
+                   disk_free_min = \"1GB\"\n";
+    std::fs::write(&file, of_file).unwrap();
+    let mut env = env(&db, &["wss://relay.example.org".to_owned()]);
+    env.retain(|(k, _)| {
+        ![
+            "BIGBROTR_CLICKHOUSE_URL",
+            "BB_TEST_HOSTS",
+            "BIGBROTR_CONFIG",
+        ]
+        .contains(k)
+    });
+    env.push(("BIGBROTR_CLICKHOUSE_URL", clickhouse_admin_url(&db)));
+    env.push(("BIGBROTR_CONFIG", file));
+    let command = |args: &[&str]| {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_bigbrotr"));
+        command.args(args);
+        Collect::run(command, &env, Stdio::null())
+    };
+
+    let held = db.postgres();
+    held.batch_execute("BEGIN; LOCK TABLE events_hold")
+        .await
+        .unwrap();
+    let maintain = Collect::role("maintain", &env, &[], Stdio::null());
+    let waits = "EXISTS (SELECT FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock')";
+    wait_until("the insert of the release", &maintain, async || {
+        is(waits).await
+    })
+    .await;
+    let prune = command(&["prune", "--before", "2024-02", "--confirm=2024-02"]);
+    wait_until("the wait for the release", &prune, async || {
+        prune.count("for a statement that writes stored rows again") > 0
+    })
+    .await;
+    assert!(!is(&holds("copies")).await);
+    maintain.signal("KILL").await;
+    // The lock is its own now, and the insert is still there.
+    wait_until("the wait for its insert", &prune, async || {
+        is(&holds("copies")).await
+    })
+    .await;
+    assert!(!prune.ended() && count().await >= 4);
+    held.batch_execute("COMMIT").await.unwrap();
+    while !prune.ended() {
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    // Of a process that has ended: its own exit.
+    let (status, log) = prune.term().await;
+    assert_eq!(status.code(), Some(0), "{log}");
+    assert_eq!(count().await, 0, "{log}");
+    let maintain = Collect::role("maintain", &env, &[], Stdio::null());
+    wait_until("the release of the number", &maintain, async || {
+        is("NOT EXISTS (SELECT FROM open_epoch)").await
+    })
+    .await;
+    assert_eq!(count().await, 0, "{}", maintain.log());
+    maintain.term().await;
+
+    held.batch_execute("SELECT pg_advisory_lock(hashtext('prune_pause')::bigint)")
+        .await
+        .unwrap();
+    let dump = format!("{}/release_{name}.jsonl", env!("CARGO_TARGET_TMPDIR"));
+    std::fs::write(&dump, synthetic_at(1, 1_704_100_000)[0].to_json()).unwrap();
+    let import = command(&["import", &dump, "--source", "x"]);
+    wait_until("the wait of the import", &import, async || {
+        import.count("the import waits for a prune") > 0
+    })
+    .await;
+    let (status, log) = import.signal("INT").await;
+    assert_eq!(status.code(), Some(130), "{log}");
+    assert!(is(&holds("prune_pause")).await);
 }

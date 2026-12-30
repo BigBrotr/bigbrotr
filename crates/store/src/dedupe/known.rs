@@ -8,7 +8,7 @@
 use std::collections::{BTreeSet, HashMap, HashSet};
 
 use bigbrotr_core::doc::Provenance;
-use bigbrotr_core::{EventId, Kind};
+use bigbrotr_core::{EventId, Kind, Window};
 use serde::Deserialize;
 use tokio_postgres::GenericClient;
 
@@ -17,7 +17,7 @@ use super::fallback::{self, Key, bytes_of, id8s_of, with_fields};
 use crate::calendar::partition;
 use crate::client::Client;
 use crate::pg::Again;
-use crate::{Error, Store, ch_error, pg_error};
+use crate::{Error, Store, ch_error, count, pg_error};
 
 /// The months in which `events` can hold a body that `sightings` has no row of.
 struct Loose {
@@ -108,19 +108,36 @@ pub async fn stored(
     Ok(known.chain(found.into_iter().map(|f| f.key.id)).collect())
 }
 
-/// Those of `ids`, which a relay listed, whose body the record says is stored. A list has no `created_at`, so the locator
-/// `id_index` gives the seconds, and `sightings` says what is stored there: the locator keeps the row of a pruned body
-/// until its rebuild, and holds 8 bytes of an id. One that is stored and not found, in a loose month or with no row in
-/// the locator, is asked of the relay, and the known read of its copy finds it. With `provenance = "off"` the locator
-/// alone says it.
+/// The rows of `sightings` that cost as much as one row of `id_index` (start value): 0.017 us of CPU against 0.068 us, as
+/// each id is at another place of each part of the locator, and its blocks are small.
+const ROWS_A_ROW: u64 = 4;
+/// The rows of a granule of `id_index` and of `sightings`: what an id costs in a part.
+const GRANULE: u64 = 256;
+const SIGHTINGS_GRANULE: u64 = 2_048;
+
+/// Those of `ids`, which a relay listed for the piece `window`, whose body the record says is stored. A list has no
+/// `created_at`, but the ids of a piece are of its seconds: `sightings` there tells almost all of them in one read of
+/// rows in a row. For the others, and for all when the piece has too many rows (`is_short`), the locator `id_index`
+/// gives the seconds, and `sightings` says what is stored there: the locator keeps the row of a pruned body until its
+/// rebuild, and holds 8 bytes of an id. So an event that a relay lists in a piece of other seconds is known too, and is
+/// not asked again in each session. One that is stored and not found, in a loose month or with no row in the locator, is
+/// asked of the relay, and the known read of its copy finds it. With `provenance = "off"` the locator alone says it.
 pub async fn known_ids(
     store: &Store,
     provenance: Provenance,
+    window: Window,
     ids: &[EventId],
 ) -> Result<Vec<KnownId>, Error> {
     let mut known = Vec::new();
     for batch in ids.chunks(fallback::BATCH) {
-        let mut found = indexed(store, batch).await?;
+        let mut left = batch.to_vec();
+        if provenance == Provenance::All && is_short(store, window, batch.len()).await? {
+            let found = within(store, window, batch).await?;
+            let ids: HashSet<[u8; 32]> = found.iter().map(|r| r.id).collect();
+            left.retain(|id| !ids.contains(&id.0));
+            known.extend(found.into_iter().map(Sighted::known));
+        }
+        let mut found = indexed(store, &left).await?;
         if provenance == Provenance::All {
             let at: Vec<_> = found.iter().map(|k| (k.created_at, k.id)).collect();
             let rows = sighted(store.clickhouse(), &at).await?;
@@ -129,6 +146,64 @@ pub async fn known_ids(
         known.extend(found);
     }
     Ok(known)
+}
+
+/// Whether the read of `sightings` in `window` costs less than that of `ids` ids by the locator. Both are known before the
+/// read: the rows of the granules of the window; and for each id a granule in each part of `id_index`, then one in each
+/// part of `sightings` of its month, which has the mean of the parts of the months of the window.
+async fn is_short(store: &Store, window: Window, ids: usize) -> Result<bool, Error> {
+    if window.is_empty() {
+        return Ok(false);
+    }
+    // The columns of the answer: database, table, parts, rows, marks; no row for no part.
+    let sql = "EXPLAIN ESTIMATE SELECT id FROM sightings WHERE created_at >= ? AND created_at < ?";
+    let estimate = store.clickhouse().query(sql);
+    let tables: Vec<(String, String, u64, u64, u64)> = estimate
+        .bind(window.t_from)
+        .bind(window.t_to)
+        .fetch_all()
+        .await
+        .map_err(ch_error("estimate of the seconds of a piece"))?;
+    let (parts, rows) = tables.iter().fold((0_u64, 0_u64), |(parts, rows), t| {
+        (parts.saturating_add(t.2), rows.saturating_add(t.3))
+    });
+    // An id is in one month alone: with the parts of all of them, a few ids would have a range of many months read whole.
+    let parts = parts.div_ceil(u64::from(window.month_count()).max(1));
+    let ids = count(ids);
+    let second = ids.saturating_mul(parts).saturating_mul(SIGHTINGS_GRANULE);
+    let of_part = ids.saturating_mul(GRANULE);
+    // The locator has a part at least: most pieces need no look at how many.
+    if rows <= second.saturating_add(of_part.saturating_mul(ROWS_A_ROW)) {
+        return Ok(true);
+    }
+    let sql = "SELECT sum(least(rows, ?)) FROM system.parts \
+               WHERE database = currentDatabase() AND table = 'id_index' AND active";
+    let first: u64 = store
+        .clickhouse()
+        .query(sql)
+        .bind(of_part)
+        .fetch_one()
+        .await
+        .map_err(ch_error("read the parts of id_index"))?;
+    Ok(rows <= second.saturating_add(first.saturating_mul(ROWS_A_ROW)))
+}
+
+/// The ids of `ids` that have a sighting in `window`.
+async fn within(store: &Store, window: Window, ids: &[EventId]) -> Result<Vec<Sighted>, Error> {
+    let data: Vec<u8> = ids.iter().flat_map(|id| id.0).collect();
+    let (bytes, fields) = bytes_of(&data, 0);
+    let sql = format!(
+        "SELECT created_at, id, any(kind) AS kind FROM sightings \
+         PREWHERE created_at >= ? AND created_at < ? AND id IN ({bytes} \
+         SELECT toFixedString(substring(bytes, n * 32 + 1, 32), 32) \
+         FROM (SELECT arrayJoin(range(intDiv(length(bytes), 32))) AS n)) \
+         GROUP BY created_at, id SETTINGS local_filesystem_read_method = 'pread'"
+    );
+    let query = store.clickhouse().query(&sql);
+    with_fields(query.bind(window.t_from).bind(window.t_to), &fields)
+        .fetch_all()
+        .await
+        .map_err(ch_error("known read of the seconds of a piece"))
 }
 
 #[derive(clickhouse::Row, Deserialize)]
@@ -188,6 +263,9 @@ struct Indexed {
 /// Those of `ids` that `id_index` holds, by their first 8 bytes: an id made up from those of a stored one is no loss, as
 /// no relay has its event, and with `provenance = "off"` no sighting cites it.
 async fn indexed(store: &Store, ids: &[EventId]) -> Result<Vec<KnownId>, Error> {
+    if ids.is_empty() {
+        return Ok(Vec::new());
+    }
     let of = |id: &EventId| {
         let mut id8 = [0; 8];
         id8.copy_from_slice(&id.0[..8]);

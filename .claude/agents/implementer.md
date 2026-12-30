@@ -21,14 +21,19 @@ built one issue at a time, so that you read nothing twice:
   edit, is compacted, and you read it all again.
 
 Do the worker loop of `AGENTS.md`.
-Before a push: `tools/gate fast`, and only the tests that you wrote or changed
-and those that name a function you changed: `timeout 300 cargo nextest run
---workspace --locked --test-threads "$RUST_TEST_THREADS" -E 'test(<name>) |
-test(<name>)'`, never a whole test binary, a crate or a plain `cargo test`.
-What has not run in these 5 minutes is not run here: push. The train runs
-every test; a red one comes back as a fix. For a large branch the coordinator
-can ask the owner for every test before the train (`docs/LOOP.md`, a try). After a merge of `dev`:
-`cargo check --tests` and the tests of the files that had a conflict, no more.
+Before a push: `tools/gate fast`, and whole each test module that you changed
+or that tests a function you changed, a list of single names never: `timeout
+300 cargo nextest run -p <crate> --test <file> --locked --test-threads
+"$RUST_TEST_THREADS" -E 'test(/^<module>::/)'`. `<crate>` is the name of the
+package (`bigbrotr-net`), `<module>` the whole path; tests at the root of the
+file: no `-E`; tests in `src`: `--lib`, with a path like `migrations::views`.
+Never `--workspace`: it builds every test program. Never a crate or a plain
+`cargo test`. What has not run in these 5 minutes is not run here: name those
+modules in the pull request, and push. The train runs every test; a red one
+comes back as a fix, and holds the others of its train. For a large branch the
+coordinator can ask the owner for every test before the train (`docs/LOOP.md`,
+a try). After a merge of `dev`: `cargo check --tests` and the tests of the
+files that had a conflict, no more.
 
 **Issues.**
 
