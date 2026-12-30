@@ -1627,6 +1627,48 @@ async fn waits_for_a_day_past_the_history_guard() {
     assert_eq!(goes.not_counted_by, behind);
 }
 
+// Property (restricted: a full disk): past the history guard a removal waits for no table whose last run failed, nor for one
+// that reads it: such a day may never come, and live stops at the next guard. Only a day that comes holds the month. Source
+// of truth: docs/spec/flow.md#disk ("live stops" at the collection guard), the failures written here as the day job writes
+// them, and what each step reads (docs/spec/statistics.md#day-job).
+#[tokio::test]
+async fn waits_for_no_day_that_fails() {
+    let rig = Rig::new().await;
+    let keep = months(4);
+    let pg = rig.db.postgres();
+    let stopped = "UPDATE collect_stop SET clean = true";
+    pg.batch_execute(stopped).await.unwrap();
+    let now = 20_797 * DAY + DAY / 2;
+    rig.quiet(&keep, now - DAY).await;
+    // Every table has the day but these: `relay_lag` and `relay_first` read `write_relay_span`.
+    pg.batch_execute(
+        "UPDATE derived SET done_ins = 20796 WHERE tbl NOT IN ('write_relay_span', 'relay_lag', 'relay_first')",
+    )
+    .await
+    .unwrap();
+    let free = rig.number("SELECT min(free_space) FROM system.disks").await;
+    let round = async || {
+        let job = Job {
+            disk_free_min: DiskFreeMin::Bytes(free / 3 * 2),
+            ..rig.job()
+        };
+        keep::round(job, &keep, at(now)).await.unwrap()
+    };
+    let behind = vec!["write_relay_span", "relay_lag", "relay_first"];
+    assert_eq!(round().await, Round::Waits(behind.clone()));
+    pg.batch_execute(
+        "INSERT INTO job (name, state, checkpoint) VALUES ('failed:write_relay_span', 'done', \
+         '{\"day\": {\"since_ms\": 1, \"tries\": 3, \"tried_ms\": 1, \"why\": \"memory\", \"reason\": \"r\"}}')",
+    )
+    .await
+    .unwrap();
+    let Round::Done(goes) = round().await else {
+        panic!("the round waits for a day that fails each time")
+    };
+    assert_eq!(goes.removed.unwrap().0, month("2026-01"));
+    assert_eq!(goes.not_counted_by, behind);
+}
+
 /// Returns once a session waits for the table `governor`, which `pg` holds.
 async fn asked(pg: &tokio_postgres::Client) {
     let wait = async {

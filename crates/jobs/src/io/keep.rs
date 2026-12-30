@@ -236,7 +236,7 @@ pub async fn round(job: Job<'_>, keep: &Keep, now: SystemTime) -> Result<Round, 
         let own = statistics::try_alone(job.store).await?;
         let lacking = statistics::lacking(job.store, now).await?;
         let alone = match own {
-            Some(own) if lacking.is_empty() || stands_still(job, now).await? => Some(own),
+            Some(own) if lacking.is_empty() || stand_still(job, now, &lacking).await? => Some(own),
             Some(own) => {
                 own.release().await?;
                 None
@@ -281,14 +281,15 @@ impl Plan {
     }
 }
 
-/// Whether the statistics get nothing more until a removal frees space: a disk guard holds a rebuild back, and the day job
-/// too once its next run does not fit (docs/spec/flow.md#days).
-async fn stands_still(job: Job<'_>, now: SystemTime) -> Result<bool, Error> {
+/// Whether the tables `lacking` get nothing more until a removal frees space: a disk guard holds a rebuild back, and the day
+/// job too once its next run does not fit (docs/spec/flow.md#days). A day that failed holds no month there: it can fail each
+/// time, and the next guard stops live.
+async fn stand_still(job: Job<'_>, now: SystemTime, lacking: &[&str]) -> Result<bool, Error> {
     if !governor::disk_guarded(job.store, job.disk_free_min).await? {
         return Ok(false);
     }
     let days_come = statistics::days_go_on(job.store).await?
-        && day::due(job, now).await?
+        && day::brings(job, now, lacking).await?
         && day::no_room(job).await?.is_none();
     Ok(!days_come)
 }
