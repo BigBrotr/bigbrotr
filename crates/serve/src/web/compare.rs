@@ -154,6 +154,7 @@ async fn column(
         visit,
         address,
         now_ms,
+        not_collected: relay_page::NOT_COLLECTED,
     };
     let stats = relay_page::of_30_days(&of).await?;
     Ok(Column {

@@ -76,7 +76,7 @@ pub(super) struct Of<'a> {
     /// The request, for the links of a list.
     pub address: &'a Address,
     pub now_ms: i64,
-    /// Why no event of the relay is counted, once its document is read.
+    /// Why no event of the relay is counted: `NOT_COLLECTED` until its document is read.
     pub not_collected: &'a str,
 }
 
@@ -138,7 +138,7 @@ pub(super) async fn relay(
         visit: &visit,
         address: &address,
         now_ms,
-        not_collected: "",
+        not_collected: NOT_COLLECTED,
     };
     let (q, budget) = (visit.query(), visit.budget());
     let read = relay_tabs::read(tab, &of, &list);
@@ -612,6 +612,9 @@ pub(super) fn month_of(doc: &RelayDoc) -> Option<&str> {
     month.map(String::as_str)
 }
 
+/// Why no event of a relay is counted, where nothing says more.
+pub(super) const NOT_COLLECTED: &str = "this installation does not collect from the relay now";
+
 /// The one cause why no event of the relay is counted. Of a relay that is collected, it is the kind that a block counts.
 async fn not_collected(visit: &Visit, doc: &RelayDoc) -> String {
     if doc.collected {
@@ -643,7 +646,7 @@ async fn not_collected(visit: &Visit, doc: &RelayDoc) -> String {
                     "it is none of the {n} relays that this installation collects from"
                 );
             }
-            None => "this installation does not collect from the relay now",
+            None => NOT_COLLECTED,
         },
     };
     cause.to_owned()
