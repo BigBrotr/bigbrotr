@@ -2,19 +2,20 @@
 //! of the API and the exit code of the CLI (docs/spec/cli.md#exit-codes).
 
 use std::fmt;
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
-use bigbrotr_core::KindRuns;
 use bigbrotr_core::doc::{
-    self, AvailableDays, FirstCount, Instead, ProblemDoc, ProblemField, ProblemType, RankOver,
-    RankRun, RankSurface, Sought, thousands,
+    self, AvailableDays, FailedTable, FirstCount, Instead, ProblemDoc, ProblemField, ProblemType,
+    RankOver, RankRun, RankSurface, Sought, thousands,
 };
 use bigbrotr_core::service::Service;
 use bigbrotr_core::time::age;
 use bigbrotr_core::url::RelayUrl;
+use bigbrotr_core::{KindRuns, unix_ms};
 use bigbrotr_store::calendar::dates;
 use bigbrotr_store::locator::Incomplete;
 
+use crate::failed::wait_s;
 use crate::status::roles::FIRST_TICK_MS;
 use crate::status::{Unread, setup_gaps};
 use crate::{Budget, Plan};
@@ -193,6 +194,8 @@ pub enum ReadError {
         over: Option<RankOver>,
         /// With no counted day: when the first one is counted.
         first: Option<Box<FirstCount>>,
+        /// The run that failed after `last`, or that waits for a table that did.
+        failed: Option<Box<FailedTable>>,
     },
     /// `404 not-found`: the registry holds no relay of this URL.
     NoRelay { url: RelayUrl },
@@ -384,7 +387,11 @@ impl ReadError {
                 first_count: Some(first.clone()),
                 ..ProblemDoc::new(
                     ProblemType::StatisticsUnavailable,
-                    "This statistic is not counted yet".to_owned(),
+                    match first.failed {
+                        Some(_) => "The count of this statistic failed",
+                        None => "This statistic is not counted yet",
+                    }
+                    .to_owned(),
                     first.when(),
                     vec![first.meanwhile.clone()],
                 )
@@ -419,9 +426,14 @@ impl ReadError {
                 format!("not in the graph of run {run}, which has no follow of the key and none that names it"),
                 Vec::new(),
             ),
-            ReadError::RankUnavailable { last, over, first } => {
-                rank_unavailable(last.clone(), over.clone(), first.as_deref())
-            }
+            ReadError::RankUnavailable {
+                last,
+                failed: Some(failed),
+                ..
+            } => rank_failed(last.clone(), failed),
+            ReadError::RankUnavailable {
+                last, over, first, ..
+            } => rank_unavailable(last.clone(), over.clone(), first.as_deref()),
             ReadError::NotFound { what } => ProblemDoc::not_found(
                 *what,
                 "Not found".to_owned(),
@@ -576,6 +588,24 @@ impl std::error::Error for ReadError {
     }
 }
 
+/// `503 rank-unavailable` while no run has its keys and the last try failed.
+fn rank_failed(last: Option<RankRun>, failed: &FailedTable) -> ProblemDoc {
+    let now_ms = unix_ms(SystemTime::now());
+    let wait_s = wait_s(failed, now_ms);
+    ProblemDoc {
+        state: Some(RankSurface::Failed),
+        last: Some(last),
+        failed: Some(Box::new(failed.clone())),
+        retry_after_s: Some(wait_s),
+        ..ProblemDoc::new(
+            ProblemType::RankUnavailable,
+            "The count of the ranking failed".to_owned(),
+            failed.clause(now_ms),
+            vec![format!("ask again in {}", age(u64::from(wait_s) * 1000))],
+        )
+    }
+}
+
 /// `503 rank-unavailable`. A run is due some minutes after the seeds are set, and once a day after that, when the
 /// statistics of an insert day are complete; one over the bound is tried again with the next day.
 fn rank_unavailable(
@@ -620,6 +650,7 @@ fn rank_unavailable(
         (None, None) if let Some(first) = first => (
             RankSurface::NoConvergedRun,
             match first.at() {
+                _ if first.failed.is_some() => format!("the first ranking follows the first counted day: {}", first.when()),
                 Some(at) => format!("the first ranking follows the first full day, which is counted at {at}"),
                 None => "the first ranking follows the days that ended, which are being counted now".to_owned(),
             },

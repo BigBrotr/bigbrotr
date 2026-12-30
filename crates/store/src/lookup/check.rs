@@ -20,7 +20,7 @@ use crate::writer::{
 use crate::{Error, ch_error};
 
 /// One `checks` row of any type and what `certs` and `ip_info` say of it, the enums as their words.
-#[derive(Clone, Debug, clickhouse::Row, Deserialize)]
+#[derive(Clone, Debug, PartialEq, clickhouse::Row, Deserialize)]
 pub(super) struct Check {
     pub(super) kind: String,
     pub(super) at_ms: i64,

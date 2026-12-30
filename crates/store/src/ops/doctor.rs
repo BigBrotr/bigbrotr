@@ -634,17 +634,22 @@ impl DoctorDoc {
         });
     }
 
-    /// Adds what `status` says of the installation: its verdict, how far the census is, the one count of sightings, and
-    /// the roles that do not run, a warning. The exit code is that of the record.
+    /// Adds what `status` says of the installation: its verdict, how far the census is, the one count of sightings, and as
+    /// warnings the statistics that failed and the roles that do not run. The exit code is that of the record.
     pub fn installation(
         &mut self,
         (verdict, census, stopped): (Option<Verdict>, Option<CensusRounds>, &[Service]),
+        failed: Option<Finding>,
         sightings: Sightings,
         strict: bool,
     ) {
         (self.verdict, self.census) = (verdict, census);
         if let Some(data) = &mut self.data {
             data.sightings = sightings;
+        }
+        if let Some(failed) = failed {
+            self.warn(failed);
+            self.ok &= !strict;
         }
         if stopped.is_empty() {
             return;

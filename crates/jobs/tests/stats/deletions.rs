@@ -1,8 +1,12 @@
 //! What relays did with the targets of a deletion request: `deletion_compliance`
 //! (docs/spec/statistics.md#deletion-compliance).
 
-use crate::overlap::{MONTH, START, monthly_rows, run};
-use crate::rig::{D, DAY, Ev, ONE, Rig, T, hex32};
+use bigbrotr_jobs::stats::run::Session;
+
+use crate::horizons::STATEMENT;
+use crate::overlap::{MONTH, START, monthly_rows, run, table};
+use crate::rig::{D, DAY, Ev, ONE, Rig, T, hex32, month};
+use crate::run::{limited, memory};
 
 const HOUR: u64 = 3_600;
 /// The first sighting of each request on each relay that has it.
@@ -538,4 +542,47 @@ async fn deletion_compliance_equals_direct() {
     assert_eq!(after, rig.read(DIRECT).await);
     let changed: Vec<&String> = after.iter().filter(|row| !expected.contains(row)).collect();
     assert_eq!(changed, ["20 1 1 1 0 0"]);
+}
+
+// Property: a request that names an address as long as an event counts for each of the 6,000 relays that gave it and the
+// event, at the memory of the smallest installation: the statement holds the address once, not beside each relay. Source
+// of truth: the relays that both have.
+#[tokio::test]
+async fn a_long_address_on_many_relays_fits() {
+    let rig = Rig::new().await;
+    monthly_rows(&rig).await;
+    rig.checkpoint("relay_day", D + 9, "ok").await;
+    relays(&rig, 6_000).await;
+    let author = hex32(0xa0, 1);
+    let long = "repeat('d', 480000)";
+    let address = format!("concat('30023:{author}:', {long})");
+    let asked = START + HOUR;
+    for (kind, n, at, tags) in [
+        (30_023, 1, START, format!("[['d', {long}]]")),
+        (5, 2, asked, format!("[['a', {address}]]")),
+    ] {
+        let id = hex32(0xe0, n);
+        rig.ch(&format!(
+            "INSERT INTO events (kind, pubkey, created_at, id, tags, level, ins) \
+             SELECT {kind}, unhex('{author}'), {at}, unhex('{id}'), {tags}, 'full', {D}"
+        ))
+        .await;
+        rig.ch(&format!(
+            "INSERT INTO sightings (created_at, id, relay, method, src, first_seen, ins, kind) \
+             SELECT {at}, unhex('{id}'), number, 'live', 0, toDateTime64({at} + 60, 3), {D}, {kind} FROM numbers(10, 6000)"
+        ))
+        .await;
+    }
+    rig.ch(&format!(
+        "INSERT INTO deletion (tk, target, author, scope, del_ca) SELECT 'a', {address}, unhex('{author}'), '', {asked}"
+    ))
+    .await;
+    let store = limited(&rig, &memory(STATEMENT)).await;
+    let session = Session::open(rig.job()).await.unwrap();
+    let table = table("deletion_compliance");
+    month(rig.job_on(&store), &session, table, MONTH, ONE)
+        .await
+        .unwrap();
+    let told = "SELECT kind, count(), sum(told) FROM deletion_compliance GROUP BY kind";
+    assert_eq!(rig.read(told).await, ["30023 6000 6000"]);
 }

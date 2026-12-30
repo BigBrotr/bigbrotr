@@ -2,11 +2,18 @@
 //! record, of each author is computed in chunks of the authors, on the first closed day after a month ends, and one
 //! exchange puts it in place. A run that stops starts again from its first chunk.
 
+use std::time::SystemTime;
+
+use bigbrotr_core::unix_ms;
+use bigbrotr_store::coordination::Coordination;
 use bigbrotr_store::disk;
 use bigbrotr_store::ops::doctor::Day;
 use bigbrotr_store::pg::rows::derived::{self, State};
 
+use serde_json::Value;
+
 use super::ended;
+use crate::stats::failed::{self, Piece};
 use crate::stats::run::{self, Job, Session, place};
 use crate::stats::sql;
 use crate::{Error, NoRoom};
@@ -123,9 +130,26 @@ pub(in crate::stats) async fn stands(
     Ok(built && served(session, table).await? >= Some(last_ended(day)?))
 }
 
+/// Whether a month ended before the insert day of `now` since the last run of `table`, or it never ran: then it waits
+/// while a table that it reads is not whole.
+pub(in crate::stats) async fn waits(
+    coordination: &Coordination,
+    table: Table,
+    now: SystemTime,
+) -> Result<bool, Error> {
+    let today = Day::try_from(unix_ms(now).div_euclid(86_400_000)).unwrap_or(Day::MAX);
+    // The name is no prefix of another one.
+    let served = coordination.positions(&position_of(table)).await?;
+    let served = served.into_iter().next().map(|(_, served)| served);
+    Ok(served_of(served)? < Some(last_ended(today - 1)?))
+}
+
 /// The last month that had ended at the last run of `table`.
 async fn served(session: &Session, table: Table) -> Result<Option<u32>, Error> {
-    let served = session.position(&position_of(table)).await?;
+    served_of(session.position(&position_of(table)).await?)
+}
+
+fn served_of(served: Option<Value>) -> Result<Option<u32>, Error> {
     served
         .map(serde_json::from_value)
         .transpose()
@@ -212,6 +236,9 @@ pub async fn run(
         Ok(None)
     };
     let changed = |e: &Error| !matches!(e, Error::NoRoom(_) | Error::HistoryGuard);
+    if let Err(error) = &ran {
+        failed::note(session, table.name, Piece::MonthEnd, error).await;
+    }
     if ran.as_ref().is_err_and(changed) {
         // With an engine or the session gone this write fails too, and the first error says what happened.
         let _ = session
@@ -278,6 +305,7 @@ async fn locked(
     // The table goes in place only while the locks are held: another run could fill the same `<table>_next`.
     session.prove().await?;
     place::exchange(job.store, next, day).await?;
+    failed::settle_all(session, table.name).await?;
     session
         .change(job, table.name, |row| {
             row.done_ins = day;

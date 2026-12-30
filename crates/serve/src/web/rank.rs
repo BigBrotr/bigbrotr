@@ -22,6 +22,7 @@ use super::head::{Share, Visit};
 use super::html::Html;
 use super::page::{Page, Place};
 use super::person::Person;
+use super::question;
 use super::state;
 use crate::http::api::authors::key;
 use crate::http::api::rank::least;
@@ -305,6 +306,9 @@ impl RankPage {
             }
         });
         self.keys = keys.collect();
+        let failed = doc.failed.as_deref();
+        let failed = failed.map(|of| question::failure(of, &doc.as_of));
+        self.notices.extend(failed);
         self.unknown = unknown(&doc.missing);
         self.choices = self.least().into();
         let next = doc.page.next.as_deref();

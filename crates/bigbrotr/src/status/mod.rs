@@ -25,7 +25,8 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use bigbrotr_census::canary::Pools;
 use bigbrotr_core::doc::{
-    MissingWord, OpenPrune, Sightings, StatusDoc, Verdict, VerdictState, every_key_required,
+    FailedTable, FailedWhy, MissingWord, OpenPrune, Sightings, StatusDoc, Verdict, VerdictState,
+    every_key_required,
 };
 use bigbrotr_core::pace::{Conns, HOST_CONNS, RELAY_CONNS};
 use bigbrotr_core::service::Service;
@@ -35,7 +36,7 @@ use bigbrotr_query::ReadError;
 pub(crate) use bigbrotr_query::status::*;
 use bigbrotr_store::coordination::{Coordination, RelayLookup};
 use bigbrotr_store::lookup::LookupError;
-use bigbrotr_store::ops::doctor::CensusRounds;
+use bigbrotr_store::ops::doctor::{CensusRounds, Finding, Severity as FindingSeverity};
 use bigbrotr_store::pg::rows::relay_status::{HostStatus, RelayStatus};
 use bigbrotr_store::pg::rows::role_status::Role;
 use bigbrotr_store::{Error, interrupt, migrations};
@@ -46,6 +47,7 @@ use crate::cli::{Failure, Global, Out, StatusArgs, StatusPart, Style};
 use crate::config::{Checked, Config, Derived, FromKeys, Relays};
 use crate::date::unix_ms;
 use crate::login::User;
+use crate::render::form::few;
 use crate::render::status as text;
 use parts::Parts;
 
@@ -376,14 +378,20 @@ pub(crate) fn health(global: &Global, out: &Out) -> u8 {
 }
 
 /// What `doctor` says of the installation of `postgres` beside its record: the verdict of `status`, `None` when no rows
-/// give one, how far a census that runs is, and the roles that do not run. `doctor` has compared the schema itself.
+/// give one, how far a census that runs is, the roles that do not run, and the statistics that failed. `doctor` has
+/// compared the schema itself.
 pub(crate) async fn judged(
     global: &Global,
     postgres: String,
-) -> (Option<Verdict>, Option<CensusRounds>, Vec<Service>) {
+) -> (
+    Option<Verdict>,
+    Option<CensusRounds>,
+    Vec<Service>,
+    Option<Finding>,
+) {
     let Some((_, keys)) = crate::deploy::applied_file(&global.config).and_then(Checked::sound)
     else {
-        return (None, None, Vec::new());
+        return (None, None, Vec::new(), None);
     };
     let engines = Engines::of_postgres(postgres);
     let (limits, now_ms) = (keys.limits(), crate::date::now_ms());
@@ -402,7 +410,43 @@ pub(crate) async fn judged(
             last_round_ms: field(row, roles::LAST_ROUND),
         })
     });
-    (verdict.ok().map(|view| view.doc.verdict), census, stopped)
+    let doc = verdict.ok().map(|view| view.doc);
+    let maintain = doc.as_ref().and_then(|doc| doc.roles.maintain.as_ref());
+    let failed =
+        maintain.and_then(|maintain| failed_statistics(maintain.failed.as_deref()?, now_ms));
+    (doc.map(|doc| doc.verdict), census, stopped, failed)
+}
+
+/// The finding of `doctor` for the statistics `failed`: the record is whole, and a number of it cannot be had.
+fn failed_statistics(failed: &[FailedTable], now_ms: i64) -> Option<Finding> {
+    /// The failures that are told whole.
+    const TOLD: usize = 3;
+    let own: Vec<&FailedTable> = failed.iter().filter(|f| f.waits_for.is_none()).collect();
+    if own.is_empty() {
+        return None;
+    }
+    let mut detail: Vec<String> = (own.iter().take(TOLD))
+        .map(|failed| format!("{}.", failed.clause(now_ms)))
+        .collect();
+    let named = |of: &[&FailedTable]| few(of.iter().map(|failed| failed.table.as_str()), TOLD);
+    let more = own.get(TOLD..).unwrap_or_default();
+    detail.extend((!more.is_empty()).then(|| format!("Failed too: {}.", named(more))));
+    let behind: Vec<&FailedTable> = failed.iter().filter(|f| f.waits_for.is_some()).collect();
+    detail.extend((!behind.is_empty()).then(|| format!("Behind them: {}.", named(&behind))));
+    let is = |why| own.iter().any(|failed| failed.why == why);
+    let memory = "for memory, a larger memory in [resources] of bigbrotr.toml, then: bigbrotr config env && docker \
+                  compose up -d";
+    let fix = [
+        Some(Service::Maintain.log()),
+        is(FailedWhy::Memory).then(|| memory.to_owned()),
+        is(FailedWhy::Space).then(|| "bigbrotr status disk".to_owned()),
+    ];
+    Some(Finding {
+        key: "statistics.failed".to_owned(),
+        severity: FindingSeverity::Warning,
+        detail: detail.join(" "),
+        fix: fix.into_iter().flatten().collect(),
+    })
 }
 
 /// Why the installation of `engines` is not ready at `now_ms`, by the rule of the heartbeat: its verdict is neither

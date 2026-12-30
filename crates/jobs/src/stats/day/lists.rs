@@ -2,6 +2,8 @@
 //! `write_relay_span` for kind 10002. A day reads every version of the authors with a new one, and writes what these
 //! changed; a rebuild reads every author. The authors go in parts of the order of the `events` key.
 
+use clickhouse::Row;
+use serde::Deserialize;
 use serde_json::Value;
 
 use super::urls;
@@ -34,6 +36,65 @@ fn parts(weights: &[(u8, u64)], k: u64) -> Vec<Keys> {
     }
     parts.push(open);
     parts
+}
+
+/// A list in the order of a cut: the row of `list_halves.sql`.
+#[derive(Clone, Copy, Debug, Row, Deserialize)]
+struct Version {
+    created_at: u64,
+    id: [u8; 32],
+}
+
+/// The lists of one statement of `write_relay_span`: those of `authors` from `first` to `last`, both in it.
+#[derive(Clone, Copy, Debug)]
+struct Written {
+    authors: Keys,
+    first: Version,
+    last: Version,
+}
+
+impl Written {
+    /// Every list of `authors`.
+    fn of(authors: Keys) -> Written {
+        let at = |created_at, byte| Version {
+            created_at,
+            id: [byte; 32],
+        };
+        Written {
+            authors,
+            first: at(0, 0),
+            last: at(u64::MAX, 0xff),
+        }
+    }
+
+    fn bounds(self) -> Vec<(&'static str, Value)> {
+        let mut bounds = self.authors.bounds();
+        bounds.extend([
+            ("a", self.first.created_at.into()),
+            ("i", hex::encode(self.first.id).into()),
+            ("b", self.last.created_at.into()),
+            ("j", hex::encode(self.last.id).into()),
+        ]);
+        bounds
+    }
+}
+
+/// The spans of one statement of `list_span`: those of the keys `named` in the lists of `authors`.
+#[derive(Clone, Copy, Debug)]
+struct Spans {
+    authors: Keys,
+    named: Keys,
+}
+
+impl Spans {
+    fn bounds(self) -> Vec<(&'static str, Value)> {
+        let mut bounds = self.authors.bounds();
+        bounds.extend([
+            ("s", hex::encode(self.named.p).into()),
+            ("t", hex::encode(self.named.q).into()),
+        ]);
+        bounds
+    }
 }
 
 /// The lists that one fill reads: those of the kinds `kinds` up to the insert day `d2`, of the authors with a new
@@ -97,6 +158,75 @@ impl<'a> Lists<'a> {
         }))
     }
 
+    /// `part` in two, between two of its authors or, for one author, between two of its lists: a stranger writes as many as
+    /// they like, each as long as an event. None: it is one list.
+    async fn cut_lists(&self, part: Written) -> Result<Vec<Written>, Error> {
+        const FILE: &str = "list_halves";
+        let authors = self.cut(part.authors).await?;
+        if !authors.is_empty() {
+            let of = |authors| Written { authors, ..part };
+            return Ok(authors.into_iter().map(of).collect());
+        }
+        let ends: Vec<Version> =
+            run::rows(self.job, sql::load(FILE)?, &part.bounds(), FILE).await?;
+        Ok(match ends[..] {
+            [last, first] => vec![Written { last, ..part }, Written { first, ..part }],
+            _ => Vec::new(),
+        })
+    }
+
+    /// Fills `write_relay_span_slice` for each of `parts`, and for the halves of one that does not fit.
+    async fn write(&self, target: Target, parts: &[Keys]) -> Result<(), Error> {
+        let statement = Statement {
+            target,
+            sql: sql::load("write_relay_span")?,
+            params: &self.params,
+        };
+        for &authors in parts {
+            let cut = |part| -> Cut<'_, Written> { Box::pin(self.cut_lists(part)) };
+            let whole = Written::of(authors);
+            in_parts(
+                self.job,
+                self.session,
+                statement,
+                whole,
+                Written::bounds,
+                cut,
+            )
+            .await?;
+        }
+        Ok(())
+    }
+
+    /// Fills `list_span_slice` for each of `parts`, and for the halves of one that does not fit: between two of its authors
+    /// or, for one author, between two of the keys that the lists name. A span is of one key, so no half cuts one.
+    async fn write_spans(&self, target: Target, parts: &[Keys]) -> Result<(), Error> {
+        let statement = Statement {
+            target,
+            sql: sql::load("list_span")?,
+            params: &self.params,
+        };
+        for &authors in parts {
+            let cut = |part: Spans| -> Cut<'_, Spans> {
+                Box::pin(async move {
+                    let authors = self.cut(part.authors).await?;
+                    if !authors.is_empty() {
+                        let of = |authors| Spans { authors, ..part };
+                        return Ok(authors.into_iter().map(of).collect());
+                    }
+                    let of = |named| Spans { named, ..part };
+                    Ok(part.named.halves().into_iter().map(of).collect())
+                })
+            };
+            let whole = Spans {
+                authors,
+                named: Keys::ALL,
+            };
+            in_parts(self.job, self.session, statement, whole, Spans::bounds, cut).await?;
+        }
+        Ok(())
+    }
+
     /// Sends the file `file`, which fills `<table>_slice` of `target`, for each of `parts`, and for the halves of one
     /// that does not fit.
     async fn send(&self, file: &str, target: Target, parts: &[Keys]) -> Result<(), Error> {
@@ -144,7 +274,7 @@ pub(super) async fn spans(
     let lists = Lists::new(job, session, kinds, days);
     let parts = lists.parts(k).await?;
     lists.versions(&parts).await?;
-    lists.send(TABLE, Target::Next(TABLE), &parts).await?;
+    lists.write_spans(Target::Next(TABLE), &parts).await?;
     place::renew(job.store, VERSIONS).await
 }
 
@@ -162,7 +292,7 @@ pub(super) async fn relays(
     urls::renew(job, session).await?;
     (lists.send("write_relay_span_urls", urls::URLS, &parts)).await?;
     urls::forms(job, session).await?;
-    lists.send(TABLE, Target::Next(TABLE), &parts).await?;
+    lists.write(Target::Next(TABLE), &parts).await?;
     urls::drop_urls(job).await?;
     place::renew(job.store, VERSIONS).await
 }

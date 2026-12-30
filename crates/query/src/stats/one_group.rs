@@ -158,6 +158,7 @@ pub async fn one_group(
                 .push(("items".to_owned(), MissingWord::NotMeasured));
             items = None;
         }
+        let complete = frame.complete(&mut missing);
         let page = frame.page(next.filter(|_| items.is_some()));
         Ok(q.give(OneGroupDoc {
             format: OneGroupFormat::V1,
@@ -167,7 +168,7 @@ pub async fn one_group(
             items: list(VIEW, items)?,
             coverage: coverage.months,
             missing,
-            complete: frame.complete(),
+            complete,
             kept: kept_months(frame.kept(TABLE, &runs)),
             citation: frame.citation(coverage.slot),
             page,

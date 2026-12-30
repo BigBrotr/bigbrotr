@@ -15,7 +15,7 @@ use std::ops::RangeInclusive;
 use bigbrotr_core::policy::RESTRICTED;
 use bigbrotr_core::time::Partition;
 use bigbrotr_store::ops::doctor::Day;
-use bigbrotr_store::pg::rows::derived::{self, State};
+use bigbrotr_store::pg::rows::derived::{self, Derived, State};
 use bigbrotr_store::pg::rows::job::monthly;
 use clickhouse::Row;
 use serde::de::DeserializeOwned;
@@ -24,6 +24,7 @@ use serde_json::Value;
 
 use crate::Error;
 use crate::stats::day::step::{OF_DATE, STEPS};
+use crate::stats::failed::{self, Piece};
 use crate::stats::rebuild::loaded;
 use crate::stats::run::place::{self, Target};
 use crate::stats::run::{
@@ -291,29 +292,34 @@ struct Growth {
     names: u64,
 }
 
-/// The months with a due table, the one with the oldest run of a table first, each with these tables, in the order in
-/// which they read each other: what `run` takes at once.
+/// The months with a due table, the one with the oldest run of a table first and those that failed last, each with these
+/// tables, in the order in which they read each other: what `run` takes at once.
 pub async fn waiting(job: Job<'_>, session: &Session) -> Result<Vec<(u32, Vec<Table>)>, Error> {
-    let mut months: BTreeMap<u32, (Option<u16>, Vec<Table>)> = BTreeMap::new();
+    /// Whether the month failed, and the oldest last run of its tables.
+    type Turn = (bool, Option<u16>);
+    let mut months: BTreeMap<u32, (Turn, Vec<Table>)> = BTreeMap::new();
     for table in tables()? {
-        for (last, month) in due_since(job, session, table).await? {
-            let (oldest, tables) = months.entry(month).or_insert((last, Vec::new()));
-            *oldest = (*oldest).min(last);
+        let due = due_since(job, session, table).await?;
+        let failed = forget(job, session, table, &due).await?;
+        for (last, month) in due {
+            let last = (failed.contains(&month), last);
+            let (turn, tables) = months.entry(month).or_insert((last, Vec::new()));
+            *turn = (turn.0 || last.0, turn.1.min(last.1));
             tables.push(table);
         }
     }
     let ran = last_runs(session, OVERLAP).await?;
     let mut waiting = Vec::new();
-    for (month, (oldest, mut tables)) in months {
+    for (month, (turn, mut tables)) in months {
         // The groups of a month come from the last run of `overlap` for it, which can be this one.
         if !ran.contains_key(&month) && !tables.iter().any(|table| table.name == OVERLAP) {
             tables.retain(|table| table.reads != Some(Reads::Groups));
         }
         if !tables.is_empty() {
-            waiting.push((oldest, month, tables));
+            waiting.push((turn, month, tables));
         }
     }
-    waiting.sort_by_key(|&(oldest, month, _)| (oldest, month));
+    waiting.sort_by_key(|&(turn, month, _)| (turn, month));
     Ok(waiting
         .into_iter()
         .map(|(_, month, tables)| (month, tables))
@@ -456,10 +462,17 @@ async fn months_of(
     let mut of_pass = Vec::new();
     for &table in steps {
         // A month that is kept needs no events.
-        if table.relays() && source_removed(job, table, month).await?.is_none() {
-            of_pass.push(table);
-        } else {
-            took(job, session, table, month, None, k, ran).await;
+        let removed = match table.relays() {
+            true => source_removed(job, table, month).await.map(Some),
+            false => Ok(None),
+        };
+        match removed {
+            Ok(Some(None)) => of_pass.push(table),
+            Ok(_) => took(job, session, table, month, None, k, ran).await,
+            Err(error) => {
+                failed(job, session, table, month, &error).await;
+                ran.failed.push((table.name, error));
+            }
         }
     }
     if of_pass.is_empty() {
@@ -469,7 +482,7 @@ async fn months_of(
         Ok(pass) => pass,
         Err(error) => {
             for table in of_pass {
-                failed(job, session, table, &error).await;
+                failed(job, session, table, month, &error).await;
             }
             return Err(error);
         }
@@ -532,7 +545,7 @@ async fn took(
     match locked(job, session, table, month, pass, k).await {
         Ok(run) => ran.done.extend(table.step().into_iter().map(|t| (t, run))),
         Err(error) => {
-            failed(job, session, table, &error).await;
+            failed(job, session, table, month, &error).await;
             ran.failed.push((table.name, error));
         }
     }
@@ -540,11 +553,12 @@ async fn took(
 
 /// With an engine or the session gone this write fails too, and the first error says what happened. A run that ended at
 /// the history guard is no failure.
-async fn failed(job: Job<'_>, session: &Session, table: Table, error: &Error) {
+async fn failed(job: Job<'_>, session: &Session, table: Table, month: u32, error: &Error) {
     if matches!(error, Error::HistoryGuard) {
         return;
     }
     for name in table.step() {
+        failed::note(session, name, Piece::Month(month), error).await;
         let _ = session
             .change(job, name, |row| row.state = State::Failed)
             .await;
@@ -654,13 +668,11 @@ async fn locked(
         place::replace_partition(job.store, next, partition, day).await?;
     }
     for name in table.step() {
+        let is_whole = failed::settle(session, name, Piece::Month(month)).await?;
         session
             .change(job, name, |row| {
                 row.done_ins = row.done_ins.max(day);
-                // A rebuild ends its state itself, after its last month.
-                if row.state == State::Failed {
-                    row.state = State::Ok;
-                }
+                end_failure(row, is_whole);
             })
             .await?;
     }
@@ -706,17 +718,55 @@ async fn keep(
 ) -> Result<Run, Error> {
     let kept = i32::try_from(month).map_err(|_| Error::NoMonth { month })?;
     for name in table.step() {
+        let is_whole = failed::settle(session, name, Piece::Month(month)).await?;
         session
             .change(job, name, |row| {
                 if !row.kept_months.contains(&kept) {
                     row.kept_months.push(kept);
                     row.kept_months.sort_unstable();
                 }
+                end_failure(row, is_whole);
             })
             .await?;
     }
     marks::end(job, session, table, month, i32::MAX).await?;
     Ok(Run::Kept { prune })
+}
+
+/// A table is `ok` again only when none of its months is failed. A rebuild ends its state itself, after its last month.
+fn end_failure(row: &mut Derived, is_whole: bool) {
+    if row.state == State::Failed && is_whole {
+        row.state = State::Ok;
+    }
+}
+
+/// A failed month of `table` that is not one of the months `due` runs no more, as one whose source grew less than 1% since
+/// a removal: its failure ends. A rebuild makes every month again, and ends them itself. Returns the failed months.
+async fn forget(
+    job: Job<'_>,
+    session: &Session,
+    table: Table,
+    due: &[(Option<u16>, u32)],
+) -> Result<Vec<u32>, Error> {
+    let is_due = |month: &u32| due.iter().any(|(_, due)| due == month);
+    let failed = failed::months(session, table.name).await?;
+    let (failed, over): (Vec<u32>, Vec<u32>) = failed.into_iter().partition(is_due);
+    let lock = [format!("rebuild:{}", table.name)];
+    if over.is_empty() || !try_locks(session, &lock).await? {
+        return Ok(failed);
+    }
+    let row = derived::get(&session.pg, table.name).await?;
+    if row.is_some_and(|row| row.state != State::Rebuilding) {
+        let mut is_whole = false;
+        for month in over {
+            is_whole = failed::settle(session, table.name, Piece::Month(month)).await?;
+        }
+        session
+            .change(job, table.name, |row| end_failure(row, is_whole))
+            .await?;
+    }
+    unlock(session, &lock).await?;
+    Ok(failed)
 }
 
 /// The last insert day of a run: the last one that `Table::grows_in` holds. A run compares what a month has with what it

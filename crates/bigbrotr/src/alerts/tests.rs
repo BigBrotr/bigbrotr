@@ -3,7 +3,9 @@
 use std::collections::BTreeSet;
 
 use bigbrotr_core::RelayId;
-use bigbrotr_core::doc::{IndexStep, RelayState, RoleState, StopReason, VerdictState};
+use bigbrotr_core::doc::{
+    FailedTable, FailedWhy, IndexStep, RelayState, RoleState, StopReason, VerdictState,
+};
 use bigbrotr_core::url::canonical;
 use bigbrotr_store::coordination::Coordination;
 use bigbrotr_store::pg::rows::alert_state;
@@ -234,7 +236,7 @@ pub(super) fn calm() -> Inputs {
 /// reads: the start value of each, written here by hand from the cell, as an input at it (`under`) and one past it
 /// (`over`).
 type Edit = fn(&mut Inputs);
-const BY_HAND: [(&str, Edit, Edit); 19] = [
+const BY_HAND: [(&str, Edit, Edit); 20] = [
     (
         "CollectionPaused",
         |i| i.paused = Some(false),
@@ -382,6 +384,11 @@ const BY_HAND: [(&str, Edit, Edit); 19] = [
         |i| i.scrub_failed = Some(1),
     ),
     (
+        "StatisticFailed",
+        |i| i.failed = Some(vec![(failed("overlap", None), 7_199_999)]),
+        |i| i.failed = Some(vec![(failed("overlap", None), 7_200_000)]),
+    ),
+    (
         "TextIndexStopped",
         |i| i.index_stop = None,
         |i| {
@@ -505,7 +512,10 @@ fn rules_match_spec() {
         .filter(|r| r.severity.is_none())
         .map(|r| r.name.as_str())
         .collect();
-    assert_eq!(warnings, BTreeSet::from(["ChainSlow", "PartsHigh"]));
+    assert_eq!(
+        warnings,
+        BTreeSet::from(["ChainSlow", "PartsHigh", "StatisticFailed"])
+    );
 
     let base = calm();
     assert_eq!(holding(&base), Vec::<&str>::new());
@@ -566,7 +576,8 @@ fn rules_match_spec() {
         let row = spec.iter().find(|s| s.name == name).unwrap();
         let severity = match row.severity.as_deref() {
             Some("critical") => Severity::Critical,
-            _ => Severity::Warn,
+            Some(_) => Severity::Warn,
+            None => Severity::Warning,
         };
         assert_eq!(
             (r.severity, r.says, r.fix, r.hold_s),
@@ -578,7 +589,9 @@ fn rules_match_spec() {
             ),
             "{name}"
         );
-        assert_eq!(row.severity.as_deref(), Some(r.severity.word()), "{name}");
+        // the table of the warnings has no such column
+        let word = row.severity.as_deref().unwrap_or("warn");
+        assert_eq!(word, r.severity.word(), "{name}");
         let held = r.when.ends_with(&format!(" for {} min", r.hold_s / 60));
         assert_eq!(held, r.hold_s > 0, "{name}: {}", r.when);
         let mut i = base.clone();
@@ -1645,4 +1658,45 @@ fn derived_lag_names_three() {
         (rule("DerivedLag").condition)(&i).as_deref(),
         Some("by_time, tags, id_index and 2 more not whole for 2 d 2 h")
     );
+}
+
+/// `table` failed for want of memory, or waits for the table `waits_for`.
+pub(crate) fn failed(table: &str, waits_for: Option<&str>) -> FailedTable {
+    FailedTable {
+        table: table.to_owned(),
+        waits_for: waits_for.map(str::to_owned),
+        why: FailedWhy::Memory,
+        reason: "there was not enough memory for it".to_owned(),
+        months: Vec::new(),
+        since_ms: NOW,
+        tries: 3,
+        tried_ms: NOW,
+        next_ms: None,
+    }
+}
+
+// Property: `StatisticFailed` names the first table that failed for 2 h, how long and why, and counts the others that
+// failed so long: not one that failed later, and not one that only waits. Source of truth: docs/spec/flow.md#failed-statistic,
+// the tables and times written here.
+#[test]
+fn a_failed_statistic_is_named() {
+    let mut i = calm();
+    let hour = 3_600_000;
+    i.failed = Some(vec![
+        (failed("overlap", None), 3 * hour + 300_000),
+        (failed("zap_month", None), 2 * hour),
+        (failed("kind_day", None), hour),
+        (failed("replication_month", Some("overlap")), 3 * hour),
+    ]);
+    assert_eq!(
+        (rule("StatisticFailed").condition)(&i).as_deref(),
+        Some(
+            "overlap and 1 more statistic failed for 3 h 5 min: there was not enough memory for it"
+        )
+    );
+    i.failed = Some(vec![(
+        failed("replication_month", Some("overlap")),
+        3 * hour,
+    )]);
+    assert_eq!((rule("StatisticFailed").condition)(&i), None);
 }

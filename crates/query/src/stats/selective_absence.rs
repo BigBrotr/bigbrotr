@@ -228,6 +228,7 @@ pub async fn selective_absence(
             author_share: ask.author_share,
             relay_share: ask.relay_share,
         };
+        let complete = frame.complete(&mut missing);
         let page = frame.page(next);
         Ok(q.give(SelectiveAbsenceDoc {
             format: SelectiveAbsenceFormat::V1,
@@ -238,7 +239,7 @@ pub async fn selective_absence(
             explanations: Explanations,
             items: list(VIEW, items)?,
             missing,
-            complete: frame.complete(),
+            complete,
             kept: kept_months(frame.kept("selective_absence", &runs)),
             citation: frame.citation_with(&params)?,
             page,

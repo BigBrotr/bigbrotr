@@ -25,7 +25,7 @@ tor       up 9,999,999,999,999 · down 9,999,999,999,999
           dormant 9,999,999,999,999 · median open 4,294,967,295 ms
 vantage   v4 and v6 · geohash u0 · AS 24940
           every latency and "unreachable" is from here
-checks    265,180 rows · rounds unknown 0
+checks    rounds unknown 0
 last 24 h discovered 9,999,999,999,999 · validated 9,999,999,999,999
           aliases found 9,999,999,999,999
           went down 9,999,999,999,999 · came back 9,999,999,999,999

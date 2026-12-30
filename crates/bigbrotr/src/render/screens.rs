@@ -859,7 +859,7 @@ const SILENT: &[(&str, &str, &str)] = &[
         "",
         "the frame of a statistics answer is one for all: the line `cite` has its cut and its parameters, and \
          `stats/rebuilding` and `stats/not-stored` its months with no number and its next page",
-        "/cut /params /rebuilding /kept /not_recorded /not_stored /next",
+        "/cut /params /rebuilding /failed /kept /not_recorded /not_stored /next",
     ),
     (
         "",
@@ -1262,6 +1262,23 @@ const SILENT: &[(&str, &str, &str)] = &[
         "of v0.4 and later",
         "/roles/maintain/keep /roles/maintain/migration /roles/maintain/statistics_held_by \
          /roles/maintain/text_index /roles/maintain/waiting /roles/maintain/waits_for_space",
+    ),
+    (
+        "bigbrotr.status/1",
+        "`why` is the word of `reason`, the tables that wait stand behind the failed ones, and the last try is the one \
+         before the next, which the line has",
+        "/roles/maintain/failed/*/tried_ms /roles/maintain/failed/*/waits_for /roles/maintain/failed/*/why",
+    ),
+    (
+        "bigbrotr.stats/1",
+        "the clause of a failure is one for all: `status/statistic-failed` has its months, and `stats/failed` the table that \
+         it waits for",
+        "/first_count/failed/months /first_count/failed/tried_ms /first_count/failed/waits_for /first_count/failed/why",
+    ),
+    (
+        "bigbrotr.coverage/1",
+        "the sentence of the first count is one for all, and `stats/first-day-failed` has a failure in it",
+        "/first_count/failed",
     ),
     (
         "bigbrotr.status/1",
