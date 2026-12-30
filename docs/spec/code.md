@@ -1445,6 +1445,7 @@ Each dependency is other people's code in the hot path, and a shared lockfile is
 | Free space of a folder, the mount that a path is on and the uid of the process, for `config check` and `config env`; `syncfs`, for [the one sync](flow.md#one-sync) | `rustix` (no default features: `fs`, `process`, `std`) | v0.3 | 3 | Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT |
 | Object-store client of backup | `rusty-s3` (signs requests; the bytes go through the `hyper` client) | v0.3 | about 12 over `hyper` | BSD-2-Clause |
 | Compression of the backup files | `zstd` (vendored libzstd) | v0.3 | 3 | BSD-3-Clause |
+| `gzip` of an answer, for a client that reads no `zstd` | `flate2` (no default features: rust_backend) | v0.10 | 5 | MIT OR Apache-2.0 |
 | Unicode normalization (NFKC) of the search analyzer | `icu_normalizer` | v0.9 | 0: `idna` already pulls it in | Unicode-3.0 |
 | Character classes of the search analyzer | `regex` (no default features: std, unicode-age, unicode-gencat, unicode-script) | v0.9 | 3 in the binary, 0 in the lock file | MIT OR Apache-2.0 |
 | X.509 parser of the census (`ssl` check, `certs`) | `x509-cert` | v0.5 | 7 | Apache-2.0 OR MIT |
