@@ -13,6 +13,7 @@ use bigbrotr_core::doc::{
 };
 use bigbrotr_core::relay_state::{Failing, NotAsked, Words};
 use bigbrotr_jobs::io::refetch::{Action, KindPlan, RefetchDoc, RefetchFormat};
+use bigbrotr_store::locator::Locator;
 use bigbrotr_store::lookup::{Candidates, EventRelayFilter};
 use bigbrotr_store::ops::OpsReport;
 use bigbrotr_store::ops::backup::list::{ListDoc, Unreadable};
@@ -21,7 +22,6 @@ use bigbrotr_store::ops::doctor::{EngineState, Engines};
 use bigbrotr_store::ops::page::Page;
 use bigbrotr_store::ops::prune::{HeldDoc, ImportDoc, KindDoc, MarkedDoc, PruneDoc, PruneFormat};
 use bigbrotr_store::ops::restore::{Damaged, PlanDoc, PlanFormat, Room};
-use bigbrotr_store::pg::rows::marked_day::Locator;
 use serde_json::{Value, json};
 
 use super::event::event;

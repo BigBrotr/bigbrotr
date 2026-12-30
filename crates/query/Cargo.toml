@@ -22,7 +22,7 @@ regex.workspace = true
 schemars.workspace = true
 serde.workspace = true
 serde_json.workspace = true
-# The one PostgreSQL connection of the marked days, shared by the requests; the time of a request; the threads of the
+# The one PostgreSQL connection of the state of the locators, shared by the requests; the time of a request; the threads of the
 # walks.
 tokio = { workspace = true, features = ["macros", "rt", "sync", "time"] }
 

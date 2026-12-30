@@ -3,9 +3,8 @@
 //! page has the months of that relay.
 
 use bigbrotr_core::doc::{
-    ArrivalSpreadDoc, ArrivalSpreadItem, CollectionOf, CollectionScope, DeletionComplianceDoc,
-    DeletionComplianceItem, MissingWord, NoHolderLeftDoc, NoHolderLeftItem, OneGroupDoc,
-    OneGroupItem, OverlapDoc, Period, SelectiveAbsenceDoc, SelectiveAbsenceItem, SpotChecksDoc,
+    ArrivalSpreadDoc, CollectionOf, CollectionScope, DeletionComplianceDoc, MissingWord,
+    NoHolderLeftDoc, OneGroupDoc, OverlapDoc, Period, SelectiveAbsenceDoc, SpotChecksDoc,
 };
 use bigbrotr_query::ReadError;
 use bigbrotr_query::stats::Range;
@@ -33,13 +32,13 @@ pub(super) trait ByMonth {
     fn as_of(&self) -> &str;
     fn goes_on(&self) -> bool;
     /// The months that have a number, one for each item.
-    fn months(&self) -> impl Iterator<Item = &str>;
-    /// The word in the place of its numbers, also where each month of it is not recorded.
+    fn months(&self) -> impl DoubleEndedIterator<Item = &str>;
+    /// The word in the place of its numbers.
     fn silent(&self) -> Option<MissingWord>;
 }
 
 macro_rules! by_month {
-    ($($doc:ident: $month:expr;)*) => {$(
+    ($($doc:ident)*) => {$(
         impl ByMonth for $doc {
             fn as_of(&self) -> &str {
                 &self.citation.cut.as_of
@@ -49,42 +48,19 @@ macro_rules! by_month {
                 self.page.next.is_some()
             }
 
-            fn months(&self) -> impl Iterator<Item = &str> {
-                self.items.iter().flat_map(|items| items.iter()).filter_map($month)
+            fn months(&self) -> impl DoubleEndedIterator<Item = &str> {
+                self.items.iter().flatten().map(|item| &*item.month)
             }
 
             fn silent(&self) -> Option<MissingWord> {
-                let mut rows = self.items.iter().flat_map(|items| items.iter());
-                let is_off = rows.next().is_some() && self.months().next().is_none();
-                state::word("items", &self.missing).or(is_off.then_some(MissingWord::NotRecorded))
+                state::word("items", &self.missing)
             }
         }
     )*};
 }
 
 by_month! {
-    OverlapDoc: |item| Some(&*item.month);
-    SpotChecksDoc: |item| Some(&*item.month);
-    DeletionComplianceDoc: |item| match item {
-        DeletionComplianceItem::Counted(item) => Some(&*item.month),
-        DeletionComplianceItem::NotRecorded(_) => None,
-    };
-    SelectiveAbsenceDoc: |item| match item {
-        SelectiveAbsenceItem::Counted(item) => Some(&*item.month),
-        SelectiveAbsenceItem::NotRecorded(_) => None,
-    };
-    NoHolderLeftDoc: |item| match item {
-        NoHolderLeftItem::Counted(item) => Some(&*item.month),
-        NoHolderLeftItem::NotRecorded(_) => None,
-    };
-    OneGroupDoc: |item| match item {
-        OneGroupItem::Counted(item) => Some(&*item.month),
-        OneGroupItem::NotRecorded(_) => None,
-    };
-    ArrivalSpreadDoc: |item| match item {
-        ArrivalSpreadItem::Counted(item) => Some(&*item.month),
-        ArrivalSpreadItem::NotRecorded(_) => None,
-    };
+    OverlapDoc SpotChecksDoc DeletionComplianceDoc SelectiveAbsenceDoc NoHolderLeftDoc OneGroupDoc ArrivalSpreadDoc
 }
 
 /// The document of the page.
@@ -310,12 +286,27 @@ impl Own {
     }
 }
 
-/// The row of a month that is not recorded, in a table of so many columns.
-pub(super) fn not_recorded(month: &str, columns: usize) -> Vec<Cell> {
-    let words = state::unknown(MissingWord::NotRecorded.label());
-    let mut cells = vec![Cell::name(month, None), words.into()];
-    cells.resize_with(columns, || Cell::from(Html::default()));
-    cells
+/// The rows of a table of months, with one of the words "not recorded" for each month of `list`, in its place. A list that goes on
+/// (`goes_on`) has the months after its last row on the pages after this one.
+pub(super) fn with_not_recorded(
+    mut rows: Vec<(String, Vec<Cell>)>,
+    list: &[String],
+    goes_on: bool,
+    columns: usize,
+) -> Vec<(String, Vec<Cell>)> {
+    let last = rows.last().map(|(month, _)| month.clone());
+    let last = last.filter(|_| goes_on);
+    let here = list
+        .iter()
+        .filter(|month| last.as_ref().is_none_or(|last| *month <= last));
+    rows.extend(here.map(|month| {
+        let words = state::unknown(MissingWord::NotRecorded.label());
+        let mut cells = vec![Cell::name(month, None), words.into()];
+        cells.resize_with(columns, || Cell::from(Html::default()));
+        (month.clone(), cells)
+    }));
+    rows.sort_by(|(one, _), (other, _)| one.cmp(other));
+    rows
 }
 
 /// The relays that the numbers are among, where a list says which ones this installation collects

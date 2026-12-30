@@ -12,9 +12,8 @@ use bigbrotr_core::doc::{
     Behind, Cost, CountBasis, CountCoverage, CountDoc, CountGroup, GroupBy, MissingWord,
 };
 use bigbrotr_query::{Budget, KindsSoFar, LOOK, Query, ReadError, in_a_slot};
-use bigbrotr_store::pg::rows::marked_day;
 use bigbrotr_store::pg::rows::seen::{self, Added};
-use bigbrotr_store::testkit::TempDb;
+use bigbrotr_store::testkit::{self, TempDb};
 use bigbrotr_store::writer::Lane;
 use common::fixture::{A2, A4, Ev, fixture, insert_events};
 use common::{
@@ -1191,6 +1190,24 @@ async fn says_how_complete() {
     done(&db, "coverage_span", u16::try_from(day).unwrap(), "ok").await;
     let doc = of(&month, None).await;
     assert_eq!(doc.coverage, Some(coverage(NOV, (2, 3), true)));
+    // the day of a removal of months writes each row again; one that it left out still has them, and says nothing
+    let removal = format!(
+        "INSERT INTO prune_log (id, at, what, arg, state, updated) VALUES (1, {}, 'keep', '[202511]', 'done', now64(3))",
+        day * DAY + 60
+    );
+    run(&db, &removal).await;
+    let left_out = span(2).replace(&format!("{day})"), &format!("{})", day - 1));
+    for (second, covered) in [(span(2), 2), (left_out, 1), (span(2), 2)] {
+        run(&db, "TRUNCATE TABLE coverage_span").await;
+        run(
+            &db,
+            &format!("INSERT INTO coverage_span VALUES {}, {second}", span(1)),
+        )
+        .await;
+        let doc = of(&month, None).await;
+        assert_eq!(doc.coverage, Some(coverage(NOV, (covered, 3), true)));
+    }
+    run(&db, "TRUNCATE TABLE prune_log").await;
     run(&db, "TRUNCATE TABLE relay_span").await;
     run(
         &db,
@@ -1868,9 +1885,7 @@ async fn the_largest_kinds() {
     assert_eq!((of(&few), few.is_about), (vec![(7, 30), (1, 20)], false));
     // a locator that waits for its repair, as each does on the first day, takes no number away
     for locator in ALL {
-        marked_day::mark(db.postgres(), locator, INS, SystemTime::now())
-            .await
-            .unwrap();
+        testkit::is_whole(db.postgres(), locator, false).await;
     }
     let counted = q.count(&filter("{}"), Some(GroupBy::Kind), ANSWER).await;
     let waits = matches!(counted, Err(ReadError::IndexIncomplete { .. }));

@@ -18,8 +18,6 @@ From NIP-85 as read on 2026-12-10 (`nostr-protocol/nips`, file `85.md`, last cha
 - Providers SHOULD sign a kind 0 for each service key that says who controls the key and what the current version of the algorithm is.
 - The text does not say: what a missing assertion means, which subjects to cover, how to ask for one subject, how `rank` is scaled beyond "0 to 100", what each count includes (which kinds are a post; reactions received or sent), or anything about expiration.
 
-Release: none (reference).
-
 <a id="enable"></a>
 ## Turning publication on
 
@@ -67,8 +65,6 @@ warning: bigbrotr.toml:31:10: [rank.publish] relays[0] =
   events; ask its operator first
 ```
 
-Release: v0.10.
-
 <a id="service-key"></a>
 ## The service key
 
@@ -101,8 +97,6 @@ The full seeds are `3bf0c63fcb93463407af97a5e5ee64fa883d107ef9e558472c4eb9aaaefa
 
 What changes the service key: a new `nip85_key`, other seeds, a new algorithm version. Nothing else: a new run with the same seeds keeps the key, so a reader's kind 10040 stays valid across runs. `rank_runs.service_key` keeps the key of each run while publication is on ([statistics.md#rank](statistics.md#rank)).
 
-Release: v0.10.
-
 <a id="signing"></a>
 ## The assertions of a run
 
@@ -129,8 +123,6 @@ Nothing is signed when it is read. An own event keeps its bytes until a newer ev
 **After a restore** the relays can hold events of S that the backup does not know, because the first host signed on after it. `restore` keeps the NIP-85 events of the backup and writes its time into the job row `nip85`. When the publication is on again, the next signing dates its events after that time and counts every stored event from before it as changed: it signs the whole floor set again, and the deletion of each stored key that is not in it. Until that signing the relay interface serves the events of the backup, also where the record has a later version of one that came back from a relay ([served](#serve)). One case stays: a key that came into the floor set after the backup and has left it since keeps its assertion on the relays until the view ends.
 
 **Cost** (Rust, `secp256k1` 0.31 and `sha2`, one thread of the development VM, measured): building, hashing and signing one assertion with all nine tags takes 17.3 µs, and the event is 604 B; verification by a reader 22.8 µs. The first run of a view signs the whole floor set: on the test corpus with 10 seeds 81,855 events, about 1.4 s of one core and about 49 MB in PostgreSQL (estimate: the measured floor × 17.3 µs and × 604 B). The daily change set is not measured; the staging instance reports it in the v0.10 exit ([../EXIT.md#v0.10](../EXIT.md#v0.10)).
-
-Release: v0.10.
 
 <a id="serve"></a>
 ## Served and pushed
@@ -159,8 +151,6 @@ A key with no stored assertion (below the floor, or not in the graph) gets no ev
 
 No `expiration` tag on either way: a key that leaves the floor set gets its deletion, and a served answer always holds the stored set.
 
-Release: v0.10.
-
 <a id="events"></a>
 ## What an assertion holds
 
@@ -188,14 +178,10 @@ Example, signed with the fourth derivation vector as the service key (counts inv
 
 The test `nip85::event_vector` builds the tags of this example, checks the id, and checks that the signature verifies.
 
-Release: v0.10.
-
 <a id="floor"></a>
 ## The floor
 
 The floor set of a run is every key whose score is above the uniform score 1/n, where n is the number of nodes of the run (start value). Measured on the test corpus with 10 seeds: 81,855 of 6,728,225 nodes (`rank_runs.floor`). Only these keys have an assertion; the kind 0 states the floor and its meaning: "absent means below this floor from these seeds, or not in the stored graph". A top-N set is not published: a client that treats absent keys as strangers would mark the rest of the network as unknown. The rank of any key of the graph, above the floor or not, is on the author document and page ([api.md#res-author](api.md#res-author)).
-
-Release: v0.10.
 
 <a id="kind-0"></a>
 ## The service key's kind 0
@@ -218,8 +204,6 @@ Signed after each run with the assertions. Its `content` is this JSON object, wi
 - `website` is the page of the documentation site for algorithm 1; the page is a constant of the release, and from v1.0 it never changes for version 1 (before v1.0 a change of the algorithm edits version 1, [README.md#no-trail](README.md#no-trail)).
 - The kind 0 names the identity key and never signs with it. The separation rule of [security.md#secrets](security.md#secrets) holds: no service key equals the identity key, the probe key or the `key_file` key.
 
-Release: v0.10.
-
 <a id="readers"></a>
 ## For a user: this installation as a provider
 
@@ -230,11 +214,7 @@ The documentation page [Use this installation as your NIP-85 provider](../guide/
 - The rank is the point of view of the installation's seeds, named in the kind 0 of the service key, and not that of the reader. A key with no assertion is below the floor that the kind 0 states. When the operator changes the seeds, the service key changes, and the user updates their kind 10040.
 - A private installation serves only readers that it admits (NIP-42 with a pubkey of its tokens file). The installation keeps no record of who asked.
 
-Release: v0.10.
-
 <a id="tests"></a>
 ## Tests
 
 `nip85::derivation_vectors` (the four rows of [The service key](#service-key) and RFC 5869 test case 1); `nip85::event_vector` (the example event: tags, id, a signature that verifies); `nip85::changed_only` (two runs of a fixture graph: the second signs only the keys whose tags changed or that entered the floor; the others keep their stored bytes); `nip85::leave_floor_deletes` (a key that leaves the floor gets a kind 5 with its `a` tag that replaces its assertion; when it comes back its `created_at` is later than the deletion); `nip85::served_equals_pushed` (on a replay relay, the pushed events equal the events served by `#d` and by author, byte for byte); `nip85::floor_set_complete` (the answer by author holds exactly the floor set, beyond 500 events; `COUNT` and NIP-77 have the same set); `nip85::floor_set_slots`, `nip85::a_slow_client_loses_its_place` and `one_place_for_an_address_and_others_go_first` (the places); `nip85::a_copy_of_the_set_is_not_sent_again`; `a_floor_set_is_in_no_memory` (every place taken on 82,000 assertions); `nip85::nip11_lists_85`; `nip85::no_event_below_floor` (a key below the floor, a key outside the graph, a malformed `#d` value and a key that left the floor set give `EOSE` with no event, also when the record holds a copy of its old assertion); `nip85::off_signs_nothing` (with `enabled = false` no own event of a service key is written); `nip85::key_separation` (`config check` refuses a `nip85_key` file equal to the identity, probe or `key_file` key); `nip85::seed_change_new_key` (other seeds give another service key and a `config check` line); `nip85::view_end_is_said` (after a change of seeds the own events of the old key are one kind 62 for every relay, which says no URL, and a last kind 0 dated one second later that names the new key; seeds changed and changed back at one `as_of`: a relay that keeps NIP-62 takes every assertion of the view that returned; they go when delivered or after 7 days); `nip85::after_a_restore_every_event_is_later`; `nip85::what_waits_signs_nothing` (a run of another key, a second process, a clock before the cut, a run whose rows are not whole); `nip85::a_signing_holds_its_turn` (no backup starts in the middle of a signing, and one that stops there gives the turn back); `nip85::kind0_run_tags` (the tags of the kind 0 equal the `rank_runs` row of the run); `maintain::nip85_after_converged_run_only` (a run that does not converge signs nothing; a wrong clock signs nothing; the file of the secret is not opened while the publication is off).
-
-Release: v0.10.

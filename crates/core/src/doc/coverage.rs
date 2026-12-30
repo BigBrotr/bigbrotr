@@ -6,7 +6,7 @@ use std::ops::Deref;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use super::{CountError, FirstCount, HistoryReach, Page, add_up};
+use super::{CountError, FailedTable, FirstCount, HistoryReach, Missing, Page, add_up};
 use crate::Method;
 use crate::session::Status;
 
@@ -19,8 +19,12 @@ costed!(CoverageDoc: page.cost);
 pub struct CoverageDoc {
     pub format: CoverageFormat,
     pub items: CoverageItems,
+    pub missing: Missing,
     /// The last insert day that the job of the coverage tables finished, `YYYY-MM-DD`; null before the first one.
     pub complete_to: Option<String>,
+    /// A table of these items whose last count failed, also for some relays alone: a relay that it names can have no item
+    /// or no word of a day. Null when every one is made; null with `not_read` in `missing` while nobody can say it.
+    pub failed: Option<FailedTable>,
     /// Null once a day is counted.
     pub first_count: Option<FirstCount>,
     #[serde(flatten)]

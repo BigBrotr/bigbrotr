@@ -7,6 +7,7 @@ use bigbrotr_store::pg::rows::derived::{self, State};
 use serde::Serialize;
 use serde_json::Value;
 
+use super::coverage;
 use super::lists;
 use super::pass::{BODIES, EVENTS, FACETS, NEW, PAIRS, RECEIPTS, Source, TAGS};
 use super::urls;
@@ -67,7 +68,7 @@ enum Fill {
     Declared,
     /// The coverage of the sessions of the insert days, with the `since` of the configuration of the last one: one
     /// statement for each range of days with the sessions of a slice, each from the rows that the ones before it left, and
-    /// in parts by relay where one does not fit.
+    /// in parts by relay where one does not fit (`coverage`).
     Sessions(&'static str),
     /// One statement on `samples`, for the insert days and the `asked_at` months `{m1}` to `{m2}`.
     Samples(&'static str),
@@ -122,6 +123,11 @@ impl Step {
             Fill::WriteRelays => Some(&[10_002]),
             _ => None,
         }
+    }
+
+    /// Whether a relay that is too large for a statement can lack days of the table, while the others have them.
+    pub(in crate::stats) fn leaves_out(&self) -> bool {
+        matches!(self.fill, Fill::Sessions(_))
     }
 
     /// Whether the rows count `samples`, whose months are those of `asked_at`.
@@ -722,6 +728,9 @@ async fn in_place(
         }
     }
     failed::settle_all(session, step.table).await?;
+    if step.leaves_out() {
+        coverage::settle(session, step.table).await?;
+    }
     session
         .change(job, step.table, |row| {
             row.state = State::Ok;
@@ -790,11 +799,14 @@ pub(in crate::stats) async fn fill(
                 target: step.target(),
                 sql: sql::load(file)?,
                 params: &[&days[..], &every, &source].concat(),
-                tables: &[if of == Source::RECORD.sightings {
-                    rows.source.sightings
-                } else {
-                    of
-                }],
+                tables: &[(
+                    if of == Source::RECORD.sightings {
+                        rows.source.sightings
+                    } else {
+                        of
+                    },
+                    1,
+                )],
                 days: (d1.saturating_sub(back.0), d2.saturating_sub(back.1)),
             };
             let k = rows.limits.k;
@@ -831,7 +843,7 @@ pub(in crate::stats) async fn fill(
                 target: step.target(),
                 sql: sql::load(file)?,
                 params: &days,
-                tables: &[BODIES],
+                tables: &[(BODIES, 1)],
                 days: rows.days,
             };
             let (a, b) = rows.seconds;
@@ -874,23 +886,7 @@ pub(in crate::stats) async fn fill(
         Fill::Lists(kinds) => lists::spans(job, session, kinds, rows.days, rows.limits.k).await,
         Fill::WriteRelays => lists::relays(job, session, rows.days, rows.limits.k).await,
         Fill::Sessions(file) => {
-            let asked = job.store.asked_at(d2).await?;
-            let since = asked.map_or(u64::MAX, |asked| asked.since);
-            let statement = Statement {
-                target: Target::Next(step.table),
-                sql: sql::load(file)?,
-                params: &[("every", (d1 == 0).into()), ("since", since.into())],
-            };
-            for days in session_days(job, (d1, d2), rows.limits.k).await? {
-                let whole = Relays {
-                    days,
-                    lo: 0,
-                    hi: u32::MAX,
-                };
-                let cut = |part| -> Cut<'_, Relays> { Box::pin(cut_relays(job, part)) };
-                in_parts(job, session, statement, whole, Relays::bounds, cut).await?;
-            }
-            Ok(())
+            coverage::fill(job, session, (step.table, file), rows.days, rows.limits.k).await
         }
         Fill::Samples(file) => {
             let (m1, m2) = rows.asked;
@@ -903,7 +899,7 @@ pub(in crate::stats) async fn fill(
                 target: step.target(),
                 sql: sql::load(step.table)?,
                 params: &[],
-                tables: &[BODIES],
+                tables: &[(BODIES, 1)],
                 days: rows.days,
             };
             let slice = Slice::new(rows.seconds.0, rows.seconds.1);
@@ -1097,14 +1093,14 @@ async fn newest_ranking(job: Job<'_>) -> Result<u32, Error> {
 
 /// A part of a statement: the canonical relays `lo` to `hi`, for the coverage in the sessions of these insert days.
 #[derive(Clone, Copy, Debug)]
-struct Relays {
-    days: (u16, u16),
-    lo: u32,
-    hi: u32,
+pub(super) struct Relays {
+    pub(super) days: (u16, u16),
+    pub(super) lo: u32,
+    pub(super) hi: u32,
 }
 
 impl Relays {
-    fn bounds(self) -> Vec<(&'static str, Value)> {
+    pub(super) fn bounds(self) -> Vec<(&'static str, Value)> {
         vec![
             ("d1", self.days.0.into()),
             ("d2", self.days.1.into()),
@@ -1122,53 +1118,6 @@ impl Relays {
         let of = |lo, hi| Relays { lo, hi, ..self };
         vec![of(self.lo, middle), of(middle + 1, self.hi)]
     }
-}
-
-/// The two halves of `part` where it does not fit: its relays, and for one relay its insert days, the earlier ones first,
-/// because the rows of the later ones are made from theirs. None: one relay on one day cannot be cut.
-async fn cut_relays(job: Job<'_>, part: Relays) -> Result<Vec<Relays>, Error> {
-    const FILE: &str = "coverage_relays";
-    let found: Vec<(u32, u32)> = run::rows(job, sql::load(FILE)?, &part.bounds(), FILE).await?;
-    if let Some(&(middle, _)) = found.first().filter(|(middle, last)| middle < last) {
-        let (first, second) = (
-            Relays { hi: middle, ..part },
-            Relays {
-                lo: middle + 1,
-                ..part
-            },
-        );
-        return Ok(vec![first, second]);
-    }
-    let (d1, d2) = part.days;
-    if d1 == d2 {
-        return Ok(Vec::new());
-    }
-    let middle = d1.midpoint(d2);
-    let of = |days| Relays { days, ..part };
-    Ok(vec![of((d1, middle)), of((middle + 1, d2))])
-}
-
-/// The ranges of the insert days `d1` to `d2`, each with at most `k` history sessions or of one day; one range when
-/// there is no session.
-async fn session_days(
-    job: Job<'_>,
-    (d1, d2): (u16, u16),
-    k: u64,
-) -> Result<Vec<(u16, u16)>, Error> {
-    const FILE: &str = "session_days";
-    let params = [("d1", d1.into()), ("d2", d2.into())];
-    let days: Vec<(u16, u64)> = run::rows(job, sql::load(FILE)?, &params, FILE).await?;
-    let mut ranges = Vec::new();
-    let (mut first, mut sum) = (d1, 0);
-    for (day, n) in days {
-        if sum > 0 && sum + n > k {
-            ranges.push((first, day - 1));
-            (first, sum) = (day, 0);
-        }
-        sum += n;
-    }
-    ranges.push((first, d2));
-    Ok(ranges)
 }
 
 async fn send(

@@ -50,6 +50,9 @@ pub(crate) struct Sent {
     pub(crate) code: i32,
     pub(crate) rows: u64,
     pub(crate) query: String,
+    /// The most memory that it had, and its `max_memory_usage`; 0: no limit.
+    pub(crate) peak: u64,
+    pub(crate) limit: u64,
 }
 
 impl Sent {
@@ -57,19 +60,43 @@ impl Sent {
     pub(crate) fn whole_or_cut(&self) -> bool {
         matches!(self.code, 0 | 241 | 734)
     }
+
+    /// It kept to its limit, up to a tenth. A good end does not say it: the engine does not hold a statement that loads the
+    /// dictionary `canon` to its limit.
+    pub(crate) fn kept_its_limit(&self) -> bool {
+        self.limit > 0 && self.peak <= self.limit + self.limit / 10
+    }
 }
 
 /// The statements of the kind `kind`, in the order in which they ended, once `n` of them are in the log.
 pub(crate) async fn sent(rig: &Rig, kind: &str, n: usize) -> Vec<Sent> {
     let sql = format!(
-        "SELECT exception_code, written_rows, query FROM system.query_log \
+        "SELECT exception_code, written_rows, query, memory_usage, toUInt64OrZero(Settings['max_memory_usage']) \
+         FROM system.query_log \
          WHERE type != 'QueryStart' AND current_database = ? AND match(query_id, '^bulk:[^:]+:{kind}[.][0-9a-f]{{16}}$') \
          ORDER BY event_time_microseconds"
     );
-    let rows: Vec<(i32, u64, String)> = rig.db.query_log(&sql, n).await;
-    rows.into_iter()
-        .map(|(code, rows, query)| Sent { code, rows, query })
-        .collect()
+    let rows: Vec<(i32, u64, String, u64, u64)> = rig.db.query_log(&sql, n).await;
+    let sent = |(code, rows, query, peak, limit)| Sent {
+        code,
+        rows,
+        query,
+        peak,
+        limit,
+    };
+    rows.into_iter().map(sent).collect()
+}
+
+/// The bulk statements of `rig` that were refused their memory, or that held over a tenth more than `limit`: the engine
+/// does not count each form in time, so a statement can end well above its limit.
+pub(crate) async fn over_memory(rig: &Rig, limit: u64) -> Vec<String> {
+    let sql = format!(
+        "SELECT concat(splitByChar(':', query_id)[3], ' ', toString(exception_code), ' ', \
+                       toString(intDiv(memory_usage, 1048576)), ' MiB') FROM system.query_log \
+         WHERE type != 'QueryStart' AND current_database = ? AND startsWith(query_id, 'bulk:') \
+           AND (exception_code IN (241, 734) OR memory_usage > {limit} + intDiv({limit}, 10)) ORDER BY 1"
+    );
+    rig.db.query_log(&sql, 0).await
 }
 
 /// The slice that every read of `query` names.
@@ -251,7 +278,7 @@ async fn a_heavy_second_costs_its_own_slice() {
         target: Target::Working("blocks"),
         sql: WEIGHED,
         params: &[],
-        tables: &["events"],
+        tables: &[("events", 1)],
         days: (day, day),
     };
     let hours: Vec<Cell> = (0..5)
@@ -302,7 +329,7 @@ async fn a_day_of_many_authors_is_cut() {
     rig.ch(&format!(
         "INSERT INTO events (kind, pubkey, created_at, id, tags, content_len, level, ins) \
          SELECT 30023, SHA256(toString(number)), {T} + number % 7200, SHA256(concat('id', toString(number))), \
-                [['d', hex(SHA256(toString(number)))]], 1, 'full', {D} FROM numbers(200000)"
+                [['d', hex(SHA256(toString(number)))]], 1, 'full', {D} FROM numbers(120000)"
     ))
     .await;
     rig.ch(&format!(
@@ -332,10 +359,12 @@ async fn a_day_of_many_authors_is_cut() {
         // With this mark it is counted over all authors again.
         let is_marked = table == "relay_declared";
         let state = if is_marked { "failed" } else { "ok" };
-        rig.checkpoint(table, D - 1, state).await;
+        // the tables of the other steps have the day
+        let done = if STEPS.contains(&table) { D - 1 } else { D };
+        rig.checkpoint(table, done, state).await;
     }
     rig.ch("TRUNCATE TABLE day_new").await;
-    let limit = "max_memory_usage = 64000000, max_bytes_before_external_group_by = 0, \
+    let limit = "max_memory_usage = 40000000, max_bytes_before_external_group_by = 0, \
                  max_bytes_ratio_before_external_group_by = 0";
     let store = limited(&rig, limit).await;
     let report = day::run(rig.job_on(&store), after(D), ONE).await;
@@ -651,7 +680,7 @@ async fn refill(rig: &Rig, send: impl AsyncFn(&Session, Sliced<'_>)) {
             target: Target::Working(table),
             sql: &sql.unwrap(),
             params: &params,
-            tables: &["sightings", "events"],
+            tables: &[("sightings", 1), ("events", 1)],
             days: (day, day),
         };
         send(&session, fill).await;
@@ -845,7 +874,7 @@ async fn failed_slice_leaves_no_row() {
         target: Target::Working("blocks"),
         sql: BLOCKS,
         params: &[("last", 40.into())],
-        tables: &["events"],
+        tables: &[("events", 1)],
         days: (20_796, 20_796),
     };
     // All but the first minute.

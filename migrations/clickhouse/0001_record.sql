@@ -2,7 +2,7 @@
 -- The tables of ClickHouse and what writes a row by itself (docs/spec/data.md#fold): the record and its locators, the relay
 -- map, the census record, the statistics tables, and the materialized views. All that keeps no row (views, users, rights,
 -- limits) is in views.sql, which migrate runs after this file.
--- Until the tag 1.0.0 a schema change edits this file in place, with the DDL of docs/spec/: no second file, and no ALTER
+-- Until the tag 1.0.0 a schema change edits this file in place: no second file, and no ALTER
 -- TABLE, DROP or RENAME. migrate refuses a database that other statements of this file made; a comment is no statement, so
 -- it changes nothing (docs/spec/data.md#migrations).
 -- A table name has no database: migrate runs each statement in the database of its engine URL (bigbrotr in an
@@ -186,7 +186,7 @@ CREATE TABLE IF NOT EXISTS id_index (
 PARTITION BY restricted
 ORDER BY (id8, created_at, kind, pk4)
 SETTINGS index_granularity = 256, min_compress_block_size = 4096,  -- a block for each granule, not for 32
-         min_rows_to_fsync_after_merge = 1, storage_policy = 'derived';
+         fsync_after_insert = 1, fsync_part_directory = 1, min_rows_to_fsync_after_merge = 1, storage_policy = 'derived';
 
 CREATE TABLE IF NOT EXISTS tags (                     -- single-letter tags only (NIP-01)
   name       FixedString(1) CODEC(ZSTD(3)),
@@ -199,7 +199,7 @@ CREATE TABLE IF NOT EXISTS tags (                     -- single-letter tags only
 ) ENGINE = ReplacingMergeTree
 PARTITION BY restricted
 ORDER BY (name, value, created_at, kind, pk4, id4)
-SETTINGS min_rows_to_fsync_after_merge = 1, storage_policy = 'derived',
+SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, min_rows_to_fsync_after_merge = 1, storage_policy = 'derived',
          primary_key_ratio_of_unique_prefix_values_to_skip_suffix_columns = 1;   -- else the index has no created_at
 
 -- The feed locators by_time and by_author, the arrival locator by_arrival, the relay map relay_canon with its
@@ -213,7 +213,8 @@ CREATE TABLE IF NOT EXISTS by_time (                  -- feed of a kind, newest 
   pk4        FixedString(4) CODEC(ZSTD(3))
 ) ENGINE = ReplacingMergeTree
 ORDER BY (kind, created_at, id8, pk4)
-SETTINGS index_granularity = 1024, min_rows_to_fsync_after_merge = 1, storage_policy = 'derived';
+SETTINGS index_granularity = 1024, fsync_after_insert = 1, fsync_part_directory = 1, min_rows_to_fsync_after_merge = 1,
+         storage_policy = 'derived';
 
 CREATE TABLE IF NOT EXISTS by_author (                -- everything of an author, newest first
   pk8        FixedString(8) CODEC(ZSTD(3)),
@@ -224,7 +225,8 @@ CREATE TABLE IF NOT EXISTS by_author (                -- everything of an author
 ) ENGINE = ReplacingMergeTree
 PARTITION BY restricted
 ORDER BY (pk8, created_at, kind, id8)
-SETTINGS index_granularity = 1024, min_compress_block_size = 16384, min_rows_to_fsync_after_merge = 1, storage_policy = 'derived',
+SETTINGS index_granularity = 1024, min_compress_block_size = 16384,
+         fsync_after_insert = 1, fsync_part_directory = 1, min_rows_to_fsync_after_merge = 1, storage_policy = 'derived',
          primary_key_ratio_of_unique_prefix_values_to_skip_suffix_columns = 1;
 
 -- Body rows in acknowledged order: written in the step of events, so synced like a record table. A partition is a week
@@ -457,7 +459,7 @@ SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, min_rows_to_fsync_aft
 -- The first and the last time that collect read each address, by its sessions and by the connections that it tried, and
 -- its newest session on each of its two sockets, which says whether collect reads it now. The row that a restore writes
 -- for a lost month is no read. The two views write it at each insert, with the rights of no user, so no writer has INSERT
--- on it; a repair computes it again with their SELECT (docs/spec/data.md#collect-span). No fsync, as the locators.
+-- on it; a repair computes it again with their SELECT (docs/spec/data.md#collect-span), so no insert is synced.
 CREATE TABLE IF NOT EXISTS collect_span (
   relay    UInt32                                       CODEC(LZ4), -- the address asked, as sessions.relay
   first_at SimpleAggregateFunction(min, DateTime64(3))  CODEC(LZ4),
@@ -1371,10 +1373,10 @@ CREATE TABLE IF NOT EXISTS month_events (
   restricted UInt8 COMMENT '1: a relay serves the kind only to a party.',
   superseded UInt8 COMMENT '1: a version that is not the current one.',
   deleted    UInt8 COMMENT '1: its author asked to delete it, or it is a request to vanish.',
-  vanished   Array(UInt32) COMMENT 'The canonical relays that its author vanished from at or after it; 0: every relay.',
+  vanished   Array(UInt32) COMMENT 'Of the canonical relays in copies those that its author vanished from at or after it; 0: every relay.',
   expires    UInt64 COMMENT 'When it expires, Unix seconds; 0: never.',
   list_known UInt8 COMMENT '1: the relay list of the author at created_at is held with its tags.',
-  write_relays Array(UInt32) COMMENT 'The canonical relays that this list names to write.',
+  write_relays Array(UInt32) COMMENT 'Of the canonical relays in copies those that this list names to write.',
   first      DateTime64(3, 'UTC') COMMENT 'Its first sighting anywhere.',
   copies     Array(Tuple(relay UInt32, given UInt8, served UInt8, audited UInt8, since DateTime64(3, 'UTC'),
                          own Array(DateTime64(3, 'UTC')), open UInt8,

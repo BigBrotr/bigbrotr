@@ -7,30 +7,10 @@
     "until": "2026-11",
     "wider": null
   },
+  "not_recorded": [
+    "2026-10"
+  ],
   "items": [
-    {
-      "month": "2026-10",
-      "as_of": null,
-      "by": null,
-      "name": null,
-      "events": null,
-      "notes": null,
-      "on_one_relay": null,
-      "not_known": null,
-      "of_events": null,
-      "share": null,
-      "missing": {
-        "as_of": "not_recorded",
-        "by": "not_recorded",
-        "name": "not_recorded",
-        "events": "not_recorded",
-        "notes": "not_recorded",
-        "on_one_relay": "not_recorded",
-        "not_known": "not_recorded",
-        "of_events": "not_recorded",
-        "share": "not_recorded"
-      }
-    },
     {
       "month": "2026-11",
       "as_of": "2026-12-09",

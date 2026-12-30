@@ -232,9 +232,17 @@ async fn prune_waits_for_its_release() {
     let login = url.split_once("//").unwrap().1.split_once('@').unwrap().0;
     let (user, password) = login.split_once(':').unwrap();
     let name = db.name();
+    // The kind, the author, the second and the id of each body below, little-endian.
+    let key = |n: u8| {
+        let second = hex::encode((1_704_100_000 + u64::from(n)).to_le_bytes());
+        let id = hex::encode([n + 1; 32]);
+        format!("0100{}{second}{id}", "11".repeat(32))
+    };
+    let keys: String = (0..4).map(key).collect();
     db.postgres()
         .batch_execute(&format!(
-            "INSERT INTO open_epoch (epoch, writer, days) VALUES ({number}, 'import:7', ARRAY[{day}]); \
+            "INSERT INTO open_epoch (epoch, writer, bodies) VALUES ({number}, 'import:7', 4); \
+             INSERT INTO open_body (epoch, part, keys) VALUES ({number}, 0, decode('{keys}', 'hex')); \
              INSERT INTO job (name, state, started, checkpoint) VALUES ('import:7', 'running', now(), '{{}}'); \
              CREATE TABLE events_hold (n bigint PRIMARY KEY)"
         ))

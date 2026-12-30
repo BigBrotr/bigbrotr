@@ -7,8 +7,8 @@ mod common;
 
 use bigbrotr_core::Method;
 use bigbrotr_core::doc::{
-    CoverageDoc, CoverageItems, HistoryReach, MonthRelayCounts, Network, RelayCoverage, RelayState,
-    Window,
+    CoverageDoc, CoverageItems, HistoryReach, MissingWord, MonthRelayCounts, Network,
+    RelayCoverage, RelayState, Window,
 };
 use bigbrotr_core::session::Status;
 use bigbrotr_core::url::canonical;
@@ -789,5 +789,68 @@ async fn day_closes_beside_the_page() {
     for item in items(&doc) {
         assert_eq!(windows(&item.windows), [(NOVEMBER * DAY, END, "ok")]);
         assert_eq!(item.covered_of_asked, Some(1.0));
+    }
+}
+
+// Property: a list says that the last count of its own table failed, also for one relay alone, which then has no item: an
+// empty list of it does not read as a relay that nobody asked. The other list does not say it. Source of truth: the
+// failure written here; docs/spec/api.md#res-coverage, docs/spec/statistics.md#left-out.
+#[tokio::test]
+async fn a_failed_count_is_said() {
+    let db = database().await;
+    relays(&db, 1).await;
+    config(&db, OCTOBER * DAY).await;
+    close(&db).await;
+    let q = query(&db).await;
+    let every = CoverageFilter::default();
+    for (table, by_relay, by_month) in [
+        ("coverage_span", true, false),
+        ("coverage_month", false, true),
+        ("zap_month", false, false),
+    ] {
+        let failed = serde_json::json!([{ "table": table, "waits_for": null, "why": "memory", "months": [],
+            "reason": "there was not enough memory for relay 1 alone: it has its numbers up to an earlier day, or none, and the others go on",
+            "since_ms": 1_796_785_200_000_i64, "tries": 1, "tried_ms": 1_796_785_200_000_i64, "next_ms": null }]);
+        let sql = format!(
+            "INSERT INTO role_status (role, at, state, since, fields) VALUES \
+             ('maintain', now(), 'running', now(), jsonb_build_object('failed', '{failed}'::jsonb)) \
+             ON CONFLICT (role) DO UPDATE SET fields = EXCLUDED.fields"
+        );
+        db.postgres().batch_execute(&sql).await.unwrap();
+        for (by, is_said) in [(By::Relay, by_relay), (By::Month, by_month)] {
+            let doc = page(&q, by, &every, 5, None).await;
+            assert!(doc.complete_to.is_some());
+            let said = doc.failed.map(|failed| failed.table);
+            assert_eq!(said.as_deref(), is_said.then_some(table), "{by:?}");
+        }
+    }
+}
+
+// Property: while maintain has not read the state of its jobs, no list says that no count failed: `failed` is null with the
+// word `not_read`. Source of truth: docs/spec/api.md#res-coverage, docs/spec/statistics.md#failed.
+#[tokio::test]
+async fn an_unknown_failure_is_said() {
+    let db = database().await;
+    relays(&db, 1).await;
+    config(&db, OCTOBER * DAY).await;
+    close(&db).await;
+    let q = query(&db).await;
+    let every = CoverageFilter::default();
+    let said = async |by: By| {
+        let doc = page(&q, by, &every, 5, None).await;
+        assert!(doc.complete_to.is_some() && doc.failed.is_none(), "{by:?}");
+        doc.missing.0
+    };
+    let not_read = [("failed".to_owned(), MissingWord::NotRead)];
+    for (fields, words) in [(r#"{"failed": []}"#, &[][..]), ("{}", &not_read[..])] {
+        let sql = format!(
+            "INSERT INTO role_status (role, at, state, since, fields) VALUES \
+             ('maintain', now(), 'running', now(), '{fields}') \
+             ON CONFLICT (role) DO UPDATE SET fields = EXCLUDED.fields"
+        );
+        db.postgres().batch_execute(&sql).await.unwrap();
+        for by in [By::Relay, By::Month] {
+            assert_eq!(said(by).await, words, "{by:?}, {fields}");
+        }
     }
 }
