@@ -284,6 +284,20 @@ async fn clean_stop_is_no_fault() {
     assert_eq!([state, verdict, reason.unwrap()], stale);
 }
 
+// start::a_full_disk_is_named. Property: a start that the engine refuses for its disk ends with exit 1, so that its container
+// tries again, and says what it waits for and the command that has the ways to make room. Source of truth:
+// docs/spec/cli.md#exit-codes, the refusal of the engine itself.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_full_disk_is_named() {
+    let db = TempDb::new().await;
+    let net = replay(1, Vec::new(), Rate::off()).await;
+    db.refuse_inserts_under(u64::MAX / 2).await;
+    let (status, log) = exited(live_only(&db, &urls(&net))).await;
+    assert_eq!(status.code(), Some(1), "{log}");
+    assert!(log.contains("its disk has no room"), "{log}");
+    assert!(log.contains("bigbrotr status disk"), "{log}");
+}
+
 // start::ticks_ask_no_other_role. Property: the tick of collect needs no row of another role: while `role_status`
 // cannot be read it goes on, and its part of the `governor` row says nothing of maintain. That part says from its first
 // tick on since when the seen-on-no-other shares count, and that they have too few ids yet; the time stays. Source of

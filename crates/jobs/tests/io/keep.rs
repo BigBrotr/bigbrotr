@@ -181,18 +181,29 @@ impl Rig {
         self.audited().await;
     }
 
-    /// Merges every table, so that no merge of the engine changes the bytes between a read of the test and a round.
+    /// Merges every table and takes out its parts with no row, so that nothing that the engine does later changes the
+    /// bytes between a read of the test and a round. A removal of a partition can leave such a part; the engine takes it
+    /// out within a minute, and at once with the next removal from that table, also of a partition that is not there.
     async fn merged(&self) {
-        let tables: Vec<String> = self
-            .db
-            .clickhouse()
-            .query("SELECT name FROM system.tables WHERE database = currentDatabase() AND engine LIKE '%MergeTree'")
-            .fetch_all()
-            .await
-            .unwrap();
-        for table in tables {
+        const EMPTY: &str = "SELECT DISTINCT table FROM system.parts \
+                             WHERE active AND database = currentDatabase() AND rows = 0";
+        let tables = "SELECT name FROM system.tables WHERE database = currentDatabase() AND engine LIKE '%MergeTree'";
+        for table in self.names(tables).await {
             self.ch(&format!("OPTIMIZE TABLE `{table}` FINAL")).await;
         }
+        let mut empty = self.names(EMPTY).await;
+        while !empty.is_empty() {
+            for table in empty {
+                self.ch(&format!("ALTER TABLE `{table}` DROP PARTITION ID 'none'"))
+                    .await;
+            }
+            empty = self.names(EMPTY).await;
+        }
+    }
+
+    async fn names(&self, sql: &str) -> Vec<String> {
+        let ch = self.db.clickhouse();
+        ch.query(sql).fetch_all().await.unwrap()
     }
 
     /// Builds the four locators again, as maintain does for the rows that a removal queues, and merges.
@@ -1689,8 +1700,9 @@ async fn asked(pg: &tokio_postgres::Client) {
 }
 
 // Property: a removal waits for the go-ahead of the governor, but a disk guard, which holds that back too, does not hold
-// the removal: on a disk below every guard the month goes. Source of truth: docs/spec/flow.md#disk ("Dropping whole
-// partitions … runs under every guard, also the collection guard"), and `prune_log`.
+// the removal: on a disk below every guard, whose engine refuses what comes, the month goes. Source of truth:
+// docs/spec/flow.md#disk ("Dropping whole partitions … runs under every guard, also the collection guard"), and
+// `prune_log`.
 #[tokio::test]
 async fn runs_under_the_disk_guards() {
     let rig = Rig::new().await;
@@ -1700,6 +1712,7 @@ async fn runs_under_the_disk_guards() {
         disk_free_min: DiskFreeMin::Bytes(u64::MAX / 4),
         ..rig.job()
     };
+    rig.db.refuse_inserts_under(u64::MAX / 4).await;
     let held = go::go_ahead(full.store, full.disk_free_min).await;
     assert_eq!(held, Bulk::Stop);
     let round = done(full, &keep, JULY + DAY).await;

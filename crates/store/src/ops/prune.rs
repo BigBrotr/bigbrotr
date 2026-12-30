@@ -55,7 +55,7 @@ use crate::pg::rows::repeats::{self, Table};
 use crate::pg::rows::{epoch_journal, job};
 use crate::writer::doubt::{self, DOUBT};
 use crate::writer::{Lowering, RemovalDoor, Rewrite, Runs};
-use crate::{Error, Store, ch_error, pg_error, postgres_client};
+use crate::{Error, Store, ch_error, disk, pg_error, postgres_client};
 
 pub use self::import::ImportDoc;
 use self::import::Undo;
@@ -658,7 +658,7 @@ async fn act(
     let free = if plans.iter().all(Plan::is_empty) {
         None
     } else {
-        Some(crate::disk::volume(store).await?.free)
+        Some(disk::volume(store).await?.free)
     };
     let held = HeldDoc::read(store).await?;
     Ok(action.doc(plans, held, not_counted_by, false, finished, free))
@@ -832,6 +832,9 @@ async fn carry_out(
     let mut changed = false;
     for (at, plan) in plans.iter_mut().enumerate() {
         let statistics = plan.statistics();
+        if !statistics.removed().is_empty() {
+            disk::take_refusal_off(store).await?;
+        }
         let Some(mut form) = plan.form.clone() else {
             // Nothing found, or only `samples` months: a drop of `samples` needs no row, and a run that stops before
             // it is done again whole by the next prune.
@@ -1616,6 +1619,9 @@ async fn finish_locked(
             );
             continue;
         };
+        if !run.form.months().is_empty() {
+            disk::take_refusal_off(store).await?;
+        }
         if matches!(run.form, Form::Marked(_)) && run.step == 0 {
             // Its selection is not made again: the run ends with the keys that it has (docs/spec/data.md#marked-level), and
             // the call of the log puts them onto the disk.

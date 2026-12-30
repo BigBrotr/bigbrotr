@@ -295,8 +295,7 @@ async fn history_guard(store: &Store, governed: bool) -> Result<u64, Error> {
     } else {
         None
     };
-    let min = row.and_then(|r| r.stages["store"]["disk_free_min_bytes"].as_u64());
-    let min = match min {
+    let min = match row.and_then(|r| r.disk_free_min()) {
         Some(min) => min,
         None => disk::auto_value(&disk::partitions(store).await?),
     };

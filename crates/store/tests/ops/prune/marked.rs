@@ -745,7 +745,7 @@ async fn lower_waits_for_room() {
     let (db, cases) = setup().await;
     let before = stored(&db).await;
     let action = Action::Marked(Poorer::Lean);
-    engine_refusal(&db, u64::MAX / 2).await;
+    db.refuse_inserts_under(u64::MAX / 2).await;
     for dry_run in [true, false] {
         let e = prune::apply(db.store(), action.clone(), Some("marked"), dry_run)
             .await
@@ -759,11 +759,11 @@ async fn lower_waits_for_room() {
         );
     }
     assert!(log(&db).await.is_empty());
-    engine_refusal(&db, 0).await;
+    db.refuse_inserts_under(1).await;
     prune::apply_with(db.store(), action.clone(), Hooks::killed(1))
         .await
         .unwrap();
-    engine_refusal(&db, u64::MAX / 2).await;
+    db.refuse_inserts_under(u64::MAX / 2).await;
     assert!(prune::finish_running(db.store()).await.unwrap().is_empty());
     let (code, doc) = doctor(&db).await;
     let found: Vec<String> = doc.findings.iter().map(|f| f.detail.clone()).collect();
@@ -775,7 +775,7 @@ async fn lower_waits_for_room() {
         )
     );
     assert_eq!(stored(&db).await, before);
-    engine_refusal(&db, 0).await;
+    db.refuse_inserts_under(1).await;
     assert_eq!(prune::finish_running(db.store()).await.unwrap(), [1]);
     let changed = stored(&db)
         .await

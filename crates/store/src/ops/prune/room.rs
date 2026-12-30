@@ -5,9 +5,10 @@
 //! above the engine refusal. A drop runs under every guard, and reads only whether one holds (`guarded`).
 //!
 //! The refusal is the one that maintain writes into the record tables from `disk_free_min` of the file
-//! (`disk::apply_engine_setting`), so this reads the engine and needs no file: the collection guard is 4/3 of it
-//! (`disk::thresholds`). The go-ahead `stop` of the governor is the collection guard too: while collect runs it is the
-//! one of collect's row, and with collect stopped it is the one of a tick under this refusal (`governor::go_ahead`).
+//! (`disk::apply_engine_setting`), so this reads the engine and needs no file; while it is off, `disk_free_min` of the
+//! last tick of the governor stands for it. The collection guard is 4/3 of it (`disk::thresholds`). The go-ahead `stop`
+//! of the governor is the collection guard too: while collect runs it is the one of collect's row, and with collect
+//! stopped it is the one of a tick under this refusal (`governor::go_ahead`).
 //!
 //! `--marked` writes the lowered rows beside the partition and rewrites nothing, so its room is that of these rows
 //! (docs/spec/data.md#marked-level).
@@ -20,14 +21,16 @@ use super::{Copied, Form, Run, Stop, import, keys, level, marked, partition_name
 use crate::disk::DiskFreeMin;
 use crate::governor::{self, Bulk};
 use crate::ops::gigabytes;
+use crate::pg::Again;
+use crate::pg::rows::governor as row;
 use crate::writer::Lowering;
-use crate::{Error, Store, ch_error, disk};
+use crate::{Error, Store, disk};
 
 /// The disk now, as a rewrite of one partition reads it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Room {
     free: u64,
-    /// The engine refusal of the table: below this free space ClickHouse refuses inserts.
+    /// The engine refusal of the table (`refusal_of`): below this free space ClickHouse refuses inserts.
     refuse: u64,
     /// The governor holds the collection guard (its go-ahead is `stop`).
     stopped: bool,
@@ -69,22 +72,15 @@ impl Room {
     }
 }
 
-/// The engine refusal of `table`, on a disk of `total` bytes.
+/// The engine refusal of `table`, on a disk of `total` bytes. It is off on a full disk that a removal of whole months frees
+/// (`disk::take_refusal_off`): no rewrite may start there, so `disk_free_min` of the last tick stands for it then.
 async fn refusal_of(store: &Store, table: &str, total: u64) -> Result<u64, Error> {
-    // A table setting shows only in `engine_full`; the engine refuses below the larger of the two.
-    store
-        .clickhouse()
-        .query(
-            "SELECT greatest( \
-               toUInt64OrZero(extract(engine_full, 'min_free_disk_bytes_to_perform_insert = ([0-9]+)')), \
-               toUInt64(toFloat64OrZero(extract(engine_full, 'min_free_disk_ratio_to_perform_insert = ([0-9.e+-]+)')) * ?)) \
-             FROM system.tables WHERE database = currentDatabase() AND name = ?",
-        )
-        .bind(total)
-        .bind(table)
-        .fetch_one()
-        .await
-        .map_err(ch_error("read the engine refusal"))
+    let refusal = disk::refusal(store, table, total).await?;
+    if refusal > 0 {
+        return Ok(refusal);
+    }
+    let row = store.postgres_run(Again::Always, row::read).await?;
+    Ok(row.and_then(|row| row.disk_free_min()).unwrap_or(0))
 }
 
 /// The engine refusal of `events` as the floor of the disk guards.

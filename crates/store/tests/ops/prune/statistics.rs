@@ -510,7 +510,7 @@ async fn a_prune_on_a_full_disk_waits_for_no_one_that_stands_still() {
         } else {
             free / 3 * 2
         };
-        engine_refusal(&db, refuse).await;
+        db.refuse_inserts_under(refuse).await;
         let doc = within("a prune under a disk guard", prune_m(db.store())).await;
         assert_eq!(doc.unwrap().id, Some(1));
         assert_eq!(copied(&db).await, (70, 40));
@@ -528,7 +528,7 @@ async fn a_removal_waits_for_a_day_that_no_tick_stops() {
         db.postgres().execute(lock, &[]).await.unwrap();
     }
     let refuse = u64::MAX / 2;
-    engine_refusal(&db, refuse).await;
+    db.refuse_inserts_under(refuse).await;
     let goes = async || {
         let min = DiskFreeMin::Bytes(refuse);
         beside(db.store(), min).await.unwrap().is_some()

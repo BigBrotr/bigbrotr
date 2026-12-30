@@ -1520,6 +1520,8 @@ async fn thresholds_of_row(db: &TempDb) -> (serde_json::Value, Option<serde_json
 // partition; the next tick of collect names it again. Restricted: on an engine where maintain never wrote the refusal
 // a prune reads 0, and its tick, which holds no guard, keeps the value of the row; with no row before it, or a row whose
 // value is no size, it writes 0, never no key. A 0 of collect's own governor (a file with "0GB") is written as it is.
+// On a disk under the value the row says that the engine refuses nothing, as after a removal that took the refusal off,
+// and has no key for it else.
 // Source of truth: docs/spec/flow.md#status (the keys of `store`) and #disk (the 10 GB floor of `"auto"`), system.parts
 // read here, the setting that `apply_engine_setting` left in system.tables, the values given to each governor.
 #[tokio::test]
@@ -1600,8 +1602,14 @@ async fn row_carries_disk_free_min() {
     // A value that no engine of this test has: every guard of it is above the free space.
     let high = 1_u64 << 60;
     let (mut sized, _w) = governor(DiskFreeMin::Bytes(high));
-    sized.tick(db.store(), time(DEC_13_NOON)).await.unwrap();
-    assert_eq!(thresholds_of_row(&db).await, (high.into(), None));
+    let role = db.store_as("collect").await;
+    for (refusal, off) in [(high, None), (0, Some(true.into()))] {
+        db.refuse_inserts_under(refusal).await;
+        sized.tick(&role, time(DEC_13_NOON)).await.unwrap();
+        assert_eq!(thresholds_of_row(&db).await, (high.into(), None));
+        let store = &stages_by_sql(&db).await.unwrap()["store"];
+        assert_eq!(store.get("refusal_off"), off.as_ref());
+    }
     gov::go_ahead(db.store(), FREE).await;
     assert_eq!(thresholds_of_row(&db).await, (high.into(), None));
     let r = row::read(db.postgres()).await.unwrap().unwrap();
