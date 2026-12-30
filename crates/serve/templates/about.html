@@ -10,7 +10,7 @@
   <ul class="changes">
     <li><b>collected</b>: this installation reads the events of the relay. It reads none of the other known relays.</li>
     <li><b>seen</b>: counted from what a relay sent here. A relay that removes an event later does not lower it.</li>
-    <li><b>covered</b>: this installation has read all that a relay gives for a time. A number of a month names how many relays covered that month.</li>
+    <li><b>covered</b>: this installation has read at least {{ fmt::quantity("90", "%") }} of a month on a relay. A number of a month names how many relays covered that month.</li>
     <li><b>low coverage</b>: under {{ fmt::quantity("80", "%") }} of the month is covered, by the number of the relays or by the events that they have. A number of such a month can be far too low.</li>
     <li><b>audit</b>: a relay is asked again for events that it gave before. “Not asked again yet” says that no audit has come to it.</li>
     <li><b>absent</b>: a relay was asked for the time of an event and did not return it. It always stands with its proof.</li>

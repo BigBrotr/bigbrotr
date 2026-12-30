@@ -4,13 +4,13 @@ The days that ended are not counted yet, and it is not known now whether their
 now        bigbrotr query '{}' --count --by kind
 
 events         How many events were published?
-replication    How many notes are on one relay?
+cited          Which events were cited the most?
 authors        How many keys published?
-author-volume  How many keys published a note?
-cited          Which events do the most authors cite?
-delay          How late does an event arrive here?
-deletions      How many deletions do authors ask for?
-overlap        Which relays hold the same events?
+author-volume  Who writes the most: a few keys or many?
 relay          What was seen on one relay?
+replication    How many notes are on one relay only?
+overlap        Which relays hold the same events?
+delay          How fast do events arrive here?
+deletions      How many deletions do authors ask for?
 
 more       bigbrotr stats <question>

@@ -256,6 +256,27 @@ async fn coverage_fits_a_page() {
     }
 }
 
+// Property: the page says of a covered month what the count takes for one: nine tenths of it, not all. Source of truth: the
+// rows written here, a month read to 92 % on one relay and to 89 % on the other.
+#[tokio::test]
+async fn a_covered_month_is_nine_tenths_read() {
+    let db = world().await;
+    ch(
+        &db,
+        "INSERT INTO coverage_month (relay, month, access, method, covered_s, window_s, kinds_skipped, as_of) VALUES \
+         (1, 202611, 'anon', 'req', 2384640, 2592000, [], 20796), (2, 202611, 'anon', 'req', 2306880, 2592000, [], 20796)",
+    )
+    .await;
+    let addr = start(app(&db).await, http::api(), web::pages()).await;
+    let page = asked(addr, "/coverage", OPS).await;
+    let page = tags(page.text());
+    let months = rows(&page, "nums-months");
+    let november = months.iter().find(|r| r[0].starts_with("2026-11")).unwrap();
+    // the collected relays, then covered and partly
+    assert_eq!(november[2..4], ["1", "1"], "{november:?}");
+    assert!(said(&page).contains("at least 90 % of the month"));
+}
+
 // Property: the list and the page of a relay say the same of its band. Eleven seconds that were read up to a point, in years
 // that are covered, colour no pixel; their time stands in the title of the band and beside the stopped windows. Source
 // of truth: the rows written here, eleven windows of one second. In the list their number leads to the sessions.
