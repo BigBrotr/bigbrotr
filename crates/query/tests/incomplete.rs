@@ -603,7 +603,9 @@ async fn rebuild_during_a_request() {
             hit.references.is_some(),
         ];
         assert_eq!(is_told, [!is_rebuilt; 2], "{state}");
-        assert_eq!(looks(&db).await, 5, "a hit");
+        // and at `by_author` for the relay list of its author: once where that look says the rebuild already
+        let of_list = if state.contains("WHEN 1") { 1 } else { 2 };
+        assert_eq!(looks(&db).await, 5 + of_list, "{state}: a hit");
         let status = q
             .event(&id(MISSING), None, ANSWER)
             .await
