@@ -236,7 +236,7 @@ pub(super) fn calm() -> Inputs {
 /// reads: the start value of each, written here by hand from the cell, as an input at it (`under`) and one past it
 /// (`over`).
 type Edit = fn(&mut Inputs);
-const BY_HAND: [(&str, Edit, Edit); 21] = [
+const BY_HAND: [(&str, Edit, Edit); 20] = [
     (
         "CollectionPaused",
         |i| i.paused = Some(false),
@@ -267,7 +267,7 @@ const BY_HAND: [(&str, Edit, Edit); 21] = [
         |i| i.live = Some((1, 3)),
         |i| i.live = Some((0, 3)),
     ),
-    // The three clauses: the days of the statistics, a table that is not whole, a marked day.
+    // The two clauses: the days of the statistics, a table that is not whole.
     (
         "DerivedLag",
         |i| i.behind.get_or_insert_default().statistics_ms = 86_400_000,
@@ -277,11 +277,6 @@ const BY_HAND: [(&str, Edit, Edit); 21] = [
         "DerivedLag",
         |i| i.behind = whole_but(&[("tags", 86_400_000)]),
         |i| i.behind = whole_but(&[("tags", 86_400_001), ("kind_day", 5)]),
-    ),
-    (
-        "DerivedLag",
-        |i| i.behind.get_or_insert_default().marked_ms = 86_400_000,
-        |i| i.behind.get_or_insert_default().marked_ms = 86_400_001,
     ),
     (
         "RoleLate",

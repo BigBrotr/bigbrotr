@@ -5,13 +5,13 @@
 
 mod common;
 
-use bigbrotr_core::nip19::{Coordinate, Input};
+use bigbrotr_core::nip19::{Coordinate, Input, ShortId};
 use bigbrotr_core::{EventId, Kind, PubKey};
 use bigbrotr_query::{EventRelayFilter, Newest, Query, ReadError};
 use bigbrotr_store::disk::DiskFreeMin;
+use bigbrotr_store::locator::Locator;
 use bigbrotr_store::ops::Hooks;
 use bigbrotr_store::ops::rebuild::{self, Rebuild, Step};
-use bigbrotr_store::pg::rows::marked_day::Locator;
 use bigbrotr_store::testkit::TempDb;
 use common::whole::Whole as _;
 use common::{
@@ -21,6 +21,8 @@ use common::{
 
 /// Two months before `T0`: a rebuild reads this month first.
 const OLD: u64 = T0 - 5_000_000;
+/// An author with no body but the one that is being stored.
+const A2: &str = "2222222222222222222222222222222222222222222222222222222222222222";
 /// An id that no body has.
 const MISSING: &str = "eeeeeeeeeeeeeeee00000000000000000000000000000000000000000000000e";
 const RELAY: &str = "wss://r1.example.com";
@@ -80,14 +82,16 @@ async fn rebuild_of(db: &TempDb, locator: Locator, hooks: Hooks<'_, Step>) {
     assert!(matches!(done, Ok(Rebuild::Done(_))), "{done:?}");
 }
 
-/// The answer to one request, or the locator and the insert days of `503 index-incomplete`, or the type of another
+/// The answer to one request, or the locator of `503 index-incomplete` and whether it waits for its whole rebuild, or the type of another
 /// problem.
-type Answer<T> = Result<T, (String, Vec<i32>)>;
+type Answer<T> = Result<T, (String, bool)>;
 
 fn answer<T>(answer: Result<T, ReadError>) -> Answer<T> {
     answer.map_err(|e| match e {
-        ReadError::IndexIncomplete(lacks) => (lacks.locator.as_str().to_owned(), lacks.days),
-        e => (e.problem().kind, Vec::new()),
+        ReadError::IndexIncomplete(lacks) => {
+            (lacks.locator.as_str().to_owned(), lacks.progress.is_some())
+        }
+        e => (e.problem().kind, false),
     })
 }
 
@@ -227,7 +231,7 @@ async fn stopped_rebuild_is_not_absent() {
     for rebuilt in ALL {
         rebuild_of(&db, rebuilt, Hooks::killed(Step::Month(1))).await;
         let gap = |of: Option<Locator>| match of {
-            Some(of) if of == rebuilt => Err((rebuilt.as_str().to_owned(), Vec::new())),
+            Some(of) if of == rebuilt => Err((rebuilt.as_str().to_owned(), true)),
             _ => Ok(()),
         };
         for (of, json, ids) in &reads {
@@ -292,12 +296,151 @@ async fn arrival_needs_no_rebuilt_locator() {
         let ids = stored(&db, &cond).await;
         let n = u64::try_from(ids.len()).ok();
         assert_eq!(page(&q, &json).await, Ok(ids), "{json}");
-        let want = of.map_or(Ok(n), |of| Err((of.as_str().to_owned(), Vec::new())));
+        let want = of.map_or(Ok(n), |of| Err((of.as_str().to_owned(), true)));
         assert_eq!(count(&q, &json).await, want, "count of {json}");
     }
     let gone = format!(r#"{{"ids": ["{new}", "{MISSING}"], "sort": "arrived_ms"}}"#);
-    let gap = (Locator::IdIndex.as_str().to_owned(), Vec::new());
+    let gap = (Locator::IdIndex.as_str().to_owned(), true);
     assert_eq!(page(&q, &gone).await, Err(gap));
+}
+
+// Property: a body of an epoch that is not acknowledged is in `events` and in no locator yet: each answer that would say
+// that the record has nothing of it is `503 index-incomplete` with a short wait: one event, a list of ids, a
+// short id, the page of an author with no other event. So it is when the epoch took its number after the look of the
+// request, and while a rebuild of `by_arrival` has taken the row that names the body. An id that nobody sent is not found
+// all the while, but beside that rebuild; a list says only what is acknowledged. Source of truth:
+// docs/spec/flow.md#epoch (the order of the steps), docs/spec/api.md#read-paths, the rows written here.
+#[tokio::test]
+async fn a_body_that_is_being_stored_is_not_absent() {
+    const NUMBER: u64 = (T0 + 100) * 1000;
+    let db = record().await;
+    let q = query(&db).await;
+    let pg = async |sql: &str| db.postgres().batch_execute(sql).await.unwrap();
+    let author = format!("unhex('{A2}')");
+    let (of_late, at) = (format!("pubkey = {author}"), T0.to_string());
+    bodies(&db, "late", 1, ["1", &author, &at, "[]"]).await;
+    let named = "SELECT substring(id, 1, 8), kind, created_at, substring(pubkey, 1, 4) FROM events";
+    let named = named.replace(
+        "SELECT",
+        &format!("INSERT INTO by_arrival SELECT {NUMBER},"),
+    );
+    run(&db, &format!("{named} WHERE {of_late}")).await;
+    let late = stored(&db, &of_late).await.remove(0);
+    let old = stored(&db, "kind = 0").await.remove(0);
+    let ids = format!(r#"{{"ids": ["{old}", "{late}"]}}"#);
+    let short = ShortId {
+        head: late[..12].to_owned(),
+        tail: String::new(),
+    };
+    // Each answer that names the late body: whether it says that the body is there.
+    let asked = async || {
+        [
+            answer(q.event(&id(&late), None, ANSWER).await).map(|_| ()),
+            page(&q, &ids).await.map(|_| ()),
+            answer(q.event_of(&short, ANSWER).await).map(|_| ()),
+            answer(q.resolve(&late, ANSWER).await).map(|_| ()),
+            answer(q.author(&PubKey([0x22; 32]), ANSWER).await).map(|_| ()),
+        ]
+        .map(|got| got.map_err(|(kind, _)| kind))
+    };
+    let missing = async || answer(q.event(&id(MISSING), None, ANSWER).await).map(|_| ());
+    let (waits, none) = (
+        |of: &str| Err((of.to_owned(), false)),
+        Err(("/docs/problems#not-found".to_owned(), false)),
+    );
+    let not_yet = ["id_index", "id_index", "id_index", "id_index", "by_author"];
+    let not_yet = not_yet.map(|of| Err(of.to_owned()));
+    let no_list = format!(r#"{{"authors": ["{A2}"]}}"#);
+
+    pg(&format!(
+        "INSERT INTO open_epoch (epoch, writer) VALUES ({NUMBER}, 'live')"
+    ))
+    .await;
+    for state in ["open", "taken after the look"] {
+        assert_eq!(asked().await, not_yet, "{state}");
+        assert_eq!(missing().await, none, "{state}");
+        assert_eq!(page(&q, &no_list).await, Ok(Vec::new()), "{state}");
+        pg("DELETE FROM open_epoch").await;
+    }
+
+    pg(&format!(
+        "INSERT INTO open_epoch (epoch, writer) VALUES ({NUMBER}, 'live')"
+    ))
+    .await;
+    run(&db, "TRUNCATE TABLE by_arrival").await;
+    // a rebuild that runs, before it has said when it emptied the table and after
+    pg("INSERT INTO job (name, state) VALUES ('rebuild:by_arrival', 'running')").await;
+    for emptied in ["null".to_owned(), (NUMBER + 1000).to_string()] {
+        pg(&format!(
+            "UPDATE job SET checkpoint = '{{\"progress\": 0, \"emptied\": {emptied}}}'"
+        ))
+        .await;
+        assert_eq!(asked().await, not_yet, "{emptied}");
+        assert_eq!(missing().await, waits("id_index"), "{emptied}");
+    }
+
+    index(&db, &ALL).await;
+    pg(&format!(
+        "DELETE FROM open_epoch; INSERT INTO batch (epoch, writer, w, ins, rows, chain_ms) \
+         VALUES ({NUMBER} + 120000, 'live', now(), 20000, 1, 1)"
+    ))
+    .await;
+    assert_eq!(asked().await, [const { Ok(()) }; 5]);
+    assert_eq!(missing().await, none);
+}
+
+// Property: an answer that says that the record has not an id asks `by_arrival` once, and of that table the epochs that
+// are not acknowledged alone: its cost does not grow with the record. An answer with nothing missed does not ask it.
+// Source of truth: the granules in the query log of ClickHouse, and those of the parts.
+#[tokio::test]
+async fn a_missed_id_reads_the_epochs_that_are_not_done() {
+    const EPOCHS: u64 = 500;
+    const NUMBER: u64 = (T0 + 100) * 1000;
+    let db = record().await;
+    let q = query(&db).await;
+    let first = NUMBER - 1_000 * EPOCHS;
+    run(
+        &db,
+        &format!(
+            "INSERT INTO by_arrival (epoch, id8, kind, created_at, pk4) \
+             SELECT {first} + 1000 * intDiv(number, 2000), substring(SHA256(toString(number)), 1, 8), 1, {T0}, 'aaaa' \
+             FROM numbers(2000 * {EPOCHS})"
+        ),
+    )
+    .await;
+    let sql = format!(
+        "INSERT INTO batch (epoch, writer, w, ins, rows, chain_ms) VALUES ({NUMBER}, 'live', now(), 20000, 1, 1); \
+         INSERT INTO open_epoch (epoch, writer) VALUES ({first} + 100000, 'bulk')"
+    );
+    db.postgres().batch_execute(&sql).await.unwrap();
+    let there = direct(&db, "kind = 1").await.remove(0);
+    let clock = "SELECT toString(toUnixTimestamp64Micro(now64(6)))";
+    let from: String = db.clickhouse().query(clock).fetch_one().await.unwrap();
+    let gone = "cd".repeat(32);
+    let of = |ids: &[&str]| format!(r#"{{"ids": ["{}"]}}"#, ids.join(r#"", ""#));
+    for (ids, want) in [(vec![there.as_str()], 1), (vec![&there, MISSING, &gone], 1)] {
+        assert_eq!(page(&q, &of(&ids)).await.unwrap().len(), want);
+    }
+    let read: Vec<u64> = db
+        .query_log(
+            &format!("SELECT ProfileEvents['SelectedMarks'] FROM system.query_log WHERE current_database = ? AND type = 'QueryFinish' \
+             AND query_kind = 'Select' AND has(tables, concat(current_database, '.by_arrival')) \
+             AND NOT has(databases, 'system') AND query_start_time_microseconds >= fromUnixTimestamp64Micro({from})"),
+            1,
+        )
+        .await;
+    let all: u64 = db
+        .clickhouse()
+        .query("SELECT sum(marks) FROM system.parts WHERE database = currentDatabase() AND table = 'by_arrival' AND active")
+        .fetch_one()
+        .await
+        .unwrap();
+    // The two ids are in one granule each of the open epoch, or on the border of two; the last granule of each part can
+    // hold a later epoch.
+    assert!(
+        read.len() == 1 && read[0] <= 8 && all > 900,
+        "{read:?} of {all}"
+    );
 }
 
 // Property (#2011): while `by_arrival` lacks rows after a rebuild that stopped behind its first month, each page by
@@ -322,7 +465,7 @@ async fn arrival_waits_for_its_rebuild() {
     };
     assert_eq!(after_one().await, Ok(1));
 
-    let gap = || ("by_arrival".to_owned(), Vec::new());
+    let gap = || ("by_arrival".to_owned(), true);
     for (hooks, whole) in [
         (Hooks::killed(Step::Month(1)), false),
         (Hooks::default(), true),
@@ -356,8 +499,9 @@ async fn looks(db: &TempDb) -> i64 {
 
 // Property (race): a rebuild that begins after the first look of a request, and a whole one that runs between two looks,
 // give `503 index-incomplete` for a walk, its count and a miss, never a page that lacks events and never `404`. A walk
-// looks twice, a request that finds every asked id once, and one that reads no locator only once at each locator that
-// could have been its path. The document of an event that is found looks four times more at `tags`, twice for the request
+// looks twice, a request that finds every asked id once, one that misses an id twice at the locator and once at
+// `by_arrival`, and one that reads no locator only once at each locator that could have been its path. The document of
+// an event that is found looks four times more at `tags`, twice for the request
 // to delete it and twice for its `references`, and does not say either then. A view in place of the table `derived` plays
 // the rebuild: it counts the looks, and the state or the time that a rebuild writes changes from one look to the next.
 // Source of truth: docs/spec/statistics.md#rebuild (the state is written before the table is emptied, and after its last
@@ -399,7 +543,7 @@ async fn rebuild_during_a_request() {
         // each read with its locator and its looks when that holds every stored event
         let lists = [
             (Locator::IdIndex, list(new), 1),
-            (Locator::IdIndex, list(MISSING), 2),
+            (Locator::IdIndex, list(MISSING), 3),
         ];
         let walks = walks().map(|(of, json, _)| {
             (
@@ -409,8 +553,8 @@ async fn rebuild_during_a_request() {
             )
         });
         for (of, json, n) in walks.into_iter().chain(lists) {
-            let gap = || Err((of.as_str().to_owned(), Vec::new()));
-            let want = if is_rebuilt && n == 2 { gap() } else { Ok(()) };
+            let gap = || Err((of.as_str().to_owned(), true));
+            let want = if is_rebuilt && n >= 2 { gap() } else { Ok(()) };
             let got = page(&q, &json).await.map(|_| ());
             assert_eq!(
                 (got, looks(&db).await),
@@ -427,7 +571,7 @@ async fn rebuild_during_a_request() {
         }
         for (_, json, _) in whole_pages(new) {
             let (want, n) = match walks_arrival(&json) {
-                true if is_rebuilt => (Err(("by_arrival".to_owned(), Vec::new())), 2),
+                true if is_rebuilt => (Err(("by_arrival".to_owned(), true)), 2),
                 true => (Ok(()), 2),
                 // `by_author` and `by_time`
                 false if json.contains("kinds") => (Ok(()), 2),
@@ -443,7 +587,7 @@ async fn rebuild_during_a_request() {
         // Before the reads of `by_arrival` and of `id_index`, and after the miss, which ends the request when `id_index`
         // was rebuilt; else once more at `by_arrival`, after its last read.
         let (want, n) = if is_rebuilt {
-            (Err((Locator::IdIndex.as_str().to_owned(), Vec::new())), 3)
+            (Err((Locator::IdIndex.as_str().to_owned(), true)), 3)
         } else {
             (Ok(()), 4)
         };
@@ -462,6 +606,6 @@ async fn rebuild_during_a_request() {
             .problem()
             .status;
         assert_eq!(status, if is_rebuilt { 503 } else { 404 }, "{state}");
-        assert_eq!(looks(&db).await, 2, "a miss");
+        assert_eq!(looks(&db).await, 3, "a miss");
     }
 }

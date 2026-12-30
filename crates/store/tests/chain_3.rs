@@ -33,8 +33,7 @@ mod chain {
     use bigbrotr_core::doc::CheckStatus;
     use bigbrotr_core::doc::TransitionState::{Back, Gone};
     use bigbrotr_store::chain::{COLD_QUOTA_MAX, Item};
-    use bigbrotr_store::ops::{Hooks, repair};
-    use bigbrotr_store::pg::rows::marked_day::{self as marks, Locator as Loc};
+    use bigbrotr_store::locator::Locator as Loc;
     use bigbrotr_store::writer::{
         CheckKind, CheckRow, Claim, Hot, Refused, SampleOutcome, SampleRow, SessionRow, Transition,
         UnsureBodies,
@@ -1264,8 +1263,6 @@ mod chain {
         day: u8,
         /// The step whose right is revoked for the first commit.
         fault: Option<usize>,
-        /// A locator pushed above 300 parts in one partition before the commit.
-        parts: Option<usize>,
     }
 
     fn cover() -> impl Strategy<Value = Cover> {
@@ -1273,26 +1270,16 @@ mod chain {
             prop::collection::vec(0..POOL, 1..12),
             0..6u8,
             prop::option::weighted(0.3, 0..CHAIN_STEPS.len()),
-            prop::option::weighted(0.05, 0..4usize),
         )
-            .prop_map(|(events, day, fault, parts)| Cover {
-                events,
-                day,
-                fault,
-                parts,
-            })
+            .prop_map(|(events, day, fault)| Cover { events, day, fault })
     }
 
-    const LOCATORS: [Loc; 4] = [Loc::IdIndex, Loc::Tags, Loc::ByTime, Loc::ByAuthor];
-
     // Property: `by_arrival` has one row for every body row of every acknowledged epoch, under the number of that epoch,
-    // and no other row, while each other locator skips its insert (above 300 parts in a partition) and `by_arrival` has
-    // as many parts itself; `marked_day` has the days of the four and nothing of `by_arrival`. The epochs: new bodies of
-    // two months; no body; richer rows of stored ids beside new ones, one that failed at `events` first and was sent
-    // again. Source of truth: the `batch` rows and the `events` rows read by SQL: each epoch seals on a day of its own,
+    // and no other row. The epochs: new bodies of two months; no body; richer rows of stored ids beside new ones, one that
+    // failed at `events` first and was sent again. Source of truth: the `batch` rows and the `events` rows read by SQL: each epoch seals on a day of its own,
     // a new body here is lean with that day as `ins`, and a full row is a richer one of the third epoch.
     #[tokio::test]
-    async fn by_arrival_never_skipped() {
+    async fn by_arrival_has_each_body() {
         let db = TempDb::without_fsync().await;
         let relays = relays(&db, 1).await;
         let mut events = synthetic(9);
@@ -1301,22 +1288,6 @@ mod chain {
             e.id = e.computed_id();
         }
         let ch = db.clickhouse();
-        ch.query("SYSTEM STOP MERGES by_arrival")
-            .execute()
-            .await
-            .unwrap();
-        for epoch in 1..=301u32 {
-            ch.query(
-                "INSERT INTO by_arrival VALUES (0, toFixedString(toString(?), 8), 1, 1, 'zzzz')",
-            )
-            .bind(epoch)
-            .execute()
-            .await
-            .unwrap();
-        }
-        for table in LOCATORS {
-            above_300_parts(&db, table).await;
-        }
         let mut w = db.writer().await;
         for (number, new, richer) in [
             (1, &events[..5], &events[..0]),
@@ -1373,26 +1344,11 @@ mod chain {
             .unwrap();
         found.sort();
         assert_eq!(found, want);
-        let marked: BTreeSet<(String, i32)> = db
-            .postgres()
-            .query("SELECT tbl::text, ins FROM marked_day", &[])
-            .await
-            .unwrap()
-            .iter()
-            .map(|r| (r.get(0), r.get(1)))
-            .collect();
-        let days = [1, 3].map(|d| i32::try_from(seal_of(d) / 86_400_000).unwrap());
-        let skipped = LOCATORS
-            .iter()
-            .flat_map(|t| days.map(|d| (t.as_str().to_owned(), d)))
-            .collect();
-        assert_eq!(marked, skipped);
     }
 
     // Property: over 200 random epochs (new bodies and richer rows of stored ids, on 6 insert days, a right revoked at
-    // a random step, a locator now and then above 300 parts in a partition), each skipped locator insert has its
-    // insert day in `marked_day`, and outside the marked days of a locator every `events` row has its row there:
-    // `events LEFT ANTI JOIN by_time` (and `by_author`, `id_index`) is empty. Source of truth: the rows read by SQL and
+    // a random step), every `events` row has its row in each locator, and no locator has a row of an event that `events`
+    // does not hold: the `ANTI JOIN` of `events` and `by_time` (and `by_author`, `id_index`) is empty on both sides. Source of truth: the rows read by SQL and
     // the locator rules of docs/spec/data.md#locators (every body row, a richer one included).
     #[test]
     fn locators_cover_every_body() {
@@ -1408,7 +1364,7 @@ mod chain {
         let mut stored: HashMap<usize, u16> = HashMap::new();
         let mut runner = TestRunner::deterministic();
         let strategy = cover();
-        let (mut skips, mut richer) = (0, 0);
+        let mut richer = 0;
         for number in 1..=200u64 {
             let c = strategy.new_tree(&mut runner).unwrap().current();
             let at = format!("epoch {number}: {c:?}");
@@ -1426,11 +1382,7 @@ mod chain {
             }
             testkit::seal(&mut epoch, sealed, sealed - 1_000);
             rt.block_on(async {
-                if let Some(p) = c.parts {
-                    above_300_parts(&db, LOCATORS[p]).await;
-                }
-                let before = marks::list(db.postgres()).await.unwrap().len();
-                // A refused step with no row to send, or a locator skipped above 300 parts, does not fail.
+                // A refused step with no row to send does not fail.
                 let mut acked = false;
                 if let Some(f) = c.fault {
                     refuse(&db, CHAIN_STEPS[f]).await;
@@ -1442,25 +1394,13 @@ mod chain {
                         .await
                         .unwrap_or_else(|e| panic!("{at}: {e}"));
                 }
-                if let Some(p) = c.parts {
-                    let after = marks::list(db.postgres()).await.unwrap().len();
-                    skips += after - before;
-                    db.clickhouse()
-                        .query(&format!("SYSTEM START MERGES {}", LOCATORS[p].as_str()))
-                        .execute()
-                        .await
-                        .unwrap();
-                }
             });
             let ins = u16::try_from(sealed.div_euclid(86_400_000)).unwrap();
             for &i in &c.events {
                 stored.entry(i).or_insert(ins);
             }
         }
-        assert!(
-            skips > 0 && richer > 0,
-            "no skip or no richer row: {skips} {richer}"
-        );
+        assert!(richer > 0, "no richer row");
         rt.block_on(async {
             // The prefixes as FixedString, the type of the locator column: a JOIN key of FixedString and String is
             // compared as String, and that cast drops the trailing zero bytes, so an id whose 8th byte is 0 would
@@ -1471,7 +1411,6 @@ mod chain {
             )
             .await;
             assert!(zero_end > 0, "no id8 that ends in a zero byte");
-            let marked = marks::list(db.postgres()).await.unwrap();
             let (id8, pk8) = (
                 "toFixedString(substring(e.id, 1, 8), 8)",
                 "toFixedString(substring(e.pubkey, 1, 8), 8)",
@@ -1490,70 +1429,15 @@ mod chain {
                     format!("l.pk8 = {pk8} AND l.created_at = e.created_at AND l.id8 = {id8}"),
                 ),
             ] {
-                let days: Vec<i32> = marked
-                    .iter()
-                    .filter(|m| m.tbl == table)
-                    .map(|m| m.ins)
-                    .collect();
-                let missing: Vec<(u16, u64)> = db
-                    .clickhouse()
-                    .query(&format!(
-                        "SELECT e.ins, count() FROM events AS e LEFT ANTI JOIN {} AS l ON {on} \
-                         WHERE NOT has(CAST(? AS Array(Int32)), toInt32(e.ins)) GROUP BY e.ins",
+                for side in ["LEFT", "RIGHT"] {
+                    let apart = format!(
+                        "SELECT count() FROM events AS e {side} ANTI JOIN {} AS l ON {on}",
                         table.as_str()
-                    ))
-                    .bind(days)
-                    .fetch_all()
-                    .await
-                    .unwrap();
-                assert_eq!(missing, [], "{}", table.as_str());
+                    );
+                    assert_eq!(ch_count(&db, &apart).await, 0, "{side}, {}", table.as_str());
+                }
             }
         });
-    }
-
-    // Property: a skipped `tags` insert marks the day of the epoch and the first insert days of its richer rows, an
-    // `Unsure` one and one of a refetch, and not that of a copy at the stored level; a skipped `by_time` insert marks the
-    // day of the epoch alone. So the rebuild of the marked days brings the tags that the stored `meta` rows did not have.
-    // Source of truth: docs/spec/data.md#locators, "Written in the chain", and the tags that the test sent.
-    #[tokio::test]
-    async fn skipped_tags_mark_richer_days() {
-        let db = TempDb::without_fsync().await;
-        let relay = relays(&db, 1).await[0];
-        let mut w = db.writer().await;
-        let mut ev = synthetic(3);
-        for e in &mut ev {
-            e.tags = vec![vec!["t".to_owned(), "raised".to_owned()]];
-            e.id = e.computed_id();
-        }
-        let day = |n: u8| u16::try_from(seal_of(n) / 86_400_000).unwrap();
-        for (n, level) in [(1, Level::Meta), (2, Level::Meta), (3, Level::Full)] {
-            let mut epoch = testkit::epoch(u64::from(n));
-            let e = &ev[usize::from(n) - 1];
-            epoch.push(known_copy_at(e, relay, 1, level), Seen::New);
-            testkit::seal(&mut epoch, seal_of(n), seal_of(n) - 1_000);
-            w.commit(&epoch).await.unwrap();
-        }
-        for table in [Loc::Tags, Loc::ByTime] {
-            above_300_parts(&db, table).await;
-        }
-        let mut epoch = testkit::epoch(4);
-        epoch.push(known_copy_at(&ev[0], relay, 1, Level::Full), Seen::Unsure);
-        epoch.push_stored(known_copy_at(&ev[1], relay, 1, Level::Full), day(2));
-        epoch.push(known_copy_at(&ev[2], relay, 1, Level::Full), Seen::Unsure);
-        testkit::seal(&mut epoch, seal_of(4), seal_of(4) - 1_000);
-        w.commit(&epoch).await.unwrap();
-
-        let marked = marks::list(db.postgres()).await.unwrap();
-        let marked: BTreeSet<(&str, i32)> =
-            marked.iter().map(|m| (m.tbl.as_str(), m.ins)).collect();
-        let want = [("by_time", 4), ("tags", 1), ("tags", 2), ("tags", 4)];
-        assert_eq!(marked, want.map(|(t, n)| (t, i32::from(day(n)))).into());
-        let tagged = "SELECT uniqExact(id4) FROM tags WHERE value = 'raised'";
-        assert_eq!(ch_count(&db, tagged).await, 1);
-        repair::rebuild_marked_with(db.store(), None, Hooks::default())
-            .await
-            .unwrap();
-        assert_eq!(ch_count(&db, tagged).await, 3);
     }
 
     // Property: an epoch whose `events` or `sightings` insert failed and was sent again adds every row of that table to
@@ -2239,7 +2123,7 @@ mod chain {
     }
 
     /// Waits until `n` `id_index` inserts run (`system.processes`) and `n` sessions of this database wait on a lock
-    /// (`pg_stat_activity`): the held inserts of `skipped_locator_runs_beside_next_epoch`. The server lists an insert,
+    /// (`pg_stat_activity`): the held insert of `a_held_locator_holds_its_own_epoch_alone`. The server lists an insert,
     /// and its view reaches the lock, some time after the client sent it; neither count goes down while the lock is
     /// held, so a count above `n` or a count that never comes fails.
     async fn until_held(db: &TempDb, n: u8) {
@@ -2366,42 +2250,49 @@ mod chain {
         assert!(earlier.await.unwrap().is_err());
     }
 
-    // Property: a locator insert has no chain id, so the `id_index` insert of epoch n, skipped at its deadline and
-    // still running on the server, does not fail epoch n + 1: its first commit returns `Ok` while both `id_index`
-    // inserts run, and `marked_day` holds the day of n. The inserts of relays, by_arrival, events, sightings and
-    // sessions carry the chain id of their table; the inserts of the four other locators carry none. What a view writes
-    // belongs to the insert of its table: `collect_span` is in the insert of sessions, under its id, and has none of its
-    // own. Source of truth: a materialized view of `id_index` into a PostgreSQL table that a second session of this test
-    // holds locked, so each `id_index` insert waits on that lock until the test ends the session, never on a clock (an
-    // insert delay of the table runs out under load, and KILL does not end it); `system.processes`, `system.query_log`
-    // and `pg_stat_activity` as the admin user, the ids built here, and the marks read by SQL. The hang guard of each
-    // commit fails a writer that waits for the held insert of the epoch before.
+    // Property: a locator insert that does not end holds its own epoch alone: while the `id_index` insert of an epoch of
+    // live runs, that epoch is not acknowledged, and three epochs of the bulk lane are, with their rows in each locator;
+    // once the insert ends the epoch is acknowledged with its own rows. Each insert of the chain carries the chain id of its
+    // table, a locator as any other. What a view writes belongs to the insert of its table: `collect_span` is in the insert
+    // of sessions, under its id, and has none of its own. Source of truth: a materialized view of `id_index` into a
+    // PostgreSQL table that a second session of this test holds locked, so the insert waits on that lock until the test ends
+    // the session, never on a clock; `system.processes`, `system.query_log` and `pg_stat_activity` as the admin user, the ids
+    // built here, and the rows by SQL.
     #[tokio::test]
-    async fn skipped_locator_runs_beside_next_epoch() {
-        use bigbrotr_store::pg::rows::marked_day::{self, Locator};
+    async fn a_held_locator_holds_its_own_epoch_alone() {
         let db = TempDb::without_fsync().await;
         let token = token(&db).await;
-        let release = hold_inserts(&db, "id_index", "1").await;
-        let relays = relays(&db, 2).await;
         let events = synthetic(40);
-        let mut w = db.writer().await;
-        let guard = Duration::from_secs(120);
-        tokio::time::timeout(guard, w.commit(&walk(1, &events[..20], &relays, 1_000)))
-            .await
-            .expect("epoch 1 waited for its held locator insert")
-            .unwrap();
+        let (of_live, of_bulk) = events.split_at(10);
+        let ids: Vec<String> = of_live
+            .iter()
+            .map(|e| format!("unhex('{}')", hex::encode(&e.id.0[..8])))
+            .collect();
+        let held = format!("id8 IN ({})", ids.join(", "));
+        let release = hold_inserts(&db, "id_index", &held).await;
+        let relays = relays(&db, 2).await;
+        let writers = db.writers().await;
+        let (mut live, mut bulk) = (writers.live, writers.bulk);
+        let first = walk(1, of_live, &relays, 1_000);
+        let epoch = tokio::spawn(async move { live.commit(&first).await });
         until_held(&db, 1).await;
-        tokio::time::timeout(guard, w.commit(&walk(2, &events[20..], &relays, 2_000)))
-            .await
-            .expect("epoch 2 waited for the held locator insert of epoch 1")
-            .unwrap();
-        until_held(&db, 2).await;
-        let marks = marked_day::list(db.postgres()).await.unwrap();
-        assert_eq!(
-            marks.iter().map(|m| (m.tbl, m.ins)).collect::<Vec<_>>(),
-            [(Locator::IdIndex, i32::from(SEAL_DAY))]
-        );
-        drop(release);
+        for (n, bodies) in (2..).zip(of_bulk.chunks(10)) {
+            bulk.commit(&walk(n, bodies, &relays, 1_000 * n))
+                .await
+                .unwrap();
+        }
+        assert!(!epoch.is_finished());
+        assert_eq!(pg_count(&db, "SELECT count(*) FROM batch").await, 3);
+        for table in ["id_index", "by_time", "by_author"] {
+            let bodies = format!(
+                "SELECT count() FROM {table} WHERE id8 IN (SELECT substring(id, 1, 8) FROM events)"
+            );
+            assert!(ch_count(&db, &bodies).await >= 30, "{table}");
+        }
+        release.send(()).unwrap();
+        epoch.await.unwrap().unwrap();
+        assert_eq!(pg_count(&db, "SELECT count(*) FROM batch").await, 4);
+        assert_eq!(ch_count(&db, "SELECT count() FROM id_index").await, 40);
 
         let ch = db.clickhouse();
         ch.query("SYSTEM FLUSH LOGS").execute().await.unwrap();
@@ -2415,22 +2306,9 @@ mod chain {
             .await
             .unwrap();
         for (table, id) in &ids {
-            if [
-                "hosts",
-                "relays",
-                "by_arrival",
-                "events",
-                "sightings",
-                "checks",
-                "sessions",
-                "samples",
-            ]
-            .contains(&table.as_str())
-            {
-                assert_eq!(id, &chain_id(&db, table, &token), "{table}");
-            } else {
-                assert!(!id.starts_with("chain:"), "{table} has a chain id");
-            }
+            let live = chain_id(&db, table, &token);
+            let bulk = live.replace(":live:", ":bulk:");
+            assert!([live, bulk].contains(id), "{table}: {id}");
         }
         let tables: BTreeSet<&str> = ids.iter().map(|(t, _)| t.as_str()).collect();
         assert_eq!(

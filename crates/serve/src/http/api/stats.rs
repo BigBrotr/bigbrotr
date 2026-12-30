@@ -14,6 +14,7 @@ use bigbrotr_query::stats::{
 };
 
 use bigbrotr_core::time::End;
+use bigbrotr_query::{Budget, Query, ReadError};
 
 use super::given::{
     Against, Answered, AsOf, AskedPeriods, CensusDays, CitedBy, CountedBy, Fact, Grouped,
@@ -62,17 +63,8 @@ async fn index(caller: Caller, p: Params) -> Answer<StatsIndexDoc> {
     path = "/v1/stats/summary",
     params(Headlines, Periods, AsOf, PagedOrFile)
 )]
-async fn summary(caller: Caller, mut p: Params) -> Listed<StatsSummaryDoc> {
-    let ask = SummaryAsk {
-        names: p.list("name", params::word),
-        range: range(&mut p),
-        as_of: p.one("as_of", insert_day),
-    };
-    let page = p.page_or_file();
-    p.done()?;
-    let doc = stats::summary(caller.query(), &ask, paging(&page), caller.budget());
-    let doc = doc.await?;
-    Ok(List::of(page, caller.query().source(), doc))
+async fn summary(caller: Caller, p: Params) -> Listed<StatsSummaryDoc> {
+    listed(caller, p, summary_of, stats::summary).await
 }
 
 /// Events per closed day or month, by kind, NIP or family, or all together; `/v1/events/count` counts any filter now
@@ -81,21 +73,8 @@ async fn summary(caller: Caller, mut p: Params) -> Listed<StatsSummaryDoc> {
     path = "/v1/stats/events",
     params(Periods, OfKinds, Grouped, Against, AsOf, PagedOrFile)
 )]
-async fn events(caller: Caller, mut p: Params) -> Listed<StatsEventsDoc> {
-    let ask = EventsAsk {
-        range: range(&mut p),
-        groups: groups(&mut p),
-        sort: p.one("sort", params::word).unwrap_or_default(),
-        period: p.one("period", params::word),
-        compare: p.one("compare", params::word),
-        as_of: p.one("as_of", insert_day),
-        without_disk: false,
-    };
-    let page = p.page_or_file();
-    p.done()?;
-    let doc = stats::events(caller.query(), &ask, paging(&page), caller.budget());
-    let doc = doc.await?;
-    Ok(List::of(page, caller.query().source(), doc))
+async fn events(caller: Caller, p: Params) -> Listed<StatsEventsDoc> {
+    listed(caller, p, events_of, stats::events).await
 }
 
 /// On how many relays the events of a month were seen
@@ -104,21 +83,8 @@ async fn events(caller: Caller, mut p: Params) -> Listed<StatsEventsDoc> {
     path = "/v1/stats/replication",
     params(Periods, Kinds, CountedBy, Against, AsOf, PagedOrFile)
 )]
-async fn replication(caller: Caller, mut p: Params) -> Listed<ReplicationDoc> {
-    let ask = ReplicationAsk {
-        range: range(&mut p),
-        kinds: p.list("kinds", params::number),
-        count_by: p
-            .one("count_by", params::word)
-            .unwrap_or(CountBy::SeenAtAnyTime),
-        compare: p.one("compare", params::word),
-        as_of: p.one("as_of", insert_day),
-    };
-    let page = p.page_or_file();
-    p.done()?;
-    let doc = stats::replication(caller.query(), &ask, paging(&page), caller.budget());
-    let doc = doc.await?;
-    Ok(List::of(page, caller.query().source(), doc))
+async fn replication(caller: Caller, p: Params) -> Listed<ReplicationDoc> {
+    listed(caller, p, replication_of, stats::replication).await
 }
 
 /// Active authors per day, week or month
@@ -127,18 +93,8 @@ async fn replication(caller: Caller, mut p: Params) -> Listed<ReplicationDoc> {
     path = "/v1/stats/authors",
     params(Periods, Grouped, Against, AsOf, PagedOrFile)
 )]
-async fn authors(caller: Caller, mut p: Params) -> Listed<AuthorsDoc> {
-    let ask = AuthorsAsk {
-        range: range(&mut p),
-        period: p.one("period", params::word),
-        compare: p.one("compare", params::word),
-        as_of: p.one("as_of", insert_day),
-    };
-    let page = p.page_or_file();
-    p.done()?;
-    let doc = stats::authors(caller.query(), &ask, paging(&page), caller.budget());
-    let doc = doc.await?;
-    Ok(List::of(page, caller.query().source(), doc))
+async fn authors(caller: Caller, p: Params) -> Listed<AuthorsDoc> {
+    listed(caller, p, authors_of, stats::authors).await
 }
 
 /// How many authors signed an event of a kind, a NIP or a family in a month, and the share of the most active ones
@@ -147,34 +103,14 @@ async fn authors(caller: Caller, mut p: Params) -> Listed<AuthorsDoc> {
     path = "/v1/stats/author-volume",
     params(Periods, OfKinds, Against, AsOf, PagedOrFile)
 )]
-async fn author_volume(caller: Caller, mut p: Params) -> Listed<AuthorVolumeDoc> {
-    let ask = AuthorVolumeAsk {
-        range: range(&mut p),
-        groups: groups(&mut p),
-        sort: p.one("sort", params::word).unwrap_or_default(),
-        compare: p.one("compare", params::word),
-        as_of: p.one("as_of", insert_day),
-    };
-    let page = p.page_or_file();
-    p.done()?;
-    let doc = stats::author_volume(caller.query(), &ask, paging(&page), caller.budget());
-    let doc = doc.await?;
-    Ok(List::of(page, caller.query().source(), doc))
+async fn author_volume(caller: Caller, p: Params) -> Listed<AuthorVolumeDoc> {
+    listed(caller, p, author_volume_of, stats::author_volume).await
 }
 
 /// The events that the most different authors referred to on one insert day
 #[utoipa::path(get, path = "/v1/stats/cited", params(CitedBy, AsOf, PagedOrFile))]
-async fn cited(caller: Caller, mut p: Params) -> Listed<CitedDoc> {
-    let ask = CitedAsk {
-        reference: p.one("reference", params::word).unwrap_or_default(),
-        only: p.one("only", params::word),
-        as_of: p.one("as_of", insert_day),
-    };
-    let page = p.page_or_file();
-    p.done()?;
-    let doc = stats::cited(caller.query(), &ask, paging(&page), caller.budget());
-    let doc = doc.await?;
-    Ok(List::of(page, caller.query().source(), doc))
+async fn cited(caller: Caller, p: Params) -> Listed<CitedDoc> {
+    listed(caller, p, cited_of, stats::cited).await
 }
 
 /// How long after `created_at` an event first arrives, by month and kind
@@ -183,17 +119,8 @@ async fn cited(caller: Caller, mut p: Params) -> Listed<CitedDoc> {
     path = "/v1/stats/delay",
     params(Periods, Kinds, AsOf, PagedOrFile)
 )]
-async fn delay(caller: Caller, mut p: Params) -> Listed<StatsDelayDoc> {
-    let ask = DelayAsk {
-        range: range(&mut p),
-        kinds: p.list("kinds", params::number),
-        as_of: p.one("as_of", insert_day),
-    };
-    let page = p.page_or_file();
-    p.done()?;
-    let doc = stats::delay(caller.query(), &ask, paging(&page), caller.budget());
-    let doc = doc.await?;
-    Ok(List::of(page, caller.query().source(), doc))
+async fn delay(caller: Caller, p: Params) -> Listed<StatsDelayDoc> {
+    listed(caller, p, delay_of, stats::delay).await
 }
 
 /// Deletion and vanish requests per month, and the stored events that they mark
@@ -202,17 +129,8 @@ async fn delay(caller: Caller, mut p: Params) -> Listed<StatsDelayDoc> {
     path = "/v1/stats/deletions",
     params(Periods, Against, AsOf, PagedOrFile)
 )]
-async fn deletions(caller: Caller, mut p: Params) -> Listed<DeletionsDoc> {
-    let ask = DeletionsAsk {
-        range: range(&mut p),
-        compare: p.one("compare", params::word),
-        as_of: p.one("as_of", insert_day),
-    };
-    let page = p.page_or_file();
-    p.done()?;
-    let doc = stats::deletions(caller.query(), &ask, paging(&page), caller.budget());
-    let doc = doc.await?;
-    Ok(List::of(page, caller.query().source(), doc))
+async fn deletions(caller: Caller, p: Params) -> Listed<DeletionsDoc> {
+    listed(caller, p, deletions_of, stats::deletions).await
 }
 
 /// Which relays hold the same events
@@ -221,13 +139,8 @@ async fn deletions(caller: Caller, mut p: Params) -> Listed<DeletionsDoc> {
     path = "/v1/stats/overlap",
     params(Overlap, Periods, MostFirst, AsOf, PagedOrFile)
 )]
-async fn overlap(caller: Caller, mut p: Params) -> Listed<OverlapDoc> {
-    let ask = overlap_of(&mut p);
-    let page = p.page_or_file();
-    p.done()?;
-    let doc = stats::overlap(caller.query(), &ask, paging(&page), caller.budget());
-    let doc = doc.await?;
-    Ok(List::of(page, caller.query().source(), doc))
+async fn overlap(caller: Caller, p: Params) -> Listed<OverlapDoc> {
+    listed(caller, p, overlap_of, stats::overlap).await
 }
 
 /// The statistics of one relay
@@ -253,18 +166,8 @@ async fn relay(caller: Caller, Relay(url): Relay, mut p: Params) -> Answer<Stats
     path = "/v1/stats/arrival-spread",
     params(Periods, Kinds, MostFirst, AsOf, PagedOrFile)
 )]
-async fn arrival_spread(caller: Caller, mut p: Params) -> Listed<ArrivalSpreadDoc> {
-    let ask = ArrivalSpreadAsk {
-        range: range(&mut p),
-        kinds: p.list("kinds", params::number),
-        sort: p.one("sort", params::word).unwrap_or_default(),
-        as_of: p.one("as_of", insert_day),
-    };
-    let page = p.page_or_file();
-    p.done()?;
-    let doc = stats::arrival_spread(caller.query(), &ask, paging(&page), caller.budget());
-    let doc = doc.await?;
-    Ok(List::of(page, caller.query().source(), doc))
+async fn arrival_spread(caller: Caller, p: Params) -> Listed<ArrivalSpreadDoc> {
+    listed(caller, p, arrival_spread_of, stats::arrival_spread).await
 }
 
 /// What each relay did when this installation asked it for one event by its id
@@ -273,13 +176,8 @@ async fn arrival_spread(caller: Caller, mut p: Params) -> Listed<ArrivalSpreadDo
     path = "/v1/stats/spot-checks",
     params(AskedPeriods, OfRelay, Answered, AsOf, PagedOrFile)
 )]
-async fn spot_checks(caller: Caller, mut p: Params) -> Listed<SpotChecksDoc> {
-    let ask = spot_checks_of(&mut p);
-    let page = p.page_or_file();
-    p.done()?;
-    let doc = stats::spot_checks(caller.query(), &ask, paging(&page), caller.budget());
-    let doc = doc.await?;
-    Ok(List::of(page, caller.query().source(), doc))
+async fn spot_checks(caller: Caller, p: Params) -> Listed<SpotChecksDoc> {
+    listed(caller, p, spot_checks_of, stats::spot_checks).await
 }
 
 /// What the relays that received a deletion request did with the events that it names
@@ -288,13 +186,14 @@ async fn spot_checks(caller: Caller, mut p: Params) -> Listed<SpotChecksDoc> {
     path = "/v1/stats/deletion-compliance",
     params(Periods, OfRelay, Kinds, MostFirst, AsOf, PagedOrFile)
 )]
-async fn deletion_compliance(caller: Caller, mut p: Params) -> Listed<DeletionComplianceDoc> {
-    let ask = deletion_compliance_of(&mut p);
-    let page = p.page_or_file();
-    p.done()?;
-    let doc = stats::deletion_compliance(caller.query(), &ask, paging(&page), caller.budget());
-    let doc = doc.await?;
-    Ok(List::of(page, caller.query().source(), doc))
+async fn deletion_compliance(caller: Caller, p: Params) -> Listed<DeletionComplianceDoc> {
+    listed(
+        caller,
+        p,
+        deletion_compliance_of,
+        stats::deletion_compliance,
+    )
+    .await
 }
 
 /// The events that none of the relays that had them still has, as far as their audits say
@@ -303,17 +202,8 @@ async fn deletion_compliance(caller: Caller, mut p: Params) -> Listed<DeletionCo
     path = "/v1/stats/no-holder-left",
     params(Periods, Kinds, AsOf, PagedOrFile)
 )]
-async fn no_holder_left(caller: Caller, mut p: Params) -> Listed<NoHolderLeftDoc> {
-    let ask = NoHolderLeftAsk {
-        range: range(&mut p),
-        kinds: p.list("kinds", params::number),
-        as_of: p.one("as_of", insert_day),
-    };
-    let page = p.page_or_file();
-    p.done()?;
-    let doc = stats::no_holder_left(caller.query(), &ask, paging(&page), caller.budget());
-    let doc = doc.await?;
-    Ok(List::of(page, caller.query().source(), doc))
+async fn no_holder_left(caller: Caller, p: Params) -> Listed<NoHolderLeftDoc> {
+    listed(caller, p, no_holder_left_of, stats::no_holder_left).await
 }
 
 /// The events that a relay was expected to have and does not, and the authors whose events are missing more than others
@@ -322,13 +212,8 @@ async fn no_holder_left(caller: Caller, mut p: Params) -> Listed<NoHolderLeftDoc
     path = "/v1/stats/selective-absence",
     params(Periods, OfRelay, Kinds, StandingOut, MostFirst, AsOf, PagedOrFile)
 )]
-async fn selective_absence(caller: Caller, mut p: Params) -> Listed<SelectiveAbsenceDoc> {
-    let ask = selective_absence_of(&mut p);
-    let page = p.page_or_file();
-    p.done()?;
-    let doc = stats::selective_absence(caller.query(), &ask, paging(&page), caller.budget());
-    let doc = doc.await?;
-    Ok(List::of(page, caller.query().source(), doc))
+async fn selective_absence(caller: Caller, p: Params) -> Listed<SelectiveAbsenceDoc> {
+    listed(caller, p, selective_absence_of, stats::selective_absence).await
 }
 
 /// How much of the time each relay could be reached from this installation, and how fast it answered
@@ -337,13 +222,8 @@ async fn selective_absence(caller: Caller, mut p: Params) -> Listed<SelectiveAbs
     path = "/v1/stats/relay-reach",
     params(OfRelay, Measured, AsOf, PagedOrFile)
 )]
-async fn relay_reach(caller: Caller, mut p: Params) -> Listed<RelayReachDoc> {
-    let ask = relay_reach_of(&mut p);
-    let page = p.page_or_file();
-    p.done()?;
-    let doc = stats::relay_reach(caller.query(), &ask, paging(&page), caller.budget());
-    let doc = doc.await?;
-    Ok(List::of(page, caller.query().source(), doc))
+async fn relay_reach(caller: Caller, p: Params) -> Listed<RelayReachDoc> {
+    listed(caller, p, relay_reach_of, stats::relay_reach).await
 }
 
 /// How many relays there were on each ended day, or of each value of one fact: what they state, and what a check found
@@ -352,13 +232,8 @@ async fn relay_reach(caller: Caller, mut p: Params) -> Listed<RelayReachDoc> {
     path = "/v1/stats/relay-census",
     params(CensusDays, Fact, AsOf, PagedOrFile)
 )]
-async fn relay_census(caller: Caller, mut p: Params) -> Listed<RelayCensusDoc> {
-    let ask = relay_census_of(&mut p);
-    let page = p.page_or_file();
-    p.done()?;
-    let doc = stats::relay_census(caller.query(), &ask, paging(&page), caller.budget());
-    let doc = doc.await?;
-    Ok(List::of(page, caller.query().source(), doc))
+async fn relay_census(caller: Caller, p: Params) -> Listed<RelayCensusDoc> {
+    listed(caller, p, relay_census_of, stats::relay_census).await
 }
 
 /// The events of each month that were seen on the relays of one group alone: of one host, one country, one software
@@ -367,13 +242,8 @@ async fn relay_census(caller: Caller, mut p: Params) -> Listed<RelayCensusDoc> {
     path = "/v1/stats/one-group",
     params(Periods, InCommon, AsOf, PagedOrFile)
 )]
-async fn one_group(caller: Caller, mut p: Params) -> Listed<OneGroupDoc> {
-    let ask = one_group_of(&mut p);
-    let page = p.page_or_file();
-    p.done()?;
-    let doc = stats::one_group(caller.query(), &ask, paging(&page), caller.budget());
-    let doc = doc.await?;
-    Ok(List::of(page, caller.query().source(), doc))
+async fn one_group(caller: Caller, p: Params) -> Listed<OneGroupDoc> {
+    listed(caller, p, one_group_of, stats::one_group).await
 }
 
 /// How much zap receipts state by month, and by receiver, zapped event or stated sender; no receipt proves a payment
@@ -382,18 +252,123 @@ async fn one_group(caller: Caller, mut p: Params) -> Listed<OneGroupDoc> {
     path = "/v1/stats/zaps",
     params(Periods, ZappedOnes, AsOf, PagedOrFile)
 )]
-async fn zaps(caller: Caller, mut p: Params) -> Listed<ZapsDoc> {
-    let ask = ZapsAsk {
-        range: range(&mut p),
+async fn zaps(caller: Caller, p: Params) -> Listed<ZapsDoc> {
+    listed(caller, p, zaps_of, stats::zaps).await
+}
+
+/// The page or the file that a request asks of one question: `of` takes its parameters, `read` answers it.
+async fn listed<A, D>(
+    caller: Caller,
+    mut p: Params,
+    of: fn(&mut Params) -> A,
+    read: impl AsyncFnOnce(&Query, &A, Paging<'_>, Budget) -> Result<D, ReadError>,
+) -> Listed<D> {
+    let ask = of(&mut p);
+    let page = p.page_or_file();
+    p.done()?;
+    let doc = read(caller.query(), &ask, paging(&page), caller.budget()).await?;
+    Ok(List::of(page, caller.query().source(), doc))
+}
+
+fn summary_of(p: &mut Params) -> SummaryAsk {
+    SummaryAsk {
+        names: p.list("name", params::word),
+        range: range(p),
+        as_of: p.one("as_of", insert_day),
+    }
+}
+
+fn events_of(p: &mut Params) -> EventsAsk {
+    EventsAsk {
+        range: range(p),
+        groups: groups(p),
+        sort: p.one("sort", params::word).unwrap_or_default(),
+        period: p.one("period", params::word),
+        compare: p.one("compare", params::word),
+        as_of: p.one("as_of", insert_day),
+        without_disk: false,
+    }
+}
+
+fn replication_of(p: &mut Params) -> ReplicationAsk {
+    ReplicationAsk {
+        range: range(p),
+        kinds: p.list("kinds", params::number),
+        count_by: p
+            .one("count_by", params::word)
+            .unwrap_or(CountBy::SeenAtAnyTime),
+        compare: p.one("compare", params::word),
+        as_of: p.one("as_of", insert_day),
+    }
+}
+
+fn authors_of(p: &mut Params) -> AuthorsAsk {
+    AuthorsAsk {
+        range: range(p),
+        period: p.one("period", params::word),
+        compare: p.one("compare", params::word),
+        as_of: p.one("as_of", insert_day),
+    }
+}
+
+fn author_volume_of(p: &mut Params) -> AuthorVolumeAsk {
+    AuthorVolumeAsk {
+        range: range(p),
+        groups: groups(p),
+        sort: p.one("sort", params::word).unwrap_or_default(),
+        compare: p.one("compare", params::word),
+        as_of: p.one("as_of", insert_day),
+    }
+}
+
+fn cited_of(p: &mut Params) -> CitedAsk {
+    CitedAsk {
+        reference: p.one("reference", params::word).unwrap_or_default(),
+        only: p.one("only", params::word),
+        as_of: p.one("as_of", insert_day),
+    }
+}
+
+fn delay_of(p: &mut Params) -> DelayAsk {
+    DelayAsk {
+        range: range(p),
+        kinds: p.list("kinds", params::number),
+        as_of: p.one("as_of", insert_day),
+    }
+}
+
+fn deletions_of(p: &mut Params) -> DeletionsAsk {
+    DeletionsAsk {
+        range: range(p),
+        compare: p.one("compare", params::word),
+        as_of: p.one("as_of", insert_day),
+    }
+}
+
+fn arrival_spread_of(p: &mut Params) -> ArrivalSpreadAsk {
+    ArrivalSpreadAsk {
+        range: range(p),
+        kinds: p.list("kinds", params::number),
+        sort: p.one("sort", params::word).unwrap_or_default(),
+        as_of: p.one("as_of", insert_day),
+    }
+}
+
+fn no_holder_left_of(p: &mut Params) -> NoHolderLeftAsk {
+    NoHolderLeftAsk {
+        range: range(p),
+        kinds: p.list("kinds", params::number),
+        as_of: p.one("as_of", insert_day),
+    }
+}
+
+fn zaps_of(p: &mut Params) -> ZapsAsk {
+    ZapsAsk {
+        range: range(p),
         target_type: p.one("target_type", params::word),
         target: p.one("target", Zapped::parse),
         as_of: p.one("as_of", insert_day),
-    };
-    let page = p.page_or_file();
-    p.done()?;
-    let doc = stats::zaps(caller.query(), &ask, paging(&page), caller.budget());
-    let doc = doc.await?;
-    Ok(List::of(page, caller.query().source(), doc))
+    }
 }
 
 /// What a request asks of the relays of each day.

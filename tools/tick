@@ -13,7 +13,7 @@ usage: tools/tick --start M[,M...]   write the milestones of the run (.git/loop.
        tools/tick --self-test
 
 The session: AGENT, an interactive Claude Code session whose first prompt is the self-paced /loop of a coordinator
-turn (TICK_AGENT replaces it only in the self-test, with --test-timing; a real run ignores it with a line). It runs under "taskset -c" with the cores of cores() (its agents' builds inherit the mask)
+turn (TICK_AGENT replaces it only in the self-test, with --test-timing; a real run ignores it with a line). It runs under "taskset -c" with the cores of CORES (its agents' builds inherit the mask)
 when taskset exists, with TMPDIR=TMP (on /work: /tmp is RAM on this host). It needs a terminal that outlives the
 owner's: run --supervise under tmux, screen or a systemd user unit.
 One session for the whole run: its history is what the coordinator knows. The hook of the beat writes the id of the
@@ -84,14 +84,7 @@ def settings_model():
 
 TESTING = False  # TICK_AGENT (a stub in place of AGENT) counts only in the self-test and with --test-timing
 
-def cores():
-    """The cores of gates and builds: 0-23 in the phase build of tools/project.json, where tools/longrun
-    holds its queue; else 0-15, and 16-23 are for measurements."""
-    try:
-        with open(os.path.join(ROOT, "tools", "project.json")) as f:
-            return "0-23" if json.load(f)["phase"]["name"] == "build" else "0-15"
-    except (OSError, ValueError, KeyError, TypeError):
-        return "0-15"
+CORES = "0-23"  # of gates and builds; staging has 24-27
 
 def session():  # the id that the hook of the beat wrote last; None: no file, so no session yet; "": a broken file
     try:
@@ -109,7 +102,7 @@ def command(model=None, resume=None):
     at_claude = argv.index("claude") + 1 if "claude" in argv else len(argv)
     argv[at_claude:at_claude] = ((["--model", model.split("/")[0], "--effort", model.split("/")[1]] if model else [])
                                  + (["--resume", resume] if resume else []))
-    return (["taskset", "-c", cores()] if shutil.which("taskset") else []) + argv
+    return (["taskset", "-c", CORES] if shutil.which("taskset") else []) + argv
 
 def environment():
     env = dict(os.environ, BB_LOOP="1")  # the hook of the beat writes the id of this session only
@@ -269,15 +262,7 @@ def self_test():
         TESTING = True
         argv = command("opus/high")
         assert argv[argv.index("claude") + 1:argv.index("claude") + 5] == ["--model", "opus", "--effort", "high"] and argv[-1] == "/loop x", argv
-        assert (argv[:3] == ["taskset", "-c", cores()]) == bool(shutil.which("taskset")), "6. the session runs on the cores of its phase"
-        global ROOT
-        kept, ROOT = ROOT, os.path.join(tmp, "phase")
-        os.makedirs(os.path.join(ROOT, "tools"))
-        for text, want in (('{"phase": {"name": "build", "through": "v0.2"}}', "0-23"), ('{"phase": {"name": "harden"}}', "0-15"), ("{}", "0-15"), ("no json", "0-15")):
-            with open(os.path.join(ROOT, "tools", "project.json"), "w") as f:
-                f.write(text)
-            assert cores() == want, "6. the cores of %s: %s" % (text, cores())
-        ROOT = kept
+        assert (argv[:3] == ["taskset", "-c", CORES]) == bool(shutil.which("taskset")), "6. the session runs on the cores of the builds"
         del os.environ["TICK_AGENT"]
         with open(os.path.join(tmp, "c.json"), "w") as f:
             json.dump({"projects": {"/work/src": {"hasTrustDialogAccepted": True}, "/work/srcx": {}, "/srv": {"hasTrustDialogAccepted": False}}}, f)
@@ -330,6 +315,7 @@ def self_test():
         os.makedirs(os.path.join(tmp, ".claude"))
         with open(os.path.join(tmp, ".claude", "settings.json"), "w") as f:
             f.write('{"model": "opus", "effortLevel": "high"}')
+        global ROOT
         kept, ROOT = ROOT, tmp
         argv = command(None, "same")
         assert argv[argv.index("claude") + 1:argv.index("claude") + 7] == ["--model", "opus", "--effort", "high", "--resume", "same"], "12. a resume names the model: %s" % argv

@@ -37,10 +37,10 @@ use bigbrotr_core::time::Time;
 use bigbrotr_core::url::RelayUrl;
 use serde::Deserialize;
 
+use crate::locator::Locator;
 use crate::locator::{Incomplete, Look};
 use crate::migrations::{Target, view};
 use crate::ops::Hooks;
-use crate::pg::rows::marked_day::Locator;
 use crate::reading::Read;
 use crate::{Error, Store, ch_error};
 
@@ -66,7 +66,7 @@ pub use relays::{RelayFilter, Socket, Sort, collected_relays};
 pub enum LookupError {
     /// No stored event, and the id index is complete (`404 not-found`).
     NotFound,
-    /// No row in an `id_index` that can lack those of stored events: the record may hold the event
+    /// No row in an `id_index` that can lack that of a stored event: the record may hold the event
     /// (`503 index-incomplete`, docs/spec/api.md#read-paths).
     IndexIncomplete(Incomplete),
     /// An author reference (`npub1…`, `nprofile1…`) where an event is asked.
@@ -112,6 +112,9 @@ impl fmt::Display for LookupError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             LookupError::NotFound => f.write_str("not found: no event with this id in the record"),
+            LookupError::IndexIncomplete(Incomplete { progress: None, .. }) => {
+                f.write_str("cannot answer now: this event is being stored")
+            }
             LookupError::IndexIncomplete(_) => f.write_str(
                 "cannot answer now: the id index is being rebuilt, so the record may hold this event",
             ),
@@ -608,11 +611,17 @@ impl<'s> Reads<'s> {
         )
     }
 
-    /// `IndexIncomplete` unless a miss in `id_index` since the look `before` proves that the record lacks the event
-    /// (docs/spec/cli.md#exit-codes).
-    async fn missed(&self, before: &Look) -> Result<(), LookupError> {
-        let now = self.door.store.look(Locator::IdIndex).await?;
-        Ok(before.proves_miss(&now)?)
+    /// `IndexIncomplete` unless a miss of the id `hex` in `id_index` since the look `before` proves that the record lacks the
+    /// event (docs/spec/cli.md#exit-codes).
+    async fn missed(&self, before: &Look, hex: &str) -> Result<(), LookupError> {
+        let of = format!("id8 = substring(unhex('{hex}'), 1, 8)");
+        let found: bool = self
+            .query(&before.unfinished(&of))
+            .fetch_one()
+            .await
+            .map_err(ch_error("read the epochs that are not done"))?;
+        let later = self.door.store.look_again(Locator::IdIndex).await?;
+        Ok(before.proves_absence(&later, found)?)
     }
 
     /// The body of the id `hex` through `id_index`, after the look `before`.
@@ -628,7 +637,7 @@ impl<'s> Reads<'s> {
         match found {
             Some(body) => Ok(body),
             None => {
-                self.missed(before).await?;
+                self.missed(before, hex).await?;
                 Err(LookupError::NotFound)
             }
         }

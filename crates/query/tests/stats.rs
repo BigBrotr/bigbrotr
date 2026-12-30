@@ -4,6 +4,8 @@
 #![allow(clippy::unwrap_used, clippy::panic)]
 
 mod common;
+#[path = "stats/rules.rs"]
+mod rules;
 #[path = "stats/absence.rs"]
 mod stats_absence;
 #[path = "stats/analytics.rs"]
@@ -34,9 +36,9 @@ use bigbrotr_query::stats::{
     SpotChecksAsk, SummaryAsk, When, Zapped, ZapsAsk,
 };
 use bigbrotr_query::{Budget, By as CoverageBy, Collect, CoverageFilter, Query, ReadError, Relays};
+use bigbrotr_store::locator::Locator;
 use bigbrotr_store::migrations::Target;
 use bigbrotr_store::ops::prune::{self, Action};
-use bigbrotr_store::pg::rows::marked_day::Locator;
 use bigbrotr_store::testkit::ranking::{Ranked, Ranking};
 use bigbrotr_store::testkit::{self, TempDb};
 use futures_util::future::join_all;
@@ -872,7 +874,9 @@ async fn repeat(db: &TempDb, q: &Query, cite: &str, page: Paging<'_>) -> Result<
 
 /// The answer to `bigbrotr stats <command>`.
 async fn ask(db: &TempDb, q: &Query, command: &str, page: Paging<'_>) -> Result<Value, ReadError> {
-    repeat(db, q, &format!("bigbrotr stats {command}"), page).await
+    let answer = repeat(db, q, &format!("bigbrotr stats {command}"), page).await;
+    answer.as_ref().ok().into_iter().for_each(rules::hold);
+    answer
 }
 
 /// The whole answer to `bigbrotr stats <command>`.

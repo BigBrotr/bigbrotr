@@ -876,10 +876,9 @@ async fn reopens_after_terminate() {
         (
             snapshot.governor,
             snapshot.epochs.len(),
-            snapshot.marked_days.len(),
             snapshot.roles.len()
         ),
-        (None, 0, 0, 0)
+        (None, 0, 0)
     );
     end_backends(&db).await;
     assert_eq!(c.relay_statuses().await.unwrap().len(), 1);

@@ -169,7 +169,9 @@ fn no_old_migrate_flag() {
     no_form(form, &sources_and(&["docs/spec"]));
     let spec = std::fs::read_to_string(root().join("docs/spec/cli.md")).unwrap();
     let from = spec.find("<a id=\"migrate\"></a>").unwrap();
-    let to = from + spec[from..].find("\nRelease: ").unwrap();
+    let to = spec[from..]
+        .find("\n<a id=")
+        .map_or(spec.len(), |n| from + n);
     assert!(!spec[from..to].contains("Built today:"));
 }
 

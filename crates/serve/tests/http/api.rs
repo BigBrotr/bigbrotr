@@ -2,7 +2,6 @@
 
 use std::net::SocketAddr;
 use std::sync::Arc;
-use std::time::SystemTime;
 
 use bigbrotr_core::doc::{
     By as CountedPer, CensusFact, CensusScope, CheckType, Common, Compare, CountBy, GroupBy,
@@ -25,10 +24,9 @@ use bigbrotr_query::{
     RelayFilter, Scope, SessionFilter, Sort,
 };
 use bigbrotr_serve::http::{self, Pages};
-use bigbrotr_store::ops::{Hooks, repair};
+use bigbrotr_store::locator::Locator;
 use bigbrotr_store::pg::rows::governor;
-use bigbrotr_store::pg::rows::marked_day::{self, Locator};
-use bigbrotr_store::testkit::TempDb;
+use bigbrotr_store::testkit::{self, TempDb};
 use serde::Serialize;
 use serde_json::json;
 
@@ -878,10 +876,8 @@ async fn index_incomplete() {
         format!("/v1/events/{}", id(1)),
         format!("/v1/events/{}", "f".repeat(64)),
     );
-    marked_day::mark(db.postgres(), Locator::IdIndex, D.into(), SystemTime::now())
-        .await
-        .unwrap();
-    for is_marked in [true, false] {
+    testkit::is_whole(db.postgres(), Locator::IdIndex, false).await;
+    for waits in [true, false] {
         assert_eq!(answer(addr, &stored).await.status, 200);
         let nowhere = answer(addr, "/v1/marker").await;
         let doc = nowhere.json();
@@ -890,14 +886,12 @@ async fn index_incomplete() {
 
         let missed = answer(addr, &unknown).await;
         let doc = missed.json();
-        if is_marked {
+        if waits {
             assert_eq!(missed.status, 503, "{}", missed.text());
             assert_eq!(doc["type"], "/docs/problems#index-incomplete");
             let wait = doc["retry_after_s"].as_u64().unwrap();
             assert_eq!(missed.header("retry-after"), Some(&*wait.to_string()));
-            repair::rebuild_marked_with(db.store(), None, Hooks::default())
-                .await
-                .unwrap();
+            testkit::is_whole(db.postgres(), Locator::IdIndex, true).await;
         } else {
             assert_eq!((missed.status, &doc["what"]), (404, &json!("event")));
             assert_eq!(missed.header("retry-after"), None);
