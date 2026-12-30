@@ -27,7 +27,7 @@ use crate::questions::a_year;
 use crate::rank::ranking;
 use crate::recorded::{D, canon_loader, world_with};
 use crate::status::{ROLES, collect};
-use crate::story::{MADE, MESSAGE, id, story};
+use crate::story::{MADE, MESSAGE, event, id, story};
 use crate::watched::watched;
 use crate::world::{self, ch, pg};
 
@@ -80,15 +80,6 @@ impl Pages {
 /// The rows of `ROLES`, whatever the database has of these roles.
 async fn roles(db: &TempDb) {
     pg(db, &format!("DELETE FROM role_status; {ROLES}")).await;
-}
-
-/// A row of `events`.
-fn event(key: &str, n: u32, kind: u16, at: u64, tags: &str, content: &str, level: &str) -> String {
-    format!(
-        "INSERT INTO events (kind, pubkey, created_at, id, sig, tags, content, content_len, level, ins) VALUES \
-         ({kind}, unhex('{key}'), {at}, unhex('{}'), unhex(repeat('00', 64)), {tags}, '{content}', 9, '{level}', {D})",
-        id(n)
-    )
 }
 
 /// A sighting of the event `n`, made at `at`, on each of the relays `from` to `to`, `ms` later on each than on the one
@@ -467,7 +458,7 @@ async fn the_author_page() {
             "full",
         ),
         event(&single, 507, 5, MADE + 9, &targets, "", "full"),
-        event(&single, 508, 4, MADE + 19, "[]", "c2VjcmV0?iv=YQ==", "full").replace('?', "??"),
+        event(&single, 508, 4, MADE + 19, "[]", "c2VjcmV0?iv=YQ==", "full"),
         event(&single, 509, 7, MADE + 29, "[]", "", "meta"),
         format!("INSERT INTO author_relay VALUES (unhex('{pk8}'), 1, {D}, 0, 1)"),
         event(&bare, 510, 10_002, before, "[]", "", "meta"),
