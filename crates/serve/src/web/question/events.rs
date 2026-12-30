@@ -12,7 +12,7 @@ use super::count::{
 };
 use super::over_time::{Line, MOST_DAYS, OverTime, is_long, most_days};
 use super::own::{Own, word};
-use super::periods::{Periods, Point, State};
+use super::periods::{Periods, Point, State, months_failed};
 use super::{Asks, Block, Body, Counted, Question};
 use crate::http::api::stats::range;
 use crate::http::params::{self, Params};
@@ -311,6 +311,7 @@ impl Events {
             period: self.period(),
             as_of: &doc.citation.cut.as_of,
             coverage: Some(&doc.coverage),
+            failed: months_failed(&doc.complete),
             is_after_end: false,
             skipped: &doc.skipped_kinds,
             left_out: &[],

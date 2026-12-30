@@ -9,7 +9,7 @@ use bigbrotr_query::stats::{self, DeletionsAsk, insert_day};
 use super::count::{AnswerMonth, Denominator, Said, Then, against, heads, reading, then_said};
 use super::over_time::{Line, MOST_DAYS, OverTime};
 use super::own::Own;
-use super::periods::{Periods, State};
+use super::periods::{Periods, State, months_failed};
 use super::table::{Cell, Head, Table};
 use super::{Asks, Block, Body, Counted, Question, Recipe};
 use crate::http::api::stats::range;
@@ -158,6 +158,7 @@ fn periods(doc: &DeletionsDoc) -> Periods<'_> {
         period: Period::Month,
         as_of: &doc.citation.cut.as_of,
         coverage: Some(&doc.coverage),
+        failed: months_failed(&doc.complete),
         is_after_end: false,
         skipped: &doc.skipped_kinds,
         left_out: &[],

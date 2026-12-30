@@ -42,7 +42,7 @@ use axum::response::{IntoResponse, Redirect, Response};
 use axum::routing::get;
 use bigbrotr_core::doc::{
     self, Citation, Complete, FailedTable, Instead, METHODS, MissingWord, ProblemField, QUESTIONS,
-    Rebuilding, Sought, StatsQuestion, Theme,
+    Rebuilding, StatsQuestion, Theme,
 };
 use bigbrotr_core::time::Date;
 use bigbrotr_core::unix_ms;
@@ -354,14 +354,20 @@ async fn answer<Q: Asks>(
             let page = page::<Q>(&visit, base, asked.own(), question, None, &errors);
             return Ok(super::answer(StatusCode::BAD_REQUEST, page));
         }
-        Err(ReadError::NotFound {
-            what: Sought::Relay,
-        }) => {
-            let notice = Notice {
-                lead: "This installation knows no relay with this URL".to_owned(),
-                lines: vec![Html::text(
+        Err(ref e @ (ReadError::NoRelay { .. } | ReadError::RelayWaits { .. })) => {
+            let (lead, line) = match e {
+                ReadError::RelayWaits { .. } => (
+                    "The census has not checked this relay yet",
+                    "It waits for its first check, and it is read after it.",
+                ),
+                _ => (
+                    "This installation knows no relay with this URL",
                     "The form has it. Each relay that the census found is on the page of the relays.",
-                )],
+                ),
+            };
+            let notice = Notice {
+                lead: lead.to_owned(),
+                lines: vec![Html::text(line)],
                 ..Notice::default()
             };
             let question = Question {
@@ -492,7 +498,7 @@ fn page<Q: Asks>(
                 }
             )));
         }
-        notices.extend(unfinished(counted.complete));
+        notices.extend(unfinished(context, counted.complete));
         notices.extend(behind(day, now_ms));
         let line = format!(
             "The numbers are counted once a day, and complete to {}.",
@@ -774,32 +780,49 @@ fn wrong(errors: &[ProblemField]) -> Html {
 }
 
 /// What a table of the answer does not have yet: it is built again, or its last run failed.
-fn unfinished(complete: &Complete) -> impl Iterator<Item = Html> {
+fn unfinished(context: &Context, complete: &Complete) -> impl Iterator<Item = Html> {
     let rebuilt = complete.rebuilding.as_ref().map(rebuilt);
     // the rebuild that failed is the one that the first notice tells of
     let failed = complete
         .failed
         .as_ref()
-        .map(|of| failure(of, &complete.complete_to));
+        .map(|of| failure(context, of, &complete.complete_to));
     failed.or(rebuilt).into_iter()
 }
 
-/// The last run of a table failed: the numbers are those of the runs before it.
-pub(in crate::web) fn failure(of: &FailedTable, complete_to: &str) -> Html {
-    let numbers = match of.months.is_empty() {
-        true => format!("The numbers here are complete to {}.", said(complete_to)),
-        false => "The numbers of the other months are right.".to_owned(),
+/// The last run of a table failed: the numbers are those of the runs before it. The name of the table is for the one who
+/// runs this installation.
+pub(in crate::web) fn failure(context: &Context, of: &FailedTable, complete_to: &str) -> Html {
+    let (lead, numbers) = match of.months.as_slice() {
+        [] => (
+            "The last count of these numbers failed".to_owned(),
+            format!("The numbers here are complete to {}.", said(complete_to)),
+        ),
+        months => {
+            let of = match months {
+                [month] => month_said(month),
+                months => format!("{} months", fmt::count(months.len())),
+            };
+            let lack = "lacks what this count was to add; those of the other months are right.";
+            let numbers = match months {
+                [_] => format!("The number of that month {lack}"),
+                _ => format!("The number of each of these months {lack}"),
+            };
+            (format!("The last count of {of} failed"), numbers)
+        }
     };
+    let mut lines = vec![fmt::said(&format!(
+        "The cause: {}. {}; {}.",
+        of.reason,
+        of.tried(),
+        of.next_try(unix_ms(SystemTime::now()))
+    ))];
+    lines.push(fmt::said(&numbers));
+    lines.extend((context.reader.is_ops()).then(|| fmt::said(&format!("{}.", of.says()))));
     Notice {
-        lead: "The last count of these numbers failed".to_owned(),
-        lines: vec![
-            fmt::said(&format!("{}.", of.says())),
-            fmt::said(&format!(
-                "{}; {}. {numbers}",
-                of.tried(),
-                of.next_try(unix_ms(SystemTime::now()))
-            )),
-        ],
+        tone: Tone::Warning,
+        lead,
+        lines,
         ..Notice::default()
     }
     .into()

@@ -14,7 +14,7 @@ use super::kinds::{Kinds, NOTE, listed};
 use super::one_month::both_if_counted;
 use super::over_time::{Line, MOST_DAYS, OverTime};
 use super::own::Own;
-use super::periods::{Periods, Point, State, ended_by};
+use super::periods::{Periods, Point, State, ended_by, months_failed};
 use super::table::{Cell, Head, Table};
 use super::{Asks, Block, Body, Counted, Question};
 use crate::http::api::stats::range;
@@ -226,6 +226,7 @@ impl Volume {
             period: Period::Month,
             as_of: &doc.complete.complete_to,
             coverage: Some(&doc.coverage),
+            failed: months_failed(&doc.complete),
             is_after_end: true,
             skipped: &doc.skipped_kinds,
             left_out: &doc.left_out_kinds,

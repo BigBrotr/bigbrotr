@@ -15,7 +15,7 @@ use super::kinds::{Kinds, listed};
 use super::one_month::{both_if_counted, of_list};
 use super::over_time::{Line, MOST_DAYS, OverTime};
 use super::own::Own;
-use super::periods::{Periods, State, ended_by, is_low};
+use super::periods::{Periods, State, ended_by, is_low, months_failed};
 use super::table::{Cell, Head, Table};
 use super::{Asks, Block, Body, Counted, Question};
 use crate::http::api::stats::range;
@@ -276,6 +276,7 @@ impl OnRelays {
             as_of,
             // it is by kind
             coverage: None,
+            failed: months_failed(&doc.complete),
             is_after_end: self.is_after_end(),
             skipped: &doc.skipped_kinds,
             left_out: &doc.left_out_kinds,

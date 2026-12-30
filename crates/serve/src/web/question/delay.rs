@@ -12,7 +12,7 @@ use super::count::kind_said;
 use super::kinds::Kinds;
 use super::over_time::csv_of;
 use super::own::Own;
-use super::periods::Periods;
+use super::periods::{Periods, months_failed};
 use super::table::{Cell, Head, Table, by_month};
 use super::{Asks, Block, Body, Counted, Question};
 use crate::http::api::stats::range;
@@ -248,6 +248,7 @@ fn periods(doc: &StatsDelayDoc) -> Periods<'_> {
         period: Period::Month,
         as_of: &doc.citation.cut.as_of,
         coverage: None,
+        failed: months_failed(&doc.complete),
         is_after_end: false,
         skipped: &doc.skipped_kinds,
         left_out: &[],

@@ -334,6 +334,7 @@ mod tests {
                 },
                 as_of: "2026-12-09",
                 coverage: None,
+                failed: &[],
                 is_after_end: false,
                 skipped: &[],
                 left_out: &[],

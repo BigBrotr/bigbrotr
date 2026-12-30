@@ -14,7 +14,7 @@ use bigbrotr_query::stats::{self, Range, RelayCensusAsk, Since, When};
 use super::author_volume::rest_of;
 use super::over_time::{Line, MOST_DAYS, OverTime};
 use super::own::{Own, of_one};
-use super::periods::Periods;
+use super::periods::{Periods, months_failed};
 use super::table::{self, Cell, Head, Table};
 use super::{Asks, Block, Body, Counted, Question, said};
 use crate::http::api::stats::relay_census_of;
@@ -274,6 +274,7 @@ fn periods(doc: &RelayCensusDoc) -> Periods<'_> {
         period: Period::Day,
         as_of: &doc.citation.cut.as_of,
         coverage: None,
+        failed: months_failed(&doc.complete),
         is_after_end: false,
         skipped: &[],
         left_out: &[],
