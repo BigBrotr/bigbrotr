@@ -1,8 +1,5 @@
-//! The one door of the statements that write stored rows again (docs/spec/data.md#no-row-comes-back). Such a statement
-//! reads its rows at its start and puts them there at its end, and ClickHouse goes on with it when its client has died:
-//! beside a removal it brings back what the removal took. So each one goes through `CopyDoor`, which holds the lock `copies`
-//! in shared mode and gives it an id, and a removal goes through `RemovalDoor`, which takes the lock alone and waits until no
-//! query with such an id runs. The lock shows a copy whose process lives, the id one whose process died.
+//! The one door of what writes stored rows again, `CopyDoor`, and of what removes rows, `RemovalDoor`: so no copy brings a
+//! removed row back (docs/spec/data.md#no-row-comes-back).
 
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
@@ -14,7 +11,7 @@ use crate::client::{Client, Query};
 use crate::pg::lock::{JobLock, Key};
 use crate::{Error, Store, pg_error};
 
-/// The least wait of a removal: the server lists a query for a moment after its answer.
+/// The least bound of the wait of a removal: the server lists a query for a moment after its answer.
 const LISTED: Duration = Duration::from_secs(1);
 /// The time between two reads of the copies that run.
 const POLL: Duration = Duration::from_millis(100);
@@ -75,7 +72,7 @@ impl CopyDoor {
         Ok(CopyDoor(session))
     }
 
-    /// `hold` with no wait: `None` while a statement removes rows, or waits for the copies that run.
+    /// `hold` with no wait: `None` while a statement removes rows.
     pub(crate) async fn try_hold(store: &Store, ch: &Client) -> Result<Option<CopyDoor>, Error> {
         let session = Session::open(&store.pg_config, ch).await?;
         let holds = session.lock.try_share().await?;
@@ -138,47 +135,38 @@ impl RemovalDoor {
         self.session.send(at, query).await
     }
 
-    /// Takes the lock alone, and waits until no copy runs.
+    /// Takes the lock alone while no copy runs. It never waits for a copy in the queue of the lock or with the lock in hand:
+    /// a start of collect, which needs the lock, would wait for that copy too, and live stands still meanwhile.
     async fn no_copy_runs(&self) -> Result<(), Error> {
-        let Session { lock, ch, .. } = &self.session;
+        let Session {
+            lock,
+            ch,
+            installation,
+            ..
+        } = &self.session;
         let (called, bound) = (Instant::now(), self.bound.max(LISTED));
-        // A command shows its warnings.
-        let says = || {
-            tracing::warn!(
-                "the prune waits, at most {} s, for a statement that writes stored rows again: beside it, what the prune \
-                 removes would come back",
-                bound.as_secs()
-            );
-        };
         let mut said = false;
-        if !lock.lock_within(LISTED).await? {
-            says();
-            said = true;
-            if !lock
-                .lock_within(bound.saturating_sub(called.elapsed()))
-                .await?
-            {
-                return Err(self.still_runs());
-            }
-        }
-        while self
-            .session
-            .installation
-            .running(ch, &self.session.start())
-            .await?
-            > 0
-        {
-            if called.elapsed() >= bound {
+        loop {
+            if lock.try_alone().await? {
+                if installation.running(ch, &self.session.start()).await? == 0 {
+                    return Ok(());
+                }
                 lock.unlock("free the lock copies").await?;
+            }
+            if called.elapsed() >= bound {
                 return Err(self.still_runs());
             }
             if called.elapsed() >= LISTED && !said {
-                says();
+                // A command shows its warnings.
+                tracing::warn!(
+                    "the prune waits, at most {} s, for a statement that writes stored rows again: beside it, what the \
+                     prune removes would come back",
+                    bound.as_secs()
+                );
                 said = true;
             }
             tokio::time::sleep(POLL).await;
         }
-        Ok(())
     }
 
     fn still_runs(&self) -> Error {

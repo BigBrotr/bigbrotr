@@ -220,10 +220,10 @@ async fn prune_waits_for_its_release() {
         let sql = format!("SELECT {sql}");
         pg.query_one(&sql, &[]).await.unwrap().get(0)
     };
-    let holds = |key: &str| {
+    let holds = |key: &str, mode: &str| {
         format!(
             "EXISTS (SELECT FROM pg_locks l WHERE l.locktype = 'advisory' AND l.granted AND l.objsubid = 1 \
-             AND l.mode = 'ExclusiveLock' AND l.database = (SELECT oid FROM pg_database WHERE datname = current_database()) \
+             AND l.mode = '{mode}' AND l.database = (SELECT oid FROM pg_database WHERE datname = current_database()) \
              AND ((l.classid::bigint << 32) | l.objid::bigint) = hashtext('{key}')::bigint)"
         )
     };
@@ -305,13 +305,11 @@ async fn prune_waits_for_its_release() {
         prune.count("for a statement that writes stored rows again") > 0
     })
     .await;
-    assert!(!is(&holds("copies")).await);
+    let copies = holds("copies", "ShareLock");
+    assert!(is(&copies).await);
     maintain.signal("KILL").await;
-    // The lock is its own now, and the insert is still there.
-    wait_until("the wait for its insert", &prune, async || {
-        is(&holds("copies")).await
-    })
-    .await;
+    // The lock goes with the process, and the insert is still there.
+    wait_until("the end of its lock", &prune, async || !is(&copies).await).await;
     assert!(!prune.ended() && count().await >= 4);
     held.batch_execute("COMMIT").await.unwrap();
     while !prune.ended() {
@@ -341,5 +339,5 @@ async fn prune_waits_for_its_release() {
     .await;
     let (status, log) = import.signal("INT").await;
     assert_eq!(status.code(), Some(130), "{log}");
-    assert!(is(&holds("prune_pause")).await);
+    assert!(is(&holds("prune_pause", "ExclusiveLock")).await);
 }

@@ -1684,13 +1684,19 @@ impl Waiting {
 struct Pause(JobLock);
 
 impl Pause {
-    /// The pause for the steps of `form`: `None` for a form that removes no event. `bound` in place of `STOP_WAIT`.
+    /// The pause for the steps of `form`: `None` for a form that removes no event. `bound` in place of `STOP_WAIT`. A
+    /// `--to` is refused as a form with a pause while a collect that was killed left epochs: they hold their events at the
+    /// level of their time.
     async fn of(
         store: &Store,
         form: &Form,
         bound: Option<Duration>,
     ) -> Result<Option<Pause>, Error> {
         if !form.removes_events() {
+            let lowers = matches!(form, Form::Level(_));
+            if lowers && store.collect_writer_runs().await? != Runs::Lock {
+                no_epoch_comes_back(store).await?;
+            }
             return Ok(None);
         }
         Pause::take(store, bound.unwrap_or(STOP_WAIT), form.import())
@@ -1754,7 +1760,7 @@ async fn free(pause: Option<Pause>) {
 }
 
 /// `Err(CollectNotStopped)` while `live_journal` holds epochs of a collect that did not end its chain: its next start
-/// writes them again, also the events that this prune removes.
+/// writes them again, also the events that this prune removes or lowers.
 async fn no_epoch_comes_back(store: &Store) -> Result<(), Error> {
     let held = live_journal::list(store.postgres()).await?;
     if held.is_empty() {
