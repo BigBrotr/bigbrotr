@@ -147,7 +147,7 @@ pub(super) fn d_tag(body: &Body) -> &str {
 fn coordinate(event: &EventBody, kind: Kind, d: &str) -> Result<Coordinate, LookupError> {
     let mut pubkey = PubKey([0; 32]);
     hex::decode_to_slice(&event.pubkey, &mut pubkey.0).map_err(|e| LookupError::Row {
-        view: "event_found",
+        view: "events",
         detail: format!("the pubkey is no key: {e}"),
     })?;
     let d = d.to_owned();
