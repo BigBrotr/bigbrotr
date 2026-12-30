@@ -21,7 +21,7 @@ use bigbrotr_query::{KindsAsk, ReadError};
 use super::author_volume::Volume;
 use super::count::{Denominator, Then, reading, then_said};
 use super::delay::under;
-use super::kind_list::{self, kept};
+use super::kind_list;
 use super::over_time::{Line, MOST_DAYS, OverTime};
 use super::own::Own;
 use super::periods::{Periods, State};
@@ -82,8 +82,8 @@ struct KindPage {
     tiles: Option<Html>,
     charts: Vec<Block>,
     denominator: Option<Html>,
-    /// The kind has numbers, so some relays hold it.
-    is_held: bool,
+    /// The page has the numbers of the kind; else its events here are those of another way in.
+    has_numbers: bool,
     /// The list of its events.
     events: Option<String>,
     kind: u16,
@@ -224,9 +224,9 @@ async fn read(visit: &Visit, own: &Own, kind: u16) -> Result<Read, ReadError> {
     })
 }
 
-/// `Kind 30023 · long-form content`.
+/// `Kind 30023: long-form content`.
 fn titled(of: &KindItem) -> String {
-    let name = of.name.iter().map(|name| format!(" · {name}"));
+    let name = of.name.iter().map(|name| format!(": {name}"));
     format!("Kind {}{}", of.kind_min, name.collect::<String>())
 }
 
@@ -241,18 +241,24 @@ fn facts(context: &Context, of: &KindItem) -> Vec<Html> {
         family: &'static str,
         href: Option<String>,
     }
-    let name = match &of.name {
-        Some(name) => Html::text(name),
-        None => Html::text("no name in the kind registry of this release"),
-    };
     let family = of.family.as_str();
-    let class = of.class.map(|class| match class {
-        KindClass::Regular => "regular",
-        KindClass::Replaceable => "replaceable",
-        KindClass::Ephemeral => "ephemeral",
-        KindClass::Addressable => "addressable",
+    let class = of.class.and_then(|class| match class {
+        // what a reader takes for granted
+        KindClass::Regular => None,
+        KindClass::Replaceable => Some("a newer one of its author replaces it"),
+        KindClass::Ephemeral => Some("relays need not store it"),
+        KindClass::Addressable => Some("a newer one of its author with the same name replaces it"),
     });
-    let mut facts = vec![name];
+    let kept = match of.level {
+        Level::Full => Some("kept whole here"),
+        Level::Lean => Some("kept here without its content"),
+        Level::Meta => Some("kept here without its content and most of its tags"),
+        // the notice under the title says it
+        Level::Skip => None,
+    };
+    let no_name = "no name in the kind registry of this release";
+    let mut facts = Vec::new();
+    facts.extend(of.name.is_none().then(|| Html::text(no_name)));
     facts.extend(of.nip.iter().map(|nip| Html::text(&format!("NIP-{nip}"))));
     // the family of a number that nobody named says nothing
     facts.extend(of.name.as_ref().map(|_| {
@@ -261,10 +267,39 @@ fn facts(context: &Context, of: &KindItem) -> Vec<Html> {
             href: context.to(kind_list::PATH, &format!("?family={family}")),
         })
     }));
-    facts.extend(class.map(|class| Html::text(&format!("class {class}"))));
-    facts.push(Html::text(&format!("level {}", kept(of.level))));
+    facts.extend(class.into_iter().chain(kept).map(Html::text));
     facts
 }
+
+/// The class and the level of the kind in the words of the protocol and of the file, for who asks with them.
+fn terms(of: &KindItem) -> Html {
+    #[derive(Template)]
+    #[template(
+        source = "In the words of the protocol and of the configuration: {% if let Some(class) = class %}class <code>{{ class }}</code>, {% endif %}level <code>{{ level }}</code>.",
+        ext = "html"
+    )]
+    struct Terms {
+        class: Option<&'static str>,
+        level: &'static str,
+    }
+    Html::of(&Terms {
+        class: of.class.map(|class| match class {
+            KindClass::Regular => "regular",
+            KindClass::Replaceable => "replaceable",
+            KindClass::Ephemeral => "ephemeral",
+            KindClass::Addressable => "addressable",
+        }),
+        level: of.level.as_str(),
+    })
+}
+
+/// The relays of the kind have no bounded read, so the page names their view (docs/spec/web.md#kinds).
+#[derive(Template)]
+#[template(
+    source = r##"<span id="held">Where it is held</span>: the relays with events of the kind, by month, are in the SQL view <code>bb.relay_kind_month</code>. Its statement is under <a href="#cite">Cite, download, query</a>."##,
+    ext = "html"
+)]
+struct Held;
 
 fn events_by_month(doc: &StatsEventsDoc) -> Periods<'_> {
     Periods {
@@ -291,7 +326,7 @@ fn shown(
     let mut page = KindPage {
         list: context.to(kind_list::PATH, ""),
         title: Title {
-            kind: format!("Kind {kind}"),
+            kind: titled(of),
             facts: facts(context, of),
             ..Title::default()
         }
@@ -300,12 +335,13 @@ fn shown(
         tiles: None,
         charts: Vec::new(),
         denominator: None,
-        is_held: false,
+        has_numbers: false,
         events: context.to("/events", &format!("?kinds={kind}")),
         kind,
         page: Page {
             place: Some(Place::Statistics),
             cli: Some(format!("bigbrotr kinds --kinds {kind}")),
+            method: vec![terms(of)],
             sources: vec![Source {
                 json: context.json(format!("/v1/kinds?kinds={kind}")),
                 ..Source::default()
@@ -333,7 +369,7 @@ fn shown(
         unix_ms(SystemTime::now()),
     ));
     page.page.as_of_ms = Some(counted.as_of_ms());
-    page.page.method = HOW.map(fmt::said).into();
+    page.page.method = HOW.map(fmt::said).into_iter().chain([terms(of)]).collect();
     let span = own.span(&doc.range, Period::Month);
     let Some(month) = &read.month else {
         notices.push(
@@ -358,7 +394,8 @@ fn shown(
         notices.extend(e.map(|e| no_document(what, e)));
     }
     page.notices = notices;
-    page.is_held = true;
+    page.has_numbers = true;
+    page.page.method.push(Html::of(&Held));
     let tiles = tiles(context, kind, read, month);
     page.page.share = Some(Share {
         path: format!("/kinds/{kind}"),

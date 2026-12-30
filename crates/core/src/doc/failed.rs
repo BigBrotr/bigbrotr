@@ -125,7 +125,7 @@ impl FailedTable {
     pub fn next_at(&self) -> String {
         match self.next_ms {
             Some(next) => format!("the next try is at {}", at_minute(next)),
-            None => "the next try runs or follows this run".to_owned(),
+            None => "the next try runs now, or after this run".to_owned(),
         }
     }
 

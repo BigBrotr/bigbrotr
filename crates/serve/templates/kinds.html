@@ -2,6 +2,7 @@
 {% block main %}
 <nav class="back" aria-label="Where this page is">{% if let Some(index) = index %}<a href="{{ index }}">Statistics</a> › <a href="{{ index }}#protocol">Protocol</a>{% else %}Statistics › Protocol{% endif %}</nav>
 {{ title }}
+<p class="say">A family is a group of kinds with one use. “other” has the kinds that no family takes.</p>
 {{ families }}
 {%- for notice in notices %}
 {{ notice }}

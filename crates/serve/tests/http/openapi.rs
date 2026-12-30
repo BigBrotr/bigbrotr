@@ -359,6 +359,21 @@ async fn reference_has_every_entry() {
     }
     let nested = "<span class=\"pre\">items[].</span>presence";
     assert!(docs.text().contains(nested));
+    // a name goes on on the next line at its low lines, a page is named where its words are others, and what stands
+    // between backquotes is code
+    for part in ["created_<wbr>at", "On a page: Signature."] {
+        assert!(docs.text().contains(part), "{part}");
+    }
+    assert!(!docs.text().contains("On a page: First seen"));
+    let methods = asked(addr, "/docs/methods", OPS).await;
+    for page in [&docs, &problems, &methods] {
+        let raw = page.text().find('`').map(|at| &page.text()[at..]);
+        assert!(
+            raw.is_none(),
+            "{:?}",
+            raw.map(|raw| raw.chars().take(80).collect::<String>())
+        );
+    }
     assert_eq!(
         json!(docs.header("content-type")),
         "text/html; charset=utf-8"

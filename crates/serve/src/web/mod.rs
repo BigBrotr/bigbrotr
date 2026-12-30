@@ -14,6 +14,7 @@ pub mod blocks;
 pub mod chart;
 mod compare;
 mod config;
+mod country;
 mod coverage;
 mod crawl;
 pub(crate) mod error;
