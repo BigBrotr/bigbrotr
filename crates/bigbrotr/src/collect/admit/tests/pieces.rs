@@ -80,6 +80,71 @@ async fn sightings_wait_for_the_samples() {
     }
 }
 
+// Property: whatever makes a sighting of a relay tells the months of that relay, with its arrival, before it goes to the
+// writer: a first copy, a copy of a stored event, and an id that a list names alone. Without it a relay that loses such an
+// id would never be asked for it. Restricted: with provenance `off` there is no such row, and nothing is told. Source of
+// truth: the items that this test reads off the chain's channel.
+#[tokio::test]
+async fn each_sighting_tells_the_months() {
+    let events = synthetic(3);
+    for provenance in [true, false] {
+        let map: SharedMap = Arc::default();
+        let (mut s, mut chain, hub, _toward) = hub_stage(&map);
+        s.provenance = provenance;
+        let all: Vec<_> = ALL.months().collect();
+        hub.months().given().before(&all, []);
+        known(&map, &events[..2]);
+        neg_session(&mut s, &hub, 7, A, false).await;
+        assert!(need_of(&mut s, 7, ALL, &ids(&events[..1])).await.taken);
+        assert_eq!(bodies(&mut s, 7, None, false).await, Next::Done);
+        samples_of(&mut s, 7).await;
+        let end = Report::SessionEnd(neg_end(7, A, Status::Ok));
+        assert!(s.take(end).await.is_ok());
+        for (e, relay, method, at) in [
+            (&events[1], A2, Method::Req, 50),
+            (&events[2], B, Method::Live, 60),
+        ] {
+            assert!(s.take(copy(e, relay, 8, method, at)).await.is_ok());
+        }
+        // An event of the map may wait for the read that says whether the record holds it.
+        lists(&mut s).await;
+        let mut told = Vec::new();
+        while let Some(item) = chain.try_recv() {
+            let (relay, id, created_at, at) = match &item {
+                Item::Copy(c, ..) | Item::Raised(c, ..) => {
+                    let e = c.event();
+                    (c.relay(), e.id, e.created_at, c.recv_ms())
+                }
+                Item::Announced {
+                    id, relay, recv_ms, ..
+                } => (*relay, id.id(), id.created_at(), *recv_ms),
+                _ => continue,
+            };
+            let of = Window {
+                t_from: created_at,
+                t_to: created_at + 1,
+            };
+            let below = Window {
+                t_from: 0,
+                t_to: Partition::of(created_at).start(),
+            };
+            let months = hub.months().given();
+            assert_eq!(months.none(relay, of, at), !provenance, "{relay:?}");
+            assert!(months.none(relay, of, at - 1), "{relay:?}");
+            assert!(months.none(relay, below, i64::MAX), "{relay:?}");
+            assert!(months.none(RelayId(9), ALL, i64::MAX));
+            told.push((relay, id));
+        }
+        let mut want = vec![(A2, events[1].id), (B, events[2].id)];
+        if provenance {
+            want.push((A, events[0].id));
+        }
+        told.sort_unstable();
+        want.sort_unstable();
+        assert_eq!(told, want, "{provenance}");
+    }
+}
+
 // Property: an id that two sessions list is asked by the one that comes first; the other asks its own ids meanwhile, then
 // that one too, whether or not its body came to the first: it waits for nobody. A body that comes all the same counts its
 // bytes as repeated. Race: the first relay never answers. Source of truth: docs/spec/collect.md#nip77 ("Bodies").
@@ -850,12 +915,15 @@ async fn settled_by_the_first_session() {
 
 // Property: a session that goes on for an earlier one asks the targets of the requests up to 1 h before the start of that
 // one, so its row, which has a start of its own, says that time and not a later one: else the next start would leave out the
-// requests that came between the two. Source of truth: docs/spec/collect.md#sessions, the key `targets_to`, by hand.
+// requests that came between the two. What the earlier one found gone was so at its own start: the row says that time, so an
+// event that the relay got between the two is not gone, and beside it the end of the session that writes it. Source of
+// truth: docs/spec/collect.md#sessions, the key `targets_to`, and docs/spec/data.md#two-times, by hand.
 #[tokio::test]
 async fn a_session_that_goes_on_asks_up_to_the_first_start() {
-    let (mut s, _chain, hub, _toward) = hub_stage(&Arc::default());
+    let (mut s, mut chain, hub, _toward) = hub_stage(&Arc::default());
     let first = 1_800_000_000_000;
     let later = first + 6 * 3_600_000;
+    let lost = EventId([3; 32]);
     for (n, at, resumes) in [(7, first, false), (8, later, true)] {
         hub.run(SessionId(n));
         let Report::SessionOpen(o) = open(n, A, Method::Neg, "{}", at) else {
@@ -864,6 +932,7 @@ async fn a_session_that_goes_on_asks_up_to_the_first_start() {
         let open = Report::SessionOpen(SessionOpen { resumes, ..o });
         assert!(s.take(open).await.is_ok());
         if !resumes {
+            hub.proves(SessionId(n), |p| p.gone.push((5, lost)));
             let end = SessionEnd {
                 parked: true,
                 ..neg_end(n, A, Status::NoCredit)
@@ -882,6 +951,15 @@ async fn a_session_that_goes_on_asks_up_to_the_first_start() {
     assert!(s.take(Report::SessionEnd(end())).await.is_ok());
     let row = s.held.iter().find(|(row, _)| row.id == SessionId(8));
     assert_eq!(row.unwrap().0.filter, r#"{"targets_to":1799996400000}"#);
+    assert!(s.advance(later + 60_000).await.is_ok());
+    drop(s);
+    let mut gone = Vec::new();
+    while let Some(item) = chain.recv().await {
+        if let Item::Transition(t) = item {
+            gone.push((t.id, (t.at_ms, t.ended_ms), t.session));
+        }
+    }
+    assert_eq!(gone, [(lost, (first, later + 1), SessionId(8))]);
 }
 
 // Property: an audit proves nothing gone of a target of a deletion request that its relay served by id in the same session,
@@ -941,5 +1019,6 @@ async fn a_served_target_is_not_gone() {
     assert!(s.take(end).await.is_ok());
     let audited = hub.take_audited(SessionId(n)).unwrap();
     assert_eq!(audited.have, vec![(78, made_up(2))]);
-    assert_eq!(audited.held.oldest, Some(77));
+    let held = audited.held.with_served(ALL, &audited.kinds);
+    assert_eq!(held.oldest, Some(77));
 }

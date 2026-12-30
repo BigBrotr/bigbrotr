@@ -132,12 +132,13 @@ SELECT DISTINCT ON (s.relay_id, s.method, s.id) s.* FROM folder.session_row AS s
 
 -- One row per event that a session found gone from inside the retained range of a relay, or back on it.
 CREATE OR REPLACE VIEW bb.transition AS
-SELECT DISTINCT t.id, t.created_at, coalesce(r.relay, t.relay) AS relay, t.change, t.observed_at, t.session
+SELECT DISTINCT t.id, t.created_at, coalesce(r.relay, t.relay) AS relay, t.change, t.observed_at, t.ended, t.session
 FROM read_parquet(folder.files('transitions/*.parquet')) AS t LEFT JOIN folder.canonical AS r ON r.url = t.relay;
 
 -- One row per horizon that an audit session found on a relay. `kind`: the one kind that `kinds_skipped` leaves out.
 CREATE OR REPLACE VIEW bb.retention AS
-SELECT DISTINCT coalesce(r.relay, h.relay) AS relay, h.access, h.observed_at, h.session, h.t_from, h.t_min, h.gone_events,
+SELECT DISTINCT coalesce(r.relay, h.relay) AS relay, h.access, h.observed_at, h.ended, h.session, h.t_from, h.t_min,
+       h.gone_events,
        CASE WHEN list_sum([k.last - k.first + 1 FOR k IN h.kinds_skipped]) = 65535
             THEN CAST(CASE WHEN h.kinds_skipped[1].first = 1 THEN 0 ELSE h.kinds_skipped[1].last + 1 END AS USMALLINT) END AS kind,
        h.kinds_skipped

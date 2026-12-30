@@ -56,15 +56,16 @@ fn sql(of: &str) -> String {
 }
 
 impl Store {
-    /// How many of `ids`, each with its `created_at`, `relay` had no cause of the NIPs to drop at `at_ms`: no request of
-    /// the author to delete it or to vanish from there, and no expiration that has passed. It stops at `enough`. An id
+    /// How many of `ids`, each with its `created_at`, `relay` had no cause of the NIPs to drop up to `ended_ms`, the end of
+    /// the session that did not find them: no request of the author to delete it or to vanish from there, and no
+    /// expiration that has passed. It stops at `enough`. An id
     /// whose body the record does not hold does not count, and neither does it look at the versions of an event
     /// (`newest_versions`).
     pub async fn unexplained(
         &self,
         relay: RelayId,
         ids: &[(u64, EventId)],
-        at_ms: i64,
+        ended_ms: i64,
         enough: usize,
     ) -> Result<usize, Error> {
         let at = "read the causes of the removals of a relay";
@@ -86,7 +87,7 @@ impl Store {
                 .bind(&urls)
                 .bind(Vec::from_iter(seconds))
                 .bind(&hex)
-                .bind(at_ms)
+                .bind(ended_ms)
                 .fetch_one()
                 .await
                 .map_err(ch_error(at))?;

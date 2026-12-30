@@ -103,6 +103,23 @@ pub async fn relay_ids(
     }
 }
 
+/// Every id of `relay_ids` in `[from, to)`, by a read of each of the `spans` of it, in their order. The removals are one
+/// read for all of them.
+pub async fn relay_set(
+    store: &Store,
+    (from, to): (u64, u64),
+    spans: impl IntoIterator<Item = (u64, u64)>,
+    of: (RelayId, Access),
+) -> Result<Vec<(u64, EventId)>, Error> {
+    let removals = Removals::of(store, (from, to), of.0).await?;
+    let mut set = Vec::new();
+    for span in spans {
+        let rows = relay_rows(store, span, of, None, usize::MAX, &removals).await?;
+        set.extend(rows.whole(span.0).ids);
+    }
+    Ok(set)
+}
+
 /// The `limit` newest rows of `relay_ids` in `[from, to)`.
 async fn relay_rows(
     store: &Store,
@@ -254,7 +271,7 @@ async fn marks(
     let mut of_range = store
         .clickhouse()
         .query(&format!(
-            "SELECT id, maxIf(at, state = 'gone') AS gone, maxIf(at, state = 'back') AS back FROM transitions \
+            "SELECT id, maxIf(at, state = 'gone') AS gone, maxIf(ended, state = 'back') AS back FROM transitions \
              WHERE created_at >= {from} AND created_at <= {to} AND relay = {} GROUP BY created_at, id \
              SETTINGS optimize_aggregation_in_order = 1",
             place.relay.0
@@ -534,7 +551,8 @@ impl Horizon {
     }
 }
 
-/// The last `gone` and the last `back` of an id that has one, in milliseconds; 0 for none.
+/// The start of the last `gone` and the end of the last `back` of an id that has one, in milliseconds; 0 for none
+/// (docs/spec/data.md#two-times).
 #[derive(clickhouse::Row, Deserialize)]
 struct Mark {
     id: [u8; 32],

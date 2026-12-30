@@ -149,7 +149,13 @@ pub(crate) fn live_above_the_cap(derived: &Derived) -> Option<Warning> {
         // The traffic is that of the list, and the registry has fewer relays.
         None if derived.reads < derived.load.relays => return None,
         // One relay alone stays live above the cap.
-        None => String::new(),
+        None if derived.reads == 1 => String::new(),
+        // The traffic of `"discovered"` is that of every relay which the project's own registry has.
+        None => format!(
+            ": the {} relays of the seed list stay below it, and with those that collect finds beside them some relays are \
+             read each hour or each day",
+            thousands(derived.reads)
+        ),
     };
     let message = format!(
         "expected live traffic is about {} GB a month (estimate: {} copies a day, 2,500 B a copy, 30.4 days; \

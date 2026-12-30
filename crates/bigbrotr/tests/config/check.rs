@@ -2377,6 +2377,9 @@ fn the_connections_follow_the_registry() {
         usize::MAX,
     );
     let ([listed, live, _], short) = check(limit, whole, url.clone());
+    let (_, found) = check(capped, whole, url.clone());
+    let says = "the 1,812 relays of the seed list stay below it, and with those that collect finds";
+    assert!(found.iter().any(|w| w.contains(says)), "{found:?}");
     let others = format!("about {live} of the 1,812 relays are live, and the others");
     assert!(
         listed == 1_812 && (61..1_000).contains(&live) && short.iter().any(|w| w.contains(&others)),

@@ -1,7 +1,9 @@
 //! The list of the events of a filter (docs/spec/web.md#events), over a socket.
 
 use std::net::SocketAddr;
+use std::time::SystemTime;
 
+use bigbrotr_core::unix_ms;
 use bigbrotr_query::Budget;
 use bigbrotr_serve::http::{Limits, Trust};
 use bigbrotr_serve::{http, web};
@@ -190,8 +192,12 @@ async fn a_filter_over_the_budget() {
 #[tokio::test]
 async fn events_total() {
     let db = TempDb::new().await;
+    // the newest is of now: the walk begins there, and its way over an empty time would take a part of the small budget
+    // that depends on the hour of the test
+    let now = unix_ms(SystemTime::now()) / 1_000;
+    let past = format!("{now} - 10 * number");
     for (salt, n, at) in [
-        ("a", 12_000, "1795000000 + number"),
+        ("a", 12_000, past.as_str()),
         ("b", 3, "4102444800 + number"),
     ] {
         let events = format!(

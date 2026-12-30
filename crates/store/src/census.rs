@@ -1,7 +1,7 @@
 //! The doors of the census role, so `crates/census` builds on `store` alone (docs/spec/code.md#dependency-rules,
 //! rule 7): its lock (docs/spec/data.md#postgresql), the registry writes of its judgement on the session of that lock
-//! (docs/spec/census.md#registry-writes), the copies of `relay_state_log` and of the relays it checks (`copies`), the
-//! number of its last round (docs/spec/census.md#check-result), the rows of `status census`
+//! (docs/spec/census.md#registry-writes), the copies of `relay_state_log`, of the alias tests and of the relays it checks
+//! (`copies`), the number of its last round (docs/spec/census.md#check-result), the rows of `status census`
 //! (docs/spec/census.md#reading; `day`: its counts of 24 h) and what publication reads and writes (`publication`).
 
 mod copies;
@@ -16,6 +16,7 @@ use bigbrotr_core::relay_state::ChangeReason;
 use bigbrotr_core::url::{self, RelayUrl};
 use serde::Deserialize;
 use serde::de::{DeserializeOwned, IntoDeserializer};
+use tokio::sync::watch;
 use tokio_postgres::types::{FromSql, Type};
 use tokio_postgres::{Client, IsolationLevel, Row};
 
@@ -47,6 +48,9 @@ pub struct CensusLock {
     ended: Ended,
     /// The log rows of the copies in census epochs not yet acknowledged (`copy_missing`).
     flights: std::sync::Mutex<Vec<copies::Flight>>,
+    /// Whether the epoch with the alias tests of the last `take_tests` deleted them (`copies::is_open`); `None` before
+    /// the first.
+    tests: std::sync::Mutex<Option<watch::Receiver<bool>>>,
 }
 
 impl CensusLock {
@@ -227,8 +231,6 @@ pub struct CensusStatus {
     pub newest_round: Option<StoredRound>,
     /// The stored rounds with status `unknown`.
     pub rounds_unknown: u64,
-    /// The rows of `checks`, of the census and of collect.
-    pub checks_rows: u64,
     /// The newest `at` of an `open` or `read` of `relay_latest`, which holds census rows only; `None` before the first.
     pub last_check_ms: Option<i64>,
 }
@@ -264,6 +266,7 @@ impl Store {
             pg: tokio::sync::Mutex::new(pg),
             ended,
             flights: std::sync::Mutex::default(),
+            tests: std::sync::Mutex::default(),
         })
     }
 
@@ -334,7 +337,7 @@ impl Store {
     /// The rows of `status census` at `at` of a census that measures `relays` on `networks`, which is the caller with
     /// `itself`: in one REPEATABLE READ READ ONLY transaction of PostgreSQL the relays by state, health and network, the candidates
     /// by status and the session that holds the census lock; from ClickHouse the newest `rounds` row, the `unknown`
-    /// rounds, the `checks` rows and the newest census `open` or `read` of `relay_latest`.
+    /// rounds and the newest census `open` or `read` of `relay_latest`.
     pub async fn census_status(
         &self,
         relays: &Relays,
@@ -359,7 +362,6 @@ impl Store {
             holder: registry.holder,
             newest_round,
             rounds_unknown: record.rounds_unknown,
-            checks_rows: record.checks_rows,
             last_check_ms: record.last_check,
         })
     }
@@ -394,10 +396,8 @@ impl Store {
         let record: Record = self
             .ch
             .query(
-                "SELECT r.unknown AS rounds_unknown, c.rows AS checks_rows, \
-                   toUnixTimestamp64Milli(l.newest) AS last_check FROM \
-                   (SELECT countIf(status = 'unknown') AS unknown FROM rounds) AS r, \
-                   (SELECT count() AS rows FROM checks) AS c, \
+                "SELECT r.unknown AS rounds_unknown, toUnixTimestamp64Milli(l.newest) AS last_check FROM \
+                   (SELECT uniqExactIf(round, status = 'unknown') AS unknown FROM rounds) AS r, \
                    (SELECT maxOrNull(at) AS newest FROM relay_latest WHERE type IN ('open', 'read')) AS l",
             )
             .fetch_one()
@@ -583,6 +583,5 @@ impl From<RoundRecord> for StoredRound {
 #[derive(clickhouse::Row, Deserialize)]
 struct Record {
     rounds_unknown: u64,
-    checks_rows: u64,
     last_check: Option<i64>,
 }

@@ -8,13 +8,13 @@ WITH
   -- back row after it and no sighting, by any method, at or after it (docs/spec/data.md#presence)
   moved AS (
     SELECT created_at, id, dictGetOrDefault('canon', 'canonical', toUInt64(relay), relay) AS r,
-           maxIf(at, state = 'gone') AS gone_at, maxIf(at, state = 'back') AS back_at
+           maxIf((at, ended), state = 'gone') AS gone, maxIf(ended, state = 'back') AS back_at
     FROM transitions
     WHERE created_at BETWEEN {a:UInt64} AND {b:UInt64} AND id BETWEEN unhex({i:String}) AND unhex({j:String}) AND ins <= {d:UInt16}
     GROUP BY created_at, id, r),
   audits AS (
     SELECT r, groupArray((t_from, t_to, skipped, last, auth)) AS rows
-    FROM (SELECT relay AS r, t_from, t_to, skipped, auth, max(ended) AS last
+    FROM (SELECT relay AS r, t_from, t_to, skipped, auth, max(asked_at) AS last
           FROM ok_windows(a = {a:UInt64}, b = {b:UInt64}, d = {d:UInt16})
           WHERE audit GROUP BY r, t_from, t_to, skipped, auth)
     GROUP BY r),
@@ -23,7 +23,9 @@ WITH
     SELECT w.pubkey AS pubkey, w.t_from AS t_from, max(w.tags_known) AS known,
            groupUniqArrayIf(dictGetOrDefault('canon', 'canonical', toUInt64(r.id), r.id), r.id != 0) AS relays
     FROM write_relay_span AS w FINAL LEFT JOIN relays AS r ON r.url = w.url
-    WHERE w.t_from < w.t_to AND w.marker IN ('', 'write') AND w.pubkey IN (
+    WHERE w.t_from < w.t_to AND w.marker IN ('', 'write')
+      -- those in force in the slice: an author can have more lists than the memory holds
+      AND w.t_from <= {b:UInt64} AND w.t_to >= {a:UInt64} AND w.pubkey IN (
       SELECT pubkey FROM month_bodies
       WHERE created_at BETWEEN {a:UInt64} AND {b:UInt64} AND id BETWEEN unhex({i:String}) AND unhex({j:String}))
     GROUP BY w.pubkey, w.t_from),
@@ -31,7 +33,7 @@ WITH
     SELECT p.created_at AS created_at, p.id AS id, any(p.k) AS kind, min(p.since) AS first,
            has({restricted:Array(UInt16)}, kind) AS restricted,
            groupArray((p.r, p.given, p.served,
-                       -- an audit of the event: its window holds it, it asked the kind, it ended after the first
+                       -- an audit of the event: its window holds it, it asked the kind, it began after the first
                        -- sighting, and it was authenticated when only such sessions got the event
                        arrayExists(w -> w.1 <= p.created_at AND p.created_at < w.2 AND w.4 > p.since AND (w.5 OR p.open)
                                         AND NOT arrayExists(s -> s.1 <= p.k AND p.k <= s.2, w.3), audits.rows),
@@ -39,8 +41,8 @@ WITH
                        -- the newest horizon above it: an anonymous one counts for no event that only authenticated
                        -- sessions got
                        if(p.open, s.last, s.last_auth) > p.last_seen AND if(p.open, s.last, s.last_auth) >= m.back_at,
-                       m.gone_at > p.last_seen AND m.gone_at >= m.back_at,
-                       m.gone_at)) AS copies
+                       m.gone.1 > p.last_seen AND m.gone.1 >= m.back_at,
+                       m.gone.2)) AS copies
     FROM (
       SELECT created_at, id, dictGetOrDefault('canon', 'canonical', toUInt64(relay), relay) AS r, any(kind) AS k,
              max(method NOT IN ('neg', 'neg_auth')) AS given,

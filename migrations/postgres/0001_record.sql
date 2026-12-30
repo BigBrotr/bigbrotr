@@ -39,6 +39,7 @@ CREATE TABLE relay (
   discovered_from   bytea,                     -- id of the first source event; NULL for seed, operator, directory
   last_mentioned_at timestamptz
 );
+CREATE INDEX relay_host ON relay (host);  -- each session, pause and new connection asks for the relays of one host: without it, a read of the whole registry
 
 CREATE TABLE cursor (                    -- live: what history has of a relay is in sessions
   relay  integer PRIMARY KEY REFERENCES relay(id),
@@ -178,6 +179,11 @@ CREATE TABLE endpoint (                  -- one row per (host, scheme, port, par
   random_event    boolean,               --   its access answer ('', 'auth', or the CLOSED prefix), whether it returned an event,
   random_doc_norm bytea,                 --   and the doc_norm of its NIP-11 document; all NULL when catch_all is not true, random_doc_norm also with no document
   PRIMARY KEY (host, scheme, port, parent)
+);
+
+CREATE TABLE alias_journal (             -- the rows of the alias tests that ClickHouse does not hold yet: the transaction of a verdict writes them, the census epoch of the next round sends them and deletes them (census.md#alias-journal)
+  id   bigserial PRIMARY KEY,            -- in the order of the commits: the session of the census lock alone writes here
+  test jsonb NOT NULL                    -- a row of alias_tests, by column
 );
 
 CREATE TABLE candidate (                 -- URLs waiting for validation; no relay id yet
@@ -324,7 +330,7 @@ CREATE TABLE own_event_send (            -- one row per (event, listed relay)
 CREATE INDEX own_event_send_open ON own_event_send (relay_url, publication, created_at DESC, event)
   WHERE sent_at IS NULL;
 
-CREATE TABLE alert_state (               -- one row per alert rule, written by maintain at each tick (flow.md#alerts)
+CREATE TABLE alert_state (               -- one row per alert rule, written by maintain (flow.md#alerts)
   alert          text PRIMARY KEY,       -- the rule name, e.g. 'DiskLow'; the row 'heartbeat' holds the last heartbeat request
   severity       text NOT NULL CHECK (severity IN ('critical', 'warn')),
   state          text NOT NULL CHECK (state IN ('firing', 'resolved')),
@@ -333,7 +339,7 @@ CREATE TABLE alert_state (               -- one row per alert rule, written by m
   resolved_at    timestamptz,
   notified_at    timestamptz,            -- last delivery to notify_url (or last heartbeat request)
   notify_error   text,                   -- last delivery error; NULL after a success
-  reading        bigint                  -- the counter that the rule compared at this tick: for InsertRejected the column rejected of governor; else NULL
+  reading        bigint                  -- the counter that the rule compared last: for InsertRejected the column rejected of governor; else NULL
 );
 
 CREATE TABLE status_hour (               -- v0.3: what maintain saw at its first tick of each UTC hour that ClickHouse answered (flow.md#hours)

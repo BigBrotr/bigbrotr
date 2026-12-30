@@ -12,6 +12,7 @@ use bigbrotr_core::{Access, EventId, RelayId, Window};
 use bigbrotr_store::Store;
 use bigbrotr_store::coverage::Held;
 
+use super::admit::Hub;
 use super::scheduler::samples::{self, Known, SAMPLE};
 use super::spot::Stretch;
 
@@ -39,6 +40,7 @@ const KEPT_THIN_MS: i64 = 3_600_000;
 /// The pools of the months and of the hours that a check asked for.
 pub(super) struct Elsewhere {
     store: Arc<Store>,
+    hub: Hub,
     seed: u64,
     months: HashMap<Partition, Pool>,
     /// By the number of the hour since 1970, UTC.
@@ -92,9 +94,10 @@ fn recent(window: Window, now_ms: i64) -> bool {
 
 impl Elsewhere {
     /// `seed`: one that no relay can guess.
-    pub(super) fn new(store: Arc<Store>, seed: u64) -> Elsewhere {
+    pub(super) fn new((store, hub): (Arc<Store>, Hub), seed: u64) -> Elsewhere {
         Elsewhere {
             store,
+            hub,
             seed,
             months: HashMap::new(),
             hours: BTreeMap::new(),
@@ -170,9 +173,13 @@ impl Elsewhere {
             if asked.is_empty() {
                 break;
             }
-            let ids: Vec<(u64, EventId)> =
-                asked.iter().map(|(_, k)| (k.created_at, k.id)).collect();
             // To a session of either access: what the relay gave once is not held elsewhere alone.
+            let ids: Vec<(u64, EventId)> = {
+                let months = self.hub.months().given();
+                let gave = |n: usize| !months.none(relay, samples[n].window, i64::MAX);
+                let of = asked.iter().filter(|(n, _)| gave(*n));
+                of.map(|(_, k)| (k.created_at, k.id)).collect()
+            };
             let given = (self.store)
                 .given_by(relay, &ids, i64::MAX, Access::Auth)
                 .await?;

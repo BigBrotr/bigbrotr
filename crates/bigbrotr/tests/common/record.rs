@@ -66,6 +66,8 @@ pub(crate) async fn pg(db: &TempDb, sql: &str) {
 pub(crate) async fn ch(db: &TempDb, sql: &str) {
     db.clickhouse()
         .query_raw(sql)
+        // the queue of asynchronous inserts keeps a row for up to 200 ms, and a fixture has hundreds of inserts
+        .with_setting("async_insert", "0")
         .execute()
         .await
         .unwrap_or_else(|e| panic!("{sql}: {e}"));

@@ -54,6 +54,7 @@ use super::evidence::Evidence;
 use super::flow::{New, Shares, changed};
 use super::memory::{self, Account, Charge, Lists};
 use super::metrics::AdmitMetrics;
+use super::months::Months;
 use super::removals::{Audited, Proved};
 use super::requests::Requests;
 use super::rows::Board;
@@ -222,6 +223,7 @@ pub(super) struct Hub {
     state: Arc<Mutex<HubState>>,
     /// The memory of the sessions, of the stage and of the runner (docs/spec/flow.md#history-memory).
     account: Account,
+    months: Arc<Months>,
 }
 
 #[derive(Default)]
@@ -293,6 +295,7 @@ impl Hub {
             checks: checks_tx,
             state: Arc::default(),
             account: Account::default(),
+            months: Arc::default(),
         };
         (hub, toward, checks)
     }
@@ -588,14 +591,19 @@ impl Hub {
         self.state().requests.seed()
     }
 
+    /// The months of which each relay gave an id: what a read of its sightings can find.
+    pub(super) fn months(&self) -> &Months {
+        &self.months
+    }
+
     /// The deletion requests that the record had before this process (`Requests::before`).
     pub(super) fn requests_before(&self, before: GivenBefore, most: usize, at: (i64, i64)) {
         self.state().requests.before(before, most, at);
     }
 
     /// `relay` gave the deletion request `given` (`Requests::gave`).
-    pub(super) fn gave(&self, relay: RelayId, given: Given) {
-        self.state().requests.gave(relay, given);
+    pub(super) fn gave(&self, relay: RelayId, given: Given, names_none: bool) {
+        self.state().requests.gave(relay, given, names_none);
     }
 
     /// The deletion requests of `relay` up to `to_ms` whose targets no session asked (`Requests::due`).
@@ -1932,7 +1940,13 @@ impl Stage {
         let gone = of(SampleOutcome::NotServed, &targets.missed);
         let audited = open.claims.as_mut().and_then(|c| c.audited.as_mut());
         let is_gone = audited.is_some_and(|audited| audited.targets(&targets, came));
+        // The row of one that is back goes with an `ok` end alone: after another the next session asks them again.
+        let (now, once_ok) = match back.is_empty() {
+            true => (targets.to_ms, None),
+            false => (None, targets.to_ms),
+        };
         hub.proves(session, |p| {
+            p.asked_to_ms = once_ok;
             p.back.extend(back);
             p.gone.extend(gone);
             p.checked |= is_gone;
@@ -1940,7 +1954,7 @@ impl Stage {
         open.samples.extend(rows);
         open.weigh();
         hub.answered(open.relay, came);
-        if let Some(to_ms) = targets.to_ms {
+        if let Some(to_ms) = now {
             hub.targeted(session, open.relay, to_ms);
         }
         for c in came {
@@ -2453,7 +2467,7 @@ impl Stage {
                     self.send(Item::Sample(sample)).await?;
                 }
                 if let Some(proved) = open.proved {
-                    let (rows, room) = proved.rows(&row);
+                    let (rows, room) = proved.rows(&row, open.started_ms);
                     for item in rows {
                         self.send(item).await?;
                     }
@@ -2489,16 +2503,40 @@ impl Stage {
     /// Sends `item`. With provenance `off` a `neg` sighting or a sample is not sent: the writer keeps no relay link of any
     /// kind, and its chain ends at such an item (docs/spec/config.md#provenance).
     async fn send(&self, item: Item) -> Result<(), Closed> {
-        let request = match &item {
+        let given = match &item {
             Item::Copy(a, ..) | Item::Raised(a, ..) => {
-                let (e, at_ms) = (a.event(), a.recv_ms());
-                Some((a.relay(), e.kind, e.created_at, e.id, at_ms))
+                let e = a.event();
+                let given = Given {
+                    created_at: e.created_at,
+                    id: e.id,
+                    at_ms: a.recv_ms(),
+                };
+                let is_request = REQUESTS.contains(&e.kind.0);
+                let names_none = is_request.then(|| names_none(&read_map(&self.map), e));
+                Some((a.relay(), given, names_none))
             }
             Item::Announced {
                 id, relay, recv_ms, ..
-            } => Some((*relay, id.kind(), id.created_at(), id.id(), *recv_ms)),
+            } => {
+                let given = Given {
+                    created_at: id.created_at(),
+                    id: id.id(),
+                    at_ms: *recv_ms,
+                };
+                // Its tags are not at hand.
+                let names_none = REQUESTS.contains(&id.kind().0).then_some(false);
+                Some((*relay, given, names_none))
+            }
             _ => None,
         };
+        // Without provenance no row says which relay gave an id, and nobody asks what it did with a deleted event.
+        let given = given.zip(self.hub.as_ref().filter(|_| self.provenance));
+        // Before its row can be read.
+        if let Some(((relay, given, _), hub)) = &given {
+            hub.months()
+                .given()
+                .gave(*relay, given.created_at, given.at_ms);
+        }
         let linked = matches!(
             item,
             Item::Announced { .. } | Item::Sample(_) | Item::Transition(_) | Item::Retention(_)
@@ -2506,17 +2544,8 @@ impl Stage {
         if self.provenance || !linked {
             self.chains.send(item).map_err(|_| Closed)?;
         }
-        // Without provenance nobody asks what a relay did with a deleted event.
-        if let (Some((relay, kind, created_at, id, at_ms)), Some(hub)) = (request, &self.hub)
-            && self.provenance
-            && REQUESTS.contains(&kind.0)
-        {
-            let given = Given {
-                created_at,
-                id,
-                at_ms,
-            };
-            hub.gave(relay, given);
+        if let Some(((relay, given, Some(names_none)), hub)) = given {
+            hub.gave(relay, given, names_none);
         }
         Ok(())
     }
@@ -2554,10 +2583,12 @@ impl Stage {
         // Targets whose request did not go out.
         let _ = self.hub.as_ref().and_then(|h| h.take_targets(e.session));
         let proved = self.hub.as_ref().and_then(|h| h.take_proved(e.session));
-        let compared = match (&proved, e.status) {
-            (Some(p), Status::Ok) => p.compared,
-            _ => 0,
-        };
+        let of_ok = proved.as_ref().filter(|_| e.status == Status::Ok);
+        let compared = of_ok.map_or(0, |p| p.compared);
+        let once_ok = of_ok.and_then(|p| p.asked_to_ms);
+        if let (Some(hub), Some(to_ms)) = (&self.hub, once_ok) {
+            hub.targeted(e.session, e.relay, to_ms);
+        }
         if let Some(open) = self.sessions.get_mut(&e.session) {
             open.proved = proved;
         }
@@ -2568,8 +2599,9 @@ impl Stage {
             *rejected.entry(OUT_OF_FILTER.to_owned()).or_default() += dropped;
         }
         let missing_known = self.hub.as_ref().map(|h| h.take_missing(e.session));
+        // The runner has ended the session already (`Hub::end`), so the hub has no note of the call above.
         let asked = self.hub.as_ref().and_then(|h| h.take_targeted(e.session));
-        let filter = match asked {
+        let filter = match asked.or(once_ok) {
             Some(to_ms) => targets_to(&e.filter, to_ms),
             None => e.filter,
         };
@@ -2612,6 +2644,25 @@ impl Stage {
             self.metrics.count(result, u64::from(n));
         }
     }
+}
+
+/// Whether the deletion request `e` names events by id alone and the map has none of them, so that asking its targets would
+/// most likely ask nothing. One that names an author (kind 62) or a version (`a`) can name a stored event that the map cannot
+/// tell from here.
+fn names_none(map: &Recent, e: &Event) -> bool {
+    let named = |name| {
+        let of_name = e
+            .tags
+            .iter()
+            .filter(move |t| t.first().is_some_and(|n| n == name));
+        of_name.filter_map(|t| t.get(1))
+    };
+    let stored = |hex: &String| {
+        let mut id = EventId([0; 32]);
+        hex::decode_to_slice(hex, &mut id.0).is_ok()
+            && matches!(map.lookup(&id), Seen::Known { .. })
+    };
+    e.kind.0 == 5 && named("a").next().is_none() && !named("e").any(stored)
 }
 
 /// `filter` with the note that its session asked the targets of the deletion requests that came up to `to_ms`: a process that

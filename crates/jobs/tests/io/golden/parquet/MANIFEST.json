@@ -547,6 +547,11 @@
         {
           "name": "observed_at",
           "type": "TIMESTAMP WITH TIME ZONE",
+          "meaning": "Start of the audit session, UTC milliseconds."
+        },
+        {
+          "name": "ended",
+          "type": "TIMESTAMP WITH TIME ZONE",
           "meaning": "End of the audit session, UTC milliseconds."
         },
         {
@@ -1185,7 +1190,12 @@
         {
           "name": "observed_at",
           "type": "TIMESTAMP WITH TIME ZONE",
-          "meaning": "End of the session that found the change, UTC milliseconds."
+          "meaning": "Start of the session that found the change, UTC milliseconds."
+        },
+        {
+          "name": "ended",
+          "type": "TIMESTAMP WITH TIME ZONE",
+          "meaning": "End of that session, UTC milliseconds: the relay can have dropped the event as late as that."
         },
         {
           "name": "session",
@@ -1205,10 +1215,10 @@
     },
     {
       "path": "SCHEMA.md",
-      "bytes": 20919,
+      "bytes": 21142,
       "rows": null,
       "created_at": null,
-      "sha256": "ab3106f9408ff79f322d627debada7c5284bf1d7396fd683d4614f40768b491e"
+      "sha256": "759cc678670f9ccb12d1b96fbd3cde83be9a544bfb84c7037a003fe83196fe53"
     },
     {
       "path": "checks/part-0000.parquet",
@@ -1273,10 +1283,10 @@
     },
     {
       "path": "retention/part-0000.parquet",
-      "bytes": 4149,
+      "bytes": 4610,
       "rows": 2,
       "created_at": null,
-      "sha256": "599a705739be57fe56d5fbcaeaf71ebdd953b6f250e32e63025709b1cbc1e3ee"
+      "sha256": "0ce9d2bbcb2fe95d84dc8bee212954519cf796ebfaca4abeba94149f86bd54c0"
     },
     {
       "path": "samples/part-0000.parquet",
@@ -1397,17 +1407,17 @@
     },
     {
       "path": "transitions/part-0000.parquet",
-      "bytes": 3314,
+      "bytes": 3775,
       "rows": 3,
       "created_at": null,
-      "sha256": "9445e74ee571c0efa3508124fdb84e4e9159dd02084062fd17cd95934cad60e1"
+      "sha256": "66d97dc95563f1d6710eaa11315a0452e4106305b82412cecb8b9e483499c26b"
     },
     {
       "path": "views.sql",
-      "bytes": 21907,
+      "bytes": 21932,
       "rows": null,
       "created_at": null,
-      "sha256": "a621ccde1482df9d992bee19aa333e528e29d809cf5c29d278e77f9453cd25da"
+      "sha256": "8a94d3832b27af3e73b7e14edc42af4afd42e44b1b1298039a59642789e2d8d6"
     }
   ]
 }

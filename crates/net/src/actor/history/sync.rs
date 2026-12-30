@@ -320,6 +320,8 @@ pub(super) struct Course {
     remote_ids: u64,
     /// The spot checks of the stretch, once collect gave their ids.
     checks: Option<Checks>,
+    /// The start of the first session that worked on it, once that has ended.
+    started_ms: Option<i64>,
 }
 
 impl Course {
@@ -340,6 +342,7 @@ impl Course {
             longest: u64::MAX,
             remote_ids: 0,
             checks: None,
+            started_ms: None,
         }
     }
 
@@ -550,7 +553,7 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
             false => self.courses[place].take(),
         };
         let parked = parked.and_then(|c| c.resumed(w, &asks, local.room));
-        let resumes = parked.is_some();
+        let resumes = parked.as_ref().and_then(|c| c.started_ms);
         let limits = &self.ctx.shared.limits;
         let mut c = match parked {
             Some(c) => c,
@@ -619,6 +622,7 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
         };
         s.remote_ids = c.remote_ids;
         if s.parked {
+            c.started_ms.get_or_insert(s.started_ms);
             self.courses[place] = Some(c);
         }
         self.credit(&None);

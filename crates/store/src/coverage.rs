@@ -23,6 +23,7 @@ use std::time::SystemTime;
 
 use bigbrotr_core::policy::{RESTRICTED, Removed};
 use bigbrotr_core::session::Status;
+use bigbrotr_core::time::Partition;
 pub(crate) use bigbrotr_core::unix_ms;
 use bigbrotr_core::{Access, EventId, Kind, Method, RelayId, Window};
 use serde::Deserialize;
@@ -225,6 +226,25 @@ impl Store {
         Ok(row.map(|r| EventId(r.id)))
     }
 
+    /// The relays that gave this installation an id (`src = 0`) of each of `months`, of any kind and to any session. It
+    /// reads two narrow columns of these partitions, as no statistic has this by the address that gave the id.
+    pub async fn given_in(&self, months: &[Partition]) -> Result<Vec<(RelayId, Partition)>, Error> {
+        let of: BTreeMap<u32, Partition> = months.iter().map(|m| (m.value(), *m)).collect();
+        let ids: Vec<String> = of.keys().map(u32::to_string).collect();
+        let rows: Vec<(u32, u32)> = self
+            .clickhouse()
+            .query(
+                "SELECT relay, toUInt32(_partition_id) AS month FROM sightings WHERE src = 0 AND _partition_id IN ? \
+                 GROUP BY relay, month",
+            )
+            .bind(ids)
+            .fetch_all()
+            .await
+            .map_err(ch_error("read which relays gave something of a month"))?;
+        let month = |(relay, month)| Some((RelayId(relay), *of.get(&month)?));
+        Ok(rows.into_iter().filter_map(month).collect())
+    }
+
     /// The ids of `sightings` with `created_at` in `window` that this installation got (`src = 0`) from other relays and
     /// never from `relay`, each with its kind, `created_at` and the number of relays that gave it, the most replicated
     /// first, at most `limit`. Only ids of the kinds that a sample asks (`CHECKED`): kind 1059 and the versions of a
@@ -261,8 +281,9 @@ impl Store {
     }
 
     /// The ids of `held_elsewhere` for no relay in particular: of the ids of `window` that this installation got from
-    /// any relay, the `most` most replicated of each stretch of `every_s` seconds. The statement holds `most` ids of a
-    /// stretch at a time, whatever the window.
+    /// any relay, the `most` most replicated of each stretch of `every_s` seconds. The statement groups the window in the
+    /// key order of `sightings`, one id at a time, and holds the `most` best of each stretch: the settings stand at its end,
+    /// for the engine takes none of them from a subquery.
     pub async fn most_held(
         &self,
         window: Window,
@@ -276,9 +297,9 @@ impl Store {
                    SELECT arrayJoin(groupArraySorted({most})( \
                      (-toInt64(n), sipHash64(id, toUInt64(?)), id, held_kind, created_at))) AS best \
                    FROM (SELECT id, any(kind) AS held_kind, created_at, uniqExact(relay) AS n FROM sightings \
-                     WHERE created_at >= ? AND created_at < ? AND src = 0 AND {CHECKED} GROUP BY created_at, id \
-                     SETTINGS optimize_aggregation_in_order = 1) \
-                   GROUP BY intDiv(created_at, ?))",
+                     WHERE created_at >= ? AND created_at < ? AND src = 0 AND {CHECKED} GROUP BY created_at, id) \
+                   GROUP BY intDiv(created_at, ?)) \
+                 SETTINGS optimize_aggregation_in_order = 1, aggregation_in_order_max_block_bytes = 1000000",
             ))
             .bind(seed)
             .bind(window.t_from)

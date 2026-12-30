@@ -1,6 +1,9 @@
 //! `relay_list_stats` (docs/spec/statistics.md#relay-list-stats): the step of the day job after `relay_list`.
 
-use crate::rig::{A, ALIAS, B, D, DAY, Ev, Rig, T, hex32};
+use bigbrotr_jobs::stats::day;
+
+use crate::rig::{A, ALIAS, B, D, DAY, Ev, ONE, Rig, T, after, hex32};
+use crate::run::{limited, memory, sent};
 
 const ROWS: &str = "SELECT toString(class) AS c, key, authors, declarations, write_authors, read_authors \
                     FROM relay_list_stats ORDER BY c, key";
@@ -210,4 +213,33 @@ async fn swapped_whole() {
     rig.checkpoint("relay_list_stats", D, "ok").await;
     rig.run(D + 1).await;
     assert_eq!(rig.read(ROWS).await, all);
+}
+
+// Property: the pairs of an author and a relay can be more than the memory of a statement holds, as when each of many lists
+// names every relay: the class `relay` goes in parts of the relays, and each relay has its row once with every author.
+// Source of truth: the lists written here, and `system.query_log`.
+#[tokio::test]
+async fn lists_of_every_relay_are_cut() {
+    let rig = crate::delays::rig(&["relay_list_stats"], D).await;
+    rig.ch("INSERT INTO relays (id, url, network) SELECT 100 + number, concat('wss://m', toString(number), '.io'), 'clearnet' \
+            FROM numbers(4000)")
+        .await;
+    rig.ch(&format!(
+        "INSERT INTO write_relay_span (pubkey, url, marker, t_from, list, t_to, tags_known, ins) \
+         SELECT unhex(hex(SHA256(toString(number)))) AS author, concat('wss://m', toString(relay), '.io'), \
+                if(number % 4 = 0, 'read', ''), {T}, author, 18446744073709551615, 1, {D} \
+         FROM numbers(200) ARRAY JOIN range(4000) AS relay"
+    ))
+    .await;
+    rig.write(&[note(1, 1, T)]).await;
+    let store = limited(&rig, &memory(90 << 20)).await;
+    let report = day::run(rig.job_on(&store), after(D), ONE).await;
+    let failed = report.unwrap().unwrap().failed;
+    assert!(failed.is_empty(), "{failed:?}");
+    let sums = "SELECT count(), uniqExact(key), min(authors), max(authors), sum(declarations), min(write_authors), \
+                       min(read_authors) FROM relay_list_stats WHERE class = 'relay'";
+    assert_eq!(rig.read(sums).await, ["4000 4000 200 200 800000 150 200"]);
+    let sent = sent(&rig, "relay_list_stats", 5).await;
+    assert!(sent.iter().all(|sent| sent.whole_or_cut()), "{sent:?}");
+    assert!(sent.iter().any(|sent| sent.code != 0), "{sent:?}");
 }

@@ -909,8 +909,7 @@ struct Written {
     /// The end of its last insert, when it waits for no call.
     ended: Option<Ended>,
     /// The rows of each acknowledged step, by table, and of the copies. A retry of the epoch sends no acknowledged
-    /// step again, so the plain `MergeTree` table `checks` gets each row once (docs/spec/flow.md#epoch). A skipped
-    /// locator counts as acknowledged with no row.
+    /// step again (docs/spec/flow.md#epoch). A skipped locator counts as acknowledged with no row.
     done: BTreeMap<&'static str, u64>,
     /// The steps that were sent and failed. The engine can have taken a failed insert (a lost answer, a timeout:
     /// docs/spec/data.md#writer-stopped), so the rows that a later attempt sends again repeat stored keys.
@@ -1705,7 +1704,12 @@ impl Writer {
             ),
             maybe(
                 !w.has("retention"),
-                timed(m, lane, "retention", self.insert_retention(epoch))
+                timed(
+                    m,
+                    lane,
+                    "retention",
+                    self.insert_chain("retention", epoch.retention.iter())
+                )
             ),
             maybe(
                 !w.has("checks"),
@@ -2021,22 +2025,6 @@ impl Writer {
             .await
     }
 
-    /// The `retention` rows, one INSERT whose token names the epoch: `retention` is a plain `MergeTree`, and the engine
-    /// skips an insert with a token that it has taken, so an epoch sent again adds no second row.
-    async fn insert_retention(&self, epoch: &Epoch) -> Result<u64, Error> {
-        let rows: Vec<&RetentionRecord> = epoch.retention.iter().collect();
-        if rows.is_empty() {
-            return Ok(0);
-        }
-        let ch = self.ch.clone().with_setting(
-            "insert_deduplication_token",
-            format!("retention:{}", epoch.number),
-        );
-        self.chain_send(&ch, "retention", "insert retention", &rows)
-            .await?;
-        Ok(count(rows.len()))
-    }
-
     /// One locator insert of `rows` within `LOCATOR_DEADLINE`; `None` when it is skipped: the deadline passed, or the
     /// table has more than `LOCATOR_PARTS` active parts in a partition. The parts are read inside the deadline, as a
     /// slow engine makes that read slow too. An engine error is an error of the epoch, as for the other steps.
@@ -2093,12 +2081,11 @@ impl Writer {
         if rows.is_empty() {
             return Ok(0);
         }
-        self.chain_send(&self.ch, table, &format!("insert {table}"), &rows)
-            .await?;
+        self.chain_send(table, &rows).await?;
         Ok(count(rows.len()))
     }
 
-    /// One INSERT of `rows` into `table` on `ch`, the client of this writer, with the chain id of `table`
+    /// One INSERT of `rows` into `table` with the chain id of `table`
     /// (docs/spec/data.md#writer-stopped). The server lists a query until a moment after its answer (#1518), so the
     /// insert can get code 216 from this writer's own ended request with that id (#1834). When every earlier request
     /// with that id was answered, code 216 waits until the server lists the id no more (`ChainIds::unlisted`), proves
@@ -2108,13 +2095,12 @@ impl Writer {
     /// lock to another one goes no further.
     async fn chain_send<T: clickhouse::RowOwned + clickhouse::RowWrite>(
         &self,
-        ch: &Client,
         table: &'static str,
-        at: &str,
         rows: &[&T],
     ) -> Result<(), Error> {
+        let at = format!("insert {table}");
         let answered = self.chain.sent(table);
-        let e = match send(ch, table, rows, Some(self.chain.id(table))).await {
+        let e = match send(&self.ch, table, rows, Some(self.chain.id(table))).await {
             Ok(()) => {
                 self.chain.answered(table);
                 return Ok(());
@@ -2122,7 +2108,7 @@ impl Writer {
             Err(e) => e,
         };
         if !(answered && ChainIds::held(&e) && self.chain.unlisted(&self.ch, table).await?) {
-            return Err(self.chain.error(table, at, e));
+            return Err(self.chain.error(table, &at, e));
         }
         let mut connection = self.pg.lock().await;
         let proof = async {
@@ -2137,9 +2123,9 @@ impl Writer {
         // A failed request, as a failed transaction: the next try opens a new connection, which takes the lock.
         proof.inspect_err(|_| connection.reset())?;
         drop(connection);
-        send(ch, table, rows, Some(self.chain.id(table)))
+        send(&self.ch, table, rows, Some(self.chain.id(table)))
             .await
-            .map_err(|e| self.chain.error(table, at, e))?;
+            .map_err(|e| self.chain.error(table, &at, e))?;
         self.chain.answered(table);
         Ok(())
     }
@@ -2631,6 +2617,7 @@ impl SessionRecord {
             of_method: self.method,
             of_status: self.status,
             revisit: note.revisit,
+            audit: note.audit,
             present: note.present,
             sync: note.sync,
             retry: note.retry,

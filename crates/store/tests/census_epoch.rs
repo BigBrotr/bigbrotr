@@ -6,6 +6,7 @@
 use std::net::{Ipv4Addr, Ipv6Addr};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering};
+use std::time::{Duration, UNIX_EPOCH};
 
 use bigbrotr_core::doc::{CheckStatus, Health, Network, RelayState};
 use bigbrotr_core::relay_state::{CheckReason, Outcome};
@@ -19,6 +20,9 @@ use bigbrotr_store::writer::{
     IpInfoRow, Refused, RelayCopy, Round, RoundRow, SessionMethod, SessionRow, StateLogRow, Tcp,
     Verify,
 };
+
+mod lost_answer;
+use lost_answer::losing_an_answer;
 
 /// 2026-12-09 22:13:20 UTC: the time of the measured rows.
 const T0: i64 = 1_796_854_400_000;
@@ -311,6 +315,107 @@ async fn failure_at_each_step_acknowledges_nothing() {
         assert_eq!(ack.rows, 2 + 3 + 3 + 9 + 2 + 1 + 9, "{table}");
         assert_eq!(dump(&db).await, want, "{table}");
     }
+}
+
+/// `dump` with equal rows as one: they stand side by side in it.
+fn as_one(dump: Vec<(&'static str, String)>) -> Vec<(&'static str, Vec<String>)> {
+    let lines = |text: String| {
+        let mut lines: Vec<String> = text.split("\\n").map(str::to_owned).collect();
+        lines.dedup();
+        lines
+    };
+    dump.into_iter()
+        .map(|(table, text)| (table, lines(text)))
+        .collect()
+}
+
+/// What the census reads of the rows of `fixture`: the evidence, the rounds and the counts of the canary pool.
+async fn read_by_the_census(db: &TempDb) -> String {
+    let census = db.store_as("census").await;
+    let day = Duration::from_secs(86_400);
+    let at = UNIX_EPOCH + Duration::from_millis(u64::try_from(T0).unwrap());
+    let (from, to) = (at - day, at + day);
+    let evidence = census.census_rows(from, to).await.unwrap();
+    let rounds = census.rounds(from, to).await.unwrap();
+    let canary = census.canary_counts(from, to).await.unwrap();
+    assert!(!evidence.is_empty() && !rounds.is_empty() && !canary.is_empty());
+    format!("{evidence:?} {rounds:?} {canary:?}")
+}
+
+// Property: an epoch is whole after the next try, whatever ClickHouse kept of an insert that failed at its end: all of its
+// rows, with the answer lost, which are there twice then and are read as one; or none, as when the new part gets no place.
+// ClickHouse would take the second insert for done in both cases if it remembered the first one. Source of truth:
+// docs/spec/data.md#equal-rows; the rows of a run with no fault, by SQL and as the census reads them; a proxy that keeps
+// the answer for itself, and a mutation that takes the rows and leaves what a table remembers of its inserts.
+#[tokio::test]
+async fn no_row_is_missing_after_a_lost_answer() {
+    let (want, read) = {
+        let db = TempDb::new().await;
+        let mut w = db.census_writer().await;
+        w.commit_census(&mut fixture()).await.unwrap();
+        (as_one(dump(&db).await), read_by_the_census(&db).await)
+    };
+    for table in ["checks", "relay_state_log", "rounds"] {
+        for kept in [true, false] {
+            let db = TempDb::new().await;
+            let (addr, armed) = losing_an_answer(&db, table).await;
+            let mut w = db
+                .store_through("census", addr)
+                .await
+                .writer()
+                .await
+                .unwrap();
+            let mut epoch = fixture();
+            armed.store(true, Ordering::SeqCst);
+            w.commit_census(&mut epoch).await.unwrap_err();
+            assert!(!armed.load(Ordering::SeqCst), "{table}: no answer was kept");
+            let rows = format!("SELECT count() FROM {table}");
+            let first = count(&db, &rows).await;
+            assert!(first > 0, "{table}: the rows are there");
+            if !kept {
+                let take =
+                    format!("ALTER TABLE {table} DELETE WHERE 1 SETTINGS mutations_sync = 1");
+                db.clickhouse().query(&take).execute().await.unwrap();
+                assert_eq!(count(&db, &rows).await, 0, "{table}");
+            }
+            // The chain sends it again after its wait; ClickHouse can still list the first insert (code 216).
+            while w.commit_census(&mut epoch).await.is_err() {}
+            let times = if kept { 2 } else { 1 };
+            assert_eq!(count(&db, &rows).await, times * first, "{table} {kept}");
+            assert_eq!(as_one(dump(&db).await), want, "{table} {kept}");
+            assert_eq!(read_by_the_census(&db).await, read, "{table} {kept}");
+        }
+    }
+}
+
+// Property: a view of `checks` that fails after ClickHouse stored the rows gets them when the epoch goes again; `checks` has
+// them twice then, equal. Source of truth: docs/spec/data.md#equal-rows; the rows of the table and of a view made here,
+// which fails while a table holds a row.
+#[tokio::test]
+async fn a_view_that_failed_gets_its_rows() {
+    let db = TempDb::new().await;
+    let run = async |sql: &str| db.clickhouse().query(sql).execute().await.unwrap();
+    run("CREATE TABLE fails (n UInt8) ENGINE = MergeTree ORDER BY n").await;
+    run("INSERT INTO fails VALUES (1)").await;
+    run("CREATE TABLE seen_checks (relay UInt32) ENGINE = MergeTree ORDER BY relay").await;
+    run(
+        "CREATE MATERIALIZED VIEW seen_view TO seen_checks SQL SECURITY NONE AS SELECT relay FROM checks \
+         WHERE throwIf((SELECT count() FROM fails) > 0) = 0",
+    )
+    .await;
+    let mut w = db.census_writer().await;
+    let mut epoch = fixture();
+    w.commit_census(&mut epoch).await.unwrap_err();
+    let rows = "SELECT count() FROM checks";
+    assert_eq!(count(&db, rows).await, 9, "the rows are there");
+    assert_eq!(count(&db, "SELECT count() FROM seen_checks").await, 0);
+
+    run("TRUNCATE TABLE fails").await;
+    w.commit_census(&mut epoch).await.unwrap();
+    assert_eq!(count(&db, rows).await, 18);
+    let once = "SELECT count() FROM (SELECT DISTINCT * FROM checks)";
+    assert_eq!(count(&db, once).await, 9);
+    assert_eq!(count(&db, "SELECT count() FROM seen_checks").await, 9);
 }
 
 // Property: a power cut can leave any part of what one call covers, so what a row speaks for is on the disk before it: the

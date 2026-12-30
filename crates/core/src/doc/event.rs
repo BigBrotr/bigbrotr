@@ -289,7 +289,7 @@ pub struct EventRelay {
     pub presence: PresenceWord,
     /// Why the word is `unknown`; null for the other words.
     pub reason: Option<UnknownReason>,
-    /// For `absent`: the end of the proving session, or the time of the removal; else null.
+    /// For `absent`: the start of the proving session, or the time of the removal; else null.
     pub absent_as_of_ms: Option<i64>,
     /// The first sighting of any method; null when there is none.
     pub first_seen_ms: Option<i64>,
@@ -370,8 +370,11 @@ pub enum UnknownReason {
 pub struct Transition {
     /// What the audit found: the event `gone` from the relay, or `back` on it.
     pub change: TransitionState,
-    /// The end of the audit session that saw it, in Unix milliseconds.
+    /// The start of the audit session that saw it, in Unix milliseconds: the relay said what it holds at that time or
+    /// later.
     pub at_ms: i64,
+    /// The end of that session: the relay said it by then.
+    pub ended_ms: i64,
     /// The number of the audit session.
     pub session: u64,
     /// The removal cause of a `gone`, computed at read time; null for `back`.
@@ -416,7 +419,7 @@ pub enum Proof {
     Retention(RetentionProof),
 }
 
-/// The session that proves absence at its end.
+/// The session that proves absence as of its start.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct ProofSession {
     /// The number of the session.
@@ -433,8 +436,10 @@ pub struct ProofSession {
 /// The `retention` row of the relay whose `[t_from, t_min)` holds the event's `created_at`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct RetentionProof {
-    /// The end of the audit session that found the horizon: `absent_as_of_ms`.
+    /// The start of the audit session that found the horizon: `absent_as_of_ms`.
     pub at_ms: i64,
+    /// The end of that session.
+    pub ended_ms: i64,
     /// The number of the audit session that found the horizon.
     pub session: u64,
     pub access: Access,

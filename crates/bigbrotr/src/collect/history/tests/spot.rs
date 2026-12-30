@@ -952,7 +952,7 @@ fn known_reads_are_bounded() {
 
 // spot::known_set_of_wide_window. Property: the known ids of a relay in the window before 2020, which holds 18,262
 // days, come from 32 reads of `sightings`, not from one read for each day, and they are the relay's own ids of the
-// window, in `created_at` then id order. The record holds as `live` sightings of R: 3 events of 1970, 3 of 2000, 3 of the last 3 s of 2019 and 1 of the first second of 2020, which is outside the
+// window, in `created_at` then id order; what the relay lost there is one read of each of its two tables (#2655). The record holds as `live` sightings of R: 3 events of 1970, 3 of 2000, 3 of the last 3 s of 2019 and 1 of the first second of 2020, which is outside the
 // window; of X: 4 events of 2010. Oracles: `system.query_log` of ClickHouse for the reads, and the events that the
 // test wrote; docs/spec/collect.md#dedupe-map (the local set of a relay: the ids it served to this installation).
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -975,7 +975,7 @@ async fn known_set_of_wide_window() {
         t_from: 0,
         t_to: Y2020,
     };
-    let set = relay_set(db.store(), window, (r, Access::Anon))
+    let set = relay_set(db.store(), window, (r, Access::Anon), |_| true)
         .await
         .unwrap();
 
@@ -994,6 +994,19 @@ async fn known_set_of_wide_window() {
         )
         .await;
     assert_eq!(reads.len(), 32, "one read for each span, not for each day");
+    for table in ["retention", "transitions"] {
+        let sql = format!(
+            "SELECT query FROM system.query_log WHERE current_database = ? AND type = 'QueryFinish' \
+             AND query_kind = 'Select' AND has(tables, '{}.{table}')",
+            db.name()
+        );
+        let reads: Vec<String> = db.query_log(&sql, 1).await;
+        assert_eq!(
+            reads.len(),
+            1,
+            "{table}: one read for the window, not for each span"
+        );
+    }
 }
 
 // spot::absent_elsewhere_served_is_inconsistent. Property: a relay that leaves an id out of its answers and serves it
@@ -1590,14 +1603,15 @@ async fn late_event_not_asked() {
 /// A checker on the record of `db`.
 async fn checker(db: &TempDb) -> Checker {
     let store = Arc::new(db.store_as("collect").await);
+    let hub = Hub::new().0;
     Checker {
         targets: HashMap::new(),
         store: Arc::clone(&store),
-        hub: Hub::new().0,
+        hub: hub.clone(),
         actors: Actors::default(),
         provenance: true,
         spread: std::hash::RandomState::new(),
-        pools: Elsewhere::new(store, 7),
+        pools: Elsewhere::new((store, hub), 7),
     }
 }
 
@@ -1660,7 +1674,7 @@ async fn targets_wait_for_the_read_of_the_start() {
         id: e.id,
         at_ms: now_ms() - minutes * 60_000,
     };
-    checker.hub.gave(r, given(&repeated, 90));
+    checker.hub.gave(r, given(&repeated, 90), false);
     let due = checker.due(&check).await.unwrap();
     assert!(due.ids.is_empty(), "a repeat names nothing");
 
@@ -1711,6 +1725,7 @@ async fn old_requests_leave_room_for_live_ones() {
                 id,
                 at_ms,
             },
+            false,
         );
     }
     for e in &requests {
@@ -1722,6 +1737,7 @@ async fn old_requests_leave_room_for_live_ones() {
                 id,
                 at_ms,
             },
+            false,
         );
     }
     let due = checker
@@ -1788,6 +1804,52 @@ async fn pool_read_past_unclaimed_ids() {
         assert_eq!(elsewhere.len(), want.len(), "{window:?}");
         let got: BTreeSet<EventId> = elsewhere.iter().map(|k| k.id).collect();
         assert_eq!(got, ids(&want.iter().collect::<Vec<_>>()), "{window:?}");
+    }
+}
+
+// spot::a_month_with_nothing_is_not_asked. Property: a check asks the record what its relay gave only of a month of which
+// the relay gave something before the session began. So an id that live gave in this run, before the session, is still one
+// that the walk misses, and so is one of a month that the check itself reads first. Race: the id came in the second in
+// which the session began. Source of truth: docs/spec/collect.md#given-months, one event in the record, and the times by
+// hand.
+#[tokio::test]
+async fn a_month_with_nothing_is_not_asked() {
+    let db = TempDb::new().await;
+    let r = registered(&db, "wss://r.example").await;
+    let events = of_kinds(&[1], NOV_1 + 9 * 86_400);
+    let e = &events[0];
+    sightings_by_writer_as(&db, &[(e, r)], Method::Live).await;
+    let mut check = november(r, HashMap::new(), DEC_1);
+    check.stretch.started += 60;
+    let began = check.stretch.given_by();
+    let nov = Partition::of(NOV_1);
+    // What an earlier read found of the month, when an id of it came in this run, and whether the check asks the event.
+    for (name, before, gave_at, asked) in [
+        ("nobody read it", None, None, true),
+        ("it was there", Some(vec![(r, nov)]), None, true),
+        ("nothing", Some(Vec::new()), None, false),
+        (
+            "live gave it before the session",
+            Some(Vec::new()),
+            Some(began),
+            true,
+        ),
+        (
+            "and after it began",
+            Some(Vec::new()),
+            Some(began + 1),
+            false,
+        ),
+    ] {
+        let mut c = checker(&db).await;
+        if let Some(rows) = before {
+            c.hub.months().given().before(&[nov], rows);
+        }
+        if let Some(at_ms) = gave_at {
+            c.hub.months().given().gave(r, e.created_at, at_ms);
+        }
+        let known = c.ids(&check).await.unwrap().known;
+        assert_eq!(known.iter().any(|k| k.id == e.id), asked, "{name}");
     }
 }
 

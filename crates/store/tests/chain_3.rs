@@ -688,11 +688,11 @@ mod chain {
         }
     }
 
-    // Property: an epoch with 3 `gone`, 1 `back` and 1 horizon, committed twice, leaves 4 `transitions` rows after
-    // `FINAL` and 1 `retention` row, each with the values sent; so does the epoch sent again after a refused step,
-    // whose `transitions` rows count as repeated only when their own step was refused. The horizon of the next epoch is
-    // a row of its own. Source of truth: docs/spec/data.md#transitions (a retried epoch adds no second row),
-    // #compaction (`repeats`), and the rows read by SQL.
+    // Property: an epoch with 3 `gone`, 1 `back` and 1 horizon, committed twice, leaves 4 `transitions` rows and 1
+    // `retention` row after `FINAL`, each with the values sent; so does the epoch sent again after a
+    // refused step, whose `transitions` rows count as repeated only when their own step was refused. The horizon of the
+    // next epoch is a row of its own. Source of truth: docs/spec/data.md#transitions and #equal-rows, #compaction
+    // (`repeats`), and the rows read by SQL.
     #[tokio::test]
     async fn retry_is_idempotent() {
         // Two events of 2023-11 and two of 2023-12.
@@ -738,7 +738,7 @@ mod chain {
             w.commit(&epoch).await.unwrap();
             w.commit(&epoch).await.unwrap();
             assert_eq!(transitions(&db).await, want, "{refused:?}");
-            let row = |session: u64| (r.0, ENDED_MS, session, "anon".to_owned(), 10, 20, 3);
+            let row = |session: u64| (r.0, MINUTE, session, "anon".to_owned(), 10, 20, 3);
             assert_eq!(retentions(&db).await, [row(1)], "{refused:?}");
             assert_eq!(pg_count(&db, "SELECT count(*) FROM batch").await, 1);
             let repeats: Vec<(i32, i64)> = db
@@ -757,17 +757,6 @@ mod chain {
                 _ => &[],
             };
             assert_eq!(repeats, counted, "{refused:?}");
-
-            // The engine skips an equal block without a token too, so the rows do not show the token.
-            let tokens: Vec<String> = db
-                .query_log(
-                    "SELECT Settings['insert_deduplication_token'] FROM system.query_log \
-                     WHERE current_database = ? AND type = 'QueryFinish' AND query_kind = 'Insert' \
-                     AND has(tables, concat(current_database, '.retention'))",
-                    2,
-                )
-                .await;
-            assert!(tokens.iter().all(|t| t == "retention:1"), "{tokens:?}");
 
             w.commit(&audit(2, r).0).await.unwrap();
             assert_eq!(retentions(&db).await, [row(1), row(2)], "{refused:?}");
@@ -820,7 +809,7 @@ mod chain {
         }
         run.epoch().await;
         assert_eq!(transitions(&db).await, sorted(&want));
-        let horizon = || (r[1].0, ENDED_MS, 2, "anon".to_owned(), 10, 20, 5);
+        let horizon = || (r[1].0, MINUTE, 2, "anon".to_owned(), 10, 20, 5);
         assert_eq!(retentions(&db).await, [horizon()]);
         assert_eq!(statuses(&db).await.len(), 4);
 
