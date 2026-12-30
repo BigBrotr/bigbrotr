@@ -223,18 +223,26 @@ fn name_beside(
     let Some(own) = lines.get(i) else { return };
     let label = vec![("meth", cut(name, 20))];
     let plot = drawing.plot();
-    let at = |k: usize| centre(k, n) * plot;
-    // a line runs on to the next point
-    let near = width(&label) / 2.0 + plot / index(n);
+    let half = width(&label) / 2.0;
+    let at = |p: &Point| (centre(p.k, n) * plot, scale.y(p.v));
+    // from the top of the letters to under them, 2 px free
+    let is_in = |y: f64, from: f64, to: f64| from.min(to) < y + 5.0 && from.max(to) > y - 13.0;
     let covers = |x: f64, y: f64| {
-        let points = lines.iter().flatten();
-        let mut points = points.filter(|p| (at(p.k) - x).abs() <= near);
-        points.any(|p| (y - 13.0..y + 5.0).contains(&scale.y(p.v)))
+        let meets = |a: (f64, f64), b: (f64, f64)| {
+            let (from, to) = (a.0.max(x - half), b.0.min(x + half));
+            let on = |x: f64| a.1 + (b.1 - a.1) * (x - a.0) / (b.0 - a.0).max(1.0);
+            from <= to && is_in(y, on(from), on(to))
+        };
+        lines.iter().any(|line| {
+            let next = line.iter().skip(1).chain(line.last());
+            line.iter().zip(next).any(|(a, b)| meets(at(a), at(b)))
+        })
     };
     let mut places: Vec<&Point> = own.iter().collect();
     places.sort_by_key(|p| (2 * p.k).abs_diff(n));
     for point in places {
-        for y in [scale.y(point.v) - 9.0, scale.y(point.v) + 18.0] {
+        let (x, y) = at(point);
+        for y in [y - 9.0, y + 18.0, y - 15.0, y + 24.0] {
             let text = Text {
                 x: Pc(centre(point.k, n)),
                 dx: Px(0.0),
@@ -243,7 +251,7 @@ fn name_beside(
                 class: "halo",
                 parts: label.clone(),
             };
-            if y < scale.floor() - 2.0 && !covers(at(point.k), y) && drawing.write_if_free(text) {
+            if y < scale.floor() - 2.0 && !covers(x, y) && drawing.write_if_free(text) {
                 return;
             }
         }

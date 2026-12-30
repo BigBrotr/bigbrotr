@@ -401,7 +401,7 @@ fn shown(
     let values = values.map(|point| point.drawn()).collect();
     let events = one(periods, "Events seen", "events", values);
     let last = counted.last_day();
-    let (chart, _) = events.draw_as("events", last, false, None);
+    let (chart, ..) = events.draw_as("events", last, false, None);
     draw("events-by-month", "Events by month", chart);
     if let Ok(doc) = &read.keys {
         let periods = Volume::periods(doc);
@@ -412,7 +412,7 @@ fn shown(
         // a kind that the question leaves out has a tile that says so, and no month to draw
         if !values.is_empty() {
             let keys = one(periods, "Keys that signed an event", "keys", values);
-            let (chart, _) = keys.draw_as("keys", last, false, None);
+            let (chart, ..) = keys.draw_as("keys", last, false, None);
             draw("keys-by-month", "Keys by month", chart);
         }
     }
