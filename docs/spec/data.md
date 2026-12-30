@@ -393,7 +393,7 @@ CREATE TABLE bigbrotr.sessions (
   started DateTime64(3) CODEC(LZ4),                 -- arrival window, live
   ended   DateTime64(3) CODEC(LZ4),
   ins     UInt16 DEFAULT toUInt16(toDate(ended, 'UTC')) CODEC(LZ4), -- insert day of the row: that of the epoch that wrote it
-  found   UInt64 CODEC(LZ4),                        -- copies found; neg: of its samples and of the bodies that it asked
+  found   UInt64 CODEC(LZ4),                        -- copies found; neg: of its samples, of the bodies that it asked and of the questions whether its pieces are whole
   missing UInt64 CODEC(LZ4),                        -- neg: ids unserved by the relay (collect.md#nip77)
   remote_ids UInt64 CODEC(LZ4),                     -- neg: size of the relay's set for the finished pieces; 0 for req and live
   bytes    UInt64 CODEC(LZ4),                       -- bytes received in the session
