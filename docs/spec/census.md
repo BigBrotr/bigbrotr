@@ -1101,7 +1101,7 @@ The DDL is in [data.md](data.md). The census needs these objects:
 | `docs`, `certs`, `ip_info` | ClickHouse | [documents](#check-result) |
 | `alias_journal` | PostgreSQL | the rows of the alias tests until a round sends them to `alias_tests` ([one insert for a round](#alias-journal)) |
 | `alias_tests` | ClickHouse | one row per alias test ([alias row](#alias-row)) |
-| `relay_latest` | ClickHouse, derived | latest row per (relay or host, type); updated each round; read by every surface and by publication |
+| `relay_latest` | ClickHouse, derived | latest row per (relay or host, type), but no `nip11` or `ssl` that this installation held back; updated each round; read by every surface and by publication |
 | `check_day` | ClickHouse, derived (written by a view of `checks`, [data.md#check-day](data.md#check-day)) | per day and relay: the newest check of each kind and the runs of the day; read by the relay list and the relay document |
 | `relay_health_day` | ClickHouse, derived (written by the day job of maintain, [data.md#census-derived](data.md#census-derived)) | per day and relay: state and health at the end of the day, rounds, answered rounds of both writers, `open_ok`, `read_ok`, `write_ok`, median times, the NIP-11 document at the end of the day. (The statistics table `relay_day` is a different table: events per relay and day, [statistics.md](statistics.md#relay-day).) |
 | `bb.relay_check_latest` | ClickHouse view | the stable public view of `relay_latest`, with host-level results joined to each relay |

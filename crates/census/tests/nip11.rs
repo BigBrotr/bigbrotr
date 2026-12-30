@@ -496,6 +496,37 @@ mod nip11 {
     /// The answered `open` rows.
     const OPENED: &str = "SELECT count() FROM checks WHERE type = 'open' AND status = 'ok'";
 
+    // Property: a check that found no room takes nothing from what its relay stated before: `nip11_facts`, which `bb.relay`
+    // reads, has the version of the document of the round before, and the new one once the check has run. Source of truth:
+    // docs/spec/census.md#round-memory ("the document of the relay keeps the last result before it"); the versions here.
+    #[tokio::test]
+    async fn a_check_held_back_keeps_the_last_document() {
+        let net = replay(2, Vec::new()).await;
+        let stated = |version: &str, bytes| json!({"software": "s", "version": version, "name": "n".repeat(bytes)});
+        let w = World::new().await;
+        for i in 0..2 {
+            net.set_nip11(i, Some(stated("1", 0)));
+            w.relay(&format!("back{i}"), net.addr(i), "active", "up")
+                .await;
+        }
+        w.round(&mut w.checks(), T0).await;
+        let of = |v: &str| {
+            format!("SELECT countIf(JSONExtractString(facts, 'version') = '{v}') FROM nip11_facts")
+        };
+        assert_eq!(w.count(&of("1")).await, 2);
+
+        for i in 0..2 {
+            net.set_nip11(i, Some(stated("2", 3_000)));
+        }
+        let mut checks = w.checks().with_hold(5_000);
+        let (rows, _) = w.round(&mut checks, T0 + GET).await;
+        let skips = rows.values().filter(|r| r.status == CheckStatus::Skip);
+        assert_eq!((rows.len(), skips.count()), (2, 1));
+        assert_eq!((w.count(&of("1")).await, w.count(&of("2")).await), (1, 1));
+        w.round(&mut checks, T0 + GET + HALF).await;
+        assert_eq!(w.count(&of("2")).await, 2);
+    }
+
     // Property: a document of 256 KiB is stored and one byte more is a `fail` with no `docs` row; a relay with no
     // document gives `fail` `http` 404; a row with no document has no `doc`, no codes and version 0. The `open` of the
     // two raw relays failed: their `nip11` check runs. Source of truth: docs/spec/census.md#checks (row `nip11`,

@@ -2321,8 +2321,8 @@ mod tests {
     }
 
     /// Property: what decides a later connection or request stays when the others leave: an open socket, the connections of a
-    /// budget that are not back, the requests of the last minute, a run of refusals, the way over IPv6, the pace that
-    /// collect found, and the count of a dial under way. Once they are over they leave too, all but the run, the way and
+    /// budget that are not back, one that the role has not written yet, the requests of the last minute, a run of refusals, the
+    /// way over IPv6, the pace that collect found, and the count of a dial under way. Once they are over they leave too, all but the run, the way and
     /// the pace. Source of truth: docs/spec/collect.md#limits and #backoff, each case by hand.
     #[test]
     fn what_decides_stays() {
@@ -2381,8 +2381,19 @@ mod tests {
         table.part(Part::default());
         let found = table.pace_of(&name(7)) / 2;
         table.refused(&name(7), Refusal::Http(429), None, 0);
+        // The run is over, so the pace alone holds the host.
+        table.end_refusals(&name(7));
         later(&table, &clock, Duration::from_hours(25));
         assert_eq!(table.pace_of(&name(7)), found);
+
+        // The role has not written a connection yet, and what it reads does not have it.
+        let mut reported = table.new_connections();
+        drop(dial(8).unwrap());
+        assert_eq!(reported.try_recv().unwrap().relay, name(8));
+        later(&table, &clock, Duration::from_hours(25));
+        table.told(&name(8), 0, 0);
+        let left = (0..RELAY_CONNS.size).filter(|_| dial(8).is_ok()).count();
+        assert_eq!(left, RELAY_CONNS.size - 1);
     }
 
     /// Property: the table remembers the refusals of `RUNS` hosts and the way of `OVER_V6` relays, the last ones, whether a
