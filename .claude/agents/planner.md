@@ -52,9 +52,8 @@ row.
 
 **Build phase** (`AGENTS.md`). A new feature
 issue has only build-phase boxes, its ordinary edge cases included. Its
-boxes of the move-out list go straight into one comment on H, the parked
-issue "Hardening v1.0: <lane>" of its first lane (none for that lane: its
-second lane; never the "Close" issue): a file outside the checkout with
+boxes of the move-out list go straight into one comment on H (`AGENTS.md`,
+"Where a find goes"): a file outside the checkout with
 the heading `### Planned with "<its title>", build first` and the boxes,
 then `gh issue comment <H> --body-file <file>`. Only you edit the body of
 H, and only in the harden phase. No new "Hardening", "Close", `Run:` or

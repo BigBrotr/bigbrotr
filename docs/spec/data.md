@@ -2733,7 +2733,7 @@ An edit cannot take a user, a profile, a resource or a workload back from a serv
 |---|---|
 | A test database `t_<unix>_<random>` | new for each test ([code.md#isolation](code.md#isolation)) |
 | Hosted CI | new engines in every job |
-| Staging | `deploy/staging/install` deletes the data folder of the stack when `migrate` says that another build made the database ([deploy.md#staging](deploy.md#staging)) |
+| Staging | `deploy/staging/install --fresh` drops the data of the stack; without it the install stops when `migrate` says that another build made the database ([deploy.md#staging](deploy.md#staging)) |
 | The stacks of the load test, the crash drill, the deploy tests and the jobs of `tools/longrun` | a Compose project of their own, whose volumes go at each run |
 | The databases `bigbrotr` and `bb` of the shared development pair (the tracer of `compose.yaml`) | by hand, the two commands below: only these databases go |
 | An installation of a build before `1.0.0`, a `0.x` release too | the data folder is deleted, as the message says; [export](cli.md#export) before it and [import](cli.md#import) after it keep the events |
