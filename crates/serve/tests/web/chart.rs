@@ -3828,6 +3828,59 @@ fn spread_has_two_marks() {
     );
 }
 
+// Property: a small chart has a column for each period while a period is 4 px wide in its smallest box, of 200 px; with one
+// period more it is a line through every whole value, under it one band for the months of low coverage side by side, the
+// other period as a line in the colour of its marks, and the value of the running month a ring. Source of truth: 200 / 4,
+// and the values.
+#[test]
+fn small_charts_of_many_periods_are_lines() {
+    let of = |n: u32| {
+        let value = |k: u32| match k {
+            10..=19 => Value::Low(f64::from(k + 1)),
+            k if k + 1 == n => Value::so_far(5.0),
+            k => Value::Whole(f64::from(k + 1)),
+        };
+        let values: Vec<Value> = (0..n).map(value).collect();
+        let then = Then {
+            name: "a year before",
+            values: vec![(0..n).map(|k| Some(f64::from(n - k))).collect(); 2],
+        };
+        let two = [one("kind 1", values.clone()), one("kind 7", values)];
+        let two = chart::multiples_against(&frame("m"), &months(), &two, Some(&then));
+        tags(two.figure.as_str())
+    };
+    let found = of(50);
+    for (_, svg) in small_charts(&found) {
+        let marks = marks(svg, "", 200.0);
+        let count = |class: &str| marks.iter().filter(|m| m.class == class).count();
+        // 39 whole ones, 10 of low coverage and the outline of the running month
+        assert_eq!((count("bar"), count("then")), (39, 50));
+        assert_eq!((count("hatchbox lowbar"), count("bar-part")), (10, 1));
+        assert!(!svg.iter().any(|t| t.is("line")));
+    }
+    let found = of(51);
+    assert_eq!(
+        key(&found),
+        pairs_of(&[("then", "a year before"), ("hatchbox", "low coverage")])
+    );
+    for (_, svg) in small_charts(&found) {
+        let marks = marks(svg, "", 200.0);
+        let of =
+            |class: &str| -> Vec<&Mark> { marks.iter().filter(|m| m.class == class).collect() };
+        assert!(of("bar").is_empty() && of("then").is_empty());
+        let (own, then) = (of("line c-ink"), of("line cp-2"));
+        assert_eq!((own.len(), then.len()), (1, 1));
+        assert_eq!((own[0].at.len(), then[0].at.len()), (50, 51));
+        // the own line rises to 50 of 51, the other one falls from 51
+        assert!(own[0].at[0].1 > own[0].at[49].1 && then[0].at[0].1 < then[0].at[50].1);
+        let low = of("hatchbox lowband");
+        assert_eq!(low.len(), 1);
+        let (from, to) = (low[0].at[0].0, low[0].at[1].0);
+        assert!(near(from, 200.0 * 10.0 / 51.0, 0.1) && near(to, 200.0 * 20.0 / 51.0, 0.1));
+        assert_eq!(svg.iter().filter(|t| t.name == "circle").count(), 1);
+    }
+}
+
 // Property: with 80 series each has its chart, its column in the table and a hatch of its own; a series with no value,
 // with zeros only or shorter than the others is no chart of another shape. Source of truth: the count of the series, and
 // "unknown is not zero" (docs/spec/web.md#states).

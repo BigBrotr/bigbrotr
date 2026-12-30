@@ -399,12 +399,21 @@ mod tests {
         }
     }
 
-    /// The first cells of the table of the chart: the periods.
+    /// The periods of the table of the chart, by the first cell of each row: one, or "2026-12-05 to 2026-12-09".
     fn periods(chart: &Chart) -> Vec<String> {
         let rows = chart.numbers.as_str().split("<tbody>").nth(1);
         let rows = rows.into_iter().flat_map(|rows| rows.split("<tr").skip(1));
         let first = rows.filter_map(|row| row.split("<td>").nth(1)?.split('<').next());
-        first.map(str::to_owned).collect()
+        let each = |row: &str| -> Vec<String> {
+            let (from, to) = row.split_once(" to ").unwrap_or((row, row));
+            let days = fmt::first_of(from).unwrap()..=fmt::first_of(to).unwrap();
+            let mut all: Vec<String> = days
+                .map(|day| fmt::day(day)[..from.len()].to_owned())
+                .collect();
+            all.dedup();
+            all
+        };
+        first.flat_map(each).collect()
     }
 
     // Property: a chart goes up to the last day of the numbers, or of the request before it, and to the last period with a

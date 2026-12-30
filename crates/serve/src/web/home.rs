@@ -605,9 +605,9 @@ fn summary_path(doc: &StatsSummaryDoc) -> String {
 
 /// `November 2026`, from `2026-11`.
 pub(super) fn month_said(month: &str) -> String {
-    match Date::parse_day(&format!("{month}-01")) {
+    match fmt::first_of(month) {
         Some(day) => {
-            let (year, month, _) = fmt::civil(day.days());
+            let (year, month, _) = fmt::civil(day);
             fmt::month_said(year, month)
         }
         None => month.to_owned(),

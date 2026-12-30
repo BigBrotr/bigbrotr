@@ -5,7 +5,6 @@ use bigbrotr_core::doc::{
     ReplicationDoc, ReplicationThen,
 };
 use bigbrotr_core::kinds::RESTRICTED;
-use bigbrotr_core::time::Date;
 use bigbrotr_query::ReadError;
 use bigbrotr_query::stats::{self, ReplicationAsk, insert_day};
 
@@ -268,10 +267,6 @@ fn coverage_of<'a>(
         .find(|of| of.month == month && of.kind == kind)
 }
 
-fn day_of(month: &str) -> Option<i64> {
-    Date::parse_day(&format!("{month}-01")).map(Date::days)
-}
-
 impl OnRelays {
     /// "relay", or what stands in its place.
     fn unit(&self) -> &'static str {
@@ -313,7 +308,7 @@ impl OnRelays {
         let span = self.own.span(&doc.range, Period::Month);
         // nothing is known of the months after the last one of a document that goes on
         let end = next.as_ref().and_then(|_| last.or(starts().next_back()));
-        let end = end.and_then(day_of).map_or(span.1, |day| day - 1);
+        let end = end.and_then(fmt::first_of).map_or(span.1, |day| day - 1);
         let line = |kind: u16| {
             let own = || {
                 let of_kind = items().filter(move |item| item.kind == kind);
@@ -326,10 +321,13 @@ impl OnRelays {
                 periods.state(&item.month, is_low).drawn(share)
             };
             let mut values: Vec<(i64, Value)> = own()
-                .filter_map(|item| Some((day_of(&item.month)?, value(item))))
+                .filter_map(|item| Some((fmt::first_of(&item.month)?, value(item))))
                 .collect();
             // with `compare` the list has the months that those of the request stand against too
-            let off = doc.not_recorded.iter().filter_map(|month| day_of(month));
+            let off = doc
+                .not_recorded
+                .iter()
+                .filter_map(|month| fmt::first_of(month));
             let off = off.filter(|day| (span.0..=span.1.min(end)).contains(day));
             values.extend(off.map(|day| (day, Value::None(NOT_RECORDED))));
             values.sort_by_key(|(day, _)| *day);
@@ -342,12 +340,12 @@ impl OnRelays {
                 ];
                 let share = |then: &ReplicationThen| percent(then.numbers.one_relay_share);
                 cells.extend(against(item.against.as_ref(), share));
-                Some((day_of(&item.month)?, cells))
+                Some((fmt::first_of(&item.month)?, cells))
             };
             let then = |item: &Replication| {
                 let share = |then: &ReplicationThen| then.numbers.one_relay_share * 100.0;
                 Some((
-                    day_of(&item.month)?,
+                    fmt::first_of(&item.month)?,
                     then_drawn(item.against.as_ref(), share)?,
                 ))
             };

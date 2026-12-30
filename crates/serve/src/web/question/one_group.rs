@@ -4,7 +4,6 @@
 use bigbrotr_core::doc::{
     CollectionScope, Common, MissingWord, OneGroup, OneGroupDoc, OneGroupItem, Period,
 };
-use bigbrotr_core::time::Date;
 use bigbrotr_query::ReadError;
 use bigbrotr_query::stats::{self, OneGroupAsk};
 
@@ -296,10 +295,6 @@ fn month_of(item: &OneGroupItem) -> &str {
     }
 }
 
-fn first_day(month: &str) -> Option<i64> {
-    Date::parse_day(&format!("{month}-01")).map(Date::days)
-}
-
 fn periods(doc: &OneGroupDoc) -> Periods<'_> {
     Periods {
         period: Period::Month,
@@ -343,19 +338,19 @@ impl Alone {
                 None if item.of_events == 0 => Value::None(periods.none),
                 None => Value::None(MissingWord::NotMeasured.label()),
             };
-            Some((first_day(&item.month)?, value))
+            Some((fmt::first_of(&item.month)?, value))
         };
         let beside = |item: &OneGroup| {
             let events = item.events.map(fmt::count).unwrap_or_default();
             let others = [item.of_events, item.on_one_relay, item.not_known].map(fmt::count);
             let cells = [events].into_iter().chain(others).collect();
-            Some((first_day(&item.month)?, cells))
+            Some((fmt::first_of(&item.month)?, cells))
         };
         let items = doc.items.iter().flat_map(|items| items.iter());
         let off = items.filter_map(|item| match item {
             OneGroupItem::NotRecorded(item) if is_shown(&item.month) => {
                 let word = MissingWord::NotRecorded.label();
-                Some((first_day(&item.month)?, Value::None(word)))
+                Some((fmt::first_of(&item.month)?, Value::None(word)))
             }
             _ => None,
         });

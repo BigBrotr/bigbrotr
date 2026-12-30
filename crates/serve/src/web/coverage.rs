@@ -24,6 +24,7 @@ use super::chart::{
 use super::filters::Filters;
 use super::fmt;
 use super::head::{Context, Share, Visit};
+use super::home::{last_month, month_said};
 use super::html::Html;
 use super::page::{Page, Place};
 use super::relay;
@@ -206,19 +207,9 @@ pub(super) fn parts(m: &MonthRelays) -> [Part; 5] {
     ]
 }
 
-/// The month as days since 1970-01-01 of its first one, and its words, "November 2026".
-fn month_said(month: &str) -> String {
-    let read = month.split_once('-');
-    let read = read.and_then(|(year, month)| Some((year.parse().ok()?, month.parse().ok()?)));
-    read.map_or_else(
-        || month.to_owned(),
-        |(year, month)| fmt::month_said(year, month),
-    )
-}
-
 /// The share of the collected relays that covered the newest month whose every day is counted.
 fn answer(items: &[MonthRelays], complete_to: &str) -> Option<Html> {
-    let last = super::home::last_month(complete_to)?;
+    let last = last_month(complete_to)?;
     let of = items.iter().find(|item| item.month == last)?;
     let before = items.iter().skip_while(|item| item.month != last).nth(1);
     let share = |m: &MonthRelays| fmt::ratio(m.relays_covered, m.relays_collected);
@@ -283,7 +274,7 @@ fn of_months(items: &[MonthRelays], address: &Address, complete_to: &str) -> Opt
         period: "Month of the events",
         unit: "relays",
     };
-    let closed = super::home::last_month(complete_to).unwrap_or_default();
+    let closed = last_month(complete_to).unwrap_or_default();
     let columns: Vec<(bool, [Part; 5])> = items
         .iter()
         .rev()
@@ -676,7 +667,7 @@ impl CoveragePage {
         let day = complete_to.as_deref().unwrap_or_default();
         let chart = months.and_then(|items| of_months(items, address, day));
         // the month that still runs has the sessions of its first days alone
-        let closed = super::home::last_month(day).unwrap_or_default();
+        let closed = last_month(day).unwrap_or_default();
         let shown = months.unwrap_or_default().iter();
         let low: Vec<String> = low_months(shown.filter(|m| m.month <= closed));
         let earlier = lists

@@ -4,7 +4,6 @@
 use bigbrotr_core::doc::{
     CollectionScope, MissingWord, NoHolderLeft, NoHolderLeftDoc, NoHolderLeftItem, Period,
 };
-use bigbrotr_core::time::Date;
 use bigbrotr_query::ReadError;
 use bigbrotr_query::stats::{self, NoHolderLeftAsk, insert_day};
 
@@ -215,10 +214,6 @@ fn periods(doc: &NoHolderLeftDoc) -> Periods<'_> {
     }
 }
 
-fn first_day(month: &str) -> Option<i64> {
-    Date::parse_day(&format!("{month}-01")).map(Date::days)
-}
-
 impl NoneLeft {
     /// `last`: a month that the next page has whole.
     fn over_time<'a>(&self, doc: &'a NoHolderLeftDoc, last: Option<&str>) -> OverTime<'a> {
@@ -233,7 +228,7 @@ impl NoneLeft {
                     true => State::Whole.drawn(fmt::float(item.none_left)),
                     false => Value::None(not_audited()),
                 };
-                Some((first_day(&item.month)?, value))
+                Some((fmt::first_of(&item.month)?, value))
             };
             let cells = |item: &NoHolderLeft| {
                 let [events, caused, unknown] =
@@ -243,13 +238,13 @@ impl NoneLeft {
                 } else {
                     not_audited().to_owned()
                 };
-                Some((first_day(&item.month)?, vec![events, caused, unknown]))
+                Some((fmt::first_of(&item.month)?, vec![events, caused, unknown]))
             };
             let items = doc.items.iter().flat_map(|items| items.iter());
             let off = items.filter_map(|item| match item {
                 NoHolderLeftItem::NotRecorded(item) if is_shown(&item.month) => {
                     let word = MissingWord::NotRecorded.label();
-                    Some((first_day(&item.month)?, Value::None(word)))
+                    Some((fmt::first_of(&item.month)?, Value::None(word)))
                 }
                 _ => None,
             });

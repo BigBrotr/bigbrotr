@@ -102,7 +102,7 @@ fn about(ms: u64) -> [Part; 2] {
         _ => (86_400_000, "d"),
     };
     let n = fmt::count((ms + unit / 2) / unit);
-    let sign = if ms % unit == 0 { "" } else { "≈" };
+    let sign = if ms.is_multiple_of(unit) { "" } else { "≈" };
     [("val", format!("{sign}{n}")), ("u", format!(" {name}"))]
 }
 

@@ -1,10 +1,13 @@
-//! Small multiples: one small column chart for each series on one x axis, each with a scale of its own.
+//! Small multiples: one small chart for each series on one x axis, each with a scale of its own. Its columns are a line
+//! where they would be too thin.
 
 use askama::Template;
 
+use super::axis::{centre, index};
 use super::columns::{bars, lit, marks_of_then, numbers_of};
-use super::draw::{Anchor, Drawing, Mark, Pc, Px, Scale, Text};
-use super::hit::{draw_hits, have_targets};
+use super::draw::{Across, Anchor, Drawing, Mark, Pc, Px, Scale, Text};
+use super::hit::{LEAST, draw_hits, have_targets};
+use super::lines;
 use super::{
     Chart, Column, Frame, LOW, Plot, Series, THEN, Then, Value, alone, empty, figure, key, low,
     named, nothing, number, numbers, reasons, say_gaps,
@@ -17,6 +20,8 @@ const BAR: f64 = 0.72;
 const HEIGHT: f64 = 48.0;
 /// The smallest box of a small chart: the least column of the grid of the stylesheet.
 const SMALLEST: f64 = 200.0;
+/// The narrowest period with a column: under a pointer it is as narrow.
+const COLUMN: f64 = LEAST;
 
 /// One small chart for each series, with its last and its largest value in words. A stack would show the trend of its
 /// lowest part only.
@@ -163,7 +168,7 @@ fn has_number(values: &[Value]) -> bool {
     values.iter().any(|value| value.number().is_some())
 }
 
-/// The columns, with the first and the last period under them.
+/// The columns, or a line, with the first and the last period under them.
 fn draw(
     plot: &Plot<'_>,
     (column, then): (&Column, Option<&Column>),
@@ -175,14 +180,21 @@ fn draw(
     let most = known.chain(numbers_of(then)).fold(0.0, f64::max);
     let scale = Scale::to(most, 2.0, HEIGHT - 2.0);
     let mut drawing = Drawing::bare("ch-mult", SMALLEST, HEIGHT + 20.0);
-    drawing.keep_to_columns(n, BAR);
-    let column = std::slice::from_ref(column);
-    if has_number(values) {
-        say_gaps(&mut drawing, column, n, (2.0, HEIGHT - 2.0));
+    let is_line = COLUMN * index(n) > SMALLEST;
+    if !is_line {
+        drawing.keep_to_columns(n, BAR);
     }
-    bars(&mut drawing, &scale, values, BAR);
-    if let Some((_, then)) = then {
-        marks_of_then(&mut drawing, &scale, then, BAR);
+    let one = std::slice::from_ref(column);
+    if has_number(values) {
+        say_gaps(&mut drawing, one, n, (2.0, HEIGHT - 2.0));
+    }
+    if is_line {
+        lines::small(&mut drawing, &scale, column, then);
+    } else {
+        bars(&mut drawing, &scale, values, BAR);
+        if let Some((_, then)) = then {
+            marks_of_then(&mut drawing, &scale, then, BAR);
+        }
     }
     drawing.marks.push(Mark::Horizontal {
         y: Px(HEIGHT + 0.5),
@@ -198,9 +210,15 @@ fn draw(
             parts: vec![("", plot.x.short(k))],
         });
     }
-    let lit = lit(&scale, values, BAR);
     if is_pointed {
-        let columns: Vec<Column> = column.iter().chain(then).cloned().collect();
+        let column = lit(&scale, values, BAR);
+        // on a line a rule at the period, as in a large chart
+        let rule = |k| Across::Pixels(Pc(centre(k, n)), Px(1.0), Anchor::Middle);
+        let lit = |k| match column(k)? {
+            _ if is_line => Some((rule(k), 2.0, HEIGHT - 2.0)),
+            column => Some(column),
+        };
+        let columns: Vec<Column> = one.iter().chain(then).cloned().collect();
         draw_hits(&mut drawing, plot, (&columns, n), (2.0, HEIGHT), lit);
     }
     drawing

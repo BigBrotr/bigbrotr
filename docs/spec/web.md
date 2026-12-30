@@ -608,7 +608,7 @@ A month that is not in the `coverage` of its document was asked of no relay, bec
 |---|---|---|---|
 | events, keys, requests per month, week or day | columns, from the left to the right; more than 100 periods are a line. The ticks are months ("Nov", with the year under the first one and under each new year) or days ("8 Dec"; a week by its Monday) | linear from 0; UTC days | 1 |
 | what the months of a whole are made of (the coverage) | stacked columns: the parts of each month add up | linear from 0 | 6 |
-| events by family over time | small multiples: one small column chart per family on one x axis. A stack shows only the trend of its lowest part | each its own y from 0 | 6 and "others" |
+| events by family over time | small multiples: one small column chart per family on one x axis; of more than 50 periods a line, for its columns would be thinner than 3 px. A stack shows only the trend of its lowest part | each its own y from 0 | 6 and "others" |
 | keys that signed an event, by day, week, month | one chart per period | linear from 0 | 2 by month (signed an event; on two days or more), as lines on one scale with a key |
 | replication; the most active keys | columns by month of the share; for replication also columns by bucket of relays for the last month, with the cumulative share in the numbers | linear, 0 to 100 %; the buckets from 0 | 1; kinds as small multiples |
 | how fast an event spreads | a row for each number of relays with two marks, a full one at the time of half of the events and a ring at that of 95 %, as the timeline of an event | x: log time after the first arrival | 6 rows |

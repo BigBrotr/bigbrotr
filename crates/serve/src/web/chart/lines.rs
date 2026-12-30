@@ -65,15 +65,7 @@ pub(super) fn draw(
     let (steps, height) = if narrow { (2.0, 130.0) } else { (5.0, 150.0) };
     let values = values.filter_map(Value::number);
     let scale = Scale::over(plot.unit, values, steps, (TOP, height));
-    let points: Vec<Vec<Point>> = lines
-        .iter()
-        .map(|(_, values)| {
-            let points = values.iter().enumerate();
-            points
-                .filter_map(|(k, v)| v.point().map(|v| Point { k, v }))
-                .collect()
-        })
-        .collect();
+    let points = points(lines);
     // the last value of each line, the words of one in part, and its label
     let ends: Vec<(usize, Point, Option<&str>, Vec<Part>)> = lines
         .iter()
@@ -108,42 +100,7 @@ pub(super) fn draw(
     scale.grid(&mut drawing);
 
     say_gaps(&mut drawing, lines, n, (TOP, scale.height));
-    let bands = low_runs(lines, n);
-    let bands = bands.into_iter().map(|(first, last, _)| Hatch {
-        x: Across::Share(
-            Pc(index(first) / index(n)),
-            Pc(index(last + 1 - first) / index(n)),
-        ),
-        y: Px(TOP),
-        height: Px(scale.height),
-        title: String::new(),
-    });
-    let bands: Vec<Hatch> = bands.collect();
-    if !bands.is_empty() {
-        drawing.has_low = true;
-        drawing.marks.push(Mark::Hatches("hatchbox lowband", bands));
-    }
-    let mut paths = Vec::new();
-    for (i, points) in points.iter().enumerate() {
-        let class = colour(i, many);
-        let runs = points.chunk_by(|a, b| a.k + 1 == b.k);
-        let (alone, joined): (Vec<&[Point]>, Vec<&[Point]>) = runs.partition(|run| run.len() == 1);
-        let path = |runs, area| path(runs, n, scale.top, area);
-        if !many {
-            paths.push(Path::line(format!("area {class}"), path(&joined, true)));
-        }
-        paths.push(Path::line(format!("line {class}"), path(&joined, false)));
-        paths.push(Path::line(
-            format!("line alone {class}"),
-            path(&alone, false),
-        ));
-    }
-    paths.retain(|path| !path.d.is_empty());
-    drawing.marks.push(Mark::Paths {
-        y: Px(TOP),
-        height: Px(scale.height),
-        paths,
-    });
+    trace(&mut drawing, &scale, lines, n, |i| colour(i, many));
 
     let places: Vec<f64> = ends.iter().map(|(_, last, ..)| scale.y(last.v)).collect();
     let places = spread(&places, 16.0, TOP, scale.floor() + 6.0);
@@ -209,6 +166,80 @@ pub(super) fn draw(
     };
     draw_hits(&mut drawing, plot, (lines, n), (TOP, scale.floor()), rule);
     drawing
+}
+
+/// The points of each line.
+fn points(lines: &[Column]) -> Vec<Vec<Point>> {
+    let of = |(_, values): &Column| {
+        let points = values.iter().enumerate();
+        points
+            .filter_map(|(k, v)| v.point().map(|v| Point { k, v }))
+            .collect()
+    };
+    lines.iter().map(of).collect()
+}
+
+/// The lines in the field of `scale`, each in its colour, over the bands of low coverage. One line has its area under it.
+fn trace(
+    drawing: &mut Drawing,
+    scale: &Scale,
+    lines: &[Column],
+    n: usize,
+    colour: impl Fn(usize) -> String,
+) {
+    let (top, height) = (scale.floor() - scale.height, scale.height);
+    let bands = low_runs(lines, n);
+    let bands = bands.into_iter().map(|(first, last, _)| Hatch {
+        x: Across::Share(
+            Pc(index(first) / index(n)),
+            Pc(index(last + 1 - first) / index(n)),
+        ),
+        y: Px(top),
+        height: Px(height),
+        title: String::new(),
+    });
+    let bands: Vec<Hatch> = bands.collect();
+    if !bands.is_empty() {
+        drawing.has_low = true;
+        drawing.marks.push(Mark::Hatches("hatchbox lowband", bands));
+    }
+    let mut paths = Vec::new();
+    for (i, points) in points(lines).iter().enumerate() {
+        let class = colour(i);
+        let runs = points.chunk_by(|a, b| a.k + 1 == b.k);
+        let (alone, joined): (Vec<&[Point]>, Vec<&[Point]>) = runs.partition(|run| run.len() == 1);
+        let path = |runs, area| path(runs, n, scale.top, area);
+        if lines.len() == 1 {
+            paths.push(Path::line(format!("area {class}"), path(&joined, true)));
+        }
+        paths.push(Path::line(format!("line {class}"), path(&joined, false)));
+        paths.push(Path::line(
+            format!("line alone {class}"),
+            path(&alone, false),
+        ));
+    }
+    drawing.push_paths((top, height), paths);
+}
+
+/// The line of a small chart whose columns would be too thin, over the line of the other period, which has the colour of its
+/// marks; a last value of a part of its period is a ring.
+pub(super) fn small(drawing: &mut Drawing, scale: &Scale, own: &Column, then: Option<&Column>) {
+    let (_, values) = own;
+    let n = values.len();
+    let lines: Vec<Column> = [own].into_iter().chain(then).cloned().collect();
+    let colour = |i| if i == 0 { "c-ink" } else { "cp-2" }.to_owned();
+    trace(drawing, scale, &lines, n, colour);
+    let last = values.iter().enumerate().rev();
+    let mut last = last.filter_map(|(k, value)| Some((k, value.number()?, value.of_part())));
+    if let Some((k, v, Some(_))) = last.next() {
+        drawing.marks.push(Mark::Dot {
+            x: Pc(centre(k, n)),
+            y: Px(scale.y(v)),
+            radius: Px(2.5),
+            class: "c-ink".to_owned(),
+            is_ring: true,
+        });
+    }
 }
 
 /// The name of line `i` over or under it, at the point nearest to its middle where it covers no line and no words; with no
