@@ -517,7 +517,8 @@ impl Rig {
 
 /// The round of `job` at `now`, which neither waits nor meets another one.
 async fn done(job: Job<'_>, keep: &Keep, now: u64) -> Done {
-    match keep::round(job, keep, at(now)).await.unwrap() {
+    // Boxed: it is part of the future of a test, which another helper takes by value.
+    match Box::pin(keep::round(job, keep, at(now))).await.unwrap() {
         Round::Done(done) => done,
         other => panic!("{other:?}"),
     }
