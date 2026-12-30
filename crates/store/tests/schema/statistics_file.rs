@@ -219,6 +219,24 @@ async fn a_first_run_that_stopped_leaves_no_table() {
     assert_eq!(key(&db).await, "day, kind, ins");
 }
 
+// Property: a run ends the wait also when the clock of the host was ahead at the run before and is right now. Source of
+// truth: the run of a day later, written here, whose `kind_day` another build made.
+#[tokio::test]
+async fn a_clock_set_back_ends_the_wait() {
+    let db = TempDb::unmigrated().await;
+    migrations::migrate(db.store(), Mode::Apply).await.unwrap();
+    ch(
+        &db,
+        "INSERT INTO schema_statistics SELECT now64(6) + INTERVAL 1 DAY, name, \
+         if(name = 'kind_day', 'of another build', sha256), columns FROM schema_statistics",
+    )
+    .await;
+    let done = migrations::migrate(db.store(), Mode::Apply).await.unwrap();
+    assert_eq!(done, [Step::Statistics]);
+    let waits = migrations::migrate(db.store(), Mode::Check).await.unwrap();
+    assert_eq!(waits, []);
+}
+
 // Property: a table that the file has no more goes with the tables of its steps, its state and its job, and what was made
 // from it is counted again. Source of truth: the tables of the system and the rows of `derived` and `job`.
 #[tokio::test]

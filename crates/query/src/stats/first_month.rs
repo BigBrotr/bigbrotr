@@ -31,7 +31,7 @@ impl NoMonth {
     /// The word of it for a part of a document that answers without it.
     pub(super) fn word(&self) -> MissingWord {
         match self {
-            NoMonth::Until(_) => MissingWord::NotYet,
+            NoMonth::Until(first) => first.word(),
             NoMonth::Never => MissingWord::NotMeasured,
         }
     }
@@ -78,12 +78,18 @@ impl FirstMonth {
 
 impl Reads<'_> {
     /// The refusal of a question whose table of `by` never ended a run; `is_rebuilding`: its months are computed now.
-    pub(super) async fn no_month(&self, by: ByRun, is_rebuilding: bool) -> ReadError {
-        match self.first_month(by, COUNTED, is_rebuilding).await {
-            Ok(Some(first)) => ReadError::NoStatistics(first),
-            Ok(None) => self.no_statistics().await,
-            Err(e) => e,
-        }
+    pub(super) async fn no_month(
+        &self,
+        (table, by): (&str, ByRun),
+        is_rebuilding: bool,
+    ) -> ReadError {
+        let first = match self.first_month(by, COUNTED, is_rebuilding).await {
+            Ok(Some(first)) => first,
+            Ok(None) => return self.no_statistics(&[table, by.fed_by]).await,
+            Err(e) => return e,
+        };
+        let first = self.q.or_failed(first, &[table], None, self.rest).await;
+        ReadError::NoStatistics(first)
     }
 
     /// Why `table` of `by`, in the state `state`, has no row of the months `asked`. `None`: they were counted and gave none,
@@ -108,7 +114,12 @@ impl Reads<'_> {
         let months = (asked.0.max(COUNTED.0), asked.1.min(COUNTED.1));
         if self.has_events(by, months, state.done_ins).await? {
             let first = self.first_month(by, months, state.is_rebuilding).await?;
-            return Ok(first.map(NoMonth::Until));
+            let Some(first) = first else {
+                return Ok(None);
+            };
+            let of = [table];
+            let first = self.q.or_failed(first, &of, Some(months), self.rest);
+            return Ok(Some(NoMonth::Until(first.await)));
         }
         let is_never = self.has_events(by, asked, state.done_ins).await?;
         Ok(is_never.then_some(NoMonth::Never))

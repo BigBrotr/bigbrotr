@@ -34,11 +34,15 @@ const STEP: u64 = 2_000;
 /// and plans the read of each hundred.
 const RISING: u64 = 500;
 const TAGGED: u64 = 80;
+/// Those of the walk through every row, and the budget of its requests: each half of the table is larger. A page of 500
+/// bodies costs half a second of CPU, so the table is no larger than that needs.
+const SLICED: u64 = 150;
+const OF_SLICE: u64 = 6_000;
 /// The number of the middle one of `epochs` epochs of `rising`, the first of the two with the tag.
 const fn middle_of(epochs: u64) -> u64 {
     E0 + (epochs / 2 - 1) * STEP
 }
-const MIDDLE: u64 = middle_of(RISING);
+const MIDDLE: u64 = middle_of(SLICED);
 
 /// An item of a walk: the number of its epoch and its id.
 type Arrived = (u64, String);
@@ -152,8 +156,8 @@ fn by_arrival(fields: &str, limit: usize) -> Filter {
     ))
 }
 
-/// The 50,000 rows of `rising` in the order of the walk, too many pages for one test: `sliced_from_start` walks up to the
-/// end of the middle epoch, `sliced_from_middle` from there. Gives the 25,000 rows of each.
+/// The 15,000 rows of `rising` in the order of the walk, too many pages for one test: `sliced_from_start` walks up to the
+/// end of the middle epoch, `sliced_from_middle` from there. Gives the 7,500 rows of each.
 async fn halves(db: &TempDb) -> (Vec<Arrived>, Vec<Arrived>) {
     let mut first: Vec<Arrived> = db
         .clickhouse()
@@ -163,9 +167,9 @@ async fn halves(db: &TempDb) -> (Vec<Arrived>, Vec<Arrived>) {
         .fetch_all()
         .await
         .unwrap();
-    assert_eq!(first.len(), 50_000);
-    let second = first.split_off(25_000);
-    assert!(first[24_999].0 == MIDDLE && second[0].0 > MIDDLE);
+    assert_eq!(first.len(), 15_000);
+    let second = first.split_off(7_500);
+    assert!(first[7_499].0 == MIDDLE && second[0].0 > MIDDLE);
     (first, second)
 }
 
@@ -175,7 +179,7 @@ async fn halves(db: &TempDb) -> (Vec<Arrived>, Vec<Arrived>) {
 // `events` with the epoch computed from `created_at`, and `system.query_log`, as admin.
 #[tokio::test]
 async fn sliced_from_start() {
-    let db = rising(RISING).await;
+    let db = rising(SLICED).await;
     let q = query(&db).await;
     let (expected, _) = halves(&db).await;
     db.postgres()
@@ -185,7 +189,7 @@ async fn sliced_from_start() {
         ))
         .await
         .unwrap();
-    let got = walk(&db, &q, &by_arrival("", 500), None, 20_000).await;
+    let got = walk(&db, &q, &by_arrival("", 500), None, OF_SLICE).await;
     assert_eq!(got.items, expected);
     let end = moved(&db, &got.next, MIDDLE, &"ff".repeat(32)).await;
     assert_eq!(got.next, end);
@@ -195,22 +199,22 @@ async fn sliced_from_start() {
 // the walk fits the budget of a visitor too, for whom the engine does not take the first epoch from the keys.
 #[tokio::test]
 async fn sliced_from_middle() {
-    let db = rising(RISING).await;
+    let db = rising(SLICED).await;
     let q = query(&db).await;
     let (_, expected) = halves(&db).await;
     let f = by_arrival("", 500);
     let first = q
-        .events(&f, Newest::OfAnyDate, None, budget(20_000))
+        .events(&f, Newest::OfAnyDate, None, budget(OF_SLICE))
         .await
         .unwrap();
     let visitor = common::anonymous(&db).await;
     let of_visitor = visitor
-        .events(&f, Newest::OfAnyDate, None, budget(20_000))
+        .events(&f, Newest::OfAnyDate, None, budget(OF_SLICE))
         .await
         .unwrap();
     assert_eq!(arrived(&of_visitor), arrived(&first));
     let middle = moved(&db, &next_of(&first).unwrap(), MIDDLE, &"ff".repeat(32)).await;
-    let got = walk(&db, &q, &f, Some(middle), 20_000).await;
+    let got = walk(&db, &q, &f, Some(middle), OF_SLICE).await;
     assert_eq!(got.items, expected);
 }
 
@@ -797,10 +801,10 @@ async fn an_item_for_each_body() {
 #[tokio::test]
 async fn too_many_addresses() {
     let db = database().await;
-    // three versions of 10,000 authors, on the insert day of their rows: none is from the future
-    let author = "SHA256(toString(number % 10000))";
+    // three versions of 5,000 authors, on the insert day of their rows: none is from the future
+    let author = "SHA256(toString(number % 5000))";
     let at = format!("{INS} * 86400 + number");
-    bodies(&db, "v", 30_000, ["30023", author, &at, "[]"]).await;
+    bodies(&db, "v", 15_000, ["30023", author, &at, "[]"]).await;
     rebuild(&db, &ALL).await;
     let epoch = format!("{E0} + intDiv(created_at - {INS} * 86400, 1000) * {STEP}");
     arrive(&db, &epoch, "1").await;

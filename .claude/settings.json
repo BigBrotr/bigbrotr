@@ -78,6 +78,7 @@
       "Edit(**/.mcp.json)",
       "Edit(**/.git/green-trees)",
       "Edit(**/.git/loop.log)",
+      "Edit(**/.git/loop.session)",
       "Edit(**/tools/gate)",
       "Edit(**/tools/merge-train)",
       "Edit(**/tools/promote)",
@@ -149,7 +150,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "touch \"${CLAUDE_PROJECT_DIR}/.git/loop.beat\" 2>/dev/null || :"
+            "command": "{ f=\"${CLAUDE_PROJECT_DIR}/.git/loop\"; touch \"$f.beat\"; [ -z \"$BB_LOOP\" ] || [ -z \"$CLAUDE_CODE_SESSION_ID\" ] || { echo \"$CLAUDE_CODE_SESSION_ID\" > \"$f.session.$$\" && mv \"$f.session.$$\" \"$f.session\"; }; } 2>/dev/null || :"
           }
         ]
       },

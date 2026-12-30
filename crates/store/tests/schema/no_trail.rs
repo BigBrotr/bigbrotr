@@ -284,6 +284,28 @@ fn findings(files: &[(String, String)]) -> Vec<String> {
                 "{path}:{line}: rule 1: {refused} is no statement of a schema file"
             ));
         }
+        if !path.contains("/postgres/") {
+            continue;
+        }
+        // The fingerprint would read another text there than PostgreSQL does (docs/spec/data.md#fingerprint).
+        for (i, line) in text.lines().enumerate() {
+            let of_a_function = line.ends_with(" AS $$") || line == "$$;";
+            for (sign, there) in [
+                ("a backslash", line.contains('\\')),
+                ("/*", line.contains("/*")),
+                (
+                    "$ outside of a function",
+                    line.contains('$') && !of_a_function,
+                ),
+            ] {
+                if there {
+                    out.push(format!(
+                        "{path}:{}: rule 1: {sign} in a file of PostgreSQL",
+                        i + 1
+                    ));
+                }
+            }
+        }
     }
 
     // 2. No version mark above 1 in the paths of the product, and each mark is somewhere. 3. No word of the list in
@@ -405,6 +427,7 @@ fn no_trail() {
 fn no_trail_finds_each_planted_case() {
     // The marks and the word are put together here, so that this file holds none of them.
     let schema = "migrations/clickhouse/0001_record.sql";
+    let tables = "migrations/postgres/0001_record.sql";
     let source = "crates/store/src/planted.rs";
     let test = "crates/store/tests/planted.rs";
     let version = format!("// bigbrotr.status/{}\n", 2);
@@ -421,7 +444,7 @@ fn no_trail_finds_each_planted_case() {
     let schema_file = format!("crates/store/schemas/planted-{}.json", 2);
     // (case, file, planted text, its finding: the line counted from the first planted line, the rule, a word of it)
     type Planted<'a> = (&'a str, &'a str, &'a str, Option<(usize, u8, &'a str)>);
-    let cases: [Planted; 18] = [
+    let cases: [Planted; 21] = [
         (
             "a second migration file",
             "migrations/postgres/0002_planted.sql",
@@ -451,6 +474,24 @@ fn no_trail_finds_each_planted_case() {
             schema,
             "-- a comment\nDROP TABLE events;\n",
             Some((1, 1, "DROP")),
+        ),
+        (
+            "a text of PostgreSQL that ends with a backslash",
+            tables,
+            "CREATE TABLE a (b text DEFAULT '\\', c text DEFAULT 'x -- y');\n",
+            Some((0, 1, "a backslash")),
+        ),
+        (
+            "a comment in a comment",
+            tables,
+            "CREATE TABLE c (b text,\n /* /* */ c text, -- */\n d text);\n",
+            Some((1, 1, "/*")),
+        ),
+        (
+            "a text of PostgreSQL between dollars",
+            tables,
+            "CREATE TABLE d (b text DEFAULT $$x  y$$);\n",
+            Some((0, 1, "$ outside")),
         ),
         (
             "a document name in a source file",

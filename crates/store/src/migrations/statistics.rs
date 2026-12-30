@@ -358,7 +358,9 @@ async fn write<'a>(
     let tables: Vec<(&str, &str, &str)> = tables
         .map(|(name, form)| (name, form.sha256.as_str(), form.columns.as_str()))
         .collect();
-    ch.query("INSERT INTO schema_statistics SELECT now64(6), t.1, t.2, t.3 FROM (SELECT arrayJoin(?) AS t)")
+    ch.query("INSERT INTO schema_statistics \
+         SELECT (SELECT greatest(now64(6), max(applied) + INTERVAL 1 MICROSECOND) FROM schema_statistics), t.1, t.2, t.3 \
+         FROM (SELECT arrayJoin(?) AS t)")
         .bind(tables)
         .execute()
         .await

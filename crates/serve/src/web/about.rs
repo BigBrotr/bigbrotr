@@ -214,6 +214,10 @@ pub(super) fn rank_said(state: RankSurface) -> (&'static str, &'static str) {
             "not known yet: maintain has not read the runs of the ranking",
         ),
         RankSurface::NoConvergedRun => ("no_converged_run", "no ranking yet: no run has converged"),
+        RankSurface::Failed => (
+            "failed",
+            "no ranking: the count of it failed, and it is tried again",
+        ),
         RankSurface::OverTheMemoryBound => (
             "over_memory_bound",
             "no ranking: the graph needs more memory than this machine gives it",

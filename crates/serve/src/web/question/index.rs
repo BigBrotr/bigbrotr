@@ -2,8 +2,10 @@
 //! (docs/spec/web.md#stats-index).
 
 use std::collections::BTreeMap;
+use std::time::SystemTime;
 
 use askama::Template;
+use axum::extract::State;
 use bigbrotr_core::doc::{
     By, IndexItem, MissingWord, Network, Now, Period, Question as Of, RankSurface, Reference,
     RelayCount, RelayScope, RelaysBy, Sought, StatsIndexDoc, Theme, Unit, labels,
@@ -17,7 +19,7 @@ use bigbrotr_query::{KindsAsk, RankAsk, ReadError, RelayFilter};
 
 use super::count::{kind_said, signed};
 use super::{INDEX, named, said, words};
-use crate::http::Problem;
+use crate::http::{App, Problem};
 use crate::web::about::rank_said;
 use crate::web::blocks::{Source, Title};
 use crate::web::chart::{Axis, Frame, Plot, Series, Tables, Value, sparklines};
@@ -159,7 +161,11 @@ struct Elsewhere<'a> {
     question: &'a str,
 }
 
-pub(in crate::web) async fn index(visit: Visit, tables: Tables) -> Result<Html, Problem> {
+pub(in crate::web) async fn index(
+    State(app): State<std::sync::Arc<App>>,
+    visit: Visit,
+    tables: Tables,
+) -> Result<Html, Problem> {
     let doc = stats::index(visit.query(), visit.budget()).await?;
     let mut silent: BTreeMap<&str, Silent> = BTreeMap::new();
     if !doc.missing.0.is_empty() {
@@ -208,7 +214,8 @@ pub(in crate::web) async fn index(visit: Visit, tables: Tables) -> Result<Html, 
             )),
         });
     }
-    let answers = answers(&visit, &doc, &silent).await;
+    let has_geo = app.installation.about.geo;
+    let answers = answers(&visit, &doc, &silent, has_geo).await;
     let base = Page {
         tables,
         ..visit.page("Statistics")
@@ -219,7 +226,12 @@ pub(in crate::web) async fn index(visit: Visit, tables: Tables) -> Result<Html, 
 /// The answers of `others` by their path. A read that fails takes its own row alone.
 type Answers = BTreeMap<&'static str, Result<Html, Silent>>;
 
-async fn answers(visit: &Visit, doc: &StatsIndexDoc, silent: &BTreeMap<&str, Silent>) -> Answers {
+async fn answers(
+    visit: &Visit,
+    doc: &StatsIndexDoc,
+    silent: &BTreeMap<&str, Silent>,
+    has_geo: bool,
+) -> Answers {
     let of_events = silent.get(Of::Events.word());
     let events = doc.items.iter().find(|i| i.question == Of::Events.word());
     let month = events
@@ -233,7 +245,10 @@ async fn answers(visit: &Visit, doc: &StatsIndexDoc, silent: &BTreeMap<&str, Sil
     };
     let map = async {
         match has(MAP) {
-            true => Some((MAP, most_relays(visit).await.map_err(|e| unread(&e)))),
+            true => Some((
+                MAP,
+                most_relays(visit, has_geo).await.map_err(|e| unread(&e)),
+            )),
             false => None,
         }
     };
@@ -261,7 +276,8 @@ async fn answers(visit: &Visit, doc: &StatsIndexDoc, silent: &BTreeMap<&str, Sil
             false => None,
         }
     };
-    let (map, (kinds, rank)) = visit.both(map, visit.both(kinds, rank)).await;
+    let then = async { (kinds.await, rank.await) };
+    let (map, (kinds, rank)) = visit.both(map, then).await;
     let moved = moved(doc).unwrap_or_else(|| {
         Err(of_events.cloned().unwrap_or(Silent {
             label: "not yet",
@@ -306,7 +322,7 @@ fn moved(doc: &StatsIndexDoc) -> Option<Result<Html, Silent>> {
 }
 
 /// The answer of a row in one sentence: a name, which leads to its page where this serve has one, and what it has.
-fn leads(name: Html, href: Option<String>, words: &str) -> Html {
+fn leads(name: Html, href: Option<String>, words: Html) -> Html {
     #[derive(Template)]
     #[template(
         source = r#"<b>{% if let Some(href) = href %}<a href="{{ href }}">{{ name }}</a>{% else %}{{ name }}{% endif %}</b> {{ words }}"#,
@@ -317,16 +333,12 @@ fn leads(name: Html, href: Option<String>, words: &str) -> Html {
         href: Option<String>,
         words: Html,
     }
-    Html::of(&Leads {
-        name,
-        href,
-        words: fmt::said(words),
-    })
+    Html::of(&Leads { name, href, words })
 }
 
 /// The country with the most relays, and with no place for any of them the network. The countries are those of the
 /// clearnet: an overlay relay has no address to place.
-async fn most_relays(visit: &Visit) -> Result<Html, ReadError> {
+async fn most_relays(visit: &Visit, has_geo: bool) -> Result<Html, ReadError> {
     let (q, budget) = (visit.query(), visit.budget());
     let clearnet = RelayFilter {
         network: vec![Network::Clearnet],
@@ -340,9 +352,14 @@ async fn most_relays(visit: &Visit) -> Result<Html, ReadError> {
         let list = format!("?{field}={value}&scope={scope}");
         let words = format!("{}{end}", most(counts, scope)?);
         let href = visit.context().to("/relays", &list);
-        Some(leads(Html::text(value), href, &words))
+        Some(leads(Html::text(value), href, fmt::said(&words)))
     };
-    let placed = placed(&countries.items);
+    // the registry keeps the places of a database that the configuration no longer names, and the map shows none of them
+    let placed = if has_geo {
+        placed(&countries.items)
+    } else {
+        Vec::new()
+    };
     if let Some(said) = of("country", &placed, countries.scope, " with a place") {
         return Ok(said);
     }
@@ -390,35 +407,82 @@ async fn largest_of(visit: &Visit, month: &str) -> Result<Option<Html>, ReadErro
         as_of: None,
         without_disk: true,
     };
-    let first = Paging {
-        limit: 1,
+    // the second one says whether the first is alone
+    let two = Paging {
+        limit: 2,
         after: None,
     };
-    let doc = stats::events(visit.query(), &ask, first, visit.budget()).await?;
-    let first = doc.items.iter().flatten().next();
-    Ok(first.and_then(|item| {
-        let events = fmt::counted(item.numbers.events, "event");
-        let words = format!("has the most: {events}, {}", month_said(month));
-        let kind = item.group.kind?;
-        let href = visit.context().kind(kind);
-        Some(leads(fmt::said(&kind_said(kind)), href, &words))
-    }))
+    let doc = stats::events(visit.query(), &ask, two, visit.budget()).await?;
+    let items = doc.items.iter().flatten();
+    let kinds: Vec<(u16, u64)> = items
+        .filter_map(|item| Some((item.group.kind?, item.numbers.events)))
+        .collect();
+    let events = |n| {
+        let events = fmt::counted(n, "event");
+        fmt::said(&format!("{events}, {}", month_said(month)))
+    };
+    Ok(largest(visit.context(), &kinds, "", events))
 }
 
 /// The largest kind of everything stored, as the home has it before the first counted month.
 async fn largest_so_far(visit: &Visit) -> Result<Option<Html>, ReadError> {
-    let found = match visit.query().largest_kinds(1, visit.budget()).await {
+    let found = match visit.query().largest_kinds(2, visit.budget()).await {
         Ok(found) => found,
         Err(ReadError::QueryTooBroad { .. }) => return Ok(None),
         Err(e) => return Err(e),
     };
-    let about = if found.is_about { "about " } else { "" };
-    Ok(found.kinds.first().map(|kind| {
-        let events = fmt::counted(kind.count, "event");
-        let words = format!("has the most so far: {about}{events}");
-        let href = visit.context().kind(kind.kind);
-        leads(fmt::said(&kind_said(kind.kind)), href, &words)
-    }))
+    let kinds: Vec<(u16, u64)> = found.kinds.iter().map(|of| (of.kind, of.count)).collect();
+    let events = |n| so_far(n, found.is_about);
+    Ok(largest(visit.context(), &kinds, " so far", events))
+}
+
+/// `about 41.5 M events`: rounded, as the home and `/kinds` have it.
+fn so_far(n: u64, is_about: bool) -> Html {
+    #[derive(Template)]
+    #[template(
+        source = "{% if is_about %}about {% endif %}{{ events }} {{ things }}",
+        ext = "html"
+    )]
+    struct SoFar {
+        is_about: bool,
+        events: Html,
+        things: String,
+    }
+    Html::of(&SoFar {
+        is_about,
+        events: fmt::rounded(n),
+        things: fmt::things(n, "event"),
+    })
+}
+
+/// The first of `kinds`, which have the most events first, with what `events` says of its number. With two that have as
+/// many, no one of them has the most.
+fn largest(
+    context: &Context,
+    kinds: &[(u16, u64)],
+    when: &str,
+    events: impl Fn(u64) -> Html,
+) -> Option<Html> {
+    #[derive(Template)]
+    #[template(source = "{{ most }}{{ when }}: {{ events }}", ext = "html")]
+    struct Most<'a> {
+        most: &'static str,
+        when: &'a str,
+        events: Html,
+    }
+    let (kind, n) = *kinds.first()?;
+    let is_alone = kinds.get(1).is_none_or(|(_, other)| *other < n);
+    let most = match is_alone {
+        true => "has the most",
+        false => "is one of those with the most",
+    };
+    let words = Html::of(&Most {
+        most,
+        when,
+        events: events(n),
+    });
+    let name = fmt::said(&kind_said(kind));
+    Some(leads(name, context.kind(kind), words))
 }
 
 /// The first key of the ranking, or why there is none, in the words of `/about`.
@@ -436,7 +500,8 @@ async fn first_key(visit: &Visit) -> Result<Html, Silent> {
                 || unread(&e),
                 |state| Silent {
                     label: rank_said(state).1,
-                    why: None,
+                    why: (doc.failed.as_ref())
+                        .map(|failed| failed.clause(unix_ms(SystemTime::now()))),
                 },
             ));
         }
@@ -463,7 +528,7 @@ async fn first_key(visit: &Visit) -> Result<Html, Silent> {
     let has_page = visit.context().leads(crate::web::author::PATH);
     let href = has_page.then(|| person.path());
     Ok(Html::of(&First {
-        first: leads(Html::text(&person.short()), href, &words),
+        first: leads(Html::text(&person.short()), href, fmt::said(&words)),
         name: name.map(fmt::visible),
     }))
 }
@@ -758,8 +823,13 @@ fn page(
         .and_then(Date::parse_day)
         .map(|day| (day.days() + 1) * fmt::DAY_MS);
     let notice = doc.first_count.as_ref().map(|first| {
-        let (text, fix) = (first.when(), None);
-        state::block("The statistics", MissingWord::NotYet, &Reason { text, fix })
+        // the questions that do not read the table that failed have their numbers without it
+        let others = first
+            .failed
+            .as_ref()
+            .map_or("", |_| ". The others come here one after the other");
+        let (text, fix) = (format!("{}{others}", first.when()), None);
+        state::block("The statistics", first.word(), &Reason { text, fix })
     });
     let facts = complete_to.map(|day| fmt::said(&format!("complete to {}", said(day))));
     Html::of(&Index {
@@ -840,6 +910,42 @@ mod tests {
             let at = spec[from..].find(&row);
             from += at.unwrap_or_else(|| panic!("{row}, after {from}"));
         }
+    }
+
+    // Property: the kind with the most events is named alone only where it is alone, and a number of everything stored is
+    // rounded, with "about" where it comes from the index. Source of truth: docs/spec/web.md#stats-index, and the numbers here.
+    #[test]
+    fn no_kind_has_the_most_beside_an_equal() {
+        let said = |kinds: &[(u16, u64)], is_about| {
+            let of = largest(&Context::default(), kinds, " so far", |n| {
+                so_far(n, is_about)
+            });
+            let html = of.unwrap();
+            let parts = html.as_str().split('<');
+            let text = parts.map(|part| part.split_once('>').map_or(part, |(_, text)| text));
+            text.collect::<String>().replace("&nbsp;", " ")
+        };
+        for (kinds, is_about, words) in [
+            (
+                &[(1, 52), (7, 52)][..],
+                false,
+                "is one of those with the most so far: 52 events",
+            ),
+            (&[(1, 52), (7, 51)], false, "has the most so far: 52 events"),
+            (&[(1, 1)], false, "has the most so far: 1 event"),
+            (
+                &[(1, 41_512_332), (7, 9)],
+                true,
+                "has the most so far: about 41.5 M events",
+            ),
+        ] {
+            let text = said(kinds, is_about);
+            assert!(
+                text.starts_with("kind 1") && text.ends_with(words),
+                "{text}"
+            );
+        }
+        assert!(largest(&Context::default(), &[], "", |n| so_far(n, false)).is_none());
     }
 
     // Property: a question whose page this serve does not have is no plain text: its row has the command of its answer.

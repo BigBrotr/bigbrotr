@@ -171,6 +171,7 @@ pub async fn author_volume(
         let items = items.collect();
         let mut missing = Missing::default();
         missing.0.extend(coverage.missing("coverage"));
+        let complete = frame.complete(&mut missing);
         let page = frame.page(next);
         Ok(AuthorVolumeDoc {
             format: AuthorVolumeFormat::V1,
@@ -185,7 +186,7 @@ pub async fn author_volume(
             left_out_kinds: among(&ONE_TIME_KEY, &groups.kinds),
             coverage: coverage.months,
             missing,
-            complete: frame.complete(),
+            complete,
             kept: kept_months(frame.kept("author_volume_month", &runs)),
             citation: frame.citation(coverage.slot),
             page,

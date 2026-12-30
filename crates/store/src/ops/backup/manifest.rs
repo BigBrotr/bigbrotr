@@ -212,7 +212,10 @@ impl Manifest {
                     "backup {} was made by bigbrotr {} with other schema files: {why}",
                     self.id, self.bigbrotr
                 ),
-                fix: "restore with the build that made the backup: no other build can".to_owned(),
+                fix: "no other build can restore it: put back the compose.yaml of that build, which upgrade keeps \
+                      as compose.yaml.<version>, then: bigbrotr config env, and this command again\n\
+                      a backup that this release can restore: bigbrotr backup run"
+                    .to_owned(),
             })
         })
     }

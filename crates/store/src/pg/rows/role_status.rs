@@ -107,20 +107,25 @@ pub async fn start(
     Ok(())
 }
 
-/// After a restore, which brings the row of maintain as it was and no key of the ranking (docs/spec/statistics.md#rank):
-/// no run is in force, and the word says why, by the rule of maintain, whose first tick comes later.
-pub(crate) async fn without_ranking(c: &impl GenericClient) -> Result<(), Error> {
+/// After a restore, which brings the row of maintain as it was and no statistics table: no run of the ranking is in force
+/// (docs/spec/statistics.md#rank), and the word says why, by the rule of maintain, whose first tick comes later. Until
+/// then nobody knows of a failed statistic: those of the backup are made again.
+pub(crate) async fn without_statistics(c: &impl GenericClient) -> Result<(), Error> {
     c.execute(
-        "UPDATE role_status SET fields = jsonb_set(fields, '{rank}', fields->'rank' || jsonb_build_object( \
+        "UPDATE role_status SET fields = CASE WHEN jsonb_typeof(fields->'rank') = 'object' \
+           THEN jsonb_set(fields, '{rank}', fields->'rank' || jsonb_build_object( \
            'in_force', NULL, 'due_ms', NULL, 'state', CASE \
              WHEN jsonb_typeof(fields->'rank'->'over') = 'object' THEN 'over_memory_bound' \
              WHEN (fields->'rank'->'last'->>'converged')::boolean THEN 'computed_anew' \
              ELSE 'no_converged_run' END)) \
-         WHERE role = 'maintain' AND jsonb_typeof(fields->'rank') = 'object'",
+           ELSE fields END - 'failed' \
+         WHERE role = 'maintain'",
         &[],
     )
     .await
-    .map_err(pg_error("write the ranking of a restore into the row of maintain"))?;
+    .map_err(pg_error(
+        "write the statistics of a restore into the row of maintain",
+    ))?;
     Ok(())
 }
 

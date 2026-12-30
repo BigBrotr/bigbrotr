@@ -145,6 +145,7 @@ pub async fn deletion_compliance(
             None => frame.known(q, items, ("items", &kinds), &mut missing)?,
         };
         let params = NoParams {};
+        let complete = frame.complete(&mut missing);
         let page = frame.page(next);
         Ok(q.give(DeletionComplianceDoc {
             format: DeletionComplianceFormat::V1,
@@ -153,7 +154,7 @@ pub async fn deletion_compliance(
             range: frame.range(),
             items: list(VIEW, items)?,
             missing,
-            complete: frame.complete(),
+            complete,
             kept: kept_months(frame.kept("deletion_compliance", &runs)),
             citation: frame.citation_with(&params)?,
             page,

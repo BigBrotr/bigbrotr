@@ -874,6 +874,15 @@ pub async fn end_backup(
     Ok(())
 }
 
+/// After a restore, which makes each statistics table again: a run that failed before it is over
+/// (docs/spec/statistics.md#failed).
+pub(crate) async fn without_failures(c: &impl GenericClient) -> Result<(), Error> {
+    c.execute("DELETE FROM job WHERE starts_with(name, 'failed:')", &[])
+        .await
+        .map_err(pg_error("end the failures of the statistics of a restore"))?;
+    Ok(())
+}
+
 /// The SQL condition of a row that engines with no record hold too, so a restore takes them as empty: the `done` row of
 /// a rewrite, which `migrate` writes on tables with no part (`migrations::rewrite`), and a refused run, which wrote
 /// nothing. Never NULL.
@@ -1393,6 +1402,24 @@ impl Coordination {
         self.run(Again::Always, |c| async move {
             let args = queued_args(&c, name).await;
             (c, args)
+        })
+        .await
+    }
+
+    /// The positions of the jobs `<prefix><name>` that are not empty, each with its `name`: maintain reads the failed
+    /// tables of the statistics at each tick.
+    pub async fn positions(&self, prefix: &str) -> Result<Vec<(String, serde_json::Value)>, Error> {
+        let at = "read the positions of jobs";
+        let sql = "SELECT substr(name, length($1) + 1), checkpoint FROM job \
+                   WHERE starts_with(name, $1) AND checkpoint IS NOT NULL AND checkpoint <> '{}' ORDER BY id";
+        self.run(Again::Always, |c| async move {
+            let read = async {
+                let rows = c.query(sql, &[&prefix]).await.map_err(pg_error(at))?;
+                let position = |row| Ok((get(row, 0, at)?, json(row, 1, at)?.unwrap_or_default()));
+                rows.iter().map(position).collect()
+            }
+            .await;
+            (c, read)
         })
         .await
     }

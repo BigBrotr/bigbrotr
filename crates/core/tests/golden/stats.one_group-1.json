@@ -139,6 +139,7 @@
   "missing": {},
   "complete_to": "2026-12-09",
   "rebuilding": null,
+  "failed": null,
   "kept": [],
   "cut": {
     "as_of": "2026-12-09",

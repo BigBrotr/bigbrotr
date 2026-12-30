@@ -1202,6 +1202,22 @@ async fn user_step_repairs_after_a_power_loss(
             "the old password of {user}: {old:?}"
         );
     }
+
+    // The same user broken beside a `views.sql` that has to run: a loss in the middle of its run, or before an upgrade.
+    lose_power(
+        own,
+        "cd /var/lib/clickhouse && : > \"$(grep -l '^ATTACH USER reader ' access/*.sql)\"",
+    )
+    .await;
+    let url = own.url();
+    let open = "INSERT INTO bigbrotr.schema_views \
+                SELECT max(applied) + INTERVAL 1 MICROSECOND, '', [] FROM bigbrotr.schema_views";
+    admin(&url).query(open).execute().await.unwrap();
+    let damaged = login_at(&url, "reader", "reader-1").await;
+    assert!(damaged.is_some_and(|e| e.contains("Code: 515.")));
+    migrate_and_users(&url, db, dir).await;
+    assert_eq!(access_state(&admin(&url)).await, before);
+    assert_eq!(login_at(&url, "reader", "reader-1").await, None);
 }
 
 // Property: the cases below, each on the objects of the whole server (users, settings profiles, the CPU resource,

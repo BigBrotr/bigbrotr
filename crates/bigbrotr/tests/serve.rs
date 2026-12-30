@@ -25,6 +25,8 @@ mod common;
 mod conformance;
 #[path = "serve/doors.rs"]
 mod doors;
+#[path = "serve/failed.rs"]
+mod failed;
 #[path = "serve/first_row.rs"]
 mod first_row;
 #[path = "serve/history.rs"]

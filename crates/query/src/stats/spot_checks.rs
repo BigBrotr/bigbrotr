@@ -134,6 +134,7 @@ pub async fn spot_checks(
         let mut missing = Missing::default();
         let items = frame.known(q, items, ("items", &[]), &mut missing)?;
         let params = SpotChecksParams { min_answers: min };
+        let complete = frame.complete(&mut missing);
         let page = frame.page(next);
         let doc = SpotChecksDoc::try_from(SpotChecksDocFields {
             format: SpotChecksFormat::V1,
@@ -142,7 +143,7 @@ pub async fn spot_checks(
             range: frame.range(),
             items: list(VIEW, items)?,
             missing,
-            complete: frame.complete(),
+            complete,
             citation: frame.citation_with(&params)?,
             page,
         });

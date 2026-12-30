@@ -1,0 +1,11 @@
+$ bigbrotr stats replication
+MONTH    KIND  EVENTS     MEAN  MEDIAN  90TH  ON ONE RELAY
+2026-11     1  9,918,932   2.1       2     4  4,620,117 (47 %)
+
+counted    relays seen holding an event at any time
+events on  1: 4,620,117 · 2: 2,190,044 · 3: 1,402,118 · 4: 1,001,337
+           5: 705,316
+complete   to 2026-12-09 · relays covered 1,301 of 1,482 (93 % by events)
+           replication_month waits for overlap, which failed: there was not
+           enough memory for it · 3 tries since 2026-12-09 03:00 UTC
+           the next try is at 2026-12-09 06:07 UTC
