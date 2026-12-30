@@ -335,6 +335,11 @@ impl Revisit {
     fn is_audit(&self) -> bool {
         self.what == Again::Audit
     }
+
+    /// It asks the kinds that joined a list alone, so it says nothing of a window.
+    fn joins(&self) -> bool {
+        matches!(self.what, Again::Joined(..))
+    }
 }
 
 /// What a revisit asks again.
@@ -1990,8 +1995,8 @@ impl Runner {
         hub.run(session);
         // Before its first copy: a read after it finds in the record what the session itself brought. A walk of joined kinds
         // has no check that asks for it.
-        let joins = |r: &Revisit| matches!(r.what, Again::Joined(..));
-        if local.is_none() && self.setup.provenance && !revisit.as_ref().is_some_and(joins) {
+        let joins = revisit.as_ref().is_some_and(Revisit::joins);
+        if local.is_none() && self.setup.provenance && !joins {
             let (store, hub) = (Arc::clone(&self.parts.store), hub.clone());
             tokio::spawn(async move {
                 if let Err(e) = hub.months().read(&store, relay, window).await {
@@ -2411,7 +2416,7 @@ impl Runner {
                     .await
             }
             (Ready::Count(count), Some(revisit)) if may => {
-                if matches!(revisit.what, Again::Joined(..))
+                if revisit.joins()
                     && let Some((_, lists)) = &mut self.asked_kinds
                 {
                     lists.remove(&relay);
@@ -2612,7 +2617,7 @@ impl Runner {
                 present: run.part == Part::Present,
                 sync: matches!(run.part, Part::Sync(_)),
                 retry: e.retry.is_some(),
-                since: Some(e.asked_from),
+                since: (!run.revisit.as_ref().is_some_and(Revisit::joins)).then_some(e.asked_from),
                 window: e.window,
                 unclaimed: e.unclaimed,
                 cut: e.cut,
