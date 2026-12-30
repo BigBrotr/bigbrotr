@@ -1023,6 +1023,11 @@
           "description": "The migrations of PostgreSQL.",
           "$ref": "#/$defs/SchemaState"
         },
+        "statistics": {
+          "title": "Statistics",
+          "description": "The statistics tables of ClickHouse are those of this binary. `false`: of another build, or `migrate` stopped in them.",
+          "type": "boolean"
+        },
         "views": {
           "title": "Views",
           "description": "The views, the rights and the limits of ClickHouse are those of this binary. `false`: of another build, or `migrate` stopped in them.",
@@ -1032,6 +1037,7 @@
       "required": [
         "clickhouse",
         "postgres",
+        "statistics",
         "views"
       ]
     },

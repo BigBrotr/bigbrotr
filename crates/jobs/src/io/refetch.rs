@@ -284,8 +284,8 @@ impl RefetchCmd {
     /// by that one.
     async fn applied(&self, run: Run<'_>, targets: &[Target]) -> Result<(), Error> {
         const FILE: &str = "config_levels";
-        let starts: Vec<(i64, String)> = run::read(run.job, sql::load(FILE)?, &[], FILE).await?;
-        let runs = starts.last().and_then(|(_, levels)| policy(levels));
+        let levels: Vec<String> = run::read(run.job, sql::load(FILE)?, &[], FILE).await?;
+        let runs = levels.first().and_then(|levels| policy(levels));
         let other = |t: &&Target| runs.as_ref().is_none_or(|p| Target::of(p, t.kind) != **t);
         match targets.iter().find(other) {
             Some(target) => Err(refused(

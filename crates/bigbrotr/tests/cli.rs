@@ -130,7 +130,7 @@ fn files() -> Vec<(String, u64, String)> {
         let mut names: Vec<String> = std::fs::read_dir(dir)
             .unwrap()
             .map(|e| e.unwrap().file_name().into_string().unwrap())
-            .filter(|n| n.ends_with(".sql") && n != "views.sql")
+            .filter(|n| n.ends_with(".sql") && n != "statistics.sql" && n != "views.sql")
             .collect();
         names.sort();
         for n in names {
@@ -188,6 +188,7 @@ async fn migrate_dry_run_applies_nothing() {
     let postgres_alone = Options {
         files: Files {
             clickhouse: &[],
+            statistics: None,
             views: None,
             ..Files::BINARY
         },
@@ -253,6 +254,7 @@ async fn migrate_dry_run_applies_nothing() {
             format!(
                 "schema  clickhouse 0000 → 0001 · postgres 0001\n\
                  \x20 ch 0001_record  online  < 1 s\n\
+                 \x20 ch statistics   online  no number changes\n\
                  \x20 ch views        online  no row changes\n\
                  {config}\
                  backup  pre-{} not checked: no backup target is set\n\
@@ -287,6 +289,30 @@ async fn migrate_dry_run_applies_nothing() {
     assert_eq!(doc["applied"].as_array().unwrap().len(), 1, "{doc}");
     assert_eq!(doc["config"], Value::Null, "{doc}");
     assert_ne!(state().await, before);
+}
+
+// Property: `migrate` names with a table that it makes new each table that is made from it, and no other. Source of truth:
+// `author_volume_month`, whose monthly numbers are sums of `kind_day` (docs/spec/statistics.md#author-volume-rerun), and
+// `relay_day`, which reads the record alone.
+#[tokio::test]
+async fn migrate_names_what_is_made_from_a_table() {
+    let db = TempDb::new().await;
+    let rows = ["author_volume_month", "kind_day", "relay_day"]
+        .map(|name| format!("('{name}', 20796, 1, 1, 'ok', now())"));
+    let sql = "INSERT INTO derived (tbl, done_ins, epoch, canon, state, updated) VALUES";
+    let sql = format!("{sql} {}", rows.join(", "));
+    db.postgres().batch_execute(&sql).await.unwrap();
+    let sql = "ALTER TABLE kind_day MODIFY COMMENT 'statistics.sql of another build'";
+    db.clickhouse().query(sql).execute().await.unwrap();
+    let (ch, pg) = urls(&db);
+    let env = [
+        ("BIGBROTR_CLICKHOUSE_URL", ch.as_str()),
+        ("BIGBROTR_POSTGRES_URL", pg.as_str()),
+    ];
+    let out = bigbrotr(&["migrate", "--dry-run", "--json"], &env);
+    let doc: Value = serde_json::from_slice(&out.stdout).unwrap();
+    let again = ["author_volume_month", "kind_day"];
+    assert_eq!(doc["counted_again"], serde_json::json!(again), "{doc}");
 }
 
 /// Property: on empty engines the text of `migrate --dry-run` in a pipe names the first migration of each engine as
@@ -2035,7 +2061,7 @@ async fn scrub_and_reconcile_before_migrate_are_problems() {
     assert_eq!(details.len(), 2, "{doctor}");
     let detail = format!("{}; nothing was changed", details.join("; "));
     let text = format!(
-        "error: the schema is older than this binary\n{detail}\nways forward:\n    bigbrotr migrate\n"
+        "error: the schema is not the one of this binary\n{detail}\nways forward:\n    bigbrotr migrate\n"
     );
     for command in [&["scrub"][..], &["scrub", "--sample", "1"], &["reconcile"]] {
         let out = bigbrotr(&[command, &["--json"][..]].concat(), &env);

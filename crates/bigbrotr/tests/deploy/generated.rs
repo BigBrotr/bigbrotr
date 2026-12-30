@@ -11,7 +11,7 @@ use std::process::{Command, Output, Stdio};
 
 use bigbrotr_replay::cases::Cases;
 use bigbrotr_store::migrations::users::USERS;
-use bigbrotr_store::migrations::{CLICKHOUSE, Target, statements};
+use bigbrotr_store::migrations::{CLICKHOUSE, STATISTICS, Target, statements};
 use bigbrotr_store::testkit::fresh_name;
 use serde_json::Value;
 
@@ -208,7 +208,8 @@ fn the_server_has_the_generated_settings(stack: &Stack, backups: &Path) {
         database: "small".into(),
         reads_threads: 1,
     };
-    let schema = CLICKHOUSE.iter().flat_map(|m| statements(m.sql));
+    let files = CLICKHOUSE.iter().map(|m| m.sql).chain([STATISTICS]);
+    let schema = files.flat_map(statements);
     let tables = schema.filter_map(|sql| {
         let at = ["CREATE TABLE ", "CREATE MATERIALIZED VIEW "].map(|head| sql.find(head));
         let at = at.into_iter().flatten().min()?;

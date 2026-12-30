@@ -16,6 +16,7 @@ use bigbrotr_core::doc::{
     KindEvents, Link, Marker, Missing, MissingWord, MonthEvents, OutboxReason, Profile, Sought,
     Stored, share,
 };
+use bigbrotr_core::nip19::Coordinate;
 use bigbrotr_core::policy::RESTRICTED;
 use bigbrotr_core::{Kind, Level, PubKey, url};
 use bigbrotr_store::locator::{Locator, Look};
@@ -28,7 +29,6 @@ use crate::doors::{Rest, USE_SQL, refused};
 use crate::error::date;
 use crate::presence::{DELETION, VANISH};
 use crate::provenance::{Days, is_in};
-use crate::walk::competes;
 use crate::{Budget, Query, ReadError};
 
 const PROFILE: u16 = 0;
@@ -64,10 +64,6 @@ struct Checked {
 /// The kinds that a key has stored events of, each with the level of the newest one up to the last closed day.
 type StoredKinds = BTreeMap<u16, Option<Stored>>;
 
-/// So many versions of a kind are looked at together for the current one: the newest one is, but for a version that is
-/// dated ahead.
-const VERSIONS: usize = 64;
-
 /// The current version of a kind of the author.
 #[derive(Debug, Row, Deserialize)]
 struct Winner {
@@ -76,7 +72,7 @@ struct Winner {
     created_at: u64,
     level: String,
     content: String,
-    /// The stored versions of the kind.
+    /// The stored versions of the profile.
     versions: u64,
     follows: u64,
     /// The value and the marker of each `r` tag.
@@ -86,6 +82,7 @@ struct Winner {
 /// The reads of one author inside one request.
 struct Author<'a> {
     q: &'a Query,
+    pubkey: PubKey,
     /// The key as SQL.
     key: String,
     /// Its first 8 bytes, the author of `by_author` and `author_relay`, as SQL.
@@ -189,6 +186,7 @@ impl<'a> Author<'a> {
         let hex = hex::encode(pubkey.0);
         Author {
             q,
+            pubkey: *pubkey,
             key: format!("unhex('{hex}')"),
             pk8: format!("unhex('{}')", hex.get(..16).unwrap_or_default()),
             rest,
@@ -410,7 +408,23 @@ impl<'a> Author<'a> {
     /// The current version of each of `kinds`, replaceable ones, by the rule of docs/spec/data.md#current-state, with the
     /// parts of it that the document reads. A follow is a `p` tag that `follows` takes (docs/spec/statistics.md#follows).
     async fn winners(&self, kinds: &[u16]) -> Result<BTreeMap<u16, Winner>, LookupError> {
-        let keys = self.current(kinds).await?;
+        let of = kinds.iter().map(|kind| Coordinate {
+            kind: Kind(*kind),
+            pubkey: self.pubkey,
+            d: String::new(),
+        });
+        let of: Vec<Coordinate> = of.collect();
+        let (versions, _) = self.q.door(self.rest).versions(&of).await?;
+        let (mut keys, mut profiles) = (Vec::new(), 0);
+        for (kind, of) in kinds.iter().zip(versions) {
+            if let Some(v) = of.current {
+                let id = hex::encode(v.id.0);
+                keys.push(format!("({kind}, {}, unhex('{id}'))", v.created_at));
+            }
+            if *kind == PROFILE {
+                profiles = of.stored;
+            }
+        }
         if keys.is_empty() {
             return Ok(BTreeMap::new());
         }
@@ -418,8 +432,7 @@ impl<'a> Author<'a> {
         let sql = format!(
             "SELECT kind, lower(hex(e.id)) AS id, created_at, toString(e.level) AS level, \
                     if(kind = {PROFILE}, e.content, '') AS content, \
-                    assumeNotNull((SELECT uniqExact(created_at, id) FROM bigbrotr.events \
-                     WHERE kind = {PROFILE} AND pubkey = {key})) AS versions, \
+                    toUInt64({profiles}) AS versions, \
                     toUInt64(length(arrayDistinct(arrayMap(t -> t[2], arrayFilter( \
                       t -> t[1] = 'p' AND length(t) >= 2 AND match(t[2], '^[0-9a-f]{{64}}$') \
                            AND t[2] != repeat('0', 64) AND t[2] != lower(hex(pubkey)), tags))))) AS follows, \
@@ -433,50 +446,6 @@ impl<'a> Author<'a> {
             .read(&sql, "current versions of the author", self.rest)
             .await?;
         Ok(rows.into_iter().map(|w| (w.kind, w)).collect())
-    }
-
-    /// The key (`kind`, `created_at`, `id`) of the current version of each of `kinds`, as SQL. It reads the short columns
-    /// of the versions of these kinds alone, whatever else the author wrote, and the arrivals of the newest ones.
-    async fn current(&self, kinds: &[u16]) -> Result<Vec<String>, LookupError> {
-        let mut open = kinds.to_vec();
-        let mut found = Vec::new();
-        // An author can write any number of versions dated ahead, which do not count: each step reads more of them.
-        let (mut from, mut take) = (0, VERSIONS);
-        while !open.is_empty() {
-            let of: Vec<String> = open.iter().map(u16::to_string).collect();
-            let sql = format!(
-                "WITH newest AS ( \
-                   SELECT kind, created_at, id, min(ins) AS ins FROM bigbrotr.events \
-                   WHERE kind IN ({}) AND pubkey = {} GROUP BY kind, created_at, id \
-                   ORDER BY kind, created_at DESC, id LIMIT {from}, {take} BY kind) \
-                 SELECT n.kind, n.created_at, lower(hex(n.id)), n.ins, s.arrival FROM newest AS n \
-                 LEFT JOIN ( \
-                   SELECT created_at, id, toUnixTimestamp64Milli(min(first_seen)) AS arrival FROM bigbrotr.sightings \
-                   WHERE (created_at, id) IN (SELECT created_at, id FROM newest) GROUP BY created_at, id) AS s \
-                   ON s.created_at = n.created_at AND s.id = n.id \
-                 ORDER BY n.kind, n.created_at DESC, n.id",
-                of.join(", "),
-                self.key
-            );
-            let rows: Vec<(u16, u64, String, u16, i64)> = self
-                .q
-                .read(&sql, "versions of the author", self.rest)
-                .await?;
-            open.retain(|kind| {
-                let versions = rows.iter().filter(|(of, ..)| of == kind);
-                let current = versions.clone().find(|(_, created_at, _, ins, arrival)| {
-                    // the join writes 0 for a version with no sighting
-                    competes(*created_at, *ins, Some(*arrival).filter(|at| *at != 0))
-                });
-                if let Some((_, created_at, id, ..)) = current {
-                    found.push(format!("({kind}, {created_at}, unhex('{id}'))"));
-                }
-                current.is_none() && versions.count() == take
-            });
-            from += take;
-            take *= 16;
-        }
-        Ok(found)
     }
 
     /// The relays of the current list, each with its outbox check at the end of the insert day `day`, and the `created_at`

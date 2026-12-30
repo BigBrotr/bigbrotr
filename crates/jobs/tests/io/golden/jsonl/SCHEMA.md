@@ -185,6 +185,8 @@ One row per event, relay URL, method, access and import run: when that copy was 
 | Column | Type | Meaning |
 |---|---|---|
 | `id` | VARCHAR | Event id, lower-case hex. |
+| `created_at` | UBIGINT | The time the author wrote, Unix seconds, as signed: any value up to 2^64 - 1. |
+| `kind` | USMALLINT | Event kind. |
 | `url` | VARCHAR | The registry URL that produced the row. |
 | `relay` | VARCHAR | The canonical relay: the URL itself, or the relay it is an alias of (relay map). |
 | `method` | VARCHAR | How the copy came: live, req, neg (announced by NIP-77, not served) or import. |

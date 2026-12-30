@@ -212,7 +212,7 @@ async fn reader_reads_what_admin_reads() {
     );
     assert!(!docs(&reader).await.unwrap().contains(db.name()));
 
-    // A user that reads the ledgers and no view: the engine refuses it the first view of the files.
+    // A user that reads the ledgers and the marks and no view: the engine refuses it the list of the views.
     let user = db.own("ledger");
     for sql in [
         format!(
@@ -221,6 +221,7 @@ async fn reader_reads_what_admin_reads() {
         ),
         format!("GRANT SELECT ON {}.schema_migrations TO {user}", db.name()),
         format!("GRANT SELECT ON {}.schema_views TO {user}", db.name()),
+        format!("GRANT SHOW TABLES ON {}.* TO {user}", db.name()),
     ] {
         db.clickhouse().query_raw(&sql).execute().await.unwrap();
     }
@@ -232,7 +233,7 @@ async fn reader_reads_what_admin_reads() {
         .unwrap();
     let e = refused.unwrap_err();
     assert!(e.to_string().contains("ACCESS_DENIED"), "{e}");
-    assert!(e.to_string().contains("bb.active_authors"), "{e}");
+    assert!(e.to_string().contains("bb.help"), "{e}");
 }
 
 // Property: the columns read from the CREATE text of each view equal the columns of system.columns, in order, for
