@@ -265,7 +265,11 @@ fn low_months<'a>(months: impl Iterator<Item = &'a MonthRelays>) -> Vec<String> 
         let (last, first) = (run.first()?, run.last()?);
         last.low_coverage.then(|| match first.month == last.month {
             true => month_said(&last.month),
-            false => format!("{} to {}", month_said(&first.month), month_said(&last.month)),
+            false => format!(
+                "{} to {}",
+                month_said(&first.month),
+                month_said(&last.month)
+            ),
         })
     });
     low.collect()
@@ -778,7 +782,7 @@ fn method(complete_to: Option<&str>, from: Option<u64>) -> Vec<Html> {
             "Each collected relay is counted once, in the first of these five that holds for it, so the five add up to \
              collected.",
             "Weighted: the covered share with each relay weighted by its events of the three months before.",
-            "Low coverage: a month whose covered share or weighted share is under 0.8. A number that rests on it says \
+            "Low coverage: a month whose covered share or weighted share is under 80 %. A number that rests on it says \
              so: these months are the denominators of the statistics.",
         ]
         .map(ToOwned::to_owned),
