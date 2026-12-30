@@ -5,7 +5,7 @@ use std::collections::HashMap;
 
 use bigbrotr_core::policy::EPHEMERAL;
 use bigbrotr_core::url::canonical;
-use bigbrotr_core::{Kind, Level};
+use bigbrotr_core::Level;
 use bigbrotr_jobs::stats::richer::counted_again;
 use bigbrotr_serve::settings::{Access, Settings, Surface};
 use schemars::JsonSchema;
