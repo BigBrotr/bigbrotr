@@ -3391,10 +3391,18 @@ async fn deletion_targets_many() {
     assert_eq!(cut, whole[..20]);
 }
 
+/// The most memory that the engine took for a read of targets in `db`, in MiB.
+async fn peak_of_targets(db: &TempDb) -> u64 {
+    let peak = "SELECT max(memory_usage) FROM system.query_log WHERE current_database = ? AND type = 'QueryFinish' \
+                AND query LIKE '%groupArray((author, until%'";
+    let peak: Vec<u64> = db.query_log(peak, 1).await;
+    peak[0] >> 20
+}
+
 // Property: an author with many events and many requests to vanish takes neither the memory of the engine nor the place of
 // another author: beside 40 of his requests over 30,000 events, more than one read draws, of which the relay held 3,000,
-// the statement stays under 64 MiB, a sample is full, and every target of the other author is found. Source of truth:
-// `system.query_log`, and the events by hand.
+// the statement stays under 64 MiB, every target of the other author is found, and half of a sample is hers. Source of
+// truth: `system.query_log`, and the events by hand.
 #[tokio::test]
 async fn deletion_targets_of_a_large_author() {
     let db = TempDb::without_fsync().await;
@@ -3422,14 +3430,37 @@ async fn deletion_targets_of_a_large_author() {
     let of_ann = |t: &&Target| (40_001..=40_020).any(|n| t.0 == event_id(n));
     assert_eq!(found.iter().filter(of_ann).count(), 20);
     assert!(found.len() > 500, "{}", found.len());
-    assert_eq!(
-        read_targets(&store, ASKED, (FROM, TO), 20, 5).await,
-        found[..20]
-    );
-    let peak = "SELECT max(memory_usage) FROM system.query_log WHERE current_database = ? AND type = 'QueryFinish' \
-                AND query LIKE '%groupArray((author, until%'";
-    let peak: Vec<u64> = db.query_log(peak, 1).await;
-    assert!(peak[0] < 64 << 20, "{} MiB", peak[0] >> 20);
+    let sample = read_targets(&store, ASKED, (FROM, TO), 20, 5).await;
+    assert_eq!(sample, found[..20]);
+    assert_eq!(sample.iter().filter(of_ann).count(), 10);
+    let peak = peak_of_targets(&db).await;
+    assert!(peak < 64, "{peak} MiB");
+}
+
+// Property: authors that share the first 4 bytes of their keys, which costs a stranger little, have a share each and not one
+// share as if they were one: 40 of them with 2,500 events each take under 64 MiB. Source of truth: `system.query_log`.
+#[tokio::test]
+async fn deletion_targets_of_authors_with_one_start() {
+    let db = TempDb::without_fsync().await;
+    write_relays(&db).await;
+    let mut r = Record::default();
+    for n in 0..40_u8 {
+        let mut author = BOB;
+        author[31] = n;
+        let first = u32::from(n) * 2_500;
+        for n in first..first + 2_499 {
+            r.event(n, author, 1, WROTE, vec![]);
+        }
+        r.held(first + 2_499, author, 1, WROTE, vec![]);
+        let all = vec![tag("relay", "ALL_RELAYS")];
+        r.request(200_000 + u32::from(n), author, 62, TO, all);
+    }
+    r.write(&db).await;
+
+    let store = db.store_as("collect").await;
+    read_targets(&store, ASKED, (FROM, TO), 20, 5).await;
+    let peak = peak_of_targets(&db).await;
+    assert!(peak < 64, "{peak} MiB");
 }
 
 // Property: a window whose relay did not serve every id that it listed there is asked once more after the next probe of

@@ -150,10 +150,11 @@ const ADDRESS: &str = "sipHash128(concat(toString(kind), ':', lower(hex(pubkey))
 /// The events that the requests of the first parameter name and that the relay held when it first gave one that names them.
 ///
 /// `drawn` goes through everything that the requests name, each way by a key: an `e` tag by `id_index`, the versions of an
-/// `a` tag by their kind and author, the events of the author of a kind 62 by `by_author`. It keeps `{most}` for each way
-/// and author, those with the lowest hash of the start of the id under `seed`, so the memory of all that comes after it
-/// follows `DRAWN`. `found` reads the drawn events by the key of `events`, and `marks` what the relay did with each. The
-/// pairs of a request and an event only pass through: an author can have as many as he has requests times events.
+/// `a` tag by their kind and author, the events of the author of a kind 62 by `by_author`. It keeps of each way and
+/// author a share of `DRAWN`, those with the lowest hash of the start of the id under `seed`, so the memory of all that
+/// comes after it follows `DRAWN`. The share counts whole authors: many can begin with the 4 bytes that `id_index` holds.
+/// `found` reads the drawn events by the key of `events`, and `marks` what the relay did with each. The pairs of a request
+/// and an event only pass through: an author can have as many as he has requests times events.
 ///
 /// `requests`, `drawn` and `found` are arrays, so that the engine reads each once: it runs a subquery with a name again at
 /// each use. A mark is its time in ms times 4 and its kind, and when it is known. With the last two conditions it is the
@@ -195,7 +196,8 @@ WITH
     SELECT r.1 AS author, r.2 AS until, r.3 AS at, toFixedString(substring(author, 1, 8), 8) AS pk8
     FROM (SELECT arrayJoin(requests) AS r) WHERE r.4),
   (SELECT groupArray((author, d.2, d.3, d.4)) FROM (
-     SELECT author, arrayJoin(groupArraySorted({most})((sipHash64(id8, seed), kind, created_at, id8))) AS d
+     SELECT author, arrayJoin(groupArraySorted(greatest(1, intDivOrZero({drawn}, length(arrayDistinct(requests.1)))))(
+              (sipHash64(id8, seed), kind, created_at, id8))) AS d
      FROM (
        SELECT 'id' AS way, n.author AS author, i.kind AS kind, i.created_at AS created_at, i.id8 AS id8
        FROM (SELECT id8, kind, created_at, pk4 FROM id_index WHERE id8 IN (SELECT id8 FROM by_id)) AS i
@@ -233,24 +235,25 @@ WITH
       WHERE (created_at, id) IN (SELECT f.1, f.2 FROM (SELECT arrayJoin(found) AS f)) AND relay IN addresses)
     GROUP BY created_at, id),
   named AS (
-    SELECT f.1 AS created_at, f.2 AS id, f.3 AS kind, n.at AS at FROM (SELECT arrayJoin(found) AS f) AS e
+    SELECT f.4 AS author, f.1 AS created_at, f.2 AS id, f.3 AS kind, n.at AS at FROM (SELECT arrayJoin(found) AS f) AS e
     INNER JOIN by_id AS n ON n.author = f.4 AND n.id = f.2 WHERE f.3 NOT IN (5, 62)
     UNION ALL
-    SELECT f.1, f.2, f.3, v.at FROM (SELECT arrayJoin(found) AS f) AS e
+    SELECT f.4, f.1, f.2, f.3, v.at FROM (SELECT arrayJoin(found) AS f) AS e
     INNER JOIN by_version AS v ON v.author = f.4 AND v.address = f.5 WHERE f.1 <= v.until
     UNION ALL
-    SELECT f.1, f.2, f.3, v.at FROM (SELECT arrayJoin(found) AS f) AS e
+    SELECT f.4, f.1, f.2, f.3, v.at FROM (SELECT arrayJoin(found) AS f) AS e
     INNER JOIN by_vanish AS v ON v.author = f.4 WHERE f.1 <= v.until)
-SELECT DISTINCT id, kind AS target_kind, created_at
+SELECT id, kind AS target_kind, created_at
 FROM (
-  SELECT n.created_at AS created_at, n.id AS id, n.kind AS kind, n.at AS asked_at,
+  SELECT n.author AS author, n.created_at AS created_at, n.id AS id, n.kind AS kind, n.at AS asked_at,
          arrayMap(k -> k.1, arrayFilter(k -> k.2 <= asked_at, m.marks)) AS before, arrayMax(before) AS last
   FROM named AS n INNER JOIN marks AS m ON m.created_at = n.created_at AND m.id = n.id
   WHERE arrayExists(k -> k % 4 >= 2 AND k < asked_at * 4, before) AND last % 4 != 1)
 WHERE arrayMax(h -> if(h.6 <= asked_at AND h.2 <= created_at AND created_at < h.3
                        AND (h.5 OR arrayExists(k -> k % 4 = 2, before))
                        AND NOT arrayExists(k -> k.1 <= kind AND kind <= k.2, h.4), h.1, 0), horizons) * 4 + 1 < last
-ORDER BY sipHash64(id, seed), id LIMIT ?
+GROUP BY author, id, kind, created_at
+ORDER BY row_number() OVER (PARTITION BY author ORDER BY sipHash64(id, seed), id), sipHash64(id, seed), id LIMIT ?
 SETTINGS max_threads = 4, max_block_size = 8192, max_joined_block_size_rows = 8192";
 
 impl Store {
@@ -328,10 +331,10 @@ impl Store {
     /// The events that the deletion requests `given` (kinds 5 and 62, by `created_at` and id) name, and that `relay` held
     /// when it first gave the request: a sighting of the event there before it, and no removal in force then
     /// (docs/spec/data.md#presence). A request that `relay` first gave at or before `from` is a repeat, and names nothing.
-    /// At most `limit`, in the order of a hash of the id under `seed`, so the cut is one that the relay cannot guess, as
-    /// in `held_elsewhere`. The sightings are those that this installation made (`src = 0`) on every address that the relay
-    /// map counts as the relay, and that a session of `access` sees: one with no key would take what the relay gave
-    /// behind AUTH alone for deleted.
+    /// At most `limit`: the authors in turn, the events of each in the order of a hash of the id under `seed`, so the cut is
+    /// one that the relay cannot guess, as in `held_elsewhere`, and no author takes the places of another. The sightings are
+    /// those that this installation made (`src = 0`) on every address that the relay map counts as the relay, and that a
+    /// session of `access` sees: one with no key would take what the relay gave behind AUTH alone for deleted.
     ///
     /// Only events of the author of the request: the event of an `e` tag, the versions of an `a` coordinate at or
     /// before the request, and, for a kind 62 that names an address of the relay or `ALL_RELAYS`, the events of the
@@ -361,16 +364,10 @@ impl Store {
         if requests.is_empty() {
             return Ok(Vec::new());
         }
-        // A request with no row in `id_index` counts as one of an author of its own.
-        let (unknown, known): (Vec<&str>, Vec<&str>) = requests
-            .iter()
-            .map(|r| r.author.as_str())
-            .partition(|author| author.is_empty());
-        let authors = known.into_iter().collect::<BTreeSet<_>>().len() + unknown.len();
         let sql = TARGETS
             .replace("{requests}", &by_author(&requests))
             .replace("{address}", ADDRESS)
-            .replace("{most}", &(DRAWN / authors).max(1).to_string());
+            .replace("{drawn}", &DRAWN.to_string());
         let rows: Vec<TargetRow> = self
             .clickhouse()
             .query(&sql)
