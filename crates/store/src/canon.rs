@@ -405,8 +405,8 @@ pub(crate) async fn load(store: &Store) -> Result<(), Error> {
         .map_err(ch_error("reload the relay map"))
 }
 
-/// Loads the dictionary `canon` when it is not loaded: ClickHouse loads it at its start and never tries again, so one whose
-/// table could not be read then stays failed (docs/spec/data.md#map-load). Returns whether it was loaded.
+/// Loads the dictionary `canon` when it is not loaded: ClickHouse loads it at its start, and tries one that failed again after
+/// waits that grow (docs/spec/data.md#map-load). Returns whether this call loaded it.
 pub async fn load_again(store: &Store) -> Result<bool, Error> {
     let lacks =
         matches!(load_state(store).await?, Some((s, _)) if s == "NOT_LOADED" || s == "FAILED");

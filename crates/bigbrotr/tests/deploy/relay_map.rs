@@ -9,8 +9,8 @@ use bigbrotr_store::migrations::{Mode, migrate};
 use bigbrotr_store::testkit::TempDb;
 use bigbrotr_store::{Store, canon};
 
-use super::Project;
 use super::logs::{generated, released};
+use super::{Project, until};
 
 /// The answer to a statement that needs about 1 GiB and may use 100 MiB, which reads the relay map `dictionary`.
 fn over_its_limit(project: &Project, dictionary: &str) -> String {
@@ -37,7 +37,7 @@ fn over_its_limit(project: &Project, dictionary: &str) -> String {
 // Property: a statement keeps its memory limit when it is the first that reads a relay map: `canon` after migrate made it and
 // after a start of the server, `canon_was` after a job made it. A migrate that cannot load the map, because the server has no
 // user for it, says what to do, and the next one goes on. A server whose map cannot load at its start answers all the same, a
-// read of the map is an error and never a number, and `load_again` loads it once the user is back. Source of truth: the need
+// read of the map is an error and never a number, and the map is loaded once the user is back. Source of truth: the need
 // of the statement (60 million numbers of 8 bytes) and its limit, written here; the error codes of ClickHouse; the row of the
 // map, written here.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -124,6 +124,11 @@ async fn a_first_use_of_the_relay_map_keeps_its_limit() {
     drop(cases);
     // the port is another one after a restart
     let store = connect().await;
-    assert!(canon::load_again(&store).await.unwrap());
+    // The server tries a failed map again by itself too, 5 seconds or more after its last try. So who loads it here is not said;
+    // `canon::a_map_that_failed_is_loaded_again` says that `load_again` does.
+    canon::load_again(&store).await.unwrap();
+    until("the relay map is loaded", || {
+        project.query("SELECT status FROM system.dictionaries WHERE name = 'canon'") == "LOADED\n"
+    });
     assert_eq!(canonical(), "8\n");
 }
