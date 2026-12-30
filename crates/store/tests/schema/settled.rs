@@ -135,7 +135,7 @@ async fn canon_map_equals_merged() {
     assert_eq!(through_map, from_merged);
 }
 
-// Property: each table and sequence that the two files make is named in docs/spec/data.md or
+// Property: each table and sequence that the files of the two engines make is named in docs/spec/data.md or
 // docs/spec/statistics.md. Source of truth: the names after CREATE in the files.
 #[test]
 fn each_table_has_a_text() {
@@ -146,8 +146,12 @@ fn each_table_has_a_text() {
         .split(|c: char| !c.is_ascii_alphanumeric() && c != '_')
         .collect();
     let mut found = 0;
-    for engine in ["clickhouse", "postgres"] {
-        for line in read(&format!("migrations/{engine}/0001_record.sql")).lines() {
+    for file in [
+        "clickhouse/0001_record.sql",
+        "clickhouse/statistics.sql",
+        "postgres/0001_record.sql",
+    ] {
+        for line in read(&format!("migrations/{file}")).lines() {
             let Some(made) = line.strip_prefix("CREATE ") else {
                 continue;
             };

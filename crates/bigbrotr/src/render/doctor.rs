@@ -292,7 +292,7 @@ fn engines(doc: &DoctorDoc) -> Group {
 
 /// A version of the schema is `0014` for people and `14` in a pipe.
 fn schema(doc: &DoctorDoc) -> Group {
-    let (ch, pg, views) = (doc.schema.clickhouse, doc.schema.postgres, doc.schema.views);
+    let (ch, pg) = (doc.schema.clickhouse, doc.schema.postgres);
     let item = |key, of: bigbrotr_store::ops::doctor::SchemaState| {
         let good = of.applied == of.expected;
         let text = match good {
@@ -319,6 +319,10 @@ fn schema(doc: &DoctorDoc) -> Group {
         true => "hashes match".to_owned(),
         false => format!("hashes differ in {}", differ.join(" and ")),
     };
+    let file = |key: &'static str, matches: bool| {
+        let word = if matches { "match" } else { "differ" };
+        Item::check(key, format!("{key} {word}"), matches.to_string(), matches)
+    };
     Group {
         name: "schema",
         keys: &["schema"],
@@ -334,16 +338,8 @@ fn schema(doc: &DoctorDoc) -> Group {
                 },
                 differ.is_empty(),
             ),
-            Item::check(
-                "views",
-                match views {
-                    true => "views match",
-                    false => "views differ",
-                }
-                .to_owned(),
-                views.to_string(),
-                views,
-            ),
+            file("statistics", doc.schema.statistics),
+            file("views", doc.schema.views),
         ]],
     }
 }

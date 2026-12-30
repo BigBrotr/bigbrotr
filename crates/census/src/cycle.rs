@@ -539,7 +539,7 @@ async fn schema(store: &Store, clock: &dyn Clock) -> Result<SchemaLock, bigbrotr
                         return Ok(lock);
                     }
                     lock.release().await?;
-                    "the schema is older than this binary"
+                    migrations::OTHER_SCHEMA
                 }
             },
         };

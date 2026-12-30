@@ -1061,34 +1061,10 @@ pub struct Raises {
     pub served: BTreeMap<u16, Raise>,
     /// The end of an import run, in Unix milliseconds; one that runs or has stopped is not here.
     pub ended: BTreeMap<u16, i64>,
-    /// The last rebuild that ended of each table of `RAISED`.
+    /// The last rebuild that ended of each table of the statistics.
     pub rebuilt: BTreeMap<String, Raise>,
     /// Those of them of which a rebuild waits or runs, or the last one failed.
     pub open: BTreeSet<String>,
-}
-
-/// The tables that keep numbers over the tags of events, which a raise brings only into their next rebuild
-/// (docs/spec/statistics.md#level-raise).
-const RAISED: [&str; 4] = ["deletion", "author_counts", "list_span", "cited_day"];
-
-/// Whether a refetch of one of `kinds`, whose tags `table` reads, has ended since the last rebuild of that table began:
-/// the table can lack tags that it brought (docs/spec/statistics.md#level-raise, rule 5).
-pub async fn lacks_refetched(
-    c: &impl GenericClient,
-    table: &str,
-    kinds: &[u16],
-) -> Result<bool, Error> {
-    let at = "read the refetches that a table lacks";
-    let refetches: Vec<String> = kinds.iter().map(|kind| format!("refetch:{kind}")).collect();
-    let row = c
-        .query_one(
-            "SELECT EXISTS (SELECT 1 FROM job AS r WHERE name = ANY($2) AND state = 'done' \
-               AND NOT EXISTS (SELECT 1 FROM job WHERE name = $1 AND state = 'done' AND started > r.ended))",
-            &[&format!("rebuild:{table}"), &refetches],
-        )
-        .await
-        .map_err(pg_error(at))?;
-    get(&row, 0, at)
 }
 
 /// The newest insert day whose job began, and the headlines that had their turn on it, by name: their tables were done,
@@ -1105,12 +1081,11 @@ pub async fn raises(c: &impl GenericClient, imports: &[u16]) -> Result<Raises, E
     let at = "read the ends of the raises and of the imports";
     let names: Vec<String> = (imports.iter())
         .map(|run| format!("import:{run}"))
-        .chain(RAISED.map(|table| format!("rebuild:{table}")))
         .collect();
     let rows = c
         .query(
             "SELECT DISTINCT ON (name) name, started, ended, coalesce(NOT checkpoint -> 'end' -> 'left' ? 'meta', false) \
-             FROM job WHERE (name = ANY($1) OR name LIKE 'refetch:%') AND state = 'done' \
+             FROM job WHERE (name = ANY($1) OR name LIKE 'refetch:%' OR name LIKE 'rebuild:%') AND state = 'done' \
                AND started IS NOT NULL AND ended IS NOT NULL \
              ORDER BY name, id DESC",
             &[&names],
@@ -1119,9 +1094,9 @@ pub async fn raises(c: &impl GenericClient, imports: &[u16]) -> Result<Raises, E
         .map_err(pg_error(at))?;
     let open = c
         .query(
-            "SELECT name FROM (SELECT DISTINCT ON (name) name, state FROM job WHERE name = ANY($1) ORDER BY name, id DESC) AS j \
-             WHERE name LIKE 'rebuild:%' AND state <> 'done'",
-            &[&names],
+            "SELECT name FROM (SELECT DISTINCT ON (name) name, state FROM job WHERE name LIKE 'rebuild:%' \
+                               ORDER BY name, id DESC) AS j WHERE state <> 'done'",
+            &[],
         )
         .await
         .map_err(pg_error(at))?;

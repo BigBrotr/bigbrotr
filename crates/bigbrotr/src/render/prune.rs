@@ -249,14 +249,16 @@ fn drop_plan(s: &mut Screen<'_>, doc: &PruneDoc, style: &Style) {
         s.row(
             "wait",
             &[
-                vec![format!("{tables} not built yet {}", style.attention())],
+                vec![format!(
+                    "{tables} behind or not built {}",
+                    style.attention()
+                )],
                 vec![inert(&few(
                     doc.not_counted_by.iter().map(String::as_str),
                     3,
                 ))],
                 vec![
-                    "what goes now, no statistic will count: let maintain build them first"
-                        .to_owned(),
+                    "what they lack goes now, uncounted: let maintain finish them first".to_owned(),
                 ],
             ],
         );
