@@ -215,7 +215,18 @@ fn words_of_missing<'a>(doc: &'a Value, words: &mut BTreeSet<&'a str>) {
     }
 }
 
-/// Reads every row of the matrix on the shape `name`, and names each place that says something else.
+/// `tables` with a serve that visitors read too.
+fn in_public(tables: &str) -> String {
+    const SERVE: &str = "[serve]\n";
+    let own = format!("{SERVE}access = \"public\"\n");
+    match tables.contains(SERVE) {
+        true => tables.replacen(SERVE, &own, 1),
+        false => format!("{tables}\n{own}"),
+    }
+}
+
+/// Reads every row of the matrix on the shape `name`, as the operator and as a visitor, and names each place that says
+/// something else.
 async fn reads(name: &str) {
     let matrix = matrix();
     let shape = matrix.shape.iter().find(|shape| shape.name == name);
@@ -224,7 +235,8 @@ async fn reads(name: &str) {
     let (folder, env) = installed(&db, "").await;
     let file = format!(
         "[collect]\n{}\n[resources]\nmemory = \"11GB\"\n{}",
-        shape.collect, shape.tables
+        shape.collect,
+        in_public(&shape.tables)
     );
     folder.write("bigbrotr.toml", &file);
     folder.write("secrets/nip85_key", &"1".repeat(64));
@@ -270,11 +282,24 @@ async fn reads(name: &str) {
             for never in shape.never.iter().filter(|never| text.contains(*never)) {
                 fails(&ask, format!("says {never:?}"));
             }
-            if body.contains(r#"<span class="say"></span>"#) {
-                fails(&ask, "has an answer with no word".to_owned());
+            for what in never_right(&body) {
+                fails(&ask, what);
             }
-            if let Some(count) = one_of_many(&text) {
-                fails(&ask, format!("says {count:?}"));
+            // a page that a visitor gets says as little that is wrong
+            let is_none = |(_, _, body): &(u16, String, String)| is_late(body);
+            let (status, _, body) = again(|| super::page(addr, &ask, &[]), is_none);
+            let of = format!("{ask}, for a visitor");
+            match status {
+                401 | 403 => {}
+                _ if status == case.answers.unwrap_or(row.answers) => {
+                    let text = words(&body);
+                    let never = shape.never.iter().filter(|never| text.contains(*never));
+                    let never = never.map(|never| format!("says {never:?}"));
+                    for what in never.chain(never_right(&body)) {
+                        fails(&of, what);
+                    }
+                }
+                _ => fails(&of, format!("answers {status}")),
             }
         }
         let Some(document) = &row.document else {
@@ -340,6 +365,24 @@ async fn reads(name: &str) {
         }
     }
     assert!(wrong.is_empty(), "on the shape {name}\n{wrong}");
+}
+
+/// What is wrong on a page of any shape: a cell for words with none, an answer of a question that is a dash, and a count of
+/// one with the word for many. In other cells a dash says that the thing cannot be.
+fn never_right(body: &str) -> Vec<String> {
+    let cells = body.split("<td").skip(1);
+    let cells = cells.filter_map(|cell| Some(cell.split("</td>").next()?.split_once('>')?.1));
+    let mut said = cells.filter(|cell| cell.contains(r#"<span class="say">"#));
+    let has_answers = body.contains("<th>The answer now</th>");
+    let is_empty = |cell: &str| match words(cell).trim() {
+        "" => true,
+        "-" | "–" | "—" => has_answers,
+        _ => false,
+    };
+    let empty = said.any(is_empty);
+    let empty = empty.then(|| "has an answer with no word".to_owned());
+    let count = one_of_many(&words(body)).map(|count| format!("says {count:?}"));
+    empty.into_iter().chain(count).collect()
 }
 
 /// A count of one with the word for many in the text of a page: `1 relays`. In `kind 1 events` the number is a name.
