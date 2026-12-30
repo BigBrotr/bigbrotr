@@ -56,8 +56,8 @@ pub const EVERY_MS: i64 = 3_600_000;
 pub const FIRST_MS: i64 = 600_000;
 /// The URL texts of one transaction.
 const PART: usize = 1_000;
-/// A set of marks holds so many at most (start value, docs/spec/census.md#discovery-memory): 5 MB, and 9 MB with a number
-/// beside each. A stranger decides how many URLs, hosts and events a day has.
+/// A set of marks holds so many at most (start value, docs/spec/census.md#discovery-memory): 5 MB, and with a number beside
+/// each 9 MB, or 18 MB once some have left. A stranger decides how many URLs, hosts and events a day has.
 pub const MARKS: usize = 450_000;
 /// A report names so many hosts over their cap at most (start value): 3 MB of the longest names.
 const DROPPED: usize = 10_000;
@@ -1380,6 +1380,21 @@ mod tests {
             }
             assert_eq!(hosts.least == 0, most == 1_000, "{most}: {}", hosts.least);
         }
+    }
+
+    // Property (`census::a_set_of_marks_has_a_bound`): a set of marks never holds more than its bound, it knows each mark
+    // that it holds, and it says when it starts again, so the report can say that a text counts twice. Source of truth:
+    // the answers written here for a bound of 3.
+    #[test]
+    fn a_set_of_marks_has_a_bound() {
+        let mut marks = HashSet::new();
+        let said = [7, 7, 8, 9, 7, 10, 7, 10].map(|mark| {
+            let said = first(&mut marks, mark, 3);
+            assert!(marks.len() <= 3, "{mark}: {}", marks.len());
+            said
+        });
+        let (new, known, again) = ((true, false), (false, false), (true, true));
+        assert_eq!(said, [new, known, new, new, known, again, new, known]);
     }
 
     /// The longest URL, R1 of docs/spec/census.md#url-rules, and the room of docs/spec/census.md#sources.

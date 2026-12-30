@@ -531,7 +531,7 @@ impl Store {
 
     /// How many URLs of each host discovery entered from `at` on that are still a candidate or a relay by now, for the cap
     /// of a host, by the `mark` of the host: the `most` hosts with the most URLs. A URL of the seed list or of the user
-    /// counts in no cap. No index holds a host, so this reads every row since `at`.
+    /// counts in no cap. No index holds the time of discovery, so this reads both tables whole.
     pub async fn discovered_since(
         &self,
         queue: Option<&Queue>,
