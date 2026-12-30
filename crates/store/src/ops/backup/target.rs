@@ -721,8 +721,9 @@ impl S3 {
         }
     }
 
-    /// One signed request, sent again (`tries`) while the target does not answer or says that it is busy. The URL holds
-    /// the signature, so no error text carries it.
+    /// One signed request, sent again while the target does not answer or says that it is busy: `tries` times, and no
+    /// more once `PAUSE_MAX` for each of them has passed, for a target that drops the packets makes one try last minutes
+    /// (`REQUEST_TIMEOUT`), and the caller holds the job lock. The URL holds the signature, so no error text carries it.
     async fn send(
         &self,
         method: Method,
@@ -730,6 +731,7 @@ impl S3 {
         body: Bytes,
         at: &str,
     ) -> Result<(StatusCode, Bytes), Error> {
+        let began = tokio::time::Instant::now();
         let mut tried = 0;
         loop {
             let request = Request::builder()
@@ -753,10 +755,12 @@ impl S3 {
                 Ok::<_, String>((status, body))
             };
             tried += 1;
-            match tokio::time::timeout(REQUEST_TIMEOUT, exchange).await {
-                Ok(Ok((status, _))) if busy(status) && tried < self.tries => {}
+            let answer = tokio::time::timeout(REQUEST_TIMEOUT, exchange).await;
+            let again = tried < self.tries && began.elapsed() < PAUSE_MAX * self.tries;
+            match answer {
+                Ok(Ok((status, _))) if busy(status) && again => {}
                 Ok(Ok(answer)) => return Ok(answer),
-                Ok(Err(_)) if tried < self.tries => {}
+                _ if again => {}
                 Ok(Err(e)) => return Err(failed(format!("{}: {at}: {e}", self.shown))),
                 Err(_) => {
                     return Err(failed(format!(
@@ -1102,6 +1106,36 @@ mod tests {
         let away = target.patient(2).read_into("x", Vec::new()).await;
         let away = away.err().unwrap().to_string();
         assert!(away.contains("s3://bucket/p: read x: "), "{away}");
+    }
+
+    // Property (docs/spec/deploy.md#backup, "A target that does not answer"): a request that gets no answer is sent again,
+    // and a target that takes each one and never answers ends the command after ten minutes and the request in hand, not
+    // after the 120 times of five minutes. Source of truth: the requests as the server of the test took them, and the
+    // paused clock.
+    #[tokio::test(start_paused = true)]
+    async fn a_silent_target_ends_the_command() {
+        let server = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!(
+            "s3://bucket/p?endpoint=http://{}",
+            server.local_addr().unwrap()
+        );
+        let target = Target::parse(&url, creds).unwrap().patient(BACKUP_TRIES);
+        let taken = tokio::spawn(async move {
+            let mut open = Vec::new();
+            loop {
+                open.push(server.accept().await.unwrap());
+                if open.len() == 3 {
+                    return;
+                }
+            }
+        });
+        let began = tokio::time::Instant::now();
+        let e = target.get("x").await.unwrap_err().to_string();
+        assert!(e.contains("read x: no answer in 300 s"), "{e}");
+        let min = began.elapsed().as_secs() / 60;
+        assert!((10..=15).contains(&min), "{min} min");
+        assert!(!taken.is_finished(), "a third request");
+        taken.abort();
     }
 
     // Property (docs/spec/cli.md#exit-codes, exit 130): Ctrl-C drops the read of a file where it stands, and the process
