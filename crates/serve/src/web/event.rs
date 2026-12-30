@@ -17,7 +17,7 @@ use bigbrotr_core::time::{Time, created_day};
 use bigbrotr_core::url::escape;
 use bigbrotr_core::{EventId, Kind, Method, PubKey};
 use bigbrotr_query::missing::{Part as Origin, Reason};
-use bigbrotr_query::{FirstRelays, Query, ReadError};
+use bigbrotr_query::{FirstRelays, ReadError};
 use serde_json::Value;
 
 use super::blocks::{Answer, First, Notice, Source, Title, or_unread};
