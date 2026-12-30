@@ -11,6 +11,7 @@ use serde_json::Value;
 
 use crate::Error;
 use crate::stats::day::step::STEPS;
+use crate::stats::failed::{self, Piece};
 use crate::stats::monthly::{self, whole};
 use crate::stats::run::{self, FROM_EVENTS, Job, Session, removed};
 use crate::stats::sql;
@@ -161,7 +162,11 @@ impl Mark {
         if names.is_empty() {
             return Ok(());
         }
-        write(job, session, self.0.day, &names).await?;
+        if let Err(error) = write(job, session, self.0.day, &names).await {
+            failed::note(session, TABLE, Piece::Day, &error).await;
+            return Err(error);
+        }
+        failed::settle_all(session, TABLE).await?;
         (self.0.written).extend(names.into_iter().map(str::to_owned));
         self.put(session).await
     }

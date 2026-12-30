@@ -147,6 +147,7 @@ pub async fn arrival_spread(
             items = None;
         }
         let params = NoParams {};
+        let complete = frame.complete(&mut missing);
         let page = frame.page(next);
         Ok(ArrivalSpreadDoc {
             format: ArrivalSpreadFormat::V1,
@@ -156,7 +157,7 @@ pub async fn arrival_spread(
             items: list(VIEW, items)?,
             first_day: first_day.map(|day| date(day.into())),
             missing,
-            complete: frame.complete(),
+            complete,
             citation: frame.citation_with(&params)?,
             page,
         })

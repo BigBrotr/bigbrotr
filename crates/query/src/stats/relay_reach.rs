@@ -178,6 +178,7 @@ pub async fn relay_reach(
             min_checks: ask.min_checks,
             network: ask.network,
         };
+        let complete = frame.complete(&mut missing);
         let page = frame.page(next);
         let doc = RelayReachDoc::try_from(RelayReachDocFields {
             format: RelayReachFormat::V1,
@@ -185,7 +186,7 @@ pub async fn relay_reach(
             params,
             items,
             missing,
-            complete: frame.complete(),
+            complete,
             citation: frame.citation_with(&params)?,
             page,
         });

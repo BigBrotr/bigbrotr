@@ -117,6 +117,7 @@ impl Author<'_> {
             (None, _) => match self.q.unranked(self.rest).await? {
                 RankSurface::OverTheMemoryBound => RankState::OverTheMemoryBound,
                 RankSurface::ComputedAnew => RankState::ComputedAnew,
+                RankSurface::Failed => RankState::Failed,
                 _ => RankState::NoConvergedRun,
             },
         };

@@ -9,7 +9,7 @@
 use schemars::{JsonSchema, Schema};
 use serde::{Deserialize, Serialize};
 
-use super::{Links, Missing, MissingWord, RankSurface, SearchSurface};
+use super::{FailedTable, Links, Missing, MissingWord, RankSurface, SearchSurface};
 use crate::path::{Kept, Path};
 use crate::policy::KindRuns;
 
@@ -122,7 +122,8 @@ pub struct Verdict {
     /// The name of the first alert or warning (`RoleDown` for a stale role, `RoleLate` for a late one); null when the
     /// verdict is `ok`, `starting` or `unknown`.
     pub reason: Option<String>,
-    /// What gave the verdict: the value of the reason, or why nothing is known; null when the verdict is `ok`.
+    /// What gave the verdict: the value of the reason, or why nothing is known. With `ok` it is the statistic that failed
+    /// and that maintain tries again by itself; null when there is none.
     pub value: Option<String>,
     pub fix: Vec<String>,
 }
@@ -644,6 +645,9 @@ pub struct MaintainStatus {
     pub waiting: Vec<JobWait>,
     /// The run of the statistics that waits for free space; null when there is none.
     pub waits_for_space: Option<SpaceWait>,
+    /// The statistics tables whose last run failed, the oldest failure first, and those that wait behind one of them;
+    /// empty when every one is made, null while maintain has not read them.
+    pub failed: Option<Vec<FailedTable>>,
     /// `prune`: the daily statistics wait until a removal of whole months ends; null while nothing is known to hold them.
     pub statistics_held_by: Option<String>,
     /// What `bigbrotr refetch` asks again of the relays; null when none waits or runs and none has ended.
@@ -825,8 +829,8 @@ pub struct RankStatus {
     pub last: Option<RankRun>,
     /// The graph that did not fit in the memory bound, when no run came after it; else null.
     pub over: Option<RankOver>,
-    /// With `computed_anew`: from when the new run is due, in Unix milliseconds. Null while a statistics table that it
-    /// reads is rebuilt, whose end is not known, and with every other state.
+    /// With `computed_anew`, and with `failed` after it: from when the new run is due, in Unix milliseconds. Null while a
+    /// statistics table that it reads is rebuilt, whose end is not known, and with every other state.
     pub due_ms: Option<i64>,
 }
 

@@ -20,6 +20,7 @@ use bigbrotr_store::pg::rows::job;
 use serde_json::json;
 
 use crate::stats::deletion_log;
+use crate::stats::failed::{self, Piece};
 use crate::stats::headline::{self, Mark};
 use crate::stats::level_raise;
 use crate::stats::rebuild::{is_pruned, loaded, moved};
@@ -251,27 +252,43 @@ pub(super) async fn days(
         }
         if !wanted.is_empty() {
             let start = Instant::now();
-            let kept = pass::kept(job, session, &wanted, days, limits.k).await?;
-            let is_new = kept.is_none();
-            cells = match kept {
-                Some(kept) => kept,
-                None => pass(job, session, &wanted, days, limits.k).await?,
-            };
-            if checks {
-                let found = pass::faults(job, days, &cells, limits.k).await?;
-                // With a prune that began since the start of the run, also one that has ended: left to the next run.
-                let holds = doctor::last_removal(job.store).await? == tables.removal;
-                if holds {
-                    session.prove().await?;
-                    let took = start.elapsed();
-                    doctor::put_checks(job.store, first..=last, &found, now, took).await?;
+            let mut is_new = false;
+            let ran = async {
+                let cells = match pass::kept(job, session, &wanted, days, limits.k).await? {
+                    Some(kept) => kept,
+                    None => {
+                        is_new = true;
+                        pass(job, session, &wanted, days, limits.k).await?
+                    }
+                };
+                if checks {
+                    let found = pass::faults(job, days, &cells, limits.k).await?;
+                    // With a prune that began since the start of the run, also one that has ended: left to the next run.
+                    let holds = doctor::last_removal(job.store).await? == tables.removal;
+                    if holds {
+                        session.prove().await?;
+                        let took = start.elapsed();
+                        doctor::put_checks(job.store, first..=last, &found, now, took).await?;
+                    }
+                    tables.checks = tables.checks.map(|at| At {
+                        done: last,
+                        runs: holds,
+                        ..at
+                    });
                 }
-                tables.checks = tables.checks.map(|at| At {
-                    done: last,
-                    runs: holds,
-                    ..at
-                });
+                Ok(cells)
             }
+            .await;
+            cells = match ran {
+                Ok(cells) => cells,
+                // The run ends here, so none of these tables gets its day.
+                Err(error) => {
+                    for table in tables.stopped() {
+                        failed::note(session, table, Piece::Day, &error).await;
+                    }
+                    return Err(error);
+                }
+            };
             done.pass = is_new.then(|| start.elapsed());
         }
         let mut left_out = false;
@@ -507,6 +524,15 @@ impl Tables {
         self.by_day()
             .filter(|(step, at)| at.next() == Some(first) && self.reaches(step.table, first))
             .flat_map(|(step, _)| step.pass.iter().copied())
+            .collect()
+    }
+
+    /// The tables that get no day in this run when its pass fails: also one that waits for a later day than the pass has,
+    /// as each does after a rebuild, when the checks alone lack the first one.
+    fn stopped(&self) -> Vec<&'static str> {
+        self.by_day()
+            .filter(|(step, at)| at.next().is_some_and(|day| self.reaches(step.table, day)))
+            .map(|(step, _)| step.table)
             .collect()
     }
 

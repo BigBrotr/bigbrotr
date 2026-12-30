@@ -214,6 +214,7 @@ pub async fn relay(q: &Query, ask: &RelayAsk, budget: Budget) -> Result<StatsRel
         .0
         .extend(word.map(|word| ("reach".to_owned(), word)));
 
+    let complete = frame.complete(&mut missing);
     let links = frame.links();
     Ok(q.give(StatsRelayDoc {
         format: StatsRelayFormat::V1,
@@ -232,7 +233,7 @@ pub async fn relay(q: &Query, ask: &RelayAsk, budget: Budget) -> Result<StatsRel
         reach,
         not_recorded: frame.months_not_recorded(),
         missing,
-        complete: frame.complete(),
+        complete,
         kept: kept_months(kept),
         citation: frame.citation(denominator),
         plan: "stats.relay".to_owned(),

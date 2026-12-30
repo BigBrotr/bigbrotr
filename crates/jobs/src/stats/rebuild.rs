@@ -21,6 +21,7 @@ use crate::Error;
 use crate::stats::day::pass::{Source, Wanted};
 use crate::stats::day::step::{self, Place, Rows, STEPS, Step, ZAPS, census_days};
 use crate::stats::day::{self, Failure, LOCK, last_closed, pass};
+use crate::stats::failed::{self, Piece};
 use crate::stats::monthly::{self, whole};
 use crate::stats::run::place::{self, Next};
 use crate::stats::run::{
@@ -124,14 +125,6 @@ pub struct Leaving {
 }
 
 impl Report {
-    fn fail(&mut self, table: &'static str, error: Error) {
-        self.failed.push(Failure {
-            table,
-            day: self.day,
-            error,
-        });
-    }
-
     fn has_failed(&self, table: &str) -> bool {
         self.failed.iter().any(|f| f.table == table)
     }
@@ -510,6 +503,16 @@ async fn told(
     }
     .tables(&wanted)
     .await;
+    if let Err(error) = &report {
+        // One fill or one read of the whole run failed: the tables that did not end are not made.
+        for table in &wanted {
+            let row = derived::get(&session.pg, table.name()).await;
+            let is_open = |row: Derived| row.state == State::Rebuilding;
+            if row.is_ok_and(|row| row.is_some_and(is_open)) {
+                failed::note(&session, table.name(), Piece::Rebuild, error).await;
+            }
+        }
+    }
     // Those of the tables in place have ended (`Rebuild::end`).
     for ids in rows.values() {
         let ended = job::end(&session.pg, ids, false, SystemTime::now()).await;
@@ -838,7 +841,7 @@ impl Rebuild<'_> {
                     .collect();
                 match self.by_step(step, &after, &old[step.table]).await {
                     Ok(ended) => report.ended.push(ended),
-                    Err(error) => report.fail(step.table, error),
+                    Err(error) => self.fail(&mut report, step.table, error).await,
                 }
             }
         }
@@ -897,7 +900,7 @@ impl Rebuild<'_> {
             };
             match ran {
                 Ok(ended) => report.ended.push(ended),
-                Err(error) => report.fail(name, error),
+                Err(error) => self.fail(&mut report, name, error).await,
             }
         }
         Ok(report)
@@ -931,6 +934,16 @@ impl Rebuild<'_> {
         report
             .beside
             .extend(failed.filter(|e| !matches!(e, Error::HistoryGuard)));
+    }
+
+    /// `table` is not made: it stays `rebuilding`, and its failure is written now, not at the end of the run.
+    async fn fail(&self, report: &mut Report, table: &'static str, error: Error) {
+        failed::note(self.session, table, Piece::Rebuild, &error).await;
+        report.failed.push(Failure {
+            table,
+            day: report.day,
+            error,
+        });
     }
 
     /// Step 1: the table is `rebuilding`. Returns its checkpoint before that; a table with none holds no row.
@@ -1003,7 +1016,7 @@ impl Rebuild<'_> {
             }
             match self.put(table).await {
                 Ok(ended) => report.ended.push(ended),
-                Err(error) => report.fail(name, error),
+                Err(error) => self.fail(report, name, error).await,
             }
         }
         Ok(())
@@ -1024,7 +1037,7 @@ impl Rebuild<'_> {
             };
             match new {
                 Ok(table) => filled.push(table),
-                Err(error) => report.fail(step.table, error),
+                Err(error) => self.fail(report, step.table, error).await,
             }
         }
         for month in self.months(steps).await? {
@@ -1071,7 +1084,7 @@ impl Rebuild<'_> {
                         && let Err(error) =
                             step::fill(self.job, self.session, table.step, rows).await
                     {
-                        report.fail(name, error);
+                        self.fail(report, name, error).await;
                     }
                 }
             }
@@ -1284,14 +1297,14 @@ impl Rebuild<'_> {
             };
             match read {
                 Ok(_) => left.push(table),
-                Err(error) => report.fail(table.name, error),
+                Err(error) => self.fail(report, table.name, error).await,
             }
         }
         self.each_month(&mut left, old, report).await?;
         for table in left {
             match self.month_end(table).await {
                 Ok(ended) => report.ended.push(ended),
-                Err(error) => report.fail(table.name, error),
+                Err(error) => self.fail(report, table.name, error).await,
             }
         }
         if of_pass {
@@ -1333,10 +1346,10 @@ impl Rebuild<'_> {
                     for table in tables.drain(..) {
                         self.not_ended(table.name).await;
                         if table.name != first.name {
-                            report.fail(table.name, not_built(first.name));
+                            self.fail(report, table.name, not_built(first.name)).await;
                         }
                     }
-                    report.fail(first.name, error);
+                    self.fail(report, first.name, error).await;
                     return Ok(());
                 }
             };
@@ -1351,7 +1364,9 @@ impl Rebuild<'_> {
                 if report.has_failed(name) {
                     continue;
                 }
-                report.fail(name, error);
+                // Before its failure: a run that stops between the two leaves it for the next rebuild.
+                self.not_ended(name).await;
+                self.fail(report, name, error).await;
                 // The other table of its step, and one that reads it, have no such month either.
                 let (lost, others): (Vec<_>, Vec<_>) =
                     (tables.iter().copied()).partition(|table| {
@@ -1361,7 +1376,7 @@ impl Rebuild<'_> {
                 for table in lost {
                     self.not_ended(table.name).await;
                     if !report.has_failed(table.name) {
-                        report.fail(table.name, not_built(name));
+                        self.fail(report, table.name, not_built(name)).await;
                     }
                 }
             }
@@ -1475,6 +1490,7 @@ impl Rebuild<'_> {
         let mut epoch = 0;
         // The job row ends with the table and not with the run: one that still runs asks for its table again.
         let rows = self.rows.get(name).map_or(&[][..], Vec::as_slice);
+        failed::settle_all(self.session, name).await?;
         self.session
             .change_with(self.job, name, rows, |row| {
                 row.done_ins = read.done;
