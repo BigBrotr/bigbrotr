@@ -88,7 +88,7 @@ async fn author_blocks_equal_document() {
     for target in [path.clone(), format!("/v1{path}")] {
         let answer = get(addr, &target).await;
         assert_eq!(answer.status, 200, "{}", answer.text());
-        let text = answer.text();
+        let text = answer.text().replace("<wbr>", "");
         assert!(text.contains("nwc.example/…"), "{target}: {text}");
         assert!(!text.contains(SECRET), "{target}: {text}");
     }

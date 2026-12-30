@@ -627,8 +627,12 @@ async fn relays_of_each_day() {
         assert_eq!(row[1], count(&item["relays"]));
     }
     let text = words(&many);
-    assert!(text.contains("too many values for a chart"), "{text}");
-    assert!(!text.contains("has its room here"), "{text}");
+    for wanted in [
+        "too many values for a chart",
+        "Not every row has its room here: those with the most relays come first.",
+    ] {
+        assert!(text.contains(wanted), "{wanted}: {text}");
+    }
     assert!(
         !many
             .iter()
@@ -814,9 +818,10 @@ async fn events_of_one_group() {
     );
     assert!(links(within(&by, "groups")).contains(&"/relays/wss/r3.example"));
     let many = has_the_form(&db, addr, "one_group", "/stats/one-group?by=software").await;
-    // a name that a stranger states takes the room of a short one, so each group has its row
+    // a name that a stranger states takes the room of a short one, so the page has its fifty rows
     assert_eq!(rows(&many, "groups").len(), 50);
-    assert!(!words(&many).contains("has its room here"));
+    let rest = "Not every row has its room here: those with the most events come first.";
+    assert!(words(&many).contains(rest));
     // a software is a text also where it looks like the URL of a relay
     let seen = rows(&many, "groups");
     assert_eq!(
@@ -1494,7 +1499,9 @@ async fn a_long_time_ends_at_the_newest_month() {
         let of = page(addr, &format!("{target}since=2020-01")).await;
         let days = rows(&of, "nums-over-time");
         assert_eq!(days.last().unwrap()[0], "2026-12-09", "{target}");
-        assert_eq!(days.len(), 400, "{target}");
+        // the table has the newest of the days that the chart draws
+        let drawn = document(addr, &of, 0).await;
+        assert_eq!((days.len(), items(&drawn).len()), (24, 400), "{target}");
         let text = words(&of);
         assert!(
             text.contains("back 400 days at most. Earlier ones, from 9 January 2025 on"),
