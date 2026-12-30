@@ -52,7 +52,6 @@ use bigbrotr_jobs::JobsCmd;
 use bigbrotr_serve::ServeCmd;
 use bigbrotr_serve::http::changes;
 use bigbrotr_store::coordination::Coordination;
-use bigbrotr_store::disk_sync;
 use bigbrotr_store::migrations::reader::{POSTGRES_READER, set_reader};
 use bigbrotr_store::migrations::users::{USERS, UserError, set_users};
 use bigbrotr_store::migrations::{self, Machine};
@@ -587,9 +586,6 @@ fn store(cmd: StoreCmd, global: &Global, out: &Out) -> u8 {
             let secrets = Facts::default().secrets;
             set_users(&store, &secrets, &USERS, machine).await?;
             set_reader(&store, &secrets, POSTGRES_READER).await?;
-            disk_sync::set_form(&store)
-                .await
-                .map_err(UserError::Engine)?;
         }
         Ok(report)
     });
@@ -928,7 +924,7 @@ mod tests {
     use bigbrotr_query::ReadError;
     use bigbrotr_store::Error;
     use bigbrotr_store::locator::Incomplete;
-    use bigbrotr_store::pg::rows::marked_day::Locator;
+    use bigbrotr_store::locator::Locator;
 
     use super::*;
     use clap::Parser as _;
@@ -966,8 +962,7 @@ mod tests {
     fn failure_classes() {
         let incomplete = Failure::read(&ReadError::IndexIncomplete(Incomplete {
             locator: Locator::IdIndex,
-            days: Vec::new(),
-            progress: 62,
+            progress: Some(62),
         }));
         assert_eq!(exit_code(incomplete.class), 1);
         assert_eq!(incomplete.problem.kind, "/docs/problems#index-incomplete");
@@ -1116,6 +1111,10 @@ mod tests {
                 table: "samples",
                 rows: 1,
             },
+            Error::LocatorRows {
+                table: "by_time",
+                lacks: 1,
+            },
             Error::SecretNamed { kind: 62 },
             Error::SqlFailed {
                 detail: text(),
@@ -1157,7 +1156,7 @@ mod tests {
             assert!(exits(row[3]).contains(&exit), "{kind}: {exit}, {}", row[3]);
             seen += 1;
         }
-        assert_eq!(seen, 34);
+        assert_eq!(seen, 35);
     }
 
     // Property: a refused word of the command line that is or holds a secret key comes back cut to its prefix, in

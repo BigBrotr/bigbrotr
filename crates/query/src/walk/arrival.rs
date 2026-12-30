@@ -11,8 +11,8 @@ use std::iter;
 
 use bigbrotr_core::EventId;
 use bigbrotr_core::doc::EventItem;
+use bigbrotr_store::locator::Locator;
 use bigbrotr_store::locator::Look;
-use bigbrotr_store::pg::rows::marked_day::Locator;
 use serde::Deserialize;
 
 use self::tail::{By, is_new};
@@ -261,7 +261,7 @@ impl Reads<'_> {
             }
             done => done?,
         }
-        let not_found = self.not_found(absent, &out.items).await?;
+        let not_found = self.not_found(None, absent, &out.items).await?;
         self.q.missed(&before).await?;
         Ok(Read {
             not_found,

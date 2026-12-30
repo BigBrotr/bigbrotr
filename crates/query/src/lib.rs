@@ -56,10 +56,9 @@ use bigbrotr_core::url::canonical;
 use bigbrotr_core::{EventId, Kind, Level, PubKey};
 use bigbrotr_store::Store;
 use bigbrotr_store::coordination::Coordination;
-use bigbrotr_store::locator::Look;
+use bigbrotr_store::locator::{Later, Locator, Look};
 use bigbrotr_store::lookup::LookupError;
 use bigbrotr_store::migrations::Target;
-use bigbrotr_store::pg::rows::marked_day::Locator;
 pub use bigbrotr_store::pg::rows::own_events::Publication;
 use bigbrotr_store::pg::rows::seen::Acknowledged;
 use bigbrotr_store::reading::Read;
@@ -745,9 +744,23 @@ impl Query {
         if self.limits_in_profile { "" } else { of }
     }
 
-    /// `503 index-incomplete` unless what a read since the look `before` missed in the locator is no stored event.
+    /// `503 index-incomplete` unless what a read since the look `before` missed in the locator is no event of an
+    /// acknowledged epoch.
     async fn missed(&self, before: &Look) -> Result<(), ReadError> {
         Ok(before.proves_miss(&self.look(before.locator).await?)?)
+    }
+
+    /// `missed`, for an answer that says that the record has none of `of`, a condition over the columns of `by_arrival`: an
+    /// epoch that is not acknowledged can have stored one.
+    async fn lacks(&self, before: &Look, of: &str, rest: Rest) -> Result<(), LookupError> {
+        let sql = before.unfinished(of);
+        let found: Vec<bool> = self.read(&sql, "epochs that are not done", rest).await?;
+        let later = self.look_again(before.locator).await?;
+        Ok(before.proves_absence(&later, found.contains(&true))?)
+    }
+
+    async fn look_again(&self, locator: Locator) -> Result<Later, bigbrotr_store::Error> {
+        self.coordination.lock().await.look_again(locator).await
     }
 }
 

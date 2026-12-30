@@ -4,7 +4,7 @@
 use bigbrotr_core::EventId;
 use bigbrotr_core::doc::{ProblemField, Sought};
 use bigbrotr_core::nip19::ShortId;
-use bigbrotr_store::pg::rows::marked_day::Locator;
+use bigbrotr_store::locator::Locator;
 
 use crate::doors::{Rest, USE_SQL, refused};
 use crate::filter::invalid;
@@ -25,10 +25,11 @@ impl Query {
         let before = self.look(Locator::IdIndex).await?;
         // `id_index` has the first 16 characters of an id
         let start = &head[..head.len().min(16)];
+        let of = format!("id8 BETWEEN unhex('{start:0<16}') AND unhex('{start:f<16}')");
         let sql = format!(
             "SELECT DISTINCT concat('kind = ', toString(kind), ' AND startsWith(pubkey, unhex(\\'', hex(pk4), \
                                     '\\')) AND created_at = ', toString(created_at)) \
-             FROM bigbrotr.id_index WHERE id8 BETWEEN unhex('{start:0<16}') AND unhex('{start:f<16}') LIMIT {}",
+             FROM bigbrotr.id_index WHERE {of} LIMIT {}",
             LIKE + 1
         );
         let keys: Vec<String> = self
@@ -56,7 +57,7 @@ impl Query {
         let mut bytes = [0; 32];
         match ids.as_slice() {
             [] => {
-                self.missed(&before).await?;
+                self.lacks(&before, &of, rest).await.map_err(refused)?;
                 Err(ReadError::NotFound {
                     what: Sought::Event,
                 })

@@ -7,8 +7,8 @@ use bigbrotr_core::doc::{
     DeletionRequest, DeletionRequests, DeletionTarget, MissingWord, RelaysBucket, RelaysPerEvent,
 };
 use bigbrotr_core::policy::RESTRICTED;
+use bigbrotr_store::locator::Locator;
 use bigbrotr_store::lookup::LookupError;
-use bigbrotr_store::pg::rows::marked_day::Locator;
 use clickhouse::Row;
 use serde::Deserialize;
 

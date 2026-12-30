@@ -22,8 +22,8 @@ use sha2::{Digest, Sha256};
 use super::page::{self, Answer, FirstRelays};
 use super::{Body, FOUND, LookupError, Reads, lists};
 use crate::calendar;
+use crate::locator::Locator;
 use crate::locator::Look;
-use crate::pg::rows::marked_day::Locator;
 use crate::{Error, ch_error};
 
 /// The read path of an answer (docs/spec/api.md#read-paths); informative, as `plan` of every response.
