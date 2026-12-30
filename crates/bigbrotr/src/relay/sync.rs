@@ -538,6 +538,7 @@ impl Compare<'_> {
                         taken: true,
                         wanted: 0,
                         room: u64::MAX,
+                        full: false,
                     });
                 }
                 Report::Piece {

@@ -25,8 +25,8 @@ mod chain {
     use std::time::Duration;
 
     use bigbrotr_store::chain::{COLD_QUOTA_MAX, Item};
-    use bigbrotr_store::dedupe::Recent;
-    use bigbrotr_store::writer::{ColdBytes, Hot};
+    use bigbrotr_store::dedupe::{self, Recent};
+    use bigbrotr_store::writer::{ColdBytes, Hot, Most};
     use proptest::prelude::*;
     use proptest::test_runner::{Config, RngSeed, TestRunner};
 
@@ -1751,6 +1751,146 @@ mod chain {
             u64::try_from(n.get()).unwrap()
         );
         assert_eq!(broken(&db).await, []);
+    }
+
+    // Property: no epoch has more rows than its lane may have and one cold month more, whoever brings them: the ids of one
+    // old month, those of more old months than an epoch takes parts of, with room in the cold quota and with none, also at
+    // the close, where every buffer goes out; and each id is written once. While an epoch is in flight the chain takes no
+    // more rows with nothing behind them than two epochs have: no permit and no quota counts them. Hostile: a set of any
+    // size, as a relay that lists what other relays gave decides it. Source of truth: `rows` of `batch`, the ids sent here,
+    // and docs/spec/flow.md#epoch; the bound is made small, 700 rows for the lane of history.
+    #[tokio::test]
+    async fn no_epoch_is_above_its_bound() {
+        const MOST: Most = Most {
+            bytes: 1 << 40,
+            rows: 800,
+            cold: 100,
+        };
+        let db = TempDb::without_fsync().await;
+        let relay = relays(&db, 1).await[0];
+        let (mut n, mut batches) = (0, 0);
+        for (months, each, quota) in [
+            (1, 3_000, COLD_QUOTA_MAX),
+            (60, 50, COLD_QUOTA_MAX),
+            (30, 40, 0),
+        ] {
+            let case = format!("{months} months, quota {quota}");
+            let w = db.writers().await.bulk;
+            let run = Run::with_most(&db, w, CLOCK0, quota, Hot::Recent, MOST).await;
+            let id = |n: u64| {
+                // 31 days apart: each in a month of its own.
+                let at = 1_609_459_200 + n % months * 31 * 86_400;
+                Item::Announced {
+                    id: testkit::known_id(n, at),
+                    relay,
+                    access: Access::Anon,
+                    recv_ms: RECV0,
+                }
+            };
+            let last = n + months * each;
+            hold_batch(&db).await;
+            let (first, mut waits) = (n, false);
+            while n < last && !waits {
+                waits = true;
+                // The chain is in the runtime of this test, so it takes what it may in these turns.
+                for _ in 0..1_000 {
+                    if run.tx.try_send(id(n)).is_ok() {
+                        (n, waits) = (n + 1, false);
+                        break;
+                    }
+                    tokio::task::yield_now().await;
+                }
+                if waits && n - first < 100 {
+                    // Not yet: the first epoch is on its way to its `batch` row.
+                    batch_waiter(&db, None).await;
+                    waits = false;
+                }
+            }
+            if quota == 0 || months == 1 {
+                let taken = n - first;
+                assert!(taken < last - first && taken < 1_700, "{case}: {taken}");
+            }
+            db.postgres().batch_execute("COMMIT").await.unwrap();
+            for n in std::mem::replace(&mut n, last)..last {
+                run.send(id(n)).await;
+            }
+            run.stop().await;
+            let of = "SELECT count(*), max(rows)::bigint, sum(rows)::bigint FROM batch";
+            let row = db.postgres().query_one(of, &[]).await.unwrap();
+            let (epochs, largest, all): (i64, i64, i64) = (row.get(0), row.get(1), row.get(2));
+            assert!(largest <= 800, "{case}: {largest}");
+            let least = i64::try_from(months * each / 800).unwrap();
+            assert!(epochs - batches >= least, "{case}: {epochs}");
+            assert_eq!(all, i64::try_from(n).unwrap(), "{case}");
+            batches = epochs;
+        }
+        let ids = "SELECT uniqExact(id) FROM sightings";
+        assert_eq!(ch_count(&db, ids).await, n);
+    }
+
+    // Property: a kill between two parts of the ids of a NIP-77 session loses what no epoch acknowledged and nothing else.
+    // The start closes the session `interrupted`, so nothing claims coverage; the ids of the first part are in the next local
+    // set of the relay; and when the next session hands all of them, each has one row. Source of truth: the rows by SQL, the
+    // numbers sent here, docs/spec/flow.md#hand.
+    #[tokio::test]
+    async fn a_kill_between_two_parts_covers_nothing() {
+        const T: u64 = 1_796_700_000;
+        let db = TempDb::without_fsync().await;
+        let relay = relays(&db, 1).await[0];
+        let bulk = async |at| {
+            let w = db.writers().await.bulk;
+            Run::of(&db, w, at, COLD_QUOTA_MAX, Hot::Recent).await
+        };
+        let row = async |run: &Run, id, status| {
+            let row = SessionRow {
+                method: SessionMethod::Neg,
+                ..session(id, relay, T, T + 3_000, status)
+            };
+            run.send(Item::Session(row, Stream::History, Change::Keep))
+                .await;
+        };
+        let part = async |run: &Run, of: std::ops::Range<u64>| {
+            for n in of {
+                run.send(Item::Announced {
+                    id: testkit::known_id(n, T + n),
+                    relay,
+                    access: Access::Anon,
+                    recv_ms: RECV0,
+                })
+                .await;
+            }
+        };
+        let stored = "SELECT count() FROM sightings FINAL";
+
+        let mut run = bulk(CLOCK0).await;
+        row(&run, 7, Status::Open).await;
+        part(&run, 0..1_000).await;
+        run.epoch().await;
+        part(&run, 1_000..2_000).await;
+        run.settle().await;
+        run.crash().await;
+        assert_eq!(ch_count(&db, stored).await, 1_000);
+        assert_eq!(db.writer().await.close_open_sessions().await.unwrap(), 1);
+        let covers =
+            "SELECT id, toString(status), toUInt64(t_to - t_from) FROM sessions FINAL ORDER BY id";
+        let covers = async || {
+            let rows = db.clickhouse().query(covers).fetch_all();
+            let rows: Vec<(u64, String, u64)> = rows.await.unwrap();
+            rows
+        };
+        assert_eq!(covers().await, [(7, "interrupted".to_owned(), 0)]);
+        let of = (relay, Access::Anon);
+        let set = dedupe::relay_ids(db.store(), (T, T + 3_000), of, None, 5_000).await;
+        assert_eq!(set.unwrap().ids.len(), 1_000);
+
+        let run = bulk(CLOCK0 + 60_000).await;
+        row(&run, 8, Status::Open).await;
+        part(&run, 0..3_000).await;
+        row(&run, 8, Status::Ok).await;
+        run.stop().await;
+        assert_eq!(ch_count(&db, stored).await, 3_000);
+        let want = [(7, "interrupted", 0), (8, "ok", 3_000)];
+        assert_eq!(covers().await, want.map(|(n, s, t)| (n, s.to_owned(), t)));
     }
 
     // Property: a cold month goes out at 8,192 rows or 300 s after its first row, and not 1 ms before; at most 4 a

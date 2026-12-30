@@ -10,6 +10,7 @@ use std::process::{Child, Command, Stdio};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+use bigbrotr_core::time::Partition;
 use bigbrotr_core::url::canonical;
 use bigbrotr_core::{Kind, RelayId};
 use bigbrotr_replay::fixtures::{keys, signed, synthetic_at};
@@ -245,8 +246,10 @@ async fn over_its_share_history_stops() {
 
 /// A replay run: `events` of history over `days`, each on `copies` of the `relays` on average, and `live` events a second
 /// beside it, on collect at `gb` of the config, for `secs`. The record holds `stored` other ids of those days from the
-/// start, which the reads of history pass over.
+/// start, which the reads of history pass over; with `known`, those of the history itself in their place.
+#[derive(Clone, Copy)]
 struct Shape {
+    known: bool,
     stored: u64,
     relays: usize,
     events: u64,
@@ -259,6 +262,7 @@ struct Shape {
 
 /// What the gate runs: it ends once live and both history methods are in the record, and a history session of each relay.
 const SMALL: Shape = Shape {
+    known: false,
     stored: 10_000,
     relays: 10,
     events: 20_000,
@@ -272,6 +276,7 @@ const SMALL: Shape = Shape {
 /// The staging run, at the density of its fullest months (2026-12-22), with some 250,000 ids that each NIP-77 relay
 /// names in one window.
 const STAGING: Shape = Shape {
+    known: false,
     stored: 3_500_000,
     relays: 200,
     events: 5_000_000,
@@ -280,6 +285,19 @@ const STAGING: Shape = Shape {
     live: 20,
     gb: 9,
     secs: 1_200,
+};
+
+/// One relay whose month another relay gave the record, on the smallest installation.
+const LISTED: Shape = Shape {
+    known: true,
+    stored: 0,
+    relays: 1,
+    events: 2_000,
+    days: 28,
+    copies: 1,
+    live: 0,
+    gb: 3,
+    secs: 1,
 };
 
 /// Eight relays in 25 speak NIP-77, evenly between the others: 64 of 200, as on staging (its log of 2026-12-23).
@@ -326,6 +344,36 @@ async fn stored_elsewhere(db: &TempDb, shape: &Shape, base: u64) -> RelayId {
     relay
 }
 
+/// As `stored_elsewhere`, of the ids that `store` wrote beside the history in `dir`.
+async fn listed_elsewhere(db: &TempDb, dir: &Path) -> RelayId {
+    let url = canonical("wss://elsewhere.replay.test").unwrap();
+    let relay = db.store().relay_id(&url, "operator").await.unwrap();
+    let ids = std::fs::read(dir.join(KNOWN)).unwrap();
+    for (table, columns) in [
+        (
+            "sightings (created_at, id, relay, method, first_seen, ins, kind)",
+            format!(
+                "at, id, {}, 'live', now64(3), toUInt16(today()), 1",
+                relay.0
+            ),
+        ),
+        (
+            "id_index (id8, created_at, kind, pk4)",
+            "substring(id, 1, 8), at, 1, '0000'".to_owned(),
+        ),
+    ] {
+        let mut insert = db.clickhouse().insert_formatted_with(format!(
+            "INSERT INTO {table} SELECT {columns} FROM input('at UInt64, id FixedString(32)') \
+             SETTINGS max_insert_threads = 1, max_threads = 1, max_memory_usage = 1000000000 FORMAT RowBinary"
+        ));
+        for part in ids.chunks(40 << 15) {
+            insert.send(part.to_vec().into()).await.unwrap();
+        }
+        insert.end().await.unwrap();
+    }
+    relay
+}
+
 /// The relays that hold event `i`, by a draw that each run repeats.
 fn draw(i: u64, shape: &Shape) -> Vec<u16> {
     let relays = u64::try_from(shape.relays).unwrap();
@@ -339,6 +387,9 @@ fn draw(i: u64, shape: &Shape) -> Vec<u16> {
     on
 }
 
+/// The file with the second and the id of each event of a store.
+const KNOWN: &str = "known.bin";
+
 /// The history of `shape` up to `base`, in `dir`; one that is there already is opened, so two binaries run on the same.
 fn store(dir: &Path, shape: &Shape, base: u64) -> Store {
     let (events, span) = (shape.events, shape.days * 86_400);
@@ -348,6 +399,7 @@ fn store(dir: &Path, shape: &Shape, base: u64) -> Store {
     std::fs::create_dir_all(dir).unwrap();
     let path = dir.join("history.tsv");
     let mut out = std::io::BufWriter::new(std::fs::File::create(&path).unwrap());
+    let mut known = std::io::BufWriter::new(std::fs::File::create(dir.join(KNOWN)).unwrap());
     let keys = keys();
     let threads = 8;
     // Whole seconds in each batch, so that a sort of the batch by time and id is one of the file.
@@ -388,12 +440,15 @@ fn store(dir: &Path, shape: &Shape, base: u64) -> Store {
             hs.into_iter().flat_map(|h| h.join().unwrap()).collect()
         });
         lines.sort_unstable();
-        for (_, _, line) in lines {
+        for (at, id, line) in lines {
             out.write_all(&line).unwrap();
+            known.write_all(&at.to_le_bytes()).unwrap();
+            known.write_all(&id).unwrap();
         }
         lo = hi;
     }
     out.flush().unwrap();
+    known.flush().unwrap();
     let (store, _) =
         Store::build(&[&path], dir, shape.relays, 1 << 20, threads, &|r| !neg(r)).unwrap();
     std::fs::remove_file(&path).unwrap();
@@ -411,9 +466,38 @@ fn store(dir: &Path, shape: &Shape, base: u64) -> Store {
 // with SQL.
 #[tokio::test(flavor = "multi_thread", worker_threads = 6)]
 async fn stays_inside_its_share() {
-    let db = TempDb::new().await;
     let run = std::env::var("BB_MEM_RUN").ok().map(PathBuf::from);
     let shape = if run.is_some() { STAGING } else { SMALL };
+    inside_its_share(shape, run).await;
+}
+
+// memory::a_set_of_any_size_fits. Property: a relay that lists a month which the record has from another one gets a `neg`
+// sighting for each id, and collect stays inside the share of the smallest installation, whatever the number of ids: each
+// is held until the spot checks of its session pass, and then becomes a row. The gate runs 2,000 ids, one piece; with
+// `BB_MEM_LISTED=<folder>` the same test runs 3 and then 6 million, whose peaks differ by a tenth at most. Hostile: the
+// relay alone decides the number. Sources of truth: as `stays_inside_its_share`, and docs/spec/flow.md#hand.
+#[tokio::test(flavor = "multi_thread", worker_threads = 6)]
+async fn a_set_of_any_size_fits() {
+    let Some(run) = std::env::var("BB_MEM_LISTED").ok().map(PathBuf::from) else {
+        inside_its_share(LISTED, None).await;
+        return;
+    };
+    let mut peaks = Vec::new();
+    for millions in [3, 6] {
+        let shape = Shape {
+            events: millions * 1_000_000,
+            ..LISTED
+        };
+        let dir = run.join(format!("{millions}m"));
+        peaks.push(inside_its_share(shape, Some(dir)).await);
+    }
+    assert!(peaks[1] < peaks[0] / 10 * 11, "{peaks:?}");
+}
+
+/// Runs `shape`, in the folder `run` when that is given, and holds the memory of collect against its share: the most that it
+/// used.
+async fn inside_its_share(shape: Shape, run: Option<PathBuf>) -> u64 {
+    let db = TempDb::new().await;
     let bin = std::env::var("BB_MEM_BIN");
     let bin = bin.unwrap_or_else(|_| env!("CARGO_BIN_EXE_bigbrotr").to_owned());
     let share = share_of(shape.gb);
@@ -422,11 +506,18 @@ async fn stays_inside_its_share() {
     std::fs::create_dir_all(&dir).unwrap();
 
     let stamp = dir.join("base");
-    let base =
-        std::fs::read_to_string(&stamp).map_or_else(|_| now_s() - 7_200, |s| s.parse().unwrap());
+    // The days of a known month are all of the last one.
+    let base = match shape.known {
+        true => Partition::of(now_s()).start(),
+        false => now_s() - 7_200,
+    };
+    let base = std::fs::read_to_string(&stamp).map_or(base, |s| s.parse().unwrap());
     let held = Arc::new(store(&dir.join("store"), &shape, base));
     std::fs::write(&stamp, base.to_string()).unwrap();
-    let elsewhere = stored_elsewhere(&db, &shape, base).await;
+    let elsewhere = match shape.known {
+        true => listed_elsewhere(&db, &dir.join("store")).await,
+        false => stored_elsewhere(&db, &shape, base).await,
+    };
     let mut servers = Vec::new();
     for (k, first) in (0..shape.relays).step_by(PER_ADDRESS).enumerate() {
         let of = first..shape.relays.min(first + PER_ADDRESS);
@@ -484,7 +575,7 @@ async fn stays_inside_its_share() {
     let (mut s, mut all) = (0, false);
     while s < shape.secs || !all {
         assert!(
-            s < shape.secs + DEADLINE.as_secs(),
+            s < shape.secs + DEADLINE.as_secs() + shape.events / 1_000,
             "live, req and neg rows, and history of each relay"
         );
         s += 1;
@@ -500,7 +591,7 @@ async fn stays_inside_its_share() {
             n += 1;
         }
         let (current, used) = (c.number("memory.current"), c.used());
-        peak = peak.max(current);
+        peak = peak.max(used);
         let [anon, file, sock, kernel] =
             ["anon", "file", "sock", "kernel"].map(|k| c.stat("memory.stat", k));
         let touched = c.stat("memory.events", "max");
@@ -521,7 +612,10 @@ async fn stays_inside_its_share() {
             ended.is_none() && touched == 0 && used < share / 8 * 7,
             "second {s}: {used} of {share}, {touched} times at the limit, exit {ended:?}; peak {peak}"
         );
-        if s >= shape.secs {
+        if s >= shape.secs && shape.known {
+            let named = "SELECT uniqExact(id) FROM sightings WHERE method = 'neg'";
+            all = count(&db, named).await == shape.events;
+        } else if s >= shape.secs {
             let methods = "SELECT uniqExact(method) FROM sightings WHERE relay !=";
             let relays = "SELECT uniqExact(relay) FROM sessions WHERE method IN ('req', 'neg')";
             all = count(&db, &format!("{methods} {}", elsewhere.0)).await == 3
@@ -531,4 +625,5 @@ async fn stays_inside_its_share() {
     if run.is_none() {
         std::fs::remove_dir_all(&dir).unwrap();
     }
+    peak
 }

@@ -493,7 +493,7 @@ impl Inputs<'_> {
             w.with_inputs(chain::Inputs {
                 hot: Hot::Recent,
                 cold_quota: share.cold_quota.clone(),
-                clock: Arc::new(chain::Wall),
+                ..chain::Inputs::default()
             })
             .with_provenance(self.setup.logged.provenance)
         });

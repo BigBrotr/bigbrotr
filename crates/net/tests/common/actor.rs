@@ -795,6 +795,7 @@ impl Run {
                 taken: true,
                 wanted: u64::try_from(ids.len()).unwrap(),
                 room: u64::MAX,
+                full: false,
             });
         }
         report
