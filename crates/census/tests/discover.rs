@@ -1068,24 +1068,28 @@ async fn each_event_is_in_one_read() {
                 let most = *[1, 2, 7, 40, 1_000].choose(&mut of).unwrap();
                 let at = format!("seed {seed}, round {round}, {arrived:?}, {source:?}, {most}");
                 let cuts = store.arrived_of(&[source], arrived, most).await.unwrap();
-                let (mut events, mut found) = (0, Vec::new());
+                let (mut events, mut found, mut of_cuts) = (0, Vec::new(), Vec::new());
                 let reads = cuts.iter().map(|cut| store.mentions(cut));
                 for part in stream::iter(reads).buffered(4).collect::<Vec<_>>().await {
                     let part = part.unwrap();
                     assert!(part.events <= most, "{at}: {} events", part.events);
                     events += part.events;
-                    found.extend(part.texts.into_iter().map(|m| m.text));
+                    let texts: Vec<String> = part.texts.into_iter().map(|m| m.text).collect();
+                    of_cuts.push(urls(&texts));
+                    found.extend(texts);
                 }
                 assert_eq!(events, u64::try_from(want.len()).unwrap(), "{at}");
                 assert_eq!(found.len(), want.len(), "{at}");
                 assert_eq!(urls(found), want, "{at}");
-                // What a cut of arrivals becomes when it is left: every event of it is still there.
+                // A cut of arrivals that is left is read by whole insert days: alone, for no other cut brings its events.
                 if epochs.is_some() {
                     let whole: Vec<Cut> = cuts.iter().map(|cut| cut.of_every_day()).collect();
                     let reads = whole.iter().map(|cut| store.mentions(cut));
                     let reads: Vec<_> = stream::iter(reads).buffered(4).collect().await;
-                    let texts = reads.into_iter().flat_map(|part| part.unwrap().texts);
-                    assert!(urls(texts.map(|m| m.text)).is_superset(&want), "{at}");
+                    for ((part, own), cut) in reads.into_iter().zip(&of_cuts).zip(&cuts) {
+                        let texts = part.unwrap().texts.into_iter().map(|m| m.text);
+                        assert!(urls(texts).is_superset(own), "{at}: {cut:?}");
+                    }
                 }
             }
         }
