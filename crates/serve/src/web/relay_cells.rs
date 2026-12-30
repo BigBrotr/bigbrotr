@@ -203,7 +203,7 @@ pub(super) fn how_far(of: &HistoryReach, more: Option<Html>) -> Html {
 }
 
 pub(super) fn not_audited() -> Html {
-    state::unknown("not audited")
+    state::unknown(MissingWord::NotAudited.label())
 }
 
 /// What a relay names as its software, short: `strfry 1.0.4` of `git+https://github.com/hoytech/strfry.git`, with the

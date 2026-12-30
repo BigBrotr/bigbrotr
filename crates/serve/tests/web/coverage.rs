@@ -291,10 +291,14 @@ async fn seconds_are_no_months_on_both_pages() {
 #[tokio::test]
 async fn one_list_fails_alone() {
     for (table, lost, kept) in [
-        ("coverage_month", "By month: not read this time", "relays"),
+        (
+            "coverage_month",
+            "The months could not be read this time.",
+            "relays",
+        ),
         (
             "coverage_span",
-            "By relay: not read this time",
+            "The windows of each relay could not be read this time.",
             "nums-months",
         ),
     ] {

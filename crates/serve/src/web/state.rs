@@ -5,6 +5,7 @@ use askama::Template;
 use bigbrotr_core::doc::{Missing, MissingWord, VerdictState};
 use bigbrotr_query::missing::Reason;
 
+use super::fmt;
 use super::html::Html;
 
 #[derive(Template)]
@@ -116,21 +117,26 @@ pub fn word(path: &str, missing: &Missing) -> Option<MissingWord> {
 
 #[derive(Template)]
 #[template(
-    source = r#"<div class="notice"><div><p><b>{{ what }}: {{ label }}</b></p><p>{{ why.text }}</p>{% if let Some(fix) = why.fix %}<p><code>{{ fix }}</code></p>{% endif %}</div></div>"#,
+    source = r#"<div class="notice"><div><p><b>{{ said }}</b></p><p>{{ why }}</p>{% if let Some(fix) = fix %}<p><code>{{ fix }}</code></p>{% endif %}</div></div>"#,
     ext = "html"
 )]
-struct Why<'a> {
-    what: &'a str,
-    label: &'static str,
-    why: &'a Reason,
+struct Why {
+    said: String,
+    why: Html,
+    fix: Option<&'static str>,
 }
 
-/// In place of a whole block whose data are missing: what is missing, why here (`missing::reason`), and what to do.
-pub fn block(what: &str, word: MissingWord, why: &Reason) -> Html {
+/// In the place of numbers that are not there, a sentence each: which `things` ("The events of each kind"; `None` under a
+/// head that names them), why here (`missing::reason`), and what to do.
+pub fn block(things: Option<&str>, word: MissingWord, why: &Reason) -> Html {
+    let said = match things {
+        Some(things) => format!("{things} {}", word.clause()),
+        None => word.label().to_owned(),
+    };
     Html::of(&Why {
-        what,
-        label: word.label(),
-        why,
+        said: fmt::sentence(&said),
+        why: fmt::said(&fmt::sentence(&why.text)),
+        fix: why.fix,
     })
 }
 
@@ -154,8 +160,8 @@ mod tests {
         MissingWord::NotScanned,
     ];
 
-    // Property: each missing word has the label of the closed list. Source of truth: the paragraph "The thirteen:" of
-    // docs/spec/web.md#states.
+    // Property: each missing word has the label of the closed list, of four words at most, and its form in a sentence. Source
+    // of truth: the table after "The thirteen:" of docs/spec/web.md#states.
     #[test]
     fn labels_are_the_closed_list() {
         let list = include_str!("../../../../docs/spec/web.md")
@@ -164,7 +170,11 @@ mod tests {
             .and_then(|rest| rest.split("The API and the CLI").next())
             .unwrap();
         for word in ALL {
-            assert!(list.contains(&format!("\"{}\"", word.label())), "{word:?}");
+            let token = serde_json::to_string(&word).unwrap();
+            let token = token.trim_matches('"');
+            let row = format!("| `{token}` | \"{}\" | {} |", word.label(), word.clause());
+            assert!(list.contains(&row), "{row}");
+            assert!(word.label().split(' ').count() <= 4, "{row}");
         }
     }
 
@@ -181,7 +191,7 @@ mod tests {
             |value: Option<Html>, path: &str| super::value(value, path, &missing).to_string();
         assert!(shown(None, "presence").contains("not</span> recorded"));
         assert!(shown(None, "presence.served").contains("not</span> recorded"));
-        assert!(shown(None, "months[1].audited").contains("not</span> audited"));
+        assert!(shown(None, "months[1].audited").contains("not</span> asked again yet"));
         for unnamed in ["presence_words", "months[1]", "months[11].audited", ""] {
             let shown = shown(None, unnamed);
             assert!(

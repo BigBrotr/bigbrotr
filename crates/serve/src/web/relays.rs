@@ -860,7 +860,7 @@ fn notices(asked: &Asked) -> Vec<Html> {
     }
     if !asked.runs(CollectionRole::Census) {
         notices.push((
-            "Health, reach, open time and checks: not measured by this installation",
+            "Health, reach, open time and checks: not measured here",
             "The census does not run, so no relay is checked from here. What was collected stays.",
             vec![missing::START_CENSUS.to_owned()],
         ));

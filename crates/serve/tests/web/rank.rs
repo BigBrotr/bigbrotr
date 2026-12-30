@@ -273,7 +273,7 @@ async fn followers_that_are_not_known_say_so() {
     let shown = rows(&page, "keys");
     assert!(shown.iter().all(|row| row[5] == "–"), "{shown:?}");
     let text = main(&page);
-    let why = "The followers are not known: not measured by this installation.";
+    let why = "The followers are not known: not measured here.";
     assert!(text.contains(why), "{text}");
 }
 
@@ -289,7 +289,7 @@ async fn another_key_has_an_estimate() {
     has_items(&own, &document(addr, &own).await);
     let text = main(&own);
     for part in [
-        "estimate by 1,000,000 walks",
+        "estimate by 1,000,000 random paths",
         "over the graph of run 412: 20 keys",
         "the ranking of the seeds",
     ] {
@@ -347,7 +347,7 @@ async fn no_ranking_says_why() {
     .await;
     assert_eq!(in_the_catalogue(none).await, "no ranking: no seeds");
     says(addr, "/rank", &["No ranking can be given yet"]).await;
-    let waits = "no ranking yet: no run has converged";
+    let waits = "no ranking yet: no run has ended with scores that stopped changing";
     assert_eq!(in_the_catalogue(addr).await, waits);
     let failed = Ranking {
         converged: false,
@@ -356,8 +356,8 @@ async fn no_ranking_says_why() {
     failed.write(&db).await;
     let parts = [
         "No ranking can be given yet",
-        "The last run: 3, of the insert day 2026-12-09",
-        "41 passes, not converged",
+        "The last run: 3, counted to 2026-12-09",
+        "the scores still changed after 41 passes",
     ];
     says(addr, "/rank", &parts).await;
     assert_eq!(in_the_catalogue(addr).await, waits);
@@ -404,7 +404,7 @@ async fn a_run_that_failed_is_said() {
         assert!(text.contains(part), "{part}: {text}");
     }
     assert!(
-        !text.contains("converged") && rows(&none, "main").is_empty(),
+        !text.contains("changing") && rows(&none, "main").is_empty(),
         "{text}"
     );
     let row = in_the_catalogue(addr).await;

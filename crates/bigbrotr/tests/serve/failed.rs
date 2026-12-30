@@ -167,7 +167,7 @@ async fn a_failed_statistic_is_said_everywhere() {
     assert!((0..=NEXT_MS / 1000).contains(&wait), "{wait}");
     let shown = words(&surfaces.served("/stats/overlap"));
     assert!(
-        shown.contains("failed: the count is tried again") && shown.contains("overlap failed"),
+        shown.contains("failed, tried again") && shown.contains("overlap failed"),
         "{shown}"
     );
     let (exit, out, err) = surfaces.run(&["stats", "overlap"]);

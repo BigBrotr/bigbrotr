@@ -68,10 +68,7 @@ async fn map_cdn_apart() {
 
     // the census has ended no day
     let days = words("answered");
-    assert!(
-        days.contains("Relays that answered, by network: not yet"),
-        "{days}"
-    );
+    assert!(days.contains("Not counted yet."), "{days}");
 
     assert_eq!(asked(addr, "/map?scope=all", OPS).await.status, 400);
 

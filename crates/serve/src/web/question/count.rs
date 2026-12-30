@@ -77,7 +77,7 @@ impl Said<'_> {
             Ok(now) => now.as_ref()?,
             Err(e) => {
                 let of = format!("{} of {}", self.of, month_said(of.month));
-                return Some(failed(&of, e));
+                return Some(failed(Some(&of), e));
             }
         };
         let newest = points.last().and_then(|point| {
@@ -126,7 +126,7 @@ pub(super) fn against<C>(of: Option<&Against<C>>, value: impl Fn(&C) -> String) 
         return Vec::new();
     };
     let change = match of.change {
-        Some(_) if of.coverage_changed => "read from other relays".to_owned(),
+        Some(_) if of.coverage_changed => fmt::APART.to_owned(),
         Some(change) => signed(change),
         None => String::new(),
     };

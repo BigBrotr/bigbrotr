@@ -51,7 +51,7 @@ pub(super) struct Targets {
 impl Asks for Targets {
     const NAME: &'static str = "deletion_compliance";
     const PATH: &'static str = "/stats/deletion-compliance";
-    const NUMBERS: &'static str = "What the relays did with the deletion requests";
+    const NUMBERS: &'static str = "The answers of the relays to the deletion requests";
     const GO_ON: [Go; 3] = [
         Go::Question("deletions"),
         Go::Question("spot_checks"),
@@ -207,7 +207,7 @@ fn what(item: &DeletionCompliance) -> [Cell; 5] {
     };
     // no spot check asked the relay for one of them
     let served = item.still_served.map(known);
-    let served = served.unwrap_or_else(|| state::unknown("not measured"));
+    let served = served.unwrap_or_else(|| state::unknown(MissingWord::NotMeasured.label()));
     [
         fmt::number(item.told).into(),
         served.into(),

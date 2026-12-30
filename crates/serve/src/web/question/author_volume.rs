@@ -30,13 +30,14 @@ use crate::web::state;
 /// The rows of the table of a month; the document has them all.
 const ROWS: usize = 20;
 
-const HOW: [&str; 4] = [
+const HOW: [&str; 5] = [
     "A key counts once in each kind, NIP or family of a month, in the month that the author wrote in the event (created_at). \
      So the keys of a family are not the sum of its kinds. A month is counted after its end.",
     "In no other: the keys whose every event of the month is of that kind, NIP or family.",
     "The 10, 100 and 1,000 most active: the share of the events that these keys signed. Where a kind has no more keys than \
      that, it is 100 %.",
     "The kinds that one-time keys sign ({one_time}) are left out: each of their events has a key of its own.",
+    fmt::CHANGE,
 ];
 
 pub(super) struct Volume {
@@ -371,7 +372,7 @@ impl Volume {
         };
         let parts = match &of.parts {
             Ok(parts) => parts,
-            Err(e) => return Some(block(failed("How the events are spread", e))),
+            Err(e) => return Some(block(failed(None, e))),
         };
         let items = parts.items.as_ref().filter(|items| !items.is_empty())?;
         let row = |item: &AuthorVolume| {

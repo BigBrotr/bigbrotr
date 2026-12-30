@@ -105,11 +105,13 @@ pub(super) async fn coverage(
     // Two lists beside each other: the one whose read failed has its notice while the other one is there. What the request has
     // wrong is the answer of the page.
     let (months, relays, failed) = match (months, relays) {
-        (Ok(Some(months)), Err(e)) if is_of_read(&e) => {
-            (Some(months), None, Some(failed("By relay", &e)))
-        }
+        (Ok(Some(months)), Err(e)) if is_of_read(&e) => (
+            Some(months),
+            None,
+            Some(failed(Some("The windows of each relay"), &e)),
+        ),
         (Err(e), Ok(Some(relays))) if is_of_read(&e) => {
-            (None, Some(relays), Some(failed("By month", &e)))
+            (None, Some(relays), Some(failed(Some("The months"), &e)))
         }
         (months, relays) => (months?, relays?, None),
     };

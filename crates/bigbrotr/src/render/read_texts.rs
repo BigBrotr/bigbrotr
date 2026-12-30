@@ -1382,8 +1382,8 @@ fn an_answer_with_no_row_says_why() {
     let doc: RelayReachDoc = changed("stats.relay_reach", |doc| {
         (doc["items"], doc["missing"]) = (Value::Null, json!({ "items": "not_measured" }));
     });
-    says(&doc, "not measured by this installation");
-    beside(&doc, "items: not measured by this installation");
+    says(&doc, "not measured here");
+    beside(&doc, "items: not measured here");
     let doc = first_spread();
     let first = "not yet: an event has 7 days to arrive, so the first rows are those of insert day 2026-12-17";
     says(&doc, first);
@@ -1730,7 +1730,7 @@ fn headlines_in_words() {
             .collect::<Vec<_>>(),
         [
             "missing    delay: not recorded",
-            "           the number of authors: not yet: after the next count",
+            "           the number of authors: not counted yet",
             "complete   to 2026-12-09",
             "more       bigbrotr stats <question>"
         ]
@@ -1739,7 +1739,7 @@ fn headlines_in_words() {
         stats::no_answer(&index),
         [
             "missing\tdelay: not recorded",
-            "missing\tthe number of authors: not yet: after the next count"
+            "missing\tthe number of authors: not counted yet"
         ]
     );
     let piped = stats::index(&index, &PIPE);

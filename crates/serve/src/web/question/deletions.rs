@@ -25,12 +25,13 @@ use crate::web::state;
 const DELETION: u16 = 5;
 const VANISH: u16 = 62;
 
-const HOW: [&str; 3] = [
+const HOW: [&str; 4] = [
     "A request is an event of kind 5 (deletion, NIP-09) or 62 (vanish, NIP-62), counted in the month that its author wrote in \
      it (created_at). One request can name many targets, and many requests can name one.",
     "Only the targets of the request's own author count: a request for the event of another author has no effect.",
     "A marked event stays in the record of this installation. A request asks the relays to delete, and what each relay did is \
      another question.",
+    fmt::CHANGE,
 ];
 
 pub(super) struct Requests {

@@ -43,12 +43,13 @@ const SEEN: &str = "Each event of the month counts once, by the number of collec
      that gave it, or that listed its id. A relay that removed it later still counts.";
 const LEFT: &str = "Each event of the month counts once, by the number of collected relays that were seen holding it, less those where an \
      audit found it gone and that did not give it again. A relay that no audit asked still counts.";
-const HOW: [&str; 4] = [
+const HOW: [&str; 5] = [
     "The month is the one that the author wrote in the event (created_at). It can still grow, because history is still read.",
-    "Left out: the kinds that a relay gives to a party of the event alone ({restricted}), and every kind at the level skip.",
+    "Left out: the kinds that a relay gives to a party of the event alone ({restricted}), and every kind that is not collected here.",
     "Distinct contents: relays that hold the same events count as one.",
     "An event on one relay here can be on relays that this installation does not collect. Low coverage: fewer than 0.8 of \
      the collected relays gave the month for that kind.",
+    fmt::CHANGE,
 ];
 
 pub(super) struct OnRelays {
@@ -371,7 +372,12 @@ impl OnRelays {
         let month = month_said(&of.month);
         let total = match &of.total {
             Ok(total) => total,
-            Err(e) => return Some(failed(&format!("The relays of the events of {month}"), e)),
+            Err(e) => {
+                return Some(failed(
+                    Some(&format!("The relays of the events of {month}")),
+                    e,
+                ));
+            }
         };
         let item = self.item(total)?;
         let events = format!("of the {}", self.kinds.things(2));
@@ -383,9 +389,9 @@ impl OnRelays {
             let then = against.compared.as_ref()?;
             let month = then_said(&format!("{}-01", then.month), self.ask.compare);
             let why = if against.coverage_changed {
-                ", read from other relays"
+                format!(", {}", fmt::APART)
             } else {
-                ""
+                String::new()
             };
             Some(fmt::said(&format!(
                 "{month}: {}{why}",
@@ -500,7 +506,7 @@ impl OnRelays {
         };
         let parts = match &of.parts {
             Ok(parts) => parts,
-            Err(e) => return Some(block(failed("Each kind", e))),
+            Err(e) => return Some(block(failed(None, e))),
         };
         let mut items: Vec<&Replication> = parts.items.as_ref()?.iter().collect();
         if items.is_empty() {

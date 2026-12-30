@@ -234,8 +234,8 @@ ask = "/kinds/7"
 [page.on]
 "every kind lean" = { says = ["kept here without its content"] }
 "every kind meta" = { says = ["kept here without its content and most of its tags"] }
-"one kind skip" = { says = ["Kind 7 is not collected by this installation (level skip)"] }
-"monitor only" = { says = ["Kind 7 is not collected by this installation (level skip)"] }
+"one kind skip" = { says = ["Kind 7 is not collected by this installation"] }
+"monitor only" = { says = ["Kind 7 is not collected by this installation"] }
 
 [[page]]
 routes = ["/relays", "/v1/relays"]
@@ -243,8 +243,8 @@ ask = "/relays?scope=known"
 document = "relays"
 [page.on]
 "monitor only" = { says = ["checked by the census"] }
-"census off" = { says = ["Health, reach, open time and checks: not measured by this installation", "docker compose up -d --no-recreate census"] }
-"imported" = { says = ["Health, reach, open time and checks: not measured by this installation"] }
+"census off" = { says = ["Health, reach, open time and checks: not measured here", "docker compose up -d --no-recreate census"] }
+"imported" = { says = ["Health, reach, open time and checks: not measured here"] }
 
 [[page]]
 routes = ["/v1/relays/count"]
@@ -255,9 +255,9 @@ routes = ["/relays/{relay}", "/v1/relays/{relay}"]
 ask = "/relays/wss/relay.example.com"
 document = "relay"
 [page.on]
-"monitor only" = { missing = ["not_collected"], says = ["Events seen: not collected", "Events seen, 30 d: not collected", "Declared by: not collected"] }
-"census off" = { missing = ["not_measured"], says = ["health not measured by this installation", "Health and reach: not measured by this installation"] }
-"imported" = { missing = ["not_collected", "not_measured"], says = ["Events seen: not collected", "Events seen, 30 d: not collected", "Declared by: not collected", "health not measured by this installation", "Health and reach: not measured by this installation"] }
+"monitor only" = { missing = ["not_collected"], says = ["The events of this relay are not collected", "Events seen, 30 d: not collected", "Declared by: not collected"] }
+"census off" = { missing = ["not_measured"], says = ["health not measured here", "Its health and its reach are not measured here"] }
+"imported" = { missing = ["not_collected", "not_measured"], says = ["The events of this relay are not collected", "Events seen, 30 d: not collected", "Declared by: not collected", "health not measured here", "Its health and its reach are not measured here"] }
 "empty" = { answers = 404, refused = "not-found" }
 
 [[page]]
@@ -316,13 +316,13 @@ routes = ["/events", "/v1/events"]
 ask = "/events"
 document = "events"
 [page.on]
-"monitor only" = { says = ["Events: not collected"] }
+"monitor only" = { says = ["Events are not collected"] }
 
 [[page]]
 routes = ["/events"]
 ask = "/events?kinds=7"
 [page.on]
-"one kind skip" = { says = ["Kind 7 is not collected by this installation (level skip)"] }
+"one kind skip" = { says = ["Kind 7 is not collected by this installation"] }
 "every kind lean" = { says = ["content not kept"] }
 "every kind meta" = { says = ["content not kept"] }
 
@@ -343,9 +343,9 @@ routes = ["/events/{id}", "/v1/events/{id}"]
 ask = "/events/{event}"
 document = "event"
 [page.on]
-"provenance off" = { missing = ["not_recorded"], says = ["Which relays had it: not recorded"] }
+"provenance off" = { missing = ["not_recorded"], says = ["The relays that had it are not recorded"] }
 "every kind lean" = { says = ["content not kept for kind 1 (level lean)"] }
-"every kind meta" = { missing = ["not_measured"], says = ["content not kept for kind 1 (level meta)", "what cites it: not measured by this installation"] }
+"every kind meta" = { missing = ["not_measured"], says = ["content not kept for kind 1 (level meta)", "what cites it: not measured here"] }
 "one kind skip" = { missing = ["not_collected"], says = ["what cites it: not collected"] }
 "imported" = { says = ["of 2 relays had it", "never seen live: it came with an import"] }
 "monitor only" = { answers = 404, refused = "not-found" }
@@ -404,7 +404,7 @@ document = "stats"
 "provenance off" = { missing = ["not_recorded"] }
 "monitor only" = { missing = ["not_collected"], says = ["of 3 known relays"] }
 "every kind meta" = { missing = ["not_measured"] }
-"seeds set" = { says = ["no ranking yet: no run has converged"] }
+"seeds set" = { says = ["no ranking yet: no run has ended with scores that stopped changing"] }
 "no seeds" = { says = ["no ranking: no seeds"] }
 
 [[page]]
@@ -489,7 +489,7 @@ routes = ["/stats/cited", "/v1/stats/cited"]
 ask = "/stats/cited"
 document = "stats.cited"
 [page.on]
-"every kind meta" = { missing = ["not_measured"], says = ["a kind that it needs is stored without its tags, at the level meta"] }
+"every kind meta" = { missing = ["not_measured"], says = ["kind that they need is stored without its tags"] }
 "imported" = { missing = ["not_collected"] }
 "monitor only" = { missing = ["not_collected"] }
 "empty" = { refused = "statistics-unavailable" }
@@ -587,7 +587,7 @@ document = "meta"
 [page.on]
 "imported" = { says = ["jsonl:corpus"] }
 "no seeds" = { says = ["no ranking: no seeds"] }
-"seeds set" = { says = ["no ranking yet: no run has converged"] }
+"seeds set" = { says = ["no ranking yet: no run has ended with scores that stopped changing"] }
 "graph over the memory bound" = { says = ["over_memory_bound"] }
 "NIP-85 off" = { says = ["NIP-85 publication off"] }
 "NIP-85 served only" = { says = ["the relay interface has the assertions"] }

@@ -4,11 +4,11 @@
 <section class="block" id="removals" aria-labelledby="h-removals">
   <div class="head"><h2 id="h-removals">Gone, by cause</h2><span class="aside">after an audit</span></div>
   {%- if removals.is_empty() %}
-  <p class="say">Whether the relay still has what it gave: {{ state::unknown("not audited") }}.</p>
+  <p class="say">Whether the relay still has what it gave: {{ cells::not_audited() }}.</p>
   {%- else %}
   <div class="scroll-x" tabindex="0"><table class="tbl dense"><thead><tr><th>Month</th><th class="num">Retention</th><th class="num">Superseded</th><th class="num">Deleted</th><th class="num">Expired</th><th class="num">No cause</th><th class="num">Back</th><th class="num">Ids audited</th><th class="num">No cause, share</th></tr></thead><tbody>
   {%- for r in removals -%}
-  <tr><td><span class="d">{{ r.month }}</span></td>{% for n in r.causes %}<td class="num">{{ n }}</td>{% endfor %}<td class="num">{{ fmt::rounded(r.audited) }}</td><td class="num">{% if let Some(share) = r.share %}{{ share }}{% else %}{{ state::unknown("not audited") }}{% endif %}</td></tr>
+  <tr><td><span class="d">{{ r.month }}</span></td>{% for n in r.causes %}<td class="num">{{ n }}</td>{% endfor %}<td class="num">{{ fmt::rounded(r.audited) }}</td><td class="num">{% if let Some(share) = r.share %}{{ share }}{% else %}{{ cells::not_audited() }}{% endif %}</td></tr>
   {%- endfor -%}
   </tbody></table></div>
   {%- endif %}

@@ -232,7 +232,7 @@ async fn kinds_so_far(addr: SocketAddr) {
     let page = tags(get(addr, "/kinds").await.text());
     let text = words(&page);
     assert!(text.contains("The largest kinds so far"), "{text}");
-    assert!(text.contains("not yet"), "{text}");
+    assert!(text.contains("are not counted yet."), "{text}");
     // so few are counted
     assert!(!text.contains("so far, about"), "{text}");
     // the numbers are of a time, and of a view that a reader can ask
@@ -488,8 +488,8 @@ async fn the_catalogue_says_a_shared_reason_once() {
     assert!(page.iter().all(|tag| tag.get("id") != Some("numbers")));
     let first = format!("{} {} UTC", &first[..10], &first[11..16]);
     for once in [
-        &*format!("the first full day is counted at {first}"),
-        "the number of a whole month is counted after the end of the month",
+        &*format!("The first full day is counted at {first}"),
+        "a month is counted after its end",
     ] {
         assert_eq!(text.matches(once).count(), 1, "{once}: {text}");
     }
@@ -499,9 +499,8 @@ async fn the_catalogue_says_a_shared_reason_once() {
         let own = rows.iter().filter_map(|row| row.get(1));
         own.filter(|own| *own == now).count()
     };
-    assert!(with("not yet") > 9, "{rows:?}");
-    // an answer of a day, or of one relay
-    assert!(with("not yet: after the next count") > 1, "{rows:?}");
+    // an answer of a month, of a day, or of one relay
+    assert!(with("not counted yet") > 11, "{rows:?}");
 }
 
 // Property (`web::home_by_shape`): each installation opens with the number of what it does: one that only checks relays with
@@ -623,7 +622,7 @@ async fn author_of_today_has_a_name() {
         "2 write relays declared",
         "7 events seen",
         "Not here: the kinds of its events, the relays that had its events, the relays of each of its events, \
-         its followers and other counts, the followers that it gained and lost (not yet: after the next count). They",
+         its followers and other counts, the followers that it gained and lost (not counted yet). They",
     ] {
         assert!(text.contains(wanted), "{wanted}: {text}");
     }
@@ -1112,7 +1111,8 @@ async fn reads_no_relay() {
     // the file does not say which relay had it, so "no relay had it" is not known
     let event = read(&format!("/events/{}", recorded::id(1))).await;
     assert!(
-        event.contains("Which relays had it: not collected") && !event.contains("on no relay"),
+        event.contains("The relays that had it are not recorded.")
+            && !event.contains("on no relay"),
         "{event}"
     );
     let list = read("/events").await;

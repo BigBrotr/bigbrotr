@@ -471,7 +471,7 @@ fn of_checks(of: &Of<'_>, doc: &RelayDoc, checks: &ChecksDoc, list: &List) -> Pa
         none: if facts::is_measured(doc) {
             Html::text("No census round has checked this relay yet.")
         } else {
-            let word = state::unknown("not measured by this installation");
+            let word = state::unknown(MissingWord::NotMeasured.label());
             cells::with("The checks of this relay: {}.", word)
         },
         pace,
@@ -615,7 +615,7 @@ fn of_collection(
     let word = MissingWord::NotCollected;
     let html = Html::of(&Collection {
         missing: (!doc.collected)
-            .then(|| state::block("What the record has of this relay", word, &why(word))),
+            .then(|| state::block(Some("The events of this relay"), word, &why(word))),
         removals: Removed::months(doc, stats),
         declared,
         delays: delays(
@@ -768,7 +768,8 @@ fn of_sessions(
     let is_empty = week.items.is_empty() && sessions.items.is_empty();
     let word = MissingWord::NotCollected;
     let html = Html::of(&Sessions {
-        missing: (!doc.collected && is_empty).then(|| state::block("Sessions", word, &why(word))),
+        missing: (!doc.collected && is_empty)
+            .then(|| state::block(Some("Its events"), word, &why(word))),
         week: by_status
             .filter(|(_, counts, _)| counts.iter().any(|n| *n > 0))
             .collect(),
@@ -918,7 +919,7 @@ fn of_documents(
     let none = (versions.items.is_empty() && is_first).then(|| match nip11 {
         _ if !facts::is_measured(doc) => {
             let word = MissingWord::NotMeasured;
-            state::block("NIP-11 document", word, &why(word))
+            state::block(Some("Its NIP-11 documents"), word, &why(word))
         }
         Some(check) => state::unknown(&match &check.reason {
             Some(reason) => format!("no document: the last check says {}", fmt::visible(reason)),
@@ -1038,7 +1039,7 @@ mod tests {
         let found = rows(&collection(&[audited, not], &[]));
         assert_eq!(found[0], "2026-11|41|7|5|2|3|11|1,000|0.3 %|");
         assert!(found[1].starts_with("2026-10|41|7|5|2|3|0|0|"), "{found:?}");
-        assert!(found[1].ends_with("not audited|"), "{found:?}");
+        assert!(found[1].ends_with("not asked again yet|"), "{found:?}");
     }
 
     // Property: a month with no number of `deleted` has the word of the document that has the month: that of the statistics
@@ -1069,7 +1070,7 @@ mod tests {
 
         let found = rows(&page(Removed::months(&doc, Some(&stats)), &[]));
         assert!(found[0].starts_with("2026-11|0|2,611|340|"), "{found:?}");
-        let older = "2026-10|0|2,611|not measured by this installation|";
+        let older = "2026-10|0|2,611|not measured here|";
         assert!(found[1].starts_with(older), "{found:?}");
         let found = rows(&page(Removed::months(&doc, None), &[]));
         let last = "2026-11|0|2,611|not collected|";

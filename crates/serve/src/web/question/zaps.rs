@@ -514,7 +514,7 @@ impl Amounts {
             Err(e) => {
                 return Some(Block {
                     id: "targets",
-                    body: Body::Html(failed(&format!("The {many} of {month}"), e)),
+                    body: Body::Html(failed(None, e)),
                     head,
                     is_wide: true,
                 });

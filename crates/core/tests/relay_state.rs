@@ -867,10 +867,7 @@ fn three_words() {
         login: false,
         failing: None,
     });
-    assert_eq!(
-        census_off,
-        "its health is not measured by this installation"
-    );
+    assert_eq!(census_off, "its health is not measured here");
     // The answer of the relay says more than a health that no check measured, and less than a relay that is down.
     let asks = |health| {
         let of = Standing {
@@ -910,7 +907,7 @@ fn three_words() {
     assert_eq!(unblocked(RelayState::Dormant, unknown, None), waits);
     // No check comes for a relay that nothing measures.
     for state in [RelayState::Active, RelayState::Dormant] {
-        let none = "its health is not measured by this installation";
+        let none = "its health is not measured here";
         assert_eq!(unblocked(state, None, None), none);
     }
     for (state, health, since, said) in [

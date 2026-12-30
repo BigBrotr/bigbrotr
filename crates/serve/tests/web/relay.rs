@@ -90,7 +90,7 @@ async fn relay_choice() {
     let watched = sheet("r1.example").await;
     assert!(watched.contains(&place), "{place}: {watched}");
     let one = sheet("r10.example").await;
-    for fact in ["Writes: not tested", "Goes back: not audited"] {
+    for fact in ["Writes: not tested", "Goes back: not asked again yet"] {
         assert!(one.contains(fact), "{fact}: {one}");
     }
 }
@@ -413,11 +413,14 @@ async fn relay_page_of_each_state() {
     );
     let record = of("/relays/wss/r19.example?view=collection").await;
     assert!(
-        record.contains("What the record has of this relay: not collected"),
+        record.contains("The events of this relay are not collected."),
         "{record}"
     );
     let sessions = of("/relays/wss/r19.example?view=sessions").await;
-    assert!(sessions.contains("Sessions: not collected"), "{sessions}");
+    assert!(
+        sessions.contains("Its events are not collected."),
+        "{sessions}"
+    );
     let docs = of("/relays/wss/r19.example?view=docs").await;
     assert!(
         docs.contains("no NIP-11 document of this relay is stored yet"),
@@ -817,7 +820,7 @@ async fn relay_with_the_census_off() {
     let found = shown(addr, "/relays/wss/r8.example").await;
     let health = words(within(&found, "health"));
     assert!(
-        health.contains("Health and reach: not measured by this installation"),
+        health.contains("Its health and its reach are not measured here."),
         "{health}"
     );
 }

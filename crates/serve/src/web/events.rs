@@ -770,7 +770,7 @@ fn uncollected(here: &CollectionScope) -> Option<Html> {
     let word = MissingWord::NotCollected;
     let collects = here.roles.contains(&CollectionRole::Collect);
     let why = missing::reason(word, Part::Record, here);
-    (!collects).then(|| state::block("Events", word, &why))
+    (!collects).then(|| state::block(Some("Events"), word, &why))
 }
 
 /// The page of a list.
@@ -1011,7 +1011,7 @@ fn skipped(list: &EventsDoc) -> Option<Html> {
         ),
     };
     let notice = Notice {
-        lead: format!("{what} not collected by this installation (level skip)"),
+        lead: format!("{what} not collected by this installation"),
         lines: vec![Html::text(&line)],
         ..Notice::default()
     };
@@ -1412,7 +1412,7 @@ mod tests {
             doc.skipped_kinds = vec![20_001];
         };
         let page = page_of("kinds=20001", none, None);
-        let lead = "Kind 20001 is not collected by this installation (level skip)";
+        let lead = "Kind 20001 is not collected by this installation";
         assert!(page.contains(lead), "{page}");
         assert!(!page.contains("id=\"list\""), "{page}");
         let some = |doc: &mut EventsDoc| doc.skipped_kinds = vec![20_001];

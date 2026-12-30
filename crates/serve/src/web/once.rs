@@ -80,13 +80,13 @@ mod tests {
     // ones; a number, a dash and a second word keep their cells. Source of truth: docs/spec/web.md#said-once.
     #[test]
     fn only_the_same_words_are_said_once() {
-        let unknown = state::unknown("not audited");
+        let unknown = state::unknown("not asked again yet");
         let cells = |texts: &[&str]| -> Vec<Html> { texts.iter().map(|t| Html::text(t)).collect() };
         let once = |cells: &[Html]| Once::of([(3, "Removed", cells)]);
         let said = once(&[unknown.clone(), unknown.clone()]);
         assert!(said.holds(3) && !said.holds(2));
         let line = html::read(said.line().unwrap().as_str());
-        assert_eq!(line, "Removed: not audited");
+        assert_eq!(line, "Removed: not asked again yet");
         let same = cells(&["", "not shown", "", "not shown"]);
         assert!(once(&same).holds(3));
         // the columns with the same words stand in one entry
@@ -97,7 +97,7 @@ mod tests {
             (3, "Removed", &audits),
         ]);
         let line = html::read(three.line().unwrap().as_str());
-        assert_eq!(line, "Told, Removed: not auditedShown: not shown");
+        assert_eq!(line, "Told, Removed: not asked again yetShown: not shown");
         for keeps in [
             vec![unknown.clone()],
             vec![unknown, Html::text("not measured")],

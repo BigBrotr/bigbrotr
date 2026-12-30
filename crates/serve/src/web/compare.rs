@@ -243,7 +243,7 @@ impl Pair {
         let word = state::word("items", &overlap.doc.missing);
         let none = match (overlap.doc.not_stored.first(), word) {
             (Some(month), _) => Html::of(&Recipe {
-                what: "not in the stored set; the record has the pair",
+                what: "not among the 1,000 relays with the most events of the month; the record has the pair",
                 n: month.recipe,
             }),
             (None, word) => {
@@ -380,7 +380,7 @@ fn groups(columns: &[Column]) -> Vec<(&'static str, Vec<Row>)> {
             Err(unknown) => state::unknown(unknown.words),
             Ok(known) => {
                 let word = relay_facts::health(&known.doc);
-                let word = word.unwrap_or_else(|| state::unknown("not measured"));
+                let word = word.unwrap_or_else(|| state::unknown(MissingWord::NotMeasured.label()));
                 match relay_facts::waits(&known.doc) {
                     Some(waits) => cells::based(word, waits, None),
                     None => word,

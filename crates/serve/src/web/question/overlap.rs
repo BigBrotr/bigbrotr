@@ -201,7 +201,7 @@ impl Asks for Pairs {
         if let (Some(month), Some(largest)) = (month, &read.largest) {
             match largest {
                 Ok(largest) => question.chart = matrix(month, largest),
-                Err(e) => question.notices.push(failed("The largest relays", e)),
+                Err(e) => question.notices.push(failed(Some("The largest relays"), e)),
             }
         }
         if let Some(of_one) = &read.of_one {
@@ -221,7 +221,7 @@ fn periods(doc: &OverlapDoc) -> Periods<'_> {
         is_after_end: true,
         skipped: &[],
         left_out: &[],
-        none: "not in the stored set",
+        none: "not among the 1,000 largest",
     }
 }
 
@@ -320,12 +320,12 @@ impl Pairs {
         fields.extend([
             own.field(
                 "group_containment",
-                "One content: from this share both ways",
+                "Counted as one content from this share on, seen from both relays",
                 "0.99",
             ),
             own.field(
                 "group_min_shared",
-                "One content: from so many shared events",
+                "And from so many shared events on",
                 "10000",
             ),
             own.field("relay", "Only the pairs of the relay", "wss://nos.lol"),
@@ -384,7 +384,7 @@ impl Pairs {
             Ok(doc) => doc,
             Err(e) => {
                 let head = "Where else the events of one relay are".to_owned();
-                return Some(block(head, failed("The relays of one relay", e)));
+                return Some(block(head, failed(None, e)));
             }
         };
         let first = items(doc).first()?;
@@ -557,13 +557,13 @@ impl Pairs {
         });
         if !doc.not_stored.is_empty() {
             let of = Html::of(&Recipe {
-                what: "A month is not in the stored set where A or B is not among the 1,000 relays with the most events of it. \
+                what: "A month has no number here where A or B is not among the 1,000 relays with the most events of it. \
                        The pair from the record",
                 n: 13,
             });
             question.under.push(of);
             question.nothing = Some((
-                "No month of this pair is in the stored set".to_owned(),
+                "No month of this pair is counted".to_owned(),
                 "A or B is not among the 1,000 relays with the most events of the month."
                     .to_owned(),
             ));

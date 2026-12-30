@@ -45,13 +45,14 @@ const ROWS: u16 = 35;
 /// The months of a small line before the month of the rows.
 const BEFORE: i64 = 12;
 
-const HOW: [&str; 4] = [
+const HOW: [&str; 5] = [
     "An event counts once, however many relays had it, in the month that its author wrote in it (created_at).",
     "Keys: the keys with an event of the kind in the month. One person can hold many keys. The kinds that one-time keys \
      sign are left out: each of their events has a key of its own.",
     "The name, the NIP and the family of a kind are those of the kind registry of this release. A number that it does not \
      hold has no name.",
     "A kind that this installation does not collect has no row. How much of an event it stores is on the page of the kind.",
+    fmt::CHANGE,
 ];
 
 /// The documents of the page.
@@ -111,9 +112,9 @@ pub(super) async fn kinds(
         Ok(None) => {
             let text = "no month of the record has ended".to_owned();
             let why = Reason { text, fix: None };
-            Err(state::block(NUMBERS, MissingWord::NotYet, &why))
+            Err(state::block(Some(NUMBERS), MissingWord::NotYet, &why))
         }
-        Err(ReadError::NoStatistics(first)) => Err(not_yet(NUMBERS, &first)),
+        Err(ReadError::NoStatistics(first)) => Err(not_yet(Some(NUMBERS), &first)),
         Err(e) => return Err(e.into()),
     };
     let read = match not_yet {
@@ -125,7 +126,7 @@ pub(super) async fn kinds(
         && let Some(word) = state::word("items", &read.of_month.missing)
     {
         let why = missing::reason(word, Part::Record, &visit.query().collection().await?);
-        silent = Some(state::block(NUMBERS, word, &why));
+        silent = Some(state::block(Some(NUMBERS), word, &why));
     }
     Ok(shown(&visit, base, &own, &families, read, silent))
 }

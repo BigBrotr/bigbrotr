@@ -234,7 +234,7 @@ async fn unrecorded(q: &Query, doc: &EventDoc) -> Result<Html, ReadError> {
     let word = doc.missing.0.iter().find(|(field, _)| field == "presence");
     let word = word.map_or(bigbrotr_core::doc::MissingWord::NotRecorded, |(_, w)| *w);
     let why: Reason = missing::reason(word, Origin::Record, &q.collection().await?);
-    Ok(state::block("Which relays had it", word, &why))
+    Ok(state::block(Some("The relays that had it"), word, &why))
 }
 
 /// In the place of `0 of 0 relays`: collect has read no relay, and the import that brought the event names none.
@@ -244,7 +244,11 @@ fn uncounted() -> Html {
         text: text.to_owned(),
         fix: None,
     };
-    state::block("Which relays had it", MissingWord::NotCollected, &why)
+    state::block(
+        Some("The relays that had it"),
+        MissingWord::NotRecorded,
+        &why,
+    )
 }
 
 /// The presence that has a relay to count.
@@ -270,10 +274,10 @@ impl Counted {
 pub(super) fn reason(reason: UnknownReason) -> &'static str {
     match reason {
         UnknownReason::NotAsked => "not asked",
-        UnknownReason::Refused => "unknown: refused",
-        UnknownReason::NotProvable => "unknown: cannot be proved",
-        UnknownReason::RestrictedKind => "unknown: restricted kind",
-        UnknownReason::Removed => "unknown: removed here",
+        UnknownReason::Refused => "refused",
+        UnknownReason::NotProvable => "not provable",
+        UnknownReason::RestrictedKind => "private kind",
+        UnknownReason::Removed => "removed here",
     }
 }
 
@@ -1164,7 +1168,7 @@ fn method(doc: &EventDoc) -> Vec<Html> {
     said.map(|(_, line)| fmt::said(line)).collect()
 }
 
-/// `deletion requested: not measured by this installation`.
+/// `deletion requested: not measured here`.
 fn not_known(name: &str, field: &str, missing: &Missing) -> Html {
     #[derive(Template)]
     #[template(source = "{{ name }}: {{ value }}", ext = "html")]
@@ -1302,7 +1306,7 @@ pub(super) fn title(context: &Context, doc: &EventDoc) -> Html {
         facts.push(Html::text("encrypted kind"));
     }
     if kind.is_restricted() {
-        facts.push(Html::text("restricted kind"));
+        facts.push(Html::text("shown only with a token"));
     }
     if let Some(id) = event_id(&doc.event.id) {
         facts.push(fmt::short_note(&nip19::encode(&Input::Event(id))));

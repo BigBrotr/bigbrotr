@@ -498,22 +498,41 @@ impl MissingWord {
         matches!(self, MissingWord::NotYet | MissingWord::Failed)
     }
 
-    /// The words of it on every surface (docs/spec/web.md#states).
+    /// The words of it on every surface, in the place of a number: four at most (docs/spec/web.md#states).
     pub fn label(self) -> &'static str {
         match self {
             MissingWord::NotRecorded => "not recorded",
             MissingWord::NotCollected => "not collected",
-            MissingWord::NotAudited => "not audited",
+            MissingWord::NotAudited => "not asked again yet",
             MissingWord::NotTested => "not tested",
-            MissingWord::NotMeasured => "not measured by this installation",
-            MissingWord::NotYet => "not yet: after the next count",
-            MissingWord::Failed => "failed: the count is tried again",
-            MissingWord::NotKeptPerInsertDay => "not kept per insert day",
+            MissingWord::NotMeasured => "not measured here",
+            MissingWord::NotYet => "not counted yet",
+            MissingWord::Failed => "failed, tried again",
+            MissingWord::NotKeptPerInsertDay => "not kept by day",
             MissingWord::OverBudget => "over budget",
-            MissingWord::NotRead => "unknown: ClickHouse did not give it",
-            MissingWord::NoLogin => "unknown: no login for ClickHouse here",
-            MissingWord::RestrictedKind => "restricted kind",
-            MissingWord::NotScanned => "not read: a scan gives the event only",
+            MissingWord::NotRead => "not read this time",
+            MissingWord::NoLogin => "no login here",
+            MissingWord::RestrictedKind => "needs a token",
+            MissingWord::NotScanned => "not in a scan",
+        }
+    }
+
+    /// The same as the end of a sentence about many things: "The events of each kind … are not counted yet".
+    pub fn clause(self) -> &'static str {
+        match self {
+            MissingWord::NotRecorded => "are not recorded",
+            MissingWord::NotCollected => "are not collected",
+            MissingWord::NotAudited => "were not asked again yet",
+            MissingWord::NotTested => "are not tested",
+            MissingWord::NotMeasured => "are not measured here",
+            MissingWord::NotYet => "are not counted yet",
+            MissingWord::Failed => "could not be counted",
+            MissingWord::NotKeptPerInsertDay => "are not kept by day",
+            MissingWord::OverBudget => "do not fit the budget of one request",
+            MissingWord::NotRead => "could not be read this time",
+            MissingWord::NoLogin => "cannot be read here",
+            MissingWord::RestrictedKind => "need a token",
+            MissingWord::NotScanned => "are not in a scan",
         }
     }
 }

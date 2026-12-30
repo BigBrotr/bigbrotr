@@ -408,7 +408,7 @@ impl Census {
         let last = read.last.as_ref()?;
         let day = said(&last.day);
         if let Some(Err(e)) = &last.values {
-            return Some(failed(&format!("The relays of {day}"), e));
+            return Some(failed(Some(&format!("The relays of {day}")), e));
         }
         // a value has a name, but for the rest of the operators
         let named = self.values(read).find(|item| item.value.is_some());

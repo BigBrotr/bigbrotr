@@ -30,6 +30,18 @@ pub fn visible(text: &str) -> String {
     escaped(text, |out, c| write!(out, "\\u{{{:04x}}}", u32::from(c)))
 }
 
+/// `text` as a sentence: a capital first, and a full stop.
+pub(super) fn sentence(text: &str) -> String {
+    let mut rest = text.chars();
+    let first = rest.next().into_iter().flat_map(char::to_uppercase);
+    let said: String = first.chain(rest).collect();
+    if said.ends_with(['.', '?']) {
+        said
+    } else {
+        format!("{said}.")
+    }
+}
+
 /// The characters of a stranger's text where it stands beside other things: a name of 64, as a document cuts it, and its "…".
 pub(super) const STATED: usize = 65;
 
@@ -344,13 +356,18 @@ impl Reading {
     }
 }
 
+/// In the place of a change between two periods that were read from different relays.
+pub(super) const APART: &str = "not comparable";
+/// The same in "How it is counted" of each page with a change.
+pub(super) const CHANGE: &str = "A change is between two periods that have ended. It is not comparable where the two were read from different relays.";
+
 /// `change`, or the value before alone, with the reason, where a percent would be that of the relays that were read.
 pub(super) fn against(now: u64, before: u64, period: &str, reading: Reading) -> Html {
     let why = match reading {
         Reading::Alike => return change(now, before, period),
         Reading::LowBefore => ", low coverage",
         Reading::LowNow => "",
-        Reading::Apart => ", read from other relays",
+        Reading::Apart => return said(&format!("{period}: {}, {APART}", count(before))),
         Reading::Unknown => ", coverage not known",
     };
     said(&format!("{period}: {}{why}", count(before)))
@@ -849,10 +866,7 @@ mod tests {
             ))
         };
         assert!(of((false, false), false).contains('%'));
-        assert_eq!(
-            of((false, false), true),
-            "October: 100,000, read from other relays"
-        );
+        assert_eq!(of((false, false), true), "October: 100,000, not comparable");
         assert_eq!(of((false, true), true), "October: 100,000");
         for now in [false, true] {
             assert_eq!(of((true, now), true), "October: 100,000, low coverage");

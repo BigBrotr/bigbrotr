@@ -297,8 +297,9 @@ fn head(context: &Context, doc: &RelayDoc, now_ms: i64) -> Vec<Html> {
         RelayState::Blocked => "blocked by the operator of this installation",
     })];
     let health = relay_facts::health(doc);
-    facts
-        .push(health.unwrap_or_else(|| state::unknown("health not measured by this installation")));
+    facts.push(health.unwrap_or_else(|| {
+        state::unknown(&format!("health {}", MissingWord::NotMeasured.label()))
+    }));
     facts.extend(relay_facts::waits(doc));
     facts.push(Html::text(doc.network.as_str()));
     let collected = if doc.collected {
@@ -535,7 +536,11 @@ fn summary(of: &Of<'_>, app: &App, doc: &RelayDoc, stats: Option<&StatsRelayDoc>
             None | Some(MissingWord::NotYet | MissingWord::Failed) => {
                 words(Html::of(&SoFar(doc.received)))
             }
-            Some(word) => words(state::block("Events seen", word, &why(word))),
+            Some(word) => words(state::block(
+                Some("The events of this relay"),
+                word,
+                &why(word),
+            )),
         },
     };
     let health = health(doc, last);
@@ -605,10 +610,12 @@ pub(super) fn why(word: MissingWord) -> missing::Reason {
              not name it, its network is off, or collect is off"
         }
         MissingWord::NotMeasured => "no census round checks this relay from here",
-        MissingWord::NotRecorded => "the relays of an event were not recorded in these days",
-        MissingWord::NotYet => "the daily count has not come to it",
-        MissingWord::Failed => "the last count of it failed, and it is tried again",
-        _ => "the document of the relay has no value here",
+        MissingWord::NotRecorded => {
+            "this installation did not store in these days which relays had an event"
+        }
+        MissingWord::NotYet => "the next daily count adds them",
+        MissingWord::Failed => "the last count failed, and it is tried again",
+        _ => "the document of the relay has no value of them",
     };
     missing::Reason {
         text: text.to_owned(),
@@ -629,7 +636,11 @@ fn health(doc: &RelayDoc, last: i64) -> Chart {
     let days = doc.health_days.as_deref().unwrap_or_default();
     if days.is_empty() && !relay_facts::is_measured(doc) {
         let word = MissingWord::NotMeasured;
-        return words(state::block("Health and reach", word, &why(word)));
+        return words(state::block(
+            Some("Its health and its reach"),
+            word,
+            &why(word),
+        ));
     }
     if days.is_empty() {
         return words(say("No closed day has a census round of this relay yet."));

@@ -2,6 +2,7 @@
 //! `templates/blocks.html`.
 
 use askama::Template;
+use bigbrotr_core::doc::MissingWord;
 use bigbrotr_query::ReadError;
 
 use super::fmt::{self, To};
@@ -158,13 +159,16 @@ pub struct Notice {
 
 /// In the place of a block whose read failed or was refused, so that the rest of the page answers: the words of the problem
 /// that a request for the document of the block would get.
-pub(super) fn failed(of: &str, e: &ReadError) -> Html {
+pub(super) fn failed(things: Option<&str>, e: &ReadError) -> Html {
     let doc = Problem::of(e).doc("");
     let mut lines = vec![Html::text(&fmt::visible(&doc.title))];
     lines.extend(doc.fix.first().map(|fix| fmt::said(&fmt::visible(fix))));
     Notice {
         tone: Tone::Warning,
-        lead: format!("{of}: not read this time"),
+        lead: match things {
+            Some(things) => format!("{things} {}.", MissingWord::NotRead.clause()),
+            None => fmt::sentence(MissingWord::NotRead.label()),
+        },
         lines,
         ..Notice::default()
     }

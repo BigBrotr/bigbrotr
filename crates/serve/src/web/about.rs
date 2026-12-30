@@ -208,7 +208,10 @@ pub(super) fn rank_said(state: RankSurface) -> (&'static str, &'static str) {
             "unknown",
             "not known yet: maintain has not read the runs of the ranking",
         ),
-        RankSurface::NoConvergedRun => ("no_converged_run", "no ranking yet: no run has converged"),
+        RankSurface::NoConvergedRun => (
+            "no_converged_run",
+            "no ranking yet: no run has ended with scores that stopped changing",
+        ),
         RankSurface::Failed => (
             "failed",
             "no ranking: the count of it failed, and it is tried again",

@@ -111,7 +111,7 @@ trait Asks: Sized + Send + Sync + 'static {
     const NAME: &'static str;
     /// The route of the page, and of its document under `/v1`.
     const PATH: &'static str;
-    /// Its numbers, in the sentence that says why there are none: "The events by day and by month".
+    /// Its numbers, many things, in the sentence that says why there are none: "The events by day and by month".
     const NUMBERS: &'static str;
     /// What a reader of the page asks next.
     const GO_ON: [Go; 3];
@@ -212,10 +212,10 @@ impl Question {
     }
 }
 
-/// In the place of the numbers `what`: when they are counted for the first time.
-fn not_yet(what: &str, first: &doc::FirstCount) -> Html {
+/// In the place of numbers, as `state::block`: when they are counted for the first time.
+fn not_yet(things: Option<&str>, first: &doc::FirstCount) -> Html {
     let (text, fix) = (first.when(), None);
-    state::block(what, first.word(), &Reason { text, fix })
+    state::block(things, first.word(), &Reason { text, fix })
 }
 
 /// Why a number of a document that gave none is not there: it is still to be counted, or the read failed.
@@ -226,11 +226,11 @@ fn unread(e: &ReadError) -> MissingWord {
     }
 }
 
-/// The same in the place of all the numbers `what` of the document.
-fn no_document(what: &str, e: &ReadError) -> Html {
+/// The same in the place of the numbers of a whole document: `things`.
+fn no_document(things: &str, e: &ReadError) -> Html {
     match e {
-        ReadError::NoStatistics(first) => not_yet(what, first),
-        e => failed(what, e),
+        ReadError::NoStatistics(first) => not_yet(Some(things), first),
+        e => failed(Some(things), e),
     }
 }
 
@@ -314,7 +314,9 @@ async fn answer<Q: Asks>(
             if let Some(word) = question.silent {
                 let of = visit.query().collection().await?;
                 let why = missing::reason(word, Q::PART, &of);
-                question.notices.push(state::block(Q::NUMBERS, word, &why));
+                question
+                    .notices
+                    .push(state::block(Some(Q::NUMBERS), word, &why));
                 here = Some(of);
             } else if let Some((lead, why)) = question.nothing.take()
                 && question.answer.is_none()
@@ -336,7 +338,7 @@ async fn answer<Q: Asks>(
                         None => visit.query().collection().await?,
                     };
                     let why = missing::reason(*word, Part::Record, &of);
-                    let words = state::block(&block.head, *word, &why);
+                    let words = state::block(None, *word, &why);
                     let lines = [Some(words), more.clone()].into_iter().flatten().collect();
                     block.body = Body::Html(Html::of(&Lines { lines }));
                     here = Some(of);
@@ -377,7 +379,7 @@ async fn answer<Q: Asks>(
             let page = page::<Q>(&visit, base, &own, question, None, &[]);
             return Ok(super::answer(StatusCode::NOT_FOUND, page));
         }
-        Err(ReadError::NoStatistics(first)) => not_yet(Q::NUMBERS, &first),
+        Err(ReadError::NoStatistics(first)) => not_yet(Some(Q::NUMBERS), &first),
         Err(e) => return Err(e.into()),
     };
     let question = Question {

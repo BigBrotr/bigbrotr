@@ -117,9 +117,7 @@ async fn kinds_table() {
                     count(&item["events"]),
                     match &item["change"] {
                         Value::Null => String::new(),
-                        _ if item["coverage_changed"] == true => {
-                            "read from other relays".to_owned()
-                        }
+                        _ if item["coverage_changed"] == true => "not comparable".to_owned(),
                         change => signed(change),
                     },
                     match signers {
@@ -135,7 +133,7 @@ async fn kinds_table() {
             .map(|row| row[..6].to_vec())
             .collect();
         let list = words(within(&page, "list"));
-        let others = "read from other relays";
+        let others = "not comparable";
         let said = wanted.iter().filter(|row| !row[4].is_empty());
         let is_once = said.clone().count() > 1 && said.clone().all(|row| row[4] == others);
         for row in wanted.iter_mut().filter(|row| is_once && row[4] == others) {
@@ -307,7 +305,7 @@ async fn kind_page() {
         let rows = rows(&page, id);
         let with: Vec<&Vec<String>> = rows
             .iter()
-            .filter(|row| !row[1].contains("not yet"))
+            .filter(|row| !row[1].contains("not counted yet"))
             .collect();
         assert_eq!(with.len(), items(doc).len(), "{id}: {rows:?}");
         for row in with {
@@ -356,7 +354,7 @@ async fn kind_states() {
         (words(within(&page, "main")), has_chart)
     };
     let (text, has_chart) = said(SKIPPED).await;
-    let why = "Kind 20001 is not collected by this installation (level skip)";
+    let why = "Kind 20001 is not collected by this installation";
     assert!(text.contains(why) && !has_chart, "{text}");
 
     // what becomes of an event of a kind, by the class of its number (NIP-01)
@@ -427,10 +425,7 @@ async fn kind_states() {
     let addr = start(private(&first, core).await, http::api(), pages).await;
     for path in ["/kinds", "/kinds/1"] {
         let text = words(&page(addr, path).await);
-        assert!(
-            text.contains("not yet: after the next count"),
-            "{path}: {text}"
-        );
+        assert!(text.contains("not counted yet"), "{path}: {text}");
     }
 }
 
@@ -456,9 +451,9 @@ async fn a_number_has_the_state_of_its_own_document() {
         let page = page(addr, path).await;
         let text = words(within(&page, "main"));
         assert!(
-            text.contains("not yet: after the next count")
+            text.contains("not counted yet")
                 && !text.contains("not read this time")
-                && !text.contains("ClickHouse did not give it"),
+                && !text.contains("not read this time"),
             "{path}: {text}"
         );
         all_lead_somewhere(addr, &page).await;

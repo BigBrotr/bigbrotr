@@ -57,7 +57,7 @@ pub(super) struct Read {
 impl Asks for NoneLeft {
     const NAME: &'static str = "no_holder_left";
     const PATH: &'static str = "/stats/no-holder-left";
-    const NUMBERS: &'static str = "The events that no audited holder still has";
+    const NUMBERS: &'static str = "The events that are gone from every relay";
     const GO_ON: [Go; 3] = [
         Go::Question("replication"),
         Go::Question("deletion_compliance"),
@@ -324,7 +324,7 @@ impl NoneLeft {
         };
         let doc = match kinds {
             Ok(doc) => doc,
-            Err(e) => return Some(block(failed("Each kind", e))),
+            Err(e) => return Some(block(failed(None, e))),
         };
         let mut items: Vec<&NoHolderLeft> = counted(doc).collect();
         if items.is_empty() {

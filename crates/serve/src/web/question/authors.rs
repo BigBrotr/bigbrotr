@@ -22,7 +22,7 @@ use crate::web::home::all;
 use crate::web::html::Html;
 use crate::web::state;
 
-const HOW: [&str; 5] = [
+const HOW: [&str; 6] = [
     "A key counts once in a period when an event of it has its date in that period. The date is the one that the author wrote \
      in the event (created_at).",
     "The day, the week and the month are three counts, each exact. A month is not the sum of its days: a key that signed on \
@@ -31,6 +31,7 @@ const HOW: [&str; 5] = [
     "The one-time keys are counted apart. A group message (kind 445) and a gift wrap (kind 1059) are signed by a fresh key \
      each, so a key with no other event is no author.",
     "Low coverage: fewer than 0.8 of the collected relays gave the month, by their number or weighted by their events.",
+    fmt::CHANGE,
 ];
 
 pub(super) struct Authors {

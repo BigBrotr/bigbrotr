@@ -41,12 +41,13 @@ use crate::web::state;
 
 pub(super) const PATH: &str = "/kinds/{kind}";
 
-const HOW: [&str; 4] = [
+const HOW: [&str; 5] = [
     "An event counts once, however many relays had it, in the month that its author wrote in it (created_at).",
     "Keys: the keys with an event of the kind in the month. One person can hold many keys. A month is counted after its end.",
     "Relays: those that this installation saw with the event at any time, for the median event of the month.",
     "First live arrival: the time from the date of the event to the moment when a relay sent it here while this \
      installation listened, by its step.",
+    fmt::CHANGE,
 ];
 
 /// The documents of the kind.
@@ -129,7 +130,7 @@ pub(super) async fn kind(
     if of.level == Level::Skip {
         notices.push(
             Notice {
-                lead: format!("Kind {kind} is not collected by this installation (level skip)"),
+                lead: format!("Kind {kind} is not collected by this installation"),
                 ..Notice::default()
             }
             .into(),
@@ -140,11 +141,11 @@ pub(super) async fn kind(
                 Some(word) => {
                     let here = visit.query().collection().await?;
                     let why = missing::reason(word, Part::Record, &here);
-                    notices.push(state::block(NUMBERS, word, &why));
+                    notices.push(state::block(Some(NUMBERS), word, &why));
                 }
                 None => read = Some(found),
             },
-            Err(ReadError::NoStatistics(first)) => notices.push(not_yet(NUMBERS, &first)),
+            Err(ReadError::NoStatistics(first)) => notices.push(not_yet(Some(NUMBERS), &first)),
             Err(e) => return Err(e.into()),
         }
     }
@@ -384,7 +385,7 @@ fn shown(
         ("The keys", read.keys.as_ref().err()),
         ("The relays of the events", month.relays.as_ref().err()),
         (
-            "The first live arrival",
+            "The first live arrivals",
             month.delay.as_ref().and_then(|delay| delay.as_ref().err()),
         ),
     ] {

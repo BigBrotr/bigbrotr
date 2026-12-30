@@ -125,9 +125,9 @@ impl PerDay {
                 let (text, fix) = (first.when(), None);
                 (first.word(), Reason { text, fix })
             }
-            Err(e) => return PerDay::missing(failed(ANSWERED, &e)),
+            Err(e) => return PerDay::missing(failed(None, &e)),
         };
-        PerDay::missing(state::block(ANSWERED, word, &why))
+        PerDay::missing(state::block(None, word, &why))
     }
 
     /// `words` in the place of the chart.
@@ -291,7 +291,9 @@ impl<'a> MapPage<'a> {
                     unplaced: unplaced.map_or(0, |i| i.relays),
                 }
             }),
-            failed: countries.err().map(|e| failed("By country", e)),
+            failed: countries
+                .err()
+                .map(|e| failed(Some("The countries of the relays"), e)),
             per_day: per_day.chart.figure,
             has_geo: census.has_geo,
             networks,
@@ -566,7 +568,7 @@ mod tests {
             "clearnet, relays tor, relays",
             "2026-12-05 900 40",
             "2026-12-06 910 0",
-            "2026-12-07 not measured by this installation 2026-12-08",
+            "2026-12-07 not measured here 2026-12-08",
             "2026-12-08 920 41",
         ] {
             assert!(numbers.contains(row), "{row}: {numbers}");
@@ -585,7 +587,7 @@ mod tests {
         };
         let text = text(Err(&e), true);
         for words in [
-            "By country: not read this time",
+            "The countries of the relays could not be read this time.",
             "1,477 collected relays",
             "clearnet 1,388",
         ] {

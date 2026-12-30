@@ -151,7 +151,7 @@ impl Periods<'_> {
         match (kind, self.none(kind, from)) {
             (Some(kind), LEFT_OUT) => format!("The question never counts the kind {kind}."),
             (Some(kind), why) if why == MissingWord::NotCollected.label() => {
-                format!("Kind {kind} is not collected by this installation (level skip).")
+                format!("Kind {kind} is not collected by this installation.")
             }
             _ if since > cut => format!("The numbers end on {}.", fmt::day_said(cut)),
             _ if from > last => {
@@ -211,7 +211,7 @@ mod tests {
             none: "no key seen",
         };
         let november = fmt::first_of("2026-11").unwrap();
-        let waits = "not yet: after the next count";
+        let waits = "not counted yet";
         for (as_of, is_after_end, is_closed, none) in [
             ("2026-11-29", true, false, waits),
             ("2026-11-30", true, false, waits),

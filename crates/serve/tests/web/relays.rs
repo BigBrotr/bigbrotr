@@ -54,7 +54,7 @@ async fn json(addr: SocketAddr, target: &str) -> Value {
 // Property (`web::relay_list_fields`): each cell of the view `collection` says its field of `/v1/relays`: a relay that
 // refuses since 3 days waits with its last check, one that refuses since 10 says so in the place of its health, one with
 // no evidence that still holds is `unknown` with the time of its last check, one that an audit compared has the share
-// that is gone with no cause and the ids of the audit, one that nobody audited is "not audited", and a relay behind a CDN
+// that is gone with no cause and the ids of the audit, one that nobody audited is "not asked again yet", and a relay behind a CDN
 // has its health like any other. The number of the relays that covered the month stands once, in the
 // head of the column, and each count of relays has its addresses and its CDN addresses beside it. The file of the page has
 // its relays, in its order. Source of truth:
@@ -127,7 +127,7 @@ async fn relay_list_fields() {
         let removals = &item["removals"];
         let share = removals["unexplained_share"].as_f64();
         assert_eq!(share, (url == "wss://r1.example").then_some(0.005), "{url}");
-        let gone = share.map_or("not audited".to_owned(), |share| {
+        let gone = share.map_or("not asked again yet".to_owned(), |share| {
             let ids = thousands(removals["audited"].as_u64().unwrap());
             format!("{} of {ids} ids", percent(share))
         });
@@ -278,11 +278,11 @@ async fn directory_choice() {
             unknown += 1;
         }
         if missing("keeps.audited_ms") == Some("not_audited") {
-            assert_eq!(keeps, "not audited", "{url}");
+            assert_eq!(keeps, "not asked again yet", "{url}");
         }
         assert_eq!(
             missing("access") == Some("not_measured"),
-            access == "not measured by this installation",
+            access == "not measured here",
             "{url}: {access}"
         );
     }
@@ -568,13 +568,8 @@ async fn relay_list_before_the_first_closed_day() {
     assert!(!labels.contains(&"events seen, 30 d"), "{labels:?}");
     assert!(!labels.contains(&"on no other relay"), "{labels:?}");
     let says = words(within(&found, "list"));
-    let once =
-        "With no value here: events seen, 30 d; on no other relay. not yet: after the next count";
-    assert_eq!(
-        says.matches("not yet: after the next count").count(),
-        1,
-        "{says}"
-    );
+    let once = "With no value here: events seen, 30 d; on no other relay. not counted yet";
+    assert_eq!(says.matches("not counted yet").count(), 1, "{says}");
     assert!(says.contains(once), "{says}");
 }
 

@@ -246,7 +246,7 @@ fn short(content: Content) -> Content {
 fn ranked_by(context: &Context, run: &AuthorRankRun) -> Html {
     #[derive(Template)]
     #[template(
-        source = r#"Ranked: the authors that {% if let Some(href) = href %}<a href="{{ href }}">run {{ run }} of the ranking</a>{% else %}run {{ run }} of the ranking{% endif %}, of the insert day <span class="d nowrap">{{ as_of }}</span>, puts closer to its seeds than a key picked at random."#,
+        source = r#"Ranked: the authors that {% if let Some(href) = href %}<a href="{{ href }}">run {{ run }} of the ranking</a>{% else %}run {{ run }} of the ranking{% endif %}, counted to <span class="d nowrap">{{ as_of }}</span>, puts closer to its seeds than a key picked at random."#,
         ext = "html"
     )]
     struct RankedBy<'a> {

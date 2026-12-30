@@ -1641,7 +1641,7 @@ fn every_form() -> Vec<(&'static str, String)> {
         Value::so_far(2.0),
     ];
     let nan = whole(&[1.0, f64::NAN, f64::INFINITY, -4.0, 2.0]);
-    let all_gaps = vec![Value::None("not measured by this installation"); 3];
+    let all_gaps = vec![Value::None("not measured here"); 3];
     let inputs: [(&str, Vec<Value>); 7] = [
         ("mixed", mixed),
         ("no point", Vec::new()),
@@ -3597,7 +3597,7 @@ fn stacked_parts_add_up() {
 fn stacked_of_odd_parts() {
     let names: Vec<String> = (1..=9).map(|i| format!("cause {i}")).collect();
     let mut parts: Vec<Series<'_>> = names.iter().map(|n| one(n, whole(&[10.0; 5]))).collect();
-    parts[0].values[1] = Value::None("not audited");
+    parts[0].values[1] = Value::None("not asked again yet");
     parts[8].values[2] = Value::Low(10.0);
     parts[8].values[4] = Value::so_far(5.0);
     let found = tags(stacked(&frame("s"), &months(), &parts).as_str());
@@ -3610,13 +3610,13 @@ fn stacked_of_odd_parts() {
         rows[1],
         [
             "2027-02",
-            "not audited",
+            "not asked again yet",
             "10",
             "10",
             "10",
             "10",
             "40",
-            "not audited",
+            "not asked again yet",
             ""
         ]
     );

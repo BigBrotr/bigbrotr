@@ -38,7 +38,7 @@ const HOW: [&str; 4] = [
      stays in the count. A kind that the configuration skips has none.",
     "Low coverage: fewer than 0.8 of the collected relays gave the month, by their number or weighted by their events. \
      Its columns are hatched: they can be low because this installation read less.",
-    "A change is between two closed months. It has no percent when the two were read from different parts of the relays.",
+    fmt::CHANGE,
 ];
 
 /// What the page asks: the parameters of the document as the reader gave them.
@@ -426,7 +426,7 @@ impl Events {
         };
         let parts = match &of.parts {
             Ok(parts) => parts,
-            Err(e) => return Some(block(Body::Html(failed("What they were", e)))),
+            Err(e) => return Some(block(Body::Html(failed(None, e)))),
         };
         let items = parts.items.as_ref().filter(|items| items.len() > 1)?;
         struct Part {
