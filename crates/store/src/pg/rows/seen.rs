@@ -123,12 +123,14 @@ pub async fn read(c: &impl GenericClient) -> Result<Option<Seen>, Error> {
 pub struct Acknowledged {
     /// The highest acknowledged epoch of any writer; 0 before the first one.
     pub last: u64,
-    /// The epochs that a writer holds open. One can be lower than `last`.
+    /// The epochs that a lane of collect holds open. One can be lower than `last`. The open block of an import is not here:
+    /// the import can have stopped inside it, and then its bodies are stored and nobody acknowledges them.
     pub open: Vec<u64>,
     /// An import wrote in the last hour of the day (start value). Collect asks the record for each id that it does not know,
     /// and one that this import had not yet written then has come again after midnight, as a new one.
     is_import_near: bool,
-    /// An import has not ended. It can have stopped inside a block: the bodies are stored then, and no epoch says so.
+    /// An import runs, or was cut or failed and has not ended since. It can have stopped inside a block: the bodies are
+    /// stored then, and no epoch says so.
     is_import_open: bool,
     /// A lane of collect has acknowledged an epoch, whatever `lanes` say.
     has_collected: bool,
@@ -174,12 +176,13 @@ pub async fn acknowledged(c: &impl GenericClient, day: u16) -> Result<Acknowledg
     let end = (i64::from(day) + 1) * 86_400_000;
     let row = c
         .query_one(
-            "SELECT coalesce((SELECT max(epoch) FROM batch), 0), ARRAY(SELECT epoch FROM open_epoch ORDER BY epoch), \
+            "SELECT coalesce((SELECT max(epoch) FROM batch), 0), \
+               ARRAY(SELECT epoch FROM open_epoch WHERE writer IN ('live', 'bulk') ORDER BY epoch), \
                ARRAY(SELECT ins FROM seen ORDER BY lane), ARRAY(SELECT events_ins FROM seen ORDER BY lane), \
                ARRAY(SELECT events_before FROM seen ORDER BY lane), \
                EXISTS (SELECT 1 FROM batch WHERE epoch BETWEEN $1 AND $2 AND starts_with(writer, 'import:')), \
                EXISTS (SELECT 1 FROM batch WHERE writer IN ('live', 'bulk')), \
-               EXISTS (SELECT 1 FROM job WHERE starts_with(name, 'import:') AND state = 'running')",
+               EXISTS (SELECT 1 FROM job WHERE starts_with(name, 'import:') AND state IN ('running', 'failed'))",
             &[&(end - 3_600_000), &end],
         )
         .await

@@ -632,6 +632,63 @@ async fn days_that_are_not_of_now() {
     assert!(doc.count.is_some_and(|n| n < 4_200), "{fits}: {doc:?}");
 }
 
+// Property: the bodies of a writer that stopped before the acknowledgement are stored and in no number, so with them the
+// number of `kind_day` and the arrivals is not the one of now: while the number of the block stands open, after it is
+// freed, and when collect goes on. An epoch of collect that is open now is only not counted yet. Source of truth: a direct
+// query over `events`, docs/spec/data.md#import ("A block is an epoch": the arrivals first), and docs/spec/api.md#counts.
+#[tokio::test]
+async fn a_block_that_nobody_acknowledged() {
+    let db = day_and_since().await;
+    let q = query(&db).await;
+    let f = filter(r#"{"kinds": [1]}"#);
+    let pg = async |sql: String| db.postgres().batch_execute(&sql).await.unwrap();
+    // above every acknowledged epoch: collect stopped on the same day, before the import
+    let block = epoch(INS + 1) + 200;
+    bodies(
+        &db,
+        "stopped",
+        300,
+        ["1", "SHA256('s')", &NOV.to_string(), "[]"],
+    )
+    .await;
+    let arrived = format!(
+        "INSERT INTO by_arrival SELECT {block}, substring(id, 1, 8), kind, created_at, substring(pubkey, 1, 4) \
+         FROM events WHERE pubkey = SHA256('s')"
+    );
+    run(&db, &arrived).await;
+    let open = |writer: &str| {
+        format!("INSERT INTO open_epoch (epoch, writer) VALUES ({block}, '{writer}')")
+    };
+    let freed = "DELETE FROM open_epoch".to_owned();
+    assert_eq!(direct(&db, "kind = 1").await.len(), 5_500);
+
+    pg(open("live")).await;
+    assert_eq!(
+        q.count_days(&f, ANSWER).await.unwrap(),
+        Some(5_200),
+        "collect holds it open"
+    );
+    pg(freed.clone()).await;
+    pg(open("import:1")).await;
+    assert_eq!(
+        q.count_days(&f, ANSWER).await.unwrap(),
+        None,
+        "an import holds it open"
+    );
+    pg(freed).await;
+    assert_eq!(
+        q.count_days(&f, ANSWER).await.unwrap(),
+        None,
+        "its number is free"
+    );
+    common::acknowledge(&db, &[block + 1]).await;
+    assert_eq!(
+        q.count_days(&f, ANSWER).await.unwrap(),
+        None,
+        "collect goes on"
+    );
+}
+
 // Property: of a record that only imports have written the number of `kind_day` is the one of now while no import has an
 // epoch after its last insert day, also with one in the last hour of that day. An import after it ends that, whatever the
 // arrivals say; so does an epoch of collect that nobody has counted, also one of the day; and so does no epoch at all.
@@ -689,6 +746,9 @@ async fn a_record_of_imports_alone() {
     db.postgres().batch_execute(of_run).await.unwrap();
     assert_eq!(direct(&db, "kind = 1").await.len(), 3_500);
     is_of_now("an import stopped inside a block", false).await;
+    let set_back = "UPDATE job SET state = 'failed'";
+    db.postgres().batch_execute(set_back).await.unwrap();
+    is_of_now("a prune set it back to its start", false).await;
     let ended = "UPDATE job SET state = 'done', ended = now()";
     db.postgres().batch_execute(ended).await.unwrap();
     is_of_now("no import runs", true).await;
