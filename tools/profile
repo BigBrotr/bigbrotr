@@ -252,7 +252,7 @@ def workers(log, c, now, worker_start=3, full_after=None, review="risk"):
     drops = lambda lines, why: sum(l.startswith("dropped ") and why in l for _, l in lines)
     red = {l.split()[1].rstrip(":") for _, l in window if l.startswith("dropped ") and "gate red in the train" in l}
     gates = [int(m.group(1)) / int(m.group(2)) for _, l in ev for m in [re.match(r"gate: \w+ in (\d+)s, (\d+) tests \(train of", l)]
-             if m and int(m.group(2))]  # seconds per test: the gate grows with the tests, which is no signal
+             if m and int(m.group(1)) and int(m.group(2))]  # seconds per test: the gate grows with the tests, which is no signal
     fixes = sum(counted_fix(l, review) for _, l in window)
     signals = []
     if drops(window, "conflict") > 2:
