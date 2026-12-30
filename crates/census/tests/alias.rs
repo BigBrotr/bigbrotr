@@ -1122,8 +1122,8 @@ fn login_host(first: Option<[&'static str; 2]>, second: Option<[&'static str; 2]
     port
 }
 
-// Property: a relay that gives no answer to the `REQ`, no reason for its `CLOSED`, or a fault of its own, said nothing of its
-// events: it is no alias of another one with the same document, which is empty or has the same fault. The unknown paths of
+// Property: a relay that gives no answer to the `REQ`, no reason for its `CLOSED`, a fault of its own, or a text with no
+// prefix, said nothing of its events: it is no alias of another one with the same document, which is empty or says the same. The unknown paths of
 // an empty relay are its aliases. Source of truth: the frames that the host of the test sends; NIP-01, whose example of
 // `error:` is a database that does not answer; the state read with SQL.
 #[tokio::test]
@@ -1131,10 +1131,12 @@ async fn a_relay_that_does_not_answer_is_no_empty_one() {
     let c = Census::new().await;
     let empty = Some(["EOSE", ""]);
     let fault = Some(["CLOSED", "error: could not connect to the database"]);
+    let unnamed = Some(["CLOSED", "try later"]);
     let hosts = [
         ("drops.test", empty, None),
         ("no-reason.test", empty, Some(["CLOSED", ""])),
         ("fault.test", fault, fault),
+        ("unnamed.test", unnamed, unnamed),
     ];
     let dialer = c.net(&hosts.map(|(host, ..)| host)).await;
     let tester = Tester::new(&dialer);

@@ -306,18 +306,24 @@ An address is an alias when it answers as a path that cannot exist on its endpoi
 | It gives | What this says of the paths beside it |
 |---|---|
 | No upgrade, with an HTTP status below 500 other than 429 (404, 403) | The endpoint **routes by path** there: each path that answers is a relay of its own, and nothing is compared. Known for 30 days |
-| [An answer](#no-answer) to the `REQ`: `EOSE`, an `EVENT`, a `CLOSED` with a reason other than `rate-limited:` and `error:` | The endpoint is **catch-all** there: its paths are compared, as below |
-| Anything else: no HTTP answer, HTTP 429, a status of 500 or more, an upgrade with no answer to the `REQ` | Nothing. It is asked again in a day, and a path is undecided meanwhile |
+| [An answer](#no-answer) to the `REQ` | The endpoint is **catch-all** there: its paths are compared, as below |
+| Anything else | Nothing. It is asked again in a day, and a path is undecided meanwhile |
 
 A 429 says "slow down" and nothing of the path: 4 endpoints with 52 bot URLs answered it in both runs (measured). A 403 is the answer of a host that refuses what it does not know: on 1 of 3 such endpoints a real path answers (measured).
 
-<a id="no-answer"></a>**No answer is not an empty one.** What says nothing of the events is no answer here, also where it is one for [validation](#validation): an `AUTH` challenge alone, a `CLOSED` with no reason, and a fault of the relay, `CLOSED` with `error:`. Two relays of one host whose database is down would show the same. So a made-up path that does it gives no result, and an address that does it is undecided (test `a_relay_that_does_not_answer_is_no_empty_one`).
+<a id="no-answer"></a>**An answer** of this test is one that says what the relay shows, and there are three:
+
+- an `EOSE`, with events before it or with none;
+- 10 events or more, also where no `EOSE` comes: one endpoint gave 50 events and no `EOSE` in each of its 13 looks (measured);
+- a `CLOSED` that no wait changes: `auth-required:`, `restricted:`, `blocked:`.
+
+**Everything else is no answer**, also where it is one for [validation](#validation): an `AUTH` challenge alone, every other `CLOSED`, a few events with no `EOSE`, silence. A made-up path that gives it has no result, and an address that gives it is undecided. Two relays of one host with one fault would show the same, and one fault is no proof that they are one (test `a_relay_that_does_not_answer_is_no_empty_one`). The live run holds such answers of relays that gave 45 to 50 events in their other looks: 4 with a challenge alone, 2 cut at 6 and at 8 events, and 3 closed with a text of the relay, two of them the two sides of one look (measured).
 
 **The relay that it reaches** is the first that gives the same: at most 4 are asked (start value), the reference of the endpoint, then the relays with aliases there, then the others, the newest first. The **reference of an endpoint** is its root URL while that is an `active` relay; else, when the root is an alias, the end of its `alias_of` chain in the registry ([data.md#canonical](data.md#canonical)) while that is `active`; else the oldest `active` URL there. With no reference no test runs: the candidate is the first relay of its endpoint. When none gives the same at the first look, the first two get [a second one](#second-look). When one of those asked is silent and not `down`, nobody can say what the made-up path reaches: a path is undecided, and the next test there asks them again. Else the first address that shows the same is that relay, and the later ones are its aliases: a host whose unknown paths give an empty relay, beside a root and two paths with events of their own, has four relays (test `empty_addresses_are_one_relay`).
 
 **The comparison** of an address with that relay:
 
-1. Another access answer (an `AUTH` challenge or a `CLOSED` prefix on one of the two): another relay.
+1. Another access answer (an `AUTH` challenge or a refusal on one of the two): another relay.
 2. 10 events or more on both sides: a Jaccard overlap of the ids of 0.9 or more is an alias, one below 0.5 another relay, one between them undecided.
 3. Else the [document](#document-rule) decides.
 
