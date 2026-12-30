@@ -1638,6 +1638,9 @@ async fn an_announced_month_is_counted_once_more() {
     );
     assert_eq!(runs().await, [202_601]);
     assert!(runs().await.is_empty());
+    // Before a month that has waited for longer: that one stays.
+    counted(20_826, 2).await;
+    assert_eq!(runs().await, [202_601, 202_602]);
     rig.removes(&keep, JULY + DAY, "2026-01").await;
 }
 

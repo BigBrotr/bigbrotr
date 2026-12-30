@@ -877,7 +877,7 @@ impl Governor {
                 if sizes.disk_free_min_bytes == 0 {
                     sizes.disk_free_min_bytes = kept_free_min.unwrap_or(0);
                 }
-                sizes.refusal_off = r.refusal == 0 && r.volume.free < sizes.disk_free_min_bytes;
+                sizes.refusal_off = (r.refusal..sizes.disk_free_min_bytes).contains(&r.volume.free);
                 let step = step(&s, &self.state, max, &guards, used);
                 // The state of a start lets nothing start, so a first tick that finds a limit passed changes nothing: its
                 // row names that limit all the same.
@@ -1137,7 +1137,8 @@ struct Sizes {
     /// The tick is of a prune, by the engine refusal; no key in another row.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     of_refusal: bool,
-    /// The free space is under `disk_free_min` and the engine refuses nothing (`disk::take_refusal_off`); no key else.
+    /// The free space is under `disk_free_min` and the engine refuses nothing: a removal took the refusal off
+    /// (`disk::take_refusal_off`), or `disk_free_min` is new and waits for the room; no key else.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     refusal_off: bool,
     /// The partition that `"auto"` follows; no key when it follows none.

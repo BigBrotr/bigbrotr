@@ -1826,7 +1826,7 @@ async fn a_prune_waits() {
         panic!("another cause than the room");
     };
     assert!(fix.starts_with("free space first"), "{fix}");
-    room(0).await;
+    room(1).await;
     assert_eq!(again(&db, &notes).await.unwrap().finished, [1]);
 
     let event = Action::Id(one.event.id);

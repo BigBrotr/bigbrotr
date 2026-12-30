@@ -1619,9 +1619,9 @@ async fn finish_locked(
             );
             continue;
         };
-        if !run.form.months().is_empty() {
-            disk::take_refusal_off(store).await?;
-        }
+        // A rewrite that comes here has room, or no partition left: then its end, which writes its row, must not hold up the
+        // removal that frees the disk.
+        disk::take_refusal_off(store).await?;
         if matches!(run.form, Form::Marked(_)) && run.step == 0 {
             // Its selection is not made again: the run ends with the keys that it has (docs/spec/data.md#marked-level), and
             // the call of the log puts them onto the disk.

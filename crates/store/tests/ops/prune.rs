@@ -5043,6 +5043,27 @@ async fn level_on_a_full_disk() {
     doctor_clean(&db).await;
 }
 
+// Property (restricted: a full disk): a prune by author that stopped with its events gone and its row still `running` does
+// not hold up `prune --before`, which ends it first and then drops its month. Source of truth: docs/spec/flow.md#disk ("The
+// guards must not block the way out"), `prune_log`.
+#[tokio::test]
+async fn a_full_disk_ends_a_prune_with_nothing_left() {
+    let (db, events, _) = setup().await;
+    let author = Action::Author(events[2].pubkey);
+    prune::apply_with(db.store(), author, Hooks::killed(3))
+        .await
+        .unwrap();
+    db.refuse_inserts_under(u64::MAX / 2).await;
+    let doc = prune_m(db.store()).await.unwrap();
+    assert_eq!(doc.finished, [1]);
+    let logged = forms_logged(&db).await;
+    let logged: Vec<_> = logged
+        .iter()
+        .map(|r| (r.0.as_str(), r.3.as_str()))
+        .collect();
+    assert_eq!(logged, [("author", "done"), ("months", "done")]);
+}
+
 // Property (restricted: a full disk): `prune --before` that has to wait for the epochs of a killed collect says so and
 // takes the engine refusal off, so that the start of collect which it asks for writes them; then the same prune drops its
 // month, and the event of the epoch is stored. Source of truth: docs/spec/flow.md#disk ("The guards must not block the way
