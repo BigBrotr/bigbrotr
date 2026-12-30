@@ -379,8 +379,7 @@ impl Spread {
         let item = bands.iter().max_by_key(|item| item.events)?;
         let relays = relays(item.k_band);
         let answer = Answer {
-            value: under(item.p50_ms),
-            exact: Some(under(item.p50_ms)),
+            value: under(item.p50_ms).into(),
             words: fmt::said(&format!(
                 "from the first to the last live arrival, for half of the {} of {}{} that came live from {relays}",
                 self.kinds.things(2),

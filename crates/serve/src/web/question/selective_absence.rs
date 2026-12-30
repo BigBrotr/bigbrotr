@@ -18,7 +18,7 @@ use super::table::{Cell, Head, Table, by_month};
 use super::{Answered, Asks, Block, Body, Counted, Question};
 use crate::http::api::stats::selective_absence_of;
 use crate::http::params::Params;
-use crate::web::blocks::{Answer, Choices, Notice, Source};
+use crate::web::blocks::{Answer, Choices, Notice, Shown, Source};
 use crate::web::fmt;
 use crate::web::head::{Context, Visit};
 use crate::web::home::{all, month_said};
@@ -472,8 +472,10 @@ impl Expected {
             None => format!("none {expected} is known to be missing, and no audit looked for them"),
         };
         let answer = Answer {
-            value: missing(item),
-            exact: item.missing_share.map(fmt::share),
+            value: match item.missing_share {
+                Some(_) => missing(item).into(),
+                None => Shown::Words(missing(item)),
+            },
             words: fmt::said(&words),
             change: None,
             also: vec![

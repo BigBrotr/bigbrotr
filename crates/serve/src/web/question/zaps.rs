@@ -17,7 +17,7 @@ use super::table::{Cell, Head, Table};
 use super::{Answered, Asks, Block, Body, Counted, Lines, Question};
 use crate::http::api::stats::range;
 use crate::http::params::{self, Params};
-use crate::web::blocks::{Answer, CHART, Choice, Choices, Notice, Source, TABLE, failed};
+use crate::web::blocks::{Answer, CHART, Choice, Choices, Notice, Shown, Source, TABLE, failed};
 use crate::web::chart::Value;
 use crate::web::fmt;
 use crate::web::head::{Context, Visit};
@@ -390,13 +390,9 @@ impl Amounts {
         let answer = Answer {
             // less than a sat is no 0
             value: match msat {
-                1..1_000 => fmt::said(&sats(msat)),
-                _ => fmt::rounded(msat / 1_000),
+                1..1_000 => fmt::said(&sats(msat)).into(),
+                _ => Shown::Count(msat / 1_000),
             },
-            exact: Some(match msat {
-                1..1_000 => fmt::said(&sats(msat)),
-                _ => fmt::number(msat / 1_000),
-            }),
             words: fmt::said(&format!(
                 "sats stated in {}{}",
                 month_said(&item.month),

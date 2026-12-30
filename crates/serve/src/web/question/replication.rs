@@ -423,8 +423,7 @@ impl OnRelays {
             _ => format!("seen on one {unit} only"),
         };
         let answer = Answer {
-            value: fmt::share(n.one_relay_share),
-            exact: Some(fmt::share(n.one_relay_share)),
+            value: fmt::share(n.one_relay_share).into(),
             words: fmt::said(&format!(
                 "{events} of {month} were {on_one}{}",
                 state.words()

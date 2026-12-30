@@ -684,7 +684,7 @@ fn answer(doc: &AuthorDoc) -> Option<Html> {
     });
     let also = had.into_iter().chain(declared);
     let answer = Answer {
-        value: fmt::number(events),
+        value: fmt::number(events).into(),
         words: Html::text(&words),
         also: also.chain(alone).chain(elsewhere).collect(),
         ..Answer::default()

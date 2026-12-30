@@ -262,8 +262,7 @@ fn answer(doc: &OverlapDoc) -> Option<Answered> {
     let in_groups: u64 = of.joined.iter().map(|group| count(group.len())).sum();
     let relays = (of.distinct_content_groups + in_groups).saturating_sub(joined);
     let answer = Answer {
-        value: fmt::number(of.distinct_content_groups),
-        exact: Some(fmt::number(of.distinct_content_groups)),
+        value: fmt::number(of.distinct_content_groups).into(),
         words: fmt::said(&format!(
             "different contents on the {} with the most events of {}",
             fmt::counted(relays, "relay"),
@@ -286,8 +285,7 @@ fn answer(doc: &OverlapDoc) -> Option<Answered> {
 fn of_the_first(pair: &OverlapPair) -> Answered {
     let (a, b) = (short(&pair.relay_a), short(&pair.relay_b));
     let answer = Answer {
-        value: fmt::share(pair.a_in_b),
-        exact: Some(fmt::share(pair.a_in_b)),
+        value: fmt::share(pair.a_in_b).into(),
         words: fmt::said(&format!(
             "of the {} of {} of {} were also on {}, more than on any other relay",
             fmt::counted(pair.events_a, "event"),
@@ -580,8 +578,7 @@ impl Pairs {
         let own = own.find(|pair| Some(&*pair.month) == month);
         question.answer = own.map(|pair| {
             let answer = Answer {
-                value: fmt::share(pair.a_in_b),
-                exact: Some(fmt::share(pair.a_in_b)),
+                value: fmt::share(pair.a_in_b).into(),
                 words: fmt::said(&format!(
                     "of the events of A of {} were also on B",
                     month_said(&pair.month)

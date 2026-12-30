@@ -800,7 +800,7 @@ fn answer(doc: &RelaysDoc, asked: &Asked) -> Html {
     let known = on(c.addresses.known, c.addresses.known_cdn);
     let answer = if asked.runs(CollectionRole::Collect) {
         Answer {
-            value: fmt::number(c.collected),
+            value: fmt::number(c.collected).into(),
             words: fmt::said(&format!("collected, {collected}")),
             also: vec![(fmt::number(c.known), format!("known, {known}"))],
             ..Answer::default()
@@ -812,7 +812,7 @@ fn answer(doc: &RelaysDoc, asked: &Asked) -> Html {
             ""
         };
         Answer {
-            value: fmt::number(c.known),
+            value: fmt::number(c.known).into(),
             words: fmt::said(&format!("known, {known}{checked}")),
             ..Answer::default()
         }

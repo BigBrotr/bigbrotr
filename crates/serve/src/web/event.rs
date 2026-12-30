@@ -1141,7 +1141,7 @@ fn answer(presence: &EventPresence, delay: Option<Html>) -> Html {
     let late = delay.map(|delay| (delay, "after its date, first seen live".to_owned()));
     let answer = Answer {
         // one that did not return it when asked again had it too
-        value: fmt::number(c.served + c.announced + c.gone),
+        value: fmt::number(c.served + c.announced + c.gone).into(),
         words: Html::text(&format!("of {} had it", fmt::counted(c.relays, "relay"))),
         also: still.chain(late).collect(),
         ..Answer::default()

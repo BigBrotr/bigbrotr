@@ -20,7 +20,7 @@ use super::table::{self, Cell, Head, Table};
 use super::{Answered, Asks, Block, Body, Counted, Question, said};
 use crate::http::api::stats::relay_census_of;
 use crate::http::params::Params;
-use crate::web::blocks::{ANSWER, Answer, BESIDE, CHART, Choice, Choices, Source, failed};
+use crate::web::blocks::{ANSWER, Answer, BESIDE, CHART, Choice, Choices, Shown, Source, failed};
 use crate::web::chart::Value;
 use crate::web::fmt;
 use crate::web::head::{Context, Visit};
@@ -457,7 +457,7 @@ impl Census {
                 None => ("none", format!("of the relays has a value on {day}")),
             };
             let none = Answer {
-                value: state::unknown(value),
+                value: Shown::Words(state::unknown(value)),
                 words: fmt::said(&format!("{words}: {}", name(self.ask.by))),
                 ..Answer::default()
             };
@@ -482,8 +482,7 @@ impl Census {
             };
             let addresses = (fmt::number(first.addresses), addresses.to_owned());
             Answer {
-                value: fmt::rounded(first.relays),
-                exact: Some(fmt::number(first.relays)),
+                value: Shown::Count(first.relays),
                 words: fmt::said(&words),
                 change: None,
                 also: other
@@ -501,8 +500,7 @@ impl Census {
                 )
             });
             Answer {
-                value: fmt::rounded(first.relays),
-                exact: Some(fmt::number(first.relays)),
+                value: Shown::Count(first.relays),
                 words: fmt::said(&format!(
                     "{relays} on {day}: {} {}",
                     name(self.ask.by),

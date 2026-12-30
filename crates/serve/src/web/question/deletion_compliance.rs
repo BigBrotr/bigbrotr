@@ -16,7 +16,7 @@ use super::table::{Cell, Head, Table, by_month};
 use super::{Answered, Asks, Block, Body, Counted, Question};
 use crate::http::api::stats::deletion_compliance_of;
 use crate::http::params::Params;
-use crate::web::blocks::{Answer, Choices, Source};
+use crate::web::blocks::{Answer, Choices, Shown, Source};
 use crate::web::fmt;
 use crate::web::head::{Context, Visit};
 use crate::web::home::{all, month_said};
@@ -284,14 +284,13 @@ impl Targets {
         );
         let answer = if is_unknown(item) {
             Answer {
-                value: state::unknown(MissingWord::NotAudited.label()),
+                value: Shown::Words(state::unknown(MissingWord::NotAudited.label())),
                 words: fmt::said(&format!("nothing looked at any {told}")),
                 ..Answer::default()
             }
         } else {
             Answer {
-                value: fmt::rounded(item.removed),
-                exact: Some(fmt::number(item.removed)),
+                value: Shown::Count(item.removed),
                 words: fmt::said(&format!("removed by the relay, {told}")),
                 change: None,
                 also: vec![

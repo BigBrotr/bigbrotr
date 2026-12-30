@@ -29,14 +29,12 @@ pub struct Info {
 /// most.
 #[derive(Clone, Debug, Default, Template)]
 #[template(
-    source = r#"<p class="ans"><b class="ans-n">{{ value }}</b> <span class="ans-w">{{ words }}</span>{% if let Some(change) = change %} <span class="ans-c">{{ change }}</span>{% endif %}</p>
+    source = r#"<p class="ans">{% if let Some(value) = value.on_page() %}<b class="ans-n">{{ value }}</b> {% endif %}<span class="ans-w">{{ words }}</span>{% if let Some(change) = change %} <span class="ans-c">{{ change }}</span>{% endif %}</p>
 {%- if !also.is_empty() %}<p class="also">{% for (value, words) in also %}<span><b>{{ value }}</b> {{ words }}</span>{% endfor %}</p>{% endif %}"#,
     ext = "html"
 )]
 pub struct Answer {
-    pub value: Html,
-    /// The number in full, for the line that cites it (`in_full`); `None` where words stand in its place.
-    pub exact: Option<Html>,
+    pub value: Shown,
     pub words: Html,
     pub change: Option<Html>,
     pub also: Vec<(Html, String)>,
@@ -48,13 +46,51 @@ impl Answer {
         #[derive(Template)]
         #[template(source = "{{ value }} {{ words }}", ext = "html")]
         struct InFull<'a> {
-            value: &'a Html,
+            value: Html,
             words: &'a Html,
         }
         Some(Html::of(&InFull {
-            value: self.exact.as_ref()?,
+            value: self.value.in_full()?,
             words: &self.words,
         }))
+    }
+}
+
+/// The large number of an answer, as the page has it and as the line that cites it has it.
+#[derive(Clone, Debug, Default)]
+pub enum Shown {
+    /// The words of the answer say why there is none.
+    #[default]
+    None,
+    /// So many: rounded on the page, in full in the line.
+    Count(u64),
+    /// A share or a time: the same in both.
+    Whole(Html),
+    /// Words in the place of a number: nothing to cite.
+    Words(Html),
+}
+
+impl From<Html> for Shown {
+    fn from(value: Html) -> Shown {
+        Shown::Whole(value)
+    }
+}
+
+impl Shown {
+    fn on_page(&self) -> Option<Html> {
+        match self {
+            Shown::None => None,
+            Shown::Count(n) => Some(fmt::rounded(*n)),
+            Shown::Whole(value) | Shown::Words(value) => Some(value.clone()),
+        }
+    }
+
+    fn in_full(&self) -> Option<Html> {
+        match self {
+            Shown::Count(n) => Some(fmt::number(*n)),
+            Shown::Whole(value) => Some(value.clone()),
+            Shown::None | Shown::Words(_) => None,
+        }
     }
 }
 

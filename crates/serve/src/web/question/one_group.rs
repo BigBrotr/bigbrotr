@@ -19,7 +19,7 @@ use super::table::{self, Cell, Head, Table};
 use super::{Answered, Asks, Block, Body, Counted, Question};
 use crate::http::api::stats::one_group_of;
 use crate::http::params::Params;
-use crate::web::blocks::{ANSWER, Answer, CHART, Choice, Choices, Source, TABLE, failed};
+use crate::web::blocks::{ANSWER, Answer, CHART, Choice, Choices, Shown, Source, TABLE, failed};
 use crate::web::chart::Value;
 use crate::web::head::{Context, Visit};
 use crate::web::home::{all, month_said};
@@ -402,8 +402,7 @@ impl Alone {
         let of_events = fmt::counted(item.of_events, "event");
         let answer = match (item.events, item.share) {
             (Some(events), share) => Answer {
-                value: fmt::rounded(events),
-                exact: Some(fmt::number(events)),
+                value: Shown::Count(events),
                 words: fmt::said(&format!(
                     "{} of {month} seen {}",
                     fmt::things(events, "event"),
@@ -423,7 +422,7 @@ impl Alone {
                     .collect(),
             },
             (None, _) => Answer {
-                value: state::value(None, "events", &item.missing),
+                value: Shown::Words(state::value(None, "events", &item.missing)),
                 words: fmt::said(&format!(
                     "the {} of no relay was known when the {of_events} of {month} were counted",
                     words.name

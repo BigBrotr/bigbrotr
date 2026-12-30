@@ -370,8 +370,7 @@ impl Delays {
         let is_before = item.p50_s.is_some_and(|step| step.to_s() == 0);
         let after = if is_before { "" } else { "after its date, " };
         let answer = Answer {
-            value: under(item.p50_s),
-            exact: Some(under(item.p50_s)),
+            value: under(item.p50_s).into(),
             words: fmt::said(&format!(
                 "{after}half of {} of {}{} that came live had arrived here",
                 self.of_things(),

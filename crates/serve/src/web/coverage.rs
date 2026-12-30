@@ -228,7 +228,7 @@ fn answer(items: &[MonthRelays], complete_to: &str) -> Option<Html> {
         ""
     };
     let answer = Answer {
-        value: fmt::share(share(of)),
+        value: fmt::share(share(of)).into(),
         words: Html::text(&format!(
             "of the relays collected covered {}{low}",
             month_said(&of.month)

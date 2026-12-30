@@ -371,7 +371,7 @@ fn answer(
         ),
     };
     let answer = Answer {
-        value: fmt::number(value),
+        value: fmt::number(value).into(),
         words: Html::text(&words),
         also: beside,
         ..Answer::default()

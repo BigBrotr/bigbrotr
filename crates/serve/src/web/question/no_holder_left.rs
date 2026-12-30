@@ -20,7 +20,7 @@ use super::table::{Cell, Head, Table};
 use super::{Answered, Asks, Block, Body, Counted, Question};
 use crate::http::api::stats::range;
 use crate::http::params::Params;
-use crate::web::blocks::{Answer, CHART, Choices, Source, TABLE, failed};
+use crate::web::blocks::{Answer, CHART, Choices, Shown, Source, TABLE, failed};
 use crate::web::chart::Value;
 use crate::web::fmt;
 use crate::web::head::{Context, Visit};
@@ -295,8 +295,7 @@ impl NoneLeft {
         let things = |n| self.kinds.things(n);
         let answer = if is_audited(item) {
             Answer {
-                value: fmt::rounded(item.none_left),
-                exact: Some(fmt::number(item.none_left)),
+                value: Shown::Count(item.none_left),
                 words: fmt::said(&format!(
                     "{} of {month} that no audited holder still has",
                     things(item.none_left)
@@ -315,7 +314,7 @@ impl NoneLeft {
             }
         } else {
             Answer {
-                value: state::unknown(not_audited()),
+                value: Shown::Words(state::unknown(not_audited())),
                 words: fmt::said(&format!(
                     "each of the {} {} of {month} had a holder that no audit covered",
                     fmt::count(item.events),

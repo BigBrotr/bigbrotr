@@ -398,8 +398,7 @@ impl Cited {
             None => "the most cited event",
         };
         let answer = Answer {
-            value: fmt::number(first.authors),
-            exact: Some(fmt::number(first.authors)),
+            value: fmt::number(first.authors).into(),
             words: fmt::said(&format!(
                 "{who} {} {which}, on {}",
                 self.verbs()[0],

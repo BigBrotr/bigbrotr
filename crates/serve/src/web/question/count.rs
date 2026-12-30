@@ -10,7 +10,7 @@ use bigbrotr_query::ReadError;
 use super::Answered;
 use super::own::{Own, month_of};
 use super::periods::{Point, State, coverage_of, is_low};
-use crate::web::blocks::{Answer, failed};
+use crate::web::blocks::{Answer, Shown, failed};
 use crate::web::fmt::{self, Reading};
 use crate::web::head::Context;
 use crate::web::home::month_said;
@@ -99,8 +99,7 @@ impl Said<'_> {
         // a month that runs stands against none: it has fewer days
         let change = then.as_ref().filter(|_| !of.state.is_running());
         let answer = Answer {
-            value: fmt::rounded(*value),
-            exact: Some(fmt::number(*value)),
+            value: Shown::Count(*value),
             words: fmt::said(&format!(
                 "{} in {}{}",
                 (self.what)(*value),
