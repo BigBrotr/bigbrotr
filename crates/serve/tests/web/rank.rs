@@ -141,7 +141,7 @@ async fn the_run_stands_over_its_keys() {
     let own = page(addr, "/rank").await;
     let doc = document(addr, &own).await;
     has_items(&own, &doc);
-    assert_eq!(rows(&own, "keys").len(), 50);
+    assert_eq!(rows(&own, "keys").len(), 25);
     let alone = kinds_without_a_link(&own);
     assert!(alone.is_empty(), "{alone:?}");
     assert!(links(&own).contains(&"/kinds/3"));

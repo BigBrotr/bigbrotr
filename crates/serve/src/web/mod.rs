@@ -104,6 +104,10 @@ pub fn answer(status: StatusCode, page: Html) -> Response {
     (status, Extension(OwnPage), page).into_response()
 }
 
+/// The rows with which a list opens where each of them is looked up, the text of an event or the name of a key (start value,
+/// docs/spec/web.md#speed): each is a wait for the disk, and the next ones are on the next page.
+const LOOKED_UP: u16 = 25;
+
 /// The content type of a page.
 pub(crate) const HTML: &str = "text/html; charset=utf-8";
 

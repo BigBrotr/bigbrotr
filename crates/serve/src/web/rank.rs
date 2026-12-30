@@ -31,7 +31,7 @@ use crate::http::{App, Problem};
 
 pub(super) const PATH: &str = "/rank";
 const JSON: &str = "/v1/rank";
-/// The keys of a page: a name can take 500 bytes of it (docs/spec/web.md#speed).
+/// The most keys of a page: a name can take 500 bytes of it (docs/spec/web.md#speed).
 const KEYS: u16 = 50;
 /// The seeds that the page names; the document has them all.
 const SEEDS: usize = 20;
@@ -80,7 +80,7 @@ pub(super) async fn rank(
     let limit = if address.has("limit") {
         page.limit.min(KEYS)
     } else {
-        KEYS
+        super::LOOKED_UP
     };
     let base = Page {
         tables,

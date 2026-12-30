@@ -213,8 +213,8 @@ async fn an_empty_list_says_what_was_asked() {
     }
 }
 
-// Property (`web::the_largest_address_has_its_budget`): the list of 100 events with the longest first lines is one page of
-// at most 100 KB, whatever `limit` the reader asks for. Source of truth: docs/spec/web.md#speed.
+// Property (`web::the_largest_address_has_its_budget`): a list opens with 25 events, and one of 100 with the longest first
+// lines, the most that a reader gets whatever `limit` they ask for, is one page of at most 100 KB. Source of truth: docs/spec/web.md#speed.
 #[tokio::test]
 async fn a_full_list_has_its_budget() {
     let db = cited(41).await;
@@ -244,10 +244,10 @@ async fn a_full_list_has_its_budget() {
     }
     let pages = web::with_api(web::pages());
     let addr = start(seeded(&db).await, http::api(), pages).await;
-    for target in ["/stats/cited", "/stats/cited?limit=500"] {
+    for (target, rows_of) in [("/stats/cited", 25), ("/stats/cited?limit=500", 100)] {
         let day = page(addr, target).await;
         let shown = rows(&day, "events");
-        assert_eq!(shown.len(), 100, "{target}");
+        assert_eq!(shown.len(), rows_of, "{target}");
         assert!(
             shown.iter().all(|row| row[7].ends_with('…')),
             "{:?}",

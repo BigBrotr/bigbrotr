@@ -11,6 +11,7 @@ use bigbrotr_query::stats::{self, CitedAsk, Paging, insert_day};
 use super::own::Own;
 use super::{Asks, Block, Body, Counted, Question, said};
 use crate::http::params::{self, Params};
+use crate::web::LOOKED_UP;
 use crate::web::blocks::{Answer, Choice, Choices, Source};
 use crate::web::events::{Content, content, marks};
 use crate::web::fmt;
@@ -29,7 +30,7 @@ const HOW: [&str; 4] = [
      a receipt names is a claim, and does not count.",
     "The table keeps the 1,000 most cited events of each day, for each kind of reference and for all of them.",
 ];
-/// The events of a page, which has the first line of each.
+/// The most events of a page, which has the first line of each.
 const MOST: u16 = 100;
 /// The bytes that the text of an event takes on the page: 100 of them, with every number, are its 100 KB
 /// (docs/spec/web.md#speed).
@@ -138,7 +139,7 @@ impl Asks for Cited {
 
     async fn read(&self, visit: &Visit) -> Result<Read, ReadError> {
         let (q, budget) = (visit.query(), visit.budget());
-        let doc = stats::cited(q, &self.ask, self.own.paging(MOST), budget).await?;
+        let doc = stats::cited(q, &self.ask, self.own.opening(LOOKED_UP, MOST), budget).await?;
         // the first day of the record has none before it, and its link would lead to an error
         let before = Date::parse_day(&doc.citation.cut.as_of).map(|day| day.days() - 1);
         let before = before.and_then(|day| u16::try_from(day).ok());
@@ -411,7 +412,7 @@ impl Cited {
     }
 
     fn sources(&self, context: &Context, doc: &CitedDoc, as_of_ms: i64) -> Vec<Source> {
-        let limit = self.own.limit(MOST).to_string();
+        let limit = self.own.opening(LOOKED_UP, MOST).limit.to_string();
         let sql = format!(
             "SELECT id, authors, ranked, replies, quotes, reactions, reposts, zaps\nFROM bb.cited_day\nWHERE insert_day = '{}' AND reference = '{}'\nORDER BY authors DESC, id\nLIMIT {limit}",
             doc.citation.cut.as_of,

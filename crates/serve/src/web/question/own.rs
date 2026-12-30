@@ -60,6 +60,15 @@ impl Own {
         }
     }
 
+    /// The page of a document that opens with `rows` and has room for `most`.
+    pub(super) fn opening(&self, rows: u16, most: u16) -> Paging<'_> {
+        self.paging(if self.address.has("limit") {
+            most
+        } else {
+            rows
+        })
+    }
+
     /// The rows that the reader asks for, of the `most` that the page has room for (docs/spec/web.md#speed).
     pub(super) fn limit(&self, most: u16) -> u16 {
         if self.address.has("limit") {

@@ -39,9 +39,7 @@ pub(super) const PATH: &str = "/events";
 const JSON: &str = "/v1/events";
 
 /// The page sizes that the list offers.
-const SIZES: [&str; 3] = ["50", "100", "500"];
-/// The rows of a page that names no number: so many have their room (docs/spec/web.md#speed) whatever their texts are.
-const ROWS: u16 = 50;
+const SIZES: [&str; 3] = ["25", "100", "500"];
 /// The values of one field in the line of the filter, and the asked ids that are not here; the form has them all.
 const SHOWN: usize = 3;
 /// The most values of one list in a statement of SQL.
@@ -120,7 +118,7 @@ pub(super) async fn events(
         asked => asked?,
     };
     if !own.has("limit") {
-        asked.filter.limit = ROWS;
+        asked.filter.limit = super::LOOKED_UP;
     }
     let (q, budget) = (visit.query(), visit.budget());
     let is_first = asked.cursor.is_none();
