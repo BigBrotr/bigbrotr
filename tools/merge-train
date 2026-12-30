@@ -227,12 +227,15 @@ def run(*cmd, cwd=None, check=True, env=None):
     return p
 
 def land(car):
-    """Merge the PR. GitHub can refuse it for some seconds after the status was written ("base branch policy"): then again."""
+    """Merge the PR. GitHub can refuse it for some seconds after the status was written ("base branch policy"),
+    and can answer 502 when it is merged and when it is not: then again."""
     for wait in MERGE_WAIT + (0,):
         p = run("gh", "pr", "merge", str(car["number"]), "--squash", "--match-head-commit", car["head"], check=False)
-        if p.returncode == 0:
+        said = p.stderr + p.stdout
+        broken = re.search(r"\b(50[0234])\b", said)  # GitHub answered with an error of its own: the PR can be merged all the same
+        if p.returncode == 0 or broken and (gh_json("pr", "view", str(car["number"]), "--json", "state") or {}).get("state") == "MERGED":
             return
-        if not (wait and "base branch policy" in p.stderr + p.stdout):
+        if not (wait and (broken or "base branch policy" in said)):
             sys.exit("tools/merge-train: gh pr merge %s failed: %s" % (car["number"], (p.stderr or p.stdout).strip()))
         time.sleep(wait)
 
@@ -1299,20 +1302,24 @@ def self_test():
         print("--- 0b. a merge that the branch policy refuses for some seconds is tried again; another refusal, or no end, ends the train")
         tries, waits, real = [], [], run
         def answer(*cmd, **kw):
+            if cmd[:3] == ("gh", "pr", "view"):
+                return subprocess.CompletedProcess(cmd, 0, json.dumps({"state": "MERGED" if merged else "OPEN"}), "")
             tries.append(cmd)
             text = said[min(len(tries), len(said)) - 1]
             return subprocess.CompletedProcess(cmd, 1 if text else 0, "", text)
         policy = "X Pull request o/r#7 is not mergeable: the base branch policy prohibits the merge."
         try:
             globals()["run"], time.sleep = answer, waits.append
-            for said, n in (((policy, policy, ""), 3), (("",), 1), (("X the head changed",), 1), ((policy,), len(MERGE_WAIT) + 1)):
+            gateway = "non-200 OK status code: 502 Bad Gateway"
+            for said, n, merged in (((policy, policy, ""), 3, False), (("",), 1, False), (("X the head changed",), 1, False),
+                                    ((policy,), len(MERGE_WAIT) + 1, False), ((gateway, ""), 2, False), ((gateway,), 1, True)):
                 tries.clear(); waits.clear()
                 try:
                     land({"number": 7, "head": "abc"})
                     ended = False
                 except SystemExit as e:
                     ended = said[-1] in str(e)
-                assert len(tries) == n and waits == list(MERGE_WAIT[:n - 1]) and ended == bool(said[-1]), (said, tries, waits, ended)
+                assert len(tries) == n and waits == list(MERGE_WAIT[:n - 1]) and ended == bool(said[-1] and not merged), (said, tries, waits, ended)
         finally:
             globals()["run"], time.sleep = real, slept
         os.environ.update(GIT_AUTHOR_NAME="t", GIT_AUTHOR_EMAIL="t@example.com", GIT_COMMITTER_NAME="t", GIT_COMMITTER_EMAIL="t@example.com",
