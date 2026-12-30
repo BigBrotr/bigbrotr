@@ -11,7 +11,7 @@ use bigbrotr_store::coverage;
 use bigbrotr_store::disk::DiskFreeMin;
 use bigbrotr_store::ops::{LOCATORS, rebuild};
 
-use crate::fixture::{Dir, command, duckdb, export_at, has_duckdb, rows, sorted};
+use crate::fixture::{Dir, command, duckdb, export_at, rows, sorted};
 use crate::rig::{A, ALIAS, B, D, DAY, Ev, ONE, Rig, T, hex32};
 
 /// The first second of 2026-11 and of 2026-12.
@@ -839,9 +839,6 @@ async fn views_on_duckdb() {
     let noon = (i64::from(LAST) + 1) * 86_400_000 + 43_200_000;
     let done = export_at(&rig.db, command(&folder), noon).await.unwrap();
     assert_eq!(done.0.unwrap().cut.as_of.to_string(), AS_OF);
-    if !has_duckdb() {
-        return;
-    }
     // midnight in these zones is another day in UTC
     for zone in ["UTC", "Pacific/Kiritimati", "America/Los_Angeles"] {
         for case in &BOTH {
@@ -1010,9 +1007,6 @@ async fn v05_on_duckdb() {
     november.month = Some("2026-11".to_owned());
     let part = november.out.clone();
     export_at(&rig.db, november, noon).await.unwrap();
-    if !has_duckdb() {
-        return;
-    }
     let [at, ended] = ["observed_at", "ended"]
         .map(|column| format!("strftime({column}, '%Y-%m-%d %H:%M:%S.%g')"));
     let columns = [
@@ -1102,7 +1096,6 @@ async fn lookup_views_same_on_both() {
     let noon = (i64::from(D) + 1) * 86_400_000 + 43_200_000;
     let done = export_at(&rig.db, command(&folder), noon).await.unwrap();
     assert_eq!(done.0.unwrap().cut.as_of.to_string(), "2026-12-09");
-    let in_duckdb = has_duckdb();
 
     let columns = "id, pubkey, kind, created_at, level, received_bytes, insert_day";
     let row = |e: &Ev| {
@@ -1142,10 +1135,8 @@ async fn lookup_views_same_on_both() {
     for (call, want) in ordered {
         let got = read_in_order(&rig, &format!("SELECT {columns} FROM bb.{call}")).await;
         assert_eq!(got, want, "{call}");
-        if in_duckdb {
-            let got = duck_in_order(&folder, "UTC", &macro_of(&call), columns);
-            assert_eq!(got, want, "{call} in DuckDB");
-        }
+        let got = duck_in_order(&folder, "UTC", &macro_of(&call), columns);
+        assert_eq!(got, want, "{call} in DuckDB");
     }
 
     let mut calls = Vec::new();
@@ -1230,10 +1221,8 @@ async fn lookup_views_same_on_both() {
     for (call, columns, cells, want) in calls {
         let got = read(&rig, &format!("SELECT {columns} FROM bb.{call}")).await;
         assert_eq!(got, want, "{call}");
-        if in_duckdb {
-            let got = duck(&folder, "UTC", &macro_of(&call), cells);
-            assert_eq!(got, want, "{call} in DuckDB");
-        }
+        let got = duck(&folder, "UTC", &macro_of(&call), cells);
+        assert_eq!(got, want, "{call} in DuckDB");
     }
 }
 

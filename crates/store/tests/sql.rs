@@ -385,7 +385,7 @@ async fn document_form() {
     assert!(text.contains("FORMAT"), "{text}");
 }
 
-/// The committed schema of `bigbrotr.sql/1`, settled at v0.3.
+/// The committed schema of `bigbrotr.sql/1`.
 fn committed_schema() -> Value {
     let path = format!("{}/schemas/sql-1.json", env!("CARGO_MANIFEST_DIR"));
     serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap()
