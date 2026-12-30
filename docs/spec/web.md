@@ -653,7 +653,7 @@ The fixed place for what the other pages do not repeat: how to read a number, wh
 2. **Who runs it, and from where.** The operator's identity (`[identity] name` and `contact`, when set: the same contact that the `User-Agent` sends to relays, [product.md](product.md)); the key; the AS, the area and the address families it reads from (`vantage` of `/v1/meta`, not printed when it is `null`); the access mode.
 3. **For relay operators.** The `User-Agent`, what the installation asks of a relay and how often, how to limit or block it, the link to the operators page ([config.md#identity](config.md#identity)).
 4. **What it collects.** The scope of relays, what is kept of each kind, the periods in which it is recorded which relays had an event, the imports: in words, without the names of the configuration.
-5. **How to cite and reuse.** The cite line of a statistic, the API reference, the export; the licence of the software.
+5. **How to cite and reuse.** The cite line of a statistic, the HTTP API, the export; the licence of the software.
 6. **Surfaces and limits**, closed: the version, the commit and the schemas, the surfaces enabled, census and geo on or off, the text index state, statistics complete to, the SQL views, the request budget.
 
 Release: v0.6.

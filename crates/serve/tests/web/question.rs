@@ -87,7 +87,7 @@ async fn a_question_has_one_form() {
     let last = over_time["items"].as_array().unwrap().last().unwrap();
     let mut from = 0;
     for wanted in [
-        "Statistics › Size and growth".to_owned(),
+        "Statistics › What is published".to_owned(),
         month["meaning"].as_str().unwrap().to_owned(),
         format!("{} events seen in November 2026", count(&item["events"])),
         format!("{} in December 2026 so far", count(&last["events"])),

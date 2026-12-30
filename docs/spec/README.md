@@ -430,7 +430,7 @@ They have no field. [web.md](web.md) owns their use; they are here so that one s
 | Cite, download, query | the block with the cite line, the permalink, JSON, CSV, SQL and the command | "Cite this" (one use of six), "Export", "Share" |
 | The numbers | the table twin of a chart | "Data", "Table" |
 | context line | the line of a page that says whose view this is and the time of the data | "banner", "header" |
-| operator login · log out | the token session | "sign in" (no account exists) |
+| Operator login · log out | the token session | "sign in" (no account exists) |
 
 <a id="closed-lists"></a>**The closed lists.** A value that is not in its list is a bug. A list has one spelling. "Open" means: a release may add a value, and a
 client accepts a value that it does not know.
