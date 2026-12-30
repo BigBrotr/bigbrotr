@@ -26,9 +26,10 @@ pub(crate) use served::json;
 use std::cmp::Reverse;
 use std::collections::{HashMap, HashSet};
 use std::ops::Range;
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, UNIX_EPOCH};
 
 use bigbrotr_core::EventId;
+use bigbrotr_core::clock;
 use bigbrotr_core::doc::{EventBody, EventItem, Marks, ProblemField, SeenOn, Sought, Stored};
 use bigbrotr_core::kinds::RESTRICTED;
 use bigbrotr_core::time::Partition;
@@ -1224,7 +1225,7 @@ impl<'q> Reads<'q> {
             true => Slicer::of_cut,
             false => Slicer::new,
         };
-        let mut slicer = slicer(f.since, now(), self.budget.max_rows_to_read);
+        let mut slicer = slicer(f.since, now_s(), self.budget.max_rows_to_read);
         let mut start = Start::first(page, f.until);
         // The rows of the next statement that none before it gave, and those of them that are decided together.
         let mut n = want.unwrap_or(BATCH).min(LISTED);
@@ -2356,8 +2357,8 @@ fn has_tag(letter: char, values: &str, column: &str) -> String {
 }
 
 /// The second of now.
-fn now() -> u64 {
-    SystemTime::now()
+pub(crate) fn now_s() -> u64 {
+    clock::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |d| d.as_secs())
 }

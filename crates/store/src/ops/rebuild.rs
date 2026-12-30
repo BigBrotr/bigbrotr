@@ -4,7 +4,7 @@
 
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use bigbrotr_core::unix_ms;
+use bigbrotr_core::{clock, unix_ms};
 use serde::Serialize;
 use tokio_postgres::{Client, GenericClient};
 
@@ -352,7 +352,7 @@ async fn steps(
     };
     // Each queued row (maintain's, prune's, the repair's) and each running one, whose process is dead as this session
     // holds the lock. A row queued later stays queued: it asks for a rebuild that reads the record after its cause.
-    let jobs = job::take(&lock.0, &name, SystemTime::now()).await?;
+    let jobs = job::take(&lock.0, &name, clock::now()).await?;
     // The row of a run that stopped has the progress of that one.
     lock.built(&jobs, 0, None).await?;
     let mut doc = RebuildDoc {
@@ -370,7 +370,7 @@ async fn steps(
         .execute()
         .await
         .map_err(ch_error(format!("empty {} for its rebuild", tbl.as_str())))?;
-    let emptied = Some(unix_ms(SystemTime::now()));
+    let emptied = Some(unix_ms(clock::now()));
     lock.built(&jobs, 0, emptied).await?;
     if hooks.halted(|s| *s == Step::Truncated).await {
         return Ok(Rebuild::Done(doc));
@@ -636,7 +636,7 @@ pub(crate) async fn statistics_lost(
         let Some(mut row) = derived::get(pg, tbl).await? else {
             continue;
         };
-        (row.state, row.updated) = (State::Rebuilding, SystemTime::now());
+        (row.state, row.updated) = (State::Rebuilding, clock::now());
         if left == Left::Nothing {
             (row.done_ins, row.canon_removed) = (0, None);
             row.kept_months.clear();
@@ -650,7 +650,7 @@ pub(crate) async fn statistics_lost(
 
 /// The `derived` row of `tbl` with `state`, now. For a locator the row holds only `state`: with no row, a first one.
 async fn with_state(pg: &impl GenericClient, tbl: Locator, state: State) -> Result<Derived, Error> {
-    let updated = SystemTime::now();
+    let updated = clock::now();
     Ok(match derived::get(pg, tbl.as_str()).await? {
         Some(d) => Derived {
             state,

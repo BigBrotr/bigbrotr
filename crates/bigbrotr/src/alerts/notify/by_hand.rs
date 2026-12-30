@@ -2,8 +2,9 @@
 //! shows on the day it is set and not at the first real alert. It asks no engine and writes no `alert_state`.
 
 use std::path::{Path, PathBuf};
-use std::time::{Instant, SystemTime};
+use std::time::Instant;
 
+use bigbrotr_core::clock;
 use bigbrotr_store::ops::Facts;
 use schemars::JsonSchema;
 use serde::Serialize;
@@ -101,7 +102,7 @@ fn test(global: &Global, out: &Out) -> Result<u8, Failure> {
         .map(|(config, _)| config)
         .unwrap_or_default();
     let instance = crate::maintain::instance(&config, crate::env(crate::config::INSTANCE));
-    let post = NotifyDoc::test(&instance, unix_ms(SystemTime::now()));
+    let post = NotifyDoc::test(&instance, unix_ms(clock::now()));
     let client = web().map_err(|why| {
         Failure::internal("the TLS of the alert targets does not start".into(), why)
     })?;

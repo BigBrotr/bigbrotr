@@ -32,11 +32,11 @@ use std::fmt::Write;
 use std::num::NonZeroU16;
 use std::pin::Pin;
 use std::sync::PoisonError;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, UNIX_EPOCH};
 
 use bigbrotr_core::nip19::{self, AUTHOR_FORMS, Input};
 use bigbrotr_core::service::Service;
-use bigbrotr_core::{EventId, Level, PubKey};
+use bigbrotr_core::{EventId, Level, PubKey, clock};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
@@ -494,7 +494,7 @@ pub struct HeldDoc {
 
 impl HeldDoc {
     async fn read(store: &Store) -> Result<Option<HeldDoc>, Error> {
-        let of = job::backup_status(store.postgres(), SystemTime::now()).await?;
+        let of = job::backup_status(store.postgres(), clock::now()).await?;
         Ok(of.last_ok.and_then(|(_, id)| {
             let id = id?;
             let kept_days = of.room.and_then(|room| room.kept_days);
@@ -674,7 +674,7 @@ async fn not_counted_by(store: &Store, plans: &[Plan]) -> Result<Vec<String>, Er
     if of.is_empty() {
         return Ok(Vec::new());
     }
-    let mut lacking = statistics::lacking(store, SystemTime::now()).await?;
+    let mut lacking = statistics::lacking(store, clock::now()).await?;
     lacking.retain(|name| {
         statistics::TABLES
             .iter()
@@ -2210,7 +2210,7 @@ impl Run {
 }
 
 fn now_ms() -> i64 {
-    SystemTime::now()
+    clock::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |d| i64::try_from(d.as_millis()).unwrap_or(i64::MAX))
 }
@@ -2493,7 +2493,7 @@ async fn delete_marked(
     .await?;
     // A lightweight delete frees its space when maintain compacts the partition. The marks follow their delete with
     // no proof of their own: they name only the partitions that this delete touched.
-    let at = SystemTime::now();
+    let at = clock::now();
     for (partition, _) in &per_partition {
         if let Ok(part) = partition.parse::<i32>() {
             repeats::mark_pruned(store.postgres(), table, part, at).await?;

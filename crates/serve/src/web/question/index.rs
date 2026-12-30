@@ -2,7 +2,6 @@
 //! (docs/spec/web.md#stats-index).
 
 use std::collections::BTreeMap;
-use std::time::SystemTime;
 
 use askama::Template;
 use axum::extract::State;
@@ -12,7 +11,7 @@ use bigbrotr_core::doc::{
     questions_of_the_build,
 };
 use bigbrotr_core::time::Date;
-use bigbrotr_core::{Level, unix_ms};
+use bigbrotr_core::{Level, clock, unix_ms};
 use bigbrotr_query::missing::{self, Part, Reason};
 use bigbrotr_query::stats::{self, EventsAsk, GroupsAsk, Paging, Range, Since, Sort, When};
 use bigbrotr_query::{KindsAsk, RankAsk, ReadError, RelayFilter};
@@ -500,8 +499,7 @@ async fn first_key(visit: &Visit) -> Result<Html, Silent> {
                 || unread(&e),
                 |state| Silent {
                     label: rank_said(state).1,
-                    why: (doc.failed.as_ref())
-                        .map(|failed| failed.clause(unix_ms(SystemTime::now()))),
+                    why: (doc.failed.as_ref()).map(|failed| failed.clause(unix_ms(clock::now()))),
                 },
             ));
         }
@@ -555,7 +553,7 @@ fn at_meta(visit: &Visit, question: &str) -> Option<String> {
         kinds: needs.to_vec(),
         ..KindsAsk::default()
     };
-    let now_ms = unix_ms(std::time::SystemTime::now());
+    let now_ms = unix_ms(clock::now());
     let doc = visit.query().kinds(&ask, now_ms).ok()?;
     let low = doc.items.iter().filter(|item| item.level == Level::Meta);
     let low: Vec<String> = low.map(|item| item.kind_min.to_string()).collect();

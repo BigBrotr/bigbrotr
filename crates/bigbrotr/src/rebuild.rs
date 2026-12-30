@@ -5,8 +5,9 @@
 
 use std::fmt::Write as _;
 use std::sync::{Mutex, PoisonError};
-use std::time::{Duration, Instant, SystemTime};
+use std::time::{Duration, Instant};
 
+use bigbrotr_core::clock;
 use bigbrotr_core::doc::ProblemType;
 use bigbrotr_core::time::Partition;
 use bigbrotr_jobs::stats::monthly;
@@ -365,7 +366,7 @@ impl Run<'_> {
         let tell = |said: Said| self.said(said, &progress);
         let k = slice_rows(self.file.clickhouse_share);
         let ran = self.runtime.block_on(async {
-            let now = SystemTime::now();
+            let now = clock::now();
             let work = statistics::asked(job, name, &leaving.months, now, k, &tell);
             Box::pin(interrupt::until(interrupt::ctrl_c(), work)).await
         });

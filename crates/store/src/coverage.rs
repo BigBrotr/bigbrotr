@@ -25,7 +25,7 @@ use bigbrotr_core::policy::{RESTRICTED, Removed};
 use bigbrotr_core::session::Status;
 use bigbrotr_core::time::Partition;
 pub(crate) use bigbrotr_core::unix_ms;
-use bigbrotr_core::{Access, EventId, Kind, Method, RelayId, Window};
+use bigbrotr_core::{Access, EventId, Kind, Method, RelayId, Window, clock};
 use serde::Deserialize;
 
 use crate::ops::prune::Select;
@@ -192,9 +192,10 @@ impl Store {
                    SELECT relay, bytes, ended, dateDiff('second', started, ended) AS s, \
                      max(ended) OVER (PARTITION BY relay) AS last \
                    FROM sessions FINAL \
-                   WHERE method = 'live' AND status != 'open' AND bytes > 0 AND started >= now() - INTERVAL 90 DAY) \
+                   WHERE method = 'live' AND status != 'open' AND bytes > 0 AND started >= toDateTime(?, 'UTC') - INTERVAL 90 DAY) \
                  WHERE ended > last - INTERVAL 7 DAY GROUP BY relay HAVING sum(s) >= 3600",
             )
+            .bind(unix_ms(clock::now()) / 1_000)
             .fetch_all()
             .await
             .map_err(ch_error("read the live bytes of each relay"))?;

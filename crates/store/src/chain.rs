@@ -11,12 +11,12 @@ use std::future::Future;
 use std::pin::Pin;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::{Duration, SystemTime};
+use std::time::Duration;
 
 use bigbrotr_core::doc::Provenance;
 use bigbrotr_core::permit::Permit;
 use bigbrotr_core::verify::Admitted;
-use bigbrotr_core::{Access, RelayId, unix_ms};
+use bigbrotr_core::{Access, RelayId, clock, unix_ms};
 use futures_util::StreamExt;
 use tokio::sync::{mpsc, watch};
 use tokio::task::JoinSet;
@@ -90,7 +90,7 @@ pub struct Wall;
 
 impl Clock for Wall {
     fn now_ms(&self) -> i64 {
-        unix_ms(SystemTime::now())
+        unix_ms(clock::now())
     }
 
     fn until(&self, at_ms: i64) -> Pin<Box<dyn Future<Output = ()> + Send + '_>> {

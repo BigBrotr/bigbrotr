@@ -8,8 +8,9 @@ mod search;
 mod tick;
 
 use std::num::NonZeroUsize;
-use std::time::{Duration, SystemTime};
+use std::time::SystemTime;
 
+use bigbrotr_core::clock;
 use bigbrotr_core::rank::Stop;
 use bigbrotr_core::sign::Nip85Secret;
 use bigbrotr_jobs::graph::View;
@@ -27,15 +28,12 @@ use crate::alerts::notify::{self, Courier, Targets};
 use crate::cli::{Failure, Global, Out, Role as Served};
 use crate::config;
 use crate::heartbeat::ANSWER_WAIT;
-use crate::host::{Signals, Stopped, starts};
+use crate::host::{Signals, Stopped, starts, tick};
 use crate::login::User;
 use crate::machine;
 use jobs::{Jobs, Settings};
 use lag::Lag;
 use tick::Maintain;
-
-/// The tick of maintain, as the tick of every role (docs/spec/code.md#roles).
-const TICK: Duration = Duration::from_secs(10);
 
 /// The name of the installation in notifications (docs/spec/config.md#identity). `folder` is `BIGBROTR_INSTANCE`:
 /// `init` writes the name of the install folder; a hand-made `.env` without it still names the installation.
@@ -221,20 +219,20 @@ async fn run(
         ),
     };
     tracing::info!("maintain starts");
-    let mut every = tokio::time::interval(TICK);
+    let mut every = tokio::time::interval(tick());
     every.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     let how = loop {
         tokio::select! {
             how = signals.next() => break Ok(how),
             _ = every.tick() => {
-                m.tick(SystemTime::now()).await;
+                m.tick(clock::now()).await;
                 if let Some(e) = m.ends.take() {
                     break Err(Ended::Store(e));
                 }
             }
         }
     };
-    m.stop(SystemTime::now()).await;
+    m.stop(clock::now()).await;
     tracing::info!("maintain stopped");
     how
 }

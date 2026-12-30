@@ -12,8 +12,7 @@ pub(crate) mod sync;
 #[cfg(test)]
 mod tests;
 
-use std::time::SystemTime;
-
+use bigbrotr_core::clock;
 use bigbrotr_core::doc::{self as d, RelayState};
 use bigbrotr_core::pace::OwnHosts;
 use bigbrotr_core::relay_state::BEING_CHECKED;
@@ -661,7 +660,7 @@ pub(crate) fn unblock(input: &str, global: &Global, out: &Out) -> u8 {
     };
     let done = with_coordination(out, |c| async move {
         let unblocked = c.relay_unblock(&url, &Wall).await?;
-        let askers = c.askers(SystemTime::now()).await?;
+        let askers = c.askers(clock::now()).await?;
         Ok((url, unblocked, askers))
     });
     let (url, unblocked, askers) = match done {

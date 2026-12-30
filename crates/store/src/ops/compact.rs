@@ -9,7 +9,7 @@
 use std::cmp::Ordering;
 use std::time::{Duration, SystemTime};
 
-use bigbrotr_core::unix_ms;
+use bigbrotr_core::{clock, unix_ms};
 use serde::{Deserialize, Serialize};
 
 use super::Hooks;
@@ -261,7 +261,7 @@ impl Checkpoint {
 
     async fn save(&self, store: &Store) -> Result<(), Error> {
         let checkpoint = serde_json::to_value(self).unwrap_or_default();
-        job::set_position(store.postgres(), JOB, &checkpoint, SystemTime::now()).await
+        job::set_position(store.postgres(), JOB, &checkpoint, clock::now()).await
     }
 
     /// The round goes on, or a new one begins: a day after the start of the last one, and with a start later than now,
@@ -294,7 +294,7 @@ impl Checkpoint {
     /// The end of a round, or of its run that stopped, which left a partition when `is_left`. A time later than now comes
     /// from a clock that was ahead: it counts from now.
     fn waits(&mut self, is_left: bool) {
-        let now_ms = unix_ms(SystemTime::now());
+        let now_ms = unix_ms(clock::now());
         let since = self.waits_since.map_or(now_ms, |since| since.min(now_ms));
         self.waits_since = is_left.then_some(since);
     }
@@ -343,7 +343,7 @@ pub async fn run_with(
         .map_err(ch_error("read the database"))?;
     let before = Checkpoint::read(store).await?;
     let mut round = before.clone();
-    round.begin(unix_ms(SystemTime::now()));
+    round.begin(unix_ms(clock::now()));
     let mut report = Report::default();
     // Each pass reads the engines again: a try that a merge of the partition held took minutes.
     loop {
@@ -447,10 +447,11 @@ async fn read_plan(store: &Store, min: DiskFreeMin) -> Result<Plan, Error> {
         .query(
             "SELECT table, toInt32(partition_id) AS part, count(), sum(rows), sum(bytes_on_disk) FROM system.parts \
              WHERE active AND database = currentDatabase() AND has(?, table) \
-               AND partition_id != toString(toYYYYMM(now(), 'UTC')) \
+               AND partition_id != toString(toYYYYMM(toDateTime(?, 'UTC'))) \
              GROUP BY table, part ORDER BY table, part",
         )
         .bind(names)
+        .bind(unix_ms(clock::now()) / 1_000)
         .fetch_all()
         .await
         .map_err(ch_error("read the record partitions"))?;
@@ -621,5 +622,5 @@ pub async fn snapshot(store: &Store) -> Result<u64, Error> {
         .collect();
     // A merge that a stop of the host takes back would read as lost.
     store.disk().sync(since).await?;
-    part_snapshot::replace(store.postgres(), SystemTime::now(), &parts).await
+    part_snapshot::replace(store.postgres(), clock::now(), &parts).await
 }

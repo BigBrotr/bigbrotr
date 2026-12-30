@@ -52,7 +52,7 @@ use bigbrotr_core::doc::{CollectRelays, ProblemType, Provenance};
 use bigbrotr_core::path::collect_gap;
 use bigbrotr_core::permit::Pool;
 use bigbrotr_core::url::RelayUrl;
-use bigbrotr_core::{KindPolicy, RelayId, SessionId};
+use bigbrotr_core::{KindPolicy, RelayId, SessionId, clock};
 use bigbrotr_net::actor::{self, Fingerprints, Ids, Limits, Shared, status as net_status};
 use bigbrotr_net::addr::{Clock, Part, Table, TokioClock};
 use bigbrotr_net::auth::Identity;
@@ -84,7 +84,7 @@ use crate::config::kinds;
 use crate::config::live_cap::LiveTraffic;
 use crate::config::{self, Config, Relays, Service, Start, seeds::Seeds};
 use crate::host::{
-    ENGINES_RETRY, Resolver, Signals, Stopped, engine_addresses, no_address, test_build, tor_proxy,
+    ENGINES_RETRY, Resolver, Signals, Stopped, engine_addresses, no_address, tick, tor_proxy,
 };
 use crate::key::KeyFile;
 use crate::login::User;
@@ -229,7 +229,7 @@ pub(crate) fn role(path: &Path, out: &Out, handles: Handles) -> u8 {
         auth: config.auth,
         every: history::READ_EVERY,
         again: Some(history::AGAIN),
-        clock: Arc::new(std::time::SystemTime::now),
+        clock: Arc::new(clock::now),
     };
     let tally = stages::Tally::new(
         crate::date::now_ms(),
@@ -765,7 +765,7 @@ async fn stop_end(
     };
     // The row of each relay shows how its actor ended.
     if let Some(rows) = rows {
-        rows.last(std::time::SystemTime::now(), last).await;
+        rows.last(clock::now(), last).await;
     }
     // The chain has ended, and the writer with it. Its connection held the collect lock, and so did each clone of its
     // session ids: those of the actors and the runner, which have ended. So the lock is free once this returns, and a
@@ -905,24 +905,8 @@ struct Ticks(tokio::time::Interval);
 impl governor::Clock for Ticks {
     async fn tick(&mut self) -> Option<SystemTime> {
         self.0.tick().await;
-        Some(SystemTime::now())
+        Some(clock::now())
     }
-}
-
-/// `governor::TICK`, or the `BB_TEST_TICK` of a test build.
-fn tick() -> Duration {
-    tick_of(test_build(), std::env::var("BB_TEST_TICK").ok().as_deref())
-}
-
-/// `seconds` in a test build, so a process test does not wait 10 s for each tick; in every other build, and with no
-/// whole number above 0, `governor::TICK`. A short tick is also a short wait after the free of the collect lock
-/// (`gone_after_free`): a test that sets it ends a pause only once `pg_locks` shows that lock free.
-fn tick_of(test_build: bool, seconds: Option<&str>) -> Duration {
-    seconds
-        .filter(|_| test_build)
-        .and_then(|s| s.parse().ok())
-        .filter(|s| *s > 0)
-        .map_or(governor::TICK, Duration::from_secs)
 }
 
 /// `policy` where nothing that a person removed by name is stored (docs/spec/data.md#stays-removed), by the record now.
@@ -1886,26 +1870,6 @@ mod tests {
         assert_eq!(since("from-all", "all"), 0);
         assert_eq!(since("from-day", "1970-01-02"), 86_400);
         assert_eq!(since("from-none", "none"), u64::MAX);
-    }
-
-    // Property: `BB_TEST_TICK` sets the tick only in a test build, and a text that is no whole number of seconds above
-    // 0 sets none. Source of truth: docs/spec/flow.md#governor (every 10 s) and docs/spec/code.md#replay (the release
-    // binary has no switch).
-    #[test]
-    fn test_tick_only_in_a_test_build() {
-        let ten = Duration::from_secs(10);
-        assert_eq!(tick_of(false, Some("2")), ten);
-        assert_eq!(tick_of(true, Some("2")), Duration::from_secs(2));
-        for text in [
-            None,
-            Some(""),
-            Some("0"),
-            Some("-2"),
-            Some("0.5"),
-            Some("2 s"),
-        ] {
-            assert_eq!(tick_of(true, text), ten, "{text:?}");
-        }
     }
 
     // Property: a paused role that freed the collect lock reads the announcement and `prune_pause` first one tick of

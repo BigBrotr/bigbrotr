@@ -3,14 +3,14 @@
 
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
-use std::time::{Duration, SystemTime};
+use std::time::Duration;
 
 use bigbrotr_census::places::gives_places;
 use bigbrotr_core::doc::KeepNext;
 use bigbrotr_core::nip19::{Input, decode};
 use bigbrotr_core::sign::RANK_ALGORITHM;
 use bigbrotr_core::url::{RelayUrl, canonical};
-use bigbrotr_core::{Kind, Level, PubKey, RelayId};
+use bigbrotr_core::{Kind, Level, PubKey, RelayId, clock};
 use bigbrotr_jobs::io::keep::{self, Limit, NEWEST};
 use bigbrotr_jobs::stats::run::Job;
 use bigbrotr_serve::settings::Surface;
@@ -322,7 +322,7 @@ fn relays(checked: &mut Checked, postgres_url: &str) -> Option<(u64, u64)> {
         let coordination = Coordination::connect_once(postgres_url).await;
         let relays = async {
             let coordination = coordination?;
-            let not_live = coordination.out_of_live(SystemTime::now()).await?;
+            let not_live = coordination.out_of_live(clock::now()).await?;
             Ok::<_, bigbrotr_store::Error>((coordination.relays().await?, not_live))
         };
         relays.await.map_err(|e| e.problem().title)
@@ -486,7 +486,7 @@ fn keep(checked: &mut Checked, urls: Result<Option<(String, String)>, String>) -
                 disk_free_min,
                 turns: None,
             };
-            let plan = keep::plan(job, &config.keep, SystemTime::now()).await;
+            let plan = keep::plan(job, &config.keep, clock::now()).await;
             let plan = plan.map_err(|e| match e {
                 bigbrotr_jobs::Error::Store(e) => e.problem().title,
                 other => other.to_string(),

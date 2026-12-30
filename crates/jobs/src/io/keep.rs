@@ -11,7 +11,7 @@ use std::collections::BTreeMap;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use bigbrotr_core::doc::KeepNext;
-use bigbrotr_core::unix_ms;
+use bigbrotr_core::{clock, unix_ms};
 use bigbrotr_store::governor::{self, Bulk};
 use bigbrotr_store::locator::Locator;
 use bigbrotr_store::ops::LOCATORS;
@@ -685,8 +685,8 @@ async fn end(session: &Session) -> Result<(), Error> {
     session
         .pg
         .execute(
-            "UPDATE job SET state = 'done', started = now(), ended = now() WHERE name = $1 AND state = 'queued'",
-            &[&JOB],
+            "UPDATE job SET state = 'done', started = $2, ended = $2 WHERE name = $1 AND state = 'queued'",
+            &[&JOB, &clock::now()],
         )
         .await
         .map_err(pg_failed("end the announcement of keep"))?;

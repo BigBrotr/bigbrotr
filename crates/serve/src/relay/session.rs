@@ -7,9 +7,10 @@ use std::future::{Future, pending};
 use std::pin::Pin;
 use std::sync::{Arc, Weak};
 use std::task::{Context, Poll, ready};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, UNIX_EPOCH};
 
 use bigbrotr_core::EventId;
+use bigbrotr_core::clock;
 use bigbrotr_net::neg::{Room, ServerSet};
 use bigbrotr_query::live::{Arrived, Lane, Watch};
 use bigbrotr_query::{Filter, Lacks, Party, ServedCount};
@@ -960,6 +961,6 @@ pub(super) fn now_s() -> u64 {
 }
 
 pub(super) fn now_ms() -> i64 {
-    let since = SystemTime::now().duration_since(UNIX_EPOCH);
+    let since = clock::now().duration_since(UNIX_EPOCH);
     i64::try_from(since.unwrap_or_default().as_millis()).unwrap_or(i64::MAX)
 }

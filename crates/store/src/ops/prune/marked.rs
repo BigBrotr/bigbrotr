@@ -4,8 +4,7 @@
 //! partitions for the compaction. The old row loses at every read from then on, so nothing is deleted and collect is
 //! not paused.
 
-use std::time::SystemTime;
-
+use bigbrotr_core::clock;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
@@ -322,7 +321,7 @@ pub(super) async fn lower(
 pub(super) async fn mark(store: &Store, lock: &Lock, id: u64) -> Result<(Vec<u32>, u64), Error> {
     let months = keys::months(store, id).await?;
     lock.prove().await?;
-    let at = SystemTime::now();
+    let at = clock::now();
     for part in months.iter().filter_map(|p| i32::try_from(*p).ok()) {
         repeats::mark_pruned(store.postgres(), Table::Events, part, at).await?;
     }

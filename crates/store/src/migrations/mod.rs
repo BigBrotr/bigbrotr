@@ -33,6 +33,7 @@ mod views;
 use std::time::Duration;
 
 use bigbrotr_core::kinds::{LINES, Line, RESTRICTED};
+use bigbrotr_core::{clock, unix_ms};
 use serde::{Deserialize, Serialize};
 
 pub use self::cmd::{
@@ -843,11 +844,12 @@ async fn apply_clickhouse(store: &Store, m: &Migration, target: &Target) -> Resu
     }
     ch.query_raw(
         "INSERT INTO schema_migrations (version, name, sha256, applied) \
-         VALUES ({version:UInt32}, {name:String}, {sha256:String}, now64(3))",
+         VALUES ({version:UInt32}, {name:String}, {sha256:String}, fromUnixTimestamp64Milli({applied:Int64}))",
     )
     .param("version", m.version)
     .param("name", m.name)
     .param("sha256", m.sha256())
+    .param("applied", unix_ms(clock::now()))
     .execute()
     .await
     .map_err(ch_error(format!(
@@ -872,8 +874,8 @@ async fn apply_postgres(store: &Store, m: &Migration) -> Result<(), Error> {
     let done = async {
         pg.batch_execute(m.parts().0).await?;
         pg.execute(
-            "INSERT INTO schema_migrations (version, name, sha256, applied) VALUES ($1, $2, $3, now())",
-            &[&version, &m.name, &m.sha256()],
+            "INSERT INTO schema_migrations (version, name, sha256, applied) VALUES ($1, $2, $3, $4)",
+            &[&version, &m.name, &m.sha256(), &clock::now()],
         )
         .await?;
         pg.batch_execute("COMMIT").await

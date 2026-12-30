@@ -6,7 +6,7 @@ use std::collections::BTreeMap;
 use std::time::SystemTime;
 
 use bigbrotr_core::doc::{DISCOVERY, FailedTable, FailedWhy};
-use bigbrotr_core::unix_ms;
+use bigbrotr_core::{clock, unix_ms};
 use bigbrotr_store::coordination::Coordination;
 use bigbrotr_store::pg::rows::job::{FAILED, Failure};
 use serde_json::Value;
@@ -105,7 +105,7 @@ pub(crate) async fn note(session: &Session, table: &str, piece: Piece, error: &E
     if matches!(error, Error::HistoryGuard) {
         return;
     }
-    let now_ms = unix_ms(SystemTime::now());
+    let now_ms = unix_ms(clock::now());
     let (why, reason, waits_for) = error.cause();
     let _ = async {
         let mut pieces = pieces(session, table).await?;

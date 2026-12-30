@@ -10,7 +10,7 @@ use std::future::Future;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use bigbrotr_core::permit::{Credit, Pool};
-use bigbrotr_core::unix_ms;
+use bigbrotr_core::{clock, unix_ms};
 use serde::{Deserialize, Serialize};
 use tokio::sync::{Mutex, MutexGuard, mpsc, watch};
 
@@ -388,7 +388,7 @@ impl Default for Every {
 impl Clock for Every {
     async fn tick(&mut self) -> Option<SystemTime> {
         self.0.tick().await;
-        Some(SystemTime::now())
+        Some(clock::now())
     }
 }
 
@@ -527,8 +527,8 @@ async fn asked(
     let decided = match store.collect_locked().await {
         Ok(true) => told_row(store)
             .await
-            .map(|row| of(row.as_ref(), SystemTime::now())),
-        Ok(false) => tick_alone(store, disk_free_min, SystemTime::now())
+            .map(|row| of(row.as_ref(), clock::now())),
+        Ok(false) => tick_alone(store, disk_free_min, clock::now())
             .await
             .map(|state| state.bulk),
         Err(e) => Err(e),
@@ -549,7 +549,7 @@ pub async fn gives_way(store: &Store) -> bool {
         }
         let row = store.postgres_run(Again::Always, row::read).await?;
         Ok(row.is_some_and(|row| {
-            fresh(&row, SystemTime::now()) && row.stages["store"][GIVES_WAY].is_string()
+            fresh(&row, clock::now()) && row.stages["store"][GIVES_WAY].is_string()
         }))
     };
     read.await.unwrap_or_else(|e: Error| {
@@ -569,7 +569,7 @@ pub async fn after_live(store: &Store) {
 /// tick of a prune tells nothing: the engine refusal can be above the value that the others go by.
 pub(crate) async fn told(store: &Store) -> Result<Bulk, Error> {
     let row = told_row(store).await?;
-    Ok(go_ahead_at(row.as_ref(), SystemTime::now()))
+    Ok(go_ahead_at(row.as_ref(), clock::now()))
 }
 
 async fn told_row(store: &Store) -> Result<Option<row::Governor>, Error> {

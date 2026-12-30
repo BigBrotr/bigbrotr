@@ -33,8 +33,6 @@ mod summary;
 mod table;
 mod zaps;
 
-use std::time::SystemTime;
-
 use askama::Template;
 use axum::extract::RawQuery;
 use axum::http::StatusCode;
@@ -45,8 +43,8 @@ use bigbrotr_core::doc::{
     QUESTIONS, Rebuilding, Sought, StatsQuestion, Theme,
 };
 use bigbrotr_core::time::Date;
-use bigbrotr_core::unix_ms;
 use bigbrotr_core::url::{RelayUrl, escape};
+use bigbrotr_core::{clock, unix_ms};
 use bigbrotr_net::site;
 use bigbrotr_query::ReadError;
 use bigbrotr_query::missing::{self, Part, Reason};
@@ -293,7 +291,7 @@ async fn answer<Q: Asks>(
     let own = Own {
         path: Q::PATH,
         address,
-        today: unix_ms(SystemTime::now()).div_euclid(DAY_MS),
+        today: unix_ms(clock::now()).div_euclid(DAY_MS),
         page: p.page(),
     };
     let mut asked = Q::of(own, &mut p);
@@ -482,7 +480,7 @@ fn page<Q: Asks>(
     let context = visit.context();
     let (token, theme) = words(theme);
     let asked_at = own.given("as_of");
-    let now_ms = unix_ms(SystemTime::now());
+    let now_ms = unix_ms(clock::now());
     let mut notices = Vec::new();
     let mut facts = question.facts;
     let mut how = question.how;
@@ -822,7 +820,7 @@ pub(in crate::web) fn failure(of: &FailedTable, complete_to: &str) -> Html {
             fmt::said(&format!(
                 "{}; {}. {numbers}",
                 of.tried(),
-                of.next_try(unix_ms(SystemTime::now()))
+                of.next_try(unix_ms(clock::now()))
             )),
         ],
         ..Notice::default()

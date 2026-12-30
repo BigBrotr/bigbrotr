@@ -1,9 +1,7 @@
 //! The `backup` section of `doctor` (docs/spec/cli.md#doctor): the kind of the target, the newest complete manifest,
 //! and the `backup verify` cycle and failures from `backup_proof` (docs/spec/deploy.md#backup-verify).
 
-use std::time::SystemTime;
-
-use bigbrotr_core::unix_ms;
+use bigbrotr_core::{clock, unix_ms};
 
 use super::{BackupState, Finding, Severity, VerifyState};
 use crate::ops::backup::Backups;
@@ -59,7 +57,7 @@ pub(super) async fn read(store: &Store, target: Result<Target, Error>) -> Read {
             fix,
         }),
         Ok((None, cycle)) => cycle
-            .and_then(|cycle| late(&cycle, unix_ms(SystemTime::now())))
+            .and_then(|cycle| late(&cycle, unix_ms(clock::now())))
             .map(|detail| Finding {
                 key: "backup.proven".to_owned(),
                 severity: Severity::Problem,

@@ -10,7 +10,7 @@ use std::time::SystemTime;
 use bigbrotr_core::policy::RESTRICTED;
 use bigbrotr_core::rank::{Graph, NotConverged, Scores, Stop, power, scale};
 use bigbrotr_core::sign::{RANK_ALGORITHM, seeds_hash};
-use bigbrotr_core::{PubKey, unix_ms};
+use bigbrotr_core::{PubKey, clock, unix_ms};
 use bigbrotr_store::ops::doctor::Day;
 use bigbrotr_store::ops::prune::author;
 use bigbrotr_store::pg::rows::derived::{self, State};
@@ -312,7 +312,7 @@ struct Run<'a> {
 
 impl Run<'_> {
     async fn steps(&self) -> Result<Option<Outcome>, Error> {
-        let started = SystemTime::now();
+        let started = clock::now();
         let before = held(self.session).await?;
         if before
             .as_ref()
@@ -488,7 +488,7 @@ impl Run<'_> {
             ("run", run.into()),
             ("cut", self.cut.into()),
             ("started", unix_ms(started).into()),
-            ("ended", unix_ms(SystemTime::now()).into()),
+            ("ended", unix_ms(clock::now()).into()),
             ("seeds_hash", hex::encode(self.view.hash()).into()),
             ("algorithm", RANK_ALGORITHM.into()),
             ("nodes", found.nodes.into()),

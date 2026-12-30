@@ -10,7 +10,7 @@
 
 use std::time::SystemTime;
 
-use bigbrotr_core::unix_ms;
+use bigbrotr_core::{clock, unix_ms};
 use tokio_postgres::Client;
 
 use crate::coordination::Coordination;
@@ -68,7 +68,7 @@ pub struct Incomplete {
 impl Look {
     /// The signs of `locator` now, for a caller with a session of its own.
     pub async fn take(pg: &Client, locator: Locator) -> Result<Look, Error> {
-        let at_ms = unix_ms(SystemTime::now());
+        let at_ms = unix_ms(clock::now());
         // one trip for the two: `tokio-postgres` sends them in a pipeline
         let (unfinished, row) = tokio::try_join!(
             open_epoch::unfinished(pg),

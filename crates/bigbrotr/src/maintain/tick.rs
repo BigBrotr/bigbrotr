@@ -10,6 +10,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::time::{Duration, SystemTime};
 
 use bigbrotr_core::RelayId;
+use bigbrotr_core::clock;
 use bigbrotr_core::doc::{FailedTable, NextJob, RankStatus, RankSurface, VerdictState};
 use bigbrotr_core::num::whole;
 use bigbrotr_core::url::canonical;
@@ -159,7 +160,7 @@ impl Engine<'_> {
             loop {
                 tokio::time::sleep(wait).await;
                 let since = store.refused_since_ms();
-                if since.is_some_and(|ms| unix_ms(SystemTime::now()) - ms >= waited_ms) {
+                if since.is_some_and(|ms| unix_ms(clock::now()) - ms >= waited_ms) {
                     return EngineHeld::Busy;
                 }
                 if tokio::time::timeout(wait, store.clickhouse_answers())

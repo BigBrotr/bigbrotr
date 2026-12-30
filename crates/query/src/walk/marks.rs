@@ -13,7 +13,7 @@ use bigbrotr_store::lookup::{WHOLE_TEXT, is_text, text_hash};
 use bigbrotr_store::periods::{PeriodRow, Periods};
 
 use super::estimate::of_keys;
-use super::{Beside, Body, FINAL, Group, Item, OF_SEEN, Reads, TERMS, join, now, seen};
+use super::{Beside, Body, FINAL, Group, Item, OF_SEEN, Reads, TERMS, join, now_s, seen};
 use crate::ReadError;
 use crate::filter::Filter;
 use crate::plan::{REQUEST, WINNER};
@@ -394,7 +394,7 @@ impl Reads<'_> {
         };
         let rows = relays.as_ref().map_or(rows, |of| &rows[..of.len()]);
         let mut relays = relays.map(Vec::into_iter);
-        let now = now();
+        let now = now_s();
         let beside = |b: &&Body| {
             let marks = of(b).marks(now, requests, &winners);
             // of an event that arrived after the last closed day the table knows nothing yet

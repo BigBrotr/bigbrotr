@@ -12,7 +12,7 @@ use bigbrotr_core::doc::{
     StatsSummaryDoc, StatusDoc, StatusHour, StatusHoursDoc, SummaryItem,
 };
 use bigbrotr_core::time::{Axis as Along, Date, End, Time, created_day, parse};
-use bigbrotr_core::unix_ms;
+use bigbrotr_core::{clock, unix_ms};
 use bigbrotr_query::stats::{
     self, EventsAsk, GroupsAsk, Paging, Range, Since, Sort, SummaryAsk, When,
 };
@@ -53,7 +53,7 @@ pub(super) async fn home(
     p.one("tables", params::word::<String>);
     p.done()?;
     let (q, budget) = (visit.query(), visit.budget());
-    let now_ms = unix_ms(std::time::SystemTime::now());
+    let now_ms = unix_ms(clock::now());
     let roles = q.collection().await?.roles;
     let collects = roles.contains(&CollectionRole::Collect);
     let only_checks = !collects && roles.contains(&CollectionRole::Census);

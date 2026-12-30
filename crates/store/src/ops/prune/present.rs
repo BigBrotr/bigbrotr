@@ -6,8 +6,8 @@
 //! every version until step 3.
 
 use std::collections::BTreeMap;
-use std::time::SystemTime;
 
+use bigbrotr_core::clock;
 use bigbrotr_core::policy::{BELOW_SINCE, PRESENT};
 use serde::Deserialize;
 
@@ -219,7 +219,7 @@ async fn replace(
     if let (true, Ok(part)) = (stays > 0, i32::try_from(p)) {
         // As after a compaction: the next backup copies the partition whole, so what went leaves the target with the
         // backups from before (docs/spec/deploy.md#backup). The repeated rows of what stays are still there.
-        repeats::reset(store.postgres(), of, part, 0, None, SystemTime::now()).await?;
+        repeats::reset(store.postgres(), of, part, 0, None, clock::now()).await?;
     }
     run(format!("DROP TABLE {table}_next {NO_DROP_LIMIT}")).await?;
     Ok(stays)

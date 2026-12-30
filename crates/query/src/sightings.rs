@@ -2,10 +2,10 @@
 //! of the first and the last arrival: `status`, `/v1/status`, `doctor` and the pages print what this function gives, so
 //! no two of them differ.
 
-use std::time::{Duration, SystemTime};
+use std::time::Duration;
 
 use bigbrotr_core::doc::{Missing, MissingWord, Sightings};
-use bigbrotr_core::unix_ms;
+use bigbrotr_core::{clock, unix_ms};
 use bigbrotr_store::client::Client;
 use bigbrotr_store::reading::{Read, Reading};
 use clickhouse::error::Error;
@@ -58,7 +58,7 @@ async fn read(limited: impl Limited) -> Sightings {
 /// Before the first closed day: each pair once while a read of `FIRST_DAY` rows holds them all, and from there on no
 /// count, but the most that it can be. The read of the pairs ends at `ends`, the end of all, so the most is said then too.
 async fn first_day(limited: &impl Limited, ends: Instant) -> Result<Sightings, Error> {
-    let now = unix_ms(SystemTime::now());
+    let now = unix_ms(clock::now());
     let (rows, imports): (u64, u64) = limited(SIGHTING_ROWS, WITHIN, ROWS).fetch_one().await?;
     let ends = ends.min(Instant::now() + SCAN);
     if rows <= FIRST_DAY
@@ -123,7 +123,7 @@ async fn so_far(limited: &impl Limited) -> Result<Sightings, Error> {
            GROUP BY s.created_at, s.id, canon)",
         arrivals("canon", "at", "at")
     );
-    let now = unix_ms(SystemTime::now());
+    let now = unix_ms(clock::now());
     type Row = (u64, u64, u64, Option<i64>, Option<i64>);
     let row: Row = limited(&sql, SCAN, Some(FIRST_DAY)).fetch_one().await?;
     let (events, count, relays, first, last) = row;

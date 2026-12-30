@@ -22,7 +22,7 @@ use std::time::{Duration, Instant, SystemTime};
 use bigbrotr_core::doc::thousands;
 use bigbrotr_core::policy::EPHEMERAL;
 use bigbrotr_core::time::{at_second, unix_ms};
-use bigbrotr_core::{Kind, KindPolicy, Level, RelayId};
+use bigbrotr_core::{Kind, KindPolicy, Level, RelayId, clock};
 use bigbrotr_store::governor::{self, Bulk};
 use bigbrotr_store::ops::stop::Stop as MayStop;
 use bigbrotr_store::writer::{Block, BlockAck, Checkpoint, ImportWriter, Turn};
@@ -729,7 +729,7 @@ impl<'s> Work<'s> {
         self.aliases =
             registry::reload(self.run.job.store, pg, self.number, self.run.now_ms).await?;
 
-        let ended_ms = bigbrotr_core::unix_ms(std::time::SystemTime::now());
+        let ended_ms = bigbrotr_core::unix_ms(clock::now());
         self.row(source, Some(ended_ms)).await?;
         let Progress {
             events, sightings, ..
