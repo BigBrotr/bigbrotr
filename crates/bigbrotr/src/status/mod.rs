@@ -478,6 +478,8 @@ struct Source {
     path: PathBuf,
     /// The canary pools of the file, for the census.
     pools: Pools,
+    /// The file is that of a role that does not read `bandwidth`: its default is no limit of this installation.
+    no_bandwidth: bool,
 }
 
 /// The document of one reading.
@@ -506,8 +508,13 @@ impl Source {
                 crate::engines(User::Reader, out)?;
             }
         }
+        let left_out = crate::config::of_status(&global.config);
+        if let Some(left_out) = left_out.as_ref().filter(|_| part.is_none()) {
+            tracing::warn!("{}: ./bigbrotr status goes by them", left_out.says());
+        }
         Ok(Source {
             part,
+            no_bandwidth: left_out.is_some(),
             engines,
             pools: crate::census::pools(&file.0),
             file,
@@ -517,7 +524,10 @@ impl Source {
 
     async fn read(&mut self) -> Result<Reading, Failed> {
         let (config, derived) = &self.file;
-        let limits = derived.limits();
+        let mut limits = derived.limits();
+        if self.no_bandwidth {
+            limits.bandwidth = None;
+        }
         let view = view(&self.engines, &limits, &self.path, crate::date::now_ms());
         if self.part == Some(StatusPart::Census) {
             let clickhouse = self.engines.clickhouse.as_deref().unwrap_or_default();

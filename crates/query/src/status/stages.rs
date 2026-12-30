@@ -405,7 +405,7 @@ pub const PARTS_CALM: f64 = 150.0;
 pub const MERGES_HOT: f64 = 0.9;
 pub const CHAIN_HOT: f64 = 0.5;
 pub const CHAIN_CALM: f64 = 0.25;
-pub use bigbrotr_store::governor::LIVE_LAG_S;
+pub use bigbrotr_store::governor::{Cut, LIVE_LAG_S};
 
 /// The answer of the rule: a name of the `STAGE` column of `status collect` (`derived` is in the column but never
 /// an answer: it is past the writer), or one of the two answers that are no stage.
@@ -440,6 +440,38 @@ impl Stage {
             Stage::Wanted => "wanted",
             Stage::Bandwidth => "bandwidth",
             Stage::None => "none",
+        }
+    }
+}
+
+/// Why a new event is stored late: what the stage of the bottleneck rule waits for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Late {
+    Database,
+    Processor,
+    Memory,
+}
+
+impl Late {
+    /// By the word of the document; `None` when no stage that a live copy goes through is at its limit.
+    pub fn of(bottleneck: &str) -> Option<Late> {
+        let is = |stage: Stage| stage.as_str() == bottleneck;
+        if is(Stage::Engine) || is(Stage::Chain) {
+            Some(Late::Database)
+        } else if is(Stage::Admission) {
+            Some(Late::Processor)
+        } else if is(Stage::Permits) {
+            Some(Late::Memory)
+        } else {
+            None
+        }
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Late::Database => "the database writes too slowly",
+            Late::Processor => "the processor cannot check the signatures faster",
+            Late::Memory => "the memory for the events on their way is full",
         }
     }
 }
@@ -543,6 +575,8 @@ pub struct Inputs {
     pub chain: Option<f64>,
     /// The time of the chain of live, seconds (`lag.chain_s`).
     pub live_chain_s: Option<f64>,
+    /// A new event waits longer than the target (`lag.live_p95_s` above `LIVE_LAG_S`).
+    pub live_late: bool,
     /// The cold quota holds history (docs/spec/flow.md#cold-quota).
     pub cold_holds: bool,
     pub waiting: u64,
@@ -559,6 +593,8 @@ pub struct Inputs {
     pub credit: Option<u64>,
     /// The most that the credit can be; below it the governor holds history back for the engine.
     pub credit_cap: u64,
+    /// What lowered the credit last, while it is below its cap; `None` too for a row that does not say.
+    pub credit_cut: Option<Cut>,
     /// What stops all of history: the disk, the traffic of the day or the memory of collect.
     pub stopped: Option<Limit>,
     pub waits: HistoryWaits,
@@ -623,25 +659,38 @@ impl Inputs {
             .is_some_and(|c| c == 0 || ninety(self.history_bytes, c))
     }
 
+    /// The governor cut the credit for the engine, and it is not back at its cap.
+    fn slowed_by_the_engine(&self) -> bool {
+        self.credit_cut == Some(Cut::Database) && self.credit.is_some_and(|c| c < self.credit_cap)
+    }
+
     /// Step 1.
     fn bandwidth_full(&self) -> bool {
         // The bandwidth of history makes no live event late.
         !self.live_chain_hot() && at_bandwidth(self.history_bytes_60s, self.bandwidth)
     }
 
-    /// Step 2: the stage at its limit furthest down the path.
+    /// Step 2: the stage at its limit furthest down the path. A live copy waits for nothing that history fills, so none
+    /// of that is the reason of a late live (docs/spec/flow.md#live-first).
     fn at_limit(&self) -> Option<Stage> {
+        let late = self.live_late;
+        let live_pool_full = self.live_pool > 0 && ninety(self.live_bytes, self.live_pool);
         let checks = [
             (Stage::Engine, self.engine_hot()),
-            (Stage::Chain, self.chain_hot()),
-            (Stage::Writer, self.cold_holds),
-            (Stage::Dedupe, self.known_read_full()),
+            (
+                Stage::Chain,
+                self.chain_hot() || late && self.slowed_by_the_engine(),
+            ),
+            (Stage::Writer, !late && self.cold_holds),
+            (Stage::Dedupe, !late && self.known_read_full()),
             (Stage::Admission, self.verify_full()),
-            (Stage::Wanted, wanted_full(self.wanted, self.wanted_max)),
+            (
+                Stage::Wanted,
+                !late && wanted_full(self.wanted, self.wanted_max),
+            ),
             (
                 Stage::Permits,
-                (self.live_pool > 0 && ninety(self.live_bytes, self.live_pool))
-                    || self.history_pool_full(),
+                live_pool_full || !late && self.history_pool_full(),
             ),
         ];
         checks.into_iter().find(|(_, hit)| *hit).map(|(s, _)| s)
@@ -649,7 +698,7 @@ impl Inputs {
 
     /// The rule of docs/spec/flow.md#status, in its order.
     pub fn bottleneck(&self) -> Stage {
-        if self.bandwidth_full() {
+        if !self.live_late && self.bandwidth_full() {
             return if self.work_left {
                 Stage::Sockets
             } else {
@@ -713,6 +762,7 @@ mod tests {
             delayed: Some(0),
             chain: Some(0.16),
             live_chain_s: Some(0.31),
+            live_late: false,
             cold_holds: false,
             waiting: 1_204,
             verify_busy: Some(0.2),
@@ -723,6 +773,7 @@ mod tests {
             history_bytes: 100 * MB,
             credit: Some(640 * MB),
             credit_cap: 640 * MB,
+            credit_cut: None,
             stopped: None,
             waits: HistoryWaits {
                 asked: 214,
@@ -1019,6 +1070,127 @@ mod tests {
         }
     }
 
+    // Property: while live is late the rule names a stage that a live copy goes through: the live pool, not the pool of
+    // history, whose fill says nothing; and the writes of the database while the credit is low because the governor cut it
+    // for the engine, not when it is low for another reason or when the row does not say. In time, all is as before.
+    // Source of truth: docs/spec/flow.md#late-stage, with the numbers seen on staging (live pool at 2 % of 25 MB, 28 of
+    // 30 MB of history, the credit cut to 60 %).
+    #[test]
+    fn a_late_live_names_its_own_stage() {
+        let staging = |live_mb: u64, cut| Inputs {
+            live_late: true,
+            live_chain_s: Some(1.5),
+            live_bytes: live_mb * MB,
+            live_pool: 25 * MB,
+            history_bytes: 28 * MB,
+            credit: Some(30 * MB),
+            credit_cap: 50 * MB,
+            credit_cut: cut,
+            ..calm()
+        };
+        let slow = Some(Cut::Database);
+        let full = Inputs {
+            credit_cap: 30 * MB,
+            ..staging(1, None)
+        };
+        let cases = [
+            ("a full pool of history", staging(1, slow), Stage::Chain),
+            ("both pools full", staging(23, slow), Stage::Chain),
+            (
+                "both pools full, the credit at its cap",
+                Inputs {
+                    live_bytes: 23 * MB,
+                    ..full
+                },
+                Stage::Permits,
+            ),
+            (
+                "a full pool of live",
+                Inputs {
+                    live_late: true,
+                    live_bytes: 137 * MB,
+                    ..calm()
+                },
+                Stage::Permits,
+            ),
+            (
+                "neither",
+                Inputs {
+                    live_late: true,
+                    ..calm()
+                },
+                Stage::Sockets,
+            ),
+            ("a credit at its cap, all in use", full, Stage::Sockets),
+            ("a row of an older build", staging(1, None), Stage::Sockets),
+            (
+                "the rise after a start",
+                staging(1, Some(Cut::Start)),
+                Stage::Sockets,
+            ),
+            ("a full disk", staging(1, Some(Cut::Disk)), Stage::Sockets),
+            (
+                "the quota of the day",
+                staging(1, Some(Cut::Transfer)),
+                Stage::Sockets,
+            ),
+            (
+                "a stale part: no credit of collect",
+                Inputs {
+                    credit: None,
+                    ..staging(1, slow)
+                },
+                Stage::Sockets,
+            ),
+            (
+                "the limits of history alone",
+                Inputs {
+                    live_late: true,
+                    history_bytes_60s: 60 * 60 * MB,
+                    cold_holds: true,
+                    waiting: DEDUPE_WAITING,
+                    wanted: 1_142_086,
+                    ..calm()
+                },
+                Stage::Sockets,
+            ),
+            (
+                "the same, with no work left",
+                Inputs {
+                    work_left: false,
+                    ..full
+                },
+                Stage::None,
+            ),
+            (
+                "the engine before the cut credit",
+                Inputs {
+                    parts: Some(412.0),
+                    ..staging(1, slow)
+                },
+                Stage::Engine,
+            ),
+            (
+                "history at its bandwidth, and the writes slow",
+                Inputs {
+                    history_bytes_60s: 60 * 60 * MB,
+                    ..staging(1, slow)
+                },
+                Stage::Chain,
+            ),
+        ];
+        for (name, late, stage) in cases {
+            assert_eq!(late.bottleneck(), stage, "{name}");
+        }
+        for cut in [slow, None] {
+            let in_time = Inputs {
+                live_late: false,
+                ..staging(1, cut)
+            };
+            assert_eq!(in_time.bottleneck(), Stage::Permits);
+        }
+    }
+
     // status::names_what_holds_history. Property: what holds all of history is named before what holds a relay; else the
     // limit that holds the most relays with history left is, not the first one that holds any; with nothing left none is.
     // One case for each word. Source of truth: docs/spec/flow.md#history-limit, the counts written here by hand.
@@ -1181,8 +1353,16 @@ mod tests {
                 prop_oneof![Just(None), big().prop_map(Some)],
                 0..3u32,
             ),
+            (
+                any::<bool>(),
+                prop_oneof![
+                    Just(None),
+                    Just(Some(Cut::Start)),
+                    Just(Some(Cut::Database))
+                ],
+            ),
         )
-            .prop_map(|(a, b, c, d)| Inputs {
+            .prop_map(|(a, b, c, d, e)| Inputs {
                 work_left: a.0,
                 history_bytes_60s: a.1,
                 bandwidth: a.2,
@@ -1191,6 +1371,7 @@ mod tests {
                 delayed: b.2,
                 chain: b.3,
                 live_chain_s: b.4,
+                live_late: e.0,
                 cold_holds: c.0,
                 waiting: c.1,
                 verify_busy: c.2,
@@ -1201,6 +1382,7 @@ mod tests {
                 history_bytes: d.2,
                 credit: d.3,
                 credit_cap: 640 * MB,
+                credit_cut: e.1,
                 stopped: None,
                 waits: HistoryWaits {
                     asked: 1,

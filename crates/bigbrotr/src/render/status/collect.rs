@@ -12,6 +12,7 @@ use super::super::form::{
 use super::super::inert::{inert, inert_line};
 use super::super::mark::Mark;
 use super::super::screen::{Screen, WIDTH, pad, words};
+use super::super::stats::sentence;
 use super::history::{asks_nobody, way_on, why_no_faster};
 use super::{
     LABEL, NO_COLLECT, Next, fires, last_tick, memory_high, memory_use, reads_nothing, relay_facts,
@@ -21,7 +22,9 @@ use crate::alerts::ROLE_DOWN;
 use crate::cli::Style;
 use crate::config::size;
 use crate::status::parts::CollectDoc;
-use crate::status::stages::{DEDUPE_WAITING, LIVE_LAG_S, PARTS_HOT, PARTS_STOP, Sizes, Stages};
+use crate::status::stages::{
+    DEDUPE_WAITING, LIVE_LAG_S, Late, PARTS_HOT, PARTS_STOP, Sizes, Stages, above,
+};
 
 /// The columns of the table: the stage, what is in flight, the oldest item, the rate; the use takes the rest.
 const COLUMNS: [usize; 4] = [10, 18, 8, 18];
@@ -126,7 +129,7 @@ fn answer(doc: &CollectDoc, style: &Style) -> (String, Next) {
     let after = duration(whole((lag * 1000.0).round()));
     let after = format!("a new event is stored {after} after it arrives");
     if lag > LIVE_LAG_S {
-        let (cause, next) = why_late(doc, c);
+        let (cause, next) = why_late(c);
         return (format!("Collect is behind: {after}. {cause}"), next);
     }
     // a collect that starts again and again does not keep up, however short the lag of its last start is
@@ -156,48 +159,31 @@ fn of_network(doc: &CollectDoc) -> Option<(String, Next)> {
     Some((why, Next::Nothing))
 }
 
-/// Why live is late, by the stage of the bottleneck rule, and what a person does about it: a key of the file with the way
-/// to apply it, or nothing, because it catches up by itself.
-fn why_late(doc: &CollectDoc, c: &CollectStatus) -> (String, Next) {
-    let raise = || Next::Run(vec![APPLY.to_owned()]);
-    let bandwidth = doc.limits.bandwidth_bytes_per_s;
-    if let Some(b) = bandwidth.filter(|_| c.history.held_by.as_deref() == Some("bandwidth")) {
-        let b = size::text(b);
-        let cause =
-            format!("History takes all of your limit: bandwidth, {b}/s. It catches up by itself.");
-        return (cause, Next::Nothing);
-    }
-    let (cause, next) = match c.bottleneck.as_str() {
-        "sockets" => (
-            "The relays answer slowly: it catches up by itself.",
-            Next::Nothing,
+/// Why live is late, by the word of the bottleneck rule, and what a person does about it. A limit of history is no reason:
+/// a new event waits for nothing of it.
+fn why_late(c: &CollectStatus) -> (String, Next) {
+    let Some(late) = Late::of(&c.bottleneck) else {
+        let calm = "Nothing here is at its limit: it catches up by itself.";
+        return (calm.to_owned(), Next::Nothing);
+    };
+    let (more, fix) = match late {
+        Late::Database => (
+            "Mostly the disk is slow, and history slows down by itself. If it lasts: the data needs a faster disk, an \
+             SSD. The probe measures this one.",
+            "bigbrotr doctor --probe",
         ),
-        "hosts" => (
-            "The relays limit how often they are asked: it catches up by itself.",
-            Next::Nothing,
+        Late::Processor => (
+            "If it lasts: fewer relays or kinds in bigbrotr.toml, once the file is applied.",
+            APPLY,
         ),
-        "permits" => (
-            "The memory for the events on their way is full. If it lasts: a higher memory under [resources] or \
-             collect under [resources.memory_parts] in bigbrotr.toml, once the file is applied.",
-            raise(),
-        ),
-        "admission" => (
-            "The processor cannot check the signatures faster. If it lasts: fewer relays or kinds in \
+        Late::Memory => (
+            "If it lasts: a higher memory under [resources] or collect under [resources.memory_parts] in \
              bigbrotr.toml, once the file is applied.",
-            raise(),
-        ),
-        "dedupe" | "writer" | "chain" | "engine" | "wanted" => (
-            "The database writes too slowly, mostly because of a slow disk or too little memory, and history \
-             slows down by itself. If it lasts: a higher memory under [resources] in bigbrotr.toml, once the file \
-             is applied.",
-            raise(),
-        ),
-        _ => (
-            "Nothing here is at its limit: it catches up by itself.",
-            Next::Nothing,
+            APPLY,
         ),
     };
-    (cause.to_owned(), next)
+    let why = sentence(late.as_str());
+    (format!("{why} {more}"), Next::Run(vec![fix.to_owned()]))
 }
 
 /// The state of collect; that of one that gives no tick has the age of its numbers.
@@ -668,15 +654,17 @@ fn details(s: &mut Screen<'_>, doc: &CollectDoc, style: &Style) {
     memory(s, doc, style);
 }
 
-/// The stage that limits now. History at `bandwidth` is a limit that the person set: it has its own words. `sockets`,
+/// The stage that limits now. History at `bandwidth` is a limit that the person set: it has its own words, but while live
+/// is late, which no limit of history explains. `sockets`,
 /// `hosts` and `none` are no stage at its limit (docs/spec/flow.md#status, steps 3 and 4). What holds history then can
 /// still be of this host, so the first sentence alone says it.
 fn bottleneck(doc: &CollectDoc) -> String {
     let Some(c) = doc.collect.as_ref().filter(|c| runs(c.state)) else {
         return "bottleneck now: not known, collect does not run".to_owned();
     };
+    let late = above(doc.lag.live_p95_s, LIVE_LAG_S);
     let ours = c.bottleneck == "bandwidth" || c.history.held_by.as_deref() == Some("bandwidth");
-    let bandwidth = doc.limits.bandwidth_bytes_per_s.filter(|_| ours);
+    let bandwidth = doc.limits.bandwidth_bytes_per_s.filter(|_| ours && !late);
     if let Some(b) = bandwidth {
         return format!("bottleneck now: history bandwidth ({}/s)", size::text(b));
     }
