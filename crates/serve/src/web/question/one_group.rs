@@ -200,7 +200,7 @@ impl Asks for Alone {
         if let Some(of) = &read.month {
             let coverage = of.total.as_ref().and_then(|doc| doc.as_ref().ok());
             let doc = coverage.unwrap_or(doc);
-            let has_number = counted(doc).any(|item| item.month == of.month);
+            let has_number = doc.months().any(|month| *month == of.month);
             let line = Denominator::of(&doc.coverage, &of.month, has_number);
             question.under.extend(line.map(|line| line.line(context)));
             question.parts.extend(self.each(context, read, of));
