@@ -121,7 +121,7 @@ async fn lowered_row_wins() {
     repeat(&db, 4, &events[..2], Seen::New, 5).await;
     let importing = another_store(&db).await;
     let relay = relays(&db, 1).await[0];
-    let writer = import(&db, &importing, std::num::NonZeroU16::MIN).await;
+    let mut writer = import(&db, &importing, std::num::NonZeroU16::MIN).await;
     writer
         .block(import_block(&events[..2], relay), |ack| {
             assert_eq!((ack.new, ack.richer), (0, 0));

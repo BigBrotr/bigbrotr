@@ -18,7 +18,7 @@ use bigbrotr_core::{EventId, Kind, KindPolicy, Level, Method, Received, RelayId,
 use bigbrotr_jobs::io::export::ExportCmd;
 use bigbrotr_jobs::io::folder::Form;
 use bigbrotr_jobs::io::import::report::{
-    Conflict, Events, Levels, ManifestRows, NotRead, Relays, Report, ReportFormat, Sightings,
+    Conflict, Events, ManifestRows, NotRead, Relays, Report, ReportFormat, Sightings,
 };
 use bigbrotr_jobs::io::import::{ImportCmd, Plan, Run, Said, What, Writing};
 use bigbrotr_jobs::io::{Error, Name};
@@ -240,7 +240,7 @@ async fn lines(db: &TempDb, sql: &str) -> Vec<String> {
 
 /// A refusal before a number is taken: exit 2, and the reason with the way on.
 #[track_caller]
-fn refused(done: Result<(Report, String), Error>) -> String {
+pub(crate) fn refused(done: Result<(Report, String), Error>) -> String {
     let e = done.expect_err("a refusal");
     assert_eq!(e.exit_code(), 2, "{e}");
     let problem = serde_json::to_value(e.problem(Name::Import)).unwrap();
@@ -855,6 +855,8 @@ async fn jsonl_counters() {
             rejected: 7,
             rejected_by: rejected,
             not_verifiable: 0,
+            // the reaction and the repost
+            without_content: 2,
         }
     );
     assert_eq!(report.rejects.as_deref(), Some("rejects/1.jsonl"));
@@ -1299,6 +1301,8 @@ async fn rows_of_a_folder() {
             rejected: 2,
             rejected_by: BTreeMap::from([("bad_id".to_owned(), 1), ("bad_sig".to_owned(), 1)]),
             not_verifiable: 2,
+            // `to_lean`: the folder has no content of the others
+            without_content: 1,
         }
     );
     let file = "events/month=2026-11/part-0000.parquet";
@@ -1567,8 +1571,8 @@ async fn wrong_lines_of_a_folder() {
     }
     let cut_end = (i64::from(CUT) + 1) * 86_400_000;
     let good = json!({
-        "id": one.id(), "url": "wss://a.example", "relay": "wss://a.example", "method": "req", "access": "auth",
-        "import_id": null, "first_seen_ms": cut_end - 1
+        "id": one.id(), "created_at": NOV + 1, "kind": 1, "url": "wss://a.example", "relay": "wss://a.example",
+        "method": "req", "access": "auth", "import_id": null, "first_seen_ms": cut_end - 1
     });
     let but = |key: &str, to: Value| {
         let mut line = good.clone();
@@ -1582,6 +1586,9 @@ async fn wrong_lines_of_a_folder() {
         but("first_seen_ms", Value::Null),
         but("id", json!("ab".repeat(32))),
         but("id", json!("no id")),
+        but("created_at", json!("noon")),
+        but("created_at", json!(NOV + 9)),
+        but("kind", Value::Null),
         but("method", json!("guess")),
         but("access", json!("root")),
         but("url", json!("wss://user@h.example/")),
@@ -1626,8 +1633,8 @@ async fn wrong_lines_of_a_folder() {
             left_out: n(wrong.len()),
             left_out_by: [
                 ("bad_time", 4),
-                ("bad_field", 2),
-                ("no_event", 1),
+                ("bad_field", 4),
+                ("no_event", 2),
                 ("refused_url", 1),
                 ("unknown_access", 1),
                 ("unknown_method", 1),
@@ -1667,9 +1674,11 @@ async fn wrong_lines_of_a_folder() {
             (3, "bad_time"),
             (5, "bad_time"),
             (7, "bad_field"),
-            (8, "unknown_method"),
-            (9, "unknown_access"),
-            (12, "bad_field"),
+            (8, "bad_field"),
+            (10, "bad_field"),
+            (11, "unknown_method"),
+            (12, "unknown_access"),
+            (15, "bad_field"),
         ]
     );
 }
@@ -2766,9 +2775,9 @@ fn events_of(n: u64) -> String {
     format!("{n} event{}", if n == 1 { "" } else { "s" })
 }
 
-// Property: the plan, the result and the report name the same rows that stay in the folder, and the same number of events
-// that the levels here leave without their content, before anything is written; the number is what the record then has.
-// Source of truth: the rows of each file of the folder, counted by ClickHouse, and the record.
+// Property: the plan, the result and the report name the same rows that stay in the folder. The plan says what
+// [collect.kinds] here does not keep, before anything is written, and the result how many events lost their content by it.
+// Source of truth: the rows of each file of the folder, counted by ClickHouse, the rules of the test, and the record.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn says_what_stays() {
     let (there, dir) = origin().await;
@@ -2840,15 +2849,6 @@ async fn says_what_stays() {
         assert_eq!(flat.matches(says).count(), 2, "{says}: {text}");
     }
 
-    let l = &report.levels;
-    assert!(l.without_content > 0 && l.not_stored > 0, "{l:?}");
-    let levels = format!(
-        "levels {} without the content, {} not stored: the levels of [collect.kinds] here",
-        events_of(l.without_content),
-        events_of(l.not_stored)
-    );
-    assert_eq!(flat.matches(&levels).count(), 2, "{levels}: {text}");
-    assert_eq!(l.not_stored, report.events.skipped);
     // The events that came with a content, and stand here without it.
     let had = lines(
         &there,
@@ -2858,8 +2858,18 @@ async fn says_what_stays() {
     let lost = here
         .ch("SELECT lower(hex(id)) FROM events FINAL WHERE level != 'full'")
         .await;
-    let lost = lost.iter().filter(|id| had.contains(id)).count();
-    assert_eq!(l.without_content, n(lost));
+    let lost = n(lost.iter().filter(|id| had.contains(id)).count());
+    let done = &report.events;
+    assert!(lost > 0 && done.skipped > 0, "{done:?}");
+    assert_eq!(done.without_content, lost);
+    let rule = "levels [collect.kinds] here keeps no content of kinds 1; no event of kinds 30023";
+    let did = format!(
+        "levels {} came with a content that [collect.kinds] here does not keep",
+        events_of(lost)
+    );
+    for says in [rule, &did] {
+        assert_eq!(flat.matches(says).count(), 1, "{says}: {text}");
+    }
 }
 
 // Property: `--again` after the end of a run keeps its report and its file of rejects, and writes its own beside them;
@@ -3687,7 +3697,7 @@ fn prints_the_examples() {
         beside: 4_822_777_206,
         free: 2_310_000_000_000,
         read: 0,
-        levels: Levels::default(),
+        lowered: None,
         stop: stop.clone(),
     };
     let of_folder = Report {
@@ -3720,13 +3730,10 @@ fn prints_the_examples() {
         }),
         rejects: None,
         rejects_full: false,
-        levels: Levels::default(),
         not_read: Some(not_read),
     };
-    let levels = Levels {
-        without_content: 1_931_204,
-        not_stored: 1_018,
-    };
+    let lowered =
+        "[collect.kinds] here keeps no content of kinds 4, 13, 1059; no event of kinds 22242";
     let file = Plan {
         import_id: 2,
         what: What::File {
@@ -3737,7 +3744,7 @@ fn prints_the_examples() {
         },
         record: 2_100_000_000,
         beside: 674_999_910,
-        levels,
+        lowered: Some(lowered.to_owned()),
         ..folder.clone()
     };
     let of_file = Report {
@@ -3754,6 +3761,7 @@ fn prints_the_examples() {
             new_meta: 252_000,
             known: 6_776_751,
             skipped: 1_018,
+            without_content: 1_931_204,
             rejected: 1_433,
             rejected_by: BTreeMap::from([
                 ("bad_id".to_owned(), 1_201),
@@ -3767,7 +3775,6 @@ fn prints_the_examples() {
         },
         manifest: None,
         rejects: Some("rejects/2.jsonl".to_owned()),
-        levels,
         not_read: None,
         ..of_folder.clone()
     };
@@ -3832,10 +3839,7 @@ fn prints_the_examples() {
         beside: large * 1000,
         free: large * 1000,
         read: large,
-        levels: Levels {
-            without_content: large,
-            not_stored: large,
-        },
+        lowered: Some(lowered.repeat(9)),
         stop: stop.clone(),
     };
     let file = Plan {
@@ -3859,6 +3863,7 @@ fn prints_the_examples() {
             skipped: large,
             rejected: large,
             not_verifiable: large,
+            without_content: large,
             ..of_file.events.clone()
         },
         sightings: Sightings {
@@ -3878,10 +3883,6 @@ fn prints_the_examples() {
             .into(),
             replaced: large,
             placeholder: large,
-        },
-        levels: Levels {
-            without_content: large,
-            not_stored: large,
         },
         not_read: Some(most.clone()),
         manifest: of_folder.manifest,

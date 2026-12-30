@@ -48,7 +48,11 @@ impl Row {
     pub(super) fn push(&self, block: &mut Block, tally: &mut Tally) -> &Event {
         tally.admitted += 1;
         match self {
-            Row::Admitted(a) => block.push_body(a),
+            Row::Admitted(a) => {
+                let has_content = !a.event().content.is_empty();
+                tally.without_content += u64::from(has_content && a.level() != Level::Full);
+                block.push_body(a);
+            }
             Row::Stated(e, level, content_len) => {
                 tally.not_verifiable += 1;
                 block.push_stated(e, *level, *content_len);

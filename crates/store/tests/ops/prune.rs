@@ -2063,7 +2063,7 @@ async fn waits_for_an_import() {
     let (db, _, relays) = setup().await;
     let all = partitions(&db).await;
     let importing = another_store(&db).await;
-    let run = import(&db, &importing, RUN).await;
+    let mut run = import(&db, &importing, RUN).await;
     let old = synthetic_at(3, month("2024-11").start_s() + 200_000);
     let new = synthetic_at(3, month(M).start_s() + 200_000);
     let ack = run.block(import_block(&old, relays[0]), |_| Checkpoint::new());
@@ -2143,7 +2143,7 @@ const ONE: NonZeroU16 = NonZeroU16::MIN;
 
 /// `block` as one block of the import `run`, which ends then, with the `imports` row that `bigbrotr import` writes.
 async fn imported(db: &TempDb, run: NonZeroU16, block: Block) {
-    let writer = import(db, db.store(), run).await;
+    let mut writer = import(db, db.store(), run).await;
     let written = Box::pin(writer.block(block, |_| Checkpoint::new()));
     written.await.unwrap();
     imports_row(db, run).await;
@@ -2306,7 +2306,7 @@ async fn import_removes_one_run() {
     let of = again.import.unwrap();
     assert_eq!((of.import_id, of.source), (2, None));
 
-    let writer = import(&db, db.store(), NonZeroU16::new(3).unwrap()).await;
+    let mut writer = import(&db, db.store(), NonZeroU16::new(3).unwrap()).await;
     let ack = writer.block(import_block(&two, RelayId(1)), |_| Checkpoint::new());
     assert_eq!(ack.await.unwrap().new, 7);
     writer.finish().await.unwrap();
@@ -2406,7 +2406,7 @@ async fn import_that_did_not_end() {
         let (db, _, relays) = setup().await;
         let own = synthetic_at(6, month("2024-12").start_s() + 70_000);
         let importing = another_store(&db).await;
-        let writer = import(&db, &importing, TWO).await;
+        let mut writer = import(&db, &importing, TWO).await;
         let mut sightings = Block::default();
         for e in &own[..2] {
             sightings.push_sighting(seen(e, relays[0]));
@@ -2487,7 +2487,7 @@ async fn import_cut_in_a_block() {
         let before = checksums(&db).await;
         let own = synthetic_at(6, month("2024-12").start_s() + 70_000);
         let importing = another_store(&db).await;
-        let writer = import(&db, &importing, TWO).await;
+        let mut writer = import(&db, &importing, TWO).await;
         // The acknowledgement of the block waits on a lock of this test. The cut comes then: each insert of the block has
         // ended, so none is on its way to the server once the writer has stopped.
         let holder = super::doctor::pg_session(&db).await;
@@ -2536,7 +2536,7 @@ async fn import_sets_a_stopped_folder_back() {
     let all = synthetic_at(6, month("2024-12").start_s() + 70_000);
     imported(&db, ONE, import_block(&all[..4], relays[0])).await;
     let file = another_store(&db).await;
-    let writer = import(&db, &file, RUN).await;
+    let mut writer = import(&db, &file, RUN).await;
     let seen = import_block(&all[..1], relays[0]);
     let ack = writer.block(seen, |_| Checkpoint::new()).await.unwrap();
     assert_eq!((ack.new, ack.known), (0, 1));
@@ -2548,7 +2548,7 @@ async fn import_sets_a_stopped_folder_back() {
     };
     let done = |_: &BlockAck| Checkpoint::from_iter([("done".to_owned(), 1.into())]);
 
-    let (writer, importing) = folder().await;
+    let (mut writer, importing) = folder().await;
     let ack = writer
         .block(bodies_alone(&all, relays[1]), done)
         .await
@@ -2583,7 +2583,7 @@ async fn import_sets_a_stopped_folder_back() {
         import_jobs(&db).await,
         ["import:2 failed", "import:7 running"]
     );
-    let (writer, importing) = folder().await;
+    let (mut writer, importing) = folder().await;
     assert!(!writer.checkpoint().contains_key("done"));
     let ack = writer
         .block(bodies_alone(&all, relays[1]), done)
@@ -2610,7 +2610,7 @@ async fn import_sets_a_stopped_folder_back() {
     );
     stopped(&db, TWO, writer, importing).await;
 
-    let (writer, _importing) = folder().await;
+    let (mut writer, _importing) = folder().await;
     assert!(!writer.checkpoint().contains_key("done"));
     let block = import_block(&all, relays[1]);
     let ack = writer.block(block, done).await.unwrap();
@@ -2632,7 +2632,7 @@ async fn import_counts_the_events_that_stay() {
     super::doctor::config_start(&db, SEAL_MS, "off").await;
     let own = synthetic_at(6, month("2024-12").start_s() + 70_000);
     let importing = another_store(&db).await;
-    let writer = import(&db, &importing, TWO).await;
+    let mut writer = import(&db, &importing, TWO).await;
     writer
         .block(bodies_alone(&own, relays[0]), |_| Checkpoint::new())
         .await
@@ -2673,7 +2673,7 @@ async fn import_keeps_local_bodies() {
 
     let own = synthetic_at(2, november + 70_000);
     let later = std::sync::Arc::new(testkit::Manual::new(1_900_000_000_000));
-    let writer = import(&db, db.store(), TWO).await.with_clock(later);
+    let mut writer = import(&db, db.store(), TWO).await.with_clock(later);
     let block = import_block(&[&own[..], &local].concat(), relays[0]);
     let ack = writer.block(block, |_| Checkpoint::new()).await.unwrap();
     assert_eq!((ack.new, ack.known), (2, 6));
@@ -2706,7 +2706,7 @@ async fn import_keeps_what_collect_can_have_seen() {
     const THREE: NonZeroU16 = NonZeroU16::new(3).unwrap();
     for (run, own, at) in [(TWO, &two, day), (THREE, &three, day + 2 * DAY_MS)] {
         let clock = std::sync::Arc::new(testkit::Manual::new(at + DAY_MS / 2));
-        let writer = import(&db, db.store(), run).await.with_clock(clock);
+        let mut writer = import(&db, db.store(), run).await.with_clock(clock);
         let block = import_block(own, relays[0]);
         writer.block(block, |_| Checkpoint::new()).await.unwrap();
         imports_row(&db, run).await;
@@ -2768,7 +2768,7 @@ async fn a_lost_sighting_after_an_import_went() {
         let own = synthetic_at(3, month("2024-12").start_s() + 70_000);
         let clock = testkit::Manual::new((day + came) * DAY_MS + 1_000);
         let writer = import(&db, db.store(), TWO).await;
-        let writer = writer.with_clock(std::sync::Arc::new(clock));
+        let mut writer = writer.with_clock(std::sync::Arc::new(clock));
         let block = import_block(&own, relays[0]);
         writer.block(block, |_| Checkpoint::new()).await.unwrap();
         writer.finish().await.unwrap();
@@ -2935,7 +2935,7 @@ async fn import_takes_what_a_cut_epoch_left() {
     let december = month("2024-12").start_s();
     let [two, cut] = [70_000, 80_000].map(|at| synthetic_at(3, december + at));
     let importing = another_store(&db).await;
-    let import = import(&db, &importing, TWO).await;
+    let mut import = import(&db, &importing, TWO).await;
     let block = bodies_alone(&two, relays[0]);
     import.block(block, |_| Checkpoint::new()).await.unwrap();
     stopped(&db, TWO, import, importing).await;
