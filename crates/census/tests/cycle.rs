@@ -622,44 +622,102 @@ async fn lost_lock_ends_the_run() {
     again.stop().await.unwrap();
 }
 
-// Property: a lost lock ends a run at once also while the read of the registry counts and the discovery pass wait, and
-// the rounds wait for neither: the first round opens, its checks ended, while both wait on a table lock that the test
-// holds to its end, and the run ends with `LockLost` when the session of its lock ends. The clock never moves and the
-// two have no timer, so a run that waited for one would never end. The lock is on `candidate`, which the counts and
-// discovery read and no check of a round reads. Source of truth: `LOCK TABLE candidate IN ACCESS EXCLUSIVE MODE` (the PostgreSQL manual,
-// "Table-level Locks": it conflicts with every read of the table), the two locks on `candidate` that `pg_locks` shows as
-// not granted, and `pg_terminate_backend` of the pid that holds the census key.
-#[tokio::test]
-async fn lost_lock_ends_a_read_of_the_counts() {
-    let db = TempDb::new().await;
-    let clock = Manual::new(T0);
-    let pg = db.postgres();
-    pg.batch_execute("BEGIN; LOCK TABLE candidate IN ACCESS EXCLUSIVE MODE")
-        .await
-        .unwrap();
-
-    let run = Run::start(&db, &clock).await;
+/// The statements that wait for the table `candidate`, once they are `those`.
+async fn until_waiting(db: &TempDb, those: impl Fn(&[String]) -> bool) -> Vec<String> {
     let first = Instant::now();
-    while pg
-        .query_one(
-            "SELECT count(*) FROM pg_locks WHERE relation = 'candidate'::regclass AND NOT granted \
-             AND database = (SELECT oid FROM pg_database WHERE datname = current_database())",
-            &[],
-        )
-        .await
-        .unwrap()
-        .get::<_, i64>(0)
-        != 2
-    {
+    loop {
+        let rows = db
+            .postgres()
+            .query(
+                "SELECT a.query FROM pg_locks AS l JOIN pg_stat_activity AS a USING (pid) \
+                 WHERE l.relation = 'candidate'::regclass AND NOT l.granted \
+                   AND l.database = (SELECT oid FROM pg_database WHERE datname = current_database())",
+                &[],
+            )
+            .await
+            .unwrap();
+        let texts: Vec<String> = rows.iter().map(|r| r.get(0)).collect();
+        if those(&texts) {
+            return texts;
+        }
         assert!(
             first.elapsed() < DEADLINE,
-            "the two reads do not wait on candidate"
+            "these statements wait on candidate: {texts:?}"
         );
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
+}
+
+// Property: a lost lock ends a run at once also while the read of the registry counts and the discovery pass wait, and
+// the rounds wait for neither: the first round opens, its checks ended, while both wait on a table lock that the test
+// holds to its end, and the run ends with `LockLost` when the session of its lock ends. So does a run whose discovery
+// waits for the count of the hosts of the day, its longest statement, which it asks after the known URLs. The clock never
+// moves and the reads have no timer, so a run that waited for one would never end. The lock is on `candidate`, which the
+// counts and discovery read and no check of a round reads. Source of truth: `LOCK TABLE candidate IN ACCESS EXCLUSIVE
+// MODE` (the PostgreSQL manual, "Table-level Locks": it conflicts with every read of the table, and a request waits
+// behind those that came before it), the statements that `pg_locks` shows as waiting, and `pg_terminate_backend` of the
+// pid that holds the census key.
+#[tokio::test]
+async fn lost_lock_ends_a_read_of_the_counts() {
+    const LOCK: &str = "BEGIN; LOCK TABLE candidate IN ACCESS EXCLUSIVE MODE";
+    let db = TempDb::new().await;
+    let clock = Manual::new(T0);
+    let pg = db.postgres();
+    // A list that came today names a relay that nobody knows.
+    let ins = T0 / 86_400_000;
+    pg.batch_execute(&format!(
+        "INSERT INTO batch (epoch, writer, w, ins, rows, chain_ms) VALUES (1, 'live', now(), {ins}, 0, 0), \
+           (2, 'bulk', now(), {ins}, 0, 0), (3, 'import:9', now(), {ins}, 1, 0)"
+    ))
+    .await
+    .unwrap();
+    for sql in [
+        "INSERT INTO by_arrival SELECT 3, unhex(repeat('a1', 8)), 10002, 1600000000, unhex(repeat('ee', 4))".to_owned(),
+        format!(
+            "INSERT INTO events (kind, pubkey, created_at, id, sig, tags, content, content_len, level, ins) \
+             SELECT 10002, unhex(repeat('ee', 32)), 1600000000, unhex(repeat('a1', 32)), unhex(repeat('00', 64)), \
+               [['r', 'wss://new.example.com']], '', 0, 'full', {ins}"
+        ),
+    ] {
+        db.clickhouse().query(&sql).execute().await.unwrap();
+    }
+
+    let both = |texts: &[String]| texts.len() == 2;
+    let mut held = db.postgres_beside().await;
+    held.batch_execute(LOCK).await.unwrap();
+    let run = Run::start(&db, &clock).await;
+    until_waiting(&db, both).await;
     end_lock_session(&db).await;
     assert!(matches!(run.ended().await, Err(Error::LockLost)));
-    pg.batch_execute("ROLLBACK").await.unwrap();
+    held.batch_execute("ROLLBACK").await.unwrap();
+
+    // The statement that the run left ends, and with it the session that has the right to a pass.
+    let first = Instant::now();
+    while db.store().discovery().await.unwrap().is_none() {
+        assert!(first.elapsed() < DEADLINE, "the pass keeps its lock");
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    clock.set(T0 + SLICE_MS);
+    held.batch_execute(LOCK).await.unwrap();
+    let run = Run::start(&db, &clock).await;
+    let mut waiting = until_waiting(&db, both).await;
+    let mut next = db.postgres_beside().await;
+    // One step of the pass after the other: a second lock waits behind the reads that wait now, so it has the table before
+    // the read that comes after them.
+    while !waiting.iter().any(|text| text.contains("GROUP BY host")) {
+        let locked = tokio::spawn(async move {
+            next.batch_execute(LOCK).await.unwrap();
+            next
+        });
+        until_waiting(&db, |texts| texts.iter().any(|text| text == LOCK)).await;
+        held.batch_execute("ROLLBACK").await.unwrap();
+        next = held;
+        held = locked.await.unwrap();
+        waiting = until_waiting(&db, |texts| !texts.is_empty()).await;
+    }
+    end_lock_session(&db).await;
+    assert!(matches!(run.ended().await, Err(Error::LockLost)));
+    held.batch_execute("ROLLBACK").await.unwrap();
 }
 
 /// `relays` of the fields: the addresses alone, as the reader counts the relays by their word.

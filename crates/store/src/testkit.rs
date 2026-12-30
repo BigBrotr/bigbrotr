@@ -393,6 +393,15 @@ impl TempDb {
         self.store.postgres()
     }
 
+    /// Another PostgreSQL connection to this database: two locks that wait for each other need two sessions.
+    pub async fn postgres_beside(&self) -> tokio_postgres::Client {
+        let (pg, connection) = tokio_postgres::connect(&self.postgres_url(), tokio_postgres::NoTls)
+            .await
+            .expect("another connection to the test database");
+        tokio::spawn(connection);
+        pg
+    }
+
     /// The PostgreSQL URL of this database, for a client that connects by URL (`Coordination::connect`). The database
     /// is a parameter after the URL: the last value of a key wins, in both forms of a libpq URL.
     pub fn postgres_url(&self) -> String {
