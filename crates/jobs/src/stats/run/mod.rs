@@ -26,7 +26,7 @@ use crate::stats::sql;
 
 pub use session::Session;
 pub(crate) use session::{pg_failed, set_position};
-pub(crate) use sliced::{Cut, Keys, Statement, in_parts};
+pub(crate) use sliced::{Cut, Keys, Statement, in_one, in_parts};
 pub use sliced::{Sliced, each_sliced, sliced};
 pub(super) use sliced::{copied, pieces};
 pub(in crate::stats) use sliced::{halves, is_over_memory};

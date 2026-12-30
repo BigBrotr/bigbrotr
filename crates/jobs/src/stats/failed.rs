@@ -33,6 +33,8 @@ pub(crate) enum Piece {
     Map,
     /// A run of the ranking, which is no table of rows by day.
     Run,
+    /// The relays that a coverage table lacks days of, while the others have them (`day::coverage`).
+    Relays,
     /// A pass of the discovery of relays, which is a job of the census.
     Pass,
 }
@@ -46,6 +48,7 @@ impl Piece {
             Piece::Rebuild => "rebuild".to_owned(),
             Piece::Map => "map".to_owned(),
             Piece::Run => "run".to_owned(),
+            Piece::Relays => "relays".to_owned(),
             Piece::Pass => "pass".to_owned(),
         }
     }
@@ -57,6 +60,7 @@ impl Piece {
             "rebuild" => Some(Piece::Rebuild),
             "map" => Some(Piece::Map),
             "run" => Some(Piece::Run),
+            "relays" => Some(Piece::Relays),
             "pass" => Some(Piece::Pass),
             month => month.parse().ok().map(Piece::Month),
         }
@@ -65,7 +69,7 @@ impl Piece {
     /// The job that tries it again, of maintain (docs/spec/code.md#maintain-jobs) but for `Pass`.
     fn job(self) -> &'static str {
         match self {
-            Piece::Day => "statistics",
+            Piece::Day | Piece::Relays => "statistics",
             Piece::Month(_) | Piece::MonthEnd => "monthly",
             Piece::Rebuild | Piece::Map => "rebuilds",
             Piece::Run => "rank",
@@ -133,10 +137,14 @@ pub(super) async fn settle(session: &Session, table: &str, piece: Piece) -> Resu
     Ok(!pieces.keys().any(is_month))
 }
 
-/// Every piece of `table` is made.
+/// Every piece of `table` is made. Whether a relay still lacks days of it is known when its rows are in place: then
+/// `day::coverage::settle` says it.
 pub(crate) async fn settle_all(session: &Session, table: &str) -> Result<(), Error> {
-    if is_failed(session, table).await? {
-        put(session, table, &Pieces::new()).await?;
+    let mut pieces = pieces(session, table).await?;
+    let before = pieces.len();
+    pieces.retain(|key, _| Piece::of_key(key) == Some(Piece::Relays));
+    if pieces.len() < before {
+        put(session, table, &pieces).await?;
     }
     Ok(())
 }
@@ -324,6 +332,7 @@ impl Error {
                 let why = FailedWhy::Space;
                 (why, why.reason().unwrap_or_default().to_owned(), None)
             }
+            Error::LeftOut { .. } => (FailedWhy::Memory, self.to_string(), None),
             Error::NotBuilt { table } => waits(table),
             Error::NoOverlap { .. } => waits("overlap"),
             Error::Json(_) => (
@@ -424,6 +433,7 @@ mod tests {
             Piece::Rebuild,
             Piece::Map,
             Piece::Run,
+            Piece::Relays,
             Piece::Pass,
         ] {
             assert_eq!(Piece::of_key(&piece.key()), Some(piece));
