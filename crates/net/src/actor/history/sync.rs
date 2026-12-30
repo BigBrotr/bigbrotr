@@ -25,6 +25,7 @@
 //! once collect holds as many of its ids as one session may (`Took::full`).
 
 use std::collections::VecDeque;
+use std::sync::atomic::Ordering;
 use std::time::Duration;
 
 use bigbrotr_core::permit::Permit;
@@ -46,7 +47,7 @@ use crate::dial::{Resolve, Socket};
 use crate::msg::{ClientMsg, Filter, RelayMsg};
 use crate::neg::{self, Client, ListPermit, Local, NegError, Step};
 use crate::refused;
-use crate::walk::{EVENT_BYTES_START, Fate};
+use crate::walk::{EVENT_BYTES_START, Fate, PAGE_START};
 
 /// A piece of at most this many seconds that the relay still refuses for its size ends the session `refused_size`;
 /// a cut by count makes no piece shorter.
@@ -62,8 +63,8 @@ const NEED_ATTEMPTS: usize = 3;
 /// (docs/spec/collect.md#spot-checks, docs/spec/flow.md#permits, item 3).
 const SAMPLE_BYTES: usize = 3 * SAMPLE_MAX * EVENT_BYTES_START;
 
-/// The most events that the question after a piece asks (start value): a relay whose set is whole answers with the one of
-/// its oldest second, so a full answer is no proof (docs/spec/collect.md#set-proof).
+/// The events that the question after a piece asks first (start value): a relay whose set is whole answers with the one of
+/// its oldest second, so an answer with as many is no proof (docs/spec/collect.md#set-proof).
 const SHOWN: usize = 20;
 
 /// A piece has as many ids without a body as the relay serves in this time (start value).
@@ -849,8 +850,8 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
     }
 
     /// Whether the set of the open piece is whole, once every body came: the relay is asked what it has from the oldest second
-    /// that the set is known to name down, `SHOWN` events at most (docs/spec/collect.md#set-proof). `false`: pages ask the
-    /// piece. `Err`: another end of the session; the next one asks again.
+    /// that the set is known to name down, `SHOWN` events, then as many as a walk asks (docs/spec/collect.md#set-proof).
+    /// `false`: pages ask the piece. `Err`: another end of the session; the next one asks again.
     async fn is_whole(
         &mut self,
         c: &mut Course,
@@ -862,55 +863,67 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
         };
         // With no time known the question goes up to the top of the piece.
         let until = c.proof.oldest.unwrap_or(open.w.t_to - 1);
-        self.may_ask()?;
-        let reserve = self.reserve(SHOWN.saturating_mul(EVENT_BYTES_START)).await;
-        let mut reserve = Some(reserve.map_err(|answer| unsent(&answer))?);
-        let filter = Filter {
-            kinds: s.kinds.asked(),
-            since: Some(open.w.t_from),
-            until: Some(until),
-            limit: u32::try_from(SHOWN).ok(),
-        };
-        let names = &c.proof.names;
-        let (mut came, mut named) = (0, true);
-        let answer = self
-            .ask(
-                |sub| ClientMsg::Req { sub, filter },
-                &mut b.sub,
-                &mut b.r,
-                &mut reserve,
-                |copy| {
-                    came += 1;
-                    let (id, at) = match copy {
-                        Ok(copy) => (copy.event().id, copy.event().created_at),
-                        Err(Reject::Skipped { id, created_at }) => (id, created_at),
-                        // What collect would not keep is no event that the set lacks.
-                        Err(_) => return Fate::Out,
-                    };
-                    let known = names.contains(&name(&id));
-                    match (open.w.t_from..=until).contains(&at) {
-                        // The session has it already.
-                        true if known => Fate::Seen,
-                        inside => {
-                            named = false;
-                            if inside { Fate::New } else { Fate::Out }
+        // A relay that takes its `limit` first and then leaves events out can leave out all of so few as `SHOWN`: the
+        // usual page asks again, as a walk does.
+        let usual = self.ctx.page.load(Ordering::Relaxed).min(PAGE_START);
+        for limit in [SHOWN, usual] {
+            self.may_ask()?;
+            let reserve = self.reserve(limit.saturating_mul(EVENT_BYTES_START)).await;
+            let mut reserve = Some(reserve.map_err(|answer| unsent(&answer))?);
+            let filter = Filter {
+                kinds: s.kinds.asked(),
+                since: Some(open.w.t_from),
+                until: Some(until),
+                limit: u32::try_from(limit).ok(),
+            };
+            let names = &c.proof.names;
+            let (mut came, mut named) = (0, true);
+            b.r.past = limit;
+            let answer = self
+                .ask(
+                    |sub| ClientMsg::Req { sub, filter },
+                    &mut b.sub,
+                    &mut b.r,
+                    &mut reserve,
+                    |copy| {
+                        came += 1;
+                        let (id, at) = match copy {
+                            Ok(copy) => (copy.event().id, copy.event().created_at),
+                            Err(Reject::Skipped { id, created_at }) => (id, created_at),
+                            // What collect would not keep is no event that the set lacks.
+                            Err(_) => return Fate::Out,
+                        };
+                        let known = names.contains(&name(&id));
+                        match (open.w.t_from..=until).contains(&at) {
+                            // The session has it already.
+                            true if known => Fate::Seen,
+                            inside => {
+                                named = false;
+                                if inside { Fate::New } else { Fate::Out }
+                            }
                         }
-                    }
-                },
-            )
-            .await;
-        s.asked = b.r.asked;
-        match answer {
-            // An empty answer beside a set that names ids is none to this question.
-            Answer::Eose => Ok(came < SHOWN && named && (came > 0 || names.is_empty())),
-            Answer::Closed(_) => Ok(false),
-            // A rate is refused in the same words: the next session asks once more.
-            Answer::Refused { .. } if std::mem::replace(&mut c.proof.refused, true) => Ok(false),
-            Answer::Lost if !self.stopping() && self.ctx.own.fault().is_none() => Ok(false),
-            Answer::Violation => Err(Status::Violation),
-            Answer::Budget => Err(Status::NoCredit),
-            other => Err(unsent(&other)),
+                    },
+                )
+                .await;
+            s.asked = b.r.asked;
+            // Those above the message limit, which `ask` read past.
+            came += limit - b.r.past;
+            let whole = match answer {
+                // An empty answer beside a set that names ids is none to this question.
+                Answer::Eose => came < SHOWN && named && (came > 0 || names.is_empty()),
+                Answer::Closed(_) => false,
+                // A rate is refused in the same words: the next session asks once more.
+                Answer::Refused { .. } if std::mem::replace(&mut c.proof.refused, true) => false,
+                Answer::Lost if !self.stopping() && self.ctx.own.fault().is_none() => false,
+                Answer::Violation => return Err(Status::Violation),
+                Answer::Budget => return Err(Status::NoCredit),
+                other => return Err(unsent(&other)),
+            };
+            if !whole {
+                return Ok(false);
+            }
         }
+        Ok(true)
     }
 
     /// The open piece compared again: collect gets the need list as that of the piece. It is not compared a third time,

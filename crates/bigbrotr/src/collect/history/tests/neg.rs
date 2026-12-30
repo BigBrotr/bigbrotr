@@ -1089,8 +1089,8 @@ async fn cut_session_covers_its_pieces() {
 // neg::closed_socket_keeps_the_window (docs/spec/collect.md#nip77, "An open piece"). Property: a relay that closes each
 // connection after 300 bodies, so the connections of its budget give fewer bodies than a piece has, comes to the end of
 // the window all the same. A session whose relay has no connection left covers nothing, and the next one goes on with
-// the ids that have no body yet: the relay sends no body twice, but the samples of a check and what the question after
-// each piece brings, the events of its oldest second, and names no more than half
+// the ids that have no body yet: the relay sends no body twice, but the samples of a check and what the questions after
+// each piece bring, the events of its oldest second, and names no more than half
 // again as many ids as it has. Source of truth: the 4,000 ids of the corpus, the served log of the relay, and the rows
 // of `sessions FINAL` and `samples`.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -1174,7 +1174,7 @@ fn shown(net: &bigbrotr_replay::Handle, events: &[Event]) -> BTreeSet<EventId> {
 // neg::bodies_of_one_connection_at_a_time (docs/spec/collect.md#nip77, "An open piece"). Property: a relay
 // that closes each connection after 100 bodies gets, after its first 6 connections of history, one at a time, and comes
 // to the end of its window all the same: no connection goes for nothing but the live one and one for each session, and no
-// body comes twice but the samples of a check and the events of the question after a piece. Source of truth: the 2,000 ids of the corpus, so 20 connections; the
+// body comes twice but the samples of a check and the events of the questions after a piece. Source of truth: the 2,000 ids of the corpus, so 20 connections; the
 // connections and the bodies that the relay counted; the rows of `sessions FINAL` and `samples`.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn bodies_of_one_connection_at_a_time() {
@@ -1240,7 +1240,8 @@ async fn bodies_of_one_connection_at_a_time() {
     }
     let shown = shown(&net, &events);
     let shown: BTreeSet<String> = shown.iter().map(|id| hex::encode(id.0)).collect();
-    times.retain(|id, n| *n > 1 + usize::from(shown.contains(id)));
+    // Two questions show a set whole.
+    times.retain(|id, n| *n > 1 + 2 * usize::from(shown.contains(id)));
     assert!(times.is_empty(), "asked again: {times:?}");
 }
 
