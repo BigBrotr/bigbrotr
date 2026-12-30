@@ -65,7 +65,7 @@ use crate::chain::Inputs;
 use crate::client::Client;
 use crate::coverage::{self, Closed};
 use crate::dedupe::fallback::{self, Key, Stored};
-use crate::dedupe::{KnownId, Seen};
+use crate::dedupe::{KnownId, Seen, known};
 use crate::disk_sync::{DiskSync, Ended, Since};
 use crate::governor::ChainTimes;
 use crate::metrics::{LaneLabel, StepLabel, StoreMetrics, TableLabel};
@@ -153,7 +153,7 @@ pub struct Epoch {
 struct Body {
     row: EventRow,
     stored: Option<u16>,
-    /// A copy of it came `Seen::Unsure`: no read decided whether `events` holds its key, so the chain reads that key
+    /// A copy of it came `Seen::Unsure`: no read decided whether `events` holds its key, so the chain asks the record
     /// before the `events` step (`Writer::unsure_found`).
     unsure: bool,
 }
@@ -215,7 +215,7 @@ impl Epoch {
 
     /// An admitted copy: its body at the level of its kind when the dedupe map does not know the id, and its
     /// sighting. A known id writes only its sighting (docs/spec/data.md#events); with provenance `off` it is only
-    /// counted (`push_copy`). The chain reads the key of the body of an `Unsure` copy first: when `events` holds it at
+    /// counted (`push_copy`). The chain asks the record for the body of an `Unsure` copy first: when `events` holds it at
     /// the same level or a richer one, the body leaves the epoch and the copy is a sighting (`written`); a richer body
     /// takes the first insert day of the id.
     pub fn push(&mut self, a: Admitted, seen: Seen) {
@@ -1946,21 +1946,28 @@ impl Writer {
     }
 
     /// Before the number and its journal row: what the store holds of the `events` keys of the `Unsure` bodies of the
-    /// epoch, by the fallback read as this writer. No body of the epoch is sent yet, so a key that the read finds was
-    /// written before it: the body repeats that key. A lane runs one epoch at a time, so the epoch before has written
-    /// its bodies, also those of a copy that came first; the dedupe map gives a body to one lane alone. No read, and no
-    /// time in the step `unsure` of `bb_store_chain_seconds`, for an epoch with no `Unsure` body.
+    /// epoch, as this writer. `sightings` says first which of them it can hold (`known::possible`): almost every one is
+    /// new, and each has another place in the key of `events`. No body of the epoch is sent yet, so a key that the read
+    /// finds was written before it: the body repeats that key. A lane runs one epoch at a time, so the epoch before has
+    /// written its bodies and their sightings, also those of a copy that came first; the dedupe map gives a body to one
+    /// lane alone. No read, and no time in the step `unsure` of `bb_store_chain_seconds`, for an epoch with no `Unsure`
+    /// body.
     async fn unsure_found(&self, epoch: &Epoch, m: &StoreMetrics) -> Result<Found, Error> {
         let keys = epoch.unsure_keys();
         if keys.is_empty() {
             return Ok(Found::new());
         }
-        let found = timed(
-            m,
-            self.lane.as_str(),
-            "unsure",
-            fallback::stored(&self.ch, &keys),
-        )
+        let found = timed(m, self.lane.as_str(), "unsure", async {
+            let keys = match epoch.provenance {
+                Provenance::Off => keys,
+                Provenance::All => {
+                    let importing = known::importing(self.pg.lock().await.client().await?).await?;
+                    let (known, loose) = known::possible(&self.ch, importing, &keys).await?;
+                    [known, loose].concat()
+                }
+            };
+            fallback::stored(&self.ch, &keys).await
+        })
         .await?;
         let mut found: Found = found.into_iter().map(|s| (s.id, s)).collect();
         if self.lane == Lane::Live && self.disk.is_one_call() && !found.is_empty() {

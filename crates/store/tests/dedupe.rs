@@ -237,6 +237,11 @@ fn pick() -> impl Strategy<Value = Pick> {
 
 const STORED: usize = 1_000;
 
+/// `created_at` of the key `number`: half of the keys after 2^32, the others over the months.
+const AT: &str = "multiIf(number % 2 = 0, 18000000000000000000 + number % 50, number % 50 = 1, 1577836799, \
+    number % 50 = 3, 1577836800, number % 50 = 5, 2208988799, number % 50 = 7, 2208988800, \
+    1483228800 + number % 50 * 15778800)";
+
 fn key_of(stored: &[Key], p: &Pick) -> Key {
     let flip = |mut b: [u8; 32]| {
         b[31] ^= 1;
@@ -270,8 +275,8 @@ fn key_of(stored: &[Key], p: &Pick) -> Key {
 }
 
 // Property: over 200 random batches, `resolve` returns exactly the keys of the batch that `events FINAL` holds, each
-// once with its first `ins`, also for keys with two unmerged rows, and a key that shares only some columns with a
-// stored one is not found; each batch is one query, a batch over BATCH keys one query per BATCH. Every read runs as
+// once with its first `ins`, also for keys with two unmerged rows and of any `created_at`, and a key that shares only
+// some columns with a stored one is not found; each batch is one query, a batch over BATCH keys one query per BATCH. Every read runs as
 // `collect`, the user of the role, so it passes with the grants of that user and no more. Source of truth:
 // `events FINAL` (the version rule keeps the row with the earliest `ins` at one level), the query log, and the
 // grants of migration 0001.
@@ -284,17 +289,20 @@ fn key_read_equals_the_record() {
     let db = rt.block_on(TempDb::new());
     let truth: HashMap<Key, u16> = rt.block_on(async {
         stop_merges(&db).await;
-        // 1,000 keys in one part; 100 of them again in a second part, half with a later `ins` and half with an
-        // earlier one. The kinds pass 255 and every `created_at` passes 2^32, so each byte of a key counts.
+        // 1,000 keys, one part a month; 100 of them again in a second part, half with a later `ins` and half with an
+        // earlier one. The kinds pass 255 and half of the `created_at` pass 2^32, so each byte of a key counts. The
+        // others are in 2017 to 2041, one of 25 at each edge of the months with no name: 2019-12-31 23:59:59 and the
+        // second after it, 2039-12-31 23:59:59 and the second after it.
         for sql in [
             "INSERT INTO events (kind, pubkey, created_at, id, level, ins) SELECT toUInt16(number % 5 * 7001), \
-             SHA256(toString(number % 37)), 18000000000000000000 + number % 50, SHA256(toString(number)), 'full', \
+             SHA256(toString(number % 37)), {AT}, SHA256(toString(number)), 'full', \
              20500 + number % 3 FROM numbers(1000)",
             "INSERT INTO events (kind, pubkey, created_at, id, level, ins) SELECT toUInt16(number % 5 * 7001), \
-             SHA256(toString(number % 37)), 18000000000000000000 + number % 50, SHA256(toString(number)), 'full', \
+             SHA256(toString(number % 37)), {AT}, SHA256(toString(number)), 'full', \
              if(number < 50, 20510, 20400) FROM numbers(100)",
         ] {
-            db.clickhouse().query(sql).execute().await.unwrap();
+            let sql = sql.replace("{AT}", AT);
+            db.clickhouse().query(&sql).execute().await.unwrap();
         }
         let rows: Vec<(u16, String, u64, String, u16)> = db
             .clickhouse()
@@ -314,15 +322,19 @@ fn key_read_equals_the_record() {
             })
             .collect()
     });
-    let parts: u64 = rt.block_on(async {
+    let (months, parts): (u64, u64) = rt.block_on(async {
         db.clickhouse()
-            .query("SELECT count() FROM system.parts WHERE database = ? AND table = 'events' AND active")
+            .query(
+                "SELECT uniqExact(partition_id), max(n) FROM (SELECT partition_id, count() AS n FROM system.parts \
+                 WHERE database = ? AND table = 'events' AND active GROUP BY partition_id)",
+            )
             .bind(db.name())
             .fetch_one()
             .await
             .unwrap()
     });
     assert_eq!((truth.len(), parts), (STORED, 2), "two unmerged parts");
+    assert!(months > 20, "{months} months");
     assert!(truth.values().any(|&ins| ins == 20400));
     let mut stored: Vec<Key> = truth.keys().copied().collect();
     stored.sort();
@@ -367,6 +379,88 @@ fn key_read_equals_the_record() {
     assert_eq!(rt.block_on(key_reads(&db, batches + 2)), batches + 2);
 }
 
+// Property: one old event among those of now costs the others nothing: the read of both together takes the granules of
+// each alone, in one statement, and so does that of an event before 2020 and one from 2040. A thousand keys of as many
+// months are one statement too. Source of truth: the granules that ClickHouse says it read for the keys of now alone and
+// for the old ones alone, over months of parts with ten granules each.
+#[tokio::test]
+async fn an_old_event_costs_the_others_nothing() {
+    const NOW: u64 = 1_796_083_200; // 2026-12-01
+    const OLD: [u64; 3] = [1_561_939_200, 1_727_740_800, 2_208_988_800]; // 2019-07, 2024-10, 2040-01
+    let db = TempDb::new().await;
+    stop_merges(&db).await;
+    for part in 0..3 {
+        // `number` counts within a month: the keys of each part cover the whole order of the table.
+        let sql = format!(
+            "INSERT INTO events (kind, pubkey, created_at, id, level, ins) \
+             SELECT 1, SHA256(toString(number)), month + number, SHA256(concat(toString(month), toString(number))), \
+             'full', 20000 FROM (SELECT number * 3 + {part} AS number FROM numbers(2560)) \
+             ARRAY JOIN [{NOW}, {}] AS month",
+            OLD.map(|at| at.to_string()).join(", ")
+        );
+        db.clickhouse().query(&sql).execute().await.unwrap();
+    }
+    let keys = async |month: u64, each: u64| -> Vec<Key> {
+        let rows: Vec<(String, u64, String)> = db
+            .clickhouse()
+            .query(
+                "SELECT hex(pubkey), created_at, hex(id) FROM events \
+                 WHERE created_at >= ? AND created_at < ? + 10000 AND created_at % ? = 0",
+            )
+            .bind(month)
+            .bind(month)
+            .bind(each)
+            .fetch_all()
+            .await
+            .unwrap();
+        rows.into_iter()
+            .map(|(pubkey, created_at, id)| Key {
+                kind: Kind(1),
+                pubkey: PubKey(event_id(&pubkey).0),
+                created_at,
+                id: event_id(&id),
+            })
+            .collect()
+    };
+    let now = keys(NOW, 50).await;
+    let mut old = Vec::new();
+    for month in OLD {
+        old.extend(keys(month, 7_000).await);
+    }
+    assert!(
+        now.len() > 100 && (3..=6).contains(&old.len()),
+        "{}",
+        old.len()
+    );
+
+    let collect = db.store_as("collect").await;
+    let both = [now.clone(), old.clone()].concat();
+    let mut later = vec![now[0]];
+    later.extend((1..1_000).map(|n| Key {
+        created_at: n * 2_629_800,
+        ..now[0]
+    }));
+    for (asked, stored) in [
+        (&now, now.len()),
+        (&old, old.len()),
+        (&both, both.len()),
+        (&later, 1),
+    ] {
+        assert_eq!(resolve(&collect, asked).await.unwrap().len(), stored);
+    }
+    let marks: Vec<u64> = db
+        .query_log(
+            "SELECT ProfileEvents['SelectedMarks'] FROM system.query_log WHERE current_database = ? \
+             AND type = 'QueryFinish' AND query_kind = 'Select' \
+             AND startsWith(query, 'SELECT kind, pubkey, created_at, id, min(ins)') \
+             ORDER BY event_time_microseconds",
+            4,
+        )
+        .await;
+    assert_eq!(marks.len(), 4, "a statement a read");
+    assert_eq!(marks[2], marks[0] + marks[1], "{marks:?}");
+}
+
 // Property: a key read that the engine refuses is an error of the store with the code and name of the
 // ClickHouse exception, never an empty answer, which would make every copy new. Source of truth: the exception
 // ClickHouse gives for a table that does not exist (code 60, UNKNOWN_TABLE).
@@ -388,12 +482,12 @@ async fn key_read_refused_is_an_error() {
     assert_eq!(err.exit_code(), 1);
 }
 
-/// Writes the body of `e` with `ins` and no sighting, as collect does with provenance `off`.
-async fn store_body_only(db: &TempDb, e: &Event, ins: u16) {
+/// Writes the body of `e` at `level` with `ins` and no sighting, as collect does with provenance `off`.
+async fn store_body_only(db: &TempDb, e: &Event, level: &str, ins: u16) {
     db.clickhouse()
         .query(
             "INSERT INTO events (kind, pubkey, created_at, id, sig, tags, content, content_len, level, ins) \
-             SELECT ?, unhex(?), ?, unhex(?), unhex(?), ?, ?, ?, 'full', ?",
+             SELECT ?, unhex(?), ?, unhex(?), unhex(?), ?, ?, ?, ?, ?",
         )
         .bind(e.kind.0)
         .bind(hex::encode(e.pubkey.0))
@@ -403,6 +497,7 @@ async fn store_body_only(db: &TempDb, e: &Event, ins: u16) {
         .bind(&e.tags)
         .bind(&e.content)
         .bind(u32::try_from(e.content.len()).unwrap())
+        .bind(level)
         .bind(ins)
         .execute()
         .await
@@ -459,7 +554,7 @@ async fn stored_id_is_never_new() {
         let db = TempDb::new().await;
         stop_merges(&db).await;
         let relays = relays(&db, 1).await;
-        store_body_only(&db, old, 20_000).await;
+        store_body_only(&db, old, "full", 20_000).await;
         unsighted(&db, case, old).await;
         let collect = db.store_as("collect").await;
         let mut w = db.writer().await;
@@ -496,6 +591,54 @@ async fn stored_id_is_never_new() {
     let off = stored(&collect, Provenance::Off, &keys).await;
     assert_eq!(off.unwrap(), HashSet::from([old.id]));
     assert_eq!(key_reads(&db, 1).await, 1);
+}
+
+// Property: a live copy, which the chain alone judges, of an event whose body is stored with no sighting is no new event:
+// it writes no second body, and a richer one keeps the insert day of the stored row. So in each loose month, and in an
+// epoch with provenance `off`, which has no sighting to ask. Source of truth: docs/spec/collect.md#dedupe-map ("Loose
+// months"), and the body rows with merges stopped.
+#[tokio::test]
+async fn a_live_copy_of_a_body_with_no_sighting_is_no_new_event() {
+    const OFF: &str = "provenance off";
+    let events = synthetic(3);
+    let today = u16::try_from(SEAL_MS / 86_400_000).unwrap();
+    for case in UNSIGHTED.into_iter().chain([OFF]) {
+        let db = TempDb::new().await;
+        stop_merges(&db).await;
+        let relay = relays(&db, 1).await[0];
+        store_body_only(&db, &events[0], "full", 20_000).await;
+        store_body_only(&db, &events[1], "lean", 20_000).await;
+        let mut epoch = testkit::epoch(1);
+        if case == OFF {
+            testkit::provenance_off(&mut epoch);
+        } else {
+            unsighted(&db, case, &events[0]).await;
+        }
+        for e in &events {
+            let a = admit_by(&Recent::default(), e, relay, NOW_MS).unwrap();
+            epoch.push(a, Seen::Unsure);
+        }
+        let ack = db.writer().await.commit(&sealed(epoch)).await.unwrap();
+        let unsure = (ack.unsure.asked, ack.unsure.known, ack.unsure.repeated);
+        assert_eq!(unsure, (3, 1, 1), "{case}");
+        for (e, rows) in events.iter().zip([
+            vec![("full", 20_000)],
+            vec![("full", 20_000), ("lean", 20_000)],
+            vec![("full", today)],
+        ]) {
+            let stored: Vec<(String, u16)> = db
+                .clickhouse()
+                .query(
+                    "SELECT toString(level) AS l, ins FROM events WHERE id = unhex(?) ORDER BY l",
+                )
+                .bind(hex::encode(e.id.0))
+                .fetch_all()
+                .await
+                .unwrap();
+            let stored: Vec<_> = stored.iter().map(|(l, ins)| (l.as_str(), *ins)).collect();
+            assert_eq!(stored, rows, "{case}");
+        }
+    }
 }
 
 // Property: the known read names exactly the ids whose sighting is at the second of the key, each once, whatever the
@@ -587,6 +730,62 @@ async fn known_read_equals_the_record() {
     }
 }
 
+// Property: an event of a crowded second costs the other keys of a read nothing: the read of both together takes the
+// granules of each alone. Source of truth: the granules that ClickHouse says it read, over a second with 200,000 sightings
+// (98 granules) and an hour with one a second.
+#[tokio::test]
+async fn a_crowded_second_costs_the_others_nothing() {
+    const CROWDED: u64 = 1_794_744_000; // 2026-11-15
+    const NOW: u64 = 1_796_083_200; // 2026-12-01
+    let db = TempDb::new().await;
+    for (rows, at) in [(200_000, "0"), (3_600, "number")] {
+        let from = if at == "0" { CROWDED } else { NOW };
+        let sql = format!(
+            "INSERT INTO sightings (created_at, id, relay, method, src, first_seen, ins, kind) \
+             SELECT {from} + {at}, SHA256(toString({from} + number)), 1, 'live', 0, now64(3), 20796, 1 \
+             FROM numbers({rows})"
+        );
+        db.clickhouse().query(&sql).execute().await.unwrap();
+    }
+    let keys = async |of: &str| -> Vec<Key> {
+        pairs(
+            &db,
+            &format!("SELECT created_at, hex(id) FROM sightings WHERE {of}"),
+        )
+        .await
+        .into_iter()
+        .map(|(created_at, id)| Key {
+            kind: Kind(1),
+            pubkey: PubKey([1; 32]),
+            created_at,
+            id,
+        })
+        .collect()
+    };
+    let now = keys(&format!("created_at >= {NOW} AND created_at % 4 = 0")).await;
+    let crowded = keys(&format!(
+        "id = SHA256(toString({CROWDED} + 77777)) AND created_at = {CROWDED}"
+    ))
+    .await;
+    assert_eq!((now.len(), crowded.len()), (900, 1));
+    let collect = db.store_as("collect").await;
+    for asked in [&now, &crowded, &[now.clone(), crowded.clone()].concat()] {
+        let known = stored(&collect, Provenance::All, asked).await.unwrap();
+        assert_eq!(known.len(), asked.len());
+    }
+    let marks: Vec<u64> = db
+        .query_log(
+            "SELECT ProfileEvents['SelectedMarks'] FROM system.query_log WHERE current_database = ? \
+             AND type = 'QueryFinish' AND query_kind = 'Select' \
+             AND startsWith(query, 'SELECT created_at, id, any(kind) AS kind FROM sightings') \
+             ORDER BY event_time_microseconds",
+            3,
+        )
+        .await;
+    assert_eq!(marks.len(), 3);
+    assert_eq!(marks[2], marks[0] + marks[1], "{marks:?}");
+}
+
 // Property: the read of a need list costs its ids, never the stretch of its piece: one stored id of a piece of a month reads some marks
 // of `sightings`, not the month. An id that `id_index` lacks is not known, so it is asked of the relay. Source of truth:
 // the rows that ClickHouse says it read, against the rows of the month.
@@ -664,7 +863,7 @@ async fn local_set_equals_the_record() {
     w.commit(&sealed(epoch)).await.unwrap();
     // Event 0 only from an import (src 5) by relay 0: its body is stored, it is no answer of relay 0 to us.
     let imported = &events[0];
-    store_body_only(&db, imported, 20_000).await;
+    store_body_only(&db, imported, "full", 20_000).await;
     db.clickhouse()
         .query(
             "INSERT INTO sightings (created_at, id, relay, method, src, first_seen, ins, kind) \
@@ -732,7 +931,7 @@ async fn local_set_is_the_newest_part() {
                 created_at: second,
                 ..synthetic(1).remove(0)
             };
-            store_body_only(&db, &e, 20_000).await;
+            store_body_only(&db, &e, "full", 20_000).await;
         }
     }
     all.sort_unstable();

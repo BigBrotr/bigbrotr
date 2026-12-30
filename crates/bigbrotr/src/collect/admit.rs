@@ -1044,7 +1044,7 @@ enum By {
     Read,
     /// The known read of its batch found no body: it is new, or an earlier copy of the batch entered it.
     Absent,
-    /// A copy of live, or of a recovery, of an id that the map lacks: no read, and the chain reads its key.
+    /// A copy of live, or of a recovery, of an id that the map lacks: no read, and the chain asks the record.
     Unchecked,
 }
 
@@ -1536,7 +1536,7 @@ impl Stage {
 
     /// One admitted copy: outside its session's filter it is counted and dropped; an id that the map knows goes to the
     /// chain at once. Any other copy with bytes of the live pool, of a live subscription or of a recovery, waits for no
-    /// read: it goes to the chain as `Seen::Unsure`, which reads its key before the bodies of its epoch. A copy of history
+    /// read: it goes to the chain as `Seen::Unsure`, which asks the record before the bodies of its epoch. A copy of history
     /// waits for the known read.
     async fn copy(&mut self, copy: Admitted, permit: Permit) -> Result<(), Closed> {
         let now = self.clock.now_ms();
