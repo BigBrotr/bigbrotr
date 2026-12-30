@@ -10,7 +10,8 @@ use crate::cited::cited;
 use crate::common::{OPS, asked};
 use crate::markup::{Tag, tags, within};
 use crate::questions::{AT_ONCE, open_keeping, whole, words};
-use crate::recorded::AUTHOR;
+use crate::recorded::{AUTHOR, D};
+use crate::world::ch;
 use crate::zaps::receipts;
 
 /// The page of `question` with each value of `param`, one after the other. A parameter that a question gets later stops
@@ -137,14 +138,16 @@ async fn rows(db: &TempDb, sql: &str) -> Vec<Value> {
 }
 
 /// The measures that `row` of a statement and `item` of the document both have; `None` where one of them, or a name that both
-/// have, is another. A month of the view is its first day.
+/// have, is another; a value that one of them alone has is another. A month of the view is its first day.
 fn agree(row: &Value, item: &Value) -> Option<usize> {
     let mut measures = 0;
     for (name, of_view) in row.as_object().unwrap() {
-        // a share of too few answers has no number in the document, and the view gives it beside their number
-        let Some(of_document) = item.get(name).filter(|value| !value.is_null()) else {
+        let Some(of_document) = item.get(name) else {
             continue;
         };
+        if of_view.is_null() != of_document.is_null() {
+            return None;
+        }
         // a view gives a count over 53 bits as text
         let number = |v: &Value| v.as_f64().or_else(|| v.as_str()?.parse().ok());
         let is_same = match (number(of_view), number(of_document)) {
@@ -304,7 +307,20 @@ async fn no_choice_is_lost() {
 
 #[tokio::test]
 async fn no_choice_of_a_list_of_relays_is_lost() {
-    cites_what_it_shows(&filled().await, is_by_relay).await;
+    let db = filled().await;
+    // a relay under the 5 checks that its share needs, and over the 3 of the choice
+    let few = format!(
+        "INSERT INTO relay_reach (relay, day, reachable_s, unreachable_s, unknown_s, refused_s, checks, open_ms, read_ms) \
+         SELECT 1, toDate({D}), 43200, 43200, 0, 0, 4, [80], [120]"
+    );
+    ch(&db, &few).await;
+    // each relay was asked for a deleted target: of one that was not, the document says null and the view 0
+    let asked = format!(
+        "INSERT INTO id_checks (relay, month, claim, ins, served, not_served, not_checkable) \
+         SELECT number + 1, 202611, 'deleted_target', {D}, 0, 1, 0 FROM numbers(20)"
+    );
+    ch(&db, &asked).await;
+    cites_what_it_shows(&db, is_by_relay).await;
 }
 
 #[tokio::test]

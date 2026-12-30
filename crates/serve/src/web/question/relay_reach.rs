@@ -1,7 +1,9 @@
 //! `/stats/relay-reach`: how much of the time each relay could be reached from this installation, and how fast it answered
 //! (`bigbrotr.stats.relay_reach/1`): two measures side by side, never one score.
 
-use bigbrotr_core::doc::{CollectionScope, MissingWord, Network, RelayReach, RelayReachDoc};
+use bigbrotr_core::doc::{
+    CollectionScope, MIN_CHECKS, MissingWord, Network, RelayReach, RelayReachDoc,
+};
 use bigbrotr_query::ReadError;
 use bigbrotr_query::missing::Part;
 use bigbrotr_query::stats::{self, RelayReachAsk};
@@ -209,8 +211,15 @@ impl Reached {
             [] => String::new(),
             of => format!("\nWHERE {}", of.join(" AND ")),
         };
+        // the view holds a share back under the checks that a question has with no parameter
+        let share = match self.ask.min_checks {
+            MIN_CHECKS => "reachable_share".to_owned(),
+            least => format!(
+                "if(checks < {least}, NULL, reachable_s / nullIf(reachable_s + unreachable_s, 0)) AS reachable_share"
+            ),
+        };
         let sql = format!(
-            "SELECT relay, network, reachable_share, reachable_s, unreachable_s, unknown_s, refused_s, checks, open_p50_ms, read_p50_ms\nFROM bb.relay_reach(days = {}){of}\nORDER BY reachable_share DESC NULLS LAST, relay",
+            "SELECT relay, network, {share}, reachable_s, unreachable_s, unknown_s, refused_s, checks, open_p50_ms, read_p50_ms\nFROM bb.relay_reach(days = {}){of}\nORDER BY reachable_share DESC NULLS LAST, relay",
             self.ask.days
         );
         let source = Source::new(&["bb.relay_reach"], as_of_ms).of_list(context.json(document));

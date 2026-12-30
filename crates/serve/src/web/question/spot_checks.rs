@@ -335,10 +335,11 @@ impl Answers {
             SpotCheckSort::ServedShare => "claimed_absent_served_share DESC NULLS LAST",
             SpotCheckSort::Relay => "relay",
         };
-        // the view has the newest numbers alone
+        // the view has the newest numbers alone, and a share of any number of answers
+        let least = read.doc.params.min_answers;
         let sql = self.ask.as_of.is_none().then(|| {
             format!(
-                "SELECT relay, month, announced_not_served_share, announced_served + announced_not_served AS listed,\n       claimed_absent_served_share, claimed_absent_served + claimed_absent_not_served AS absent\nFROM bb.id_checks\nWHERE month >= '{}' AND month <= '{}'{}\nORDER BY {order}",
+                "SELECT relay, month, announced_served + announced_not_served AS listed,\n       if(listed < {least}, NULL, c.announced_not_served_share) AS announced_not_served_share,\n       claimed_absent_served + claimed_absent_not_served AS absent,\n       if(absent < {least}, NULL, c.claimed_absent_served_share) AS claimed_absent_served_share\nFROM bb.id_checks AS c\nWHERE month >= '{}' AND month <= '{}'{}\nORDER BY {order}",
                 fmt::day(from),
                 fmt::day(to),
                 of.unwrap_or_default()
