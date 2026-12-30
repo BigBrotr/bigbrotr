@@ -1029,14 +1029,14 @@ async fn a_rebuild_leaves_out_a_relay_that_does_not_fit() {
     of.kept_the_limits().await;
 }
 
-// Property: with too little memory for any relay a rebuild fails whole, once more relays than docs/spec/statistics.md#left-out
-// lets out have failed alone: no relay is named, and every row stays. Source of truth: the rows before it, the relays and
-// the limit as written here.
+// Property: with too little memory for any relay a rebuild fails whole, once one relay more than the 16 of
+// docs/spec/statistics.md#left-out has failed alone: no relay is named, and every row stays. Source of truth: the rows before
+// it, the relays and the limit as written here.
 #[tokio::test]
 async fn a_rebuild_with_room_for_no_relay_fails_whole() {
-    let of = TooLarge::with(3, 20).await;
+    let of = TooLarge::with(3, 16).await;
     of.day(D, TooLarge::ENOUGH).await;
-    assert_eq!(of.spans().await, ["20 1 200"]);
+    assert_eq!(of.spans().await, ["16 1 160"]);
     let rows = of.rows().await;
     // the other statements of the rebuild take 5.6 MiB at most
     let failed = of.rebuild(&COVERAGE[..1], D, 6 << 20).await;
@@ -1044,7 +1044,7 @@ async fn a_rebuild_with_room_for_no_relay_fails_whole() {
     let said = of.said().await;
     assert!(!said[0].1.contains("alone"), "{said:?}");
     assert_eq!(of.rows().await, rows);
-    // that of the day, and more refused ones than the 16 relays that can be left out
+    // that of the day, and a refused one for each relay at least
     let sent = sent(&of.rig, COVERAGE[0], 1 + 17).await;
     assert!(sent.iter().filter(|sent| sent.code == 241).count() > 16);
 }
