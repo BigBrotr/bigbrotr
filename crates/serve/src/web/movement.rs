@@ -267,7 +267,7 @@ mod tests {
         whole.map(|(d, _)| d.matches('M').count()).sum()
     }
 
-    // Property: an hour with no row is a hatch with its words, never a zero and never a point of a line; the hour of now,
+    // Property: an hour with no row is an empty place with its words, never a zero and never a point of a line; the hour of now,
     // whose events are not counted yet, has no column; and an hour with a row and no live event says so. Source of truth:
     // docs/spec/web.md#status, the rows here.
     #[test]
@@ -288,14 +288,19 @@ mod tests {
         };
         assert!(events.contains("not recorded") && events.contains(">40<"));
         assert_eq!(columns(events), 2, "{events}");
-        // the two hours between them, the second and the third of four, are one hatch over the whole height
-        let hatch = events.split_once(r#"<rect x="25%" width="50%""#);
-        let hatch = hatch.and_then(|(_, rest)| rest.split_once("/>"));
+        // the two hours between them, the second and the third of four, have their words in the middle and no mark
+        let texts = events.split(r#"<text x="50%""#).skip(1);
+        let mut words = texts.filter_map(|text| text.split_once("</text>"));
         assert!(
-            hatch.is_some_and(|(rect, _)| rect.contains("hatchbox")),
+            words.any(|(text, _)| text.ends_with(">not recorded")),
             "{events}"
         );
-        assert!(delay.contains("no live event") && delay.contains("not recorded"));
+        assert!(!events.contains("hatchbox"), "{events}");
+        // no hour has a delay: the reasons, and no chart
+        assert!(
+            delay.contains("live event; not recorded") && !delay.contains("<figure"),
+            "{delay}"
+        );
         assert!(disk.contains("903.4") && memory.contains("1.3"));
         // an hour in which collect began has no disk, and its row stands
         let start = StatusHour {
