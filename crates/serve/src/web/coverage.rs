@@ -10,9 +10,9 @@ use bigbrotr_core::doc::{
     CollectionRole, CoverageDoc, CoverageItems, HistoryReach, MethodCoverage, MonthRelays,
     RelayCoverage, StatusDoc, Window,
 };
-use bigbrotr_core::num;
 use bigbrotr_core::session::Status;
 use bigbrotr_core::time::{self, Axis, End, Time, created_day};
+use bigbrotr_core::{Method, num};
 use bigbrotr_query::{By, CoverageFilter, ReadError};
 
 use super::address::Address;

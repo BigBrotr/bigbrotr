@@ -1,7 +1,7 @@
 //! `/stats/relay-reach`: how much of the time each relay could be reached from this installation, and how fast it answered
 //! (`bigbrotr.stats.relay_reach/1`): two measures side by side, never one score.
 
-use bigbrotr_core::doc::{CollectionScope, Network, RelayReach, RelayReachDoc};
+use bigbrotr_core::doc::{CollectionScope, MissingWord, Network, RelayReach, RelayReachDoc};
 use bigbrotr_query::ReadError;
 use bigbrotr_query::missing::Part;
 use bigbrotr_query::stats::{self, RelayReachAsk};
