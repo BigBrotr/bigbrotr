@@ -124,6 +124,7 @@ impl Asks for Expected {
         let counted = Counted {
             complete: &doc.complete,
             citation: &doc.citation,
+            missing: &doc.missing,
         };
         let span = self.own.span(&doc.range, Period::Month);
         let why = periods(doc).why_none(&self.own, Some(self.kinds.first()), span);

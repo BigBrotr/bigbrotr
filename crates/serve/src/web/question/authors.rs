@@ -154,6 +154,7 @@ impl Asks for Authors {
         let counted = Counted {
             complete: &doc.complete,
             citation: &doc.citation,
+            missing: &doc.missing,
         };
         let periods = self.periods(doc);
         let span = self.own.span(&doc.range, self.period());

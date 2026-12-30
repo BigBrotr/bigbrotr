@@ -309,6 +309,8 @@ impl RankPage {
         let failed = doc.failed.as_deref();
         let failed = failed.map(|of| question::failure(&self.page.context, of, &doc.as_of));
         self.notices.extend(failed);
+        self.notices
+            .extend(question::in_doubt(&doc.missing, &doc.as_of));
         self.unknown = unknown(&doc.missing);
         self.choices = self.least().into();
         let next = doc.page.next.as_deref();
