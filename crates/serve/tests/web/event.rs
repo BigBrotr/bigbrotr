@@ -10,9 +10,10 @@ use crate::common::{Answer, OPS, app, asked, get, start};
 use crate::markup::{Tag, said, tags, within};
 use crate::recorded::AUTHOR;
 use crate::story::{
-    ARTICLE, DELETED, FIRST, LIST, LOWERED, MESSAGE, NOTE, REACTION, REQUEST, SECRET, VERSION,
-    WRITTEN, id, story,
+    ARTICLE, DELETED, FIRST, LIST, LOWERED, MADE, MESSAGE, NOTE, REACTION, REQUEST, SECRET,
+    VERSION, WRITTEN, id, story,
 };
+use crate::world::ch;
 
 /// The words that a reader sees, one space between two of them: a cell, an item and a paragraph stand apart.
 fn words(tags: &[Tag]) -> String {
@@ -290,6 +291,60 @@ async fn event_presence_line() {
     assert_eq!(
         words(within(&behind, "seen")),
         words(within(&shown, "seen"))
+    );
+}
+
+// Property (`web::had_is_not_still_has`): a relay that lost the event had it. The number of the page counts it, the line
+// beside it and the heading of the list say how many still have it, and a relay that never gave the event is in neither,
+// also when it dropped everything of that age. Source of truth: four relays gave or announced the event of the story, and
+// the rows written here take it away from two of them; docs/spec/web.md#event.
+#[tokio::test]
+async fn had_is_not_still_has() {
+    let db = story("mara", "a text").await;
+    let note = id(NOTE);
+    let addr = start(app(&db).await, http::api(), web::pages()).await;
+    let shown = async || {
+        let answer = asked(addr, &format!("/events/{note}"), OPS).await;
+        assert_eq!(answer.status, 200, "{}", answer.text());
+        tags(answer.text())
+    };
+    let before = shown().await;
+    let text = words(within(&before, "main"));
+    assert!(text.contains("4 of 10 relays had it < 2 s"), "{text}");
+    assert!(!text.contains("still"), "{text}");
+    let first_seen = "2026-12-02 15:10:00.000";
+    for sql in [
+        format!(
+            "INSERT INTO transitions (created_at, id, relay, at, ended, state, session) \
+             SELECT {MADE}, unhex('{note}'), arrayJoin([1, 3]), '{first_seen}', '{first_seen}', 'gone', 901"
+        ),
+        // the relay 9 was never asked for that time, and holds nothing so old
+        format!(
+            "INSERT INTO retention (relay, at, ended, session, access, t_from, t_min, n) \
+             VALUES (9, '{first_seen}', '{first_seen}', 902, 'anon', 0, {}, 400)",
+            MADE + 86_400
+        ),
+    ] {
+        ch(&db, &sql).await;
+    }
+    let after = shown().await;
+    let text = words(within(&after, "main"));
+    let line = "4 of 10 relays had it 1 still serves it 1 still announces it < 2 s after its date";
+    assert!(text.contains(line), "{text}");
+    let seen = words(within(&after, "seen"));
+    assert!(seen.starts_with("Still on 2 relays"), "{seen}");
+    assert_eq!(leads(within(&after, "seen")).len(), 2, "{seen}");
+    let gone = words(within(&after, "gone"));
+    assert!(
+        gone.starts_with("Not returned when asked again: 2 relays"),
+        "{gone}"
+    );
+    let head = after.iter().find(|t| t.get("name") == Some("description"));
+    let head = head.and_then(|t| t.get("content")).unwrap();
+    assert!(
+        head.contains("Served by 1 and announced by 1 of 10 relays")
+            && head.contains("2 relays did not return it when asked again."),
+        "{head}"
     );
 }
 

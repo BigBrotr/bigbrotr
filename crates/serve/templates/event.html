@@ -85,7 +85,7 @@
 {%- endif %}
 <section class="block" id="seen" aria-labelledby="h-seen">
   {%- if let Some(presence) = doc.presence %}
-  <div class="head"><h3 id="h-seen">Seen on {{ fmt::relays(presence.counts.served + presence.counts.announced) }}</h3><span class="aside">the first ones first</span></div>
+  <div class="head"><h3 id="h-seen">{% if presence.counts.gone > 0 %}Still{% else %}Seen{% endif %} on {{ fmt::relays(presence.counts.served + presence.counts.announced) }}</h3><span class="aside">the first ones first</span></div>
   {%- if !sighted.is_empty() %}
   <table class="tbl rows wide"><thead><tr><th>Relay</th><th>Presence</th><th>Method</th><th>First seen <span class="unit">(UTC)</span></th><th>After its date</th><th>Later</th><th class="num">Session</th></tr></thead><tbody>
   {%- for row in sighted.rows -%}
@@ -94,7 +94,7 @@
   </tbody></table>
   {%- else %}<p class="say">This installation saw it on no relay up to this instant.</p>
   {%- endif %}
-  {%- if sighted.more > 0 %}<p class="more"><a href="{{ path }}?presence=served,announced">All the relays that had it</a>, with each sighting</p>{% endif %}
+  {%- if sighted.more > 0 %}<p class="more"><a href="{{ path }}?presence=served,announced">All the relays that {% if presence.counts.gone > 0 %}still have{% else %}had{% endif %} it</a>, with each sighting</p>{% endif %}
   {%- if presence.counts.absent > 0 %}<p class="more"><a href="{{ path }}?presence=absent">Absent at the last check: {{ fmt::relays(presence.counts.absent) }}</a>&nbsp;· list them with their proofs</p>{% endif %}
   {%- if presence.counts.unknown > 0 %}<p class="more"><a href="{{ path }}?presence=unknown">Unknown: {{ fmt::relays(presence.counts.unknown) }}</a>&nbsp;· list them with the reason</p>{% endif %}
   {%- endif %}
