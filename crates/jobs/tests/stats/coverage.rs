@@ -10,7 +10,7 @@ use bigbrotr_jobs::stats::sql;
 use bigbrotr_store::coordination::Coordination;
 use bigbrotr_store::coverage::{Count, CoverageAt, Denominators, denominators};
 
-use crate::rig::{D, DAY, Ev, Numbers, ONE, Rig, Seen, T, after, hex32};
+use crate::rig::{D, DAY, Ev, Numbers, ONE, Rig, Seen, T, TABLES, after, hex32};
 use crate::run::{Sent, limited, memory, sent};
 
 const HOUR: u64 = 3_600;
@@ -910,6 +910,10 @@ impl TooLarge {
                 .await;
             }
         }
+        // every other table of the day has its days: a step works on these two alone
+        for table in TABLES.into_iter().filter(|table| !COVERAGE.contains(table)) {
+            rig.checkpoint(table, D + 2, "ok").await;
+        }
         TooLarge { rig }
     }
 
@@ -964,9 +968,12 @@ impl TooLarge {
         of_span.map(|f| (f.table.tries, f.table.says())).collect()
     }
 
+    /// Each statement of the three steps and the rebuild, or of the two steps and the two rebuilds: one of the months for each
+    /// of them, and of the spans those that were refused too.
     async fn kept_the_limits(&self) {
-        for table in COVERAGE {
-            let all = sent(&self.rig, table, 6).await;
+        for (table, n) in COVERAGE.into_iter().zip([6, 4]) {
+            let all = sent(&self.rig, table, n).await;
+            assert!(all.len() >= n, "{table}: {all:?}");
             assert!(all.iter().all(Sent::kept_its_limit), "{table}: {all:?}");
         }
     }
