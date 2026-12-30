@@ -1072,12 +1072,13 @@ async fn a_relay_with_new_events_is_no_alias_of_an_empty_one() {
     assert_eq!(c.state(&new).await, Some(("active".into(), None)));
 }
 
-/// A host of two relays with one document, which ask each socket for a login and serve it without one. `/` and the unknown
-/// paths reach the first, which has no event; `/busy` is the second, which closes the socket at each `REQ`.
-fn busy_host() -> u16 {
+/// A host of two relays with one document, which ask each socket for a login. `/` and the unknown paths reach the first,
+/// `/other` the second. Each gives its message to a `REQ`: the verb and what follows the id of the subscription. `None`
+/// closes the socket.
+fn login_host(first: Option<[&'static str; 2]>, second: Option<[&'static str; 2]>) -> u16 {
     let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
     let port = listener.local_addr().unwrap().port();
-    let serve = |tcp: TcpStream| {
+    let serve = move |tcp: TcpStream| {
         let mut head = [0; 2_048];
         let n = tcp.peek(&mut head).unwrap_or_default();
         let head = String::from_utf8_lossy(&head[..n]).to_lowercase();
@@ -1090,7 +1091,10 @@ fn busy_host() -> u16 {
             let _ = (&tcp).write_all(answer.as_bytes());
             return;
         }
-        let busy = head.starts_with("get /busy ");
+        let gives = match head.starts_with("get /other ") {
+            true => second,
+            false => first,
+        };
         let Ok(mut ws) = tokio_tungstenite::tungstenite::accept(tcp) else {
             return;
         };
@@ -1100,12 +1104,13 @@ fn busy_host() -> u16 {
                 continue;
             };
             let req: serde_json::Value = serde_json::from_str(&text).unwrap();
-            if busy {
-                return;
-            }
+            let answer = match gives {
+                Some(["EOSE", _]) => serde_json::json!(["EOSE", req[1]]),
+                Some([verb, text]) => serde_json::json!([verb, req[1], text]),
+                None => return,
+            };
             if req[0] == "REQ" {
-                let eose = serde_json::json!(["EOSE", req[1]]).to_string();
-                let _ = ws.send(Message::text(eose));
+                let _ = ws.send(Message::text(answer.to_string()));
             }
         }
     };
@@ -1117,25 +1122,44 @@ fn busy_host() -> u16 {
     port
 }
 
-// Property: a relay that asks for a login and then gives no answer to the `REQ` said nothing of its events: it is no alias
-// of an empty relay with the same document, and that one's own unknown paths are. Source of truth: the frames that the
-// host of the test sends; the state read with SQL.
+// Property: a relay that gives no answer to the `REQ`, no reason for its `CLOSED`, or a fault of its own, said nothing of its
+// events: it is no alias of another one with the same document, which is empty or has the same fault. The unknown paths of
+// an empty relay are its aliases. Source of truth: the frames that the host of the test sends; NIP-01, whose example of
+// `error:` is a database that does not answer; the state read with SQL.
 #[tokio::test]
 async fn a_relay_that_does_not_answer_is_no_empty_one() {
     let c = Census::new().await;
-    let root = format!("ws://busy.test:{}", busy_host());
-    let dialer = c.net(&["busy.test"]).await;
+    let empty = Some(["EOSE", ""]);
+    let fault = Some(["CLOSED", "error: could not connect to the database"]);
+    let hosts = [
+        ("drops.test", empty, None),
+        ("no-reason.test", empty, Some(["CLOSED", ""])),
+        ("fault.test", fault, fault),
+    ];
+    let dialer = c.net(&hosts.map(|(host, ..)| host)).await;
     let tester = Tester::new(&dialer);
-    let of = c.put(active(&root)).await;
-    let [busy, x] = ["/busy", "/x"].map(|p| format!("{root}{p}"));
-    // One pass for each, as both take more connections than the root has for a test at once.
-    for (hour, url) in [&busy, &x].into_iter().enumerate() {
-        c.candidates(&[url]).await;
-        let at = T0 + i64::try_from(hour).unwrap() * HOUR;
-        c.validate(&tester, at).await;
+    let mut states = Vec::new();
+    for (host, first, second) in hosts {
+        let root = format!("ws://{host}:{}", login_host(first, second));
+        let of = c.put(active(&root)).await;
+        let [other, x] = ["/other", "/x"].map(|p| format!("{root}{p}"));
+        // One pass for each, as both take more connections than the root has for a test at once.
+        for (hour, url) in [&other, &x].into_iter().enumerate() {
+            c.candidates(&[url]).await;
+            let at = T0 + i64::try_from(hour).unwrap() * HOUR;
+            c.validate(&tester, at).await;
+        }
+        if first == empty {
+            assert_eq!(
+                c.state(&x).await,
+                Some(("alias".into(), Some(of))),
+                "{host}"
+            );
+        }
+        states.push((host, c.state(&other).await.map(|(state, _)| state)));
     }
-    assert_eq!(c.state(&x).await, Some(("alias".into(), Some(of))));
-    assert_eq!(c.state(&busy).await, Some(("active".into(), None)));
+    let active = Some("active".to_owned());
+    assert_eq!(states, hosts.map(|(host, ..)| (host, active.clone())));
 }
 
 // Property: an address that no test decides is a relay, so its events are collected; it is tested again a day later and
