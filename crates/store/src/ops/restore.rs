@@ -623,7 +623,6 @@ async fn restore(
         },
     )
     .await?;
-    disk_sync::set_form(store).await?;
     let since = store.disk().since();
     set_users(store, r.secrets, r.users, None)
         .await

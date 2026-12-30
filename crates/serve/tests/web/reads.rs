@@ -124,8 +124,9 @@ async fn no_chart_reads_raw_events() {
         let raw = raw_at(door);
         let wanted = match *door {
             door if door == author => of_documents.len(),
-            // the place of each event of the list by its id, and then the events by their whole keys
-            "/stats/cited" => 2,
+            // the place of each event of the list by its id, whether one that has none is being stored now
+            // (docs/spec/data.md#locators), and then the events by their whole keys
+            "/stats/cited" => 3,
             _ => 0,
         };
         assert_eq!(raw.len(), wanted, "{door}: {raw:#?}");

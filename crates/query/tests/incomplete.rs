@@ -389,6 +389,58 @@ async fn a_body_that_is_being_stored_is_not_absent() {
     assert_eq!(missing().await, none);
 }
 
+// Property: an answer that says that the record has not an id asks `by_arrival` once, and of that table the epochs that
+// are not acknowledged alone: its cost does not grow with the record. An answer with nothing missed does not ask it.
+// Source of truth: the granules in the query log of ClickHouse, and those of the parts.
+#[tokio::test]
+async fn a_missed_id_reads_the_epochs_that_are_not_done() {
+    const EPOCHS: u64 = 500;
+    const NUMBER: u64 = (T0 + 100) * 1000;
+    let db = record().await;
+    let q = query(&db).await;
+    let first = NUMBER - 1_000 * EPOCHS;
+    run(
+        &db,
+        &format!(
+            "INSERT INTO by_arrival (epoch, id8, kind, created_at, pk4) \
+             SELECT {first} + 1000 * intDiv(number, 2000), substring(SHA256(toString(number)), 1, 8), 1, {T0}, 'aaaa' \
+             FROM numbers(2000 * {EPOCHS})"
+        ),
+    )
+    .await;
+    let sql = format!(
+        "INSERT INTO batch (epoch, writer, w, ins, rows, chain_ms) VALUES ({NUMBER}, 'live', now(), 20000, 1, 1); \
+         INSERT INTO open_epoch (epoch, writer) VALUES ({first} + 100000, 'bulk')"
+    );
+    db.postgres().batch_execute(&sql).await.unwrap();
+    let there = direct(&db, "kind = 1").await.remove(0);
+    let gone = "cd".repeat(32);
+    let of = |ids: &[&str]| format!(r#"{{"ids": ["{}"]}}"#, ids.join(r#"", ""#));
+    for (ids, want) in [(vec![there.as_str()], 1), (vec![&there, MISSING, &gone], 1)] {
+        assert_eq!(page(&q, &of(&ids)).await.unwrap().len(), want);
+    }
+    let read: Vec<u64> = db
+        .query_log(
+            "SELECT ProfileEvents['SelectedMarks'] FROM system.query_log WHERE current_database = ? AND type = 'QueryFinish' \
+             AND query_kind = 'Select' AND has(tables, concat(current_database, '.by_arrival')) \
+             AND NOT has(databases, 'system')",
+            1,
+        )
+        .await;
+    let all: u64 = db
+        .clickhouse()
+        .query("SELECT sum(marks) FROM system.parts WHERE database = currentDatabase() AND table = 'by_arrival' AND active")
+        .fetch_one()
+        .await
+        .unwrap();
+    // The two ids are in one granule each of the open epoch, or on the border of two; the last granule of each part can
+    // hold a later epoch.
+    assert!(
+        read.len() == 1 && read[0] <= 8 && all > 900,
+        "{read:?} of {all}"
+    );
+}
+
 // Property (#2011): while `by_arrival` lacks rows after a rebuild that stopped behind its first month, each page by
 // arrival, with any field, the first one and one after a position, is `503 index-incomplete` of `by_arrival`, so no client
 // moves its cursor past an event that it did not get; the other pages, and the count of a filter by arrival, give all

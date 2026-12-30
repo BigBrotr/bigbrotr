@@ -72,8 +72,9 @@ const TAKE_FROM: &str = "INSERT INTO open_epoch (epoch, writer, authors) \
 /// it that is left at a seal is that of a take whose answer was lost, and nothing was sent under it. So its take runs
 /// on the connection that holds the lock of the lane.
 ///
-/// `authors`: the public keys of the bodies of an import block, one after the other. With them the rows of `by_arrival`
-/// name the keys of these bodies, when the block is cut (`doubt::Blocks`); none for collect, whose journal has the keys.
+/// `authors`: the public keys of the bodies of an import block, each once, sorted, one after the other. With them the
+/// rows of `by_arrival` name the keys of these bodies, when the block is cut (`doubt::Blocks`); none for collect, whose
+/// journal has the keys.
 ///
 /// After an error the transaction can be open or committed: the caller closes the connection, or ends.
 pub async fn take(
@@ -342,21 +343,24 @@ pub(crate) async fn list(c: &impl GenericClient) -> Result<Vec<(i64, BodyWriter)
         .collect()
 }
 
-/// The open numbers of `writer`, each with the authors of its bodies.
+/// The open numbers of `writer`.
 pub(crate) async fn of_writer(
     c: &impl GenericClient,
     writer: BodyWriter,
-) -> Result<Vec<(i64, Vec<u8>)>, Error> {
+) -> Result<Vec<i64>, Error> {
     let at = "read the open numbers of a writer";
-    c.query(
-        "SELECT epoch, authors FROM open_epoch WHERE writer = $1 ORDER BY epoch",
-        &[&writer.to_string()],
-    )
-    .await
-    .map_err(pg_error(at))?
-    .iter()
-    .map(|r| Ok((get(r, 0, at)?, get(r, 1, at)?)))
-    .collect()
+    let sql = "SELECT epoch FROM open_epoch WHERE writer = $1 ORDER BY epoch";
+    let rows = c.query(sql, &[&writer.to_string()]).await;
+    let rows = rows.map_err(pg_error(at))?;
+    rows.iter().map(|r| get(r, 0, at)).collect()
+}
+
+/// The `authors` of the open number `epoch` (`take`); none when it is no longer open.
+pub(crate) async fn authors(c: &impl GenericClient, epoch: i64) -> Result<Vec<u8>, Error> {
+    let at = "read the authors of an open number";
+    let sql = "SELECT authors FROM open_epoch WHERE epoch = $1";
+    let row = c.query_opt(sql, &[&epoch]).await.map_err(pg_error(at))?;
+    row.map_or(Ok(Vec::new()), |r| get(&r, 0, at))
 }
 
 /// The open numbers of every import.

@@ -162,7 +162,7 @@ impl Store {
     /// how many numbers it held, and each writer whose check or release failed with its error: the others are freed all
     /// the same.
     ///
-    /// The bodies of an import go onto the disk before its numbers go (`doubt::blocks`), and nobody waits here for a disk
+    /// The bodies of an import go onto the disk before its numbers go (`doubt::Blocks`), and nobody waits here for a disk
     /// that is slow: the numbers of an import can take one more tick, after the call that covers them.
     pub async fn free_stopped_writers(
         &self,
@@ -175,7 +175,7 @@ impl Store {
         for writer in writers {
             let numbers = match writer {
                 BodyWriter::Collect(_) => self.free(writer, now, None).await,
-                BodyWriter::Import(_) => self.free_import(writer, now).await,
+                BodyWriter::Import(run) => self.free_import(run, now).await,
             };
             if !matches!(numbers, Ok(0)) {
                 freed.push((writer, numbers));
@@ -187,7 +187,8 @@ impl Store {
     /// The slices of one tick, then the release once a call covers them all. It asks for no go-ahead of the governor: every
     /// walk by arrival ends below the number of the block until this is done, so it goes on in small steps, under the
     /// limits of a job, also while bulk work waits.
-    async fn free_import(&self, writer: BodyWriter, now: SystemTime) -> Result<u64, Error> {
+    async fn free_import(&self, run: NonZeroU16, now: SystemTime) -> Result<u64, Error> {
+        let writer = BodyWriter::Import(run);
         let mut leaving = self.leaving.0.lock().await;
         let mut wait = AGAIN_FIRST;
         if let Some(left) = leaving.get(&writer)
@@ -196,8 +197,7 @@ impl Store {
             match self.disk.rows(ended) {
                 Rows::Waiting => return Ok(0),
                 Rows::OnDisk => {
-                    let numbers = left.blocks.numbers();
-                    let freed = self.free(writer, now, Some(&numbers)).await?;
+                    let freed = self.free(writer, now, Some(&left.blocks.numbers)).await?;
                     leaving.remove(&writer);
                     return Ok(freed);
                 }
@@ -209,11 +209,11 @@ impl Store {
             return Ok(0);
         }
         let blocks = self
-            .postgres_run(Again::Always, |pg| Blocks::of(pg, writer))
+            .postgres_run(Again::Always, |pg| Blocks::of(pg, run))
             .await?;
         let mut left = match leaving.remove(&writer) {
             // Not those of a run that went on since the last tick and has stopped again.
-            Some(left) if left.ended.is_none() && left.blocks.numbers() == blocks.numbers() => left,
+            Some(left) if left.ended.is_none() && left.blocks.numbers == blocks.numbers => left,
             _ => Left {
                 blocks,
                 since: self.disk.since(),
@@ -225,13 +225,16 @@ impl Store {
         let mut written = Ok(());
         for _ in 0..SLICES_OF_A_TICK {
             if written.is_ok() && !left.blocks.is_done() {
-                written = left.blocks.next(&ch).await;
+                let authors = |number| {
+                    self.postgres_run(Again::Always, move |pg| open_epoch::authors(pg, number))
+                };
+                written = left.blocks.next(&ch, authors).await;
             }
         }
         if left.blocks.is_done() {
             let ended = self.disk.ended(left.since);
             if self.disk.rows(ended) == Rows::OnDisk {
-                return self.free(writer, now, Some(&left.blocks.numbers())).await;
+                return self.free(writer, now, Some(&left.blocks.numbers)).await;
             }
             left.ended = Some((ended, now + left.wait));
         }
@@ -268,7 +271,7 @@ impl Store {
                 }
                 if let Some(blocks) = blocks {
                     let open = open_epoch::of_writer(&tx, writer).await?;
-                    if !open.iter().map(|(number, _)| number).eq(blocks) {
+                    if open != blocks {
                         return Ok(0);
                     }
                 }

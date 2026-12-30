@@ -214,17 +214,16 @@ impl OfMonth {
 }
 
 /// The keys that `events` holds and that begin like one of `starts`, keys whose id has its first 8 bytes and zeros.
-/// `indexHint` picks the granules: the rows of one start are neighbours, and lie between its lowest and its highest id. So
-/// an author with any number of events in the same second costs no more than another one.
+/// The read opens each granule with an event of the same author in the same second. A narrower one would have to name the
+/// ids whole: the start of an id, filled up to a whole one, lies before or after each row of a part that has that body
+/// alone, and ClickHouse then leaves the part out.
 pub(crate) async fn begin(ch: &Client, starts: &[Key]) -> Result<Vec<Key>, Error> {
     let mut keys = Vec::new();
     for of in by_month(starts) {
         let (table, fields) = as_table(&of.keys);
         let sql = format!(
             "SELECT kind, pubkey, created_at, id, min(ins) AS ins FROM events WHERE _partition_id = '{}' \
-             AND indexHint((kind, pubkey, created_at, id) IN (SELECT kind, pubkey, created_at, \
-               toFixedString(concat(substring(id, 1, 8), arrayJoin([repeat(unhex('00'), 24), repeat(unhex('ff'), 24)])), 32) \
-               FROM {table})) \
+             AND (kind, pubkey, created_at) IN (SELECT kind, pubkey, created_at FROM {table}) \
              AND (kind, pubkey, created_at, toFixedString(substring(id, 1, 8), 8)) IN \
                (SELECT kind, pubkey, created_at, toFixedString(substring(id, 1, 8), 8) FROM {table}) \
              GROUP BY kind, pubkey, created_at, id",

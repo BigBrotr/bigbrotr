@@ -176,10 +176,11 @@ impl Store {
         }
         let since = self.disk.since();
         let writer = BodyWriter::Import(run);
-        let mut blocks = Blocks::of(&lock.pg, writer).await?;
+        let mut blocks = Blocks::of(&lock.pg, run).await?;
         if !blocks.is_done() {
             while !blocks.is_done() {
-                blocks.next(&ch).await?;
+                let authors = |number| open_epoch::authors(&lock.pg, number);
+                blocks.next(&ch, authors).await?;
             }
             self.disk.sync(since).await?;
         }

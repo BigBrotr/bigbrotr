@@ -22,8 +22,8 @@ mod chain {
     use std::sync::Arc;
     use std::time::Duration;
 
-    use bigbrotr_core::{EventId, Kind};
     use bigbrotr_core::nip19::Input;
+    use bigbrotr_core::{EventId, Kind};
     use bigbrotr_replay::fixtures::{keys, signed};
     use bigbrotr_store::chain::{COLD_QUOTA_MAX, Inputs, Item};
     use bigbrotr_store::dedupe::Recent;
@@ -423,13 +423,7 @@ mod chain {
         let tags = vec![vec!["t".to_owned(), "cut".to_owned()]];
         let mut epoch = testkit::epoch(0);
         for (n, month) in (0..20).zip([1_790_000_000, 1_780_000_000].into_iter().cycle()) {
-            let e = signed(
-                &keys()[0],
-                month + n,
-                Kind(1),
-                tags.clone(),
-                n.to_string(),
-            );
+            let e = signed(&keys()[0], month + n, Kind(1), tags.clone(), n.to_string());
             epoch.push(known_copy_at(&e, relay, 1, Level::Full), Seen::New);
         }
         testkit::seal(&mut epoch, SEAL_MS, W_MS);

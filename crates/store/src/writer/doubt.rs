@@ -3,7 +3,8 @@
 //! good one takes the failure with it, and the page cache goes on showing the rows until it lets them go. So whoever
 //! starts, or goes on with the work of a process that ended, writes again what it is about to take for stored.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::BTreeMap;
+use std::num::NonZeroU16;
 
 use bigbrotr_core::{EventId, Kind, PubKey};
 use tokio_postgres::GenericClient;
@@ -68,8 +69,7 @@ pub(super) async fn bodies(ch: &Client, keys: &[Key]) -> Result<BTreeMap<u32, u6
         if rows == 0 {
             continue;
         }
-        let sql =
-            format!("INSERT INTO events SELECT DISTINCT * FROM events {filter} AND {DOUBT}");
+        let sql = format!("INSERT INTO events SELECT DISTINCT * FROM events {filter} AND {DOUBT}");
         insert(fallback::with_fields(ch.query(&sql), &fields))
             .await
             .map_err(ch_error("write the bodies in doubt again"))?;
@@ -134,53 +134,52 @@ impl Arrival {
 /// work goes in slices, each by the keys of its own bodies. A slice has bodies of one month: each month that a read by
 /// key asks is a statement of its own (`fallback::by_month`).
 pub(crate) struct Blocks {
-    open: Vec<Block>,
-    /// The blocks that are written, and of the next one the last row that is.
+    run: NonZeroU16,
+    pub(crate) numbers: Vec<i64>,
+    /// The blocks that are written, and of the next one the last row that is, its authors, and what was found of it.
     written: usize,
     after: Option<Arrival>,
-}
-
-struct Block {
-    number: i64,
-    /// The authors of its bodies, by the start that `by_arrival` has of them.
-    authors: HashMap<[u8; 4], Vec<PubKey>>,
+    authors: Vec<u8>,
+    named: usize,
+    stored: usize,
 }
 
 impl Blocks {
-    pub(crate) async fn of(pg: &impl GenericClient, import: BodyWriter) -> Result<Blocks, Error> {
-        let open = open_epoch::of_writer(pg, import).await?;
-        let block = |(number, all): (i64, Vec<u8>)| {
-            let mut authors: HashMap<_, Vec<PubKey>> = HashMap::new();
-            for author in all.as_chunks::<32>().0 {
-                let start = [author[0], author[1], author[2], author[3]];
-                authors.entry(start).or_default().push(PubKey(*author));
-            }
-            Block { number, authors }
-        };
+    pub(crate) async fn of(pg: &impl GenericClient, run: NonZeroU16) -> Result<Blocks, Error> {
         Ok(Blocks {
-            open: open.into_iter().map(block).collect(),
+            run,
+            numbers: open_epoch::of_writer(pg, BodyWriter::Import(run)).await?,
             written: 0,
             after: None,
+            authors: Vec::new(),
+            named: 0,
+            stored: 0,
         })
     }
 
-    pub(crate) fn numbers(&self) -> Vec<i64> {
-        self.open.iter().map(|block| block.number).collect()
-    }
-
     pub(crate) fn is_done(&self) -> bool {
-        self.written == self.open.len()
+        self.written == self.numbers.len()
     }
 
     /// Writes the next slice. After an error the next call writes the same one. The caller makes the call of the disk.
-    pub(crate) async fn next(&mut self, ch: &Client) -> Result<(), Error> {
-        let Some(block) = self.open.get(self.written) else {
+    /// `authors` reads those of an open number: of one block at a time, as a block can have a million.
+    pub(crate) async fn next<A>(
+        &mut self,
+        ch: &Client,
+        authors: impl FnOnce(i64) -> A,
+    ) -> Result<(), Error>
+    where
+        A: Future<Output = Result<Vec<u8>, Error>>,
+    {
+        let Some(&number) = self.numbers.get(self.written) else {
             return Ok(());
         };
         let columns = Arrival::COLUMNS;
-        let mut slice = format!("epoch = {}", block.number);
+        let mut slice = format!("epoch = {number}");
         if let Some(after) = &self.after {
             slice.push_str(&format!(" AND ({columns}) > {}", after.values()));
+        } else {
+            (self.authors, self.named, self.stored) = (authors(number).await?, 0, 0);
         }
         let mut rows: Vec<Arrival> = ch
             .query(&format!(
@@ -193,28 +192,54 @@ impl Blocks {
         let month = |row: &Arrival| partition(row.created_at);
         let of_first = rows.first().map(month);
         rows.truncate(rows.partition_point(|row| Some(month(row)) == of_first));
+        let mut stored = 0;
         if let Some(last) = rows.last() {
             // First, so that they name each body of it, also one that made a stored row richer.
             let of_slice = format!("{DOUBT} AND {slice} AND ({columns}) <= {}", last.values());
             again(ch, "by_arrival", &of_slice).await?;
             let mut starts = Vec::new();
             for (n, row) in rows.iter().enumerate() {
-                let authors = block.authors.get(&row.pk4).into_iter().flatten();
-                starts.extend(authors.map(|&pubkey| start_of(row, pubkey)));
+                let authors = begin_with(&self.authors, row.pk4);
+                if authors.is_empty() {
+                    // Left out, its body would lack its rows with no sign.
+                    return Err(Error::Import {
+                        run: self.run,
+                        reason: "a cut block names an author that its open number does not have, so the number stays open",
+                    });
+                }
+                starts.extend(authors.iter().map(|&pubkey| start_of(row, PubKey(pubkey))));
                 // An author costs nothing, so many can share a start.
                 if starts.len() >= fallback::BATCH || n + 1 == rows.len() {
                     let keys = fallback::begin(ch, &std::mem::take(&mut starts)).await?;
                     bodies(ch, &keys).await?;
                     rebuild::of_bodies(ch, &keys).await?;
+                    stored += keys.len();
                 }
             }
         }
+        (self.named, self.stored) = (self.named + rows.len(), self.stored + stored);
         self.after = rows.last().copied();
         if found < SLICE && rows.len() == found {
+            // A block that was cut before its bodies names some that nobody stored, so fewer are no error.
+            tracing::info!(
+                run = self.run,
+                number,
+                named = self.named,
+                stored = self.stored,
+                "the stored bodies of a cut block have their locator rows"
+            );
             (self.written, self.after) = (self.written + 1, None);
         }
         Ok(())
     }
+}
+
+/// Those of `authors`, sorted keys one after the other, that begin with `start`.
+fn begin_with(authors: &[u8], start: [u8; 4]) -> &[[u8; 32]] {
+    let authors = authors.as_chunks::<32>().0;
+    let from = authors.partition_point(|author| author[..4] < start[..]);
+    let to = authors.partition_point(|author| author[..4] <= start[..]);
+    &authors[from..to]
 }
 
 /// The key of a body of `pubkey` with the row `arrival`, whose id has only its start.

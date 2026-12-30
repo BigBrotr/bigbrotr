@@ -52,7 +52,6 @@ use bigbrotr_jobs::JobsCmd;
 use bigbrotr_serve::ServeCmd;
 use bigbrotr_serve::http::changes;
 use bigbrotr_store::coordination::Coordination;
-use bigbrotr_store::disk_sync;
 use bigbrotr_store::migrations::reader::{POSTGRES_READER, set_reader};
 use bigbrotr_store::migrations::users::{USERS, UserError, set_users};
 use bigbrotr_store::migrations::{self, Machine};
@@ -577,9 +576,6 @@ fn store(cmd: StoreCmd, global: &Global, out: &Out) -> u8 {
             let secrets = Facts::default().secrets;
             set_users(&store, &secrets, &USERS, machine).await?;
             set_reader(&store, &secrets, POSTGRES_READER).await?;
-            disk_sync::set_form(&store)
-                .await
-                .map_err(UserError::Engine)?;
         }
         Ok(report)
     });
