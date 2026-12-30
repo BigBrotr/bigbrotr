@@ -1017,8 +1017,9 @@ async fn many(db: &TempDb, n: u64) {
 
 // Property: a filter whose estimate is over the budget gets `422 query-too-broad` with the budget, the estimate and
 // what makes it pass, a narrower window but for an address, whose versions are read at every `created_at`; and
-// ClickHouse ran no read for it: the query log of the reader holds the `EXPLAIN ESTIMATE` of
-// the path and nothing else, while the same filter inside the budget shows its reads there. The versions of an
+// ClickHouse ran no read for it: the query log of the reader holds the `EXPLAIN ESTIMATE` of the path, for a count also the
+// look for one row of the range that fits, and nothing else, while the same filter inside the budget shows its reads
+// there. The versions of an
 // address are such a read, on the path of `coordinates` and on the path of `ids` with `coordinates`. The statements of the
 // page inside the operator budget carry its limits. Source of truth: `system.query_log` of the engine, read as admin,
 // and docs/spec/api.md#budget.
@@ -1169,17 +1170,18 @@ async fn budget_refuses_before_running() {
                  WHERE current_database = ? AND user = '{reader}' AND type = 'QueryFinish' \
                  AND startsWith(log_comment, 'query ') ORDER BY event_time_microseconds"
             ),
-            133,
+            134,
         )
         .await;
     let comments: Vec<&str> = log.iter().map(|r| r.0.as_str()).collect();
-    // each refusal (a page, then a count, of each filter) ran estimates and nothing else. A page: the whole range, then
-    // the hour and its 12 halves down to one second. An author with a kind has three paths, each estimated every time, and
-    // `events` in key order first, for the hour and four halves. A count: the whole range, 1970 to `until`, by each path,
-    // then by the best one, with its halves for the `since` that fits: 31 down to one second of `by_time`, whose granule
-    // never does, and 23 to the last granule of `events`, of 226 rows. `address`: one. The page of `ids` with
-    // `coordinates` read the `id_index` rows and the body of its id, and ended at the estimate of the versions; then the page inside the budget: the estimate of
-    // the range of `by_time`, its batch, then the bodies and their marks. A read by a few keys has no estimate
+    // each refusal (a page, then a count, of each filter) ran estimates, and one of them a read of one row. A page: the
+    // whole range, then the hour and its 12 halves down to one second. An author with a kind has three paths, each
+    // estimated every time, and `events` in key order first, for the hour and four halves. A count: the whole range, 1970 to
+    // `until`, by each path, then by the best one, with its halves for the `since` that fits: 31 down to one second of
+    // `by_time`, whose granule never does, and 23 to the last granule of `events`, of 226 rows, and the look for an event in
+    // it. `address`: one. The page of `ids` with `coordinates` read the `id_index` rows and the body of its id, and ended at
+    // the estimate of the versions; then the page inside the budget: the estimate of the range of `by_time`, its batch,
+    // then the bodies and their marks. A read by a few keys has no estimate
     let mut expected = vec!["query by_time estimate"; 1 + 13];
     expected.extend(["query by_time estimate"; 1 + 31]);
     let paths = [
@@ -1192,6 +1194,7 @@ async fn budget_refuses_before_running() {
     expected.extend(paths.repeat(13));
     expected.extend(paths);
     expected.extend([paths[0]; 1 + 23]);
+    expected.push("query events_key read");
     let address = "query address estimate";
     expected.extend([address, address].repeat(2));
     expected.extend([

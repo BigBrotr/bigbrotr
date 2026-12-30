@@ -15,8 +15,8 @@ One file per issue, <slug>.md. The header lines come first, then an empty line, 
     Locks: format                   optional
     Depends on: other-slug, #12     optional: a slug of this folder, the number of an issue that exists,
                                     or "*": every other file of the same milestone (the close issue)
-Checked before any call: the header values, a body of at most 400 words with 3 to 6 boxes (1 to 6 for a
-needs-owner, "Hardening ...", "Close ..." or "Study: ..." issue; a later issue: no box, at most 60 words, no
+Checked before any call: the header values, a body with 3 to 6 boxes (1 to 6 for a
+needs-owner, "Hardening ...", "Close ..." or "Study: ..." issue; a later issue: no box, no
 milestone but its own Milestone line, no dependency), no cycle,
 open issues plus new issues inside open_issues of tools/profile, and at stakes high the label critical on every
 issue of a lane whose "Critical" cell in ROADMAP.md says yes.
@@ -90,18 +90,17 @@ def check(issues, lanes, critical=()):
     """Exit with every header or size error of the files. critical: the critical lanes at stakes high."""
     lines, slugs = [], {i["slug"] for i in issues}
     for i in issues:
-        head, words, boxes = i["head"], len(i["body"].split()), len(re.findall(r"^\s*- \[ \]", i["body"], re.M))
+        head, boxes = i["head"], len(re.findall(r"^\s*- \[ \]", i["body"], re.M))
         bad_refs = sorted({m for m in SLUG.findall(i["body"]) if m not in slugs})
         bad = ["Type %r is not one of %s" % (head.get("Type"), ", ".join(TYPES))] * (head.get("Type", "Task") not in TYPES)
         bad += ["label %r is not one of %s" % (l, ", ".join(LABELS)) for l in split(head.get("Labels")) if l not in LABELS]
         bad += ["lane %r is not in ROADMAP.md" % l for l in split(head.get("Lane")) if lanes and l not in lanes]
-        bad += ["%d words; the limit is 400" % words] * (words > 400)
         bad += ["#%s names no file of this folder: write its issue number" % r for r in bad_refs]
         bad += ["lane %r is critical (stakes high): add the label critical" % l for l in split(head.get("Lane"))
                 if l in critical and "critical" not in split(head.get("Labels"))]
         light = "needs-owner" in split(head.get("Labels")) or head["Title"].startswith(("Hardening ", "Close ", "Study:"))
         if "later" in split(head.get("Labels")):  # one sentence and its source: no box, no plan
-            bad += ["a later issue has no box"] * (boxes > 0) + ["%d words; a later issue has at most 60" % words] * (words > 60)
+            bad += ["a later issue has no box"] * (boxes > 0)
             bad += ["a later issue has no Depends on line"] * bool(i.get("deps"))
         else:
             bad += ["%d boxes; this issue has %d to 6" % (boxes, 1 if light else 3)] * (not (1 if light else 3) <= boxes <= 6)

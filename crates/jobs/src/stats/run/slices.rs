@@ -141,12 +141,15 @@ fn cells(
     }
 }
 
-/// Counts the rows of a fill for its slices: the rows of the record tables `tables` that the fill reads, with an insert
-/// day of `d1` to `d2` and `created_at` in `range`. One statement per table and range counts the hours, then each hour
-/// above `k` by minute and each minute above `k` by second.
+/// A table that a fill reads, and for how many rows of K one of its rows counts (docs/spec/statistics.md#slices).
+pub type Counted<'a> = (&'a str, u64);
+
+/// Counts the rows of a fill for its slices: the rows of the tables `tables` that the fill reads, with an insert day of
+/// `d1` to `d2` and `created_at` in `range`. One statement per table and range counts the hours, then each hour above `k`
+/// by minute and each minute above `k` by second.
 pub async fn count(
     job: Job<'_>,
-    tables: &[&str],
+    tables: &[Counted<'_>],
     (d1, d2): (u16, u16),
     range: RangeInclusive<u64>,
     k: u64,
@@ -161,7 +164,7 @@ pub async fn count(
             .zip([&mut counts.hours, &mut counts.minutes, &mut counts.seconds])
     {
         for part in &ranges {
-            for &tbl in tables {
+            for &(tbl, times) in tables {
                 let params = [
                     ("tbl", tbl.into()),
                     ("width", width.into()),
@@ -171,7 +174,8 @@ pub async fn count(
                     ("b", (*part.end()).into()),
                 ];
                 for (cell, n) in rows::<(u64, u64)>(job, sql, &params, FILE).await? {
-                    *level.entry(cell).or_default() += n;
+                    let rows = level.entry(cell).or_default();
+                    *rows = rows.saturating_add(n.saturating_mul(times));
                 }
             }
         }

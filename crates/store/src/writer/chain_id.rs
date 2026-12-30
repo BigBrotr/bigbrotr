@@ -1,8 +1,8 @@
 //! The query ids of the writers of the record (docs/spec/data.md#writer-stopped): the chain ids of collect,
-//! `chain:<database>:<table>:<lane>:<token>`, the census ids, `census:<database>:<table>:<token>`, and the import ids,
-//! `import:<database>:<run>:<n>:<token>`. The one code that builds them, stops the inserts that carry one, and counts
-//! those that run. The token is the PostgreSQL row `chain_token`,
-//! which no ClickHouse user can read, so no other user can hold an id and stop a writer.
+//! `chain:<database>:<table>:<lane>:<token>`, the census ids, `census:<database>:<table>:<token>`, the import ids,
+//! `import:<database>:<run>:<n>:<token>`, and those of the copies of stored rows (`writer::copies`). The one code that
+//! builds them, stops the inserts that carry one, and counts those that run. The token is the PostgreSQL row
+//! `chain_token`, which no ClickHouse user can read, so no other user can hold an id and stop a writer.
 
 use std::num::NonZeroU16;
 use std::sync::Arc;
@@ -72,15 +72,19 @@ const UNLISTED_POLL: std::time::Duration = std::time::Duration::from_millis(2);
 /// The ClickHouse error name of code 216: a query with this id runs, of this user or of another one.
 const HELD: &str = "(QUERY_WITH_SAME_ID_IS_ALREADY_RUNNING)";
 
-/// What every id of one installation holds: its ClickHouse database and the token.
-struct Installation {
-    database: String,
+/// What every id of one installation holds: its ClickHouse database and the token. No `Debug`: the token enters no log
+/// (docs/spec/security.md#logs).
+pub(super) struct Installation {
+    pub(super) database: String,
     token: String,
 }
 
 impl Installation {
     /// The database of `ch`, with the token of the PostgreSQL database of `pg`.
-    async fn read(ch: &Client, pg: &tokio_postgres::Client) -> Result<Installation, Error> {
+    pub(super) async fn read(
+        ch: &Client,
+        pg: &tokio_postgres::Client,
+    ) -> Result<Installation, Error> {
         let database: String = ch
             .query("SELECT currentDatabase()")
             .fetch_one()
@@ -95,13 +99,13 @@ impl Installation {
     }
 
     /// `:<token>`, the end of every id.
-    fn end(&self) -> String {
+    pub(super) fn end(&self) -> String {
         format!(":{}", self.token)
     }
 
     /// The queries of `system.processes` with an id of this installation that starts with `start`. Only the column
     /// `query_id` is read, the one that `collect` may read; a user without it gets the engine's `ACCESS_DENIED`.
-    async fn running(&self, ch: &Client, start: &str) -> Result<u64, Error> {
+    pub(super) async fn running(&self, ch: &Client, start: &str) -> Result<u64, Error> {
         ch.query(
             "SELECT count() FROM system.processes WHERE startsWith(query_id, ?) AND endsWith(query_id, ?)",
         )
@@ -114,7 +118,7 @@ impl Installation {
 
     /// The error `e` of a request with an id, at the step `at`, with the token replaced in the text of the engine: no
     /// error carries it into a log.
-    fn error(&self, at: &str, e: clickhouse::error::Error) -> Error {
+    pub(super) fn error(&self, at: &str, e: clickhouse::error::Error) -> Error {
         match e {
             clickhouse::error::Error::BadResponse(text) if text.contains(&self.token) => {
                 ch_error(at)(clickhouse::error::Error::BadResponse(

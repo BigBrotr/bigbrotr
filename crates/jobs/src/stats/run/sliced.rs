@@ -13,7 +13,7 @@ use serde_json::Value;
 
 use super::place::{self, Target};
 use super::slices::next_slice;
-use super::{Cell, Job, Params, Session, Slice, count, open, rows, send, slices};
+use super::{Cell, Counted, Job, Params, Session, Slice, count, open, rows, send, slices};
 use crate::Error;
 use crate::stats::sql;
 
@@ -35,7 +35,7 @@ pub struct Sliced<'a> {
     /// The other parameters.
     pub params: Params<'a>,
     /// The tables, with `created_at`, `id` and `ins`, and the insert days whose rows the slices count.
-    pub tables: &'a [&'a str],
+    pub tables: &'a [Counted<'a>],
     pub days: (u16, u16),
 }
 
@@ -213,7 +213,7 @@ pub(in crate::stats) async fn pieces(
     range: RangeInclusive<u64>,
     k: u64,
 ) -> Result<Vec<Piece>, Error> {
-    let counts = count(job, &[events], days, range.clone(), u64::MAX).await?;
+    let counts = count(job, &[(events, 1)], days, range.clone(), u64::MAX).await?;
     let mut pieces = packed(&counts.hours, (k / PIECES_OF_A_SLICE).max(LEAST_PIECE));
     for Piece { slice, .. } in &mut pieces {
         slice.a = slice.a.max(*range.start());
@@ -312,7 +312,6 @@ pub(crate) async fn in_parts<'a, P: Copy>(
     bounds: impl Fn(P) -> Vec<(&'static str, Value)>,
     cut: impl Fn(P) -> Cut<'a, P>,
 ) -> Result<Went, Error> {
-    let kind = statement.target.table();
     // Each part with the number of its cuts. The next one is the last, so the parts of a part go in its place.
     let mut parts = vec![(whole, 0)];
     let mut went = Went {
@@ -320,15 +319,11 @@ pub(crate) async fn in_parts<'a, P: Copy>(
         took: Duration::ZERO,
     };
     while let Some((part, cuts)) = parts.pop() {
-        session.prove().await?;
-        place::slice(job.store, session, statement.target).await?;
-        let params = [statement.params, &bounds(part)].concat();
-        let query = BLOCKS.iter().fold(
-            open(job.store, statement.sql, &params, kind)?,
-            |query, (name, value)| query.with_setting(*name, *value),
-        );
-        match send(job, session, query, kind).await {
-            Ok(took) => went.took = took,
+        match in_one(job, session, statement, &bounds(part)).await {
+            Ok(took) => {
+                went.took = took;
+                went.cuts = went.cuts.min(cuts);
+            }
             Err(error) => {
                 let smaller = if is_over_memory(&error) {
                     cut(part).await?
@@ -339,14 +334,32 @@ pub(crate) async fn in_parts<'a, P: Copy>(
                     return Err(error);
                 }
                 parts.extend(smaller.into_iter().rev().map(|part| (part, cuts + 1)));
-                continue;
             }
         }
-        session.prove().await?;
-        place::add_slice(job.store, session, statement.target).await?;
-        went.cuts = went.cuts.min(cuts);
     }
     Ok(went)
+}
+
+/// Puts the rows of the one part that `bounds` names in the target of `statement`, by one statement, and gives how long the
+/// engine worked on it. One that fails puts no row there.
+pub(crate) async fn in_one(
+    job: Job<'_>,
+    session: &Session,
+    statement: Statement<'_>,
+    bounds: Params<'_>,
+) -> Result<Duration, Error> {
+    let kind = statement.target.table();
+    session.prove().await?;
+    place::slice(job.store, session, statement.target).await?;
+    let params = [statement.params, bounds].concat();
+    let query = BLOCKS.iter().fold(
+        open(job.store, statement.sql, &params, kind)?,
+        |query, (name, value)| query.with_setting(*name, *value),
+    );
+    let took = send(job, session, query, kind).await?;
+    session.prove().await?;
+    place::add_slice(job.store, session, statement.target).await?;
+    Ok(took)
 }
 
 /// The parts of `slice`, in order, which hold each counted row of it once: the range packed again with half of its rows
@@ -368,7 +381,7 @@ async fn cut(job: Job<'_>, fill: Sliced<'_>, slice: Slice) -> Result<Vec<Slice>,
     }
     const FILE: &str = "id_ends";
     let mut found = Vec::new();
-    for &table in fill.tables {
+    for &(table, _) in fill.tables {
         let params = [
             ("tbl", table.into()),
             ("a", slice.a.into()),
@@ -450,9 +463,12 @@ impl Keys {
 
     /// The part in two halves of its range; none: it is one key.
     pub(crate) fn halves(self) -> Vec<Keys> {
-        between(self.p, self.q).map_or_else(Vec::new, |(q, p)| {
-            vec![Keys { q, ..self }, Keys { p, ..self }]
-        })
+        between(self.p, self.q).map_or_else(Vec::new, |at| self.cut(at).into())
+    }
+
+    /// The part in two, at what `halves` found: the last key of the one and the first of the other.
+    pub(in crate::stats) fn cut(self, (q, p): ([u8; 32], [u8; 32])) -> [Keys; 2] {
+        [Keys { q, ..self }, Keys { p, ..self }]
     }
 }
 

@@ -26,6 +26,7 @@ use super::fmt;
 use super::head::{Context, Share, Visit};
 use super::html::Html;
 use super::page::{Page, Place};
+use super::question::{failure, in_doubt};
 use super::relay;
 use super::relay_cells as cells;
 use super::state::{self, Lens};
@@ -140,6 +141,13 @@ pub(super) async fn coverage(
     Ok(Html::of(&CoveragePage::new(
         base, &address, &filter, &lists,
     )))
+}
+
+/// The last count of the numbers of `doc` failed, or nobody can say whether it did.
+pub(super) fn not_counted(doc: &CoverageDoc) -> Option<Html> {
+    let to = doc.complete_to.as_deref()?;
+    let failed = doc.failed.as_ref().map(|of| failure(of, to));
+    failed.or_else(|| in_doubt(&doc.missing, to))
 }
 
 /// The read failed, and nothing of the request is wrong (`400`) or not there (`404`).
@@ -554,6 +562,8 @@ struct CoveragePage {
     all_times: String,
     answer: Option<Html>,
     failed: Option<Html>,
+    /// The tables of the lists whose last count failed, also for one relay alone.
+    not_counted: Vec<Html>,
     /// The chart of the months; empty for none.
     months: Option<Html>,
     /// The months with low coverage, in words.
@@ -575,6 +585,10 @@ impl CoveragePage {
     /// The page over `base`, the frame of its reader.
     fn new(base: Page, address: &Address, filter: &CoverageFilter, lists: &Lists) -> CoveragePage {
         let doc = lists.months.as_ref().or(lists.relays.as_ref());
+        let docs = lists.months.iter().chain(&lists.relays);
+        let mut uncounted: Vec<Html> = docs.filter_map(not_counted).collect();
+        // what nobody knows of the one list nobody knows of the other one
+        uncounted.dedup();
         let as_of_ms = doc.map_or(0, |doc| doc.page.as_of_ms);
         let complete_to = doc.and_then(|doc| doc.complete_to.clone());
         let own_months = &[
@@ -663,6 +677,7 @@ impl CoveragePage {
             all_times: address.to(PATH, &["cursor", "month", "since", "until"], &[]),
             answer: months.and_then(|items| answer(items, day)),
             failed: lists.failed.clone(),
+            not_counted: uncounted,
             low: low.join(", "),
             months: months.map(|_| chart.map(|chart| chart.figure).unwrap_or_default()),
             earlier: earlier
