@@ -15,7 +15,7 @@
 //! a day, the size and the time of an answer, the events of a relay in a second.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
-use std::hash::{BuildHasher, RandomState};
+use std::hash::{BuildHasher, Hash, RandomState};
 use std::sync::{Arc, LazyLock, Mutex, PoisonError};
 use std::time::{Duration, SystemTime};
 
@@ -56,6 +56,11 @@ pub const EVERY_MS: i64 = 3_600_000;
 pub const FIRST_MS: i64 = 600_000;
 /// The URL texts of one transaction.
 const PART: usize = 1_000;
+/// A set of marks holds so many at most (start value, docs/spec/census.md#discovery-memory): 5 MB, and with a number beside
+/// each 9 MB, or 18 MB once some have left. A stranger decides how many URLs, hosts and events a day has.
+pub const MARKS: usize = 450_000;
+/// A report names so many hosts over their cap at most (start value): 3 MB of the longest names.
+const DROPPED: usize = 10_000;
 /// A read that does not fit in its memory is cut in parts of this share of its size, and these again, down to one event
 /// (start value, docs/spec/census.md#read-cut).
 const SMALLER: u64 = 4;
@@ -139,11 +144,16 @@ pub struct Report {
     pub accepted: u64,
     pub rejected: BTreeMap<Rejection, u64>,
     /// The events that named more than `EVENT_URLS` URLs.
-    pub capped: Vec<EventId>,
-    /// The hosts with URLs over their cap of the day, with how many.
+    pub capped: u64,
+    /// The URLs over the cap of the day of their host.
+    pub over: u64,
+    /// The hosts of these, with how many: the first `DROPPED` that the pass met.
     pub dropped: BTreeMap<String, u64>,
     pub known: u64,
     pub new: BTreeMap<Network, u64>,
+    /// The pass met more URL texts or hosts than it keeps marks of (`MARKS`). A text that came back later counts again, so
+    /// the numbers of URLs are upper bounds, and a host can have met its cap some URLs early (`Hosts`).
+    pub upper_bounds: bool,
 }
 
 impl Report {
@@ -159,6 +169,16 @@ impl Report {
             self.read.len() - 1
         });
         &mut self.read[at]
+    }
+
+    /// A URL of `host` is over the cap of the day.
+    fn over_cap(&mut self, host: &str) {
+        self.over += 1;
+        if let Some(urls) = self.dropped.get_mut(host) {
+            *urls += 1;
+        } else if self.dropped.len() < DROPPED {
+            self.dropped.insert(host.to_owned(), 1);
+        }
     }
 
     /// The pass reads the insert days `from` to `to`.
@@ -188,10 +208,12 @@ pub async fn pass(
     since: Option<Day>,
     at_ms: i64,
 ) -> Result<Report, Error> {
-    pass_in_reads(store, queue, own, since, at_ms, READ_EVENTS).await
+    let all = (READ_EVENTS, MARKS);
+    pass_in_reads(store, queue, own, since, at_ms, all).await
 }
 
-/// `pass` in reads of about `size` events: a test makes a read small in place of the record large.
+/// `pass` in reads of about `size` events, with sets of `marks` marks at most: a test makes a bound small in place of the
+/// record large.
 #[doc(hidden)]
 pub async fn pass_in_reads(
     store: &Store,
@@ -199,10 +221,11 @@ pub async fn pass_in_reads(
     own: Option<&RelayUrl>,
     since: Option<Day>,
     at_ms: i64,
-    size: u64,
+    (size, marks): (u64, usize),
 ) -> Result<Report, Error> {
-    let mut sorter = Sorter::new(store, queue, own, at_ms).await?;
-    sorter.size = size;
+    let mut counted = Counted::default();
+    let mut sorter = Sorter::new(store, queue, own, at_ms, &mut counted);
+    (sorter.size, sorter.marks) = (size, marks);
     let read = stored(&mut sorter, since, at_ms).await;
     if since.is_none() {
         let said = sorter.outcome(&read, at_ms, EVERY_MS).await;
@@ -305,11 +328,58 @@ fn day(at_ms: i64) -> Day {
     Day::try_from(at_ms.div_euclid(DAY_MS)).unwrap_or(Day::MAX)
 }
 
-/// A URL text as the sets of a pass keep it: 8 bytes in place of up to 4 KB, with the key of the process, so nobody
-/// outside can make two texts that meet.
-fn mark(text: &str) -> u64 {
+/// A URL text, a host or an event as the sets of a pass keep it: 8 bytes in place of up to 4 KB, with the key of the
+/// process, so nobody outside can make two that meet.
+fn mark(of: impl Hash) -> u64 {
     static KEY: LazyLock<RandomState> = LazyLock::new(RandomState::new);
-    KEY.hash_one(text)
+    KEY.hash_one(of)
+}
+
+/// Puts `mark` in `marks`, which start again when they hold `most`; whether it was not there, and whether they did.
+fn first(marks: &mut HashSet<u64>, mark: u64, most: usize) -> (bool, bool) {
+    if marks.contains(&mark) {
+        return (false, false);
+    }
+    let is_full = marks.len() >= most;
+    if is_full {
+        marks.clear();
+    }
+    marks.insert(mark);
+    (true, is_full)
+}
+
+/// How many candidates of this UTC day each host has, for its cap, by the marks of at most `most` hosts. When they are
+/// full those with the fewest leave, and a host that is not there counts as if it had `least`, the most of any that left
+/// or that never came in. So no host passes its cap, and on a day with more hosts one can meet it `least` URLs early.
+struct Hosts {
+    of: HashMap<u64, u32>,
+    least: u32,
+    most: usize,
+}
+
+impl Hosts {
+    /// `of`: the `most` hosts with the most candidates, or every one when there are fewer.
+    fn new(of: HashMap<u64, u32>, most: usize) -> Hosts {
+        let mut hosts = Hosts { of, least: 0, most };
+        if hosts.of.len() >= most {
+            hosts.least = hosts.fewest();
+        }
+        hosts
+    }
+
+    fn fewest(&self) -> u32 {
+        self.of.values().min().copied().unwrap_or(0)
+    }
+
+    /// What `host` has, to count one more. Each time that some leave `least` grows, so they leave 50 times at most before no
+    /// new host gets a candidate.
+    fn of(&mut self, host: u64) -> &mut u32 {
+        if self.of.len() >= self.most && !self.of.contains_key(&host) {
+            self.least = self.fewest();
+            self.of.retain(|_, urls| *urls > self.least);
+        }
+        self.of.entry(host).or_insert(self.least)
+    }
 }
 
 /// The way of a URL text to the queue, the same for every source: the URL rules, the known URLs, the cap of its host.
@@ -318,11 +388,14 @@ struct Sorter<'a> {
     queue: Option<&'a mut Queue>,
     at: SystemTime,
     at_ms: i64,
-    /// The candidates of this UTC day per host, those of the passes before included.
-    hosts: HashMap<String, u32>,
+    /// The installation's own URL, which no source brings.
+    own: Option<u64>,
+    /// The candidates of this UTC day per host, those of the passes before included; `None` until a URL is new.
+    hosts: Option<Hosts>,
     seen: HashSet<u64>,
-    /// The URLs over the cap of their host.
-    over: Vec<u64>,
+    /// `hosts` and `seen` hold so many marks at most.
+    marks: usize,
+    counted: &'a mut Counted,
     /// The expired candidates that wait again.
     again: u64,
     /// The events of one read, about at most.
@@ -336,37 +409,31 @@ struct Sorter<'a> {
 }
 
 impl<'a> Sorter<'a> {
-    async fn new(
+    fn new(
         store: &'a Store,
         queue: Option<&'a mut Queue>,
         own: Option<&RelayUrl>,
         at_ms: i64,
-    ) -> Result<Sorter<'a>, Error> {
-        let today = system_time(at_ms - at_ms.rem_euclid(DAY_MS));
-        let mut hosts = HashMap::new();
-        let entered = store.discovered_since(queue.as_deref(), today).await;
-        for url in entered.map_err(Error::Store)? {
-            // A stored URL is canonical; one that later rules refuse counts for no host.
-            if let Ok(url) = canonical(&url) {
-                *hosts.entry(url.host().to_owned()).or_insert(0) += 1;
-            }
-        }
-        Ok(Sorter {
+        counted: &'a mut Counted,
+    ) -> Sorter<'a> {
+        counted.begin(day(at_ms));
+        Sorter {
             store,
             queue,
             at: system_time(at_ms),
             at_ms,
-            hosts,
-            // read before any source, so that no source brings it
-            seen: own.map(|url| mark(url.as_str())).into_iter().collect(),
-            over: Vec::new(),
+            own: own.map(|url| mark(url.as_str())),
+            hosts: None,
+            seen: HashSet::new(),
+            marks: MARKS,
+            counted,
             again: 0,
             size: READ_EVENTS,
             left: Vec::new(),
             refused: None,
             missing: None,
             report: Report::default(),
-        })
+        }
     }
 
     /// Where the passes of the job `name` stand, `None` before its first one, after another try of what the engine
@@ -551,7 +618,7 @@ impl<'a> Sorter<'a> {
         row.events += mentions.events;
         row.urls += mentions.urls;
         row.distinct += number(mentions.texts.len());
-        self.report.capped.extend(mentions.capped);
+        self.capped(&mentions.capped);
         let mut texts = mentions.texts.into_iter();
         loop {
             let part: Vec<Mention> = texts.by_ref().take(PART).collect();
@@ -562,18 +629,42 @@ impl<'a> Sorter<'a> {
         }
     }
 
+    /// The events `capped` named more than `EVENT_URLS` URLs.
+    fn capped(&mut self, capped: &[EventId]) {
+        self.report.capped += number(capped.len());
+        for event in capped {
+            self.counted.event(event);
+        }
+    }
+
+    /// Whether the text or URL with this mark comes for the first time.
+    fn is_first(&mut self, mark: u64) -> bool {
+        let (is_first, is_full) = first(&mut self.seen, mark, self.marks);
+        self.report.upper_bounds |= is_full;
+        is_first
+    }
+
+    /// What the hosts have today. PostgreSQL reads every candidate of the day for it, so a pass asks once.
+    async fn hosts_of_today(&self) -> Result<Hosts, Error> {
+        let today = system_time(self.at_ms - self.at_ms.rem_euclid(DAY_MS));
+        let (queue, mark) = (self.queue.as_deref(), |host: &str| mark(host));
+        let of = self.store.discovered_since(queue, today, self.marks, mark);
+        Ok(Hosts::new(of.await.map_err(Error::Store)?, self.marks))
+    }
+
     /// One part of the URL texts of `source`, in the order in which the cap of a host takes them.
     async fn take(&mut self, source: &str, part: Vec<Mention>) -> Result<(), Error> {
         let mut urls: Vec<(RelayUrl, Option<EventId>)> = Vec::new();
         for m in part {
             match canonical(&m.text) {
                 Ok(url) => {
-                    if self.seen.insert(mark(url.as_str())) {
+                    let mark = mark(url.as_str());
+                    if self.own != Some(mark) && self.is_first(mark) {
                         urls.push((url, m.from));
                     }
                 }
                 Err(e) => {
-                    if self.seen.insert(mark(&m.text)) {
+                    if self.is_first(mark(m.text.as_str())) {
                         *self.report.rejected.entry(e.into()).or_insert(0) += 1;
                     }
                 }
@@ -588,23 +679,25 @@ impl<'a> Sorter<'a> {
         self.report.accepted += number(urls.len());
         self.report.known += number(known.len());
         let mut new = Vec::new();
-        for (url, from) in urls {
-            if known.contains(url.as_str()) {
-                continue;
+        urls.retain(|(url, _)| !known.contains(url.as_str()));
+        if !urls.is_empty() {
+            let mut hosts = match self.hosts.take() {
+                Some(hosts) => hosts,
+                None => self.hosts_of_today().await?,
+            };
+            for (url, from) in urls {
+                let host = hosts.of(mark(url.host()));
+                if *host >= HOST_URLS {
+                    self.report.over_cap(url.host());
+                    self.counted.url(mark(url.as_str()));
+                    continue;
+                }
+                *host += 1;
+                *self.report.new.entry(url.network()).or_insert(0) += 1;
+                new.push(candidate(url, source, from, self.at));
             }
-            let host = self.hosts.entry(url.host().to_owned()).or_insert(0);
-            if *host >= HOST_URLS {
-                *self
-                    .report
-                    .dropped
-                    .entry(url.host().to_owned())
-                    .or_insert(0) += 1;
-                self.over.push(mark(url.as_str()));
-                continue;
-            }
-            *host += 1;
-            *self.report.new.entry(url.network()).or_insert(0) += 1;
-            new.push(candidate(url, source, from, self.at));
+            self.report.upper_bounds |= hosts.least > 0;
+            self.hosts = Some(hosts);
         }
         if let Some(queue) = self.queue.as_mut() {
             let known: Vec<&str> = known.iter().map(String::as_str).collect();
@@ -758,27 +851,43 @@ struct LeftOut {
     no_room: u64,
 }
 
-/// The URLs and the events that the counters of the caps hold already: several events name a URL, the subscription hears
-/// an event on several relays, and each counts once. They start again with each UTC day, as the cap of a host does.
+/// The marks of the URLs and of the events that the counters of the caps hold already: several events name a URL, the
+/// subscription hears an event on several relays, and each counts once. They start again with each UTC day, as the cap
+/// of a host does, and when there are `MARKS` of them: one that comes back after that counts again.
 #[derive(Default)]
 struct Counted {
     day: Day,
-    events: HashSet<EventId>,
+    events: HashSet<u64>,
     urls: HashSet<u64>,
+    /// The events and the URLs that no counter has yet.
+    new: (u64, u64),
 }
 
 impl Counted {
-    fn count(&mut self, metrics: &CensusMetrics, day: Day, events: &[EventId], urls: &[u64]) {
+    /// A pass of the UTC day `day` begins.
+    fn begin(&mut self, day: Day) {
         if self.day != day {
             *self = Counted {
                 day,
                 ..Counted::default()
             };
         }
-        let events = events.iter().filter(|id| self.events.insert(**id)).count();
-        let urls = urls.iter().filter(|url| self.urls.insert(**url)).count();
-        metrics.discover_capped.inc_by(number(events));
-        metrics.discover_host_capped.inc_by(number(urls));
+    }
+
+    fn event(&mut self, event: &EventId) {
+        let (is_first, _) = first(&mut self.events, mark(event.0), MARKS);
+        self.new.0 += u64::from(is_first);
+    }
+
+    fn url(&mut self, url: u64) {
+        let (is_first, _) = first(&mut self.urls, url, MARKS);
+        self.new.1 += u64::from(is_first);
+    }
+
+    fn count(&mut self, metrics: &CensusMetrics) {
+        let (events, urls) = std::mem::take(&mut self.new);
+        metrics.discover_capped.inc_by(events);
+        metrics.discover_host_capped.inc_by(urls);
     }
 }
 
@@ -835,12 +944,12 @@ impl<R: Resolve + Sync> Discoverer<'_, R> {
             Some(&mut queue),
             self.options.own.as_ref(),
             at_ms,
-        )
-        .await?;
+            counted,
+        );
         let read = self.sources(&mut sorter, heard, at_ms).await;
         // What a cut pass counted holds: its parts are written.
+        sorter.counted.count(self.metrics);
         let report = &sorter.report;
-        counted.count(self.metrics, day(at_ms), &report.capped, &sorter.over);
         let (read, left) = match read {
             Ok(left) => (Ok(()), left),
             Err(e) => (Err(e), LeftOut::default()),
@@ -857,8 +966,9 @@ impl<R: Resolve + Sync> Discoverer<'_, R> {
             known = report.known,
             new = report.new.values().sum::<u64>(),
             again = sorter.again,
-            capped_events = report.capped.len(),
-            capped_urls = sorter.over.len(),
+            capped_events = report.capped,
+            capped_urls = report.over,
+            upper_bounds = report.upper_bounds,
             heard_too_long = left.too_long,
             heard_no_room = left.no_room,
             "a discovery pass ended"
@@ -874,8 +984,8 @@ impl<R: Resolve + Sync> Discoverer<'_, R> {
         at_ms: i64,
     ) -> Result<LeftOut, Error> {
         stored(sorter, None, at_ms).await?;
-        let mut live = std::mem::take(&mut *lock(heard));
-        sorter.report.capped.append(&mut live.capped);
+        let live = std::mem::take(&mut *lock(heard));
+        sorter.capped(&live.capped);
         for source in ["event", "nip66"] {
             let urls: Vec<Mention> = live
                 .urls
@@ -1235,6 +1345,57 @@ mod tests {
     use bigbrotr_core::PubKey;
 
     use super::*;
+
+    // Property (`census::a_host_without_a_mark_has_no_more_room`): a pass that keeps fewer hosts than a day has never takes a
+    // host for emptier than it is, and for fuller by `least` at most; with room for every host it is exact, and the marks
+    // never pass their bound. Source of truth: a count of every host beside it, over random hosts, few of them often.
+    #[test]
+    fn a_host_without_a_mark_has_no_more_room() {
+        let mut random = 3_038_u64;
+        let mut below = |n: u64| {
+            random = random
+                .wrapping_mul(6_364_136_223_846_793_005)
+                .wrapping_add(1);
+            (random >> 33) % n
+        };
+        for most in [3, 40, 1_000] {
+            let mut all: HashMap<u64, u32> = (0..200).map(|host| (host, 1)).collect();
+            all.extend((0..10).map(|host| (host, 30)));
+            let mut fullest: Vec<(u64, u32)> = all.clone().into_iter().collect();
+            fullest.sort_by_key(|(_, urls)| std::cmp::Reverse(*urls));
+            let mut hosts = Hosts::new(fullest.into_iter().take(most).collect(), most);
+            for _ in 0..3_000 {
+                let host = [below(10), below(900)][usize::from(below(2) == 0)];
+                let (kept, has) = (hosts.of(host), all.entry(host).or_insert(0));
+                let was = *kept;
+                if was < HOST_URLS {
+                    (*kept, *has) = (was + 1, *has + 1);
+                }
+                let has = *has - u32::from(was < HOST_URLS);
+                assert!(
+                    (has..=has + hosts.least).contains(&was),
+                    "{most}: {was} for {has}"
+                );
+                assert!(hosts.of.len() <= most, "{most}");
+            }
+            assert_eq!(hosts.least == 0, most == 1_000, "{most}: {}", hosts.least);
+        }
+    }
+
+    // Property (`census::a_set_of_marks_has_a_bound`): a set of marks never holds more than its bound, it knows each mark
+    // that it holds, and it says when it starts again, so the report can say that a text counts twice. Source of truth:
+    // the answers written here for a bound of 3.
+    #[test]
+    fn a_set_of_marks_has_a_bound() {
+        let mut marks = HashSet::new();
+        let said = [7, 7, 8, 9, 7, 10, 7, 10].map(|mark| {
+            let said = first(&mut marks, mark, 3);
+            assert!(marks.len() <= 3, "{mark}: {}", marks.len());
+            said
+        });
+        let (new, known, again) = ((true, false), (false, false), (true, true));
+        assert_eq!(said, [new, known, new, new, known, again, new, known]);
+    }
 
     /// The longest URL, R1 of docs/spec/census.md#url-rules, and the room of docs/spec/census.md#sources.
     const LONGEST: usize = 2_048;
