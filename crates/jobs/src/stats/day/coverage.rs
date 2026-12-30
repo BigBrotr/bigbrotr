@@ -3,7 +3,6 @@
 //! position of the job `left:<table>` has the first insert day that it lacks, and each later step asks it again from there.
 
 use std::collections::BTreeMap;
-use std::sync::{Mutex, PoisonError};
 
 use serde::{Deserialize, Serialize};
 
@@ -11,7 +10,7 @@ use super::step::Relays;
 use crate::Error;
 use crate::stats::failed::{self, Piece};
 use crate::stats::run::place::Target;
-use crate::stats::run::{self, Cut, Job, Session, Statement, in_parts};
+use crate::stats::run::{self, Job, Session, Statement, in_one, is_over_memory};
 use crate::stats::sql;
 
 /// With more relays than these that do not fit (start value), the host is short of memory and no relay is too large: then the
@@ -119,43 +118,40 @@ impl Filling<'_> {
         Ok(())
     }
 
-    /// The rows of `part`. Each of its relays has each of its days in one statement, or is left out from a day on and stands
-    /// in `left`, or this fails: a relay is left out by a statement that had this one alone (docs/spec/statistics.md#left-out).
-    async fn relays(&mut self, mut part: Relays) -> Result<(), Error> {
-        let (job, session, statement) = (self.job, self.session, self.statement);
-        let tables = (self.table, &*format!("{}_next", self.table));
-        loop {
-            let alone: Mutex<Option<Relays>> = Mutex::new(None);
-            let of = &alone;
-            let cut = |part| -> Cut<'_, Relays> {
-                Box::pin(async move {
-                    let seen = seen(job, tables, part).await?;
-                    let smaller = smaller(part, seen);
-                    if smaller.is_empty() && part.lo == part.hi && seen.last > 0 {
-                        *of.lock().unwrap_or_else(PoisonError::into_inner) = Some(part);
-                    }
-                    Ok(smaller)
-                })
+    /// The rows of `whole`. Each of its relays has each of its days in one statement, or is left out from a day on and stands
+    /// in `left`, or this fails (docs/spec/statistics.md#left-out).
+    async fn relays(&mut self, whole: Relays) -> Result<(), Error> {
+        let Filling {
+            job,
+            session,
+            statement,
+            ..
+        } = *self;
+        // the next part is the last, so the parts of a part go in its place
+        let mut parts = vec![whole];
+        while let Some(part) = parts.pop() {
+            let is_one = part.lo == part.hi;
+            // the rows of its later days are made from those of the days that it lacks
+            if is_one && self.left.contains_key(&part.lo) {
+                continue;
+            }
+            let Err(error) = in_one(job, session, statement, &part.bounds()).await else {
+                continue;
             };
-            let ran = in_parts(job, session, statement, part, Relays::bounds, cut).await;
-            let Err(error) = ran else { return Ok(()) };
-            let alone = alone.into_inner().unwrap_or_else(PoisonError::into_inner);
-            // the relays before it have their rows, and it has those of its days before this part
-            let Some(Relays {
-                days, lo: relay, ..
-            }) = alone
-            else {
-                return Err(error);
-            };
-            self.left.insert(relay, days.0);
-            if self.left.len() > MOST {
+            if !is_over_memory(&error) {
                 return Err(error);
             }
-            match relay.checked_add(1).filter(|&next| next <= part.hi) {
-                Some(next) => part.lo = next,
-                None => return Ok(()),
+            let seen = seen(job, self.table, part).await?;
+            let smaller = smaller(part, seen);
+            if smaller.is_empty() {
+                if !is_one || seen.last == 0 || self.left.len() == MOST {
+                    return Err(error);
+                }
+                self.left.insert(part.lo, part.days.0);
             }
+            parts.extend(smaller.into_iter().rev());
         }
+        Ok(())
     }
 }
 
@@ -180,13 +176,11 @@ struct Seen {
     to: u16,
 }
 
-async fn seen(job: Job<'_>, (table, next): (&str, &str), part: Relays) -> Result<Seen, Error> {
+async fn seen(job: Job<'_>, table: &str, part: Relays) -> Result<Seen, Error> {
     const FILE: &str = "coverage_relays";
-    let params = [
-        &part.bounds()[..],
-        &[("tbl", table.into()), ("next", next.into())],
-    ]
-    .concat();
+    let next = format!("{table}_next");
+    let tables = [("tbl", table.into()), ("next", next.as_str().into())];
+    let params = [&part.bounds()[..], &tables].concat();
     let found = run::rows(job, sql::load(FILE)?, &params, FILE).await?;
     let (middle, last, from, to) = found.first().copied().unwrap_or_default();
     Ok(Seen {
@@ -342,33 +336,29 @@ mod tests {
             }
         }
 
-        /// The parts that were made and the relays that were left out, each from a day on, in the order of `in_parts` and
-        /// of `Filling::relays`; `None`: the step fails whole.
-        fn step(&self, mut whole: Relays) -> Option<(Vec<Relays>, Left)> {
+        /// The parts that were made and the relays that were left out, each from a day on, in the order of
+        /// `Filling::relays`; `None`: the step fails whole.
+        fn step(&self, whole: Relays) -> Option<(Vec<Relays>, Left)> {
             let (mut made, mut left) = (Vec::new(), Left::new());
-            'relays: loop {
-                let mut parts = vec![whole];
-                while let Some(part) = parts.pop() {
-                    if self.fits(part) {
-                        made.push(part);
-                        continue;
-                    }
-                    let seen = self.seen(part);
-                    let cut = smaller(part, seen);
-                    if cut.is_empty() {
-                        if part.lo < part.hi || seen.last == 0 {
-                            return None;
-                        }
-                        assert!(left.insert(part.lo, part.days.0).is_none());
-                        if part.lo == whole.hi {
-                            break 'relays;
-                        }
-                        whole.lo = part.lo + 1;
-                        continue 'relays;
-                    }
-                    parts.extend(cut.into_iter().rev());
+            let mut parts = vec![whole];
+            while let Some(part) = parts.pop() {
+                let is_one = part.lo == part.hi;
+                if is_one && left.contains_key(&part.lo) {
+                    continue;
                 }
-                break;
+                if self.fits(part) {
+                    made.push(part);
+                    continue;
+                }
+                let seen = self.seen(part);
+                let smaller = smaller(part, seen);
+                if smaller.is_empty() {
+                    if !is_one || seen.last == 0 {
+                        return None;
+                    }
+                    left.insert(part.lo, part.days.0);
+                }
+                parts.extend(smaller.into_iter().rev());
             }
             Some((made, left))
         }

@@ -890,36 +890,41 @@ impl TooLarge {
             (D + 2, 200_001, 3, others),
         ] {
             an_event(&rig, day).await;
-            let at = u64::try_from(day).unwrap() * DAY + HOUR;
-            for (id, relay, n, runs, from) in [
-                (first, "1".to_owned(), n, 639, 1_500_000_000 + first * 3_600),
-                (
-                    first + 50_000,
-                    format!("5 + number % {others}"),
-                    of_others,
-                    9,
-                    1_400_000_000 + first * 60,
-                ),
-            ] {
-                rig.ch(&format!(
-                    "INSERT INTO sessions (id, relay, access, method, filter, t_from, t_to, started, ended, status) \
-                     WITH (SELECT arrayStringConcat(groupArray(format('[{{0}},{{0}}]', toString(2 * number + 1))), ',') \
-                           FROM numbers({runs})) AS kinds \
-                     SELECT {id} + number, {relay}, 'anon', 'req', \
-                            concat('{{\"since\":', toString(t_from), ',\"until\":', toString(t_to - 1), ',\"kept\":[', kinds, \
-                                   if(number % 2 = 0, ',[2001,2001]', ',[2601,2601]'), ']}}'), \
-                            {from} + number * 3600 AS t_from, t_from + 3600 AS t_to, {at}, {at}, 'ok' FROM numbers({n}) \
-                     SETTINGS {}",
-                    in_parts(n)
-                ))
-                .await;
-            }
+            TooLarge::asked(&rig, day, first, n).await;
+            TooLarge::asked_a_little(&rig, day, first + 50_000, others, of_others).await;
         }
         // every other table of the day has its days: a step works on these two alone
         for table in TABLES.into_iter().filter(|table| !COVERAGE.contains(table)) {
             rig.checkpoint(table, D + 2, "ok").await;
         }
         TooLarge { rig }
+    }
+
+    /// `n` sessions of relay 1 on `day`, hours that touch no other, each with one of two lists of 640 runs.
+    async fn asked(rig: &Rig, day: i32, id: u64, n: u64) {
+        TooLarge::sessions(rig, day, (id, "1", n), 639, 1_500_000_000 + id * 3_600).await;
+    }
+
+    /// `n` of the relays 5 to `4 + others` together, with a list of 10 runs.
+    async fn asked_a_little(rig: &Rig, day: i32, id: u64, others: u64, n: u64) {
+        let relay = format!("5 + number % {others}");
+        TooLarge::sessions(rig, day, (id, &relay, n), 9, 1_400_000_000 + id * 60).await;
+    }
+
+    async fn sessions(rig: &Rig, day: i32, (id, relay, n): (u64, &str, u64), runs: u32, from: u64) {
+        let at = u64::try_from(day).unwrap() * DAY + HOUR;
+        rig.ch(&format!(
+            "INSERT INTO sessions (id, relay, access, method, filter, t_from, t_to, started, ended, status) \
+             WITH (SELECT arrayStringConcat(groupArray(format('[{{0}},{{0}}]', toString(2 * number + 1))), ',') \
+                   FROM numbers({runs})) AS kinds \
+             SELECT {id} + number, {relay}, 'anon', 'req', \
+                    concat('{{\"since\":', toString(t_from), ',\"until\":', toString(t_to - 1), ',\"kept\":[', kinds, \
+                           if(number % 2 = 0, ',[2001,2001]', ',[2601,2601]'), ']}}'), \
+                    {from} + number * 3600 AS t_from, t_from + 3600 AS t_to, {at}, {at}, 'ok' FROM numbers({n}) \
+             SETTINGS {}",
+            in_parts(n)
+        ))
+        .await;
     }
 
     async fn day(&self, day: i32, limit: u64) {
@@ -1034,41 +1039,39 @@ async fn a_rebuild_leaves_out_a_relay_that_does_not_fit() {
 // relays, the days and the limit as written here; docs/spec/statistics.md#left-out.
 #[tokio::test]
 async fn a_relay_beside_one_that_does_not_fit_has_every_day() {
-    let of = TooLarge::with(9_000, 3).await;
-    let day = |day: i32| u64::try_from(day).unwrap() * DAY + HOUR;
-    // the relays with a little on the day before, the large one on D, and nothing after it
-    for sql in [
-        format!(
-            "INSERT INTO sessions (id, relay, access, method, filter, t_from, t_to, started, ended, status) \
-             SELECT id + 1000000, relay, access, method, filter, t_from, t_to, {0}, {0}, status FROM sessions \
-             WHERE relay != 1 AND id < 100000",
-            day(D - 1)
-        ),
-        "ALTER TABLE sessions DELETE WHERE id < 1000000 AND (relay != 1 OR id > 100000) SETTINGS mutations_sync = 2"
-            .to_owned(),
-    ] {
-        of.rig.ch(&sql).await;
-    }
-    an_event(&of.rig, D - 1).await;
-    of.rig
-        .ch(&format!(
-            "INSERT INTO prune_log (id, at, what, arg, tables, state, step, rows, updated) VALUES \
-             (1, {at}, 'months', '[202503]', ['events'], 'done', 3, 0, {at})",
-            at = day(D)
-        ))
-        .await;
+    let rig = unmerged().await;
+    an_event(&rig, D).await;
+    an_event(&rig, D + 1).await;
+    TooLarge::asked_a_little(&rig, D, 1, 3, 30).await;
+    TooLarge::asked(&rig, D + 1, 100_001, 9_000).await;
+    let at = u64::try_from(D + 1).unwrap() * DAY + HOUR;
+    rig.ch(&format!(
+        "INSERT INTO prune_log (id, at, what, arg, tables, state, step, rows, updated) VALUES \
+         (1, {at}, 'months', '[202503]', ['events'], 'done', 3, 0, {at})"
+    ))
+    .await;
+    let of = TooLarge { rig };
+    // a first fill, whose slice of 1,000 sessions takes the two days one after the other
     let store = limited(&of.rig, &memory(TooLarge::SMALL)).await;
-    let run = rebuild::run(of.rig.job_on(&store), &COVERAGE[..1], Removed::Keep, after(D), 100);
+    let run = rebuild::run(
+        of.rig.job_on(&store),
+        &COVERAGE[..1],
+        Removed::Keep,
+        after(D + 1),
+        1_000,
+    );
     let failed = Box::pin(run).await.unwrap().unwrap().failed;
-    let rows = of.rig.read("SELECT relay, as_of FROM coverage_span FINAL ORDER BY relay").await;
-    let days = of.rig.read("SELECT toString(ins), count() FROM sessions GROUP BY ins ORDER BY ins").await;
-    println!("failed {failed:?}; rows {rows:?}; days {days:?}; said {:?}", of.said().await);
-    assert_eq!(rows, [5, 6, 7].map(|relay| format!("{relay} {D}")));
+    assert!(failed.is_empty(), "{failed:?}");
+    let rows = "SELECT relay, as_of FROM coverage_span FINAL ORDER BY relay";
+    assert_eq!(
+        of.rig.read(rows).await,
+        [5, 6, 7].map(|relay| format!("{relay} {}", D + 1))
+    );
+    assert_eq!(of.said().await, [(1, TooLarge::SAYS.to_owned())]);
 }
 
-// Property: with too little memory for any relay a rebuild fails whole, once one relay more than the 16 of
-// docs/spec/statistics.md#left-out has failed alone: no relay is named, and every row stays. Source of truth: the rows before
-// it, the relays and the limit as written here.
+// Property: where not even a part with no relay has the memory, a rebuild fails whole: no relay is named, and every row stays.
+// Source of truth: the rows before it, the relays and the limit as written here; docs/spec/statistics.md#left-out.
 #[tokio::test]
 async fn a_rebuild_with_room_for_no_relay_fails_whole() {
     let of = TooLarge::with(3, 16).await;
@@ -1081,9 +1084,62 @@ async fn a_rebuild_with_room_for_no_relay_fails_whole() {
     let said = of.said().await;
     assert!(!said[0].1.contains("alone"), "{said:?}");
     assert_eq!(of.rows().await, rows);
-    // that of the day, and a refused one for each relay at least
-    let sent = sent(&of.rig, COVERAGE[0], 1 + 17).await;
-    assert!(sent.iter().filter(|sent| sent.code == 241).count() > 16);
+}
+
+// Property: 16 relays that do not fit are left out and named, and the others have their day; with one more the step fails
+// whole, names none, and every row stays. Source of truth: the relays, whose rows have 1,500 spans of 639 runs, and the limit
+// as written here; the number of docs/spec/statistics.md#left-out.
+#[tokio::test]
+async fn more_than_sixteen_relays_that_do_not_fit_stop_the_step() {
+    // a part with none of them takes 10 MiB
+    const LIMIT: u64 = 16 << 20;
+    let rig = unmerged().await;
+    for relay in 1..=17 {
+        rig.ch(&format!(
+            "INSERT INTO coverage_span (relay, access, method, spans, holes, failed, as_of) \
+             WITH arrayMap(k -> (toUInt16(2 * k), toUInt16(2 * k)), range(639)) AS kinds \
+             SELECT {relay}, 'anon', 'req', \
+                    arrayMap(i -> (toUInt64(1500000000 + i * 7200), toUInt64(1500003600 + i * 7200), kinds), range(1500)), \
+                    [], [], {D}"
+        ))
+        .await;
+    }
+    for table in TABLES {
+        let done = if table == COVERAGE[0] { D } else { D + 2 };
+        rig.checkpoint(table, done, "ok").await;
+    }
+    an_event(&rig, D + 1).await;
+    an_event(&rig, D + 2).await;
+    TooLarge::sessions(
+        &rig,
+        D + 1,
+        (1, "if(number = 16, 30, number + 1)", 17),
+        9,
+        1_400_000_000,
+    )
+    .await;
+    TooLarge::sessions(&rig, D + 2, (101, "17 + number", 2), 9, 1_410_000_000).await;
+    let of = TooLarge { rig };
+    of.day(D + 1, LIMIT).await;
+    let as_of = format!(
+        "SELECT relay FROM coverage_span FINAL WHERE as_of = {} ORDER BY relay",
+        D + 1
+    );
+    assert_eq!(of.rig.read(&as_of).await, ["30"]);
+    let said = of.said().await;
+    assert!(
+        said.len() == 1 && said[0].1.contains("16 relays, each alone"),
+        "{said:?}"
+    );
+    let rows = of.rows().await;
+
+    let store = limited(&of.rig, &memory(LIMIT)).await;
+    let run = Box::pin(day::run(of.rig.job_on(&store), after(D + 2), ONE));
+    let failed = run.await.unwrap().unwrap().failed;
+    assert_eq!(failed.len(), 1, "{failed:?}");
+    let said = of.said().await;
+    assert!(!said[0].1.contains("alone"), "{said:?}");
+    assert_eq!(of.rows().await, rows);
 }
 
 // Property: sessions of a relay with one and the same window count it once: one window of the month with its seconds, and
