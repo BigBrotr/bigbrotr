@@ -351,7 +351,6 @@ impl Events {
             most_days: self.days,
             lines: Vec::new(),
             is_one_whole: false,
-            is_compared: self.ask.compare.is_some(),
             heads: heads(self.ask.compare),
         };
         if !self.is_side_by_side() {

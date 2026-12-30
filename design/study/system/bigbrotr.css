@@ -1473,8 +1473,6 @@ main > .notice + .ubox { max-width: min(calc((100% - var(--s-6)) / 2), calc(var(
   .only-narrow { display: none; } .only-wide { display: block; }
 }
 
-/* On a narrow screen an inline list of facts is one fact per line. */
-@media (max-width: 560px) { .inline { display: block; clip-path: none; } .inline > li { display: block; margin-right: 0; } .inline > li + li { margin-top: var(--s-1); } .inline > li + li::before { content: none; } }
 
 /* ====================================================================================================
    The pages of the routes. Each group of pages adds its own rules under its own heading; the shared rules
@@ -1902,7 +1900,6 @@ dl.facts.sheet li .d, dl.facts.sheet li .q { color: var(--ink); }
 /* preset links: a row of links above the filters; on a phone one row that scrolls */
 .presets { display: flex; flex-wrap: wrap; gap: var(--s-1) var(--s-5); margin-top: var(--s-4); font-size: var(--text-md); line-height: var(--lh-md); }
 .presets > a { padding: var(--s-1) 0; white-space: nowrap; }
-@media (max-width: 560px) { .presets { flex-wrap: nowrap; overflow-x: auto; } }
 .presets + .filters { margin-top: var(--s-3); }
 /* the filters of a list in two columns of rows on a wide page: the list starts higher */
 .filters.two { grid-template-columns: max-content minmax(0, 1fr) max-content minmax(0, 1fr); }
@@ -2456,7 +2453,13 @@ ul.inline.sub2 { margin-top: var(--s-1); font-size: var(--text-sm); line-height:
 /* ---------- /docs/problems: one entry per type id ---------- */
 .docs .prob { border-top: var(--rule) solid var(--rule-ink); padding-top: var(--s-3); margin-top: var(--s-7); scroll-margin-top: var(--s-4); }
 .docs .prob > .head { display: flex; flex-wrap: wrap; align-items: baseline; gap: var(--s-1) var(--s-4); }
-.docs .prob > .head h2 { font: 600 var(--text-h2)/var(--lh-h2) var(--font-mono); letter-spacing: 0; overflow-wrap: anywhere; }
+.docs .prob > .head :is(h2, h3) { font: 600 var(--text-h2)/var(--lh-h2) var(--font-mono); letter-spacing: 0; overflow-wrap: anywhere; }
+/* a part of a long list: its name over the first entry, or the line that opens it */
+.docs .abody > .part { margin-top: var(--s-7); }
+.docs .abody > .part + .prob { margin-top: var(--s-4); }
+.docs .abody > details.part > summary { cursor: pointer; width: max-content; }
+.docs .abody > details.part > summary > h2 { display: inline; }
+.docs .abody > details.part > .say { margin-top: var(--s-3); max-width: var(--measure); color: var(--ink-2); }
 .docs .prob > .head .st { font: 400 var(--text-md)/var(--lh-md) var(--font-mono); color: var(--ink-2); }
 .docs .prob > .head .st .w { font-family: var(--font-text); }
 .docs .prob > .say { font-size: var(--text-lg); line-height: var(--lh-read); max-width: var(--measure); margin-top: var(--s-2); }
@@ -2479,4 +2482,4 @@ ul.inline.sub2 { margin-top: var(--s-1); font-size: var(--text-sm); line-height:
 /* on paper base.css gives a heading a part that holds the page under it; a heading that is a flex row has none: the part would be one more thing in the row */
 @media print { .docs .agroup > h2::after, .docs .ep-body > h3::after { content: none; } }
 /* the head of a problem entry holds the sheet under it as the head of a card does (base.css) */
-@media print { .docs .prob > .head { break-inside: avoid; break-after: avoid; padding-bottom: 240px; margin-bottom: -240px; } .docs .prob > .head h2::after { content: none; } .docs .prob > .head + * { break-before: avoid; } }
+@media print { .docs .prob > .head { break-inside: avoid; break-after: avoid; padding-bottom: 240px; margin-bottom: -240px; } .docs .prob > .head :is(h2, h3)::after { content: none; } .docs .prob > .head + * { break-before: avoid; } }

@@ -436,6 +436,20 @@ impl Write {
     fn is_served(&self) -> bool {
         self.presence == PresenceWord::Served
     }
+
+    /// The word of the relay without its own date; of an unknown one the reason.
+    fn words(&self) -> &Html {
+        match self.presence {
+            PresenceWord::Unknown => &self.said,
+            _ => &self.word,
+        }
+    }
+}
+
+/// The write relays of which the first line of the page says the same words.
+struct Off<'a> {
+    words: &'a Html,
+    relays: Vec<&'a Write>,
 }
 
 /// The words behind a write relay: how it is known.
@@ -997,17 +1011,33 @@ impl<'a> EventPage<'a> {
         (!is_known).then(|| state::value(None, path, &self.doc.missing))
     }
 
-    /// The declared relays that did not serve it, each with its word.
-    fn off(&self) -> impl Iterator<Item = &Write> {
-        self.writes.iter().filter(|write| !write.is_served())
+    /// The declared relays that did not serve it, by what is said of each: the table of them has every one, so only a relay
+    /// that is alone with its words is named here.
+    fn off(&self) -> Vec<Off<'_>> {
+        let mut off: Vec<Off<'_>> = Vec::new();
+        for write in self.writes.iter().filter(|write| !write.is_served()) {
+            let words = write.words();
+            match off.iter_mut().find(|off| off.words == words) {
+                Some(off) => off.relays.push(write),
+                None => off.push(Off {
+                    words,
+                    relays: vec![write],
+                }),
+            }
+        }
+        off
     }
 
-    /// How many more of them the page does not name.
+    /// How many more of them the page does not have.
     fn more_off(&self) -> u64 {
         let write = self.doc.write_relays.as_ref();
         let off = write.map_or(0, |write| write.declared - write.served);
-        let named = u64::try_from(self.off().count()).unwrap_or(u64::MAX);
-        off.saturating_sub(named)
+        let here = self
+            .writes
+            .iter()
+            .filter(|write| !write.is_served())
+            .count();
+        off.saturating_sub(u64::try_from(here).unwrap_or(u64::MAX))
     }
 
     fn not_asked(&self) -> u64 {

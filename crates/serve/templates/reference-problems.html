@@ -1,7 +1,7 @@
 {%- macro kinds(list) -%}
 {%- for kind in list %}
 <section class="prob" id="{{ kind.name }}" aria-labelledby="h-{{ kind.name }}">
-  <div class="head"><h2 id="h-{{ kind.name }}">{{ kind.name }}</h2><span class="st">{{ kind.status }}</span></div>
+  <div class="head"><h3 id="h-{{ kind.name }}">{{ kind.name }}</h3><span class="st">{{ kind.status }}</span></div>
   <p class="say">{{ kind.when }}</p>
   <dl class="facts"><dt>What to do</dt><dd class="w">{{ kind.next }}</dd></dl>
 </section>
@@ -24,6 +24,10 @@
   </nav>
 </details>
 <div class="abody">
+<h2 class="part">Answers of the API</h2>
 {% call kinds(answers) %}{% endcall %}
+<details class="part"><summary><h2>Only of a command</h2></summary>
+<p class="say">No page and no answer of the API has these: a command of the terminal prints them.</p>
 {% call kinds(commands) %}{% endcall %}
+</details>
 </div>

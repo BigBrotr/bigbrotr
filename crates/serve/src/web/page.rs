@@ -163,7 +163,9 @@ impl Page {
 
     pub fn is_cited(&self) -> bool {
         let is_known = self.instant.is_some() || self.cli.is_some() || self.cited.is_some();
-        is_known || !self.sources.is_empty() || !self.other_json().is_empty()
+        // the name of a view and a time alone lead a reader nowhere
+        let leads = |s: &Source| s.json.is_some() || s.csv.is_some() || s.sql.is_some();
+        is_known || self.sources.iter().any(leads) || !self.other_json().is_empty()
     }
 
     pub fn is_at(&self, place: &Place) -> bool {

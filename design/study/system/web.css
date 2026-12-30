@@ -508,8 +508,6 @@ main > .notice + .ubox { max-width: min(calc((100% - var(--s-6)) / 2), calc(var(
   .only-narrow { display: none; } .only-wide { display: block; }
 }
 
-/* On a narrow screen an inline list of facts is one fact per line. */
-@media (max-width: 560px) { .inline { display: block; clip-path: none; } .inline > li { display: block; margin-right: 0; } .inline > li + li { margin-top: var(--s-1); } .inline > li + li::before { content: none; } }
 
 /* ====================================================================================================
    The pages of the routes. Each group of pages adds its own rules under its own heading; the shared rules
@@ -937,7 +935,6 @@ dl.facts.sheet li .d, dl.facts.sheet li .q { color: var(--ink); }
 /* preset links: a row of links above the filters; on a phone one row that scrolls */
 .presets { display: flex; flex-wrap: wrap; gap: var(--s-1) var(--s-5); margin-top: var(--s-4); font-size: var(--text-md); line-height: var(--lh-md); }
 .presets > a { padding: var(--s-1) 0; white-space: nowrap; }
-@media (max-width: 560px) { .presets { flex-wrap: nowrap; overflow-x: auto; } }
 .presets + .filters { margin-top: var(--s-3); }
 /* the filters of a list in two columns of rows on a wide page: the list starts higher */
 .filters.two { grid-template-columns: max-content minmax(0, 1fr) max-content minmax(0, 1fr); }

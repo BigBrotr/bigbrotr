@@ -202,7 +202,6 @@ impl Requests {
             most_days: MOST_DAYS,
             lines: kinds.map(line).into(),
             is_one_whole: false,
-            is_compared: self.ask.compare.is_some(),
             heads: heads(self.ask.compare),
         }
     }

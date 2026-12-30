@@ -6,6 +6,7 @@ use super::count::kind_said;
 use super::over_time::{NEWEST, newest};
 use crate::web::author;
 use crate::web::blocks::First;
+use crate::web::fmt;
 use crate::web::head::Context;
 use crate::web::html::Html;
 use crate::web::once::Once;
@@ -61,10 +62,10 @@ impl Cell {
         }
     }
 
-    /// A name of a stranger or of this program, and its page.
+    /// A name of a stranger, cut when it is long (`fmt::stated`), or of this program, and its page.
     pub(super) fn name(name: &str, href: Option<String>) -> Cell {
         Cell {
-            of: Html::text(&crate::web::fmt::visible(name)),
+            of: Html::text(&fmt::stated(name)),
             href,
         }
     }

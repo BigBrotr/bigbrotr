@@ -283,7 +283,6 @@ impl Volume {
             most_days: MOST_DAYS,
             lines: self.kinds.shown().into_iter().map(line).collect(),
             is_one_whole: false,
-            is_compared: self.ask.compare.is_some(),
             heads: heads(self.ask.compare),
         };
         (over_time, next)

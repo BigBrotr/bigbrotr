@@ -354,7 +354,6 @@ impl Alone {
                 ..Line::default()
             }],
             is_one_whole: false,
-            is_compared: false,
             heads: ["events", "of events", "on one relay", "not known"]
                 .map(str::to_owned)
                 .into(),

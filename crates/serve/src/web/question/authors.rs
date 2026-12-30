@@ -231,7 +231,6 @@ impl Authors {
             most_days: MOST_DAYS,
             lines,
             is_one_whole: true,
-            is_compared: self.ask.compare.is_some(),
             heads: heads(self.ask.compare),
         }
     }
