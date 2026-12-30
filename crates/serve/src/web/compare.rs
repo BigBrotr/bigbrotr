@@ -55,21 +55,24 @@ pub(super) async fn compare(
         return Ok(Html::of(&FormPage::new(base, &given, given.len())));
     }
     let now_ms = now_ms();
-    let mut columns: Vec<Column> = Vec::with_capacity(given.len());
+    let mut columns: Vec<Known> = Vec::with_capacity(given.len());
+    let mut unknown = Vec::new();
     for input in &given {
-        let next = column(&visit, &address, input, now_ms).await?;
-        // an alias beside its relay is that relay
-        let is_new = |url| columns.iter().all(|column| column.url() != Some(url));
-        if next.url().is_none_or(is_new) {
-            columns.push(next);
+        match column(&visit, &address, input, now_ms).await? {
+            Err(next) => unknown.push(next),
+            // an alias beside its relay is that relay
+            Ok(next) if columns.iter().any(|column| column.url == next.url) => {}
+            Ok(next) => columns.push(next),
         }
     }
     if columns.len() < LEAST {
-        return Ok(Html::of(&FormPage::new(base, &given, columns.len())));
+        let relays = columns.len() + unknown.len();
+        let form = FormPage::new(base, &given, relays);
+        return Ok(Html::of(&form.without(columns.len(), unknown)));
     }
     let overlaps = overlaps(&visit, &columns).await?;
     Ok(Html::of(&ComparePage::new(
-        base, columns, &overlaps, now_ms,
+        base, columns, unknown, &overlaps, now_ms,
     )))
 }
 
@@ -81,31 +84,24 @@ fn given<'a>(values: impl Iterator<Item = &'a str>) -> Vec<&'a str> {
     values.filter(|value| seen.insert(one(value))).collect()
 }
 
-/// One relay of the page.
-struct Column {
+/// One relay of the page: a column of the table.
+struct Known {
     /// The address as every page writes it, a link where it has a page.
     name: Html,
-    known: Result<Known, Unknown>,
-}
-
-impl Column {
-    /// The relay that its facts are of.
-    fn url(&self) -> Option<&RelayUrl> {
-        self.known.as_ref().ok().map(|known| &known.url)
-    }
-}
-
-struct Known {
+    /// The relay that the facts are of.
     url: RelayUrl,
     doc: RelayDoc,
     /// `None` before the first closed day.
     stats: Option<StatsRelayDoc>,
 }
 
-/// Why a relay has no facts here, in the words of its cell, and the URL rules that wrote its address.
+/// A given address with no facts here: one line over the table.
 struct Unknown {
+    name: Html,
     words: &'static str,
+    /// Why it is no address of a relay.
     why: Option<UrlError>,
+    /// The URL rules that wrote the address in another way.
     rules: Vec<Rule>,
 }
 
@@ -114,10 +110,14 @@ async fn column(
     address: &Address,
     input: &str,
     now_ms: i64,
-) -> Result<Column, Problem> {
-    let unknown = |shown: String, words, why, rules| Column {
-        name: relay::name(&shown),
-        known: Err(Unknown { words, why, rules }),
+) -> Result<Result<Known, Unknown>, Problem> {
+    let unknown = |shown: String, words, why, rules| {
+        Err(Unknown {
+            name: relay::name(&shown),
+            words,
+            why,
+            rules,
+        })
     };
     let not_here = "not known here";
     let mut url = match reference(input) {
@@ -157,10 +157,12 @@ async fn column(
         not_collected: relay_page::NOT_COLLECTED,
     };
     let stats = relay_page::of_30_days(&of).await?;
-    Ok(Column {
+    Ok(Ok(Known {
         name: relay::link(visit.context(), &doc.url),
-        known: Ok(Known { url, doc, stats }),
-    })
+        url,
+        doc,
+        stats,
+    }))
 }
 
 /// What two of the relays have in common in a month.
@@ -173,12 +175,8 @@ struct Overlap {
 }
 
 /// The overlap of each pair in the last complete month.
-async fn overlaps(visit: &Visit, columns: &[Column]) -> Result<Vec<Overlap>, Problem> {
-    let known: Vec<(&Column, &Known)> = columns
-        .iter()
-        .filter_map(|column| Some((column, column.known.as_ref().ok()?)))
-        .collect();
-    let month = known.first().and_then(|(_, known)| {
+async fn overlaps(visit: &Visit, known: &[Known]) -> Result<Vec<Overlap>, Problem> {
+    let month = known.first().and_then(|known| {
         let month = home::last_month(&known.stats.as_ref()?.complete.complete_to)?;
         Some((When::parse(&month).ok()?, month))
     });
@@ -186,8 +184,8 @@ async fn overlaps(visit: &Visit, columns: &[Column]) -> Result<Vec<Overlap>, Pro
         return Ok(Vec::new());
     };
     let mut overlaps = Vec::new();
-    for (i, (a, first)) in known.iter().enumerate() {
-        for (b, second) in known.iter().skip(i + 1) {
+    for (i, first) in known.iter().enumerate() {
+        for second in known.iter().skip(i + 1) {
             let ask = OverlapAsk {
                 pair: Some((first.url.clone(), second.url.clone())),
                 range: Range {
@@ -212,8 +210,8 @@ async fn overlaps(visit: &Visit, columns: &[Column]) -> Result<Vec<Overlap>, Pro
             ]);
             overlaps.push(Overlap {
                 month: month.clone(),
-                a: a.name.clone(),
-                b: b.name.clone(),
+                a: first.name.clone(),
+                b: second.name.clone(),
                 json: json.to("/v1/stats/overlap", &[], &[]),
                 doc,
             });
@@ -245,7 +243,8 @@ impl Pair {
         let word = state::word("items", &overlap.doc.missing);
         let none = match (overlap.doc.not_stored.first(), word) {
             (Some(month), _) => Html::of(&Recipe {
-                what: "not in the stored set; the record has the pair",
+                what: "not in the stored set, which has the 1,000 relays with the most events of the month. The record has \
+                       the pair",
                 n: month.recipe,
             }),
             (None, word) => {
@@ -276,7 +275,8 @@ struct ComparePage {
     title: Html,
     tab: &'static str,
     list: &'static str,
-    columns: Vec<Column>,
+    columns: Vec<Known>,
+    unknown: Vec<Unknown>,
     groups: Vec<(&'static str, Vec<Row>)>,
     month: String,
     pairs: Vec<Pair>,
@@ -284,14 +284,16 @@ struct ComparePage {
 }
 
 impl ComparePage {
-    fn new(base: Page, columns: Vec<Column>, overlaps: &[Overlap], now_ms: i64) -> ComparePage {
-        let known = || {
-            columns
-                .iter()
-                .filter_map(|column| column.known.as_ref().ok())
-        };
+    fn new(
+        base: Page,
+        columns: Vec<Known>,
+        unknown: Vec<Unknown>,
+        overlaps: &[Overlap],
+        now_ms: i64,
+    ) -> ComparePage {
         let last = now_ms.div_euclid(fmt::DAY_MS) - 1;
-        let strips: Vec<chart::Health<'_>> = known()
+        let strips: Vec<chart::Health<'_>> = columns
+            .iter()
             .filter_map(|known| {
                 let days = known.doc.health_days.as_ref()?;
                 Some(chart::Health {
@@ -310,13 +312,13 @@ impl ComparePage {
         let is_measured = strips.iter().any(|strip| !strip.days.is_empty());
         let health = is_measured.then(|| chart::health_strip(&frame, first, DAYS, &strips));
         let context = &base.context;
-        let as_of_ms = known().map(|known| known.doc.as_of_ms).max();
+        let as_of_ms = columns.iter().map(|known| known.doc.as_of_ms).max();
         let source = |format: &str, json: String| Source {
             json: context.json(json),
             ..Source::new(&[format], as_of_ms.unwrap_or_default())
         };
         let mut sources = Vec::new();
-        for known in known() {
+        for known in &columns {
             let of = |prefix: &str| crate::http::link(prefix, &known.url, None);
             sources.push(source(relay_page::RELAY, of("/v1/relays")));
             let since = relay_page::since_30_days(now_ms);
@@ -349,15 +351,8 @@ impl ComparePage {
                 ..base
             },
             columns,
+            unknown,
         }
-    }
-
-    /// The relays that are not known here, each with the rules that wrote its address.
-    fn unknown(&self) -> Vec<(&Column, &Unknown)> {
-        let columns = self.columns.iter();
-        columns
-            .filter_map(|column| Some((column, column.known.as_ref().err()?)))
-            .collect()
     }
 }
 
@@ -370,32 +365,20 @@ fn title() -> Html {
 }
 
 /// The facts of the relays by group: a row that no relay has a value of is left out.
-fn groups(columns: &[Column]) -> Vec<(&'static str, Vec<Row>)> {
-    let known: Vec<Option<&Known>> = columns.iter().map(|c| c.known.as_ref().ok()).collect();
-    let networks: Vec<Network> = known.iter().flatten().map(|k| k.doc.network).collect();
+fn groups(known: &[Known]) -> Vec<(&'static str, Vec<Row>)> {
+    let networks: Vec<Network> = known.iter().map(|k| k.doc.network).collect();
     let is_one_network = networks.windows(2).all(|pair| pair.first() == pair.last());
-    let month = known
+    let month = known.iter().find_map(|k| relay_page::month_of(&k.doc));
+    let mut facts: Vec<std::vec::IntoIter<relay_facts::Fact>> = known
         .iter()
-        .flatten()
-        .find_map(|k| relay_page::month_of(&k.doc));
-    let mut facts: Vec<Option<std::vec::IntoIter<relay_facts::Fact>>> = known
-        .iter()
-        .map(|known| {
-            let known = known.as_ref()?;
-            Some(relay_facts::facts(&known.doc, known.stats.as_ref(), month).into_iter())
-        })
+        .map(|k| relay_facts::facts(&k.doc, k.stats.as_ref(), month).into_iter())
         .collect();
-    let health = columns.iter().map(|column| {
-        Some(match &column.known {
-            Err(unknown) => state::unknown(unknown.words),
-            Ok(known) => {
-                let word = relay_facts::health(&known.doc);
-                let word = word.unwrap_or_else(|| state::unknown("not measured"));
-                match relay_facts::waits(&known.doc) {
-                    Some(waits) => cells::based(word, waits, None),
-                    None => word,
-                }
-            }
+    let health = known.iter().map(|known| {
+        let word = relay_facts::health(&known.doc);
+        let word = word.unwrap_or_else(|| state::unknown("not measured"));
+        Some(match relay_facts::waits(&known.doc) {
+            Some(waits) => cells::based(word, waits, None),
+            None => word,
         })
     });
     let mut groups = vec![(
@@ -408,7 +391,7 @@ fn groups(columns: &[Column]) -> Vec<(&'static str, Vec<Row>)> {
     )];
     // every relay has the same facts in the same order
     loop {
-        let row: Vec<_> = facts.iter_mut().map(|f| f.as_mut()?.next()).collect();
+        let row: Vec<_> = facts.iter_mut().map(Iterator::next).collect();
         let Some(first) = row.iter().flatten().next() else {
             break;
         };
@@ -437,6 +420,8 @@ struct FormPage {
     list: &'static str,
     /// How many relays were given, in words.
     given: String,
+    /// The given ones that have no facts here.
+    unknown: Vec<Unknown>,
     fields: Vec<Html>,
 }
 
@@ -458,7 +443,23 @@ impl FormPage {
                 1 => "One relay is given.".to_owned(),
                 n => format!("{n} relays are given."),
             },
+            unknown: Vec::new(),
             fields,
+        }
+    }
+
+    /// The page after a request with enough relays, of which only `known` have facts here.
+    fn without(self, known: usize, unknown: Vec<Unknown>) -> FormPage {
+        if unknown.is_empty() {
+            return self;
+        }
+        FormPage {
+            given: match known {
+                0 => "None of the given relays has facts here.".to_owned(),
+                _ => "Only one of the given relays has facts here.".to_owned(),
+            },
+            unknown,
+            ..self
         }
     }
 }

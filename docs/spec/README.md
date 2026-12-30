@@ -425,7 +425,7 @@ They have no field. [web.md](web.md) owns their use; they are here so that one s
 
 | Term | Means exactly | Rejected |
 |---|---|---|
-| Directory · Collection | the two views of the relay list; "Collection" is also a tab of the relay page | "Record" (the vocabulary has the word), "Monitor" |
+| What each relay offers · What this installation has from each relay | the two views of the relay list, each named as its table (`view=directory` and `view=collection`); "Collection" is a tab of the relay page | "Record" (the vocabulary has the word), "Monitor" |
 | How it is counted | the block with `meaning`, the axis and what is left out; it links the methods page of the documentation | "Methodology", "Notes", "Caveats" |
 | Cite, download, query | the block with the cite line, the permalink, JSON, CSV, SQL and the command | "Cite this" (one use of six), "Export", "Share" |
 | The numbers | the table twin of a chart | "Data", "Table" |

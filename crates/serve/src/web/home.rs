@@ -7,7 +7,7 @@ use std::sync::Arc;
 use askama::Template;
 use axum::extract::State;
 use bigbrotr_core::doc::{
-    By, Change, CollectionRole, FirstCount, Headline, Health, Last, MissingWord, Moved, Period,
+    By, Change, CollectionRole, FirstCount, Headline, Last, MissingWord, Moved, Period,
     RelayCountsDoc, RelayScope, RelaysBy, RoleState, Seen, Sightings, StatsEventsDoc,
     StatsSummaryDoc, StatusDoc, StatusHour, StatusHoursDoc, SummaryItem,
 };
@@ -27,6 +27,7 @@ use super::html::Html;
 use super::movement;
 use super::page::Page;
 use super::question::{self, is_low_number};
+use super::relay_cells as cells;
 use super::state::{self, Lens};
 use crate::http::params::{self, Params};
 use crate::http::{App, Problem};
@@ -861,15 +862,7 @@ fn so_far(context: &Context, known: &Known) -> Option<SoFar> {
 
 /// `None` while the census judges no relay, which is no zero: it is off or gone, or its first round has not ended.
 fn up_tile(context: &Context, doc: &RelayCountsDoc) -> Option<Tile> {
-    let of = |health: Health| {
-        let word = health.as_str();
-        let item = doc
-            .items
-            .iter()
-            .find(|item| item.value.as_deref() == Some(word));
-        item.map_or(0, |item| item.relays)
-    };
-    let (up, down, unknown) = (of(Health::Up), of(Health::Down), of(Health::Unknown));
+    let [up, down, unknown] = cells::by_health(doc);
     if up + down == 0 {
         return None;
     }
@@ -887,10 +880,7 @@ fn up_tile(context: &Context, doc: &RelayCountsDoc) -> Option<Tile> {
         "of {}{of_these}, {} down{}",
         fmt::count(doc.total),
         fmt::count(down),
-        match unknown {
-            0 => String::new(),
-            n => format!(", {} not checked yet or not sure", fmt::count(n)),
-        }
+        cells::and_not_judged(unknown)
     );
     Some(Tile {
         href: context.to("/relays", &format!("?health=up{rest}")),
