@@ -263,7 +263,7 @@ mod tests {
 
     // Property: in the container of collect, whose file has most keys, `relay check` lacks the two of the census, which it
     // would show and go by at their defaults ("not run: write_probe = false"); in that of maintain `doctor --probe` lacks
-    // `bandwidth`, by which it judges the processor. `doctor`, which `compose.yaml` and the acceptance runs start in
+    // `bandwidth`, by which it judges the processor. `doctor`, which `compose.yaml` names as a command in
     // collect, answers there and in maintain, and only names `access`. A name that two tables have comes with its table. A
     // `relay sync` that only asks collect, and the lists of `relay show`, go by no key. Source of truth: the column "Read
     // by" of docs/spec/config.md#reload; census.md#checks; deploy.md#host-probe.
