@@ -182,6 +182,7 @@ impl Asks for Cited {
         let counted = Counted {
             complete: &doc.complete,
             citation: &doc.citation,
+            missing: &doc.missing,
         };
         let as_of = &*doc.citation.cut.as_of;
         let items = || doc.items.iter().flatten();

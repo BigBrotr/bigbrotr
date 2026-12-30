@@ -21,7 +21,7 @@ use bigbrotr_census::metrics::CensusMetrics;
 use bigbrotr_census::places::Places;
 use bigbrotr_census::{Error, cycle};
 use bigbrotr_core::url::{Network, RelayUrl, canonical};
-use bigbrotr_core::{EventId, Kind};
+use bigbrotr_core::{EventId, Kind, RelayId};
 use bigbrotr_net::addr::{Clock, Table};
 use bigbrotr_net::dial::{Dns, Guard, Resolve};
 use bigbrotr_net::fetch::HttpUrl;
@@ -1884,6 +1884,93 @@ async fn own_subscription() {
     assert_eq!(events, 0);
 }
 
+// Property: what the own subscription heard waits for the next pass when PostgreSQL refuses a write of this one, and
+// then enters with its source: the relay sends each event once. Source of truth: docs/spec/census.md#sources (cap per
+// read, what the own subscription hears); the events of the replay relay and SQL.
+#[tokio::test]
+async fn a_refused_write_loses_nothing_that_was_heard() {
+    let db = TempDb::new().await;
+    let key = &fixtures::keys()[0];
+    let names = |kind, tag: &str, url: &str| {
+        let tags = vec![vec![tag.to_owned(), url.to_owned()]];
+        fixtures::signed(key, 1_700_000_000, Kind(kind), tags, String::new())
+    };
+    let net = Server::spawn(Config {
+        corpus: vec![
+            names(10_002, "r", "wss://list.example.com"),
+            names(30_166, "d", "wss://monitored.example.com"),
+        ],
+        relays: 1,
+        rate: Rate::off(),
+        hostile: Vec::new(),
+        classes: Vec::new(),
+        served_log: None,
+    })
+    .await
+    .unwrap();
+    let mut hosts = Fixed::default();
+    let listed = vec![register(&db, &net, 0, &mut hosts).await];
+    db.clickhouse()
+        .query(
+            "INSERT INTO checks (type, host, relay, at, round, monitor, method, status) \
+             VALUES ('read', 1, 1, fromUnixTimestamp64Milli(?), 1, 1, 1, 'ok')",
+        )
+        .bind(T0 - DAY)
+        .execute()
+        .await
+        .unwrap();
+    // How the last pass went: what failed, `{}` for nothing.
+    let failed = async || -> Option<String> {
+        let sql = "SELECT checkpoint::text FROM job WHERE name = 'failed:discovery'";
+        let row = db.postgres().query_opt(sql, &[]).await.unwrap();
+        row.map(|r| r.get(0))
+    };
+    db.refuse_insert_postgres("candidate").await;
+    let options = Options {
+        subscribe: true,
+        ..Options::default()
+    };
+    let run = Run::start(&db, hosts, options, listed).await;
+    let mut ms = T0;
+    let mut pass = async || {
+        ms += 10 * MIN;
+        run.tick_at(ms).await;
+        tokio::time::sleep(Duration::from_millis(200)).await;
+    };
+    until("a pass has failed at its write", async || {
+        pass().await;
+        failed().await.is_some()
+    })
+    .await;
+    assert!(candidates(&db, "%").await.is_empty());
+
+    db.allow_insert_postgres("candidate").await;
+    until("a pass has ended well", async || {
+        pass().await;
+        failed().await.as_deref() == Some("{}")
+    })
+    .await;
+    let entered: BTreeSet<(String, String)> = db
+        .postgres()
+        .query("SELECT url, discovered_source FROM candidate", &[])
+        .await
+        .unwrap()
+        .iter()
+        .map(|r| (r.get(0), r.get(1)))
+        .collect();
+    let want = [
+        ("wss://list.example.com", "event"),
+        ("wss://monitored.example.com", "nip66"),
+    ];
+    assert_eq!(
+        entered,
+        want.map(|(url, source)| (url.to_owned(), source.to_owned()))
+            .into()
+    );
+    assert_eq!(asked(&net, 0), 1);
+    run.stop().await;
+}
+
 /// The raw answer to a `GET`.
 fn answer(head: &str, body: &str) -> Vec<u8> {
     let len = body.len();
@@ -2003,6 +2090,60 @@ async fn directories() {
     run.tick_at(T0 + DAY).await;
     run.passed(&db, last, T0 + DAY).await;
     assert_eq!(*got.lock().unwrap(), [day, day].concat());
+    run.stop().await;
+}
+
+// Property: a directory that redirects to a host with no room is asked again in the next pass and not a day later.
+// Restricted: the room that is missing here is a pause of that host. Source of truth: docs/spec/census.md#sources
+// (configured directories); the paths that the two servers got and SQL.
+#[tokio::test]
+async fn a_redirect_with_no_room_waits_for_the_next_pass() {
+    let db = TempDb::new().await;
+    let (addr, plain) = site(|_| answer("200 OK", r#"{"relays":["wss://a.example.com"]}"#)).await;
+    let to = format!("http://busy.test:{}/plain", addr.port());
+    let moved = move |_: &str| answer(&format!("302 Found\r\nlocation: {to}"), "");
+    let (from, moves) = site(moved).await;
+    let mut hosts = Fixed::default();
+    hosts.0.insert("busy.test".into(), vec![addr.ip()]);
+    hosts.0.insert("lists.test".into(), vec![from.ip()]);
+    let relay = db
+        .postgres()
+        .query_one(
+            "WITH h AS (INSERT INTO host (name, network) VALUES ('busy.test', 'clearnet') RETURNING id) \
+             INSERT INTO relay (url, norm_version, host, network, state, state_at, discovered_at, discovered_source, \
+               recheck_at) \
+             SELECT $1, 1, id, 'clearnet', 'dormant', now(), now(), 'operator', $2 FROM h RETURNING id",
+            &[&format!("ws://busy.test:{}", addr.port()), &at(T0 + DAY)],
+        )
+        .await
+        .unwrap();
+    let relay = RelayId(relay.get::<_, i32>(0).cast_unsigned());
+    let others = Coordination::connect(&db.postgres_url()).await.unwrap();
+    let paused = others.pause_host(relay, at(T0), at(T0 + 5 * MIN), 300);
+    paused.await.unwrap();
+    let options = Options {
+        directories: vec![Directory {
+            name: "list".to_owned(),
+            url: HttpUrl::parse(&format!("http://lists.test:{}/list", from.port())).unwrap(),
+            path: JsonPath::parse("$.relays").unwrap(),
+        }],
+        subscribe: false,
+        own: None,
+    };
+    let run = Run::start(&db, hosts, options, Vec::new()).await;
+    until("the first pass has ended", async || {
+        !moves.lock().unwrap().is_empty() && run.store.discovery().await.unwrap().is_some()
+    })
+    .await;
+    let job = "discover:directory:list";
+    assert_eq!(position(&db, job).await, None, "it waits for a day");
+    assert!(plain.lock().unwrap().is_empty());
+
+    run.tick_at(T0 + 10 * MIN).await;
+    run.passed(&db, job, T0 + 10 * MIN).await;
+    assert_eq!(*moves.lock().unwrap(), ["/list", "/list"]);
+    assert_eq!(*plain.lock().unwrap(), ["/plain"]);
+    assert_eq!(candidates(&db, "%").await, urls(["wss://a.example.com"]));
     run.stop().await;
 }
 
