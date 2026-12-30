@@ -35,10 +35,9 @@ impl<R: Resolve + Sync> Asks for Net<R> {
         validate::attempt(self, url, at_ms).await
     }
 
-    async fn room(&self, url: &RelayUrl, conns: usize) -> Result<(), Held> {
+    async fn room(&self, url: &RelayUrl) -> Result<(), Held> {
         let at = system_time(self.clock.unix_ms());
-        let kept = (LIVE_PER_RELAY + conns, LIVE_PER_HOST);
-        held(validate::room(self, url, at, kept).await)
+        held(validate::room(self, url, at, (LIVE_PER_RELAY, LIVE_PER_HOST)).await)
     }
 
     async fn random(&self, url: &RelayUrl, until: i64) -> Result<Path, Held> {
@@ -148,11 +147,7 @@ impl<R: Resolve + Sync> Net<R> {
     /// The budget of one dial to `url`, counted now.
     async fn counted(&self, url: &RelayUrl) -> Result<(), Held> {
         let at = system_time(self.clock.unix_ms());
-        match validate::budget(self, url, at, Share::Unit).await {
-            // The test takes more than it had at its start: the time of the next connection says nothing of it.
-            Budget::Late(_) => Err(Held::Late),
-            budget => held(budget),
-        }
+        held(validate::budget(self, url, at, Share::Unit).await)
     }
 
     /// The end of a test that the pause of the host of `url` stopped.

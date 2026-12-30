@@ -430,7 +430,7 @@ async fn step1_reading() {
 #[tokio::test]
 async fn round_scope() {
     let db = TempDb::new().await;
-    // With events of its own a relay shows at once that a made-up path reaches it: a test costs two connections.
+    // With events of its own a relay shows at once that a made-up path reaches it: three tests stay in one budget.
     let net = Server::spawn(Config {
         corpus: fixtures::synthetic(100),
         ..config(6, Vec::new())
@@ -483,12 +483,6 @@ async fn round_scope() {
     let counts = || (0..6).map(|i| probes(&net, i).len()).collect::<Vec<_>>();
 
     pass_at(&tester, (&store, &lock), &clock, T0).await;
-    assert_eq!(counts(), [2, 1, 1, 0, 0, 1]);
-    // The next made-up path of a host waits until its relay has the whole budget again.
-    let [second, third] = [15, 30].map(|minutes| T0 + minutes * MIN);
-    pass_at(&tester, (&store, &lock), &clock, second).await;
-    assert_eq!(counts(), [2, 2, 1, 0, 0, 1]);
-    pass_at(&tester, (&store, &lock), &clock, third).await;
     assert_eq!(counts(), [2, 3, 1, 0, 0, 1]);
     let two = probes(&net, 1);
     assert!(two.iter().any(|p| random_below(p, "")), "{two:?}");
@@ -497,14 +491,8 @@ async fn round_scope() {
     let tested_at = |at: i64| Some((Some(true), Some(at), Some(String::new()), Some(true), None));
     let tested = tested_at(T0);
     assert_eq!(endpoint(&db, "two.test", port(1), "").await, tested);
-    assert_eq!(
-        endpoint(&db, "two.test", port(1), "/v1").await,
-        tested_at(second)
-    );
-    assert_eq!(
-        endpoint(&db, "two.test", port(1), "/w").await,
-        tested_at(third)
-    );
+    assert_eq!(endpoint(&db, "two.test", port(1), "/v1").await, tested);
+    assert_eq!(endpoint(&db, "two.test", port(1), "/w").await, tested);
     assert_eq!(endpoint(&db, "one.test", port(0), "").await, tested);
     assert_eq!(endpoint(&db, "long.test", port(0), "").await, tested);
     assert_eq!(endpoint(&db, "long.test", port(0), &long).await, None);
@@ -857,7 +845,7 @@ async fn holders_are(db: &TempDb, names: &[&str]) {
 // run) and docs/spec/deploy.md#upgrade (a pause keeps the process: the run goes on at the end of the announcement);
 // the upgrades that the replay relay received. The order of the keys of one host (`""` before `/x` before `/y`) is
 // the sync point: a random path below `/y` comes after the test of `""` ended, one below `/x` after the next pass
-// passed `""`. Each waits until the relay has its whole budget back, which its check used too.
+// passed `""`.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn no_result_waits_over_a_pause() {
     let db = TempDb::new().await;
@@ -907,12 +895,9 @@ async fn no_result_waits_over_a_pause() {
             .count()
     };
     let first = Instant::now();
-    for (parent, then) in [("", T0 + 30 * MIN), ("/y", T0 + 60 * MIN)] {
-        while below(parent) == 0 {
-            assert!(first.elapsed() < DEADLINE, "no test of {parent:?}");
-            tokio::time::sleep(Duration::from_millis(20)).await;
-        }
-        clock.set(then);
+    while below("/y") == 0 {
+        assert!(first.elapsed() < DEADLINE, "no test of /y");
+        tokio::time::sleep(Duration::from_millis(20)).await;
     }
 
     // A `migrate` with one file more, which gives up: another role holds the schema lock to its end.
@@ -954,7 +939,7 @@ async fn no_result_waits_over_a_pause() {
         .unwrap()
         .unwrap_err();
     assert_eq!(e.exit_code(), 1, "{e}");
-    clock.set(T0 + 90 * MIN);
+    clock.set(T0 + 10_000);
     while below("/x") == 0 {
         assert!(first.elapsed() < DEADLINE, "no test of /x after the pause");
         tokio::time::sleep(Duration::from_millis(20)).await;

@@ -540,7 +540,7 @@ impl Asks for Recorded<'_> {
         self.attempts.next(url.as_str()).unwrap_or(Outcome::Passed)
     }
 
-    async fn room(&self, _: &RelayUrl, _: usize) -> Result<(), Held> {
+    async fn room(&self, _: &RelayUrl) -> Result<(), Held> {
         Ok(())
     }
 
@@ -931,6 +931,82 @@ async fn answers_are_kept_for_two_hours() {
     for path in paths {
         assert_eq!(c.state(path).await, Some(("alias".into(), Some(root))));
     }
+}
+
+// Property: a test that is held goes on with its next question, and what was answered is not asked again: held at the
+// relay of the made-up path, at the second look and at the attempt, it takes four passes and one connection for each
+// answer. Source of truth: docs/spec/census.md#kept-answers ("nothing is asked twice"); what the recorded relays were asked.
+#[tokio::test]
+async fn a_held_test_asks_nothing_twice() {
+    let c = Census::new().await;
+    let asks = Recorded::new(&c.db);
+    let tester = Tester::new(&asks);
+    let (root, x) = ("wss://held.test", "wss://held.test/x");
+    c.put(active(root)).await;
+    let later = |pass: i64| at(T0 + pass * 5 * MIN);
+    let of_root = || Ok(Some(answer("", 0..20)));
+    let own = || Ok(Some(answer("", 40..60)));
+    asks.shows
+        .put(root, vec![Err(Held::Later(later(1))), of_root()]);
+    let answers = vec![own(), Err(Held::Later(later(2))), own()];
+    asks.shows.put(x, answers);
+    asks.attempts
+        .put(x, vec![Outcome::Later(later(3)), Outcome::Passed]);
+    c.candidates(&[x]).await;
+    let both = format!("both {x} {root}");
+    let (one, own) = (format!("one {root}"), format!("one {x}"));
+    let (made_up, attempt) = (format!("made-up {root}/bb-"), format!("attempt {x}"));
+    for (pass, want) in [
+        vec![&made_up, &one],
+        vec![&one, &own, &both],
+        vec![&both, &attempt],
+        vec![&attempt],
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        assert_eq!(c.state(x).await, None);
+        let now = T0 + i64::try_from(pass).unwrap() * 5 * MIN;
+        c.validate(&tester, now).await;
+        let asked = asks.asked("held.test");
+        assert_eq!(asked.iter().collect::<Vec<_>>(), want, "pass {pass}");
+    }
+    assert_eq!(c.state(x).await, Some(("active".into(), None)));
+}
+
+// Property: two addresses of one relay asked hours apart are one, whatever the relay got between, and two relays stay
+// two: the later address is asked up to the moment at which the kept answers were. The made-up path and the root are
+// asked at T0; each relay then gets 60 events, more than an answer holds; `/x` of the first relay and `/other` of the
+// second are asked 100 min later, and one connection decides `/x`. Source of truth: "One window" of
+// docs/spec/census.md#kept-answers; the state read with SQL and the `REQ`s that the replay relay counted.
+#[tokio::test]
+async fn looks_hours_apart_compare_one_window() {
+    let c = Census::new().await;
+    let unknown = vec![(At::Default, 0), (At::Exact("/other".into()), 1)];
+    let net = on_paths(0, unknown).await;
+    let publish = |relay: usize, from_ms: i64| {
+        for event in fixtures::synthetic_at(60, u64::try_from(from_ms / 1_000).unwrap()) {
+            net.publish(relay, event);
+        }
+    };
+    publish(0, T0 - 2 * HOUR);
+    publish(1, T0 - 3 * HOUR);
+    let root = format!("ws://apart.test:{}", net.addr(0).port());
+    let dialer = c.net(&["apart.test"]).await;
+    let tester = Tester::new(&dialer);
+    let of = c.put(active(&root)).await;
+    c.retest(&tester, T0).await;
+    publish(0, T0 + MIN);
+    publish(1, T0 + 10 * MIN);
+    let [x, other] = ["/x", "/other"].map(|p| format!("{root}{p}"));
+    let (asked, then) = (reqs(&net, 0), T0 + 100 * MIN);
+    c.candidates(&[&x]).await;
+    c.validate(&tester, then).await;
+    assert_eq!(c.state(&x).await, Some(("alias".into(), Some(of))));
+    assert_eq!(reqs(&net, 0), asked + 1);
+    c.candidates(&[&other]).await;
+    c.validate(&tester, then + 5 * MIN).await;
+    assert_eq!(c.state(&other).await, Some(("active".into(), None)));
 }
 
 // Property: an address that no test decides is a relay, so its events are collected; it is tested again a day later and
@@ -1720,8 +1796,9 @@ fn reqs(net: &Handle, i: usize) -> usize {
 }
 
 // Property: a comparison that finds room for its reference and none for the tested URL dials nothing and costs the
-// budget nothing: their host has one connection left. Source of truth: docs/spec/collect.md#limits (a connection that
-// never reached the relay is given back); the time by hand: 59 of the 60 of a host are back in 59 min.
+// budget nothing: their host has one connection left, and the next one a minute later, which is when the test comes back.
+// Source of truth: docs/spec/collect.md#limits (a connection that never reached the relay is given back; one back each
+// minute); the time by hand: 59 of the 60 of a host are back in 59 min.
 #[tokio::test]
 async fn a_comparison_with_no_room_costs_nothing() {
     let c = Census::new().await;
@@ -1736,7 +1813,7 @@ async fn a_comparison_with_no_room_costs_nothing() {
     let [url, reference] = [format!("{root}/x"), root].map(|u| canonical(&u).unwrap());
     let sides = [(&url, None), (&reference, Some(of))].map(|(url, relay)| Side { url, relay });
     let held = dialer.content(sides, T0 / 1_000).await;
-    assert!(matches!(held, Err(Held::Late)), "{held:?}");
+    assert_eq!(held, Err(Held::Later(at(T0 + MIN))));
     dialer.write_asks().await;
     assert_eq!(net.counters(0).upgrades.len(), 0);
     let get = "SELECT h.conns_full FROM relay r JOIN host h ON h.id = r.host WHERE r.id = $1";
@@ -2113,10 +2190,20 @@ async fn verdicts() {
     );
 }
 
-/// The census dialer with the URLs of a scheme pair sent to the two listeners of a replay relay: replay has no TLS.
+/// The census dialer with the URLs of an endpoint sent to a listener of replay, which has no TLS and no port 80.
 struct Listeners<'a> {
     net: &'a Net<Fixed>,
-    of: HashMap<String, RelayUrl>,
+    /// The start of a URL, and that of its listener.
+    of: Vec<(String, String)>,
+}
+
+impl Listeners<'_> {
+    fn on(&self, u: &RelayUrl) -> RelayUrl {
+        let to = self.of.iter().find_map(|(from, to)| {
+            Some(format!("{to}{}", u.as_str().strip_prefix(from.as_str())?))
+        });
+        url(&to.unwrap())
+    }
 }
 
 impl Asks for Listeners<'_> {
@@ -2125,30 +2212,31 @@ impl Asks for Listeners<'_> {
     }
 
     async fn attempt(&self, url: &RelayUrl, at_ms: i64) -> Outcome {
-        self.net.attempt(&self.of[url.as_str()], at_ms).await
+        self.net.attempt(&self.on(url), at_ms).await
     }
 
-    async fn room(&self, url: &RelayUrl, conns: usize) -> Result<(), Held> {
-        self.net.room(&self.of[url.as_str()], conns).await
+    async fn room(&self, url: &RelayUrl) -> Result<(), Held> {
+        self.net.room(&self.on(url)).await
     }
 
-    async fn random(&self, url: &RelayUrl, _: i64) -> Result<Path, Held> {
-        panic!("a pair test has no made-up path: {}", url.as_str())
+    async fn random(&self, url: &RelayUrl, until: i64) -> Result<Path, Held> {
+        self.net.random(&self.on(url), until).await
     }
 
     async fn document(&self, url: &RelayUrl) -> Result<Document, Held> {
-        self.net.document(&self.of[url.as_str()]).await
+        self.net.document(&self.on(url)).await
     }
 
-    async fn answer(&self, side: Side<'_>, _: i64) -> Shown {
-        panic!("a pair test asks both at once: {}", side.url.as_str())
+    async fn answer(&self, side: Side<'_>, until: i64) -> Shown {
+        let url = self.on(side.url);
+        self.net.answer(Side { url: &url, ..side }, until).await
     }
 
     async fn content(&self, sides: [Side<'_>; 2], until: i64) -> Result<Option<[Answer; 2]>, Held> {
-        let sides = sides.map(|s| Side {
-            url: &self.of[s.url.as_str()],
-            ..s
-        });
+        let urls = sides.each_ref().map(|s| self.on(s.url));
+        let [one, other] = &urls;
+        let [a, b] = sides;
+        let sides = [Side { url: one, ..a }, Side { url: other, ..b }];
         self.net.content(sides, until).await
     }
 
@@ -2175,15 +2263,15 @@ async fn pair_same_server() {
     let dialer = c.net(&hosts).await;
     let mut asks = Listeners {
         net: &dialer,
-        of: HashMap::new(),
+        of: Vec::new(),
     };
     let mut twins = Vec::new();
     for (i, host) in hosts.into_iter().enumerate() {
-        let on = |port: u16| url(&format!("ws://{host}:{port}"));
+        let on = |port: u16| format!("ws://{host}:{port}");
         let second = net.second_addr(i).unwrap().port();
         asks.of
-            .insert(format!("ws://{host}"), on(net.addr(i).port()));
-        asks.of.insert(format!("wss://{host}"), on(second));
+            .push((format!("ws://{host}"), on(net.addr(i).port())));
+        asks.of.push((format!("wss://{host}"), on(second)));
         twins.push(c.put(active(&format!("wss://{host}"))).await);
     }
     c.candidates(&["ws://same.test", "ws://split.test", "ws://auth.test"])
@@ -2587,6 +2675,23 @@ async fn the_document_of_a_made_up_path_is_that_of_today() {
     assert_eq!(c.state(&private).await, Some(("active".into(), None)));
 }
 
+/// What the others take of the relay `of` in the pass `pass`, one each 5 min from `T0`: 2 checks and 1 connection of live
+/// an hour, and 4 of history while more than the 6 of live are left.
+async fn others_take(c: &Census, others: &Coordination, of: RelayId, pass: i64) {
+    let now = at(T0 + pass * 5 * MIN);
+    let sql = "SELECT conns_full FROM relay_status WHERE relay = $1";
+    let row =
+        c.db.postgres()
+            .query_opt(sql, &[&of.0.cast_signed()])
+            .await
+            .unwrap();
+    let spent: Option<SystemTime> = row.and_then(|r| r.get(0));
+    let history = pass % 3 == 0 && RELAY_CONNS.room_at(spent, now, 6).is_ok();
+    if history || [1, 5, 7].contains(&(pass % 12)) {
+        others.count_connection(of, now).await.unwrap();
+    }
+}
+
 // Property: beside a collect that uses the budget of the root, a path with events of its own is a relay within hours, also
 // where no known relay is what a made-up path reaches, so that its test and its validation do not fit in one budget: the
 // answers of the made-up path are still there when the test comes back. In each hour the others take 2 checks, 1
@@ -2613,19 +2718,7 @@ async fn a_relay_of_its_own_enters_beside_a_busy_root() {
     let mut entered = None;
     for pass in 0..12 * 12 {
         let now = T0 + pass * 5 * MIN;
-        let spent: Option<SystemTime> =
-            c.db.postgres()
-                .query_opt(
-                    "SELECT conns_full FROM relay_status WHERE relay = $1",
-                    &[&of.0.cast_signed()],
-                )
-                .await
-                .unwrap()
-                .and_then(|r| r.get(0));
-        let history = pass % 3 == 0 && RELAY_CONNS.room_at(spent, at(now), 6).is_ok();
-        if history || [1, 5, 7].contains(&(pass % 12)) {
-            others.count_connection(of, at(now)).await.unwrap();
-        }
+        others_take(&c, &others, of, pass).await;
         c.validate(&tester, now).await;
         if c.state(&a).await.is_some() {
             entered = Some(now - T0);
@@ -2633,6 +2726,96 @@ async fn a_relay_of_its_own_enters_beside_a_busy_root() {
         }
     }
     assert!(entered.is_some_and(|ms| ms <= 4 * HOUR), "{entered:?}");
+}
+
+// Property: a relay with events of its own enters beside a host in normal use, below another parent path of a host that
+// routes by path, and beside the root of a catch-all one: the root has 2 checks, 1 connection of live and up to 4 of history
+// an hour, and the network names two new paths of the host an hour, as many as the cap of a day lets in. Source of truth:
+// docs/spec/census.md#alias-room and #sources (50 names a day); the state read with SQL.
+#[tokio::test]
+async fn names_on_a_host_hold_no_relay_back() {
+    let mut times = Vec::new();
+    for (host, unknown, path) in [
+        ("paths.test", At::Exact("/".into()), "/sub/x"),
+        ("answers.test", At::Default, "/private"),
+    ] {
+        let c = Census::new().await;
+        let net = on_paths(0, vec![(unknown, 0), (At::Exact(path.into()), 1)]).await;
+        for (relay, events) in notes(60).chunks(30).enumerate() {
+            for event in events {
+                net.publish(relay, event.clone());
+            }
+        }
+        let root = format!("ws://{host}:{}", net.addr(0).port());
+        let dialer = c.net(&[host]).await.beside_live(true);
+        let tester = Tester::new(&dialer);
+        let of = c.put(active(&root)).await;
+        let x = format!("{root}{path}");
+        let others = Coordination::connect(&c.db.postgres_url()).await.unwrap();
+        let named = async |name: &str, ms: i64| {
+            let seeds = validate::seeds(&[url(name)], ms);
+            c.lock.seed(&seeds, name, at(ms)).await.unwrap();
+        };
+        let mut entered = None;
+        for pass in 0..24 * 12 {
+            let now = T0 + pass * 5 * MIN;
+            others_take(&c, &others, of, pass).await;
+            if pass % 6 == 0 {
+                named(&format!("{root}/name{pass}"), now).await;
+            }
+            if pass == 24 {
+                named(&x, now).await;
+            }
+            c.validate(&tester, now).await;
+            if c.state(&x).await.is_some() {
+                entered = Some(now - T0 - 120 * MIN);
+                break;
+            }
+        }
+        times.push((host, entered.map(|ms| ms / MIN)));
+    }
+    assert!(
+        times.iter().all(|(_, m)| m.is_some_and(|m| m <= 240)),
+        "{times:?}"
+    );
+}
+
+// Property: a `ws` path whose `wss` twin is another relay gets its path test after its pair test, on a host that nobody
+// else asks. Source of truth: "The pair test" of docs/spec/census.md#alias-test; the state read with SQL.
+#[tokio::test]
+async fn a_path_test_follows_a_pair_test() {
+    let c = Census::new().await;
+    let events = notes(60);
+    let plain = on_paths(0, vec![(At::Default, 0)]).await;
+    let tls = on_paths(0, vec![(At::Default, 0), (At::Exact("/p".into()), 1)]).await;
+    for event in &events[..20] {
+        plain.publish(0, event.clone());
+    }
+    for event in &events[20..40] {
+        tls.publish(0, event.clone());
+    }
+    for event in &events[40..] {
+        tls.publish(1, event.clone());
+    }
+    let dialer = c.net(&["two.test"]).await.beside_live(true);
+    let to = |net: &Handle| format!("ws://two.test:{}", net.addr(0).port());
+    let asks = Listeners {
+        net: &dialer,
+        of: vec![
+            ("ws://two.test".into(), to(&plain)),
+            ("wss://two.test".into(), to(&tls)),
+        ],
+    };
+    let tester = Tester::new(&asks);
+    c.put(active("wss://two.test")).await;
+    let of = c.put(active("ws://two.test")).await;
+    c.put(active("wss://two.test/p")).await;
+    c.candidates(&["ws://two.test/p"]).await;
+    for pass in 0..12 {
+        c.validate(&tester, T0 + pass * 5 * MIN).await;
+    }
+    let alias = Some(("alias".into(), Some(of)));
+    assert_eq!(c.state("ws://two.test/p").await, alias);
 }
 
 // Property: on a host that answers 404 at the root and one relay on every path below `/relay`, the made-up path of
@@ -2662,7 +2845,7 @@ async fn parent_path() {
 
     let dials = net.counters(0).http.len();
     c.candidates(&[&y]).await;
-    c.validate(&tester, T0 + 5 * MIN).await;
+    c.validate(&tester, T0 + 15 * MIN).await;
     assert_eq!(c.state(&y).await, alias);
     assert_eq!(net.counters(0).http.len(), dials + 1);
 

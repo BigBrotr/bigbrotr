@@ -374,6 +374,9 @@ async fn host<A: Asks>(
             Tested::Decided(decision) if decision.alias_of.is_some() => Outcome::Passed,
             Tested::Decided(_) | Tested::NoTest => tester.asks.attempt(&c.url, at_ms).await,
         };
+        if !matches!(outcome, Outcome::Later(_) | Outcome::Late) {
+            tester.forget(&c.url);
+        }
         if let (Outcome::Passed, Tested::Decided(decision)) = (outcome, &tested) {
             let wrote = lock.tested(&c.url, system_time(at_ms), decision).await;
             match wrote.map_err(Error::Store)? {

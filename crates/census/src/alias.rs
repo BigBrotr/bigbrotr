@@ -7,6 +7,7 @@
 //! is `""`, `"auth"` or the word of a `CLOSED` prefix of `core::refusal::Closed`.
 
 mod dial;
+mod kept;
 pub mod plan;
 mod run;
 
@@ -61,9 +62,9 @@ pub enum Document {
 /// Why a test ends without a verdict: it runs again, and the attempt of a candidate does not count.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Held {
-    /// To this time: a `refused` answer, a pause of the host, or no room for the test in the budget before it.
+    /// To this time: a `refused` answer, a pause of the host, or no room in the budget before it.
     Later(SystemTime),
-    /// The budget had no room for a connection on the way of the test.
+    /// The budget was not read, or did not count the connection.
     Late,
 }
 
@@ -82,9 +83,9 @@ pub trait Asks: Sync {
     /// Steps 1 to 3 of the validation of `url` (`validate::attempt`).
     fn attempt(&self, url: &RelayUrl, at_ms: i64) -> impl Future<Output = Outcome> + Send;
 
-    /// Whether a test on the host of the relay `url` may start: the budget has its `conns` connections and those that the
-    /// validation after it asks for, and the live sockets there keep their part of the hour.
-    fn room(&self, url: &RelayUrl, conns: usize) -> impl Future<Output = Result<(), Held>> + Send;
+    /// Whether a test on the host of the relay `url` may start, or go on where it stopped: the live sockets there keep
+    /// their part of the hour, as beside an attempt on a candidate.
+    fn room(&self, url: &RelayUrl) -> impl Future<Output = Result<(), Held>> + Send;
 
     /// The `REQ` of a comparison with `until` to the made-up path `url`.
     fn random(&self, url: &RelayUrl, until: i64)
