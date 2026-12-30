@@ -185,7 +185,10 @@ async fn a_failed_count_is_said() {
         for path in ["/coverage", "/relays/wss/r1.example?view=collection"] {
             let page = asked(addr, path, OPS).await;
             assert_eq!(page.status, 200, "{path}");
-            assert_eq!(page.text().contains(reason), is_said, "{path}");
+            let words = said(&tags(page.text()));
+            for wanted in ["The last count of these numbers failed", reason] {
+                assert_eq!(words.contains(wanted), is_said, "{path}, {wanted}: {words}");
+            }
         }
     }
 }
