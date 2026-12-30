@@ -15,6 +15,7 @@ ACC_SUBNETS=""
 ORACLE=$(pwd)/tests/acceptance/oracle
 
 acc_fail() { echo "$ACC_NAME: $*" >&2; exit 1; }
+[ -z "$(git status --porcelain -- tests/acceptance 2>&1)" ] || acc_fail "tests/acceptance has changes that are not committed: it judges nothing"
 
 # need TOOL...: fail with one line that names the first tool that is not installed.
 need() {
