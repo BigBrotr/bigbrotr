@@ -36,7 +36,7 @@ fn healthy() -> Value {
         "engines": { "clickhouse": { "reachable": true, "version": "26.8.59.11" },
                      "postgres": { "reachable": true, "version": "18.1" } },
         "schema": { "clickhouse": { "applied": 14, "expected": 14, "hashes_match": true },
-                    "postgres": { "applied": 9, "expected": 9, "hashes_match": true } },
+                    "postgres": { "applied": 9, "expected": 9, "hashes_match": true }, "views": true },
         "config": { "path": "bigbrotr.toml", "hash": "5e1d07c2", "valid": true, "config_applied": true,
                     "generated_current": true },
         "census": { "last_round_ms": 1_810_625_700_000_i64 },
@@ -181,7 +181,7 @@ fn largest_doctor() -> Value {
             "events_kept_by_prune": MOST, "detached_parts": MOST,
             "invariants_not_checked": { "from": "2027-05-15", "to": "2027-05-17" },
             "schema": { "clickhouse": { "applied": 13, "expected": 14, "hashes_match": false },
-                        "postgres": { "applied": 8, "expected": 9, "hashes_match": false } },
+                        "postgres": { "applied": 8, "expected": 9, "hashes_match": false }, "views": false },
             "data": { "exact": true, "events": MOST, "sightings":
                       { "count": MOST, "count_at_most": null, "relays": MOST, "first_seen_ms": 1_577_836_800_000_i64,
                         "last_seen_ms": 2_208_988_799_000_i64, "span_s": 631_151_999, "as_of": "2039-12-31",
@@ -816,6 +816,7 @@ ok\tengines\tpostgres\t18.1
 ok\tschema\tclickhouse\t14\t14
 ok\tschema\tpostgres\t9\t9
 ok\tschema\thashes_match\ttrue
+ok\tschema\tviews\ttrue
 ok\tconfig\tvalid\ttrue
 ok\tconfig\tapplied\ttrue
 ok\tconfig\tgenerated\ttrue

@@ -77,7 +77,7 @@ impl SchemaLock {
     /// so the read proves the hold, and it waits for no other call on `store`.
     pub async fn pending(&self, store: &Store) -> Result<Vec<Step>, Error> {
         let pending = super::pending(store, Files::BINARY, On::Lock(&self.client)).await?;
-        Ok(super::steps(&pending.todo))
+        Ok(pending.todo.steps())
     }
 
     /// Releases the lock now; the connection closes.

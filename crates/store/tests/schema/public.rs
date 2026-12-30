@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
 use bigbrotr_core::kinds::RESTRICTED;
-use bigbrotr_store::migrations::{CLICKHOUSE, statements, view};
+use bigbrotr_store::migrations::{CLICKHOUSE, VIEWS, statements, view};
 use bigbrotr_store::testkit::TempDb;
 use regex::Regex;
 
@@ -345,7 +345,7 @@ fn public_reader_is_the_one_of_the_spec() {
         .and_then(|(_, rest)| rest.split_once("```"))
         .map(|(block, _)| block)
         .unwrap();
-    let file = public(CLICKHOUSE[0].sql);
+    let file = public(VIEWS);
     assert_eq!(file.len(), 9, "{file:#?}");
     assert_eq!(file, public(block));
 }
@@ -423,7 +423,7 @@ fn a_statement_of_the_core_has_no_setting() {
 // and those functions, the views of the schema file, and `OF_THE_OPERATOR`.
 #[test]
 fn the_grants_are_what_an_answer_reads() {
-    let statements = statements(CLICKHOUSE[0].sql);
+    let statements = [CLICKHOUSE[0].sql, VIEWS].map(statements).concat();
     let made =
         Regex::new(r"(?m)^CREATE (?:TABLE IF NOT EXISTS|OR REPLACE VIEW) (bb\.)?(\w+)").unwrap();
     let name = |c: &regex::Captures<'_>| {

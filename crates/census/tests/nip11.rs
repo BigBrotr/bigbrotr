@@ -17,7 +17,7 @@ mod nip11 {
     use std::future::Future;
     use std::net::{IpAddr, Ipv4Addr, SocketAddr};
     use std::pin::Pin;
-    use std::sync::atomic::{AtomicI64, Ordering};
+    use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
     use std::sync::{Arc, Mutex};
     use std::time::{Duration, UNIX_EPOCH};
 
@@ -228,6 +228,20 @@ mod nip11 {
             }
         }
 
+        /// Rules of version 0 made the facts and the codes of every stored document.
+        async fn older_rules(&self) {
+            self.sql("CREATE TABLE old AS docs ENGINE = Memory").await;
+            self.sql("INSERT INTO old SELECT sha256, body, first_at, '', 0 FROM docs")
+                .await;
+            self.sql("TRUNCATE TABLE docs").await;
+            self.sql("INSERT INTO docs SELECT * FROM old").await;
+            self.sql(
+                "ALTER TABLE checks UPDATE rule_version = 0, conformance = [] WHERE type = 'nip11' \
+                 SETTINGS mutations_sync = 1",
+            )
+            .await;
+        }
+
         async fn sql(&self, sql: &str) {
             self.db.clickhouse().query(sql).execute().await.unwrap();
         }
@@ -431,7 +445,89 @@ mod nip11 {
         }
     }
 
-    // Property: a document of 1 MiB is stored and one byte more is a `fail` with no `docs` row; a relay with no
+    // Property: a round that has room for one of two large documents stores one and the small one beside them; the check of the
+    // other relay is a `skip` in our own words, with no document, and its `open` is `ok` as those of the two others. The
+    // next check of that relay brings it, and nobody asks again the relays whose document is stored. After a restart, with
+    // nothing of it in memory, a round asks all three and writes nothing. Source of truth: docs/spec/census.md#round-memory
+    // and #cadence; the sizes written here; the `GET`s that the relays counted.
+    #[tokio::test]
+    async fn a_round_holds_what_fits() {
+        let net = replay(3, Vec::new()).await;
+        let text = |c: &str| json!({"software": c.repeat(3_000)});
+        let docs = [text("a"), text("b"), json!({"software": "small"})];
+        for (i, doc) in docs.iter().enumerate() {
+            net.set_nip11(i, Some(doc.clone()));
+        }
+        let w = World::new().await;
+        let mut ids = Vec::new();
+        for i in 0..3 {
+            let name = format!("holds{i}");
+            ids.push(w.relay(&name, net.addr(i), "active", "up").await.0);
+        }
+        let of = |rows: &HashMap<u32, CheckRow>, id| (rows[&id].status, rows[&id].reason);
+        let ok = (CheckStatus::Ok, None);
+
+        let mut checks = w.checks().with_hold(5_000);
+        let (rows, stored) = w.round(&mut checks, T0).await;
+        assert_eq!((rows.len(), stored), (3, 2));
+        assert_eq!(of(&rows, ids[2]), ok);
+        let mut large = ids[..2].to_vec();
+        large.sort_by_key(|id| rows[id].status != CheckStatus::Ok);
+        assert_eq!(of(&rows, large[0]), ok);
+        let waits = &rows[&large[1]];
+        assert_eq!(
+            of(&rows, large[1]),
+            (CheckStatus::Skip, Some(CheckReason::Monitor))
+        );
+        assert!(waits.doc.is_none() && waits.reason_text.starts_with("no room was left "));
+        assert_eq!(w.count(OPENED).await, 3);
+
+        let (rows, stored) = w.round(&mut checks, T0 + HALF).await;
+        assert_eq!((rows.len(), stored), (1, 1));
+        assert_eq!(of(&rows, large[1]), ok);
+        assert_eq!((0..3).map(|i| gets(&net, i)).sum::<usize>(), 4);
+
+        let mut checks = w.checks().with_hold(10_000);
+        let (rows, stored) = w.round(&mut checks, T0 + GET + HALF).await;
+        assert_eq!((rows.len(), stored), (3, 0));
+        assert!(rows.values().all(|r| r.doc.is_some()));
+    }
+
+    /// The answered `open` rows.
+    const OPENED: &str = "SELECT count() FROM checks WHERE type = 'open' AND status = 'ok'";
+
+    // Property: a check that found no room takes nothing from what its relay stated before: `nip11_facts`, which `bb.relay`
+    // reads, has the version of the document of the round before, and the new one once the check has run. Source of truth:
+    // docs/spec/census.md#round-memory ("the document of the relay keeps the last result before it"); the versions here.
+    #[tokio::test]
+    async fn a_check_held_back_keeps_the_last_document() {
+        let net = replay(2, Vec::new()).await;
+        let stated = |version: &str, bytes| json!({"software": "s", "version": version, "name": "n".repeat(bytes)});
+        let w = World::new().await;
+        for i in 0..2 {
+            net.set_nip11(i, Some(stated("1", 0)));
+            w.relay(&format!("back{i}"), net.addr(i), "active", "up")
+                .await;
+        }
+        w.round(&mut w.checks(), T0).await;
+        let of = |v: &str| {
+            format!("SELECT countIf(JSONExtractString(facts, 'version') = '{v}') FROM nip11_facts")
+        };
+        assert_eq!(w.count(&of("1")).await, 2);
+
+        for i in 0..2 {
+            net.set_nip11(i, Some(stated("2", 3_000)));
+        }
+        let mut checks = w.checks().with_hold(5_000);
+        let (rows, _) = w.round(&mut checks, T0 + GET).await;
+        let skips = rows.values().filter(|r| r.status == CheckStatus::Skip);
+        assert_eq!((rows.len(), skips.count()), (2, 1));
+        assert_eq!((w.count(&of("1")).await, w.count(&of("2")).await), (1, 1));
+        w.round(&mut checks, T0 + GET + HALF).await;
+        assert_eq!(w.count(&of("2")).await, 2);
+    }
+
+    // Property: a document of 256 KiB is stored and one byte more is a `fail` with no `docs` row; a relay with no
     // document gives `fail` `http` 404; a row with no document has no `doc`, no codes and version 0. The `open` of the
     // two raw relays failed: their `nip11` check runs. Source of truth: docs/spec/census.md#checks (row `nip11`,
     // "Dependencies") and #check-result; docs/spec/security.md#input-limits; SQL.
@@ -760,16 +856,7 @@ mod nip11 {
         for id in ids {
             before.push(w.doc(&rows[&id]).await);
         }
-        w.sql("CREATE TABLE old AS docs ENGINE = Memory").await;
-        w.sql("INSERT INTO old SELECT sha256, body, first_at, '', 0 FROM docs")
-            .await;
-        w.sql("TRUNCATE TABLE docs").await;
-        w.sql("INSERT INTO docs SELECT * FROM old").await;
-        w.sql(
-            "ALTER TABLE checks UPDATE rule_version = 0, conformance = [] WHERE type = 'nip11' \
-             SETTINGS mutations_sync = 1",
-        )
-        .await;
+        w.older_rules().await;
 
         let mut checks = w.checks();
         let (after, docs) = w.round(&mut checks, T0 + GET).await;
@@ -787,6 +874,49 @@ mod nip11 {
         assert_eq!(w.count("SELECT count() FROM docs FINAL").await, 2);
         let (rows, docs) = w.round(&mut checks, T0 + 2 * GET).await;
         assert_eq!((rows.len(), docs), (2, 0));
+    }
+
+    // Property: the stored bodies that a round writes again under newer rules have the bound of those that it gets: of two
+    // that do not fit together one is written, the check of the other relay did not run, and the next one writes it.
+    // Source of truth: docs/spec/census.md#round-memory; the sizes written here: two documents of 2,000 spaces more in the
+    // stored body than in the one of today, so that only the stored ones are large.
+    #[tokio::test]
+    async fn older_bodies_have_the_bound() {
+        let compact = Arc::new(AtomicBool::new(false));
+        let w = World::new().await;
+        let mut ids = Vec::new();
+        for n in 0..2 {
+            let compact = Arc::clone(&compact);
+            let of = move |_: &str| {
+                let spaces = match compact.load(Ordering::Relaxed) {
+                    true => 0,
+                    false => 2_000,
+                };
+                answer(OK, format!(r#"{{"version":"{n}"{}}}"#, " ".repeat(spaces)))
+            };
+            let at = site(of, false).await.0;
+            ids.push(w.relay(&format!("old{n}"), at, "active", "up").await.0);
+        }
+        let (rows, docs) = w.round(&mut w.checks(), T0).await;
+        assert_eq!((rows.len(), docs), (2, 2));
+        w.older_rules().await;
+        compact.store(true, Ordering::Relaxed);
+
+        let mut checks = w.checks().with_hold(3_000);
+        let version = "SELECT sum(rule_version) FROM docs FINAL";
+        let (after, docs) = w.round(&mut checks, T0 + GET).await;
+        assert_eq!((after.len(), docs, w.count(version).await), (2, 1, 1));
+        let waits: Vec<u32> = ids
+            .iter()
+            .copied()
+            .filter(|id| after[id].doc.is_none())
+            .collect();
+        assert_eq!(waits.len(), 1);
+        assert_eq!(after[&waits[0]].status, CheckStatus::Skip);
+        let (next, docs) = w.round(&mut checks, T0 + GET + HALF).await;
+        assert_eq!((next.len(), docs, w.count(version).await), (1, 1, 2));
+        assert_eq!(next[&waits[0]].doc, rows[&waits[0]].doc);
+        assert_eq!(w.count("SELECT count() FROM docs FINAL").await, 2);
     }
 
     // Property: each answer that a hostile, a broken or a restricted relay gives ends the check in one row with its

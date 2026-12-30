@@ -152,8 +152,8 @@ pub struct StoredDoc {
     pub sha256: [u8; 32],
     pub first_at_ms: i64,
     pub rule_version: u8,
-    /// Only of a row whose facts older rules made (`Store::stored_docs`).
-    pub body: Option<String>,
+    /// The size of its body, only of a row whose facts older rules made (`Store::stored_docs`).
+    pub old_bytes: Option<u64>,
 }
 
 /// One `write` or `retained` row of the write probe.
@@ -576,26 +576,52 @@ impl Store {
         Ok(out)
     }
 
-    /// The stored documents among `docs`, by sha256, each with its body when rules older than `rules` made its facts.
+    /// The stored documents among `docs`, by sha256, each with the size of its body when rules older than `rules` made its
+    /// facts.
     pub async fn stored_docs(&self, docs: &[[u8; 32]], rules: u8) -> Result<Vec<StoredDoc>, Error> {
+        let columns = format!(
+            "sha256, toUnixTimestamp64Milli(first_at) AS first_at_ms, rule_version, \
+             if(rule_version < {rules}, length(body), NULL) AS old_bytes"
+        );
+        self.docs(docs, &columns, "read the stored documents").await
+    }
+
+    /// The bodies of the stored documents `docs`, by sha256: as many bytes as `stored_docs` said.
+    pub async fn doc_bodies(&self, docs: &[[u8; 32]]) -> Result<Vec<([u8; 32], String)>, Error> {
+        #[derive(clickhouse::Row, Deserialize)]
+        struct Body {
+            sha256: [u8; 32],
+            body: String,
+        }
+        let at = "read the bodies of documents";
+        let rows: Vec<Body> = self.docs(docs, "sha256, body", at).await?;
+        Ok(rows.into_iter().map(|r| (r.sha256, r.body)).collect())
+    }
+
+    async fn docs<T>(
+        &self,
+        docs: &[[u8; 32]],
+        columns: &str,
+        at: &'static str,
+    ) -> Result<Vec<T>, Error>
+    where
+        T: clickhouse::RowOwned + clickhouse::RowRead,
+    {
         let mut out = Vec::new();
         for docs in docs.chunks(KEYS) {
             let keys: Vec<String> = docs
                 .iter()
                 .map(|d| format!("unhex('{}')", hex::encode(d)))
                 .collect();
-            let rows: Vec<StoredDoc> = self
+            let rows: Vec<T> = self
                 .clickhouse()
                 .query(&format!(
-                    "SELECT sha256, toUnixTimestamp64Milli(first_at) AS first_at_ms, rule_version, \
-                       if(rule_version < ?, body, NULL) AS body \
-                     FROM docs FINAL WHERE sha256 IN ({})",
+                    "SELECT {columns} FROM docs FINAL WHERE sha256 IN ({})",
                     keys.join(", ")
                 ))
-                .bind(rules)
                 .fetch_all()
                 .await
-                .map_err(ch_error("read the stored documents"))?;
+                .map_err(ch_error(at))?;
             out.extend(rows);
         }
         Ok(out)
@@ -619,12 +645,12 @@ pub enum Periodic {
 
 impl Periodic {
     /// The check whose turn `row` took: none for a row of another type, nor for an `unknown` one, which says nothing. An
-    /// `open` or a `nip11` that the pause of the host skipped was not made.
+    /// `open`, a `nip11` or an `ssl` that this installation held back was not made.
     pub fn of(row: &CheckRow) -> Option<Periodic> {
-        let paused = row.status == CheckStatus::Skip && row.reason == Some(CheckReason::Monitor);
+        let held = row.status == CheckStatus::Skip && row.reason == Some(CheckReason::Monitor);
         match row.kind {
             _ if row.status == CheckStatus::Unknown => None,
-            CheckKind::Open | CheckKind::Nip11 if paused => None,
+            CheckKind::Open | CheckKind::Nip11 | CheckKind::Ssl if held => None,
             CheckKind::Open => Some(Periodic::Open(row.relay)),
             CheckKind::Nip11 => Some(Periodic::Nip11(row.relay)),
             CheckKind::Http => Some(Periodic::Http(row.relay)),
@@ -651,7 +677,7 @@ impl Store {
             .query(
                 "SELECT toString(type) AS kind, host, relay, port, toUnixTimestamp64Milli(max(at)) AS last FROM checks \
                  WHERE type IN ('open', 'nip11', 'http', 'dns', 'ssl') AND method < ? AND status != 'unknown' \
-                   AND NOT (type IN ('open', 'nip11') AND status = 'skip' AND reason = 'monitor') \
+                   AND NOT (type IN ('open', 'nip11', 'ssl') AND status = 'skip' AND reason = 'monitor') \
                    AND at >= fromUnixTimestamp64Milli(?) \
                  GROUP BY type, host, relay, port ORDER BY type, host, relay, port",
             )
