@@ -46,17 +46,21 @@ pub struct Probed {
 }
 
 impl Probed {
-    /// The broad-filters flag as the probe measured it (docs/spec/collect.md#class): what step 4 found when it went out;
-    /// `false` when step 3 did not end with an empty `EOSE`, so the relay made no claim that step 4 tests; `None` when
-    /// step 3 was empty and step 4 had no id to ask, or step 3 did not go out.
+    /// The broad-filters flag as the probe measured it (docs/spec/collect.md#class): what step 4 found after an empty step 3;
+    /// `false` when step 3 brought an event or a `CLOSED`, so the relay made no claim that step 4 tests; `None` when the last
+    /// of the two that went out was lost, or step 4 had no id to ask.
     pub fn broad_filters(&self) -> Option<bool> {
         let mut flag = None;
         for step in &self.steps {
             match *step {
                 Step::History { end, events, .. } => {
-                    flag = (end != End::Eose || events > 0).then_some(false);
+                    let answered = events > 0 || !matches!(end, End::Eose | End::Lost);
+                    flag = answered.then_some(false);
                 }
-                Step::Ids { .. } => flag = Some(self.probe.broad_filters_refused),
+                Step::Ids { end, served, .. } => {
+                    let answered = served > 0 || end == End::Eose;
+                    flag = answered.then_some(self.probe.broad_filters_refused);
+                }
                 Step::Live { .. } | Step::Nip77 { .. } => {}
             }
         }

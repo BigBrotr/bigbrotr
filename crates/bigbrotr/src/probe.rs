@@ -75,9 +75,9 @@ use crate::render::screen::Screen;
 
 /// A relay is probed again this long after its last probe (docs/spec/collect.md#class).
 const AGAIN: Duration = Duration::from_secs(7 * 86_400);
-/// And this long after one whose step 4 had no id to ask (start value): by then the ids of a first start are on many
-/// relays.
-const AGAIN_NO_IDS: Duration = Duration::from_secs(3_600);
+/// And this long after one that did not settle the broad filters (start value): step 4 had no id to ask, and by then the
+/// ids of a first start are on many relays, or step 3 or 4 was lost.
+const AGAIN_UNSETTLED: Duration = Duration::from_secs(3_600);
 /// The ids of `Popular` have a `created_at` at most this far before now: step 3 asked nothing newer
 /// (docs/spec/collect.md#class).
 const BEFORE_S: u64 = 3_600;
@@ -150,7 +150,7 @@ pub(crate) struct ProbeDoc {
     /// `null` for the other classes.
     pub(crate) frame_limit_bytes: Option<u32>,
     /// `true`: step 4 served an id after an empty step 3, so the relay answers broad filters with nothing; `false`:
-    /// it served none, or step 3 was not empty; `null`: step 3 was empty and no id was there to ask.
+    /// it served none, or step 3 was not empty; `null`: one of the two was lost, or no id was there to ask.
     pub(crate) broad_filters_refused: Option<bool>,
 }
 
@@ -659,7 +659,7 @@ struct PopularRead {
 impl Popular {
     /// At most `SAMPLE` of the ids for one relay, drawn by `seed`. The first read with ids holds for `POPULAR_FIRST` and each
     /// later one for twice as long, up to `POPULAR_KEPT`: a young record has an id from few relays, and from many minutes
-    /// later. A relay that is asked none waits `AGAIN_NO_IDS` for its flag, so an empty read holds for `POPULAR_FIRST` alone.
+    /// later. A relay that is asked none waits `AGAIN_UNSETTLED` for its flag, so an empty read holds for `POPULAR_FIRST` alone.
     async fn sample(
         &self,
         store: &Store,
@@ -711,7 +711,7 @@ pub(crate) async fn step_ids(
 /// what it gave, so step 4 never has an id.
 pub(crate) fn again(broad_filters_refused: Option<bool>, provenance: bool) -> Duration {
     match broad_filters_refused {
-        None if provenance => AGAIN_NO_IDS,
+        None if provenance => AGAIN_UNSETTLED,
         _ => AGAIN,
     }
 }
