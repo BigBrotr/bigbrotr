@@ -357,14 +357,16 @@ fn pace(
 /// collect asks, in the order of the rules of docs/spec/flow.md#alerts.
 fn alerts(r: &Registered, collect: &Collect, of: usize, now_ms: i64) -> Vec<RelayAlert> {
     let mut out = Vec::new();
-    if let Some(share) = r
-        .seen_on_no_other
-        .filter(|s| of >= SEEN_ON_NO_OTHER_OF && f64::from(*s) > SEEN_ON_NO_OTHER_HIGH)
-    {
-        // the status row holds the share since its last write
+    // collect writes no share of a relay that it asks no more: the last one stays in the row
+    let is_high = |share: &f32| {
+        r.is_collected(collect)
+            && of >= SEEN_ON_NO_OTHER_OF
+            && f64::from(*share) > SEEN_ON_NO_OTHER_HIGH
+    };
+    if let Some(share) = r.seen_on_no_other.filter(is_high) {
         out.push(RelayAlert {
             name: "SeenOnNoOtherHigh".to_owned(),
-            since_ms: r.status_at_ms.unwrap_or_default(),
+            since_ms: None,
             value: format!("seen on no other {:.1}%", share * 100.0),
         });
     }
@@ -377,7 +379,7 @@ fn alerts(r: &Registered, collect: &Collect, of: usize, now_ms: i64) -> Vec<Rela
     if let Some(firing) = firing.filter(|f| *f <= now_ms) {
         out.push(RelayAlert {
             name: "ListedRelayDown".to_owned(),
-            since_ms: firing,
+            since_ms: Some(firing),
             value: silent_word(r.judged).to_owned(),
         });
     }
@@ -405,7 +407,7 @@ async fn census_alerts(
     if let Some(end) = not_after.filter(|end| end - now_ms < EXPIRING_MS) {
         out.push(RelayAlert {
             name: "CertificateExpiring".to_owned(),
-            since_ms: end - EXPIRING_MS,
+            since_ms: Some(end - EXPIRING_MS),
             value: day_of(end).to_string(),
         });
     }
@@ -428,7 +430,7 @@ async fn census_alerts(
     if let Some((since_ms, value)) = changed.filter(|(at, _)| now_ms - at < DAY_MS) {
         out.push(RelayAlert {
             name: "Nip11Changed".to_owned(),
-            since_ms,
+            since_ms: Some(since_ms),
             value,
         });
     }

@@ -1908,7 +1908,21 @@ async fn sessions_page() {
     let n = full.items.iter().find(|i| i.id == 12).unwrap();
     assert_eq!(
         (n.ended_ms, n.found, n.missing, n.t_from, n.t_to),
-        (Some(NOW - 23 * HOUR), 30, 4, 100, 200)
+        (Some(NOW - 23 * HOUR), 30, 4, Some(100), Some(200))
+    );
+    // a live session asks for no window of `created_at`
+    let windows = full.items.iter().map(|i| (i.id, i.t_from.zip(i.t_to)));
+    let of_past = Some((100, 200));
+    assert_eq!(
+        windows.collect::<Vec<_>>(),
+        [
+            (14, of_past),
+            (13, None),
+            (15, None),
+            (12, of_past),
+            (11, of_past),
+            (10, None)
+        ]
     );
     let ids = |p: bigbrotr_core::doc::SessionsDoc| p.items.iter().map(|i| i.id).collect::<Vec<_>>();
     assert_eq!(
@@ -2128,7 +2142,7 @@ async fn relay_pace_and_alerts() {
     );
     let cut = doc("wss://cut.example", discovered()).await;
     assert_eq!(pace(&cut).map(|p| p.0), Some(1_800));
-    let alerts: Vec<(&str, i64, &str)> = big
+    let alerts: Vec<(&str, Option<i64>, &str)> = big
         .alerts
         .iter()
         .map(|a| (a.name.as_str(), a.since_ms, a.value.as_str()))
@@ -2136,12 +2150,8 @@ async fn relay_pace_and_alerts() {
     assert_eq!(
         alerts,
         [
-            (
-                "SeenOnNoOtherHigh",
-                NOW - 3 * HOUR,
-                "seen on no other 31.0%"
-            ),
-            ("ListedRelayDown", NOW - 40 * MIN + 5 * MIN, "failing")
+            ("SeenOnNoOtherHigh", None, "seen on no other 31.0%"),
+            ("ListedRelayDown", Some(NOW - 40 * MIN + 5 * MIN), "failing")
         ]
     );
     // three failures over 1 h 30: the hourly step of the ladder
@@ -2166,16 +2176,14 @@ async fn relay_pace_and_alerts() {
     assert_eq!(pace(&out).map(|p| p.1), Some(1_800));
     assert!(out.alerts.is_empty() && out.live.is_none());
     // not listed: no ListedRelayDown
+    let read = doc("wss://big.example", discovered()).await;
+    let names: Vec<&str> = read.alerts.iter().map(|a| a.name.as_str()).collect();
+    assert_eq!(names, ["SeenOnNoOtherHigh"]);
+    // collect does not run: its last share says nothing of now
     let big = doc("wss://big.example", off).await;
     assert_eq!(pace(&big).map(|p| p.1), Some(5_400));
     assert_eq!(big.pace.as_ref().map(|p| p.host_ceiling_per_h), Some(50));
-    assert_eq!(
-        big.alerts
-            .iter()
-            .map(|a| a.name.as_str())
-            .collect::<Vec<_>>(),
-        ["SeenOnNoOtherHigh"]
-    );
+    assert!(big.alerts.is_empty(), "{:?}", big.alerts);
 }
 
 // Property: the links of the documents follow the relay path of docs/spec/api.md#relay-path: the canonical URL
