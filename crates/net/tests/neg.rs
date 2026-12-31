@@ -2842,7 +2842,7 @@ async fn stop_mid_halving() {
     }
     // No body of it is asked. With the clock held, the `COUNT` of the next quarter goes out and gets no answer.
     match run.reports.recv().await.unwrap() {
-        Report::Bodies { reply, .. } => reply.send(Next::Listed).unwrap(),
+        Report::Bodies { reply, .. } => reply.send(Next::Done).unwrap(),
         other => panic!("want the question for the bodies, got {other:?}"),
     }
     for _ in 0..1_000 {
