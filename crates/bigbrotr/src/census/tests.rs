@@ -7,7 +7,7 @@ use std::collections::HashMap;
 use std::future::Future;
 use std::net::{IpAddr, Ipv4Addr, TcpListener};
 use std::pin::Pin;
-use std::sync::atomic::{AtomicI64, Ordering};
+use std::sync::atomic::{AtomicI64, AtomicU64, Ordering};
 use std::sync::{Mutex, PoisonError};
 
 use bigbrotr_census::discover::Options;
@@ -111,7 +111,8 @@ async fn engines(db: &TempDb) -> Vec<IpAddr> {
 // start, checks the one relay of the file and is stored at the end of the slice; no event, sighting or session is
 // written. Source of truth: docs/spec/census.md#rounds (a round ends at the next multiple of 5 minutes), #scope (a
 // listed relay is entered at the start and is due at once), docs/spec/config.md#questions (the answer `nothing`), and
-// the rows read here.
+// the rows read here. What its connections received counts in its row, on top of what the run before left there
+// (docs/spec/flow.md#transfer).
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn first_round_of_an_installation_that_stores_nothing() {
     let db = record::database().await;
@@ -136,8 +137,10 @@ async fn first_round_of_an_installation_that_stores_nothing() {
         assert_eq!(rows.get::<_, i64>(0), 0, "{table}");
     }
 
+    let received = Arc::<AtomicU64>::default();
+    let guard = config.identity.guard(engines(&db).await);
     let net = net(
-        config.identity.guard(engines(&db).await),
+        guard.counts(Arc::clone(&received)),
         Fixed(names),
         Arc::new(Skip::default()),
         &NetMetrics::default(),
@@ -147,6 +150,11 @@ async fn first_round_of_an_installation_that_stores_nothing() {
     let store = db.store_as("census").await;
     let of = Installation::read(&store).await.unwrap();
     let held = cycle::start(&store, &Wall, of).await.unwrap();
+    // The run before left 1,000 bytes in this month.
+    let before = MonthCount::start(SystemTime::now()).add(0, 1_000);
+    let fields = with_transfer(held.fields(), before, received);
+    let used = || fields()["transfer"]["used"].as_u64().unwrap();
+    assert_eq!(used(), 1_000);
     held.seed(&list, env!("CARGO_PKG_VERSION"), now)
         .await
         .unwrap();
@@ -206,6 +214,10 @@ async fn first_round_of_an_installation_that_stores_nothing() {
         .await
         .unwrap();
     assert_eq!(written, [0, 0, 0]);
+    // At least the upgrade and the `EOSE` of the two relays, the one of the file and the canary, which count once.
+    let of_round = used();
+    assert!(of_round > 1_000 + 2 * 100, "{of_round}");
+    assert_eq!(used(), of_round);
 }
 
 // Property: the dialer of the role (`census::net`, with the engine addresses that the role resolves from the engine

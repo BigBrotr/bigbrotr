@@ -4,15 +4,17 @@
 //! for them (`Reads::kept`).
 
 use std::cmp::Reverse;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
-use bigbrotr_core::Kind;
 use bigbrotr_core::doc::{Marks, MissingWord};
+use bigbrotr_core::nip19::Coordinate;
 use bigbrotr_core::policy::KindClass;
+use bigbrotr_core::{Kind, PubKey};
 use bigbrotr_store::lookup::{WHOLE_TEXT, is_text, text_hash};
 use bigbrotr_store::periods::{PeriodRow, Periods};
 
 use super::estimate::of_keys;
+use super::own::bytes;
 use super::{Beside, Body, FINAL, Group, Item, OF_SEEN, Reads, TERMS, join, now_s, seen};
 use crate::ReadError;
 use crate::filter::Filter;
@@ -48,7 +50,7 @@ enum Term {
 
 /// One version of a replaceable or addressable event.
 pub(crate) struct Versioned<'b> {
-    kind: u16,
+    pub(super) kind: u16,
     pub(super) pubkey: &'b str,
     /// `''` for a replaceable one.
     d: &'b str,
@@ -76,6 +78,15 @@ impl<'b> Versioned<'b> {
             d,
             created_at,
             id,
+        })
+    }
+
+    /// `None` for a key that is no hex of 32 bytes, which no column holds.
+    fn coordinate(&self) -> Option<Coordinate> {
+        Some(Coordinate {
+            kind: Kind(self.kind),
+            pubkey: PubKey(bytes(self.pubkey)?),
+            d: self.d.to_owned(),
         })
     }
 
@@ -143,16 +154,16 @@ impl Of<'_> {
     /// The keys of `deletion`: the id, the coordinate and the author. A request to delete a request has no effect.
     fn requests(&self) -> Vec<Term> {
         let (id, pubkey) = (&self.body.id, &self.body.pubkey);
-        let bytes = |tk: &str, hex: &str| {
+        let target = |tk: &str, hex: &str| {
             Term::Tuple(format!("('{tk}', unhex('{hex}'), unhex('{pubkey}'))"))
         };
-        let mut terms = vec![bytes("v", pubkey)];
+        let mut terms = vec![target("v", pubkey)];
         if self.body.kind != DELETION {
-            terms.push(bytes("e", id));
+            terms.push(target("e", id));
         }
         match self.d() {
             Some(d) if d.len() <= WHOLE_TEXT => {
-                terms.push(bytes("a", &hex::encode(self.address(d))));
+                terms.push(target("a", &hex::encode(self.address(d))));
             }
             Some(d) => {
                 let is_target = is_text("target", &self.address(d), self.address("").len());
@@ -264,7 +275,7 @@ fn reads(rows: &[&Body]) -> (Vec<String>, Vec<String>) {
 }
 
 /// The reads of the winners of `versions` from `current`.
-pub(super) fn winners<'b>(versions: impl Iterator<Item = Versioned<'b>>) -> Vec<String> {
+fn winners<'b>(versions: impl Iterator<Item = Versioned<'b>>) -> Vec<String> {
     let terms = versions.map(|v| v.winner()).collect();
     let reads = conditions("kind, pubkey, d", terms).into_iter().map(|c| {
         format!(
@@ -321,29 +332,22 @@ impl Reads<'_> {
         Ok(winners)
     }
 
-    /// `rows` without the versions that another one has replaced, for a read of what a relay serves (`served`).
+    /// `rows` of `events`, and of the replaceable and addressable ones the current versions alone, for a read of what a relay
+    /// serves (`served`).
     pub(super) async fn standing<T: Item>(
         &mut self,
         f: &Filter,
-        rows: Vec<T>,
-    ) -> Result<Vec<T>, ReadError> {
-        match self.is_served {
-            true => self.not_replaced(f, rows, Item::version).await,
-            false => Ok(rows),
-        }
-    }
-
-    /// `rows` without those whose `version` is older than the one of `current`.
-    pub(super) async fn not_replaced<T>(
-        &mut self,
-        f: &Filter,
         mut rows: Vec<T>,
-        version: impl for<'b> Fn(&'b T) -> Option<Versioned<'b>>,
     ) -> Result<Vec<T>, ReadError> {
-        let reads = winners(rows.iter().filter_map(&version));
-        self.expect(&reads, f, of_keys(rows.len(), WINNER)).await?;
-        let winners = self.winners(f, &reads).await?;
-        rows.retain(|row| version(row).is_none_or(|v| !v.is_replaced(&winners)));
+        if !self.is_served {
+            return Ok(rows);
+        }
+        let of = rows.iter().filter_map(|row| row.version()?.coordinate());
+        let of: HashSet<Coordinate> = of.collect();
+        let of: Vec<Coordinate> = of.into_iter().collect();
+        let current = self.current(f, &of).await?.into_iter().flatten();
+        let current: HashSet<String> = current.map(|loc| loc.idp).collect();
+        rows.retain(|row| row.version().is_none() || current.contains(row.id()));
         Ok(rows)
     }
 

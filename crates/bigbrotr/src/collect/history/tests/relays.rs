@@ -3,6 +3,7 @@
 //! each replay relay counts; the sessions and the cursors are read with the SQL of this file.
 
 use std::net::SocketAddr;
+use std::sync::atomic::AtomicBool;
 
 use bigbrotr_core::clock;
 use bigbrotr_net::addr::OTHER_SOCKETS;
@@ -941,5 +942,91 @@ async fn a_smaller_pool_waits_for_its_sessions() {
         while table.history_sockets() > (2 - ended).max(1) {
             tokio::task::yield_now().await;
         }
+    }
+}
+
+// Property: the first live session of a relay asks the time since the walks of its history stopped: when the relay gets a live
+// place in the run that met it, when collect starts again in between, and when a kill comes after the row of that session and
+// before the answer of its recovery. Source of truth: the requests that the relay got; the top of the last walk and the start
+// of the live session, read with SQL.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_first_live_session_goes_on_where_the_walks_stopped() {
+    for (restarts, killed) in [(false, false), (true, false), (false, true)] {
+        let db = TempDb::new().await;
+        let net = replay(2, synthetic(20), ReplayClass::Paged).await;
+        // The second relay answers no recovery while it is mute.
+        let mute = Arc::new(AtomicBool::new(killed));
+        let is_mute = Arc::clone(&mute);
+        let port = front(net.addr(1), move |text| {
+            match text.starts_with(r#"["REQ","gap"#) && is_mute.load(Ordering::SeqCst) {
+                true => Up::Later(Vec::new()),
+                false => Up::Pass(text.to_owned()),
+            }
+        })
+        .await;
+        let mut relays = Vec::new();
+        for port in [net.addr(0).port(), port] {
+            let url = canonical(&format!("ws://r{port}.replay.test:{port}")).unwrap();
+            relays.push((db.store().relay_id(&url, "operator").await.unwrap(), url));
+        }
+        let [a, out] = [0, 1].map(|i: usize| relays[i].0);
+        let wiring = |first_step| Wiring {
+            seeds: [0, 1].map(|i: usize| relays[i].1.clone()).to_vec(),
+            plan_net: true,
+            first_step,
+            ..discovered(1)
+        };
+        let mut role = Role::start_with(&db, &relays, NOV_1, wiring(0)).await;
+        role.until("history of the relay with no live place", || async {
+            written(&db).await.contains_key(&out.0) && net.live_subscriptions(0) == 1
+        })
+        .await;
+        role.steps_on().await;
+        role.steps_on().await;
+        assert!(live_sessions(&db, out).await.is_empty());
+        if restarts {
+            let first_step = role.steps();
+            role.stop().await;
+            set_state(&db, a, "dormant").await;
+            role = Role::start_with(&db, &relays, NOV_1, wiring(first_step)).await;
+        } else {
+            set_state(&db, a, "dormant").await;
+        }
+        role.until("its first live session", || async {
+            !live_sessions(&db, out).await.is_empty()
+        })
+        .await;
+        if killed {
+            let first_step = role.steps();
+            role.kill().await;
+            mute.store(false, Ordering::SeqCst);
+            role = Role::start_with(&db, &relays, NOV_1, wiring(first_step)).await;
+            role.until("its next live session", || async {
+                live_sessions(&db, out).await.len() > 1
+            })
+            .await;
+        }
+        for _ in 0..3 {
+            role.steps_on().await;
+        }
+        role.stop().await;
+        let live = u64::try_from(live_sessions(&db, out).await[0].1).unwrap() / 1_000;
+        let walks = &written(&db).await[&out.0];
+        let top = walks
+            .iter()
+            .map(|w| w.1)
+            .filter(|t| *t < live)
+            .max()
+            .unwrap();
+        let counters = net.counters(1);
+        let asked = counters.reqs.iter().flat_map(|r| &r.filters).any(|f| {
+            f.limit != Some(0)
+                && f.since.is_some_and(|s| s <= top)
+                && f.until.is_none_or(|u| u >= live)
+        });
+        assert!(
+            asked,
+            "restarts {restarts}, killed {killed}: walks up to {top}, live from {live}"
+        );
     }
 }

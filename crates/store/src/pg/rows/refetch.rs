@@ -9,7 +9,7 @@ use super::get;
 use crate::pg::Again;
 use crate::{Error, Store, pg_error};
 
-/// The failed attempts after which an id leaves (docs/spec/data.md#postgresql).
+/// The answers without it after which an id leaves, shared by its relays (docs/spec/collect.md#refetch).
 pub const ATTEMPTS: u8 = 3;
 
 /// One row: the relays that can hold the id, the one to ask first at the front.

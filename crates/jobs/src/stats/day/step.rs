@@ -57,8 +57,8 @@ enum Fill {
     Cut(&'static str),
     /// One statement per period: `{period}` is `day`, `week` and `month`.
     Periods(&'static str),
-    /// `relay_list_stats`: one statement per class, `{class}`, but the class of the relays in parts of the relays.
-    Classes(&'static str),
+    /// `relay_list_stats`: one statement for each class, `{class}`, and part of the authors.
+    Classes(&'static [&'static str]),
     /// `list_span`: the lists of the kinds of the step, for the authors with a new version (`lists`).
     Lists,
     /// `write_relay_span`: the same through the URL rules.
@@ -645,7 +645,7 @@ pub(in crate::stats) const STEPS: &[Step] = &[
         month: None,
         after: &["author_day", "current", "write_relay_span"],
         place: Place::Whole,
-        fill: Fill::Classes("relay_list_stats"),
+        fill: Fill::Classes(&["relay", "size", "age", "known", "active"]),
     },
     Step {
         table: "relay_declared",
@@ -891,28 +891,7 @@ pub(in crate::stats) async fn fill(
             }
             Ok(())
         }
-        Fill::Classes(file) => {
-            for class in ["size", "age", "known", "active"] {
-                let params = [&days[..], &[("class", class.into())]].concat();
-                send(job, session, file, &params).await?;
-            }
-            const LAST: &str = "last_relay";
-            let last: Vec<u32> = run::rows(job, sql::load(LAST)?, &[], LAST).await?;
-            let statement = Statement {
-                target: Target::Next(step.table),
-                sql: sql::load("relay_list_relays")?,
-                params: &[],
-            };
-            let whole = Relays {
-                days: rows.days,
-                lo: 0,
-                hi: last.first().copied().unwrap_or(0),
-            };
-            let cut =
-                |part: Relays| -> Cut<'_, Relays> { Box::pin(async move { Ok(part.halves()) }) };
-            in_parts(job, session, statement, whole, Relays::bounds, cut).await?;
-            Ok(())
-        }
+        Fill::Classes(classes) => listed(job, session, step.table, classes, rows).await,
         Fill::Declared => declared(job, session, step, rows).await,
         Fill::Lists => lists::spans(job, session, step.kinds(), rows.days, rows.limits.k).await,
         Fill::WriteRelays => lists::relays(job, session, rows.days, rows.limits.k).await,
@@ -1040,18 +1019,47 @@ async fn declared(
         sql: sql::load(step.table)?,
         params: &days,
     };
-    // `author_relay` names an author by 8 bytes, so a cut between two keys that share them would count both twice.
-    let cut = |part: Keys| -> Cut<'_, Keys> {
-        Box::pin(async move {
-            let is_one = part.p[..8] == part.q[..8];
-            Ok(if is_one { Vec::new() } else { part.halves() })
-        })
-    };
     for part in parts {
-        in_parts(job, session, statement, part, Keys::bounds, cut).await?;
+        in_parts(job, session, statement, part, Keys::bounds, of_authors).await?;
     }
     send(job, session, "relay_declared_sum", &days).await?;
     place::drop_part(job.store, step.table).await
+}
+
+/// `part` in two halves; none: its authors share the 8 bytes by which `author_relay` and `author_day` name them, and a cut
+/// between them would count them twice.
+fn of_authors(part: Keys) -> Cut<'static, Keys> {
+    let is_one = part.p[..8] == part.q[..8];
+    let halves = if is_one { Vec::new() } else { part.halves() };
+    Box::pin(async move { Ok(halves) })
+}
+
+/// Fills `<table>_next` of `relay_list_stats`. What a class holds grows with the authors, whatever it counts, and each
+/// number of it is a sum over them: so every class goes in parts of the authors, which its last statement adds up.
+async fn listed(
+    job: Job<'_>,
+    session: &Session,
+    table: &'static str,
+    classes: &[&str],
+    rows: Rows<'_>,
+) -> Result<(), Error> {
+    let lists = "SELECT count() FROM write_relay_span";
+    let lists: Vec<u64> = run::read(job, lists, &[], "relay_list_stats.lists").await?;
+    let parts = Keys::even(lists.iter().sum(), rows.limits.k);
+    let form = "AS relay_list_stats ENGINE = MergeTree ORDER BY (class, key)";
+    place::part(job.store, table, form).await?;
+    for &class in classes {
+        let statement = Statement {
+            target: Target::Part(table),
+            sql: sql::load(table)?,
+            params: &[("class", class.into()), ("d2", rows.days.1.into())],
+        };
+        for &part in &parts {
+            in_parts(job, session, statement, part, Keys::bounds, of_authors).await?;
+        }
+    }
+    send(job, session, "relay_list_stats_sum", &[]).await?;
+    place::drop_part(job.store, table).await
 }
 
 /// Writes `<table>_next` of `step` from its `<table>_part` (docs/spec/statistics.md#parts). Two tables go one insert day
@@ -1120,35 +1128,6 @@ async fn newest_ranking(job: Job<'_>) -> Result<u32, Error> {
                WHERE below = 0 AND run IN (SELECT run FROM rank_runs FINAL WHERE converged = 1)";
     let run: Vec<u32> = run::rows(job, sql, &[], "cited_day.run").await?;
     Ok(run.first().copied().unwrap_or(0))
-}
-
-/// A part of a statement: the canonical relays `lo` to `hi`, for the coverage in the sessions of these insert days.
-#[derive(Clone, Copy, Debug)]
-pub(super) struct Relays {
-    pub(super) days: (u16, u16),
-    pub(super) lo: u32,
-    pub(super) hi: u32,
-}
-
-impl Relays {
-    pub(super) fn bounds(self) -> Vec<(&'static str, Value)> {
-        vec![
-            ("d1", self.days.0.into()),
-            ("d2", self.days.1.into()),
-            ("lo", self.lo.into()),
-            ("hi", self.hi.into()),
-        ]
-    }
-
-    /// The part in two, between its lowest relay and its highest; none: it is one relay.
-    fn halves(self) -> Vec<Relays> {
-        if self.lo == self.hi {
-            return Vec::new();
-        }
-        let middle = self.lo.midpoint(self.hi);
-        let of = |lo, hi| Relays { lo, hi, ..self };
-        vec![of(self.lo, middle), of(middle + 1, self.hi)]
-    }
 }
 
 async fn send(

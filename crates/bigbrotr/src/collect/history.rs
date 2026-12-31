@@ -143,9 +143,6 @@ const LOGIN_LASTS_S: u64 = 3_600;
 /// A relay that did not serve too many of the ids that it listed is asked again after this long, the first time
 /// (docs/spec/collect.md#nip77, "Unserved ids"; start value).
 const UNSERVED_WAIT: Duration = Duration::from_secs(3_600);
-/// The probes that read the ids of their step 4 at once. The read of a relay with no sighting goes through all of
-/// `sightings` below its `until` (`Store::newest_id`), and the first step probes every relay that has no class yet.
-const PROBE_READS: usize = 4;
 /// The local sets that are read at once: each read goes through every sighting of its window down to where its list ends.
 const SET_READS: usize = 4;
 /// A session asks the targets of a deletion request at least this long after its relay gave the request first (start
@@ -433,8 +430,6 @@ pub(super) struct Runner {
     /// The relays with a history session that ended `violation` or `inconsistent`, with its end in Unix seconds, until
     /// `judge` has read it back.
     failed: BTreeMap<RelayId, u64>,
-    /// Held by each read of the ids of step 4 of a probe.
-    probe_reads: Arc<Semaphore>,
     popular: Arc<probe::Popular>,
     probed_tx: mpsc::UnboundedSender<(RelayId, Option<Probed>)>,
     probed_rx: mpsc::UnboundedReceiver<(RelayId, Option<Probed>)>,
@@ -515,7 +510,6 @@ impl Runner {
             unprobed: BTreeSet::new(),
             unreached: Ladder::default(),
             failed: BTreeMap::new(),
-            probe_reads: Arc::new(Semaphore::new(PROBE_READS)),
             popular: Arc::default(),
             probed_tx,
             probed_rx,
@@ -593,7 +587,10 @@ impl Runner {
                     }
                 }
                 Some(relay) = self.ended_rx.recv() => self.actor_ended(relay).await,
-                Some(acked) = self.parts.acked.recv() => self.acknowledged(acked),
+                Some(acked) = self.parts.acked.recv() => {
+                    self.acknowledged(acked);
+                    self.end_syncs().await;
+                }
                 Some((relay, addresses)) = self.looked_rx.recv() => self.looked(relay, addresses),
             }
         }
@@ -715,9 +712,14 @@ impl Runner {
         self.end_syncs().await;
     }
 
-    /// The rows of the windows that ended say so. One that is not written stays, for the next step.
+    /// The rows of the windows that ended say so, once the record has the row of their last session: a kill before that
+    /// leaves a window that runs, which the next start asks again. One that is not written stays, for the next step.
     async fn end_syncs(&mut self) {
         for (id, end) in self.syncs.ends() {
+            let last = self.syncs.last_session(id);
+            if last.is_some_and(|session| self.sent.contains_key(&session)) {
+                continue;
+            }
             match job::sync_ends(&self.parts.store, id, end, self.now).await {
                 Ok(()) => {
                     self.syncs.ended(id);
@@ -1136,7 +1138,8 @@ impl Runner {
 
     /// Starts the actor of each of `new`, with a live part or without. The live part starts from the start of the
     /// relay's gap: the one that its last actor of this run reported, else its live `pos`
-    /// (docs/spec/collect.md#live, "Recovery after a gap"); and with what the relay refuses of what live asks (`refusals`).
+    /// (docs/spec/collect.md#live, "Recovery after a gap"), or for the first live session of a relay from where its walks
+    /// stopped (#first-live); and with what the relay refuses of what live asks (`refusals`).
     async fn start_actors(
         &mut self,
         new: Vec<(RelayId, RelayUrl, bool)>,
@@ -1148,6 +1151,9 @@ impl Runner {
         let probes = self.parts.store.probes(&ids).await?;
         let probes: HashMap<RelayId, _> = probes.into_iter().map(|p| (p.relay, p)).collect();
         let stated = self.stated(&ids).await;
+        let of_live = new.iter().filter(|(.., live)| *live);
+        let of_live: Vec<RelayId> = of_live.map(|(relay, ..)| *relay).collect();
+        let firsts = self.parts.store.first_gaps(&of_live).await?;
         for (relay, url, live) in new {
             let probed = probes.get(&relay);
             let mut stored = Stored {
@@ -1163,9 +1169,10 @@ impl Runner {
                 stated: stated.get(&relay).copied().unwrap_or_default(),
             };
             // Also of a relay with no live place: its revisits go on from there (`unread`).
-            let gap_from_ms = match self.parts.board.gap_of(relay) {
-                Some(from) => from,
-                None => self.parts.store.cursor(relay).await?,
+            let gap_from_ms = match (firsts.get(&relay), self.parts.board.gap_of(relay)) {
+                (Some(first), _) => Some(*first),
+                (None, Some(from)) => from,
+                (None, None) => self.parts.store.cursor(relay).await?,
             };
             self.parts.board.gap(relay, gap_from_ms);
             if live {
@@ -1539,14 +1546,10 @@ impl Runner {
             Arc::clone(&self.parts.store),
             Arc::clone(&self.parts.actors),
         );
-        let (reads, tx) = (Arc::clone(&self.probe_reads), self.probed_tx.clone());
-        let popular = Arc::clone(&self.popular);
+        let (popular, tx) = (Arc::clone(&self.popular), self.probed_tx.clone());
         let seed = self.spread.hash_one(relay.0);
         tokio::spawn(async move {
-            let ids = {
-                let _read = reads.acquire().await;
-                probe::step_ids((&store, &popular), Some(relay), now, seed).await
-            };
+            let ids = probe::step_ids((&store, &popular), Some(relay), now, seed).await;
             let probed = match ids {
                 Ok(ids) => {
                     // The actor of now: a registry change can have stopped the one of the step.
@@ -2551,6 +2554,7 @@ impl Runner {
                 && probe.is_some_and(|p| p.broad_filters_refused != Some(true));
             let ours = run.stopped || by_us || unproved || !asked;
             let came = Came {
+                session,
                 status,
                 covered: written,
                 again: ours || of_length || by_pages || login,

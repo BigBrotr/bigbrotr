@@ -536,7 +536,11 @@ mod role_status {
             until("the fields of the row", async || {
                 let mut fields = row(&db).await.unwrap().fields;
                 // The hash of what the role runs: `applied` of `tests/status/applied.rs` proves its value.
-                let loaded = fields.as_object_mut().unwrap().remove("config_loaded");
+                let of_role = fields.as_object_mut().unwrap();
+                let loaded = of_role.remove("config_loaded");
+                // No relay here has an address.
+                let transfer = of_role.remove("transfer").unwrap();
+                assert_eq!(transfer["used"], 0, "{transfer}");
                 loaded.is_some_and(|hash| hash.is_string()) && fields == counted(&db).await
             })
             .await;

@@ -5,8 +5,8 @@
 use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 
-use super::step::Relays;
 use crate::Error;
 use crate::stats::failed::{self, Piece};
 use crate::stats::run::place::Target;
@@ -19,6 +19,25 @@ const MOST: usize = 16;
 
 /// The canonical relays that were left out, each with the first insert day that it lacks.
 type Left = BTreeMap<u32, u16>;
+
+/// A part of a statement: the canonical relays `lo` to `hi`, for the sessions of these insert days.
+#[derive(Clone, Copy, Debug)]
+struct Relays {
+    days: (u16, u16),
+    lo: u32,
+    hi: u32,
+}
+
+impl Relays {
+    fn bounds(self) -> Vec<(&'static str, Value)> {
+        vec![
+            ("d1", self.days.0.into()),
+            ("d2", self.days.1.into()),
+            ("lo", self.lo.into()),
+            ("hi", self.hi.into()),
+        ]
+    }
+}
 
 /// The position of the job `left:<table>`.
 #[derive(Debug, Default, Serialize, Deserialize)]

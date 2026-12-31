@@ -274,7 +274,7 @@ async fn pays_the_same(others: &[(&str, u64)]) {
         merge(&db, &tables).await;
         merge(&db, &["author_kind", "author_relay"]).await;
     };
-    // every table of the document of an author, or it leaves out the relays and the marks
+    // every table of the document of an author, or it leaves out the relays and the marks; closed before these events came
     for table in [
         "author_counts",
         "author_kind",
@@ -285,8 +285,17 @@ async fn pays_the_same(others: &[(&str, u64)]) {
         "relay_declared",
         "write_relay_span",
     ] {
-        done(&db, table, INS, "ok").await;
+        done(&db, table, INS - 2, "ok").await;
     }
+    // a relay list of before, or the document does not know which relays were declared
+    let list = |by: &str| {
+        format!(
+            "(unhex('{by}'), '', '', {T0} - 1, toFixedString('', 32), 18446744073709551615, 1, {INS} - 2)"
+        )
+    };
+    let lists =
+        "INSERT INTO write_relay_span (pubkey, url, marker, t_from, list, t_to, tags_known, ins)";
+    run(&db, &format!("{lists} VALUES {}, {}", list(A1), list(B1))).await;
     let q = anonymous(&db).await;
     let later = T0 + 10_000;
     let aims = [

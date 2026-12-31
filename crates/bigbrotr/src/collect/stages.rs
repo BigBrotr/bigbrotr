@@ -580,6 +580,12 @@ impl Tally {
         }
         inner.said_ms = now_ms;
         let sessions = std::mem::take(&mut inner.sessions);
+        if let Some(live) = sessions.live_interrupted.get("machine_slept") {
+            tracing::warn!(
+                sessions = live,
+                "this machine slept, or its clock was set forward: live covers nothing of that time and asks it again"
+            );
+        }
         (sessions != Sessions::default()).then_some(sessions)
     }
 

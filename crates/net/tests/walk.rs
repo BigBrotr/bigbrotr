@@ -1962,6 +1962,45 @@ async fn against_replay() {
     );
 }
 
+/// Rule 8: a relay that sends an event every 20 s and never an `EOSE` is never silent for 30 s, and its answer ends all the
+/// same, ten minutes after the request. Source of truth: the frames that the tap sends in place of the relay, and
+/// docs/spec/collect.md#req-walk, rule 8.
+#[tokio::test(start_paused = true)]
+async fn an_answer_without_end_ends() {
+    let corpus = fixtures::synthetic(3_000);
+    let net = replay(config_replay(corpus.clone(), Vec::new())).await;
+    let one = String::from_utf8(corpus[0].to_json()).unwrap();
+    let pages = AtomicUsize::new(0);
+    let play = Play {
+        up: Box::new(move |text| {
+            let page = text.starts_with(r#"["REQ""#) && text.contains(r#""until":"#);
+            if !page || pages.fetch_add(1, Ordering::SeqCst) != 1 {
+                return Up::Pass(text.to_owned());
+            }
+            let sub = text.split('"').nth(3).unwrap();
+            let event = format!(r#"["EVENT","{sub}",{one}]"#);
+            let at = (1..=180).map(|n| Duration::from_secs(20 * n));
+            Up::Later(at.map(|at| (at, event.clone())).collect())
+        }),
+        ..Play::pass()
+    };
+    let tap = Tap::play(net.addr(0), play).await;
+    let mut run = spawn_at(Some(tap.addr), None);
+    assert_eq!(run.open().await.method, Method::Live);
+    let w = Window {
+        t_from: SYNTHETIC_BASE,
+        t_to: SYNTHETIC_BASE + 3_000,
+    };
+    run.actor.history(w, Class::Paged, SessionId(101), None);
+    let (_, _, end) = walk_to_end(&mut run, SessionId(101), &[]).await;
+    assert_eq!(
+        (end.status, end.window.is_empty()),
+        (Status::Interrupted, true)
+    );
+    let took = end.ended_ms - end.started_ms;
+    assert!((600_000..630_000).contains(&took), "{took} ms");
+}
+
 /// While the walk waits at its spot check, a fetch and a second window wait in the queue: the tap never sees two
 /// history requests in flight, nor two history subscriptions open, on the relay. Each request has a subscription id
 /// of its own and goes out after the `CLOSE` of the request before (docs/spec/collect.md#req-walk, rule 5): the fetch
