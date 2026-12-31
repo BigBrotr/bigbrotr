@@ -4,7 +4,8 @@
 //! `heartbeat`; the document is `bigbrotr_census::status`.
 
 use std::path::PathBuf;
-use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, SystemTime};
 
 use bigbrotr_census::canary::{Canary, Pools};
@@ -28,8 +29,10 @@ use bigbrotr_store::coordination::Coordination;
 use bigbrotr_store::governor::Every;
 use bigbrotr_store::lookup::{self, LookupError};
 use bigbrotr_store::pg::rows::role_status;
+use bigbrotr_store::transfer::MonthCount;
 use bigbrotr_store::{Error, Store, engine_hosts};
-use tokio::sync::oneshot;
+use serde_json::{Map, Value};
+use tokio::sync::{oneshot, watch};
 
 use crate::cli::{Failure, Global, Out, Role};
 use crate::config::seeds::Seeds;
@@ -40,6 +43,24 @@ use crate::host::{Resolver, Signals, Stopped, engine_addresses, no_address, star
 use crate::key::{KeyFile, Keys};
 use crate::login::User;
 use crate::machine;
+
+/// The `fields` of the row of the census with `transfer`: what its connections `received` in this month, on top of `month`,
+/// which the run before left there (docs/spec/flow.md#transfer).
+fn with_transfer(
+    fields: watch::Receiver<Map<String, Value>>,
+    month: MonthCount,
+    received: Arc<AtomicU64>,
+) -> impl Fn() -> Map<String, Value> {
+    let month = Mutex::new(month);
+    move || {
+        let mut month = month.lock().unwrap_or_else(PoisonError::into_inner);
+        let bytes = received.swap(0, Ordering::Relaxed);
+        *month = month.at(SystemTime::now()).add(0, bytes);
+        let mut fields = fields.borrow().clone();
+        fields.insert("transfer".into(), serde_json::json!(*month));
+        fields
+    }
+}
 
 /// `bigbrotr census`: exit 0 after SIGTERM once the last closed round is committed, 130 after SIGINT; 2 with a file
 /// that `config check` refuses, before ClickHouse or a relay is reached; 1 when another census holds the database (one
@@ -102,6 +123,7 @@ pub(crate) fn role(global: &Global, out: &Out) -> u8 {
                     return Failure::internal(what, e.to_string()).print(out);
                 }
             };
+            let received = Arc::<AtomicU64>::default();
             let begun = async {
                 let store = Store::connect(&ch, &pg).await?.with_metrics(&handles.store);
                 let store = store.with_places(client::Places::CENSUS);
@@ -112,8 +134,10 @@ pub(crate) fn role(global: &Global, out: &Out) -> u8 {
                 held.on_disk(&store).await?;
                 let store = Arc::new(store);
                 let coordination = Coordination::connect(&pg).await?;
-                let last = held.fields();
-                let fields = move || last.borrow().clone();
+                let rows = coordination.role_statuses().await?;
+                let row = rows.iter().find(|r| r.role == role_status::Role::Census);
+                let month = MonthCount::kept(row.and_then(|r| r.fields.get("transfer")), since);
+                let fields = with_transfer(held.fields(), month, Arc::clone(&received));
                 let (asked, of_run) = (
                     Arc::clone(&store),
                     (role_status::Role::Census, since, loaded),
@@ -158,7 +182,7 @@ pub(crate) fn role(global: &Global, out: &Out) -> u8 {
                 Err(host) => return no_address(&host, "the census").print(out),
             };
             let clock: Arc<dyn Clock> = Arc::new(TokioClock::default());
-            let guard = config.guard(engines, tor);
+            let guard = config.guard(engines, tor).counts(received);
             let net = net(guard, resolver, clock, &handles.net, coordination, gap)
                 .in_role(config.collects())
                 .with_own_hosts(config.own_hosts.clone())

@@ -591,7 +591,10 @@ impl Runner {
                     }
                 }
                 Some(relay) = self.ended_rx.recv() => self.actor_ended(relay).await,
-                Some(acked) = self.parts.acked.recv() => self.acknowledged(acked),
+                Some(acked) = self.parts.acked.recv() => {
+                    self.acknowledged(acked);
+                    self.end_syncs().await;
+                }
                 Some((relay, addresses)) = self.looked_rx.recv() => self.looked(relay, addresses),
             }
         }
@@ -713,9 +716,14 @@ impl Runner {
         self.end_syncs().await;
     }
 
-    /// The rows of the windows that ended say so. One that is not written stays, for the next step.
+    /// The rows of the windows that ended say so, once the record has the row of their last session: a kill before that
+    /// leaves a window that runs, which the next start asks again. One that is not written stays, for the next step.
     async fn end_syncs(&mut self) {
         for (id, end) in self.syncs.ends() {
+            let last = self.syncs.last_session(id);
+            if last.is_some_and(|session| self.sent.contains_key(&session)) {
+                continue;
+            }
             match job::sync_ends(&self.parts.store, id, end, self.now).await {
                 Ok(()) => {
                     self.syncs.ended(id);
@@ -2549,6 +2557,7 @@ impl Runner {
                 && probe.is_some_and(|p| p.broad_filters_refused != Some(true));
             let ours = run.stopped || by_us || unproved || !asked;
             let came = Came {
+                session,
                 status,
                 covered: written,
                 again: ours || of_length || by_pages || login,
