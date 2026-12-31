@@ -65,7 +65,7 @@ ClickHouse has no foreign keys. In their place: the order of the write chain ([#
 | `relay_canon` | ClickHouse | record | one version of the canonical relay of one address ([#canonical](#canonical)) | — | — | v0.3 |
 | `config_log`, `prune_log`, `imports` | ClickHouse | record | a collect start or reload; a prune or `keep` action; an import run | — | — | v0.1, v0.3, v0.4 |
 | `kind_lists` | ClickHouse | record | one list of kinds that live subscriptions name ([#small-record](#small-record)) | — | — | v0.3 |
-| `prune_kept` | ClickHouse | record | an event that `prune --import` kept with no sighting ([#prune-kept](#prune-kept)) | ≪ 1 | — | v0.4 |
+| `prune_kept` | ClickHouse | record | an event that a prune left with no sighting ([#prune-kept](#prune-kept)) | ≪ 1 | — | v0.4 |
 | `prune_stats` | ClickHouse | record | a statistics row of a month that was removed ([#prune-stats](#prune-stats)) | ≪ 1 | — | v0.4 |
 | `headline_log` | ClickHouse | record | one headline value as this installation showed it after one closed insert day ([#small-record](#small-record)) | — | — | v0.4 |
 | `deletion_log` | ClickHouse | record | what the requests to delete and to vanish asked for after one closed insert day ([#small-record](#small-record)) | — | — | v0.4 |
@@ -1877,7 +1877,7 @@ WHERE ins >= {cut}
   AND (created_at, id) NOT IN (SELECT created_at, id FROM bigbrotr.sightings WHERE ins >= {cut});
 ```
 
-A body with `ins` at or after the cut has all its sightings at or after it, because a sighting is never written before its body. The backup took `sessions` first ([#engines](#engines)), so no restored session covers those events and `collect` fetches them again, with their real arrival time. An import of a folder that had not ended reads its source from the start when a person runs it again, as beside a `prune --import` (test `prune::a_folder_comes_whole_after_a_restore`). Then `events_without_sighting` is 0 and `doctor` exits 0 after a restore ([deploy.md#restore](deploy.md#restore)).
+It asks this for each of these insert days in each month, of the sightings of these events alone, so the time since the cut takes no memory. A body with `ins` at or after the cut has all its sightings at or after it, because a sighting is never written before its body. The backup took `sessions` first ([#engines](#engines)), so no restored session covers those events and `collect` fetches them again, with their real arrival time. An import of a folder that had not ended reads its source from the start when a person runs it again, as beside a `prune --import` (test `prune::a_folder_comes_whole_after_a_restore`). Then `events_without_sighting` is 0 and `doctor` exits 0 after a restore ([deploy.md#restore](deploy.md#restore)).
 
 <a id="unclean-stop"></a>
 ## After an unclean stop

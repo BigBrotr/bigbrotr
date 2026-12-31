@@ -868,7 +868,7 @@ async fn carry_out(
         }
         // Before the row, so a month that `prune_log` names has its copy, and before the pause, which it would make long.
         let seen = statistics::copy(store, lock, statistics, &Seen::new()).await?;
-        let pause = Pause::of(store, &form, hooks.bound).await?;
+        let pause = Pause::of(store, lock, &form, hooks.bound).await?;
         let mut run = Run::start(store, lock, form).await?;
         changed = true;
         plan.id = Some(run.id);
@@ -1634,7 +1634,7 @@ async fn finish_locked(
             run.step = 1;
             run.log(store, lock, "running").await?;
         }
-        let pause = Pause::of(store, &run.form, hooks.bound).await?;
+        let pause = Pause::of(store, lock, &run.form, hooks.bound).await?;
         tracing::info!(
             id = run.id,
             step = run.step,
@@ -1704,6 +1704,7 @@ impl Pause {
     /// events at the level of their time.
     async fn of(
         store: &Store,
+        lock: &Lock,
         form: &Form,
         bound: Option<Duration>,
     ) -> Result<Option<Pause>, Error> {
@@ -1714,6 +1715,9 @@ impl Pause {
             }
             return Ok(None);
         }
+        // `PruneStands` reads when this session last answered: what the prune waited for until now, as a day of the
+        // statistics, held up nobody.
+        lock.prove().await?;
         Pause::take(store, bound.unwrap_or(STOP_WAIT), form)
             .await
             .map(Some)

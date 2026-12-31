@@ -30,7 +30,7 @@ use super::backup::verify::{NO_DROP_LIMIT, copy_files};
 use super::backup::{Backups, LOCK_WAIT, Lock};
 use super::bulk::{self, Ids};
 use super::progress::{self, Bar};
-use super::prune::kept;
+use super::prune::{kept, window};
 use super::publication;
 use super::rebuild::{self, Left, Statistics};
 use super::reconcile::{self, ReconcileDoc};
@@ -1239,23 +1239,27 @@ async fn unmark(pg: &tokio_postgres::Client) -> Result<(), Error> {
 
 /// docs/spec/data.md#write-chain, "After a restore": for each insert day at and after the cut whose provenance was
 /// `all` (`config_log`, `OFF_DAYS`), the events with no restored sighting at or after the cut are removed, but for those
-/// that a prune left with none (`sighted`, `prune::kept`). Returns the rows removed.
+/// that a prune left with none (`sighted`, `prune::kept`). A statement holds the keys of one of these days in one month: the
+/// cut can be far back, and all that was seen since fits in no memory. Returns the rows removed.
 async fn orphans(store: &Store, cut: i32) -> Result<u64, Error> {
     let ch = store.clickhouse();
     let at = || ch_error("remove the events without a restored sighting");
-    let days: Vec<u16> = ch
+    let days: Vec<(u16, u32)> = ch
         .query(&format!(
-            "SELECT DISTINCT ins FROM events WHERE ins >= ? AND ins NOT IN ({OFF_DAYS}) ORDER BY ins"
+            "SELECT DISTINCT ins, toUInt32(_partition_id) AS p FROM events \
+             WHERE ins >= ? AND ins NOT IN ({OFF_DAYS}) ORDER BY ins, p"
         ))
         .bind(cut)
         .fetch_all()
         .await
         .map_err(at())?;
     let mut removed = 0;
-    for day in days {
-        let of_day = format!("ins = {day}");
+    for (day, month) in days {
+        let of_day = format!("ins = {day} AND {}", window(month));
         let filter = format!(
-            "{of_day} AND {} AND {} AND (created_at, id) NOT IN (SELECT created_at, id FROM sightings WHERE ins >= {cut})",
+            "{of_day} AND {} AND {} AND (created_at, id) NOT IN ( \
+               SELECT created_at, id FROM sightings \
+               WHERE ins >= {cut} AND (created_at, id) IN (SELECT created_at, id FROM events WHERE {of_day}))",
             sighted(),
             kept::unnamed(&of_day)
         );
@@ -1329,9 +1333,45 @@ impl PlanDoc {
 
 #[cfg(test)]
 mod tests {
-    use super::{Room, TableEntry, Volume, WHOLE};
+    use super::{Room, TableEntry, Volume, WHOLE, orphans};
+    use crate::testkit::TempDb;
 
     const GB: u64 = 1_000_000_000;
+
+    // Property: the removal after a restore holds the keys of one insert day in one month, and not those of all that was
+    // seen since the cut, which is far back where an import had not ended for long. With 3 M sightings since, and a limit
+    // that their keys do not fit in, the events of the day with no sighting go, in both months, and the other one stays.
+    // Source of truth: the rows written here.
+    #[tokio::test]
+    async fn the_time_since_the_cut_takes_no_memory() {
+        const DAY: i32 = 20_100;
+        let db = TempDb::new().await;
+        let ch = db.clickhouse();
+        for sql in [
+            format!(
+                "INSERT INTO events (kind, pubkey, created_at, id, level, ins) \
+                 SELECT 1, SHA256('author'), created_at, SHA256(name), 'full', {DAY} \
+                 FROM values('name String, created_at UInt64', ('seen', 1733011200), ('not', 1733011201), ('nor', 1730419200))"
+            ),
+            format!(
+                "INSERT INTO sightings (created_at, id, relay, method, src, first_seen, ins, kind) \
+                 SELECT 1733011200, SHA256('seen'), 1, 'import', 1, now64(3), {DAY}, 1"
+            ),
+            format!(
+                "INSERT INTO sightings (created_at, id, relay, method, src, first_seen, ins, kind) \
+                 SELECT 1733011200 + number % 86400, SHA256(toString(number)), 1, 'live', 0, now64(3), {DAY} + 9, 1 \
+                 FROM numbers(3000000)"
+            ),
+        ] {
+            ch.query(&sql).execute().await.unwrap();
+        }
+        let limit = "max_threads = 2, max_untracked_memory = 0, max_memory_usage = 80000000";
+        let store = db.store_limited(limit).await;
+        assert_eq!(orphans(&store, DAY).await.unwrap(), 2);
+        let left = "SELECT count(), any(id) = SHA256('seen') FROM events";
+        let left: (u64, bool) = ch.query(left).fetch_one().await.unwrap();
+        assert_eq!(left, (1, true));
+    }
 
     // Property (docs/spec/deploy.md#restore-room): a backup that leaves 1.1 times its largest month free has a plan, and with
     // one byte less it has none; what is missing is the free space at which history stops, 5/3 of 10 GB or of 1.2 times the
