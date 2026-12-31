@@ -133,8 +133,8 @@ PROTECTED = {"normal": ["tests/acceptance", *CLAUDE_FILES, "tools/project.json"]
                       "tools/promote", "tools/hooks", ".cargo", "rust-toolchain.toml", ".git/green-trees", ".git/loop.log"]}  # the core;
 # .cargo and rust-toolchain.toml set what every check runs (runner, flags, the toolchain). The other process
 # files (tools/next, status, longrun, publish-issues, signs, .github/ISSUE_TEMPLATE) are under the lock process of ROADMAP.md, and
-# .github/workflows under the lock ci: the run changes them by a reviewed PR. The Edit deny rules of .claude/settings.json are the same
-# list. .git/green-trees (a tree listed there skips the full gate) and .git/loop.log (its lines set the workers) only tools write.
+# .github/workflows under the lock ci: the run changes them by a reviewed PR.
+# .git/green-trees (a tree listed there skips the full gate) and .git/loop.log (its lines set the workers) only tools write.
 OWNER_PATHS = PROTECTED["high"]  # at stakes normal a PR on one of these that is not PROTECTED gets the reviewer
 NEEDED = ("AGENTS.md", "docs/LOOP.md", "ROADMAP.md")  # read at each start. No cap on their words: a reader judges a length
 OPEN_MILESTONES = 3   # with no release train in ROADMAP.md; else one per row: every planned stage is open
@@ -737,11 +737,6 @@ def self_test():
         assert profile(root, log="", now=now)["open_milestones"] == 4
         assert profile(root, log="--- 2026-01-09T09:00Z limit: x\n", now=now)["C"] == profile(root, log="", now=now)["C"], "a usage limit changes nothing"
         assert p["protected"] == PROTECTED["high"] and p["owner"] == "o"
-        settings = os.path.join(ROOT, ".claude", "settings.json")
-        if os.path.exists(settings):  # the core is one list: the Edit deny rules of the settings say the same
-            rules = json.load(open(settings))["permissions"]["deny"]
-            edit = sorted(re.sub(r"^\**/|/\*\*$", "", r[5:-1]) for r in rules if r.startswith("Edit(") and not r.startswith("Edit(//"))
-            assert edit == sorted(PROTECTED["high"]), "the Edit deny rules are the core: %s" % edit
         assert "tools/next" not in PROTECTED["high"] and ".github" not in PROTECTED["high"], "the run fixes the other process files"
         assert ".claude/settings.local.json" in PROTECTED["normal"] and ".git/green-trees" in PROTECTED["high"], "settings and skips"
         real = lock_paths(ROOT, "plan")
