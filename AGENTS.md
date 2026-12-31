@@ -10,23 +10,26 @@ Who are you? Started as an agent (`.claude/agents/`): your file and this one. To
 
 The product keeps no trace of the way it was made: only what it needs, in the best form that is known now.
 
-- Write it as new, in the form that is easiest to understand and to change, then change every caller, table, test and text that follows, in any lane. That a thing is there is no reason to keep it. A property that a test holds today is held after, and a format, a key or a decision changes with its row in `DECISIONS.md`.
+- Write it as new, in the best form ("What good is", below), then change every caller, table, test and text that follows, in any lane. That a thing is there is no reason to keep it. A property that a test holds today is held after, and a format, a key or a decision changes with its row in `DECISIONS.md`.
 - One fact has one place, in code and in texts: a change of what is true deletes the old sentence and writes no story beside the new one. The state of one thing is one value, which ends with it. A text does not repeat what the code, the schema or the help says; for a part with no code it says "not built yet" with its open issue.
 - No old form beside the new, no mechanism beside one that does its job, no dead code, one-user layer, no path in the product that only a test takes (but the features `test-dial` and `test-clock`).
 - No repair over a repair: a rule that was repaired and fails again is written again as the simplest rule that is never wrong, and the old code goes whole.
-- A length is judged by reading: as long as the matter needs, and no longer. No count of words or lines is a goal. Code made tight to save space is a fault as much as code that repeats.
+- A length is judged by reading: as long as the matter needs, and no longer. No count of words or lines is a goal.
 
 ### What good is
 
-Code, tests and texts are judged by one question: would you be glad to maintain this?
+The best production code that can be written for this project. All of these hold together; none is bought with another:
 
-- A stranger finds the place in one try and understands it in one read.
-- One thing has one place and one name, and the name says what it is.
-- The parts hang together by few and clear ways. The next change touches one place.
-- It does no needless work: no read, write, wait or copy that the answer does not need.
-- The same kind of thing has the same form everywhere, and is pleasant to read.
+- **Right**: it does what it promises, also at the edge, after a kill and with a hostile input, and a test shows it.
+- **Simple**: the plainest design that solves the whole problem. No layer, state, option or case that the problem does not have.
+- **Short**: nothing stands there that could go. Short comes from a better design, never from tight code or from a check that is left out.
+- **Clear**: a stranger finds the place in one try and understands it in one read. Names say what things are.
+- **In order**: one thing has one place, parts meet at few and narrow points, and the next change touches one place.
+- **Efficient**: no read, write, wait or copy that the answer does not need, and a cost that holds when the data grows.
+- **Sturdy**: every queue, wait and piece of memory has a bound, an error is handled where something can be done about it, and a failure shows where it is and what to do.
+- **Even**: the same kind of thing has the same form everywhere.
 
-What the product promises, before any detail:
+### What the product promises, before any detail
 
 - The record never claims more than it saw: unknown is not zero, and nothing is lost in silence.
 - Live never waits for history, for a job or for upkeep.

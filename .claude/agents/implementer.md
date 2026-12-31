@@ -36,8 +36,9 @@ each in the state file: what you ran or read, and the answer.
 
 1. Is it done as the issue asks, seen in the product itself (migrate, then the
    role), and not only in a test that sets the state by hand?
-2. Would you be glad to maintain it ("What good is" in `AGENTS.md`)? Is there a
-   simpler logic, a better place or a better name that does the same?
+2. Is it the best production code that you can write for this ("What good is" in
+   `AGENTS.md`)? Is there a simpler design, a shorter clear form, a better place
+   or a better name?
    Is a fact in two places, a repair laid over a repair, a line that nothing
    needs?
 3. Which input breaks each new path?
