@@ -89,9 +89,10 @@ async fn removed_by_name() {
 }
 
 // Property: what a relay sends live in a day is the mean of its live readings of the 7 days before its last end. A reading
-// of history, or less than an hour of live, gives no number. Source of truth: the rows, by hand.
+// of history, or less than an hour of live, gives no number. The events of the last 24 hours are those of the live readings
+// in them, of one that began before them its share by time. Source of truth: the rows, by hand.
 #[tokio::test]
-async fn live_day_bytes_of_the_readings() {
+async fn what_a_relay_gives_live() {
     let db = TempDb::without_fsync().await;
     let now_s = clock::now_ms() / 1_000;
     // (relay, method, from and to in minutes before now, bytes)
@@ -106,8 +107,8 @@ async fn live_day_bytes_of_the_readings() {
     ] {
         db.clickhouse()
             .query(&format!(
-                "INSERT INTO readings (relay, started_at, ended_at, method, access, kinds, outcome, bytes) VALUES \
-                 ({relay}, {}, {}, '{method}', 'anon', [(0, 65535)], 'complete', {bytes})",
+                "INSERT INTO readings (relay, started_at, ended_at, method, access, kinds, outcome, bytes, received) VALUES \
+                 ({relay}, {}, {}, '{method}', 'anon', [(0, 65535)], 'complete', {bytes}, {bytes})",
                 now_s - from * 60,
                 now_s - to * 60
             ))
@@ -115,9 +116,19 @@ async fn live_day_bytes_of_the_readings() {
             .await
             .unwrap();
     }
-    let days = db.store_as("collect").await.live_day_bytes().await.unwrap();
+    let collect = db.store_as("collect").await;
+    let days = collect.live_day_bytes().await.unwrap();
     assert_eq!(
         days,
         HashMap::from([(RelayId(1), 2_880), (RelayId(2), 2_400)])
     );
+    let events = collect.gave_last_day().await.unwrap();
+    let mut events: Vec<(u32, u64)> = events.into_iter().map(|(r, n)| (r.0, n)).collect();
+    events.sort_unstable();
+    let relays: Vec<u32> = events.iter().map(|(relay, _)| *relay).collect();
+    assert_eq!(relays, [1, 2, 3]);
+    // the clock goes on between the rows and the read
+    for ((_, n), want) in events.iter().zip([3_000, 1_800, 1_000]) {
+        assert!((want - 10..=want).contains(n), "{events:?}");
+    }
 }

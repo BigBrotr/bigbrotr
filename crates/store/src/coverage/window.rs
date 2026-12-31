@@ -37,8 +37,6 @@ type Range = (u64, u64);
 #[derive(Row, Deserialize)]
 struct Part {
     canonical: u32,
-    access: u8,
-    method: u8,
     kinds: KindRuns,
     starts: Vec<u64>,
     ends: Vec<u64>,
@@ -52,11 +50,10 @@ impl Part {
     }
 }
 
-/// The windows that the readings of one access and method got through, sorted and apart, all of which asked for one set of
-/// `CoverageAt::kinds`, by its number.
+/// The windows that readings got through, sorted and apart, all of which asked for one set of `CoverageAt::kinds`, by its
+/// number.
 #[derive(Debug)]
 struct Spans {
-    way: (u8, u8),
     kinds: usize,
     windows: Vec<Range>,
 }
@@ -66,7 +63,6 @@ struct Spans {
 struct Relay {
     /// When collect read it last, Unix ms.
     read_ms: u64,
-    /// By their way.
     spans: Vec<Spans>,
 }
 
@@ -90,15 +86,13 @@ fn seconds(mut windows: Vec<Range>) -> u64 {
 }
 
 impl Relay {
-    /// Its readings of one access and method got through 90% of `asked`. `counts`: the sets of kinds that hold every kind
-    /// that is asked for, by their numbers.
+    /// Its readings got through 90% of `asked`, whatever the method and with a login or without: a second that one of them
+    /// read is read. `counts`: the sets of kinds that hold every kind that is asked for, by their numbers.
     fn gave(&self, asked: Window, counts: &[bool]) -> bool {
         let whole = u128::from(asked.t_to - asked.t_from);
-        self.spans.chunk_by(|a, b| a.way == b.way).any(|of_way| {
-            let of = of_way.iter().filter(|s| counts.get(s.kinds) == Some(&true));
-            let covered = of.flat_map(|s| inside(&s.windows, asked)).collect();
-            u128::from(seconds(covered)) * 10 >= whole * 9
-        })
+        let of = (self.spans.iter()).filter(|s| counts.get(s.kinds) == Some(&true));
+        let covered = of.flat_map(|s| inside(&s.windows, asked)).collect();
+        u128::from(seconds(covered)) * 10 >= whole * 9
     }
 }
 
@@ -167,17 +161,8 @@ impl CoverageAt {
             self.bytes += bytes;
             next
         });
-        let way = (part.access, part.method);
         let windows = part.starts.into_iter().zip(part.ends).collect();
-        let at = relay.spans.partition_point(|s| s.way < way);
-        relay.spans.insert(
-            at,
-            Spans {
-                way,
-                kinds,
-                windows,
-            },
-        );
+        relay.spans.push(Spans { kinds, windows });
     }
 
     /// The instant up to which it is true, Unix ms.

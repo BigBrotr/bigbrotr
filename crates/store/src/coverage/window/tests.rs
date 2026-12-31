@@ -7,8 +7,8 @@ const DAY: u64 = 86_400;
 /// The second of the reads.
 const NOW: u64 = 1_000 * DAY;
 
-/// What the rows say with kind 7 at `skip`: of each relay its last read, and its stretches by way and kinds.
-fn at(relays: &[(u64, &[(u8, &[u16], Range)])]) -> CoverageAt {
+/// What the rows say with kind 7 at `skip`: of each relay its last read, and its stretches by kinds.
+fn at(relays: &[(u64, &[(&[u16], Range)])]) -> CoverageAt {
     let policy = KindPolicy::new(&[(Selector::Kind(Kind(7)), Level::Skip)], Level::Full).unwrap();
     let mut of = CoverageAt {
         at_ms: i64::try_from(NOW * 1000).unwrap() + 500,
@@ -16,23 +16,21 @@ fn at(relays: &[(u64, &[(u8, &[u16], Range)])]) -> CoverageAt {
         ..CoverageAt::default()
     };
     for (canonical, (read_ms, stretches)) in (1..).zip(relays) {
-        let part = |method, kinds, windows: &[Range], read_ms| Part {
+        let part = |kinds, windows: &[Range], read_ms| Part {
             canonical,
-            access: 1,
-            method,
             kinds,
             starts: windows.iter().map(|w| w.0).collect(),
             ends: windows.iter().map(|w| w.1).collect(),
             read_ms,
         };
-        for (method, kinds, window) in *stretches {
+        for (kinds, window) in *stretches {
             let kinds = match kinds {
                 [] => KindRuns::all(),
                 kinds => kinds.iter().copied().map(Kind).collect(),
             };
-            of.add(part(*method, kinds, &[*window], 0));
+            of.add(part(kinds, &[*window], 0));
         }
-        of.add(part(0, [].into_iter().collect(), &[], *read_ms));
+        of.add(part([].into_iter().collect(), &[], *read_ms));
     }
     of
 }
@@ -43,34 +41,28 @@ fn of(at: &CoverageAt, time: (u64, u64), kinds: &[u16]) -> Option<(u64, u64)> {
     Some((covered.relays_collected, covered.relays_covered))
 }
 
-// Property: a relay covers a time when the readings of one method got through 90% of it, each of them for all the kinds that
-// are asked: two methods with a half each do not, and a reading of kind 1 says nothing of every kind or of kind 6. A time
-// before the first event counts as read, as the relay was asked. Source of truth: the stretches written here.
+// Property: a relay covers a time when its readings together got through 90% of it, also when each of them read one half,
+// and each for all the kinds that are asked: a reading of kind 1 says nothing of every kind or of kind 6. Source of truth:
+// the stretches written here.
 #[test]
-fn covered_by_one_method_and_all_kinds() {
+fn readings_of_all_the_kinds_cover_a_time_together() {
     let whole = (0, 100 * DAY);
     let read = NOW * 1000;
     let says = at(&[
-        (read, &[(2, &[], whole)]),
-        (read, &[(2, &[1], whole)]),
-        (
-            read,
-            &[(2, &[], (0, 50 * DAY)), (3, &[], (50 * DAY, 100 * DAY))],
-        ),
-        (
-            read,
-            &[(2, &[], (0, 50 * DAY)), (2, &[1], (50 * DAY, 90 * DAY))],
-        ),
-        (read, &[(2, &[1, 6], (0, 90 * DAY - 1))]),
+        (read, &[(&[], whole)]),
+        (read, &[(&[1], whole)]),
+        (read, &[(&[], (0, 50 * DAY)), (&[1], (50 * DAY, 90 * DAY))]),
+        (read, &[(&[1, 6], (0, 90 * DAY - 1))]),
+        (read, &[(&[], (0, 50 * DAY)), (&[], (50 * DAY, 100 * DAY))]),
         (read, &[]),
     ]);
     let time = (0, 100 * DAY - 1);
-    assert_eq!(of(&says, time, &[]), Some((6, 1)));
-    assert_eq!(of(&says, time, &[1]), Some((6, 3)));
-    assert_eq!(of(&says, time, &[1, 6]), Some((6, 1)));
+    assert_eq!(of(&says, time, &[]), Some((6, 2)));
+    assert_eq!(of(&says, time, &[1]), Some((6, 4)));
+    assert_eq!(of(&says, time, &[1, 6]), Some((6, 2)));
     // of a kind that history does not ask nothing is known, and beside another one it is left out
     assert_eq!(of(&says, time, &[7]), None);
-    assert_eq!(of(&says, time, &[7, 1]), Some((6, 3)));
+    assert_eq!(of(&says, time, &[7, 1]), Some((6, 4)));
     // relays give a gift wrap to its party alone
     assert_eq!(of(&says, time, &[1059]), Some((6, 0)));
     assert_eq!(says.covered(time, &[1], Some(2)).unwrap().relays_covered, 1);
@@ -83,8 +75,8 @@ fn covered_by_one_method_and_all_kinds() {
 fn a_time_counts_the_relays_that_were_read_since() {
     let late = 15 * 60;
     let says = at(&[
-        ((NOW - DAY) * 1000, &[(2, &[], (0, NOW))]),
-        ((NOW - DAY - late) * 1000 - 1, &[(2, &[], (0, NOW))]),
+        ((NOW - DAY) * 1000, &[(&[], (0, NOW))]),
+        ((NOW - DAY - late) * 1000 - 1, &[(&[], (0, NOW))]),
         ((NOW - DAY - late) * 1000, &[]),
     ]);
     assert_eq!(of(&says, (NOW - DAY, u64::MAX), &[]), Some((2, 1)));
