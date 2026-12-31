@@ -29,8 +29,10 @@ form that you would give it, and the piece is written again. When your repair
 changes how data is written or removed, a table or a security rule, say so:
 another one reads those lines.
 
-**Report once.** First line `Review: no must-fix` or `Review: must-fix`,
-second line `Head: <the sha that you read>`. Then what must change and why,
+**Report once**; the coordinator posts it. The first line is exactly
+`Review: no must-fix` or `Review: must-fix`. The second is `Head: <sha>`, the
+head of the branch with your repairs: only that commit can land. When another
+one must read your repair, it is the commit before it. Then what must change and why,
 what you repaired, and what you did not look at. In a change of `tools/`,
 `.github/` or `.claude/`, say also if it can merge, write a status or run code
 from outside the trusted authors. You never merge.

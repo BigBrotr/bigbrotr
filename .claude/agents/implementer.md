@@ -13,9 +13,9 @@ your rule, and it gives you free hands: whatever has to change for the piece to
 be right, in any file, you change. What stands there today is no model for you.
 
 Begin with the whole path in the code, not with the first line that you could
-change. Then write to the coordinator, in five lines: what is wrong, why, and the
-simplest form that cannot have this fault. Go on without waiting; you are
-stopped if it is wrong.
+change. Then write five lines as a comment on the issue of the piece: what is
+wrong, why, and the simplest form that cannot have this fault. Go on without
+waiting; you are stopped if it is wrong.
 
 Before you say that it is done, answer these. What you cannot answer is not
 done:

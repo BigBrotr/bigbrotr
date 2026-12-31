@@ -4,7 +4,7 @@
 
 A script judges the commit `COMMIT` (default: the head of `origin/dev`), from the artefacts that CI built of it ([code.md](spec/code.md#artefacts)), by its own SQL and with a reader of its own. It exits 0 when every value passes, and else says which one did not. A measure that the harness does not have yet fails with its name. Most pass values are start values: a measurement may move them, in a pull request that says why. A script with changes that are not committed judges nothing.
 
-**A proof counts for a release** only when it passed on a commit that is an ancestor of it, and nothing that the proof measures changed in between. So a repair repeats the proof that failed and those whose question it touches, and after the rewrite every proof of this page runs again before `1.0.0`.
+**A proof counts for a release** only when it passed on a commit that is an ancestor of it, and nothing that the proof measures changed in between. So a repair repeats the proof that failed and those whose question it touches, and after the last piece of #2640 every proof of this page runs again before `1.0.0`.
 
 **A proof that stops a role, kills an engine or changes the memory** runs on a stack of its own, never on the one of a run or of staging, and stops no other stack.
 
