@@ -138,7 +138,7 @@ impl World {
                 made.start("collect").await;
                 made.start("serve").await;
                 for relay in 0..urls.len() {
-                    self.connected(relay).await;
+                    self.connected(&made, relay, 0).await;
                 }
                 made
             })
@@ -154,11 +154,12 @@ impl World {
         Arc::clone(&lock(&self.relays)[relay])
     }
 
-    async fn connected(&self, relay: usize) {
-        let handle = self.handle(relay);
+    /// The time stands until collect has begun a live session with `relay`, after the first `before` of them. Its own word
+    /// says that, for a probe subscribes at the relay as a live session does.
+    async fn connected(&self, installation: &Installation, relay: usize, before: usize) {
         let url = lock(&self.script).relays[relay].clone();
-        until(&format!("a live subscription at {url}"), async || {
-            handle.live_subscriptions(0) > 0
+        until(&format!("a live session with {url}"), async || {
+            installation.sessions(relay) > before
         })
         .await;
     }
@@ -179,7 +180,8 @@ impl World {
             relay.ping(0);
         }
         let all = async || relays.iter().all(|relay| relay.answered(0));
-        until("the answers to a ping", all).await;
+        let at = *lock(&self.now);
+        until(&format!("the answers to a ping at {at:?}"), all).await;
     }
 
     /// Plays the time up to `to`: each relay goes and comes back at its moment.
@@ -215,7 +217,7 @@ impl World {
             for away in self.script().away {
                 if away.from == next {
                     // The end of a session is the moment in which collect sees it: the time waits for that.
-                    let closed = || installation.logged("collect", "\"socket closed\"");
+                    let closed = || installation.closed(away.relay);
                     let before = closed();
                     self.handle(away.relay).kill(0).await;
                     until("collect sees that a relay is gone", async || {
@@ -224,9 +226,10 @@ impl World {
                     .await;
                 }
                 if away.to == next {
+                    let before = installation.sessions(away.relay);
                     let back = self.handle(away.relay).restart(0).await;
                     back.unwrap_or_else(|e| panic!("a relay does not come back: {e}"));
-                    self.connected(away.relay).await;
+                    self.connected(installation, away.relay, before).await;
                 }
             }
         }

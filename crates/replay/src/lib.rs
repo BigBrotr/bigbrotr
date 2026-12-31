@@ -611,12 +611,15 @@ impl Handle {
             .sum()
     }
 
-    /// Pings every connection of the relay, after all that it has sent there: a client that has answered (`answered`) has
-    /// read what came before.
+    /// Pings every connection of the relay with a live subscription, after all that it has sent there: a client that has
+    /// answered (`answered`) has read what came before. The others read when their work lets them, as a socket for history
+    /// that waits for its next request.
     pub fn ping(&self, relay: usize) {
         for conn in lock(&self.shared.relays[relay]).conns.values_mut() {
-            conn.pinged += 1;
-            let _ = conn.tx.send(Out::Frame(wire::ping_frame()));
+            if conn.subs.values().any(|filters| live_only(filters)) {
+                conn.pinged += 1;
+                let _ = conn.tx.send(Out::Frame(wire::ping_frame()));
+            }
         }
     }
 

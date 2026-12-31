@@ -422,14 +422,38 @@ impl Installation {
         }
     }
 
-    /// How many lines of the log of `role` hold `text`.
-    pub(crate) fn logged(&self, role: &str, text: &str) -> usize {
-        let roles = lock(&self.roles);
-        let lines = roles.get(role).map(|of| lock(&of.log));
-        lines.map_or(0, |log| {
-            log.iter().filter(|line| line.contains(text)).count()
-        })
+    /// How many live sessions with `relay` collect has begun.
+    pub(crate) fn sessions(&self, relay: usize) -> usize {
+        let live = [
+            ("session.method", "live".into()),
+            ("session.relay_id", id(relay)),
+        ];
+        self.collect_said("session open", &live)
     }
+
+    /// How many live sockets to `relay` collect has seen end.
+    pub(crate) fn closed(&self, relay: usize) -> usize {
+        self.collect_said("socket closed", &[("relay_id", id(relay))])
+    }
+
+    /// How many lines of its log have the message `msg` and `fields`.
+    fn collect_said(&self, msg: &str, fields: &[(&str, Value)]) -> usize {
+        let roles = lock(&self.roles);
+        let log = roles.get("collect").map(|of| lock(&of.log));
+        let is = |line: &&String| {
+            let line = line
+                .contains(msg)
+                .then(|| serde_json::from_str::<Value>(line));
+            let Some(Ok(line)) = line else { return false };
+            line["msg"] == msg && fields.iter().all(|(name, value)| line[*name] == *value)
+        };
+        log.map_or(0, |log| log.iter().filter(is).count())
+    }
+}
+
+/// The id of `relay`: the relays get theirs from 1 on, in the order of the configuration.
+fn id(relay: usize) -> Value {
+    Value::from(relay + 1)
 }
 
 /// The binary in the folder of an installation, with nothing of an installation of this machine.
@@ -466,6 +490,10 @@ pub(crate) async fn until(what: &str, mut is: impl AsyncFnMut() -> bool) {
         assert!(first.elapsed() < DEADLINE, "not in {DEADLINE:?}: {what}");
         tokio::time::sleep(wait).await;
         wait = (wait * 2).min(Duration::from_secs(1));
+    }
+    let took = first.elapsed();
+    if took > Duration::from_secs(1) {
+        eprintln!("waited {:.1} s for {what}", took.as_secs_f64());
     }
 }
 
