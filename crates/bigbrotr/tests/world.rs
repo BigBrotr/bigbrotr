@@ -47,21 +47,25 @@ async fn a_relay_that_comes_back_gives_what_it_got_meanwhile() {
 const OF_THE_COUNT: &[&str] = &["arrival_spread", "counted"];
 const SPREAD: [&str; 2] = ["stats", "arrival-spread"];
 
-// The days that are over count one by one after the first count of all, and maintain dies once at each statement of both.
+// One story for all that could count an event twice, for each of its days costs: maintain dies once at each statement of a
+// count, an address turns out to be a second one of a relay, and a removed month comes again.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn an_event_that_spreads_counts_once_however_often_maintain_dies() {
+async fn an_event_that_spreads_counts_once() {
     plays("day 1 11:55", async |w| {
         let [a, b, c] = [w.relay("a").await, w.relay("b").await, w.relay("c").await];
-        let ann = w.author();
+        let (inbox, ann) = (a.second_address("/inbox"), w.author());
+        let old = ann.note("day -3 12:00", "of February");
+        a.gets(&old, "day 1 12:00:00.000").await;
+        b.gets(&old, "day 1 12:00:00.300").await;
         let two = ann.note("day 1 11:59", "on two relays");
-        a.gets(&two, "day 1 12:00:00.000").await;
-        b.gets(&two, "day 1 12:00:00.300").await;
-        a.gets(&ann.note("day 1 11:59", "on one relay"), "day 1 12:01")
-            .await;
+        a.gets(&two, "day 1 12:01:00.000").await;
+        b.gets(&two, "day 1 12:01:00.300").await;
+        let one = ann.note("day 1 11:59", "on one relay");
+        a.gets(&one, "day 1 12:02").await;
         let three = ann.note("day 1 11:59", "on three relays");
-        a.gets(&three, "day 1 12:02:00.000").await;
-        b.gets(&three, "day 1 12:02:02.000").await;
-        c.gets(&three, "day 1 12:02:05.000").await;
+        a.gets(&three, "day 1 12:03:00.000").await;
+        b.gets(&three, "day 1 12:03:02.000").await;
+        c.gets(&three, "day 1 12:03:05.000").await;
         // One relay is 7 days late, and one a millisecond more.
         let late = ann.note("day 2 11:59", "late");
         b.gets(&late, "day 2 12:00:00.000").await;
@@ -71,49 +75,15 @@ async fn an_event_that_spreads_counts_once_however_often_maintain_dies() {
         let days = w.until_killed_at(OF_THE_COUNT, "day 11 01:00").await;
         // The rows of the record, those that a removal took, and the name of both; of a day the rows and the name.
         assert_eq!((all, days), (3, 2));
-        w.asks(SPREAD, Known::Spread, "2026-03\t512").await;
-    })
-    .await;
-}
+        w.asks_now(SPREAD, Known::Spread, "2026-02\t2026-03").await;
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_second_address_that_is_found_later_is_no_second_relay() {
-    plays("day 1 11:55", async |w| {
-        let (a, b, ann) = (w.relay("a").await, w.relay("b").await, w.author());
-        let inbox = a.second_address("/inbox");
-        a.gets(&ann.note("day 1 11:59", "on one relay"), "day 1 12:00")
-            .await;
-        let two = ann.note("day 1 11:59", "on two relays");
-        a.gets(&two, "day 1 12:01:00.000").await;
-        b.gets(&two, "day 1 12:01:02.000").await;
-        let next = ann.note("day 3 11:59", "two days later");
-        b.gets(&next, "day 3 12:00:00.000").await;
-        a.gets(&next, "day 3 12:00:00.300").await;
-        w.until("day 10 04:00").await;
-        w.asks_now(SPREAD, Known::Spread, "2026-03\t2048").await;
         inbox.is_the_same_as(&a).await;
-        w.until("day 12 04:00").await;
-        w.asks(SPREAD, Known::Spread, "2026-03\t512").await;
-    })
-    .await;
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn an_event_of_a_removed_month_that_comes_again_counts_once() {
-    plays("day 1 11:55", async |w| {
-        let (a, b, ann) = (w.relay("a").await, w.relay("b").await, w.author());
-        let old = ann.note("day -3 12:00", "of February");
-        a.gets(&old, "day 1 12:00:00.000").await;
-        b.gets(&old, "day 1 12:00:00.300").await;
-        let new = ann.note("day 1 11:59", "of March");
-        a.gets(&new, "day 1 12:01:00.000").await;
-        b.gets(&new, "day 1 12:01:02.000").await;
-        w.until("day 10 04:00").await;
+        w.until("day 13 04:00").await;
         w.removes_before("2026-03").await;
-        a.gets(&old, "day 10 12:00:00.000").await;
-        b.gets(&old, "day 10 12:00:05.000").await;
-        w.until("day 19 04:00").await;
-        w.asks(SPREAD, Known::Spread, "2026-02\t2026-03").await;
+        a.gets(&old, "day 13 12:00:00.000").await;
+        b.gets(&old, "day 13 12:00:05.000").await;
+        w.until("day 22 04:00").await;
+        w.asks(SPREAD, Known::Spread, "2026-02\t512\t8192").await;
     })
     .await;
 }
