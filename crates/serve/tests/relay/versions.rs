@@ -12,9 +12,9 @@ use super::{Client, common, start, trust};
 use crate::record::fixture::{id_of, quote};
 use crate::record::{ALL, INS, acknowledge, database, done, rebuild, rebuild_day, run};
 
-/// The last closed day, and the first second of the day after it.
+/// The last closed day, and the first second of the day after it, 2026-12-01.
 const CLOSED: i32 = INS;
-const TODAY: u64 = (INS as u64 + 1) * 86_400;
+const TODAY: u64 = 1_796_083_200;
 const KINDS: [u16; 2] = [0, 30_023];
 
 #[derive(Clone)]
@@ -68,8 +68,8 @@ fn versions() -> Vec<Version> {
                 t: if ins == CLOSED { "old" } else { "new" },
             });
         };
-        for n in 1..=9 {
-            add(n, TODAY - 1_000 + n as u64, CLOSED, "full");
+        for (n, at) in (1..=9).zip(TODAY - 1_000..) {
+            add(n, at, CLOSED, "full");
         }
         // three more of one author, and two of one second
         for at in [100, 200, 300] {
@@ -85,7 +85,7 @@ fn versions() -> Vec<Version> {
         add(9, TODAY - 50_000, CLOSED + 1, "full");
         add(10, TODAY + 50, CLOSED + 1, "full");
     }
-    for n in 1..=10 {
+    for (n, before) in (1..=10).zip(1..) {
         let of = |kind: u16, d, at| Version {
             id: id_of(100 + n + usize::from(kind) % 100),
             author: author(n),
@@ -96,8 +96,8 @@ fn versions() -> Vec<Version> {
             ins: CLOSED,
             t: "old",
         };
-        all.push(of(1, "", TODAY - 500 + n as u64));
-        all.push(of(30_023, "b", TODAY - 700 + n as u64));
+        all.push(of(1, "", TODAY - before));
+        all.push(of(30_023, "b", TODAY - 200 - before));
     }
     all
 }
