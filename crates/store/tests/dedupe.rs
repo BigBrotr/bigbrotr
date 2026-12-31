@@ -20,7 +20,8 @@ use bigbrotr_store::Store;
 use bigbrotr_store::dedupe::fallback::{BATCH, Found, Key, resolve};
 use bigbrotr_store::dedupe::known::{known_ids, stored};
 use bigbrotr_store::dedupe::{
-    FirstHeld, NewestIds, Recent, Seen, first_held, lost_ids, relay_ids, stored_ids,
+    FirstHeld, NewestIds, Recent, SECOND_MAX, Seen, first_held, lost_ids, relay_ids, relay_set,
+    stored_ids,
 };
 use bigbrotr_store::testkit::{self, TempDb};
 use bigbrotr_store::writer::Epoch;
@@ -1031,6 +1032,14 @@ async fn a_need_list_reads_no_range_of_many_months() {
     );
 }
 
+/// A set with every id of its part.
+fn whole(from: u64, ids: Vec<(u64, EventId)>) -> NewestIds {
+    NewestIds {
+        from,
+        ids: Some(ids),
+    }
+}
+
 async fn pairs(db: &TempDb, sql: &str) -> Vec<(u64, EventId)> {
     let rows: Vec<(u64, String)> = db.clickhouse().query(sql).fetch_all().await.unwrap();
     rows.into_iter().map(|(c, id)| (c, event_id(&id))).collect()
@@ -1090,13 +1099,31 @@ async fn local_set_equals_the_record() {
         for r in &relays {
             let ids = read(&format!("sightings WHERE relay = {} AND src = 0", r.0)).await;
             let got = relay_ids(&collect, (from, to), (*r, Access::Anon), only, usize::MAX).await;
-            assert_eq!(got.unwrap(), NewestIds { from, ids }, "{r:?} {only:?}");
+            assert_eq!(got.unwrap(), whole(from, ids), "{r:?} {only:?}");
         }
         let ids = read("events WHERE true").await;
         assert!(only.is_some() || ids.len() == events.len());
         let got = stored_ids(&collect, (from, to), only, usize::MAX).await;
-        assert_eq!(got.unwrap(), NewestIds { from, ids }, "{only:?}");
+        assert_eq!(got.unwrap(), whole(from, ids), "{only:?}");
     }
+}
+
+/// The set of `of` in `[from, to)` from pages of `page` rows, over two spans.
+async fn in_pages(
+    store: &Store,
+    (from, to): (u64, u64),
+    of: (RelayId, Access),
+    page: usize,
+) -> Vec<(u64, EventId)> {
+    let half = from + (to - from) / 2;
+    let spans = vec![(from, half), (half, to)];
+    let mut set = relay_set(store, (from, to), spans, of, page);
+    let mut all = Vec::new();
+    while let Some(ids) = set.next().await.unwrap() {
+        assert!(ids.len() <= page, "{} ids of {page} rows", ids.len());
+        all.extend(ids);
+    }
+    all
 }
 
 // Property: a set with a bound is the newest part of the range: at most so many ids, of whole seconds, and `from` says
@@ -1147,7 +1174,7 @@ async fn local_set_is_the_newest_part() {
     ] {
         let from = FROM + from;
         let ids = all.iter().filter(|(at, _)| *at >= from).copied().collect();
-        let want = NewestIds { from, ids };
+        let want = whole(from, ids);
         let of_relay = relay_ids(db.store(), range, FIRST, None, most).await;
         assert_eq!(of_relay.unwrap(), want, "at most {most}");
         let of_all = stored_ids(db.store(), range, None, most).await;
@@ -1156,11 +1183,57 @@ async fn local_set_is_the_newest_part() {
     // Below the newest second its next one has 4 ids, more than the bound.
     let below = relay_ids(db.store(), (FROM, FROM + 4), FIRST, None, 3).await;
     let ids = all.iter().filter(|(at, _)| *at == FROM + 3).copied();
-    let want = NewestIds {
-        from: FROM + 3,
-        ids: ids.collect(),
-    };
+    let want = whole(FROM + 3, ids.collect());
     assert_eq!(below.unwrap(), want);
+    // In pages, which end inside a second and with the last row of the range too, each id comes once.
+    for page in [1, 2, 3, 5, 10, 99] {
+        assert_eq!(in_pages(db.store(), range, FIRST, page).await, all);
+    }
+}
+
+// Property: a second with more ids than a set may have for it is named and none of them is held; what lies above it and
+// below it is read as ever, and with as many as the set may have the second comes whole. Hostile: a relay alone decides how
+// many of its events are of one second. Source of truth: the numbers of the rows made here.
+#[tokio::test]
+async fn a_crowded_second_is_named() {
+    const SECOND: u64 = 1_796_688_000;
+    let db = TempDb::new().await;
+    let (from, to) = (SECOND - 10, SECOND + 10);
+    let insert = async |first: usize, n: usize| {
+        for (table, row) in [
+            (
+                "sightings (created_at, id, relay, method, src, first_seen, ins, kind)",
+                "SHA256(toString(number)), 1, 'req', 0, now64(3), 20796, 1",
+            ),
+            ("events (created_at, id)", "SHA256(toString(number))"),
+        ] {
+            let of = format!("numbers({first}, {n})");
+            let sql = format!("INSERT INTO {table} SELECT {SECOND}, {row} FROM {of}");
+            db.clickhouse().query(&sql).execute().await.unwrap();
+        }
+    };
+    // The first second of the part, and the number of its ids.
+    let sets = async |(from, to): (u64, u64), most: usize| {
+        let of_relay = relay_ids(db.store(), (from, to), FIRST, None, most).await;
+        let of_all = stored_ids(db.store(), (from, to), None, most).await;
+        [of_relay.unwrap(), of_all.unwrap()].map(|set| (set.from, set.ids.map(|ids| ids.len())))
+    };
+    insert(0, SECOND_MAX).await;
+    assert_eq!(
+        sets((from, to), 1_000).await,
+        [(SECOND, Some(SECOND_MAX)); 2]
+    );
+    insert(SECOND_MAX, 1).await;
+    for most in [1_000, SECOND_MAX] {
+        assert_eq!(sets((from, to), most).await, [(SECOND, None); 2]);
+        assert_eq!(
+            sets((SECOND + 1, to), most).await,
+            [(SECOND + 1, Some(0)); 2]
+        );
+        assert_eq!(sets((from, SECOND), most).await, [(from, Some(0)); 2]);
+    }
+    let all = Some(SECOND_MAX + 1);
+    assert_eq!(sets((from, to), SECOND_MAX + 1).await, [(from, all); 2]);
 }
 
 // Property: the local set of a relay has no id that the relay lost and has not given again, and every other one. Lost:
@@ -1308,17 +1381,17 @@ async fn local_set_excludes_removed() {
     for (from, to) in [(FROM, FROM + 100), (FROM + 3, FROM + 9)] {
         for (of, held) in &lists {
             let inside = |k: &&(u64, EventId)| (from..to).contains(&k.0);
-            let ids = held.iter().filter(inside).copied().collect();
+            let ids: Vec<_> = held.iter().filter(inside).copied().collect();
+            // An id has at most three rows here, and all of them are in one page.
+            let paged = in_pages(&collect, (from, to), *of, 4).await;
+            assert_eq!(paged, ids, "{of:?}");
             let got = relay_ids(&collect, (from, to), *of, None, usize::MAX).await;
-            assert_eq!(got.unwrap(), NewestIds { from, ids }, "{of:?}");
+            assert_eq!(got.unwrap(), whole(from, ids), "{of:?}");
         }
     }
     // The bound counts rows: those of 17, 15 and 14, which is lost, then the first of 13.
     let got = relay_ids(&collect, (FROM, FROM + 18), FIRST, None, 4).await;
-    let want = NewestIds {
-        from: FROM + 14,
-        ids: keys(&[15, 17]),
-    };
+    let want = whole(FROM + 14, keys(&[15, 17]));
     assert_eq!(got.unwrap(), want);
 
     let whole = (FROM, FROM + 100);
@@ -1500,7 +1573,7 @@ async fn relay_ids_reads_the_rows_of_one_relay() {
         )
         .await;
         assert_eq!(!ids.is_empty(), some, "{of:?}");
-        assert_eq!(set.unwrap(), NewestIds { from, ids }, "{of:?}");
+        assert_eq!(set.unwrap(), whole(from, ids), "{of:?}");
         let rows: u64 = ch
             .query(&format!(
                 "SELECT count() FROM (SELECT 1 FROM sightings WHERE created_at >= {from} AND created_at < {to} \
@@ -1515,7 +1588,7 @@ async fn relay_ids_reads_the_rows_of_one_relay() {
     assert!(want_rows[0] > 400 && want_rows[1] > 10 * want_rows[0] && want_rows[2] == 0);
     assert!(want_rows[3] > want_rows[0] && want_rows[4] > 0);
     let empty = relay_ids(&collect, (FROM + 6, FROM + 60), FIRST, None, usize::MAX).await;
-    assert_eq!(empty.unwrap().ids, []);
+    assert_eq!(empty.unwrap().ids, Some(Vec::new()));
     want_rows.push(0);
 
     let read: Vec<u64> = db

@@ -302,7 +302,7 @@ async fn cut_by_us(db: &TempDb, class: Class) -> (Runner, i64, SessionEnd) {
         _ => Method::Req,
     };
     let asks = read_actors(&runner.parts.actors)[&relay].asks();
-    let local = (class == Class::Nip77).then(|| (Vec::new(), asks));
+    let local = (class == Class::Nip77).then(|| (Some(Vec::new()), asks));
     let (of, charge) = ((class, class, Part::Sync(id)), Charge::default());
     assert!(
         runner

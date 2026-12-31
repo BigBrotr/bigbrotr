@@ -43,13 +43,39 @@ pub(crate) fn random(ids: &[Known], seed: u64) -> Vec<Known> {
 /// `random` of the ids of each month (docs/spec/collect.md#spot-checks): a session of several months tests its claim
 /// for each as a session of that month alone does.
 pub(crate) fn of_months(ids: &[Known], seed: u64) -> Vec<Known> {
-    let mut months: BTreeMap<Partition, Vec<Known>> = BTreeMap::new();
-    for id in ids {
-        let month = Partition::of(id.created_at);
-        months.entry(month).or_default().push(*id);
+    let mut seen = HashSet::new();
+    let mut sample = OfMonths::of(seed);
+    for k in ids.iter().filter(|k| seen.insert(k.id)) {
+        sample.offer(*k);
     }
-    let samples = months.values().map(|ids| random(ids, seed));
-    samples.flatten().collect()
+    sample.ids()
+}
+
+/// `of_months` of ids that come one at a time, each once: it holds the sample alone.
+#[derive(Debug)]
+pub(crate) struct OfMonths {
+    months: BTreeMap<Partition, Reservoir>,
+    seed: u64,
+}
+
+impl OfMonths {
+    pub(crate) fn of(seed: u64) -> OfMonths {
+        OfMonths {
+            months: BTreeMap::new(),
+            seed,
+        }
+    }
+
+    pub(crate) fn offer(&mut self, k: Known) {
+        if !k.kind.is_restricted() {
+            let month = self.months.entry(Partition::of(k.created_at));
+            month.or_insert_with(|| Reservoir::new(self.seed)).offer(k);
+        }
+    }
+
+    pub(crate) fn ids(self) -> Vec<Known> {
+        self.months.into_values().flat_map(Reservoir::ids).collect()
+    }
 }
 
 /// A random sample of at most `most` of the ids offered one at a time, each id equally likely (Algorithm R, J.

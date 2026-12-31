@@ -706,8 +706,9 @@ const SAMPLE_MAX: usize = 20;
 pub struct LocalSet {
     /// The local set: the ids this installation saw on the relay in the window, with their `created_at`
     /// (docs/spec/collect.md#nip77). The actor sorts it by `(created_at, id)`, so the slice of each piece of the window
-    /// is found by its bounds. Collect counts its bytes for the session's life (docs/spec/flow.md#history-memory).
-    pub ids: Vec<(u64, EventId)>,
+    /// is found by its bounds. Collect counts its bytes for the session's life (docs/spec/flow.md#history-memory). `None`:
+    /// one second has more ids than a set may have, so the session ends `refused_size` and asks nothing.
+    pub ids: Option<Vec<(u64, EventId)>>,
     /// The kinds of the set, so of the session (`Handle::asks`).
     pub asks: Option<HistoryAsks>,
     /// The most ids without a body that a piece may have (docs/spec/collect.md#nip77, "Pieces").
@@ -724,7 +725,7 @@ impl Default for LocalSet {
 impl From<Vec<(u64, EventId)>> for LocalSet {
     fn from(ids: Vec<(u64, EventId)>) -> LocalSet {
         LocalSet {
-            ids,
+            ids: Some(ids),
             asks: None,
             room: u64::MAX,
         }

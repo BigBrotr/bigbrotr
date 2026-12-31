@@ -264,6 +264,61 @@ async fn refused_size_window_goes_to_req() {
     assert_eq!(sighted, hex_ids(&events));
 }
 
+// scheduler::crowded_second_goes_to_req. Property: with more known ids in one second than a local set may have, the window
+// goes to paged `REQ`, which covers it, and collect holds none of these ids. Hostile: a relay that gave 250,001 events of one
+// `created_at`; they are written here by SQL, with provenance `off`, where every id of `events` is of the set. The relay
+// has 10 other events of the month. Oracles: `sessions FINAL` and `events`, read with SQL of this test; the window by hand.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn crowded_second_goes_to_req() {
+    let db = TempDb::new().await;
+    let events = synthetic_at(10, START_S - 7_200);
+    let crowd = format!(
+        "INSERT INTO events (kind, created_at, id, level) SELECT 1, {}, SHA256(toString(number)), 'full' \
+         FROM numbers({})",
+        START_S - 3_600,
+        dedupe::SECOND_MAX + 1
+    );
+    db.clickhouse().query(&crowd).execute().await.unwrap();
+    let net = bigbrotr_replay::Server::spawn(Config {
+        corpus: events.clone(),
+        relays: 1,
+        rate: Rate::off(),
+        hostile: Vec::new(),
+        classes: vec![ReplayClass::Nip77(Nip77::default())],
+        served_log: None,
+    })
+    .await
+    .unwrap();
+    let relays = relays(&db, &net).await;
+    let relay = relays[0].0;
+    write_class(&db, relay, Class::Nip77).await;
+    let wiring = Wiring {
+        plan_net: true,
+        provenance: false,
+        ..Wiring::default()
+    };
+    let mut role = Role::start_with(&db, &relays, DEC_1, wiring).await;
+    role.until("December covered by REQ", || async {
+        let rows = rows(&db, relay).await;
+        rows.iter()
+            .any(|(m, s, f, _)| m == "req" && s == "ok" && *f == DEC_1)
+    })
+    .await;
+    role.stop().await;
+    let rows = rows(&db, relay).await;
+    let top = rows[0].3;
+    let want = |m: &str, s: &str, f: u64| (m.to_owned(), s.to_owned(), f, top);
+    assert_eq!(
+        rows[..2],
+        [want("neg", "refused_size", top), want("req", "ok", DEC_1)],
+        "{rows:?}"
+    );
+    let ids: Vec<String> = events.iter().map(|e| hex::encode(e.id.0)).collect();
+    let stored = "SELECT count() FROM events FINAL WHERE has(?, lower(hex(id)))";
+    let stored = db.clickhouse().query(stored).bind(ids).fetch_one::<u64>();
+    assert_eq!(stored.await.unwrap(), 10);
+}
+
 /// The closed live sessions of `relay`, as their `ended` in Unix ms, oldest first.
 pub(super) async fn live_ends(db: &TempDb, relay: RelayId) -> Vec<i64> {
     db.clickhouse()

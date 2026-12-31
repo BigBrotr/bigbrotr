@@ -426,17 +426,28 @@ async fn params_are_values() {
     .await;
 }
 
+/// The first second of 2020 and that of 2040: the time before the one and from the other on is one cell each.
+const Y2020: u64 = 1_577_836_800;
+const Y2040: u64 = 2_208_988_800;
+
 /// The counts of `rows`, one `created_at` per row, as `count` gives them for `k`: a cell above `k` has its parts.
 fn counted(rows: &[u64], k: u64) -> Counts {
+    let cell = |t: u64, width: u64| match t {
+        ..Y2020 => 0,
+        Y2040.. => Y2040,
+        _ => t - t % width,
+    };
     let of = |width: u64, keep: &dyn Fn(u64) -> bool| {
         let mut cells = BTreeMap::new();
         for t in rows.iter().filter(|t| keep(**t)) {
-            *cells.entry(t - t % width).or_insert(0) += 1;
+            *cells.entry(cell(*t, width)).or_insert(0) += 1;
         }
         cells
     };
     let hours = of(3600, &|_| true);
-    let minutes = of(60, &|t| hours[&(t - t % 3600)] > k);
+    let minutes = of(60, &|t| {
+        (Y2020..Y2040).contains(&t) && hours[&cell(t, 3600)] > k
+    });
     let seconds = of(1, &|t| minutes.get(&(t - t % 60)).is_some_and(|n| *n > k));
     Counts {
         hours,
@@ -455,30 +466,42 @@ fn at(t: u64, n: usize) -> Vec<u64> {
 
 // Property: whole hours pack into slices of at most K rows, the oldest first; an hour above K is split by minute, then
 // by second; a second above K is one slice; every row is in exactly one slice, also at 0 and at 2^64 − 1, and an hour
-// at K is not split. Source of truth: the slices written by hand from docs/spec/statistics.md#slices for rows whose
-// seconds are given here, and the rows themselves, counted again in each slice.
+// at K is not split. The time from 2040 on is one cell: above K it goes by its time. Source of truth: the slices written by
+// hand from docs/spec/statistics.md#slices for rows whose seconds are given here, and the rows themselves, counted again
+// in each slice.
 #[test]
 fn slices_pack_hours() {
-    const H: u64 = 3600;
+    /// The start of the hour `n` of 2020.
+    const fn hour(n: u64) -> u64 {
+        Y2020 + 3_600 * n
+    }
+    const H: u64 = hour(1);
     let slice = Slice::new;
+    // Half of the seconds from 2040 on, rounded down as the share of 10 of 20 rows is.
+    let middle = Y2040 + (u64::MAX - Y2040) / 2;
     let cases: [Case; 7] = [
         ("no row", vec![], vec![]),
         (
             "hours pack up to K, and an hour at K fits alone",
-            vec![at(5, 4), at(H, 6), at(3 * H + 7, 1), at(9 * H, 10)],
             vec![
-                slice(0, 2 * H - 1),
-                slice(3 * H, 4 * H - 1),
-                slice(9 * H, 10 * H - 1),
+                at(hour(0) + 5, 4),
+                at(H, 6),
+                at(hour(3) + 7, 1),
+                at(hour(9), 10),
+            ],
+            vec![
+                slice(hour(0), hour(2) - 1),
+                slice(hour(3), hour(4) - 1),
+                slice(hour(9), hour(10) - 1),
             ],
         ),
         (
             "an hour above K by minute",
-            vec![at(H, 5), at(H + 60, 6), at(H + 3599, 4), at(2 * H, 1)],
+            vec![at(H, 5), at(H + 60, 6), at(H + 3599, 4), at(hour(2), 1)],
             vec![
                 slice(H, H + 59),
-                slice(H + 60, 2 * H - 1),
-                slice(2 * H, 3 * H - 1),
+                slice(H + 60, hour(2) - 1),
+                slice(hour(2), hour(3) - 1),
             ],
         ),
         (
@@ -508,9 +531,13 @@ fn slices_pack_hours() {
             vec![slice(0, u64::MAX)],
         ),
         (
-            "the last second above K",
-            vec![at(u64::MAX, 11), at(u64::MAX - 1, 1)],
-            vec![slice(u64::MAX - 1, u64::MAX - 1), slice(u64::MAX, u64::MAX)],
+            "far from every month",
+            vec![at(7, 9), at(Y2040, 10), at(u64::MAX, 10)],
+            vec![
+                slice(0, Y2020 - 1),
+                slice(Y2040, middle),
+                slice(middle + 1, u64::MAX),
+            ],
         ),
     ];
     for (name, rows, expected) in cases {
@@ -526,16 +553,16 @@ fn slices_pack_hours() {
     }
     // Smaller slices than the count knew of: an hour goes as if its rows lay evenly in its time, down to one second, and
     // the seconds that are left go with the next cells.
-    let counts = counted(&[at(H, 8), at(2 * H, 3), at(3 * H, 1)].concat(), 10);
+    let counts = counted(&[at(H, 8), at(hour(2), 3), at(hour(3), 1)].concat(), 10);
     let cells = counts.cells(10);
-    let half = H + H / 2;
+    let half = H + 1_800;
     let halves = [
         slice(H, half - 1),
-        slice(half, 2 * H - 1),
-        slice(2 * H, 4 * H - 1),
+        slice(half, hour(2) - 1),
+        slice(hour(2), hour(4) - 1),
     ];
     assert_eq!(run::slices(&cells, 4), halves);
-    let rest = [slice(H, H + 3_149), slice(H + 3_150, 4 * H - 1)];
+    let rest = [slice(H, H + 3_149), slice(H + 3_150, hour(4) - 1)];
     assert_eq!(run::slices(&cells, 7), rest);
     let second = [
         run::Cell { a: 5, b: 5, n: 9 },
@@ -557,7 +584,7 @@ async fn counts_split_wide_hours() {
     let db = TempDb::new().await;
     let pg = collect(&db).await;
     // On insert day 20001: 3 events and 30 sightings in one hour, 20 of them in one minute and 12 in one second; an
-    // event at the last second that a relay can send. Outside the count: an insert day before and one after.
+    // event at the last second that a relay can send, in the one cell from 2040 on. Outside the count: an insert day before and one after.
     let sightings = |ins: u16, first: u64, step: u64, n: u64| {
         format!(
             "INSERT INTO sightings (created_at, id, relay, method, src, first_seen, kind, ins) \
@@ -588,8 +615,7 @@ async fn counts_split_wide_hours() {
     let both = [("sightings", 1), ("events", 1)];
     let counts = run::count(job, &both, (20_001, 20_001), 0..=u64::MAX, 10);
     let counts = with_go_ahead(&pg, counts).await.unwrap();
-    let last_hour = u64::MAX - u64::MAX % 3600;
-    assert_eq!(counts.hours, BTreeMap::from([(HOUR, 33), (last_hour, 1)]));
+    assert_eq!(counts.hours, BTreeMap::from([(HOUR, 33), (Y2040, 1)]));
     assert_eq!(counts.minutes.len(), 12);
     assert_eq!(counts.minutes[&(HOUR + 60)], 20);
     assert_eq!(counts.seconds.len(), 9);
@@ -619,7 +645,7 @@ async fn counts_split_wide_hours() {
     let weighed = [("sightings", 1), ("events", 3)];
     let counts = run::count(job, &weighed, (20_001, 20_001), 0..=u64::MAX, 100);
     let counts = with_go_ahead(&pg, counts).await.unwrap();
-    assert_eq!(counts.hours, BTreeMap::from([(HOUR, 39), (last_hour, 3)]));
+    assert_eq!(counts.hours, BTreeMap::from([(HOUR, 39), (Y2040, 3)]));
 
     // One table, several insert days, one range: what a rebuild of a table that reads `events` alone counts.
     let counts = run::count(job, &[("events", 1)], (0, 20_002), HOUR..=HOUR + 3599, 10);

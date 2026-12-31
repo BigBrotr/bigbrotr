@@ -155,16 +155,18 @@ const HOURS: &str = "hours AS ( \
     SELECT intDiv(created_at, 3600) FROM sightings \
     WHERE {pairs:Bool} AND ins BETWEEN {d1:UInt16} AND {d2:UInt16} AND created_at BETWEEN {a:UInt64} AND {b:UInt64})";
 const HOURS_READ: &str = "AND intDiv(created_at, 3600) IN (SELECT hour FROM hours)";
+/// The files that say where the rows of a range lie, for its slices.
+const NO_FILL: [&str; 2] = ["count_rows.sql", "middle_second.sql"];
 
 /// The `.sql` files of `dir` in which a range of `created_at` stands with no range of ids: a cut second would write the
 /// rows of the whole second in each part. `{a}` and `{b}` are the ends of a slice; a file that reads a whole month in each
-/// part of its keys names it `{first}` to `{last}`. `count_rows.sql` fills nothing.
+/// part of its keys names it `{first}` to `{last}`. The files of `NO_FILL` fill nothing.
 fn ranges_without_ids(dir: &Path) -> Vec<String> {
     let mut found = Vec::new();
     for entry in std::fs::read_dir(dir).unwrap() {
         let path = entry.unwrap().path();
         let name = path.file_name().unwrap().to_str().unwrap().to_owned();
-        if !name.ends_with(".sql") || name == "count_rows.sql" {
+        if !name.ends_with(".sql") || NO_FILL.contains(&name.as_str()) {
             continue;
         }
         let text = std::fs::read_to_string(&path).unwrap();
@@ -185,7 +187,7 @@ fn ranges_without_ids(dir: &Path) -> Vec<String> {
 
 // Property: each range of `created_at` that a file of `crates/jobs/sql/` reads names a range of ids too. The scan finds a
 // planted file with no ids, and one with the ids on one of its two reads; it passes a file with both ranges, a file with
-// no slice, and `count_rows.sql`. It passes a file cut by its keys that reads a whole month, and finds one that is cut in
+// no slice, and the files of `NO_FILL`. It passes a file cut by its keys that reads a whole month, and finds one that is cut in
 // time too: keys take the place of the ids in no slice. A range of windows needs no ids, in each of its three forms, nor
 // does the set of the hours of a slice, and neither hides a range of `created_at` beside it; that set read for its rows is
 // found. Source of truth: docs/spec/statistics.md#slice-cut, and the files planted here. That the parts of a second hold

@@ -505,17 +505,38 @@ pub(super) fn have_sample(mut have: Vec<Known>, kinds: &AskedKinds, seed: u64) -
     samples::of_months(&have, seed)
 }
 
-/// How many missing known ids the stretch of a walk has, and the sample of them (docs/spec/collect.md#spot-checks), of
-/// `missing`, the ids of `Stretch::missing` with their kinds. One of a kind that no check asks (`samples::checked`) is in
-/// neither: its absence says nothing, and the count is of the ids that the sample is drawn from.
-pub(super) fn missing_known(
-    mut missing: Vec<Known>,
-    stretch: &Stretch,
-    seed: u64,
-) -> (u64, Vec<Known>) {
-    missing.retain(|k| samples::checked(k.kind) && stretch.claims(k.created_at, k.kind));
-    let count = u64::try_from(missing.len()).unwrap_or(u64::MAX);
-    (count, samples::of_months(&missing, seed))
+/// How many missing known ids the stretch of a walk has, and the sample of them (docs/spec/collect.md#spot-checks): a relay
+/// can miss any number of the ids that it gave, so no list holds them.
+pub(super) struct Missing<'a> {
+    stretch: &'a Stretch,
+    count: u64,
+    sample: samples::OfMonths,
+}
+
+impl Missing<'_> {
+    pub(super) fn of(stretch: &Stretch, seed: u64) -> Missing<'_> {
+        Missing {
+            stretch,
+            count: 0,
+            sample: samples::OfMonths::of(seed),
+        }
+    }
+
+    /// More of the ids of `Stretch::missing`, with their kinds, each once. One of a kind that no check asks
+    /// (`samples::checked`) is not counted: its absence says nothing, and the count is of the ids that the sample is drawn
+    /// from.
+    pub(super) fn offer(&mut self, missing: impl IntoIterator<Item = Known>) {
+        for k in missing {
+            if samples::checked(k.kind) && self.stretch.claims(k.created_at, k.kind) {
+                self.count += 1;
+                self.sample.offer(k);
+            }
+        }
+    }
+
+    pub(super) fn ends(self) -> (u64, Vec<Known>) {
+        (self.count, self.sample.ids())
+    }
 }
 
 /// The targets of deletion requests that a session asks after its checks (docs/spec/collect.md#spot-checks).
@@ -706,7 +727,9 @@ mod tests {
                 }),
                 created_at,
             });
-            super::missing_known(missing.collect(), stretch, 3)
+            let mut all = super::Missing::of(stretch, 3);
+            all.offer(missing);
+            all.ends()
         };
         let stretch = Stretch {
             window: Window {

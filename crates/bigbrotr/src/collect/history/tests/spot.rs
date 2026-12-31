@@ -975,9 +975,11 @@ async fn known_set_of_wide_window() {
         t_from: 0,
         t_to: Y2020,
     };
-    let set = relay_set(db.store(), window, (r, Access::Anon), |_| true)
-        .await
-        .unwrap();
+    let mut reads = relay_set(db.store(), window, (r, Access::Anon), |_| true);
+    let mut set = Vec::new();
+    while let Some(page) = reads.next().await.unwrap() {
+        set.extend(page);
+    }
 
     let mut expected: Vec<(u64, EventId)> = own.iter().map(|e| (e.created_at, e.id)).collect();
     expected.sort_unstable();
@@ -987,7 +989,7 @@ async fn known_set_of_wide_window() {
             &format!(
                 "SELECT query FROM system.query_log WHERE current_database = ? AND type = 'QueryFinish' \
                  AND query_kind = 'Select' AND has(tables, '{}.sightings') \
-                 AND startsWith(query, 'SELECT created_at, id FROM sightings')",
+                 AND startsWith(query, 'SELECT created_at, id, kind, method, first_seen FROM sightings')",
                 db.name()
             ),
             32,

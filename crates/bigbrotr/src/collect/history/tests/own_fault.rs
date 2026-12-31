@@ -29,7 +29,7 @@ async fn ends(
         (Class::Paged, Method::Req)
     };
     let asks = read_actors(&runner.parts.actors)[&relay].asks();
-    let local = audit.then(|| (Vec::new(), asks));
+    let local = audit.then(|| (Some(Vec::new()), asks));
     let revisit = audit.then_some(Revisit {
         audit,
         window: NOVEMBER,

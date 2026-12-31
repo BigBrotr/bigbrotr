@@ -187,14 +187,14 @@ async fn removals_of_a_relay_cost_no_memory() {
         let (relay, range) = ((RelayId(1), Access::Anon), (FROM, FROM + MONTH));
         // The first read of a client opens its connection.
         let before = relay_ids(db.store(), (FROM - 9, FROM), relay, None, 500_000);
-        assert!(before.await.unwrap().ids.is_empty());
+        assert_eq!(before.await.unwrap().ids, Some(Vec::new()));
         let ((held, lost), peak) = peak(async {
             let held = relay_ids(db.store(), range, relay, None, 500_000).await;
             let lost = lost_ids(db.store(), relay, range, || [FROM].into()).await;
-            (held.unwrap().ids.len(), lost.unwrap().len())
+            (held.unwrap().ids.map(|ids| ids.len()), lost.unwrap().len())
         })
         .await;
-        assert_eq!((held, lost), (1_000, 1));
+        assert_eq!((held, lost), (Some(1_000), 1));
         eprintln!("peak={peak}");
         return;
     }

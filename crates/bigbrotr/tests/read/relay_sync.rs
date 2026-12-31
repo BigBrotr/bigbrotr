@@ -241,10 +241,7 @@ async fn a_full_hour_gives_no_plan() {
     ];
     let doc = sync(&day, &env, 1).await;
     let title = doc["title"].as_str().unwrap();
-    assert!(
-        title.contains("does not compare a set of this size"),
-        "{doc}"
-    );
+    assert!(title.contains("is too large to compare"), "{doc}");
 }
 
 // relay_sync::errors. Property: a relay that the registry does not hold exits 4; a window that does not end in the past,

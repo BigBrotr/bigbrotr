@@ -948,20 +948,21 @@ async fn newest_set_fits() {
     for most in [1, 4, 5, 50, 299, 300, usize::MAX] {
         let set = newest_set(&store, window, r, true, None, most).await;
         let set = set.unwrap();
-        let from = |e: &&Event| e.created_at >= set.from;
+        let (from, ids) = (set.from, set.ids.unwrap());
+        let inside = |e: &&Event| e.created_at >= from;
         let want: BTreeSet<(u64, EventId)> = events
             .iter()
-            .filter(from)
+            .filter(inside)
             .map(|e| (e.created_at, e.id))
             .collect();
-        assert_eq!(set.ids.len(), want.len(), "{most}");
-        assert_eq!(set.ids.iter().copied().collect::<BTreeSet<_>>(), want);
-        assert_eq!(set.from == window.t_from, most >= 300, "{most}");
+        assert_eq!(ids.len(), want.len(), "{most}");
+        assert_eq!(ids.iter().copied().collect::<BTreeSet<_>>(), want);
+        assert_eq!(from == window.t_from, most >= 300, "{most}");
         if most < 5 {
-            assert_eq!(set.from, last.t_from, "{most}");
+            assert_eq!(from, last.t_from, "{most}");
         } else {
             // One second below the last one holds one id, so the set has at least as many as it may.
-            assert_eq!(set.ids.len(), most.min(300), "{most}");
+            assert_eq!(ids.len(), most.min(300), "{most}");
         }
     }
 }

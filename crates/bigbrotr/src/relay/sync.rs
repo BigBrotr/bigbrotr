@@ -424,8 +424,9 @@ fn no_plan(url: &RelayUrl, status: Status, no: NoClass, again: &str) -> Failure 
         ),
         (Status::RefusedSize, _) => (
             ProblemType::RelayRefused,
-            format!("{url} does not compare a set of this size"),
-            "it refused one hour of the window too".to_owned(),
+            format!("the set of {url} is too large to compare"),
+            "a part of the window that is cut no more is too large for the relay or for this installation"
+                .to_owned(),
         ),
         (_, NoClass::Refused { retry_after_s, .. }) => (
             ProblemType::RelayRefused,
@@ -490,8 +491,9 @@ impl Compare<'_> {
                 ..left
             };
             let local = LocalSet {
+                ids: set.ids,
                 asks: Some(asks),
-                ..LocalSet::from(set.ids)
+                ..LocalSet::default()
             };
             let session = SessionId(sessions.next().unwrap_or(0));
             alone.handle.audit(part, session, local);

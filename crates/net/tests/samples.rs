@@ -293,7 +293,7 @@ async fn need_served_again_and_absent_ids_pass() {
     let seen: Vec<&Event> = corpus.iter().skip(3).collect();
     let mut set_of = local(&seen);
     let lacked = made_up(0xa1);
-    set_of.ids.push(lacked);
+    set_of.ids.as_mut().unwrap().push(lacked);
     let elsewhere = made_up(0xe1).1;
     let given = Samples {
         need: vec![a, b],

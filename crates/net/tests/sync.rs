@@ -741,6 +741,36 @@ mod sync {
         assert_eq!(end.asked_from, w.t_from);
     }
 
+    /// Property: a session whose local set is too large to be held (`LocalSet::ids` is `None`) sends the relay nothing and
+    /// ends `refused_size` with nothing covered, an audit too: each id of ours would look like one that we lack. The next
+    /// session has its set, and compares. Source of truth: the log of the tap; docs/spec/collect.md#nip77.
+    #[tokio::test(start_paused = true)]
+    async fn a_set_too_large_asks_nothing() {
+        let (events, w) = signed(300);
+        let all = ids_of(&events);
+        let (_net, tap, mut run) = tapped_with(events, 1_000_000, Play::pass(), limits()).await;
+        let mut stage = Stage::new(u64::MAX);
+        let none = |stage: &Stage| LocalSet {
+            ids: None,
+            ..stage.local()
+        };
+        run.actor
+            .history(w, Class::Nip77, SessionId(101), Some(none(&stage)));
+        let (end, _) = stage.answers(&mut run).await;
+        run.actor.audit(w, SessionId(102), none(&stage));
+        let (audit, _) = stage.answers(&mut run).await;
+        for end in [end, audit] {
+            assert_eq!(end.status, Status::RefusedSize);
+            assert_eq!((end.window.t_from, end.window.t_to), (w.t_to, w.t_to));
+        }
+        let log = tap.log();
+        let asked = |kind: &str| log.iter().any(|f| f.out && f.head().0 == kind);
+        assert!(!asked("COUNT") && !asked("NEG-OPEN"), "{log:?}");
+        let (end, _) = stage.session(&mut run, 103, w).await;
+        assert_eq!((end.status, end.window), (Status::Ok, w));
+        assert_eq!(stage.bodies, all);
+    }
+
     /// Property: an audit that credit 0 stops in its piece leaves nothing: the next one compares the window from the top.
     /// What a session of history or a revisit left stays beside it, and the next session of that kind goes on with it.
     /// Source of truth: docs/spec/collect.md#nip77, "An open piece"; the credit that this test sets.

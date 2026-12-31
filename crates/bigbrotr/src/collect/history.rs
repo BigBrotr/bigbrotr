@@ -82,7 +82,7 @@ use bigbrotr_net::walk::PAGE_START;
 use bigbrotr_store::Store;
 use bigbrotr_store::config_log::ConfigStart;
 use bigbrotr_store::coverage::{Closed, Coverage, HistoryEnd, Revisited};
-use bigbrotr_store::dedupe::{self, NewestIds};
+use bigbrotr_store::dedupe::{self, NewestIds, RelaySet};
 use bigbrotr_store::pg::rows::job;
 use bigbrotr_store::writer::{Acked, SessionMethod};
 use bigbrotr_store::{governor, pg};
@@ -352,7 +352,7 @@ impl Coming {
 enum Ready {
     /// The newest part of its window whose ids fit, with the local set of the relay there, which has the kinds that the
     /// session asks.
-    Set(Window, Vec<(u64, EventId)>, HistoryAsks),
+    Set(Window, Option<Vec<(u64, EventId)>>, HistoryAsks),
     /// The `COUNT` of its relay, `None` for no count.
     Count(Option<u64>),
     /// Nothing: the set was not read, or no `COUNT` went out (`net::actor::Handle::count`).
@@ -1928,12 +1928,12 @@ impl Runner {
         relay: RelayId,
         (window, range): (Window, Window),
         (class, of, part): (Class, Class, Part),
-        local: Option<(Vec<(u64, EventId)>, HistoryAsks)>,
+        local: Option<(Option<Vec<(u64, EventId)>>, HistoryAsks)>,
         mut charge: Charge,
         revisit: Option<Revisit>,
     ) -> bool {
         if let Some((set, _)) = &local {
-            charge.set(memory::of_set(set.len()));
+            charge.set(memory::of_set(set.as_ref().map_or(0, Vec::len)));
         }
         let session = self.parts.ids.next().await;
         let hub = &self.parts.hub;
@@ -2230,7 +2230,7 @@ impl Runner {
                     if hub.months().given().none(relay, window, i64::MAX) {
                         return Ok(NewestIds {
                             from: window.t_from,
-                            ids: Vec::new(),
+                            ids: Some(Vec::new()),
                         });
                     }
                 }
@@ -3027,6 +3027,42 @@ impl Checker {
         Ok(due)
     }
 
+    /// Those of `ids`, which the session of `check` did not get, that its relay gave before, with their kinds; and apart
+    /// those that it can ask again (`again`). `served`: what the relay serves by id, from the first of them on.
+    async fn gone(
+        &self,
+        check: &SpotCheck,
+        ids: &[(u64, EventId)],
+        served: &mut Option<HashSet<EventId>>,
+    ) -> Result<(Vec<Known>, Vec<Known>), bigbrotr_store::Error> {
+        // The ids of a local set were read before its session began.
+        let by_ms = match check.of_neg {
+            Some(_) => i64::MAX,
+            None => check.stretch.given_by(),
+        };
+        let gone = self.store.given_by(check.relay, ids, by_ms, check.access);
+        let gone = gone.await?.into_iter().map(|(created_at, id, kind)| Known {
+            id,
+            kind,
+            created_at,
+        });
+        let mut gone: Vec<Known> = gone.collect();
+        if gone.is_empty() {
+            return Ok((gone, Vec::new()));
+        }
+        let served = match served {
+            Some(served) => served,
+            None => {
+                let range = (check.stretch.window.t_from, check.stretch.window.t_to);
+                let mut of_relay = self.store.served_targets(check.relay, range).await?;
+                self.hub.serves(check.relay, &mut of_relay);
+                served.insert(of_relay)
+            }
+        };
+        let again = self.again(check, &mut gone, served).await?;
+        Ok((gone, again))
+    }
+
     /// Takes out of `gone`, ids that a list of the session of `check` leaves out, the targets of deletion requests that the
     /// relay served by id before, `served`, and gives those that it can ask again.
     async fn again(
@@ -3072,43 +3108,24 @@ impl Checker {
             let given = months.given();
             given.none(check.relay, of, check.stretch.given_by())
         };
-        let gone = match of_neg {
-            Some(neg) => neg.have.clone(),
-            None if window.is_empty() => Vec::new(),
-            None => {
-                let given = |span| !gave_none(span);
-                let of = (check.relay, check.access);
-                let of_relay = relay_set(&self.store, window, of, given).await?;
-                check.stretch.missing(&of_relay).copied().collect()
+        let mut served = None;
+        let (known, again) = if let Some(neg) = of_neg {
+            let (gone, again) = self.gone(check, &neg.have, &mut served).await?;
+            (spot::have_sample(gone, &check.stretch.kinds, seed), again)
+        } else {
+            let (mut missing, mut again) = (spot::Missing::of(&check.stretch, seed), Vec::new());
+            let given = |span| !gave_none(span);
+            let of = (check.relay, check.access);
+            let mut set = relay_set(&self.store, window, of, given);
+            while let Some(page) = set.next().await? {
+                let page: Vec<_> = check.stretch.missing(&page).copied().collect();
+                let (gone, back) = self.gone(check, &page, &mut served).await?;
+                missing.offer(gone);
+                again.extend(back);
             }
-        };
-        // The ids of a local set were read before its session began.
-        let by_ms = of_neg.map_or_else(|| check.stretch.given_by(), |_| i64::MAX);
-        let gone = self
-            .store
-            .given_by(check.relay, &gone, by_ms, check.access)
-            .await?;
-        let gone = gone.into_iter().map(|(created_at, id, kind)| Known {
-            id,
-            kind,
-            created_at,
-        });
-        let mut gone: Vec<Known> = gone.collect();
-        let served = if gone.is_empty() {
-            HashSet::new()
-        } else {
-            let range = (check.stretch.window.t_from, check.stretch.window.t_to);
-            let mut served = self.store.served_targets(check.relay, range).await?;
-            self.hub.serves(check.relay, &mut served);
-            served
-        };
-        let again = self.again(check, &mut gone, &served).await?;
-        let known = if of_neg.is_some() {
-            spot::have_sample(gone, &check.stretch.kinds, seed)
-        } else {
-            let (count, known) = spot::missing_known(gone, &check.stretch, seed);
+            let (count, known) = missing.ends();
             self.hub.missing_known(check.session, count);
-            known
+            (known, again)
         };
         let back = if gave_none(check.stretch.window) {
             Vec::new()
@@ -3131,7 +3148,7 @@ impl Checker {
             known,
             elsewhere,
             again,
-            served,
+            served: served.unwrap_or_default(),
         })
     }
 
@@ -3212,25 +3229,23 @@ fn read_length(window: Window) -> u64 {
     KNOWN_READ_S.max(length.div_ceil(KNOWN_READS))
 }
 
-/// The ids that `relay` gave this installation in `window`, with their `created_at`, in that order: one read of each span
-/// of `read_spans` that `given` says the relay gave something of, which gets the rows of this relay alone. Only with
-/// provenance `all`: with `off` the record holds no ids of a relay.
-async fn relay_set(
+/// The ids that `relay` gave this installation in `window`, with their `created_at`, in that order, a page at a time: the
+/// reads of each span of `read_spans` that `given` says the relay gave something of, which get the rows of this relay
+/// alone. Only with provenance `all`: with `off` the record holds no ids of a relay.
+fn relay_set(
     store: &Store,
     window: Window,
     of: (RelayId, Access),
     given: impl Fn(Window) -> bool,
-) -> Result<Vec<(u64, EventId)>, bigbrotr_store::Error> {
+) -> RelaySet<'_> {
     let spans = read_spans(window).filter(|span| given(*span));
-    let spans: Vec<(u64, u64)> = spans.map(|span| (span.t_from, span.t_to)).collect();
-    if spans.is_empty() {
-        return Ok(Vec::new());
-    }
-    dedupe::relay_set(store, (window.t_from, window.t_to), spans, of).await
+    let spans = spans.map(|span| (span.t_from, span.t_to)).collect();
+    let range = (window.t_from, window.t_to);
+    dedupe::relay_set(store, range, spans, of, dedupe::PAGE)
 }
 
 /// The local set of a NIP-77 session of `relay` that asks only `kinds`: the ids of the newest part of `window` that has at
-/// most `most` of them, or of its top second. With provenance `off` the set is every id of the part.
+/// most `most` of them, or of its top second alone (`dedupe::relay_ids`). With provenance `off` the set is every id of the part.
 pub(crate) async fn newest_set(
     store: &Store,
     window: Window,

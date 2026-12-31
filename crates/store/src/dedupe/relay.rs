@@ -9,17 +9,24 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use bigbrotr_core::{Access, EventId, Kind, RelayId};
 use serde::Deserialize;
+use tokio::sync::OnceCell;
 
 use crate::client::RowStream;
 use crate::writer::{AUTHENTICATED, unseen};
 use crate::{Error, Store, ch_error};
+
+/// The most rows of one second that a list takes when the second has no room beside others (start value): 10 MB at the
+/// 40 B of an id, inside a quarter of the part of the NIP-77 sessions on the smallest installation. A relay alone decides
+/// how many of its events are of one second.
+pub const SECOND_MAX: usize = 250_000;
 
 /// The ids of the newest part of a range of `created_at`, down to `from`, a whole number of seconds: each once, sorted by
 /// `created_at` then id.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct NewestIds {
     pub from: u64,
-    pub ids: Vec<(u64, EventId)>,
+    /// `None`: the second `from`, the newest one with an id, has too many rows for a list.
+    pub ids: Option<Vec<(u64, EventId)>>,
 }
 
 /// The rows that a read gave, newest first.
@@ -38,7 +45,7 @@ impl Rows {
     }
 
     /// The newest part, from `from` up, of a read of `most` rows and one more; `Err`: its top second alone has more rows
-    /// than that, so this second is read whole. A part is never shorter.
+    /// than that.
     fn newest(mut self, from: u64, most: usize) -> Result<NewestIds, u64> {
         match self.seconds {
             Some((first, last)) if self.count > most => {
@@ -59,7 +66,21 @@ impl Rows {
         ids.reverse();
         // The rows of one id, one for each method or part not merged, come one after the other.
         ids.dedup();
-        NewestIds { from, ids }
+        NewestIds {
+            from,
+            ids: Some(ids),
+        }
+    }
+
+    /// The part from the second `at` up, of a read of `most` rows of this second and one more.
+    fn second(self, at: u64, most: usize) -> NewestIds {
+        if self.count > most {
+            return NewestIds {
+                from: at,
+                ids: None,
+            };
+        }
+        self.whole(at)
     }
 }
 
@@ -74,8 +95,8 @@ fn of_kinds(kinds: Option<&[Kind]>) -> String {
 
 /// The ids that `relay` gave this installation (`src = 0`) and still has, as far as the record knows, of the kinds
 /// `kinds`, that a session of `access` has to find (`unseen`): those of the newest part of `[from, to)` that takes at
-/// most `most` rows. ClickHouse drops the rows of the other relays, so they cost no transfer and no memory here, and it
-/// stops where the list ends.
+/// most `most` rows, or of its top second alone with at most `SECOND_MAX`. ClickHouse drops the rows of the other relays, so
+/// they cost no transfer and no memory here, and it stops where the list ends.
 pub async fn relay_ids(
     store: &Store,
     (from, to): (u64, u64),
@@ -97,27 +118,72 @@ pub async fn relay_ids(
         Err(second) => {
             let range = (second, second + 1);
             let of = (relay, access);
-            let rows = relay_rows(store, range, of, kinds, usize::MAX, &removals);
-            Ok(rows.await?.whole(second))
+            let most = most.max(SECOND_MAX);
+            let rows = relay_rows(store, range, of, kinds, most.saturating_add(1), &removals);
+            Ok(rows.await?.second(second, most))
         }
     }
 }
 
-/// Every id of `relay_ids` in `[from, to)`, by a read of each of the `spans` of it, in their order. The removals are one
-/// read for all of them.
-pub async fn relay_set(
+/// Every id of `relay_ids` in `range`, by reads of the `spans` of it, in their order, at most `page` rows at a time: a
+/// relay can have given any number of ids in a span, also in one second. No span asks the engine nothing.
+pub fn relay_set(
     store: &Store,
-    (from, to): (u64, u64),
-    spans: impl IntoIterator<Item = (u64, u64)>,
+    range: (u64, u64),
+    spans: Vec<(u64, u64)>,
     of: (RelayId, Access),
-) -> Result<Vec<(u64, EventId)>, Error> {
-    let removals = Removals::of(store, (from, to), of.0).await?;
-    let mut set = Vec::new();
-    for span in spans {
-        let rows = relay_rows(store, span, of, None, usize::MAX, &removals).await?;
-        set.extend(rows.whole(span.0).ids);
+    page: usize,
+) -> RelaySet<'_> {
+    RelaySet {
+        store,
+        range,
+        of,
+        page,
+        removals: OnceCell::new(),
+        spans: spans.into_iter(),
+        open: None,
     }
-    Ok(set)
+}
+
+/// The reads of `relay_set`.
+pub struct RelaySet<'a> {
+    store: &'a Store,
+    range: (u64, u64),
+    of: (RelayId, Access),
+    page: usize,
+    /// One read for all spans.
+    removals: OnceCell<Removals>,
+    spans: std::vec::IntoIter<(u64, u64)>,
+    /// The span that is read, and its pages.
+    open: Option<(String, Pages)>,
+}
+
+impl RelaySet<'_> {
+    /// The next ids, sorted by `created_at` then id, each once; it can be empty. `None` after the last.
+    pub async fn next(&mut self) -> Result<Option<Vec<(u64, EventId)>>, Error> {
+        loop {
+            if let Some((span, pages)) = &mut self.open {
+                let place = Place {
+                    sql: span,
+                    relay: self.of.0,
+                    access: self.of.1,
+                };
+                let removals = || Removals::of(self.store, self.range, self.of.0);
+                let removals = self.removals.get_or_try_init(removals).await?;
+                let page = pages.next(self.store, place, removals).await?;
+                if let Some(page) = page {
+                    let held = page.into_iter().filter(|s| !s.is_lost);
+                    return Ok(Some(held.map(|s| s.id).collect()));
+                }
+            }
+            let Some((from, to)) = self.spans.next() else {
+                return Ok(None);
+            };
+            let span = format!("created_at >= {from} AND created_at < {to}");
+            let pages = Pages::of(Order::OldestFirst, usize::MAX, self.page);
+            self.open = Some((span, pages));
+        }
+    }
 }
 
 /// The `limit` newest rows of `relay_ids` in `[from, to)`.
@@ -170,7 +236,7 @@ async fn relay_rows(
 }
 
 /// The rows of sightings in RAM at one time beside the marks of their ids: 3 MB, whatever the relay lost.
-const PAGE: usize = 50_000;
+pub const PAGE: usize = 50_000;
 
 /// The rows of a table that a read of one relay takes.
 #[derive(Clone, Copy)]
@@ -196,7 +262,7 @@ struct Settled {
 }
 
 /// `limit` sightings of `place` at most, in `order`: `each` gets their ids, one after the other, and its `false` ends the
-/// read. One statement at a time: a read that held the place of one and waited for another could wait for itself.
+/// read.
 async fn by_pages(
     store: &Store,
     place: Place<'_>,
@@ -205,15 +271,60 @@ async fn by_pages(
     removals: &Removals,
     mut each: impl FnMut(Settled) -> bool,
 ) -> Result<Rows, Error> {
-    let (desc, side) = match order {
-        Order::NewestFirst => (" DESC", '<'),
-        Order::OldestFirst => ("", '>'),
-    };
-    let mut got = Rows::default();
-    let mut rest = String::new();
-    loop {
-        let left = limit - got.count;
-        let take = PAGE.min(left);
+    let mut pages = Pages::of(order, limit, PAGE);
+    while let Some(page) = pages.next(store, place, removals).await? {
+        for id in page {
+            if !each(id) {
+                return Ok(pages.got);
+            }
+        }
+    }
+    Ok(pages.got)
+}
+
+/// The sightings of a place in their order, a page of rows at a time. One statement at a time: a read that held the place of
+/// one and waited for another could wait for itself.
+struct Pages {
+    order: Order,
+    limit: usize,
+    /// The most rows of a page: more than an id can have.
+    page: usize,
+    /// Where the next page begins, in its `WHERE`.
+    rest: String,
+    /// The rows so far.
+    got: Rows,
+    ended: bool,
+}
+
+impl Pages {
+    fn of(order: Order, limit: usize, page: usize) -> Pages {
+        Pages {
+            order,
+            limit,
+            page,
+            rest: String::new(),
+            got: Rows::default(),
+            ended: false,
+        }
+    }
+
+    /// The ids of the next page, each with all its rows; `None` after the last.
+    async fn next(
+        &mut self,
+        store: &Store,
+        place: Place<'_>,
+        removals: &Removals,
+    ) -> Result<Option<Vec<Settled>>, Error> {
+        if self.ended {
+            return Ok(None);
+        }
+        let (desc, side) = match self.order {
+            Order::NewestFirst => (" DESC", '<'),
+            Order::OldestFirst => ("", '>'),
+        };
+        let left = self.limit - self.got.count;
+        let take = self.page.min(left);
+        let rest = &self.rest;
         let rows = store.clickhouse().query(&format!(
             "SELECT created_at, id, kind, method, first_seen FROM sightings \
              WHERE {}{rest} AND relay = {} AND src = 0 AND NOT has({:?}, toInt8(method)) \
@@ -231,10 +342,11 @@ async fn by_pages(
             let whole = rows.partition_point(|s| Some(s.id) != open);
             rows.truncate(if whole > 0 { whole } else { rows.len() });
         }
+        self.ended = is_last;
         let (Some(first), Some(last)) = (rows.first(), rows.last()) else {
-            return Ok(got);
+            return Ok(None);
         };
-        rest = format!(
+        self.rest = format!(
             " AND created_at {side}= {at} AND (created_at, id) {side} ({at}, unhex('{}'))",
             hex::encode(last.id),
             at = last.created_at
@@ -246,16 +358,13 @@ async fn by_pages(
             HashMap::new()
         };
         let mut open = Open::default();
+        let mut ids = Vec::new();
         for s in &rows {
-            got.count(s.created_at);
-            if open.take(s, (removals, &marks)).is_some_and(|id| !each(id)) {
-                return Ok(got);
-            }
+            self.got.count(s.created_at);
+            ids.extend(open.take(s, (removals, &marks)));
         }
-        let goes_on = open.settle((removals, &marks)).is_none_or(&mut each);
-        if is_last || !goes_on {
-            return Ok(got);
-        }
+        ids.extend(open.settle((removals, &marks)));
+        Ok(Some(ids))
     }
 }
 
@@ -427,8 +536,8 @@ pub async fn first_held(
     }
 }
 
-/// The ids of `events` of the kinds `kinds`, of the newest part of `[from, to)` that takes at most `most` rows: the local
-/// set of every relay with provenance `off`, when no sighting says who gave an id.
+/// The ids of `events` of the kinds `kinds`, of the same part of `[from, to)` as `relay_ids` gives: the local set of every
+/// relay with provenance `off`, when no sighting says who gave an id.
 pub async fn stored_ids(
     store: &Store,
     (from, to): (u64, u64),
@@ -452,7 +561,11 @@ pub async fn stored_ids(
     let first = read((from, to), most.saturating_add(1)).await?;
     match first.newest(from, most) {
         Ok(part) => Ok(part),
-        Err(second) => Ok(read((second, second + 1), usize::MAX).await?.whole(second)),
+        Err(second) => {
+            let most = most.max(SECOND_MAX);
+            let rows = read((second, second + 1), most.saturating_add(1)).await?;
+            Ok(rows.second(second, most))
+        }
     }
 }
 

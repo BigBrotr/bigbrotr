@@ -581,9 +581,16 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
             self.ctx.end(s, Status::Ok, ended).await;
             return;
         }
+        // Each id that the set lacks would look like one that we lack: the window goes to pages, as one whose lists do not
+        // fit (`lists_of`).
+        let Some(ids) = local.ids else {
+            let ended = self.ctx.shared.clock.unix_ms();
+            self.ctx.end(s, Status::RefusedSize, ended).await;
+            return;
+        };
         let set = Set {
             w,
-            ids: Local::from(local.ids),
+            ids: Local::from(ids),
         };
         if self.ctx.shared.samples {
             // The answers of the samples are reserved from the start, so the checks go out at credit 0 too, on a socket

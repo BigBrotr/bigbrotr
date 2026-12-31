@@ -280,7 +280,7 @@ async fn ok_revisit_ends_no_wait() {
         let failed = revisit.is_none();
         let class = (Class::Nip77, Class::Nip77, Part::Every);
         let asks = read_actors(&runner.parts.actors)[&r].asks();
-        let local = Some((Vec::new(), asks));
+        let local = Some((Some(Vec::new()), asks));
         let charge = Charge::default();
         assert!(
             runner

@@ -1,7 +1,7 @@
 //! A slice that does not fit is cut (docs/spec/statistics.md#slice-cut): the jobs run here with statements that may
 //! take little memory, so the real engine refuses a real slice.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::future::Future;
 use std::pin::{Pin, pin};
 use std::time::Duration;
@@ -9,7 +9,7 @@ use std::time::Duration;
 use bigbrotr_jobs::stats::day;
 use bigbrotr_jobs::stats::rebuild::{self, Removed};
 use bigbrotr_jobs::stats::run::place::{self, Target};
-use bigbrotr_jobs::stats::run::{Cell, Session, Slice, Sliced, each_sliced, sliced};
+use bigbrotr_jobs::stats::run::{Cell, Session, Slice, Sliced, count, each_sliced, sliced};
 use bigbrotr_store::Store;
 use tokio_postgres::Client;
 
@@ -415,6 +415,43 @@ async fn one_second_is_cut_by_id() {
         below[last + 1..].fill(0xff);
         assert_eq!(pair[0].j, below);
     }
+}
+
+// Property (hostile): 40,000 events, each in an hour of its own from 2040 on, and as many before 2020, are two cells for
+// maintain, which holds the cells, and not 80,000. Their pairs do not fit one statement, and the working tables are those
+// of the pass with no limit: a slice is cut at its middle row, so few statements are refused, wherever a stranger puts the
+// events in time. Source of truth: the pass with no limit, the numbers written here, and `system.query_log`.
+#[tokio::test]
+async fn events_far_from_every_month_are_cut() {
+    const EACH: u64 = 40_000;
+    let rig = Rig::new().await;
+    let second = format!(
+        "if(number < {EACH}, 2208988800 + 3600 * number, 1577836799 - 3600 * (number - {EACH}))"
+    );
+    heavy(&rig, 2 * EACH, &second, "1").await;
+    let session = Session::open(rig.job()).await.unwrap();
+    let day = u16::try_from(D).unwrap();
+    let both = [("sightings", 1), ("events", 1)];
+    let counts = count(rig.job(), &both, (day, day), 0..=u64::MAX, 10_000).await;
+    let counts = counts.unwrap();
+    let cells = BTreeMap::from([(0, 3 * EACH), (2_208_988_800, 3 * EACH)]);
+    assert_eq!(counts.hours, cells);
+    assert_eq!((counts.minutes.len(), counts.seconds.len()), (0, 0));
+
+    pass(&rig, rig.db.store()).await.unwrap();
+    let whole = sums(&rig).await;
+    let uncut = sent(&rig, "day_pairs", 1).await.len();
+    let store = limited(&rig, &memory(20_000_000)).await;
+    let ran = day::pass(rig.job_on(&store), &session, &WORKING, (day, day), 60_000).await;
+    ran.unwrap();
+    assert_eq!(sums(&rig).await, whole);
+
+    let sent = sent(&rig, "day_pairs", uncut + 4).await;
+    let (done, refused): (Vec<&Sent>, Vec<_>) = sent[uncut..].iter().partition(|s| s.code == 0);
+    assert_eq!(done.iter().map(|s| s.rows).sum::<u64>(), 4 * EACH);
+    apart(&done.iter().map(|s| slice(&s.query)).collect::<Vec<_>>());
+    assert!((1..=16).contains(&refused.len()), "{refused:?}");
+    assert!(refused.iter().all(|s| s.whole_or_cut()), "{refused:?}");
 }
 
 /// Writes the events of `select` on the insert day `D`: the columns `number`, `by` (one author for each value), `kind` and
@@ -888,8 +925,9 @@ async fn failed_slice_leaves_no_row() {
     assert_eq!(first.code, 241);
     assert!(first.rows > 0, "no block before the failure");
     let of = |what: &str| format!("blocks[.]{what}_slice");
-    // The smallest piece is asked before the first cut, and no row of it is added.
-    for (what, n) in [("create", 2), ("empty", 3), ("add", 3)] {
+    // The whole slice, its smallest piece, of which no row is added, then its two halves: only a table that a failed statement
+    // wrote into is made new.
+    for (what, n) in [("create", 2), ("empty", 2), ("add", 2)] {
         assert_eq!(sent(&rig, &of(what), n).await.len(), n, "{what}");
     }
 

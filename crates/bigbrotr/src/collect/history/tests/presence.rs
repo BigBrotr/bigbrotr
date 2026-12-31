@@ -346,7 +346,7 @@ async fn rule_is_one() {
         let says = if case.given {
             let of = (*relay, Access::Anon);
             let set = dedupe::relay_ids(&collect, (NOV_1, DEC_1), of, None, usize::MAX).await;
-            set.unwrap().ids.is_empty()
+            set.unwrap().ids.unwrap().is_empty()
         } else {
             collect_says(&collect, holder, case, e).await
         };

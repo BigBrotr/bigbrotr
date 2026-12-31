@@ -4,6 +4,7 @@
 use std::collections::BTreeMap;
 use std::ops::RangeInclusive;
 
+use bigbrotr_core::time::Partition;
 use serde_json::Value;
 
 use super::{Job, rows};
@@ -14,7 +15,9 @@ use crate::stats::sql;
 const WIDTHS: [u64; 3] = [3600, 60, 1];
 
 /// The rows of a fill per cell of `created_at`, each cell by its first second: every hour with a row, the minutes of
-/// each hour above K, the seconds of each minute above K. The rows of two tables that one fill reads add up in a cell.
+/// each hour above K, the seconds of each minute above K. The time before 2020 is one cell and never cut here, and so is
+/// the time from 2040 on: a relay sends any `created_at`, and without them there are 175,320 hours at most. The rows of
+/// two tables that one fill reads add up in a cell.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Counts {
     pub hours: BTreeMap<u64, u64>,
@@ -131,13 +134,21 @@ fn cells(
     };
     let width = WIDTHS[WIDTHS.len() - levels.len()];
     for (&a, &n) in level.range(range) {
-        let b = a.saturating_add(width - 1);
+        let b = last(a, width);
         match finer.first() {
             Some(parts) if n > k && parts.range(a..=b).next().is_some() => {
                 cells(finer, a..=b, k, found);
             }
             _ => found.push(Cell { a, b, n }),
         }
+    }
+}
+
+/// The last second of the cell of `width` seconds that begins at `a`.
+pub(super) fn last(a: u64, width: u64) -> u64 {
+    match Partition::of(a) {
+        all @ (Partition::BEFORE_2020 | Partition::FROM_2040) => *all.seconds().end(),
+        _ => a + (width - 1),
     }
 }
 
@@ -181,9 +192,9 @@ pub async fn count(
         }
         ranges = level
             .iter()
-            .filter(|&(_, &n)| n > k)
+            .filter(|&(&a, &n)| n > k && last(a, width) - a < width)
             // `range` can begin or end inside a cell.
-            .map(|(&a, _)| a.max(*range.start())..=a.saturating_add(width - 1).min(*range.end()))
+            .map(|(&a, _)| a.max(*range.start())..=last(a, width).min(*range.end()))
             .collect();
     }
     Ok(counts)

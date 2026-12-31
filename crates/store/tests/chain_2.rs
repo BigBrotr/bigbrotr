@@ -1804,7 +1804,7 @@ mod chain {
         assert_eq!(covers().await, [(7, "interrupted".to_owned(), 0)]);
         let of = (relay, Access::Anon);
         let set = dedupe::relay_ids(db.store(), (T, T + 3_000), of, None, 5_000).await;
-        assert_eq!(set.unwrap().ids.len(), 1_000);
+        assert_eq!(set.unwrap().ids.unwrap().len(), 1_000);
 
         let run = bulk(CLOCK0 + 60_000).await;
         row(&run, 8, Status::Open).await;

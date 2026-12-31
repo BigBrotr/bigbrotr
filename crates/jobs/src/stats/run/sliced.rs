@@ -12,8 +12,8 @@ use serde::Deserialize;
 use serde_json::Value;
 
 use super::place::{self, Target};
-use super::slices::next_slice;
-use super::{Cell, Counted, Job, Params, Session, Slice, count, open, rows, send, slices};
+use super::slices::{last, next_slice};
+use super::{Cell, Counted, Job, Params, Session, Slice, count, open, rows, send};
 use crate::Error;
 use crate::stats::sql;
 
@@ -54,6 +54,15 @@ impl<'a> Sliced<'a> {
 struct Ends {
     least: [u8; 32],
     most: [u8; 32],
+}
+
+/// Where the rows of a range of `created_at` lie: the row of `middle_second.sql`.
+#[derive(Row, Deserialize)]
+struct Middle {
+    first: u64,
+    middle: u64,
+    last: u64,
+    n: u64,
 }
 
 /// Puts the rows of `slice` in the target of `fill`, each once. A statement that finds too little memory is sent again for
@@ -227,7 +236,7 @@ pub(in crate::stats) async fn pieces(
 fn packed(hours: &BTreeMap<u64, u64>, rows: u64) -> Vec<Piece> {
     let mut months: Vec<(Partition, Slice, u64)> = Vec::new();
     for (&hour, &n) in hours {
-        let end = hour.saturating_add(3_599);
+        let end = last(hour, 3_600);
         let month = Partition::of(hour);
         match months.last_mut() {
             Some((last, slice, sum)) if *last == month || *sum + n <= rows => {
@@ -398,22 +407,35 @@ async fn into_slice(
     send(job, session, query, kind).await
 }
 
-/// The parts of `slice`, in order, which hold each counted row of it once: the range packed again with half of its rows
-/// as K, or the ids of one second in two. A range whose events share one second gives that second, with all of them.
+/// The parts of `slice`, in order, which hold each counted row of it once: the range in two at a second about in the middle
+/// of its rows, or the ids of one second in two. A range whose events share one second gives that second, with all of them.
 /// None: one event cannot be cut.
 async fn cut(job: Job<'_>, fill: Sliced<'_>, slice: Slice) -> Result<Vec<Slice>, Error> {
     if slice.a < slice.b {
-        let range = slice.a..=slice.b;
-        let whole = count(job, fill.tables, fill.days, range.clone(), u64::MAX).await?;
-        let k = whole.hours.values().sum::<u64>() / 2;
-        let counts = count(job, fill.tables, fill.days, range, k).await?;
-        let mut parts = slices(&counts.cells(k), k);
-        for part in &mut parts {
-            // A cell at an end of the slice can begin before it or end after it.
-            part.a = part.a.max(slice.a);
-            part.b = part.b.min(slice.b);
+        const FILE: &str = "middle_second";
+        let mut found: Vec<Middle> = Vec::new();
+        for &(table, _) in fill.tables {
+            let params = [
+                ("tbl", table.into()),
+                ("a", slice.a.into()),
+                ("b", slice.b.into()),
+                ("d1", fill.days.0.into()),
+                ("d2", fill.days.1.into()),
+            ];
+            found.extend(rows::<Middle>(job, sql::load(FILE)?, &params, FILE).await?);
         }
-        return Ok(parts);
+        let first = found.iter().map(|m| m.first).min();
+        let last = found.iter().map(|m| m.last).max();
+        let middle = found.iter().max_by_key(|m| m.n).map(|m| m.middle);
+        return Ok(match (first, middle, last) {
+            (Some(a), Some(_), Some(b)) if a == b => vec![Slice::new(a, a)],
+            // A second with most of the rows is the first one of its part, and then alone in it.
+            (Some(a), Some(middle), Some(b)) => {
+                let second = middle.max(a + 1);
+                vec![Slice::new(a, second - 1), Slice::new(second, b)]
+            }
+            _ => Vec::new(),
+        });
     }
     const FILE: &str = "id_ends";
     let mut found = Vec::new();
@@ -614,7 +636,7 @@ mod tests {
     #[test]
     fn months_and_authors() {
         let (january, february, march) = (1_704_067_200, 1_706_745_600, 1_709_251_200);
-        let last = u64::MAX - u64::MAX % 3_600;
+        let last = 2_208_988_800;
         let hours = BTreeMap::from([
             (0, 30),
             (january, 40),
