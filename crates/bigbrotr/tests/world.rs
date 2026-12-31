@@ -43,7 +43,7 @@ async fn a_relay_that_comes_back_gives_what_it_got_meanwhile() {
     .await;
 }
 
-/// Every statement of a count of the arrivals has one of these words.
+/// What a count of the arrivals writes has one of these words.
 const OF_THE_COUNT: &[&str] = &["arrival_spread", "counted"];
 const SPREAD: [&str; 2] = ["stats", "arrival-spread"];
 
@@ -69,7 +69,7 @@ async fn an_event_that_spreads_counts_once_however_often_maintain_dies() {
         c.gets(&late, "day 9 12:00:00.001").await;
         let all = w.until_killed_at(OF_THE_COUNT, "day 10 01:00").await;
         let days = w.until_killed_at(OF_THE_COUNT, "day 11 01:00").await;
-        assert!(all > days && days >= 5, "killed {all} and {days} times");
+        assert!(all > days && days >= 3, "killed {all} and {days} times");
         w.asks(SPREAD, Known::Spread, "2026-03\t512").await;
     })
     .await;

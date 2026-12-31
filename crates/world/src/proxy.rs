@@ -59,7 +59,8 @@ pub(crate) struct Seen {
 /// The statements at which maintain is killed: when the engine has done one, and before maintain knows it.
 #[derive(Default)]
 pub(crate) struct Cuts {
-    /// Each statement of ClickHouse that has one of these words, once.
+    /// Each `INSERT` and `DELETE` of ClickHouse that has one of these words, once. A kill at a read leaves what the kill at the
+    /// write before it left.
     pub(crate) at: &'static [&'static str],
     /// Those that maintain was killed at, without their digits.
     pub(crate) done: BTreeSet<String>,
@@ -69,7 +70,10 @@ pub(crate) struct Cuts {
 
 impl Cuts {
     fn falls(&mut self, role: &str, text: &str) -> bool {
-        let is_one = role == "maintain" && self.at.iter().any(|word| text.contains(word));
+        let writes = ["INSERT", "DELETE"]
+            .iter()
+            .any(|verb| text.starts_with(verb));
+        let is_one = writes && role == "maintain" && self.at.iter().any(|word| text.contains(word));
         // Two of one process at once: the kill ends both.
         if !is_one || self.now {
             return false;
