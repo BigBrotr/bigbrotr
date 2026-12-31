@@ -23,145 +23,29 @@ const COPIES: &str = "prune_stats";
 /// How often a removal that waits for the day job looks for a disk guard: a tick of the governor.
 const GUARD_EVERY: Duration = Duration::from_secs(10);
 
-/// The record rows whose removal takes a month from a statistics table.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Of {
-    /// `prune --before` and `keep`.
-    Events,
-    /// Those, and `prune --provenance`.
-    Copies,
-}
-
-/// The job that counts a table.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum By {
-    /// The day job, with the insert day in each row.
-    RowOfDay,
-    /// The day job.
-    Day,
-    /// The monthly job, which counts a month again when it has grown (docs/spec/statistics.md#monthly).
-    Month,
-}
-
 /// A statistics table whose rows of a removed month stay.
 #[derive(Clone, Copy, Debug)]
 pub struct Kept {
     pub table: &'static str,
     /// The month of a row, as a partition value.
     pub month: &'static str,
-    pub of: Of,
-    pub by: By,
 }
 
-const fn kept(table: &'static str, month: &'static str, of: Of, by: By) -> Kept {
-    Kept {
-        table,
-        month,
-        of,
-        by,
-    }
-}
+/// Every statistics table that keeps the rows of a removed month.
+pub const TABLES: [Kept; 1] = [Kept {
+    table: "write_relay_span",
+    // the month of the list, which holds also in the months after it
+    month: "multiIf(t_from < 1577836800, 0, t_from >= 2208988800, 1, toYYYYMM(toDateTime(least(t_from, 4294967295))))",
+}];
 
-/// Of a `day`, a `month` that is `YYYYMM`, and one that is a `Date`.
-const OF_DAY: &str = "multiIf(day < '2020-01-01', 0, day >= '2040-01-01', 1, toYYYYMM(day))";
-const OF_MONTH: &str = "multiIf(month < 202001, 0, month >= 204001, 1, month)";
-const OF_DATE: &str = "multiIf(month < '2020-01-01', 0, month >= '2040-01-01', 1, toYYYYMM(month))";
-
-/// Of the `created_at` of a list.
-const OF_LIST: &str = "multiIf(t_from < 1577836800, 0, t_from >= 2208988800, 1, toYYYYMM(toDateTime(least(t_from, 4294967295))))";
-
-/// Of the receipt that counts for an invoice.
-const OF_RECEIPT: &str =
-    "multiIf(first.2 < 1577836800, 0, first.2 >= 2208988800, 1, toYYYYMM(toDateTime(first.2)))";
-
-/// The tables whose rows are right only beside each other (docs/spec/statistics.md#zap-month): a count of a month whose
-/// invoices are not known counts the next receipt of one of them again. So a removal takes all of them as they stand, or
-/// none.
-const TOGETHER: [&str; 3] = ["zap_invoice", "zap_month", "zap_signer_month"];
-
-/// Every statistics table that keeps the rows of a removed month. The steps of `crates/jobs` say the same, and a test
-/// there compares the two.
-pub const TABLES: [Kept; 27] = [
-    kept("kind_day", OF_DAY, Of::Events, By::RowOfDay),
-    kept("relay_day", OF_DAY, Of::Copies, By::RowOfDay),
-    kept("relay_kind_month", OF_MONTH, Of::Copies, By::RowOfDay),
-    kept("replication", OF_MONTH, Of::Copies, By::RowOfDay),
-    kept("author_day", OF_DAY, Of::Events, By::Day),
-    // The month of a list, which holds also in the months after it.
-    kept("write_relay_span", OF_LIST, Of::Events, By::RowOfDay),
-    kept("arrival_spread", OF_MONTH, Of::Copies, By::RowOfDay),
-    kept(
-        "relay_removal_month",
-        "multiIf(w_month < 202001, 0, w_month >= 204001, 1, w_month)",
-        Of::Copies,
-        By::RowOfDay,
-    ),
-    kept("delay_first", OF_MONTH, Of::Copies, By::RowOfDay),
-    kept("relay_lag", OF_MONTH, Of::Copies, By::RowOfDay),
-    kept("relay_first", OF_DATE, Of::Copies, By::RowOfDay),
-    kept("restricted_served", OF_DATE, Of::Copies, By::RowOfDay),
-    kept("seen_day", OF_DATE, Of::Copies, By::RowOfDay),
-    kept("facet_month", OF_DATE, Of::Events, By::RowOfDay),
-    kept("facet_day", OF_DAY, Of::Events, By::RowOfDay),
-    kept("overlap", "month", Of::Copies, By::Month),
-    kept("seen_only_here", "month", Of::Copies, By::Month),
-    kept("replication_month", "month", Of::Copies, By::Month),
-    kept("holder_month", OF_DATE, Of::Copies, By::Month),
-    kept("author_volume_month", OF_DATE, Of::Events, By::Month),
-    kept("deletion_compliance", "month", Of::Copies, By::Month),
-    kept("no_holder_left", "month", Of::Copies, By::Month),
-    kept("selective_absence", "month", Of::Copies, By::Month),
-    kept("selective_absence_author", "month", Of::Copies, By::Month),
-    kept("zap_invoice", OF_RECEIPT, Of::Events, By::Day),
-    kept("zap_month", OF_MONTH, Of::Events, By::RowOfDay),
-    kept("zap_signer_month", OF_MONTH, Of::Events, By::RowOfDay),
-];
-
-/// Each table with its checkpoint, `None` for one that no job made or that holds no row. Those of `TOGETHER` stand as the
-/// worst of them does.
+/// Each table with its checkpoint, `None` for one that no job made or that holds no row.
 async fn standing(store: &Store) -> Result<Vec<(&'static Kept, Option<Derived>)>, Error> {
     let mut tables = Vec::new();
     for table in &TABLES {
         let row = derived::get(store.postgres(), table.table).await?;
         tables.push((table, row.filter(|row| row.done_ins != 0)));
     }
-    let is_one = |table: &Kept| TOGETHER.contains(&table.table);
-    let of_them = || tables.iter().filter(|(table, _)| is_one(table));
-    let has_all = of_them().all(|(_, row)| row.is_some());
-    let worst = of_them()
-        .filter_map(|(_, row)| Some(row.as_ref()?.state))
-        .find(|state| *state != State::Ok);
-    for (_, row) in tables.iter_mut().filter(|(table, _)| is_one(table)) {
-        *row = row.take().filter(|_| has_all).map(|row| Derived {
-            state: worst.unwrap_or(row.state),
-            ..row
-        });
-    }
     Ok(tables)
-}
-
-/// The months that an action removes, as partition values.
-#[derive(Clone, Copy, Debug, Default)]
-pub(super) struct Months<'a> {
-    pub(super) events: &'a [u32],
-    pub(super) copies: &'a [u32],
-}
-
-impl Months<'_> {
-    /// Of what a month goes.
-    pub(super) fn removed(&self) -> Vec<Of> {
-        let all = [Of::Events, Of::Copies];
-        all.into_iter()
-            .filter(|&of| !self.of(of).is_empty())
-            .collect()
-    }
-
-    fn of(&self, of: Of) -> &[u32] {
-        match of {
-            Of::Events => self.events,
-            Of::Copies => self.copies,
-        }
-    }
 }
 
 /// What a removal has from before the copy to after the drop: the lock of the day job, which a rebuild holds too, so no
@@ -238,8 +122,8 @@ pub(super) async fn alone(store: &Store) -> Result<Alone, Error> {
 /// When the row of `derived` of each table was last written, at its last copy: every change of its rows writes it.
 pub(super) type Seen = BTreeMap<&'static str, SystemTime>;
 
-/// Copies the rows of `months` of every table that keeps them, under a proof of the lock, and returns what the copies are
-/// of. A table that did not change since `seen` is copied already. A table that is not built holds no such row, and one
+/// Copies the rows of `months`, whose events go, of every table that keeps them, under a proof of the lock, and returns
+/// what the copies are of. A table that did not change since `seen` is copied already. A table that is not built holds no such row, and one
 /// that waits for its rebuild can lack some: the copy that a month has stays the newest one.
 ///
 /// A copy is one or more inserts of rows, then one row for each month that has some, which says that the copy is whole
@@ -247,15 +131,14 @@ pub(super) type Seen = BTreeMap<&'static str, SystemTime>;
 pub(super) async fn copy(
     store: &Store,
     lock: &Lock,
-    months: Months<'_>,
+    months: &[u32],
     seen: &Seen,
 ) -> Result<Seen, Error> {
     let mut now = Seen::new();
+    if months.is_empty() {
+        return Ok(now);
+    }
     for (table, row) in standing(store).await? {
-        let gone = months.of(table.of);
-        if gone.is_empty() {
-            continue;
-        }
         let Some(row) = row else {
             continue;
         };
@@ -264,7 +147,7 @@ pub(super) async fn copy(
             continue;
         }
         let earlier = copies(store, table.table).await?;
-        let mut gone = gone.to_vec();
+        let mut gone = months.to_vec();
         if row.state != State::Ok {
             gone.retain(|month| earlier.iter().all(|copy| copy.month != *month));
         }
@@ -293,14 +176,10 @@ async fn one(
     let failed = || ch_error(format!("copy the removed months of {name}"));
     let at = u64::try_from(clock::now_ms()).unwrap_or(0);
     let at = at.max(earlier.iter().map(|c| c.at + 1).max().unwrap_or(0));
-    let ins = match table.by {
-        By::RowOfDay => "ins",
-        By::Day | By::Month => "0",
-    };
     let month = table.month;
     ch.query(&format!(
         "INSERT INTO {COPIES} (month, tbl, at, row, done, canon, rows) \
-         SELECT toUInt32({month}), '{name}', {at}, toString(tuple(*)), {ins}, 0, 0 FROM {name} \
+         SELECT toUInt32({month}), '{name}', {at}, toString(tuple(*)), ins, 0, 0 FROM {name} \
          WHERE {month} IN {gone:?} SETTINGS final = 1, max_partitions_per_insert_block = 0"
     ))
     .execute()
@@ -422,14 +301,12 @@ pub async fn forget(store: &Store, table: &str, months: &[u32]) -> Result<(), Er
 }
 
 /// The tables that never count some of what a removal takes from the record at `now`: those that are not built, as each one
-/// before its first rebuild and after a restore, those whose last job failed, and those of the day job that lack an insert
-/// day that has ended.
+/// before its first rebuild and after a restore, those whose last job failed, and those that lack an insert day that has
+/// ended.
 pub async fn lacking(store: &Store, now: SystemTime) -> Result<Vec<&'static str>, Error> {
     let ended = i32::try_from(unix_ms(now).div_euclid(86_400_000) - 1).unwrap_or(i32::MAX);
-    let is_whole = |table: &Kept, row: &Derived| {
-        row.state == State::Ok && (table.by == By::Month || row.done_ins >= ended)
-    };
+    let is_whole = |row: &Derived| row.state == State::Ok && row.done_ins >= ended;
     let mut tables = standing(store).await?;
-    tables.retain(|(table, row)| !row.as_ref().is_some_and(|row| is_whole(table, row)));
+    tables.retain(|(_, row)| !row.as_ref().is_some_and(is_whole));
     Ok(tables.into_iter().map(|(table, _)| table.table).collect())
 }

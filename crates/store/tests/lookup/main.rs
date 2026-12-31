@@ -678,6 +678,7 @@ async fn event_relays_items() {
             Sg::of(&e, 4, "live", S0 + 30),
             Sg::of(&e, 5, "neg", S0 + 40),
             Sg::of(&e, 4, "neg", S0 + 40),
+            Sg::of(&e, 4, "neg_auth", S0 + 50),
             // it went from relay 7, came back and went again
             Sg::of(&e, 7, "req", S0),
             Sg::of(&e, 7, "req", S0 + HOUR).seq(1),
@@ -738,7 +739,11 @@ async fn event_relays_items() {
         served(
             "wss://w4.example",
             S0 + 20,
-            json!([by_alias, sighting("neg", "anon", S0 + 40)]),
+            json!([
+                by_alias,
+                sighting("neg", "anon", S0 + 40),
+                sighting("neg", "auth", S0 + 50)
+            ]),
             json!([appeared(S0 + 20, "live")]),
             proof("live", None, S0 + 30),
         ),

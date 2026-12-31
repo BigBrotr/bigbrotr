@@ -335,16 +335,12 @@ async fn fill_statistics(db: &TempDb) {
 
 /// The statistics tables whose rows are of one author, with the column of the key, as docs/spec/data.md#stays-removed names
 /// them.
-const OF_AUTHOR: [(&str, &str); 9] = [
-    ("author_day", "pk8"),
+const OF_AUTHOR: [(&str, &str); 5] = [
     ("author_kind", "pubkey"),
-    ("author_relay", "pk8"),
     ("current", "pubkey"),
     ("deletion", "author"),
     ("list_span", "author"),
-    ("selective_absence_author", "author"),
     ("write_relay_span", "pubkey"),
-    ("zap_signer_month", "signer"),
 ];
 
 /// Gives `author` one more row in each table of `OF_AUTHOR`, that of another author under this key. `deletion` has its

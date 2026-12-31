@@ -488,9 +488,9 @@ pub struct Content {
     pub largest: u64,
 }
 
-/// The text of `kinds`: their share, by the bytes of `kind_day`, of the column `content`, which holds that of each kind
+/// The text of `kinds`: their share, by the lengths of the contents, of the column `content`, which holds that of each kind
 /// with `is_stored`. `None` while no part of `events` gives the size of its text, for ClickHouse has none for a compact
-/// part, below 10 MB, or before the first day of `kind_day`.
+/// part, below 10 MB. It reads one small column of the whole record: only a person asks for it.
 pub async fn content(
     store: &Store,
     kinds: &KindRuns,
@@ -507,7 +507,7 @@ pub async fn content(
         .await
         .map_err(ch_error("read the text of the archive"))?;
     let of_kinds: Vec<(u16, u64)> = ch
-        .query("SELECT kind, sum(bytes) FROM kind_day FINAL GROUP BY kind")
+        .query("SELECT kind, sum(content_len) FROM events GROUP BY kind")
         .fetch_all()
         .await
         .map_err(ch_error("read the text of each kind"))?;

@@ -65,19 +65,12 @@ pub(crate) const OF_A_STEP: [&str; 6] = ["_next", "_part", "_slice", "_was", "_n
 
 /// The working tables: each run of a job of the statistics or of the ranking makes its own new before it fills them, and
 /// the rows of the last run can stay in them until then (docs/spec/statistics.md#working-new).
-pub const WORKING: [&str; 17] = [
+pub const WORKING: [&str; 10] = [
     "day_bodies",
-    "day_pairs",
     "day_events",
     "day_new",
-    "day_tags",
     "day_faults",
     "list_versions",
-    "month_bodies",
-    "month_events",
-    "author_month_work",
-    "holder_groups",
-    "absence_pairs",
     "rank_seeds",
     "rank_targets",
     "rank_follows",

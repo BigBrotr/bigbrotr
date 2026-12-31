@@ -26,17 +26,20 @@ impl Store {
         Ok(kinds.into_iter().map(Kind).collect())
     }
 
-    /// The events that each relay gave on the last closed day and that are dated that day, so a history that came on
-    /// it does not count (docs/spec/collect.md#limits, "The order of the turns"). Empty before the first closed day and
-    /// with provenance off; a relay that gave none is not here.
+    /// The events that each relay gave live in the last 24 hours, so a history that came does not count; of a reading that
+    /// began before them its share by time. A relay that gave none is not here.
     pub async fn gave_last_day(&self) -> Result<HashMap<RelayId, u64>, Error> {
         let rows: Vec<(u32, u64)> = self
             .clickhouse()
             .query(
-                "WITH (SELECT max(done_ins) FROM derived_state FINAL WHERE tbl = 'relay_day') AS last \
-                 SELECT relay, sum(n) FROM relay_day FINAL WHERE day = toDate(last) AND ins = last \
-                 GROUP BY relay HAVING sum(n) > 0",
+                "WITH fromUnixTimestamp64Milli(?) - INTERVAL 1 DAY AS since \
+                 SELECT relay, toUInt64(sum(received * least(1, dateDiff('millisecond', since, ended_at) \
+                                            / greatest(1, dateDiff('millisecond', started_at, ended_at))))) AS events \
+                 FROM readings FINAL \
+                 WHERE method = 'live' AND started_at >= since - INTERVAL 90 DAY AND ended_at > since \
+                 GROUP BY relay HAVING events > 0",
             )
+            .bind(clock::now_ms())
             .fetch_all()
             .await
             .map_err(ch_error("read the events of the last day by relay"))?;

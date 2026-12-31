@@ -335,7 +335,9 @@ async fn backup_of_other_schema_files_is_refused() {
             "no fingerprint" => {
                 m.as_object_mut().unwrap().remove("schema_files");
             }
-            _ => m["schema_files"]["statistics"]["kind_day"] = serde_json::json!("day Date"),
+            _ => {
+                m["schema_files"]["statistics"]["write_relay_span"] = serde_json::json!("day Date")
+            }
         }
         target
             .put(&path, serde_json::to_vec(&m).unwrap())
@@ -2293,7 +2295,7 @@ async fn with_derived(tables: &[&str]) -> (TempDb, RestoreDoc, Vec<(String, Stri
             .await
             .unwrap();
     }
-    let failed = "INSERT INTO job (name, state, checkpoint) VALUES ('failed:kind_day', 'done', '{\"day\": {}}')";
+    let failed = "INSERT INTO job (name, state, checkpoint) VALUES ('failed:deletion', 'done', '{\"day\": {}}')";
     a.postgres().batch_execute(failed).await.unwrap();
     let target = target(&a).await;
     let backup = run(a.store(), &target, plan(start())).await.unwrap();
@@ -2316,24 +2318,23 @@ async fn with_derived(tables: &[&str]) -> (TempDb, RestoreDoc, Vec<(String, Stri
 }
 
 // Property (#2539): a restore queues one rebuild of each statistics table that the backup names in `derived`, and none of
-// a locator (its state asks for the rebuild) or of the runs of the ranking and the log of the headline (no rebuild makes
-// them again); `statistics_queued` names the same tables. Each of these is empty now, so its row says `rebuilding` and no
+// a locator (its state asks for the rebuild) or of the runs of the ranking (no rebuild makes them again); `statistics_queued` names the same tables. Each of these is empty now, so its row says `rebuilding` and no
 // day in both engines, and the rows of the others stay as the backup has them. A name that the schema does not have as a
 // table queues nothing, and the document names it apart. A statistic that had failed when the backup was made is not failed
 // after it. Source of truth: the row "a restore" of the triggers in
 // docs/spec/statistics.md#rebuild, the rows of `job`, `derived` and `derived_state` by SQL, the names written here.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn queues_statistics_rebuild() {
-    let rows = ["relay_day", "id_index", "rank_runs", "current"];
-    let more = ["rank", "headline_log", "kind_day", "gone_since"];
+    let rows = ["list_span", "id_index", "rank_runs", "current"];
+    let more = ["rank", "deletion", "gone_since"];
     let (b, doc, jobs) = with_derived(&[&rows[..], &more[..]].concat()).await;
     let cause = r#"{"cause": "restore"}"#.to_owned();
     let queued = |tbl: &str| (format!("rebuild:{tbl}"), cause.clone(), "queued".to_owned());
-    let statistics = ["current", "kind_day", "relay_day"];
+    let statistics = ["current", "deletion", "list_span"];
     assert_eq!(jobs, statistics.map(queued));
     assert_eq!(doc.statistics_queued, statistics);
     assert_eq!(doc.statistics_unknown, ["gone_since"]);
-    let of = "tbl IN ('current', 'headline_log', 'kind_day', 'rank', 'relay_day') ORDER BY tbl";
+    let of = "tbl IN ('current', 'deletion', 'list_span', 'rank') ORDER BY tbl";
     let sql = format!("SELECT tbl, done_ins, state FROM derived WHERE {of}");
     let held = b.postgres().query(&sql, &[]).await.unwrap();
     let held: Vec<(String, i32, String)> = held
@@ -2342,9 +2343,9 @@ async fn queues_statistics_rebuild() {
         .collect();
     let row = |tbl: &str, day, state: &str| (tbl.to_owned(), day, state.to_owned());
     let lost = statistics.map(|tbl| row(tbl, 0, "rebuilding"));
-    let [current, kind_day, relay_day] = lost.clone();
-    let [log, rank] = ["headline_log", "rank"].map(|tbl| row(tbl, 20_000, "ok"));
-    assert_eq!(held, [current, log, kind_day, rank, relay_day]);
+    let [current, deletion, list_span] = lost.clone();
+    let rank = row("rank", 20_000, "ok");
+    assert_eq!(held, [current, deletion, list_span, rank]);
     let sql = format!(
         "SELECT toString(tbl), toInt32(done_ins), toString(state) FROM derived_state FINAL WHERE {of}"
     );
@@ -2355,7 +2356,7 @@ async fn queues_statistics_rebuild() {
 // Property (#2539, edge: no statistics): a backup with no statistics table in `derived` queues no job. Source of truth: docs/spec/cli.md#backup, the rows of `job` by SQL.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn no_statistics_no_row() {
-    let (_b, doc, jobs) = with_derived(&["id_index", "headline_log"]).await;
+    let (_b, doc, jobs) = with_derived(&["id_index", "rank"]).await;
     assert_eq!(jobs, []);
     assert!(doc.statistics_queued.is_empty() && doc.statistics_unknown.is_empty());
 }
@@ -2365,8 +2366,8 @@ async fn no_statistics_no_row() {
 // crates/store/schemas/restore-1.json.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn document_names_statistics() {
-    let (_b, doc, _) = with_derived(&["kind_day", "gone\u{1b}[2J"]).await;
-    assert_eq!(doc.statistics_queued, ["kind_day"]);
+    let (_b, doc, _) = with_derived(&["deletion", "gone\u{1b}[2J"]).await;
+    assert_eq!(doc.statistics_queued, ["deletion"]);
     assert_eq!(doc.statistics_unknown, ["gone\u{1b}[2J"]);
     let schema = super::backup::committed("restore-1.json");
     let text = super::json(&OpsReport::Restore(Box::new(doc)));

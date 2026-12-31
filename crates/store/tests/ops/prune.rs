@@ -615,7 +615,7 @@ async fn prune_keeps_statistics() {
         random_rows(&db, table).await;
     }
     let before = kept_tables(&db).await;
-    assert!(before.contains_key("relay_day") && before.values().all(|(rows, _)| *rows > 0));
+    assert!(before.contains_key("write_relay_span") && before.values().all(|(rows, _)| *rows > 0));
 
     let kept = prune::keep(db.store(), month("2024-11")).await.unwrap();
     assert_eq!(kept.id, Some(1));

@@ -429,27 +429,35 @@ async fn broken_statistics_part() {
     db.postgres()
         .batch_execute(
             "INSERT INTO derived (tbl, done_ins, epoch, canon_removed, kept_months, state, updated) VALUES \
-             ('kind_day', 20000, 3, 2, '{202401}', 'ok', now()), ('relay_day', 20000, 3, NULL, '{}', 'ok', now())",
+             ('write_relay_span', 20000, 3, 2, '{202401}', 'ok', now()), ('deletion', 20000, 3, NULL, '{}', 'ok', now())",
         )
         .await
         .unwrap();
     for sql in [
-        "INSERT INTO kind_day (day, kind, ins, n) VALUES ('2026-12-01', 1, 20000, 1)",
-        "INSERT INTO author_day (day, pk8) VALUES ('2026-12-01', 'abcdefgh')",
-        "CREATE TABLE relay_day_next AS relay_day",
-        "INSERT INTO relay_day_next (relay, day, ins, n) VALUES (1, '2026-12-01', 20000, 1)",
-        "INSERT INTO derived_state (tbl, done_ins, state) VALUES ('relay_day', 20000, 'ok')",
+        "INSERT INTO write_relay_span (url, ins) VALUES ('wss://a.example', 20000)",
+        "INSERT INTO author_counts (ins, posts) VALUES (20000, 1)",
+        "CREATE TABLE deletion_next AS deletion",
+        "INSERT INTO deletion_next (tk, target) VALUES ('e', 'x')",
+        "INSERT INTO derived_state (tbl, done_ins, state) VALUES ('deletion', 20000, 'ok')",
     ] {
         db.clickhouse().query(sql).execute().await.unwrap();
     }
     repair::run(db.store(), "boot-a", None, now).await.unwrap();
-    for table in ["kind_day", "author_day", "relay_day_next", "derived_state"] {
+    for table in [
+        "write_relay_span",
+        "author_counts",
+        "deletion_next",
+        "derived_state",
+    ] {
         let reason = break_a_part(&db, table).await;
         assert!(reason.starts_with("broken"), "{table}: {reason}");
     }
     start_back(&db, 3).await;
     let check = repair::run(db.store(), "boot-a", None, now).await.unwrap();
-    assert_eq!(check.queued, ["rebuild:author_day", "rebuild:kind_day"]);
+    assert_eq!(
+        check.queued,
+        ["rebuild:author_counts", "rebuild:write_relay_span"]
+    );
     let sql = "SELECT concat_ws(' ', tbl, done_ins, epoch, canon_removed, kept_months, state) FROM derived ORDER BY tbl";
     let held = db.postgres().query(sql, &[]).await.unwrap();
     let held: Vec<String> = held.iter().map(|r| r.get(0)).collect();
@@ -457,13 +465,13 @@ async fn broken_statistics_part() {
     assert_eq!(
         held,
         [
-            format!("kind_day {row}"),
-            "relay_day 20000 3 {} ok".to_owned()
+            "deletion 20000 3 {} ok".to_owned(),
+            format!("write_relay_span {row}")
         ]
     );
     let sql = "SELECT concat(toString(tbl), ' ', toString(done_ins), ' ', toString(state)) FROM derived_state FINAL";
     let copied: Vec<String> = db.clickhouse().query(sql).fetch_all().await.unwrap();
-    assert_eq!(copied, ["kind_day 20000 rebuilding"]);
+    assert_eq!(copied, ["write_relay_span 20000 rebuilding"]);
 }
 
 // Property: a run of the ranking that lost a part, in one table or in both, loses its keys and its follows whole and is

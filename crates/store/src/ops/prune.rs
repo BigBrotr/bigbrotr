@@ -657,19 +657,10 @@ async fn act(
 
 /// The statistics tables that never count some of what `plans` remove.
 async fn not_counted_by(store: &Store, plans: &[Plan]) -> Result<Vec<String>, Error> {
-    let of: Vec<_> = plans
-        .iter()
-        .flat_map(|plan| plan.statistics().removed())
-        .collect();
-    if of.is_empty() {
+    if plans.iter().all(|plan| plan.whole_months().is_empty()) {
         return Ok(Vec::new());
     }
-    let mut lacking = statistics::lacking(store, clock::now()).await?;
-    lacking.retain(|name| {
-        statistics::TABLES
-            .iter()
-            .any(|t| t.table == *name && of.contains(&t.of))
-    });
+    let lacking = statistics::lacking(store, clock::now()).await?;
     Ok(lacking.into_iter().map(str::to_owned).collect())
 }
 
@@ -822,14 +813,13 @@ async fn carry_out(
 ) -> Result<Option<Stopped>, Error> {
     let mut changed = false;
     for (at, plan) in plans.iter_mut().enumerate() {
-        let statistics = plan.statistics();
-        if !statistics.removed().is_empty() {
-            disk::take_refusal_off(store).await?;
-        }
         let Some(mut form) = plan.form.clone() else {
             // Nothing found.
             continue;
         };
+        if !form.months().is_empty() {
+            disk::take_refusal_off(store).await?;
+        }
         if let Some(why) = room::refuses(store, &form).await? {
             return Ok(Some(Stopped::NoRoom(NoRoom {
                 at,
@@ -852,7 +842,7 @@ async fn carry_out(
             *undo = Undo::of(store, undo.import).await?;
         }
         // Before the row, so a month that `prune_log` names has its copy, and before the pause, which it would make long.
-        let seen = statistics::copy(store, lock, statistics, &Seen::new()).await?;
+        let seen = statistics::copy(store, lock, form.whole_months(), &Seen::new()).await?;
         let pause = Pause::of(store, lock, &form, hooks.bound).await?;
         let mut run = Run::start(store, lock, form).await?;
         changed = true;
@@ -1268,9 +1258,12 @@ impl Plan {
         self.form.is_none()
     }
 
-    /// The months that go whole, whose statistics rows stay.
-    fn statistics(&self) -> statistics::Months<'_> {
-        self.form.as_ref().map(Form::statistics).unwrap_or_default()
+    /// `Form::whole_months`.
+    fn whole_months(&self) -> &[u32] {
+        self.form
+            .as_ref()
+            .map(Form::whole_months)
+            .unwrap_or_default()
     }
 
     /// One plan per kind of `list`, in its order. The kinds with a stored row are found first, so a range of thousands
@@ -1570,7 +1563,7 @@ async fn finish_locked(
             },
             None => None,
         };
-        let takes_statistics = run.step < 3 && !run.form.statistics().removed().is_empty();
+        let takes_statistics = run.step < 3 && !run.form.whole_months().is_empty();
         let alone = if is_alone || !takes_statistics {
             None
         } else if let Some(alone) = statistics::alone_now(store).await? {
@@ -1945,15 +1938,11 @@ impl Form {
         }
     }
 
-    /// The `created_at` months that go whole, whose statistics rows stay.
-    fn statistics(&self) -> statistics::Months<'_> {
-        let months = self.months();
-        statistics::Months {
-            events: match self {
-                Form::Provenance(_) => &[],
-                _ => months,
-            },
-            copies: months,
+    /// The `created_at` months whose events go, whose statistics rows stay.
+    fn whole_months(&self) -> &[u32] {
+        match self {
+            Form::Provenance(_) => &[],
+            _ => self.months(),
         }
     }
 
@@ -2198,7 +2187,7 @@ async fn steps(
         rebuilds.extend(import::forget(store, lock, run.id, import).await?);
     }
     if let Form::Keys(Select::Author(author)) = run.form {
-        rebuilds.extend(author::leave(store, lock, run.id, author).await?);
+        author::leave(store, lock, author).await?;
     }
     if run.form.has_keys() {
         keys::forget(store, lock, run.id).await?;
@@ -2227,7 +2216,7 @@ async fn remove(
     if run.step < 3 {
         // A day of the day job, or a rebuild, that ended since the copy changed the rows: under a disk guard, or while the
         // action stood still.
-        statistics::copy(store, lock, run.form.statistics(), seen).await?;
+        statistics::copy(store, lock, run.form.whole_months(), seen).await?;
     }
     if let Some(import) = run.form.import() {
         import::cut_off(store, lock, run.id, import).await?;

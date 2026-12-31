@@ -53,7 +53,7 @@ fn facts(doc: &EventDoc) -> (&str, Option<u64>, bool) {
 // lookup by address gives the winner of the SQL below, the lookup by id gives each asked version with
 // `marks.replaced`, and both give the number of versions of that SQL; a version of another `d` or another author is
 // not counted. Source of truth: the current-state rule of docs/spec/data.md#current-state, as one statement of the
-// admin user on `events` and `sightings`.
+// admin user on `events` and `presence_changes`.
 #[tokio::test]
 async fn author_with_3000_versions() {
     let db = fixture::database().await;
@@ -87,7 +87,7 @@ async fn author_with_3000_versions() {
         .query(
             "SELECT argMinIf(lower(hex(e.id)), (-toInt64(e.created_at), e.id), \
                  toInt64(e.created_at) * 1000 <= toUnixTimestamp64Milli(s.arrival) + 86400000), uniqExact(e.id) \
-             FROM events AS e INNER JOIN (SELECT id, min(first_seen) AS arrival FROM sightings GROUP BY id) AS s \
+             FROM events AS e INNER JOIN (SELECT id, min(noticed_at) AS arrival FROM presence_changes GROUP BY id) AS s \
                ON s.id = e.id \
              WHERE e.kind = 30166 AND e.pubkey = unhex(?) AND e.tags[1][2] = 'x'",
         )

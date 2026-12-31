@@ -456,10 +456,10 @@ async fn lacking_names_each_open_locator() {
     let write = async |sql: &str| db.postgres().batch_execute(sql).await.unwrap();
     write(
         "INSERT INTO job (name, state) VALUES ('rebuild:tags', 'queued'), ('backup', 'queued'), \
-           ('rebuild:relay_day', 'queued'), ('rebuild:id_index', 'running'); \
+           ('rebuild:deletion', 'queued'), ('rebuild:id_index', 'running'); \
          UPDATE job SET state = 'done' WHERE name IN ('rebuild:tags', 'rebuild:id_index'); \
          INSERT INTO derived (tbl, done_ins, epoch, canon, rolled, state, updated) \
-           VALUES ('id_index', 0, 1, 0, 0, 'ok', now()), ('relay_day', 0, 1, 0, 0, 'rebuilding', now())",
+           VALUES ('id_index', 0, 1, 0, 0, 'ok', now()), ('deletion', 0, 1, 0, 0, 'rebuilding', now())",
     )
     .await;
     assert_eq!(lacking().await, []);

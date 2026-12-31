@@ -8,20 +8,15 @@ use bigbrotr_core::PubKey;
 
 use super::{Lock, keys};
 use crate::ops::bulk;
-use crate::pg::rows::job;
 use crate::{Error, Store, ch_error};
 
-/// Each statistics table whose rows are of one author, with the column of the key; `pk8` is its first 8 bytes.
-pub const OF_AUTHOR: [(&str, &str); 9] = [
-    ("author_day", "pk8"),
+/// Each statistics table whose rows are of one author, with the column of the key.
+pub const OF_AUTHOR: [(&str, &str); 5] = [
     ("author_kind", "pubkey"),
-    ("author_relay", "pk8"),
     ("current", "pubkey"),
     ("deletion", "author"),
     ("list_span", "author"),
-    ("selective_absence_author", "author"),
     ("write_relay_span", "pubkey"),
-    ("zap_signer_month", "signer"),
 ];
 
 /// The tables whose row has the counts of the events of its key (`OWN`) beside what others wrote about it.
@@ -37,58 +32,37 @@ const NO_EVENT: &str =
 /// The columns of the events of the key in the tables of `BESIDE`, each with its value of a key with no event.
 const OWN: &str = "18446744073709551615 AS first_ca, 0 AS posts, 0 AS replies, 0 AS reports_sent";
 
-/// The kind of a zap receipt.
-const RECEIPT: u16 = 9_735;
-
-/// One table of the receipts: its rebuild makes all of them (docs/spec/statistics.md#zap-month).
-const OF_RECEIPTS: &str = "rebuild:zap_month";
-
-/// The column of the author in `table`, and how many bytes of the key it has.
-fn column(table: &str) -> Option<(&'static str, usize)> {
-    let (_, column) = OF_AUTHOR.iter().find(|(name, _)| *name == table)?;
-    Some((column, if *column == "pk8" { 8 } else { 32 }))
+/// The column of the author in `table`.
+fn column(table: &str) -> Option<&'static str> {
+    let of = OF_AUTHOR.iter().find(|(name, _)| *name == table);
+    of.map(|(_, column)| *column)
 }
 
 /// The rows of `table` in a copy of removed months that no removal of an author took since, as SQL: `rows` gives them as
 /// tuples `r` of `columns`, each with the time `at` of its copy.
 pub(super) fn since_removal(table: &str, columns: &[(String, String)], rows: &str) -> String {
-    let author = column(table)
-        .and_then(|(name, bytes)| Some((columns.iter().position(|(of, _)| of == name)?, bytes)));
-    let Some((place, bytes)) = author else {
+    let author = column(table).and_then(|name| columns.iter().position(|(of, _)| of == name));
+    let Some(place) = author else {
         return format!("SELECT untuple(r) FROM ({rows})");
     };
     format!(
         "SELECT untuple(c.r) FROM ({rows}) AS c LEFT JOIN ( \
-           SELECT substring(unhex(JSONExtractString(arg)), 1, {bytes}) AS author, \
+           SELECT unhex(JSONExtractString(arg)) AS author, \
                   max(toUnixTimestamp64Milli(updated)) AS ended \
            FROM prune_log FINAL WHERE what = 'author' GROUP BY author) AS gone \
-         ON gone.author = substring(tupleElement(c.r, {}), 1, {bytes}) WHERE c.at > gone.ended",
+         ON gone.author = tupleElement(c.r, {}) WHERE c.at > gone.ended",
         place + 1
     )
 }
 
-/// Takes `author`, whom the run `id` removes, out of every table, and queues the rebuild of the tables of the zap receipts
-/// when the author signed one that went: what a receipt was the first for, another one counts for now. Returns that job.
-pub(super) async fn leave(
-    store: &Store,
-    lock: &Lock,
-    id: u64,
-    author: PubKey,
-) -> Result<Vec<String>, Error> {
-    let mut rebuilds = Vec::new();
-    let receipts = format!("run = {id} AND kind = {RECEIPT}");
-    if keys::any(store, "prune_keys", &receipts).await? {
-        rebuilds.push(OF_RECEIPTS.to_owned());
-        lock.prove().await?;
-        let args = serde_json::json!({ "prune": id });
-        job::queue(store.postgres(), &rebuilds, &args).await?;
-    }
+/// Takes `author`, whom a run removes, out of every table.
+pub(super) async fn leave(store: &Store, lock: &Lock, author: PubKey) -> Result<(), Error> {
     let author = [hex::encode(author.0)];
     for table in OF_AUTHOR.map(|(table, _)| table).into_iter().chain(BESIDE) {
         lock.prove().await?;
         out_of(store, table, table, &author).await?;
     }
-    Ok(rebuilds)
+    Ok(())
 }
 
 /// Takes each author whom a person removed out of `into`, a table with the columns of the statistics table `table` whose
@@ -119,10 +93,9 @@ pub async fn take_out(store: &Store, table: &str, into: &str, day: i32) -> Resul
 
 /// Takes `authors`, keys in hex, out of `into`, which has the columns of `table`. The answer: that of `take_out`.
 async fn out_of(store: &Store, table: &str, into: &str, authors: &[String]) -> Result<bool, Error> {
-    let (key, bytes) = column(table).unwrap_or(("pubkey", 32));
+    let key = column(table).unwrap_or("pubkey");
     let keys: Vec<String> = authors
         .iter()
-        .filter_map(|author| author.get(..2 * bytes))
         .map(|author| format!("unhex('{author}')"))
         .collect();
     let of_keys = format!("{key} IN ({})", keys.join(", "));

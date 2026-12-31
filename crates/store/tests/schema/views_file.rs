@@ -92,7 +92,7 @@ async fn record(db: &TempDb) {
          VALUES (1, repeat('a', 32), 1700000000, repeat('b', 32), 'full', 20796)",
         "INSERT INTO presence_changes (created_at, id, relay, method, noticed_at, insert_day, kind) \
          VALUES (1700000000, repeat('b', 32), 1, 'live', now64(3), 20796, 1)",
-        "INSERT INTO kind_day (day, kind, ins, n) VALUES (toDate(1700000000), 1, 20796, 1)",
+        "INSERT INTO write_relay_span (url, ins) VALUES ('wss://a.example', 20796)",
     ] {
         ch(db, sql).await;
     }
