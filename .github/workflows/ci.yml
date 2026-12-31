@@ -55,8 +55,6 @@
 # twice is red. A test that fails and then passes is flaky: the share stays green, prints "flaky: <test>", and the
 # share opens one issue "flaky: <test>" with the label correctness, or adds a comment to the open one, also
 # for a run of a branch train/*. No other retry: never a loop, never a second run of a job to get green.
-# A new reporter issue starts with the line "Lane: <lane>" when its tests are in one lane (tools/next --lane: the
-# flaky test; for "ci/tests failed" the tests that failed in the shares), with the label critical for a critical lane.
 # A timeout-minutes ends a job that hangs, never a slow one: 2 to 3 times the slowest run seen, a cold build included
 # (three trains of 2026-12-23 ran out of tight limits with no red test). One test that hangs ends after 240 s (tools/gate). A step that needs the network is
 # retried once.
@@ -254,10 +252,7 @@ jobs:
             n=$(gh issue list --state open --label correctness --limit 500 --json number,title < /dev/null | jq -r --arg title "$title" 'map(select(.title == $title)) | .[0].number // empty')
             if [ -n "$n" ]; then gh issue comment "$n" --body "$FLAKY" < /dev/null
             else
-              # The Lane line and the label of a critical lane, when tools/next names one lane (the job report below).
-              found=$(tools/next --lane "$test" < /dev/null) || found=
-              label=(); case "$found" in *" critical") label=(--label critical) ;; esac
-              gh issue create --title "$title" --label correctness "${label[@]}" --body "${found:+Lane: ${found%% *}$'\n\n'}$FLAKY" < /dev/null
+              gh issue create --title "$title" --label correctness --body "$FLAKY" < /dev/null
             fi
           done
 
@@ -733,16 +728,12 @@ jobs:
 
   # A failed job: only on dev, never for a branch train/* (the merge train reads that run itself). No failed job: the
   # job does not run and takes no runner.
-  # The checkout is for tools/next --lane, which reads ROADMAP.md and the test files: the Lane line of a new issue is
-  # the one lane of the files of its tests. With no lane, two lanes or a tool that fails: no line, and the issue is
-  # opened all the same. timeout-minutes: the checkout and up to a few gh calls (estimate; 1 before the checkout).
   report:
     if: failure() && github.ref == 'refs/heads/dev'
     needs: [changed, tests, checks, caches, release-build, arm64, candidate, release-compose, test-dial, next, long, fuzz-targets, fuzz]
     runs-on: ubuntu-latest
     timeout-minutes: 3
     steps:
-      - uses: actions/checkout@v7
       - name: One reporter issue per failed job
         env:
           GH_TOKEN: ${{ github.token }}
@@ -750,19 +741,11 @@ jobs:
           NEEDS: ${{ toJSON(needs) }}
           BODY: "Red run: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }} at ${{ github.sha }} (${{ github.event_name }}). Suspects, main..${{ github.sha }}: ${{ github.server_url }}/${{ github.repository }}/compare/main...${{ github.sha }}"
         run: |
-          # $@: tests, "<binary id> <test>" each. Sets first (the Lane line and an empty line, or nothing) and label.
-          lane() {
-            found=$([ $# -eq 0 ] || tools/next --lane "$@" < /dev/null) || found=
-            first=${found:+Lane: ${found%% *}$'\n\n'}; label=()
-            case "$found" in *" critical") label=(--label critical) ;; esac
-          }
           for job in $(echo "$NEEDS" | jq -r 'to_entries[] | select(.value.result == "failure") | .key'); do
             title="ci/$job failed"
             n=$(gh issue list --state open --search "in:title \"$title\"" --json number,title --jq "map(select(.title == \"$title\")) | .[0].number // empty")
             if [ -n "$n" ]; then gh issue comment "$n" --body "$BODY"
             else
-              mapfile -t failed < <([ "$job" != tests ] || echo "$NEEDS" | jq -r '.tests.outputs // {} | to_entries[] | select(.key | startswith("failed_")) | .value' | grep . | sort -u)
-              lane "${failed[@]}"
-              gh issue create --title "$title" "${label[@]}" --body "$first$BODY"
+              gh issue create --title "$title" --body "$BODY"
             fi
           done
