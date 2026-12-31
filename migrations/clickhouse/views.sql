@@ -1660,16 +1660,13 @@ FROM page AS e
 SETTINGS do_not_merge_across_partitions_select_final = 1
 COMMENT 'The event {id}, as bb.event: through id_index, then the events key. No row: not stored, or its insert day is not indexed yet.';
 
--- What a reading proves is one rule, here and in event_presence: the last row of a reading got furthest; it says of the
--- kinds that it asked what the relay had when it began, so nothing of the seconds after that; and nothing when its day has
--- provenance `off`, or when an operator removed the month after it began. A removal by kind, author or id takes some
--- events of a stretch and not the stretch: only event_presence reads it. One by `level` takes no event.
-CREATE OR REPLACE VIEW bb.coverage (
-  t_from   UInt64 COMMENT 'Start of a stretch of created_at that was read, included, Unix seconds.',
-  t_to     UInt64 COMMENT 'Its end, excluded.',
-  kinds    Array(Tuple(first UInt16, last UInt16)) COMMENT 'The kinds that were asked, as runs (first, last), both included. Readings that asked other kinds have stretches of their own.',
-  readings UInt64 COMMENT 'The readings that make up the stretch.'
-) AS
+-- Not a view of bb: what each reading got through, [t_from, t_to) of created_at, for the kinds that it asked. A removed
+-- month cuts a reading in pieces. What a reading proves is one rule, here and in event_presence: the last row of a reading
+-- got furthest; it says of the kinds that it asked what the relay had when it began, so nothing of the seconds after that;
+-- and nothing when its day has provenance `off`, or when an operator removed the month after it began. A removal by kind,
+-- author or id takes some events of a stretch and not the stretch: only event_presence reads it. One by `level` takes no
+-- event. The seconds of `unread` are in no piece's proof: it holds more events of them than it was given.
+CREATE OR REPLACE VIEW read_pieces AS
 WITH
   -- the removed months, sorted, each with the end of its last removal: [0, 2020-01-01) for 0, [2040-01-01, 2^64) for 1
   (SELECT arraySort(groupArray((multiIf(m = 0, toUInt64(0), m = 1, toUInt64(2208988800), toUInt64(toUInt16(first)) * 86400),
@@ -1678,17 +1675,28 @@ WITH
    FROM (SELECT arrayJoin(JSONExtract(arg, 'Array(UInt32)')) AS m, makeDate(intDiv(m, 100), m % 100, 1) AS first,
                 max(if(state = 'running', toDateTime64('2299-12-31 00:00:00', 3, 'UTC'), updated)) AS ended
          FROM bigbrotr.prune_log FINAL
-         WHERE what IN ('months', 'provenance', 'keep') GROUP BY m)) AS removed,
-  own AS (SELECT relay, started_at, method, kinds AS asked, reached AS a, least(t_to, toUInt64(toUnixTimestamp(started_at)) + 1) AS b,
-                 arrayFilter(x -> x.3 >= started_at AND x.2 > a AND x.1 < b, removed) AS cuts
-          FROM bigbrotr.readings FINAL
-          WHERE relay IN (SELECT id FROM bigbrotr.relay_names
-                          WHERE relay IN (SELECT relay FROM bigbrotr.relay_names WHERE url = {relay:String}))
-            AND method != 'live' AND toString(method) = {method:String} AND toString(access) = {access:String}
-            AND a < b AND insert_day NOT IN (SELECT off FROM bigbrotr.off_days)),
-  pieces AS (SELECT relay, started_at, asked, piece.1 AS a, piece.2 AS b
-             FROM own ARRAY JOIN arrayZip(arrayPushFront(cuts.2, own.a), arrayPushBack(cuts.1, own.b)) AS piece
-             WHERE piece.1 < piece.2),
+         WHERE what IN ('months', 'provenance', 'keep') GROUP BY m)) AS removed
+SELECT relay, started_at, method, access, kinds, piece.1 AS t_from, piece.2 AS t_to, unread
+FROM (SELECT relay, started_at, method, access, kinds, unread, reached AS a,
+             least(t_to, toUInt64(toUnixTimestamp(started_at)) + 1) AS b,
+             arrayFilter(x -> x.3 >= started_at AND x.2 > a AND x.1 < b, removed) AS cuts
+      FROM bigbrotr.readings FINAL
+      WHERE method != 'live' AND a < b AND insert_day NOT IN (SELECT off FROM bigbrotr.off_days))
+ARRAY JOIN arrayZip(arrayPushFront(cuts.2, a), arrayPushBack(cuts.1, b)) AS piece
+WHERE piece.1 < piece.2;
+
+CREATE OR REPLACE VIEW bb.coverage (
+  t_from   UInt64 COMMENT 'Start of a stretch of created_at that was read, included, Unix seconds.',
+  t_to     UInt64 COMMENT 'Its end, excluded.',
+  kinds    Array(Tuple(first UInt16, last UInt16)) COMMENT 'The kinds that were asked, as runs (first, last), both included. Readings that asked other kinds have stretches of their own.',
+  readings UInt64 COMMENT 'The readings that make up the stretch.'
+) AS
+WITH
+  pieces AS (SELECT relay, started_at, kinds AS asked, t_from AS a, t_to AS b
+             FROM bigbrotr.read_pieces
+             WHERE relay IN (SELECT id FROM bigbrotr.relay_names
+                             WHERE relay IN (SELECT relay FROM bigbrotr.relay_names WHERE url = {relay:String}))
+               AND toString(method) = {method:String} AND toString(access) = {access:String}),
   -- a piece that starts after every earlier end starts a new stretch
   ordered AS (SELECT *, max(b) OVER (PARTITION BY asked ORDER BY a, b ROWS BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING) AS reach
               FROM pieces)

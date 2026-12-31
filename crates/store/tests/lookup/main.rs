@@ -9,7 +9,6 @@ mod choice;
 mod fixture;
 mod names;
 mod nip11;
-mod presence;
 mod relays;
 #[path = "../../../bigbrotr/tests/common/schema.rs"]
 mod schema;
@@ -17,8 +16,7 @@ mod versions;
 mod world;
 
 use bigbrotr_core::doc::{
-    EventDoc, EventRelay, EventRelaysDoc, MissingWord, PresenceWord, Provenance, Stored,
-    WriteRelayCounts,
+    EventDoc, EventRelaysDoc, MissingWord, PresenceWord, Provenance, Stored, WriteRelayCounts,
 };
 use bigbrotr_core::nip19::{Coordinate, Input};
 use bigbrotr_core::time::{Axis, End};
@@ -26,20 +24,11 @@ use bigbrotr_core::{EventId, Kind, PubKey};
 use bigbrotr_store::disk::DiskFreeMin;
 use bigbrotr_store::locator::Locator;
 use bigbrotr_store::lookup::{self, EventRelayFilter, LookupError, Plan};
-use bigbrotr_store::migrations::Target;
 use bigbrotr_store::ops::{Hooks, rebuild};
-use bigbrotr_store::testkit::{self, TempDb};
+use bigbrotr_store::testkit;
 use serde_json::{Value, json};
 
-use fixture::{DAY, Ev, HOUR, INS, NOW_MS, Rec, S0, Sg, Ss, hex_of, instant};
-
-/// `sql` with the names of the views of `db`, as migrate names them.
-fn views(db: &TempDb, sql: &str) -> String {
-    Target {
-        database: db.name().to_owned(),
-    }
-    .statement(sql)
-}
+use fixture::{DAY, Ev, HOUR, INS, NOW_MS, Rd, Rec, S0, Sg, hex_of, instant};
 
 fn id(hex: &str) -> EventId {
     EventId(hex::decode(hex).unwrap().try_into().unwrap())
@@ -97,17 +86,15 @@ async fn write_relays_at_created_at() {
         events: vec![e.clone(), list.clone()],
         ..Rec::default()
     };
-    // w1 served the event; an ok session of w2 covered its time without it; w4 is not in the registry; w3 is `read`
+    // w1 served the event; a reading of w2 covered its time without it; w4 is not in the registry; w3 is `read`
     rec.sightings.push(Sg::of(&e, 1, "live", S0));
     rec.sightings
         .push(Sg::of(&list, 1, "live", (1_795_799_000 * 1_000) + 500));
-    let mut live = Ss::ok(2_000, 1, "live", 0, 1, S0 + HOUR);
-    (live.t_to, live.started) = (0, S0 - HOUR);
-    rec.sessions.push(live);
-    rec.sessions
-        .push(Ss::ok(2_001, 2, "req", C0 - 10, C0 + 10, S0 + HOUR));
-    rec.sessions
-        .push(Ss::ok(2_002, 3, "req", C0 - 10, C0 + 10, S0 + HOUR));
+    rec.readings.push(Rd::live(1, S0 - HOUR, S0 + HOUR));
+    rec.readings
+        .push(Rd::ok(2, "req", C0 - 10, C0 + 10, S0 + HOUR));
+    rec.readings
+        .push(Rd::ok(3, "req", C0 - 10, C0 + 10, S0 + HOUR));
     rec.sightings.push(Sg::of(&e, 3, "req", S0));
     rec.write(&db).await;
     let store = db.store_as(&db.reader().await).await;
@@ -166,7 +153,7 @@ async fn write_relays_at_created_at() {
 // Property: a missing id is IndexIncomplete while id_index waits for its whole rebuild, and NotFound after it; the
 // rebuild of another locator changes nothing. Provenance off for the insert day gives null sightings, presence and
 // write_relays with the token `not_recorded`, a page of its relays with no item and no summary, never 0, and none for
-// one relay, not even an `absent` from a session that covered the event; an insert day with an off period and a
+// one relay, not even an `absent` from a reading that covered the event; an insert day with an off period and a
 // sighting of this installation written on it reads all, also after a later day wrote the same sighting key again. A
 // body with no sighting yet (an epoch between its steps) has null sighting counts, never 0.
 // Source of truth: docs/spec/api.md#res-event and docs/spec/flow.md#epoch.
@@ -209,12 +196,12 @@ async fn miss_is_index_incomplete() {
     on.ins = INS + 2;
     let pending = Ev::new(&hex_of(1, 3), &hex_of(2, 1), 1, C0);
     let mut seen_on = Sg::of(&on, 1, "live", day + 2 * DAY + 5 * HOUR);
-    seen_on.ins = INS + 2;
+    seen_on.insert_day = INS + 2;
     let rec = Rec {
         relays: vec![relay(1)],
         events: vec![off.clone(), on.clone(), pending.clone()],
         sightings: vec![seen_on],
-        sessions: vec![Ss::ok(2_001, 1, "req", C0 - 10, C0 + 10, S0)],
+        readings: vec![Rd::ok(1, "req", C0 - 10, C0 + 10, S0)],
         config: vec![(day - HOUR, "off"), (day + 2 * DAY + 4 * HOUR, "all")],
         ..Rec::default()
     };
@@ -233,7 +220,7 @@ async fn miss_is_index_incomplete() {
         .map(|f| ((*f).to_owned(), MissingWord::NotRecorded))
         .collect();
     assert_eq!(doc.missing.0, words);
-    // no item and no summary, also for one relay: session 2001 covered the event, but no sighting was recorded, so it
+    // no item and no summary, also for one relay: a reading covered the event, but no sighting was recorded, so it
     // proves no absence
     let one = EventRelayFilter::Relay(w1());
     for filter in [fixture::words(&[PresenceWord::Absent]), one] {
@@ -269,7 +256,7 @@ async fn miss_is_index_incomplete() {
     // the same sighting key written again on a later day, in a part of its own: the key keeps its first insert day,
     // so the insert day of `on` still has its recorded sighting
     let mut again = Sg::of(&on, 1, "live", day + 3 * DAY + 5 * HOUR);
-    again.ins = INS + 3;
+    again.insert_day = INS + 3;
     let copy = Rec {
         sightings: vec![again],
         ..Rec::default()
@@ -305,7 +292,7 @@ async fn miss_is_index_incomplete() {
     let rec = Rec {
         relays: vec![relay(1)],
         events: vec![off.clone()],
-        sessions: vec![Ss::ok(2_001, 1, "req", C0 + 100, C0 + 200, S0)],
+        readings: vec![Rd::ok(1, "req", C0 + 100, C0 + 200, S0)],
         ..Rec::default()
     };
     rec.write(&db2).await;
@@ -334,7 +321,7 @@ async fn presence_defaults_to_now_before_collect() {
         relays: vec![relay(1)],
         events: vec![e.clone()],
         sightings: vec![Sg::of(&e, 1, "live", S0)],
-        sessions: vec![Ss::ok(2_001, 1, "req", C0 - 10, C0 + 10, S0)],
+        readings: vec![Rd::ok(1, "req", C0 - 10, C0 + 10, S0)],
         ..Rec::default()
     };
     rec.write(&db).await;
@@ -631,9 +618,9 @@ async fn prefix_twins_are_told_apart() {
         relays: vec![relay(1), relay(2)],
         events: vec![a.clone(), b.clone()],
         sightings: vec![Sg::of(&a, 1, "live", S0), Sg::of(&b, 2, "req", S0 + HOUR)],
-        sessions: vec![
-            Ss::ok(2_001, 1, "req", C0 + 1, C0 + 2, S0),
-            Ss::ok(2_002, 2, "req", C0 + 1, C0 + 2, S0),
+        readings: vec![
+            Rd::ok(1, "req", C0 + 1, C0 + 2, S0),
+            Rd::ok(2, "req", C0 + 1, C0 + 2, S0),
         ],
         ..Rec::default()
     };
@@ -662,9 +649,10 @@ async fn prefix_twins_are_told_apart() {
 
 // Property: the default page has one item per relay that served or announced the event up to `at`, in the order of its
 // first sighting, then by its URL, with one sighting per method, access and import run, by first time seen: the first
-// over the rows of its key, its delay (live only), the session of its relay and method that was open then, `null` for
-// an imported sighting, and the alias URL when it came by one. A walk of 1 item a page, and a page of 0 items followed
-// by one of 10, give the same items. `absent,unknown` gives the others, by URL, and a relay asked for by an alias is
+// over the rows of its key, its delay (live only) and the alias URL when it came by one; the changes of the relay, and the
+// change that its word stands on. A walk of 1 item a page, and a page of 0 items followed by one of 10, give the same
+// items. `absent,unknown` gives the others with their proofs: a relay where it vanished, with its cause, one that was read
+// without it, one that refused and one that nobody asked. The summary counts each of them. A relay asked for by an alias is
 // the item of its canonical relay. Source of truth: the rows below (docs/spec/api.md#res-event-relays).
 #[tokio::test]
 async fn event_relays_items() {
@@ -672,15 +660,11 @@ async fn event_relays_items() {
     let e = Ev::new(&hex_of(1, 1), &hex_of(2, 1), 1, C0);
     let at = S0 + DAY;
     let mut import = Sg::of(&e, 2, "import", S0 + 20);
-    import.src = 7;
-    let mut live = Ss::ok(2_000, 1, "live", 0, 1, S0 + 2 * HOUR);
-    (live.t_to, live.started) = (0, S0 - HOUR);
-    let mut late = Ss::ok(2_002, 1, "req", C0 - 10, C0 + 10, S0 + 4 * HOUR);
-    late.started = S0 + 3 * HOUR;
-    let mut authed = Ss::ok(2_005, 1, "req", C0 - 10, C0 + 10, S0 + 4 * HOUR);
-    (authed.started, authed.access) = (S0 + 3 * HOUR - 1, "auth");
+    import.import_id = 7;
+    let (from, to) = (C0 - 10, C0 + 10);
+    let refused = Rd::ok(8, "req", from, to, S0 + 2 * HOUR).cut(to, "refused", "auth-required");
     let rec = Rec {
-        relays: (1..=6).map(relay).collect(),
+        relays: (1..=8).map(relay).collect(),
         events: vec![e.clone()],
         sightings: vec![
             Sg::of(&e, 1, "live", S0 + 500),
@@ -694,17 +678,18 @@ async fn event_relays_items() {
             Sg::of(&e, 4, "live", S0 + 30),
             Sg::of(&e, 5, "neg", S0 + 40),
             Sg::of(&e, 4, "neg", S0 + 40),
+            // it went from relay 7, came back and went again
+            Sg::of(&e, 7, "req", S0),
+            Sg::of(&e, 7, "req", S0 + HOUR).seq(1),
+            Sg::of(&e, 7, "live", S0 + 2 * HOUR).seq(2),
+            Sg::of(&e, 7, "neg", S0 + 3 * HOUR).seq(3),
         ],
-        sessions: vec![
-            live,
-            Ss::ok(2_001, 1, "req", C0 - 10, C0 + 10, S0 + 2 * HOUR),
-            late,
-            authed,
-            Ss::ok(2_003, 2, "req", C0 - 10, C0 + 10, S0 + HOUR),
-            Ss::ok(2_004, 3, "req", C0 - 10, C0 + 10, S0 + HOUR),
-            Ss::ok(2_006, 6, "req", C0 + 100, C0 + 200, S0 + HOUR),
+        readings: vec![
+            Rd::live(1, S0 - HOUR, S0 + 2 * HOUR),
+            Rd::ok(3, "req", from, to, S0 + HOUR),
+            Rd::ok(6, "req", C0 + 100, C0 + 200, S0 + HOUR),
+            refused,
         ],
-        checks: vec![(4, S0)],
         ..Rec::default()
     };
     rec.write(&db).await;
@@ -717,37 +702,45 @@ async fn event_relays_items() {
     db.clickhouse().query(&sql).execute().await.unwrap();
     let store = db.store_as(&db.reader().await).await;
     let created = 1_000 * i64::try_from(C0).unwrap();
-    let sighting = |method: &str, access: &str, first: i64, session: Option<u64>| {
+    let sighting = |method: &str, access: &str, first: i64| {
         let delay = (method == "live").then_some(first - created);
-        json!({ "method": method, "access": access, "import_id": null, "first_seen_ms": first, "delay_ms": delay,
-                "session": session })
+        json!({ "method": method, "access": access, "import_id": null, "first_seen_ms": first, "delay_ms": delay })
     };
-    let served = |relay: &str, first: i64, sightings: Value| {
+    let appeared = |at: i64, method: &str| json!({ "change": "appeared", "at_ms": at, "cause": null, "method": method });
+    let vanished = |at: i64| json!({ "change": "vanished", "at_ms": at, "cause": "unexplained", "method": null });
+    let proof = |method: &str, import: Option<u16>, at: i64| json!({ "change": { "method": method, "access": "anon", "import_id": import, "noticed_ms": at } });
+    let served = |relay: &str, first: i64, sightings: Value, moves: Value, proof: Value| {
         json!({ "relay": relay, "presence": "served", "reason": null, "absent_as_of_ms": null, "first_seen_ms": first,
-                "sightings": sightings, "transitions": [], "proof": null })
+                "sightings": sightings, "transitions": moves, "proof": proof })
     };
-    let mut by_alias = sighting("live", "anon", S0 + 20, None);
+    let mut by_alias = sighting("live", "anon", S0 + 20);
     by_alias["alias"] = "wss://w5.example".into();
     let want = [
         served(
             "wss://w1.example",
             S0 + 10,
             json!([
-                sighting("live", "anon", S0 + 10, Some(2_000)),
-                sighting("req", "anon", S0 + 3 * HOUR + 5, Some(2_002)),
-                sighting("req", "auth", S0 + 3 * HOUR + 6, Some(2_005)),
+                sighting("live", "anon", S0 + 10),
+                sighting("req", "anon", S0 + 3 * HOUR + 5),
+                sighting("req", "auth", S0 + 3 * HOUR + 6),
             ]),
+            json!([appeared(S0 + 10, "live")]),
+            proof("live", None, S0 + 10),
         ),
         served(
             "wss://w2.example",
             S0 + 20,
             json!([{ "method": "import", "access": "anon", "import_id": 7, "first_seen_ms": S0 + 20,
-                     "delay_ms": null, "session": null }]),
+                     "delay_ms": null }]),
+            json!([]),
+            proof("import", Some(7), S0 + 20),
         ),
         served(
             "wss://w4.example",
             S0 + 20,
-            json!([by_alias, sighting("neg", "anon", S0 + 40, None)]),
+            json!([by_alias, sighting("neg", "anon", S0 + 40)]),
+            json!([appeared(S0 + 20, "live")]),
+            proof("live", None, S0 + 30),
         ),
     ];
     let id = id(&e.id);
@@ -781,22 +774,91 @@ async fn event_relays_items() {
 
     let others = fixture::words(&[PresenceWord::Unknown, PresenceWord::Absent]);
     let others = page(&others, 10, None).await;
-    let of = |i: &EventRelay| (i.relay.clone(), i.presence, i.sightings.len());
+    let of = |url: &str, word: &str, reason: Option<&str>, as_of: Option<i64>, proof: Value| {
+        json!({ "relay": url, "presence": word, "reason": reason, "absent_as_of_ms": as_of, "first_seen_ms": null,
+                "sightings": [], "transitions": [], "proof": proof })
+    };
+    let reading = |started: i64, reached: u64, outcome: &str, reason: &str| {
+        json!({ "reading": { "method": "req", "access": "anon", "started_ms": started, "ended_ms": started + HOUR,
+                             "t_from": from, "t_to": to, "reached": reached, "outcome": outcome, "reason": reason } })
+    };
+    let mut gone = of(
+        "wss://w7.example",
+        "absent",
+        None,
+        Some(S0 + 3 * HOUR),
+        proof("neg", None, S0 + 3 * HOUR),
+    );
+    gone["first_seen_ms"] = json!(S0);
+    gone["sightings"] = json!([
+        sighting("req", "anon", S0),
+        // a delay is of the first copy alone
+        { "method": "live", "access": "anon", "import_id": null, "first_seen_ms": S0 + 2 * HOUR, "delay_ms": null },
+    ]);
+    gone["transitions"] = json!([
+        appeared(S0, "req"),
+        vanished(S0 + HOUR),
+        appeared(S0 + 2 * HOUR, "live"),
+        vanished(S0 + 3 * HOUR),
+    ]);
+    let without = [
+        gone,
+        // seen only after the instant, and read before it
+        of(
+            "wss://w3.example",
+            "absent",
+            None,
+            Some(S0),
+            reading(S0, from, "complete", ""),
+        ),
+        of(
+            "wss://w6.example",
+            "unknown",
+            Some("not_asked"),
+            None,
+            Value::Null,
+        ),
+        of(
+            "wss://w8.example",
+            "unknown",
+            Some("refused"),
+            None,
+            reading(S0 + HOUR, to, "refused", "auth-required"),
+        ),
+    ];
+    assert_eq!(items(&others), without);
     assert_eq!(
-        others.items.iter().map(of).collect::<Vec<_>>(),
-        [
-            // seen only after the instant, covered by session 2004
-            ("wss://w3.example".to_owned(), PresenceWord::Absent, 0),
-            ("wss://w6.example".to_owned(), PresenceWord::Unknown, 0),
-        ]
+        serde_json::to_value(others.presence.unwrap()).unwrap(),
+        json!({ "relays": 7, "served": 3, "announced": 0, "absent": 2, "gone": 1, "unknown": 2,
+                "gone_by_cause": { "superseded": 0, "deleted": 0, "expired": 0, "unexplained": 1 },
+                "unknown_by_reason": { "not_asked": 1, "refused": 1, "not_provable": 0, "restricted_kind": 0,
+                                       "removed": 0 } })
     );
     for (url, item) in [
         ("wss://w5.example", &want[2]),
         ("wss://w1.example", &want[0]),
+        ("wss://w8.example", &without[3]),
     ] {
         let one = fixture::on_relay(&store, &id, url, Some(at), NOW_MS).await;
         assert_eq!(serde_json::to_value(one.unwrap()).unwrap(), *item);
     }
+
+    // a prune of the month takes the word and the summary with it, and names itself
+    let prune = Rec {
+        prunes: vec![(9, at - HOUR, vec![202_611])],
+        ..Rec::default()
+    };
+    prune.write(&db).await;
+    let one = fixture::on_relay(&store, &id, "wss://w1.example", Some(at), NOW_MS).await;
+    let one = serde_json::to_value(one.unwrap()).unwrap();
+    assert_eq!(
+        (&one["presence"], &one["reason"]),
+        (&json!("unknown"), &json!("removed"))
+    );
+    assert_eq!(
+        one["proof"],
+        json!({ "prune": { "id": 9, "what": "months", "at_ms": at - HOUR } })
+    );
 }
 
 // Property: a rebuild of the id index that ends between the look of a lookup and its read of the id gives the event,
@@ -959,8 +1021,8 @@ async fn cursor_is_bound_to_its_page() {
             Sg::of(&b, 2, "req", S0 + 2 * HOUR),
             Sg::of(&b, 3, "req", S0 + 3 * HOUR),
         ],
-        sessions: (1..=3)
-            .map(|r| Ss::ok(2_000 + u64::from(r), r, "req", C0 - 10, C0 + 10, S0))
+        readings: (1..=3)
+            .map(|r| Rd::ok(r, "req", C0 - 10, C0 + 10, S0))
             .collect(),
         ..Rec::default()
     };
@@ -1038,23 +1100,23 @@ async fn cursor_is_bound_to_its_page() {
 // asked one hour later, neither gains the relay that was read after that instant nor drops one. A cursor holds for the
 // span as page 1 had it: not for the instant that the span meant, for another span, or with no instant or two of them;
 // one with another instant only moves the instant of its own walk. Source of truth: docs/spec/api.md#pagination ("All
-// pages of a walk have one window"), and the sessions written here.
+// pages of a walk have one window"), and the readings written here.
 #[tokio::test]
 async fn one_instant_of_a_span() {
     let db = fixture::database().await;
     let e = Ev::new(&hex_of(1, 1), &hex_of(2, 1), 1, C0);
-    let read = |id, relay, ended| Ss::ok(id, relay, "req", C0 - 10, C0 + 10, ended);
+    let read = |relay, ended| Rd::ok(relay, "req", C0 - 10, C0 + 10, ended);
     let late = NOW_MS - 12 * HOUR + HOUR / 2;
     Rec {
         relays: (1..=4)
             .map(|r| (r, format!("wss://w{r}.example")))
             .collect(),
         events: vec![e.clone()],
-        sessions: vec![
-            read(2001, 1, NOW_MS - DAY),
-            read(2002, 2, late),
-            read(2003, 3, NOW_MS - DAY),
-            read(2004, 4, NOW_MS - DAY),
+        readings: vec![
+            read(1, NOW_MS - DAY),
+            read(2, late),
+            read(3, NOW_MS - DAY),
+            read(4, NOW_MS - DAY),
         ],
         ..Rec::default()
     }

@@ -11,7 +11,7 @@ use bigbrotr_store::Store;
 use bigbrotr_store::lookup::{self, EventRelayFilter, LookupError};
 use bigbrotr_store::testkit::TempDb;
 
-/// 2026-12-01 00:00 UTC, ms: the sessions start around it.
+/// 2026-12-01 00:00 UTC, ms: the readings start around it.
 pub(crate) const S0: i64 = 1_796_083_200_000;
 pub(crate) const HOUR: i64 = 3_600_000;
 pub(crate) const DAY: i64 = 24 * HOUR;
@@ -57,136 +57,149 @@ impl Ev {
     }
 }
 
-/// One sighting row; `method` is the stored value (`live_auth` for live after AUTH).
+/// One change of an event at a relay; `method` with `_auth` for one that was seen after a login.
 #[derive(Clone, Debug)]
 pub(crate) struct Sg {
     pub(crate) id: String,
     pub(crate) created_at: u64,
     pub(crate) kind: u16,
     pub(crate) relay: u32,
+    pub(crate) seq: u16,
     pub(crate) method: &'static str,
-    pub(crate) src: u16,
-    pub(crate) first_seen: i64,
-    pub(crate) ins: u16,
+    pub(crate) import_id: u16,
+    pub(crate) noticed_at: i64,
+    pub(crate) insert_day: u16,
 }
 
 impl Sg {
-    pub(crate) fn of(e: &Ev, relay: u32, method: &'static str, first_seen: i64) -> Sg {
+    /// `e` appeared at `relay`.
+    pub(crate) fn of(e: &Ev, relay: u32, method: &'static str, noticed_at: i64) -> Sg {
         Sg {
             id: e.id.clone(),
             created_at: e.created_at,
             kind: e.kind,
             relay,
+            seq: 0,
             method,
-            src: 0,
-            first_seen,
-            ins: day(first_seen),
+            import_id: 0,
+            noticed_at,
+            insert_day: day(noticed_at),
         }
+    }
+
+    /// The same as the change `seq` of its relay: an odd one says that the event vanished.
+    pub(crate) fn seq(self, seq: u16) -> Sg {
+        Sg { seq, ..self }
     }
 }
 
-/// One session, with its filter as parts.
+/// One reading.
 #[derive(Clone, Debug)]
-pub(crate) struct Ss {
-    pub(crate) id: u64,
+pub(crate) struct Rd {
     pub(crate) relay: u32,
-    pub(crate) access: &'static str,
     pub(crate) method: &'static str,
-    pub(crate) since: u64,
-    pub(crate) until: Option<u64>,
-    pub(crate) skipped: Vec<(u16, u16)>,
-    /// `Some`: the filter lists the kept kinds, every other kind skipped.
-    pub(crate) kept: Option<Vec<(u16, u16)>>,
-    pub(crate) saturated: Vec<u64>,
+    pub(crate) access: &'static str,
+    /// The runs of the kinds that were asked.
+    pub(crate) kinds: Vec<(u16, u16)>,
     pub(crate) t_from: u64,
     pub(crate) t_to: u64,
+    pub(crate) reached: u64,
     pub(crate) started: i64,
     pub(crate) ended: i64,
-    pub(crate) status: &'static str,
-    pub(crate) missing: u64,
-    pub(crate) unserved: Vec<String>,
+    pub(crate) outcome: &'static str,
+    pub(crate) reason: &'static str,
+    pub(crate) received: u64,
+    pub(crate) compared: u64,
+    pub(crate) rejected: u32,
+    pub(crate) unserved: u32,
 }
 
-impl Ss {
-    /// A closed `ok` session that asked and covered `[t_from, t_to)`.
-    pub(crate) fn ok(
-        id: u64,
-        relay: u32,
-        method: &'static str,
-        t_from: u64,
-        t_to: u64,
-        ended: i64,
-    ) -> Ss {
-        Ss {
-            id,
+impl Rd {
+    /// One of an hour that asked every kind of `[t_from, t_to)` and got through.
+    pub(crate) fn ok(relay: u32, method: &'static str, t_from: u64, t_to: u64, ended: i64) -> Rd {
+        Rd {
             relay,
-            access: "anon",
             method,
-            since: t_from,
-            until: Some(t_to - 1),
-            skipped: Vec::new(),
-            kept: None,
-            saturated: Vec::new(),
+            access: "anon",
+            kinds: vec![(0, u16::MAX)],
             t_from,
             t_to,
+            reached: t_from,
             started: ended - HOUR,
             ended,
-            status: "ok",
-            missing: 0,
-            unserved: Vec::new(),
+            outcome: "complete",
+            reason: "",
+            received: 0,
+            compared: 0,
+            rejected: 0,
+            unserved: 0,
         }
     }
 
-    fn filter(&self) -> String {
-        let runs = |r: &[(u16, u16)]| {
-            let r: Vec<String> = r.iter().map(|(a, b)| format!("[{a},{b}]")).collect();
-            format!("[{}]", r.join(","))
+    /// One of live.
+    pub(crate) fn live(relay: u32, started: i64, ended: i64) -> Rd {
+        Rd {
+            started,
+            ..Rd::ok(relay, "live", 0, 0, ended)
+        }
+    }
+
+    /// The same that ended at `reached` for `reason`.
+    pub(crate) fn cut(self, reached: u64, outcome: &'static str, reason: &'static str) -> Rd {
+        Rd {
+            reached,
+            outcome,
+            reason,
+            ..self
+        }
+    }
+
+    pub(crate) fn received(self, received: u64) -> Rd {
+        Rd { received, ..self }
+    }
+}
+
+/// Writes `all`.
+pub(crate) async fn readings(db: &TempDb, all: &[Rd]) {
+    let sql = insert_readings(all);
+    db.clickhouse().query_raw(&sql).execute().await.unwrap();
+}
+
+fn insert_readings(all: &[Rd]) -> String {
+    let row = |r: &Rd| {
+        let kinds: Vec<String> = r.kinds.iter().map(|k| format!("{k:?}")).collect();
+        let rejected = match r.rejected {
+            0 => "map()".to_owned(),
+            n => format!("map('kind', {n})"),
         };
-        let mut parts = vec![format!("\"since\":{}", self.since)];
-        if let Some(u) = self.until {
-            parts.push(format!("\"until\":{u}"));
-        }
-        match &self.kept {
-            Some(k) => parts.push(format!("\"kept\":{}", runs(k))),
-            None => parts.push(format!("\"skipped\":{}", runs(&self.skipped))),
-        }
-        let sat: Vec<String> = self
-            .saturated
-            .iter()
-            .map(|s| format!("{{\"second\":{s},\"kinds\":[]}}"))
-            .collect();
-        parts.push(format!("\"saturated\":[{}]", sat.join(",")));
-        format!("{{{}}}", parts.join(","))
-    }
+        format!(
+            "({}, {}, '{}', '{}', [{}], {}, {}, {}, {}, '{}', '{}', {}, {}, {rejected}, {}, {})",
+            r.relay,
+            ms(r.started),
+            r.method,
+            r.access,
+            kinds.join(", "),
+            r.t_from,
+            r.t_to,
+            r.reached,
+            ms(r.ended),
+            r.outcome,
+            r.reason,
+            r.received,
+            r.compared,
+            r.unserved,
+            day(r.ended)
+        )
+    };
+    let rows: Vec<String> = all.iter().map(row).collect();
+    format!(
+        "INSERT INTO readings (relay, started_at, method, access, kinds, t_from, t_to, reached, ended_at, outcome, \
+         reason, received, compared, rejected, unserved, insert_day) VALUES {}",
+        rows.join(", ")
+    )
 }
 
-/// One `gone` row of `transitions`, or a `back`.
-#[derive(Clone, Debug)]
-pub(crate) struct Mv {
-    pub(crate) id: String,
-    pub(crate) created_at: u64,
-    pub(crate) relay: u32,
-    pub(crate) at: i64,
-    pub(crate) ended: i64,
-    pub(crate) state: &'static str,
-    pub(crate) session: u64,
-}
-
-/// One `retention` row: a horizon.
-#[derive(Clone, Debug)]
-pub(crate) struct Hz {
-    pub(crate) relay: u32,
-    pub(crate) at: i64,
-    pub(crate) ended: i64,
-    pub(crate) session: u64,
-    pub(crate) access: &'static str,
-    pub(crate) t_from: u64,
-    pub(crate) t_min: u64,
-    pub(crate) skipped: Vec<(u16, u16)>,
-}
-
-/// A record: the registry, bodies, sightings, sessions, removals, connection rows of collect, prune actions and collect
-/// starts.
+/// A record: the registry, bodies, changes, readings, prune actions and collect starts.
 #[derive(Clone, Debug, Default)]
 pub(crate) struct Rec {
     pub(crate) relays: Vec<(u32, String)>,
@@ -194,11 +207,7 @@ pub(crate) struct Rec {
     /// The ids of `events` that `id_index` does not hold.
     pub(crate) unindexed: Vec<String>,
     pub(crate) sightings: Vec<Sg>,
-    pub(crate) sessions: Vec<Ss>,
-    pub(crate) moves: Vec<Mv>,
-    pub(crate) horizons: Vec<Hz>,
-    /// (relay, at): a connection row of collect in `checks`.
-    pub(crate) checks: Vec<(u32, i64)>,
+    pub(crate) readings: Vec<Rd>,
     /// (id, at, months): a `prune_log` row of the form `months`, still running.
     pub(crate) prunes: Vec<(u64, i64, Vec<u32>)>,
     /// (at, provenance): a `config_log` row.
@@ -308,112 +317,36 @@ impl Rec {
                 .sightings
                 .iter()
                 .map(|s| {
+                    let (method, access) = match s.method.strip_suffix("_auth") {
+                        Some(method) => (method, "auth"),
+                        None => (s.method, "anon"),
+                    };
                     format!(
-                        "({}, unhex('{}'), {}, '{}', {}, {}, {}, {})",
+                        "({}, unhex('{}'), {}, {}, '{method}', '{access}', {}, {}, {}, {})",
                         s.created_at,
                         s.id,
                         s.relay,
-                        s.method,
-                        s.src,
-                        ms(s.first_seen),
-                        s.ins,
+                        s.seq,
+                        s.import_id,
+                        ms(s.noticed_at),
+                        s.insert_day,
                         s.kind
                     )
                 })
                 .collect();
             out.push(format!(
-                "INSERT INTO sightings (created_at, id, relay, method, src, first_seen, ins, kind) VALUES {}",
+                "INSERT INTO presence_changes (created_at, id, relay, seq, method, access, import_id, noticed_at, \
+                 insert_day, kind) VALUES {}",
                 rows.join(", ")
             ));
         }
-        let mut rows = Vec::new();
-        for s in &self.sessions {
-            // the row written at open, then the final row, which replaces it in the merge
-            let unserved: Vec<String> =
-                s.unserved.iter().map(|u| format!("unhex('{u}')")).collect();
-            let row = |ended: i64, status: &str| {
-                format!(
-                    "({}, {}, '{}', '{}', {}, {}, {}, {}, {}, '{status}', {}, [{}])",
-                    s.id,
-                    s.relay,
-                    s.access,
-                    s.method,
-                    quote(&s.filter()),
-                    s.t_from,
-                    s.t_to,
-                    ms(s.started),
-                    ms(ended),
-                    s.missing,
-                    unserved.join(", ")
-                )
-            };
-            rows.push(row(0, "open"));
-            if s.status != "open" {
-                rows.push(row(s.ended, s.status));
-            }
-        }
-        if !rows.is_empty() {
-            out.push(format!(
-                "INSERT INTO sessions (id, relay, access, method, filter, t_from, t_to, started, ended, status, \
-                 missing, unserved) VALUES {}",
-                rows.join(", ")
-            ));
-        }
-        if !self.moves.is_empty() {
-            let row = |m: &Mv| {
-                let (id, at, ended) = (&m.id, ms(m.at), ms(m.ended));
-                format!(
-                    "({}, unhex('{id}'), {}, {at}, {ended}, '{}', {})",
-                    m.created_at, m.relay, m.state, m.session
-                )
-            };
-            let rows: Vec<String> = self.moves.iter().map(row).collect();
-            out.push(format!(
-                "INSERT INTO transitions (created_at, id, relay, at, ended, state, session) VALUES {}",
-                rows.join(", ")
-            ));
-        }
-        if !self.horizons.is_empty() {
-            let row = |h: &Hz| {
-                let (at, ended) = (ms(h.at), ms(h.ended));
-                let runs: Vec<String> = h
-                    .skipped
-                    .iter()
-                    .map(|(a, b)| format!("({a}, {b})"))
-                    .collect();
-                format!(
-                    "({}, {at}, {ended}, {}, '{}', {}, {}, 1, [{}])",
-                    h.relay,
-                    h.session,
-                    h.access,
-                    h.t_from,
-                    h.t_min,
-                    runs.join(", ")
-                )
-            };
-            let rows: Vec<String> = self.horizons.iter().map(row).collect();
-            out.push(format!(
-                "INSERT INTO retention (relay, at, ended, session, access, t_from, t_min, n, skipped) VALUES {}",
-                rows.join(", ")
-            ));
-        }
-        if !self.checks.is_empty() {
-            let rows: Vec<String> = self
-                .checks
-                .iter()
-                .map(|(relay, at)| {
-                    format!("('open', {relay}, {relay}, {}, 0, 1, 128, 'fail')", ms(*at))
-                })
-                .collect();
-            out.push(format!(
-                "INSERT INTO checks (type, host, relay, at, round, monitor, method, status) VALUES {}",
-                rows.join(", ")
-            ));
+        if !self.readings.is_empty() {
+            out.push(insert_readings(&self.readings));
         }
         for (id, at, months) in &self.prunes {
             let months: Vec<String> = months.iter().map(u32::to_string).collect();
             out.push(format!(
-                "INSERT INTO prune_log VALUES ({id}, {}, 'months', '[{}]', ['sightings', 'events'], 'running', 2, 2, \
+                "INSERT INTO prune_log VALUES ({id}, {}, 'months', '[{}]', ['presence_changes', 'events'], 'running', 2, 2, \
                  now64(3))",
                 ms(*at),
                 months.join(",")

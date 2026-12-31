@@ -74,7 +74,7 @@ impl TryFrom<PresenceCounts> for Presence {
         ];
         add_up("unknown_by_reason", "unknown", c.unknown, &reasons)?;
         let g = &c.gone_by_cause;
-        let known = [g.retention, g.superseded, g.expired, g.unexplained];
+        let known = [g.superseded, g.expired, g.unexplained];
         // with no number of `deleted` it can be what is left
         let left = || sum(&known).and_then(|known| c.gone.checked_sub(known));
         let deleted = g.deleted.or_else(left).unwrap_or(0);
@@ -88,11 +88,11 @@ impl TryFrom<PresenceCounts> for Presence {
 /// The five reasons of an `unknown` presence.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct UnknownByReason {
-    /// No closed history session covers that time.
+    /// No reading asked for that time and kind.
     pub not_asked: u64,
-    /// The sessions over that time ended `refused_auth`, `refused_size` or `refused_age`.
+    /// The relay refused each reading that asked.
     pub refused: u64,
-    /// A session exists but cannot prove absence.
+    /// A reading got through, and cannot prove absence.
     pub not_provable: u64,
     /// A kind that relays serve only to a party of the event.
     pub restricted_kind: u64,
@@ -104,8 +104,6 @@ pub struct UnknownByReason {
 /// The relays that dropped the event, by cause.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct GoneByCause {
-    /// The relays that dropped it with every older event: it was older than they keep.
-    pub retention: u64,
     /// The relays that dropped it after a newer version came.
     pub superseded: u64,
     /// The relays that dropped it after a deletion or vanish request; null while the targets of these requests are not
@@ -118,8 +116,7 @@ pub struct GoneByCause {
 }
 
 impl GoneByCause {
-    /// Whether a request to delete that is not known here can be the cause of some removal: `retention` and `superseded`
-    /// come before it.
+    /// Whether a request to delete that is not known here can be the cause of some removal: `superseded` comes before it.
     pub fn can_be_deleted(&self) -> bool {
         self.expired > 0 || self.unexplained > 0
     }

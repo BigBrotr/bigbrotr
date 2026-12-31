@@ -7,7 +7,6 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use bigbrotr_core::asks::Asks;
 use bigbrotr_core::refusal::{RateWord, Refusal};
-use bigbrotr_core::session::Status;
 use bigbrotr_core::url::canonical;
 use bigbrotr_core::{RelayId, Window, unix_ms};
 use bigbrotr_store::Error;
@@ -1337,7 +1336,7 @@ async fn windows_of_the_operator() {
     let at = UNIX_EPOCH + Duration::from_secs(1_800_000_000);
     job::sync_runs(&collect, id, at).await.unwrap();
     job::sync_runs(&collect, other.0, at).await.unwrap();
-    let (done, failed) = ((true, Some(Status::Ok)), (false, Some(Status::Refused)));
+    let (done, failed) = ((true, Some("complete")), (false, Some("refused")));
     job::sync_ends(&collect, other.0, done, at + Duration::from_secs(5))
         .await
         .unwrap();

@@ -1,25 +1,24 @@
-//! `lookup::relay`, `lookup::relays`, `lookup::checks` and `lookup::sessions` as the user `reader`
+//! `lookup::relay`, `lookup::relays`, `lookup::checks` and `lookup::readings` as the user `reader`
 //! (docs/spec/api.md#res-relays, docs/spec/api.md#res-relay): the registry from PostgreSQL, the census evidence of
-//! `checks` judged by `core::relay_state`, the sessions of collect. Each expected value is stated from the rows that
+//! `checks` judged by `core::relay_state`, the readings of collect. Each expected value is stated from the rows that
 //! the test writes (`world`) and the rule of the spec, or read by the test's own SQL, never from a lookup.
 
 use std::collections::BTreeMap;
 use std::time::{Duration, UNIX_EPOCH};
 
+use bigbrotr_core::Method;
 use bigbrotr_core::RelayId;
 use bigbrotr_core::doc::{
-    Asks, CheckStatus, CheckType, Health, Missing, MissingWord, Network, RelayDoc, RelayScope,
-    RelayState, RelaysBy, RelaysDoc,
+    Asks, CheckStatus, CheckType, Health, Missing, MissingWord, Network, ReadingOutcome,
+    ReadingsDoc, RelayDoc, RelayScope, RelayState, RelaysBy, RelaysDoc,
 };
 use bigbrotr_core::pace::OwnHosts;
 use bigbrotr_core::relay_state::{self, CheckReason, Failing, NotAsked};
-use bigbrotr_core::session::Status as SessionStatus;
 use bigbrotr_core::time::Time;
-use bigbrotr_core::{Access, Method};
 use bigbrotr_store::Store;
 use bigbrotr_store::coordination::Coordination;
 use bigbrotr_store::lookup::{
-    self, CheckFilter, Collect, LookupError, RelayFilter, Relays, Scope, SessionFilter, Sort,
+    self, CheckFilter, Collect, LookupError, ReadingFilter, RelayFilter, Relays, Scope, Sort,
 };
 use bigbrotr_store::pg::rows::candidate::Status as CandidateStatus;
 use bigbrotr_store::pg::rows::health::Words;
@@ -27,10 +26,10 @@ use bigbrotr_store::pg::rows::relay_status::Socket;
 use bigbrotr_store::testkit::TempDb;
 use serde_json::json;
 
-use crate::fixture::{self, instant};
+use crate::fixture::{self, Rd, instant};
 use crate::world::{
-    self, Chk, DAY, HOUR, MIN, NOW, R, Ses, Status, candidates, ch, discovered, log, pg, registry,
-    role, round_log, rounds, status, url,
+    self, Chk, DAY, HOUR, MIN, NOW, R, Status, candidates, ch, discovered, log, pg, registry, role,
+    round_log, rounds, status, url,
 };
 
 async fn reader(db: &TempDb) -> Store {
@@ -1832,14 +1831,13 @@ async fn checks_page() {
     assert!(matches!(got, Err(LookupError::NoRelay)), "{got:?}");
 }
 
-// Property: the sessions page of an address lists its sessions, open ones with `ended_ms` null, by `started` newest
-// first; `method`, `status`, `since` and `until` filter (a bound whose milliseconds pass `i64::MAX` is the end of
-// time), the walk by cursor gives each once. `live` of the relay document counts its open live and history sessions
-// and names the open live one; `received` sums the `found` of its closed sessions (`last_24h`: ended in 24 h) and
-// their `rejected`, and `announced` the ids that its lists held. Source of truth: docs/spec/api.md#res-relay
-// (`live`, `received`, `-/sessions`), against the rows below.
+// Property: the readings page of an address lists its readings, by `started` newest first and then by method; `method`,
+// `outcome`, `since` and `until` filter (a bound whose milliseconds pass `i64::MAX` is the end of time), the walk by cursor
+// gives each once. The document of the relay says since when it is heard, and sums what its readings received, rejected and
+// were not served. A live reading has no window of `created_at`. Source of truth: docs/spec/api.md#res-relay (`live`,
+// `received`, `-/readings`), against the rows below.
 #[tokio::test]
-async fn sessions_page() {
+async fn readings_page() {
     let db = fixture::database().await;
     registry(
         &db,
@@ -1859,169 +1857,132 @@ async fn sessions_page() {
         },
     )
     .await;
-    let mut req = Ses::closed(11, 1, "req", NOW - 2 * DAY, NOW - 2 * DAY + HOUR, 20);
+    let mut req = Rd::ok(1, "req", 100, 200, NOW - 2 * DAY + HOUR).received(20);
     req.rejected = 2;
-    let mut neg = Ses::closed(12, 1, "neg", NOW - DAY, NOW - 23 * HOUR, 30);
-    (neg.missing, neg.remote_ids) = (4, 300);
+    let mut neg = Rd::ok(1, "neg", 100, 200, NOW - 23 * HOUR)
+        .received(30)
+        .cut(150, "refused", "auth-required");
+    (neg.unserved, neg.compared, neg.kinds) = (4, 300, vec![(1, 1), (6, 7)]);
     let all = [
-        Ses::closed(10, 1, "live", NOW - 3 * DAY, NOW - 2 * DAY, 10),
+        Rd::live(1, NOW - 3 * DAY, NOW - 2 * DAY).received(10),
         req,
         neg,
-        Ses::open(13, 1, "live", NOW - 2 * HOUR),
-        Ses::open(14, 1, "req", NOW - HOUR),
-        Ses::closed(15, 1, "live", NOW - 20 * HOUR, NOW - 10 * HOUR, 5),
-        Ses::closed(16, 2, "live", NOW - HOUR, NOW - MIN, 99),
+        Rd::live(1, NOW - 20 * HOUR, NOW - 10 * HOUR).received(5),
+        Rd::live(1, NOW - 2 * HOUR, NOW - MIN),
+        // two methods in one millisecond
+        Rd::ok(1, "req", 0, 100, NOW - HOUR),
+        Rd::ok(1, "neg", 0, 100, NOW - HOUR),
+        Rd::live(2, NOW - HOUR, NOW - MIN).received(99),
     ];
-    world::sessions(&db, &all).await;
+    fixture::readings(&db, &all).await;
     let store = reader(&db).await;
     let s = url("wss://s.example");
-    let page = |filter: SessionFilter, limit, after: Option<String>| {
+    let page = |filter: ReadingFilter, limit, after: Option<String>| {
         let (store, s) = (&store, &s);
         async move {
-            lookup::sessions(store, s, &filter, limit, after.as_deref(), NOW)
+            lookup::readings(store, s, &filter, limit, after.as_deref(), NOW)
                 .await
                 .unwrap()
         }
     };
-    let full = page(SessionFilter::default(), 100, None).await;
-    assert_eq!(
-        full.items.iter().map(|i| i.id).collect::<Vec<_>>(),
-        [14, 13, 15, 12, 11, 10]
-    );
-    let open = &full.items[0];
-    assert_eq!(
-        (
-            open.method,
-            open.access,
-            open.status,
-            open.ended_ms,
-            open.started_ms
-        ),
-        (
-            Method::Req,
-            Access::Anon,
-            SessionStatus::Open,
-            None,
-            NOW - HOUR
-        )
-    );
-    let n = full.items.iter().find(|i| i.id == 12).unwrap();
-    assert_eq!(
-        (n.ended_ms, n.found, n.missing, n.t_from, n.t_to),
-        (Some(NOW - 23 * HOUR), 30, 4, Some(100), Some(200))
-    );
-    // a live session asks for no window of `created_at`
-    let windows = full.items.iter().map(|i| (i.id, i.t_from.zip(i.t_to)));
-    let of_past = Some((100, 200));
-    assert_eq!(
-        windows.collect::<Vec<_>>(),
-        [
-            (14, of_past),
-            (13, None),
-            (15, None),
-            (12, of_past),
-            (11, of_past),
-            (10, None)
-        ]
-    );
-    let ids = |p: bigbrotr_core::doc::SessionsDoc| p.items.iter().map(|i| i.id).collect::<Vec<_>>();
-    assert_eq!(
-        ids(page(
-            SessionFilter {
-                method: Some(Method::Live),
-                ..SessionFilter::default()
-            },
-            100,
-            None
-        )
-        .await),
-        [13, 15, 10]
-    );
-    assert_eq!(
-        ids(page(
-            SessionFilter {
-                status: Some(SessionStatus::Ok),
-                ..SessionFilter::default()
-            },
-            100,
-            None
-        )
-        .await),
-        [15, 12, 11, 10]
-    );
-    let window = SessionFilter {
-        since: instant(NOW - DAY),
-        until: instant(NOW - 2 * HOUR),
-        ..SessionFilter::default()
+    let whole = |method, ago: i64| (method, NOW - ago);
+    let every = [
+        whole(Method::Live, 2 * HOUR),
+        whole(Method::Req, 2 * HOUR),
+        whole(Method::Neg, 2 * HOUR),
+        whole(Method::Live, 20 * HOUR),
+        whole(Method::Neg, DAY),
+        whole(Method::Req, 2 * DAY),
+        whole(Method::Live, 3 * DAY),
+    ];
+    let of = |p: &ReadingsDoc| -> Vec<(Method, i64)> {
+        p.items.iter().map(|i| (i.method, i.started_ms)).collect()
     };
-    assert_eq!(ids(page(window, 100, None).await), [13, 15, 12]);
+    let full = page(ReadingFilter::default(), 100, None).await;
+    let mut got = of(&full);
+    // in one millisecond the order is only that of the walk
+    got.sort_by_key(|&(m, at)| (-at, every.iter().position(|e| *e == (m, at))));
+    assert_eq!(got, every);
+    let refused = full.items.iter().find(|i| i.unserved > 0).unwrap();
+    assert_eq!(
+        serde_json::to_value(refused).unwrap(),
+        json!({ "method": "neg", "access": "anon", "kinds": [[1, 1], [6, 7]], "t_from": 100, "t_to": 200, "reached": 150,
+                "unread": [], "started_ms": NOW - DAY, "ended_ms": NOW - 23 * HOUR, "outcome": "refused",
+                "reason": "auth-required", "received": 30, "compared": 300, "unserved": 4 })
+    );
+    let live = full
+        .items
+        .iter()
+        .find(|i| i.method == Method::Live)
+        .unwrap();
+    assert_eq!((live.t_from, live.t_to, live.reached), (None, None, None));
+    assert_eq!(
+        (live.outcome, &live.reason),
+        (ReadingOutcome::Complete, &None)
+    );
+
+    let picked = async |filter: ReadingFilter| of(&page(filter, 100, None).await);
+    let of_live = ReadingFilter {
+        method: Some(Method::Live),
+        ..ReadingFilter::default()
+    };
+    assert_eq!(picked(of_live).await, [every[0], every[3], every[6]]);
+    let of_refused = ReadingFilter {
+        outcome: Some(ReadingOutcome::Refused),
+        ..ReadingFilter::default()
+    };
+    assert_eq!(picked(of_refused).await, [every[4]]);
+    let window = ReadingFilter {
+        since: instant(NOW - DAY),
+        until: instant(NOW - 3 * HOUR),
+        ..ReadingFilter::default()
+    };
+    assert_eq!(picked(window).await, [every[3], every[4]]);
     // hostile bounds: a time past the range of i64 milliseconds is the end of time, never a time before 1970
-    for (since, until, want) in [
-        (Some(u64::MAX), None, &[][..]),
-        (Some(FAR_MS + 1), None, &[]),
-        (None, Some(u64::MAX), &[14, 13, 15, 12, 11, 10]),
-        (None, Some(FAR_MS), &[14, 13, 15, 12, 11, 10]),
+    for (since, until, n) in [
+        (Some(u64::MAX), None, 0),
+        (Some(FAR_MS + 1), None, 0),
+        (None, Some(u64::MAX), every.len()),
+        (None, Some(FAR_MS), every.len()),
     ] {
-        let filter = SessionFilter {
+        let filter = ReadingFilter {
             since: since.map(Time::At),
             until: until.map(Time::At),
-            ..SessionFilter::default()
+            ..ReadingFilter::default()
         };
-        assert_eq!(
-            ids(page(filter, 100, None).await),
-            want,
-            "since {since:?} until {until:?}"
-        );
+        let got = picked(filter).await;
+        assert_eq!(got.len(), n, "since {since:?} until {until:?}");
     }
-    let mut walked = Vec::new();
-    let mut after = None;
-    loop {
-        let p = page(SessionFilter::default(), 4, after).await;
-        walked.extend(p.items.iter().map(|i| i.id));
-        after = p.next;
-        if after.is_none() {
-            break;
+    for limit in 1..=4 {
+        let (mut walked, mut after) = (Vec::new(), None);
+        loop {
+            let p = page(ReadingFilter::default(), limit, after).await;
+            walked.extend(of(&p));
+            after = p.next;
+            if after.is_none() {
+                break;
+            }
         }
+        assert_eq!(walked, of(&full), "{limit} a page");
     }
-    assert_eq!(walked, [14, 13, 15, 12, 11, 10]);
 
     let doc = lookup::relay(&store, &s, &discovered(), NOW).await.unwrap();
     let live = doc.live.unwrap();
     assert_eq!(
-        (
-            live.socket.as_str(),
-            live.sockets.live,
-            live.sockets.history,
-            live.session,
-            live.since_ms
-        ),
-        ("connected", 1, 1, Some(13), Some(NOW - 2 * HOUR))
+        (live.socket.as_str(), live.since_ms),
+        ("connected", Some(NOW - 2 * HOUR))
     );
     let c = &doc.received;
     assert_eq!(
-        (
-            c.last_24h,
-            c.total,
-            c.rejected,
-            c.announced.last_24h,
-            c.announced.total
-        ),
-        (35, 65, 2, 300, 300)
+        (c.last_24h, c.total, c.rejected, c.unserved),
+        (35, 65, 2, 4)
     );
-    // a collected relay with no status row and no open session: the socket of a new row, no session
+    // a relay whose socket is not connected is not heard, whatever its last reading was
     let t = lookup::relay(&store, &url("wss://t.example"), &discovered(), NOW)
         .await
         .unwrap();
     let live = t.live.unwrap();
-    assert_eq!(
-        (
-            live.socket.as_str(),
-            live.sockets.live,
-            live.session,
-            live.since_ms
-        ),
-        ("probe", 0, None, None)
-    );
+    assert_eq!((live.socket.as_str(), live.since_ms), ("probe", None));
 }
 
 // Property: `pace` is the interval of the census `open` + `read` check of docs/spec/census.md#host-part: 30 min for an
@@ -2237,8 +2198,8 @@ async fn relay_links_follow_the_relay_path() {
             .await
             .unwrap();
         assert_eq!(
-            [doc.links.checks, doc.links.nip11, doc.links.sessions],
-            ["checks", "nip11", "sessions"].map(|s| format!("{path}/-/{s}"))
+            [doc.links.checks, doc.links.nip11, doc.links.readings],
+            ["checks", "nip11", "readings"].map(|s| format!("{path}/-/{s}"))
         );
     }
 }

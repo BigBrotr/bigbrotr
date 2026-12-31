@@ -8,16 +8,8 @@ use bigbrotr_store::lookup;
 use bigbrotr_store::testkit::TempDb;
 use serde_json::{Value, json};
 
-use crate::fixture::{self, Ev, Rec, Sg, Ss, hex_of};
-use crate::world::{self, Chk, DAY, HOUR, MIN, NOW, R, Ses, Status, discovered, registry, url};
-
-/// `session`, a NIP-77 one whose lists held `remote_ids` ids.
-fn listed(session: Ses, remote_ids: u64) -> Ses {
-    Ses {
-        remote_ids,
-        ..session
-    }
-}
+use crate::fixture::{self, Ev, Rd, Rec, Sg, hex_of};
+use crate::world::{self, Chk, DAY, HOUR, MIN, NOW, R, Status, discovered, registry, url};
 
 /// One row of numbers read as the administrator. A subquery is Nullable to the engine; a `NULL` would come back as
 /// 2^64 - 1, which is no count of the fixture.
@@ -32,11 +24,10 @@ async fn numbers(db: &TempDb, select: &str) -> Vec<u64> {
 }
 
 // Property: the event document and the relay document print the names of the vocabulary with the values of the record:
-// `insert_day`, the marks, the presence words with `gone` and `gone_by_cause`, which hold `null` and never 0 while no
-// audit runs (v0.5), `received` with its `last_24h` and its `open_sessions`, the medians `open_p50_ms` and
+// `insert_day`, the marks, the presence words with `gone` and `gone_by_cause`, `received` with its `last_24h`, the medians `open_p50_ms` and
 // `read_p50_ms`, `last` of each span, the socket word of the row, and the tokens of `missing`; no name of before is in
 // either text. The replaced version of a coordinate carries its mark, and the current one does not; a relay with no
-// session has counts of 0 and a relay that is not collected `null` with `not_collected`.
+// reading has counts of 0 and a relay that is not collected `null` with `not_collected`.
 // Source of truth: docs/spec/README.md#vocabulary for the names, and the SQL below on the rows of the fixture.
 #[tokio::test]
 async fn documents_with_vocabulary_names() {
@@ -47,8 +38,8 @@ async fn documents_with_vocabulary_names() {
         .collect();
     registry(&db, &relays).await;
 
-    // Two versions of one coordinate: the older is replaced. Relay 1 served it live, 2 announced it, an ok session of 3
-    // covered its time without it, a session of 4 asked another time.
+    // Two versions of one coordinate: the older is replaced. Relay 1 served it live, 2 announced it, a reading of 3
+    // covered its time without it, one of 4 asked another time.
     let author = hex_of(3, 1);
     let created = u64::try_from(NOW / 1000 - 9 * 86_400).unwrap();
     let version = |n: u64, at: u64| {
@@ -67,11 +58,11 @@ async fn documents_with_vocabulary_names() {
             Sg::of(&old, 2, "neg", seen + HOUR),
             Sg::of(&new, 1, "live", seen + HOUR),
         ],
-        sessions: vec![
-            Ss::ok(1, 1, "req", created - 10, created + 100, seen),
-            Ss::ok(2, 2, "neg", created - 10, created + 100, seen),
-            Ss::ok(3, 3, "req", created - 10, created + 100, seen),
-            Ss::ok(4, 4, "req", created - 200, created - 100, seen),
+        readings: vec![
+            Rd::ok(1, "req", created - 10, created + 100, seen),
+            Rd::ok(2, "neg", created - 10, created + 100, seen),
+            Rd::ok(3, "req", created - 10, created + 100, seen),
+            Rd::ok(4, "req", created - 200, created - 100, seen),
         ],
         ..Rec::default()
     };
@@ -108,11 +99,11 @@ async fn documents_with_vocabulary_names() {
     let words = numbers(
         &db,
         &format!(
-            "(SELECT uniqExact(relay) FROM sessions WHERE started < fromUnixTimestamp64Milli({NOW})), \
-             (SELECT uniqExactIf(relay, method = 'live') FROM sightings WHERE {of}), \
-             (SELECT uniqExactIf(relay, method = 'neg') FROM sightings WHERE {of}), \
-             (SELECT uniqExact(relay) FROM sessions WHERE status = 'ok' AND t_from <= {created} AND t_to > {created} \
-                AND relay NOT IN (SELECT relay FROM sightings WHERE {of}))"
+            "(SELECT uniqExact(relay) FROM readings WHERE started_at < fromUnixTimestamp64Milli({NOW})), \
+             (SELECT uniqExactIf(relay, method = 'live') FROM presence_changes WHERE {of}), \
+             (SELECT uniqExactIf(relay, method = 'neg') FROM presence_changes WHERE {of}), \
+             (SELECT uniqExact(relay) FROM readings WHERE reached <= {created} AND t_to > {created} \
+                AND relay NOT IN (SELECT relay FROM presence_changes WHERE {of}))"
         ),
     )
     .await;
@@ -131,32 +122,19 @@ async fn documents_with_vocabulary_names() {
         doc["presence"],
         json!({ "at_ms": NOW, "relays": relays_at, "served": served, "announced": announced, "absent": 0,
             "gone": 0, "unknown": unknown,
-            "gone_by_cause": { "retention": 0, "superseded": 0, "deleted": 0, "expired": 0, "unexplained": 0 },
+            "gone_by_cause": { "superseded": 0, "deleted": 0, "expired": 0, "unexplained": 0 },
             "unknown_by_reason": { "not_asked": unknown - silent, "refused": 0, "not_provable": silent, "restricted_kind": 0,
                 "removed": 0 } })
     );
     assert_eq!(doc["missing"], json!({}));
 
-    // Relay 5: what it sent in its sessions, and its census checks of the last 24 h.
-    let mut rejected = Ses::closed(11, 5, "req", NOW - 3 * DAY, NOW - 2 * DAY, 20);
+    // Relay 5: what it sent in its readings, and its census checks of the last 24 h.
+    let mut rejected = Rd::ok(5, "req", 0, 100, NOW - 2 * DAY).received(20);
     rejected.rejected = 3;
-    world::sessions(
-        &db,
-        &[
-            Ses::closed(10, 5, "live", NOW - 20 * HOUR, NOW - 10 * HOUR, 5),
-            rejected,
-            listed(
-                Ses::closed(12, 5, "neg", NOW - 5 * HOUR, NOW - 4 * HOUR, 30),
-                300,
-            ),
-            listed(
-                Ses::closed(13, 5, "neg", NOW - 3 * DAY, NOW - 2 * DAY, 7),
-                70,
-            ),
-            Ses::open(14, 5, "live", NOW - 2 * HOUR),
-        ],
-    )
-    .await;
+    let mut unserved = Rd::ok(5, "neg", 0, 100, NOW - 4 * HOUR).received(30);
+    unserved.unserved = 7;
+    let live = Rd::live(5, NOW - 20 * HOUR, NOW - 10 * HOUR).received(5);
+    fixture::readings(&db, &[live, rejected, unserved]).await;
     world::status(
         &db,
         5,
@@ -186,33 +164,25 @@ async fn documents_with_vocabulary_names() {
         }
     };
     let doc = relay(5).await;
-    let day = format!("ended >= fromUnixTimestamp64Milli({})", NOW - DAY);
+    let day = format!("ended_at >= fromUnixTimestamp64Milli({})", NOW - DAY);
     let sums = numbers(
         &db,
-        &["last", "total", "rejected", "announced", "all_announced"]
-            .map(|part| {
-                let (value, filter) = match part {
-                    "last" => ("found", day.clone()),
-                    "total" => ("found", "1".to_owned()),
-                    "rejected" => ("rejected['kind']", "1".to_owned()),
-                    "announced" => ("remote_ids", format!("method = 'neg' AND {day}")),
-                    _ => ("remote_ids", "method = 'neg'".to_owned()),
-                };
-                format!(
-                    "(SELECT sum({value}) FROM sessions WHERE relay = 5 AND status != 'open' AND {filter})"
-                )
-            })
-            .join(", "),
+        &[
+            ("received", &*day),
+            ("received", "1"),
+            ("rejected['kind']", "1"),
+            ("unserved", "1"),
+        ]
+        .map(|(value, filter)| {
+            format!("(SELECT sum({value}) FROM readings WHERE relay = 5 AND {filter})")
+        })
+        .join(", "),
     )
     .await;
-    assert_eq!(sums, [35, 62, 3, 300, 370]);
-    let open = "(SELECT uniqExact(id) FROM sessions WHERE relay = 5 AND status = 'open')";
-    let open = numbers(&db, open).await;
-    assert_eq!(open, [1]);
+    assert_eq!(sums, [35, 55, 3, 7]);
     assert_eq!(
         doc["received"],
-        json!({ "last_24h": sums[0], "total": sums[1], "rejected": sums[2],
-            "announced": { "last_24h": sums[3], "total": sums[4] }, "open_sessions": open[0] })
+        json!({ "last_24h": sums[0], "total": sums[1], "rejected": sums[2], "unserved": sums[3] })
     );
     let medians = numbers(
         &db,
@@ -248,8 +218,8 @@ async fn documents_with_vocabulary_names() {
 
     // A relay that nothing was received from: counts of 0. One that is not collected: null, and the token of why.
     assert_eq!(
-        relay(1).await["received"]["announced"],
-        json!({ "last_24h": 0, "total": 0 })
+        relay(1).await["received"],
+        json!({ "last_24h": 0, "total": 0, "rejected": 0, "unserved": 0 })
     );
     let dormant = relay(6).await;
     assert_eq!(

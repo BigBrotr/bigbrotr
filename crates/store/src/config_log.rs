@@ -1,18 +1,15 @@
 //! `config_log` (docs/spec/data.md#small-record): one row per collect start and per move of the bottom of history,
 //! so every surface tells "provenance was off" or "this kind was `skip`" from "nothing was there"
-//! (docs/spec/config.md#provenance, docs/spec/data.md, "Provenance `off`"). collect writes it; the coverage of the
-//! statistics reads the row at its cut.
-
-use std::ops::RangeInclusive;
+//! (docs/spec/config.md#provenance, docs/spec/data.md, "Provenance `off`"). collect writes it; the coverage of a time
+//! reads the last row.
 
 use bigbrotr_core::doc::Provenance;
-use bigbrotr_core::policy::{KindClass, Kinds, Selector};
+use bigbrotr_core::policy::{KindClass, Selector};
 use bigbrotr_core::url::Network;
 use bigbrotr_core::{Kind, KindPolicy, Level};
 use serde::Serialize;
 use serde_json::{Map, Value};
 
-use crate::lookup::Door;
 use crate::reading::Reading;
 use crate::{Error, Store, ch_error};
 
@@ -36,10 +33,7 @@ pub struct ConfigStart {
 pub struct Asked {
     /// The oldest `created_at`; 0: all, `u64::MAX`: none.
     pub since: u64,
-    /// The kinds that it does not ask for, as sorted runs `(first, last)` that never touch. A count with no kind
-    /// compares them with the notes of the sessions, so both are of `Kinds::history`
-    /// (docs/spec/statistics.md#coverage).
-    pub skipped: Vec<(u16, u16)>,
+    pub policy: KindPolicy,
 }
 
 #[derive(clickhouse::Row, Serialize)]
@@ -75,41 +69,23 @@ impl Store {
             .await
             .map_err(ch_error(at))
     }
-
-    /// What collect asked for by its last row up to the end of the insert day `cut`. `None`: there was none, or
-    /// `policy` does not read its levels.
-    pub async fn asked_at(&self, cut: u16) -> Result<Option<Asked>, Error> {
-        asked_at(&self.reading(), cut).await
-    }
 }
 
-impl Door<'_> {
-    /// `Store::asked_at` inside the limits of the request.
-    pub async fn asked_at(self, cut: u16) -> Result<Option<Asked>, Error> {
-        asked_at(&self.clickhouse(), cut).await
-    }
-}
-
-/// `Store::asked_at` through `ch`, a client of the store that can carry the limits of a request.
-pub(crate) async fn asked_at(ch: &Reading, cut: u16) -> Result<Option<Asked>, Error> {
+/// What collect asked for by its last row up to `at_ms`, Unix ms. `None`: there was none, or `policy` does not read its
+/// levels.
+pub(crate) async fn asked_at(ch: &Reading, at_ms: i64) -> Result<Option<Asked>, Error> {
     let row: Option<(u64, String)> = ch
         .query(
-            "SELECT since, levels FROM config_log WHERE at < toDateTime64(toDate(?) + 1, 3, 'UTC') \
+            "SELECT since, levels FROM config_log WHERE at <= fromUnixTimestamp64Milli(?) \
              ORDER BY at DESC LIMIT 1",
         )
-        .bind(cut)
+        .bind(at_ms)
         .fetch_optional()
         .await
-        .map_err(ch_error("read the config_log row at a cut"))?;
+        .map_err(ch_error("read the config_log row of an instant"))?;
     Ok(row.and_then(|(since, levels)| {
-        Some(Asked {
-            since,
-            skipped: Kinds::history(&policy(&levels)?)
-                .skipped()
-                .into_iter()
-                .map(RangeInclusive::into_inner)
-                .collect(),
-        })
+        let policy = policy(&levels)?;
+        Some(Asked { since, policy })
     }))
 }
 

@@ -225,7 +225,7 @@ impl Reads<'_> {
 
     /// The provenance of the insert period of `body` (`config_log`, docs/spec/api.md#res-event): `off` when a period
     /// with provenance `off` holds some instant of its insert day (the newest row at or before the day's start, or a
-    /// row inside the day) and no sighting of this installation was written on that day.
+    /// row inside the day) and no change that this installation noticed was written on that day.
     pub(super) async fn provenance(&self, body: &Body) -> Result<Provenance, Error> {
         let start = i64::from(body.insert_day) * DAY_MS;
         let periods: Vec<(i64, String)> = self
@@ -249,17 +249,16 @@ impl Reads<'_> {
         if !off {
             return Ok(Provenance::All);
         }
-        // FINAL: each sighting key once, with its least `ins`, at any number of unmerged rows
-        // (docs/spec/data.md#exact-counts)
+        // FINAL: a change that is written twice has its least insert day
         let recorded: u64 = self
             .query(&format!(
-                "SELECT count() FROM bigbrotr.sightings FINAL \
-                 WHERE created_at = {} AND id = unhex('{}') AND src = 0 AND ins = {}",
+                "SELECT count() FROM bigbrotr.presence_changes FINAL \
+                 WHERE created_at = {} AND id = unhex('{}') AND import_id = 0 AND insert_day = {}",
                 body.created_at, body.id, body.insert_day
             ))
             .fetch_one()
             .await
-            .map_err(ch_error("read the sightings of the insert day"))?;
+            .map_err(ch_error("read the changes of the insert day"))?;
         Ok(if recorded > 0 {
             Provenance::All
         } else {
@@ -345,7 +344,7 @@ impl Reads<'_> {
             return Ok((seen, FirstRelays::default()));
         };
         let declared = list.map_or(Vec::new(), |list| list.relays);
-        let first = page::first(self, event, (&rows, &answers), at_ms, first, declared).await?;
+        let first = page::first(self, (&rows, &answers), at_ms, first, declared).await?;
         Ok((seen, first))
     }
 
@@ -435,7 +434,7 @@ fn write_relays(list: &WriteList, answers: &[Answer]) -> Result<WriteRelays, Loo
     })
 }
 
-/// The sighting counts of the rows of `bb.sightings_of`; `None` when the event has none.
+/// The sighting counts of the event; `None` when it has none.
 fn counts(rows: &[page::Row]) -> Option<SightingCounts> {
     let first_seen_ms = rows.iter().map(|r| r.first_seen_ms).min()?;
     let first_live_ms = rows

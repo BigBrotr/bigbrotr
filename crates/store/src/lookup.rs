@@ -3,7 +3,7 @@
 //! and the keys of the record as the ClickHouse user of the store, `reader` for the CLI; one relay, the relay list,
 //! and the checks and readings of a relay, from the registry and the census rows. From v0.4 `query` calls the same
 //! functions, with the limits of its request (`Door`). The views give the words and their proofs (`bb.presence_of`)
-//! and the sightings (`bb.sightings_of`); this module counts them and fills the documents of `core::doc`, and adds no
+//! and the changes of the event (`bb.presence_changes_of`); this module counts them and fills the documents of `core::doc`, and adds no
 //! rule of presence of its own. Beside them, the addresses of the relay counts (`address_counts`).
 
 mod addresses;

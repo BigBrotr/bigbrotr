@@ -189,13 +189,14 @@ pub enum VerifiedAt {
     Admission,
 }
 
-/// The sighting rows of the event by method (`bb.sightings_of`).
+/// The sightings of the event by method: a relay, a method, an access and an import run count once
+/// (`bb.presence_changes_of`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct SightingCounts {
     pub rows: u64,
     /// The first sighting of any method and source.
     pub first_seen_ms: i64,
-    /// The first `live` sighting of this installation (`src = 0`); null when no relay sent it live.
+    /// The first `live` sighting of this installation; null when no relay sent it live.
     pub first_live_ms: Option<i64>,
     /// The sightings by the way that they came.
     #[schemars(title = "By method")]
@@ -289,15 +290,15 @@ pub struct EventRelay {
     pub presence: PresenceWord,
     /// Why the word is `unknown`; null for the other words.
     pub reason: Option<UnknownReason>,
-    /// For `absent`: the start of the proving session, or the time of the removal; else null.
+    /// For `absent`: the start of the reading that proves it, or when the removal was noticed; else null.
     pub absent_as_of_ms: Option<i64>,
     /// The first sighting of any method; null when there is none.
     pub first_seen_ms: Option<i64>,
     /// The sightings up to `at_ms`, one per method, access and import run, by `first_seen_ms`.
     pub sightings: Vec<RelaySighting>,
-    /// The `gone` and `back` of later audits, by `at_ms`.
+    /// Each time that it appeared on the relay or vanished from it, by `at_ms`.
     pub transitions: Vec<Transition>,
-    /// For `absent`; else null. The sightings before a removal are in `sightings`.
+    /// What `presence` stands on; null where nothing was asked, and for a kind that no reading proves absent.
     pub proof: Option<Proof>,
 }
 
@@ -344,8 +345,6 @@ pub struct RelaySighting {
     pub first_seen_ms: i64,
     /// First seen minus `created_at`, only for a `live` sighting of this installation; else null.
     pub delay_ms: Option<i64>,
-    /// The session of the relay and method that was open at `first_seen_ms`; null when none of this installation was.
-    pub session: Option<u64>,
     /// The other URL of the relay by which the sighting came; absent when it came by the relay's own URL.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(with = "String")]
@@ -364,99 +363,80 @@ pub enum UnknownReason {
     Removed,
 }
 
-// docs/spec/collect.md#audit.
-/// A `gone` or `back` of a later audit.
+/// One change of the event on the relay that this installation noticed.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct Transition {
-    /// What the audit found: the event `gone` from the relay, or `back` on it.
+    /// The event `appeared` on the relay, or it `vanished` from it.
     pub change: TransitionState,
-    /// The start of the audit session that saw it, in Unix milliseconds: the relay said what it holds at that time or
-    /// later.
+    /// When it was noticed, in Unix milliseconds: the change itself came before.
     pub at_ms: i64,
-    /// The end of that session: the relay said it by then.
-    pub ended_ms: i64,
-    /// The number of the audit session.
-    pub session: u64,
-    /// The removal cause of a `gone`, computed at read time; null for `back`.
+    /// The removal cause of a `vanished`, computed at read time; null for `appeared`.
     pub cause: Option<RemovalCause>,
-    /// For `back`, how the session read the relay: `req` got the event from its pages; `neg` compared sets of ids, and got
-    /// the id alone, or a target of a deletion request by its id. Null for `gone`.
-    #[serde(default)]
+    /// For `appeared`, how it was noticed: `neg` got the id alone. Null for `vanished`.
     pub method: Option<Method>,
 }
 
-/// What an audit found: the event left the relay, or it is there again. A closed list.
+/// A closed list.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "lowercase")]
 pub enum TransitionState {
-    Gone,
-    Back,
+    Appeared,
+    Vanished,
 }
 
-// docs/spec/statistics.md#removal-causes.
 /// Why a relay dropped an event: the first cause of the list that holds. An open list.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum RemovalCause {
-    Retention,
     Superseded,
     Deleted,
     Expired,
     Unexplained,
 }
 
-// docs/spec/api.md#presence.
-/// The proof of an `absent`.
+/// What the word of a relay stands on.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "lowercase")]
 pub enum Proof {
-    /// A closed session that covered the event's time and did not find it.
-    Session(ProofSession),
-    /// A `gone` row of a later audit, after the relay served the event.
-    Transition(Transition),
-    /// A retention horizon of the relay below which the event's `created_at` falls. A relay with no sighting is then
-    /// `absent` but not `gone`.
-    Retention(RetentionProof),
+    /// The change that says it: the event appeared, or it vanished after it was there.
+    Change(ProofChange),
+    /// The reading that asked for the time and the kind of the event: with `absent` it got through and did not find it;
+    /// with `unknown` it proves nothing, or the relay refused it.
+    Reading(ProofReading),
+    /// An operator removed the copies: with `unknown`.
+    Prune(ProofPrune),
 }
 
-/// The session that proves absence as of its start.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-pub struct ProofSession {
-    /// The number of the session.
-    pub id: u64,
+pub struct ProofChange {
     pub method: Method,
     pub access: Access,
+    /// The import run that brought it; null for this installation.
+    pub import_id: Option<u16>,
+    pub noticed_ms: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct ProofReading {
+    pub method: Method,
+    pub access: Access,
+    pub started_ms: i64,
+    pub ended_ms: i64,
+    /// The `created_at` that it asked for, `[t_from, t_to)`.
     pub t_from: u64,
     pub t_to: u64,
-    pub status: crate::session::Status,
-    pub ended_ms: i64,
+    /// Down to where it read all.
+    pub reached: u64,
+    pub outcome: super::ReadingOutcome,
+    /// Why it is not complete; empty when it is.
+    pub reason: String,
 }
 
-// docs/spec/data.md#transitions.
-/// The `retention` row of the relay whose `[t_from, t_min)` holds the event's `created_at`.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-pub struct RetentionProof {
-    /// The start of the audit session that found the horizon: `absent_as_of_ms`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct ProofPrune {
+    /// The number of the action (`prune_log`).
+    pub id: u64,
+    /// What it removed: `months`, `kind`, `author`, `id`, `keep` or `provenance`.
+    pub what: String,
     pub at_ms: i64,
-    /// The end of that session.
-    pub ended_ms: i64,
-    /// The number of the audit session that found the horizon.
-    pub session: u64,
-    pub access: Access,
-    /// The start of the audited window.
-    pub t_from: u64,
-    /// The oldest `created_at` that the relay holds in the window, of the kind `kind` when it has one.
-    pub t_min: u64,
-    /// The kind of the event, when the relay drops this kind sooner than the rest: it holds older events of other kinds.
-    /// Null: the horizon of the whole relay.
-    pub kind: Option<u16>,
-    pub cause: RetentionCause,
-}
-
-// docs/spec/statistics.md#removal-causes.
-/// The removal cause of a retention proof, always `retention`. A closed list.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "snake_case")]
-pub enum RetentionCause {
-    Retention,
 }

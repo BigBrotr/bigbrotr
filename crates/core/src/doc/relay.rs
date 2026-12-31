@@ -283,8 +283,6 @@ pub struct YesNoUnknown {
 pub struct Removals {
     /// `YYYY-MM` of the audit.
     pub month: String,
-    /// The events that the relay dropped with every older one: they were older than it keeps.
-    pub retention: u64,
     /// The events that the relay dropped after a newer version came.
     pub superseded: u64,
     /// The events that the relay dropped after a deletion or vanish request; null while the targets of these requests are
@@ -308,7 +306,6 @@ impl Removals {
     pub fn new(month: String, gone: &GoneByCause, back: u64, audited: u64) -> Removals {
         Removals {
             month,
-            retention: gone.retention,
             superseded: gone.superseded,
             deleted: gone.deleted,
             expired: gone.expired,

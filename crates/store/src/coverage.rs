@@ -1,8 +1,6 @@
 //! What collect reads of the record when it starts and at its ticks: what each relay gave on the last closed day and sends
-//! live, and what a prune took. In `denominators`: what a count of a month was counted among; in `window`: the same of any
-//! time, now.
+//! live, and what a prune took. In `window`: how many relays gave their history of a time.
 
-mod denominators;
 mod window;
 
 use std::collections::{HashMap, HashSet};
@@ -14,7 +12,6 @@ use bigbrotr_core::{Kind, RelayId, clock};
 use crate::ops::prune::Select;
 use crate::{Error, Store, ch_error};
 
-pub use denominators::{Count, Denominators, denominators, weighed};
 pub use window::{CoverageAt, Covered};
 
 impl Store {

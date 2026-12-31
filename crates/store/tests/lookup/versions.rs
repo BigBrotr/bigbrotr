@@ -10,7 +10,7 @@ use bigbrotr_store::locator::Locator;
 use bigbrotr_store::lookup::{self, EventRelayFilter, LookupError};
 use bigbrotr_store::testkit;
 
-use super::fixture::{self, DAY, Ev, HOUR, NOW_MS, Rec, S0, Sg, Ss, hex_of, instant, n64};
+use super::fixture::{self, DAY, Ev, HOUR, NOW_MS, Rd, Rec, S0, Sg, hex_of, instant, n64};
 use super::{C0, id, key, r_tag};
 
 const AT: i64 = S0 + 5 * DAY;
@@ -600,7 +600,7 @@ async fn write_relays_of_3000_lists() {
 
 // Property (hostile): relay URLs of 2,000 characters, 140 of them, are more text than one statement takes. An author's
 // list that names them all, and a page of the relays of an event that they all served, still give each relay its
-// answer and each item its session. No statement of the two reads the log of the states of the relays, which grows with
+// answer and an item. No statement of the two reads the log of the states of the relays, which grows with
 // every round of the census. Source of truth: the rows below (docs/spec/api.md#res-event,
 // docs/spec/api.md#res-event-relays), and `read_rows` of ClickHouse's own `system.query_log`.
 #[tokio::test]
@@ -625,14 +625,8 @@ async fn long_relay_urls() {
     };
     for (n, _) in &relays {
         rec.sightings.push(Sg::of(&e, *n, "req", S0));
-        rec.sessions.push(Ss::ok(
-            u64::from(*n) + 2_000,
-            *n,
-            "req",
-            C0 - 10,
-            C0 + 10,
-            S0 + HOUR,
-        ));
+        rec.readings
+            .push(Rd::ok(*n, "req", C0 - 10, C0 + 10, S0 + HOUR));
     }
     rec.write(&db).await;
     let log = "INSERT INTO relay_state_log SELECT 1 + number % 140, 1 + number, 'active', 'active', 'up', 'answered', 0, \
@@ -657,15 +651,8 @@ async fn long_relay_urls() {
     let page = fixture::event_relays(&store, &id(&e.id), instant(AT), NOW_MS, &filter, 200, None)
         .await
         .unwrap();
-    let mut got: Vec<(String, u64)> = page
-        .items
-        .iter()
-        .map(|i| (i.relay.clone(), i.sightings[0].session.unwrap()))
-        .collect();
-    let mut want: Vec<(String, u64)> = relays
-        .iter()
-        .map(|(n, u)| (u.clone(), u64::from(*n) + 2_000))
-        .collect();
+    let mut got: Vec<&String> = page.items.iter().map(|i| &i.relay).collect();
+    let mut want: Vec<&String> = relays.iter().map(|(_, url)| url).collect();
     got.sort();
     want.sort();
     assert_eq!(got, want);
@@ -673,63 +660,6 @@ async fn long_relay_urls() {
                  AND query_kind = 'Select' AND query NOT LIKE '%query_log%'";
     let read: Vec<u64> = db.query_log(asked, 15).await;
     assert!(read.iter().all(|rows| *rows < 100_000), "{read:?}");
-}
-
-// Property: the sessions that prove the sightings of an event cost no read of the months before them: with 300,000 of
-// 1,500 relays in one part with the later ones, the page of an event on 200 of these relays names the session of each
-// sighting. Source of truth: the rows below, and `read_rows` of ClickHouse's own `system.query_log`.
-#[tokio::test]
-async fn older_sessions_cost_nothing() {
-    let db = fixture::database().await;
-    let e = Ev::new(&hex_of(1, 1), &hex_of(2, 1), 1, C0);
-    let on: Vec<u32> = (1..=200).map(|n| n * 7).collect();
-    let rec = Rec {
-        relays: on.iter().map(|n| super::relay(*n)).collect(),
-        events: vec![e.clone()],
-        sightings: on.iter().map(|n| Sg::of(&e, *n, "req", S0)).collect(),
-        ..Rec::default()
-    };
-    rec.write(&db).await;
-    let of = |first: u64, at: &str, rows: u32| {
-        format!(
-            "INSERT INTO sessions (id, relay, access, method, filter, t_from, t_to, started, ended, status) \
-             SELECT {first} + number, 1 + number % 1500, 'anon', 'req', '{{}}', 0, 1, {at} AS s, s + 5, 'ok' FROM numbers({rows})"
-        )
-    };
-    let second = S0 / 1_000;
-    for sql in [
-        of(
-            10_000,
-            &format!("{} + number * 86", second - 300 * 86_400),
-            300_000,
-        ),
-        of(1_000_000, &format!("{second} - 1"), 1_500),
-        "OPTIMIZE TABLE sessions FINAL".to_owned(),
-    ] {
-        db.clickhouse().query(&sql).execute().await.unwrap();
-    }
-    let store = db.store_as(&db.reader().await).await;
-    let filter = EventRelayFilter::default();
-    let page = fixture::event_relays(&store, &id(&e.id), instant(AT), NOW_MS, &filter, 200, None)
-        .await
-        .unwrap();
-    let mut got: Vec<(String, Option<u64>)> = page
-        .items
-        .iter()
-        .map(|i| (i.relay.clone(), i.sightings[0].session))
-        .collect();
-    let mut want: Vec<(String, Option<u64>)> = on
-        .iter()
-        .map(|n| (super::relay(*n).1, Some(1_000_000 + u64::from(*n) - 1)))
-        .collect();
-    got.sort();
-    want.sort();
-    assert_eq!(got, want);
-    let asked = "SELECT read_rows FROM system.query_log WHERE type = 'QueryFinish' AND current_database = ? \
-                 AND query_kind = 'Select' AND query LIKE '%FROM %sessions FINAL WHERE has(address.1, relay)%' \
-                 AND query NOT LIKE '%query_log%'";
-    let read: Vec<u64> = db.query_log(asked, 1).await;
-    assert!(matches!(read[..], [rows] if rows < 60_000), "{read:?}");
 }
 
 // Property: a version that an epoch has stored and not acknowledged is the current one also where the author has an older

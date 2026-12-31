@@ -524,7 +524,7 @@ impl LiveLists {
 }
 
 /// A set of kinds as sorted closed runs that never touch: `[[0,1],[30023,30023]]`.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
 pub struct KindRuns(Vec<[u16; 2]>);
 
 impl KindRuns {

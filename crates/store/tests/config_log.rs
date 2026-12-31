@@ -4,7 +4,8 @@
 use bigbrotr_core::doc::Provenance;
 use bigbrotr_core::url::Network;
 use bigbrotr_core::{Kind, Level};
-use bigbrotr_store::config_log::{Asked, ConfigStart, policy};
+use bigbrotr_store::config_log::{ConfigStart, policy};
+use bigbrotr_store::coverage::CoverageAt;
 use bigbrotr_store::testkit::TempDb;
 
 /// The rows of `config_log` by SQL, in the order of time: time ms, hash in hex, provenance word, levels text, since,
@@ -90,21 +91,29 @@ async fn config_log_rows_as_collect() {
     assert_eq!(back, second.levels);
 }
 
-// Property: a cut reads the last start before the end of its insert day: one in the last ms of the day counts, one in
-// the first ms of the next day does not, and before the first start there is none. The kinds that history does not ask
-// for are those at `skip` and every ephemeral kind, also one that the file keeps from live. Levels that no build
-// writes give no answer. Restricted: the user `reader`, for whom a document is made, reads it. Source of truth: the
-// starts as written here, docs/spec/statistics.md#coverage, docs/spec/collect.md#levels.
+// Property: the coverage of a time rests on the last start at or before its instant: one in the same ms counts, one a ms
+// later does not, and before the first start there is none. The kinds that history does not ask for are those at `skip`
+// and every ephemeral kind, also one that the file keeps from live. Levels that no build writes give no answer.
+// Restricted: the user `reader`, for whom a document is made, reads it. Source of truth: the starts as written here.
 #[tokio::test]
-async fn a_cut_reads_the_start_before_it() {
-    const CUT: u16 = 20_796;
+async fn the_coverage_rests_on_the_last_start() {
+    const AT: u64 = 1_796_860_800_000;
     let db = TempDb::new().await;
     let collect = db.store_as("collect").await;
     let reader = db.store_as(&db.reader().await).await;
-    assert_eq!(reader.asked_at(CUT).await.unwrap(), None);
-    let end = i64::from(CUT + 1) * 86_400_000;
-    let start = |at_ms: i64, since: u64, levels: serde_json::Value| ConfigStart {
-        at_ms,
+    // the first second that history asks for at `at_ms`, for each of these kinds
+    let asked = async |at_ms: u64| {
+        let now = std::time::UNIX_EPOCH + std::time::Duration::from_millis(at_ms);
+        let at = CoverageAt::read(&reader, (0, u64::MAX), None, now, usize::MAX);
+        let at = at.await.unwrap().unwrap();
+        [&[][..], &[1], &[7], &[20_001]].map(|kinds| {
+            let covered = at.covered((0, u64::MAX), kinds, None);
+            covered.map(|covered| covered.since)
+        })
+    };
+    assert_eq!(asked(AT).await, [None; 4]);
+    let start = |at_ms: u64, since: u64, levels: serde_json::Value| ConfigStart {
+        at_ms: i64::try_from(at_ms).unwrap(),
         config_hash: [0; 32],
         provenance: Provenance::All,
         levels,
@@ -113,30 +122,20 @@ async fn a_cut_reads_the_start_before_it() {
     };
     let keeps_live = serde_json::json!({ "default": "full", "7": "skip", "20001": "full" });
     for row in [
-        start(end, u64::MAX, serde_json::json!({ "default": "full" })),
-        start(end - 1, 1_700_000_000, keeps_live),
-        start(end - 2, 0, serde_json::json!({ "default": "full" })),
-        start(
-            end + 86_400_000,
-            0,
-            serde_json::json!({ "default": "most" }),
-        ),
+        start(AT + 1, u64::MAX, serde_json::json!({ "default": "full" })),
+        start(AT, 1_700_000_000, keeps_live),
+        start(AT - 1, 5, serde_json::json!({ "default": "full" })),
+        start(AT + 2, 0, serde_json::json!({ "default": "most" })),
     ] {
         collect.log_config(&row).await.unwrap();
     }
-    let asked = |since, skipped: &[(u16, u16)]| {
-        Some(Asked {
-            since,
-            skipped: skipped.to_vec(),
-        })
-    };
-    let ephemeral = (20_000, 29_999);
-    assert_eq!(reader.asked_at(CUT - 1).await.unwrap(), None);
-    let first = asked(1_700_000_000, &[(7, 7), ephemeral]);
-    assert_eq!(reader.asked_at(CUT).await.unwrap(), first);
-    let second = asked(u64::MAX, &[ephemeral]);
-    assert_eq!(reader.asked_at(CUT + 1).await.unwrap(), second);
-    assert_eq!(reader.asked_at(CUT + 2).await.unwrap(), None);
+    assert_eq!(asked(AT - 2).await, [None; 4]);
+    assert_eq!(asked(AT - 1).await, [Some(5), Some(5), Some(5), None]);
+    let since = Some(1_700_000_000);
+    assert_eq!(asked(AT).await, [since, since, None, None]);
+    // it asks for nothing of the past
+    assert_eq!(asked(AT + 1).await, [None; 4]);
+    assert_eq!(asked(AT + 2).await, [None; 4]);
 }
 
 // Property: `policy` gives each kind the level of the rule that names it, for each form of a left side, and nothing for

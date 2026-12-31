@@ -1,20 +1,19 @@
 //! `bigbrotr.event_relays/1` (docs/spec/api.md#res-event-relays) and the presence summary of an event: the words of
-//! `bb.presence_of` (every relay that collect read up to the instant or that has a sighting) joined with the rows of `bb.sightings_of`, each
-//! with its session and the alias URL that it came by.
+//! `bb.presence_of` (every relay that collect read up to the instant or that has a sighting) joined with the sightings of
+//! the event, each with the alias URL that it came by.
 
 use std::cmp::Ordering;
-use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 
 use bigbrotr_core::doc::{
-    Cost, EventBody, EventRelay, EventRelaysDoc, EventRelaysFormat, GoneByCause, Link, Links,
-    Missing, MissingWord, NamesRelays, Presence, PresenceCounts, PresenceWord, Proof, Provenance,
+    Cost, EventRelay, EventRelaysDoc, EventRelaysFormat, GoneByCause, Link, Links, Missing,
+    MissingWord, NamesRelays, Presence, PresenceCounts, PresenceWord, Proof, Provenance,
     RelaySighting, RemovalCause, Transition, TransitionState, UnknownByReason, UnknownReason,
 };
 use bigbrotr_core::time::{End, Time};
 use bigbrotr_core::url::{RelayUrl, canonical};
 use bigbrotr_core::{Access, Method};
 use serde::Deserialize;
-use serde::de::IgnoredAny;
 
 use super::cursor::{self, Place, RelayPlace};
 use super::{Head, LookupError, Reads, event, lists};
@@ -86,7 +85,8 @@ fn each_once(words: &[PresenceWord]) -> Vec<&'static str> {
     words.into_iter().map(PresenceWord::as_str).collect()
 }
 
-/// One row of `bb.sightings_of`: a canonical relay, method, access and import run (`None`: this installation).
+/// One sighting: the first time that the event appeared on a canonical relay by one method, access and import run (`None`:
+/// this installation).
 #[derive(clickhouse::Row, Deserialize)]
 pub(super) struct Row {
     relay: String,
@@ -95,9 +95,11 @@ pub(super) struct Row {
     pub(super) import_id: Option<u16>,
     pub(super) first_seen_ms: i64,
     delay_ms: Option<i64>,
+    /// The address by which it came.
+    url: String,
 }
 
-/// The word of one relay with what proves it: `reason` with `unknown` alone, `absent` with the other two.
+/// The word of one relay with what it stands on: `reason` with `unknown` alone, `absent_as_of_ms` with `absent`.
 #[derive(Clone, Debug)]
 pub(super) struct Answer {
     pub(super) relay: String,
@@ -105,9 +107,9 @@ pub(super) struct Answer {
     reason: Option<UnknownReason>,
     absent_as_of_ms: Option<i64>,
     proof: Option<Proof>,
-    /// With `absent` by a removal after a sighting: its cause.
+    /// With `absent` where the event vanished: its cause.
     gone: Option<RemovalCause>,
-    /// Every `gone` and `back` up to the instant, by `at_ms`.
+    /// Every change up to the instant, by `at_ms`.
     transitions: Vec<Transition>,
 }
 
@@ -117,30 +119,9 @@ struct WordRow {
     presence: String,
     reason: Option<String>,
     absent_as_of: Option<i64>,
+    cause: Option<String>,
     proof: String,
-    moves: Vec<(String, i64, i64, u64, String)>,
-}
-
-/// The proof of `absent` as the view writes it: beside a removal it names the sighting before it, which the document has
-/// among the sightings of the relay; `null` for a relay that never gave the event.
-#[derive(Deserialize)]
-struct AbsentProof {
-    #[serde(flatten)]
-    proof: Proof,
-    #[serde(default)]
-    served_before: Option<IgnoredAny>,
-}
-
-impl AbsentProof {
-    /// The cause of a removal after the relay gave the event.
-    fn gone(&self) -> Option<RemovalCause> {
-        self.served_before.as_ref()?;
-        match &self.proof {
-            Proof::Session(_) => None,
-            Proof::Transition(t) => t.cause,
-            Proof::Retention(_) => Some(RemovalCause::Retention),
-        }
-    }
+    moves: Vec<(String, i64, String)>,
 }
 
 /// `at_ms` as the `at` of the presence rule: ClickHouse reads a bare number or a text by its digits, and refuses those of
@@ -156,17 +137,11 @@ fn bad(view: &'static str, detail: String) -> LookupError {
 impl WordRow {
     fn answer(self) -> Result<Answer, LookupError> {
         let bad = |detail: String| bad("bb.presence_of", detail);
-        let (mut reason, mut proof, mut gone) = (None, None, None);
+        let mut reason = None;
         let word = match (self.presence.as_str(), self.reason.as_deref()) {
             ("served", None) => PresenceWord::Served,
             ("announced", None) => PresenceWord::Announced,
-            ("absent", None) if self.absent_as_of.is_some() => {
-                let read = serde_json::from_str::<AbsentProof>(&self.proof);
-                let read = read.map_err(|e| bad(format!("proof {}: {e}", self.proof)))?;
-                gone = read.gone();
-                proof = Some(read.proof);
-                PresenceWord::Absent
-            }
+            ("absent", None) if self.absent_as_of.is_some() => PresenceWord::Absent,
             ("unknown", Some(why)) => {
                 reason = Some(match why {
                     "not_asked" => UnknownReason::NotAsked,
@@ -185,26 +160,26 @@ impl WordRow {
                 )));
             }
         };
-        // the last text is the cause of a `gone` and the method of a `back`
-        let moved = |(change, at_ms, ended_ms, session, how): (String, i64, i64, u64, String)| {
+        let cause = |cause: String| {
+            serde_json::from_value(cause.into()).map_err(|e| bad(format!("cause: {e}")))
+        };
+        let proof = match self.proof.as_str() {
+            "{}" => None,
+            proof => {
+                let read = serde_json::from_str::<Proof>(proof);
+                Some(read.map_err(|e| bad(format!("proof {proof}: {e}")))?)
+            }
+        };
+        // the last text is the cause of a `vanished` and the method of an `appeared`
+        let moved = |(change, at_ms, how): (String, i64, String)| {
             let (change, cause, method) = match change.as_str() {
-                "gone" => {
-                    let cause = serde_json::from_value(how.into());
-                    let cause = cause.map_err(|e| bad(format!("cause of a gone row: {e}")))?;
-                    (TransitionState::Gone, Some(cause), None)
-                }
-                "back" => {
-                    let method = serde_json::from_value(how.into());
-                    let method = method.map_err(|e| bad(format!("method of a back row: {e}")))?;
-                    (TransitionState::Back, None, Some(method))
-                }
+                "vanished" => (TransitionState::Vanished, Some(cause(how)?), None),
+                "appeared" => (TransitionState::Appeared, None, Some(method(&how)?)),
                 other => return Err(bad(format!("change {other}"))),
             };
             Ok(Transition {
                 change,
                 at_ms,
-                ended_ms,
-                session,
                 cause,
                 method,
             })
@@ -215,7 +190,7 @@ impl WordRow {
             reason,
             absent_as_of_ms: self.absent_as_of,
             proof,
-            gone,
+            gone: self.cause.map(cause).transpose()?,
             transitions: self
                 .moves
                 .into_iter()
@@ -225,13 +200,17 @@ impl WordRow {
     }
 }
 
-/// The rows of `bb.sightings_of` for `id`, the first seen first.
+/// The sightings of the event `id`, the first seen first. An address of a relay has changes of its own: the relay has the
+/// first of them.
 pub(super) async fn seen(reads: &Reads<'_>, id: &str) -> Result<Vec<Row>, Error> {
     reads
         .query(&format!(
-            "SELECT relay, method, access, import_id, toUnixTimestamp64Milli(first_seen) AS first_seen_ms, delay_ms \
-             FROM {} ORDER BY first_seen, relay, method, access, import_id",
-            view("bb.sightings_of", &[("id", &format!("'{id}'"))])
+            "SELECT relay, method, access, import_id, toUnixTimestamp64Milli(min(noticed_at)) AS first_seen_ms, \
+                    argMin(tuple(delay_ms), (noticed_at, url != relay, url)).1 AS delay_ms, \
+                    argMin(url, (noticed_at, url != relay, url)) AS url \
+             FROM {} WHERE change = 'appeared' GROUP BY relay, method, access, import_id \
+             ORDER BY first_seen_ms, relay, method, access, import_id",
+            view("bb.presence_changes_of", &[("id", &format!("'{id}'"))])
         ))
         .fetch_all()
         .await
@@ -268,7 +247,7 @@ pub(super) async fn answers(
     );
     let rows: Vec<WordRow> = reads
         .query(&format!(
-            "SELECT relay, presence, reason, toUnixTimestamp64Milli(absent_as_of) AS absent_as_of, proof, moves \
+            "SELECT relay, presence, reason, toUnixTimestamp64Milli(absent_as_of) AS absent_as_of, cause, proof, moves \
              FROM {rule} ORDER BY relay"
         ))
         .fetch_all()
@@ -291,7 +270,6 @@ pub(super) fn summary(answers: &[Answer]) -> Result<Presence, LookupError> {
         gone: crate::count(answers.iter().filter(|a| a.gone.is_some()).count()),
         unknown: of(PresenceWord::Unknown),
         gone_by_cause: GoneByCause {
-            retention: gone(RemovalCause::Retention),
             superseded: gone(RemovalCause::Superseded),
             deleted: Some(gone(RemovalCause::Deleted)),
             expired: gone(RemovalCause::Expired),
@@ -314,7 +292,7 @@ fn method(text: &str) -> Result<Method, LookupError> {
         "req" => Ok(Method::Req),
         "neg" => Ok(Method::Neg),
         "import" => Ok(Method::Import),
-        other => Err(bad("bb.sightings_of", format!("method {other}"))),
+        other => Err(bad("bb.presence_changes_of", format!("method {other}"))),
     }
 }
 
@@ -322,111 +300,8 @@ fn access(text: &str) -> Result<Access, LookupError> {
     match text {
         "anon" => Ok(Access::Anon),
         "auth" => Ok(Access::Auth),
-        other => Err(bad("bb.sightings_of", format!("access {other}"))),
+        other => Err(bad("bb.presence_changes_of", format!("access {other}"))),
     }
-}
-
-/// A session of a relay (any address of it) and method.
-struct Session {
-    id: u64,
-    access: String,
-    started: i64,
-    /// `None` while it is open.
-    ended: Option<i64>,
-}
-
-/// The sessions of this installation, by relay and method.
-struct Sessions(HashMap<(String, String), Vec<Session>>);
-
-impl Sessions {
-    /// Those that were open between the first and the last of `rows`, on their relays. An imported row has none. Every
-    /// address of the relays comes first, as a list, and an open session is one whose `ended` is 0: so the key of
-    /// `sessions` and its index on `ended` find the rows (docs/spec/data.md#sessions-key).
-    async fn of(reads: &Reads<'_>, rows: &[&Row]) -> Result<Sessions, Error> {
-        let local = || rows.iter().filter(|r| r.import_id.is_none());
-        let times = || local().map(|r| r.first_seen_ms);
-        let mut found = Sessions(HashMap::new());
-        let (Some(from), Some(to)) = (times().min(), times().max()) else {
-            return Ok(found);
-        };
-        let relays: BTreeSet<&str> = local().map(|r| r.relay.as_str()).collect();
-        for list in lists(relays) {
-            let rows = reads
-                .query(
-                    "WITH (SELECT groupArray((a.id, r.url)) FROM (SELECT DISTINCT id FROM bigbrotr.relays) AS a \
-                           INNER JOIN (SELECT id, argMax(url, discovered_at) AS url FROM bigbrotr.relays \
-                                       GROUP BY id HAVING has(?, url)) AS r \
-                                   ON r.id = dictGetOrDefault('bigbrotr.canon', 'canonical', toUInt64(a.id), a.id)) \
-                       AS address \
-                     SELECT transform(relay, address.1, address.2, ''), toString(method), toString(access), id, \
-                       toUnixTimestamp64Milli(started), if(status = 'open', NULL, toUnixTimestamp64Milli(ended)) \
-                     FROM bigbrotr.sessions FINAL \
-                     WHERE has(address.1, relay) AND started <= fromUnixTimestamp64Milli(?) \
-                       AND (ended = toDateTime64(0, 3) OR ended >= fromUnixTimestamp64Milli(?))",
-                )
-                .bind(list)
-                .bind(to)
-                .bind(from)
-                .fetch_all::<(String, String, String, u64, i64, Option<i64>)>()
-                .await
-                .map_err(ch_error("read the sessions of the sightings"))?;
-            for (relay, method, access, id, started, ended) in rows {
-                found.0.entry((relay, method)).or_default().push(Session {
-                    id,
-                    access,
-                    started,
-                    ended,
-                });
-            }
-        }
-        Ok(found)
-    }
-
-    /// The session that held `row`: a sighting row keeps none, so the one that was open at its first time seen, with
-    /// its access before another, the one that started last when two were.
-    fn at(&self, row: &Row) -> Option<u64> {
-        if row.import_id.is_some() {
-            return None;
-        }
-        let key = (row.relay.clone(), row.method.clone());
-        self.0
-            .get(&key)?
-            .iter()
-            .filter(|s| {
-                s.started <= row.first_seen_ms && s.ended.is_none_or(|end| row.first_seen_ms <= end)
-            })
-            .max_by_key(|s| (s.access == row.access, s.started, s.id))
-            .map(|s| s.id)
-    }
-}
-
-/// The key of a row of `bb.sightings_of`.
-type RowKey = (String, String, String, Option<u16>);
-
-/// The alias URL of each row of `bb.sightings_of` for the event of this id and time whose first sighting came by another URL of the relay than
-/// its own: the view gives the relay alone.
-async fn aliases(
-    reads: &Reads<'_>,
-    (id, created_at): (&str, u64),
-) -> Result<BTreeMap<RowKey, String>, Error> {
-    let rows: Vec<(String, String, String, Option<u16>, String)> = reads
-        .query(&format!(
-            "WITH urls AS (SELECT id, argMax(url, discovered_at) AS url FROM bigbrotr.relays GROUP BY id) \
-             SELECT r.url AS own, replaceOne(toString(s.method), '_auth', '') AS how, \
-                    if(endsWith(toString(s.method), '_auth'), 'auth', 'anon') AS access, \
-                    nullIf(s.src, 0) AS import_id, argMin(a.url, (s.first_seen, a.id != r.id, a.url)) AS came_by \
-             FROM bigbrotr.sightings AS s \
-             INNER JOIN urls AS a ON a.id = s.relay \
-             INNER JOIN urls AS r ON r.id = dictGetOrDefault('bigbrotr.canon', 'canonical', toUInt64(s.relay), s.relay) \
-             WHERE s.created_at = {created_at} AND s.id = unhex('{id}') \
-             GROUP BY own, how, access, import_id HAVING came_by != own"
-        ))
-        .fetch_all()
-        .await
-        .map_err(ch_error("read the aliases of the sightings"))?;
-    let of_key =
-        |(relay, method, access, import_id, alias)| ((relay, method, access, import_id), alias);
-    Ok(rows.into_iter().map(of_key).collect())
 }
 
 /// The page of the relays of the event of `head` at `at_ms` that `filter` names: at most `limit` items, at least 1 (a page
@@ -485,7 +360,7 @@ pub(super) async fn relays(
         doc.next = Some(place.next(last.clone()));
     }
     let page: Vec<&Answer> = page.into_iter().map(|(_, a)| a).collect();
-    doc.items = items(reads, (&event.id, event.created_at), &sightings, &page).await?;
+    doc.items = items(&sightings, &page)?;
     Ok(doc)
 }
 
@@ -513,10 +388,9 @@ impl NamesRelays for FirstRelays {
     }
 }
 
-/// The first `limit` relays of `event` with one of `words` and its `declared` ones, from the rows of the two views.
+/// The first `limit` relays with one of `words` and the `declared` ones, from the rows of the two views.
 pub(super) async fn first(
     reads: &Reads<'_>,
-    event: &EventBody,
     (rows, answers): (&[Row], &[Answer]),
     at_ms: i64,
     (words, limit): (&[PresenceWord], usize),
@@ -532,7 +406,7 @@ pub(super) async fn first(
     let others = others.iter().chain(&unlisted);
     let others = others.filter(|a| names.contains(&*a.relay));
     let page: Vec<&Answer> = first.iter().chain(others).copied().collect();
-    let mut items = items(reads, (&event.id, event.created_at), &sightings, &page).await?;
+    let mut items = items(&sightings, &page)?;
     let item = |url: &RelayUrl, relay: &str| {
         let item = items.iter().find(|item| item.relay == relay);
         item.filter(|_| reads.door.finds(url).is_ok()).cloned()
@@ -589,39 +463,16 @@ async fn sorted<'a>(
     Ok(sorted)
 }
 
-/// The item of each relay of `page` for the event of this id and time.
-async fn items(
-    reads: &Reads<'_>,
-    event: (&str, u64),
-    sightings: &Sightings<'_>,
-    page: &[&Answer],
-) -> Result<Vec<EventRelay>, LookupError> {
-    let listed: Vec<&Row> = page
-        .iter()
-        .flat_map(|a| sightings.of(&a.relay))
-        .copied()
-        .collect();
-    let sessions = Sessions::of(reads, &listed).await?;
-    let aliases = if listed.is_empty() {
-        BTreeMap::new()
-    } else {
-        aliases(reads, event).await?
-    };
+/// The item of each relay of `page`.
+fn items(sightings: &Sightings<'_>, page: &[&Answer]) -> Result<Vec<EventRelay>, LookupError> {
     let sighting = |r: &&Row| -> Result<RelaySighting, LookupError> {
-        let key = (
-            r.relay.clone(),
-            r.method.clone(),
-            r.access.clone(),
-            r.import_id,
-        );
         Ok(RelaySighting {
             method: method(&r.method)?,
             access: access(&r.access)?,
             import_id: r.import_id,
             first_seen_ms: r.first_seen_ms,
             delay_ms: r.delay_ms,
-            session: sessions.at(r),
-            alias: aliases.get(&key).cloned(),
+            alias: (r.url != r.relay).then(|| r.url.clone()),
         })
     };
     let item = |a: &&Answer| {

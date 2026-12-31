@@ -79,9 +79,9 @@ pub use cut::{
 
 pub use event::{
     ByMethod, EventBody, EventDoc, EventFormat, EventLinks, EventPresence, EventRelay,
-    EventRelaysDoc, EventRelaysFormat, EventRequest, Marks, PresenceWord, Proof, ProofSession,
-    References, RelaySighting, RemovalCause, RetentionCause, RetentionProof, SightingCounts,
-    Stored, Transition, TransitionState, UnknownReason, Verified, VerifiedAt,
+    EventRelaysDoc, EventRelaysFormat, EventRequest, Marks, PresenceWord, Proof, ProofChange,
+    ProofPrune, ProofReading, References, RelaySighting, RemovalCause, SightingCounts, Stored,
+    Transition, TransitionState, UnknownReason, Verified, VerifiedAt,
 };
 pub use events::{EventItem, EventsDoc, EventsFormat, SeenOn};
 pub use failed::{DISCOVERY, FailedTable, FailedWhy, failed_first, unknown_failure};

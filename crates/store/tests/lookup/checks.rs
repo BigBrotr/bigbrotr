@@ -11,7 +11,7 @@ use bigbrotr_core::doc::{CheckStatus, CheckType, ChecksDoc, Latest, Network};
 use bigbrotr_core::relay_state::CheckReason;
 use bigbrotr_core::time::{Axis, End, Time, parse};
 use bigbrotr_store::Store;
-use bigbrotr_store::lookup::{self, CheckFilter, Collect, LookupError, Relays, SessionFilter};
+use bigbrotr_store::lookup::{self, CheckFilter, Collect, LookupError, ReadingFilter, Relays};
 use bigbrotr_store::testkit::TempDb;
 use bigbrotr_store::writer::{
     CensusEpoch, CheckKind, CheckRow, HostCopy, RelayCopy, Round, Verify,
@@ -19,11 +19,10 @@ use bigbrotr_store::writer::{
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
 
-use crate::fixture;
+use crate::fixture::{self, Rd};
 use crate::schema::validate;
 use crate::world::{
-    Chk, DAY, HOUR, MIN, NOW, R, Ses, Status, ch, checks, discovered, registry, round_log,
-    sessions, status, url,
+    Chk, DAY, HOUR, MIN, NOW, R, Status, ch, checks, discovered, registry, round_log, status, url,
 };
 
 /// The one host of these tests, its relay on port 443 and its relay on port 8443.
@@ -185,7 +184,7 @@ fn written(text: &str) -> Option<Time> {
     Some(parse(text, Axis::Clock, End::First).unwrap())
 }
 
-// Property: a walk of the checks or the sessions of a relay whose window is a span has the window of page 1 on every
+// Property: a walk of the checks or the readings of a relay whose window is a span has the window of page 1 on every
 // page, also when a page is asked hours later: the row that has left the window of that hour is on its page, and each
 // row of the window comes once. The cursor holds for the span as written, never for another span or for the instants
 // that it meant. Source of truth: docs/spec/api.md#pagination ("All pages of a walk have one window"), and the times
@@ -199,11 +198,8 @@ async fn one_window_of_a_span() {
         .map(|h| Chk::collect("open", 1, HOST, NOW - h * HOUR - MIN, "ok"))
         .collect();
     checks(&db, &rows).await;
-    let all: Vec<Ses> = (0u64..)
-        .zip(hours)
-        .map(|(id, h)| Ses::open(10 + id, 1, "req", NOW - h * HOUR - MIN))
-        .collect();
-    sessions(&db, &all).await;
+    let all = hours.map(|h| Rd::ok(1, "req", 0, 100, NOW - (h - 1) * HOUR - MIN));
+    fixture::readings(&db, &all).await;
     let relay = url(PLAIN);
 
     let whole = [Some("24h"), None];
@@ -217,10 +213,10 @@ async fn one_window_of_a_span() {
             since: since.and_then(written),
             until: until.and_then(written),
         };
-        let session = SessionFilter {
+        let reading = ReadingFilter {
             since: check.since,
             until: check.until,
-            ..SessionFilter::default()
+            ..ReadingFilter::default()
         };
         let (mut got, mut after) = ([Vec::new(), Vec::new()], [None::<String>, None]);
         // every page is asked two hours after the one before it
@@ -229,18 +225,18 @@ async fn one_window_of_a_span() {
             let of_check = lookup::checks(&store, &relay, &check, 1, after[0].as_deref(), now)
                 .await
                 .unwrap();
-            let of_session =
-                lookup::sessions(&store, &relay, &session, 1, after[1].as_deref(), now)
+            let of_reading =
+                lookup::readings(&store, &relay, &reading, 1, after[1].as_deref(), now)
                     .await
                     .unwrap();
             got[0].extend(of_check.items.iter().map(|i| (NOW - MIN - i.at_ms) / HOUR));
             got[1].extend(
-                of_session
+                of_reading
                     .items
                     .iter()
                     .map(|i| (NOW - MIN - i.started_ms) / HOUR),
             );
-            after = [of_check.next, of_session.next];
+            after = [of_check.next, of_reading.next];
         }
         assert_eq!(got, [want, want], "{since:?} {until:?}");
         assert_eq!(after, [None, None], "{since:?} {until:?}");
