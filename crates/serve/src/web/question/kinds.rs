@@ -24,24 +24,11 @@ pub(super) struct Kinds(Vec<u16>);
 
 impl Kinds {
     pub(super) fn of(p: &mut Params) -> Kinds {
-        Kinds::at_most(p, MOST, "more than 6 kinds beside each other")
-    }
-
-    /// Of a page that has many charts for one kind.
-    pub(super) fn one(p: &mut Params) -> Kinds {
-        Kinds::at_most(
-            p,
-            1,
-            "more than one kind: this page has a chart for each number of relays",
-        )
-    }
-
-    fn at_most(p: &mut Params, most: usize, why: &str) -> Kinds {
         let mut kinds: Vec<u16> = p.list("kinds", params::number);
         kinds.sort_unstable();
         kinds.dedup();
-        if kinds.len() > most {
-            p.refuse("kinds", why);
+        if kinds.len() > MOST {
+            p.refuse("kinds", "more than 6 kinds beside each other");
         }
         Kinds(kinds)
     }

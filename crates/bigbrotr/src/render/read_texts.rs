@@ -1397,10 +1397,6 @@ fn an_answer_with_no_row_says_why() {
     });
     says(&doc, "not measured here");
     beside(&doc, "items: not measured here");
-    let doc = first_spread();
-    let first = "not yet: an event has 7 days to arrive, so the first rows are those of insert day 2026-12-17";
-    says(&doc, first);
-    beside(&doc, &format!("items: {first}"));
     let doc: OverlapDoc = changed("stats.overlap", |doc| {
         doc["items"] = json!([]);
         doc["not_stored"] = json!([{ "month": "2026-11", "recipe": 13 }]);

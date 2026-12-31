@@ -151,7 +151,7 @@ async fn first_round_of_an_installation_that_stores_nothing() {
     let of = Installation::read(&store).await.unwrap();
     let held = cycle::start(&store, &Wall, of).await.unwrap();
     // The run before left 1,000 bytes in this month.
-    let before = MonthCount::start(SystemTime::now()).add(0, 1_000);
+    let before = MonthCount::start(clock::now()).add(0, 1_000);
     let fields = with_transfer(held.fields(), before, received);
     let used = || fields()["transfer"]["used"].as_u64().unwrap();
     assert_eq!(used(), 1_000);

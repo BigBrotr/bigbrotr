@@ -85,7 +85,7 @@ const OF_EVERY_QUESTION: &[Parameter] = &[
 ];
 
 impl Question {
-    pub fn parameters(&self) -> impl Iterator<Item = &'static Parameter> {
+    pub fn parameters(&self) -> impl Iterator<Item = &'static Parameter> + Clone {
         let own = self.takes.iter().flat_map(|takes| match takes {
             Takes::Months => MONTHS,
             Takes::Kinds => KINDS,

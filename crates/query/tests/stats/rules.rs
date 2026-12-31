@@ -6,7 +6,7 @@ use std::collections::BTreeSet;
 use serde_json::{Map, Value};
 
 /// What names an item among those of its page.
-const KEYS: [&str; 9] = [
+const KEYS: [&str; 8] = [
     "month",
     "relay",
     "author",

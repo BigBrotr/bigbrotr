@@ -97,10 +97,9 @@ async fn world() -> TempDb {
     }
     counts(&db, D, &EVENTS).await;
     maintain_says(&db, &json!({})).await;
-    let counting = json!([{ "table": TABLE, "done": 1, "months": 3 }]);
+    let counting = json!([{ "table": TABLE, "done": 1, "months": 3 }]).to_string();
     let says = "UPDATE role_status SET fields = jsonb_build_object('counting', $1::text::jsonb)";
-    let said = db.postgres().execute(says, &[&counting.to_string()]);
-    said.await.unwrap();
+    db.postgres().execute(says, &[&counting]).await.unwrap();
     db
 }
 

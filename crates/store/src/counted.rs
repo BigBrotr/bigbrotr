@@ -202,7 +202,10 @@ impl Counts {
             drops: counts.asked.drops.into_iter().collect(),
             ..Row::default()
         };
-        let sent = store.clickhouse().insert("counted", &[&asked], &[]).await;
+        let sent = store
+            .clickhouse()
+            .insert::<Row>("counted", &[&asked], &[])
+            .await;
         sent.map_err(ch_error(format!("ask for a count of {}", count.table)))
     }
 

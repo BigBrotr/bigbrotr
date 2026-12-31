@@ -9,11 +9,11 @@ use clap::error::ErrorKind;
 use clap::{Arg, ArgMatches, Command, FromArgMatches, Subcommand};
 
 use crate::cli::read::StatsCmd;
-use crate::cli::{Global, Out};
+use crate::cli::{Failure, Global, Out};
 use crate::read::on_core;
 use crate::render::inert::inert;
 use crate::render::screen::{WIDTH, words};
-use crate::render::{Failure, stats as render};
+use crate::render::stats as render;
 
 /// The bytes of a file that go out together, at least.
 const PART: usize = 64 * 1024;

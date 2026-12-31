@@ -13,8 +13,7 @@ use bigbrotr_core::doc::{
 use super::super::form::{Columns, DASH, Listing, count, or_dash, percent, span, thousands, word};
 use super::super::inert::{inert, inert_line};
 use super::{
-    Answer, Covered, Fact, Frame, PLAIN, Paged, length, months, no_rows, not_recorded, share, some,
-    table, why,
+    Answer, Covered, Fact, Frame, PLAIN, Paged, length, months, not_recorded, share, table, why,
 };
 use crate::cli::Style;
 

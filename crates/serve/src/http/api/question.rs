@@ -104,15 +104,10 @@ fn described(question: &Question) -> Operation {
         let (first, rest) = word.split_at(word.len().min(1));
         format!("{}{rest}", first.to_uppercase())
     });
-    Operation {
-        operation_id: Some(format!("get{}", words.collect::<String>())),
-        ..openapi::placed(
-            operation,
-            &HttpMethod::Get,
-            &question.path(),
-            RouteAccess::Public,
-        )
-    }
+    let path = question.path();
+    let mut operation = openapi::placed(operation, &HttpMethod::Get, &path, RouteAccess::Public);
+    operation.operation_id = Some(format!("get{}", words.collect::<String>()));
+    operation
 }
 
 fn parameter(question: &Question, of: &Parameter) -> utoipa::openapi::path::Parameter {
