@@ -1,15 +1,15 @@
 //! The chart of a question over time (docs/spec/web.md#stats-page): a column for each day, week or month up to the end of its
 //! numbers, also for one that has none, and no more of them than a page has room for.
 
-use bigbrotr_core::doc::Period;
+use std::collections::BTreeMap;
 
-use askama::Template;
+use bigbrotr_core::doc::Period;
 
 use super::own::{self, Own, week_of};
 use super::periods::Periods;
 use crate::web::address::Address;
-use crate::web::blocks::Source;
-use crate::web::chart::{self, Axis, Chart, Frame, Plot, Series, Value};
+use crate::web::blocks::{Source, more_in};
+use crate::web::chart::{self, Axis, Chart, Frame, Plot, Series, Then, Value};
 use crate::web::fmt;
 use crate::web::html::Html;
 
@@ -18,13 +18,13 @@ use crate::web::html::Html;
 /// `DAY_BYTES` of the page (docs/spec/web.md#speed).
 pub(super) const MOST_DAYS: u16 = 400;
 const DAY_BYTES: usize = 155;
-const MOST_MONTHS: i64 = 120;
+pub(super) const MOST_MONTHS: u16 = 120;
 /// A chart with more periods has one form, and so has one beside a long filter: the page has no bytes for two
 /// (docs/spec/web.md#speed).
 pub(in crate::web) const TWO_FORMS: usize = 60;
 
-/// The numbers of many columns, of several kinds or values side by side or with `compare`, are those of the newest periods
-/// where the chart has more than a month of days: a cell takes 30 bytes, and there are up to 36 in a row.
+/// The numbers are those of the newest periods where the chart has more than a month of days: a reader looks at the last
+/// ones, and a cell takes 30 bytes, with up to 36 in a row.
 const MANY_ROWS: usize = 31;
 pub(in crate::web) const NEWEST: usize = 24;
 
@@ -62,6 +62,8 @@ pub(super) struct Line {
     pub values: Vec<(i64, Value)>,
     /// What the numbers say of a period beside its value, a cell for each of the heads.
     pub beside: Vec<(i64, Vec<String>)>,
+    /// The numbers of the other period that the values stand against, where the request compares.
+    pub then: Vec<(i64, f64)>,
 }
 
 /// The numbers of a question by day, week or month.
@@ -78,51 +80,28 @@ pub(super) struct OverTime<'a> {
     /// One: columns. More of one whole: a line for each on one scale. More of their own: a small chart for each.
     pub lines: Vec<Line>,
     pub is_one_whole: bool,
-    /// Each value stands against another one.
-    pub is_compared: bool,
+    /// The name of the other period, where each value stands against one.
+    pub against: Option<&'static str>,
     /// The heads of what stands beside each value.
     pub heads: Vec<String>,
 }
 
-/// Under a table that has the newest of its periods alone.
-#[derive(Template)]
-#[template(
-    source = r#"<p class="denom">The newest <span class="d">{{ newest }}</span> of the <span class="d">{{ all }}</span> {{ periods }}{{ of }}: {% if let Some(csv) = csv %}<a href="{{ csv }}">the CSV has them all</a>{% else %}the CSV has them all{% endif %}.</p>"#,
-    ext = "html"
-)]
-struct Newest<'a> {
-    newest: usize,
-    all: usize,
-    periods: &'a str,
-    of: &'a str,
-    csv: Option<&'a str>,
-}
-
-/// `table` with the `shown` newest of the `all` periods, and under it where the others are: in the file `csv`.
-pub(super) fn newest(
-    table: Html,
-    (shown, all, periods, of): (usize, usize, &str, &str),
-    csv: Option<&str>,
-) -> Html {
-    let under = Html::of(&Newest {
-        newest: shown,
-        all,
-        periods,
-        of,
-        csv,
-    });
+/// `table`, which has the newest rows alone, and under it how many `more` there are (`more_in`).
+pub(super) fn newest(table: Html, more: usize, things: &[&str; 2], json: Option<&str>) -> Html {
+    let under = more_in(more, false, things, json);
     Html::of(&super::Lines {
         lines: vec![table, under],
     })
 }
 
-/// The file of the document of a page. The address of a long request stands under "Cite, download, query" alone.
-pub(super) fn csv_of(sources: &[Source]) -> Option<&str> {
-    let csv = sources.first()?.csv.as_deref();
-    csv.filter(|csv| csv.len() <= LONG)
+/// The document of the chart of a page. The address of a long request stands under "Cite, download, query" alone.
+pub(super) fn json_of(sources: &[Source]) -> Option<&str> {
+    let json = sources.first()?.json.as_deref();
+    json.filter(|json| json.len() <= LONG)
 }
 
 /// The periods that have no room on the page.
+#[derive(Clone)]
 pub(super) struct Earlier {
     /// `400 days`
     pub most: String,
@@ -130,6 +109,8 @@ pub(super) struct Earlier {
     pub first: Option<String>,
     /// The last one, as `until` takes it.
     pub until: String,
+    /// Where the document of the page begins after them, as `since` takes it; none where it has them too.
+    pub from: Option<String>,
 }
 
 impl Earlier {
@@ -179,16 +160,16 @@ impl OverTime<'_> {
         }
     }
 
-    /// The chart, and what is left out of it. `cut`: the last day of the numbers. Up to it a period with no value had
+    /// The chart, and what is before it. `cut`: the last day of the numbers. Up to it a period with no value had
     /// none, which is known; after it a period is there only with a value. `goes_on`: the document has a next page, so
-    /// nothing is known of the periods after its last one. `csv`: the file of the document.
+    /// nothing is known of the periods after its last one. `json`: the address of the document.
     pub(super) fn draw(
         self,
         cut: i64,
         goes_on: bool,
-        csv: Option<&str>,
-    ) -> (Chart, Option<Earlier>) {
-        self.draw_as("over-time", cut, goes_on, csv)
+        json: Option<&str>,
+    ) -> (Chart, Option<Earlier>, Option<String>) {
+        self.draw_as("over-time", cut, goes_on, json)
     }
 
     /// The same with an `id` of its own, for a page with more than one.
@@ -197,8 +178,8 @@ impl OverTime<'_> {
         id: &str,
         cut: i64,
         goes_on: bool,
-        csv: Option<&str>,
-    ) -> (Chart, Option<Earlier>) {
+        json: Option<&str>,
+    ) -> (Chart, Option<Earlier>, Option<String>) {
         let (from, to) = self.span;
         let last = self.lines.iter().filter_map(|line| line.values.last());
         let last = last.map(|(start, _)| *start).max();
@@ -210,7 +191,7 @@ impl OverTime<'_> {
         let end = self.place(end);
         let most = i64::from(self.most_days);
         let most = match self.periods.period {
-            Period::Month => MOST_MONTHS.min(most),
+            Period::Month => i64::from(MOST_MONTHS).min(most),
             Period::Day | Period::Week => most,
         };
         let least = end + 1 - most;
@@ -225,6 +206,11 @@ impl OverTime<'_> {
         let first = lines.iter().filter_map(|line| line.values.first());
         let first = first.map(|(start, _)| *start).min().unwrap_or(from);
         let first = self.place(first).max(least);
+        let earlier = self.earlier(&early, most);
+        let nothing_before = match earlier {
+            Some(_) => None,
+            None => self.nothing_before(&lines, first),
+        };
 
         let n = (first..=end).count();
         // the values of a line from the period at `first` on
@@ -258,13 +244,22 @@ impl OverTime<'_> {
         };
         let series = all(first);
         let is_apart = series.len() > 1 && !self.is_one_whole;
-        let mut chart = match series.as_slice() {
-            [one] => chart::columns(&frame, &plot, &one.values),
-            many if self.is_one_whole => chart::series(&frame, &plot, many),
-            many => chart::multiples(&frame, &plot, many),
+        let then = |line: &Line| -> Vec<Option<f64>> {
+            let of = |(start, then): &(i64, f64)| (self.place(*start), *then);
+            let of: BTreeMap<i64, f64> = line.then.iter().map(of).collect();
+            (first..=end).map(|place| of.get(&place).copied()).collect()
         };
-        if n > 0 && (is_apart || !self.heads.is_empty()) {
-            let is_cut = n > MANY_ROWS && (series.len() > 1 || self.is_compared);
+        let then = self.against.map(|name| Then {
+            name,
+            values: lines.iter().map(then).collect(),
+        });
+        let mut chart = match series.as_slice() {
+            [one] => chart::columns_against(&frame, &plot, &one.values, then.as_ref()),
+            many if self.is_one_whole => chart::series(&frame, &plot, many),
+            many => chart::multiples_against(&frame, &plot, many, then.as_ref()),
+        };
+        if n > 0 && (is_apart || !self.heads.is_empty() || n > MANY_ROWS) {
+            let is_cut = n > MANY_ROWS;
             let newest_ones = (first..=end).rev().nth(NEWEST - 1);
             let from = newest_ones.filter(|_| is_cut).unwrap_or(first);
             let cells: Vec<Vec<Vec<String>>> = lines
@@ -275,11 +270,12 @@ impl OverTime<'_> {
             chart.numbers =
                 chart::numbers_beside(&frame, &self.plot(from), &series, (&self.heads, &cells));
             if is_cut {
-                let periods = format!("{}s", own::word(self.periods.period));
-                chart.numbers = newest(chart.numbers, (NEWEST, n, &periods, " of the chart"), csv);
+                let one = own::word(self.periods.period);
+                let things = [one, &format!("{one}s")];
+                chart.numbers = newest(chart.numbers, n - NEWEST, &things, json);
             }
         }
-        (chart, self.earlier(&early, most))
+        (chart, earlier, nothing_before)
     }
 
     /// What stands beside the values of `line` in the periods at `places`.
@@ -296,6 +292,24 @@ impl OverTime<'_> {
         cells.collect()
     }
 
+    /// "Nothing before 28 November 2026: no event seen.", where the request begins before the period at `first`, which has the
+    /// first value of `lines`. A request of all time begins nowhere.
+    fn nothing_before(&self, lines: &[Line], first: i64) -> Option<String> {
+        let (from, _) = self.span;
+        let of = lines.iter().find(|line| !line.values.is_empty())?;
+        (from > 0 && self.place(from) < first).then(|| {
+            let start = self.day(first);
+            let (year, month, _) = fmt::civil(start);
+            let named = match self.periods.period {
+                Period::Month => fmt::month_said(year, month),
+                Period::Week => format!("the week of {}", fmt::day_said(start)),
+                Period::Day => fmt::day_said(start),
+            };
+            let why = self.periods.none(of.kind, self.day(first - 1));
+            format!("Nothing before {named}: {why}.")
+        })
+    }
+
     /// Of the periods `early`, which have no room.
     fn earlier(&self, early: &[i64], most: i64) -> Option<Earlier> {
         let (first, last) = (*early.iter().min()?, *early.iter().max()?);
@@ -306,11 +320,13 @@ impl OverTime<'_> {
                 most: format!("{most} months"),
                 first: Some(fmt::month_said(year, month)),
                 until: last.get(..7).unwrap_or(&last).to_owned(),
+                from: None,
             },
             Period::Week | Period::Day => Earlier {
                 most: format!("{most} {}s", own::word(self.periods.period)),
                 first: Some(fmt::day_said(first)),
                 until: last,
+                from: None,
             },
         })
     }
@@ -320,6 +336,7 @@ impl OverTime<'_> {
 mod tests {
     use super::*;
     use crate::http::params::Page;
+    use crate::web::html;
 
     /// 2026-12-09.
     const CUT: i64 = 20_796;
@@ -333,7 +350,8 @@ mod tests {
                     Period::Day
                 },
                 as_of: "2026-12-09",
-                coverage: &[],
+                coverage: None,
+                failed: &[],
                 is_after_end: false,
                 skipped: &[],
                 left_out: &[],
@@ -348,19 +366,29 @@ mod tests {
                 kind: None,
                 values: starts.iter().map(|at| (*at, Value::Whole(7.0))).collect(),
                 beside: Vec::new(),
+                then: Vec::new(),
             }],
             is_one_whole: false,
-            is_compared: false,
+            against: None,
             heads: Vec::new(),
         }
     }
 
-    /// The first cells of the table of the chart: the periods.
+    /// The periods of the table of the chart, by the first cell of each row: one, or "2026-12-05 to 2026-12-09".
     fn periods(chart: &Chart) -> Vec<String> {
         let rows = chart.numbers.as_str().split("<tbody>").nth(1);
         let rows = rows.into_iter().flat_map(|rows| rows.split("<tr").skip(1));
         let first = rows.filter_map(|row| row.split("<td>").nth(1)?.split('<').next());
-        first.map(str::to_owned).collect()
+        let each = |row: &str| -> Vec<String> {
+            let (from, to) = row.split_once(" to ").unwrap_or((row, row));
+            let days = fmt::first_of(from).unwrap()..=fmt::first_of(to).unwrap();
+            let mut all: Vec<String> = days
+                .map(|day| fmt::day(day)[..from.len()].to_owned())
+                .collect();
+            all.dedup();
+            all
+        };
+        first.flat_map(each).collect()
     }
 
     // Property: a chart goes up to the last day of the numbers, or of the request before it, and to the last period with a
@@ -369,7 +397,7 @@ mod tests {
     #[test]
     fn a_chart_ends_where_its_numbers_do() {
         let ends = |of: OverTime<'_>, goes_on| {
-            let (chart, earlier) = of.draw(CUT, goes_on, None);
+            let (chart, earlier, _) = of.draw(CUT, goes_on, None);
             assert!(earlier.is_none());
             let of = periods(&chart);
             (of.len(), of.last().cloned().unwrap_or_default())
@@ -408,6 +436,24 @@ mod tests {
         );
     }
 
+    // Property: a request that begins before the first value says so, with the word of the periods before it, and one of all
+    // time, or one that the first value begins, says nothing. Source of truth: docs/spec/web.md#stats-page; the days by hand.
+    #[test]
+    fn a_chart_says_where_its_numbers_begin() {
+        let says = |of: OverTime<'_>| of.draw(CUT, false, None).2.unwrap_or_default();
+        let from = |from: i64| over_time(false, (from, CUT), &[CUT - 11, CUT]);
+        assert_eq!(
+            says(from(CUT - 29)),
+            "Nothing before 28 November 2026: no event seen."
+        );
+        assert_eq!((says(from(CUT - 11)), says(from(0))), Default::default());
+        assert_eq!(
+            says(over_time(true, (20_454, CUT), &[20_758])),
+            "Nothing before November 2026: no event seen."
+        );
+        assert_eq!(says(over_time(false, (CUT - 29, CUT), &[])), "");
+    }
+
     // Property: a chart has 400 days or 120 months, the last ones, and names the first period and the last one that it has
     // no room for. Source of truth: docs/spec/web.md#stats-page, "400 days or 120 months at most".
     #[test]
@@ -419,9 +465,21 @@ mod tests {
             page: Page::default(),
         };
         let room = CUT + 1 - i64::from(MOST_DAYS);
-        let (chart, earlier) =
+        let (chart, earlier, nothing) =
             over_time(false, (0, CUT), &[0, 900, room - 1, room, CUT]).draw(CUT, false, None);
-        assert_eq!(periods(&chart).len(), 400);
+        let shown = |chart: &Chart| {
+            let months = periods(chart);
+            let ends = [months.first(), months.last()].map(|at| at.cloned().unwrap_or_default());
+            (months.len(), ends, html::read(chart.numbers.as_str()))
+        };
+        // the chart has all of them, and its numbers the newest ones
+        let (n, ends, said) = shown(&chart);
+        assert_eq!(
+            (n, ends),
+            (24, ["2026-11-16", "2026-12-09"].map(str::to_owned))
+        );
+        assert!(said.contains("376 more days in the JSON."), "{said}");
+        assert_eq!(nothing, None);
         let earlier = earlier.unwrap();
         assert_eq!(
             (&*earlier.most, earlier.first.as_deref().unwrap()),
@@ -432,17 +490,15 @@ mod tests {
             earlier.to(&own),
             format!("/stats/events?since=1970-01&until={until}")
         );
-        let (_, none) = over_time(false, (0, CUT), &[room, CUT]).draw(CUT, false, None);
+        let (_, none, _) = over_time(false, (0, CUT), &[room, CUT]).draw(CUT, false, None);
         assert!(none.is_none());
 
         // 2026-12 and the 119 months before it: from 2017-01 on, day 17,167
-        let (chart, earlier) =
+        let (chart, earlier, _) =
             over_time(true, (0, CUT), &[31, 17_136, 17_167, 20_758]).draw(CUT, false, None);
-        let months = periods(&chart);
-        assert_eq!(
-            (months.len(), &*months[0], &*months[119]),
-            (120, "2017-01", "2026-12")
-        );
+        let (n, ends, said) = shown(&chart);
+        assert_eq!((n, ends), (24, ["2025-01", "2026-12"].map(str::to_owned)));
+        assert!(said.contains("96 more months in the JSON."), "{said}");
         let earlier = earlier.unwrap();
         assert_eq!(
             (&*earlier.most, earlier.first.as_deref().unwrap()),

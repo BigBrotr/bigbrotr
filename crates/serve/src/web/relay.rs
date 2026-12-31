@@ -31,31 +31,49 @@ pub(super) fn name(url: &str) -> Html {
     written(url, None)
 }
 
+/// The whole URL, however long: the title of the page of the relay.
+pub(super) fn title(url: &str) -> Html {
+    let (scheme, rest) = parts(url);
+    of_parts(url, None, scheme, fmt::visible(rest))
+}
+
 /// The same words with a link to another page than that of the relay; none for a URL that hides a secret path.
 pub(super) fn to(url: &str, href: impl FnOnce() -> String) -> Html {
     written(url, whole(url).map(|_| href()))
 }
 
+fn parts(url: &str) -> (&str, &str) {
+    url.split_at(url.find("://").map_or(0, |at| at + 3))
+}
+
+/// A long URL is cut (`fmt::stated`), and its title has it whole.
 fn written(url: &str, href: Option<String>) -> Html {
+    let (scheme, rest) = parts(url);
+    of_parts(url, href, scheme, fmt::stated(rest))
+}
+
+fn of_parts(url: &str, href: Option<String>, scheme: &str, rest: String) -> Html {
     #[derive(Template)]
     #[template(
-        source = r#"{% if let Some(href) = href %}<a class="url" href="{{ href }}">{% else %}<span class="url">{% endif %}<span>{{ scheme }}</span><span class="h{% if is_long %} any{% endif %}">{{ rest }}</span>{% if href.is_some() %}</a>{% else %}</span>{% endif %}"#,
+        source = r#"{% if let Some(href) = href %}<a class="url" href="{{ href }}"{% else %}<span class="url"{% endif %}{% if let Some(whole) = whole %} title="{{ whole }}"{% endif %}><span>{{ scheme }}</span><span class="h{% if is_long %} any{% endif %}">{% for part in parts %}{% if !loop.first %}<wbr>{% endif %}{{ part }}{% endfor %}</span>{% if href.is_some() %}</a>{% else %}</span>{% endif %}"#,
         ext = "html"
     )]
     struct Url<'a> {
         href: Option<String>,
+        whole: Option<String>,
         scheme: &'a str,
-        rest: String,
+        /// A line that is too narrow for the host breaks between its names, and inside one only when that is too long too.
+        parts: Vec<&'a str>,
         /// Longer than the narrowest column of a list, as the keys of Tor and I2P are: it breaks anywhere.
         is_long: bool,
     }
-    let at = url.find("://").map_or(0, |at| at + 3);
-    let (scheme, rest) = url.split_at(at);
+    let whole = fmt::visible(url);
     Html::of(&Url {
         href,
-        scheme,
         is_long: rest.len() > 36,
-        rest: fmt::visible(rest),
+        whole: (whole.strip_prefix(scheme) != Some(&*rest)).then_some(whole),
+        scheme,
+        parts: rest.split_inclusive(['.', '/']).collect(),
     })
 }
 
@@ -64,6 +82,21 @@ mod tests {
     use super::*;
     use crate::http::Mounted;
     use crate::web::Reader;
+
+    // Property: a long URL takes a bounded part of a line, wherever it stands but as the title of its own page, and its link and
+    // its title have all of it; the key of an onion address is never cut. Source of truth: docs/spec/web.md#stated.
+    #[test]
+    fn a_long_url_is_cut() {
+        let long = format!("wss://relay.example.org/{}", "inbox/".repeat(30));
+        let shown = name(&long).to_string();
+        let words = crate::web::html::read(&shown);
+        assert!(words.contains('…') && words.chars().count() < 80, "{shown}");
+        assert!(shown.contains(&format!("title=\"{long}\"")), "{shown}");
+        assert_eq!(crate::web::html::read(title(&long).as_str()), long);
+        let onion = format!("ws://{}.onion", "a".repeat(56));
+        assert_eq!(crate::web::html::read(name(&onion).as_str()), onion);
+        assert!(!name(&onion).to_string().contains("title="));
+    }
 
     // Property: a canonical URL links to the page of its relay, and a URL with a hidden path is no link. Source of truth:
     // docs/spec/api.md#relay-path, and #access for the `/…` form.
@@ -77,12 +110,12 @@ mod tests {
         let relay = link(&context, "wss://relay.example.org/inbox");
         assert_eq!(
             relay.as_str(),
-            r#"<a class="url" href="/relays/wss/relay.example.org/inbox"><span>wss://</span><span class="h">relay.example.org/inbox</span></a>"#
+            r#"<a class="url" href="/relays/wss/relay.example.org/inbox"><span>wss://</span><span class="h">relay.<wbr>example.<wbr>org/<wbr>inbox</span></a>"#
         );
         let hidden = link(&context, "wss://relay.example.org/…");
         assert_eq!(
             hidden.as_str(),
-            r#"<span class="url"><span>wss://</span><span class="h">relay.example.org/…</span></span>"#
+            r#"<span class="url"><span>wss://</span><span class="h">relay.<wbr>example.<wbr>org/<wbr>…</span></span>"#
         );
     }
 }

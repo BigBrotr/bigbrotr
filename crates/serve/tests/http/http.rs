@@ -410,6 +410,7 @@ async fn problem_types() {
             "rate-limited",
             "index-incomplete",
             "search-building",
+            "store-unavailable",
             "busy",
         ]
         .contains(&name);

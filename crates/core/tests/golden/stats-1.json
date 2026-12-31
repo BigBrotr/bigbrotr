@@ -3,7 +3,7 @@
   "items": [
     {
       "question": "events",
-      "theme": "size",
+      "theme": "published",
       "asks": "How many events were published?",
       "meaning": "Published events by kind, NIP or family, or all together, and by the day or month that their author wrote in them, among the events that this installation stored.",
       "counts": "published",
@@ -81,62 +81,47 @@
       }
     },
     {
-      "question": "replication",
-      "theme": "spread",
-      "asks": "How many notes are on one relay?",
-      "meaning": "Published events by kind and by the month that their author wrote in them, by the number of relays on which this installation saw each one at any time; counted at the last audit, by the number of these relays less those where an audit found it gone; counted by content group, by the number of distinct content groups of these relays.",
+      "question": "cited",
+      "theme": "published",
+      "asks": "Which events were cited the most?",
+      "meaning": "The most cited events of one insert day: how many different authors, the author of the event left out, referred to each one in the published events that reached this installation on that day. An author is a key, and one person can hold many.",
       "counts": "published",
-      "axis": "created_at",
-      "periods": [
-        "month"
-      ],
+      "axis": "insert_day",
+      "periods": [],
       "params": [
         {
-          "name": "count_by",
-          "default": "seen_at_any_time",
+          "name": "reference",
+          "default": "any",
           "values": [
-            "seen_at_any_time",
-            "held_at_last_audit",
-            "content_groups"
+            "any",
+            "reply",
+            "quote",
+            "reaction",
+            "repost",
+            "zap"
           ]
         },
         {
-          "name": "kinds",
+          "name": "only",
           "default": null,
-          "values": null
+          "values": [
+            "stored"
+          ]
         }
       ],
-      "denominator": "relays_covered of relays_collected, per month and kind",
+      "denominator": null,
       "as_of": "per_insert_day",
       "views": [
-        "bb.replication",
-        "bb.replication_month",
-        "bb.replication_summary",
-        "bb.coverage_month"
+        "bb.cited_day"
       ],
       "available": true,
       "complete_to": "2026-12-09",
       "first_day": null,
-      "now": {
-        "start": "2026-11-01",
-        "field": "one_relay_share",
-        "value": 0.46578774811643026,
-        "unit": "share",
-        "change": -0.029608858090770265,
-        "coverage_changed": false,
-        "as_of": "2026-12-09",
-        "series": [
-          null,
-          0.51,
-          0.48,
-          0.46578774811643026
-        ],
-        "low_coverage": false
-      },
+      "now": null,
       "links": {
-        "self": "/v1/stats/replication",
-        "now": "/v1/stats/replication?kinds=1&month=2026-11",
-        "methods": "/docs/methods#replication"
+        "self": "/v1/stats/cited",
+        "now": null,
+        "methods": "/docs/methods#cited"
       }
     },
     {
@@ -195,7 +180,7 @@
     {
       "question": "author-volume",
       "theme": "keys",
-      "asks": "How many keys published a note?",
+      "asks": "Who writes the most: a few keys or many?",
       "meaning": "Authors with a published event of a kind, a NIP or a family in a month, by the date that they wrote in it, and how those events are spread over them, among the events that this installation stored; an author counts once in each group, and the kinds that one-time keys sign are left out.",
       "counts": "published",
       "axis": "created_at",
@@ -262,100 +247,30 @@
       }
     },
     {
-      "question": "cited",
-      "theme": "protocol",
-      "asks": "Which events do the most authors cite?",
-      "meaning": "The most cited events of one insert day: how many different authors, the author of the event left out, referred to each one in the published events that reached this installation on that day. An author is a key, and one person can hold many.",
+      "question": "relay",
+      "theme": "relays",
+      "asks": "What was seen on one relay?",
+      "meaning": "One relay, by the published events that this installation saw on it.",
       "counts": "published",
-      "axis": "insert_day",
-      "periods": [],
+      "axis": "created_at",
+      "periods": [
+        "day",
+        "month"
+      ],
       "params": [
         {
-          "name": "reference",
-          "default": "any",
-          "values": [
-            "any",
-            "reply",
-            "quote",
-            "reaction",
-            "repost",
-            "zap"
-          ]
-        },
-        {
-          "name": "only",
+          "name": "relay",
           "default": null,
-          "values": [
-            "stored"
-          ]
+          "values": null
         }
       ],
       "denominator": null,
       "as_of": "per_insert_day",
       "views": [
-        "bb.cited_day"
-      ],
-      "available": true,
-      "complete_to": "2026-12-09",
-      "first_day": null,
-      "now": null,
-      "links": {
-        "self": "/v1/stats/cited",
-        "now": null,
-        "methods": "/docs/methods#cited"
-      }
-    },
-    {
-      "question": "delay",
-      "theme": "speed",
-      "asks": "How late does an event arrive here?",
-      "meaning": "Published events by kind and by the month that their author wrote in them, by the time from that date to their first live arrival at this installation, by the clock of its host, also while that clock was wrong.",
-      "counts": "published",
-      "axis": "created_at",
-      "periods": [
-        "month"
-      ],
-      "params": [
-        {
-          "name": "kinds",
-          "default": null,
-          "values": null
-        }
-      ],
-      "denominator": "events_live of events, per month and kind",
-      "as_of": "per_insert_day",
-      "views": [
-        "bb.delay_first",
-        "bb.delay_summary",
-        "bb.kind_day"
-      ],
-      "available": false,
-      "complete_to": "2026-12-09",
-      "first_day": null,
-      "now": null,
-      "links": {
-        "self": "/v1/stats/delay",
-        "now": null,
-        "methods": "/docs/methods#delay"
-      }
-    },
-    {
-      "question": "deletions",
-      "theme": "removal",
-      "asks": "How many deletions do authors ask for?",
-      "meaning": "Published deletion and vanish requests by the month that their author wrote in them, among the events that this installation stored.",
-      "counts": "published",
-      "axis": "created_at",
-      "periods": [
-        "month"
-      ],
-      "params": [],
-      "denominator": "relays_covered of relays_collected, per month",
-      "as_of": "per_insert_day",
-      "views": [
-        "bb.kind_day",
-        "bb.deletion",
-        "bb.current",
+        "bb.relay_day(relay)",
+        "bb.relay_kind_month(relay)",
+        "bb.seen_on_no_other",
+        "bb.overlap",
         "bb.coverage_month"
       ],
       "available": true,
@@ -363,9 +278,68 @@
       "first_day": null,
       "now": null,
       "links": {
-        "self": "/v1/stats/deletions",
+        "self": null,
         "now": null,
-        "methods": "/docs/methods#deletions"
+        "methods": "/docs/methods#relay"
+      }
+    },
+    {
+      "question": "replication",
+      "theme": "spread",
+      "asks": "How many notes are on one relay only?",
+      "meaning": "Published events by kind and by the month that their author wrote in them, by the number of relays on which this installation saw each one at any time; counted at the last audit, by the number of these relays less those where an audit found it gone; counted by content group, by the number of distinct content groups of these relays.",
+      "counts": "published",
+      "axis": "created_at",
+      "periods": [
+        "month"
+      ],
+      "params": [
+        {
+          "name": "count_by",
+          "default": "seen_at_any_time",
+          "values": [
+            "seen_at_any_time",
+            "held_at_last_audit",
+            "content_groups"
+          ]
+        },
+        {
+          "name": "kinds",
+          "default": null,
+          "values": null
+        }
+      ],
+      "denominator": "relays_covered of relays_collected, per month and kind",
+      "as_of": "per_insert_day",
+      "views": [
+        "bb.replication",
+        "bb.replication_month",
+        "bb.replication_summary",
+        "bb.coverage_month"
+      ],
+      "available": true,
+      "complete_to": "2026-12-09",
+      "first_day": null,
+      "now": {
+        "start": "2026-11-01",
+        "field": "one_relay_share",
+        "value": 0.46578774811643026,
+        "unit": "share",
+        "change": -0.029608858090770265,
+        "coverage_changed": false,
+        "as_of": "2026-12-09",
+        "series": [
+          null,
+          0.51,
+          0.48,
+          0.46578774811643026
+        ],
+        "low_coverage": false
+      },
+      "links": {
+        "self": "/v1/stats/replication",
+        "now": "/v1/stats/replication?kinds=1&month=2026-11",
+        "methods": "/docs/methods#replication"
       }
     },
     {
@@ -434,30 +408,56 @@
       }
     },
     {
-      "question": "relay",
-      "theme": "relays",
-      "asks": "What was seen on one relay?",
-      "meaning": "One relay, by the published events that this installation saw on it.",
+      "question": "delay",
+      "theme": "spread",
+      "asks": "How fast do events arrive here?",
+      "meaning": "Published events by kind and by the month that their author wrote in them, by the time from that date to their first live arrival at this installation, by the clock of its host, also while that clock was wrong.",
       "counts": "published",
       "axis": "created_at",
       "periods": [
-        "day",
         "month"
       ],
       "params": [
         {
-          "name": "relay",
+          "name": "kinds",
           "default": null,
           "values": null
         }
       ],
-      "denominator": null,
+      "denominator": "events_live of events, per month and kind",
       "as_of": "per_insert_day",
       "views": [
-        "bb.relay_day(relay)",
-        "bb.relay_kind_month(relay)",
-        "bb.seen_on_no_other",
-        "bb.overlap",
+        "bb.delay_first",
+        "bb.delay_summary",
+        "bb.kind_day"
+      ],
+      "available": false,
+      "complete_to": "2026-12-09",
+      "first_day": null,
+      "now": null,
+      "links": {
+        "self": "/v1/stats/delay",
+        "now": null,
+        "methods": "/docs/methods#delay"
+      }
+    },
+    {
+      "question": "deletions",
+      "theme": "removal",
+      "asks": "How many deletions do authors ask for?",
+      "meaning": "Published deletion and vanish requests by the month that their author wrote in them, among the events that this installation stored.",
+      "counts": "published",
+      "axis": "created_at",
+      "periods": [
+        "month"
+      ],
+      "params": [],
+      "denominator": "relays_covered of relays_collected, per month",
+      "as_of": "per_insert_day",
+      "views": [
+        "bb.kind_day",
+        "bb.deletion",
+        "bb.current",
         "bb.coverage_month"
       ],
       "available": true,
@@ -465,9 +465,9 @@
       "first_day": null,
       "now": null,
       "links": {
-        "self": null,
+        "self": "/v1/stats/deletions",
         "now": null,
-        "methods": "/docs/methods#relay"
+        "methods": "/docs/methods#deletions"
       }
     }
   ],

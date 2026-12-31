@@ -10,8 +10,8 @@ use super::draw::{
 use super::hit::{Hit, Tip};
 use super::strips::{names, strips};
 use super::{
-    Axis, Cell, Chart, Column, Frame, Head, Panel, Plot, Value, both, empty, figure, gaps, key,
-    lines, low, no_rows, run, say, table,
+    Axis, Cell, Chart, Column, Frame, Head, Panel, Plot, Value, both, by_reason, empty, figure,
+    gaps, key, lines, low, no_rows, run, say, table,
 };
 use crate::web::fmt;
 use crate::web::html::Html;
@@ -399,12 +399,15 @@ fn numbers(
     };
     let mut rows = Vec::new();
     for (relay, days) in relays.iter().zip(days) {
-        for (k, day) in days.iter().enumerate() {
+        let stopped = |k: usize| days.get(k)?.is_none().then_some(STOPPED);
+        let own = by_reason(days.len(), stopped);
+        for (first, last, _) in &own {
             let mut row = Vec::new();
             // the address is long: it stands once for all the days of its relay
-            row.extend((many && k == 0).then(|| Cell::Name(fmt::visible(relay.relay), days.len())));
-            row.push(Cell::Text(plot.x.key(k)));
-            match day {
+            let is_top = many && *first == 0;
+            row.extend(is_top.then(|| Cell::Name(fmt::visible(relay.relay), own.len())));
+            row.push(Cell::Text(run(plot, *first, *last)));
+            match days.get(*first).copied().flatten() {
                 None => row.push(Cell::Gap(names.len() + medians.len(), STOPPED)),
                 Some(day) => {
                     row.push(Cell::Number(fmt::count(day.all())));

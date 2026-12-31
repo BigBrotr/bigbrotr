@@ -15,11 +15,11 @@ use super::blocks::Title;
 use super::fmt;
 use super::head::Context;
 use super::html::Html;
-use super::page::{Page, Reader};
+use super::page::{Page, Place, Reader};
 use crate::access::{SESSION_S, end_session};
 use crate::http::{App, Client, Problem, params};
 
-pub(super) const PATH: &str = "/login";
+pub(super) const PATH: &str = Place::Login.path();
 
 #[derive(Template)]
 #[template(path = "login.html")]
@@ -109,15 +109,11 @@ fn home() -> Response {
 fn page(context: Context, refused: bool) -> Html {
     Html::of(&LoginPage {
         page: Page {
-            title: "Operator login".to_owned(),
+            title: Place::Login.name().to_owned(),
             context,
             ..Page::default()
         },
-        title: Title {
-            kind: "Operator login".to_owned(),
-            ..Title::default()
-        }
-        .into(),
+        title: Title::at(Place::Login).into(),
         refused,
         hours: (SESSION_S / 3600).to_string(),
     })

@@ -27,7 +27,7 @@ impl Tag {
 
 /// The tags of `text`, in their order.
 pub(crate) fn tags(text: &str) -> Vec<Tag> {
-    let mut out = Vec::new();
+    let mut out: Vec<Tag> = Vec::new();
     let mut rest = text;
     while let Some(at) = rest.find('<') {
         let after = &rest[at + 1..];
@@ -40,12 +40,17 @@ pub(crate) fn tags(text: &str) -> Vec<Tag> {
         let name = after[..end].trim_end_matches('/').to_ascii_lowercase();
         let (attributes, tail) = attributes(&after[end..]);
         let next = tail.find('<').unwrap_or(tail.len());
+        rest = tail;
+        // a place where a line may break: the text goes on, as in the text content of a browser
+        if let Some(open) = out.last_mut().filter(|_| name == "wbr") {
+            open.text.push_str(&decoded(&tail[..next]));
+            continue;
+        }
         out.push(Tag {
             name,
             attributes,
             text: decoded(&tail[..next]),
         });
-        rest = tail;
     }
     out
 }

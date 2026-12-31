@@ -9,6 +9,6 @@ MONTH    ONE       EVENTS     SHARE   NOTES      ON ONE RELAY  NOT KNOWN
 2026-11  software  1,840,000  23.0 %    512,008       340,000    210,330
 
 holders    the relays seen with it here: others may have it too
-missing    asn, where there is a dash: not measured by this installation
+missing    asn, where there is a dash: not measured here
            2026-10: not recorded
 complete   to 2026-12-09 · relays covered 1,294 of 1,482 (91 % by events)

@@ -109,6 +109,11 @@ pub(super) type Form = &'static [(&'static str, f64, f64)];
 
 /// The hatch as a key draws it.
 pub(super) const HATCH: Form = &[("hatchbox", 0.0, 14.0)];
+/// The value of another period: a thin mark over a column.
+pub(super) const THEN: Form = &[("then", 5.5, 3.0)];
+/// The marks of a row, full and empty: the key draws them as circles.
+pub(super) const DOT: Form = &[("mk", 3.0, 8.0)];
+pub(super) const RING: Form = &[("band-out", 2.0, 10.0)];
 
 pub(super) enum Mark {
     Horizontal {
@@ -197,6 +202,8 @@ pub(super) struct Text {
 pub(super) struct Drawing {
     /// The width of the smallest box that it stands in.
     pub smallest: f64,
+    /// Its width in a larger box; none: that of the box.
+    pub widest: Option<Px>,
     pub class: &'static str,
     /// The padding on the left and on the right: whole steps of 4 px.
     pub left: f64,
@@ -238,6 +245,7 @@ impl Drawing {
     pub(super) fn bare(class: &'static str, smallest: f64, height: f64) -> Drawing {
         Drawing {
             smallest,
+            widest: None,
             class,
             left: 0.0,
             right: 0.0,
@@ -250,6 +258,19 @@ impl Drawing {
             title: String::new(),
             taken: Vec::new(),
         }
+    }
+
+    /// It gets no wider than its `n` columns need, each `wide` of its period: a few of them over a whole page are blocks.
+    /// Before its first text, whose room is worked out for the smallest box.
+    pub(super) fn keep_to_columns(&mut self, n: usize, wide: f64) {
+        /// The widest that a column gets, in pixels.
+        const COLUMN: f64 = 48.0;
+        /// Room for the names of two periods.
+        const LEAST: f64 = 144.0;
+        let all = self.left + self.right + COLUMN / wide * index(n);
+        let all = all.ceil().max(LEAST);
+        self.widest = Some(Px(all));
+        self.smallest = self.smallest.min(all);
     }
 
     /// The words over the drawing: what its axis counts, and what a tick with a letter means.
@@ -446,14 +467,24 @@ pub(super) struct Scale {
 }
 
 impl Scale {
-    /// The lowest round top over the largest of `values` with about `steps` steps between 0 and it. A scale of whole
-    /// counts has whole steps.
+    /// The lowest round top over the largest of `values`, which count `unit`, with about `steps` steps between 0 and it. A
+    /// scale of whole counts has whole steps. A percentage ends at 100: no whole is larger, and two charts of a share
+    /// compare.
     pub(super) fn over(
+        unit: &str,
         values: impl Iterator<Item = f64>,
         steps: f64,
-        y: f64,
-        height: f64,
+        (y, height): (f64, f64),
     ) -> Scale {
+        if unit.starts_with('%') {
+            return Scale {
+                top: 100.0,
+                step: if steps < 3.0 { 50.0 } else { 25.0 },
+                unit: (1.0, "", ""),
+                y,
+                height,
+            };
+        }
         let (most, whole) = values.fold((0.0, true), |(most, whole), v| {
             (v.max(most), whole && v.fract() == 0.0)
         });

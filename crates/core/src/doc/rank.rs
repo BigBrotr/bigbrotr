@@ -61,7 +61,7 @@ pub struct RankDoc {
     pub missing: Missing,
     // docs/spec/statistics.md#failed.
     /// The newer run that failed, or that waits for a table that did: the keys are right, of the insert day `as_of`.
-    /// Null with `not_read` in `missing` while PostgreSQL does not say it.
+    /// Null with a word in `missing` while nobody can say it.
     pub failed: Option<Box<FailedTable>>,
     #[serde(flatten)]
     pub page: Page,

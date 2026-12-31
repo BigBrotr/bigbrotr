@@ -660,16 +660,23 @@ const ECHO_CHARS: usize = 256;
 pub struct ProblemField {
     /// The name of the parameter, `#t` for a tag; empty when the whole filter is refused.
     pub field: String,
-    /// Why it is refused. It begins with the value, when that is short and can be no secret.
+    /// Why it is refused, a whole clause. It begins with the value, when that is short and can be no secret, else "it" is
+    /// the field.
     pub reason: String,
 }
 
 impl ProblemField {
-    /// `field` is input, as an unknown name can be any text: it is cut. `reason` is not.
+    /// `field` is input, as an unknown name can be any text: it is cut. `reason` is not; "not a day 2026-11-28" reads as
+    /// "it is not a day 2026-11-28".
     pub fn new(field: &str, reason: String) -> ProblemField {
+        let is_open = reason.starts_with("not ");
         ProblemField {
             field: field.chars().take(ECHO_CHARS).collect(),
-            reason,
+            reason: if is_open {
+                format!("it is {reason}")
+            } else {
+                reason
+            },
         }
     }
 

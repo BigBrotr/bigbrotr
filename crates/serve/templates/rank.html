@@ -1,15 +1,14 @@
 {% extends "base.html" %}
 {% block main %}
-<nav class="back" aria-label="Where this page is">{% if let Some(index) = index %}<a href="{{ index }}">Statistics</a> › <a href="{{ index }}#money">Money and graph</a>{% else %}Statistics › Money and graph{% endif %}</nav>
 {{ title }}
 {%- for notice in notices %}
 {{ notice }}
 {%- endfor %}
 {%- if let Some(over) = over %}
-<dl class="facts"><dt>insert day</dt><dd><span class="d nowrap">{{ over.as_of }}</span></dd><dt>keys</dt><dd>{{ fmt::number(over.nodes) }}</dd><dt>follows</dt><dd>{{ fmt::number(over.edges) }}</dd><dt>need</dt><dd>{{ fmt::bytes(over.need_bytes) }}<span class="note">the graph in memory</span></dd><dt>bound</dt><dd>{{ fmt::bytes(over.bound_bytes) }}<span class="note">a sixteenth of the memory of the installation</span></dd></dl>
+<dl class="facts"><dt>counted to</dt><dd><span class="d nowrap">{{ over.as_of }}</span></dd><dt>keys</dt><dd>{{ fmt::number(over.nodes) }}</dd><dt>follows</dt><dd>{{ fmt::number(over.edges) }}</dd><dt>need</dt><dd>{{ fmt::bytes(over.need_bytes) }}<span class="note">the graph in memory</span></dd><dt>bound</dt><dd>{{ fmt::bytes(over.bound_bytes) }}<span class="note">a sixteenth of the memory of the installation</span></dd></dl>
 {%- endif %}
 {%- if let Some(last) = last %}
-<p class="say">The last run: {{ fmt::number(last.run) }}, of the insert day <span class="d nowrap">{{ last.as_of }}</span>, {{ fmt::number(last.passes) }} passes, {% if last.converged %}converged{% else %}not converged{% endif %}.{% if last.converged && address.has("from") %} It has <a href="{{ PATH }}">the ranking of the seeds</a>.{% endif %}</p>
+<p class="say">The last run: {{ fmt::number(last.run) }}, counted to <span class="d nowrap">{{ last.as_of }}</span>: {% if last.converged %}the scores stopped changing{% else %}the scores still changed{% endif %} after {{ fmt::number(last.passes) }} passes.{% if last.converged && address.has("from") %} It has <a href="{{ PATH }}">the ranking of the seeds</a>.{% endif %}</p>
 {%- endif %}
 {%- if let Some(run) = run %}
 {%- let doc = run.doc %}
@@ -25,7 +24,7 @@
   <dt>follows</dt><dd>{{ fmt::number(doc.edges) }}</dd>
   <dt>lists older than one year</dt><dd>{{ fmt::number(doc.aged_lists) }}<span class="note">{{ self.part(*doc.aged_lists, *doc.listed) }} of the stored lists</span></dd>
   <dt>over a key at random</dt><dd>{{ fmt::number(doc.floor) }}<span class="note">keys with a larger score than one picked at random</span></dd></dl>
-  <details class="fold"><summary>How the run ended</summary><div class="fold-b"><dl class="facts"><dt>passes</dt><dd>{{ fmt::number(doc.passes) }}<span class="note">{% if doc.converged %}converged{% else %}not converged{% endif %}</span></dd><dt>last change</dt><dd><span class="d">{{ self.small(doc.l1) }}</span><span class="note">the sum of the changes of every score in the last pass</span></dd><dt>largest score</dt><dd><span class="d">{{ self.score(doc.max_score) }}</span></dd><dt>started</dt><dd>{{ self.at(doc.started_ms) }}</dd><dt>ended</dt><dd>{{ self.at(doc.ended_ms) }}</dd><dt>algorithm</dt><dd>{{ fmt::number(doc.algorithm) }}</dd><dt>hash of the seeds</dt><dd>{{ doc.seeds_hash }}</dd></dl></div></details>
+  <details class="fold"><summary>How the run ended</summary><div class="fold-b"><dl class="facts"><dt>passes</dt><dd>{{ fmt::number(doc.passes) }}<span class="note">{% if doc.converged %}the scores stopped changing{% else %}the scores still changed{% endif %}</span></dd><dt>last change</dt><dd><span class="d">{{ self.small(doc.l1) }}</span><span class="note">the sum of the changes of every score in the last pass</span></dd><dt>largest score</dt><dd><span class="d">{{ self.score(doc.max_score) }}</span></dd><dt>started</dt><dd>{{ self.at(doc.started_ms) }}</dd><dt>ended</dt><dd>{{ self.at(doc.ended_ms) }}</dd><dt>algorithm</dt><dd>{{ fmt::number(doc.algorithm) }}</dd><dt>hash of the seeds</dt><dd>{{ doc.seeds_hash }}</dd></dl></div></details>
 </section>
 {%- if let (Some(key), Some(goes)) = (doc.service_key.as_ref(), nip85) %}
 <section class="block" id="nip85" aria-labelledby="h-nip85">
@@ -37,7 +36,7 @@
 {%- if let Some(estimate) = estimate %}
 {%- let doc = estimate.doc %}
 <section class="block" id="keys" aria-labelledby="h-keys">
-  <div class="head"><h2 id="h-keys">From another key</h2><span class="aside">estimate by {{ fmt::number(doc.walks) }} walks</span></div>
+  <div class="head"><h2 id="h-keys">From another key</h2><span class="aside">estimate by {{ fmt::number(doc.walks) }} random paths</span></div>
   <p class="say">The point of view of {% if let Some(from) = estimate.from %}<a class="d" href="{{ from.path() }}">{{ from.short() }}</a>{% endif %}, over the graph of run {{ fmt::number(doc.run.run) }}: {{ fmt::number(doc.run.nodes) }} keys, counted to <span class="d nowrap">{{ doc.run.as_of }}</span>. It is not <a href="{{ PATH }}">the ranking of the seeds</a>.</p>
 {%- else if run.is_some() %}
 <section class="block" id="keys" aria-labelledby="h-keys">

@@ -85,5 +85,5 @@ async fn a_refused_field_says_its_form() {
     );
     let out = bigbrotr(&["--json", "query", "--kinds", "70000"], &env, "");
     let doc: Value = serde_json::from_slice(&out.stdout).unwrap();
-    assert_eq!(doc["fix"], json!(["fix the fields shown"]));
+    assert_eq!(doc["fix"], json!(["correct kinds"]));
 }

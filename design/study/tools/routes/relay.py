@@ -405,17 +405,17 @@ def delay_block():
 
 def history_rows(url):
     out = []
-    for (u, method), (windows, nxt) in COV.BANDS.items():
+    for (u, method), (windows, _) in COV.BANDS.items():
         if u != url:
             continue
         uid = "hist-" + u.split("://")[1].replace(".", "-") + "-" + method
         out.append([d(method), COV.band(windows, f"{u} {method}: history on created_at", uid), W.pct(COV.covered_of_asked(windows)),
-                    COV.failed_words(windows), COV.next_words(nxt)])
+                    COV.failed_words(windows)])
     return out
 
 
 HIST_COLS = [C("Method", "key"), C(COV.axis_head(), "val", k="", cls="bandc br"), C("Covered", "num", k="covered", r=True),
-             C("Stopped windows", "words", k="stopped windows"), C("Next window", "words", k="next window")]
+             C("Stopped windows", "words", k="stopped windows")]
 
 
 def history_block(url=S.RELAY, extra="", span=12):

@@ -480,7 +480,7 @@ Every surface reads the word through one expression (`store::pg::rows::health`),
 
 | The word | When |
 |---|---|
-| `null`, "not measured by this installation" | no census runs (no `role_status` row of it, or one that is `stopped`), or the relay is outside the list of `[collect] relays` or on a network that `[collect] networks` does not hold |
+| `null`, "not measured here" | no census runs (no `role_status` row of it, or one that is `stopped`), or the relay is outside the list of `[collect] relays` or on a network that `[collect] networks` does not hold |
 | `unknown`, "not checked yet" | the last heartbeat of the census is older than 3 ticks (30 s), or `health_until` is over or was never written: a relay that only collect has reached has no word yet. Also a relay that has refused this installation for 7 days ([refusals](#refusals)), whose own words stand in the place of this one |
 | `up`, `down` | else, the stored word |
 
@@ -504,7 +504,7 @@ So `up`, `down` and `unknown` add up to the `active` relays that the census meas
 | `active`, `up` | "it answers", or "it answers, but 2 of 3 checks failed since 2026-12-09 14:05 UTC" ([a failure](#failing)) |
 | `active`, `down`, and `dormant` | "it does not answer since 2026-12-09 14:05 UTC", from the first failed round after its last answer and its last `relay unblock`; without the time when no round tells it |
 | `active`, `unknown` | "not known yet" |
-| `active`, or `dormant` after `relay unblock`, when nothing measures it: the census is off, or the relay is not in its list | "its health is not measured by this installation" |
+| `active`, or `dormant` after `relay unblock`, when nothing measures it: the census is off, or the relay is not in its list | "its health is not measured here" |
 
 <a id="seen-by"></a>
 **Who else sees it.** A relay that is `down` here can answer others: this installation has one place in the network. The other monitors of the network say so already, in the events of kind 30166 that collect stores: a monitor gives one to a relay that it reaches and none to another ([NIP-66](nip66.md#readers)). So the document of a `down` relay has `seen_up_by`: the number of other keys with such an event of the last 24 h whose `d` tag is the URL of the relay. The keys of this installation do not count. `relay show` prints "seen up by 3 other monitors in 24 h", and 0 as it is: it says that no monitor whose events are stored here sees the relay. It is a hint and never evidence: it changes no health.

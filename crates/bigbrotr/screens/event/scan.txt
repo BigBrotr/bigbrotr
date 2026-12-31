@@ -8,4 +8,4 @@ content  first light from the relay in the attic. bigbrotr on an old laptop, 100
 tags     2 tags: t attic, client nostrudel
 marks    no stored request of its author to delete it
 
-provenance not read: a scan gives the event only
+provenance not in a scan

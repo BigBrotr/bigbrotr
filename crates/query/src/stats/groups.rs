@@ -54,11 +54,14 @@ impl Groups {
         if !families.is_empty() && !matches!(ask.by, By::Kind | By::All) {
             return Err(bad(
                 "family",
-                "keeps the kinds of a family, so it needs by=kind or by=all",
+                "it keeps the kinds of a family, so it needs by=kind or by=all",
             ));
         }
         if !families.is_empty() && !kinds.is_empty() {
-            return Err(bad("family", "not with kinds: each names the kinds alone"));
+            return Err(bad(
+                "family",
+                "it cannot stand beside kinds: each of the two names the kinds",
+            ));
         }
         Ok(Groups {
             by: ask.by,

@@ -10,20 +10,21 @@ use bigbrotr_core::doc::{
     CollectionRole, CoverageDoc, CoverageItems, HistoryReach, MethodCoverage, MonthRelays,
     RelayCoverage, StatusDoc, Window,
 };
-use bigbrotr_core::num;
 use bigbrotr_core::session::Status;
 use bigbrotr_core::time::{self, Axis, End, Time, created_day};
-use bigbrotr_query::{By, CoverageFilter, ReadError};
+use bigbrotr_core::{Method, num};
+use bigbrotr_query::{By, CoverageFilter};
 
 use super::address::Address;
-use super::blocks::{Answer, Source, Title, failed};
+use super::blocks::{Answer, Source, Title, or_unread};
 use super::chart::{
-    self, Axis as Along, Band, Chart, Frame, Part, Period, Plot, Series, Share as Of, Tables,
-    Value as Drawn,
+    self, Axis as Along, Band, Chart, Frame, Looks, Part, Period, Plot, Series, Share as Of,
+    Tables, Value as Drawn,
 };
 use super::filters::Filters;
 use super::fmt;
 use super::head::{Context, Share, Visit};
+use super::home::{last_month, month_said};
 use super::html::Html;
 use super::page::{Page, Place};
 use super::question::{failure, in_doubt};
@@ -34,7 +35,7 @@ use crate::http::api::coverage::filter;
 use crate::http::params::{self, Params};
 use crate::http::{App, Problem};
 
-pub(super) const PATH: &str = "/coverage";
+pub(super) const PATH: &str = Place::Coverage.path();
 const JSON: &str = "/v1/coverage";
 
 /// The months beside the relays; `by=month` has pages of them.
@@ -59,7 +60,7 @@ const SEVERAL: [(&str, &[&str]); 2] = [
     ("network", &["clearnet", "tor", "i2p", "loki"]),
     ("state", &["active", "dormant", "blocked"]),
 ];
-const METHODS: [&str; 2] = ["req", "neg"];
+const METHODS: [Method; 2] = [Method::Req, Method::Neg];
 
 pub(super) async fn coverage(
     visit: Visit,
@@ -103,15 +104,16 @@ pub(super) async fn coverage(
         list.await.map(Some)
     };
     let (months, relays) = visit.both(months, relays).await;
-    // Two lists beside each other: the one whose read failed has its notice while the other one is there. What the request has
-    // wrong is the answer of the page.
+    // Two lists beside each other: the one whose read failed has its notice while the other one is there.
     let (months, relays, failed) = match (months, relays) {
-        (Ok(Some(months)), Err(e)) if is_of_read(&e) => {
-            (Some(months), None, Some(failed("By relay", &e)))
-        }
-        (Err(e), Ok(Some(relays))) if is_of_read(&e) => {
-            (None, Some(relays), Some(failed("By month", &e)))
-        }
+        (Ok(Some(months)), relays) => match or_unread("The windows of each relay", relays)? {
+            Ok(relays) => (Some(months), relays, None),
+            Err(unread) => (Some(months), None, Some(unread.notice)),
+        },
+        (months, Ok(Some(relays))) => match or_unread("The months", months)? {
+            Ok(months) => (months, Some(relays), None),
+            Err(unread) => (None, Some(relays), Some(unread.notice)),
+        },
         (months, relays) => (months?, relays?, None),
     };
     let is_counted = |doc: &CoverageDoc| doc.complete_to.is_some();
@@ -128,7 +130,7 @@ pub(super) async fn coverage(
     // what an earlier collect asked stays here
     let collects = months.iter().chain(&relays).any(has_rows)
         || (q.collection().await?.roles).contains(&CollectionRole::Collect);
-    let base = visit.page("Coverage");
+    let base = visit.at(Place::Coverage);
     let lists = Lists {
         of_page,
         months,
@@ -143,16 +145,14 @@ pub(super) async fn coverage(
     )))
 }
 
-/// The last count of the numbers of `doc` failed, or nobody can say whether it did.
-pub(super) fn not_counted(doc: &CoverageDoc) -> Option<Html> {
-    let to = doc.complete_to.as_deref()?;
-    let failed = doc.failed.as_ref().map(|of| failure(of, to));
-    failed.or_else(|| in_doubt(&doc.missing, to))
-}
-
-/// The read failed, and nothing of the request is wrong (`400`) or not there (`404`).
-fn is_of_read(e: &ReadError) -> bool {
-    e.problem().status > 404
+/// The last count of the numbers of `doc` failed, or nothing is counted now, or nobody can say either.
+pub(super) fn not_counted(context: &Context, doc: &CoverageDoc) -> Vec<Html> {
+    let Some(to) = doc.complete_to.as_deref() else {
+        return Vec::new();
+    };
+    let failed = doc.failed.as_ref().map(|of| failure(context, of, to));
+    let in_doubt = in_doubt(context, &doc.missing, to);
+    failed.into_iter().chain(in_doubt).collect()
 }
 
 /// The two lists of the page, each `None` on a page of the other one.
@@ -218,19 +218,9 @@ pub(super) fn parts(m: &MonthRelays) -> [Part; 5] {
     ]
 }
 
-/// The month as days since 1970-01-01 of its first one, and its words, "November 2026".
-fn month_said(month: &str) -> String {
-    let read = month.split_once('-');
-    let read = read.and_then(|(year, month)| Some((year.parse().ok()?, month.parse().ok()?)));
-    read.map_or_else(
-        || month.to_owned(),
-        |(year, month)| fmt::month_said(year, month),
-    )
-}
-
 /// The share of the collected relays that covered the newest month whose every day is counted.
 fn answer(items: &[MonthRelays], complete_to: &str) -> Option<Html> {
-    let last = super::home::last_month(complete_to)?;
+    let last = last_month(complete_to)?;
     let of = items.iter().find(|item| item.month == last)?;
     let before = items.iter().skip_while(|item| item.month != last).nth(1);
     let share = |m: &MonthRelays| fmt::ratio(m.relays_covered, m.relays_collected);
@@ -240,7 +230,7 @@ fn answer(items: &[MonthRelays], complete_to: &str) -> Option<Html> {
         ""
     };
     let answer = Answer {
-        value: fmt::share(share(of)),
+        value: fmt::share(share(of)).into(),
         words: Html::text(&format!(
             "of the relays collected covered {}{low}",
             month_said(&of.month)
@@ -295,7 +285,7 @@ fn of_months(items: &[MonthRelays], address: &Address, complete_to: &str) -> Opt
         period: "Month of the events",
         unit: "relays",
     };
-    let closed = super::home::last_month(complete_to).unwrap_or_default();
+    let closed = last_month(complete_to).unwrap_or_default();
     let columns: Vec<(bool, [Part; 5])> = items
         .iter()
         .rev()
@@ -330,7 +320,7 @@ fn of_months(items: &[MonthRelays], address: &Address, complete_to: &str) -> Opt
                 .map(|m| month(m, address, m.month > closed))
                 .collect(),
         }),
-        ..chart::stacked(&frame, &plot, &series)
+        ..chart::stacked(&frame, &plot, &series, Looks::Coverage)
     })
 }
 
@@ -406,7 +396,7 @@ pub(super) fn status(status: Status) -> Html {
         status if status.covers_nothing() => Lens::Down,
         _ => Lens::Part,
     };
-    state::lens(lens, status.as_str())
+    state::lens(lens, state::session(status))
 }
 
 /// What a status says of the window of its session.
@@ -460,6 +450,24 @@ struct Bands {
     is_one: bool,
 }
 
+/// How far back the relay `of` is, for the words beside its band. Its history does not count a window that the operator
+/// asked apart from it (docs/spec/api.md#history): with nothing else, the words are of the windows that the band has.
+pub(super) fn reach(of: &RelayCoverage, axis: Period) -> HistoryReach {
+    let covered = || of.windows.iter().filter(|w| w.status == Status::Ok);
+    match covered().map(|w| w.t_from).min() {
+        Some(first) if of.history.t_from.is_none() => {
+            let read: u64 = covered().map(|w| w.t_to.saturating_sub(w.t_from)).sum();
+            let since = axis.to.saturating_sub(first);
+            HistoryReach {
+                t_from: Some(first),
+                uncovered_s: Some(since.saturating_sub(read)),
+                ..of.history
+            }
+        }
+        _ => of.history,
+    }
+}
+
 /// The table of the relays with their bands: a row for each relay, whatever the method, or, with `is_one` on the page of
 /// the one relay that they are of, for each of its methods.
 pub(super) fn relays(
@@ -472,17 +480,17 @@ pub(super) fn relays(
         band: Band<'a>,
         relay: &'a RelayCoverage,
         method: &'static str,
-        history: Option<&'a HistoryReach>,
+        history: Option<HistoryReach>,
         windows: &'a [Window],
         covered: Option<f64>,
         refused: u64,
     }
-    fn of_relay(relay: &RelayCoverage) -> Row<'_> {
+    fn of_relay(relay: &RelayCoverage, axis: Period) -> Row<'_> {
         Row {
             band: Band::of_relay(relay),
             relay,
             method: "",
-            history: Some(&relay.history),
+            history: Some(reach(relay, axis)),
             windows: &relay.windows,
             covered: relay.covered_of_asked,
             refused: relay.refused,
@@ -497,7 +505,7 @@ pub(super) fn relays(
                 of.covered_of_asked.unwrap_or_default(),
             ),
             relay,
-            method: of.method.as_str(),
+            method: state::method(of.method),
             history: None,
             windows: &of.windows,
             covered: of.covered_of_asked,
@@ -507,7 +515,7 @@ pub(super) fn relays(
     let rows: Vec<Row<'_>> = if is_one {
         items.iter().flat_map(of_methods).collect()
     } else {
-        items.iter().map(of_relay).collect()
+        items.iter().map(|relay| of_relay(relay, axis)).collect()
     };
     let frame = Frame {
         id: "bands",
@@ -604,10 +612,14 @@ fn choices(address: &Address, filter: &CoverageFilter) -> Html {
         choices.several(name, words);
     }
     let statuses = Status::ALL.into_iter().filter(|s| *s != Status::Open);
-    let statuses: Vec<&str> = statuses.map(Status::as_str).collect();
+    let statuses: Vec<(&str, &str)> = statuses.map(|s| (s.as_str(), state::session(s))).collect();
     choices.more();
-    choices.one("method", &METHODS);
-    choices.one("status", &statuses);
+    choices.named(
+        "method",
+        "method",
+        &METHODS.map(|m| (m.as_str(), state::method(m))),
+    );
+    choices.named("status", "status", &statuses);
     choices.into()
 }
 
@@ -649,7 +661,8 @@ impl CoveragePage {
     fn new(base: Page, address: &Address, filter: &CoverageFilter, lists: &Lists) -> CoveragePage {
         let doc = lists.months.as_ref().or(lists.relays.as_ref());
         let docs = lists.months.iter().chain(&lists.relays);
-        let mut uncounted: Vec<Html> = docs.filter_map(not_counted).collect();
+        let docs = docs.flat_map(|doc| not_counted(&base.context, doc));
+        let mut uncounted: Vec<Html> = docs.collect();
         // what nobody knows of the one list nobody knows of the other one
         uncounted.dedup();
         let as_of_ms = doc.map_or(0, |doc| doc.page.as_of_ms);
@@ -676,7 +689,7 @@ impl CoveragePage {
         let day = complete_to.as_deref().unwrap_or_default();
         let chart = months.and_then(|items| of_months(items, address, day));
         // the month that still runs has the sessions of its first days alone
-        let closed = super::home::last_month(day).unwrap_or_default();
+        let closed = last_month(day).unwrap_or_default();
         let shown = months.unwrap_or_default().iter();
         let low: Vec<String> = low_months(shown.filter(|m| m.month <= closed));
         let earlier = lists
@@ -707,16 +720,14 @@ impl CoveragePage {
         }
         CoveragePage {
             title: Title {
-                kind: "Coverage".to_owned(),
                 facts: vec![Html::text(
                     "A relay covers a month when this installation has read at least 90 % of the month there.",
                 )],
-                ..Title::default()
+                ..Title::at(Place::Coverage)
             }
             .into(),
             page: Page {
                 as_of_ms: Some(as_of_ms),
-                place: Some(Place::Coverage),
                 tables: lists.tables,
                 numbers: chart.iter().map(|chart| chart.numbers.clone()).collect(),
                 method: method(complete_to.as_deref(), of_relays.map(|_| axis.from)),
@@ -815,12 +826,13 @@ fn method(complete_to: Option<&str>, from: Option<u64>) -> Vec<Html> {
                 .to_owned(),
         );
         lines.push(
-            "The methods: req asks for the events of a time (NIP-01), neg compares their ids first (NIP-77)."
+            "The methods: history asks for the events of a time (NIP-01, req), a comparison of ids asks for the ids of a \
+             time first and then for the events that are missing here (NIP-77, neg)."
                 .to_owned(),
         );
         let stops = Status::ALL.into_iter();
         let stops = stops.filter(|s| !matches!(s, Status::Open | Status::Ok));
-        lines.extend(stops.map(|s| format!("A session {s} covers {}.", covers(s), s = s.as_str())));
+        lines.extend(stops.map(|s| format!("“{}” covers {}.", state::session(s), covers(s))));
     }
     lines.iter().map(|line| fmt::said(line)).collect()
 }

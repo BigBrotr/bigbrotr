@@ -389,7 +389,7 @@ async fn relay_door_errors() {
     ] {
         let (status, kind, detail, exit) = refusal(&e);
         assert_eq!((status, kind.as_str(), exit), (400, "invalid-filter", 2));
-        assert_eq!(detail, "cursor: not a cursor of a page");
+        assert_eq!(detail, "cursor: it is not a cursor of a page");
     }
 
     for limit in [0, 501, u16::MAX] {
@@ -400,7 +400,7 @@ async fn relay_door_errors() {
         ] {
             let (status, kind, detail, exit) = refusal(&e);
             assert_eq!((status, kind.as_str(), exit), (400, "invalid-filter", 2));
-            assert_eq!(detail, "limit: not a number from 1 to 500");
+            assert_eq!(detail, "limit: it is not a number from 1 to 500");
             let fields: Vec<String> = e.problem().errors.into_iter().map(|e| e.field).collect();
             assert_eq!(fields, ["limit"]);
         }

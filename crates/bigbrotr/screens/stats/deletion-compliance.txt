@@ -7,5 +7,5 @@ MONTH    KIND  TOLD   STILL SERVED  STILL ANNOUNCED  REMOVED  UNKNOWN
 2026-11     1    980             —              640      102      238
   wss://relay.example.net
 
-missing    still served, where it has a dash: not measured by this installation
+missing    still served, where it has a dash: not measured here
 complete   to 2026-12-09
