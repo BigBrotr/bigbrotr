@@ -238,7 +238,8 @@ pub async fn map(store: &Store) -> Result<u32, Error> {
 
 /// The statement that gives a count of all what the record cannot give any more, because a removal took it after it had
 /// counted: the rows of the days `{first}` to `{last}` and of the partition `{month}`, or of each one with a null. They are
-/// those that count now, or when none do, as after a restore, those of the copy that the removal wrote.
+/// those that count now. When none do, as after a restore, they are the copy that the removal of `{month}` wrote: it is
+/// older than the count of all, so it goes whole with its month, and a null has none.
 pub fn kept(count: &Count, stands: bool) -> String {
     let table = count.table;
     let of_stands = format!(
@@ -253,17 +254,17 @@ pub fn kept(count: &Count, stands: bool) -> String {
     );
     let types: Vec<&str> = count.columns.iter().map(|(_, kind, _)| *kind).collect();
     let places: Vec<String> = (2..types.len() + 4).map(|n| format!("r.{n}")).collect();
-    let row = format!("'Tuple(UInt64, Date, {}, Int64)'", types.join(", "));
-    // The engine looks at the day of a row before it leaves out the row that ends a copy, which is empty.
+    // No condition on a value of the copied row: the engine would look at it before the name of the table, and the row of
+    // another table does not have this form.
     let of_copy = format!(
         "SELECT {{fill:UInt64}}, {places} \
-         FROM (SELECT if(row = '', defaultValueOfTypeName({row}), CAST(row, {row})) AS r FROM prune_stats \
-               WHERE tbl = '{table}' AND row != '' AND has((SELECT months FROM removed_whole), month) \
-                 AND ({{month:Nullable(UInt32)}} IS NULL OR month = {{month:Nullable(UInt32)}}) \
+         FROM (SELECT CAST(row, 'Tuple(UInt64, Date, {types}, Int64)') AS r FROM prune_stats \
+               WHERE tbl = '{table}' AND row != '' AND month = {{month:Nullable(UInt32)}} \
+                 AND has((SELECT months FROM removed_whole), month) \
                  AND (month, at) IN (SELECT month, max(at) FROM prune_stats \
-                                     WHERE tbl = '{table}' AND row = '' GROUP BY month)) \
-         WHERE r.2 BETWEEN {{first:Date}} AND {{last:Date}}",
+                                     WHERE tbl = '{table}' AND row = '' GROUP BY month))",
         places = places.join(", "),
+        types = types.join(", "),
     );
     let kept = if stands { of_stands } else { of_copy };
     format!("INSERT INTO {table} {kept}")

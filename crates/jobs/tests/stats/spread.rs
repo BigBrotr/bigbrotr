@@ -268,6 +268,9 @@ async fn removals_during_a_long_count() {
 
     rig.ch("TRUNCATE TABLE counted").await;
     rig.ch("TRUNCATE TABLE arrival_spread").await;
+    // The copies of the other tables stand beside those of this one.
+    rig.ch("INSERT INTO prune_stats (month, tbl, at, row) VALUES (202610, 'kind_day', 1, '(1,2)'), (202610, 'kind_day', 1, '')")
+        .await;
     bring(counter(store, D + 9)).await;
     let kept: Vec<String> = before
         .into_iter()
