@@ -6,6 +6,7 @@
 use std::collections::BTreeMap;
 use std::time::SystemTime;
 
+use bigbrotr_core::clock;
 use serde_json::{Map, Value};
 use tokio_postgres::types::{FromSql, Type};
 use tokio_postgres::{GenericClient, Row};
@@ -244,7 +245,10 @@ pub(crate) async fn sessions(c: &impl GenericClient) -> Result<Sessions, Error> 
     )
     .await
     .map_err(pg_error(at))?;
-    let of = |r: &Row| Ok((get(r, 0, at)?, get(r, 1, at)?));
+    let of = |r: &Row| {
+        let started: Option<SystemTime> = get(r, 1, at)?;
+        Ok((get(r, 0, at)?, started.map(clock::of_host)))
+    };
     let starts = |r: &Row| Ok((get(r, 0, at)?, get(r, 1, at)?));
     Ok(Sessions {
         live: live.iter().map(of).collect::<Result<_, Error>>()?,

@@ -7,8 +7,9 @@
 //! statement is a mutation, which the engine goes on with after its client is gone and after a `KILL QUERY`, and one
 //! that failed makes every later mutation of its table fail: so `end` takes it away (`KILL MUTATION`).
 
-use std::time::{Duration, SystemTime};
+use std::time::Duration;
 
+use bigbrotr_core::clock;
 use bigbrotr_core::doc::{HeavyMigration, HeavyState};
 use serde::{Deserialize, Serialize};
 
@@ -150,7 +151,7 @@ pub(super) async fn settle(store: &Store, files: Files<'_>) -> Result<(), Error>
         if known.iter().all(|k| k.name != *name)
             && partitions(store, &m.rewritten()).await?.is_empty()
         {
-            job::done(pg, name, &args(m), SystemTime::now()).await?;
+            job::done(pg, name, &args(m), clock::now()).await?;
         }
     }
     Ok(())
@@ -277,7 +278,7 @@ pub async fn run(store: &Store, files: Files<'_>, min: DiskFreeMin) -> Result<Ra
         return Ok(Ran::NoRoom { name, missing });
     }
     store
-        .postgres_run(Again::Always, |c| job::run(c, id, SystemTime::now()))
+        .postgres_run(Again::Always, |c| job::run(c, id, clock::now()))
         .await?;
     let target = Target::of(store.clickhouse()).await?;
     let of_table = statements(rewrite)
@@ -327,7 +328,7 @@ async fn save(
 async fn ended(store: &Store, id: i64, done: bool) -> Result<(), Error> {
     store
         .postgres_run(Again::Always, |c| async move {
-            job::end(c, &[id], done, SystemTime::now()).await
+            job::end(c, &[id], done, clock::now()).await
         })
         .await
 }

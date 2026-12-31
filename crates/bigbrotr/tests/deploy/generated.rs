@@ -10,7 +10,7 @@ use std::path::Path;
 use std::process::{Command, Output, Stdio};
 
 use bigbrotr_replay::cases::Cases;
-use bigbrotr_store::migrations::users::USERS;
+use bigbrotr_store::migrations::access::USERS;
 use bigbrotr_store::migrations::{CLICKHOUSE, STATISTICS, Target, statements};
 use bigbrotr_store::testkit::fresh_name;
 use serde_json::Value;
@@ -206,7 +206,6 @@ fn the_server_has_the_generated_settings(stack: &Stack, backups: &Path) {
     stack.admin("CREATE DATABASE small");
     let small = Target {
         database: "small".into(),
-        reads_threads: 1,
     };
     let files = CLICKHOUSE.iter().map(|m| m.sql).chain([STATISTICS]);
     let schema = files.flat_map(statements);

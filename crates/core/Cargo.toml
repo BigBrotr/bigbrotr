@@ -22,5 +22,9 @@ sha2.workspace = true
 nostr.workspace = true  # the reference of the differential test only, never a normal dependency
 proptest.workspace = true
 
+[features]
+# `clock::now` gives the time that a test tells (`clock::told`). Only a dev-dependency turns it on, never a release build.
+test-clock = []
+
 [lints]
 workspace = true

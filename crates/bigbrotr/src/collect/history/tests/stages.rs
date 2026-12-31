@@ -4,6 +4,7 @@
 
 use super::asks::{runner_over, steps_on, write_class};
 use super::*;
+use bigbrotr_core::clock;
 
 /// The top of the refused windows of each relay that stop its history (`refused_auth` here: no probe follows).
 async fn refused_tops(db: &TempDb) -> BTreeMap<u32, u64> {
@@ -67,7 +68,7 @@ async fn done_by_sql(db: &TempDb, relays: &[RelayId]) -> BTreeSet<RelayId> {
 pub(super) fn summary(role: &Role) -> (u32, u32, u32) {
     let c = role
         .tally
-        .collect(now_ms(), &crate::collect::stages::Reading::default());
+        .collect(clock::now_ms(), &crate::collect::stages::Reading::default());
     (
         c.relays.history,
         c.relays.history_done,
@@ -84,7 +85,7 @@ async fn begun(db: &TempDb, role: &Role, relays: &[RelayId]) -> (BTreeSet<RelayI
     let done = done_by_sql(db, relays).await;
     let begun = asked.into_iter().map(RelayId).filter(|r| !done.contains(r));
     let reading = crate::collect::stages::Reading::default();
-    let c = role.tally.collect(now_ms(), &reading);
+    let c = role.tally.collect(clock::now_ms(), &reading);
     (begun.collect(), c.relays.history_begun)
 }
 
@@ -245,7 +246,7 @@ async fn history_received() {
     for n in [2, 3] {
         let mut role = Role::start(&db, &relays[..n], OCT_1).await;
         let tally = role.tally.clone();
-        let part = || tally.collect(now_ms(), &crate::collect::stages::Reading::default());
+        let part = || tally.collect(clock::now_ms(), &crate::collect::stages::Reading::default());
         role.until(format!("the history of {n} relays is done"), || async {
             usize::try_from(part().relays.history_done).unwrap() == n
         })
@@ -415,13 +416,18 @@ async fn the_last_connection_of_a_host() {
         // As the step does: history leaves live its part of the connections.
         table.history_pool(SOCKETS.history);
         let taken = (0..60).find(|taken| {
-            table.told(url, 0, now_ms() + taken * 60_000 + 30_000);
+            table.told(url, 0, clock::now_ms() + taken * 60_000 + 30_000);
             table.reach(url) == Reach::Dial(left)
         });
         assert!(taken.is_some(), "no time leaves {left}");
         runner.step().await;
         let reading = crate::collect::stages::Reading::default();
-        let w = runner.parts.tally.collect(now_ms(), &reading).history.waits;
+        let w = runner
+            .parts
+            .tally
+            .collect(clock::now_ms(), &reading)
+            .history
+            .waits;
         assert_eq!((w.asked, w.hourly_connections, w.sockets), want, "{w:?}");
         for a in read_actors(&runner.parts.actors).values() {
             a.stop(Stop::Removed);

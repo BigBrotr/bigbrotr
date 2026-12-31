@@ -4,9 +4,8 @@
 
 use std::collections::BTreeMap;
 use std::sync::{Mutex, PoisonError};
-use std::time::SystemTime;
 
-use bigbrotr_core::unix_ms;
+use bigbrotr_core::{clock, unix_ms};
 use bigbrotr_store::pg::rows::derived::{self, Derived};
 use serde_json::Value;
 use tokio_postgres::{Client, GenericClient, NoTls};
@@ -118,7 +117,7 @@ impl Session {
             table: table.to_owned(),
         })?;
         set(&mut row);
-        row.updated = SystemTime::now();
+        row.updated = clock::now();
         self.write(job, &row, done).await
     }
 
@@ -186,11 +185,11 @@ pub(crate) async fn set_position(
     checkpoint: &Value,
 ) -> Result<(), Error> {
     pg.execute(
-        "WITH up AS (UPDATE job SET state = 'done', started = now(), ended = now(), checkpoint = $2::text::jsonb \
+        "WITH up AS (UPDATE job SET state = 'done', started = $3, ended = $3, checkpoint = $2::text::jsonb \
            WHERE id = (SELECT max(id) FROM job WHERE name = $1) RETURNING id) \
          INSERT INTO job (name, state, started, ended, checkpoint) \
-         SELECT $1, 'done', now(), now(), $2::text::jsonb WHERE NOT EXISTS (SELECT 1 FROM up)",
-        &[&name, &checkpoint.to_string()],
+         SELECT $1, 'done', $3, $3, $2::text::jsonb WHERE NOT EXISTS (SELECT 1 FROM up)",
+        &[&name, &checkpoint.to_string(), &clock::now()],
     )
     .await
     .map(|_| ())

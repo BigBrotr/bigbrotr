@@ -20,6 +20,7 @@ use serde::Serialize;
 use tokio::sync::OnceCell;
 
 use crate::doors::{USE_SQL, refused};
+use crate::walk::now_s;
 use crate::{Budget, Query, ReadError, Rest, RowCount};
 
 /// The JSON of all answers that one memory holds, with their questions (start value). In memory an answer takes about
@@ -321,12 +322,15 @@ impl Query {
     /// also for a name that got none. An answer about a role that is off and never counted ends yesterday, so the day
     /// is of the state too.
     async fn state_of_tables(&self, budget: Budget) -> Option<u64> {
-        let sql = "SELECT sipHash64(arraySort(groupArray((toString(tbl), done_ins, epoch, canon, \
+        let day = now_s() / 86_400;
+        let sql = format!(
+            "SELECT sipHash64(arraySort(groupArray((toString(tbl), done_ins, epoch, canon, \
                    ifNull(canon_removed, 0), kept_months, toString(state), toUnixTimestamp64Milli(updated)))), \
-                   intDiv(toUnixTimestamp(now()), 86400)) \
-                   FROM bigbrotr.derived_state FINAL";
+                   {day}) \
+                   FROM bigbrotr.derived_state FINAL"
+        );
         let rest = Rest::of(budget);
-        let read = self.read::<u64>(sql, "state of every table", rest);
+        let read = self.read::<u64>(&sql, "state of every table", rest);
         let own = RowCount::new(budget.max_rows_to_read);
         let tables = own.over(read).await.ok()?.pop()?;
         let turns = rest.within(async { Ok(self.coordination.lock().await.headlines().await?) });

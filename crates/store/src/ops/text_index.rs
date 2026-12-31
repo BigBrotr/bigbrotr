@@ -3,21 +3,24 @@
 //! maintain that stopped at any step goes on from what the engine says.
 //!
 //! The expression of the column gives the content of the kinds of the search, whoever writes a row, and its comment names
-//! these kinds: the engine writes an expression in a form of its own, so the comment is what `on` compares. Two settings
-//! keep the data of the index out of the parts: the one of the table for a merge, and the one of the user `collect` for
-//! its inserts. The one of the user is also the mark of a build that is not done: it goes last.
+//! these kinds: the engine writes an expression in a form of its own, so the comment is what `on` compares. The comment
+//! begins with `NOT_BUILT` until the build is done. Two settings keep the data of the index out of the parts: the one of
+//! the table for a merge, and the one of the user `collect` for its inserts. The one of the user only saves work, and is
+//! gone with a restart of ClickHouse (docs/spec/data.md#access-file): the next pass sets it again.
 
 use std::cmp::Reverse;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use bigbrotr_core::doc::{IndexStep, SearchSurface, StopReason, TextIndexStop};
-use bigbrotr_core::{Kind, KindRuns};
+use bigbrotr_core::{Kind, KindRuns, clock};
 
 use crate::ops::compact;
 use crate::{Error, Store, calendar, ch_error, disk};
 
 /// The setting of the table: a merge neither builds nor keeps the index.
 const ON_MERGE: &str = "exclude_materialize_skip_indexes_on_merge";
+/// How the comment of the column begins until the index of its kinds is built in every partition.
+const NOT_BUILT: &str = "not built: ";
 /// The setting of the user `collect`: its inserts do not build the index.
 pub(crate) const ON_INSERT: &str = "exclude_materialize_skip_indexes_on_insert";
 /// The mutations of a build that are not done.
@@ -65,6 +68,8 @@ impl MemoryErrors {
 pub struct Reading {
     /// The kinds whose content the column holds, as [`KindRuns`] writes them; empty with none.
     kinds: String,
+    /// The comment of the column says that the build of these kinds is not done.
+    not_built: bool,
     /// The table setting names the index.
     merges_exclude: bool,
     /// The setting of the user `collect` names the index.
@@ -84,7 +89,7 @@ impl Reading {
     pub fn state(&self) -> SearchSurface {
         if self.merges_exclude {
             SearchSurface::Disabled
-        } else if self.builds > 0 || self.inserts_exclude {
+        } else if self.builds > 0 || self.not_built {
             SearchSurface::Building
         } else {
             SearchSurface::Ready
@@ -142,7 +147,7 @@ impl<'a> TextIndex<'a> {
         const EVENTS: &str = "database = currentDatabase() AND table = 'events'";
         // A subquery gives a `Nullable`, also for a count.
         let number = |select: String| format!("ifNull((SELECT {select}), 0)");
-        let kinds = format!(
+        let comment = format!(
             "ifNull((SELECT comment FROM system.columns WHERE {EVENTS} AND name = 'search_text'), '')"
         );
         let merges_exclude = number(format!(
@@ -168,7 +173,8 @@ impl<'a> TextIndex<'a> {
         self.store
             .clickhouse()
             .query(&format!(
-                "SELECT {kinds} AS kinds, toBool({merges_exclude}) AS merges_exclude, toBool({inserts_exclude}) AS inserts_exclude, \
+                "SELECT replaceRegexpOne({comment} AS comment, '^{NOT_BUILT}', '') AS kinds, \
+                 startsWith(comment, '{NOT_BUILT}') AS not_built, toBool({merges_exclude}) AS merges_exclude, toBool({inserts_exclude}) AS inserts_exclude, \
                  {builds} AS builds, {clears} AS clears, {bytes} AS bytes, {partitions} AS partitions"
             ))
             .bind(&self.collect)
@@ -209,29 +215,29 @@ impl<'a> TextIndex<'a> {
     /// `build` has run over the partitions; with none, the index is `ready` at once.
     pub async fn on(&self, kinds: &KindRuns) -> Result<Reading, Error> {
         let r = self.read().await?;
-        let names = kinds.to_string();
-        let is_of_others = r.kinds != names;
-        if r.merges_exclude || is_of_others {
-            if !r.inserts_exclude {
-                self.exclude_inserts().await?;
-            }
-            if is_of_others {
-                if r.builds > 0 {
-                    self.end().await?;
-                }
-                // A build passes over a part that has an index, so none may stay of the kinds before.
-                if r.is_to_clear() {
-                    self.inserts_end().await?;
-                    self.clear().await?;
-                }
-                self.set_column(&content_of(kinds), &names).await?;
-            }
-            if r.merges_exclude {
-                self.run(&format!("ALTER TABLE events RESET SETTING {ON_MERGE}"))
-                    .await?;
-            }
-        } else if r.state() == SearchSurface::Ready {
+        if r.is_on(kinds) && r.state() == SearchSurface::Ready {
             return Ok(r);
+        }
+        if !r.inserts_exclude {
+            self.exclude_inserts().await?;
+        }
+        if r.kinds != kinds.to_string() {
+            if r.builds > 0 {
+                self.end().await?;
+            }
+            // A build passes over a part that has an index, so none may stay of the kinds before.
+            if r.is_to_clear() {
+                self.inserts_end().await?;
+                self.clear().await?;
+            }
+        }
+        if !r.is_on(kinds) {
+            self.set_column(&content_of(kinds), &format!("{NOT_BUILT}{kinds}"))
+                .await?;
+        }
+        if r.merges_exclude {
+            self.run(&format!("ALTER TABLE events RESET SETTING {ON_MERGE}"))
+                .await?;
         }
         if r.partitions == 0 {
             self.built().await?;
@@ -273,7 +279,7 @@ impl<'a> TextIndex<'a> {
     async fn failed_in_the_logs(&self, since: SystemTime) -> Result<Option<TextIndexStop>, Error> {
         // The logs are written some seconds late, and a new server has no table of a log before its first flush.
         self.run("SYSTEM FLUSH LOGS query_log, part_log").await?;
-        let from = since.max(SystemTime::now() - LOOK_BACK);
+        let from = since.max(clock::now() - LOOK_BACK);
         let from = from.duration_since(UNIX_EPOCH).unwrap_or_default();
         // To the microsecond: a failure in the second of `since`, but before it, is one of the time before a restart.
         let window = format!(
@@ -377,10 +383,15 @@ impl<'a> TextIndex<'a> {
             )))
     }
 
-    /// Every partition is built: the inserts of collect build the index of their parts, and the index is `ready`.
+    /// Every partition is built: the inserts of collect build the index of their parts, and then the index is `ready`.
     pub async fn built(&self) -> Result<(), Error> {
         self.alter_collect(&format!("DROP SETTINGS {ON_INSERT}"))
-            .await
+            .await?;
+        let kinds = self.read().await?.kinds;
+        self.run(&format!(
+            "ALTER TABLE events COMMENT COLUMN search_text '{kinds}'"
+        ))
+        .await
     }
 
     /// Ends the builds that run in the engine, which goes on with one after its client is gone.
@@ -418,9 +429,9 @@ impl<'a> TextIndex<'a> {
             .map_err(ch_error("clear the text index"))
     }
 
-    async fn set_column(&self, content: &str, kinds: &str) -> Result<(), Error> {
+    async fn set_column(&self, content: &str, comment: &str) -> Result<(), Error> {
         self.run(&format!(
-            "ALTER TABLE events MODIFY COLUMN search_text String MATERIALIZED {content} COMMENT '{kinds}' CODEC(ZSTD(3))"
+            "ALTER TABLE events MODIFY COLUMN search_text String MATERIALIZED {content} COMMENT '{comment}' CODEC(ZSTD(3))"
         ))
         .await
     }

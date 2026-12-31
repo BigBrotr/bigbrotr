@@ -17,6 +17,7 @@ use crate::pg::rows::invariant_day::{self, Check, Invariant};
 use crate::pg::rows::job;
 use crate::pg::rows::open_epoch::BodyWriter;
 use crate::{Error, Store, ch_error, pg_error};
+use bigbrotr_core::clock;
 
 /// The most memory of a check of insert days (docs/spec/data.md#write-chain): above the 4 GB of a reader; a part of the
 /// keys has at most this / `KEY_BYTES` rows.
@@ -120,7 +121,7 @@ pub(super) const CHECKS: [Invariant; 2] = [
 
 /// The insert day of now, UTC.
 pub(super) fn today() -> Day {
-    let days = SystemTime::now()
+    let days = clock::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |d| d.as_secs() / 86_400);
     Day::try_from(days).unwrap_or(Day::MAX)
@@ -364,14 +365,11 @@ fn unsighted(days: Days) -> String {
 }
 
 /// The bodies of `events_without_sighting` from the insert day `from` on, for `restore`, which removes them: the filters of
-/// the parts that fit the memory limit of the check (`parts`). A restore has no checked configuration file yet, so the share
-/// is the limit that the server has now.
+/// the parts (`parts`) that fit the memory of a statement of `ch`, which has the limits of a job.
 pub(in crate::ops) async fn unsighted_from(ch: &Client, from: Day) -> Result<Vec<String>, Error> {
-    let share =
-        "SELECT toUInt64(value) FROM system.server_settings WHERE name = 'max_server_memory_usage'";
-    let share = ch.query(share).fetch_one::<u64>().await;
-    let share = share.map_err(ch_error("read the memory limit of ClickHouse"))?;
-    let limits = Limits::full(memory(Some(share).filter(|share| *share > 0)));
+    let memory = ch.query("SELECT toUInt64(getSetting('max_memory_usage'))");
+    let memory = memory.fetch_one().await;
+    let limits = Limits::full(memory.map_err(ch_error("read the memory limit of a job"))?);
     let days = Days {
         after: Some(from - 1),
         to: None,

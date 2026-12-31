@@ -3,14 +3,13 @@
 //! days one after the other, so the cut is the earliest last day of all of them.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::time::SystemTime;
 
+use bigbrotr_core::clock;
 use bigbrotr_core::doc::{
     AnswerRange, AvailableDays, Citation, Cited, Complete, Cost, Cut, Denominator, KeptMonth, Link,
     Missing, MissingWord, MonthCoverage, MonthKindCoverage, ProblemField, Question, Rebuilding,
     Sought, StatsLinks, StatsPage, params_slot,
 };
-use bigbrotr_core::unix_ms;
 use bigbrotr_core::url::RelayUrl;
 use bigbrotr_store::Engine;
 use bigbrotr_store::lookup::LookupError;
@@ -216,7 +215,7 @@ pub(super) struct State {
 impl State {
     /// The state of `table` at the end of yesterday when no role gives it a row.
     fn of_nothing(table: &str) -> State {
-        let today = unix_ms(SystemTime::now()) / 86_400_000;
+        let today = clock::now_ms() / 86_400_000;
         State {
             tbl: table.to_owned(),
             done_ins: u16::try_from(today - 1).unwrap_or_default(),

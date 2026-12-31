@@ -10,6 +10,7 @@ use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
 use bigbrotr_core::KindRuns;
+use bigbrotr_core::clock;
 use bigbrotr_core::doc::{
     HeavyMigration, JobWait, NextJob, RankOver, RankRun, RankStatus, RankSurface, Refetches,
     SearchSurface, SpaceWait, TextIndex,
@@ -514,7 +515,7 @@ impl Jobs {
             running: Vec::new(),
             backed_up: false,
             lacking: Vec::new(),
-            spills_told: SystemTime::now(),
+            spills_told: clock::now(),
             spills_due: false,
             part_out_ms: None,
             rewrites: None,
@@ -786,7 +787,7 @@ impl Jobs {
     /// step of a tick or of a stop waits there for an engine that does not answer.
     pub(crate) async fn tell_spills(&mut self, store: &Store) {
         // The engine logs a statement after its answer: one of the last second is for the next look.
-        let to = SystemTime::now() - Duration::from_secs(1);
+        let to = clock::now() - Duration::from_secs(1);
         if !self.spills_due || to <= self.spills_told {
             return;
         }

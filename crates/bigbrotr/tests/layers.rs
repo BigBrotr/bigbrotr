@@ -3,6 +3,8 @@
 //! Rule 3: `core` has no I/O or async dependency, at any depth, and its source names no I/O or async item; each
 //! public parser of `core` has a fuzz target that calls it.
 //! Rule 5: only the writer of `store` holds an INSERT into `events` or `sightings`.
+//! One clock (docs/spec/code.md#one-clock): only `core::clock` reads the time of the host, no statement asks an engine for it,
+//! and no release build can be told another time.
 //! Rule 7 (engine part): only store, query and jobs depend on an engine client (DECISIONS.md).
 //! Dependency policy (docs/spec/code.md#dependencies): every version requirement is exact, `=x.y.z`.
 //! Each member names the crates of its open v0.1 and v0.2 issues (#1046): the table MEMBER_CRATES.
@@ -563,10 +565,16 @@ fn code_lines(text: &str) -> impl Iterator<Item = (usize, &str)> {
         .filter(|(_, l)| !l.trim_start().starts_with("//"))
 }
 
+/// The time that a test tells, which a release build has not (`one_clock`): the one file of `core` that reads a file.
+const TOLD: &str = "crates/core/src/clock/told.rs";
+
 /// Rule 3 on a tree: each finding is "file:line: token".
 fn core_io_findings(root: &Path) -> Vec<String> {
     let mut found = Vec::new();
     for (path, text) in files(root, "crates/core/src", &["rs"]) {
+        if path == TOLD {
+            continue;
+        }
         for (n, line) in code_lines(&text) {
             for tok in IO_TOKENS {
                 if line.contains(tok) {
@@ -637,6 +645,74 @@ fn fuzz_findings(root: &Path, table: &[(&str, &str)]) -> Vec<String> {
             Err(_) => found.push(format!("{file}: no target for {parser}")),
         }
     }
+    found
+}
+
+/// The statements that ask an engine for its time, to hold it against its own start, parts or errors.
+const OF_THE_ENGINE: &[&str] = &[
+    "crates/store/src/lib.rs",
+    "crates/store/src/ops/compact.rs",
+    "crates/store/src/ops/repair.rs",
+    "crates/store/src/ops/text_index.rs",
+];
+
+/// One clock on a tree: a read of the host's time outside `core::clock`, and a statement that asks an engine for the
+/// time. The `elapsed` of a `SystemTime` reads the host too: it gives a `Result`, that of an `Instant` does not. In Rust
+/// a bare `now()` or `today()` is SQL: the function of ours has its module before it, or its unit in its name. Tests, the
+/// fake relays and the test kit have the time of the host.
+fn clock_findings(root: &Path) -> Vec<String> {
+    let of_host = |line: &str| {
+        let on_result = [
+            "?", ".is_ok", ".is_err", ".ok()", ".unwrap", ".expect", ".map",
+        ];
+        let mut elapsed = line.split(".elapsed()").skip(1);
+        line.contains("SystemTime::now")
+            || elapsed.any(|after| on_result.iter().any(|call| after.starts_with(call)))
+    };
+    let of_engine = [
+        "now64(",
+        "yesterday()",
+        "clock_timestamp()",
+        "current_timestamp",
+    ];
+    let bare = |line: &str, call: &str| {
+        line.match_indices(call).any(|(at, _)| {
+            let before = &line[..at];
+            !before.ends_with(|c: char| c.is_alphanumeric() || "_.:".contains(c))
+                && !before.ends_with("fn ")
+        })
+    };
+    let mut found = Vec::new();
+    for (path, text) in files(root, "crates", &["rs", "sql"]) {
+        let is_test = [
+            "/tests/",
+            "tests.rs",
+            "testkit",
+            "/turns.rs",
+            "crates/replay/",
+        ];
+        if !(path.contains("/src/") || path.contains("/sql/"))
+            || path.starts_with("crates/core/src/clock/")
+            || is_test.iter().any(|part| path.contains(part))
+        {
+            continue;
+        }
+        let is_tests = |(at, mark): &(usize, &str)| {
+            let mut after = text[at + mark.len()..].lines();
+            let next = after.find(|l| !l.starts_with('#'));
+            next.is_some_and(|l| l.contains("mod ") && l.ends_with('{'))
+        };
+        let mut marks = text.match_indices("\n#[cfg(test)]\n");
+        let end = marks.find(is_tests).map_or(text.len(), |(at, _)| at);
+        for (n, line) in code_lines(&text[..end]) {
+            let asks_engine = ["now()", "today()"].iter().any(|call| bare(line, call))
+                || of_engine.iter().any(|call| line.contains(call));
+            if of_host(line) || asks_engine && !OF_THE_ENGINE.contains(&path.as_str()) {
+                found.push(format!("{path}:{n}: {}", line.trim()));
+            }
+        }
+    }
+    found.sort();
     found
 }
 
@@ -757,6 +833,38 @@ fn core_does_no_io() {
     assert!(found.is_empty(), "I/O or async code in core: {found:?}");
 }
 
+#[test]
+fn the_product_has_one_clock() {
+    let found = clock_findings(&workspace_root());
+    assert!(
+        found.is_empty(),
+        "another clock than core::clock: {found:#?}"
+    );
+}
+
+/// The time that a test tells is behind the feature `test-clock`, and no crate turns that on but for its tests.
+#[test]
+fn no_release_can_be_told_the_time() {
+    const FEATURE: &str = "test-clock";
+    let clock = std::fs::read_to_string(workspace_root().join("crates/core/src/clock/mod.rs"));
+    let behind = format!("#[cfg(feature = \"{FEATURE}\")]\nmod told;");
+    assert!(clock.unwrap().contains(&behind));
+    for pkg in &packages() {
+        let name = pkg["name"].as_str().unwrap();
+        for (feature, turns_on) in pkg["features"].as_object().unwrap() {
+            assert!(!turns_on.to_string().contains(FEATURE), "{name}: {feature}");
+        }
+        for dep in pkg["dependencies"].as_array().unwrap() {
+            let on = dep["features"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|f| f == FEATURE);
+            assert!(!on || dep["kind"] == "dev", "{name} -> {}", dep["name"]);
+        }
+    }
+}
+
 /// Rule 3, "fuzzed": each public parser of `core` has a fuzz target (docs/spec/code.md#fuzz). Source of truth: the
 /// table FUZZED, written by hand from the parsers of outside bytes.
 #[test]
@@ -821,7 +929,12 @@ fn scanners_find_planted_violations() {
         "use bigbrotr_store::lookup::{self, RelayFilter};\nlet n = lookup::silent(store, &ids).await;\n",
     );
     let fuzzed: &[(&str, &str)] = &[("parse", "event_parse")];
+    write(
+        "crates/serve/src/age.rs",
+        "fn now() -> SystemTime { clock::now() }\n// SystemTime::now\nlet at = self.now();\nstart.elapsed().as_secs()\n",
+    );
     assert!(lookup_findings(&root).is_empty());
+    assert_eq!(clock_findings(&root), Vec::<String>::new());
     assert!(core_io_findings(&root).is_empty());
     assert!(record_insert_findings(&root).is_empty());
     assert!(idle_setting_findings(&root).is_empty());
@@ -856,6 +969,15 @@ fn scanners_find_planted_violations() {
         "migrations/clickhouse/0001_record.sql",
         "CREATE VIEW v AS SELECT id FROM t GROUP BY id\nSETTINGS optimize_aggregation_in_order = 1;\n",
     );
+    write(
+        "crates/serve/src/age.rs",
+        "let at = SystemTime::now();\nsince.elapsed().is_ok_and(|age| age > DAY)\n\"WHERE day = today()\"\n",
+    );
+    write(
+        "crates/query/sql/age.sql",
+        "SELECT created_at <= toUnixTimestamp(now()) FROM bigbrotr.events\n",
+    );
+    let clocks = clock_findings(&root);
     let idle = idle_setting_findings(&root);
     let lookups = lookup_findings(&root);
     let io = core_io_findings(&root);
@@ -874,6 +996,15 @@ fn scanners_find_planted_violations() {
         [
             "crates/store/src/held.rs:2",
             "migrations/clickhouse/0001_record.sql:2"
+        ]
+    );
+    assert_eq!(
+        clocks,
+        [
+            "crates/query/sql/age.sql:1: SELECT created_at <= toUnixTimestamp(now()) FROM bigbrotr.events",
+            "crates/serve/src/age.rs:1: let at = SystemTime::now();",
+            "crates/serve/src/age.rs:2: since.elapsed().is_ok_and(|age| age > DAY)",
+            "crates/serve/src/age.rs:3: \"WHERE day = today()\"",
         ]
     );
     assert_eq!(lookups, ["crates/bigbrotr/src/event.rs:1: lookup::event"]);

@@ -12,11 +12,11 @@ mod parts;
 mod probe;
 
 use std::collections::HashSet;
-use std::time::{Duration, SystemTime};
+use std::time::Duration;
 
+use bigbrotr_core::clock;
 use bigbrotr_core::doc::{MissingWord, SetupGap, Sightings, Verdict, every_key_required};
 use bigbrotr_core::service::{self, Service};
-use bigbrotr_core::unix_ms;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
@@ -197,7 +197,7 @@ pub struct Schemas {
     /// them.
     pub statistics: bool,
     // docs/spec/data.md#views-file.
-    /// The views, the rights and the limits of ClickHouse are those of this binary. `false`: of another build, or
+    /// The views of ClickHouse are those of this binary. `false`: of another build, or
     /// `migrate` stopped in them.
     pub views: bool,
 }
@@ -444,7 +444,7 @@ async fn applied(store: &Store, file: &File) -> Result<Applied, Error> {
             Ok((governor::read(pg).await?, role_status::list(pg).await?))
         })
         .await?;
-    let now_ms = unix_ms(SystemTime::now());
+    let now_ms = clock::now_ms();
     Ok(Applied::of(installed, governor.as_ref(), &roles, now_ms))
 }
 
@@ -1124,11 +1124,7 @@ impl Schemas {
                 self.statistics,
                 "the statistics tables of clickhouse",
             ),
-            (
-                "views",
-                self.views,
-                "the views, the rights and the limits of clickhouse",
-            ),
+            ("views", self.views, "the views of clickhouse"),
         ];
         [
             (Engine::ClickHouse, self.clickhouse),
@@ -1482,9 +1478,7 @@ async fn room(store: &Store) -> Result<(), Error> {
     while start.elapsed() < ROOM_WAIT && store.collect_locked().await? {
         let row = governor::read(store.postgres()).await?;
         match row {
-            Some(r)
-                if r.bulk != Bulk::MayStart && crate::governor::fresh(&r, SystemTime::now()) =>
-            {
+            Some(r) if r.bulk != Bulk::MayStart && crate::governor::fresh(&r, clock::now()) => {
                 tokio::time::sleep(ROOM_POLL).await;
             }
             _ => break,

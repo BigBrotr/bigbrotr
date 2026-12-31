@@ -1,8 +1,7 @@
 //! The one sync of an epoch in the program itself: `migrate`, collect and the census each prove by a folder that they are
 //! on the disk of ClickHouse (docs/spec/flow.md#one-sync). The cut of the power is `tests/load/power-cut/run`.
 
-use std::os::unix::fs::PermissionsExt;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::Stdio;
 
 use bigbrotr_store::testkit::OwnClickHouse;
@@ -11,18 +10,6 @@ use serde_json::Value;
 use super::common::role::epochs_of;
 use super::history::history_env;
 use super::*;
-
-/// The secret files of the user step of `migrate`, each with the password that the users of the test have.
-fn secrets(db: &TempDb) -> PathBuf {
-    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("secrets_{}", db.name()));
-    std::fs::create_dir_all(&dir).unwrap();
-    for user in ["collect", "census", "reader", "reader_public"] {
-        let file = dir.join(format!("ch_{user}"));
-        std::fs::write(&file, db.clickhouse_password()).unwrap();
-        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o600)).unwrap();
-    }
-    dir
-}
 
 // disk::one_sync_from_migrate_to_the_clean_stop. Property: on an installation whose data folder is on a proven file
 // system, `migrate` turns the sync of each insert off and `doctor` names the one form; then collect starts by itself,
@@ -38,7 +25,6 @@ async fn one_sync_from_migrate_to_the_clean_stop() {
         let login = format!("://{user}:{}@", db.clickhouse_password());
         format!("{}/{}", own.url().replacen("://", &login, 1), db.name())
     };
-    let secrets = secrets(&db);
     let engines = |user: &str| {
         [
             ("BIGBROTR_CLICKHOUSE_URL", url(user)),
@@ -49,9 +35,8 @@ async fn one_sync_from_migrate_to_the_clean_stop() {
     let document = |command: &str| -> Value {
         let out = Command::new(env!("CARGO_BIN_EXE_bigbrotr"))
             .args([command, "--json"])
-            .env("BIGBROTR_CONFIG", "tests/migrate.toml")
+            .env("BIGBROTR_CONFIG", "../../config/example.toml")
             .env("BIGBROTR_SEEDS", common::seeds(3_000_000))
-            .env("BIGBROTR_SECRETS_DIR", &secrets)
             .envs(engines("bigbrotr"))
             .output()
             .unwrap();
@@ -134,5 +119,4 @@ async fn one_sync_from_migrate_to_the_clean_stop() {
     let (status, log) = census.term().await;
     assert_eq!(status.code(), Some(0), "log:\n{log}");
     assert!(form(&log), "log:\n{log}");
-    std::fs::remove_dir_all(&secrets).unwrap();
 }

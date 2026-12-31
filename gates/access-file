@@ -1,0 +1,19 @@
+#!/usr/bin/env bash
+# access-file DIR TOML BIGBROTR...: writes DIR/access.xml, the users, rights and limits with which the ClickHouse of a
+# stack that is no installation starts (docs/spec/data.md#access-file). It is the file of the product: the command
+# BIGBROTR, run in DIR, makes the generated files of an installation with the bigbrotr.toml TOML there. The password of
+# every user is "bigbrotr", the one of the engine URLs of these stacks.
+set -euo pipefail
+dir=$1 toml=$2; shift 2
+mkdir -p "$dir"
+cp "$toml" "$dir/bigbrotr.toml"
+cd "$dir"
+mkdir -p -m 700 secrets
+printf 'BIGBROTR_DATA=./data\nBIGBROTR_UID=%s\nBIGBROTR_GID=%s\n' "$(id -u)" "$(id -g)" > .env
+for user in collect census reader reader_public; do
+  (umask 077 && echo bigbrotr > "secrets/ch_$user")
+done
+"$@" -c bigbrotr.toml init --secrets > /dev/null
+"$@" -c bigbrotr.toml config env > /dev/null
+# ClickHouse runs as another user in these stacks.
+install -m 644 deploy/clickhouse/config.d/access.xml access.xml

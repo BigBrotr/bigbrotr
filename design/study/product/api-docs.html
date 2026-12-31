@@ -297,6 +297,15 @@
   </details>
   <details class="ep" id="get-v1-stats-events">
     <summary><p class="pathline"><b class="verb">GET</b><span class="path">/v1/stats/events</span></p><p class="say">One statistics question. Also: <code>GET /v1/stats/events</code>, <code>/replication</code>, <code>/authors</code>, <code>/delay</code>, <code>/deletions</code>, <code>/overlap</code>, <code>/relays/{relay}</code>. <span class="muted">Data from v0.4; <code>delay</code>, <code>arrival_delay</code> and <code>removals</code> v0.5.</span></p></summary>
+    <div class="ep-body">
+      <h3>Response <code>200</code> <span class="aside"><code>application/json</code>&nbsp;· schema <code>bigbrotr.stats.events/1</code></span></h3>
+      <table class="tbl fields rows g3">
+        <thead><tr><th>Field</th><th>Type</th><th>Meaning</th></tr></thead>
+        <tbody>
+          <tr><td class="lead wrap">meaning</td><td class="ty">string</td><td class="w br"><span class="say">What a number of this document counts. Always <code>Published events by kind, NIP or family, or all together, and by the day or month that their author wrote in them, among the events that this installation stored.</code>.</span></td></tr>
+        </tbody>
+      </table>
+    </div>
   </details>
   </div>
 </section>

@@ -258,13 +258,18 @@ fn missing(item: &SelectiveAbsence) -> Html {
     }
 }
 
+/// A number that is known when the share is, whose cell has the words.
+fn known(n: Option<u64>) -> Html {
+    n.map_or_else(|| state::unknown("—"), fmt::number)
+}
+
 fn what(item: &SelectiveAbsence) -> [Cell; 5] {
     [
         fmt::number(item.expected).into(),
         missing(item).into(),
-        fmt::number(item.refused_or_never).into(),
+        known(item.refused_or_never).into(),
         removed(item.removed, item.audited).into(),
-        fmt::number(item.authors_standing_out).into(),
+        known(item.authors_standing_out).into(),
     ]
 }
 
@@ -463,6 +468,9 @@ impl Expected {
             Some(_) => format!("{expected} are missing there"),
             None => format!("none {expected} is known to be missing, and no audit looked for them"),
         };
+        // where it is not known the words say so
+        let never = item.refused_or_never;
+        let never = never.map(|n| (fmt::number(n), "it never gave".to_owned()));
         let answer = Answer {
             value: match item.missing_share {
                 Some(_) => missing(item).into(),
@@ -470,13 +478,10 @@ impl Expected {
             },
             words: fmt::said(&words),
             change: None,
-            also: vec![
-                (
-                    fmt::number(item.refused_or_never),
-                    "it never gave".to_owned(),
-                ),
-                (removed(item.removed, item.audited), "it removed".to_owned()),
-            ],
+            also: never
+                .into_iter()
+                .chain([(removed(item.removed, item.audited), "it removed".to_owned())])
+                .collect(),
         };
         Some(answer.into())
     }
