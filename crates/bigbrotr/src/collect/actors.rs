@@ -8,9 +8,9 @@ use std::pin::Pin;
 use std::sync::{Arc, PoisonError};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use bigbrotr_core::RelayId;
 use bigbrotr_core::doc::Limitation;
 use bigbrotr_core::url::{Network, RelayUrl, canonical};
-use bigbrotr_core::{Class, RelayId};
 use bigbrotr_net::actor::status::{NoLive, Socket};
 use bigbrotr_net::actor::{self, OwnFault, Stop, Stored};
 use bigbrotr_net::addr::{LIVE_SOCKETS, Reach, Table};
@@ -125,8 +125,6 @@ pub(super) struct Crew {
     probing: HashSet<RelayId>,
     popular: Arc<probe::Popular>,
     spread: RandomState,
-    /// The relays that compare lists, as their readings showed it: live costs less to leave there.
-    lists: HashSet<RelayId>,
     /// The relays whose stopped actor has not ended yet, each with the actor that it is to have then: its URL, and whether
     /// it has a live part.
     ending: HashMap<RelayId, Option<(RelayUrl, bool)>>,
@@ -158,7 +156,6 @@ impl Crew {
             probing: HashSet::new(),
             popular: Arc::default(),
             spread: RandomState::new(),
-            lists: HashSet::new(),
             ending: HashMap::new(),
             copies: HashSet::new(),
             stated_at: None,
@@ -222,9 +219,7 @@ impl Crew {
             self.stop(*relay);
         }
         self.ending.values_mut().for_each(|next| *next = None);
-        for gone in [&mut self.refused, &mut self.lists] {
-            gone.retain(|r| collected.contains_key(r));
-        }
+        self.refused.retain(|r| collected.contains_key(r));
         self.full.retain(|r, _| collected.contains_key(r));
         self.refusals(&collected).await?;
         self.choose_live(&collected).await?;
@@ -292,14 +287,6 @@ impl Crew {
     /// A reading of `relay` was refused by a word that no wait changes: a probe finds the question that it takes.
     pub(super) fn is_refused(&mut self, relay: RelayId) {
         self.refused.insert(relay);
-    }
-
-    /// Whether `relay` compares lists, as a reading showed it.
-    pub(super) fn has_lists(&mut self, relay: RelayId, has: bool) {
-        match has {
-            true => self.lists.insert(relay),
-            false => self.lists.remove(&relay),
-        };
     }
 
     fn is_connected(&self, relay: RelayId) -> bool {
@@ -501,7 +488,6 @@ impl Crew {
                 relay: *relay,
                 day,
                 is_measured,
-                class: Some(class_of(&self.lists, *relay)),
                 alone: shares.get(relay).copied().unwrap_or(0.0),
                 seed: seed(url),
             })
@@ -743,13 +729,5 @@ fn ladder_of(waits: &pg::Backoff) -> actor::Ladder {
     actor::Ladder {
         failures: waits.attempts,
         next_attempt_ms: waits.next.map(unix_ms),
-    }
-}
-
-/// `lists`: the relays that compare lists.
-fn class_of(lists: &HashSet<RelayId>, relay: RelayId) -> Class {
-    match lists.contains(&relay) {
-        true => Class::Nip77,
-        false => Class::Paged,
     }
 }

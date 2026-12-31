@@ -14,10 +14,10 @@ use bigbrotr_core::reading::{End, Reason};
 use bigbrotr_core::refusal::Refusal;
 use bigbrotr_core::time::DayOrMonth;
 use bigbrotr_core::url::RelayUrl;
-use bigbrotr_core::{Class, KindRuns, RelayId, Window, clock, shell_word};
+use bigbrotr_core::{KindRuns, RelayId, Window, clock, shell_word};
 use bigbrotr_net::actor::{Ended, Limits, Order, Part, Report, Stored, Verdict};
 use bigbrotr_net::reading::EVENTS;
-use bigbrotr_store::coordination::{Coordination, RelayLookup};
+use bigbrotr_store::coordination::Coordination;
 use bigbrotr_store::dedupe::known::known_ids;
 use bigbrotr_store::{Error, Store};
 use schemars::JsonSchema;
@@ -47,8 +47,6 @@ pub(crate) struct SyncDoc {
     pub(crate) url: String,
     /// The relay number.
     pub(crate) relay_id: u32,
-    /// The class of the relay, which says how its window is asked; null before its first probe.
-    pub(crate) class: Option<Class>,
     /// The window of `created_at`, `[t_from, t_to)`, Unix seconds.
     pub(crate) t_from: u64,
     pub(crate) t_to: u64,
@@ -120,8 +118,6 @@ pub(crate) struct SyncWindow {
 struct Known {
     relay: RelayId,
     state: RelayState,
-    class: Option<Class>,
-    broad_filters_refused: bool,
 }
 
 /// The command: exit 0 with the window queued or planned; 4 for a relay that the registry does not hold; 2 for a window or
@@ -185,21 +181,11 @@ async fn known(c: &Coordination, url: &RelayUrl) -> Result<Result<Known, Failure
     let Some((relay, state)) = row.and_then(|row| Some((row.of(url)?, row.state))) else {
         return Ok(Err(Failure::no_relay(url)));
     };
-    let tick = match c.relay(url).await? {
-        RelayLookup::Row(row) => Some(row.tick),
-        RelayLookup::NoRow | RelayLookup::NoRelay => None,
-    };
-    Ok(Ok(Known {
-        relay,
-        state,
-        class: tick.as_ref().and_then(|t| t.class).map(Class::from),
-        broad_filters_refused: tick.is_some_and(|t| t.broad_filters_refused == Some(true)),
-    }))
+    Ok(Ok(Known { relay, state }))
 }
 
 impl Known {
-    /// Why no window of the relay can be asked: collect does not read it, or it serves no history. The next probe can
-    /// give it another class.
+    /// Why no window of the relay can be asked: collect does not read it.
     fn asked(&self, url: &RelayUrl) -> Result<(), Failure> {
         let command =
             |command: &str| format!("bigbrotr relay {command} {}", shell_word(url.as_str()));
@@ -215,14 +201,6 @@ impl Known {
                 vec![fix],
             ));
         }
-        let by_pages = self.class == Some(Class::Paged);
-        if self.class == Some(Class::Live) || by_pages && self.broad_filters_refused {
-            return Err(Failure::usage(
-                format!("{url} serves no history"),
-                "its last probe found that it gives new events alone; nothing was queued".into(),
-                vec![command("check")],
-            ));
-        }
         Ok(())
     }
 
@@ -232,7 +210,6 @@ impl Known {
             ok: true,
             url: url.as_str().to_owned(),
             relay_id: self.relay.0,
-            class: self.class,
             t_from: window.t_from,
             t_to: window.t_to,
             job: None,
@@ -289,7 +266,7 @@ fn dry_run(url: &RelayUrl, window: Window, global: &Global, out: &Out) -> Result
             Ok(known) => known,
             Err(failure) => return Ok(Err(failure)),
         };
-        if let Err(failure) = known.asked(url).and_then(|()| known.compares(url)) {
+        if let Err(failure) = known.asked(url) {
             return Ok(Err(failure));
         }
         let here = Host {
@@ -331,7 +308,7 @@ fn dry_run(url: &RelayUrl, window: Window, global: &Global, out: &Out) -> Result
         };
         let ended = tokio::select! {
             ended = compare.window(&mut alone, window) => ended,
-            () = &mut interrupted => Ok(Err(None)),
+            () = &mut interrupted => Ok(Err(Halt::Stopped)),
         };
         let Compare { plan, refused, .. } = compare;
         let ours = alone.handle.own_fault();
@@ -346,8 +323,9 @@ fn dry_run(url: &RelayUrl, window: Window, global: &Global, out: &Out) -> Result
                 plan: Some(plan),
                 ..known.doc(url, window)
             }),
-            Err(None) => Err(stopped(url)),
-            Err(Some(why)) => Err(no_plan(
+            Err(Halt::Stopped) => Err(stopped(url)),
+            Err(Halt::NoLists) => Err(no_lists(url)),
+            Err(Halt::Broken(why)) => Err(no_plan(
                 url,
                 why,
                 probe::no_answer(refused.first(), ours),
@@ -362,26 +340,6 @@ fn dry_run(url: &RelayUrl, window: Window, global: &Global, out: &Out) -> Result
     }
 }
 
-impl Known {
-    /// Only a relay of class `nip77` tells what it has without the events.
-    fn compares(&self, url: &RelayUrl) -> Result<(), Failure> {
-        if self.class == Some(Class::Nip77) {
-            return Ok(());
-        }
-        let title = match self.class {
-            Some(_) => format!("{url} does not serve NIP-77"),
-            None => format!("{url} has no class yet"),
-        };
-        let relay = shell_word(url.as_str());
-        Err(Failure::usage(
-            title,
-            "a plan compares the ids of the window by NIP-77; without --dry-run collect asks the window by its class"
-                .into(),
-            vec![format!("bigbrotr relay check {relay}")],
-        ))
-    }
-}
-
 /// Ctrl-C.
 fn stopped(url: &RelayUrl) -> Failure {
     Failure::new(
@@ -391,6 +349,15 @@ fn stopped(url: &RelayUrl) -> Failure {
         format!(
             "Ctrl-C stopped it; nothing was written but the connection and the requests to {url}"
         ),
+        Vec::new(),
+    )
+}
+
+/// The relay has no lists to compare.
+fn no_lists(url: &RelayUrl) -> Failure {
+    Failure::usage(
+        format!("{url} does not serve NIP-77"),
+        "a plan compares the ids of the window by NIP-77; without --dry-run collect reads the window by pages".into(),
         Vec::new(),
     )
 }
@@ -441,6 +408,15 @@ fn no_plan(url: &RelayUrl, why: Reason, no: NoClass, again: &str) -> Failure {
     )
 }
 
+/// Why a comparison did not get to the bottom of its window.
+enum Halt {
+    /// Ctrl-C, or the actor ended.
+    Stopped,
+    /// The relay gives events and no list.
+    NoLists,
+    Broken(Reason),
+}
+
 /// The comparison of a window through the actor of the command.
 struct Compare<'a> {
     store: &'a Store,
@@ -452,12 +428,12 @@ struct Compare<'a> {
 
 impl Compare<'_> {
     /// Compares `window`, in parts when it has more known ids than one comparison holds. `Ok(Err)`: why it did not get to
-    /// its bottom; `None`: the actor ended.
+    /// its bottom.
     async fn window(
         &mut self,
         alone: &mut Alone,
         window: Window,
-    ) -> Result<Result<(), Option<Reason>>, Error> {
+    ) -> Result<Result<(), Halt>, Error> {
         let kinds = KindRuns::asked(alone.handle.asks(Part::All).as_deref());
         let mut left = window;
         while !left.is_empty() {
@@ -473,7 +449,7 @@ impl Compare<'_> {
                 ..left
             };
             if part.is_empty() {
-                return Ok(Err(Some(Reason::TooLarge)));
+                return Ok(Err(Halt::Broken(Reason::TooLarge)));
             }
             let seconds = known.iter().map(|(at, _)| *at).collect::<Vec<_>>();
             alone.handle.read(Order {
@@ -484,12 +460,13 @@ impl Compare<'_> {
                 known: Some(known.into()),
                 turn: Duration::MAX,
             });
-            let Some(ended) = self.reports(alone, &seconds).await? else {
-                return Ok(Err(None));
+            let ended = match self.reports(alone, &seconds).await? {
+                Ok(ended) => ended,
+                Err(halt) => return Ok(Err(halt)),
             };
             self.plan.bytes = self.plan.bytes.saturating_add(ended.bytes);
             if let End::Short { reason, .. } = ended.end {
-                return Ok(Err(Some(reason)));
+                return Ok(Err(Halt::Broken(reason)));
             }
             left.t_to = part.t_from;
         }
@@ -497,12 +474,12 @@ impl Compare<'_> {
         Ok(Ok(()))
     }
 
-    /// The reports of one reading, to its end; `None`: the actor ended. `seconds`: those of the known copies.
+    /// The reports of one reading, to its end. `seconds`: those of the known copies.
     async fn reports(
         &mut self,
         alone: &mut Alone,
         seconds: &[u64],
-    ) -> Result<Option<Ended>, Error> {
+    ) -> Result<Result<Ended, Halt>, Error> {
         let provenance = match self.provenance {
             true => Provenance::All,
             false => Provenance::Off,
@@ -543,11 +520,15 @@ impl Compare<'_> {
                         judged: from,
                     });
                 }
-                Report::Ended(ended) => return Ok(Some(ended)),
+                Report::Ended(ended) => return Ok(Ok(ended)),
+                // The pages take the place of the lists: they would bring the events.
+                Report::Copy { .. } if self.plan.windows.is_empty() => {
+                    return Ok(Err(Halt::NoLists));
+                }
                 report => probe::note(&mut self.refused, report),
             }
         }
-        Ok(None)
+        Ok(Err(Halt::Stopped))
     }
 }
 
@@ -597,8 +578,7 @@ fn text(doc: &SyncDoc, style: &Style) -> String {
     let mut s = Screen::new(style, AT);
     let url = inert_field(style, &doc.url);
     let window = range(doc.t_from, doc.t_to);
-    let class = doc.class.as_ref().map_or("no class yet".to_owned(), word);
-    let mut relay = vec![format!("relay {}", doc.relay_id), class];
+    let mut relay = vec![format!("relay {}", doc.relay_id)];
     let Some(plan) = &doc.plan else {
         s.done(
             true,
@@ -681,7 +661,6 @@ pub(crate) mod tests {
             ok: true,
             url: "wss://nos.lol".into(),
             relay_id: 17,
-            class: Some(Class::Nip77),
             t_from: NOV,
             t_to: NOV + 30 * DAY,
             job: Some(412),
@@ -726,7 +705,6 @@ pub(crate) mod tests {
         let typed = "bigbrotr relay sync wss://nos.lol --month 2026-11";
         let again = SyncDoc {
             changed: false,
-            class: None,
             ..doc.clone()
         };
         let planned = |plan: SyncPlan| SyncDoc {

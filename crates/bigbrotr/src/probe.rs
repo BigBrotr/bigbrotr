@@ -138,8 +138,6 @@ pub(crate) struct ProbeDoc {
     pub(crate) class: Option<Class>,
     /// Why there is no class, as the problem that says it; null with a class.
     pub(crate) no_class: Option<ProblemDoc>,
-    /// The class of the relay before this check; null when it had none.
-    pub(crate) was: Option<Class>,
     /// The class, the access and the broad-filters flag are written, so the next collect starts with them.
     /// False for an `active` relay while a collect runs that can use it (it probes the relay itself), and for a URL that
     /// is no relay of the registry.
@@ -476,18 +474,7 @@ pub(crate) fn command(input: &str, global: &Global, out: &Out) -> u8 {
             lists: LiveLists::of(policy, kinds),
             auth: signer.map(|s| Identity::new(s, watch::channel(offset_of(&roles, now)).1)),
         };
-        let before = match budget.relay(&url).await.map_err(Fail::Store)? {
-            RelayLookup::Row(row) => Some(row.tick),
-            RelayLookup::NoRow | RelayLookup::NoRelay => None,
-        };
-        let was = before
-            .and_then(|t| t.class.map(Class::from))
-            .filter(|_| relay.is_some());
-        let mut of = Checked {
-            relay,
-            was,
-            ..checked
-        };
+        let mut of = Checked { relay, ..checked };
         if let Some(no) = of.no_probe.take() {
             return Ok(Ok(without_class(&url, of, &no, counts.is_some())));
         }
@@ -730,7 +717,6 @@ pub(crate) fn again(broad_filters_refused: Option<bool>, provenance: bool) -> Du
 /// The fields of `relay_status` that the probe `p` gives at `at`.
 pub(crate) fn row(p: &Probed, at: SystemTime) -> Probe {
     Probe {
-        class: Some(p.probe.class),
         probed_at: Some(at),
         auth_required: Some(p.probe.auth_required),
         broad_filters_refused: broad_filters(p),
@@ -782,9 +768,8 @@ struct Checked {
     canary: CanaryDoc,
     /// Why the relay is not asked for its class: its `open` failed, or it refused, and no row holds the pause for that.
     no_probe: Option<NoClass>,
-    /// The relay when the registry holds it, and its class before.
+    /// The relay when the registry holds it.
     relay: Option<RelayId>,
-    was: Option<Class>,
 }
 
 /// Every check of the census on the relay of `named`, once, then the probe of the canary (`census::by_hand`). Its
@@ -856,7 +841,6 @@ async fn checks(
         },
         no_probe: no_probe(&found),
         relay: None,
-        was: None,
     }))
 }
 
@@ -918,7 +902,6 @@ fn without_class(url: &RelayUrl, of: Checked, no: &NoClass, counted: bool) -> Pr
         canary: of.canary,
         steps: Vec::new(),
         class: None,
-        was: of.was,
         stored: false,
         next_probe_ms: None,
         auth_required: None,
@@ -1395,7 +1378,6 @@ pub(crate) fn text(doc: &ProbeDoc, style: &Style) -> String {
         None => None,
     };
     let url = inert_line(&doc.url);
-    let was = doc.was.map(|c| word(&c));
     let mut s = Screen::new(style, 11);
     if !style.tty {
         let dash = |v: Option<String>| v.unwrap_or_else(|| "-".to_owned());
@@ -1411,7 +1393,6 @@ pub(crate) fn text(doc: &ProbeDoc, style: &Style) -> String {
                 ),
                 dash(doc.frame_limit_bytes.map(|b| b.to_string())),
                 dash(broad.map(str::to_owned)),
-                dash(was),
                 if doc.stored { "written" } else { "not written" }.to_owned(),
             ]
             .join("\t"),
@@ -1449,10 +1430,6 @@ pub(crate) fn text(doc: &ProbeDoc, style: &Style) -> String {
         s.row("  class", &lines);
         return s.end();
     }
-    let class = match was {
-        Some(was) => format!("{class} (was {was})"),
-        None => class,
-    };
     let access = if doc.auth_required == Some(true) {
         "auth required"
     } else {
@@ -2360,7 +2337,7 @@ pub(crate) mod tests {
     }
 
     /// What the command knew before the probe: the checks of a relay that answers.
-    fn checked_as(relay: Option<RelayId>, was: Option<Class>) -> Checked {
+    fn checked_as(relay: Option<RelayId>) -> Checked {
         Checked {
             items: items(ANSWERS),
             // 2026-11-02.
@@ -2371,7 +2348,6 @@ pub(crate) mod tests {
             },
             no_probe: None,
             relay,
-            was,
         }
     }
 
@@ -2402,7 +2378,6 @@ pub(crate) mod tests {
             no_probe: None,
             canary: canary(3),
             relay: known,
-            was: last,
         };
         let down = without_class(&url, refused, &NoClass::Nothing, true);
         let onion =

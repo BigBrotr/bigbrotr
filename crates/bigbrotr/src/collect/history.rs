@@ -365,9 +365,6 @@ impl Runner {
         let now = self.now_s();
         let gave = self.gave.entry(e.relay).or_default();
         gave.add(now, e.received, e.bytes);
-        if let Some(has) = e.has_lists {
-            self.crew.has_lists(e.relay, has);
-        }
         // One with a login follows.
         if !e.is_last {
             return;

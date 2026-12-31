@@ -204,8 +204,6 @@ mod tests {
 
     use std::collections::BTreeMap;
 
-    use bigbrotr_core::Class;
-
     use super::*;
 
     /// 2026-11-01, 00:00 UTC: a month of 30 days, then one of 31.
@@ -305,7 +303,6 @@ mod tests {
                     relay,
                     day,
                     is_measured,
-                    class: Some(Class::Nip77),
                     alone: f64::from(relay.0) / 1_000.0,
                     seed: None,
                 });
@@ -436,7 +433,6 @@ mod tests {
                 relay: RelayId(1),
                 day: 1_000,
                 is_measured: false,
-                class: None,
                 alone: 0.0,
                 seed: None,
             }]
@@ -469,7 +465,6 @@ mod tests {
             relay: RelayId(r),
             day,
             is_measured: false,
-            class: None,
             alone: 0.0,
             seed: usize::try_from(r).ok(),
         };

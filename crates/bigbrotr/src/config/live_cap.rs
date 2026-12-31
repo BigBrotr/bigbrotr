@@ -3,8 +3,8 @@
 
 use std::collections::BTreeSet;
 
+use bigbrotr_core::RelayId;
 use bigbrotr_core::num::float;
-use bigbrotr_core::{Class, RelayId};
 
 use super::derived::{COPY_BYTES, DAYS_A_MONTH_X10};
 use super::seeds::{self, Seeds};
@@ -88,7 +88,6 @@ impl LiveTraffic {
                 relay: RelayId(n),
                 day,
                 is_measured: false,
-                class: None,
                 alone: 0.0,
                 seed,
             })
@@ -110,8 +109,6 @@ pub(crate) struct Priced {
     pub(crate) day: u64,
     /// `day` is what it sent, and not the word of the seed list.
     pub(crate) is_measured: bool,
-    /// `None`: no probe ended yet. It counts as a NIP-77 relay.
-    pub(crate) class: Option<Class>,
     /// The share of the new events of the last 7 days that it alone gave (`flow::Shares::week`); 0 with no sample.
     pub(crate) alone: f64,
     /// Its line in the seed list.
@@ -119,23 +116,9 @@ pub(crate) struct Priced {
 }
 
 impl Priced {
-    /// The bytes of a day that it frees when it leaves live. The daily walk of a relay without NIP-77 brings the bodies
-    /// that live would bring, but as history: only as far as the quota of the day lets it.
+    /// The bytes of a day that it frees when it leaves live: history reads its events a few times a day.
     fn frees(&self) -> u64 {
-        match self.class {
-            Some(Class::Nip77) | None => self.day - self.day / REVISITS,
-            Some(Class::Paged | Class::Live) => self.day,
-        }
-    }
-
-    /// Relays leave in this order: those whose revisits cost little, then those that are walked by pages, last those that
-    /// serve no history, whose events come in no other way.
-    fn turn(&self) -> u8 {
-        match self.class {
-            Some(Class::Nip77) | None => 0,
-            Some(Class::Paged) => 1,
-            Some(Class::Live) => 2,
-        }
+        self.day - self.day / REVISITS
     }
 }
 
@@ -153,8 +136,7 @@ fn order<'a>(relays: &'a [Priced], before: &BTreeSet<RelayId>) -> Vec<&'a Priced
     let mut order: Vec<&Priced> = relays.iter().collect();
     // Of two that bring the same, the later line of the seed list leaves first, a relay outside it before both.
     order.sort_by(|a, b| {
-        (a.turn().cmp(&b.turn()))
-            .then_with(|| worth(a).total_cmp(&worth(b)))
+        (worth(a).total_cmp(&worth(b)))
             .then_with(|| line(b).cmp(&line(a)))
             .then_with(|| b.relay.cmp(&a.relay))
     });
@@ -221,7 +203,6 @@ mod tests {
             relay: RelayId(id),
             day,
             is_measured: true,
-            class: Some(Class::Nip77),
             alone,
             seed: Some(usize::try_from(id).unwrap_or(usize::MAX)),
         }
@@ -231,15 +212,13 @@ mod tests {
         ids.iter().map(|&i| RelayId(i)).collect()
     }
 
-    // Property: a case table of the choice. Source of truth: docs/spec/flow.md#live-cap, the sets by hand: relays leave
+    // Property: a case table of the choice. Source of truth: the sets by hand: relays leave
     // only when live takes more than the day has; then those with the fewest new events for each byte go first, whatever
-    // their size, a relay without NIP-77 after those with it and one without history last; with no sample the order is
-    // that of the seed list, from its end, a relay outside it first. Restricted: a cap that is used, and one below a
+    // their size; with no sample the order is that of the seed list, from its end, a relay outside it first. Restricted: a cap that is used, and one below a
     // single relay, under which one with no measure is live all the same. Hostile: a relay that sends nothing is no way to
     // free bytes.
     #[test]
     fn which_relays_leave() {
-        let of = |class, r: Priced| Priced { class, ..r };
         let three = [relay(1, 400, 0.5), relay(2, 400, 0.1), relay(3, 200, 0.2)];
         let none = ids(&[]);
         assert_eq!(out_of_live(&three, 1_000, &none), none, "at the cap");
@@ -255,12 +234,6 @@ mod tests {
         let [a, b, c] = no_sample;
         let a = Priced { seed: None, ..a };
         assert_eq!(out_of_live(&[a, b, c], 999, &none), ids(&[1]));
-
-        let [a, b, c] = three.clone();
-        let classes = [a, of(Some(Class::Live), b), of(Some(Class::Paged), c)];
-        assert_eq!(out_of_live(&classes, 999, &none), ids(&[1]));
-        assert_eq!(out_of_live(&classes, 500, &none), ids(&[1, 3]));
-        assert_eq!(out_of_live(&classes, 300, &none), ids(&[1, 2, 3]));
 
         let mut said = three.clone().map(|r| Priced {
             is_measured: false,
