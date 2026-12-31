@@ -300,7 +300,8 @@ async fn delays(
 
 /// What the audits of each month from `from` to `to` found gone and back on the relay `relay`, or on each relay, by
 /// relay and month, up to the insert day `day`; `and` is one more condition on the rows. `audited` counts the ids of
-/// one pass over each month of `created_at` (docs/spec/statistics.md#relay-removal-month). Beside it why some month has
+/// one pass over each month of `created_at`, and the share is of these months alone
+/// (docs/spec/statistics.md#relay-removal-month). Beside it why some month has
 /// no number of `deleted`. The levels that say so come with the same statement where the caller has no `periods`.
 pub(super) async fn removed(
     r: Reads<'_>,
@@ -311,7 +312,7 @@ pub(super) async fn removed(
 ) -> Result<(Vec<(u32, Removals)>, Option<MissingWord>), ReadError> {
     let levels = periods.map_or_else(|| format!(" UNION ALL {}", Periods::SQL), |_| String::new());
     let sql = format!(
-        "SELECT 'month', arrayStringConcat([sum(a), sum(b), sum(c), sum(d), sum(e), sum(f), sum(pass)], ' '), \
+        "SELECT 'month', arrayStringConcat([sum(a), sum(b), sum(c), sum(d), sum(e), sum(f), sum(pass), sumIf(e, pass > 0)], ' '), \
                 toUInt64(relay), toUInt64(month), toUInt64(0) \
          FROM (SELECT relay, month, w_month, sum(retention) AS a, sum(superseded) AS b, sum(deleted) AS c, \
                       sum(expired) AS d, sum(unexplained) AS e, sum(back) AS f, max(audited) AS pass \
@@ -351,7 +352,7 @@ pub(super) async fn removed(
             expired: next(),
             unexplained: next(),
         };
-        let (back, audited) = (next(), next());
+        let (back, audited) = (next(), (next(), next()));
         if gone.can_be_deleted() {
             let of = lacks.entry(month);
             let lacks = of.or_insert_with(|| without_requests(r.q, periods, month, day));

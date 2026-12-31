@@ -413,6 +413,51 @@ mod chain {
         }
     }
 
+    // Property: the end of a cut epoch counts the bodies that made a stored row richer, by kind and once: not a new body, nor
+    // one whose row did not land. Else no table with the tags of these events is ever built again, and its numbers stay too
+    // low. Source of truth: docs/spec/statistics.md#richer-rows, and the bodies that the test sent.
+    #[tokio::test]
+    async fn a_cut_epoch_counts_its_richer_rows() {
+        let db = TempDb::without_fsync().await;
+        let relay = relays(&db, 1).await[0];
+        let mut events = synthetic(5);
+        for (e, kind) in events.iter_mut().zip([5, 5, 7, 62, 5]) {
+            e.kind = Kind(kind);
+            e.id = e.computed_id();
+        }
+        let mut poorer = testkit::epoch(0);
+        for e in &events[..4] {
+            poorer.push(known_copy_at(e, relay, 1, Level::Meta), Seen::New);
+        }
+        testkit::seal(&mut poorer, SEAL_MS, W_MS);
+        let mut w = db.writers().await.bulk;
+        testkit::commit(&mut w, &mut poorer).await.unwrap();
+
+        // A richer body of three of them, and one new body, on the day after. The locators are refused, then the process
+        // is gone.
+        let mut richer = testkit::epoch(0);
+        for e in &events[..3] {
+            richer.push_stored(known_copy_at(e, relay, 1, Level::Full), SEAL_DAY);
+        }
+        richer.push(known_copy_at(&events[4], relay, 1, Level::Full), Seen::New);
+        testkit::seal(&mut richer, SEAL_MS + 86_400_000, W_MS);
+        refuse(&db, "id_index").await;
+        assert!(testkit::commit(&mut w, &mut richer).await.is_err());
+        drop(w);
+        allow(&db, "id_index").await;
+        let counted = async || -> Vec<(i32, i64)> {
+            let sql = "SELECT kind, rows FROM richer_rows ORDER BY kind";
+            let rows = db.postgres().query(sql, &[]).await.unwrap();
+            rows.iter().map(|r| (r.get(0), r.get(1))).collect()
+        };
+        assert_eq!(counted().await, []);
+        for ended in [1, 0] {
+            let done = db.writers().await.bulk.complete_journal().await.unwrap();
+            assert_eq!(done.len(), ended);
+            assert_eq!(counted().await, [(5, 2), (7, 1)]);
+        }
+    }
+
     // Property: the end of a cut epoch reads the bodies of the epoch by key: no statement opens more of `events` than the
     // months of its bodies, one at a time, have. Source of truth: the granules in the query log of ClickHouse, and those of
     // the parts.

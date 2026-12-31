@@ -57,7 +57,7 @@ fn key(event: &EventBody) -> String {
 fn stored(event: &EventBody) -> String {
     let (id, author, at) = (&event.id, &event.pubkey, event.created_at);
     // a request to delete a request has no effect
-    let deletion = if event.kind == DELETION {
+    let deletion = if matches!(event.kind, DELETION | VANISH) {
         String::new()
     } else {
         format!(
@@ -208,7 +208,7 @@ impl Query {
         event: &EventBody,
         rest: Rest,
     ) -> Result<Result<Option<EventRequest>, MissingWord>, LookupError> {
-        if event.kind == DELETION {
+        if matches!(event.kind, DELETION | VANISH) {
             return Ok(Ok(None));
         }
         let look = async || {

@@ -9,7 +9,7 @@ use bigbrotr_core::doc::{
 };
 
 use super::ask::{Filter, Paging, Range, first_day, kinds};
-use super::events::{PerGroup, Which, of_kinds, per_group};
+use super::events::{PerGroup, Which, of_kinds, one_period, per_group};
 use super::frame::{Frame, Origin, Reads, Start, Tables, bad};
 use super::groups::Sort;
 use crate::cost::answered;
@@ -33,11 +33,12 @@ pub struct DelayAsk {
     pub range: Range,
     /// Empty: every kind but 1059, which is refused by name.
     pub kinds: Vec<u16>,
+    pub sort: Sort,
     /// An insert day, days since 1970-01-01.
     pub as_of: Option<u16>,
 }
 
-/// The delay of the first live arrival by month and kind, the oldest month first.
+/// The delay of the first live arrival by month and kind, the oldest month first or the most live arrivals.
 pub async fn delay(
     q: &Query,
     ask: &DelayAsk,
@@ -54,11 +55,14 @@ pub async fn delay(
         let mut filter = Filter::new(Period::Month);
         filter.range(&ask.range);
         filter.kinds(&kinds);
+        filter.sort(ask.sort);
+        if ask.sort == Sort::Events {
+            one_period(&ask.range, Period::Month)?;
+        }
 
         let r = Reads::new(q, budget);
         let start = Start::Page(ask.as_of, page);
         let frame: Frame<2> = Frame::open(r, Question::Delay, filter, &TABLES, start).await?;
-        let which = Which::Page(frame.key, frame.limit + 1);
         let start = "toStartOfMonth(day)";
         let days = (first_day(frame.months.0), first_day(frame.months.1));
         let of = format!(
@@ -66,12 +70,21 @@ pub async fn delay(
             of_kinds(&kinds),
             frame.recorded("toYYYYMM(day)")
         );
-        let (rows, of) = ((which, Sort::Start), ("kind", &*of));
-        let mut found = per_group(r, (start, days), of, frame.day, rows).await?;
+        let limit = frame.limit + 1;
+        // each with the number that its page is sorted by
+        let mut found: Vec<(u64, PerGroup)> = match ask.sort {
+            Sort::Start => {
+                let page = (Which::Page(frame.key, limit), Sort::Start);
+                let found = per_group(r, (start, days), ("kind", &of), frame.day, page).await?;
+                found.into_iter().map(|e| (e.start.into(), e)).collect()
+            }
+            Sort::Events => by_live(r, frame.months.0, &of, frame.day, (frame.key, limit)).await?,
+        };
         let has_next = found.len() > frame.limit;
         found.truncate(frame.limit);
         let next = found.last().filter(|_| has_next);
-        let next = next.map(|e| frame.next([e.start.into(), e.group.into()]));
+        let next = next.map(|(first, e)| frame.next([*first, e.group.into()]));
+        let found: Vec<PerGroup> = found.into_iter().map(|(_, e)| e).collect();
         let mut histograms = histograms(r, &found, frame.day).await?;
         let live_days = live_days(r, &found, frame.day).await?;
 
@@ -101,6 +114,41 @@ pub async fn delay(
         })
     })
     .await
+}
+
+/// At most `limit` kinds of `month` after the key `after`, those with the most live arrivals first, each with their
+/// number: an import can have more events than all that came live. `of` is the condition on the kinds.
+async fn by_live(
+    r: Reads<'_>,
+    month: u32,
+    of: &str,
+    cut: u16,
+    (after, limit): (Option<[u64; 2]>, usize),
+) -> Result<Vec<(u64, PerGroup)>, ReadError> {
+    let start = first_day(month);
+    let after =
+        after.map(|[n, kind]| format!("WHERE live < {n} OR live = {n} AND e.kind > {kind} "));
+    let sql = format!(
+        "SELECT l.events AS live, e.kind AS kind, e.events AS events, e.bytes AS bytes FROM (\
+           SELECT kind, sum(n) AS events, sum(bytes) AS bytes FROM bigbrotr.kind_day FINAL \
+           WHERE ins <= {cut} AND day >= toDate({start}) AND toStartOfMonth(day) = toDate({start}){of} \
+           GROUP BY kind HAVING events > 0) AS e \
+         LEFT JOIN (SELECT kind, sum(n) AS events FROM bigbrotr.delay_first FINAL \
+                    WHERE month = {month} AND ins <= {cut} GROUP BY kind) AS l ON l.kind = e.kind \
+         {}ORDER BY live DESC, kind LIMIT {limit}",
+        after.as_deref().unwrap_or_default(),
+    );
+    let rows: Vec<(u64, u16, u64, u64)> = r.rows("live arrivals per kind", &sql, &[]).await?;
+    let row = |(live, group, events, bytes)| {
+        let of_kind = PerGroup {
+            start,
+            group,
+            events,
+            bytes,
+        };
+        (live, of_kind)
+    };
+    Ok(rows.into_iter().map(row).collect())
 }
 
 /// The insert days up to `cut` on which an event had its first live arrival, in their order, from the first month of the

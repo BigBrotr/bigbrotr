@@ -92,7 +92,7 @@ type Case = (u16, u32, &'static str, Vec<u32>, Vec<u32>);
 async fn selective_absence_equals_direct() {
     let rig = Rig::new().await;
     monthly_rows(&rig).await;
-    rig.checkpoint("relay_day", D + 9, "ok").await;
+    rig.month_reads(D + 9).await;
     relays(&rig, 60).await;
     let author = |kind: u16| hex32(0xa0, u64::from(kind));
     let id = |n: u64| hex32(0xe0, n);
@@ -309,7 +309,7 @@ async fn selective_absence_equals_direct() {
 async fn the_list_in_force_and_the_requests_equal_direct() {
     let rig = Rig::new().await;
     monthly_rows(&rig).await;
-    rig.checkpoint("relay_day", D + 9, "ok").await;
+    rig.month_reads(D + 9).await;
     relays(&rig, 60).await;
     let mut random = Numbers(2_794);
     let (mut events, mut spans, mut requests) = (Vec::new(), Vec::new(), Vec::new());

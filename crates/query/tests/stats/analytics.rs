@@ -314,8 +314,8 @@ async fn spot_checks_two_shares() {
     );
 }
 
-// Property: with `sort` `events` the items of one month go by their events, by the targets that a relay was told of, or by the
-// expected events, the most first and two equal ones in the order of `start`, page after page, each once. Source of truth:
+// Property: with `sort` `events` the items of one month go by their events, of the delays by those that came live, by the
+// targets that a relay was told of, or by the expected events, the most first and two equal ones in the order of `start`, page after page, each once. Source of truth:
 // the same items in the order of `start`, put in order here; docs/spec/api.md#res-stats.
 #[tokio::test]
 async fn most_events_first() {
@@ -329,7 +329,35 @@ async fn most_events_first() {
     insert(&db, "deletion_compliance", columns, &same).await;
     let bands = ["202611, 9, 5, 4, 20796, 8", "202611, 7, 2, 4, 20796, 8"];
     insert(&db, "arrival_spread", "month, kind, kb, b, ins, n", &bands).await;
+    // the last kind has the most, the one before it as many as another; an import alone brought those of 64,999
+    let days = [
+        "20785, 65000, 20796, 900, 1",
+        "20785, 64999, 20796, 5000, 1",
+        "20785, 64998, 20796, 2, 1",
+    ];
+    insert(&db, "kind_day", "day, kind, ins, n, bytes", &days).await;
+    let live = [
+        "202611, 65000, 1, 'no', 20796, 900",
+        "202611, 64998, 1, 'no', 20796, 2",
+    ];
+    insert(&db, "delay_first", "month, kind, b, late, ins, n", &live).await;
+    let relays = [
+        "202611, 65000, 1, 20796, 700",
+        "202611, 65000, 2, 20796, 200",
+        "202611, 64998, 1, 20796, 4",
+    ];
+    insert(&db, "replication", "month, kind, k, ins, delta", &relays).await;
+    let held = [
+        "202611, 65000, 900, 1, 0, 0, 20796",
+        "202611, 64998, 3, 0, 0, 0, 20796",
+        "202611, 64997, 3, 0, 0, 0, 20796",
+    ];
+    let columns = "month, kind, events, none_left, caused, not_audited, as_of";
+    insert(&db, "no_holder_left", columns, &held).await;
     for (question, count) in [
+        ("replication", "events"),
+        ("delay", "events_live"),
+        ("no-holder-left", "events"),
         ("arrival-spread", "events"),
         ("deletion-compliance", "told"),
         ("selective-absence", "expected"),
@@ -816,6 +844,14 @@ async fn analytics_empty_says_why() {
     empty(&q, "deletion-compliance --kinds 8", not).await;
     let kept = whole(&db, &q, "deletion-compliance --month 2026-11").await;
     assert_eq!(kept["items"].as_array().unwrap().len(), 4);
+    // an event that its author asked to delete has no cause then, so what is missing by itself is not known
+    for question in ["no-holder-left", "selective-absence"] {
+        let command = format!("{question} --month 2026-11");
+        empty(&q, &command, not).await;
+        // and no cursor goes on in a list that is not shown
+        let one = ask(&db, &q, &command, page(1, None)).await.unwrap();
+        assert_eq!((&one["items"], &one["next"]), (&Value::Null, &Value::Null));
+    }
 }
 
 // Property: the part of a relay URL that can be a token is in no answer to a reader who may not see it: neither in an

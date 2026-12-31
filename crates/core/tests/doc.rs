@@ -3689,8 +3689,8 @@ proptest::proptest! {
         ..proptest::prelude::ProptestConfig::default()
     })]
 
-    /// Property: `Removals::new` gives `unexplained_share` null when `audited` is 0 and `unexplained / audited` for
-    /// any other `audited`, keeps every count, and its document reads back with the same counts and a share exactly
+    /// Property: `Removals::new` gives `unexplained_share` null when `audited` is 0 and else the unexplained of the
+    /// audited months, not those of all, over `audited`, keeps every count, and its document reads back with the same counts and a share exactly
     /// when `audited` is above 0, valid under the schema of `relays/1`.
     /// Source of truth: docs/spec/api.md#res-relays ("With `audited` 0 ... `unexplained_share` is `null`") and the
     /// division of the counts, made here in f64 from u32, where it is exact.
@@ -3699,10 +3699,12 @@ proptest::proptest! {
         rest in proptest::prelude::any::<u32>(),
         unexplained in proptest::prelude::any::<u32>(),
         back in proptest::prelude::any::<u32>(),
+        of_audited in proptest::prelude::any::<u32>(),
         audited in proptest::prop_oneof![proptest::strategy::Just(0u32), proptest::prelude::any::<u32>()],
     ) {
-        let r = Removals::new("2026-11".to_owned(), &gone(rest, unexplained), u64::from(back), u64::from(audited));
-        let want = (audited > 0).then(|| f64::from(unexplained) / f64::from(audited));
+        let pass = (u64::from(audited), u64::from(of_audited));
+        let r = Removals::new("2026-11".to_owned(), &gone(rest, unexplained), u64::from(back), pass);
+        let want = (audited > 0).then(|| f64::from(of_audited) / f64::from(audited));
         proptest::prop_assert_eq!(r.unexplained_share, want);
         proptest::prop_assert_eq!(
             (r.retention, r.expired, r.unexplained, r.back, r.audited),
@@ -3722,8 +3724,13 @@ proptest::proptest! {
 #[test]
 fn removals_at_their_limit() {
     // `unexplained` above `audited`: the spot checks of a paged relay add `gone` rows
-    let all = Removals::new("2026-11".into(), &gone(u32::MAX, u32::MAX), u64::MAX, 1);
-    assert_eq!(all.unexplained_share, Some(f64::from(u32::MAX)));
+    let all = Removals::new(
+        "2026-11".into(),
+        &gone(u32::MAX, u32::MAX),
+        u64::MAX,
+        (1, 1),
+    );
+    assert_eq!(all.unexplained_share, Some(1.0));
     let largest = Removals::new(
         "2026-11".into(),
         &GoneByCause {
@@ -3731,7 +3738,7 @@ fn removals_at_their_limit() {
             ..gone(0, 0)
         },
         0,
-        u64::MAX,
+        (u64::MAX, u64::MAX),
     );
     assert_eq!(largest.unexplained_share, Some(1.0));
 }
@@ -3804,7 +3811,7 @@ fn cause_and_late_words() {
     };
     let by_cause = serde_json::to_string(&gone(0, 1)).unwrap();
     assert_eq!(causes_in(by_cause), causes);
-    let removals = Removals::new("2026-11".into(), &gone(0, 1), 0, 1);
+    let removals = Removals::new("2026-11".into(), &gone(0, 1), 0, (1, 1));
     assert_eq!(causes_in(serde_json::to_string(&removals).unwrap()), causes);
 }
 

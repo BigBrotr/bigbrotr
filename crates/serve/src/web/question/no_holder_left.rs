@@ -3,7 +3,7 @@
 
 use bigbrotr_core::doc::{CollectionScope, MissingWord, NoHolderLeft, NoHolderLeftDoc, Period};
 use bigbrotr_query::ReadError;
-use bigbrotr_query::stats::{self, NoHolderLeftAsk, insert_day};
+use bigbrotr_query::stats::{self, NoHolderLeftAsk, Sort, insert_day};
 
 use super::author_volume::rest;
 use super::count::kind_said;
@@ -70,6 +70,7 @@ impl Asks for NoneLeft {
         let ask = NoHolderLeftAsk {
             range: range(p),
             kinds: kinds.shown(),
+            sort: Sort::Start,
             as_of: p.one("as_of", insert_day),
         };
         NoneLeft { own, ask, kinds }
@@ -108,6 +109,7 @@ impl Asks for NoneLeft {
                 let ask = NoHolderLeftAsk {
                     range,
                     kinds: Vec::new(),
+                    sort: Sort::Events,
                     ..self.ask.clone()
                 };
                 // while it waits, the months before it have none of the kind
@@ -327,11 +329,10 @@ impl NoneLeft {
             Ok(doc) => doc,
             Err(e) => return Some(block(failed(None, e))),
         };
-        let mut items: Vec<&NoHolderLeft> = counted(doc).collect();
+        let items: Vec<&NoHolderLeft> = counted(doc).collect();
         if items.is_empty() {
             return None;
         }
-        items.sort_by_key(|item| std::cmp::Reverse(item.events));
         let row = |item: &&NoHolderLeft| {
             let kind = item.kind.to_string();
             let href = self.own.to(&["cursor"], &[("kinds", &kind)]);
@@ -354,7 +355,9 @@ impl NoneLeft {
         };
         let mut lines = vec![table.into()];
         if items.len() > ROWS || doc.page.next.is_some() {
-            let document = self.own.of_month(month, &[("kinds", "")]);
+            let document = self
+                .own
+                .of_month(month, &[("kinds", ""), ("sort", "events")]);
             lines.push(rest(context.json(document)));
         }
         Some(block(Html::of(&super::Lines { lines })))
@@ -380,7 +383,7 @@ impl NoneLeft {
             ..source(CHART, Some(&read.months), document)
         }];
         if let Some((month, kinds)) = &read.month {
-            let document = self.own.of_month(month, &[("kinds", "")]);
+            let document = (self.own).of_month(month, &[("kinds", ""), ("sort", "events")]);
             sources.push(source(TABLE, kinds.as_ref().ok(), document));
         }
         sources

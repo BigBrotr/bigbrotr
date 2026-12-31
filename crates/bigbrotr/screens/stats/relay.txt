@@ -24,7 +24,7 @@ MONTH    FROM    TO     EVENTS
 removals
 MONTH    RETENTION  SUPERSEDED  DELETED  EXPIRED  UNEXPLAINED  BACK
 2026-11          0       2,611      340       41          112    12
-  unexplained: 112 of 1,220,400 audited
+  unexplained: under 0.1 % of 1,220,400 audited
 
 overlap
 MONTH    SHARED      JACCARD  IT IN OTHER  OTHER IN IT

@@ -300,6 +300,13 @@ impl Rig {
         .await;
     }
 
+    /// The tables of the day job that a run of a month reads hold the insert day `day`.
+    pub(crate) async fn month_reads(&self, day: i32) {
+        for table in ["relay_day", "current", "deletion", "write_relay_span"] {
+            self.checkpoint(table, day, "ok").await;
+        }
+    }
+
     /// Each table with its `done_ins` and its `state`, in the order of `TABLES`; not the log that the end of a day writes.
     pub(crate) async fn checkpoints(&self) -> Vec<(String, i32, String)> {
         let rows = self

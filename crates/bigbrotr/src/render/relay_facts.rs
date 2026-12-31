@@ -3,7 +3,7 @@
 
 use bigbrotr_core::doc::{
     Asks, CheckStatus, DmWithoutAuth, KindKept, Limitation, Missing, MissingWord, RelayAccess,
-    RelayDoc, RelayItem, RelayWrites, Written,
+    RelayDoc, RelayItem, RelayWrites, Removals, Written,
 };
 
 use crate::cli::Style;
@@ -138,15 +138,10 @@ fn removals(style: &Style, doc: &RelayDoc) -> Option<Line> {
         format!("expired {}", count(style, r.expired)),
         format!("retention {}", count(style, r.retention)),
     ];
-    // A small share is no 0: these are rows that were lost.
-    let share = match r.unexplained_share {
-        Some(share) if share > 0.0 && share < 0.001 => "under 0.1 %".to_owned(),
-        share => share.map(percent).unwrap_or_default(),
-    };
     let unexplained = format!(
-        "unexplained {} ({share} of {} audited)",
+        "unexplained {} ({})",
         count(style, r.unexplained),
-        count(style, r.audited)
+        share_of_audited(style, r)
     );
     Some((
         "removals",
@@ -155,6 +150,17 @@ fn removals(style: &Style, doc: &RelayDoc) -> Option<Line> {
             vec![unexplained, format!("back {}", count(style, r.back))],
         ],
     ))
+}
+
+/// The unexplained share of a relay with an audit. Not the count `unexplained` over the audited ids: that one has the
+/// copies too that the walks found gone where no audit was.
+pub(super) fn share_of_audited(style: &Style, r: &Removals) -> String {
+    let share = match r.unexplained_share {
+        // no 0: these are rows that were lost
+        Some(share) if share > 0.0 && share < 0.001 => "under 0.1 %".to_owned(),
+        share => share.map_or(DASH.to_owned(), percent),
+    };
+    format!("{share} of {} audited", count(style, r.audited))
 }
 
 /// What the audits measured beside what the document states.

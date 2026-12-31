@@ -35,7 +35,8 @@ type Winners = HashMap<(u16, String, String), (u64, String)>;
 /// What is known of the requests of the authors about the items of a page.
 #[derive(Clone, Copy)]
 pub(crate) struct Asked {
-    /// The last closed insert day of `deletion`: a request that arrived after it marks no item. 0 before the first one.
+    /// The last closed insert day of `deletion`: a request that arrived after it marks no item. 0 before the first one, and
+    /// while the table is built again and can lack any.
     pub(crate) to: u16,
     /// Whether the table has the targets of every kind 5 up to that day, and of every kind 62; else the word.
     pub(crate) requests: [Result<(), MissingWord>; 2],
@@ -158,7 +159,7 @@ impl Of<'_> {
             Term::Tuple(format!("('{tk}', unhex('{hex}'), unhex('{pubkey}'))"))
         };
         let mut terms = vec![target("v", pubkey)];
-        if self.body.kind != DELETION {
+        if !matches!(self.body.kind, DELETION | VANISH) {
             terms.push(target("e", id));
         }
         match self.d() {
@@ -176,21 +177,19 @@ impl Of<'_> {
         terms
     }
 
-    /// `requests`: `None` while the statistics job has closed no day of `deletion`, so nothing is known of them.
-    fn marks(&self, now: u64, requests: Option<&Requests>, winners: &Winners) -> Marks {
+    /// A request that `requests` does not have is `false` here, whether each one is known or not.
+    fn marks(&self, now: u64, requests: &Requests, winners: &Winners) -> Marks {
         let b = self.body;
         let bytes = |text: &str| hex::decode(text).unwrap_or_default();
         let is_after = |at: Option<u64>| at.is_some_and(|at| at >= b.created_at);
-        let is_deleted = |requests: &Requests| {
-            at(requests, "e", &bytes(&b.id)).is_some()
-                || self
-                    .d()
-                    .is_some_and(|d| is_after(at(requests, "a", self.address(d).as_bytes())))
-        };
+        let is_deleted = at(requests, "e", &bytes(&b.id)).is_some()
+            || self
+                .d()
+                .is_some_and(|d| is_after(at(requests, "a", self.address(d).as_bytes())));
         Marks {
-            deletion_requested: requests.map(is_deleted),
+            deletion_requested: Some(is_deleted),
             expired: Some(b.expiration().is_some_and(|at| at <= now)),
-            vanish_requested: requests.map(|r| is_after(at(r, "v", &bytes(&b.pubkey)))),
+            vanish_requested: Some(is_after(at(requests, "v", &bytes(&b.pubkey)))),
             replaced: self
                 .version
                 .as_ref()
@@ -265,7 +264,7 @@ fn reads(rows: &[&Body]) -> (Vec<String>, Vec<String>) {
             format!(
                 "SELECT toString(tk), lower(hex(BLAKE3(target))), max(del_ca), 0, 0 \
                  FROM bigbrotr.deletion WHERE {c} AND scope = '' GROUP BY tk, target \
-                 UNION ALL SELECT 'day', '', toUInt64(max(done_ins)), 0, 0 \
+                 UNION ALL SELECT 'day', '', toUInt64(max(if(state = 'rebuilding', 0, done_ins))), 0, 0 \
                  FROM bigbrotr.derived_state FINAL WHERE tbl = 'deletion' \
                  UNION ALL {}",
                 Periods::SQL
@@ -384,7 +383,6 @@ impl Reads<'_> {
                 }
             }
         }
-        let requests = (to > 0).then_some(&requests);
         let periods = self.q.periods_of(periods).await?;
         self.marked = Some(Asked {
             // an earlier part of the page can have met a day less
@@ -400,7 +398,7 @@ impl Reads<'_> {
         let mut relays = relays.map(Vec::into_iter);
         let now = now_s();
         let beside = |b: &&Body| {
-            let marks = of(b).marks(now, requests, &winners);
+            let marks = of(b).marks(now, &requests, &winners);
             // of an event that arrived after the last closed day the table knows nothing yet
             let requested = |mark: Option<bool>, kind| {
                 let mark = mark.filter(|is_requested| *is_requested || b.ins <= to);

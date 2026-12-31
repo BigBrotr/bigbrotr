@@ -729,6 +729,7 @@ async fn repeat(db: &TempDb, q: &Query, cite: &str, page: Paging<'_>) -> Result<
             let ask = DelayAsk {
                 range,
                 kinds,
+                sort,
                 as_of,
             };
             serde_json::to_value(stats::delay(q, &ask, page, ANSWER).await?)
@@ -738,6 +739,7 @@ async fn repeat(db: &TempDb, q: &Query, cite: &str, page: Paging<'_>) -> Result<
                 range,
                 kinds,
                 count_by,
+                sort,
                 compare,
                 as_of,
             };
@@ -803,6 +805,7 @@ async fn repeat(db: &TempDb, q: &Query, cite: &str, page: Paging<'_>) -> Result<
             let ask = NoHolderLeftAsk {
                 range,
                 kinds,
+                sort,
                 as_of,
             };
             serde_json::to_value(stats::no_holder_left(q, &ask, page, ANSWER).await?)
@@ -887,7 +890,7 @@ async fn whole(db: &TempDb, q: &Query, command: &str) -> Value {
 }
 
 /// A command of each question, and of its filters.
-const COMMANDS: [&str; 59] = [
+const COMMANDS: [&str; 62] = [
     "events --period day --since 2026-11-28 --until 2026-11-30 --kinds 1",
     "events --period month --month 2026-11",
     "events --period day",
@@ -900,7 +903,9 @@ const COMMANDS: [&str; 59] = [
     "author-volume --month 2026-11 --by all",
     "delay --month 2026-11 --kinds 1",
     "delay",
+    "delay --month 2026-11 --sort events",
     "replication --month 2026-11 --kinds 1",
+    "replication --month 2026-11 --count-by content_groups --sort events",
     "replication",
     "replication --since 2026-11 --count-by content_groups",
     "replication --count-by held_at_last_audit",
@@ -933,6 +938,7 @@ const COMMANDS: [&str; 59] = [
     "deletion-compliance --month 2026-11 --sort events",
     "no-holder-left",
     "no-holder-left --month 2026-11 --kinds 1",
+    "no-holder-left --month 2026-11 --sort events",
     "selective-absence",
     "selective-absence --month 2026-11 --relay wss://b.example.com --kinds 1 --author-share 0.8 --relay-share 0.2",
     "selective-absence --month 2026-11 --sort events",
@@ -950,7 +956,7 @@ const COMMANDS: [&str; 59] = [
 ];
 
 /// The first command of `COMMANDS` of the questions on what the relays give and keep.
-const FIRST_ANALYTICS: usize = 32;
+const FIRST_ANALYTICS: usize = 34;
 
 /// Whether the tables of the question of `command` keep every insert day.
 fn is_kept(command: &str) -> bool {
@@ -2285,6 +2291,9 @@ async fn most_shared_events_first() {
 
     for (command, field) in [
         ("overlap --sort events".to_owned(), "sort"),
+        ("replication --sort events".to_owned(), "sort"),
+        ("delay --sort events".to_owned(), "sort"),
+        ("no-holder-left --sort events".to_owned(), "sort"),
         (format!("{month} --relay-a {A} --relay-b {B}"), "sort"),
         (format!("overlap --largest 3 --relay {A}"), "largest"),
         ("overlap --largest 1".to_owned(), "largest"),

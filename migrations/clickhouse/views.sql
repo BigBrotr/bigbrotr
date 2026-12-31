@@ -27,6 +27,22 @@ WHERE t_to = 18446744073709551615 AND url != '';
 -- Not a view of bb: the kinds whose events make no author (docs/spec/statistics.md#author-kind)
 CREATE OR REPLACE VIEW one_time_kinds AS SELECT kind FROM bigbrotr.kinds WHERE has(marks, 'one_time_key');
 
+-- Not a view of bb: whether `deletion` has every request that entered up to its last day. While it is built again it can
+-- lack any, and that it names no event says nothing.
+CREATE OR REPLACE VIEW requests_known AS
+SELECT max(done_ins > 0 AND state != 'rebuilding') AS known FROM bigbrotr.derived_state FINAL WHERE tbl = 'deletion';
+
+-- Not a view of bb: the author, the kind and the insert day of each request whose merged row is at meta, so without the tags
+-- that say what it asks: it can be about any event of its author. Collect, an import or a prune leaves an event at meta, and
+-- each has said so in its row before the first one. Where none did, as with the kinds as shipped, no request is read,
+-- however many an author has. Else a lookup gives the authors of its page.
+CREATE OR REPLACE VIEW bare_requests AS
+SELECT kind, pubkey, ins FROM bigbrotr.events FINAL
+WHERE kind IN (5, 62) AND level = 'meta'
+  AND (SELECT count() FROM bigbrotr.config_log WHERE position(levels, '"meta"') > 0)
+    + (SELECT count() FROM bigbrotr.imports FINAL WHERE notEmpty(meta_kinds))
+    + (SELECT count() FROM bigbrotr.prune_log FINAL WHERE position(arg, 'meta') > 0) > 0;
+
 -- Not a view of bb: the rows of absence_pairs that are expected on their relay. The relay served the event, or the
 -- author declares it and keeps to the list: at least 80% of the pairs of the month with their other declared write
 -- relays reached those relays, and there is one.
@@ -60,28 +76,30 @@ CREATE OR REPLACE VIEW bb.event (
   level       Enum8('meta' = 10, 'lean' = 20, 'full' = 30) COMMENT 'Storage level: full keeps everything, lean drops content, meta also drops sig and the tags but d and expiration.',
   received_bytes UInt32                                     COMMENT 'Bytes of content as received, at every level.',
   insert_day  Date                                         COMMENT 'The UTC day the first body row of this id at its level entered.',
-  deletion_requested Nullable(Bool)                        COMMENT 'The author asked to delete it (NIP-09), by a request that entered up to as_of of deletion in bb.derived_state; NULL before the first such day.',
+  deletion_requested Nullable(Bool)                        COMMENT 'The author asked to delete it (NIP-09), by a request that entered up to as_of of deletion in bb.derived_state. NULL while a request can be missing: before the first such day, while deletion is rebuilding, and of an author with a kind 5 stored at meta.',
   expired     Bool                                         COMMENT 'Its expiration tag (NIP-40) is in the past now.',
-  vanish_requested Nullable(Bool)                          COMMENT 'The author asked every relay to vanish (NIP-62, ALL_RELAYS) at or after created_at; NULL as in deletion_requested.'
+  vanish_requested Nullable(Bool)                          COMMENT 'The author asked every relay to vanish (NIP-62, ALL_RELAYS) at or after created_at; NULL as in deletion_requested, by its kind 62.'
 ) AS
-WITH (SELECT max(done_ins) > 0 FROM bigbrotr.derived_state FINAL WHERE tbl = 'deletion') AS asked
+WITH (SELECT known FROM bigbrotr.requests_known) AS is_known
 SELECT lower(hex(e.id)) AS id, lower(hex(e.pubkey)) AS pubkey, e.kind AS kind, e.created_at AS created_at,
        e.tags AS tags, if(e.level = 'full', e.content, NULL) AS content,
        if(e.level = 'meta', NULL, lower(hex(e.sig))) AS sig, e.level AS level, e.content_len AS received_bytes,
        toDate(e.ins) AS insert_day,
        -- The marks (docs/spec/data.md#current-state). Each is a subquery of its own, never a join of the view: a query
-       -- that does not name a mark reads nothing for it. The join kind puts deletion, not the events, in memory.
-       toBool(if(asked, e.kind != 5 AND (
-            (substring(e.id, 1, 32), e.pubkey) IN (SELECT target, author FROM bigbrotr.deletion WHERE tk = 'e')
-            OR ifNull((SELECT max(d.del_ca) FROM bigbrotr.deletion AS d
-                       WHERE d.tk = 'a' AND d.target != '' AND d.target = e.coordinate AND d.author = e.pubkey)
-                      >= e.created_at, false)), NULL)) AS deletion_requested,
+       -- that does not name a mark reads nothing for it. The join kind puts deletion, not the events, in memory. A
+       -- request against a request has no effect (NIP-09, NIP-62).
+       toBool(multiIf(e.kind NOT IN (5, 62) AND (
+                        (substring(e.id, 1, 32), e.pubkey) IN (SELECT target, author FROM bigbrotr.deletion WHERE tk = 'e')
+                        OR ifNull((SELECT max(d.del_ca) FROM bigbrotr.deletion AS d
+                                   WHERE d.tk = 'a' AND d.target != '' AND d.target = e.coordinate AND d.author = e.pubkey)
+                                  >= e.created_at, false)), true,
+                      is_known AND e.pubkey NOT IN (SELECT pubkey FROM bigbrotr.bare_requests WHERE kind = 5), false, NULL)) AS deletion_requested,
        -- a number of more than 19 digits is never in the past, and 0 is no expiration
        toBool(match(arrayFirst(t -> t[1] = 'expiration', e.tags)[2] AS expiration, '^0*[1-9][0-9]{0,18}$')
               AND toUInt64OrZero(expiration) <= toUnixTimestamp(now())) AS expired,
-       toBool(if(asked, ifNull((SELECT max(d.del_ca) FROM bigbrotr.deletion AS d
-                                WHERE d.tk = 'v' AND d.scope = '' AND d.author = e.pubkey)
-                               >= e.created_at, false), NULL)) AS vanish_requested
+       toBool(multiIf(ifNull((SELECT max(d.del_ca) FROM bigbrotr.deletion AS d
+                              WHERE d.tk = 'v' AND d.scope = '' AND d.author = e.pubkey) >= e.created_at, false), true,
+                      is_known AND e.pubkey NOT IN (SELECT pubkey FROM bigbrotr.bare_requests WHERE kind = 62), false, NULL)) AS vanish_requested
 FROM (SELECT *, if(kind IN (0, 3) OR kind BETWEEN 10000 AND 19999 OR kind BETWEEN 30000 AND 39999,
                 concat(toString(kind), ':', lower(hex(pubkey)), ':',
                        if(kind >= 30000, arrayFirst(t -> t[1] = 'd', tags)[2], '')), '') AS coordinate
@@ -354,8 +372,9 @@ COMMENT 'Freshness of each derived table and the relay map version it was built 
 
 -- The relays that collect read, per month of created_at, for the denominators of the counts by month
 -- (docs/spec/statistics.md#coverage): Store::denominators gives those of one month at any cut, this view those of each
--- month at the cut of coverage_month. relay = 0 stands for a month with no such relay. Not a view of bb: a reader takes
--- the denominators from the views that carry them.
+-- month at the cut of coverage_month. Their weights are from relay_kind_month: while it lacks a day that coverage_month has,
+-- the view has no row, so no denominator is known. relay = 0 stands for a month with no such relay. Not a view of bb: a
+-- reader takes the denominators from the views that carry them.
 CREATE OR REPLACE VIEW month_relays (
   month    Date                                 COMMENT 'Month of created_at, one that a relay has events of and that history asks for.',
   relay    UInt32                               COMMENT 'A canonical relay that collect read from the start of the month to the cut; 0: none.',
@@ -364,7 +383,8 @@ CREATE OR REPLACE VIEW month_relays (
   skipped  Array(Tuple(UInt16, UInt16))         COMMENT 'The kinds that history does not ask for at the cut, as runs.'
 ) AS
 WITH
-  (SELECT max(done_ins) FROM bigbrotr.derived_state FINAL WHERE tbl = 'coverage_month') AS t,
+  (SELECT maxIf(done_ins, tbl = 'coverage_month') AS covered, if(maxIf(done_ins, tbl = 'relay_kind_month') >= covered, covered, 0)
+   FROM bigbrotr.derived_state FINAL WHERE tbl IN ('coverage_month', 'relay_kind_month')).2 AS t,
   toDateTime64(toDate(t) + 1, 3, 'UTC') AS cut,
   (SELECT if(count() = 0, 18446744073709551615, argMax(since, at)) FROM bigbrotr.config_log WHERE at < cut) AS since,
   -- the note of the newest history session: each one writes those of the configuration it runs under
@@ -739,12 +759,13 @@ COMMENT 'The current version of each replaceable and addressable event: the newe
 
 -- The rows of the current versions of one replaceable kind, for the three views below. Not a view of bb.
 CREATE OR REPLACE VIEW current_rows AS
-WITH (SELECT max(done_ins) > 0 FROM bigbrotr.derived_state FINAL WHERE tbl = 'deletion') AS asked
+WITH (SELECT known FROM bigbrotr.requests_known) AS is_known
 SELECT lower(hex(e.pubkey)) AS pubkey, e.created_at AS created_at, lower(hex(e.id)) AS id,
-       toBool(if(asked, (substring(e.id, 1, 32), e.pubkey) IN (SELECT target, author FROM bigbrotr.deletion WHERE tk = 'e')
-                        OR ifNull((SELECT max(d.del_ca) FROM bigbrotr.deletion AS d
-                                   WHERE d.tk = 'a' AND d.target = e.coordinate AND d.author = e.pubkey)
-                                  >= e.created_at, false), NULL)) AS deletion_requested,
+       toBool(multiIf((substring(e.id, 1, 32), e.pubkey) IN (SELECT target, author FROM bigbrotr.deletion WHERE tk = 'e')
+                      OR ifNull((SELECT max(d.del_ca) FROM bigbrotr.deletion AS d
+                                 WHERE d.tk = 'a' AND d.target = e.coordinate AND d.author = e.pubkey)
+                                >= e.created_at, false), true,
+                      is_known AND e.pubkey NOT IN (SELECT pubkey FROM bigbrotr.bare_requests WHERE kind = 5), false, NULL)) AS deletion_requested,
        if(e.level = 'full', e.content, NULL) AS content, e.tags AS tags
 FROM (SELECT *, concat(toString(kind), ':', lower(hex(pubkey)), ':') AS coordinate
       FROM bigbrotr.events FINAL
@@ -1265,21 +1286,22 @@ CREATE OR REPLACE VIEW bb.relay_removal_month (
   unexplained       UInt64            COMMENT 'Copies gone with no cause in the record.',
   back              UInt64            COMMENT 'Copies that the relay gave again.',
   audited           UInt64            COMMENT 'Ids of one audit pass: per month of created_at the largest day of the month, summed. 0: not audited.',
-  unexplained_share Nullable(Float64) COMMENT 'unexplained / audited, the one share; NULL when the relay was not audited.',
+  unexplained_share Nullable(Float64) COMMENT 'The unexplained of the months of created_at that an audit reached, over audited: the one share; NULL when the relay was not audited.',
   as_of             Nullable(Date)    COMMENT 'The last audit day in the counts, UTC.'
 ) AS
 WITH (SELECT max(done_ins) FROM bigbrotr.derived_state FINAL WHERE tbl = 'relay_removal_month') AS done
 SELECT r.url AS relay, t.month AS month, t.retention AS retention, t.superseded AS superseded, t.deleted AS deleted,
        t.expired AS expired, t.unexplained AS unexplained, t.back AS back, t.audited AS audited,
-       if(t.audited = 0, NULL, t.unexplained / t.audited) AS unexplained_share, toDate(nullIf(done, 0)) AS as_of
-FROM (SELECT relay, toDateOrZero(toString(m * 100 + 1)) AS month, sum(retention) AS retention,
-             sum(superseded) AS superseded, sum(deleted) AS deleted, sum(expired) AS expired,
-             sum(unexplained) AS unexplained, sum(back) AS back, sum(pass) AS audited
+       t.of_audited / nullIf(t.audited, 0) AS unexplained_share, toDate(nullIf(done, 0)) AS as_of
+FROM (SELECT w.relay AS relay, toDateOrZero(toString(w.m * 100 + 1)) AS month, sum(w.retention) AS retention,
+             sum(w.superseded) AS superseded, sum(w.deleted) AS deleted, sum(w.expired) AS expired,
+             sum(w.unexplained) AS unexplained, sum(w.back) AS back, sum(w.pass) AS audited,
+             sumIf(w.unexplained, w.pass > 0) AS of_audited   -- the walks of a relay find some gone where no audit was
       FROM (SELECT relay, month AS m, w_month, sum(retention) AS retention, sum(superseded) AS superseded,
                    sum(deleted) AS deleted, sum(expired) AS expired, sum(unexplained) AS unexplained,
                    sum(back) AS back, max(audited) AS pass   -- an audit visits one window many times in a month
-            FROM bigbrotr.relay_removal_month FINAL WHERE ins <= done GROUP BY relay, m, w_month)
-      GROUP BY relay, m) AS t
+            FROM bigbrotr.relay_removal_month FINAL WHERE ins <= done GROUP BY relay, m, w_month) AS w
+      GROUP BY w.relay, w.m) AS t
 INNER JOIN (SELECT id, argMax(url, discovered_at) AS url FROM bigbrotr.relays GROUP BY id) AS r ON r.id = t.relay
 COMMENT 'Copies that each relay stopped returning per month of the audits, by removal cause. Only unexplained has no reason in the protocol: show it with audited. Over all relays: bb.gone_month.';
 
@@ -1457,20 +1479,24 @@ CREATE OR REPLACE VIEW bb.deletion_compliance (
   relay           String         COMMENT 'The canonical relay, by the relay map of the run.',
   kind            UInt16         COMMENT 'Kind of the target.',
   told            UInt64         COMMENT 'Targets that the relay held when the deletion request reached it: the denominator of the four below, which add up to it.',
-  still_served    UInt64         COMMENT 'Targets that it served to a spot check after the request.',
+  still_served    Nullable(UInt64) COMMENT 'Targets that it served to a spot check after the request; NULL: by the day of the run no spot check had asked it for a target of a request.',
   still_announced UInt64         COMMENT 'Targets that an audit after the request found in its NIP-77 set.',
   removed         UInt64         COMMENT 'Targets that it no longer has.',
   unknown         UInt64         COMMENT 'The rest of told: no check and no audit after the request says what the relay did.',
   as_of           Nullable(Date) COMMENT 'The insert day of the run that counted the month, UTC.'
 ) AS
-SELECT toDateOrZero(toString(t.month * 100 + 1)) AS month,
-       r.url AS relay, t.kind AS kind, sum(t.told) AS told, sum(t.still_served) AS still_served,
-       sum(t.still_announced) AS still_announced, sum(t.removed) AS removed,
-       toUInt64(told - still_served - still_announced - removed) AS unknown, toDate(any(t.as_of)) AS as_of
-FROM bigbrotr.deletion_compliance AS t
+SELECT toDateOrZero(toString(t.month * 100 + 1)) AS month, r.url AS relay, t.kind AS kind, t.told AS told,
+       if(t.served > 0 OR ifNull(c.first BETWEEN 1 AND t.run, false), t.served, NULL) AS still_served,
+       t.announced AS still_announced, t.gone AS removed,
+       toUInt64(t.told - t.served - t.announced - t.gone) AS unknown, toDate(t.run) AS as_of
+FROM (SELECT month, relay, kind, sum(told) AS told, sum(still_served) AS served, sum(still_announced) AS announced,
+             sum(removed) AS gone, any(as_of) AS run
+      FROM bigbrotr.deletion_compliance
+      WHERE (month, as_of) IN (SELECT month, max(as_of) FROM bigbrotr.deletion_compliance GROUP BY month)
+      GROUP BY month, relay, kind) AS t
 INNER JOIN (SELECT id, argMax(url, discovered_at) AS url FROM bigbrotr.relays GROUP BY id) AS r ON r.id = t.relay
-WHERE (t.month, t.as_of) IN (SELECT month, max(as_of) FROM bigbrotr.deletion_compliance GROUP BY month)
-GROUP BY t.month, r.url, t.kind
+LEFT JOIN (SELECT dictGetOrDefault('bigbrotr.canon', 'canonical', toUInt64(i.relay), i.relay) AS canonical, min(i.ins) AS first
+           FROM bigbrotr.id_checks AS i WHERE i.claim = 'deleted_target' GROUP BY canonical) AS c ON c.canonical = t.relay
 COMMENT 'What each relay did with the targets of the deletion requests that it received. A relay that never had the request is not here, and neither is a target of a restricted kind. A request stored at meta names no target.';
 
 CREATE OR REPLACE VIEW bb.no_holder_left (
@@ -1751,12 +1777,12 @@ CREATE OR REPLACE VIEW bb.event_by_id (
   level       Enum8('meta' = 10, 'lean' = 20, 'full' = 30) COMMENT 'Storage level.',
   received_bytes UInt32                                     COMMENT 'Bytes of content as received, at every level.',
   insert_day  Date                                         COMMENT 'The UTC day the first body row of this id at its level entered.',
-  deletion_requested Nullable(Bool)                        COMMENT 'The author asked to delete it (NIP-09), by a request in the record now; NULL when none is found before the first closed day of deletion in bb.derived_state.',
+  deletion_requested Nullable(Bool)                        COMMENT 'The author asked to delete it (NIP-09), by a request in the record now; NULL when none is found and one can be missing, as in bb.event.',
   expired     Bool                                         COMMENT 'Its expiration tag (NIP-40) is in the past now.',
-  vanish_requested Nullable(Bool)                          COMMENT 'The author asked every relay to vanish (NIP-62, ALL_RELAYS) at or after created_at; NULL as in deletion_requested.'
+  vanish_requested Nullable(Bool)                          COMMENT 'The author asked every relay to vanish (NIP-62, ALL_RELAYS) at or after created_at; NULL as in deletion_requested, by its kind 62.'
 ) AS
 WITH
-  (SELECT max(done_ins) > 0 FROM bigbrotr.derived_state FINAL WHERE tbl = 'deletion') AS asked,
+  (SELECT known FROM bigbrotr.requests_known) AS is_known,
   page AS (SELECT * FROM bigbrotr.event_found(id = {id:String})),
   -- the requests in the record now that name a row of the page: a kind 5 of its author through tags, a kind 62 by the key
   live AS (
@@ -1777,7 +1803,7 @@ WITH
   requests AS (
     SELECT p.id AS id, d.tk AS tk
     FROM (SELECT id, pubkey, created_at,
-                 arrayJoin([(if(kind = 5, '', 'e'), substring(id, 1, 32)), ('a', coordinate), ('v', substring(pubkey, 1, 32))]) AS key
+                 arrayJoin([(if(kind IN (5, 62), '', 'e'), substring(id, 1, 32)), ('a', coordinate), ('v', substring(pubkey, 1, 32))]) AS key
           FROM page) AS p
     INNER JOIN (SELECT toString(tk) AS tk, target, substring(author, 1, 32) AS author, scope, del_ca
                 FROM bigbrotr.deletion
@@ -1790,10 +1816,14 @@ SELECT lower(hex(e.id)) AS id, lower(hex(e.pubkey)) AS pubkey, e.kind AS kind, e
        e.tags AS tags, if(e.level = 'full', e.content, NULL) AS content,
        if(e.level = 'meta', NULL, lower(hex(e.sig))) AS sig, e.level AS level, e.content_len AS received_bytes,
        toDate(e.ins) AS insert_day,
-       toBool(if(e.id IN (SELECT id FROM requests WHERE tk != 'v'), true, if(asked, false, NULL))) AS deletion_requested,
+       toBool(multiIf(e.id IN (SELECT id FROM requests WHERE tk != 'v'), true,
+                      is_known AND e.pubkey NOT IN (SELECT pubkey FROM bigbrotr.bare_requests
+                                                      WHERE kind = 5 AND pubkey IN (SELECT pubkey FROM page)), false, NULL)) AS deletion_requested,
        toBool(match(arrayFirst(t -> t[1] = 'expiration', e.tags)[2] AS expiration, '^0*[1-9][0-9]{0,18}$')
               AND toUInt64OrZero(expiration) <= toUnixTimestamp(now())) AS expired,
-       toBool(if(e.id IN (SELECT id FROM requests WHERE tk = 'v'), true, if(asked, false, NULL))) AS vanish_requested
+       toBool(multiIf(e.id IN (SELECT id FROM requests WHERE tk = 'v'), true,
+                      is_known AND e.pubkey NOT IN (SELECT pubkey FROM bigbrotr.bare_requests
+                                                      WHERE kind = 62 AND pubkey IN (SELECT pubkey FROM page)), false, NULL)) AS vanish_requested
 FROM page AS e
 SETTINGS do_not_merge_across_partitions_select_final = 1
 COMMENT 'The event {id}, as bb.event: through id_index, then the events key. No row: not stored, or its insert day is not indexed yet.';
@@ -1834,12 +1864,12 @@ CREATE OR REPLACE VIEW bb.events_of (
   level       Enum8('meta' = 10, 'lean' = 20, 'full' = 30) COMMENT 'Storage level.',
   received_bytes UInt32                                     COMMENT 'Bytes of content as received, at every level.',
   insert_day  Date                                         COMMENT 'The UTC day the first body row of this id at its level entered.',
-  deletion_requested Nullable(Bool)                        COMMENT 'The author asked to delete it (NIP-09), by a request that entered up to as_of of deletion in bb.derived_state; NULL before the first such day.',
+  deletion_requested Nullable(Bool)                        COMMENT 'The author asked to delete it (NIP-09), by a request that entered up to as_of of deletion in bb.derived_state. NULL while a request can be missing: before the first such day, while deletion is rebuilding, and of an author with a kind 5 stored at meta.',
   expired     Bool                                         COMMENT 'Its expiration tag (NIP-40) is in the past now.',
-  vanish_requested Nullable(Bool)                          COMMENT 'The author asked every relay to vanish (NIP-62, ALL_RELAYS) at or after created_at; NULL as in deletion_requested.'
+  vanish_requested Nullable(Bool)                          COMMENT 'The author asked every relay to vanish (NIP-62, ALL_RELAYS) at or after created_at; NULL as in deletion_requested, by its kind 62.'
 ) AS
 WITH
-  (SELECT max(done_ins) > 0 FROM bigbrotr.derived_state FINAL WHERE tbl = 'deletion') AS asked,
+  (SELECT known FROM bigbrotr.requests_known) AS is_known,
   page AS (
     SELECT e.*, if(kind IN (0, 3) OR kind BETWEEN 10000 AND 19999 OR kind BETWEEN 30000 AND 39999,
                     concat(toString(kind), ':', lower(hex(pubkey)), ':',
@@ -1854,7 +1884,7 @@ WITH
   requests AS (
     SELECT p.id AS id, d.tk AS tk
     FROM (SELECT id, pubkey, created_at,
-                 arrayJoin([(if(kind = 5, '', 'e'), substring(id, 1, 32)), ('a', coordinate), ('v', substring(pubkey, 1, 32))]) AS key
+                 arrayJoin([(if(kind IN (5, 62), '', 'e'), substring(id, 1, 32)), ('a', coordinate), ('v', substring(pubkey, 1, 32))]) AS key
           FROM page) AS p
     INNER JOIN (SELECT tk, target, author, scope, del_ca FROM bigbrotr.deletion
                 WHERE target != '' AND target IN (
@@ -1865,10 +1895,14 @@ SELECT lower(hex(e.id)) AS id, lower(hex(e.pubkey)) AS pubkey, e.kind AS kind, e
        e.tags AS tags, if(e.level = 'full', e.content, NULL) AS content,
        if(e.level = 'meta', NULL, lower(hex(e.sig))) AS sig, e.level AS level, e.content_len AS received_bytes,
        toDate(e.ins) AS insert_day,
-       toBool(if(asked, e.id IN (SELECT id FROM requests WHERE tk != 'v'), NULL)) AS deletion_requested,
+       toBool(multiIf(e.id IN (SELECT id FROM requests WHERE tk != 'v'), true,
+                      is_known AND e.pubkey NOT IN (SELECT pubkey FROM bigbrotr.bare_requests
+                                                      WHERE kind = 5 AND pubkey = unhex({author:String})), false, NULL)) AS deletion_requested,
        toBool(match(arrayFirst(t -> t[1] = 'expiration', e.tags)[2] AS expiration, '^0*[1-9][0-9]{0,18}$')
               AND toUInt64OrZero(expiration) <= toUnixTimestamp(now())) AS expired,
-       toBool(if(asked, e.id IN (SELECT id FROM requests WHERE tk = 'v'), NULL)) AS vanish_requested
+       toBool(multiIf(e.id IN (SELECT id FROM requests WHERE tk = 'v'), true,
+                      is_known AND e.pubkey NOT IN (SELECT pubkey FROM bigbrotr.bare_requests
+                                                      WHERE kind = 62 AND pubkey = unhex({author:String})), false, NULL)) AS vanish_requested
 FROM page AS e
 ORDER BY created_at DESC, id
 SETTINGS do_not_merge_across_partitions_select_final = 1
@@ -1885,9 +1919,9 @@ CREATE OR REPLACE VIEW bb.feed (
   level       Enum8('meta' = 10, 'lean' = 20, 'full' = 30) COMMENT 'Storage level.',
   received_bytes UInt32                                     COMMENT 'Bytes of content as received, at every level.',
   insert_day  Date                                         COMMENT 'The UTC day the first body row of this id at its level entered.',
-  deletion_requested Nullable(Bool)                        COMMENT 'The author asked to delete it (NIP-09), by a request that entered up to as_of of deletion in bb.derived_state; NULL before the first such day.',
+  deletion_requested Nullable(Bool)                        COMMENT 'The author asked to delete it (NIP-09), by a request that entered up to as_of of deletion in bb.derived_state. NULL while a request can be missing: before the first such day, while deletion is rebuilding, and of an author with a kind 5 stored at meta.',
   expired     Bool                                         COMMENT 'Its expiration tag (NIP-40) is in the past now.',
-  vanish_requested Nullable(Bool)                          COMMENT 'The author asked every relay to vanish (NIP-62, ALL_RELAYS) at or after created_at; NULL as in deletion_requested.'
+  vanish_requested Nullable(Bool)                          COMMENT 'The author asked every relay to vanish (NIP-62, ALL_RELAYS) at or after created_at; NULL as in deletion_requested, by its kind 62.'
 ) AS
 WITH
   -- The newest 100 locator rows of the kind. Unmerged parts hold a row any number of times (a replayed epoch, a level
@@ -1903,7 +1937,7 @@ WITH
      ORDER BY created_at DESC, id8 DESC, pk4 DESC LIMIT 100)
    SETTINGS read_in_order_use_buffering = 0, max_block_size = 1024,   -- a block is one granule of by_time
             optimize_read_in_order = 1, query_plan_read_in_order = 1, query_plan_enable_optimizations = 1) AS n,
-  (SELECT max(done_ins) > 0 FROM bigbrotr.derived_state FINAL WHERE tbl = 'deletion') AS asked,
+  (SELECT known FROM bigbrotr.requests_known) AS is_known,
   page AS (
     SELECT e.*, if(kind IN (0, 3) OR kind BETWEEN 10000 AND 19999 OR kind BETWEEN 30000 AND 39999,
                     concat(toString(kind), ':', lower(hex(pubkey)), ':',
@@ -1954,7 +1988,7 @@ WITH
   requests AS (
     SELECT p.id AS id, d.tk AS tk
     FROM (SELECT id, pubkey, created_at,
-                 arrayJoin([(if(kind = 5, '', 'e'), substring(id, 1, 32)), ('a', coordinate), ('v', substring(pubkey, 1, 32))]) AS key
+                 arrayJoin([(if(kind IN (5, 62), '', 'e'), substring(id, 1, 32)), ('a', coordinate), ('v', substring(pubkey, 1, 32))]) AS key
           FROM page) AS p
     INNER JOIN (SELECT tk, target, author, scope, del_ca FROM bigbrotr.deletion
                 WHERE target != '' AND target IN (
@@ -1965,10 +1999,14 @@ SELECT lower(hex(e.id)) AS id, lower(hex(e.pubkey)) AS pubkey, e.kind AS kind, e
        e.tags AS tags, if(e.level = 'full', e.content, NULL) AS content,
        if(e.level = 'meta', NULL, lower(hex(e.sig))) AS sig, e.level AS level, e.content_len AS received_bytes,
        toDate(e.ins) AS insert_day,
-       toBool(if(asked, e.id IN (SELECT id FROM requests WHERE tk != 'v'), NULL)) AS deletion_requested,
+       toBool(multiIf(e.id IN (SELECT id FROM requests WHERE tk != 'v'), true,
+                      is_known AND e.pubkey NOT IN (SELECT pubkey FROM bigbrotr.bare_requests
+                                                      WHERE kind = 5 AND pubkey IN (SELECT pubkey FROM page)), false, NULL)) AS deletion_requested,
        toBool(match(arrayFirst(t -> t[1] = 'expiration', e.tags)[2] AS expiration, '^0*[1-9][0-9]{0,18}$')
               AND toUInt64OrZero(expiration) <= toUnixTimestamp(now())) AS expired,
-       toBool(if(asked, e.id IN (SELECT id FROM requests WHERE tk = 'v'), NULL)) AS vanish_requested
+       toBool(multiIf(e.id IN (SELECT id FROM requests WHERE tk = 'v'), true,
+                      is_known AND e.pubkey NOT IN (SELECT pubkey FROM bigbrotr.bare_requests
+                                                      WHERE kind = 62 AND pubkey IN (SELECT pubkey FROM page)), false, NULL)) AS vanish_requested
 FROM page AS e
 ORDER BY created_at DESC, id
 SETTINGS do_not_merge_across_partitions_select_final = 1

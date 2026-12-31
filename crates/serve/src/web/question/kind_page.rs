@@ -193,11 +193,13 @@ async fn read(visit: &Visit, own: &Own, kind: u16) -> Result<Read, ReadError> {
                 kinds: vec![kind],
                 count_by: CountBy::SeenAtAnyTime,
                 compare: None,
+                sort: Sort::Start,
                 as_of: None,
             };
             let delay = DelayAsk {
                 range,
                 kinds: vec![kind],
+                sort: Sort::Start,
                 as_of: None,
             };
             let relays = stats::replication(q, &relays, all(), budget);

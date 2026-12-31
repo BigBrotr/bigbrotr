@@ -158,7 +158,8 @@ pub async fn deletion_compliance(
     .await
 }
 
-/// Why the targets of the requests are not known.
+/// Why the targets of the requests are not known. Then an event that its author asked to delete is missing with no cause,
+/// so the questions that count such events have no number either.
 pub(super) fn unknown(q: &Query, periods: &Periods) -> Option<MissingWord> {
     REQUESTS
         .iter()

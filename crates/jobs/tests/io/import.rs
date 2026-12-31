@@ -2135,7 +2135,7 @@ async fn a_folder_from_a_stranger() {
 
 // Property: what a folder states and cannot prove marks no event here and moves no limit. A request to delete or to
 // vanish with no content that has the id and the signature of its author marks; one whose id is not its own is rejected;
-// one that had a content comes in at `meta`, with no tag, and marks nothing. A cut in the future lets no later time in,
+// one that had a content comes in at `meta`, with no tag, and marks nothing: whether it asks to vanish is not known. A cut in the future lets no later time in,
 // and rows beyond the number of the manifest do not fill `rejects/`. Source of truth: the requests written here, one of
 // them signed by the author, and SQL.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -2190,11 +2190,7 @@ async fn a_folder_proves_what_it_marks() {
     let marks = "SELECT concat(toString(created_at), ' ', ifNull(toString(deletion_requested), '-'), ' ', \
                  ifNull(toString(vanish_requested), '-')) FROM bb_event WHERE kind = 1";
     let of = |n: u64, marks: &str| format!("{} {marks}", NOV + n);
-    let expected = [
-        of(0, "true false"),
-        of(1, "false false"),
-        of(2, "false false"),
-    ];
+    let expected = [of(0, "true -"), of(1, "false -"), of(2, "false -")];
     assert_eq!(here.ch(marks).await, expected);
 
     let pack = |text: &str| zstd::encode_all(text.as_bytes(), 3).unwrap();

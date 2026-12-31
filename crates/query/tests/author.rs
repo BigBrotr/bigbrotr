@@ -1951,6 +1951,9 @@ async fn counts_with_marks() {
         .await;
         event(&db, first + 2, key, 1, ago(7), TAGS).await;
     }
+    // a request to delete the request to vanish has no effect
+    let of_vanish = format!("[['e', '{}']]", id(211));
+    event(&db, 213, c, 5, ago(6), &of_vanish).await;
     close(&db, D).await;
     rebuild_by_author(&db).await;
 

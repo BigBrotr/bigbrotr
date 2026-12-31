@@ -781,6 +781,7 @@ fn question(cmd: &StatsCmd) -> Result<Ask<'_>, Failure> {
         StatsCmd::Replication {
             kinds,
             count_by,
+            order,
             against,
             page,
             ..
@@ -788,11 +789,13 @@ fn question(cmd: &StatsCmd) -> Result<Ask<'_>, Failure> {
             let compare = against.compare.map(Into::into);
             let kinds = kinds.kinds.clone();
             let count_by = (*count_by).into();
+            let sort = sorted(order);
             Ask::Replication(
                 ReplicationAsk {
                     range,
                     kinds,
                     count_by,
+                    sort,
                     compare,
                     as_of,
                 },
@@ -837,12 +840,16 @@ fn question(cmd: &StatsCmd) -> Result<Ask<'_>, Failure> {
                 page,
             )
         }
-        StatsCmd::Delay { kinds, page, .. } => {
+        StatsCmd::Delay {
+            kinds, order, page, ..
+        } => {
             let kinds = kinds.kinds.clone();
+            let sort = sorted(order);
             Ask::Delay(
                 DelayAsk {
                     range,
                     kinds,
+                    sort,
                     as_of,
                 },
                 page,
@@ -939,11 +946,14 @@ fn question(cmd: &StatsCmd) -> Result<Ask<'_>, Failure> {
             };
             Ask::DeletionCompliance(ask, page)
         }
-        StatsCmd::NoHolderLeft { kinds, page, .. } => {
+        StatsCmd::NoHolderLeft {
+            kinds, order, page, ..
+        } => {
             let kinds = kinds.kinds.clone();
             let ask = NoHolderLeftAsk {
                 range,
                 kinds,
+                sort: sorted(order),
                 as_of,
             };
             Ask::NoHolderLeft(ask, page)

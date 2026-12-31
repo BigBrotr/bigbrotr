@@ -6,7 +6,7 @@ use bigbrotr_core::doc::{
 };
 use bigbrotr_core::kinds::RESTRICTED;
 use bigbrotr_query::ReadError;
-use bigbrotr_query::stats::{self, ReplicationAsk, insert_day};
+use bigbrotr_query::stats::{self, ReplicationAsk, Sort, insert_day};
 
 use super::author_volume::rest;
 use super::count::{
@@ -97,6 +97,7 @@ impl Asks for OnRelays {
             count_by: p
                 .one("count_by", params::word)
                 .unwrap_or(CountBy::SeenAtAnyTime),
+            sort: Sort::Start,
             compare: p.one("compare", params::word),
             as_of: p.one("as_of", insert_day),
         };
@@ -151,6 +152,7 @@ impl Asks for OnRelays {
         let parts = ReplicationAsk {
             range,
             kinds: Vec::new(),
+            sort: Sort::Events,
             compare: None,
             ..self.ask.clone()
         };
@@ -516,11 +518,10 @@ impl OnRelays {
             Ok(parts) => parts,
             Err(e) => return Some(block(failed(None, e))),
         };
-        let mut items: Vec<&Replication> = parts.items.as_ref()?.iter().collect();
+        let items: Vec<&Replication> = parts.items.as_ref()?.iter().collect();
         if items.is_empty() {
             return None;
         }
-        items.sort_by_key(|item| std::cmp::Reverse(item.numbers.events));
         let row = |item: &&Replication| {
             let n = &item.numbers;
             let href = self
@@ -567,7 +568,8 @@ impl OnRelays {
 
     /// The document of every kind of a month.
     fn of_kinds(&self, month: &str) -> String {
-        self.own.of_month(month, &[("kinds", ""), ("compare", "")])
+        let with = [("kinds", ""), ("sort", "events"), ("compare", "")];
+        self.own.of_month(month, &with)
     }
 
     fn sources(&self, context: &Context, read: &Read, as_of_ms: i64) -> Vec<Source> {

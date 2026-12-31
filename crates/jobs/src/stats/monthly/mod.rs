@@ -197,17 +197,14 @@ impl Table {
         self.reads != Some(Reads::Authors)
     }
 
-    /// The table of the day job that says how much a month got and up to which insert day, and the file that reads it
-    /// (`Growth`).
-    fn grows_in(self) -> (&'static str, &'static str) {
+    /// The file that reads how much a month got (`Growth`).
+    fn growth(self) -> &'static str {
         match self.reads {
-            Some(Reads::Authors) => ("kind_day", "month_volume"),
+            Some(Reads::Authors) => "month_volume",
             // It counts the relays that still hold an event, so a removal moves its numbers too.
-            Some(Reads::Groups) => ("relay_day", "month_pairs_held"),
-            Some(Reads::Requests | Reads::Holders | Reads::Expected) => {
-                ("relay_day", "month_audited")
-            }
-            _ => ("relay_day", "month_pairs"),
+            Some(Reads::Groups) => "month_pairs_held",
+            Some(Reads::Requests | Reads::Holders | Reads::Expected) => "month_audited",
+            _ => "month_pairs",
         }
     }
 
@@ -349,7 +346,7 @@ type Runs = BTreeMap<u32, u16>;
 /// `Growth::names` of each month at its last run, the checkpoint of the job row `names:<table>`.
 type Names = BTreeMap<u32, u64>;
 
-/// One month of `Table::grows_in`.
+/// One month of `Table::growth`.
 #[derive(Row, Deserialize)]
 struct Growth {
     month: u32,
@@ -495,8 +492,8 @@ impl Pass {
     }
 }
 
-/// Computes `month` of `tables`, and of the other tables of their steps, from the record rows up to the last insert day
-/// that `Table::grows_in` holds, and puts it in place of the month before. It reads the events of the month once for
+/// Computes `month` of `tables`, and of the other tables of their steps, from the record rows up to their last insert day
+/// (`as_of`), and puts it in place of the month before. It reads the events of the month once for
 /// all of them, one part of at most `k` rows at a time. A table that fails holds back no other one; an error of the
 /// events themselves is the error of the call.
 pub async fn run(
@@ -549,7 +546,7 @@ async fn months_of(
     k: u64,
     ran: &mut Ran,
 ) -> Result<(), Error> {
-    let mut of_pass = Vec::new();
+    let mut of_pass: Vec<Table> = Vec::new();
     for &table in steps {
         // A month that is kept needs no events.
         let removed = match table.relays() {
@@ -565,10 +562,10 @@ async fn months_of(
             }
         }
     }
-    if of_pass.is_empty() {
+    let Some(&first) = of_pass.first() else {
         return Ok(());
-    }
-    let pass = match pass(job, session, month, k).await {
+    };
+    let pass = match pass(job, session, first, month, k).await {
         Ok(pass) => pass,
         Err(error) => {
             for table in of_pass {
@@ -592,14 +589,17 @@ async fn months_of(
     Ok(())
 }
 
-/// Fills `month_events` with `month`, from one copy of its bodies.
-async fn pass(job: Job<'_>, session: &Session, month: u32, k: u64) -> Result<Pass, Error> {
-    const OF: &str = "relay_day";
-    let row = derived::get(&session.pg, OF).await?;
-    let day = row.ok_or_else(|| Error::NoCheckpoint {
-        table: OF.to_owned(),
-    })?;
-    let day = day.done_ins;
+/// Fills `month_events` with `month`, from one copy of its bodies, for `table` and the others that read it: all of them
+/// have one last insert day.
+async fn pass(
+    job: Job<'_>,
+    session: &Session,
+    table: Table,
+    month: u32,
+    k: u64,
+) -> Result<Pass, Error> {
+    let day = as_of(session, table).await?;
+    let day = day.ok_or_else(|| waits(table))?;
     let d = u16::try_from(day).map_err(|_| Error::NoInsertDay { day })?;
     session.prove().await?;
     for table in [BODIES, EVENTS] {
@@ -732,9 +732,8 @@ async fn unlock(session: &Session, locks: &[String]) -> Result<(), Error> {
 /// (docs/spec/statistics.md#rebuild). A month that ran before and has nothing any more is one of them: its run leaves it
 /// empty.
 pub async fn months(job: Job<'_>, session: &Session, table: Table) -> Result<Vec<u32>, Error> {
-    let Some(day) = as_of(session, table).await? else {
-        return Ok(Vec::new());
-    };
+    let day = as_of(session, table).await?;
+    let day = day.ok_or_else(|| waits(table))?;
     let runs = last_runs(session, table.name).await?;
     let growth = growth(job, table, &runs, day).await?;
     let mut months: Vec<u32> = growth.iter().map(|got| got.month).collect();
@@ -765,11 +764,7 @@ async fn locked(
     }
     let day = match pass {
         Some(pass) => pass.d.into(),
-        None => as_of(session, table)
-            .await?
-            .ok_or_else(|| Error::NoCheckpoint {
-                table: table.grows_in().0.to_owned(),
-            })?,
+        None => as_of(session, table).await?.ok_or_else(|| waits(table))?,
     };
     let d = u16::try_from(day).map_err(|_| Error::NoInsertDay { day })?;
     if table.reads == Some(Reads::Groups)
@@ -925,11 +920,33 @@ async fn forget(
     Ok(failed)
 }
 
-/// The last insert day of a run: the last one that `Table::grows_in` holds. A run compares what a month has with what it
-/// had at its last run in that table, so both read the same days. `None`: that table is not built yet.
+/// The last insert day of a run: the last one that every table of the day job that it reads holds, so an event that a
+/// relay dropped has its cause, and a month is compared with its last run by the same days. `None`: one of these tables is
+/// not built yet, or is built again now.
 async fn as_of(session: &Session, table: Table) -> Result<Option<Day>, Error> {
-    let row = derived::get(&session.pg, table.grows_in().0).await?;
-    Ok(row.map(|row| row.done_ins))
+    let mut last: Option<Day> = None;
+    // `overlap` is no table of the day job, and a run asks for its month (`Error::NoOverlap`).
+    for read in table.after().iter().filter(|read| **read != OVERLAP) {
+        match derived::get(&session.pg, read).await? {
+            Some(row) if row.state != State::Rebuilding => {
+                last = Some(last.map_or(row.done_ins, |last| last.min(row.done_ins)));
+            }
+            _ => return Ok(None),
+        }
+    }
+    Ok(last)
+}
+
+fn waits(table: Table) -> Error {
+    Error::Waits {
+        table: table.name.to_owned(),
+    }
+}
+
+/// The months of `table` that ran before.
+pub(super) async fn ran(session: &Session, table: Table) -> Result<Vec<u32>, Error> {
+    let runs = last_runs(session, table.name).await?;
+    Ok(runs.into_keys().collect())
 }
 
 fn names_of(table: &str) -> String {
@@ -966,7 +983,7 @@ async fn put<T: DeserializeOwned + Serialize>(
 
 /// What each month got up to `day`, and up to its last run.
 async fn growth(job: Job<'_>, table: Table, runs: &Runs, day: Day) -> Result<Vec<Growth>, Error> {
-    let (_, file) = table.grows_in();
+    let file = table.growth();
     let months: Vec<u32> = runs.keys().copied().collect();
     let days: Vec<u16> = runs.values().copied().collect();
     let params = [

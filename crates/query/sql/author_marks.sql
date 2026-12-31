@@ -1,8 +1,8 @@
 -- How many events of the author {P}, up to the insert day {T}, carry each mark now (docs/spec/api.md#res-author), by the
 -- rules of docs/spec/data.md#current-state. The events that a one-time key signs are out for a key with other kinds
 -- ({W} = 0), as in its counts.
--- {MONTHS} and {REQUESTS}: the condition of the months that have an event of the author, and of those with a request.
--- Every read is by a key of the author. Its own kind 5 events give the targets and the times that `deletion` has of them
+-- {MONTHS} and {REQUESTS}: the condition of the months that have an event of the author, and of those with a kind 5.
+-- Every read is by a key of the author. Its own kind 5 and 62 events give what `deletion` has of them
 -- (crates/jobs/sql/deletion.sql): the key of that table begins with the target, so a read of it for an author with some
 -- thousand requests is a read of the whole table.
 WITH
@@ -21,14 +21,15 @@ WITH
           WHERE kind IN (SELECT kind FROM kinds WHERE kind = 5) AND pubkey = {P} AND ins <= {T}{REQUESTS})
     WHERE length(t) >= 2 AND (t[1] = 'a' AND t[2] != '' OR t[1] = 'e' AND match(t[2], '^[0-9a-f]{64}$'))
     GROUP BY what, target),
-  assumeNotNull((SELECT max(del_ca) FROM bigbrotr.deletion
-                 WHERE tk = 'v' AND target = {P} AND author = {P} AND scope = '')) AS vanished,
+  assumeNotNull((SELECT max(created_at) FROM bigbrotr.events
+                 WHERE kind IN (SELECT kind FROM kinds WHERE kind = 62) AND pubkey = {P} AND ins <= {T}{MONTHS}
+                   AND arrayExists(t -> t[1] = 'relay' AND t[2] = 'ALL_RELAYS', tags))) AS vanished,
   winners AS (
     SELECT kind, d, max(w) AS winner FROM bigbrotr.current
     WHERE pubkey = {P} AND kind IN (SELECT kind FROM kinds) GROUP BY kind, d)
 SELECT
   -- no request deletes another one; a request by coordinate holds for the versions up to its own time
-  countIf(e.kind != 5 AND substring(e.id, 1, 32) IN (SELECT target FROM requests WHERE what = 'e')
+  countIf(e.kind NOT IN (5, 62) AND substring(e.id, 1, 32) IN (SELECT target FROM requests WHERE what = 'e')
           OR r.at > 0 AND r.at >= e.created_at) AS deletion_requested,
   countIf(vanished > 0 AND vanished >= e.created_at) AS vanish_requested,
   -- as bb.event: a number of more than 19 digits is never in the past, and 0 is no expiration

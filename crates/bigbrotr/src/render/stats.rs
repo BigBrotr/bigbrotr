@@ -23,6 +23,7 @@ use super::form::{
 };
 use super::inert::{inert, inert_line};
 use super::mark::Mark;
+use super::relay_facts::share_of_audited;
 use super::screen::{Screen, WIDTH, width, words};
 use crate::cli::Style;
 
@@ -1708,14 +1709,9 @@ fn removed(r: &Removals, style: &Style) -> Vec<String> {
         n(r.back),
     ];
     if style.tty {
-        // The share of a good relay is a zero with a decimal, so the text has its two numbers.
         row.push(match r.audited {
             0 => MissingWord::NotAudited.label().to_owned(),
-            audited => format!(
-                "unexplained: {} of {} audited",
-                n(r.unexplained),
-                n(audited)
-            ),
+            _ => format!("unexplained: {}", share_of_audited(style, r)),
         });
     } else {
         let share = or_dash(r.unexplained_share, |share| share.to_string());

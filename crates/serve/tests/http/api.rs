@@ -311,10 +311,11 @@ async fn stats_routes_equal_query() {
     let ask = DelayAsk {
         range: month,
         kinds: vec![1],
+        sort: stats::Sort::Events,
         as_of: None,
     };
     let doc = stats::delay(q, &ask, page, ANSWER).await;
-    let target = "/v1/stats/delay?month=2026-11&kinds=1";
+    let target = "/v1/stats/delay?month=2026-11&kinds=1&sort=events";
     same(addr, target, doc, "\"events_live\":7").await;
     let ask = SummaryAsk {
         names: vec![Headline::EventsMonth],
@@ -338,11 +339,13 @@ async fn stats_routes_equal_query() {
         range: month,
         kinds: vec![1, 5],
         count_by: CountBy::ContentGroups,
+        sort: stats::Sort::Events,
         compare: None,
         as_of: None,
     };
     let doc = stats::replication(q, &ask, page, ANSWER).await;
-    let target = "/v1/stats/replication?month=2026-11&kinds=5,1&count_by=content_groups";
+    let target =
+        "/v1/stats/replication?month=2026-11&kinds=5,1&count_by=content_groups&sort=events";
     same(addr, target, doc, "\"events\":7").await;
 
     let ask = AuthorsAsk {
@@ -468,10 +471,11 @@ async fn analytics_routes_equal_query() {
     let ask = NoHolderLeftAsk {
         range,
         kinds: vec![5, 1],
+        sort: stats::Sort::Events,
         as_of: None,
     };
     let doc = stats::no_holder_left(q, &ask, page, ANSWER).await;
-    let target = "/v1/stats/no-holder-left?month=2026-11&kinds=5,1";
+    let target = "/v1/stats/no-holder-left?month=2026-11&kinds=5,1&sort=events";
     same(addr, target, doc, "\"not_audited\":3").await;
 
     let ask = SelectiveAbsenceAsk {

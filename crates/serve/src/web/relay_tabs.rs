@@ -1043,13 +1043,13 @@ mod tests {
             expired: 2,
             unexplained: 3,
         };
-        let audited = Removals::new("2026-11".to_owned(), &gone, 11, 1_000);
-        let not = Removals::new("2026-10".to_owned(), &gone, 0, 0);
+        let audited = Removals::new("2026-11".to_owned(), &gone, 11, (1_000, 3));
+        let not = Removals::new("2026-10".to_owned(), &gone, 0, (0, 0));
         let of_no_request = GoneByCause {
             deleted: None,
             ..gone.clone()
         };
-        let unknown = Removals::new("2026-11".to_owned(), &of_no_request, 11, 1_000);
+        let unknown = Removals::new("2026-11".to_owned(), &of_no_request, 11, (1_000, 3));
         let of_unknown = rows(&collection(&[unknown], &[]));
         assert_eq!(
             of_unknown[0],
@@ -1078,7 +1078,7 @@ mod tests {
                 expired: 41,
                 unexplained: 112,
             };
-            Removals::new(month.to_owned(), &gone, 12, 1_220_400)
+            Removals::new(month.to_owned(), &gone, 12, (1_220_400, 112))
         };
         doc.collection.as_mut().unwrap().removals = Some(of_no_request("2026-11"));
         let text = include_str!("../../../core/tests/golden/stats.relay-1.json");

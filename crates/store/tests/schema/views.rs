@@ -899,6 +899,77 @@ async fn lookups_do_not_grow_with_the_kind() {
     );
 }
 
+// Property: no stranger decides what the marks of a lookup cost. While nothing left a request with no tags, the requests of
+// the author are not read, 200,000 of them here. Once an import brought some, a lookup reads those of the authors of its page
+// and no other: 200,000, one of each of 200,000 authors, cost less than a tenth of their rows, and make no mark unknown but
+// those of their own authors. Source of truth: the rows written here, and the read_rows of the query log.
+#[tokio::test]
+async fn the_marks_of_a_lookup_read_its_authors_alone() {
+    const T0: u64 = 1_734_000_000; // 2024-12-12
+    let db = TempDb::new().await;
+    let [asked, busy] = ["7", "8"].map(|n| bytes32(n, "author"));
+    let other = bytes32("number", "other");
+    let run = async |sql: &str| db.clickhouse().query_raw(sql).execute().await.unwrap();
+    let requests = async |author: &str, level: &str, ins: u16| {
+        let id = feed_id("number", ins);
+        run(&format!(
+            "INSERT INTO events (kind, pubkey, created_at, id, sig, tags, content, content_len, level, ins) \
+             SELECT 5, {author}, {T0} - 2, {id}, '', [], '', 1, '{level}', {ins} FROM numbers(200000)"
+        ))
+        .await;
+    };
+    let look = async |view: String, want: &[&str]| {
+        let sql = format!(
+            "SELECT ifNull(toString(deletion_requested), 'null') FROM {view} ORDER BY created_at DESC"
+        );
+        let phase = format!("marks{}", hex::encode(&view).replace("20", ""));
+        let (marks, read, _) = read_cost(&db, &sql, &phase).await;
+        assert_eq!(marks, want, "{view}");
+        assert!(read < 20_000, "{view} read {read} rows");
+    };
+    feed_events(&db, 1, 1, &asked, &T0.to_string(), 1, 1).await;
+    feed_events(&db, 1, 1, &other, &format!("{T0} - 1"), 2, 1).await;
+    feed_events(&db, 1, 2, &busy, &T0.to_string(), 3, 1).await;
+    run("INSERT INTO by_author SELECT substring(pubkey, 1, 8), created_at, kind, substring(id, 1, 8) FROM events").await;
+    run(
+        "INSERT INTO derived_state (tbl, done_ins, epoch, canon, canon_removed, kept_months, state, updated) \
+         VALUES ('deletion', 5, 1, 0, NULL, [], 'ok', now64(3))",
+    )
+    .await;
+    let read = "SELECT lower(hex(id)), lower(hex(pubkey)) FROM events ORDER BY ins";
+    let events: Vec<(String, String)> = db.clickhouse().query(read).fetch_all().await.unwrap();
+    let [(known, author), (bare, of_other), (of_busy, busy_key)] = &events[..] else {
+        panic!("{events:?}");
+    };
+
+    requests(&busy, "full", 4).await;
+    for view in [
+        format!("bb.event_by_id(id = '{of_busy}')"),
+        format!("bb.events_of(author = '{busy_key}', kinds = [2])"),
+        "bb.feed(kind = 2)".to_owned(),
+    ] {
+        look(view, &["false"]).await;
+    }
+
+    run("INSERT INTO imports (id, meta_kinds) VALUES (1, [5])").await;
+    requests(&other, "meta", 5).await;
+    for (view, want) in [
+        (format!("bb.event_by_id(id = '{known}')"), &["false"][..]),
+        (format!("bb.event_by_id(id = '{bare}')"), &["null"]),
+        (
+            format!("bb.events_of(author = '{author}', kinds = [])"),
+            &["false"],
+        ),
+        (
+            format!("bb.events_of(author = '{of_other}', kinds = [1])"),
+            &["null"],
+        ),
+        ("bb.feed(kind = 1)".to_owned(), &["false", "null"]),
+    ] {
+        look(view, want).await;
+    }
+}
+
 // Property: bb.tagged reads the events key range of each author of the tag, so its rows read do not grow with the kind,
 // for up to 100 authors; the answer is the same above that. 300,000 events of kind 1 in 5,000 authors over 32 days,
 // the tag t = a on 100 of them by 100 authors, t = b on 101 by 101 authors, and t = c on 3 events of one author with
@@ -1978,7 +2049,8 @@ async fn presence_reads_removals() {
 
 // Property: bb.relay_removal_month counts the rows of every audit day of a month under each cause, and as `audited` the
 // ids of one pass: per month of created_at the largest day, summed over those months. Two audit days over one window
-// give the larger one. A relay with `audited` 0 has no share. A row written twice counts once, a row after the
+// give the larger one. The share has the unexplained of these months alone, so it is no more than 1 where the walks found
+// more gone in a month with no audit. A relay with `audited` 0 has no share. A row written twice counts once, a row after the
 // checkpoint is not read. Source of truth: the rows written here, summed by hand;
 // docs/spec/statistics.md#relay-removal-month.
 #[tokio::test]
@@ -1986,7 +2058,7 @@ async fn relay_removal_month_one_pass() {
     let db = statistics_views::database().await;
     let rows = "INSERT INTO relay_removal_month VALUES \
         (1, 202611, 202610, 20760, 1, 2, 3, 4, 5, 6, 100), (1, 202611, 202610, 20761, 0, 0, 0, 0, 5, 1, 140), \
-        (1, 202611, 202609, 20760, 0, 0, 0, 0, 2, 0, 60), (1, 202612, 202610, 20790, 0, 0, 0, 0, 1, 0, 8), \
+        (1, 202611, 202609, 20760, 0, 0, 0, 0, 2, 0, 60), (1, 202611, 202608, 20760, 0, 0, 0, 0, 900, 0, 0), (1, 202612, 202610, 20790, 0, 0, 0, 0, 1, 0, 8), \
         (3, 202611, 202610, 20761, 0, 0, 0, 0, 7, 0, 0), (3, 202612, 202610, 20800, 0, 0, 0, 0, 9, 0, 9)";
     statistics_views::run(&db, rows).await;
     assert_eq!(
@@ -1998,7 +2070,7 @@ async fn relay_removal_month_one_pass() {
     assert_eq!(
         statistics_views::read(&db, "relay_removal_month").await,
         [
-            "wss://a.example 2026-11-01 1 2 3 4 12 7 200 0.06 2026-12-03",
+            "wss://a.example 2026-11-01 1 2 3 4 912 7 200 0.06 2026-12-03",
             "wss://a.example 2026-12-01 0 0 0 0 1 0 8 0.125 2026-12-03",
             "wss://b.example 2026-11-01 0 0 0 0 7 0 0 \\N 2026-12-03",
         ]

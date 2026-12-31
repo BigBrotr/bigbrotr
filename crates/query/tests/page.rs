@@ -650,8 +650,9 @@ async fn marks_of_items() {
         (2, 1, A1, T0, "[]".to_owned(), "d"),
         (3, 1, A1, T0, "[]".to_owned(), "d"),
         (4, 1, A1, T0, "[]".to_owned(), ""),
-        // a request to delete a request has no effect
+        // a request to delete a request, also one to vanish, has no effect
         (5, 5, A1, T0, "[]".to_owned(), ""),
+        (6, 62, A1, T0, "[]".to_owned(), ""),
         // `a` requests: at the time of the version, before it, of another author, of a replaceable kind
         (10, 30023, A1, T0, d("a"), "d"),
         (11, 30023, A1, T0 + 1, d("a"), ""),
@@ -716,6 +717,7 @@ async fn marks_of_items() {
         e(3, A1),
         e(4, A2),
         e(5, A1),
+        e(6, A1),
         e(42, A2),
         e(43, A2),
         a(&format!("30023:{A1}:a"), A1),
@@ -784,8 +786,9 @@ async fn marks_of_items() {
 }
 
 // Property: an item whose requests are not known has `null` for their marks, never false, and the page names the reason:
-// before the first closed day of the job and where the item arrived after the last one, where the installation stores no request of the kind, and where a period of it
-// stored them with no tags, at `meta`; a request that it has from before still marks its event. A page with no item has
+// before the first closed day of the job, while `deletion` is built again and where the item arrived after the last day,
+// where the installation stores no request of the kind, and where a period of it stored them with no tags, at `meta`; a
+// request that is found marks its event all the same. A page with no item has
 // no reason. Source of truth: docs/spec/data.md#current-state ("Levels"), docs/spec/config.md#change-level and
 // docs/spec/api.md#conventions ("Missing words").
 #[tokio::test]
@@ -843,17 +846,22 @@ async fn marks_not_known() {
         let page = q.events(&all, Newest::OfAnyDate, None, ANSWER).await;
         page.unwrap().marks_to
     };
-    check(&q, [(None, None); 2], &not_yet).await;
+    let one_found = [(None, None), (Some(true), None)];
+    check(&q, one_found, &not_yet).await;
     assert_eq!(marks_to().await, None);
 
     done(&db, "deletion", INS - 1, "ok").await;
-    check(&q, [(None, None), (Some(true), None)], &not_yet).await;
+    check(&q, one_found, &not_yet).await;
     assert_eq!(marks_to().await.as_deref(), Some("2026-11-29"));
 
     done(&db, "deletion", INS, "ok").await;
     assert_eq!(marks_to().await.as_deref(), Some("2026-11-30"));
     let no = Some(false);
     check(&q, [(no, no), (Some(true), no)], &[]).await;
+    done(&db, "deletion", INS, "rebuilding").await;
+    check(&q, one_found, &not_yet).await;
+    assert_eq!(marks_to().await, None);
+    done(&db, "deletion", INS, "ok").await;
     let word = MissingWord::NotCollected;
     check(
         &skip(5).await,

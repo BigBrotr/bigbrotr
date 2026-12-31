@@ -81,7 +81,7 @@ async fn events(caller: Caller, p: Params) -> Listed<StatsEventsDoc> {
 #[utoipa::path(
     get,
     path = "/v1/stats/replication",
-    params(Periods, Kinds, CountedBy, Against, AsOf, PagedOrFile)
+    params(Periods, Kinds, CountedBy, MostFirst, Against, AsOf, PagedOrFile)
 )]
 async fn replication(caller: Caller, p: Params) -> Listed<ReplicationDoc> {
     listed(caller, p, replication_of, stats::replication).await
@@ -117,7 +117,7 @@ async fn cited(caller: Caller, p: Params) -> Listed<CitedDoc> {
 #[utoipa::path(
     get,
     path = "/v1/stats/delay",
-    params(Periods, Kinds, AsOf, PagedOrFile)
+    params(Periods, Kinds, MostFirst, AsOf, PagedOrFile)
 )]
 async fn delay(caller: Caller, p: Params) -> Listed<StatsDelayDoc> {
     listed(caller, p, delay_of, stats::delay).await
@@ -200,7 +200,7 @@ async fn deletion_compliance(caller: Caller, p: Params) -> Listed<DeletionCompli
 #[utoipa::path(
     get,
     path = "/v1/stats/no-holder-left",
-    params(Periods, Kinds, AsOf, PagedOrFile)
+    params(Periods, Kinds, MostFirst, AsOf, PagedOrFile)
 )]
 async fn no_holder_left(caller: Caller, p: Params) -> Listed<NoHolderLeftDoc> {
     listed(caller, p, no_holder_left_of, stats::no_holder_left).await
@@ -297,6 +297,7 @@ fn replication_of(p: &mut Params) -> ReplicationAsk {
         count_by: p
             .one("count_by", params::word)
             .unwrap_or(CountBy::SeenAtAnyTime),
+        sort: p.one("sort", params::word).unwrap_or_default(),
         compare: p.one("compare", params::word),
         as_of: p.one("as_of", insert_day),
     }
@@ -333,6 +334,7 @@ fn delay_of(p: &mut Params) -> DelayAsk {
     DelayAsk {
         range: range(p),
         kinds: p.list("kinds", params::number),
+        sort: p.one("sort", params::word).unwrap_or_default(),
         as_of: p.one("as_of", insert_day),
     }
 }
@@ -358,6 +360,7 @@ fn no_holder_left_of(p: &mut Params) -> NoHolderLeftAsk {
     NoHolderLeftAsk {
         range: range(p),
         kinds: p.list("kinds", params::number),
+        sort: p.one("sort", params::word).unwrap_or_default(),
         as_of: p.one("as_of", insert_day),
     }
 }

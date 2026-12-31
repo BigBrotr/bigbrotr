@@ -59,7 +59,7 @@ async fn relay_day(rig: &Rig) {
                 uniqExact(id), 0 FROM sightings WHERE relay != 4 GROUP BY r, day"
     ))
     .await;
-    rig.checkpoint("relay_day", D, "ok").await;
+    rig.month_reads(D).await;
     monthly_rows(rig).await;
 }
 
@@ -599,12 +599,12 @@ async fn a_month_runs_again_after_removals() {
     };
     removed(D, "100, 100, 100, 100, 100").await;
     removed(D + 1, "3, 4, 5, 6, 1").await;
-    rig.checkpoint("relay_day", D + 30, "ok").await;
+    rig.month_reads(D + 30).await;
     assert_eq!(due("replication_month").await, [0; 0], "19 of 2,000 pairs");
     removed(D + 30, "0, 0, 0, 0, 1").await;
-    rig.checkpoint("relay_day", D + 29, "ok").await;
+    rig.month_reads(D + 29).await;
     assert_eq!(due("replication_month").await, [0; 0], "29 days");
-    rig.checkpoint("relay_day", D + 30, "ok").await;
+    rig.month_reads(D + 30).await;
     assert_eq!(due("replication_month").await, [MONTH]);
     assert_eq!(due("overlap").await, [0; 0]);
     run(&rig, "replication_month", MONTH, ONE).await.unwrap();
