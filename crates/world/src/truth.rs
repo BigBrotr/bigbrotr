@@ -146,7 +146,7 @@ impl Truth {
                 .filter(|ms| *ms <= 7 * DAY_MS)
                 .collect();
             let relays = i64::try_from(within.len()).unwrap_or(i64::MAX);
-            if relays >= 2 && day(first) + 8 <= day(self.now.0) - 1 {
+            if relays >= 2 && day(first) + 8 < day(self.now.0) {
                 let steps = [50, 20, 10, 5, 3, 2];
                 let from = steps
                     .into_iter()
