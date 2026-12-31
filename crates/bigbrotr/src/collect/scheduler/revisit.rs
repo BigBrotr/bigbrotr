@@ -751,9 +751,8 @@ mod tests {
             at(Class::Nip77, true, &of(&rows[..2]), &set, 35),
             Some((Class::Paged, rest))
         );
-        // It has no live place: its hourly set leaves its window to pages.
-        let mut coverage = of(&[neg(&hourly, Some(hours(20, 30)))]);
-        coverage.leave(RelayId(1), hours(0, 36), 0);
+        // Its hourly set leaves its window to pages.
+        let coverage = of(&[neg(&hourly, Some(hours(20, 30)))]);
         assert_eq!(
             at(Class::Nip77, false, &coverage, &hourly, 36),
             Some((Class::Paged, hours(0, 30)))

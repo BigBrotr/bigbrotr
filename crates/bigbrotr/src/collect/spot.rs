@@ -268,8 +268,8 @@ impl Claims {
 
     /// For `Report::Samples`: the sample of the need ids whose body is known, at most 20 at random, and the have ids in
     /// `claimed`, the window that the session covers, that the sample of them is drawn from: the relay can hold one below it,
-    /// or one of its `saturated` seconds, where its set can be cut, so an audit does not say that it is gone. The ids that the relay announced go with them: none of these is held
-    /// elsewhere only.
+    /// or one of its `saturated` seconds, where its set can be cut, so an audit does not say that it is gone. The ids that the
+    /// relay announced go with them: none of these is held elsewhere only.
     pub(super) fn samples(
         &mut self,
         claimed: Window,
