@@ -736,7 +736,7 @@ mod tests {
         let live = |class, h| at(class, true, &coverage, &early, h);
         assert_eq!(live(Class::Paged, 60), Some((Class::Paged, rest)));
         assert_eq!(live(Class::Nip77, 34), Some((Class::Nip77, rest)));
-        // Its set for the rest is not shown whole, and the next hourly set is cut too: pages ask it.
+        // Its set for the rest is not shown whole, so pages ask it; and the next hourly set is cut too, so all that it left.
         let set = failed(Status::RefusedSize, rest, 35);
         let hourly = Revisited {
             started: NOW + 36 * HOUR_S,
@@ -748,12 +748,12 @@ mod tests {
             neg(&hourly, Some(hours(20, 30))),
         ];
         assert_eq!(
-            at(Class::Nip77, true, &of(&rows), &hourly, 36),
+            at(Class::Nip77, true, &of(&rows[..2]), &set, 35),
             Some((Class::Paged, rest))
         );
         assert_eq!(
-            at(Class::Nip77, true, &of(&rows[..2]), &set, 35),
-            Some((Class::Paged, rest))
+            at(Class::Nip77, true, &of(&rows), &hourly, 36),
+            Some((Class::Paged, hours(0, 30)))
         );
         // Its hourly set leaves its window to pages.
         let coverage = of(&[neg(&hourly, Some(hours(20, 30)))]);

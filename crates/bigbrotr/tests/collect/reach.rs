@@ -368,7 +368,7 @@ enum Login {
 
 // Property: the history of a relay behind a login starts once collect can log in, at the next plan step and not at the
 // next probe of its class: from the first start, after a run with `auth` off, and when the clock comes right. Source of
-// truth: the `ok` sessions of the record with `access = auth`; docs/spec/collect.md#own-fault, #class.
+// truth: the `ok` sessions of the record with `access = auth` that are no revisit; docs/spec/collect.md#own-fault, #class.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn history_starts_with_the_login() {
     tokio::join!(
@@ -425,8 +425,9 @@ async fn history_starts_after(before: Login) {
     wait_until("live and history behind the login", &c, || async {
         census_says(&db, 0).await;
         let live = live_sessions(&db).await;
-        let history = "SELECT count() FROM sessions FINAL \
-                       WHERE method = 'req' AND status = 'ok' AND access = 'auth'";
+        // The daily walk of a relay out of live waits for no probe, so it says nothing of the plan.
+        let history = "SELECT count() FROM sessions FINAL WHERE method = 'req' AND status = 'ok' \
+                       AND access = 'auth' AND NOT JSONExtractBool(filter, 'revisit')";
         live.last().is_some_and(|s| s == "open auth") && count(&db, history).await > 0
     })
     .await;
