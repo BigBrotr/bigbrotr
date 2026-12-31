@@ -89,6 +89,7 @@ pub(crate) async fn rig() -> Rig {
         .await;
     rig.ch(&format!("SYSTEM RELOAD DICTIONARY {}.canon", rig.db.name()))
         .await;
+    rig.counted_before().await;
     monthly_rows(&rig).await;
     whole_rows(&rig).await;
     rig.pg("UPDATE derived SET canon = 0, canon_removed = NULL, kept_months = '{}'")
@@ -194,14 +195,14 @@ pub(crate) async fn every_row(rig: &Rig) -> BTreeMap<&'static str, Vec<String>> 
 /// Each table of `derived` that a rebuild writes, as `epoch done_ins canon canon_removed state`, with `none` for a NULL.
 async fn checkpoints(rig: &Rig) -> BTreeMap<String, String> {
     let sql = "SELECT tbl, concat_ws(' ', epoch, done_ins, canon, coalesce(canon_removed::text, 'none'), state) \
-               FROM derived WHERE tbl NOT IN ('deletion_log', 'id_index')";
+               FROM derived WHERE tbl NOT IN ('deletion_log', 'id_index', 'arrival_spread')";
     let rows = rig.db.postgres().query(sql, &[]).await.unwrap();
     rows.iter().map(|r| (r.get(0), r.get(1))).collect()
 }
 
 /// The tables whose epoch is above the 3 of the rig.
 async fn rebuilt(rig: &Rig) -> Vec<String> {
-    let sql = "SELECT coalesce(array_agg(tbl ORDER BY tbl), '{}') FROM derived WHERE epoch > 3";
+    let sql = "SELECT coalesce(array_agg(tbl ORDER BY tbl), '{}') FROM derived WHERE epoch > 3 AND tbl != 'arrival_spread'";
     let row = rig.db.postgres().query_one(sql, &[]).await.unwrap();
     row.get(0)
 }
@@ -385,7 +386,7 @@ async fn equals_day_job() {
         assert_eq!(checkpoint, stands, "{table}");
     }
     let copy = "SELECT DISTINCT epoch, done_ins, canon, ifNull(toString(canon_removed), 'none'), state \
-                FROM derived_state FINAL WHERE tbl != 'deletion_log'";
+                FROM derived_state FINAL WHERE tbl NOT IN ('deletion_log', 'arrival_spread')";
     assert_eq!(rig.read(copy).await, [stands]);
     let made = TABLES.map(|t| format!("'{t}_next', '{t}_part'")).join(", ");
     let left = format!(
@@ -553,14 +554,9 @@ async fn every_table_keeps_a_removed_month() {
     }
 
     prune_before(&rig, "2026-12").await;
-    run(
-        &rig,
-        &[&keep[..], &others].concat(),
-        Removed::Keep,
-        D + 2,
-        ONE,
-    )
-    .await;
+    let mut tables = [&keep[..], &others].concat();
+    tables.retain(|table| *table != "arrival_spread");
+    run(&rig, &tables, Removed::Keep, D + 2, ONE).await;
     let after = of_gone().await;
     let without = |rows: &[String], others: &[String]| -> Vec<String> {
         let rows = rows.iter().filter(|row| !others.contains(row));

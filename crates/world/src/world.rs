@@ -244,13 +244,16 @@ impl World {
             return;
         }
         let over = Moment(at.0 - DAY_MS).date();
-        // Each second address is in the relay map, and each count stands at the day that is over, by the newest map.
+        // Each second address is in the relay map, and a reader sees each count of the day that is over, by the newest map.
+        let tables: Vec<&str> = COUNTS.iter().map(|count| count.table).collect();
         let counted = format!(
             "SELECT ifNull((SELECT uniqExact(relay) FROM relay_canon WHERE relay != canonical) = {} AND \
-               countIf(day = '{over}' AND map = (SELECT max(version) FROM relay_canon)) = {}, 0) \
-             FROM counted FINAL WHERE state = 'stands'",
+               countIf(state = 'ok' AND toDate(done_ins) = '{over}' AND \
+                       canon = (SELECT max(version) FROM relay_canon)) = {}, 0) \
+             FROM derived_state FINAL WHERE tbl IN ('{}')",
             self.script().second.len(),
-            COUNTS.len(),
+            tables.len(),
+            tables.join("', '"),
         );
         until(&format!("the statistics of {over}"), async || {
             if lock(&self.seen).cuts.now {

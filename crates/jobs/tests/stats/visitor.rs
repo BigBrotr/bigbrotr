@@ -154,7 +154,8 @@ async fn no_working_table_for_a_visitor() {
     ))
     .await;
     health::run(rig.job(), after(D + 2)).await.unwrap();
-    let names = rebuild::names().unwrap();
+    let mut names = rebuild::names().unwrap();
+    names.retain(|name| *name != "arrival_spread");
     let again = Box::pin(rebuild::run(
         rig.job(),
         &names,

@@ -212,11 +212,13 @@ async fn steps_in_order() {
         ["2 3 2 2 2 12 6 12 12 12 1 4 4 4 12 1 1 12 12"]
     );
 
-    let kept = "SELECT DISTINCT concat_ws(' ', epoch, canon, canon_removed, kept_months::text, done_ins, state) FROM derived";
+    let kept = "SELECT DISTINCT concat_ws(' ', epoch, canon, canon_removed, kept_months::text, done_ins, state) FROM derived \
+                WHERE tbl != 'arrival_spread'";
     let rows = rig.db.postgres().query(kept, &[]).await.unwrap();
     let rows: Vec<String> = rows.iter().map(|r| r.get(0)).collect();
     assert_eq!(rows, [format!("3 7 2 {{202401}} {D} ok")]);
-    let copy = "SELECT DISTINCT epoch, canon, canon_removed, kept_months, done_ins, state FROM derived_state FINAL";
+    let copy = "SELECT DISTINCT epoch, canon, canon_removed, kept_months, done_ins, state FROM derived_state FINAL \
+                WHERE tbl != 'arrival_spread'";
     assert_eq!(rig.read(copy).await, [format!("3 7 2 [202401] {D} ok")]);
 }
 

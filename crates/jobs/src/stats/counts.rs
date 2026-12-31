@@ -52,10 +52,12 @@ pub(super) async fn run(job: Job<'_>, session: &Session, report: &mut Report) ->
     let counter = counter(job, closed)?;
     for count in COUNTS {
         let table = count.table;
-        // A table that lost its rows is counted again without being asked, and this is all that these rows ask for.
+        // A table that lost its rows is counted again without being asked, and this is all that such a row asks for.
         let asked = format!("rebuild:{table}");
-        let rows = job::take(&session.pg, &asked, clock::now()).await?;
-        job::end(&session.pg, &rows, true, clock::now()).await?;
+        if job::queued_args(&session.pg, &asked).await?.is_some() {
+            let rows = job::take(&session.pg, &asked, clock::now()).await?;
+            job::end(&session.pg, &rows, true, clock::now()).await?;
+        }
         match counter.piece(count).await {
             Ok(piece) => {
                 report.waits |= piece != count::Piece::Nothing;

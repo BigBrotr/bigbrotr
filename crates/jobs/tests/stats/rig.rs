@@ -119,10 +119,15 @@ impl Rig {
         for table in TABLES.iter().chain(&["deletion_log"]) {
             rig.checkpoint(table, D - 1, "ok").await;
         }
-        let none = "SELECT toDate(0), toDate(0), 0, 0, 0, 0 WHERE 0";
-        rig.db.counted("arrival_spread", D - 1, none).await;
+        rig.counted_before().await;
         rig.pg("UPDATE collect_stop SET clean = true").await;
         rig
+    }
+
+    /// The arrival spread has the days up to the one before `D`, with no event, by the newest relay map.
+    pub(crate) async fn counted_before(&self) {
+        let none = "SELECT toDate(0), toDate(0), 0, 0, 0, 0 WHERE 0";
+        self.db.counted("arrival_spread", D - 1, none).await;
     }
 
     /// `db` with the user of its dictionary, and with the rows that it has.
