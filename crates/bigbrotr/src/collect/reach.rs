@@ -1,5 +1,5 @@
-//! How collect reaches the relays: the guard of its dials, the proxy of the Tor relays (docs/spec/collect.md#tor) and
-//! the key that answers an AUTH challenge (docs/spec/collect.md#auth), with the offset of the clock that lets it sign.
+//! How collect reaches the relays: the guard of its dials, the proxy of the Tor relays and
+//! the key that answers an AUTH challenge, with the offset of the clock that lets it sign.
 
 use std::sync::Arc;
 use std::time::{Duration, SystemTime};
@@ -17,7 +17,7 @@ use bigbrotr_store::pg::rows::role_status::{Role, RoleStatus, State};
 use bigbrotr_store::pg::{Registered, State as RelayState};
 use tokio::sync::watch;
 
-use super::history::Setup;
+use super::actors::Listed;
 use super::stages::Tally;
 use crate::config::Config;
 use crate::date::unix_ms;
@@ -72,10 +72,10 @@ impl Reach<'_> {
     pub(super) fn proxy_down(
         &self,
         store: Arc<Store>,
-        setup: &Setup,
+        relays: &Listed,
     ) -> Option<impl Future<Output = ()> + Send + 'static> {
         let proxy = self.tor.clone()?;
-        let listed = setup.listed.clone();
+        let listed = relays.urls.clone();
         Some(async move {
             if proxy.answers(PROXY_WAIT).await {
                 return;

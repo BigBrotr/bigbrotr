@@ -1,21 +1,18 @@
-//! The bodies of a refetch (docs/spec/collect.md#refetch): the ids that a job wrote into `refetch` because the store
-//! holds them at a lower level. At each plan step with credit the runner reads the rows and gives each id to one of its
-//! relays, at most one request a relay. The rows alone are kept; the answers for an id are in RAM, so a restart asks it
-//! again from the first relay. A row goes once an acknowledged epoch holds the body (`admit::Hub::take_stored`), when
-//! each of its relays answered without it (`Asks::owes`), or when none that still owes an answer could be asked for `WAIT`.
-//!
-//! No NIP-77 id is here: a session asks the bodies of its own piece (`scheduler::piece`).
+//! The bodies of a refetch: the ids that a job wrote into `refetch` because the store holds them at a lower level. Each goes
+//! to one of its relays, at most one request a relay. The rows alone are kept; the answers for an id are in RAM, so a restart
+//! asks it again from the first relay. A row goes once an acknowledged epoch holds the body, when each of its relays answered
+//! without it (`Asks::owes`), or when none that still owes an answer could be asked for `WAIT`. No I/O and no clock.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::time::{Duration, SystemTime};
 
-use bigbrotr_core::{EventId, RelayId, SessionId};
+use bigbrotr_core::{EventId, RelayId};
 use bigbrotr_store::pg::rows::refetch::{ATTEMPTS, Row};
 
-use super::scheduler::piece::REQUEST;
-
+/// The ids of one request to a relay (start value).
+const REQUEST: usize = 500;
 /// An id loses its row when none of the relays that owe an answer for it could be asked for this long, of the time with credit
-/// (docs/spec/collect.md#refetch, start value): a relay that never comes back would hold the job for ever.
+/// (start value): a relay that never comes back would hold the job for ever.
 const WAIT: Duration = Duration::from_secs(3_600);
 
 #[derive(Default)]
@@ -23,8 +20,6 @@ pub(super) struct Refetch {
     ids: BTreeMap<EventId, Asks>,
     /// The ids of the open request of each relay.
     pub(super) asked: HashMap<RelayId, Vec<EventId>>,
-    /// The session of each relay under which it is asked, with no row, for the life of the runner (`Hub::refetch`).
-    pub(super) sessions: HashMap<RelayId, SessionId>,
     /// How long the plan has had credit, step by step, and the time of the last step when it had some: at credit 0
     /// nothing is asked, so that time is no wait for a relay.
     credited: Duration,

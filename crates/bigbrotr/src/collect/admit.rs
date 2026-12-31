@@ -1098,6 +1098,3 @@ pub(super) fn read_map(map: &SharedMap) -> RwLockReadGuard<'_, Recent> {
 pub(super) fn write_map(map: &SharedMap) -> RwLockWriteGuard<'_, Recent> {
     map.write().unwrap_or_else(PoisonError::into_inner)
 }
-
-#[cfg(test)]
-mod tests;

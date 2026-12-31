@@ -1,4 +1,4 @@
-//! The stage summary of collect (docs/spec/flow.md#status): the `collect` part of the `governor` row, which collect
+//! The stage summary of collect: the `collect` part of the `governor` row, which collect
 //! builds at its own 10 s tick and gives the governor on a `watch` channel, so `bigbrotr status` reads every number of
 //! collect from PostgreSQL alone. `status::stages::Collect` is its shape; this file fills it.
 //!
@@ -8,10 +8,8 @@
 //!   map decided it (`Tally::copy`), and the copies that wait in it (`Tally::queue`);
 //! - the governor flow: each acknowledged epoch, with its W, its slowest locator step and the bodies that the chain
 //!   found stored (`Tally::ack`);
-//! - the history runner: the relays of the history classes and those with a second left to ask, by the function of
-//!   the plan (docs/spec/collect.md#history-asks), with what each of these waits for, the hosts that hold one by their
-//!   pause, the months that they are asked, what they gave and when they end (`Tally::history`); and the bodies
-//!   asked by id (`Tally::fetched`, `Tally::waiting_since`).
+//! - the runner of history: how far each relay is, what each one with work left waits for, and when all ends
+//!   (`Tally::history`).
 //!
 //! The tick reads the rest at its own instant (`Reading`): the socket states that the relay status rows of the same
 //! tick hold, the host pauses, the relays that wait for their host, the pools, the cold bytes, the chain in flight, the
@@ -25,18 +23,18 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
 use bigbrotr_core::RelayId;
-use bigbrotr_core::doc::{CollectRelays, HistoryWaits, Ingest, NoLiveRelays, PresentLeft};
+use bigbrotr_core::doc::{CollectRelays, HistoryWaits, Ingest, NoLiveRelays};
 use bigbrotr_core::path::Opens;
+use bigbrotr_core::reading::End;
 use bigbrotr_core::relay_state::refuses;
-use bigbrotr_core::session::Status;
 use bigbrotr_net::actor::OwnFault;
 use bigbrotr_net::actor::status::Socket;
 use bigbrotr_net::verify::Verify;
 use bigbrotr_store::pg::rows::relay_status::NoLive;
 use bigbrotr_store::writer::{Ack, Lane, Lanes, UnsureBodies};
 
+use super::ends::Months;
 use super::rows::Seen;
-use super::scheduler::plan::Months;
 use crate::render::form::{float, ratio, whole};
 use crate::status::stages::{
     Admission, Collect, Dedupe, Derived, Ends, History, Hosts, Lag, Memory, Permits, Received,
@@ -52,7 +50,7 @@ const HOUR_MS: i64 = 3_600_000;
 /// A host refused in the last 24 h counts in `hosts.refusing_24h`.
 const DAY_MS: i64 = 86_400_000;
 
-/// How the admission stage decided a copy that it sent to the chain (docs/spec/collect.md#dedupe-map).
+/// How the admission stage decided a copy that it sent to the chain.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Decided {
     /// The map knew the id: no read of the engine.
@@ -136,7 +134,7 @@ pub(super) struct Reading {
     pub(super) read_pause_s: f64,
     /// The memory in use and its limit, in bytes (`memory`).
     pub(super) memory: (u64, u64),
-    /// The hold of the memory of history (docs/spec/flow.md#history-memory).
+    /// The hold of the memory of history.
     pub(super) memory_hold: bool,
     /// The ids of the dedupe map at the last read of a tick that found the map free; `None` before the first.
     pub(super) map_entries: Option<u64>,
@@ -147,13 +145,13 @@ pub(super) struct Reading {
     pub(super) gap: Duration,
 }
 
-/// The relays by socket state (docs/spec/collect.md#backoff), as their status rows hold it.
+/// The relays by socket state, as their status rows hold it.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(super) struct States {
     pub(super) connected: u32,
     /// `revisit`, but for the traffic limit.
     pub(super) revisit: u32,
-    /// `revisit` for the traffic limit (docs/spec/flow.md#live-cap).
+    /// `revisit` for the traffic limit.
     pub(super) traffic: u32,
     /// `probe`, but for those with no live connection by rule.
     pub(super) probe: u32,
@@ -162,7 +160,7 @@ pub(super) struct States {
     pub(super) backoff: u32,
     /// `refused` with a run of refused rounds shorter than 7 days, or with none known.
     pub(super) paused: u32,
-    /// `refused` with a run of 7 days or more: "refuses this installation" (docs/spec/census.md#refusals).
+    /// `refused` with a run of 7 days or more: "refuses this installation".
     pub(super) refusing: u32,
     /// Of `probe`: no connection of the relay has ended yet, not even with an error.
     pub(super) first_dial: u32,
@@ -220,40 +218,36 @@ struct Inner {
     admit: Lags,
     live: Lags,
     derived: Lags,
-    fetched: Counts,
     run: Run,
     /// The hosts that refused collect, with the time of the last refusal.
     refused: HashMap<String, i64>,
     /// The counters of the sockets at each tick of the last hour and the one before, in the order of their times.
     /// At first the 0 of the start is among them.
     samples: VecDeque<Sample>,
-    /// The sessions since the last line of them, and the time of that line, or of the start.
-    sessions: Sessions,
+    /// The readings since the last line of them, and the time of that line, or of the start.
+    readings: Readings,
     said_ms: i64,
 }
 
-/// What the relays did in one minute, for one log line: a line for each of them would hide what a person may act on
-/// (docs/spec/code.md#logs).
+/// What the relays did in one minute, for one log line: a line for each of them would hide what a person may act on.
 #[derive(Debug, Default, PartialEq, Eq)]
-pub(super) struct Sessions {
-    started: u64,
-    /// The ends by status; those of live sessions that broke off also by `SessionEnd::cause`.
-    ended: BTreeMap<&'static str, u64>,
-    live_interrupted: BTreeMap<String, u64>,
+pub(super) struct Readings {
+    whole: u64,
+    /// Those that ended before their end, by reason.
+    short: BTreeMap<String, u64>,
 }
 
-impl Sessions {
+impl Readings {
     pub(super) fn log(&self) {
         tracing::info!(
-            started = self.started,
-            ended = %counts(&self.ended),
-            live_interrupted = %counts(&self.live_interrupted),
-            "sessions with relays in the last minute"
+            whole = self.whole,
+            short = %counts(&self.short),
+            "readings of relays that ended in the last minute"
         );
     }
 }
 
-/// `ok 12, interrupted 3`, or `none`.
+/// `no-answer 12, turn-over 3`, or `none`.
 fn counts<K: std::fmt::Display>(of: &BTreeMap<K, u64>) -> String {
     let parts: Vec<String> = of.iter().map(|(k, n)| format!("{k} {n}")).collect();
     match parts.is_empty() {
@@ -265,21 +259,21 @@ fn counts<K: std::fmt::Display>(of: &BTreeMap<K, u64>) -> String {
 /// What a relay with history left waits for at the end of a step of the plan.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Wait {
-    /// A session or a probe of it runs; the tick knows whether its request waits for the host or for its cold rows.
+    /// It is read; the tick knows whether its request waits for the host or for its cold rows.
     Asked,
     /// The refusal pause of its host.
     Host,
     /// It or its host has no new connection left.
     Connection,
-    /// The wait after a session that failed.
+    /// The wait after a reading that failed.
     Relay,
-    /// The memory of the sessions has no room.
+    /// The memory of the readings has no room.
     Memory,
     /// Nothing of its own: no place of the history pool is free.
     Place,
     /// History has no credit: a disk guard, the quota of the day, or the governor.
     Credit,
-    /// A fault of this installation (docs/spec/collect.md#own-fault).
+    /// A fault of this installation.
     Fault(OwnFault),
 }
 
@@ -298,7 +292,6 @@ pub(super) struct Progress {
     pub(super) received: Option<Received>,
     pub(super) reached: Option<String>,
     pub(super) ends: Option<Ends>,
-    pub(super) present: Option<PresentLeft>,
 }
 
 impl Progress {
@@ -326,9 +319,6 @@ impl Progress {
             let fault = |f| u32::from(!host && !dial && *wait == Wait::Fault(f));
             waits.own_fault_clock += fault(OwnFault::Clock);
             waits.own_fault_path += fault(OwnFault::Path);
-            if host && *wait != Wait::Host && seen.at_key.contains(relay) {
-                waits.host_pace_at_key += 1;
-            }
         }
         waits
     }
@@ -343,7 +333,6 @@ struct Run {
     live_waiting: BTreeMap<i64, u64>,
     queue: Queue,
     history: Progress,
-    wanted_since_ms: Option<i64>,
     /// The bodies of this run: those that the stage found new, and those that the chain found so.
     bodies: u64,
     /// The last acknowledged epoch of each lane.
@@ -358,7 +347,7 @@ struct Run {
 
 impl Run {
     /// The age at `at_ms` of the oldest live copy that no acknowledged W covers yet, in seconds; 0 with none
-    /// (docs/spec/flow.md#metrics, the lag of the stage `record`).
+    ///.
     fn oldest_wait_s(&self, at_ms: i64) -> f64 {
         let oldest = self.live_waiting.first_key_value();
         oldest.map_or(0.0, |(recv_ms, _)| float(lag(*recv_ms, at_ms)) / 1000.0)
@@ -418,7 +407,7 @@ impl Sample {
 /// first reading after a step back of the clock, so a window never holds what came before its oldest reading. The
 /// ticks are not exactly 10 s apart by the clock of `at_ms` (a late wake, a slewed clock), so the edge of a window
 /// seldom falls on a reading: the window holds its exact length only by the counter at its edge
-/// (docs/spec/flow.md#status: "the 60 s before its tick").
+///.
 fn counters_at(samples: &VecDeque<Sample>, t: i64) -> Counters {
     let before = samples.iter().rev().find(|s| s.at_ms <= t);
     let after = samples.iter().find(|s| s.at_ms > t);
@@ -531,7 +520,6 @@ impl Tally {
             admit: Lags::default(),
             live: Lags::default(),
             derived: Lags::default(),
-            fetched: Counts::default(),
             run: Run::default(),
             refused: HashMap::new(),
             samples: VecDeque::from([Sample {
@@ -540,7 +528,7 @@ impl Tally {
                 other: 0,
                 pause_s: 0.0,
             }]),
-            sessions: Sessions::default(),
+            readings: Readings::default(),
             said_ms: since_ms,
         })))
     }
@@ -557,36 +545,25 @@ impl Tally {
         self.clone()
     }
 
-    pub(super) fn opened(&self) {
-        self.inner().sessions.started += 1;
-    }
-
-    /// A session ended as its row has it; `cause`: `SessionEnd::cause`.
-    pub(super) fn ended(&self, status: Status, cause: Option<String>) {
-        let sessions = &mut self.inner().sessions;
-        *sessions.ended.entry(status.as_str()).or_default() += 1;
-        if let Some(cause) = cause {
-            *sessions.live_interrupted.entry(cause).or_default() += 1;
+    /// A reading ended.
+    pub(super) fn ended(&self, end: End) {
+        let readings = &mut self.inner().readings;
+        match end {
+            End::Complete => readings.whole += 1,
+            End::Short { reason, .. } => *readings.short.entry(reason.word()).or_default() += 1,
         }
     }
 
-    /// The sessions since the last line, when that is a minute old at the tick at `now_ms`, or when collect stops
-    /// (`last`); `None` too when no session started or ended. A tick is seldom exactly a minute after another one: half
-    /// of a tick early is on time.
-    pub(super) fn sessions(&self, now_ms: i64, last: bool) -> Option<Sessions> {
+    /// The readings since the last line, when that is a minute old at the tick at `now_ms`, or when collect stops (`last`);
+    /// `None` too when none ended. A tick is seldom exactly a minute after another one: half of a tick early is on time.
+    pub(super) fn readings(&self, now_ms: i64, last: bool) -> Option<Readings> {
         let mut inner = self.inner();
         if !last && inner.said_ms.abs_diff(now_ms) < MINUTE_MS.unsigned_abs() - 5_000 {
             return None;
         }
         inner.said_ms = now_ms;
-        let sessions = std::mem::take(&mut inner.sessions);
-        if let Some(live) = sessions.live_interrupted.get("machine_slept") {
-            tracing::warn!(
-                sessions = live,
-                "this machine slept, or its clock was set forward: live covers nothing of that time and asks it again"
-            );
-        }
-        (sessions != Sessions::default()).then_some(sessions)
+        let readings = std::mem::take(&mut inner.readings);
+        (readings != Readings::default()).then_some(readings)
     }
 
     /// A live copy received at `recv_ms`, told as the stage takes it: it waits for the first acknowledged W at or after
@@ -624,7 +601,7 @@ impl Tally {
     }
 
     /// An epoch of `lane` acknowledged at `at_ms`: each live copy that the W of the live lane covers is acknowledged
-    /// now (docs/spec/flow.md#metrics, the stage `record`). Returns how many of the copies whose keys the chain of the
+    /// now. Returns how many of the copies whose keys the chain of the
     /// lane read since its last one were known, and how many new. An epoch told twice counts once.
     pub(super) fn ack(&self, at_ms: i64, lane: Lane, ack: &Ack) -> (u64, u64) {
         let mut t = self.inner();
@@ -660,18 +637,6 @@ impl Tally {
         (now_ms - since_ms >= HOUR_MS).then_some(since_ms)
     }
 
-    /// `n` bodies came at `at_ms` for the NIP-77 sessions that asked them.
-    pub(super) fn fetched(&self, at_ms: i64, n: u64) {
-        if n > 0 {
-            self.inner().fetched.add(at_ms, n);
-        }
-    }
-
-    /// Since when the ids of the oldest open piece wait for a body; `None` with none.
-    pub(super) fn waiting_since(&self, since_ms: Option<i64>) {
-        self.inner().run.wanted_since_ms = since_ms;
-    }
-
     /// The hosts of `hosts` refused collect at `at_ms`.
     pub(super) fn refused(&self, at_ms: i64, hosts: impl IntoIterator<Item = String>) {
         let mut t = self.inner();
@@ -697,7 +662,7 @@ impl Tally {
         // rule does not answer for a clock step.
         if t.samples.back().is_some_and(|s| s.at_ms > at_ms) {
             t.samples.clear();
-            for counts in [&mut t.copies, &mut t.new, &mut t.fetched] {
+            for counts in [&mut t.copies, &mut t.new] {
                 counts.0.clear();
             }
             for lags in [&mut t.admit, &mut t.live, &mut t.derived] {
@@ -818,7 +783,7 @@ impl Tally {
                 reached: t.run.history.reached.clone(),
                 waits: t.run.history.waits(&reading.seen),
                 ends: t.run.history.ends.clone(),
-                present: t.run.history.present.clone(),
+                present: None,
             },
             sizes: reading.sizes,
             stages: Stages {
@@ -860,8 +825,8 @@ impl Tally {
                     cold_holds: reading.cold_holds,
                 },
                 wanted: Wanted {
-                    oldest_ms: age(t.run.wanted_since_ms),
-                    fetch_per_s: float(t.fetched.minute(at_ms)) / per_s,
+                    oldest_ms: 0,
+                    fetch_per_s: 0.0,
                 },
                 derived: Derived {
                     tables: if reading.chain_ms.is_some() {
@@ -912,7 +877,7 @@ fn count(n: usize) -> u32 {
     u32::try_from(n).unwrap_or(u32::MAX)
 }
 
-/// The memory of collect (docs/spec/flow.md#status): `memory.current` and `memory.max` of the cgroup of the process
+/// The memory of collect: `memory.current` and `memory.max` of the cgroup of the process
 /// (cgroup v2); with no limit (`max`) the collect `share`. Where the cgroup has no reading (a host with cgroup v1), the
 /// resident memory of the process.
 pub(super) fn memory(share: u64) -> (u64, u64) {

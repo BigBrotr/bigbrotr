@@ -1,5 +1,5 @@
-//! The relay status rows of collect (docs/spec/flow.md#status, docs/spec/data.md#postgresql, `relay_status`) and the
-//! host pauses that they share (docs/spec/collect.md#backoff, rule 1).
+//! The relay status rows of collect and the
+//! host pauses that they share.
 //!
 //! - A refusal: the pause that the shared table of the actors holds for the host goes into the rows of every relay
 //!   of that host at once (`Rows::refused`).
@@ -17,14 +17,13 @@
 //!   snapshot of each actor (`Writing::last`).
 //! - The tick tells the stage summary what it saw (`Seen`): the socket state of each running relay as its row gets it,
 //!   with the run of refused rounds that the rows held at their last read, and the host of each with its pause.
-//! - `pinned` is the writer's (`ColdBytes::pinned`); `invalid` counts the reject reasons of the session ends of the
-//!   UTC day (`Board::rejected`), and `spot_checks_day` the spot checks by claim and result (`Board::spot`). The counts
-//!   of the day that an earlier process wrote into a row are added once, at the first write, so a restart keeps them.
-//! - `class` and `depth_limit` get what the failed sessions of a relay changed since its probe (`Board::judged`).
+//! - `pinned` is the writer's (`ColdBytes::pinned`); `invalid` counts what the readings rejected in the UTC day
+//!   (`Board::rejected`). The counts of the day that an earlier process wrote into a row are added once, at the first write,
+//!   so a restart keeps them.
 //!
-//! The columns that other writers own keep the values of the row: the other probe fields, the run of refused rounds,
-//! the pause and the counters. The runner's probe write and the tick hold one lock (`Board::writes`), so a tick never
-//! writes back a probe field that it read before that probe was written.
+//! The columns that other writers own keep the values of the row: the probe fields, the run of refused rounds, the pause and
+//! the counters. The write of a probe and the tick hold one lock (`Board::writes`), so a tick never writes back a probe
+//! field that it read before that probe was written.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::net::IpAddr;
@@ -37,26 +36,21 @@ use bigbrotr_core::refusal::Pause;
 use bigbrotr_core::relay_state::CheckReason;
 use bigbrotr_core::url::{RelayUrl, canonical};
 use bigbrotr_core::verify::Reject;
-use bigbrotr_core::{Class, RelayId, clock};
+use bigbrotr_core::{RelayId, clock};
 use bigbrotr_net::actor::status::{self as net_status, Fault, Outcome, Socket, Status};
 use bigbrotr_net::addr::Table;
 use bigbrotr_net::dial::DialError;
 use bigbrotr_store::coordination::Coordination;
 use bigbrotr_store::pg::rows::relay_status::{self, Listed, NoLive, Tick};
 use bigbrotr_store::writer::{ColdBytes, Lanes};
-use prometheus_client::metrics::counter::Counter;
-use prometheus_client::metrics::family::Family;
 use tokio::sync::{mpsc, watch};
 use tokio::task::JoinSet;
 
 use super::admit::OUT_OF_FILTER;
 use super::flow::{Actors, Shares, read_actors};
 use super::relays;
-use super::scheduler::samples::After;
 use super::stages::{States, Tally};
-use crate::config::REQUESTS_MAX;
 use crate::date::unix_ms;
-use crate::metrics::{SpotKind, SpotLabel, SpotResult};
 use crate::probe;
 use crate::status::stages::NoOther;
 
@@ -74,15 +68,10 @@ pub(super) struct Board {
     /// The registry host id of each relay: the `host` of its `checks` rows (`evidence`). A relay row with no host has
     /// none here, and its connections give no row (`Epoch::push_check` refuses host 0).
     hosts: Arc<RwLock<HashMap<RelayId, u32>>>,
-    /// The ids that wait for a body (`relay_status.wanted`).
-    wanted: Arc<Mutex<Wanted>>,
-    /// The copies so far of each open session of each relay (`relay_status.open_found`).
-    found: Arc<Mutex<HashMap<RelayId, BTreeMap<u64, u64>>>>,
+    /// The rows of `refetch` of each relay, as the runner read them last (`relay_status.wanted`).
+    wanted: Arc<Mutex<HashMap<RelayId, u64>>>,
     /// The relays with no live place and why, as the runner last placed them.
     revisit: Arc<Mutex<BTreeMap<RelayId, relays::Reason>>>,
-    /// The start of the oldest live gap of each relay that no recovery answered, as its actors reported it, else as the
-    /// start read it (docs/spec/collect.md#live, "Recovery after a gap"): where the next actor of the relay starts.
-    gaps: Arc<Mutex<HashMap<RelayId, Option<i64>>>>,
     /// The address that the last live socket of each relay reached; none behind a proxy.
     peers: Arc<Mutex<HashMap<RelayId, IpAddr>>>,
     /// The hosts whose pause the 403 rule holds (`Barred`), as the last read of the rows left them, and the relays
@@ -91,38 +80,14 @@ pub(super) struct Board {
     /// The last snapshot of each actor that the runner stopped, for the next tick.
     ended: Arc<Mutex<Vec<(RelayId, Status)>>>,
     invalid: Arc<Mutex<Counts>>,
-    /// The spot checks, keyed `<claim>/<result>`.
-    spots: Arc<Mutex<Counts>>,
-    /// `bb_collect_spot_checks_total`.
-    spot_checks: Family<SpotLabel, Counter>,
-    /// The class and the depth limit that the runner found and no tick has written yet.
-    judged: Arc<Mutex<HashMap<RelayId, After>>>,
-    /// The second of an event that each relay gave (`relay_status.given_at`), as the stage kept it last.
-    given: Arc<Mutex<HashMap<RelayId, u64>>>,
     /// Whether history goes on with each relay, as the runner's last plan said it.
     history: Arc<Mutex<BTreeMap<RelayId, HistoryState>>>,
     /// Held by each write of the tick columns.
     writes: Arc<tokio::sync::Mutex<()>>,
 }
 
-/// The ids that wait for a body, by relay.
-#[derive(Clone, Default)]
-struct Wanted {
-    /// Those of the open pieces of NIP-77 sessions, which the stage holds.
-    pieces: HashMap<RelayId, u64>,
-    /// The rows of `refetch`, as the runner read them at its last plan step.
-    refetches: HashMap<RelayId, u64>,
-}
-
-impl Wanted {
-    fn of(&self, relay: &RelayId) -> u64 {
-        let of = |m: &HashMap<RelayId, u64>| m.get(relay).copied().unwrap_or(0);
-        of(&self.pieces) + of(&self.refetches)
-    }
-}
-
 /// The counts of each relay in its latest UTC day: the columns `invalid` and `spot_checks_day`
-/// (docs/spec/data.md#postgresql).
+///.
 #[derive(Default)]
 struct Counts {
     /// The counts that an earlier process wrote into the rows are taken.
@@ -197,8 +162,7 @@ fn counts_of(v: &serde_json::Value) -> impl Iterator<Item = (&String, u64)> {
         .filter_map(|(key, n)| Some((key, n.as_u64()?)))
 }
 
-/// The hosts that get no new connection of collect beside the daily check of the census (docs/spec/collect.md#backoff,
-/// rule 7).
+/// The hosts that get no new connection of collect beside the daily check of the census.
 #[derive(Default)]
 struct Barred {
     /// By host: the end of the pause that the rule set last, in Unix ms.
@@ -211,7 +175,7 @@ struct Barred {
 const BARRED_REST_MS: i64 = 3_600_000;
 
 /// A key of a session's `rejected` map that is a reject reason: `skipped` and `out_of_filter` are counted and
-/// dropped, never errors (docs/spec/collect.md#verification).
+/// dropped, never errors.
 fn is_reject(key: &str) -> bool {
     key != Reject::SKIPPED && key != OUT_OF_FILTER
 }
@@ -248,23 +212,6 @@ impl Board {
         }
     }
 
-    /// The live gap of `relay` starts at `from`, or it has none.
-    pub(super) fn gap(&self, relay: RelayId, from: Option<i64>) {
-        self.gaps
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .insert(relay, from);
-    }
-
-    /// What `gap` said last of `relay`; `None`: nothing in this run.
-    pub(super) fn gap_of(&self, relay: RelayId) -> Option<Option<i64>> {
-        self.gaps
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .get(&relay)
-            .copied()
-    }
-
     /// A new live socket of `relay` reached `ip`; `None` behind a proxy.
     pub(super) fn reached(&self, relay: RelayId, ip: Option<IpAddr>) {
         let mut peers = self.peers.lock().unwrap_or_else(PoisonError::into_inner);
@@ -286,7 +233,7 @@ impl Board {
         self.barred.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// Whether the 403 rule holds the host of `url` (docs/spec/collect.md#backoff, rule 7).
+    /// Whether the 403 rule holds the host of `url`.
     pub(super) fn bars(&self, url: &RelayUrl) -> bool {
         self.barred().hosts.contains_key(url.host())
     }
@@ -314,41 +261,13 @@ impl Board {
         *self.history_of() = states;
     }
 
-    fn wanted(&self) -> MutexGuard<'_, Wanted> {
+    fn wanted(&self) -> MutexGuard<'_, HashMap<RelayId, u64>> {
         self.wanted.lock().unwrap_or_else(PoisonError::into_inner)
-    }
-
-    pub(super) fn found_of(&self) -> MutexGuard<'_, HashMap<RelayId, BTreeMap<u64, u64>>> {
-        self.found.lock().unwrap_or_else(PoisonError::into_inner)
-    }
-
-    /// The copies so far of each open session, by its id, of each relay.
-    pub(super) fn found(&self, open: HashMap<RelayId, BTreeMap<u64, u64>>) {
-        *self.found_of() = open;
-    }
-
-    pub(super) fn given_of(&self) -> MutexGuard<'_, HashMap<RelayId, u64>> {
-        self.given.lock().unwrap_or_else(PoisonError::into_inner)
-    }
-
-    /// `relay` gave an event of the second `created_at` to a reader with no login.
-    pub(super) fn gave(&self, relay: RelayId, created_at: u64) {
-        self.given_of().insert(relay, created_at);
-    }
-
-    /// The ids in the open pieces of each relay.
-    pub(super) fn waiting(&self, pieces: HashMap<RelayId, u64>) {
-        self.wanted().pieces = pieces;
     }
 
     /// The rows of `refetch` of each relay.
     pub(super) fn refetches(&self, rows: HashMap<RelayId, u64>) {
-        self.wanted().refetches = rows;
-    }
-
-    /// The ids in the open pieces of all relays.
-    pub(super) fn all_waiting(&self) -> u64 {
-        self.wanted().pieces.values().sum()
+        *self.wanted() = rows;
     }
 
     /// The actor of `relay` ended with `last`: the next tick writes it, so the row of a removed relay shows how it
@@ -382,63 +301,6 @@ impl Board {
             .collect()
     }
 
-    /// The board of the role: its spot checks count into `spot_checks`.
-    pub(super) fn counting(spot_checks: Family<SpotLabel, Counter>) -> Board {
-        Board {
-            spot_checks,
-            ..Board::default()
-        }
-    }
-
-    /// One spot check of `relay` ended with `result` at `at_ms`: it counts in the UTC day of its end, and in the metric
-    /// (docs/spec/collect.md#spot-checks). One of a deleted target tests no claim of the relay, so its day does not count it.
-    pub(super) fn spot(&self, relay: RelayId, at_ms: i64, kind: SpotKind, result: SpotResult) {
-        self.spot_checks
-            .get_or_create(&SpotLabel { kind, result })
-            .inc();
-        if kind == SpotKind::DeletedTarget {
-            return;
-        }
-        let key = format!("{}/{}", kind.word(), result.word());
-        self.spots()
-            .add(relay, at_ms.div_euclid(DAY_MS), [(key, 1)]);
-    }
-
-    /// The `spot_checks_day` value of each relay with a check on the UTC day of `at`: by claim, then by result.
-    pub(super) fn spots_on(&self, at: SystemTime) -> HashMap<RelayId, serde_json::Value> {
-        self.spots()
-            .on(at)
-            .map(|(relay, counts)| {
-                let mut claims: BTreeMap<&str, BTreeMap<&str, u64>> = BTreeMap::new();
-                for (key, n) in counts {
-                    if let Some((claim, result)) = key.split_once('/') {
-                        claims.entry(claim).or_default().insert(result, *n);
-                    }
-                }
-                (relay, serde_json::json!(claims))
-            })
-            .collect()
-    }
-
-    /// The failed sessions of `relay` left it with `after` (docs/spec/collect.md#spot-checks): the next tick writes it.
-    pub(super) fn judged(&self, relay: RelayId, after: After) {
-        self.judgements().insert(relay, after);
-    }
-
-    /// What `judged` said of `relay`, while no tick has written it.
-    pub(super) fn judged_of(&self, relay: RelayId) -> Option<After> {
-        self.judgements().get(&relay).copied()
-    }
-
-    /// A probe of `relay` wrote its class and cleared its depth limit; under the lock of `write`.
-    pub(super) fn unjudged(&self, relay: RelayId) {
-        self.judgements().remove(&relay);
-    }
-
-    fn judgements(&self) -> std::sync::MutexGuard<'_, HashMap<RelayId, After>> {
-        self.judged.lock().unwrap_or_else(PoisonError::into_inner)
-    }
-
     /// Once per process, at the first read of the rows by a write of the tick columns, at `at`: the counts of that
     /// UTC day that an earlier process wrote. No row holds a count of this process then, as that write is its first.
     fn seed(&self, rows: &[Listed], at: SystemTime) {
@@ -446,23 +308,10 @@ impl Board {
             let counts = t.invalid.iter().flat_map(counts_of);
             counts.map(|(key, n)| (key.clone(), n)).collect()
         });
-        self.spots().seed(rows, at, |t| {
-            let claims = t.spot_checks_day.iter().filter_map(|v| v.as_object());
-            claims
-                .flatten()
-                .flat_map(|(claim, results)| {
-                    counts_of(results).map(move |(result, n)| (format!("{claim}/{result}"), n))
-                })
-                .collect()
-        });
     }
 
     fn invalid(&self) -> std::sync::MutexGuard<'_, Counts> {
         self.invalid.lock().unwrap_or_else(PoisonError::into_inner)
-    }
-
-    fn spots(&self) -> std::sync::MutexGuard<'_, Counts> {
-        self.spots.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     /// The reject counts of each relay whose latest day is a UTC day from `from_ms` to `to_ms`: a test whose counts
@@ -515,8 +364,6 @@ pub(super) struct Seen {
     pub(super) dial_waits: BTreeSet<RelayId>,
     /// The relays whose cold rows of history are at their part (`Acting::is_history_held`).
     pub(super) cold_full: BTreeSet<RelayId>,
-    /// The relays whose host a higher `requests_per_minute` gives more pace.
-    pub(super) at_key: BTreeSet<RelayId>,
     /// The relays whose actor holds history permits: a history request in flight.
     pub(super) requests: u32,
     /// The flow fills it in.
@@ -686,11 +533,7 @@ impl Rows {
         let wanted = self.board.wanted().clone();
         let revisit = self.board.revisit_of().clone();
         let history = self.board.history_of().clone();
-        let found = self.board.found_of().clone();
-        let given = self.board.given_of().clone();
         let mut invalid = self.board.invalid_on(at);
-        let mut spots = self.board.spots_on(at);
-        let judged = self.board.judgements().clone();
         let ticks: Vec<Tick> = snapshots
             .iter()
             .filter_map(|(relay, s)| {
@@ -699,13 +542,9 @@ impl Rows {
                     cold: cold_of(relay),
                     pinned: cold.live.pinned.get(relay).copied(),
                     invalid: invalid.remove(relay),
-                    spots: spots.remove(relay),
-                    judged: judged.get(relay).copied(),
-                    wanted: wanted.of(relay),
+                    wanted: wanted.get(relay).copied().unwrap_or(0),
                     revisit: revisit.get(relay).copied(),
                     history: history.get(relay).copied(),
-                    found: found.get(relay).map(|open| serde_json::json!(open)),
-                    given: given.get(relay).copied(),
                     no_other: shares
                         .as_ref()
                         .filter(|_| running.contains(relay))
@@ -725,11 +564,6 @@ impl Rows {
             self.board.put_back(removed);
             // A write whose answer was lost can be in the rows: then they count this tick twice, never not at all.
             self.asks.give_back(asked);
-        } else {
-            // What the runner found while this write ran stays for the next tick.
-            self.board.judgements().retain(|relay, after| {
-                !snapshots.contains_key(relay) || judged.get(relay) != Some(after)
-            });
         }
     }
 
@@ -781,9 +615,6 @@ impl Rows {
                         seen.dial_waits.insert(relay);
                     }
                 }
-                if self.table.held_by_key(&url, REQUESTS_MAX) {
-                    seen.at_key.insert(relay);
-                }
                 seen.hosts.insert(url.host().to_owned());
             }
         }
@@ -804,7 +635,7 @@ impl Rows {
 
     /// Ends the run of refusals in the table of each host whose pause is no longer that of the 403 rule since the last
     /// read of the rows: the census took it out at the first answer that is no 403, and the table would write the old
-    /// pause back (`write_pauses`) and double its wait (docs/spec/collect.md#backoff, rule 7). A pause that took its
+    /// pause back (`write_pauses`) and double its wait. A pause that took its
     /// place comes back with `take_pauses`; so does the one of the next daily 403, which the census has not judged yet.
     fn end_403(&self, rows: &[Listed]) {
         let daily: HashMap<String, RelayUrl> = rows
@@ -979,24 +810,15 @@ fn values_left(
     .collect()
 }
 
-/// The values of a row that collect knows beside the actor: the cold bytes and the `pinned` time of the writer
-/// (`None`: no cold row, NULL), the reject counts and the spot checks of the day (`None`: none, NULL), the class and
-/// the depth limit after failed sessions (`None`: no change, the row keeps its values), the ids that
-/// wait for a body, why it has no live place (`None`: it has one, NULL), whether history goes on (`None`: no plan has
-/// said it, the row keeps its value), the copies so far of its open sessions (`None`: none is open, NULL), the second of an
-/// event that it gave (`None`: none since the start, the row keeps its value) and the seen-on-no-other share (`None`: no
-/// running actor, or under the floor of the sample, NULL).
+/// The values of a row that collect knows beside the actor; `None` clears a column, but for `history`, where it says that no
+/// plan has said it and the row keeps its value.
 struct Ours {
     cold: u64,
     pinned: Option<i64>,
     invalid: Option<serde_json::Value>,
-    spots: Option<serde_json::Value>,
-    judged: Option<After>,
     wanted: u64,
     revisit: Option<relays::Reason>,
     history: Option<HistoryState>,
-    found: Option<serde_json::Value>,
-    given: Option<u64>,
     no_other: Option<f64>,
 }
 
@@ -1043,21 +865,11 @@ fn tick(relay: i32, base: Option<&Tick>, s: &Status, ours: Ours) -> Tick {
     t.credit_bytes = Some(int(s.credit_bytes));
     t.served_today = Some(int(s.served_today));
     t.silence_closes = Some(i32::try_from(s.silence_closes).unwrap_or(i32::MAX));
-    t.page = s.page.map(|n| i32::try_from(n).unwrap_or(i32::MAX));
     t.cold_bytes = Some(int(ours.cold));
     t.pinned = ours.pinned;
     t.invalid = ours.invalid;
-    t.spot_checks_day = ours.spots;
-    if let Some(after) = ours.judged {
-        t.class = Some(match after.class {
-            Class::Nip77 => relay_status::Class::Nip77,
-            Class::Paged => relay_status::Class::Paged,
-            Class::Live => relay_status::Class::Live,
-        });
-        t.depth_limit = after.depth_limit.map(int);
-    }
-    // Empty for a relay that no NIP-77 session and no refetch asked.
-    if ours.wanted > 0 || t.wanted.is_some() || t.class == Some(relay_status::Class::Nip77) {
+    // Empty for a relay that no refetch asked.
+    if ours.wanted > 0 || t.wanted.is_some() {
         t.wanted = Some(i32::try_from(ours.wanted).unwrap_or(i32::MAX));
     }
     if ours.history.is_some() {
@@ -1065,9 +877,6 @@ fn tick(relay: i32, base: Option<&Tick>, s: &Status, ours: Ours) -> Tick {
     }
     t.seen_on_no_other = ours.no_other.map(real);
     t.no_live = no_live(s, ours.revisit);
-    t.open_found = ours.found;
-    // The row keeps it over a restart.
-    t.given_at = ours.given.map(int).or(t.given_at);
     t
 }
 
@@ -1091,7 +900,7 @@ fn no_live(s: &Status, place: Option<relays::Reason>) -> Option<NoLive> {
     })
 }
 
-/// The name of a check reason, as the `checks` rows store it (docs/spec/census.md#check-result).
+/// The name of a check reason, as the `checks` rows store it.
 fn reason(r: CheckReason) -> Option<String> {
     serde_json::to_value(r)
         .ok()

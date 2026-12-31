@@ -958,8 +958,8 @@ impl Flow {
                 .set(i64::try_from(n).unwrap_or(i64::MAX));
         }
         let part = self.summary.tally.collect(unix_ms(at), &reading);
-        if let Some(sessions) = self.summary.tally.sessions(unix_ms(at), false) {
-            sessions.log();
+        if let Some(readings) = self.summary.tally.readings(unix_ms(at), false) {
+            readings.log();
         }
         let gauges = &self.summary.gauges;
         gauges

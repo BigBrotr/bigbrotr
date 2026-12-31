@@ -181,16 +181,16 @@ pub async fn sync_runs(store: &Store, id: i64, at: SystemTime) -> Result<(), Err
     store.postgres_run(Again::Always, write).await
 }
 
-/// The window of the row `id`, which waits or runs, ended at `at`: `done`, or `failed` with the status of its last
-/// session in the checkpoint, when it had one.
+/// The window of the row `id`, which waits or runs, ended at `at`: `done`, or `failed` with the word of what ended its last
+/// reading in the checkpoint, when it had one.
 pub async fn sync_ends(
     store: &Store,
     id: i64,
-    (done, last): (bool, Option<Status>),
+    (done, why): (bool, Option<&str>),
     at: SystemTime,
 ) -> Result<(), Error> {
     let state = if done { State::Done } else { State::Failed };
-    let last = last.filter(|_| !done).map(Status::as_str);
+    let last = why.filter(|_| !done);
     let write = async |pg: &tokio_postgres::Client| {
         pg.execute(
             "UPDATE job SET state = $2, started = coalesce(started, $3), ended = $3, \
