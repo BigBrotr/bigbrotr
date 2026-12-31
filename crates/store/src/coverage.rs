@@ -529,14 +529,15 @@ impl Store {
     /// time below it. Each is the `pos` of its relay from here on, so before the first live row: a kill between that row and
     /// the answer of the recovery leaves the gap where the next start reads it.
     pub async fn first_gaps(&self, relays: &[RelayId]) -> Result<HashMap<RelayId, i64>, Error> {
+        if relays.is_empty() {
+            return Ok(HashMap::new());
+        }
         let relays: Vec<u32> = relays.iter().map(|r| r.0).collect();
         let rows: Vec<(u32, u64)> = self
             .clickhouse()
             .query(&format!(
-                "SELECT relay, max(t_to) FROM sessions \
-                 WHERE has(CAST(? AS Array(UInt32)), relay) AND relay NOT IN (SELECT relay FROM sessions WHERE method = 'live') \
-                   AND {HISTORY} AND NOT {SYNC} AND status != 'open' AND t_from < t_to \
-                 GROUP BY relay"
+                "SELECT relay, maxIf(t_to, {HISTORY} AND NOT {SYNC} AND status != 'open' AND t_from < t_to) AS top \
+                 FROM sessions WHERE relay IN ? GROUP BY relay HAVING top > 0 AND countIf(method = 'live') = 0"
             ))
             .bind(relays)
             .fetch_all()
