@@ -323,7 +323,6 @@ fn dry_run(url: &RelayUrl, window: Window, global: &Global, out: &Out) -> Result
             auth: None,
         };
         let stored = Stored {
-            broad_filters_refused: probed.as_ref().and_then(|p| p.probe.broad_filters_refused),
             history_filter: probed
                 .and_then(|p| p.probe.history_filter)
                 .map(probe::filter_of),
