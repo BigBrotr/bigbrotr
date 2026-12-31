@@ -6,7 +6,7 @@
 
 use std::process::{Command, Output, Stdio};
 
-use bigbrotr_core::{Event, EventId, Kind, PubKey, RelayId, Window};
+use bigbrotr_core::{Event, EventId, Kind, KindRuns, PubKey, RelayId};
 use bigbrotr_replay::cases::Cases;
 use bigbrotr_store::dedupe::Recent;
 use bigbrotr_store::presence;
@@ -148,10 +148,6 @@ async fn the_past_of_a_relay_flows() {
         for sql in [readings, copies] {
             db.clickhouse().query(&sql).execute().await.unwrap();
         }
-        let window = Window {
-            t_from: FROM,
-            t_to: FROM + 1_000,
-        };
         // The first read of a client opens its connection.
         let count: u64 = db
             .clickhouse()
@@ -164,7 +160,8 @@ async fn the_past_of_a_relay_flows() {
             let looked = presence::looked(db.store())
                 .try_fold(0, async |n, _| Ok(n + 1))
                 .await;
-            let copies = presence::copies(db.store(), RelayId(1), window, None);
+            let above = (FROM + 1_000, EventId([0; 32]));
+            let copies = presence::copies(db.store(), RelayId(1), FROM, above, &KindRuns::all());
             let copies = copies.try_fold(0, async |n, _| Ok(n + 1)).await;
             (looked.unwrap(), copies.unwrap())
         })

@@ -10,7 +10,7 @@ mod rounds;
 use std::collections::HashSet;
 
 use bigbrotr_core::permit::{Permit, Pool, PoolKind};
-use bigbrotr_core::{Access, Event, RelayId, Window};
+use bigbrotr_core::{Access, Event, KindRuns, RelayId, Window};
 use bigbrotr_replay::fixtures::synthetic;
 use bigbrotr_store::dedupe::Seen;
 use bigbrotr_store::testkit::{self, TempDb};
@@ -1463,7 +1463,14 @@ mod chain {
             }
         };
         let stored = async || {
-            let known = bigbrotr_store::presence::copies(db.store(), relay, window, None);
+            let above = (window.t_to, bigbrotr_core::EventId([0; 32]));
+            let known = bigbrotr_store::presence::copies(
+                db.store(),
+                relay,
+                window.t_from,
+                above,
+                &KindRuns::all(),
+            );
             let known: Vec<_> = known.try_collect().await.unwrap();
             let readings = ch_count(&db, "SELECT count() FROM readings FINAL").await;
             (known.len(), readings)

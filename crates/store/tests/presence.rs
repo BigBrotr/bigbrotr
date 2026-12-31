@@ -1,5 +1,6 @@
 //! What a relay has, from the write to the answer: the two tables `presence_changes` and `readings`, written by the chain
 //! and stopped at each of its steps, and the views that say of an event where it is.
+#![allow(clippy::unwrap_used, clippy::panic)]
 
 use std::collections::{BTreeMap, BTreeSet};
 
