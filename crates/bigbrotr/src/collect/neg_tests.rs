@@ -54,6 +54,14 @@ const OCT_15: u64 = 1_697_328_000;
 /// A wait on the engines or the relay that passes this is a failure, never a pass.
 const DEADLINE: Duration = Duration::from_secs(60);
 
+/// The state of a relay that an earlier probe found to answer a question that names no id.
+pub(super) fn answers() -> actor::Stored {
+    actor::Stored {
+        broad_filters_refused: Some(false),
+        ..actor::Stored::default()
+    }
+}
+
 /// Every name is the loopback address of the replay relay.
 struct Loopback;
 
@@ -216,7 +224,7 @@ impl<'a> Harness<'a> {
         actor::spawn(
             relay,
             url,
-            actor::Stored::default(),
+            answers(),
             Shared {
                 guard: Guard::default(),
                 resolver: Arc::new(Loopback),

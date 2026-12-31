@@ -365,6 +365,14 @@ fn full() -> (Arc<KindPolicy>, Fingerprints) {
     (Arc::new(KindPolicy::all(Level::Full)), Arc::new(|_| None))
 }
 
+/// The state of a relay that an earlier probe found to answer a question that names no id.
+pub(crate) fn answers() -> actor::Stored {
+    actor::Stored {
+        broad_filters_refused: Some(false),
+        ..actor::Stored::default()
+    }
+}
+
 /// Which parts of an actor run: both, with the start of the live gap (`actor::spawn`), or only the history part
 /// (`actor::spawn_probe`), or that part with the stored cut of the relay.
 #[derive(Clone, Copy)]
@@ -389,7 +397,7 @@ impl Parts {
             Self::Both(gap_from_ms) => {
                 let stored = actor::Stored {
                     gap_from_ms,
-                    ..actor::Stored::default()
+                    ..answers()
                 };
                 let sinks = actor::Sinks {
                     live: sink.clone(),
@@ -404,13 +412,11 @@ impl Parts {
                 };
                 actor::spawn(relay, url, stored, shared, pool, sinks)
             }
-            Self::Probe => {
-                actor::spawn_probe(relay, url, actor::Stored::default(), shared, pool, sink)
-            }
+            Self::Probe => actor::spawn_probe(relay, url, answers(), shared, pool, sink),
             Self::Kept(page) => {
                 let stored = actor::Stored {
                     page: Some(page),
-                    ..actor::Stored::default()
+                    ..answers()
                 };
                 actor::spawn_probe(relay, url, stored, shared, pool, sink)
             }

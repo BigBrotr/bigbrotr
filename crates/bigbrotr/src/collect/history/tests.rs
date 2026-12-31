@@ -47,6 +47,7 @@ use super::super::flow::{self, Acting, Actors, Shares, Steer, changed};
 use super::super::lists;
 use super::super::memory::{Account, Lists};
 use super::super::metrics;
+use super::super::neg_tests::answers;
 use super::super::rows::Rows;
 use super::*;
 use crate::config;
@@ -881,7 +882,8 @@ impl Role {
                         no_live: flagged
                             .contains(id)
                             .then_some(bigbrotr_net::actor::status::NoLive::BroadFiltersRefused),
-                        ..actor::Stored::default()
+                        broad_filters_refused: Some(flagged.contains(id)),
+                        ..answers()
                     };
                     let a = actor::spawn(
                         *id,

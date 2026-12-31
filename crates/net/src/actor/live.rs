@@ -253,7 +253,7 @@ struct Live {
     /// them (docs/spec/collect.md#live, rule 2); the session opens with this id, or ends before its start
     /// (`Actor::end_waiting`).
     next: Option<Running>,
-    /// `next` waits for the proof that the relay answers a broad filter (`Ctx::proven`), and for no 60 s.
+    /// `next` waits until the relay is known to answer such a request (`Ctx::answers`), and for no 60 s.
     unproven: bool,
     /// A live `REQ` went out and no `CLOSE` or `CLOSED` ended it.
     subscribed: bool,

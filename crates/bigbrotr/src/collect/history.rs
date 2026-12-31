@@ -1196,7 +1196,7 @@ impl Runner {
             let mut stored = Stored {
                 gap_from_ms: None,
                 no_live: self.refused_by(relay),
-                unproven: probed.is_none_or(|p| p.probe.broad_filters_refused != Some(false)),
+                broad_filters_refused: probed.and_then(|p| p.probe.broad_filters_refused),
                 history_filter: probed
                     .and_then(|p| p.probe.history_filter)
                     .map(probe::filter_of),

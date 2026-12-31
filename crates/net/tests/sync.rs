@@ -1171,6 +1171,7 @@ mod sync {
         let tap = Tap::play(net.addr(0), Play::pass()).await;
         let stored = Stored {
             no_live: Some(NoLive::BroadFiltersRefused),
+            broad_filters_refused: Some(true),
             ..Stored::default()
         };
         let mut run = spawn_stored(Some(tap.addr), stored, None, None);

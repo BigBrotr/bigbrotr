@@ -134,7 +134,7 @@ pub(super) struct History<R> {
     /// starts with a page of so many (docs/spec/collect.md#page).
     came: Option<usize>,
     /// The events of the largest answer to a question without ids.
-    largest: Option<usize>,
+    largest: usize,
     /// The time that the relay took for the answer that is read now, without our own waits (`read`).
     waited: Duration,
 }
@@ -352,7 +352,7 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
             unheard: None,
             event_bytes: EVENT_BYTES_START,
             came: None,
-            largest: None,
+            largest: 0,
             waited: Duration::ZERO,
         }
     }
@@ -793,23 +793,23 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
         }
     }
 
-    /// What the relay was seen to do with questions without ids. One that a probe or a live event proved is known to answer.
+    /// What the relay was seen to do with questions without ids.
     fn seen(&self) -> Seen {
-        let is_proven = self.ctx.proven.load(Ordering::Relaxed);
+        let answers = self.ctx.answers();
         let status = self.ctx.status.borrow();
         // Where it cuts its answers is the number of its largest ones.
         let cut = status.page.and_then(|n| usize::try_from(n).ok());
         Seen {
-            largest: self.largest.max(cut).or(is_proven.then_some(0)),
+            largest: answers.then_some(self.largest.max(cut.unwrap_or(0))),
             leaves_out: status.leaves_out_ms.is_some(),
         }
     }
 
-    /// After an answer to one, or a walk. The live part reads `proven` at its next turn.
+    /// After an answer to one, or a walk.
     fn saw(&mut self, seen: Seen) {
-        self.largest = seen.largest;
-        if seen.largest.is_some() {
-            self.ctx.proven.store(true, Ordering::Relaxed);
+        if let Some(largest) = seen.largest {
+            self.largest = largest;
+            self.ctx.gave_event();
         }
         if seen.leaves_out && self.ctx.status.borrow().leaves_out_ms.is_none() {
             let now = self.ctx.shared.clock.unix_ms();

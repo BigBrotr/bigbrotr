@@ -84,20 +84,15 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
         self.frame_limit = usize::try_from(probe.frame_limit).unwrap_or(usize::MAX);
         self.ctx.history.set(probe.filter);
         let broad = probe.broad_filters_refused;
+        let probed = Probed { probe, steps };
         self.ctx.note(|s| {
-            s.broad_filters_refused = Some(broad);
-            s.auth_required = Some(probe.auth_required);
+            // One that could not tell leaves what is known: only a refusal is over, as live asks again.
+            let known = s.broad_filters_refused.filter(|refused| !refused);
+            s.broad_filters_refused = probed.broad_filters().or(known);
+            s.auth_required = Some(probed.probe.auth_required);
             s.page = None;
         });
-        let probed = Probed { probe, steps };
-        if let Some(refused) = probed.broad_filters() {
-            self.ctx.proven.store(!refused, Ordering::Relaxed);
-        }
-        if broad {
-            // An empty answer says nothing again.
-            self.largest = None;
-        }
-        // It wakes the live part, which reads `proven` then.
+        // It wakes the live part, which can wait for what the probe found.
         self.ctx
             .refuses(refused.or(broad.then_some(NoLive::BroadFiltersRefused)));
         let _ = reply.send(probed);

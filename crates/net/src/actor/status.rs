@@ -176,7 +176,8 @@ pub struct Status {
     pub bucket: f64,
     /// The history permits that the actor holds now: the reservations of its request and of its samples.
     pub credit_bytes: u64,
-    /// The last probe flagged the relay `broad filters refused`; `None` before a probe gave a result.
+    /// Whether the relay refuses a question that names no id: a probe found it, or an event came to one (`false`). `None`:
+    /// nobody knows. The one place that says whether "nothing" is an answer of the relay (docs/spec/collect.md#live-proof).
     pub broad_filters_refused: Option<bool>,
     /// The relay refused to be read without a login: the last live `REQ` of each filter, or step 1 of the last probe.
     /// `None` before either said something.

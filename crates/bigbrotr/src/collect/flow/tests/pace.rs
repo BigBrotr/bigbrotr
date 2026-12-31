@@ -75,7 +75,7 @@ async fn upgrades(key: usize) -> Vec<i64> {
             actor::spawn(
                 RelayId(u32::try_from(i).unwrap()),
                 url,
-                actor::Stored::default(),
+                answers(),
                 shared.clone(),
                 pool.clone(),
                 one_sink(sink.clone()),

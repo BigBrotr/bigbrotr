@@ -860,7 +860,7 @@ pub(super) async fn runner_over(
     let actors: Actors = Arc::new(RwLock::new(
         relays
             .iter()
-            .map(|(id, url)| (*id, spawn(*id, url.clone(), actor::Stored::default(), true)))
+            .map(|(id, url)| (*id, spawn(*id, url.clone(), answers(), true)))
             .collect(),
     ));
     let board = Board::default();

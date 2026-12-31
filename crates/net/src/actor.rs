@@ -1140,9 +1140,8 @@ pub struct Stored {
     /// What the relay refuses of what live asks, by its last probe or its last actor of this run: the actor opens no live
     /// socket until a probe takes it back (docs/spec/collect.md#no-live).
     pub no_live: Option<NoLive>,
-    /// Nobody knows whether the relay answers a broad filter: no probe measured it. Its live session claims no time before a
-    /// probe or an event of its live subscription says so (docs/spec/collect.md#live-proof).
-    pub unproven: bool,
+    /// `relay_status.broad_filters_refused`: `Status::broad_filters_refused` starts from it.
+    pub broad_filters_refused: Option<bool>,
     /// `relay_status.history_filter`: the filter that the relay took at its last probe.
     pub history_filter: Option<ReqFilter>,
     pub ladder: Ladder,
@@ -1211,11 +1210,8 @@ fn start<R: Resolve + Send + Sync + 'static>(
     let skips_stored = shared.policy.leaves_out();
     let mut first = status::Status::new(shared.clock.unix_ms());
     first.no_live = stored.no_live;
-    match stored.no_live {
-        Some(NoLive::AuthRequired) => first.auth_required = Some(true),
-        Some(NoLive::BroadFiltersRefused) => first.broad_filters_refused = Some(true),
-        Some(NoLive::Blocked) | None => {}
-    }
+    first.auth_required = (stored.no_live == Some(NoLive::AuthRequired)).then_some(true);
+    first.broad_filters_refused = stored.broad_filters_refused;
     first.attempts = stored.ladder.failures;
     first.page = stored.page;
     first.leaves_out_ms = stored.leaves_out_ms;
@@ -1236,7 +1232,6 @@ fn start<R: Resolve + Send + Sync + 'static>(
         pool,
         sink,
         no_live: Arc::new(watch::channel(stored.no_live).0),
-        proven: Arc::new(AtomicBool::new(!stored.unproven)),
         limit_zero_ignored: Arc::clone(&limit_zero_ignored),
         probed: Arc::new(AtomicBool::new(false)),
         page: Arc::new(AtomicUsize::new(page)),
@@ -1297,9 +1292,6 @@ struct Ctx<R> {
     /// What the relay refuses of what live asks (docs/spec/collect.md#no-live): the live part keeps no socket while it
     /// holds. The live part sets it at a fixed refusal of its `REQ`, a probe sets and clears it (`refuses`).
     no_live: Arc<watch::Sender<Option<NoLive>>>,
-    /// The relay is known to answer a broad filter (`Stored::unproven`): the live part sets it at an event of its live
-    /// subscription, a probe that measured it too.
-    proven: Arc<AtomicBool>,
     /// The relay answered `{"limit":0}` with a page of its store (`live::Stored`): each live `REQ` to it asks from now
     /// (docs/spec/collect.md#live). The live part sets it from the answer to its `REQ`; a probe sets or clears it.
     limit_zero_ignored: Arc<AtomicBool>,
@@ -1331,7 +1323,6 @@ impl<R> Clone for Ctx<R> {
             pool: self.pool.clone(),
             sink: self.sink.clone(),
             no_live: Arc::clone(&self.no_live),
-            proven: Arc::clone(&self.proven),
             limit_zero_ignored: Arc::clone(&self.limit_zero_ignored),
             probed: Arc::clone(&self.probed),
             page: Arc::clone(&self.page),
@@ -1855,6 +1846,18 @@ impl<R> Ctx<R> {
     fn refuses(&self, why: Option<NoLive>) {
         self.note(|s| s.no_live = why);
         self.no_live.send_replace(why);
+    }
+
+    /// Whether the relay is known to answer a question that names no id, so that "nothing" is an answer of it.
+    fn answers(&self) -> bool {
+        self.status.borrow().broad_filters_refused == Some(false)
+    }
+
+    /// An event came to a question that names no id. A refusal that a probe found stands until the next one.
+    fn gave_event(&self) {
+        if self.status.borrow().broad_filters_refused.is_none() {
+            self.note(|s| s.broad_filters_refused = Some(false));
+        }
     }
 
     /// Changes the status snapshot in place; at a new UTC day its day counters start again first.

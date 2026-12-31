@@ -195,8 +195,8 @@ async fn new_kind_joins_the_list() {
 
 // live::an_empty_relay_is_no_fault. Property: a relay that never got an event is a normal one, for as long as it has none.
 // Collect is ready, counts the relay as live, writes no row that covers its time, and leaves nothing that `doctor` finds;
-// `status` has no `NothingLive`. The same after a restart, where the gap of the stop stays open, as nobody read that time.
-// Its first event then is stored once, one live session starts with it, and the gap is asked and ends. Source of truth: the
+// `status` has no `NothingLive`. The same after a restart, where the gap goes on from the first second of the first run, as
+// nobody read that time. Its first event then is stored once, one live session starts with it, and the gap ends. Source of truth: the
 // `REQ`s that the relay got, the rows by SQL; docs/spec/collect.md#live-proof.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn an_empty_relay_is_no_fault() {
@@ -204,11 +204,12 @@ async fn an_empty_relay_is_no_fault() {
     let net = replay(1, Vec::new(), Rate::off()).await;
     let env = history_env(&db, &urls(&net));
     nothing_proven(&db);
-    let live = "SELECT count() FROM sessions FINAL WHERE method = 'live'";
+    let live = "SELECT count() FROM sessions FINAL WHERE method = 'live' AND ended > started";
     // The second recovery of a socket is `gap-1`.
     let gap = |r: &bigbrotr_replay::Req| r.sub.starts_with("gap").then(|| r.filters[0].since)?;
     let gaps = || -> Vec<u64> { net.counters(0).reqs.iter().filter_map(gap).collect() };
 
+    let first = now_ms();
     for start in 0..2 {
         let before = now_ms();
         let c = Collect::spawn(&env, &[], std::process::Stdio::null());
@@ -238,11 +239,12 @@ async fn an_empty_relay_is_no_fault() {
         if start == 0 {
             assert_eq!((gaps(), live_pos(&db, &ids).await), (vec![], vec![None]));
         } else {
-            wait_until("the gap of the stop goes on", &c, || async {
-                let pos = live_pos(&db, &ids).await[0];
-                gaps().len() == 1 && pos.is_some_and(|at| at > before)
-            })
-            .await;
+            wait_until("the recovery asks", &c, || async { gaps().len() == 1 }).await;
+            let pos = live_pos(&db, &ids).await[0];
+            assert!(
+                pos.is_some_and(|at| (first..before).contains(&at)),
+                "{pos:?}"
+            );
             let at = u64::try_from(now_ms()).unwrap() / 1_000;
             let key = &fixtures::keys()[0];
             net.publish(
@@ -256,10 +258,7 @@ async fn an_empty_relay_is_no_fault() {
             })
             .await;
             let gaps = gaps();
-            assert!(
-                matches!(gaps[..], [first, next] if next > first),
-                "{gaps:?}"
-            );
+            assert!(matches!(gaps[..], [a, b] if a == b), "{gaps:?}");
         }
         let (status, log) = c.term().await;
         assert_eq!(status.code(), Some(0), "log:\n{log}");
@@ -296,7 +295,7 @@ async fn a_refusal_is_no_proof() {
         .await;
         let (status, log) = c.term().await;
         assert_eq!(status.code(), Some(0), "log:\n{log}");
-        let live = "SELECT count() FROM sessions FINAL WHERE method = 'live'";
+        let live = "SELECT count() FROM sessions FINAL WHERE method = 'live' AND ended > started";
         assert_eq!(count(&db, live).await, 0, "start {start}");
         db.postgres_now(
             "UPDATE relay_status SET broad_filters_refused = true, probed_at = now() - interval '8 days'",

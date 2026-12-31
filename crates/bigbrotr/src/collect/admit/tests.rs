@@ -23,6 +23,7 @@ use tokio::task::JoinHandle;
 use super::super::Resolver;
 use super::super::flow::changed;
 use super::super::metrics::Verdict;
+use super::super::neg_tests::answers;
 use super::super::requests;
 use super::super::scheduler::samples::Known;
 use super::*;
@@ -2047,7 +2048,7 @@ impl Actors {
         let id = relay(db, &url).await;
         let stored = actor::Stored {
             gap_from_ms,
-            ..actor::Stored::default()
+            ..answers()
         };
         self.handles.push(actor::spawn(
             id,
