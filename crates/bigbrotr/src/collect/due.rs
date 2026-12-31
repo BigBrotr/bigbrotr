@@ -37,8 +37,9 @@ pub(crate) enum Why {
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Now {
     pub(crate) now: u64,
-    /// The oldest second that the installation wants.
+    /// The oldest second that is wanted, and the end of the newest one: `now`, or a second before it.
     pub(crate) since: u64,
+    pub(crate) until: u64,
     /// Reading again is on, and its share of the time of this relay allows it.
     pub(crate) again: bool,
 }
@@ -77,7 +78,11 @@ impl Times {
     /// All of `window` was read, or named as a second that cannot be read, by a reading that began at `at`. Readings come
     /// in the order of their beginnings.
     pub(crate) fn read(&mut self, window: Window, at: u64) {
-        let (from, to) = (window.t_from, window.t_to);
+        // What is dated later than the reading can still come.
+        let (from, to) = (window.t_from, window.t_to.min(at));
+        if from >= to {
+            return;
+        }
         let around = std::mem::take(&mut self.0).into_iter().flat_map(|p| {
             let below = Part {
                 to: p.to.min(from),
@@ -112,7 +117,7 @@ impl Times {
 
     /// The time that is read next. A window can be longer than one turn reads: what is left is due again.
     pub(crate) fn next(&self, now: Now) -> Option<(Why, Window)> {
-        let new = self.unread(now).next();
+        let new = self.new(now).next();
         // The past waits for what is young and due again: that changes most.
         let is_young = |w: &Window| w.t_to > now.now.saturating_sub(DAY);
         let again = if new.as_ref().is_some_and(is_young) {
@@ -125,38 +130,32 @@ impl Times {
             .or(new.map(|w| (Why::New, w)))
     }
 
-    /// The times that nobody heard or read, the newest first.
-    fn unread(&self, now: Now) -> impl Iterator<Item = Window> {
-        let mut top = now.now;
-        let ends = self.0.iter().rev().copied();
-        let floor = Part {
-            from: 0,
-            to: 0,
-            at: None,
-        };
-        ends.chain([floor]).filter_map(move |part| {
+    /// The times that nobody heard or read, the newest first. One that ends now counts from an hour on: without live there is
+    /// always one.
+    pub(crate) fn unread(&self, now: Now) -> impl Iterator<Item = Window> {
+        let mut top = now.until;
+        let ends = self.0.iter().rev().map(|p| (p.from, p.to));
+        ends.chain([(0, 0)]).filter_map(move |(from, to)| {
             let window = Window {
-                t_from: part.to.max(now.since),
-                t_to: top.min(now.now),
+                t_from: to.max(now.since),
+                t_to: top,
             };
-            let is_last = top == now.now;
-            top = part.from;
-            if window.is_empty() {
-                return None;
-            }
-            // No live hears the last minutes now. They are read once an hour, with the whole last day: events come late.
-            let day = window
-                .t_from
-                .min(now.now.saturating_sub(DAY))
-                .max(now.since);
-            match window.t_to - window.t_from {
-                _ if !is_last => Some(window),
-                HOUR.. => Some(Window {
-                    t_from: day,
-                    ..window
-                }),
-                _ => None,
-            }
+            top = top.min(from);
+            let is_young =
+                window.t_to == now.now && window.t_to < window.t_from.saturating_add(HOUR);
+            (!window.is_empty() && !is_young).then_some(window)
+        })
+    }
+
+    /// Those times as they are read: the newest one with the whole last day, as events come late.
+    fn new(&self, now: Now) -> impl Iterator<Item = Window> {
+        self.unread(now).map(move |w| {
+            let day = now.now.saturating_sub(DAY).max(now.since);
+            let t_from = match w.t_to == now.now {
+                true => w.t_from.min(day),
+                false => w.t_from,
+            };
+            Window { t_from, ..w }
         })
     }
 
@@ -166,10 +165,11 @@ impl Times {
     fn again(&self, now: Now) -> Option<Window> {
         let mut most: Option<(u64, Window)> = None;
         let mut parts = self.0.iter().rev().peekable();
-        let mut end = now.now - now.now % DAY;
+        // A day of today is not whole yet.
+        let mut end = now.until.min(now.now - now.now % DAY);
         while now.again && end > now.since {
             let day = Window {
-                t_from: (end - DAY).max(now.since),
+                t_from: ((end - 1) / DAY * DAY).max(now.since),
                 t_to: end,
             };
             while parts.next_if(|p| p.from >= day.t_to).is_some() {}

@@ -17,6 +17,7 @@ fn at(now: u64) -> Now {
     Now {
         now,
         since: SINCE,
+        until: now,
         again: true,
     }
 }
@@ -112,6 +113,7 @@ fn with_too_little_time_no_day_waits_for_ever() {
             let now = Now {
                 now: today * DAY,
                 since: (today - PAST) * DAY,
+                until: today * DAY,
                 again: true,
             };
             for _ in 0..a_day {
@@ -164,6 +166,25 @@ fn how_long_a_relay_waits() {
     assert_eq!(proof(Some(NOW - 3 * DAY), NOW), NOW - 3 * DAY);
 }
 
+/// A reading says nothing of what is dated after its start, as a clock that stepped back can make it.
+#[test]
+fn a_reading_says_nothing_of_the_time_after_it() {
+    let mut times = Times::default();
+    times.read(w(SINCE, NOW), NOW);
+    let before = times.clone();
+    for _ in 0..100 {
+        times.read(w(NOW - DAY, NOW), NOW - 2 * DAY);
+    }
+    assert_eq!(times, before);
+    times.read(w(NOW, NOW + 900), NOW + 60);
+    times.read(w(NOW, NOW + 900), NOW + 60);
+    assert_eq!(times.0.last().map(|p| p.to), Some(NOW + 60));
+    assert_eq!(times.0.len(), 2);
+}
+
+/// Longer than all the hours of the case.
+const READ: u64 = 1_000 * HOUR;
+
 #[derive(Clone, Debug)]
 enum Input {
     Heard(u64, u64),
@@ -199,7 +220,7 @@ proptest! {
             plain(&mut hours, &input, turn);
             match input {
                 Input::Heard(from, to) => times.heard(from * HOUR, to * HOUR + LATE),
-                Input::Read(from, to) => times.read(w(from * HOUR, to * HOUR), turn),
+                Input::Read(from, to) => times.read(w(from * HOUR, to * HOUR), READ + turn),
             }
         }
         for pair in times.0.windows(2) {
@@ -208,16 +229,16 @@ proptest! {
         }
         for (n, hour) in (0..).zip(&hours) {
             let part = times.0.iter().find(|p| w(p.from, p.to).contains(n * HOUR));
-            let says = part.map_or(0, |p| p.at.map_or(1, |turn| turn + 2));
+            let says = part.map_or(0, |p| p.at.map_or(1, |at| at - READ + 2));
             prop_assert_eq!(says, *hour, "hour {}", n);
         }
         // Whoever reads what is named, in turns of any length, comes to the end of what is new.
-        let now = Now { now: 139 * HOUR, since: 3 * HOUR, again: false };
+        let now = Now { now: 139 * HOUR, since: 3 * HOUR, until: 139 * HOUR, again: false };
         for turn in 0.. {
             let Some((why, window)) = times.next(now) else { break };
             prop_assert!(why == Why::New && turn < 300);
             let from = window.t_from.max(window.t_to.saturating_sub(7 * HOUR));
-            times.read(Window { t_from: from, ..window }, 1_000);
+            times.read(Window { t_from: from, ..window }, READ);
         }
         let is_new = |n: u64| !times.0.iter().any(|p| w(p.from, p.to).contains(n * HOUR));
         prop_assert!(!(3..138).any(is_new));

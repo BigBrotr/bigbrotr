@@ -45,6 +45,14 @@ impl Reason {
         }
     }
 
+    /// Whether it says something of the relay, and not of us.
+    pub fn is_of_relay(self) -> bool {
+        !matches!(
+            self,
+            Reason::TurnOver | Reason::Stopped | Reason::Paused | Reason::Lost
+        )
+    }
+
     /// Its word in the record. A text of the relay never gets there, only a word that we know.
     pub fn word(self) -> String {
         let word = match self {

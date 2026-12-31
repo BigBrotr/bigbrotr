@@ -199,7 +199,7 @@ impl Past {
     }
 
     /// `known`: what the record has, as `Next::Read` asked; `is_cut`: there can be more under the last one.
-    pub(crate) fn known(&mut self, known: &[Copy], is_cut: bool, now_ms: i64) -> Step {
+    pub(crate) fn known(&mut self, known: &[Copy], is_cut: bool) -> Step {
         let (known, lowest) = self.whole_seconds(known, is_cut);
         let mut came = self.came.split_off(&lowest);
         let mut oldest = Oldest::default();
@@ -229,7 +229,7 @@ impl Past {
             bottom: lowest,
             missing: Missing::new(missing, &oldest),
         });
-        self.step(there, now_ms)
+        self.step(there, 0)
     }
 
     /// The part of `known` that is compared now, and its lowest place. A cut leaves the last second for the next piece; one
@@ -249,6 +249,7 @@ impl Past {
         (&known[..above], bottom(last.created_at + 1))
     }
 
+    /// `now_ms`: when the last answer by id came, which is when what vanished was noticed.
     fn step(&mut self, mut there: Vec<PresenceChange>, now_ms: i64) -> Step {
         let mut judged = None;
         if let Some(piece) = self.piece.take() {

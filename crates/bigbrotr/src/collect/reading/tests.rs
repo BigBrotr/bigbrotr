@@ -129,7 +129,7 @@ fn settles(
             }
             Next::Read(read) => {
                 let (known, is_cut) = record.answer(&read, most);
-                step = past.known(&known, is_cut, NOW);
+                step = past.known(&known, is_cut);
             }
         }
     }

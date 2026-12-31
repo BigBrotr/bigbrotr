@@ -123,6 +123,14 @@ pub async fn newest(
     Ok((copies, is_cut))
 }
 
+/// Those of `places` that the record has of `relay`, a few thousand at most.
+pub async fn these(store: &Store, relay: RelayId, places: &[Place]) -> Result<Vec<Copy>, Error> {
+    let keys = places.iter().map(|(at, id)| (*at, *id, relay));
+    let keys: Vec<(u64, EventId, RelayId)> = keys.collect();
+    let copies = last(store.clickhouse(), &keys).await?;
+    Ok(copies.into_values().collect())
+}
+
 const READ_COPIES: &str = "read the copies of a relay";
 
 /// The rows of `copies`, against the order of the table and so with no sort: those of one event stand together, its last

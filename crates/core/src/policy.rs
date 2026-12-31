@@ -539,6 +539,22 @@ impl KindRuns {
         Self(vec![[0, u16::MAX]])
     }
 
+    /// Those that a question has to name before its time counts as read: the ones that `policy` keeps and a NIP names, or all
+    /// that a short list of it keeps; without those that relays store for nobody, or give to some alone. So a kind that is
+    /// new to this installation opens no time that was read.
+    pub fn wanted(policy: &KindPolicy) -> Self {
+        let named: Vec<Kind> = match Kinds::history(policy) {
+            Kinds::Kept(kinds) => kinds.to_vec(),
+            Kinds::Skipped(_) => LINES
+                .iter()
+                .filter(|l| l.last.0 - l.first.0 < RANGE_MAX)
+                .flat_map(|l| (l.first.0..=l.last.0).map(Kind))
+                .filter(|k| !EPHEMERAL.contains(&k.0) && policy.level(*k) != Level::Skip)
+                .collect(),
+        };
+        named.into_iter().filter(|k| !k.is_private()).collect()
+    }
+
     /// The kinds of a question; one that names none asks for all.
     pub fn asked(kinds: Option<&[Kind]>) -> Self {
         kinds.map_or_else(Self::all, |kinds| kinds.iter().copied().collect())
@@ -546,6 +562,12 @@ impl KindRuns {
 
     pub fn contains(&self, kind: Kind) -> bool {
         self.0.iter().any(|[a, b]| (*a..=*b).contains(&kind.0))
+    }
+
+    /// Whether every kind of `other` is in it.
+    pub fn covers(&self, other: &KindRuns) -> bool {
+        let is_in = |[a, b]: &[u16; 2]| self.0.iter().any(|[c, d]| c <= a && b <= d);
+        other.0.iter().all(is_in)
     }
 
     pub fn runs(&self) -> &[[u16; 2]] {
