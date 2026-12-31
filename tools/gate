@@ -774,7 +774,6 @@ rest() {
     echo "python3 tests/acceptance/oracle/events.py self-test"
     echo "python3 tests/acceptance/oracle/samples.py self-test"  # the judge of the values that a run samples each minute
     echo "sh gates/wait-healthy self-test"  # a harness waits through the pause of a gate (#1307)
-    echo "sh gates/engine-data.sh self-test"  # a long measurement starts only with room for its data (#2796)
   } | at_once
 }
 

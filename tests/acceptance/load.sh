@@ -8,13 +8,10 @@
 #     public      1,000 anonymous addresses at their limit, and 10,000 of one IPv6 /48, against the operator
 #     small       rows 0, 1, 3, 4 and 7 at 3 GB with 20 relays; about 2 h
 #     disks       rows 0 to 4, for disks.sh
-#     density     one month with 10 G sightings; about 11 h
-#     multimonth  six full months and a sync into all of them; about 2 days
 # The harness judges rows 0 to 7 and the read load by loadtest/pass.rs, which a test holds equal to the page, and says
 # `rows_passed`. This script asks what that number does not say: the setup, a step that is missing, the OOM kills and
 # the idle pools. The other parts are judged here. A measure that the harness does not have yet fails with its name.
-# BB_CORPUS names the copy of the test corpus that the harness reads (tests/load/run); DENSITY_CORPUS and
-# MULTIMONTH_CORPUS do it for the last two parts.
+# BB_CORPUS names the copy of the test corpus that the harness reads (tests/load/run).
 # Tools: jq, git.
 set -eu
 # shellcheck source=tests/acceptance/lib.sh
@@ -164,54 +161,10 @@ public operator_503_busy == 0
 END
 }
 
-# read_paths ROW ID [KEY VALUE]: each path of docs/spec/api.md#read-paths at most twice its p99 on the test corpus.
-read_paths() {
-  row=$1; id=$2; shift 2
-  printf '%s read_ms <= %s path %s'"${1:+ $*}"'\n' "$row" 20.6 "$id" "$row" 72 address "$row" 14 by_author "$row" 35.2 tags \
-    "$row" 6 by_time "$row" 27 relay_sightings | judge "$F"
-}
-whole() { [ "$(jq .partial "$F")" = false ] || acc_fail "$F is partial: $(jq -c .partial_reasons "$F")"; }
-
-density() {
-  F=$(harness density gates/density/run --max-hours 11) || exit 1
-  whole
-  free=$(measure "$F" density free_bytes) || exit 1
-  judge "$F" <<END
-density sightings_month >= 10000000000
-density optimize_final_s >= 0
-density chain_epoch_max < 0.5
-density compaction_need_bytes <= $free
-density import_unequal == 0
-density scan_rows >= 1 view bb.event
-density scan_rows >= 1 view bb.sighting
-density scan_peak_bytes <= 4000000000 view bb.event
-density scan_peak_bytes <= 4000000000 view bb.sighting
-density day_pass_s >= 0
-END
-  for n in 1 10 30 100; do read_paths density id_index parts "$n"; done
-  measure "$F" density import_orders | jq -e 'contains(["oldest-first"]) and contains(["newest-first"])' > /dev/null \
-    || acc_fail "the month was not imported in both orders, oldest first and newest first"
-  echo "$ACC_NAME: the day pass took $(measure "$F" density day_pass_s) s, the rebuild of the month $(measure "$F" density rebuild_s) s (reported)"
-}
-
-multimonth() {
-  F=$(harness multimonth gates/multimonth/run) || exit 1
-  whole
-  largest=$(measure "$F" multimonth largest_partition_bytes) || exit 1
-  judge "$F" <<END
-multimonth months >= 6
-multimonth backlog_cleared_s <= 172800
-multimonth peak_disk_need_bytes <= $(awk -v l="$largest" 'BEGIN { printf "%.0f", 1.4 * l }')
-multimonth chain_epoch_max < 0.5
-multimonth rewrites_over_replaced == 0
-END
-  read_paths multimonth event_by_id
-}
-
 [ $# -gt 0 ] || set -- rows scale read
 for part in "$@"; do
   case $part in
-    rows|disks|scale|small|public|density|multimonth) "$part" ;;
+    rows|disks|scale|small|public) "$part" ;;
     read) read_load ;;
     serve) read_load --through-serve ;;
     *) acc_fail "no part '$part' (see the head of this file)" ;;

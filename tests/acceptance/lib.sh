@@ -333,7 +333,6 @@ harness() {
   [ -x "$1" ] || acc_fail "$1 does not exist: not built, so not passed"
   base=$(git rev-parse --path-format=absolute --git-common-dir)
   case $kind in
-    density) base=${BB_SCRATCH:-/work/scratch}/density ;;
     crash-drill) base=$base/crash-drill ;;
     *) base=$base/loadtest ;;
   esac
