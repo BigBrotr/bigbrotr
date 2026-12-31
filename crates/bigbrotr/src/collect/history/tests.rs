@@ -19,7 +19,7 @@ use bigbrotr_core::refusal::Pause;
 use bigbrotr_core::url::{Network, RelayUrl, canonical};
 use bigbrotr_core::verify;
 use bigbrotr_core::{Event, EventId, KindPolicy, Level, Method, Received, RelayId, SessionId};
-use bigbrotr_net::actor::{self, Ids, Limits, Report, Sinks, Stop};
+use bigbrotr_net::actor::{self, Ids, Limits, Report, Sinks, Stop, UNHEARD};
 use bigbrotr_net::addr::{Clock as NetClock, Table, TokioClock};
 use bigbrotr_net::auth::Identity;
 use bigbrotr_net::dial::{Dns, Guard, Resolve};
@@ -175,6 +175,11 @@ impl NetClock for PlanNet {
             return self.tokio.unix_ms();
         }
         i64::try_from((START_S + self.moved()) * 1000).unwrap()
+    }
+
+    /// The hours of the plan are no sleep of the machine.
+    fn ahead_ms(&self) -> i64 {
+        0
     }
 
     fn sleep(
@@ -603,7 +608,7 @@ impl Role {
             .await
             .unwrap();
         let listed: Vec<RelayId> = relays.iter().map(|(id, _)| *id).collect();
-        writers.live.live_gaps(&listed).await.unwrap();
+        writers.live.live_gaps(&listed, UNHEARD).await.unwrap();
         let flagged: BTreeSet<RelayId> = db
             .store()
             .probes(&listed)

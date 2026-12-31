@@ -10,7 +10,7 @@ use serde_json::{Map, Value};
 use tokio_postgres::types::{FromSql, Type};
 use tokio_postgres::{GenericClient, Row};
 
-use super::{BoxError, Json, get, text_enum};
+use super::{BoxError, Json, get, json, text_enum};
 use crate::coordination::Coordination;
 use crate::migrations::{LOCK, SCHEMA};
 use crate::pg::Again;
@@ -127,6 +127,19 @@ pub(crate) async fn without_statistics(c: &impl GenericClient) -> Result<(), Err
         "write the statistics of a restore into the row of maintain",
     ))?;
     Ok(())
+}
+
+/// The bytes that the census counted in its month (`transfer::MonthCount`); `None`: it never ran.
+pub async fn census_transfer(c: &impl GenericClient) -> Result<Option<Value>, Error> {
+    let at = "read the bytes of the census";
+    let row = c
+        .query_opt(
+            "SELECT fields->'transfer' FROM role_status WHERE role = 'census'",
+            &[],
+        )
+        .await
+        .map_err(pg_error(at))?;
+    row.map_or(Ok(None), |row| json(&row, 0, at))
 }
 
 /// The time in which starts after a run with no clean stop count (docs/spec/flow.md#alerts, `RoleDown`).

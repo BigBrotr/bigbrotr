@@ -12,7 +12,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use bigbrotr_core::Event;
 use bigbrotr_core::url::canonical;
-use bigbrotr_replay::fixtures::synthetic_at;
+use bigbrotr_replay::fixtures::{synthetic, synthetic_at};
 use bigbrotr_replay::{Hostile, Rate};
 use bigbrotr_store::migrations::{
     self, CLICKHOUSE, Files, MigrateDoc, Migration, Mode, Options, SchemaLock,
@@ -30,7 +30,7 @@ use super::served::{ADMITTED_KNOWN, listening, scrape};
 use super::{
     COLLECT, UNANSWERED_GAP, assert_doctor_zero, assert_invariants_zero, copies, doctor, env,
     exited, gap_since, holders, invariants, live_only, live_only_ticking, live_pos, lock_free,
-    pairs, recovery_since, relay_ids, w_ms,
+    pairs, recovery_since, relay_ids, stop_gap, w_ms,
 };
 
 pub(super) fn now_ms() -> i64 {
@@ -338,9 +338,9 @@ async fn ticks_ask_no_other_role() {
     assert_eq!(status.code(), Some(0), "{log}");
 }
 
-// Property: after an unclean stop, a cursor after W moves back to W, one with no position gets W, where the stop ended
-// live, and one before W, an older gap, does not move. The log says how many moved back; no session, cursor or relay
-// row is deleted; the `open` row is closed `interrupted` and covers nothing. After the clean stop of that start
+// Property: after an unclean stop, a cursor after the gap of the stop moves back to its start, one with no position
+// gets it, and one before it, an older gap, does not move. The log says how many moved back; no session, cursor or
+// relay row is deleted; the `open` row is closed `interrupted` and covers nothing. After the clean stop of that start
 // `collect_span` has the times of every session: of the one that the start closed, and of those that the stop ended.
 // Source of truth: docs/spec/collect.md#start-stop-crash (step 3) and #sessions (the written window of a closed session
 // is what it covers; `open` covers nothing yet), docs/spec/data.md#collect-span; the seeded rows of this test.
@@ -359,8 +359,8 @@ async fn repair_after_unclean_stop() {
     let positions = positions(&db, &relays).await;
     let want = [
         (s.held, Some(s.w_ms - 300_000)),
-        (s.ahead, Some(s.w_ms)),
-        (s.none, Some(s.w_ms)),
+        (s.ahead, Some(stop_gap(s.w_ms))),
+        (s.none, Some(stop_gap(s.w_ms))),
     ];
     assert_eq!(positions, BTreeMap::from(want));
     assert_eq!(moved_back(&log), Some(1), "log:\n{log}");
@@ -508,7 +508,7 @@ async fn repair_stopped_midway_runs_again() {
     assert_eq!(status.code(), Some(0), "log:\n{log}");
     assert!(completed(&log).is_empty(), "log:\n{log}");
     assert_eq!(moved_back(&log), None, "log:\n{log}");
-    assert_eq!(at().await, Some(s.w_ms));
+    assert_eq!(at().await, Some(stop_gap(s.w_ms)));
     assert_eq!(
         session(&db, s.open_id).await,
         ("interrupted".into(), 5000, 5000)
@@ -1084,7 +1084,7 @@ async fn known_after_restart() {
         let db = TempDb::new().await;
         let net = replay(2, Vec::new(), Rate::off()).await;
         let now_s = u64::try_from(now_ms() / 1000).unwrap();
-        // Outside the gap that a restart asks (from W - 120 s): each comes once more, by the publish below.
+        // Outside the gap that a restart asks: each comes once more, by the publish below.
         let mut events: Vec<Event> = synthetic_at(20, now_s - 7_200);
         events.extend(synthetic_at(1, now_s - 49 * 3_600));
 
@@ -1470,7 +1470,7 @@ async fn past_w_or_open(db: &TempDb, w_ms: i64) -> u64 {
 // Property: a live migration announcement makes collect pause at a governor tick: it closes every session at W (no
 // `open` row, none ends past W), acknowledges its last epoch, releases the schema lock and writes nothing while the
 // relays keep taking events; when `migrate` gives up and deletes the row, collect resumes as after a start: each relay
-// asks its gap as `req` from W − 120 s, and every event that the relays took during the pause has a `req` sighting of
+// asks the gap of W as `req`, and every event that the relays took during the pause has a `req` sighting of
 // each relay and no `live` one. Hostile: the relays keep taking events across the pause. Restricted: collect reads
 // the engines as the ClickHouse user `collect`; the role that holds on is another role. Sources of truth:
 // docs/spec/collect.md#start-stop-crash ("An upgrade", step 6) and docs/spec/deploy.md#upgrade (steps 1, 2 and 4);
@@ -1520,7 +1520,11 @@ async fn announcement_pauses_and_resumes() {
     .await;
     live_open(&db, &c, 2).await;
     for r in 0..2 {
-        assert_eq!(recovery_since(&net, r), [Some(gap_since(w))], "relay {r}");
+        assert_eq!(
+            recovery_since(&net, r),
+            [Some(gap_since(stop_gap(w)))],
+            "relay {r}"
+        );
     }
     assert!(pairs(&db, "live").await.is_disjoint(&copies(&paused, &ids)));
     assert_eq!(c.count("collect starts"), 2);
@@ -1651,7 +1655,8 @@ async fn postgres_tables(db: &TempDb) -> i64 {
 // `pg_locks`, `pg_tables` and `collect_stop` by SQL.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn unmigrated_waits_then_starts() {
-    let net = replay(1, Vec::new(), Rate::off()).await;
+    // Its probe finds the event, so its live session may start (docs/spec/collect.md#live-proof).
+    let net = replay(1, synthetic(1), Rate::off()).await;
     // The user `collect` of the server, which the schema file makes: a new engine has it only after a first `migrate`.
     let _users = TempDb::new().await;
     let db = TempDb::unmigrated().await;
@@ -1762,11 +1767,11 @@ async fn start_waits_for_an_apply() {
 // Property: a pause survives the races around it. (1) `migrate` gives up while collect still commits its last epoch
 // (at the line that asks the pause): collect ends its pause and resumes. (2) Two collect processes against one
 // announcement: the paused one is killed (SIGKILL), a second starts and waits at step 2 holding the collect lock, a
-// third exits 1 at that lock; after `migrate` gives up the second resumes and asks each gap from the W of the pause
-// − 120 s. (3) A SIGTERM during the pause ends collect with exit 0. Each time nothing is written while paused, and
-// after the last stop every invariant of doctor/1 is 0. Sources of truth: docs/spec/collect.md#role (one collect per
-// database: exit 1) and #start-stop-crash ("An upgrade", "Clean stop"); docs/spec/deploy.md#upgrade; the `batch` rows
-// and the record by SQL; the `REQ` log of the replay relays.
+// third exits 1 at that lock; after `migrate` gives up the second resumes and asks each relay the gap of the pause. (3)
+// A SIGTERM during the pause ends collect with exit 0. Each time nothing is written while paused, and after the last
+// stop every invariant of doctor/1 is 0. Sources of truth: docs/spec/collect.md#role (one collect per database: exit 1)
+// and #start-stop-crash ("An upgrade", "Clean stop"); docs/spec/deploy.md#upgrade; the `batch` rows and the record by
+// SQL; the `REQ` log of the replay relays.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn announcement_races() {
     let db = TempDb::new().await;
@@ -1808,7 +1813,7 @@ async fn announcement_races() {
     for r in 0..2 {
         assert_eq!(
             recovery_since(&net, r).last(),
-            Some(&Some(gap_since(w))),
+            Some(&Some(gap_since(stop_gap(w)))),
             "relay {r}"
         );
     }
@@ -1825,11 +1830,12 @@ async fn announcement_races() {
 }
 
 // Property: a pause while each relay has a gap that no recovery answered keeps the gap's start: after a clean stop at
-// W1, a start whose recoveries get no `EOSE` (`UNANSWERED_GAP`) keeps each live `pos` at W1; an announcement pauses
-// collect, which leaves each `pos` at W1, not at the W of the pause; after `migrate` gives up, each relay asks again
-// from W1 − 120 s, and the events published during the pause have their `req` sightings. Hostile: a recovery in
-// flight at the pause. Sources of truth: docs/spec/collect.md#live ("the kept start of a gap") and #start-stop-crash
-// ("An upgrade": the `pos` statement, then step 6); the cursors by SQL; the `REQ` log of the replay relays.
+// W1, a start whose recoveries get no `EOSE` (`UNANSWERED_GAP`) keeps each live `pos` at G, the gap of W1; an
+// announcement pauses collect, which leaves each `pos` at G, not at the gap of the pause; after `migrate` gives up,
+// each relay asks again from G − 120 s, and the events published during the pause have their `req` sightings. Hostile:
+// a recovery in flight at the pause. Sources of truth: docs/spec/collect.md#live ("the kept start of a gap") and
+// #start-stop-crash ("An upgrade": the `pos` statement, then step 6); the cursors by SQL; the `REQ` log of the replay
+// relays.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn announcement_during_gap_keeps_its_start() {
     let db = TempDb::new().await;
@@ -1840,6 +1846,7 @@ async fn announcement_during_gap_keeps_its_start() {
     assert_eq!(status.code(), Some(0), "log:\n{log}");
     let ids = relay_ids(&db, &net).await;
     let w1 = w_ms(&db).await;
+    let gap = stop_gap(w1);
     for r in 0..2 {
         net.set_hostile(r, Some(UNANSWERED_GAP)).unwrap();
     }
@@ -1855,11 +1862,11 @@ async fn announcement_during_gap_keeps_its_start() {
     })
     .await;
     wait_until("W has moved on", &c, || async { w_ms(&db).await > w1 }).await;
-    assert_eq!(live_pos(&db, &ids).await, [Some(w1), Some(w1)]);
+    assert_eq!(live_pos(&db, &ids).await, [Some(gap); 2]);
     let (run, clock) = migrate_ahead(&db);
     announced(&clock).await;
     logged(&c, "collect paused for a migration", 1).await;
-    assert_eq!(live_pos(&db, &ids).await, [Some(w1), Some(w1)]);
+    assert_eq!(live_pos(&db, &ids).await, [Some(gap); 2]);
     let paused = ago(4, 20);
     publish(&net, &paused);
     lock_free(&db, &c).await;
@@ -1876,11 +1883,11 @@ async fn announcement_during_gap_keeps_its_start() {
     for r in 0..2 {
         assert_eq!(
             recovery_since(&net, r),
-            [Some(gap_since(w1)), Some(gap_since(w1))],
+            [Some(gap_since(gap)); 2],
             "relay {r}"
         );
     }
-    assert_eq!(live_pos(&db, &ids).await, [Some(w1), Some(w1)]);
+    assert_eq!(live_pos(&db, &ids).await, [Some(gap); 2]);
     census.release().await.unwrap();
     let (status, log) = c.term().await;
     assert_eq!(status.code(), Some(0), "log:\n{log}");

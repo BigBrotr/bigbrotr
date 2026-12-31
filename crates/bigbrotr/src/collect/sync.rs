@@ -6,7 +6,7 @@
 use std::collections::{BTreeMap, HashMap};
 
 use bigbrotr_core::session::Status;
-use bigbrotr_core::{RelayId, Window};
+use bigbrotr_core::{RelayId, SessionId, Window};
 use bigbrotr_store::pg::rows::job::SyncRow;
 
 /// A row whose relay refused its window at first this long ago, and of which nothing was covered since, ends `failed` at the
@@ -29,8 +29,9 @@ struct Asked {
     runs: bool,
     /// The first refusal since a session covered a part of the window, and the last one, Unix seconds.
     refused: Option<(u64, u64)>,
-    /// How its last session ended.
+    /// How its last session ended, and that session.
     last: Option<Status>,
+    session: Option<SessionId>,
     /// How it ended, `done` or not, until the row says so.
     end: Option<bool>,
 }
@@ -38,6 +39,7 @@ struct Asked {
 /// The end of a session that asked a part of a window.
 #[derive(Clone, Copy, Debug)]
 pub(super) struct Came {
+    pub(super) session: SessionId,
     pub(super) status: Status,
     pub(super) covered: Window,
     /// The relay did not end it for good: a fault, a stop or a brake of this installation cut it, the window goes on by
@@ -69,6 +71,7 @@ impl Syncs {
                 runs: row.running,
                 refused: None,
                 last: None,
+                session: None,
                 end: None,
             };
             let asked = before.remove(&row.id).unwrap_or_else(new);
@@ -116,12 +119,13 @@ impl Syncs {
             return;
         };
         let Came {
+            session,
             status,
             covered,
             again,
             at,
         } = came;
-        a.last = Some(status);
+        (a.last, a.session) = (Some(status), Some(session));
         if covered.t_from < a.left.t_to && a.left.t_to <= covered.t_to {
             a.left.t_to = covered.t_from.max(a.left.t_from);
             a.refused = None;
@@ -158,6 +162,11 @@ impl Syncs {
             .collect()
     }
 
+    /// The last session of the row `id`. The rows of those before it are in the record no later than its own.
+    pub(super) fn last_session(&self, id: i64) -> Option<SessionId> {
+        self.0.get(&id)?.session
+    }
+
     /// The row `id` says how it ended.
     pub(super) fn ended(&mut self, id: i64) {
         self.0.remove(&id);
@@ -188,6 +197,7 @@ mod tests {
 
     fn came(status: Status, covered: Window) -> Came {
         Came {
+            session: SessionId(1),
             status,
             covered,
             again: false,
@@ -259,10 +269,8 @@ mod tests {
                 s.came(
                     4,
                     Came {
-                        status,
-                        covered,
                         again,
-                        at: 0,
+                        ..came(status, covered)
                     },
                 );
                 let failed = (4, (false, Some(status)));
@@ -339,12 +347,10 @@ mod tests {
             let mut s = Syncs::default();
             s.read(vec![row(4, A, w(10, 100))]);
             let mut end = |status, covered, at| {
-                let again = true;
                 let came = Came {
-                    status,
-                    covered,
-                    again,
+                    again: true,
                     at,
+                    ..came(status, covered)
                 };
                 s.came(4, came);
                 (s.is_refused(4, at), s.ends())

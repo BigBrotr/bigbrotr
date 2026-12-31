@@ -48,8 +48,15 @@ impl<R: Resolve + Send + Sync + 'static> Actor<R> {
                 self.subscribe(c);
             }
         }
+        if c.live.unproven && self.ctx.proven.load(Ordering::Relaxed) {
+            c.live.unproven = false;
+            // A brake of ours that stops the socket leaves the start to the 60 s restart.
+            if c.pauses.stopped_ms().is_none() {
+                self.restart(c, "proof").await;
+            }
+        }
         if self.restart_at(c).is_some_and(|r| r <= now) {
-            self.restart(c).await;
+            self.restart(c, "resume").await;
         }
         let renew = c.renew_at.is_some_and(|r| r <= now);
         if renew && !paused && c.live.session.is_some() {
@@ -63,7 +70,7 @@ impl<R: Resolve + Send + Sync + 'static> Actor<R> {
     /// (docs/spec/collect.md#live, rule 2). `None` while reading is stopped or no restart waits.
     pub(super) fn restart_at(&self, c: &Conn) -> Option<Duration> {
         let waits = c.live.next.is_some() && c.live.session.is_none() && c.live.unanswered == 0;
-        if !waits {
+        if !waits || c.live.unproven {
             return None;
         }
         c.pauses.may_start()
@@ -109,13 +116,13 @@ impl<R: Resolve + Send + Sync + 'static> Actor<R> {
         }
     }
 
-    /// The 60 s restart: the next live session opens now on the same subscription, and the recovery asks the gap.
-    pub(super) async fn restart(&mut self, c: &mut Conn) {
+    /// The 60 s restart, or the proof: the next live session opens now on the same subscription, and the recovery asks the gap.
+    pub(super) async fn restart(&mut self, c: &mut Conn, how: &'static str) {
         if c.live.next.is_none() {
             return;
         }
         let at = self.ctx.shared.clock.unix_ms();
-        self.open_live(c, "resume", at).await;
+        self.open_live(c, how, at).await;
         c.renew_at = Some(self.ctx.shared.clock.now() + RENEW);
         c.want_gap = self.gap_from_ms.is_some();
     }
@@ -145,8 +152,17 @@ impl<R: Resolve + Send + Sync + 'static> Actor<R> {
         c.live.next = None;
     }
 
-    /// The live session starts at `at` by `how`; its open row goes to collect through `emit`.
+    /// The live session starts at `at` by `how`; its open row goes to collect through `emit`. On a relay that is not known
+    /// to answer a broad filter it waits in `next` for the proof: no session covers that time
+    /// (docs/spec/collect.md#live-proof).
     pub(super) async fn open_live(&mut self, c: &mut Conn, how: &'static str, at: i64) {
+        if !self.ctx.proven.load(Ordering::Relaxed) {
+            c.live.unproven = true;
+            if c.live.next.is_none() {
+                self.stage_next_live(c, at).await;
+            }
+            return;
+        }
         let mut live = self.next_live(c, at).await;
         live.start = Some(how);
         c.live.session = Some(self.announce(c, live).await);

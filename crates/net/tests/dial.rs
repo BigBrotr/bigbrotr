@@ -15,7 +15,8 @@ mod dial {
     use std::io::ErrorKind;
     use std::net::{IpAddr, SocketAddr};
     use std::path::{Path, PathBuf};
-    use std::sync::Mutex;
+    use std::sync::atomic::{AtomicU64, Ordering};
+    use std::sync::{Arc, Mutex};
     use std::time::Duration;
 
     use bigbrotr_core::relay_state::CheckReason;
@@ -1356,8 +1357,13 @@ mod dial {
         use tokio_tungstenite::MaybeTlsStream;
         use tokio_tungstenite::tungstenite::Message;
 
+        let received = Arc::<AtomicU64>::default();
         let guard = Guard::default().with_roots(common::tls::roots());
+        let guard = guard.counts(Arc::clone(&received));
         let (got, front, _net, corpus) = dial_the_front(&guard).await;
+        // The handshake brought the certificate, before any message.
+        let shaken = received.load(Ordering::Relaxed);
+        assert!(shaken > 500, "{shaken}");
         let mut socket = got.unwrap().socket;
         assert_eq!(socket.peer, Some(front.addr));
         assert!(
@@ -1391,6 +1397,9 @@ mod dial {
         want.sort();
         assert_eq!(want.len(), FRONT_EVENTS);
         assert_eq!(events, want);
+        let bytes: usize = want.iter().map(String::len).sum();
+        let read = received.load(Ordering::Relaxed) - shaken;
+        assert!(read > u64::try_from(bytes).unwrap(), "{read} of {bytes}");
         socket.ws.close(None).await.unwrap();
     }
 

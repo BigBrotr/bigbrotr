@@ -146,6 +146,35 @@ impl Store {
         Ok(row.and_then(|r| r.get::<_, Option<i64>>(0)))
     }
 
+    /// Each of `gaps` has a gap from its Unix millisecond on, or from its `pos` when that is earlier: the `pos` of each now.
+    pub(crate) async fn open_gaps(
+        &self,
+        gaps: &[(RelayId, i64)],
+    ) -> Result<HashMap<RelayId, i64>, Error> {
+        let mut keys = Vec::with_capacity(gaps.len());
+        for (relay, _) in gaps {
+            keys.push(relay_key(*relay)?);
+        }
+        let from: Vec<i64> = gaps.iter().map(|(_, from)| *from).collect();
+        let (keys, from) = (&keys, &from);
+        let rows = self
+            .postgres_run(Again::Always, |pg| async move {
+                pg.query(
+                    "INSERT INTO cursor (relay, pos) SELECT * FROM unnest($1::integer[], $2::bigint[]) \
+                     ON CONFLICT (relay) DO UPDATE SET pos = LEAST(cursor.pos, EXCLUDED.pos) RETURNING relay, pos",
+                    &[keys, from],
+                )
+                .await
+                .map_err(pg_error("keep the start of a first gap"))
+            })
+            .await?;
+        let relay = |r: &Row| u32::try_from(r.get::<_, i32>(0)).map(RelayId).ok();
+        Ok(rows
+            .iter()
+            .filter_map(|r| Some((relay(r)?, r.get(1))))
+            .collect())
+    }
+
     /// W, in Unix milliseconds: the receive time up to which every live row of every relay is in a confirmed epoch
     /// (docs/spec/collect.md, W). `None` before the first epoch of collect.
     pub async fn w_ms(&self) -> Result<Option<i64>, Error> {

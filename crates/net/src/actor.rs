@@ -62,6 +62,7 @@ pub use asks::HistoryAsks;
 use asks::HistoryFilter;
 use history::{Check, History, Work};
 use live::Actor;
+pub use live::UNHEARD;
 use own::Own;
 pub use own::OwnFault;
 use status::{Fault, NoLive, Outcome, ReqFilter};
@@ -1088,6 +1089,9 @@ pub struct Stored {
     /// What the relay refuses of what live asks, by its last probe or its last actor of this run: the actor opens no live
     /// socket until a probe takes it back (docs/spec/collect.md#no-live).
     pub no_live: Option<NoLive>,
+    /// Nobody knows whether the relay answers a broad filter: no probe measured it. Its live session claims no time before a
+    /// probe or an event of its live subscription says so (docs/spec/collect.md#live-proof).
+    pub unproven: bool,
     /// `relay_status.history_filter`: the filter that the relay took at its last probe.
     pub history_filter: Option<ReqFilter>,
     pub ladder: Ladder,
@@ -1178,6 +1182,7 @@ fn start<R: Resolve + Send + Sync + 'static>(
         pool,
         sink,
         no_live: Arc::new(watch::channel(stored.no_live).0),
+        proven: Arc::new(AtomicBool::new(!stored.unproven)),
         limit_zero_ignored: Arc::clone(&limit_zero_ignored),
         probed: Arc::new(AtomicBool::new(false)),
         page: Arc::new(AtomicUsize::new(page)),
@@ -1238,6 +1243,9 @@ struct Ctx<R> {
     /// What the relay refuses of what live asks (docs/spec/collect.md#no-live): the live part keeps no socket while it
     /// holds. The live part sets it at a fixed refusal of its `REQ`, a probe sets and clears it (`refuses`).
     no_live: Arc<watch::Sender<Option<NoLive>>>,
+    /// The relay is known to answer a broad filter (`Stored::unproven`): the live part sets it at an event of its live
+    /// subscription, a probe that measured it too.
+    proven: Arc<AtomicBool>,
     /// The relay answered `{"limit":0}` with a page of its store (`live::Stored`): each live `REQ` to it asks from now
     /// (docs/spec/collect.md#live). The live part sets it from the answer to its `REQ`; a probe sets or clears it.
     limit_zero_ignored: Arc<AtomicBool>,
@@ -1269,6 +1277,7 @@ impl<R> Clone for Ctx<R> {
             pool: self.pool.clone(),
             sink: self.sink.clone(),
             no_live: Arc::clone(&self.no_live),
+            proven: Arc::clone(&self.proven),
             limit_zero_ignored: Arc::clone(&self.limit_zero_ignored),
             probed: Arc::clone(&self.probed),
             page: Arc::clone(&self.page),
@@ -1346,10 +1355,11 @@ struct Running {
     /// The last copy at `skip` that `admit` read for collect, until the caller takes it (`Ctx::skip`).
     skip: Option<Skipped>,
     /// A body fetch: the id of each body that `admit` rejected and that parses as an event, with the `pages` at its
-    /// last copy. A cut answer leaves such an id, so the fetch asks it again and gets the same body: the first copy of
-    /// it in a later request counts nothing (docs/spec/collect.md#verification, "The 1% rule"). A body that does not
-    /// parse gives no id: each repeat counts it again in `rejected`. `None` in every other session.
-    bad: Option<HashMap<EventId, u64>>,
+    /// last copy, and whether one counted as `invalid`. A cut answer leaves such an id, so the fetch asks it again and
+    /// gets the same body: the first copy of it in a later request counts nothing (docs/spec/collect.md#verification, "The
+    /// 1% rule"), but the first one that is invalid. A body that does not parse gives no id: each repeat counts it again in
+    /// `rejected`. `None` in every other session.
+    bad: Option<HashMap<EventId, (u64, bool)>>,
     /// The clock time at which the last request of this session went out: the probe times its steps from it.
     sent: Option<Duration>,
     /// The same time in Unix milliseconds: the `asked_at` of the ids of a spot check.
@@ -1482,21 +1492,23 @@ impl Running {
             }
             Err(reject) => reject,
         };
-        if let (Some(event), Some(bad)) = (event, &mut self.bad)
-            && bad
-                .insert(event.id, self.cost.pages)
-                .is_some_and(|last| last < self.cost.pages)
-        {
-            // On neither side of the 1% rule.
-            self.received -= 1;
-            return Ok(Err(reject));
+        let invalid = matches!(reject, Reject::BadId | Reject::BadSig);
+        if let (Some(event), Some(bad)) = (event, &mut self.bad) {
+            let pages = self.cost.pages;
+            let (last, counted) = bad.get(&event.id).copied().unwrap_or((pages, false));
+            bad.insert(event.id, (pages, counted || invalid));
+            if last < pages && (counted || !invalid) {
+                // On neither side of the 1% rule.
+                self.received -= 1;
+                return Ok(Err(reject));
+            }
         }
         let key = match reject {
             Reject::TooLarge(kind) => format!("too_large:{}", kind.0),
             other => other.reason().to_owned(),
         };
         *self.rejected.entry(key).or_default() += 1;
-        if matches!(reject, Reject::BadId | Reject::BadSig) {
+        if invalid {
             self.invalid += 1;
             let limit = self
                 .received
