@@ -519,13 +519,6 @@ impl Query {
         self.read(&sql, "runs of the ranking", rest).await
     }
 
-    /// One converged run, however old: every run has its row for ever, also when its keys are gone.
-    pub(crate) async fn run(&self, run: u32, rest: Rest) -> Result<Option<Run>, LookupError> {
-        let sql = format!("{RUN} WHERE converged = 1 AND run = {run}");
-        let found: Vec<Run> = self.read(&sql, "one run of the ranking", rest).await?;
-        Ok(found.into_iter().next())
-    }
-
     /// Why there is no rank with seeds and no run that has its keys.
     pub(crate) async fn unranked(&self, rest: Rest) -> Result<RankSurface, ReadError> {
         if self.failed(rest).await.rank().0.is_some() {

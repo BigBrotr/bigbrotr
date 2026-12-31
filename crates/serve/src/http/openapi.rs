@@ -80,9 +80,7 @@ pub(crate) fn example(name: &str) -> Option<&'static str> {
     }
     golden! {
         "author" "checks" "count" "coverage" "event" "event_relays" "events" "index" "kinds" "meta" "nip11" "nip11_doc" "rank" "rank_estimate" "relay"
-        "relay_counts" "relays" "resolve" "stats" "stats.arrival_spread" "stats.author_volume" "stats.authors" "stats.cited" "stats.delay"
-        "stats.deletion_compliance" "stats.deletions" "stats.events" "stats.no_holder_left" "stats.one_group" "stats.overlap" "stats.relay" "stats.relay_census" "stats.relay_reach"
-        "stats.replication" "stats.selective_absence" "stats.spot_checks" "stats.summary" "stats.zaps" "status" "status.hours"
+        "relay_counts" "relays" "resolve" "status" "status.hours"
     }
 }
 
@@ -204,7 +202,6 @@ fn problems(
         (group == "status", ProblemType::NoStatus),
         (names_event, ProblemType::IndexIncomplete),
         (searches, ProblemType::SearchBuilding),
-        (group == "stats", ProblemType::StatisticsUnavailable),
         (group == "rank", ProblemType::RankUnavailable),
         (access == RouteAccess::Public, ProblemType::Busy),
         (

@@ -1,4 +1,4 @@
-//! What an answer says of a statistics table whose last run failed (docs/spec/statistics.md#failed): maintain writes the
+//! What an answer says of a table whose last run failed: maintain writes the
 //! list into its status row at each tick, and every surface reads it there.
 
 use bigbrotr_core::clock;
@@ -6,7 +6,6 @@ use bigbrotr_core::doc::{DISCOVERY, FailedTable, FirstCount, Missing, MissingWor
 use bigbrotr_store::lookup::LookupError;
 use bigbrotr_store::pg::rows::role_status::{Role, RoleStatus};
 
-use crate::coverage::month_name;
 use crate::first_count::COUNTING_S;
 use crate::status::{FAILED, field, runs};
 use crate::{Query, Rest};
@@ -15,7 +14,7 @@ use crate::{Query, Rest};
 const RANK: &str = "rank";
 
 /// What is known of the runs that failed. It is beside the numbers of an answer, which are in ClickHouse.
-#[derive(Debug, Default, serde::Serialize)]
+#[derive(Debug, Default)]
 pub(crate) struct Failures {
     /// The tables that failed and those that wait behind them, as maintain last said it: only maintain makes them again.
     tables: Vec<FailedTable>,
@@ -50,28 +49,13 @@ impl Failures {
 
     /// The first of them that is one of the tables of an answer, one that failed itself before one that waits, else the
     /// word of `failed` in its `missing`: with none it would say that every table is made. A failure that maintain said
-    /// before it stopped has the word for its next try. `asked`: the first and the last month of the answer, YYYYMM: a month
-    /// outside of them is not missing in it.
+    /// before it stopped has the word for its next try.
     pub(crate) fn among(
         &self,
         is_read: impl Fn(&str) -> bool,
-        asked: Option<(u32, u32)>,
     ) -> (Option<FailedTable>, Option<(String, MissingWord)>) {
-        let lacks = |failed: &&FailedTable| {
-            asked.is_none_or(|(from, to)| {
-                // the names of the months have the order of the time, and those before 2020 are one
-                let is_asked = |month: &String| match month.as_str() {
-                    "before 2020" => from < 202_001,
-                    "from 2040" => to > 203_912,
-                    month => (month_name(from).as_str()..=month_name(to).as_str()).contains(&month),
-                };
-                failed.months.is_empty() || failed.months.iter().any(is_asked)
-            })
-        };
         let read = self.tables.iter().filter(|failed| is_read(&failed.table));
-        let failed = read
-            .filter(lacks)
-            .min_by_key(|failed| failed.waits_for.is_some());
+        let failed = read.min_by_key(|failed| failed.waits_for.is_some());
         let of = match failed {
             Some(_) => "failed.next_ms",
             None => "failed",
@@ -84,7 +68,7 @@ impl Failures {
 
     /// The run of the ranking, by the rule of `among`.
     pub(crate) fn rank(&self) -> (Option<Box<FailedTable>>, Option<(String, MissingWord)>) {
-        let (failed, unknown) = self.among(|table| table == RANK, None);
+        let (failed, unknown) = self.among(|table| table == RANK);
         (failed.map(Box::new), unknown)
     }
 }
@@ -109,13 +93,11 @@ impl Query {
         }
     }
 
-    /// `first` of a count that waits for one of `tables`, with the failure of it; no table: for any one. `asked`: as in
-    /// `Failures::among`.
+    /// `first` of a count that waits for one of `tables`, with the failure of it; no table: for any one.
     pub(crate) async fn or_failed(
         &self,
         first: FirstCount,
         tables: &[&str],
-        asked: Option<(u32, u32)>,
         rest: Rest,
     ) -> FirstCount {
         // a run of the ranking and a pass of the discovery hold back no count
@@ -123,7 +105,7 @@ impl Query {
             [] => ![RANK, DISCOVERY].contains(&table),
             tables => tables.contains(&table),
         };
-        let (failed, unknown) = self.failed(rest).await.among(is_read, asked);
+        let (failed, unknown) = self.failed(rest).await.among(is_read);
         let first = FirstCount {
             missing: Missing(unknown.into_iter().collect()),
             ..first
@@ -167,13 +149,13 @@ mod tests {
 
     const NOW: i64 = 1_798_520_000_000;
 
-    fn failed(table: &str, waits_for: Option<&str>, months: &[&str]) -> FailedTable {
+    fn failed(table: &str, waits_for: Option<&str>) -> FailedTable {
         FailedTable {
             table: table.to_owned(),
             waits_for: waits_for.map(str::to_owned),
             why: FailedWhy::Time,
             reason: "it took longer than it may".to_owned(),
-            months: months.iter().map(|month| (*month).to_owned()).collect(),
+            months: Vec::new(),
             since_ms: NOW,
             tries: 1,
             tried_ms: NOW,
@@ -182,17 +164,17 @@ mod tests {
     }
 
     // Property: a wait for a table that failed ends at its next try, with a second at least, and when the try is due or
-    // runs the reader asks again after the time of a count that goes on. Source of truth: docs/spec/api.md#first-count.
+    // runs the reader asks again after the time of a count that goes on.
     #[test]
     fn the_wait_is_that_of_the_next_try() {
         let first = wait(Period::Month, NOW - 1, NOW);
         assert_eq!(first.when(), "the months that ended are being counted now");
-        let of = |now| with(first.clone(), failed("overlap", None, &[]), now);
+        let of = |now| with(first.clone(), failed("list_span", None), now);
         let soon = of(NOW);
         assert_eq!((soon.at_ms, soon.in_s), (Some(NOW + 600_000), 600));
         assert!(
             soon.when()
-                .starts_with("overlap failed: it took longer than it may; ")
+                .starts_with("list_span failed: it took longer than it may; ")
         );
         assert!(soon.when().ends_with(" UTC, in 10 min"), "{}", soon.when());
         assert_eq!(of(NOW + 599_900).in_s, 1);
@@ -205,19 +187,14 @@ mod tests {
         );
     }
 
-    // Property: an answer names the failed table that it reads, before one that only waits, and not for a month that it
-    // does not have. Source of truth: docs/spec/api.md#res-stats.
+    // Property: an answer names the failed table that it reads, before one that only waits.
     #[test]
     fn an_answer_names_its_own_failure() {
-        let tables = vec![
-            failed("replication_month", Some("overlap"), &["2026-11"]),
-            failed("overlap", None, &["before 2020", "2026-11"]),
-            failed("zap_month", None, &[]),
-        ];
+        let tables = vec![failed("rank", Some("list_span")), failed("list_span", None)];
         let unknown = Some(MissingWord::NotMeasured);
         let all = Failures { tables, unknown };
-        let named = |tables: &[&str], asked| {
-            let (failed, word) = all.among(|table| tables.contains(&table), asked);
+        let named = |tables: &[&str]| {
+            let (failed, word) = all.among(|table| tables.contains(&table));
             // the word is that of the field which is null
             let of = if failed.is_some() {
                 "failed.next_ms"
@@ -227,31 +204,11 @@ mod tests {
             assert_eq!(word, unknown.map(|word| (of.to_owned(), word)));
             failed.map(|failed| failed.table)
         };
-        let some = |table: &str| Some(table.to_owned());
-        assert_eq!(
-            named(&["replication_month", "overlap"], None),
-            some("overlap")
-        );
-        assert_eq!(
-            named(&["replication_month"], None),
-            some("replication_month")
-        );
-        assert_eq!(named(&["kind_day"], None), None);
-        assert_eq!(
-            named(&["overlap"], Some((202_611, 202_612))),
-            some("overlap")
-        );
-        assert_eq!(named(&["overlap"], Some((202_612, 202_612))), None);
-        assert_eq!(named(&["overlap"], Some((202_001, 202_003))), None);
-        assert_eq!(
-            named(&["overlap"], Some((197_001, 202_003))),
-            some("overlap")
-        );
-        assert_eq!(
-            named(&["zap_month"], Some((202_612, 202_612))),
-            some("zap_month")
-        );
+        assert_eq!(named(&["rank", "list_span"]).unwrap(), "list_span");
+        assert_eq!(named(&["rank"]).unwrap(), "rank");
+        assert_eq!(named(&["current"]), None);
     }
+
     // Property: a maintain that does not run is named, whether it was stopped or its last tick is too old for a process that
     // only is slow, and one that runs and has said nothing is another cause; one that runs and says that none failed leaves
     // nothing unknown. Source of truth: docs/spec/statistics.md#failed, and 10 min for a process that hangs
@@ -290,13 +247,13 @@ mod tests {
                 + std::time::Duration::from_millis(u64::try_from(NOW).unwrap()),
             state,
             since: SystemTime::UNIX_EPOCH,
-            fields: json!({ "failed": [failed("overlap", None, &[])] })
+            fields: json!({ "failed": [failed("list_span", None)] })
                 .as_object()
                 .unwrap()
                 .clone(),
         };
         let next = |state| {
-            let (failed, word) = Failures::of(Some(&row(state)), NOW).among(|_| true, None);
+            let (failed, word) = Failures::of(Some(&row(state)), NOW).among(|_| true);
             (failed.unwrap().next_ms, word)
         };
         assert_eq!(next(State::Running), (Some(NOW + 600_000), None));

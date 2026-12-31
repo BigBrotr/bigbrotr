@@ -48,7 +48,7 @@ pub(crate) fn wait(period: Period, at: i64, now_ms: i64) -> FirstCount {
 }
 
 impl Query {
-    /// For an installation with no day in its statistics, or in one of `tables`; none of them named: in any.
+    /// For an installation with no day counted, or in one of `tables`; none of them named: in any.
     pub(crate) async fn first_count(
         &self,
         tables: &[&str],
@@ -60,7 +60,7 @@ impl Query {
         let began: Vec<i64> = self.read(sql, "start of the record", rest).await?;
         let now_ms = clock::now_ms();
         let first = first_count(began.first().copied(), now_ms);
-        Ok(self.or_failed(first, tables, None, rest).await)
+        Ok(self.or_failed(first, tables, rest).await)
     }
 }
 

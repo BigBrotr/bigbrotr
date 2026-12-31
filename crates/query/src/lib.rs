@@ -16,7 +16,6 @@ pub mod filter;
 mod first_count;
 mod hidden;
 mod installation;
-mod kept;
 mod kinds;
 pub mod live;
 mod marks;
@@ -31,12 +30,12 @@ mod prunes;
 mod rank;
 pub mod resolve;
 pub mod search;
+mod shared;
 mod short;
 mod sightings;
 mod slice;
 mod so_far;
 pub mod status;
-mod texts;
 mod untagged;
 mod wait;
 mod walk;
@@ -51,7 +50,6 @@ use bigbrotr_core::doc::{
     Source,
 };
 use bigbrotr_core::policy::KindPolicy;
-use bigbrotr_core::url::canonical;
 use bigbrotr_core::{EventId, Kind, Level};
 use bigbrotr_store::Store;
 use bigbrotr_store::coordination::Coordination;
@@ -59,7 +57,6 @@ use bigbrotr_store::locator::{Later, Locator, Look};
 use bigbrotr_store::lookup::LookupError;
 use bigbrotr_store::migrations::Target;
 pub use bigbrotr_store::pg::rows::own_events::{Publication, Signer};
-use bigbrotr_store::pg::rows::seen::Acknowledged;
 use bigbrotr_store::reading::Read;
 use tokio::sync::Mutex;
 
@@ -78,7 +75,6 @@ pub use doors::{Rest, checks_by_hand, country_code};
 pub use error::{Estimate, NOT_SHOWN, NoSearch, ReadError, TooBroad};
 pub use filter::{EventSort, Filter, MAX_LIMIT_WITH_RELAYS, Newest};
 pub use installation::{Frame, Installation, Shown};
-pub use kept::LOOK;
 pub use kinds::{KindsAsk, kinds};
 pub use party::Party;
 pub use plan::{Path, Plan};
@@ -91,9 +87,9 @@ pub use untagged::Lacks;
 pub use wait::Wait;
 
 pub use filter::invalid;
-use kept::Kept;
 use party::{Part, Share};
 use search::Question;
+use shared::Shared;
 
 // docs/spec/api.md#budget.
 /// The limits of one request. ClickHouse holds the same values as hard limits on each statement. Memory is the
@@ -170,8 +166,8 @@ pub struct Query {
     /// The same reads as `reader`, for a core of `reader_public`, from whom the engine hides the events of the restricted
     /// kinds (docs/spec/security.md#public-mode).
     whole: Option<Arc<Query>>,
-    /// The answers that are given a second time; `None`: each question is read.
-    kept: Option<Arc<Kept>>,
+    /// What the callers of this core share; `None`: each question is read.
+    shared: Option<Arc<Shared>>,
 }
 
 impl Query {
@@ -198,7 +194,7 @@ impl Query {
             hides_paths: false,
             own: Arc::default(),
             whole: None,
-            kept: None,
+            shared: None,
         })
     }
 
@@ -226,8 +222,8 @@ impl Query {
             hides_paths: true,
             own: Arc::clone(&self.own),
             whole: self.whole.clone(),
-            // the answers of another class of callers
-            kept: self.kept.as_ref().map(|kept| Arc::new(kept.beside())),
+            // another class of callers
+            shared: self.shared.as_ref().map(|_| Arc::default()),
         }
     }
 
@@ -251,13 +247,11 @@ impl Query {
         self.whole.as_deref().unwrap_or(self)
     }
 
-    /// This core, for a process that answers many readers: it keeps the answers that rest on closed insert days alone
-    /// (`Query::kept`), with a look at the state of the tables that is `look` old at most: `LOOK`; and what says how
-    /// complete a count is.
+    /// This core, for a process that answers many callers: equal questions share a read (`shared`).
     #[must_use]
-    pub fn keeping(self, look: Duration) -> Query {
+    pub fn sharing(self) -> Query {
         Query {
-            kept: Some(Arc::new(Kept::new(look))),
+            shared: Some(Arc::default()),
             ..self
         }
     }
@@ -282,14 +276,6 @@ impl Query {
             doc.hide_paths();
         }
         doc
-    }
-
-    /// The URL of the registry `url` as the callers of this core read it.
-    fn shown(&self, url: &str) -> String {
-        match canonical(url) {
-            Ok(relay) if self.hides_paths => relay.shown(),
-            _ => url.to_owned(),
-        }
     }
 
     /// The page of the events of `f` after the cursor `after`, by the cheapest path that `f` allows
@@ -664,11 +650,6 @@ impl Query {
     /// The look at `locator` before a read of it.
     async fn look(&self, locator: Locator) -> Result<Look, ReadError> {
         Ok(self.coordination.lock().await.look(locator).await?)
-    }
-
-    /// The epochs that collect has acknowledged, with its new events after the insert day `day`.
-    async fn acknowledged(&self, day: u16) -> Result<Acknowledged, ReadError> {
-        Ok(self.coordination.lock().await.acknowledged(day).await?)
     }
 
     /// Whether one of `locators` can still have the rows of events that a prune removed: until maintain has rebuilt it

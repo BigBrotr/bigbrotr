@@ -20,7 +20,6 @@ use bigbrotr_store::writer::{CertRow, CheckRow, DocRow, IpInfoRow};
 
 use crate::cost::costed;
 use crate::filter::{MAX_LIMIT, invalid};
-use crate::kept::Rests;
 use crate::{Budget, Query, ReadError, TooBroad, from_lookup};
 
 /// The tables that the job of an insert day fills.
@@ -175,15 +174,24 @@ impl Query {
         by: RelaysBy,
         budget: Budget,
     ) -> Result<RelayCountsDoc, ReadError> {
-        // it reads the whole registry, for every home
-        let read = async {
-            let door = self.door(Rest::of(budget));
-            lookup::relay_counts(door, &self.collect, filter, by, Wall.now_ms())
-                .await
-                .map_err(|e| refused(e, Sought::Relay, Some(budget), vec![USE_SQL.to_owned()]))
+        let rest = Rest::of(budget);
+        let read = async || {
+            let door = self.door(rest);
+            lookup::relay_counts(door, &self.collect, filter, by, Wall.now_ms()).await
         };
-        self.kept((filter, by), Rests::OnNow, budget, Box::pin(read))
+        let counts = async {
+            match &self.shared {
+                None => read().await,
+                Some(shared) => {
+                    let place = shared.relay_counts.place(&format!("{filter:?} {by:?}"));
+                    place.get_or_try_init(|| Box::pin(read())).await.cloned()
+                }
+            }
+        };
+        // the wait for the read of another caller is of the time of the request too
+        rest.within(counts)
             .await
+            .map_err(|e| refused(e, Sought::Relay, Some(budget), vec![USE_SQL.to_owned()]))
     }
 
     /// The page of the versions of the NIP-11 document of the relay of `url`, the one it gave last first (`-/nip11`,
@@ -305,15 +313,6 @@ impl Query {
             .fetch_all()
             .await
             .map_err(|source| unread(what, source))
-    }
-
-    /// The last insert day that the job of a day has ended, days since 1970-01-01; `None` before the first one.
-    pub async fn counted_to(&self, budget: Budget) -> Result<Option<u16>, ReadError> {
-        let rest = Rest::of(budget);
-        let day = rest.within(self.last_day(&DAILY, rest)).await;
-        let fix = vec![USE_SQL.to_owned()];
-        let day = day.map_err(|e| refused(e, Sought::Relay, Some(budget), fix))?;
-        Ok(day.ok())
     }
 
     /// The last insert day that the statistics job has ended for each of `tables`, or the first of them that has none.

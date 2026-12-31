@@ -131,7 +131,7 @@ impl Query {
         }
     }
 
-    /// How complete the history of `f` is, from the windows that this core keeps (docs/spec/api.md#count-windows) or from a
+    /// How complete the history of `f` is, from the windows that its callers share (docs/spec/api.md#count-windows) or from a
     /// read of its own.
     async fn covered(
         &self,
@@ -165,8 +165,9 @@ impl Query {
         let found = self.windows(asked, relay, state, rest, of).await?.flatten();
         Ok(found.ok_or(Some(MissingWord::NotCollected)))
     }
+
     /// `of` what says how complete the history of the time `asked` is, on every relay or on the canonical relay `relay`:
-    /// the windows that this core keeps while the hash `state` of the ground stays, or a read of its own.
+    /// the windows that its callers share while the hash `state` of the ground stays, or a read of its own.
     pub(crate) async fn windows<T>(
         &self,
         asked: (u64, u64),
@@ -177,15 +178,15 @@ impl Query {
     ) -> Result<Option<T>, LookupError> {
         let now = clock::now();
         let read = |asked, relay, most| CoverageAt::read(self.door(rest), asked, relay, now, most);
-        let kept = match &self.kept {
-            Some(kept) => {
-                let all = |most| read((0, u64::MAX), None, most);
-                kept.windows(state, all).await?
+        let shared = match &self.shared {
+            Some(shared) => {
+                let all = async |most| read((0, u64::MAX), None, most).await;
+                shared.windows(state, all).await?
             }
             None => None,
         };
         // those of a minute ago say nothing of what came after them
-        if let Some(at) = kept.as_ref().filter(|at| at.is_after(asked.0)) {
+        if let Some(at) = shared.as_ref().filter(|at| at.is_after(asked.0)) {
             return Ok(Some(of(at)));
         }
         let own = read(asked, relay, usize::MAX).await?;

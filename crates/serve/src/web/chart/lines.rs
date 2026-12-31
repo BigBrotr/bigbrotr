@@ -16,7 +16,7 @@ use super::{
 /// Lines from 0, each with its last, its largest and its smallest value beside it: at most four in one drawing
 /// (docs/spec/web.md#charts), which the key names. A value of a part of its period is a ring that no line reaches: the step
 /// to it would be mostly of the time that is not over.
-pub fn series(frame: &Frame<'_>, plot: &Plot<'_>, lines: &[Series<'_>]) -> Chart {
+pub(super) fn series(frame: &Frame<'_>, plot: &Plot<'_>, lines: &[Series<'_>]) -> Chart {
     let (lines, n) = named(lines);
     if n == 0 {
         return nothing(frame);

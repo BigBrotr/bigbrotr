@@ -1,11 +1,7 @@
 //! What an answer cost (docs/spec/api.md#cost): the rows that the engine read for it and its time.
 
-use std::fmt::Debug;
-
 use bigbrotr_core::doc::{Cost, Costed};
-use serde::Serialize;
 
-use crate::kept::Rests;
 use crate::{Budget, Query, ReadError, RowCount};
 
 /// The document that `read` makes inside `budget` for the caller of `q`, with what it cost. The future of a whole read is large, and each
@@ -26,18 +22,4 @@ pub(crate) fn costed<D: Costed>(
         };
         Ok(doc)
     }
-}
-
-/// `costed` of a document that rests on closed insert days alone: the core may have it from another caller of `asked`
-/// (`Query::kept`), and then it cost nothing.
-pub(crate) fn answered<'q, D>(
-    q: &'q Query,
-    asked: impl Debug + 'q,
-    budget: Budget,
-    read: impl Future<Output = Result<D, ReadError>> + 'q,
-) -> impl Future<Output = Result<D, ReadError>> + 'q
-where
-    D: Costed + Clone + Serialize + Send + Sync + 'static,
-{
-    costed(q, budget, q.kept(asked, Rests::OnClosedDays, budget, read))
 }

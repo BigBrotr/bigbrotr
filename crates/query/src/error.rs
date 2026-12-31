@@ -183,8 +183,6 @@ pub enum ReadError {
     /// `503 index-incomplete`: a miss in a `locator` that can lack rows, or a list read through it then: the record may
     /// hold what the locator misses.
     IndexIncomplete(Incomplete),
-    /// `503 statistics-unavailable`: a table that the question needs has no complete insert day.
-    NoStatistics(FirstCount),
     /// `404 not-found`, with every locator complete.
     NotFound { what: Sought },
     /// `404 not-found` for an id, to a caller without a token: nothing has it, or an event of a kind that this caller does
@@ -393,20 +391,6 @@ impl ReadError {
                     *progress,
                 )
             }
-            ReadError::NoStatistics(first) => ProblemDoc {
-                retry_after_s: Some(first.in_s),
-                first_count: Some(first.clone()),
-                ..ProblemDoc::new(
-                    ProblemType::StatisticsUnavailable,
-                    match first.failed {
-                        Some(_) => "The count of this statistic failed",
-                        None => "This statistic is not counted yet",
-                    }
-                    .to_owned(),
-                    first.when(),
-                    vec![first.meanwhile.clone()],
-                )
-            },
             ReadError::RestrictedKind => ProblemDoc::new(
                 ProblemType::RestrictedKind,
                 "Events of this kind need a token".to_owned(),
@@ -581,7 +565,6 @@ impl ReadError {
             | ReadError::RelayWaits { .. } => 4,
             ReadError::IndexIncomplete(_)
             | ReadError::SearchBuilding { .. }
-            | ReadError::NoStatistics(_)
             | ReadError::RankUnavailable { .. }
             | ReadError::Status { .. }
             | ReadError::Row { .. } => 1,

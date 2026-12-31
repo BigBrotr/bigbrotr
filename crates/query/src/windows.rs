@@ -18,14 +18,6 @@ pub(crate) fn seconds(ranges: &[Range]) -> u64 {
     ranges.iter().map(|(from, to)| to - from).sum()
 }
 
-/// How far back `covered`, a union, goes with no gap from `first`, the oldest second that a session of history covered,
-/// `u64::MAX` with none: then `None`. A window that the operator asked (docs/spec/collect.md#relay-sync) can lie anywhere,
-/// so it is no such session.
-pub(crate) fn bottom(covered: &[Range], first: u64) -> Option<u64> {
-    let run = covered.iter().find(|(_, to)| *to > first);
-    run.map(|(from, _)| *from)
-}
-
 /// The window of the second `s`.
 pub(crate) fn second(s: u64) -> Range {
     (s, s.saturating_add(1))
