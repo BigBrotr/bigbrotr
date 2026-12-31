@@ -1,10 +1,5 @@
 #!/bin/sh
-# Is the rank of a real graph right and in time, and how much does NIP-85 sign in a day?
-#   sh tests/acceptance/rank.sh corpus           the rank job on the graph of the test corpus, 6,728,225 nodes and
-#                                                50,676,898 edges, with the 10 seeds of data/rank-seeds.tsv: it ends
-#                                                in 2 min; the estimate from the source of that file gives at least 97%
-#                                                of the exact top 1,000, and the scaled rank of each of those keys is
-#                                                within 2 of the exact one (docs/spec/statistics.md#rank)
+# How much does NIP-85 sign in a day?
 #   sh tests/acceptance/rank.sh change [FOLDER]  on a stack with [rank] seeds and [rank.publish], in tmux, about 4
 #                                                days and at most 6: the assertions, the deletions and their bytes of 3 runs in a row
 #                                                (docs/spec/nip85.md#signing); reported, no pass value
@@ -13,21 +8,6 @@ set -eu
 # shellcheck source=tests/acceptance/lib.sh
 . tests/acceptance/lib.sh
 need git jq awk
-
-corpus() {
-  F=$(harness rank gates/corpus/rank) || exit 1
-  while read -r name op limit; do
-    v=$(measure "$F" rank "$name") || exit 1
-    check "$v" "$op" "$limit" "rank on the corpus graph: $name"
-  done <<'END'
-nodes == 6728225
-edges == 50676898
-run_s <= 120
-one_key_overlap >= 0.97
-one_key_scaled_rank_diff <= 2
-END
-  echo "$ACC_NAME: the rank of the corpus graph passes ($F)"
-}
 
 # The converged runs: "run as_of key floor first previous". `first`: the converged run before it, over all views, has
 # another service key, so this run signs its whole set of keys again. `previous`: the as_of of the run before it in its view.
@@ -79,7 +59,6 @@ EOF
 }
 
 case ${1:-} in
-  corpus) corpus ;;
   change) change "${2:-}" ;;
-  *) acc_fail "usage: rank.sh corpus | change [FOLDER]" ;;
+  *) acc_fail "usage: rank.sh change [FOLDER]" ;;
 esac

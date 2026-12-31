@@ -58,7 +58,7 @@ A file is in one lane, that of the longest path that holds it ([code.md](docs/sp
 | deps | `Cargo.toml`, `Cargo.lock` |
 | ci | `.github/workflows/` |
 | process | `.github/ISSUE_TEMPLATE/`, `.github/pull_request_template.md` |
-| docs | `README.md`, `AGENTS.md`, `docs/LOOP.md`, `docs/CODEMAP.md`, `docs/guide/` |
+| docs | `README.md`, `AGENTS.md`, `docs/LOOP.md`, `docs/guide/` |
 
 ## Reserved mechanisms
 
