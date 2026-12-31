@@ -14,9 +14,6 @@ use serde::Deserialize;
 use crate::config_log::policy;
 use crate::pg::rows::job::{Raise, Raises};
 
-/// The kinds of a request (NIP-09, NIP-62), whose targets `deletion` holds.
-const REQUESTS: [u16; 2] = [5, 62];
-
 const DELETION: &str = "deletion";
 
 const DAY_MS: i64 = 86_400_000;
@@ -43,8 +40,6 @@ pub struct Periods {
     spans: Vec<Span>,
     writers: Vec<Writer>,
     raises: Raises,
-    /// When the last removal of an import ended, or its last step so far, in Unix milliseconds; 0: none was removed.
-    import_removed: i64,
 }
 
 /// The time from one start of collect to the next, in Unix milliseconds.
@@ -164,7 +159,6 @@ impl Periods {
     pub fn of(rows: Vec<PeriodRow>) -> Periods {
         let (mut starts, mut writers) = (Vec::new(), Vec::new());
         let mut left: Option<(u64, Writer)> = None;
-        let mut import_removed = 0;
         for (source, text, n, updated, from) in rows {
             let is_done = source.ends_with(" done");
             let start = millis(from);
@@ -176,7 +170,6 @@ impl Periods {
                     end: End::Import(u16::try_from(n).unwrap_or(0)),
                 }),
                 "import" => {
-                    import_removed = import_removed.max(millis(updated));
                     let arg: Pruned = serde_json::from_str(&text).unwrap_or_default();
                     writers.push(Writer {
                         meta: at_meta(arg.unread.unwrap_or_default()),
@@ -209,7 +202,6 @@ impl Periods {
             spans: spans(starts),
             writers,
             raises: Raises::default(),
-            import_removed,
         }
     }
 
@@ -325,43 +317,6 @@ impl Periods {
             true => Err(MissingWord::NotMeasured),
             false => Ok(()),
         }
-    }
-
-    /// `known_on`, of what `table` says of the insert day `day` by the requests of `kind` that `deletion` had then,
-    /// whatever day they came on: a period before it that left one with no tags counts too, until a rebuild after a
-    /// refetch.
-    pub fn known_by_requests(
-        &self,
-        now: &KindPolicy,
-        kind: u16,
-        day: u16,
-        table: &str,
-    ) -> Result<(), MissingWord> {
-        self.known_on(now, kind, day, table)?;
-        let to = (i64::from(day) + 1) * DAY_MS;
-        let spans = self.spans.iter().filter(|span| span.from < to);
-        let writers = self.writers.iter().filter(|writer| writer.from < to);
-        match self.left(spans, writers, kind, Of::TableAt(DELETION, to)) {
-            true => Err(MissingWord::NotMeasured),
-            false => Ok(()),
-        }
-    }
-
-    /// The time, in Unix milliseconds, before which a count of the requests can lack tags that `deletion` has now, or can
-    /// have the requests of an import that was removed: the start of its last rebuild where a writer left a request with
-    /// none, or the end of the removal; 0: every count stands.
-    pub fn requests_from(&self) -> i64 {
-        let was_left_out = REQUESTS.iter().any(|kind| self.names(*kind));
-        let rebuilt = self.raises.rebuilt.get(DELETION).filter(|_| was_left_out);
-        rebuilt
-            .map_or(0, |rebuild| rebuild.started)
-            .max(self.import_removed)
-    }
-
-    /// Whether a period can have left an event of `kind` with no tags, also when a raise brought them back.
-    fn names(&self, kind: u16) -> bool {
-        self.spans.iter().any(|span| span.is_bare(kind))
-            || self.writers.iter().any(|writer| writer.names(kind))
     }
 
     /// The end of an import run; one that runs or has stopped has none yet.
@@ -541,60 +496,6 @@ mod tests {
                 assert_eq!(known, Err(NotMeasured), "{kind}");
             }
         }
-    }
-
-    // periods::known_by_requests_of_a_day. Property: what a table says of an insert day by the requests that `deletion`
-    // had then is not known on the day at `meta` and on each day after it, until a refetch and a rebuild of `deletion`
-    // that ended before the end of the day; no day before it counts, and the days with the kind at `skip` say that. A
-    // prune to `meta` counts in the same way. Source of truth: docs/spec/statistics.md#not-known, "A number of one
-    // insert day".
-    #[test]
-    fn known_by_requests_of_a_day() {
-        use MissingWord::{NotCollected, NotMeasured};
-        let rows = vec![
-            start(FULL, at(0, 6)),
-            start(META, at(1, 12)),
-            start(FULL, at(2, 12)),
-            start(SKIP, at(4, 0)),
-            start(FULL, at(4, 1)),
-        ];
-        let days = |periods: &Periods, now: Level| {
-            let of = |day| periods.known_by_requests(&at_level(now), 7, day, "removals");
-            (D..D + 7).map(of).collect::<Vec<_>>()
-        };
-        let mut want = [
-            Ok(()),
-            Err(NotMeasured),
-            Err(NotMeasured),
-            Err(NotMeasured),
-            Err(NotCollected),
-            Err(NotMeasured),
-            Err(NotMeasured),
-        ];
-        let periods = Periods::of(rows.clone());
-        for now in [Level::Full, Level::Meta, Level::Skip] {
-            assert_eq!(days(&periods, now), want, "{now:?}");
-        }
-        // the refetch and the rebuild of the day `D + 5`: the removals of the days before it were classed without them
-        let back = Periods::of(rows).raised(raised(&[DELETION]));
-        want[5..].fill(Ok(()));
-        assert_eq!(days(&back, Level::Full), want);
-
-        let prune = row(
-            "level done",
-            r#"{"kinds":[7],"to":"meta"}"#,
-            2,
-            at(3, 2),
-            at(3, 1),
-        );
-        let pruned = Periods::of(vec![start(FULL, at(0, 0)), prune]);
-        let known = days(&pruned, Level::Full)
-            .into_iter()
-            .map(|day| day.is_ok());
-        assert_eq!(
-            known.collect::<Vec<bool>>(),
-            [true, true, true, false, false, false, false]
-        );
     }
 
     // periods::known_on_a_day. Property: a number that `cited_day` has of one insert day follows the levels of that day:

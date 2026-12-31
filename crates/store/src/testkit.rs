@@ -68,7 +68,7 @@ const ALTERS_AT_ONCE: usize = 8;
 
 /// The table that an insert names, for a read of `system.query_log`. No entry of its column `tables` tells it: that is a
 /// sorted list, which also has the tables that the statement reads and those that the views of its table write, so an
-/// insert into `sessions` has `collect_span` first. The views write inside the insert, and have no row of their own.
+/// insert into `events` has `by_arrival` first. The views write inside the insert, and have no row of their own.
 pub const INSERT_INTO: &str = "extract(query, '^INSERT INTO [^a-z]*([a-z0-9_]+)')";
 
 /// The machine whose limits the users of a pair have: every limit of docs/spec/flow.md#reader-limits but the memory and the

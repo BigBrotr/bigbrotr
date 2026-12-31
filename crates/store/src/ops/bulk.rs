@@ -16,7 +16,6 @@ use clickhouse::insert_formatted::InsertFormatted;
 
 use super::compact;
 use crate::client::{Client, Query};
-use crate::migrations::Target;
 use crate::{Engine, Error, Store, ch_error};
 
 /// The settings profile of the statements of a job, which `migrate` writes: the workload `jobs`, a memory limit and the
@@ -158,15 +157,6 @@ impl Store {
         };
         let sent = client.sent(send).await;
         sent.map_err(ch_error(format!("run the job statement {kind}")))
-    }
-
-    /// `sql` of a job that reads the views `bb.*`, with their names in the database of this store
-    /// (`migrations::Target::statement`).
-    pub fn job_views(&self, sql: &str) -> Result<String, Error> {
-        let target = Target {
-            database: self.job_database()?.to_owned(),
-        };
-        Ok(target.statement(sql))
     }
 
     /// The ids of the statements of `kind` in the database of this store.

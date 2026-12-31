@@ -405,9 +405,6 @@ pub enum Refused {
     WrongHost { relay: u32, host: u32 },
     /// A row of the census in an epoch of collect: a method under 128, or a round (docs/spec/data.md#census-tables).
     NotCollect,
-    /// A sample whose session has no final row in the epoch: a sample is the proof of a final status, so it is
-    /// written with that row and never before it (docs/spec/data.md#samples).
-    NoFinalRow { session: u64 },
 }
 
 impl std::fmt::Display for Refused {
@@ -426,10 +423,6 @@ impl std::fmt::Display for Refused {
             }
             Refused::NotCollect => f.write_str(
                 "a row of the census (method under 128, or a round) in an epoch of collect",
-            ),
-            Refused::NoFinalRow { session } => write!(
-                f,
-                "a sample of session {session}, whose final row is not in the epoch"
             ),
         }
     }
