@@ -271,6 +271,8 @@
 .docs .ep-body .tbl th { white-space: normal; }
 @media (max-width: 900px) { .docs .ep-body .tbl { --c1: 160px; --c2: 100px; --c3: 148px; } }
 .docs .tbl.params td.ty, .docs .tbl.fields td.ty { color: var(--ink-2); font-size: var(--text-sm); white-space: normal; }
+/* a value that a field always has can be a sentence */
+.docs .tbl td.w code { white-space: normal; }
 .docs .tbl.fields td.u { font-family: var(--font-text); color: var(--ink-2); font-size: var(--text-sm); line-height: var(--lh-md); white-space: normal; }
 .docs .tbl.fields td.u .d, .docs .tbl.fields td.u code { font-family: var(--font-mono); }
 .docs .tbl.fields td.u code { color: var(--ink); }

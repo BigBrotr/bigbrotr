@@ -70,8 +70,9 @@ pub struct SelectiveAbsence {
     pub kind: u16,
     /// The events that the relay was expected to hold (conditions 1 to 5 of the section).
     pub expected: u64,
-    /// Expected, and the relay has no sighting of it inside the window of condition 4.
-    pub refused_or_never: u64,
+    /// Expected, and the relay has no sighting of it inside the window of condition 4. Null where `missing_share` is not
+    /// known: when all that was expected is what the relay had given, a count of 0 says nothing.
+    pub refused_or_never: Option<u64>,
     /// Expected, served before, and an audit of the relay later wrote a loss of cause `unexplained` with no `back`; null
     /// with `not_audited` in `missing` when `audited` is 0 of some that were expected.
     pub removed: Option<u64>,
@@ -82,12 +83,12 @@ pub struct SelectiveAbsence {
     /// `refused_or_never` is 0: then nothing says that none is missing.
     pub missing_share: Option<f64>,
     /// The authors whose cell passes the two read thresholds; 0 when the share of the item is not below
-    /// `params.relay_share`.
-    pub authors_standing_out: u64,
+    /// `params.relay_share`, and null when that share is not known.
+    pub authors_standing_out: Option<u64>,
     /// The limit of condition 5 that the relay's current NIP-11 document states, read at request time; null when it
     /// states none, or with `not_measured` in `missing` when the census does not run.
     pub stated_limit: Option<StatedLimit>,
-    /// The word of each field that is null because it is not known: `removed`, `missing_share`, `stated_limit`.
+    /// The word of each field that is null because it is not known.
     pub missing: Missing,
 }
 
@@ -114,20 +115,18 @@ pub fn known_share(expected: u64, refused_or_never: u64, removed: Option<u64>) -
     share(missing, expected)
 }
 
-/// The words of `removed` and `missing_share` of an item, or none.
+/// The words of the numbers of an item that no audit gave.
 pub fn not_audited(
-    expected: u64,
     removed: Option<u64>,
-    missing_share: Option<f64>,
-) -> Vec<(&'static str, MissingWord)> {
-    let is_null = [
-        ("removed", removed.is_none()),
-        ("missing_share", expected > 0 && missing_share.is_none()),
-    ];
-    let is_null = is_null.into_iter().filter(|(_, is_null)| *is_null);
-    is_null
-        .map(|(field, _)| (field, MissingWord::NotAudited))
-        .collect()
+    refused_or_never: Option<u64>,
+) -> impl Iterator<Item = (&'static str, MissingWord)> {
+    let of_removed = removed.is_none().then_some("removed");
+    let of_all = ["missing_share", "refused_or_never", "authors_standing_out"];
+    let of_all = of_all
+        .into_iter()
+        .filter(move |_| refused_or_never.is_none());
+    let fields = of_removed.into_iter().chain(of_all);
+    fields.map(|field| (field, MissingWord::NotAudited))
 }
 
 /// An (author, kind) cell of one month and relay, whose counts fit together as those of an item.

@@ -18,7 +18,7 @@ use bigbrotr_query::{KindsAsk, ReadError};
 
 use super::author_volume::Volume;
 use super::count::{Denominator, Then, reading, then_said};
-use super::delay::under;
+use super::delay::of_month;
 use super::events::months_with_events;
 use super::kind_list;
 use super::over_time::{Line, MOST_DAYS, OverTime};
@@ -631,13 +631,15 @@ fn tiles(context: &Context, kind: u16, read: &Read, of: &OfMonth) -> Vec<Tile> {
             let mut items = doc.items.iter().flatten();
             match items.find(|item| item.events_live > 0) {
                 Some(item) => {
-                    let line = format!(
-                        "after its date, for half of the {} that came live",
-                        fmt::counted(item.events_live, "event")
-                    );
+                    let live = fmt::counted(item.events_live, "event");
+                    let line = item.p50_s.map(|_| {
+                        fmt::said(&format!(
+                            "after its date, for half of the {live} that came live"
+                        ))
+                    });
                     Tile {
-                        lines: vec![fmt::said(&line)],
-                        ..tile(words, state, under(item.p50_s), "delay")
+                        lines: line.into_iter().collect(),
+                        ..tile(words, state, of_month(item, item.p50_s), "delay")
                     }
                 }
                 None => {

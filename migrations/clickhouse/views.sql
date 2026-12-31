@@ -1320,18 +1320,20 @@ CREATE OR REPLACE VIEW bb.delay_summary (
   kind        UInt16           COMMENT 'Event kind; 1059 is left out: NIP-59 sets its created_at in the past.',
   events      UInt64           COMMENT 'Distinct events seen of the month and kind.',
   events_live UInt64           COMMENT 'Of them, those with a live arrival: the denominator of the two buckets.',
-  p50_from_s  Nullable(UInt64) COMMENT 'Start of the bucket that holds the median delay (nearest rank), included, seconds; NULL for an arrival before created_at, and with no live arrival.',
-  p50_to_s    Nullable(UInt64) COMMENT 'End of that bucket, excluded; 0 for an arrival before created_at, NULL with no live arrival.',
+  p50_from_s  Nullable(UInt64) COMMENT 'Start of the bucket that holds the median delay (nearest rank), included, seconds; NULL for an arrival before created_at, and with p50_to_s.',
+  p50_to_s    Nullable(UInt64) COMMENT 'End of that bucket, excluded; 0 for an arrival before created_at. NULL with no live arrival, and in a month on whose first day no event of any kind arrived live: this installation did not hear the whole month.',
   p95_from_s  Nullable(UInt64) COMMENT 'Start of the bucket that holds the 95th percentile, as p50_from_s.',
   p95_to_s    Nullable(UInt64) COMMENT 'End of that bucket, as p50_to_s.',
   as_of       Nullable(Date)   COMMENT 'The last insert day in both counts, UTC.'
 ) AS
 WITH (SELECT if(uniqExact(tbl) = 2, min(done), 0)   -- the days that both tables hold
       FROM (SELECT tbl, max(done_ins) AS done FROM bigbrotr.derived_state FINAL
-            WHERE tbl IN ('kind_day', 'delay_first') GROUP BY tbl)) AS done
+            WHERE tbl IN ('kind_day', 'delay_first') GROUP BY tbl)) AS done,
+     (SELECT groupUniqArray(ins) FROM bigbrotr.delay_first WHERE n > 0 AND ins <= done) AS live_days,
+     d.live > 0 AND has(live_days, toUInt16(k.month)) AS is_heard
 SELECT k.month AS month, k.kind AS kind, k.events AS events, d.live AS events_live,
-       d.p50.1 AS p50_from_s, if(d.live = 0, NULL, d.p50.2) AS p50_to_s,
-       d.p95.1 AS p95_from_s, if(d.live = 0, NULL, d.p95.2) AS p95_to_s,
+       if(is_heard, d.p50.1, NULL) AS p50_from_s, if(is_heard, d.p50.2, NULL) AS p50_to_s,
+       if(is_heard, d.p95.1, NULL) AS p95_from_s, if(is_heard, d.p95.2, NULL) AS p95_to_s,
        toDate(nullIf(done, 0)) AS as_of
 FROM (SELECT toStartOfMonth(day) AS month, kind, sum(n) AS events
       FROM bigbrotr.kind_day FINAL WHERE ins <= done AND kind != 1059
@@ -1493,16 +1495,17 @@ CREATE OR REPLACE VIEW bb.selective_absence (
   relay            String            COMMENT 'The canonical relay, by the relay map of the run.',
   kind             UInt16            COMMENT 'Event kind.',
   expected         UInt64            COMMENT 'Events that the relay was expected to hold: the denominator of missing_share.',
-  refused_or_never UInt64            COMMENT 'Expected events that it never served.',
+  refused_or_never Nullable(UInt64)  COMMENT 'Expected events that it never served; NULL when none was refused and none audited: then nothing says that none is missing.',
   removed          Nullable(UInt64)  COMMENT 'Expected events that it served before and an audit found gone, with no known cause; NULL when none of them was audited.',
   audited          UInt64            COMMENT 'Expected events inside an audit of the relay: the denominator of removed.',
-  missing_share    Nullable(Float64) COMMENT 'refused_or_never + removed over expected, 0 to 1; NULL when expected is 0, and when none was refused and none audited.',
+  missing_share    Nullable(Float64) COMMENT 'refused_or_never + removed over expected, 0 to 1; NULL when expected is 0, and with refused_or_never.',
   as_of            Nullable(Date)    COMMENT 'The insert day of the run that counted the month, UTC.'
 ) AS
 SELECT toDateOrZero(toString(t.month * 100 + 1)) AS month,
-       r.url AS relay, t.kind AS kind, sum(t.expected) AS expected, sum(t.refused_or_never) AS refused_or_never,
+       r.url AS relay, t.kind AS kind, sum(t.expected) AS expected,
+       if(isNull(removed) AND sum(t.refused_or_never) = 0, NULL, sum(t.refused_or_never)) AS refused_or_never,
        if(audited = 0 AND expected > 0, NULL, sum(t.removed)) AS removed, sum(t.audited) AS audited,
-       if(isNull(removed) AND refused_or_never = 0, NULL, (refused_or_never + ifNull(removed, 0)) / nullIf(expected, 0)) AS missing_share,
+       (refused_or_never + ifNull(removed, 0)) / nullIf(expected, 0) AS missing_share,
        toDate(any(t.as_of)) AS as_of
 FROM bigbrotr.selective_absence AS t
 INNER JOIN (SELECT id, argMax(url, discovered_at) AS url FROM bigbrotr.relays GROUP BY id) AS r ON r.id = t.relay
@@ -1517,17 +1520,18 @@ CREATE OR REPLACE VIEW bb.selective_absence_author (
   kind             UInt16            COMMENT 'Event kind.',
   expected         UInt64            COMMENT 'Events of the author that the relay was expected to hold: 20 or more.',
   days             UInt16            COMMENT 'Distinct created_at days of the expected events: 5 or more.',
-  refused_or_never UInt64            COMMENT 'Expected events that it never served.',
+  refused_or_never Nullable(UInt64)  COMMENT 'Expected events that it never served; NULL when none was refused and none audited: then nothing says that none is missing.',
   removed          Nullable(UInt64)  COMMENT 'Expected events that it served before and an audit found gone, with no known cause; NULL when none of them was audited.',
   audited          UInt64            COMMENT 'Expected events inside an audit of the relay: the denominator of removed.',
-  missing_share    Nullable(Float64) COMMENT 'refused_or_never + removed over expected, 0 to 1; NULL when expected is 0, and when none was refused and none audited.',
+  missing_share    Nullable(Float64) COMMENT 'refused_or_never + removed over expected, 0 to 1; NULL when expected is 0, and with refused_or_never.',
   as_of            Nullable(Date)    COMMENT 'The insert day of the run that counted the month, UTC.'
 ) AS
 -- one row per key, never summed: the days of two slices do not add
 SELECT toDateOrZero(toString(t.month * 100 + 1)) AS month,
        r.url AS relay, lower(hex(t.author)) AS author, t.kind AS kind, t.expected AS expected, t.days AS days,
-       t.refused_or_never AS refused_or_never, if(t.audited = 0, NULL, t.removed) AS removed, t.audited AS audited,
-       if(t.audited = 0 AND t.refused_or_never = 0, NULL, (t.refused_or_never + t.removed) / nullIf(t.expected, 0)) AS missing_share,
+       if(isNull(removed) AND t.refused_or_never = 0, NULL, t.refused_or_never) AS refused_or_never,
+       if(t.audited = 0, NULL, t.removed) AS removed, t.audited AS audited,
+       (refused_or_never + ifNull(removed, 0)) / nullIf(t.expected, 0) AS missing_share,
        toDate(t.as_of) AS as_of
 FROM bigbrotr.selective_absence_author AS t
 INNER JOIN (SELECT id, argMax(url, discovered_at) AS url FROM bigbrotr.relays GROUP BY id) AS r ON r.id = t.relay

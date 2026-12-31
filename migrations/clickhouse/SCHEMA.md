@@ -427,8 +427,8 @@ SELECT month, events, events_live, p50_from_s, p50_to_s, p95_to_s FROM bb.delay_
 | kind | UInt16 | Event kind; 1059 is left out: NIP-59 sets its created_at in the past. |
 | events | UInt64 | Distinct events seen of the month and kind. |
 | events_live | UInt64 | Of them, those with a live arrival: the denominator of the two buckets. |
-| p50_from_s | Nullable(UInt64) | Start of the bucket that holds the median delay (nearest rank), included, seconds; NULL for an arrival before created_at, and with no live arrival. |
-| p50_to_s | Nullable(UInt64) | End of that bucket, excluded; 0 for an arrival before created_at, NULL with no live arrival. |
+| p50_from_s | Nullable(UInt64) | Start of the bucket that holds the median delay (nearest rank), included, seconds; NULL for an arrival before created_at, and with p50_to_s. |
+| p50_to_s | Nullable(UInt64) | End of that bucket, excluded; 0 for an arrival before created_at. NULL with no live arrival, and in a month on whose first day no event of any kind arrived live: this installation did not hear the whole month. |
 | p95_from_s | Nullable(UInt64) | Start of the bucket that holds the 95th percentile, as p50_from_s. |
 | p95_to_s | Nullable(UInt64) | End of that bucket, as p50_to_s. |
 | as_of | Nullable(Date) | The last insert day in both counts, UTC. |
@@ -1765,10 +1765,10 @@ SELECT relay, kind, expected, missing_share FROM bb.selective_absence WHERE mont
 | relay | String | The canonical relay, by the relay map of the run. |
 | kind | UInt16 | Event kind. |
 | expected | UInt64 | Events that the relay was expected to hold: the denominator of missing_share. |
-| refused_or_never | UInt64 | Expected events that it never served. |
+| refused_or_never | Nullable(UInt64) | Expected events that it never served; NULL when none was refused and none audited: then nothing says that none is missing. |
 | removed | Nullable(UInt64) | Expected events that it served before and an audit found gone, with no known cause; NULL when none of them was audited. |
 | audited | UInt64 | Expected events inside an audit of the relay: the denominator of removed. |
-| missing_share | Nullable(Float64) | refused_or_never + removed over expected, 0 to 1; NULL when expected is 0, and when none was refused and none audited. |
+| missing_share | Nullable(Float64) | refused_or_never + removed over expected, 0 to 1; NULL when expected is 0, and with refused_or_never. |
 | as_of | Nullable(Date) | The insert day of the run that counted the month, UTC. |
 
 ## bb.selective_absence_author
@@ -1793,10 +1793,10 @@ SELECT relay, author, kind, expected, days, missing_share FROM bb.selective_abse
 | kind | UInt16 | Event kind. |
 | expected | UInt64 | Events of the author that the relay was expected to hold: 20 or more. |
 | days | UInt16 | Distinct created_at days of the expected events: 5 or more. |
-| refused_or_never | UInt64 | Expected events that it never served. |
+| refused_or_never | Nullable(UInt64) | Expected events that it never served; NULL when none was refused and none audited: then nothing says that none is missing. |
 | removed | Nullable(UInt64) | Expected events that it served before and an audit found gone, with no known cause; NULL when none of them was audited. |
 | audited | UInt64 | Expected events inside an audit of the relay: the denominator of removed. |
-| missing_share | Nullable(Float64) | refused_or_never + removed over expected, 0 to 1; NULL when expected is 0, and when none was refused and none audited. |
+| missing_share | Nullable(Float64) | refused_or_never + removed over expected, 0 to 1; NULL when expected is 0, and with refused_or_never. |
 | as_of | Nullable(Date) | The insert day of the run that counted the month, UTC. |
 
 ## bb.session

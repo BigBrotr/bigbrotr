@@ -281,8 +281,11 @@ async fn a_removed_event_is_gone() {
     let authors = async || {
         let doc = document(addr, "/v1/stats/selective-absence").await;
         let items = doc["items"].as_array().unwrap().iter();
-        let told = items.map(|item| item["authors_standing_out"].as_u64().unwrap());
-        (doc["authors"].as_array().unwrap().clone(), told.sum())
+        let told = items.map(|item| item["authors_standing_out"].as_u64());
+        (
+            doc["authors"].as_array().unwrap().clone(),
+            told.flatten().sum(),
+        )
     };
     let (cells, told): (Vec<Value>, u64) = authors().await;
     assert_eq!((cells.len(), told), (1, 1));
