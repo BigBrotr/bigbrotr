@@ -38,15 +38,6 @@ pub(super) fn memory(share: Option<u64>) -> u64 {
     share.map_or(DAY_MEMORY, |s| (s / 2).clamp(1, DAY_MEMORY))
 }
 
-/// `memory` from the limit that the server has now, for a command with no checked configuration file.
-pub(in crate::ops) async fn memory_of(ch: &Client) -> Result<u64, Error> {
-    let limit =
-        "SELECT toUInt64(value) FROM system.server_settings WHERE name = 'max_server_memory_usage'";
-    let limit = ch.query(limit).fetch_one().await;
-    let limit: u64 = limit.map_err(ch_error("read the memory limit of ClickHouse"))?;
-    Ok(memory((limit > 0).then_some(limit)))
-}
-
 /// The most rows of the record that one read of a run without `--full` takes (start value): a read of 4 M keys is a second
 /// or two of two threads beside a busy writer, and a day of a small installation fits.
 pub(super) const ROWS: u64 = 4_000_000;
@@ -373,12 +364,14 @@ fn unsighted(days: Days) -> String {
 }
 
 /// The bodies of `events_without_sighting` from the insert day `from` on, for `restore`, which removes them: the filters of
-/// the parts that `memory` holds (`parts`).
-pub(in crate::ops) async fn unsighted_from(
-    ch: &Client,
-    from: Day,
-    memory: u64,
-) -> Result<Vec<String>, Error> {
+/// the parts that fit the memory limit of the check (`parts`). A restore has no checked configuration file yet, so the share
+/// is the limit that the server has now.
+pub(in crate::ops) async fn unsighted_from(ch: &Client, from: Day) -> Result<Vec<String>, Error> {
+    let share =
+        "SELECT toUInt64(value) FROM system.server_settings WHERE name = 'max_server_memory_usage'";
+    let share = ch.query(share).fetch_one::<u64>().await;
+    let share = share.map_err(ch_error("read the memory limit of ClickHouse"))?;
+    let limits = Limits::full(memory(Some(share).filter(|share| *share > 0)));
     let days = Days {
         after: Some(from - 1),
         to: None,
@@ -386,8 +379,10 @@ pub(in crate::ops) async fn unsighted_from(
         keys: None,
         unread: None,
     };
-    let (check, limits) = (Invariant::EventsWithoutSighting, Limits::full(memory));
-    let at = "count the events that must have a sighting";
+    let (check, at) = (
+        Invariant::EventsWithoutSighting,
+        "count the events that must have a sighting",
+    );
     let parts = parts(|sql| ch.query(sql), check, days, limits, at).await?;
     Ok(parts.into_iter().map(unsighted).collect())
 }
