@@ -2,12 +2,14 @@
 //! text of a stranger is text. Over a socket.
 
 use bigbrotr_core::doc::thousands;
+use bigbrotr_query::Budget;
+use bigbrotr_serve::http::{Limits, Trust};
 use bigbrotr_serve::{http, web};
 use bigbrotr_store::testkit::TempDb;
 use bigbrotr_store::testkit::ranking::{Ranked, Ranking};
 use serde_json::Value;
 
-use crate::common::{OPS, asked, seeded, start};
+use crate::common::{HOUR, OPS, asked, limited, seeded, start};
 use crate::markup::within;
 use crate::questions::{document, links, open, page, rows, words};
 use crate::recorded::D;
@@ -157,6 +159,46 @@ async fn the_list_of_a_day_is_its_document() {
             .status,
         400
     );
+}
+
+// Property: a page whose events do not fit its budget has every row with its numbers, and each says that its event was not
+// read, with the way to it. Source of truth: the rows written by hand, whose ids lie far from each other in the index;
+// docs/spec/api.md#extras.
+#[tokio::test]
+async fn rows_stand_without_their_events() {
+    let db = cited(0).await;
+    for sql in [
+        "INSERT INTO id_index (id8, created_at, kind, pk4) \
+         SELECT substring(SHA256(toString(number)), 1, 8), 1, 1, unhex('aaaaaaaa') FROM numbers(100000)"
+            .to_owned(),
+        format!(
+            "INSERT INTO cited_day (ins, ref, target, authors, ranked, run, replies, quotes, reactions, reposts, zaps) \
+             SELECT {D}, 'quote', SHA256(concat('x', toString(number))), 100 - number, 0, 0, 0, 100 - number, 0, 0, 0 \
+             FROM numbers(30)"
+        ),
+    ] {
+        ch(&db, &sql).await;
+    }
+    let small = Limits {
+        operator_budget: Budget {
+            max_rows_to_read: 5_000,
+            ..HOUR.operator_budget
+        },
+        ..HOUR
+    };
+    let app = limited(&db, small, Trust::default()).await;
+    let addr = start(app, http::api(), web::with_api(web::pages())).await;
+    let list = page(addr, "/stats/cited?reference=quote").await;
+    let rows = rows(&list, "events");
+    let authors: Vec<&str> = rows.iter().map(|row| row[0].as_str()).collect();
+    let wanted: Vec<String> = (76..=100).rev().map(|n| n.to_string()).collect();
+    assert_eq!(authors, wanted);
+    for row in &rows {
+        let says = "not looked up for this page";
+        assert!(row.iter().any(|cell| cell.contains(says)), "{row:?}");
+    }
+    let ways = links(within(&list, "events")).into_iter();
+    assert_eq!(ways.filter(|href| href.starts_with("/events/")).count(), 25);
 }
 
 // Property (`web::cited_page`): with a ranking each event has its ranked authors, and one line names the run that they are of.

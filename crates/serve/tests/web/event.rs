@@ -137,7 +137,12 @@ async fn one_read_over_the_budget_takes_its_block() {
         bodies(30_023, 0, &format!("[['d', '{ARTICLE}']]")),
         addresses,
     ];
-    let profiles = bodies(0, 100_000, "[]");
+    let profiles = vec![
+        bodies(0, 100_000, "[]"),
+        "INSERT INTO by_author SELECT substring(pubkey, 1, 8), created_at, kind, substring(id, 1, 8) \
+         FROM events WHERE kind = 0"
+            .to_owned(),
+    ];
     for (n, sql, says, not) in [
         (
             NOTE,
@@ -165,7 +170,7 @@ async fn one_read_over_the_budget_takes_its_block() {
         ),
         (
             NOTE,
-            vec![profiles],
+            profiles,
             [
                 "name not read · npub1",
                 "4 of 10 relays had it",

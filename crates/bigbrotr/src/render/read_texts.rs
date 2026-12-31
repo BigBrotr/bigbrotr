@@ -2039,6 +2039,22 @@ fn bars(text: &str) -> Vec<usize> {
     text.lines().map(bar).filter(|cells| *cells > 0).collect()
 }
 
+// Property: a cited event that was not looked up says so, never that this record lacks it. Source of truth:
+// docs/spec/api.md#extras, and the golden document with `stored` null.
+#[test]
+fn a_cited_event_that_was_not_read() {
+    let doc: CitedDoc = changed("stats.cited", |doc| {
+        doc["items"][1]["stored"] = Value::Null;
+    });
+    let text = page(&doc, &TTY);
+    let says = "31 ranked · not looked up for this answer";
+    assert!(text.contains(says), "{text}");
+    assert!(
+        !text.contains("not in this record") && !text.contains("--only stored"),
+        "{text}"
+    );
+}
+
 // Property: the pages of a walk are one table: the first one says for all whether a row has a bar, and the longest bar is
 // that of its largest number; so no later page has another number of columns or another scale, and a bar never cuts a
 // name. Source of truth: docs/spec/cli.md#stats; the lengths by hand, 20 cells for the first number.

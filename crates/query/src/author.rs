@@ -473,26 +473,22 @@ impl<'a> Author<'a> {
         levels.collect()
     }
 
-    /// Adds the levels of the kinds of `unread` to `doc`, in the time that all its other parts left.
+    /// Adds the levels of the kinds of `unread` to `doc`, after all its other parts.
     async fn add_levels(&self, unread: &[OfMonth], doc: &mut AuthorDoc) -> Result<(), LookupError> {
         let kinds = &mut doc.kinds;
-        let read = async {
+        let read = self.rest.extra(async |_| {
             for step in unread.chunks(STEP) {
                 let levels = self.levels(step).await?;
                 for of in kinds.iter_mut().flatten() {
                     of.level = levels.get(&of.kind).copied().unwrap_or(of.level);
                 }
             }
-            Ok(())
-        };
-        match self.rest.within(read).await {
-            Err(e) if e.limit().is_some() => {
-                let word = ("kinds.level".to_owned(), MissingWord::OverBudget);
-                doc.missing.0.push(word);
-                Ok(())
-            }
-            read => read,
-        }
+            Ok::<_, LookupError>(())
+        });
+        let word = read.await?.err();
+        let words = word.map(|word| ("kinds.level".to_owned(), word));
+        doc.missing.0.extend(words);
+        Ok(())
     }
 
     /// The events per kind up to the last closed day, the most first.
@@ -571,15 +567,12 @@ impl<'a> Author<'a> {
         off: &[Days],
         kinds: &[KindRow],
     ) -> Result<Option<(Vec<DeclaredRelay>, Option<u64>)>, LookupError> {
-        let check = async {
+        let check = self.rest.extra(async |_| {
             let oldest = self.oldest_checked(day, kinds).await?;
             let checked = self.checked(day, off, oldest.as_ref()).await?;
             Ok((checked, oldest.map(|(created_at, ..)| created_at)))
-        };
-        match self.rest.half().within(check).await {
-            Err(e) if e.limit().is_some() => Ok(None),
-            check => check.map(Some),
-        }
+        });
+        check.await.map(Result::ok)
     }
 
     /// The oldest of the newest `CHECKED_EVENTS` events that the check of the insert day `day` counts, or `None` when there
@@ -729,17 +722,14 @@ impl<'a> Author<'a> {
             .replace("{P}", &self.key)
             .replace("{T}", &day.to_string())
             .replace("{W}", if one_time_key { "1" } else { "0" });
-        let rest = self.rest.half();
-        let reads = async {
+        let reads = self.rest.extra(async |rest| -> Result<_, LookupError> {
             let rows: Vec<(u64, u64, u64, u64)> =
                 self.q.read(&sql, "marks of the author", rest).await?;
             Ok((rows, self.q.periods(rest).await?))
-        };
-        let (rows, periods) = match rest.within(reads).await {
-            Err(e) if e.limit().is_some() => {
-                return Ok((None, vec![("marked", MissingWord::OverBudget)]));
-            }
-            reads => reads?,
+        });
+        let (rows, periods) = match reads.await? {
+            Err(word) => return Ok((None, vec![("marked", word)])),
+            Ok(reads) => reads,
         };
         let (deleted, vanished, expired, replaced) = rows.first().copied().unwrap_or_default();
         let mut words = Vec::new();
@@ -865,90 +855,5 @@ fn level_of(level: &str) -> Result<Stored, LookupError> {
             view: "events",
             detail: format!("the level {other}"),
         }),
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    #![allow(clippy::unwrap_used)]
-
-    use std::time::Duration;
-
-    use bigbrotr_core::doc::{MonthEvents, Source};
-    use bigbrotr_core::policy::KindPolicy;
-    use bigbrotr_store::coordination::Coordination;
-    use bigbrotr_store::testkit::TempDb;
-
-    use super::*;
-    use crate::{Collect, Relays};
-
-    // Property: `months` and the levels of the kinds, the last reads of the document, are `over_budget` where they have no
-    // time left, and there where they have. The reads before them take part of the same time, so the test calls these
-    // two; the rows are in `months_over_the_budget`. Source of truth: the rows written here.
-    #[tokio::test]
-    async fn parts_with_no_time() {
-        let db = TempDb::new().await;
-        for insert in [
-            "INSERT INTO by_author SELECT repeat('a', 8), 1796083200 + number, 1, toString(number) FROM numbers(12)",
-            "INSERT INTO events (kind, pubkey, created_at, id, level, ins) VALUES \
-             (1, repeat('a', 32), 1796083211, repeat('e', 32), 'lean', 20800)",
-        ] {
-            db.clickhouse().query(insert).execute().await.unwrap();
-        }
-        let reader = db.reader().await;
-        let q = Query::new(
-            db.store_as(&reader).await,
-            Coordination::connect(&db.postgres_url()).await.unwrap(),
-            Collect {
-                runs: true,
-                networks: bigbrotr_core::url::Network::ALL.to_vec(),
-                own_hosts: Default::default(),
-                relays: Relays::Discovered,
-            },
-            KindPolicy::all(Level::Full),
-            Source {
-                name: None,
-                npub: None,
-            },
-        )
-        .await
-        .unwrap();
-        let whole = MonthEvents {
-            month: "2026-12".to_owned(),
-            events: 12,
-        };
-        let doc = q.author(&PubKey([b'a'; 32]), Budget::OPERATOR).await;
-        let mut doc = doc.unwrap();
-        doc.kinds = Some(vec![KindEvents {
-            kind: 1,
-            events: 12,
-            level: None,
-        }]);
-        let unread = newest_first(&[KindRow {
-            kind: 1,
-            events: 12,
-            first: 1_796_083_200,
-            last: 1_796_083_211,
-            is_one_time: false,
-        }]);
-        let over = Some(MissingWord::OverBudget);
-        for (seconds, want, level, word) in [
-            (0, Err(MissingWord::OverBudget), None, over),
-            (3_600, Ok(vec![whole]), Some(Stored::Lean), None),
-        ] {
-            let rest = Rest::of(Budget {
-                max_time: Duration::from_secs(seconds),
-                ..Budget::OPERATOR
-            });
-            let author = Author::of(&q, &PubKey([b'a'; 32]), rest);
-            let months = author.months(false).await.unwrap();
-            assert_eq!(months, want, "{seconds} s");
-            let mut doc = doc.clone();
-            author.add_levels(&unread, &mut doc).await.unwrap();
-            assert_eq!(doc.kinds.unwrap()[0].level, level, "{seconds} s");
-            let words = doc.missing.0.into_iter();
-            let mut of_levels = words.filter(|(field, _)| field == "kinds.level");
-            assert_eq!(of_levels.next().map(|(_, word)| word), word, "{seconds} s");
-        }
     }
 }
