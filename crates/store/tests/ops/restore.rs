@@ -1142,6 +1142,7 @@ async fn a_large_day_after_the_cut() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn times_and_days_of_the_vocabulary() {
     let a = seeded().await;
+    a.make_views().await;
     let target = target(&a).await;
     let store = a.store();
     let doctored = async || -> Value {

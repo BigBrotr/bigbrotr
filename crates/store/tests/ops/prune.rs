@@ -112,7 +112,7 @@ async fn audit_months(db: &TempDb, events: &[Event], relays: &[RelayId]) {
 /// A record of `events()` as collect writes it, the transitions of `audit_months`, and two `samples` rows asked in each
 /// month of `MONTHS`.
 pub(crate) async fn setup() -> (TempDb, Vec<Event>, Vec<RelayId>) {
-    setup_in(TempDb::new().await).await
+    setup_in(TempDb::with_views().await).await
 }
 
 /// The record of `setup` in the migrated pair `db`.
@@ -3150,7 +3150,7 @@ async fn import_goes_on_after_a_stop() {
 // here with SQL, and the PostgreSQL manual ("Advisory locks": a one-key lock has `objsubid` 1, a two-key lock 2).
 #[tokio::test]
 async fn pause_held_reads_its_key_only() {
-    let db = TempDb::new().await;
+    let db = TempDb::with_views().await;
     let pg = db.postgres();
     for (take, free) in [
         (
@@ -3440,7 +3440,7 @@ pub(crate) async fn form_setup() -> (TempDb, Vec<Event>) {
 
 /// `form_setup` with `kinds`.
 async fn form_setup_of(kinds: &[u16]) -> (TempDb, Vec<Event>) {
-    let db = TempDb::new().await;
+    let db = TempDb::with_views().await;
     let events = form_events(kinds);
     let (relays, _) = record(&db, &events).await;
     audit_months(&db, &events, &relays).await;

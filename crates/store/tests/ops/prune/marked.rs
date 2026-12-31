@@ -180,7 +180,7 @@ fn cases() -> (Vec<Case>, Vec<Request>) {
 
 /// `cases` in a record, with the table `deletion` of the closed day `D`.
 async fn setup() -> (TempDb, Vec<Case>) {
-    let db = TempDb::new().await;
+    let db = TempDb::with_views().await;
     let (cases, requests) = cases();
     let relay = relays(&db, 1).await[0];
     for (number, day) in [(1, 0), (2, 1)] {

@@ -418,6 +418,7 @@ fn counted(ack: &BlockAck) -> Checkpoint {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn an_undone_import_counts_what_went() {
     let a = two_months().await;
+    a.make_views().await;
     let relay = RelayId(1);
     let run_2 = NonZeroU16::new(2).unwrap();
     let mut brought = synthetic_at(4, NOV + 300_000);
@@ -476,6 +477,7 @@ async fn an_undone_import_that_stops_counts_once() {
     let mut found = Vec::new();
     for (back, stops_again) in [(3, false), (0, true), (3, true)] {
         let db = two_months().await;
+        db.make_views().await;
         let run_2 = NonZeroU16::new(2).unwrap();
         let mut brought = synthetic_at(4, NOV + 300_000);
         brought.extend(synthetic_at(6, DEC + 300_000));
@@ -637,6 +639,7 @@ async fn bad_registry_stops() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_pruned_event_stays_out() {
     let a = two_months().await;
+    a.make_views().await;
     let target = target(&a).await;
     let old = synthetic_at(20, NOV + 1_000);
     let gone = &old[1];

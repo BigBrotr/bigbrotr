@@ -260,6 +260,7 @@ fn to_lean() -> Action {
 #[tokio::test]
 async fn prune_alone_stops_at_the_collection_guard() {
     let (db, events) = form_setup().await;
+    db.make_views().await;
     let author = Action::Author(events[0].pubkey);
     let refusal = DiskFreeMin::Bytes(free_space(&db).await / 10 * 9);
     let fill = async || {

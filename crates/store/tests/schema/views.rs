@@ -695,7 +695,7 @@ async fn sighting_groups_by_the_canonical_relay() {
 #[tokio::test]
 async fn a_filter_of_the_help_reads_its_key() {
     const ROWS: u64 = 400_000;
-    let db = TempDb::new().await;
+    let db = TempDb::with_views().await;
     crate::canon_loader(&db).await;
     let run = async |sql: &str| db.clickhouse().query_raw(sql).execute().await.unwrap();
     run("INSERT INTO relays (id, url, network, host) \

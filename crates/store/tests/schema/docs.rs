@@ -372,7 +372,7 @@ async fn hostile_comments_stay_in_their_cell() {
 // for the lock) and the two comments written here under the lock.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_running_migration_is_read_whole() {
-    let db = TempDb::new().await;
+    let db = TempDb::with_views().await;
     let (pg, connection) = tokio_postgres::connect(&db.postgres_url(), tokio_postgres::NoTls)
         .await
         .unwrap();

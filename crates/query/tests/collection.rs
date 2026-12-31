@@ -108,6 +108,7 @@ fn asked(from: u64, to: u64) -> Value {
 /// Five relays with their events, the run of the job for 2026-11, and the history sessions of A and C.
 async fn installation() -> TempDb {
     let db = database().await;
+    db.make_views().await;
     let relays = [
         R::active(1, A, 1, "up"),
         R::active(2, B, 2, "up"),
@@ -777,6 +778,7 @@ async fn a_window_of_the_operator_is_no_history() {
 #[tokio::test]
 async fn collection_low_coverage() {
     let db = database().await;
+    db.make_views().await;
     let name = |id: u32| format!("wss://r{id}.example.com");
     let relays: Vec<R> = (1..=10)
         .map(|id| R::active(id, &name(id), id, "up"))
@@ -1190,7 +1192,6 @@ async fn audit(db: &TempDb, id: u32, relay: u32, ended: u64, status: &str, compa
 #[tokio::test]
 async fn facts_of_a_choice() {
     let db = installation().await;
-    db.make_views().await;
     let at = NOVEMBER + 22 * DAY;
     insert(
         &db,

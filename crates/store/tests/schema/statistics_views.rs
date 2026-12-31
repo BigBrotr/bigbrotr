@@ -50,7 +50,7 @@ const SUMMARIES: [(&str, &str); 10] = [
 
 /// A pair whose tables keep every row of an insert until a read merges them.
 pub(crate) async fn database() -> TempDb {
-    let db = TempDb::new().await;
+    let db = TempDb::with_views().await;
     crate::canon_loader(&db).await;
     for (table, _) in VIEWS {
         run(&db, &format!("SYSTEM STOP MERGES {table}")).await;
