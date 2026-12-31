@@ -467,7 +467,7 @@ pub(crate) fn quiet(i: usize) -> String {
 /// each second event; 2 parts a table.
 pub(crate) async fn relay_month() -> TempDb {
     let db = database().await;
-    for table in ["events", "sightings"] {
+    for table in ["events", "presence_changes"] {
         run(&db, &format!("SYSTEM STOP MERGES {table}")).await;
     }
     run(
@@ -488,7 +488,7 @@ pub(crate) async fn relay_month() -> TempDb {
         run(
             &db,
             &format!(
-                "INSERT INTO sightings (created_at, id, relay, method, src, first_seen, ins, kind) \
+                "INSERT INTO presence_changes (created_at, id, relay, method, import_id, noticed_at, insert_day, kind) \
                  SELECT created_at, id, \
                  arrayJoin(arrayConcat([if(intDiv(created_at, 2) % 2 = 0, 1, 9)], range(2, 9))), 'live', 0, \
                  fromUnixTimestamp64Milli(toInt64(created_at) * 1000), {INS}, kind FROM events \
@@ -515,7 +515,8 @@ pub(crate) async fn counted(
     basis: CountBasis,
 ) -> Option<u64> {
     let by_prefix = cond.replace("'), pubkey)", "'), substring(pubkey, 1, 8))");
-    let seen = relays.map(|r| format!("id IN (SELECT id FROM sightings WHERE relay IN ({r}))"));
+    let seen =
+        relays.map(|r| format!("id IN (SELECT id FROM presence_changes WHERE relay IN ({r}))"));
     let (key, cond) = match (basis, seen) {
         (CountBasis::Locator, None) => (
             "(created_at, kind, substring(pubkey, 1, 8), substring(id, 1, 8))",

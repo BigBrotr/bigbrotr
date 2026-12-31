@@ -176,7 +176,7 @@ async fn paths_equal_direct() {
         ("{}".to_owned(), "1".to_owned()),
         (
             r#"{"relay": "wss://r1.example.com"}"#.to_owned(),
-            "id IN (SELECT id FROM sightings WHERE relay IN (1, 3))".to_owned(),
+            "id IN (SELECT id FROM presence_changes WHERE relay IN (1, 3))".to_owned(),
         ),
         (
             format!(
@@ -185,19 +185,19 @@ async fn paths_equal_direct() {
                 T0 + 12
             ),
             format!(
-                "id IN (SELECT id FROM sightings WHERE relay = 2) AND created_at BETWEEN {} AND {}",
+                "id IN (SELECT id FROM presence_changes WHERE relay = 2) AND created_at BETWEEN {} AND {}",
                 T0 + 2,
                 T0 + 12
             ),
         ),
         (
             r#"{"kinds": [1], "relay": "wss://r1-alias.example.com"}"#.to_owned(),
-            "kind = 1 AND id IN (SELECT id FROM sightings WHERE relay IN (1, 3))".to_owned(),
+            "kind = 1 AND id IN (SELECT id FROM presence_changes WHERE relay IN (1, 3))".to_owned(),
         ),
         (
             format!(r#"{{"authors": ["{A2}"], "relay": "wss://r2.example.com"}}"#),
             format!(
-                "{} AND id IN (SELECT id FROM sightings WHERE relay = 2)",
+                "{} AND id IN (SELECT id FROM presence_changes WHERE relay = 2)",
                 by(A2)
             ),
         ),
@@ -356,7 +356,7 @@ async fn mixed() -> (TempDb, u64) {
          (2, 'wss://r2.example.com', 'clearnet', 2, now64(3), 'test')"
             .to_owned(),
         format!(
-            "INSERT INTO sightings (created_at, id, relay, method, src, first_seen, ins, kind) \
+            "INSERT INTO presence_changes (created_at, id, relay, method, import_id, noticed_at, insert_day, kind) \
              SELECT created_at, id, arrayJoin(if(cityHash64(id) % 100 = 0, [1, 2], [1])), 'live', 0, \
              fromUnixTimestamp64Milli(toInt64(created_at) * 1000), {INS}, kind FROM events"
         ),
@@ -916,7 +916,7 @@ async fn limits_run() {
     run(
         &db,
         &format!(
-            "INSERT INTO sightings (created_at, id, relay, method, src, first_seen, ins, kind) \
+            "INSERT INTO presence_changes (created_at, id, relay, method, import_id, noticed_at, insert_day, kind) \
              SELECT created_at, id, 1, 'live', 0, fromUnixTimestamp64Milli(toInt64(if(created_at > {T0} + 300000, \
              {T0} * 1000, created_at * 1000 + 500))), {INS}, kind FROM events WHERE pubkey = unhex('{A5}')"
         ),

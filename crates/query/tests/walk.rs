@@ -131,8 +131,8 @@ async fn same_events_by_every_path() {
     let mut several = 0;
     for _ in 0..60 {
         let (json, sql, relay) = any_filter(&mut numbers);
-        let seen =
-            relay.map(|r| format!(" AND id IN (SELECT id FROM sightings WHERE relay IN ({r}))"));
+        let seen = relay
+            .map(|r| format!(" AND id IN (SELECT id FROM presence_changes WHERE relay IN ({r}))"));
         let expected = direct(&db, &format!("{sql}{}", seen.unwrap_or_default())).await;
         let limit = [3, 500][numbers.below(2)];
         let comma = if json.is_empty() { "" } else { ", " };
@@ -287,7 +287,7 @@ async fn page_ends_at_its_bytes() {
     // each event on one of the two, when it was made: no version is from the future (data.md#current-state)
     run(
         &db,
-        "INSERT INTO sightings (created_at, id, relay, method, src, first_seen, ins, kind) \
+        "INSERT INTO presence_changes (created_at, id, relay, method, import_id, noticed_at, insert_day, kind) \
          SELECT created_at, id, 1 + cityHash64(id) % 2, 'live', 0, \
          fromUnixTimestamp64Milli(toInt64(created_at) * 1000), ins, kind FROM events",
     )
@@ -304,7 +304,7 @@ async fn page_ends_at_its_bytes() {
         .map(|n| format!("\"30023:{A1}:{n}\""))
         .collect();
     let ids = format!(r#""ids": ["{unknown}", "{}"]"#, all.join("\", \""));
-    let seen = "id IN (SELECT id FROM sightings WHERE relay = 1)";
+    let seen = "id IN (SELECT id FROM presence_changes WHERE relay = 1)";
     let by_arrival: Vec<String> = db
         .clickhouse()
         .query(&format!(
@@ -437,8 +437,8 @@ async fn same_without_a_token() {
             Some("1, 3"),
         ),
     ] {
-        let seen =
-            relay.map(|r| format!(" AND id IN (SELECT id FROM sightings WHERE relay IN ({r}))"));
+        let seen = relay
+            .map(|r| format!(" AND id IN (SELECT id FROM presence_changes WHERE relay IN ({r}))"));
         let expected = direct(&db, &format!("{sql}{}", seen.unwrap_or_default())).await;
         assert!(!expected.is_empty(), "{json}");
         let f = filter(&with_limit(&json, 20));

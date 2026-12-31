@@ -1450,9 +1450,7 @@ fn notice(doc: &EventDoc, view: &View) -> Option<Html> {
 #[cfg(test)]
 mod tests {
     use bigbrotr_core::Access;
-    use bigbrotr_core::doc::{
-        EventRelaysDoc, RetentionCause, RetentionProof, Transition, TransitionState,
-    };
+    use bigbrotr_core::doc::EventRelaysDoc;
 
     use super::*;
 
@@ -1641,67 +1639,6 @@ mod tests {
         assert_eq!(request(true).is_empty(), request(false).is_empty());
     }
 
-    // Property: a relay that had the event and has a horizon above it now is one of those that did not return it: it has a
-    // row in their list, as the count of the document has it, and since a request of the author before that horizon it is
-    // not unknown. Source of truth: docs/spec/data.md#presence, by hand.
-    #[test]
-    fn an_event_below_a_horizon_is_in_the_list() {
-        let relays = include_str!("../../../core/tests/golden/event_relays-1.json");
-        let mut relays: EventRelaysDoc = serde_json::from_str(relays).unwrap();
-        let mut item = relays.items.remove(0);
-        let Some(Proof::Transition(gone)) = item.proof else {
-            panic!("the first relay has a gone row: {item:?}");
-        };
-        item.transitions.clear();
-        item.proof = Some(Proof::Retention(RetentionProof {
-            at_ms: gone.at_ms,
-            ended_ms: gone.ended_ms,
-            session: gone.session,
-            access: Access::Anon,
-            t_from: 0,
-            t_min: u64::MAX,
-            kind: None,
-            cause: RetentionCause::Retention,
-        }));
-        let rows = super::gone(&Context::default(), std::slice::from_ref(&item));
-        let of = |row: &Gone| (row.session, row.change, row.cause.to_string());
-        let cause = "<code>retention</code>".to_owned();
-        let shown: Vec<_> = rows.rows.iter().map(of).collect();
-        assert_eq!(shown, [(gone.session, "horizon", cause)]);
-        let since = |ms| super::since(std::slice::from_ref(&item), ms);
-        assert!(gone.at_ms < gone.ended_ms);
-        assert_eq!(since(gone.ended_ms), [1, 0, 0, 0]);
-        assert_eq!(since(gone.ended_ms + 1), [0, 0, 0, 1]);
-
-        // The relay has it again: a walk got the event, and a set of ids announced it. What came before a removal is over.
-        let back = |method, at_ms| Transition {
-            change: TransitionState::Back,
-            at_ms,
-            ended_ms: at_ms,
-            session: 1,
-            cause: None,
-            method: Some(method),
-        };
-        let at_ms = gone.at_ms;
-        let of = |transitions: Vec<Transition>, ms| {
-            let mut item = item.clone();
-            (item.presence, item.absent_as_of_ms) = (PresenceWord::Served, None);
-            item.transitions = transitions;
-            super::since(&[item], ms)
-        };
-        for (method, want) in [(Method::Req, [0, 1, 0, 0]), (Method::Neg, [0, 0, 1, 0])] {
-            assert_eq!(of(vec![gone, back(method, at_ms + 1)], at_ms), want);
-        }
-        let lost_between = vec![
-            back(Method::Req, at_ms - 1),
-            gone,
-            back(Method::Neg, at_ms + 1),
-        ];
-        assert_eq!(of(lost_between, at_ms - 1), [0, 0, 1, 0]);
-        let later = vec![back(Method::Neg, at_ms), back(Method::Req, at_ms + 1)];
-        assert_eq!(of(later, at_ms), [0, 1, 0, 0]);
-    }
-
     // Property: the parts of a content are its whole text in its order, with each address apart, and a cut falls between
     // two characters. Source of truth: the text itself.
     #[test]
@@ -1821,14 +1758,6 @@ mod tests {
                 (item.presence, item.proof) = (PresenceWord::Served, None);
                 if n % 2 == 1 {
                     item.presence = PresenceWord::Absent;
-                    item.proof = Some(Proof::Transition(Transition {
-                        at_ms: first + 1_000_000,
-                        ended_ms: first + 1_090_000,
-                        session: 41_207,
-                        change: TransitionState::Gone,
-                        cause: None,
-                        method: None,
-                    }));
                 }
                 item
             });

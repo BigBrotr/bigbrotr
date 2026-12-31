@@ -12,28 +12,20 @@ use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
 use bigbrotr_core::EventId;
-use bigbrotr_core::doc::{
-    CheckType, Health, Missing, MissingWord, Network, Provenance, RelayState,
-};
+use bigbrotr_core::doc::{CheckType, Health, Missing, MissingWord, Provenance};
 use bigbrotr_core::nip19::Input;
-use bigbrotr_core::session::Status;
 use bigbrotr_core::time::Time;
 use bigbrotr_core::url::RelayUrl;
-use bigbrotr_core::{Access, Method};
 use bigbrotr_query::{
-    Budget, CheckFilter, Collect, EventRelayFilter, Newest, ReadError, RelayFilter, Relays, Rest,
-    Scope, SessionFilter, Sort, denominator,
+    Budget, CheckFilter, Collect, EventRelayFilter, Newest, ReadError, ReadingFilter, RelayFilter,
+    Relays, Scope, Sort,
 };
-use bigbrotr_store::Store;
-use bigbrotr_store::lookup::{self, Collections};
 use bigbrotr_store::testkit::{TempDb, without_cost};
 use serde::Serialize;
 
 use common::whole::Whole as _;
-use common::{
-    A1, ANSWER, T0, bodies, budget, database, done, filter, query, query_of, run, too_broad,
-};
-use world::{Chk, DAY, HOUR, MIN, R, Ses, url};
+use common::{A1, ANSWER, T0, bodies, budget, database, filter, query, query_of, run, too_broad};
+use world::{Chk, DAY, HOUR, MIN, R, url};
 
 /// An URL that no registry of these tests holds.
 const ABSENT: &str = "wss://absent.example.com";
@@ -80,7 +72,7 @@ async fn opens(db: &TempDb, relay: u32, newest: i64, n: u64) {
 }
 
 /// Six relays: the hostile path forms of docs/spec/api.md#relay-path, an alias, one that `[collect] relays` leaves
-/// out, and a dormant one with no row but its own. Checks and sessions of the last hours, so every window holds some.
+/// out, and a dormant one with no row but its own. Checks of the last hours, so every window holds some.
 async fn six(db: &TempDb) -> (Vec<RelayUrl>, Collect) {
     let now = now_ms();
     let relays = [
@@ -110,20 +102,6 @@ async fn six(db: &TempDb) -> (Vec<RelayUrl>, Collect) {
     }
     checks.push(Chk::census("open", 3, 2, now - 5 * HOUR, "fail").reason("timeout"));
     world::checks(db, &checks).await;
-    world::sessions(
-        db,
-        &[
-            Ses::closed(11, 1, "req", now - 5 * HOUR, now - 4 * HOUR, 40),
-            Ses::closed(12, 1, "neg", now - 3 * HOUR, now - 2 * HOUR, 7),
-            Ses {
-                status: "interrupted",
-                ..Ses::closed(13, 1, "req", now - 2 * HOUR, now - HOUR, 9)
-            },
-            Ses::open(14, 1, "live", now - HOUR),
-            Ses::closed(15, 4, "live", now - 6 * HOUR, now - 5 * HOUR, 3),
-        ],
-    )
-    .await;
     let collect = Collect {
         runs: true,
         networks: bigbrotr_core::url::Network::ALL.to_vec(),
@@ -133,194 +111,8 @@ async fn six(db: &TempDb) -> (Vec<RelayUrl>, Collect) {
     (urls, collect)
 }
 
-// Property: each relay door gives the document of its lookup for the same input, byte for byte: every relay, an alias,
-// one that is not collected and one with no check and no session among them; the list for each scope and sort, with a
-// filter, a filter that matches nothing and a cursor; the pages of checks and sessions for each of their filters. A
-// `next` of one side goes on on the other. Source of truth: `store::lookup`, whose tests state the values from the
-// rows; that a page is not empty by accident, from the rows of `six` by hand.
-#[tokio::test]
-async fn relay_doors_equal_lookup() {
-    let db = database().await;
-    let (urls, collect) = six(&db).await;
-    let q = query_of(&db, collect.clone()).await;
-    let store: Store = db.store_as(&db.reader().await).await;
-    let now = now_ms();
-
-    // no job has run, and no session asked for history
-    let nothing = Collections {
-        missing: [
-            "events_30d",
-            "days",
-            "seen_on_no_other",
-            "removals",
-            "arrived_first",
-        ]
-        .map(|field| (field, MissingWord::NotYet))
-        .to_vec(),
-        declared_by: Err(MissingWord::NotYet),
-        dm_without_auth: Err(MissingWord::NotYet),
-        // the census runs, and has ended no day
-        reach: Err(MissingWord::NotYet),
-        ..Collections::default()
-    };
-    for u in &urls {
-        let want = lookup::relay_with(&store, u, &collect, now, &nothing)
-            .await
-            .unwrap();
-        assert_eq!(text(&q.relay(u, ANSWER).await.unwrap()), text(&want), "{u}");
-    }
-    let of = |i: usize| q.relay(&urls[i], ANSWER);
-    let (main, alias, left, idle) = (
-        of(0).await.unwrap(),
-        of(1).await.unwrap(),
-        of(4).await.unwrap(),
-        of(5).await.unwrap(),
-    );
-    // Its walks sent 40 and 9 events, its NIP-77 session 7.
-    assert_eq!((main.latency.checks, main.received.total), (4, 40 + 9 + 7));
-    assert_eq!(alias.alias_of.as_deref(), Some(urls[0].as_str()));
-    assert!(main.collected && !left.collected);
-    assert!(idle.latest.open.is_none() && idle.received.total == 0);
-
-    let of = |edit: fn(&mut RelayFilter)| {
-        let mut f = RelayFilter::default();
-        edit(&mut f);
-        f
-    };
-    let mut filters = vec![
-        of(|f| f.state = vec![RelayState::Alias, RelayState::Dormant]),
-        of(|f| f.health = vec![Health::Down]),
-        of(|f| f.network = vec![Network::Tor]),
-        of(|f| f.q = Some("B.EXAMPLE".to_owned())),
-    ];
-    for f in &mut filters {
-        f.scope = Some(Scope::Known);
-    }
-    for scope in [Scope::Collected, Scope::Known] {
-        for sort in [
-            Sort::Events30d,
-            Sort::Relay,
-            Sort::OpenP50Ms,
-            Sort::LastCheckMs,
-        ] {
-            filters.push(RelayFilter {
-                scope: Some(scope),
-                sort: Some(sort),
-                ..RelayFilter::default()
-            });
-        }
-    }
-    let mut matching = Vec::new();
-    for f in &filters {
-        let mut after: Option<String> = None;
-        loop {
-            let from = after.as_deref();
-            let got = q.relays(f, 2, from, ANSWER).await.unwrap();
-            let want = lookup::relays_with(&store, &collect, f, 2, from, now, &nothing)
-                .await
-                .unwrap();
-            assert_eq!(text(&got), text(&want), "{f:?} {after:?}");
-            if from.is_none() {
-                matching.push(got.matching);
-            }
-            // the cursor of the lookup goes on in the door
-            after = want.next;
-            if after.is_none() {
-                break;
-            }
-        }
-    }
-    assert_eq!(matching, [2, 1, 0, 1, 3, 3, 3, 3, 6, 6, 6, 6]);
-
-    let (since, until) = (at(now - 3 * HOUR - MIN), at(now - 2 * HOUR + MIN));
-    let checks = [
-        (CheckFilter::default(), 8),
-        (
-            CheckFilter {
-                kind: Some(CheckType::Open),
-                ..CheckFilter::default()
-            },
-            4,
-        ),
-        (
-            CheckFilter {
-                kind: Some(CheckType::Read),
-                since,
-                until,
-            },
-            2,
-        ),
-        (
-            CheckFilter {
-                since: at(now + DAY),
-                ..CheckFilter::default()
-            },
-            0,
-        ),
-    ];
-    for (f, n) in &checks {
-        for u in &urls {
-            let got = q.checks(u, f, 500, None, ANSWER).await.unwrap();
-            let want = lookup::checks(&store, u, f, 500, None, now).await.unwrap();
-            assert_eq!(text(&got), text(&want), "{u} {f:?}");
-            if *u == urls[0] {
-                assert_eq!((got.items.len(), got.next), (*n, None), "{f:?}");
-            }
-            if *u == urls[5] {
-                assert!(got.items.is_empty() && want.next.is_none(), "{f:?}");
-            }
-        }
-    }
-    let sessions = [
-        (SessionFilter::default(), 4),
-        (
-            SessionFilter {
-                method: Some(Method::Req),
-                ..SessionFilter::default()
-            },
-            2,
-        ),
-        (
-            SessionFilter {
-                status: Some(Status::Open),
-                ..SessionFilter::default()
-            },
-            1,
-        ),
-        (
-            SessionFilter {
-                since,
-                until,
-                ..SessionFilter::default()
-            },
-            2,
-        ),
-        (
-            SessionFilter {
-                method: Some(Method::Neg),
-                status: Some(Status::Open),
-                ..SessionFilter::default()
-            },
-            0,
-        ),
-    ];
-    for (f, n) in &sessions {
-        for u in &urls {
-            let got = q.sessions(u, f, 500, None, ANSWER).await.unwrap();
-            let want = lookup::sessions(&store, u, f, 500, None, now)
-                .await
-                .unwrap();
-            assert_eq!(text(&got), text(&want), "{u} {f:?}");
-            if *u == urls[0] {
-                assert_eq!((got.items.len(), got.next), (*n, None), "{f:?}");
-                assert!(got.items.iter().all(|s| s.access == Access::Anon));
-            }
-        }
-    }
-}
-
 // Property: a URL that the registry does not hold is `404 not-found` with exit 4 and names the relay; a cursor of the
-// checks of one relay is `400 cursor-filter-mismatch` for another relay, for the sessions of the same one and for
+// checks of one relay is `400 cursor-filter-mismatch` for another relay, for the readings of the same one and for
 // another filter, as is a cursor of another list; a text that is no cursor is `400 invalid-filter` on `cursor`, and a
 // `limit` outside 1 to 500 on `limit` alone. Source of truth: docs/spec/api.md#errors and #pagination.
 #[tokio::test]
@@ -330,7 +122,7 @@ async fn relay_door_errors() {
     let q = query_of(&db, collect).await;
     let (a, b) = (&urls[0], &urls[3]);
     let absent = url(ABSENT);
-    let (every, all) = (CheckFilter::default(), SessionFilter::default());
+    let (every, all) = (CheckFilter::default(), ReadingFilter::default());
     let known = RelayFilter {
         scope: Some(Scope::Known),
         ..RelayFilter::default()
@@ -341,7 +133,7 @@ async fn relay_door_errors() {
         q.checks(&absent, &every, 500, None, ANSWER)
             .await
             .unwrap_err(),
-        q.sessions(&absent, &all, 500, None, ANSWER)
+        q.readings(&absent, &all, 500, None, ANSWER)
             .await
             .unwrap_err(),
     ] {
@@ -350,20 +142,20 @@ async fn relay_door_errors() {
     }
 
     let next = q.checks(a, &every, 1, None, ANSWER).await.unwrap().next;
-    let of_sessions = q.sessions(a, &all, 1, None, ANSWER).await.unwrap().next;
+    let of_readings = q.readings(a, &all, 1, None, ANSWER).await.unwrap().next;
     let of_list = q.relays(&known, 1, None, ANSWER).await.unwrap().next;
-    assert!(next.is_some() && of_sessions.is_some() && of_list.is_some());
+    assert!(next.is_some() && of_readings.is_some() && of_list.is_some());
     let opens = CheckFilter {
         kind: Some(CheckType::Open),
         ..CheckFilter::default()
     };
-    let (next, of_sessions, of_list) =
-        (next.as_deref(), of_sessions.as_deref(), of_list.as_deref());
+    let (next, of_readings, of_list) =
+        (next.as_deref(), of_readings.as_deref(), of_list.as_deref());
     for e in [
         q.checks(b, &every, 1, next, ANSWER).await.unwrap_err(),
         q.checks(a, &opens, 1, next, ANSWER).await.unwrap_err(),
-        q.sessions(a, &all, 1, next, ANSWER).await.unwrap_err(),
-        q.checks(a, &every, 1, of_sessions, ANSWER)
+        q.readings(a, &all, 1, next, ANSWER).await.unwrap_err(),
+        q.checks(a, &every, 1, of_readings, ANSWER)
             .await
             .unwrap_err(),
         q.checks(a, &every, 1, of_list, ANSWER).await.unwrap_err(),
@@ -382,7 +174,7 @@ async fn relay_door_errors() {
         q.checks(a, &every, 1, Some("no cursor"), ANSWER)
             .await
             .unwrap_err(),
-        q.sessions(a, &all, 1, Some(""), ANSWER).await.unwrap_err(),
+        q.readings(a, &all, 1, Some(""), ANSWER).await.unwrap_err(),
         q.relays(&known, 1, Some("no cursor"), ANSWER)
             .await
             .unwrap_err(),
@@ -396,7 +188,7 @@ async fn relay_door_errors() {
         for e in [
             q.relays(&known, limit, None, ANSWER).await.unwrap_err(),
             q.checks(a, &every, limit, None, ANSWER).await.unwrap_err(),
-            q.sessions(a, &all, limit, None, ANSWER).await.unwrap_err(),
+            q.readings(a, &all, limit, None, ANSWER).await.unwrap_err(),
         ] {
             let (status, kind, detail, exit) = refusal(&e);
             assert_eq!((status, kind.as_str(), exit), (400, "invalid-filter", 2));
@@ -612,26 +404,17 @@ async fn doors_have_the_budget() {
         .unwrap();
     // of the event and of its month more rows than one, which is the budget that no door fits
     for sql in [
-        "INSERT INTO sightings (created_at, kind, id, relay, method, ins, first_seen, src) \
-         SELECT created_at, kind, id, 1 + number, 'live', ins, toDateTime64(created_at, 3), 0 \
-         FROM events, numbers(3) AS n",
-        "INSERT INTO sessions (id, relay, access, method, started, ended, status) \
-         SELECT 900 + number, 1 + number, 'anon', 'live', 1796000000, 1796000600, 'ok' FROM numbers(3)",
+        "INSERT INTO presence_changes (created_at, kind, id, relay, method, insert_day, noticed_at) \
+         SELECT created_at, kind, id, 1 + number, 'live', ins, toDateTime64(created_at, 3) FROM events, numbers(3) AS n",
+        "INSERT INTO readings (relay, access, method, started_at, ended_at, outcome) \
+         SELECT 1 + number, 'anon', 'live', 1796000000, 1796000600, 'complete' FROM numbers(3)",
     ] {
         run(&db, sql).await;
     }
-    // the month and the day of the event, for the denominators of a count
-    run(
-        &db,
-        "INSERT INTO config_log (at, provenance, levels, since) VALUES (1, 'all', '{\"default\":\"full\"}', 0)",
-    )
-    .await;
-    let (month, cut) = (202_611, 20_787);
-    done(&db, "relay_day", cut, "ok").await;
     let event = event_id(&id);
     let id = Input::Hex(event);
     let u = &urls[0];
-    let doors = async |b: Budget| -> [Option<ReadError>; 7] {
+    let doors = async |b: Budget| -> [Option<ReadError>; 6] {
         [
             q.event(&id, None, b).await.err(),
             q.relay(u, b).await.err(),
@@ -639,13 +422,10 @@ async fn doors_have_the_budget() {
             q.checks(u, &CheckFilter::default(), 500, None, b)
                 .await
                 .err(),
-            q.sessions(u, &SessionFilter::default(), 500, None, b)
+            q.readings(u, &ReadingFilter::default(), 500, None, b)
                 .await
                 .err(),
             q.relays_of(&event, None, &EventRelayFilter::default(), 500, None, b)
-                .await
-                .err(),
-            denominator::month(&q, &[(month, 1)], cut, Rest::of(b))
                 .await
                 .err(),
         ]

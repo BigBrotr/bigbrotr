@@ -1238,7 +1238,6 @@ mod tests {
         let waits = HistoryWaits {
             asked: 5,
             host_pace: 4,
-            host_pace_at_key: 0,
             hourly_connections: 3,
             relay_wait: 2,
             memory: 1,

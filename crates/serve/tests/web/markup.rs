@@ -128,3 +128,43 @@ pub(crate) fn within<'a>(tags: &'a [Tag], id: &str) -> &'a [Tag] {
 pub(crate) fn said(tags: &[Tag]) -> String {
     tags.iter().map(|t| t.text.as_str()).collect()
 }
+
+/// The words of `tags` with one space where the page has any.
+pub(crate) fn words(tags: &[Tag]) -> String {
+    said(tags).split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+pub(crate) fn links(page: &[Tag]) -> Vec<&str> {
+    page.iter().filter_map(|tag| tag.get("href")).collect()
+}
+
+/// The cells of the rows of the tables in the element `id`.
+pub(crate) fn rows(page: &[Tag], id: &str) -> Vec<Vec<String>> {
+    let mut rows: Vec<Vec<String>> = Vec::new();
+    let mut is_cell = false;
+    for tag in within(page, id) {
+        match tag.name.as_str() {
+            "tr" => {
+                rows.push(Vec::new());
+                is_cell = false;
+            }
+            // a drawing repeats a number of its row
+            "td" if tag.is("barc") => is_cell = false,
+            "td" => {
+                rows.last_mut().unwrap().push(tag.text.clone());
+                is_cell = true;
+            }
+            "/table" => is_cell = false,
+            _ if is_cell => {
+                let cell = rows.last_mut().and_then(|row| row.last_mut());
+                cell.unwrap().push_str(&tag.text);
+            }
+            _ => {}
+        }
+    }
+    rows.retain(|row| !row.is_empty());
+    for cell in rows.iter_mut().flatten() {
+        *cell = cell.replace('\u{a0}', " ").trim().to_owned();
+    }
+    rows
+}

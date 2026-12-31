@@ -144,7 +144,7 @@ async fn insert(db: &TempDb, versions: &[Version]) {
     run(
         db,
         &format!(
-            "INSERT INTO sightings ({columns}) VALUES {}",
+            "INSERT INTO presence_changes ({columns}) VALUES {}",
             seen.join(", ")
         ),
     )

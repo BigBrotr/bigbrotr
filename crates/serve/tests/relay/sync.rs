@@ -67,7 +67,7 @@ async fn reconciled(
             Step::Send(next) => message = next,
             Step::Done { need, have, .. } => {
                 client.say(&sync.close().encode()).await;
-                return (need, have.into_iter().map(|(id, _)| id).collect());
+                return (need, have);
             }
             other => panic!("{other:?}"),
         }
@@ -179,11 +179,6 @@ async fn neg_caps() {
     let n = bodies().iter().filter(|e| e.kind == 7).count();
     let why = format!("blocked: {n} records, limit 10; narrow the filter");
     assert_eq!(large, json!(["NEG-ERR", "n", why, 10]));
-    let RelayMsg::NegErr { max, .. } = RelayMsg::parse_neg(large.to_string().as_bytes()).unwrap()
-    else {
-        panic!("no NEG-ERR");
-    };
-    assert_eq!(max, Some(10));
 
     let one = || json!({ "ids": [TWIN1] });
     let open = async |client: &mut Client, sub: &str| {

@@ -1,6 +1,5 @@
 use std::collections::BTreeSet;
 use std::io::Read as _;
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -112,17 +111,16 @@ async fn relay_path_vs_subresource() {
             "url": relay.as_str(),
             "links": {
                 "relay": link("/v1/relays", &relay, None),
-                "sessions": link("/v1/relays", &relay, Some("sessions")),
+                "readings": link("/v1/relays", &relay, Some("readings")),
                 "checks": link("/v1/relays", &relay, Some("checks")),
                 "docs": link("/v1/relays", &relay, Some("docs")),
                 "docs/ab01": link("/v1/relays", &relay, Some("docs/ab01")),
-                "stats": link("/v1/stats/relays", &relay, None),
             },
         }))
     }
-    #[utoipa::path(get, path = "/v1/relays/{relay}/-/sessions")]
-    async fn sessions(Relay(relay): Relay) -> Document<Value> {
-        Document(json!({"route": "sessions", "url": relay.as_str()}))
+    #[utoipa::path(get, path = "/v1/relays/{relay}/-/readings")]
+    async fn readings(Relay(relay): Relay) -> Document<Value> {
+        Document(json!({"route": "readings", "url": relay.as_str()}))
     }
     #[utoipa::path(get, path = "/v1/relays/{relay}/-/checks")]
     async fn checks(Relay(relay): Relay) -> Document<Value> {
@@ -142,10 +140,6 @@ async fn relay_path_vs_subresource() {
     #[utoipa::path(get, path = "/v1/relays/count")]
     async fn counts() -> Document<Value> {
         Document(json!({"route": "counts"}))
-    }
-    #[utoipa::path(get, path = "/v1/stats/relays/{relay}")]
-    async fn stats(Relay(relay): Relay) -> Document<Value> {
-        Document(json!({"route": "stats", "url": relay.as_str()}))
     }
 
     // no route of this test reads the record: the PostgreSQL half of the schema is enough
@@ -182,12 +176,11 @@ async fn relay_path_vs_subresource() {
 
     let api = Routes::default()
         .public(__path_relay, relay)
-        .public(__path_sessions, sessions)
+        .public(__path_readings, readings)
         .public(__path_checks, checks)
         .public(__path_docs, docs)
         .public(__path_version, version)
-        .public(__path_counts, counts)
-        .public(__path_stats, stats);
+        .public(__path_counts, counts);
     // the web form of a relay page: the same path, no sub-resource (docs/spec/web.md#pages)
     let web = Pages::default().public(
         "/relays/{relay}",
@@ -445,20 +438,10 @@ async fn problem_types() {
 }
 
 // Property: two answers that state the same facts at two times have one weak etag, a changed fact has another, and a
-// reader that sends the tag back gets `304` with no body; the header of the time is the `as_of_ms` of the document, and
-// a document with a cut in its place has no such header. Source of truth: docs/spec/api.md#conventions, "The cut in
-// the words of the vocabulary" of docs/spec/api.md#cut, and the weak comparison of RFC 9110, 13.1.2.
+// reader that sends the tag back gets `304` with no body; the header of the time is the `as_of_ms` of the document.
+// Source of truth: the weak comparison of RFC 9110, 13.1.2.
 #[tokio::test]
 async fn etag_304() {
-    #[utoipa::path(get, path = "/v1/probe/cut")]
-    async fn cut(RawQuery(query): RawQuery) -> Document<Value> {
-        let pairs = params::pairs(&query.unwrap()).unwrap();
-        let mut doc = json!({"cut": {"as_of": "2026-12-09"}});
-        if let Ok(ms) = pairs[0].1.parse::<i64>() {
-            doc["as_of_ms"] = json!(ms);
-        }
-        Document(doc)
-    }
     #[utoipa::path(method(get, post), path = "/v1/probe/doc")]
     async fn doc(RawQuery(query): RawQuery) -> Document<Value> {
         let pairs = params::pairs(&query.unwrap()).unwrap();
@@ -468,9 +451,7 @@ async fn etag_304() {
         )
     }
     let db = TempDb::unmigrated().await;
-    let api = Routes::default()
-        .public(__path_doc, doc)
-        .public(__path_cut, cut);
+    let api = Routes::default().public(__path_doc, doc);
     let addr = start(bare(&db).await, api, Pages::default()).await;
 
     let first = get(addr, "/v1/probe/doc?fact=a&at=1796000000000").await;
@@ -483,12 +464,6 @@ async fn etag_304() {
     assert_ne!(changed.header("etag"), Some(tag.as_str()));
     assert_eq!(first.header("content-type"), Some("application/json"));
     assert_eq!(first.header("x-bigbrotr-as-of-ms"), Some("1796000000000"));
-    // a statistic is complete to the insert day of its cut: no header says another time; a count has both
-    let cut = get(addr, "/v1/probe/cut?as_of_ms=").await;
-    assert_eq!(cut.ok()["cut"]["as_of"], "2026-12-09");
-    assert_eq!(cut.header("x-bigbrotr-as-of-ms"), None);
-    let count = get(addr, "/v1/probe/cut?as_of_ms=1796000000000").await;
-    assert_eq!(count.header("x-bigbrotr-as-of-ms"), Some("1796000000000"));
 
     let strong = tag.trim_start_matches("W/");
     let known = "/v1/probe/doc?fact=a&at=1796000005555";
@@ -1131,8 +1106,7 @@ async fn openapi_names_the_routes() {
 // Property (`http::csv_file_name_is_safe`): the name of a file has the installation, the question, its filter and its cut,
 // each in the characters `a-z0-9-`, so neither the name that an operator wrote nor a value of the filter ends the header
 // or starts another one; with no name, or one with no such character, it has the 8 characters after `npub1`. A secret
-// path of a relay is not in it. A `#` here is a hash of the filter. Source of truth: docs/spec/api.md#res-stats ("As a
-// file, and against another period") and the cut of the JSON twin.
+// path of a relay is not in it. A `#` here is a hash of the filter. Source of truth: and the cut of the JSON twin.
 #[tokio::test]
 async fn csv_file_name_is_safe() {
     let db = crate::recorded::world().await;
@@ -1160,41 +1134,25 @@ async fn csv_file_name_is_safe() {
         let core = query_of(&db, store, KindPolicy::all(Level::Full), source).await;
         let addr = start(private(&db, core).await, http::api(), Pages::default()).await;
         for (path, says) in [
-            ("/v1/stats/replication?month=2026-11", "replication-2026-11"),
-            (
-                "/v1/stats/events?since=2026-10&until=2026-11&kinds=1,7",
-                "events-2026-10-2026-11-kinds-1-7",
-            ),
-            // no start: the name says that of the recent period
-            ("/v1/stats/delay", "delay-since-@"),
-            ("/v1/relays?q=a%22%0D%0Ax:%20y", "relays-q-a-x-y-#"),
+            ("/v1/relays?q=a%22%0D%0Ax:%20y", "relays-q-a-x-y"),
             (
                 &format!("/v1/relays?relay=wss://paid.example.com/{key}"),
-                "relays-relay-wss-paid-example-com-hidden-#",
+                "relays-relay-wss-paid-example-com-hidden",
             ),
         ] {
             let doc = answer(addr, path).await.ok();
-            let as_of = match doc["cut"]["as_of"].as_str() {
-                Some(day) => day.to_owned(),
-                None => created_day(doc["as_of_ms"].as_u64().unwrap() / 1000),
-            };
-            let since = doc["range"]["since"].as_str().unwrap_or_default();
-            let says = says.replace('@', since);
-            let with = if path.contains('?') { '&' } else { '?' };
-            let file = answer(addr, &format!("{path}{with}format=csv")).await;
+            let as_of = created_day(doc["as_of_ms"].as_u64().unwrap() / 1000);
+            let file = answer(addr, &format!("{path}&format=csv")).await;
             assert_eq!(file.status, 200, "{path}: {}", file.text());
             let name = file.header("content-disposition").unwrap();
-            let start = format!("attachment; filename=\"bigbrotr-{slug}-{says}");
-            let rest = name.strip_prefix(start.trim_end_matches('#'));
-            let mut rest = rest.unwrap_or_else(|| panic!("{path}: {name}"));
-            if says.ends_with('#') {
-                let hash;
-                (hash, rest) = rest.split_at(8);
-                assert!(
-                    hash.bytes().all(|b| b"0123456789abcdef".contains(&b)),
-                    "{name}"
-                );
-            }
+            let start = format!("attachment; filename=\"bigbrotr-{slug}-{says}-");
+            let rest = name.strip_prefix(&start);
+            let rest = rest.unwrap_or_else(|| panic!("{path}: {name}"));
+            let (hash, rest) = rest.split_at(8);
+            assert!(
+                hash.bytes().all(|b| b"0123456789abcdef".contains(&b)),
+                "{name}"
+            );
             assert_eq!(rest, format!("-as-of-{as_of}.csv\""), "{path}: {name}");
             assert_eq!(file.header("content-type"), Some("text/csv; charset=utf-8"));
             assert_eq!(file.header("set-cookie"), None);
@@ -1202,11 +1160,10 @@ async fn csv_file_name_is_safe() {
     }
 }
 
-// Property (`http::csv_file_names_differ`): two filters of one question never have one name with no sign of it: a range
-// that is open at one end is no month, each parameter has its value, and a filter that is cut, or a text that these
-// characters cannot tell from another one, ends with a hash; the order of the parameters changes nothing. Two secret
-// paths of one host have one name, which says `hidden`: the hash is not of the path. Source of truth:
-// docs/spec/api.md#res-stats ("As a file, and against another period"), and the parameters of `/openapi.json`.
+// Property (`http::csv_file_names_differ`): two filters of one question never have one name with no sign of it: each
+// parameter has its value, and a filter that is cut, or a text that these characters cannot tell from another one, ends
+// with a hash; the order of the parameters changes nothing. Two secret
+// paths of one host have one name, which says `hidden`: the hash is not of the path. Source of truth:, and the parameters of `/openapi.json`.
 #[tokio::test]
 async fn csv_file_names_differ() {
     let db = crate::recorded::world().await;
@@ -1219,43 +1176,7 @@ async fn csv_file_names_differ() {
         let (name, _) = name.unwrap().split_once("-as-of-").unwrap();
         name.to_owned()
     };
-    for (path, name) in [
-        ("/v1/stats/events?month=2026-11", "events-2026-11"),
-        ("/v1/stats/events?since=2026-11", "events-since-2026-11"),
-        // the 30 days that end with that month, as with their start written out
-        (
-            "/v1/stats/events?until=2026-11",
-            "events-2026-11-01-2026-11",
-        ),
-        (
-            "/v1/stats/events?since=2026-11-01&until=2026-11",
-            "events-2026-11-01-2026-11",
-        ),
-        ("/v1/stats/events?since=all", "events-since-all"),
-        (
-            "/v1/stats/events?until=2026-11&kinds=1&since=2026-10",
-            "events-2026-10-2026-11-kinds-1",
-        ),
-        (
-            "/v1/stats/selective-absence?month=2026-11&relay_share=0.25",
-            "selective-absence-2026-11-relay-share-0-25",
-        ),
-        (
-            "/v1/stats/selective-absence?month=2026-11&relay_share=.1",
-            "selective-absence-2026-11-relay-share-0-1",
-        ),
-        (
-            "/v1/stats/selective-absence?month=2026-11&relay_share=1",
-            "selective-absence-2026-11-relay-share-1",
-        ),
-        (
-            "/v1/stats/overlap?month=2026-11&group_containment=1e-2",
-            "overlap-2026-11-group-containment-0-01",
-        ),
-        ("/v1/relays?q=nostr", "relays-q-nostr"),
-    ] {
-        assert_eq!(named(path).await, name, "{path}");
-    }
+    assert_eq!(named("/v1/relays?q=nostr").await, "relays-q-nostr");
     for (path, alike, start) in [
         ("/v1/relays?q=a.b", "/v1/relays?q=a-b", "relays-q-a-b-"),
         (
@@ -1273,16 +1194,6 @@ async fn csv_file_names_differ() {
             "/v1/relays?relay=wss://a-b.example",
             "relays-relay-wss-a-b-example-",
         ),
-        (
-            "/v1/stats/zaps?target_type=p",
-            "/v1/stats/zaps?target_type=P",
-            "zaps-since-2026-01-target-type-p",
-        ),
-        (
-            &format!("/v1/stats/zaps?target={}b", "a".repeat(63)),
-            &format!("/v1/stats/zaps?target={}c", "a".repeat(63)),
-            "zaps-since-2026-01-target-aaaaaaaa",
-        ),
     ] {
         let [one, other] = [named(path).await, named(alike).await];
         assert!(
@@ -1291,10 +1202,6 @@ async fn csv_file_names_differ() {
         );
         assert_ne!(one, other);
     }
-    let pair = "/v1/stats/overlap?month=2026-11&relay_a=wss://r1.example&relay_b=wss://r2.example";
-    let start = "overlap-2026-11-relay-a-wss-r1-example-relay-b-wss-r2-example-";
-    let pair = named(pair).await;
-    assert_eq!(pair.strip_prefix(start).map(str::len), Some(8), "{pair}");
     assert_eq!(
         named("/v1/relays?q=a.b&state=active").await,
         named("/v1/relays?state=active&q=a.b").await
@@ -1341,48 +1248,28 @@ async fn csv_file_names_differ() {
     // these have one form each: a country is two letters, an end of a range a day or a month; `cursor` is no filter
     let closed = ["country", "cursor", "since", "until"];
     texts.retain(|name| !closed.contains(&&**name));
-    let known = ["q", "relay", "relay_a", "relay_b", "software", "target"];
+    let known = ["q", "relay", "software"];
     assert_eq!(texts.iter().collect::<Vec<_>>(), known);
-    let kinds = |last: u16| {
-        let kinds: Vec<String> = (1000..1030).chain([last]).map(|k| k.to_string()).collect();
-        format!("/v1/stats/events?month=2026-11&kinds={}", kinds.join(","))
-    };
-    let [one, other] = [named(&kinds(1)).await, named(&kinds(7)).await];
+    let long = |last: char| format!("/v1/relays?q={}{last}", "a".repeat(80));
+    let [one, other] = [named(&long('b')).await, named(&long('c')).await];
     assert_ne!(one, other);
     for name in [one, other] {
-        assert!(
-            name.starts_with("events-2026-11-kinds-1000-1001-"),
-            "{name}"
-        );
-        assert!(name.len() <= "events-".len() + 64, "{name}");
+        assert!(name.starts_with("relays-q-aaaa"), "{name}");
+        assert!(name.len() <= "relays-".len() + 64, "{name}");
     }
 }
 
-// Property: a browser keeps an answer to a token and asks again with its tag, for a statistic also when a later day has
-// closed since; a proxy keeps an anonymous answer for a minute, and it says nothing of a quota; nobody keeps an
+// Property: a browser keeps an answer to a token and asks again with its tag; a proxy keeps an anonymous answer for a minute, and it says nothing of a quota; nobody keeps an
 // operator resource, a problem, the login or a page with a session; and no answer to a token is for a shared cache.
 // Source of truth: docs/spec/api.md#conventions ("Headers") and docs/spec/web.md#speed (the table of the headers).
 #[tokio::test]
 async fn cache_rules() {
-    static CLOSED: AtomicU64 = AtomicU64::new(9);
-    #[utoipa::path(get, path = "/v1/probe/cut")]
-    async fn cut(_: Caller) -> Document<Value> {
-        let day = CLOSED.fetch_add(1, Ordering::Relaxed);
-        let rebuilding = (day > 9).then(|| json!({"from": "2026-12-01"}));
-        Document(json!({
-            "cut": {"as_of": "2026-12-09"},
-            "complete_to": format!("2026-12-{day:02}"),
-            "rebuilding": rebuilding,
-            "n": 7,
-        }))
-    }
     #[utoipa::path(get, path = "/v1/status")]
     async fn status(_: Caller) -> Document<Value> {
         Document(json!({"as_of_ms": 1}))
     }
     let db = TempDb::unmigrated().await;
     let api = Routes::default()
-        .public(__path_cut, cut)
         .public(__path_echo, echo)
         .ops(__path_status, status);
     let web = bigbrotr_serve::web::pages().public("/page", axum::routing::get(async || "a page"));
@@ -1394,7 +1281,7 @@ async fn cache_rules() {
     let cookie = format!("cookie: {}", set.split(';').next().unwrap());
 
     for who in [&bearer(OPS), &bearer(READ), &cookie] {
-        for target in ["/v1/probe/cut", "/v1/probe/asked?kinds=1"] {
+        for target in ["/v1/probe/asked?kinds=1"] {
             let first = send(addr, "GET", target, &[who], "").await;
             assert_eq!(
                 (first.status, cache(&first).as_str()),
@@ -1417,12 +1304,7 @@ async fn cache_rules() {
             assert_eq!(cache(&answer), "no-store", "{target}");
         }
     }
-    for target in [
-        "/v1/probe/cut",
-        "/v1/probe/asked?kinds=1",
-        "/openapi.json",
-        "/page",
-    ] {
+    for target in ["/v1/probe/asked?kinds=1", "/openapi.json", "/page"] {
         let answer = get(addr, target).await;
         assert_eq!(
             (answer.status, cache(&answer).as_str()),

@@ -41,10 +41,6 @@ const ROBOTS_TAG: HeaderName = HeaderName::from_static("x-robots-tag");
 /// The time of the data of an answer, from its `as_of_ms`.
 pub(super) const AS_OF: HeaderName = HeaderName::from_static("x-bigbrotr-as-of-ms");
 
-/// On an answer whose document has a `cut` and no `as_of_ms`: a statistic (docs/spec/api.md#cut).
-#[derive(Clone)]
-pub(super) struct OfACut;
-
 /// The paths that hold a relay URL below them (docs/spec/api.md#relay-path).
 const RELAY_PREFIXES: [&str; 2] = ["/v1/relays/", "/relays/"];
 /// The one segment that stands for the relay when the router matches: `/v1/relays/{relay}/-/checks`.
@@ -273,7 +269,6 @@ impl Head {
             }
             None => response,
         };
-        let of_a_cut = response.extensions().get::<OfACut>().is_some();
         let cache = match response.status() {
             StatusCode::OK | StatusCode::NOT_MODIFIED => self.cache,
             _ => "no-store",
@@ -303,9 +298,8 @@ impl Head {
             web::secure(headers);
         }
         headers.extend(self.robots.clone().map(|v| (ROBOTS_TAG, v)));
-        // Every answer of the API, also one that read nothing: then it is the time of the request. Not one with a cut:
-        // its numbers are of an insert day, and the time of the request would say that they are of now.
-        if self.api && !of_a_cut {
+        // Every answer of the API, also one that read nothing: then it is the time of the request.
+        if self.api {
             headers.entry(AS_OF).or_insert_with(|| now_ms().into());
         }
         self.pack(response, open).await

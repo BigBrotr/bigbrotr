@@ -58,10 +58,10 @@ async fn box_takes_what_people_paste() {
         ("r1.example".to_owned(), "/relays/wss/r1.example"),
         ("WSS://R1.example:443/".to_owned(), "/relays/wss/r1.example"),
         ("https://r1.example/".to_owned(), "/relays/wss/r1.example"),
-        ("kind 1".to_owned(), "/kinds/1"),
-        ("kind:1".to_owned(), "/kinds/1"),
-        ("7".to_owned(), "/kinds/7"),
-        ("Short Text Note".to_owned(), "/kinds/1"),
+        ("kind 1".to_owned(), "/events?kinds=1"),
+        ("kind:1".to_owned(), "/events?kinds=1"),
+        ("7".to_owned(), "/events?kinds=7"),
+        ("Short Text Note".to_owned(), "/events?kinds=1"),
         ("#Nostr".to_owned(), "/events?%23t=nostr"),
     ] {
         let answer = typed(addr, "/go", "q", &input).await;

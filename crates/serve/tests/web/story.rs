@@ -60,10 +60,10 @@ pub(crate) fn event(
     )
 }
 
-/// The first sighting of the note on `relay`, `ms` after it was made.
-fn sighting(relay: u32, method: &str, ms: u64) -> String {
+/// The note came to `relay`, noticed `ms` after it was made.
+fn appeared(relay: u32, method: &str, ms: u64) -> String {
     format!(
-        "({MADE}, unhex('{}'), {relay}, '{method}', 0, fromUnixTimestamp64Milli({}), {D}, 1)",
+        "({MADE}, unhex('{}'), {relay}, '{method}', fromUnixTimestamp64Milli({}), {D}, 1)",
         id(NOTE),
         MADE * 1_000 + ms
     )
@@ -97,12 +97,12 @@ pub(crate) async fn story(name: &str, content: &str) -> TempDb {
         event(AUTHOR, FIRST, 30_023, MADE, &article, "a first version", "full"),
         event(AUTHOR, VERSION, 30_023, MADE + 600, &article, "a second version", "full"),
         format!(
-            "INSERT INTO sightings (created_at, id, relay, method, src, first_seen, ins, kind) VALUES {}",
+            "INSERT INTO presence_changes (created_at, id, relay, method, noticed_at, insert_day, kind) VALUES {}",
             [
-                sighting(1, "live", 412),
-                sighting(2, "live", 4_100),
-                sighting(3, "req", 7_200_000),
-                sighting(4, "neg", 86_400_000),
+                appeared(1, "live", 412),
+                appeared(2, "live", 4_100),
+                appeared(3, "req", 7_200_000),
+                appeared(4, "neg", 86_400_000),
             ]
             .join(", ")
         ),
@@ -116,33 +116,33 @@ pub(crate) async fn story(name: &str, content: &str) -> TempDb {
          WHERE kind IN (0, 10002) GROUP BY kind, pubkey"
             .to_owned(),
     ];
-    // The sessions of collect: a relay with none is not collected yet. A history session covers `[t_from, t_to)` of the
-    // window that its filter asks for: a refused one and an inconsistent one cover nothing. The relays 9 and 10 have only
-    // a live session, so nobody asked them for the note.
-    const ASKED_FROM: u64 = 1_793_491_200;
-    for (session, relay, method, covered_to, ended, status) in [
-        (13, 5, "req", 1_796_040_001, 1_796_104_440, "ok"),
-        (14, 6, "neg", 1_796_040_001, 1_796_430_000, "ok"),
-        (15, 7, "req", ASKED_FROM, 1_796_430_000, "refused_auth"),
-        (16, 8, "req", ASKED_FROM, 1_796_430_000, "inconsistent"),
-        (17, 3, "live", 0, 1_796_430_000, "ok"),
-        (18, 4, "live", 0, 1_796_430_000, "ok"),
-        (19, 9, "live", 0, 1_796_430_000, "ok"),
-        (20, 10, "live", 0, 1_796_430_000, "ok"),
+    // The readings of collect: a relay with none is not collected yet. The relays 5 and 6 were read down to the note and did
+    // not have it; 7 refused and 8 was cut before it; 3, 4, 9 and 10 have only a live reading, so nobody asked them for it.
+    const FROM: u64 = 1_793_491_200;
+    const TO: u64 = 1_796_040_001;
+    for (relay, method, reached, ended, outcome, reason) in [
+        (5, "req", FROM, 1_796_104_440, "complete", ""),
+        (6, "neg", FROM, 1_796_430_000, "complete", ""),
+        (7, "req", TO, 1_796_430_000, "refused", "auth-required"),
+        (
+            8,
+            "req",
+            TO,
+            1_796_430_000,
+            "interrupted",
+            "connection-lost",
+        ),
+        (3, "live", 0, 1_796_430_000, "interrupted", "stopped"),
+        (4, "live", 0, 1_796_430_000, "interrupted", "stopped"),
+        (9, "live", 0, 1_796_430_000, "interrupted", "stopped"),
+        (10, "live", 0, 1_796_430_000, "interrupted", "stopped"),
     ] {
+        let (from, to) = if method == "live" { (0, 0) } else { (FROM, TO) };
         rows.push(format!(
-            "INSERT INTO sessions (id, relay, access, method, filter, t_from, t_to, started, ended, status) VALUES \
-             ({session}, {relay}, 'anon', '{method}', '{{\"since\":{ASKED_FROM},\"until\":1796040000}}', {}, \
-              {covered_to}, {}, {ended}, '{status}')",
-            ASKED_FROM.min(covered_to),
-            ended - 60
+            "INSERT INTO readings (relay, started_at, method, access, kinds, t_from, t_to, reached, ended_at, outcome, reason) \
+             VALUES ({relay}, {ended} - 60, '{method}', 'anon', [(0, 65535)], {from}, {to}, {reached}, {ended}, '{outcome}', \
+             '{reason}')"
         ));
     }
-    // the windows that a session asked for and did not cover, as the job of the closed day writes them
-    rows.push(format!(
-        "INSERT INTO coverage_span (relay, access, method, spans, failed, as_of) VALUES \
-         (7, 'anon', 'req', [], [({ASKED_FROM}, 1796040001, 'refused_auth')], {D}), \
-         (8, 'anon', 'req', [], [({ASKED_FROM}, 1796040001, 'inconsistent')], {D})"
-    ));
     world_with(&rows).await
 }

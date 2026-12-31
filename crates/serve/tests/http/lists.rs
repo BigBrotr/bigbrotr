@@ -14,8 +14,7 @@ use serde_json::{Value, json};
 
 use crate::api::{answer, answer_to};
 use crate::common::{READ, app, private, query_storing, start};
-use crate::record::done;
-use crate::recorded::{self, D, id, world};
+use crate::recorded::{self, id, world};
 
 /// The ids of the items of a page.
 fn ids(page: &Value) -> Vec<String> {
@@ -104,11 +103,11 @@ async fn a_wrong_cursor_is_wrong_for_any_event() {
     }
 }
 
-// Property (`http::events_marks_and_rebuilding`): each item of a list has its four marks; a filter whose kinds are all
-// stored at `skip` has no list, with the word for it and the kinds; a statistic whose table is in its rebuild is the last
-// good one and says so. Source of truth: docs/spec/api.md#res-events, #res-stats, the policy and the state written here.
+// Property (`http::events_have_their_marks`): each item of a list has its four marks; a filter whose kinds are all
+// stored at `skip` has no list, with the word for it and the kinds. Source of truth: the policy
+// written here.
 #[tokio::test]
-async fn events_marks_and_rebuilding() {
+async fn events_have_their_marks() {
     let db = world().await;
     let kinds = KindPolicy::new(&[(Selector::Kind(Kind(4)), Level::Skip)], Level::Full).unwrap();
     let core = query_storing(&db, db.store_as(&db.reader().await).await, kinds).await;
@@ -138,13 +137,4 @@ async fn events_marks_and_rebuilding() {
     );
     assert_eq!(page["missing"], json!({"items": "not_collected"}));
     assert_eq!(page["skipped_kinds"], json!([4]));
-
-    let target = "/v1/stats/events?month=2026-11";
-    let before = answer_to(addr, target, READ).await.ok();
-    assert_eq!(before["rebuilding"], Value::Null);
-    done(&db, "kind_day", D, "rebuilding").await;
-    let during = answer_to(addr, target, READ).await.ok();
-    assert_eq!(during["rebuilding"]["good_as_of"], "2026-12-09");
-    assert_eq!(during["items"], before["items"]);
-    assert_ne!(during["items"], json!([]));
 }

@@ -847,17 +847,6 @@ mod tests {
         ] {
             assert_eq!(text(&share(ratio)), shown, "{ratio}");
         }
-        for (now, before, shown) in [
-            (58_240_000, 56_000_000, "up 4.0 % on 2026-10 (56.0 M)"),
-            (28_000_000, 56_000_000, "down 50.0 % on 2026-10 (56.0 M)"),
-            (1_362, 1_304, "up 58 on 2026-10 (1,304)"),
-            (0, 7, "down 7 on 2026-10 (7)"),
-            (5_000, 0, "up 5,000 on 2026-10 (0)"),
-            (5_000, 5_000, "no change on 2026-10 (5,000)"),
-            (0, 0, "no change on 2026-10 (0)"),
-        ] {
-            assert_eq!(text(&change(now, before, "2026-10")), shown);
-        }
     }
 
     // Property: an instant is its UTC date and time, to the digit that its source has. Source of truth: `date -u -d

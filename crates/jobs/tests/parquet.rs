@@ -46,7 +46,7 @@ fn zigzag(n: i64) -> Vec<u8> {
 
 /// `file`, a file whose first page is at byte 4 and starts with its type and its size before compression, with `more`
 /// bytes added to that size: what one wrong byte of a disk or of a person does.
-pub(crate) fn first_page_names(file: &[u8], more: i64) -> (Vec<u8>, i64) {
+fn first_page_names(file: &[u8], more: i64) -> (Vec<u8>, i64) {
     let i32_field = 0x15;
     assert_eq!((file[4], file[6]), (i32_field, i32_field));
     let end = 7 + file[7..].iter().position(|b| b & 0x80 == 0).unwrap() + 1;

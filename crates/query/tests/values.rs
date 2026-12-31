@@ -166,7 +166,9 @@ async fn rare_match_small_page() {
     let author = quiet(0);
     let expected = direct(
         &db,
-        &format!("pubkey = unhex('{author}') AND id IN (SELECT id FROM sightings WHERE relay = 1)"),
+        &format!(
+            "pubkey = unhex('{author}') AND id IN (SELECT id FROM presence_changes WHERE relay = 1)"
+        ),
     )
     .await;
     assert!((250..=350).contains(&expected.len()), "{}", expected.len());

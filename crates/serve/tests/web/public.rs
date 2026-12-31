@@ -30,17 +30,13 @@ pub(crate) async fn open(db: &TempDb) -> SocketAddr {
 #[tokio::test]
 async fn every_read_without_a_token() {
     let db = story("mara", "a text").await;
-    crate::author::listed(&db).await;
     let addr = open(&db).await;
 
     let (note, list) = (id(NOTE), id(LIST));
     let relay = "/v1/relays/wss/r1.example";
     let mut targets: Vec<String> = [
         "/",
-        "/map",
         "/coverage",
-        "/kinds",
-        "/kinds/1",
         "/events",
         "/events?kinds=1&since=2026-11-01",
         "/events?relay=wss://r1.example",
@@ -50,10 +46,8 @@ async fn every_read_without_a_token() {
         "/relays/wss/r1.example",
         "/relays/wss/r1.example?view=checks",
         "/relays/wss/r1.example?view=collection",
-        "/relays/wss/r1.example?view=sessions",
+        "/relays/wss/r1.example?view=readings",
         "/relays/wss/r1.example?view=docs",
-        "/relays/compare",
-        "/relays/compare?r=wss://r1.example&r=wss://r2.example",
         "/sitemap.xml",
         "/v1",
         "/v1/meta",
@@ -67,30 +61,10 @@ async fn every_read_without_a_token() {
         "/v1/events/count",
         "/v1/events/count?by=kind",
         "/v1/kinds",
-        "/v1/stats",
-        "/v1/stats/summary",
-        "/v1/stats/author-volume",
-        "/v1/stats/delay",
-        "/v1/stats/events",
-        "/v1/stats/replication",
-        "/v1/stats/authors",
-        "/v1/stats/cited",
-        "/v1/stats/deletions",
-        "/v1/stats/overlap",
-        "/v1/stats/relays/wss/r1.example",
-        "/v1/stats/arrival-spread",
-        "/v1/stats/deletion-compliance",
-        "/v1/stats/no-holder-left",
-        "/v1/stats/relay-reach",
-        "/v1/stats/relay-census",
-        "/v1/stats/one-group",
-        "/v1/stats/selective-absence",
-        "/v1/stats/spot-checks",
-        "/v1/stats/zaps",
     ]
     .map(str::to_owned)
     .to_vec();
-    targets.extend(["", "/-/checks", "/-/sessions", "/-/nip11"].map(|of| format!("{relay}{of}")));
+    targets.extend(["", "/-/checks", "/-/readings", "/-/nip11"].map(|of| format!("{relay}{of}")));
     for event in [&note, &list] {
         targets.push(format!("/events/{event}"));
         targets.push(format!("/v1/events/{event}"));

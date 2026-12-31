@@ -542,23 +542,12 @@ async fn walk_passes_the_start_of_a_month() {
 }
 
 // Property: a count of a search that does not fit the budget is refused with a `since` that fits and holds events, on a
-// record that ended years ago too; also where it asks for whole days of kinds: `kind_day` knows no word. Source of truth:
-// docs/spec/api.md#counts and #errors, and a table with other numbers.
+// record that ended years ago too. Source of truth: the events that hold the word.
 #[tokio::test]
 async fn count_over_the_budget() {
     // the second one is 1 January 2021
     for last in [T0, 1_609_459_200] {
         let (db, q) = archive(last).await;
-        run(
-        &db,
-        &format!(
-            "INSERT INTO kind_day (day, kind, ins, n, bytes, readded) \
-             SELECT toDate(intDiv(created_at, 86400)), kind, {}, uniqExact(id), 0, 0 FROM events GROUP BY 1, 2",
-            common::INS
-        ),
-    )
-    .await;
-        common::done(&db, "kind_day", common::INS, "ok").await;
         let small = common::budget(100_000);
         for (fields, kinds) in [("", ""), (r#", "kinds": [1]"#, " AND kind = 1")] {
             let f = filter(&format!(r#"{{"search": "common"{fields}}}"#));
@@ -588,7 +577,7 @@ async fn page_ends_at_its_bytes() {
                  VALUES (1, 'wss://r1.example.com', 'clearnet', 1, now64(3), 'test')";
     run(&db, relay).await;
     let sightings = format!(
-        "INSERT INTO sightings (created_at, id, relay, method, src, first_seen, ins, kind) \
+        "INSERT INTO presence_changes (created_at, id, relay, method, import_id, noticed_at, insert_day, kind) \
          SELECT created_at, id, 1, 'live', 0, fromUnixTimestamp64Milli(toInt64(created_at) * 1000), ins, kind \
          FROM events WHERE created_at <= {T0} + 10"
     );
@@ -924,7 +913,7 @@ async fn search_with_fields() {
     run(
         &db,
         &format!(
-            "INSERT INTO sightings (created_at, id, relay, method, src, first_seen, ins, kind) \
+            "INSERT INTO presence_changes (created_at, id, relay, method, import_id, noticed_at, insert_day, kind) \
              SELECT created_at, id, 1, 'live', 0, fromUnixTimestamp64Milli(toInt64({T0}000)), ins, kind FROM events \
              WHERE id IN (unhex(repeat('02', 32)), unhex(repeat('03', 32)))"
         ),

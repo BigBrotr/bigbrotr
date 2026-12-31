@@ -13,10 +13,9 @@ use bigbrotr_core::doc::{PresenceWord, RelaysDoc};
 use bigbrotr_core::nip19::Input;
 use bigbrotr_core::url::RelayUrl;
 use bigbrotr_core::{EventId, PubKey};
-use bigbrotr_query::stats::{self, OverlapAsk, Paging, Range, RelayAsk};
 use bigbrotr_query::{
-    Budget, By, CheckFilter, CoverageFilter, Cursor, EventRelayFilter, Filter, LOOK, Newest, Query,
-    ReadError, RelayFilter, Scope, SessionFilter, Sort,
+    Budget, By, CheckFilter, CoverageFilter, Cursor, EventRelayFilter, Filter, Newest, Query,
+    ReadError, ReadingFilter, RelayFilter, Scope, Sort,
 };
 use bigbrotr_serve::access::Access;
 use bigbrotr_serve::http::{
@@ -34,7 +33,7 @@ use crate::common::{
 };
 use crate::record::whole::Whole as _;
 use crate::record::{ALL, INS, database, done, rebuild, run};
-use crate::world::{self, Chk, NOW, R, Ses};
+use crate::world::{self, Chk, NOW, R};
 
 /// The header of a token.
 fn bearer(secret: &str) -> String {
@@ -344,7 +343,7 @@ fn paid(key: &str) -> String {
 
 /// A record in which relays with a secret path stand wherever a document names a relay: 2 and 3 are two relays of one
 /// host, 4 is another address of 1, and 6 is an open address of 2. All of them have the note, and the two relays are in
-/// the list of the author, in the coverage and in the overlap.
+/// the list of the author and in the coverage.
 async fn paid_relays() -> TempDb {
     let db = database().await;
     let relays = [
@@ -358,14 +357,18 @@ async fn paid_relays() -> TempDb {
     world::registry(&db, &relays).await;
     let hour = world::HOUR;
     for (relay, host) in [(1, 1), (2, 2), (3, 2), (5, 5)] {
-        let id = u64::from(relay);
         let at = NOW - hour * i64::from(relay);
         world::checks(
             &db,
             &[Chk::census("open", relay, host, at, "ok").ms(20 + relay)],
         )
         .await;
-        world::sessions(&db, &[Ses::closed(id, relay, "req", at, at + 10_000, id)]).await;
+        let read = format!(
+            "INSERT INTO readings (relay, started_at, method, access, kinds, t_from, t_to, reached, ended_at, outcome) \
+             VALUES ({relay}, fromUnixTimestamp64Milli({at}), 'req', 'anon', [(0, 65535)], {AT}, {AT} + 86400, {AT}, \
+             fromUnixTimestamp64Milli({at} + 10000), 'complete')"
+        );
+        run(&db, &read).await;
     }
     let author = hex::encode(AUTHOR);
     let id = |n: u8| hex::encode([n; 32]);
@@ -374,7 +377,7 @@ async fn paid_relays() -> TempDb {
         paid(KEYS[0]),
         paid(KEYS[1])
     );
-    let (keys, note, list) = (&author[..16], id(NOTE), id(LIST));
+    let (note, list) = (id(NOTE), id(LIST));
     let one = paid(KEYS[0]);
     let two = paid(KEYS[1]);
     for sql in [
@@ -384,8 +387,8 @@ async fn paid_relays() -> TempDb {
              (10002, unhex('{author}'), {AT}, unhex('{list}'), unhex(repeat('00', 64)), {tags}, '', 0, 'full', {INS})"
         ),
         format!(
-            "INSERT INTO sightings (created_at, id, relay, method, src, first_seen, ins, kind) \
-             SELECT {AT}, unhex('{note}'), arrayJoin([4, 2, 3, 5]) AS r, 'req', 0, \
+            "INSERT INTO presence_changes (created_at, id, relay, method, noticed_at, insert_day, kind) \
+             SELECT {AT}, unhex('{note}'), arrayJoin([4, 2, 3, 5]) AS r, 'req', \
                     fromUnixTimestamp64Milli(toInt64({AT} * 1000 + intDiv(r, 2))), {INS}, 1"
         ),
         format!(
@@ -394,58 +397,21 @@ async fn paid_relays() -> TempDb {
              FROM (SELECT arrayJoin([('', ''), ('{one}', ''), ('{two}', 'read')]) AS r)"
         ),
         format!(
-            "INSERT INTO author_relay VALUES (unhex('{keys}'), 1, {INS}, 0, 1), (unhex('{keys}'), 2, {INS}, 0, 5), \
-             (unhex('{keys}'), 3, {INS}, 0, 5)"
-        ),
-        format!(
             "INSERT INTO current VALUES (10002, unhex('{author}'), '', ({AT}, bitNot(toFixedString(unhex('{list}'), 32))), 1)"
         ),
-        "INSERT INTO relay_declared VALUES (2, 9, 9, 1, 1), (3, 5, 5, 1, 1)".to_owned(),
         "INSERT INTO author_kind SELECT pubkey, kind, count(), min(created_at), max(created_at), min(ins) \
          FROM events GROUP BY pubkey, kind"
             .to_owned(),
-        format!(
-            "INSERT INTO coverage_span SELECT arrayJoin([1, 2, 3, 5]), 'anon', 'req', [({AT}, {AT} + 86400, [])], [], \
-             [], {INS}"
-        ),
-        format!(
-            "INSERT INTO relay_day (relay, day, ins, n, readded) SELECT arrayJoin([1, 2, 3, 5]) AS r, {INS}, {INS}, r, 0"
-        ),
-        format!(
-            "INSERT INTO relay_kind_month (relay, month, kind, ins, n) \
-             SELECT arrayJoin([1, 2, 3, 5]) AS r, 202611, 1, {INS}, r"
-        ),
-        // Every two of 1, 2, 3 and 5 share all the events of the smaller one: one content group.
-        format!(
-            "INSERT INTO overlap (r1, month, r2, n, as_of) \
-             SELECT r1, 202611, r2, 20000, {INS} FROM (SELECT arrayJoin([1, 2, 3, 5]) AS r1) AS a, \
-             (SELECT arrayJoin([1, 2, 3, 5]) AS r2) AS b"
-        ),
     ] {
         run(&db, &sql).await;
     }
     rebuild(&db, &ALL).await;
     for table in [
-        "active_authors",
         "author_counts",
-        "author_dist",
         "author_kind",
-        "author_relay",
-        "coverage_month",
-        "coverage_span",
         "current",
         "deletion",
-        "kind_day",
         "list_span",
-        "overlap",
-        "relay_day",
-        "relay_declared",
-        "relay_kind_month",
-        "relay_span",
-        "replication",
-        "replication_month",
-        "seen_day",
-        "seen_only_here",
         "write_relay_span",
     ] {
         done(&db, table, INS, "ok").await;
@@ -456,10 +422,9 @@ async fn paid_relays() -> TempDb {
 /// Serves `api` over `db` in `public` mode: `reader` for a token, `reader_public` for a request without one.
 async fn public(db: &TempDb, api: Routes) -> SocketAddr {
     let visitor = visitor(db).await;
-    // with the memory of serve, so that no class of callers gets the answer of another
     let (operator, anonymous) = (
-        query(db, &db.reader().await).await.keeping(LOOK),
-        query(db, &visitor).await.keeping(LOOK),
+        query(db, &db.reader().await).await,
+        query(db, &visitor).await,
     );
     let installation = installation(&db.postgres_url()).await;
     let app = Arc::new(App::public(access(), operator, anonymous, installation));
@@ -475,22 +440,13 @@ fn budget(caller: &Caller) -> Budget {
 }
 
 /// The reads of one relay, those of a list of relays, and those of the record.
-const OF_RELAY: [&str; 7] = [
-    "relay",
-    "checks",
-    "sessions",
-    "resolve",
-    "stats-relay",
-    "coverage-relay",
-    "overlap-relay",
-];
-const LISTS: [&str; 8] = [
+const OF_RELAY: [&str; 5] = ["relay", "checks", "readings", "resolve", "coverage-relay"];
+const LISTS: [&str; 7] = [
     "relays",
     "relays-by-events",
     "relays-by-check",
     "event-relays",
     "coverage",
-    "overlap",
     "events-with-relays",
     "events",
 ];
@@ -540,7 +496,6 @@ async fn document(
         sort,
         ..RelayFilter::default()
     };
-    let page = Paging { limit: 2, after };
     let all = EventRelayFilter::Words(vec![
         PresenceWord::Served,
         PresenceWord::Announced,
@@ -548,33 +503,22 @@ async fn document(
         PresenceWord::Unknown,
     ]);
     let note = EventId([NOTE; 32]);
-    let (checks, sessions) = (CheckFilter::default(), SessionFilter::default());
+    let (checks, readings) = (CheckFilter::default(), ReadingFilter::default());
     let of_relay = CoverageFilter {
         relay: Some(url.clone()),
         ..CoverageFilter::default()
     };
-    let pairs = OverlapAsk {
-        relay: Some(url.clone()),
-        ..OverlapAsk::default()
-    };
-    let stats_ask = RelayAsk {
-        url: url.clone(),
-        range: Range::month(202_611),
-        as_of: None,
-    };
     let doc = match what {
         "relay" => serde_json::to_value(q.relay(&url, b).await?),
         "checks" => serde_json::to_value(q.checks(&url, &checks, 2, after, b).await?),
-        "sessions" => serde_json::to_value(q.sessions(&url, &sessions, 2, after, b).await?),
+        "readings" => serde_json::to_value(q.readings(&url, &readings, 2, after, b).await?),
         "resolve" => {
             let target = q.resolve(url.as_str(), b).await?;
             Ok(json!({"target": format!("{target:?}")}))
         }
-        "stats-relay" => serde_json::to_value(stats::relay(q, &stats_ask, b).await?),
         "coverage-relay" => {
             serde_json::to_value(q.coverage(By::Relay, &of_relay, 2, after, b).await?)
         }
-        "overlap-relay" => serde_json::to_value(stats::overlap(q, &pairs, page, b).await?),
         "events-relay" => {
             let filter = json!({"relay": url.as_str(), "kinds": [1], "limit": 1}).to_string();
             let filter = Filter::parse(filter.as_bytes(), 0)?;
@@ -593,9 +537,6 @@ async fn document(
         "coverage" => {
             let filter = CoverageFilter::default();
             serde_json::to_value(q.coverage(By::Relay, &filter, 2, after, b).await?)
-        }
-        "overlap" => {
-            serde_json::to_value(stats::overlap(q, &OverlapAsk::default(), page, b).await?)
         }
         "events-with-relays" => {
             let filter = Filter::parse(br#"{"kinds": [1], "limit": 2, "with": ["relays"]}"#, 0)?;
@@ -799,15 +740,12 @@ async fn public_hides_secret_paths() {
         named,
         [
             "relay",
-            "stats-relay",
             "coverage-relay",
-            "overlap-relay",
             "relays",
             "relays-by-events",
             "relays-by-check",
             "event-relays",
             "coverage",
-            "overlap",
             "events-with-relays",
             "events",
             "list",

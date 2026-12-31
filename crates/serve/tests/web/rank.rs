@@ -14,12 +14,9 @@ use bigbrotr_store::testkit::TempDb;
 use bigbrotr_store::testkit::ranking::{Ranked, Ranking};
 use serde_json::Value;
 
-use crate::common::{
-    HOUR, OPS, access, asked, get, installation, query, start, visitor, without_postgres,
-};
+use crate::common::{HOUR, OPS, access, asked, get, installation, query, start, visitor};
 use crate::links::kinds_without_a_link;
-use crate::markup::{Tag, tags, within};
-use crate::questions::{links, rows, words};
+use crate::markup::{Tag, links, rows, tags, within, words};
 use crate::recorded::world_with;
 use crate::story::story;
 use crate::world::ch;
@@ -87,18 +84,6 @@ async fn document(addr: SocketAddr, page: &[Tag]) -> Value {
     asked(addr, json, OPS).await.ok()
 }
 
-/// The answer of the ranking in the catalogue of the statistics, for a visitor and for a token the same.
-async fn in_the_catalogue(addr: SocketAddr) -> String {
-    let of = |page: &[Tag]| {
-        let rows = rows(page, "questions");
-        let row = (rows.into_iter()).find(|row| row[0] == "Ranking: which keys the seeds trust");
-        row.unwrap()[1].clone()
-    };
-    let own = of(&page(addr, "/stats").await);
-    assert_eq!(of(&tags(get(addr, "/stats").await.text())), own);
-    own
-}
-
 /// The rows of the page are the items of `doc`: the key short, the name as text, the score with three figures.
 fn has_items(page: &[Tag], doc: &Value) {
     let shown = rows(page, "keys");
@@ -144,7 +129,7 @@ async fn the_run_stands_over_its_keys() {
     assert_eq!(rows(&own, "keys").len(), 25);
     let alone = kinds_without_a_link(&own);
     assert!(alone.is_empty(), "{alone:?}");
-    assert!(links(&own).contains(&"/kinds/3"));
+    assert!(links(&own).contains(&"/events?kinds=3"));
     assert_eq!(doc["items"][0]["name"], NAME);
     assert!(
         own.iter()
@@ -153,14 +138,6 @@ async fn the_run_stands_over_its_keys() {
     let visitor = get(addr, "/rank").await;
     let visitor = tags(visitor.text());
     assert_eq!(rows(&visitor, "keys"), rows(&own, "keys"));
-    // in the catalogue too the key stands first, and its name beside it as text
-    let first = format!(
-        "{} is the first of {} keys, and names itself <b>mara</b> \\u{{202e}}aram",
-        rows(&own, "keys")[0][2],
-        thousands(doc["nodes"].as_u64().unwrap())
-    );
-    assert_eq!(in_the_catalogue(addr).await, first);
-
     let text = main(&own);
     let n = |field: &str| thousands(doc[field].as_u64().unwrap());
     let mut from = 0;
@@ -325,7 +302,7 @@ async fn another_key_has_an_estimate() {
 #[tokio::test]
 async fn no_ranking_says_why() {
     let db = world_with(&[]).await;
-    let none = crate::questions::open(&db).await;
+    let none = crate::first_day::serve(&db).await;
     let addr = serve(&db, WIDE, |_| {}).await;
     let says = async |addr, target: &str, parts: &[&str]| {
         let page = page(addr, target).await;
@@ -349,10 +326,7 @@ async fn no_ranking_says_why() {
         ],
     )
     .await;
-    assert_eq!(in_the_catalogue(none).await, "no ranking: no seeds");
     says(addr, "/rank", &["No ranking can be given yet"]).await;
-    let waits = "no ranking yet: no run has ended with scores that stopped changing";
-    assert_eq!(in_the_catalogue(addr).await, waits);
     let failed = Ranking {
         converged: false,
         ..ranking(3, 20)
@@ -364,7 +338,6 @@ async fn no_ranking_says_why() {
         "the scores still changed after 41 passes",
     ];
     says(addr, "/rank", &parts).await;
-    assert_eq!(in_the_catalogue(addr).await, waits);
 
     ranking(4, 20).write(&db).await;
     let small = serve(&db, 100, |_| {}).await;
@@ -381,8 +354,7 @@ async fn no_ranking_says_why() {
 }
 
 // Property (`web::rank_page`): with no ranking and a run that failed the page says that the count failed, why, since when and
-// the next try, and never that no run has converged; about says the same in one line, and the row of the catalogue
-// with the reason. With a ranking in force the keys stand
+// the next try, and never that no run has converged; about says the same in one line. With a ranking in force the keys stand
 // under a notice with the same clause. Source of truth: docs/spec/statistics.md#failed, docs/spec/web.md#states, the row
 // of maintain written here.
 #[tokio::test]
@@ -411,15 +383,6 @@ async fn a_run_that_failed_is_said() {
         !text.contains("still changed") && rows(&none, "main").is_empty(),
         "{text}"
     );
-    let row = in_the_catalogue(addr).await;
-    assert!(
-        row.contains("no ranking: the count of it failed, and it is tried again"),
-        "{row}"
-    );
-    assert!(
-        row.contains(clause) && row.contains("3 tries since"),
-        "{row}"
-    );
     let about = main(&page(addr, "/about").await);
     assert!(
         about.contains("no ranking: the count of it failed, and it is tried again"),
@@ -445,10 +408,9 @@ async fn a_run_that_failed_is_said() {
     assert!(!text.contains("2099-03-01"), "{text}");
 }
 
-// Property (`web::an_unknown_failure_is_said`): a page with numbers of the statistics, of a question, of a kind, of all kinds
-// or of the ranking, says that nobody knows now whether their last count failed, each with the numbers that it had and the
-// one cause: maintain was stopped, or gives no sign, or has not read the state of its jobs, or PostgreSQL is gone. A role
-// that does not run is never a database that does not answer. Once maintain says that none failed it says nothing. Source of
+// Property (`web::an_unknown_failure_is_said`): the page of the ranking says that nobody knows now whether its last count failed, with
+// the numbers that it had and the one cause: maintain was stopped, or gives no sign, or has not read the state of its
+// jobs. Once maintain says that none failed it says nothing. Source of
 // truth: the page of before, and what the test does to each of the two.
 #[tokio::test]
 async fn an_unknown_failure_is_said() {
@@ -462,32 +424,18 @@ async fn an_unknown_failure_is_said() {
     let causes = [
         "Maintain does not run. The numbers here are right",
         "Maintain has not read the state of its jobs yet. The numbers here are right",
-        "PostgreSQL does not answer. The numbers here are right",
     ];
-    // the last two pages need PostgreSQL for more than this
-    let targets = [
-        "/stats/events",
-        "/kinds",
-        "/kinds/1",
-        "/stats/overlap",
-        "/rank",
-    ];
-    let read = async |targets: &[&str], cause: Option<usize>| {
-        let mut numbers = Vec::new();
-        for target in targets {
-            let page = page(addr, target).await;
-            let text = main(&page);
-            for (i, says) in causes.iter().enumerate() {
-                let times = usize::from(cause == Some(i));
-                assert_eq!(text.matches(says).count(), times, "{target}: {text}");
-            }
-            let of_page = rows(&page, "main");
-            assert!(!of_page.is_empty(), "{target}: {text}");
-            numbers.push(of_page);
+    let read = async |cause: Option<usize>| {
+        let page = page(addr, "/rank").await;
+        let text = main(&page);
+        for (i, says) in causes.iter().enumerate() {
+            let times = usize::from(cause == Some(i));
+            assert_eq!(text.matches(says).count(), times, "{text}");
         }
-        numbers
+        rows(&page, "main")
     };
-    let known = read(&targets, None).await;
+    let known = read(None).await;
+    assert!(!known.is_empty());
     for (now, cause) in [
         ("state = 'stopped'", 0),
         ("state = 'running', at = now() - interval '11 min'", 0),
@@ -495,8 +443,6 @@ async fn an_unknown_failure_is_said() {
     ] {
         let sql = format!("UPDATE role_status SET {now} WHERE role = 'maintain'");
         db.postgres().batch_execute(&sql).await.unwrap();
-        assert_eq!(read(&targets, Some(cause)).await, known, "{now}");
+        assert_eq!(read(Some(cause)).await, known, "{now}");
     }
-    without_postgres(&db).await;
-    assert_eq!(read(&targets[..3], Some(2)).await, known[..3]);
 }

@@ -797,26 +797,17 @@ impl<'a> Operator<'a> {
 mod tests {
     use super::*;
 
-    // Property: one day measured and one event seen have the word for one, in the answer of the page and in what a shared
-    // link shows. Source of truth: the golden documents of docs/spec/api.md, with the two numbers written here.
+    // Property: one event seen has the word for one, in the answer of the page and in what a shared link shows.
     #[test]
-    fn one_day_and_one_event() {
+    fn one_event_has_its_word() {
         let text = include_str!("../../../core/tests/golden/relay-1.json");
         let mut doc: RelayDoc = serde_json::from_str(text).unwrap();
         doc.collection.as_mut().unwrap().events_30d = Some(1);
-        let text = include_str!("../../../core/tests/golden/stats.relay-1.json");
-        let mut stats: StatsRelayDoc = serde_json::from_str(text).unwrap();
-        stats.reach.as_mut().unwrap().days = 1;
 
-        let shared = description(&doc, Some(&stats));
-        assert!(
-            shared.contains(" h measured in 1 day · 1 event seen in 30 days."),
-            "{shared}"
-        );
-        let answer = answer(&doc, Some(&stats)).unwrap();
+        let shared = description(&doc);
+        assert!(shared.contains(" · 1 event seen in 30 days."), "{shared}");
+        let answer = answer(&doc).unwrap();
         let answer = answer.as_str();
-        let one = r#"measured in <span class="d">1</span> day<"#;
-        assert!(answer.contains(one), "{answer}");
         assert!(answer.contains("</b> event seen in 30 days"), "{answer}");
     }
 }

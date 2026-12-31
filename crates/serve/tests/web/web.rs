@@ -7,7 +7,7 @@ use bigbrotr_core::{PubKey, unix_ms};
 use bigbrotr_query::missing::{self, Reason};
 use bigbrotr_serve::http::{self, Asked, Mounted, Problem, Routes};
 use bigbrotr_serve::web::blocks::{Add, Info, Notice, Source, Title, Tone};
-use bigbrotr_serve::web::chart::{self, Axis, Chart, Frame, PartOf, Plot, Series, Value};
+use bigbrotr_serve::web::chart::{self, Axis, Chart, Frame, Plot, Value};
 use bigbrotr_serve::web::{self, Context, Html, Page, Place, Reader, avatar, fmt, state};
 use bigbrotr_store::testkit::TempDb;
 use serde_json::json;
@@ -88,7 +88,7 @@ fn blocks(written: &Written, reader: Reader, mounted: Mounted) -> Html {
         sql: Some(format!("SELECT '{name}'")),
         ..Source::new(&["bb.event", &name], 1_795_874_591_000)
     };
-    let chart = chart::series(
+    let chart = chart::columns(
         &Frame {
             id: "days",
             what: &name,
@@ -99,19 +99,7 @@ fn blocks(written: &Written, reader: Reader, mounted: Mounted) -> Html {
             period: "Insert day",
             unit: &name,
         },
-        &[
-            Series {
-                name: &written.name,
-                values: vec![Value::Whole(3.0), Value::None("not recorded")],
-            },
-            Series {
-                name: &written.url,
-                values: vec![
-                    Value::Part(4.0, PartOf::Running(name.clone())),
-                    Value::Whole(5.0),
-                ],
-            },
-        ],
+        &[Value::Whole(3.0), Value::None("not recorded")],
     );
     let page = Blocks {
         page: Page {
@@ -222,29 +210,6 @@ async fn recorded(written: &Written) -> Vec<(String, Answer)> {
         (format!("/events?search={encoded}"), 422),
         (format!("/events?relay={encoded}"), 400),
         (format!("/events/{encoded}"), 400),
-        (
-            format!("/stats/events?since={encoded}&kinds={encoded}&{encoded}=1"),
-            400,
-        ),
-        ("/stats/overlap".to_owned(), 200),
-        (
-            format!("/stats/overlap?relay={encoded}&since={encoded}"),
-            400,
-        ),
-        ("/stats/arrival-spread".to_owned(), 200),
-        ("/stats/spot-checks".to_owned(), 200),
-        (format!("/stats/spot-checks?relay={encoded}"), 400),
-        ("/stats/deletion-compliance".to_owned(), 200),
-        ("/stats/no-holder-left".to_owned(), 200),
-        ("/stats/selective-absence".to_owned(), 200),
-        ("/stats/relay-reach".to_owned(), 200),
-        ("/stats/relay-census".to_owned(), 200),
-        (format!("/stats/relay-census?by={encoded}"), 400),
-        ("/stats/one-group".to_owned(), 200),
-        (format!("/stats/one-group?by={encoded}"), 400),
-        (format!("/kinds?family={encoded}"), 400),
-        (format!("/kinds/{encoded}"), 404),
-        ("/kinds/1".to_owned(), 200),
         ("/relays?view=collection".to_owned(), 200),
         ("/relays?view=directory".to_owned(), 200),
         (format!("/relays?q={encoded}&network=tor"), 200),
@@ -252,14 +217,9 @@ async fn recorded(written: &Written) -> Vec<(String, Answer)> {
         ("/relays/wss/r1.example".to_owned(), 200),
         ("/relays/wss/r1.example?view=checks".to_owned(), 200),
         ("/relays/wss/r1.example?view=collection".to_owned(), 200),
-        ("/relays/wss/r1.example?view=sessions".to_owned(), 200),
+        ("/relays/wss/r1.example?view=readings".to_owned(), 200),
         ("/relays/wss/r1.example?view=docs".to_owned(), 200),
         (format!("/relays/wss/r1.example/{encoded}"), 404),
-        (
-            format!("/relays/compare?r={encoded}&r=wss://r1.example"),
-            200,
-        ),
-        (format!("/relays/compare?r={encoded}"), 200),
     ] {
         let answer = asked(addr, &target, OPS).await;
         assert_eq!(answer.status, status, "{target:.60}: {}", answer.text());
@@ -670,15 +630,7 @@ fn the_bar_hides_what_is_closed() {
             .filter(|h| !h.starts_with("/events?"))
             .collect()
     };
-    let public = [
-        "/relays",
-        "/events",
-        "/kinds",
-        "/stats",
-        "/coverage",
-        "/rank",
-        "/about",
-    ];
+    let public = ["/relays", "/events", "/coverage", "/rank", "/about"];
     let mut all = web::with_api(web::pages());
     for path in public {
         if !all.mounted().has(path) {

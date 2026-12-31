@@ -199,7 +199,7 @@ pub(crate) async fn fixture() -> TempDb {
     run(
         &db,
         &format!(
-            "INSERT INTO sightings (created_at, id, relay, method, src, first_seen, ins, kind) VALUES {}",
+            "INSERT INTO presence_changes (created_at, id, relay, method, import_id, noticed_at, insert_day, kind) VALUES {}",
             sightings.join(", ")
         ),
     )

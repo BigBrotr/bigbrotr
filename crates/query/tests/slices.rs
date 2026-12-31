@@ -24,7 +24,7 @@ async fn seen_on_one_relay(db: &TempDb) {
          (1, 'wss://r1.example.com', 'clearnet', 1, now64(3), 'test')"
             .to_owned(),
         format!(
-            "INSERT INTO sightings (created_at, id, relay, method, src, first_seen, ins, kind) SELECT created_at, id, 1, \
+            "INSERT INTO presence_changes (created_at, id, relay, method, import_id, noticed_at, insert_day, kind) SELECT created_at, id, 1, \
              'live', 0, fromUnixTimestamp64Milli(toInt64(created_at) * 1000), {INS}, kind FROM events"
         ),
     ] {
@@ -50,7 +50,7 @@ async fn fixture() -> TempDb {
     run(
         &db,
         &format!(
-            "INSERT INTO sightings (created_at, id, relay, method, src, first_seen, ins, kind) \
+            "INSERT INTO presence_changes (created_at, id, relay, method, import_id, noticed_at, insert_day, kind) \
              SELECT created_at, id, arrayJoin([1, 2, 3]), 'live', 0, \
              fromUnixTimestamp64Milli(toInt64(created_at) * 1000), {INS}, kind FROM events"
         ),
@@ -329,14 +329,14 @@ async fn a_relay_with_few_events_reads_its_keys_once() {
         for sql in [
             "INSERT INTO relays (id, url, network, host, discovered_at, discovered_source) VALUES \
              (2, 'wss://r2.example.com', 'clearnet', 2, now64(3), 'test')",
-            "INSERT INTO sightings SELECT * REPLACE (2 AS relay) FROM sightings \
+            "INSERT INTO presence_changes SELECT * REPLACE (2 AS relay) FROM presence_changes \
              WHERE id IN (SELECT id FROM events ORDER BY created_at LIMIT 3 OFFSET 2000)",
         ] {
             run(&db, sql).await;
         }
         rebuild(&db, &ALL).await;
-        merge(&db, &["by_author", "tags", "by_time", "sightings"]).await;
-        let on_relay = "id IN (SELECT id FROM sightings WHERE relay = 2)";
+        merge(&db, &["by_author", "tags", "by_time", "presence_changes"]).await;
+        let on_relay = "id IN (SELECT id FROM presence_changes WHERE relay = 2)";
         let who: Vec<String> = db
             .clickhouse()
             .query(&format!(
@@ -398,14 +398,14 @@ async fn a_busy_author_on_a_quiet_relay_opens_no_month_in_vain() {
     for sql in [
         "INSERT INTO relays (id, url, network, host, discovered_at, discovered_source) VALUES \
          (2, 'wss://r2.example.com', 'clearnet', 2, now64(3), 'test')",
-        "INSERT INTO sightings SELECT * REPLACE (2 AS relay) FROM sightings \
+        "INSERT INTO presence_changes SELECT * REPLACE (2 AS relay) FROM presence_changes \
          WHERE id IN (SELECT id FROM events ORDER BY created_at LIMIT 3 OFFSET 2000)",
     ] {
         run(&db, sql).await;
     }
     rebuild(&db, &ALL).await;
-    merge(&db, &["by_author", "by_time", "sightings"]).await;
-    let on_relay = "id IN (SELECT id FROM sightings WHERE relay = 2)";
+    merge(&db, &["by_author", "by_time", "presence_changes"]).await;
+    let on_relay = "id IN (SELECT id FROM presence_changes WHERE relay = 2)";
     let expected = direct(&db, on_relay).await;
     assert_eq!(expected.len(), 3);
     let q = query(&db).await;
@@ -468,20 +468,20 @@ async fn an_author_of_few_events_is_asked_at_the_relay_first() {
          (2, 'wss://r2.example.com', 'clearnet', 2, now64(3), 'test')"
             .to_owned(),
         format!(
-            "INSERT INTO sightings SELECT * REPLACE (2 AS relay) FROM sightings WHERE {on_two}"
+            "INSERT INTO presence_changes SELECT * REPLACE (2 AS relay) FROM presence_changes WHERE {on_two}"
         ),
     ] {
         run(&db, &sql).await;
     }
     rebuild(&db, &ALL).await;
-    merge(&db, &["events", "by_author", "by_time", "sightings"]).await;
+    merge(&db, &["events", "by_author", "by_time", "presence_changes"]).await;
     let f = filter(&format!(
         r#"{{"relay": "wss://r2.example.com", "authors": ["{A1}"], "limit": 100}}"#
     ));
     // by rows the relay can be the cheaper way of a small record
     let path = path_of(&f, Table::ByAuthor);
     let on_relay =
-        format!("id IN (SELECT id FROM sightings WHERE relay = 2) AND pubkey = {author}");
+        format!("id IN (SELECT id FROM presence_changes WHERE relay = 2) AND pubkey = {author}");
     let (all, open) = (
         direct(&db, &on_relay).await,
         direct(&db, &format!("{on_relay} AND kind != 4")).await,
@@ -531,7 +531,11 @@ async fn an_author_of_few_events_is_asked_at_the_relay_first() {
 #[tokio::test]
 async fn the_sightings_of_a_page_leave_room_for_its_bodies() {
     let db = database().await;
-    run(&db, &format!("SYSTEM STOP MERGES {}.sightings", db.name())).await;
+    run(
+        &db,
+        &format!("SYSTEM STOP MERGES {}.presence_changes", db.name()),
+    )
+    .await;
     let author = format!("unhex('{A1}')");
     bodies(
         &db,
@@ -545,7 +549,7 @@ async fn the_sightings_of_a_page_leave_room_for_its_bodies() {
         run(
             &db,
             &format!(
-                "INSERT INTO sightings (created_at, id, relay, method, src, first_seen, ins, kind) \
+                "INSERT INTO presence_changes (created_at, id, relay, method, import_id, noticed_at, insert_day, kind) \
                  SELECT {T0} - number * 13, SHA256(concat('{part} ', toString(number))), 1, 'live', 0, now64(3), {INS}, 1 \
                  FROM numbers(28000)"
             ),
@@ -578,13 +582,17 @@ async fn a_second_full_of_sightings_is_read_by_id() {
     bodies(&db, "few", 5, ["1", &author, &T0.to_string(), "[]"]).await;
     seen_on_one_relay(&db).await;
     let others = format!(
-        "INSERT INTO sightings (created_at, id, relay, method, src, first_seen, ins, kind) \
+        "INSERT INTO presence_changes (created_at, id, relay, method, import_id, noticed_at, insert_day, kind) \
          SELECT {T0}, SHA256(concat('other ', toString(number))), 1, 'live', 0, now64(3), {INS}, 1 FROM numbers(60000)"
     );
     run(&db, &others).await;
     rebuild(&db, &ALL).await;
     arrive(&db, "1796100000000", "1").await;
-    merge(&db, &["events", "by_author", "by_arrival", "sightings"]).await;
+    merge(
+        &db,
+        &["events", "by_author", "by_arrival", "presence_changes"],
+    )
+    .await;
     let expected = direct(&db, "1").await;
     assert_eq!(expected.len(), 5);
     let q = query(&db).await;
@@ -791,15 +799,19 @@ async fn quiet_relay_reads_its_granules() {
     run(
         &db,
         &format!(
-            "INSERT INTO sightings (created_at, id, relay, method, src, first_seen, ins, kind) \
+            "INSERT INTO presence_changes (created_at, id, relay, method, import_id, noticed_at, insert_day, kind) \
              SELECT created_at, id, 4, 'live', 0, fromUnixTimestamp64Milli(toInt64(created_at) * 1000), {INS}, kind \
              FROM events WHERE {quiet}"
         ),
     )
     .await;
-    merge(&db, &["sightings"]).await;
+    merge(&db, &["presence_changes"]).await;
     let q = query(&db).await;
-    let expected = direct(&db, "id IN (SELECT id FROM sightings WHERE relay = 4)").await;
+    let expected = direct(
+        &db,
+        "id IN (SELECT id FROM presence_changes WHERE relay = 4)",
+    )
+    .await;
     assert_eq!(expected.len(), 3);
     let reads = Reads::from_now(&db).await;
     let f = filter(r#"{"relay": "wss://quiet.example.com"}"#);

@@ -11,7 +11,7 @@ use bigbrotr_core::{EventId, Kind, KindRuns, PubKey};
 use bigbrotr_serve::settings::Surface;
 use bigbrotr_serve::{http, web};
 use bigbrotr_store::ops::text_index::TextIndex;
-use bigbrotr_store::testkit::{TempDb, without_cost};
+use bigbrotr_store::testkit::TempDb;
 use futures_util::{StreamExt, stream};
 use serde_json::{Value, json};
 
@@ -93,31 +93,18 @@ async fn record(private: bool) -> TempDb {
     )
     .await;
     let of = "SELECT created_at, id, 1, 'live', 0, fromUnixTimestamp64Milli(toInt64(created_at) * 1000), ins, kind FROM events";
-    let restricted = RESTRICTED.map(|k| k.0.to_string()).join(", ");
     for sql in [
         "INSERT INTO relays (id, url, network, host, discovered_at, discovered_source) \
          VALUES (1, 'wss://r1.example.com', 'clearnet', 1, now64(3), 'test')"
             .to_owned(),
-        format!("INSERT INTO sightings (created_at, id, relay, method, src, first_seen, ins, kind) {of}"),
+        format!("INSERT INTO presence_changes (created_at, id, relay, method, import_id, noticed_at, insert_day, kind) {of}"),
         "INSERT INTO author_kind SELECT pubkey, kind, count(), min(created_at), max(created_at), min(ins) \
          FROM events GROUP BY pubkey, kind"
             .to_owned(),
-        format!(
-            "INSERT INTO author_relay SELECT substring(pubkey, 1, 8), 1, ins, kind IN ({restricted}) AS r, count() \
-             FROM events GROUP BY ALL"
-        ),
         "INSERT INTO current SELECT kind, pubkey, if(kind = 30078, tags[2][2], ''), max((created_at, bitNot(id))), 1 \
          FROM events WHERE kind IN (0, 30078) GROUP BY ALL"
             .to_owned(),
         format!("INSERT INTO deletion (tk, target, author, scope, del_ca) VALUES ('e', unhex('{}'), unhex('{A3}'), '', {T0})", id(2)),
-        "INSERT INTO kind_day SELECT toDate(created_at), kind, ins, count(), sum(content_len), 0 FROM events GROUP BY ALL"
-            .to_owned(),
-        // the run of their month
-        format!(
-            "INSERT INTO author_volume_month (month, scope, kind, label, b, authors, events, in_no_other, top, as_of) \
-             SELECT toStartOfMonth(toDate(created_at)), 'kind', kind, '', 0, uniqExact(pubkey), count(), 0, [count()], {INS} \
-             FROM events GROUP BY ALL"
-        ),
     ] {
         run(&db, &sql).await;
     }
@@ -387,18 +374,6 @@ async fn no_restricted_event_without_a_token() {
     }
     // the event and its relays, by four ids and one coordinate, and with a parameter that aims at a time
     assert!(refused >= 10, "{refused}");
-    // the pages of the kinds have their numbers: an error would tell nothing by itself
-    let of_kinds = requests.iter().zip(&anonymous);
-    let of_kinds: Vec<(&str, u16)> = of_kinds
-        .filter(|(r, _)| r.target.starts_with("/kinds") && !r.target.contains('?'))
-        .map(|(r, answer)| (&*r.target, answer.status))
-        .collect();
-    assert_eq!(of_kinds.len(), 1 + KINDS.len(), "{of_kinds:?}");
-    assert!(
-        of_kinds.iter().all(|(_, status)| *status == 200),
-        "{of_kinds:?}"
-    );
-
     let of_lists: Vec<Request> = requests
         .into_iter()
         .filter(|r| r.target.starts_with("/v1/events?") || !r.body.is_empty())
@@ -599,13 +574,13 @@ async fn no_restricted_event_without_a_token_by_sql() {
     let mut froms: Vec<String> = names.iter().map(|name| format!("`{name}`")).collect();
     for e in hidden() {
         froms.push(format!("bb_event_by_id(id = '{}')", e.id));
-        froms.push(format!("bb_sightings_of(id = '{}')", e.id));
+        froms.push(format!("bb_presence_of(id = '{}')", e.id));
         froms.push(format!(
             "bb_events_of(author = '{WRITER}', kinds = [{}])",
             e.kind
         ));
     }
-    assert!(froms.len() > 100, "{}", froms.len());
+    assert!(froms.len() > 80, "{}", froms.len());
     let (reader, public) = (db.reader().await, visitor(db).await);
     // an id in hex, as a view gives it, and its first bytes, as each table has them
     let words = hidden().into_iter().flat_map(|e| {
@@ -726,18 +701,6 @@ async fn counts_do_not_tell() {
     let with_token: Vec<Option<u64>> = with_token.iter().map(number).collect();
     assert_eq!(with_token[..4], [Some(6), Some(6), Some(3), Some(6)]);
 
-    // the statistics by kind name nobody, and stay whole; the events are of days after the cut
-    let of_kinds = [
-        get("/v1/stats/events?kinds=4&since=2026-11-01&until=2026-12-31"),
-        get("/v1/stats/events?since=2026-11-01&until=2026-12-31"),
-    ];
-    let whole = [
-        answers(with, &of_kinds, None).await,
-        answers(with, &of_kinds, Some(READ)).await,
-    ];
-    let whole = whole.map(|of| of.iter().map(|a| without_cost(a.ok())).collect::<Vec<_>>());
-    assert_eq!(whole[0], whole[1]);
-    assert_eq!(whole[0][0]["items"].as_array().unwrap().len(), 1);
     let only = [get(&format!("{count}?kinds=4&authors={WRITER}"))];
     let only = answers(with, &only, None).await.remove(0).ok();
     assert_eq!(
@@ -774,7 +737,7 @@ async fn fill(db: &TempDb) {
              {T0} - n * 3, unhex(repeat(hex(MD5(toString(n))), 2)), toFixedString('', 64), {tags}, \
              if(n % 13 = 0, '{WORD}', 'other'), 5, 'full', {INS} FROM (SELECT number AS n FROM numbers(60000))"
         ),
-        "INSERT INTO sightings (created_at, id, relay, method, src, first_seen, ins, kind) SELECT created_at, id, 1, 'live', \
+        "INSERT INTO presence_changes (created_at, id, relay, method, import_id, noticed_at, insert_day, kind) SELECT created_at, id, 1, 'live', \
          0, fromUnixTimestamp64Milli(toInt64(created_at) * 1000), ins, kind FROM events"
             .to_owned(),
     ] {
@@ -784,7 +747,7 @@ async fn fill(db: &TempDb) {
     rebuild(db, &ALL).await;
     for table in [
         "events",
-        "sightings",
+        "presence_changes",
         "tags",
         "by_author",
         "by_time",

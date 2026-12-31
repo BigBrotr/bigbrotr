@@ -15,8 +15,8 @@ const DAY: u64 = 86_400;
 /// The first insert day, 2026-12-09, and its first second.
 const D: u64 = 20_796;
 const T: u64 = D * DAY;
-/// The most rows of a slice: less than the record has, so that the slices are put together.
-const K: u64 = 4;
+/// The most rows of a slice: less than the record has, and than one second of it, which is cut by its ids.
+const K: u64 = 3;
 
 /// An event of the made record: the insert day of its body, its kind, its author, `created_at`, its id, its tags, and each
 /// relay that had it, from which second on.
@@ -130,7 +130,7 @@ const RECORD: &[Ev] = &[
         "[['relay', 'ALL_RELAYS']]",
         &[(1, T + DAY + 501)],
     ),
-    // two versions of one second: the lowest id wins
+    // two versions of one second: the lowest id wins, in whatever slice it is
     Ev(
         D + 1,
         10000,

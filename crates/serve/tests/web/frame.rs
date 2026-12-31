@@ -275,24 +275,13 @@ async fn robots_and_noindex() {
         robots.contains("\nSitemap: http://serve/sitemap.xml\n"),
         "{robots}"
     );
-    let table = include_str!("../../../../docs/spec/web.md");
-    let row = table
-        .lines()
-        .find(|l| l.starts_with("| `public` | allows"))
-        .unwrap();
-    let (open, closed) = row.split_once("disallows").unwrap();
-    let (closed, _) = closed.split_once(" and every URL").unwrap();
-    let paths = |text: &str| -> Vec<String> {
-        let quoted = text.split('`').filter(|part| part.starts_with('/'));
-        quoted.map(ToOwned::to_owned).collect()
-    };
-    let (open, closed) = (paths(open), paths(closed));
-    assert_eq!((open.len(), closed.len()), (7, 5), "{row}");
+    let open = ["/", "/relays", "/coverage", "/about"].map(str::to_owned);
+    let closed = ["/events", "/authors", "/go", "/rank", "/v1/"];
     for path in &open {
         assert!(allows(robots, path), "{path}: {robots}");
         assert!(!allows(robots, &format!("{path}?sort=relay")), "{path}");
     }
-    for path in &closed {
+    for path in closed {
         assert!(!allows(robots, path), "{path}: {robots}");
     }
     assert!(allows(robots, "/relays/wss/b.example"));
@@ -307,7 +296,6 @@ async fn robots_and_noindex() {
         ("/v1/events", Some("noindex")),
         ("/eventsource", None),
         ("/relays/wss/b.example", None),
-        ("/stats", None),
     ] {
         let answer = get(addr, target).await;
         assert_eq!(answer.header("x-robots-tag"), tag, "{target}");
@@ -339,7 +327,7 @@ async fn robots_and_noindex() {
 async fn an_unknown_address_links_what_is_there() {
     let db = TempDb::new().await;
     let mut whole = web::with_api(web::pages());
-    for path in ["/relays", "/stats"] {
+    for path in ["/relays"] {
         if !whole.mounted().has(path) {
             whole = whole.public(path, on_get(async || ""));
         }
@@ -360,7 +348,7 @@ async fn an_unknown_address_links_what_is_there() {
             assert_ne!(get(addr, &path).await.status, 404, "{path}");
         }
         let mut there = Vec::new();
-        for path in ["/relays", "/events", "/stats", "/about"] {
+        for path in ["/relays", "/events", "/about"] {
             if get(addr, path).await.status != 404 {
                 there.push(path.to_owned());
             }
@@ -368,13 +356,11 @@ async fn an_unknown_address_links_what_is_there() {
         listed.push(there.len());
         if there.is_empty() {
             // the API alone: its reference
-            there = ["/docs", "/docs/methods", "/docs/problems"]
-                .map(str::to_owned)
-                .into();
+            there = ["/docs", "/docs/problems"].map(str::to_owned).into();
         }
         assert_eq!(links(within(&tags, "places")), there);
     }
-    assert_eq!((listed[0], listed[2]), (4, 0));
+    assert_eq!((listed[0], listed[2]), (3, 0));
 
     // without a token in `private` mode, the page and the document name the login of a serve that has one
     for (pages, has_login) in [(web::pages(), true), (web::with_api(web::base()), false)] {

@@ -858,116 +858,45 @@ mod tests {
             .collect()
     }
 
-    fn collection(removals: &[Removals], buckets: &[ArrivalDelay]) -> Html {
-        let path = "removals.deleted";
+    fn collection(removals: &Removals) -> Html {
+        let path = "collection.removals.deleted";
         let missing = Missing(vec![(path.to_owned(), MissingWord::NotCollected)]);
-        let removals = removals.iter().map(|r| Removed::new(r, path, &missing));
-        page(removals.collect(), buckets)
-    }
-
-    fn page(removals: Vec<Removed>, buckets: &[ArrivalDelay]) -> Html {
         Html::of(&Collection {
             missing: None,
-            removals,
+            removals: Some(Removed::new(removals, &missing)),
             declared: None,
-            delays: delays(buckets),
-            vantage: None,
-            failed: Vec::new(),
             bands: None,
-            unread: [None, None],
+            unread: None,
             history: Html::default(),
-            is_asked: false,
-            answered: Vec::new(),
         })
     }
 
     // Property: each cause has its own column, the share is of the ids that the audit asked for with no cause alone, a
-    // month with no audit has no share, and one with no known request no number of deletions. Source of truth: by hand,
-    // from docs/spec/web.md#relay ("Removals").
+    // month with no audit has no share, and one with no known request no number of deletions. Source of truth: by hand.
     #[test]
     fn removals_stand_by_cause() {
         let gone = GoneByCause {
-            retention: 41,
             superseded: 7,
             deleted: Some(5),
             expired: 2,
             unexplained: 3,
         };
-        let audited = Removals::new("2026-11".to_owned(), &gone, 11, 1_000);
-        let not = Removals::new("2026-10".to_owned(), &gone, 0, 0);
+        let row = |gone: &GoneByCause, back, audited| {
+            let removals = Removals::new("2026-11".to_owned(), gone, back, audited);
+            rows(&collection(&removals)).remove(0)
+        };
+        assert_eq!(row(&gone, 11, 1_000), "2026-11|7|5|2|3|11|1,000|0.3 %|");
+        let not = row(&gone, 0, 0);
+        assert!(not.starts_with("2026-11|7|5|2|3|0|0|"), "{not}");
+        assert!(not.ends_with("not asked again yet|"), "{not}");
         let of_no_request = GoneByCause {
             deleted: None,
-            ..gone.clone()
+            ..gone
         };
-        let unknown = Removals::new("2026-11".to_owned(), &of_no_request, 11, 1_000);
-        let of_unknown = rows(&collection(&[unknown], &[]));
         assert_eq!(
-            of_unknown[0],
-            "2026-11|41|7|not collected|2|3|11|1,000|0.3 %|"
+            row(&of_no_request, 11, 1_000),
+            "2026-11|7|not collected|2|3|11|1,000|0.3 %|"
         );
-        let found = rows(&collection(&[audited, not], &[]));
-        assert_eq!(found[0], "2026-11|41|7|5|2|3|11|1,000|0.3 %|");
-        assert!(found[1].starts_with("2026-10|41|7|5|2|3|0|0|"), "{found:?}");
-        assert!(found[1].ends_with("not asked again yet|"), "{found:?}");
-    }
-
-    // Property: a month with no number of `deleted` has the word of the document that has the month: that of the statistics
-    // for each of their months, whatever the relay document says of its last one, and that of the relay document when no
-    // statistics came. Source of truth: the golden documents of docs/spec/api.md, with the words written here.
-    #[test]
-    fn a_month_has_the_word_of_its_document() {
-        let word = |path: &str, word| Missing(vec![(path.to_owned(), word)]);
-        let text = include_str!("../../../core/tests/golden/relay-1.json");
-        let mut doc: RelayDoc = serde_json::from_str(text).unwrap();
-        doc.missing = word("collection.removals.deleted", MissingWord::NotCollected);
-        let of_no_request = |month: &str| {
-            let gone = GoneByCause {
-                retention: 0,
-                superseded: 2_611,
-                deleted: None,
-                expired: 41,
-                unexplained: 112,
-            };
-            Removals::new(month.to_owned(), &gone, 12, 1_220_400)
-        };
-        doc.collection.as_mut().unwrap().removals = Some(of_no_request("2026-11"));
-        let text = include_str!("../../../core/tests/golden/stats.relay-1.json");
-        let mut stats: StatsRelayDoc = serde_json::from_str(text).unwrap();
-        stats.missing = word("removals.deleted", MissingWord::NotMeasured);
-        let months = stats.removals.as_mut().unwrap();
-        months.insert(0, of_no_request("2026-10"));
-
-        let found = rows(&page(Removed::months(&doc, Some(&stats)), &[]));
-        assert!(found[0].starts_with("2026-11|0|2,611|340|"), "{found:?}");
-        let older = "2026-10|0|2,611|not measured here|";
-        assert!(found[1].starts_with(older), "{found:?}");
-        let found = rows(&page(Removed::months(&doc, None), &[]));
-        let last = "2026-11|0|2,611|not collected|";
-        assert!(found[0].starts_with(last) && found.len() == 1, "{found:?}");
-    }
-
-    // Property: a bucket of the arrival delay is in the part that its start is in, a part is a share of the events of its
-    // month, the newest month is first, and with no bucket there is no block. Source of truth: by hand.
-    #[test]
-    fn delays_add_up_by_month() {
-        let bucket = |month: &str, from_ms, to_ms, events| ArrivalDelay {
-            month: month.to_owned(),
-            from_ms,
-            to_ms,
-            events,
-        };
-        let buckets = [
-            bucket("2026-10", 0, 1, 8),
-            bucket("2026-11", 0, 1, 50),
-            bucket("2026-11", 1, 2, 10),
-            bucket("2026-11", 512, 1_024, 15),
-            bucket("2026-11", 1_024, 2_048, 20),
-            bucket("2026-11", 65_536, 131_072, 5),
-        ];
-        let found = rows(&collection(&[], &buckets));
-        assert_eq!(found[0], "2026-11|50.0 %|25.0 %|20.0 %|5.0 %|100|");
-        assert_eq!(found[1], "2026-10|100.0 %|0 %|0 %|0 %|8|");
-        assert!(!collection(&[], &[]).to_string().contains("Arrival delay"));
     }
 
     // Property: the tab of the documents leaves room for the rest of its page under 100 KB with a document of the characters

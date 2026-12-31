@@ -383,7 +383,7 @@ async fn reference_has_every_entry() {
 // the path of the command as its own, and the last command asks for the page after the second with the `next` of its
 // answer. Source of truth: the list of docs/spec/api.md#openapi, written here.
 #[tokio::test]
-async fn reference_opens_with_five_requests() {
+async fn reference_opens_with_four_requests() {
     let db = TempDb::unmigrated().await;
     let pages = bigbrotr_serve::web::with_api(bigbrotr_serve::web::base());
     let addr = start(bare(&db).await, http::api(), pages).await;
@@ -415,14 +415,13 @@ async fn reference_opens_with_five_requests() {
         "bigbrotr.event/1",
         "bigbrotr.events/1",
         "bigbrotr.relay/1",
-        "bigbrotr.stats.events/1",
         "bigbrotr.events/1",
     ];
     assert_eq!(formats, want);
     for (path, answer) in &found {
         assert_eq!(answer["links"]["self"], path.as_str());
     }
-    let (list, page) = (&found[1], &found[4]);
+    let (list, page) = (&found[1], &found[3]);
     let next = list.1["next"].as_str().unwrap();
     assert_eq!(page.0, format!("{}&cursor={next}", list.0));
     assert_eq!(

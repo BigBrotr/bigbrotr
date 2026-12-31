@@ -583,13 +583,13 @@ async fn counts_split_wide_hours() {
     const HOUR: u64 = 1_790_002_800;
     let db = TempDb::new().await;
     let pg = collect(&db).await;
-    // On insert day 20001: 3 events and 30 sightings in one hour, 20 of them in one minute and 12 in one second; an
+    // On insert day 20001: 3 events and 30 changes in one hour, 20 of them in one minute and 12 in one second; an
     // event at the last second that a relay can send. Outside the count: an insert day before and one after.
-    let sightings = |ins: u16, first: u64, step: u64, n: u64| {
+    let changes = |day: u16, first: u64, step: u64, n: u64| {
         format!(
-            "INSERT INTO sightings (created_at, id, relay, method, src, first_seen, kind, ins) \
+            "INSERT INTO presence_changes (created_at, id, relay, method, insert_day, kind) \
              SELECT {first} + number * {step}, reinterpretAsFixedString(toUInt256(number + {first} * 1000)), 1, 'live', \
-             0, 0, 1, {ins} FROM numbers({n})"
+             {day}, 1 FROM numbers({n})"
         )
     };
     let events = |ins: u16, first: u64, n: u64| {
@@ -600,11 +600,11 @@ async fn counts_split_wide_hours() {
         )
     };
     for sql in [
-        sightings(20_001, HOUR + 60, 1, 8),
-        sightings(20_001, HOUR + 90, 0, 12),
-        sightings(20_001, HOUR + 600, 60, 10),
-        sightings(20_000, HOUR, 1, 50),
-        sightings(20_002, HOUR, 1, 50),
+        changes(20_001, HOUR + 60, 1, 8),
+        changes(20_001, HOUR + 90, 0, 12),
+        changes(20_001, HOUR + 600, 60, 10),
+        changes(20_000, HOUR, 1, 50),
+        changes(20_002, HOUR, 1, 50),
         events(20_001, HOUR, 3),
         events(20_001, u64::MAX, 1),
         events(20_002, HOUR, 5),
@@ -612,7 +612,7 @@ async fn counts_split_wide_hours() {
         exec(&db, &sql).await;
     }
     let job = job(&db);
-    let both = [("sightings", 1), ("events", 1)];
+    let both = [("presence_changes", 1), ("events", 1)];
     let counts = run::count(job, &both, (20_001, 20_001), 0..=u64::MAX, 10);
     let counts = with_go_ahead(&pg, counts).await.unwrap();
     let last_hour = u64::MAX - u64::MAX % 3600;
@@ -626,7 +626,7 @@ async fn counts_split_wide_hours() {
         let n: u64 = db
             .clickhouse()
             .query(
-                "SELECT count() FROM (SELECT created_at FROM sightings WHERE ins = 20001 \
+                "SELECT count() FROM (SELECT created_at FROM presence_changes WHERE insert_day = 20001 \
                  UNION ALL SELECT created_at FROM events WHERE ins = 20001) WHERE created_at BETWEEN ? AND ?",
             )
             .bind(s.a)
@@ -643,7 +643,7 @@ async fn counts_split_wide_hours() {
     assert_eq!(inside.iter().sum::<u64>(), 34, "{inside:?}");
 
     // A row of a table can be more than one of K.
-    let weighed = [("sightings", 1), ("events", 3)];
+    let weighed = [("presence_changes", 1), ("events", 3)];
     let counts = run::count(job, &weighed, (20_001, 20_001), 0..=u64::MAX, 100);
     let counts = with_go_ahead(&pg, counts).await.unwrap();
     assert_eq!(counts.hours, BTreeMap::from([(HOUR, 39), (last_hour, 3)]));
@@ -706,8 +706,7 @@ async fn changes(db: &TempDb, start: &str, n: usize) -> Vec<String> {
 }
 
 // Property: each step goes in place with one statement. `attach` adds the rows of a `<table>_next` that two inserts
-// filled and that `settle` made one part, and an attach from an empty one changes nothing; `replace_partition`
-// leaves no row of the old month, drops the month with no new row and leaves the other months; `exchange` puts the
+// filled and that `settle` made one part, and an attach from an empty one changes nothing; `exchange` puts the
 // new table in place and drops the old one; a `<table>_next` left with other columns than the table, or with rows,
 // is dropped and made again, and the attach succeeds. Source of truth: the rows that the test writes, read by its
 // own client, `system.parts`, and `system.query_log`: the statements that changed each table.
@@ -744,46 +743,6 @@ async fn place_is_one_statement() {
     assert_eq!(months(&db, "day").await, day);
     let attach = "ATTACH PARTITION ALL FROM day_next";
     assert_eq!(changes(&db, "ALTER TABLE day ", 2).await, [attach, attach]);
-
-    // A month of a monthly table.
-    for sql in [
-        "CREATE TABLE monthly (month UInt32, k String, n UInt64) ENGINE = MergeTree PARTITION BY month \
-         ORDER BY (month, k) SETTINGS storage_policy = 'derived'",
-        "INSERT INTO monthly VALUES (202601, 'x', 1)",
-        "INSERT INTO monthly VALUES (202602, 'a', 1), (202602, 'gone', 1)",
-        "INSERT INTO monthly VALUES (202602, 'gone too', 1)",
-    ] {
-        exec(&db, sql).await;
-    }
-    let next = place::next(store, "monthly").await.unwrap();
-    exec(&db, "INSERT INTO monthly_next VALUES (202602, 'a', 5)").await;
-    exec(&db, "INSERT INTO monthly_next VALUES (202602, 'b', 6)").await;
-    let next = place::settle(store, next).await.unwrap();
-    place::replace_partition(store, next, 202_602, 0)
-        .await
-        .unwrap();
-    let kept = (202_601, "x", 1);
-    assert_eq!(
-        months(&db, "monthly").await,
-        cells(&[kept, (202_602, "a", 5), (202_602, "b", 6)])
-    );
-    // A run with no row for the month: the month goes, and once more with nothing left to drop.
-    for _ in 0..2 {
-        let next = place::next(store, "monthly").await.unwrap();
-        let next = place::settle(store, next).await.unwrap();
-        place::replace_partition(store, next, 202_602, 0)
-            .await
-            .unwrap();
-        assert_eq!(months(&db, "monthly").await, cells(&[kept]));
-    }
-    assert_eq!(
-        changes(&db, "ALTER TABLE monthly ", 3).await,
-        [
-            "REPLACE PARTITION ID '202602' FROM monthly_next",
-            "DROP PARTITION ID '202602'",
-            "DROP PARTITION ID '202602'",
-        ]
-    );
 
     // A whole table.
     let next = place::next(store, "day").await.unwrap();
@@ -940,13 +899,12 @@ async fn a_refused_step_changes_nothing() {
         assert!(e.contains("ACCESS_DENIED"), "{e}");
     };
     denied(place::next(&limited, "day").await.unwrap_err());
-    for way in 0..3 {
+    for way in 0..2 {
         let next = place::next(store, "day").await.unwrap();
         exec(&db, "INSERT INTO day_next VALUES (202601, 'b', 2)").await;
         let next = place::settle(store, next).await.unwrap();
         let refused = match way {
             0 => place::attach(&limited, next, 0).await,
-            1 => place::replace_partition(&limited, next, 202_601, 0).await,
             _ => place::exchange(&limited, next, 0).await,
         };
         denied(refused.unwrap_err());
@@ -996,7 +954,7 @@ async fn an_exchange_is_on_the_disk() {
 }
 
 // Property: a step passes the drop limits of the engine: for a user whose limits are 1 byte, a plain `DROP TABLE` of a
-// `<table>_next` with rows is refused, and `next`, a replaced month, a dropped month and an exchange succeed. Source of
+// `<table>_next` with rows is refused, and `next` and an exchange succeed. Source of
 // truth: docs/spec/data.md#drop-limits (the month replace of `prune::drops_pass_engine_limits`), and the engine's
 // refusal read here.
 #[tokio::test]
@@ -1010,41 +968,31 @@ async fn place_passes_the_drop_limits() {
             db.clickhouse_password()
         ),
         format!("GRANT ALL ON {}.* TO {name}", db.name()),
-        "CREATE TABLE monthly (month UInt32, k String, n UInt64) ENGINE = MergeTree PARTITION BY month \
-         ORDER BY (month, k)"
+        "CREATE TABLE kept (month UInt32, k String, n UInt64) ENGINE = MergeTree ORDER BY (month, k)"
             .to_owned(),
-        "INSERT INTO monthly VALUES (202601, 'a', 1), (202602, 'a', 1)".to_owned(),
-        "CREATE TABLE monthly_next AS monthly".to_owned(),
-        "INSERT INTO monthly_next VALUES (202601, 'left', 1)".to_owned(),
+        "INSERT INTO kept VALUES (202601, 'a', 1), (202602, 'a', 1)".to_owned(),
+        "CREATE TABLE kept_next AS kept".to_owned(),
+        "INSERT INTO kept_next VALUES (202601, 'left', 1)".to_owned(),
     ] {
         exec(&db, &sql).await;
     }
     let store = db.store_as(&name).await;
     let steps = async {
         let plain = db.clickhouse_as(&name);
-        let plain = plain.query("DROP TABLE monthly_next").execute().await;
-        let next = place::next(&store, "monthly").await?;
-        exec(&db, "INSERT INTO monthly_next VALUES (202601, 'b', 2)").await;
-        let next = place::settle(&store, next).await?;
-        place::replace_partition(&store, next, 202_601, 0).await?;
-        let next = place::next(&store, "monthly").await?;
-        let next = place::settle(&store, next).await?;
-        place::replace_partition(&store, next, 202_602, 0).await?;
-        let replaced = months(&db, "monthly").await;
-        let next = place::next(&store, "monthly").await?;
+        let plain = plain.query("DROP TABLE kept_next").execute().await;
+        let next = place::next(&store, "kept").await?;
+        exec(&db, "INSERT INTO kept_next VALUES (202601, 'b', 2)").await;
         let next = place::settle(&store, next).await?;
         place::exchange(&store, next, 0).await?;
-        Ok::<_, bigbrotr_jobs::Error>((plain, replaced))
+        Ok::<_, bigbrotr_jobs::Error>(plain)
     }
     .await;
     exec(&db, &format!("DROP USER {name}")).await;
     exec(&db, &format!("DROP SETTINGS PROFILE {name}")).await;
-    let (plain, replaced) = steps.unwrap();
-    let plain = plain.unwrap_err().to_string();
+    let plain = steps.unwrap().unwrap_err().to_string();
     assert!(
         plain.contains("TABLE_SIZE_EXCEEDS_MAX_DROP_SIZE_LIMIT"),
         "{plain}"
     );
-    assert_eq!(replaced, cells(&[(202_601, "b", 2)]));
-    assert_eq!(months(&db, "monthly").await, []);
+    assert_eq!(months(&db, "kept").await, cells(&[(202_601, "b", 2)]));
 }

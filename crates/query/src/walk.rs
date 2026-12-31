@@ -2537,17 +2537,6 @@ fn event_id(text: &str) -> Result<EventId, ReadError> {
 mod tests {
     use super::*;
 
-    // Property: the next step of a list is as long as half of the time that is left is enough for at the pace of the step
-    // before, and never empty. Source of truth: the times written here.
-    #[test]
-    fn the_pace_of_a_list() {
-        let ms = Duration::from_millis;
-        assert_eq!(next_step(25, ms(1_000), ms(4_000)), 50);
-        assert_eq!(next_step(25, ms(10), ms(4_990)), 6_237);
-        assert_eq!(next_step(25, ms(4_900), ms(100)), 1);
-        assert_eq!(next_step(25, Duration::ZERO, Duration::ZERO), 1);
-    }
-
     fn tagged(values: Vec<String>) -> Filter {
         let mut f = Filter {
             limit: 100,

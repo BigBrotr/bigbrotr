@@ -484,7 +484,7 @@ mod tests {
             (failed(None, e).as_str().to_owned(), fix)
         };
         let (away, fix) = of(&ReadError::Row {
-            view: "bb.kind_day",
+            view: "bb.author_kind",
             detail: String::new(),
         });
         assert!(

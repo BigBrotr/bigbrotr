@@ -13,7 +13,7 @@ use bigbrotr_core::permit::{Pool, PoolKind};
 use bigbrotr_core::policy::KindPolicy;
 use bigbrotr_core::url::canonical;
 use bigbrotr_core::verify::admit;
-use bigbrotr_core::{Event, EventId, Kind, Level, Method, PubKey, Received, RelayId, SessionId};
+use bigbrotr_core::{Event, EventId, Kind, Level, Method, PubKey, Received, RelayId};
 use bigbrotr_query::{Budget, Cursor, Filter, Newest, Query, ReadError};
 use bigbrotr_store::chain::{Clock, Wall};
 use bigbrotr_store::dedupe::Seen;
@@ -570,7 +570,7 @@ async fn a_batch_that_fills_a_page_with_no_item() {
     run(
         &db,
         &format!(
-            "INSERT INTO sightings (created_at, id, relay, method, src, first_seen, ins, kind) \
+            "INSERT INTO presence_changes (created_at, id, relay, method, import_id, noticed_at, insert_day, kind) \
              SELECT created_at, id, if(created_at < {T0} + 2000, 2, 1), 'live', 0, \
              fromUnixTimestamp64Milli(toInt64(created_at) * 1000), {INS}, kind FROM events"
         ),
@@ -578,7 +578,11 @@ async fn a_batch_that_fills_a_page_with_no_item() {
     .await;
     arrive(&db, &E0.to_string(), "1").await;
     let q = query(&db).await;
-    let want = stored(&db, "e.id IN (SELECT id FROM sightings WHERE relay = 1)").await;
+    let want = stored(
+        &db,
+        "e.id IN (SELECT id FROM presence_changes WHERE relay = 1)",
+    )
+    .await;
     assert_eq!(want.len(), 100);
     let f = by_arrival(
         &format!(r#""relay": "wss://r1.example.com", "authors": ["{A1}"]"#),
@@ -608,7 +612,11 @@ async fn on_a_relay() -> (TempDb, Filter, Vec<Arrived>, Vec<Arrived>) {
     )
     .await;
     acknowledge(&db, &[E0, E0 + 1, E0 + 2, E0 + 3]).await;
-    let mut first = stored(&db, "e.id IN (SELECT id FROM sightings WHERE relay = 1)").await;
+    let mut first = stored(
+        &db,
+        "e.id IN (SELECT id FROM presence_changes WHERE relay = 1)",
+    )
+    .await;
     assert!((800..1_200).contains(&first.len()), "{}", first.len());
     let second = first.split_off(first.partition_point(|(epoch, _)| *epoch < E0 + 2));
     for half in [&first, &second] {
@@ -733,7 +741,7 @@ async fn an_item_for_each_body() {
     run(
         &db,
         &format!(
-            "INSERT INTO sightings (created_at, id, relay, method, src, first_seen, ins, kind) \
+            "INSERT INTO presence_changes (created_at, id, relay, method, import_id, noticed_at, insert_day, kind) \
              SELECT created_at, id, 1, 'live', 0, fromUnixTimestamp64Milli(toInt64(created_at) * 1000), {INS}, kind \
              FROM events"
         ),
@@ -1043,7 +1051,6 @@ fn admitted(e: &Event, relay: RelayId) -> bigbrotr_core::verify::Admitted {
     let len = u64::try_from(raw.len()).unwrap();
     let received = Received {
         relay,
-        session: SessionId(1),
         method: Method::Req,
         access: bigbrotr_core::Access::Anon,
         raw: raw.into(),

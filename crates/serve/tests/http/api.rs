@@ -3,25 +3,16 @@
 use std::net::SocketAddr;
 use std::sync::Arc;
 
-use bigbrotr_core::doc::{
-    By as CountedPer, CensusFact, CensusScope, CheckType, Common, Compare, CountBy, GroupBy,
-    Headline, Network, Period, PresenceWord, Reference, RelayState, RelaysBy, ZapTarget,
-};
+use bigbrotr_core::doc::{CheckType, GroupBy, PresenceWord, RelayState, RelaysBy};
 use bigbrotr_core::kinds::Family;
 use bigbrotr_core::nip19::Input;
 use bigbrotr_core::time::Time;
 use bigbrotr_core::url::{RelayUrl, canonical};
 use bigbrotr_core::{EventId, Method, PubKey};
 use bigbrotr_query::meta;
-use bigbrotr_query::stats::{
-    self, ArrivalSpreadAsk, AuthorVolumeAsk, AuthorsAsk, CitedAsk, DelayAsk, DeletionComplianceAsk,
-    DeletionsAsk, EventsAsk, GroupsAsk, NoHolderLeftAsk, OneGroupAsk, OverlapAsk, Paging, Range,
-    RelayAsk, RelayCensusAsk, RelayReachAsk, ReplicationAsk, SelectiveAbsenceAsk, SpotCheckSort,
-    SpotChecksAsk, SummaryAsk, Zapped, ZapsAsk,
-};
 use bigbrotr_query::{
     By, CheckFilter, CoverageFilter, EventRelayFilter, Filter, KindsAsk, Newest, ReadError,
-    RelayFilter, Scope, SessionFilter, Sort,
+    ReadingFilter, RelayFilter, Scope, Sort,
 };
 use bigbrotr_serve::http::{self, Pages};
 use bigbrotr_store::locator::Locator;
@@ -36,7 +27,7 @@ use crate::common::{
 };
 use crate::links::repeated;
 use crate::record::whole::Whole as _;
-use crate::recorded::{AUTHOR, D, id, world};
+use crate::recorded::{AUTHOR, id, world};
 
 fn relay(n: u32) -> RelayUrl {
     canonical(&format!("wss://r{n}.example")).unwrap()
@@ -229,347 +220,6 @@ async fn kinds_equal_query() {
     same(addr, target, q.kinds(&ask, 0), "\"family\":\"note\"").await;
 }
 
-// Property: the same for each statistics question. Source of truth: as above.
-#[tokio::test]
-async fn stats_routes_equal_query() {
-    let db = world().await;
-    let app = app(&db).await;
-    let addr = start(Arc::clone(&app), http::api(), Pages::default()).await;
-    let q = &query(&db, &db.reader().await).await;
-    let month = Range::month(202_611);
-    let page = Paging {
-        limit: 100,
-        after: None,
-    };
-
-    let kinds = |kinds: &[u16]| GroupsAsk {
-        kinds: kinds.to_vec(),
-        ..GroupsAsk::default()
-    };
-    let ask = EventsAsk {
-        range: month,
-        groups: kinds(&[1]),
-        period: Some(Period::Month),
-        compare: None,
-        as_of: Some(20_796),
-        ..EventsAsk::default()
-    };
-    let doc = stats::events(q, &ask, page, ANSWER).await;
-    let target = "/v1/stats/events?month=2026-11&kinds=1&period=month&as_of=2026-12-09";
-    same(addr, target, doc, "\"events\":10").await;
-    let ask = EventsAsk {
-        compare: Some(Compare::Previous),
-        ..ask
-    };
-    let doc = stats::events(q, &ask, page, ANSWER).await;
-    same(
-        addr,
-        &format!("{target}&compare=previous"),
-        doc,
-        "\"compared\":",
-    )
-    .await;
-    let first = Paging { limit: 1, ..page };
-    let doc = stats::events(q, &EventsAsk::default(), first, ANSWER).await;
-    let next = doc.as_ref().unwrap().page.next.clone().unwrap();
-    same(
-        addr,
-        "/v1/stats/events?limit=1",
-        doc,
-        "\"start\":\"2026-11-28\"",
-    )
-    .await;
-    let second = Paging {
-        limit: 1,
-        after: Some(&next),
-    };
-    let doc = stats::events(q, &EventsAsk::default(), second, ANSWER).await;
-    let target = format!("/v1/stats/events?limit=1&cursor={next}");
-    same(addr, &target, doc, "\"kind\":5").await;
-
-    let ask = EventsAsk {
-        range: month,
-        groups: GroupsAsk {
-            by: CountedPer::Family,
-            ..GroupsAsk::default()
-        },
-        sort: stats::Sort::Events,
-        period: Some(Period::Month),
-        ..EventsAsk::default()
-    };
-    let doc = stats::events(q, &ask, page, ANSWER).await;
-    let target = "/v1/stats/events?month=2026-11&by=family&sort=events&period=month";
-    same(addr, target, doc, "\"family\":\"note\"").await;
-    let ask = AuthorVolumeAsk {
-        range: month,
-        groups: kinds(&[1]),
-        ..AuthorVolumeAsk::default()
-    };
-    let doc = stats::author_volume(q, &ask, page, ANSWER).await;
-    let target = "/v1/stats/author-volume?month=2026-11&kinds=1";
-    same(addr, target, doc, "\"authors\":4").await;
-    let ask = DelayAsk {
-        range: month,
-        kinds: vec![1],
-        as_of: None,
-    };
-    let doc = stats::delay(q, &ask, page, ANSWER).await;
-    let target = "/v1/stats/delay?month=2026-11&kinds=1";
-    same(addr, target, doc, "\"events_live\":7").await;
-    let ask = SummaryAsk {
-        names: vec![Headline::EventsMonth],
-        range: month,
-        as_of: Some(20_796),
-    };
-    let doc = stats::summary(q, &ask, page, ANSWER).await;
-    let target = "/v1/stats/summary?name=events_month&month=2026-11&as_of=2026-12-09";
-    same(addr, target, doc, "\"value\":10").await;
-    let doc = stats::index(q, ANSWER).await;
-    same(addr, "/v1/stats", doc, "\"value\":10").await;
-
-    let ask = ReplicationAsk {
-        range: month,
-        ..ReplicationAsk::default()
-    };
-    let doc = stats::replication(q, &ask, page, ANSWER).await;
-    let target = "/v1/stats/replication?since=2026-11&until=2026-11";
-    same(addr, target, doc, "\"events\":10").await;
-    let ask = ReplicationAsk {
-        range: month,
-        kinds: vec![1, 5],
-        count_by: CountBy::ContentGroups,
-        compare: None,
-        as_of: None,
-    };
-    let doc = stats::replication(q, &ask, page, ANSWER).await;
-    let target = "/v1/stats/replication?month=2026-11&kinds=5,1&count_by=content_groups";
-    same(addr, target, doc, "\"events\":7").await;
-
-    let ask = AuthorsAsk {
-        range: month,
-        period: Some(Period::Month),
-        compare: None,
-        as_of: None,
-    };
-    let doc = stats::authors(q, &ask, page, ANSWER).await;
-    let target = "/v1/stats/authors?month=2026-11&period=month";
-    same(addr, target, doc, "\"authors\":5").await;
-
-    let doc = stats::cited(q, &CitedAsk::default(), page, ANSWER).await;
-    let first = format!("\"items\":[{{\"id\":\"{}\",\"authors\":6", id(99));
-    same(addr, "/v1/stats/cited", doc, &first).await;
-    let ask = CitedAsk {
-        reference: Reference::Reply,
-        only: None,
-        as_of: Some(D),
-    };
-    let doc = stats::cited(q, &ask, page, ANSWER).await;
-    let target = "/v1/stats/cited?reference=reply&as_of=2026-12-09";
-    same(addr, target, doc, "\"authors\":3").await;
-
-    let doc = stats::deletions(q, &DeletionsAsk::default(), page, ANSWER).await;
-    same(addr, "/v1/stats/deletions", doc, "\"month\":\"2026-11\"").await;
-
-    let ask = OverlapAsk {
-        range: month,
-        pair: Some((relay(1), relay(2))),
-        group_containment: 0.3,
-        group_min_shared: 2,
-        ..OverlapAsk::default()
-    };
-    let doc = stats::overlap(q, &ask, page, ANSWER).await;
-    let target = "/v1/stats/overlap?month=2026-11&relay_a=wss://r1.example&relay_b=wss://r2.example\
-                  &group_containment=0.3&group_min_shared=2";
-    same(addr, target, doc, "\"shared\":3").await;
-    let ask = OverlapAsk {
-        range: month,
-        largest: Some(2),
-        sort: stats::Sort::Events,
-        ..OverlapAsk::default()
-    };
-    let doc = stats::overlap(q, &ask, page, ANSWER).await;
-    let target = "/v1/stats/overlap?month=2026-11&largest=2&sort=events";
-    same(addr, target, doc, "\"shared\":3").await;
-
-    let ask = RelayAsk {
-        url: relay(1),
-        range: month,
-        as_of: None,
-    };
-    let doc = stats::relay(q, &ask, ANSWER).await;
-    let target = "/v1/stats/relays/wss/r1.example?month=2026-11";
-    same(addr, target, doc, "wss://r1.example").await;
-}
-
-// Property (`http::analytics_routes_equal_query`): the same for the five analytics questions and the relay reach, with
-// each parameter of the route; a cut by insert day is `422 cut-not-kept` where the question keeps only its last state,
-// with the section that says how to get the number, and an answer where it keeps the days. Source of truth: as above, and
-// docs/spec/api.md#cut ("Where it is not").
-#[tokio::test]
-async fn analytics_routes_equal_query() {
-    let db = world().await;
-    let addr = start(app(&db).await, http::api(), Pages::default()).await;
-    let q = &query(&db, &db.reader().await).await;
-    let range = Range::month(202_611);
-    let page = Paging {
-        limit: 100,
-        after: None,
-    };
-
-    let ask = ArrivalSpreadAsk {
-        range,
-        kinds: vec![1],
-        sort: stats::Sort::Events,
-        as_of: Some(20_796),
-    };
-    let doc = stats::arrival_spread(q, &ask, page, ANSWER).await;
-    let target = "/v1/stats/arrival-spread?month=2026-11&kinds=1&as_of=2026-12-09&sort=events";
-    same(addr, target, doc, "\"events\":9").await;
-    let first = Paging { limit: 1, ..page };
-    let doc = stats::arrival_spread(q, &ArrivalSpreadAsk::default(), first, ANSWER).await;
-    let next = doc.as_ref().unwrap().page.next.clone().unwrap();
-    let target = "/v1/stats/arrival-spread?limit=1";
-    same(addr, target, doc, "\"events\":9").await;
-    let second = Paging {
-        limit: 1,
-        after: Some(&next),
-    };
-    let doc = stats::arrival_spread(q, &ArrivalSpreadAsk::default(), second, ANSWER).await;
-    let target = format!("/v1/stats/arrival-spread?limit=1&cursor={next}");
-    same(addr, &target, doc, "\"events\":5").await;
-
-    // 19 answers on ids that the relay said not to have: a share from 19, none from 20
-    let ask = SpotChecksAsk {
-        range,
-        relay: Some(relay(1)),
-        min_answers: 19,
-        sort: SpotCheckSort::ServedShare,
-        as_of: Some(20_796),
-    };
-    let doc = stats::spot_checks(q, &ask, page, ANSWER).await;
-    let target = "/v1/stats/spot-checks?month=2026-11&relay=wss://r1.example&min_answers=19\
-                  &sort=served_share&as_of=2026-12-09";
-    same(addr, target, doc, "\"served_share\":0.15").await;
-    let doc = stats::spot_checks(q, &SpotChecksAsk::default(), page, ANSWER).await;
-    same(addr, "/v1/stats/spot-checks", doc, "\"served_share\":null").await;
-
-    let ask = DeletionComplianceAsk {
-        range,
-        relay: Some(relay(1)),
-        kinds: vec![1],
-        sort: stats::Sort::Events,
-        as_of: None,
-    };
-    let doc = stats::deletion_compliance(q, &ask, page, ANSWER).await;
-    let target =
-        "/v1/stats/deletion-compliance?month=2026-11&relay=wss://r1.example&kinds=1&sort=events";
-    same(addr, target, doc, "\"still_served\":null").await;
-
-    let ask = NoHolderLeftAsk {
-        range,
-        kinds: vec![5, 1],
-        as_of: None,
-    };
-    let doc = stats::no_holder_left(q, &ask, page, ANSWER).await;
-    let target = "/v1/stats/no-holder-left?month=2026-11&kinds=5,1";
-    same(addr, target, doc, "\"not_audited\":3").await;
-
-    let ask = SelectiveAbsenceAsk {
-        range,
-        relay: Some(relay(1)),
-        kinds: vec![1],
-        author_share: 0.95,
-        relay_share: 0.05,
-        sort: stats::Sort::Events,
-        as_of: None,
-    };
-    let doc = stats::selective_absence(q, &ask, page, ANSWER).await;
-    let target = "/v1/stats/selective-absence?month=2026-11&relay=wss://r1.example&kinds=1\
-                  &author_share=0.95&relay_share=0.05&sort=events";
-    same(addr, target, doc, "\"authors_standing_out\":1").await;
-    let doc = stats::selective_absence(q, &SelectiveAbsenceAsk::default(), page, ANSWER).await;
-    same(addr, "/v1/stats/selective-absence", doc, "r2.example").await;
-
-    let ask = RelayReachAsk {
-        days: 2,
-        min_checks: 6,
-        network: Some(Network::Clearnet),
-        relay: Some(relay(1)),
-        as_of: None,
-    };
-    let doc = stats::relay_reach(q, &ask, page, ANSWER).await;
-    let target =
-        "/v1/stats/relay-reach?days=2&min_checks=6&network=clearnet&relay=wss://r1.example";
-    same(addr, target, doc, "\"checks\":6").await;
-    let doc = stats::relay_reach(q, &RelayReachAsk::default(), page, ANSWER).await;
-    same(
-        addr,
-        "/v1/stats/relay-reach",
-        doc,
-        "\"reachable_share\":null",
-    )
-    .await;
-
-    let ask = RelayCensusAsk {
-        range: Range::month(202_612),
-        by: CensusFact::Software,
-        scope: CensusScope::Known,
-        as_of: None,
-    };
-    let doc = stats::relay_census(q, &ask, page, ANSWER).await;
-    let target = "/v1/stats/relay-census?month=2026-12&by=software&scope=known";
-    same(addr, target, doc, "\"counted\":2").await;
-    let doc = stats::relay_census(q, &RelayCensusAsk::default(), page, ANSWER).await;
-    same(addr, "/v1/stats/relay-census", doc, "\"by\":\"all\"").await;
-
-    let ask = OneGroupAsk {
-        range,
-        by: Some(Common::Country),
-        as_of: None,
-    };
-    let doc = stats::one_group(q, &ask, page, ANSWER).await;
-    let target = "/v1/stats/one-group?month=2026-11&by=country";
-    same(addr, target, doc, "r2.example").await;
-    let doc = stats::one_group(q, &OneGroupAsk::default(), page, ANSWER).await;
-    same(addr, "/v1/stats/one-group", doc, "\"of_events\":12").await;
-
-    let ask = ZapsAsk {
-        range,
-        target_type: Some(ZapTarget::Sender),
-        target: Some(Zapped::parse(AUTHOR).unwrap()),
-        as_of: Some(20_796),
-    };
-    let doc = stats::zaps(q, &ask, page, ANSWER).await;
-    let target =
-        format!("/v1/stats/zaps?month=2026-11&target_type=P&target={AUTHOR}&as_of=2026-12-09");
-    same(addr, &target, doc, "\"msat\":24000").await;
-    let doc = stats::zaps(q, &ZapsAsk::default(), page, ANSWER).await;
-    same(addr, "/v1/stats/zaps", doc, "\"verified\":false").await;
-
-    for question in [
-        "deletion-compliance",
-        "no-holder-left",
-        "selective-absence",
-        "relay-reach",
-        "relay-census",
-        "one-group",
-    ] {
-        let target = format!("/v1/stats/{question}?as_of=2026-12-09");
-        let answer = answer(addr, &target).await;
-        assert_eq!(answer.status, 422, "{target}: {}", answer.text());
-        let doc = answer.json();
-        assert_eq!(doc["type"], "/docs/problems#cut-not-kept", "{target}");
-        assert_eq!(doc["as_of"], "2026-12-09", "{target}");
-        assert_eq!(
-            doc.get("available"),
-            Some(&serde_json::Value::Null),
-            "{target}"
-        );
-        let methods = doc["methods"].as_str().unwrap();
-        assert!(methods.starts_with("/docs/methods#"), "{target}: {doc}");
-    }
-}
-
 // Property (`http::relay_routes_equal_query`): the same for each relay resource, on a registry of 20 relays. Source of
 // truth: as above.
 #[tokio::test]
@@ -609,12 +259,12 @@ async fn relay_routes_equal_query() {
     let checks = "/v1/relays/wss/r1.example/-/checks";
     let target = format!("{checks}?type=read&since=2026-12-09&until=2026-12-09");
     same(addr, &target, doc, "\"events\":5").await;
-    let f = SessionFilter {
+    let f = ReadingFilter {
         method: Some(Method::Req),
-        ..SessionFilter::default()
+        ..ReadingFilter::default()
     };
-    let doc = q.sessions(&relay(2), &f, 1, None, ANSWER).await;
-    let target = "/v1/relays/wss/r2.example/-/sessions?method=req&limit=1";
+    let doc = q.readings(&relay(2), &f, 1, None, ANSWER).await;
+    let target = "/v1/relays/wss/r2.example/-/readings?method=req&limit=1";
     same(addr, target, doc, "\"method\":\"req\"").await;
 
     let f = RelayFilter {
@@ -671,8 +321,7 @@ async fn relay_routes_equal_query() {
 
 // Property: a parameter that a route does not take, one given twice, and each value that its rule refuses is
 // `400 invalid-filter` on its name, all of a request in one answer, and no answer holds the value. A reference that is
-// no reference is one too. Source of truth: docs/spec/api.md#query-encoding, #time-values, #res-stats ("a parameter of a
-// question that does not take it is 400 invalid-filter").
+// no reference is one too. Source of truth: docs/spec/api.md#query-encoding, #time-values.
 #[tokio::test]
 async fn refused_by_name() {
     let db = TempDb::new().await;
@@ -735,7 +384,7 @@ async fn refused_by_name() {
             json!(["since"]),
         ),
         (
-            "/v1/relays/wss/r1.example/-/sessions?since=1h&until=30d".to_owned(),
+            "/v1/relays/wss/r1.example/-/readings?since=1h&until=30d".to_owned(),
             json!(["since"]),
         ),
         ("/v1/relays/wss/r1.example?at=24h".to_owned(), json!(["at"])),
@@ -744,24 +393,6 @@ async fn refused_by_name() {
             json!(["method"]),
         ),
         ("/v1/coverage?since=24h".to_owned(), json!(["since"])),
-        ("/v1/stats/events?since=24h".to_owned(), json!(["since"])),
-        (
-            "/v1/stats/events?count_by=marker".to_owned(),
-            json!(["count_by"]),
-        ),
-        ("/v1/stats/events?period=week".to_owned(), json!(["period"])),
-        ("/v1/stats/authors?kinds=1".to_owned(), json!(["kinds"])),
-        ("/v1/stats/events?by=author".to_owned(), json!(["by"])),
-        (
-            "/v1/stats/events?kinds=1&family=note".to_owned(),
-            json!(["family"]),
-        ),
-        (
-            "/v1/stats/author-volume?sort=start&family=marker".to_owned(),
-            json!(["family"]),
-        ),
-        ("/v1/stats/summary?name=marker".to_owned(), json!(["name"])),
-        ("/v1/stats?limit=1".to_owned(), json!(["limit"])),
         (
             "/v1/kinds?kinds=1&family=note".to_owned(),
             json!(["family"]),
@@ -769,64 +400,6 @@ async fn refused_by_name() {
         ("/v1/kinds?kinds=65536".to_owned(), json!(["kinds"])),
         ("/v1/events?with=marker".to_owned(), json!(["with"])),
         ("/v1/events/count?with=relays".to_owned(), json!(["with"])),
-        (
-            "/v1/stats/cited?month=2026-12&reference=like&only=x".to_owned(),
-            json!(["reference", "only", "month"]),
-        ),
-        (
-            "/v1/stats/deletions?period=day".to_owned(),
-            json!(["period"]),
-        ),
-        (
-            "/v1/stats/overlap?relay_a=wss://r1.example&group_containment=NaN".to_owned(),
-            json!(["relay_b", "group_containment"]),
-        ),
-        (
-            "/v1/stats/relays/wss/r1.example?limit=1".to_owned(),
-            json!(["limit"]),
-        ),
-        (
-            "/v1/stats/arrival-spread?relay=wss://r1.example&sort=marker".to_owned(),
-            json!(["sort", "relay"]),
-        ),
-        (
-            "/v1/stats/spot-checks?kinds=1&sort=marker&min_answers=-1".to_owned(),
-            json!(["min_answers", "sort", "kinds"]),
-        ),
-        (
-            "/v1/stats/deletion-compliance?min_answers=20".to_owned(),
-            json!(["min_answers"]),
-        ),
-        (
-            "/v1/stats/no-holder-left?relay=wss://r1.example".to_owned(),
-            json!(["relay"]),
-        ),
-        (
-            "/v1/stats/selective-absence?min_answers=20&author_share=1.5&relay_share=NaN"
-                .to_owned(),
-            json!(["author_share", "relay_share", "min_answers"]),
-        ),
-        (
-            "/v1/stats/relay-reach?month=2026-11&network=marker".to_owned(),
-            json!(["network", "month"]),
-        ),
-        ("/v1/stats/relay-reach?days=367".to_owned(), json!(["days"])),
-        (
-            "/v1/stats/relay-census?by=marker&scope=marker&kinds=1".to_owned(),
-            json!(["by", "scope", "kinds"]),
-        ),
-        (
-            "/v1/stats/one-group?by=marker&relay=wss://r1.example".to_owned(),
-            json!(["by", "relay"]),
-        ),
-        (
-            "/v1/stats/zaps?target=marker&target_type=r&kinds=9735".to_owned(),
-            json!(["target_type", "target", "kinds"]),
-        ),
-        (
-            "/v1/stats/events?as_of=2026-12".to_owned(),
-            json!(["as_of"]),
-        ),
         ("/v1/status?at=now".to_owned(), json!(["at"])),
         ("/v1/status/hours?last=year".to_owned(), json!(["last"])),
         ("/v1/config?marker".to_owned(), json!(["marker"])),
@@ -852,16 +425,12 @@ async fn refused_by_name() {
             );
         }
     }
-    // a secret key in the place of a public one: the answer says what it is, and has no part of it
-    let target = format!("/v1/stats/zaps?target=nsec1{}", "marker".repeat(10));
+    // a secret key in the place of a public one: the answer has no part of it
+    let target = format!("/v1/events?authors=nsec1{}", "marker".repeat(10));
     let answer = asked(addr, &target, OPS).await;
     assert_eq!(answer.status, 400, "{}", answer.text());
-    assert_eq!(answer.json()["errors"][0]["field"], "target");
-    let text = answer.text();
-    assert!(
-        text.contains("a secret key") && !text.contains("marker"),
-        "{text}"
-    );
+    assert_eq!(answer.json()["errors"][0]["field"], "authors");
+    assert!(!answer.text().contains("marker"), "{}", answer.text());
 }
 
 // Property (`http::index_incomplete`): while an insert day of the id index waits for its rebuild, an event that the index

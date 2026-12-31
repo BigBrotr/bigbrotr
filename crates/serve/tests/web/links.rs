@@ -4,19 +4,17 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::net::SocketAddr;
 use std::sync::{Arc, LazyLock};
 
-use bigbrotr_core::doc::{QUESTIONS, RouteAccess};
-use bigbrotr_query::LOOK;
+use bigbrotr_core::doc::RouteAccess;
 use bigbrotr_serve::{http, web};
 use bigbrotr_store::testkit::TempDb;
 use serde_json::Value;
 use tokio::sync::Semaphore;
 use tokio::task::JoinSet;
 
-use crate::common::{OPS, asked, get, keeping, start};
+use crate::common::{OPS, app, asked, get, start};
 use crate::first_day::{collecting, first_hour};
-use crate::markup::{Tag, tags};
+use crate::markup::{Tag, tags, words};
 use crate::story::story;
-use crate::watched::words;
 
 /// So many addresses of one form are asked: another event, or another filter, has the links of the first ones.
 const OF_A_FORM: usize = 2;
@@ -95,12 +93,11 @@ fn answers(route: &str, path: &str) -> bool {
     }
 }
 
-/// The crawl of `db` for a reader, over a serve that keeps its answers as an installed one: a page and the documents that it
-/// names are one read. It meets each page of this build that the reader can open.
+/// The crawl of `db` for a reader: it meets each page of this build that the reader can open.
 async fn every_link(db: &TempDb, is_operator: bool) {
     let pages = web::with_api(web::pages());
     let routes = pages.marks().to_vec();
-    let addr = start(keeping(db, LOOK).await, http::api(), pages).await;
+    let addr = start(app(db).await, http::api(), pages).await;
     let asked = crawl(addr, is_operator).await;
     for (route, access) in routes {
         let is_there = match access {
@@ -145,7 +142,7 @@ static NAMES: LazyLock<BTreeSet<String>> = LazyLock::new(|| {
     names
 });
 
-/// The internal names (`created_at`, `bb.kind_day`) that a reader sees with every part of the page closed. A form of the
+/// The internal names (`created_at`, `bb.author_kind`) that a reader sees with every part of the page closed. A form of the
 /// API, a command and a file have them in `code` and `pre`; a value of a closed list, `refused_size`, is no name.
 fn names_in_sight(found: &[Tag]) -> Vec<&str> {
     let mut within = 0;
@@ -187,7 +184,7 @@ pub(crate) fn out_of_place(tags: &[Tag]) -> Option<&Tag> {
     })
 }
 
-/// The kinds that a page names in sight, "kind 7 reaction", with no link to the page of the kind. A chart, a choice, the
+/// The kinds that a page names in sight, "kind 7 reaction", with no link to its events. A chart, a choice, the
 /// title of the page and its answer name what they are of, and the closed parts and the forms are no place for a link.
 pub(crate) fn kinds_without_a_link(tags: &[Tag]) -> Vec<String> {
     const ASIDE: [&str; 8] = ["head", "svg", "nav", "h1", "details", "form", "code", "pre"];
@@ -239,7 +236,7 @@ pub(crate) fn kinds_without_a_link(tags: &[Tag]) -> Vec<String> {
             if number.is_empty() {
                 break;
             }
-            if seen[from].1 != Some(&*format!("/kinds/{number}")) {
+            if seen[from].1 != Some(&*format!("/events?kinds={number}")) {
                 alone.push(format!("{word}{number}"));
             }
             from += number.len();
@@ -252,16 +249,11 @@ pub(crate) fn kinds_without_a_link(tags: &[Tag]) -> Vec<String> {
     alone
 }
 
-/// The name of each page with one address (docs/spec/web.md#names); a page of the statistics has that of its question.
+/// The name of each page with one address (docs/spec/web.md#names).
 fn name_of(path: &str) -> Option<&'static str> {
-    const PAGES: [(&str, &str); 16] = [
+    const PAGES: [(&str, &str); 10] = [
         ("/relays", "Relays"),
-        ("/relays/compare", "Compare relays"),
-        ("/map", "Relays by country and network"),
         ("/events", "Events"),
-        ("/kinds", "Kinds"),
-        ("/stats", "Statistics"),
-        ("/stats/summary", "How did the main numbers change?"),
         ("/coverage", "Coverage"),
         ("/rank", "Ranking"),
         ("/about", "About"),
@@ -269,16 +261,10 @@ fn name_of(path: &str) -> Option<&'static str> {
         ("/config", "Configuration"),
         ("/login", "Operator login"),
         ("/docs", "HTTP API"),
-        ("/docs/methods", "How it is counted"),
         ("/docs/problems", "Error types"),
     ];
     let page = PAGES.iter().find(|(own, _)| *own == path);
-    let question = || {
-        let of = path.strip_prefix("/stats/")?.replace('-', "_");
-        QUESTIONS.iter().find(|question| question.name == of)
-    };
     page.map(|(_, name)| *name)
-        .or_else(|| Some(question()?.asks))
 }
 
 /// The links of the page `target` that lead to another page as a whole and have other words than its name, or its name, a
@@ -374,7 +360,7 @@ async fn links(addr: SocketAddr, target: &str, from: &str, is_operator: bool) ->
 // Property (`web::every_link_leads_somewhere`): no link of any page that a reader can reach from the home answers an
 // error, on a small record and in the first hour, for a visitor and for an operator; the crawl meets each page of this
 // build, and none names one document in two source lines, has an id twice, or shows an internal name outside its closed
-// parts; a link to a page has the name of that page; each kind that a page names is a link to the page of the kind (`web::kind_links`), and a `<summary>` and a
+// parts; a link to a page has the name of that page; each kind that a page names is a link to its events (`web::kind_links`), and a `<summary>` and a
 // `<span>` hold what HTML allows there. Each test is a whole crawl for its reader, side by side with the others. Source of truth: the answers
 // themselves, the routes of the build, docs/spec/web.md#names, #text, "An internal name", and #pages, "Links", and the content
 // models of `summary` and `span` in the HTML standard (phrasing content; in a summary also one heading).
@@ -397,7 +383,6 @@ async fn every_link_leads_somewhere_in_the_first_hour() {
 /// A record with a page of each kind.
 async fn small() -> TempDb {
     let small = story("mara", "a text").await;
-    crate::author::listed(&small).await;
     collecting(&small).await;
     small
 }
@@ -422,19 +407,7 @@ async fn a_refused_value_leads_out() {
             &["network", "nothing"],
             "/coverage",
         ),
-        ("/kinds?nothing=1", &["nothing"], "/kinds"),
         ("/rank?limit=x", &["limit"], "/rank"),
-        (
-            "/stats/events?since=2026-13&period=month",
-            &["since"],
-            "/stats/events?period=month",
-        ),
-        (
-            "/stats/events?kinds=1&family=note",
-            &["family"],
-            "/stats/events?kinds=1",
-        ),
-        ("/stats/events?limit=5&limit=6", &["limit"], "/stats/events"),
     ] {
         let answer = asked(addr, target, OPS).await;
         assert_eq!(answer.status, 400, "{target}: {}", answer.text());

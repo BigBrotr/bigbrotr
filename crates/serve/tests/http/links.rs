@@ -8,7 +8,7 @@ use bigbrotr_store::pg::rows::governor;
 use serde_json::{Value, json};
 
 use crate::api::{answer, timeless};
-use crate::common::{OPS, get, send, start, tick};
+use crate::common::{OPS, send, start, tick};
 use crate::index::filled;
 use crate::openapi::document;
 use crate::recorded::{id, world};
@@ -27,8 +27,7 @@ pub(crate) async fn repeated(addr: SocketAddr, target: &str) -> (Value, String) 
 }
 
 // Property (`links::self_repeats`): the `links.self` of the document of each `GET` route gives the same document, with
-// the same link, byte for byte without `as_of_ms` and `cost`; that of a statistic kept per insert day names the day of
-// its cut, and `links.methods` of each statistic is a block of the page. The next page of a list has a link of its own, with
+// the same link, byte for byte without `as_of_ms` and `cost`. The next page of a list has a link of its own, with
 // its cursor. A filter that came in a body has no link. Source of truth: docs/spec/api.md#documents, the routes of
 // `/openapi.json`, and the answers themselves.
 #[tokio::test]
@@ -42,40 +41,17 @@ async fn self_repeats() {
     crate::rank_from::wheel(41, 3).write(&db).await;
     let app = crate::common::seeded(&db).await;
     let addr = start(app, http::api(), web::with_api(web::base())).await;
-    let methods = get(addr, "/docs/methods").await;
-    let index = answer(addr, "/v1/stats").await.ok();
-    let of_index = index["items"].as_array().unwrap().iter();
-    let kept = of_index.filter(|question| question["as_of"] == "per_insert_day");
-    let kept = kept.filter_map(|question| question["links"]["self"].as_str());
-    let kept: Vec<&str> = kept
-        .chain(["/v1/stats/summary", "/v1/stats/relays/"])
-        .collect();
-
     let document = document();
     let paths = document["paths"].as_object().unwrap();
     let paths = paths.iter().filter(|(_, m)| m["get"].is_object());
     // the link of a resolved identifier is that of its object: `resolve::over_http`
     let paths = paths.filter(|(path, _)| *path != "/v1/resolve");
-    let (mut linked, mut cuts, mut nexts, mut counted) = (0, 0, 0, 0);
+    let (mut linked, mut nexts) = (0, 0);
     for (path, _) in paths {
         let target = filled(path).replace("{sha256}", &sha256);
         let (doc, link) = repeated(addr, &target).await;
         assert!(!link.contains("limit="), "{link}");
         linked += 1;
-        if kept.iter().any(|question| path.contains(question)) {
-            let as_of = doc["cut"]["as_of"].as_str().unwrap();
-            assert!(link.contains(&format!("as_of={as_of}")), "{link}");
-            cuts += 1;
-        }
-        if path.starts_with("/v1/stats/") {
-            let block = doc["links"]["methods"].as_str().unwrap();
-            let block = block.strip_prefix("/docs/methods#").unwrap();
-            assert!(
-                methods.text().contains(&format!("id=\"{block}\"")),
-                "{path}"
-            );
-            counted += 1;
-        }
         if doc.get("next").is_none() {
             continue;
         }
@@ -89,10 +65,9 @@ async fn self_repeats() {
             nexts += 1;
         }
     }
-    assert!(linked > 30, "{linked} documents");
     assert!(
-        cuts > 5 && counted > 15 && nexts > 10,
-        "{cuts} {counted} {nexts}"
+        linked > 15 && nexts > 5,
+        "{linked} documents, {nexts} pages"
     );
 
     let bearer = format!("authorization: Bearer {OPS}");
@@ -157,15 +132,6 @@ async fn any_value_repeats() {
         ("/v1/relays?relay=R1.example&scope=known", "/v1/relays?relay=wss:%2F%2Fr1.example".to_owned()),
         ("/v1/relays/count?by=state", "/v1/relays/count".to_owned()),
         ("/v1/coverage?by=month&month=2026-11", "/v1/coverage?by=month&since=2026-11-01&until=2026-11-30".to_owned()),
-        ("/v1/stats/authors?period=day", "/v1/stats/authors".to_owned()),
-        (
-            "/v1/stats/events?since=all&until=2026-12&as_of=2026-12-09",
-            "/v1/stats/events?since=all&until=2026-12&as_of=2026-12-09".to_owned(),
-        ),
-        (
-            "/v1/stats/replication?month=2026-11&compare=previous&as_of=2026-12-09",
-            "/v1/stats/replication?month=2026-11&compare=previous&as_of=2026-12-09".to_owned(),
-        ),
     ] {
         assert_eq!(repeated(addr, target).await.1, link, "{target}");
     }

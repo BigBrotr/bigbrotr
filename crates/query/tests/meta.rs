@@ -4,12 +4,10 @@
 mod common;
 
 use bigbrotr_core::doc::{
-    AccessMode, CensusSurface, CollectionOf, CollectionRole, MetaDoc, MissingWord, Software,
+    AccessMode, CensusSurface, CollectionOf, CollectionRole, MetaDoc, Software,
 };
 use bigbrotr_core::url::canonical;
 use bigbrotr_query::meta::{self, About};
-use bigbrotr_query::missing::{Part, Reason, START_CENSUS, reason};
-use bigbrotr_query::stats::{self, AuthorsAsk, EventsAsk, Paging};
 use bigbrotr_query::{Budget, Collect, Query, Relays};
 use bigbrotr_store::testkit::TempDb;
 use serde_json::{Value, json};
@@ -205,42 +203,19 @@ async fn fields_per_installation() {
     run(&db, &round(2, "", "NULL")).await;
     assert_eq!(vantage().await, Value::Null, "the file withholds it");
 
-    // the last day of the table that is most behind, of those that have one; the job of a month holds nothing back
-    for table in [
-        "active_authors",
-        "arrival_spread",
-        "cited_day",
-        "coverage_month",
-        "current",
-        "delay_first",
-        "deletion",
-        "id_checks",
-        "kind_day",
-        "relay_day",
-        "relay_kind_month",
-        "relay_lag",
-        "relay_removal_month",
-        "replication",
+    // the last day of the table that is most behind, of those that have one: one that waits for its first day hides none
+    for (table, day, state) in [
+        ("author_kind", 20_791, "ok"),
+        ("current", 20_790, "ok"),
+        ("deletion", 0, "rebuilding"),
     ] {
-        done(
-            &db,
-            table,
-            if table == "current" { 20_790 } else { 20_791 },
-            "ok",
-        )
-        .await;
+        done(&db, table, day, state).await;
     }
     let as_json = serde_json::to_value(meta(&q).await).unwrap();
     assert_eq!(as_json["record"], span(json!("2026-12-03")));
-    assert_eq!(as_json["statistics"], json!({"complete_to": "2026-12-03"}));
-    // the daily tables of the zaps wait for their first rebuild: they hide no day of the others, and hold the day back
-    // once they have one
-    done(&db, "zap_month", 0, "rebuilding").await;
+    done(&db, "deletion", 20_789, "ok").await;
     let as_json = serde_json::to_value(meta(&q).await).unwrap();
-    assert_eq!(as_json["record"], span(json!("2026-12-03")));
-    done(&db, "zap_month", 20_789, "ok").await;
-    let as_json = serde_json::to_value(meta(&q).await).unwrap();
-    assert_eq!(as_json["statistics"], json!({"complete_to": "2026-12-02"}));
+    assert_eq!(as_json["record"], span(json!("2026-12-02")));
 
     // the census alone, whose service was ended in another way than by its stop
     let q = query_of(&db, collects(false, Relays::Discovered)).await;
@@ -332,55 +307,4 @@ async fn rank_and_nip85_values() {
         };
         assert_eq!(surfaces(&seeded, &about).await.1, word);
     }
-}
-
-// Property (`meta::monitor_only_not_collected`): on an installation that runs only the census and never stored an
-// event, a statistic is not collected, with the reason, and holds no number at all; it does not ask to wait for a job.
-// With the census off a measure of the census says how to start it. Source of truth: docs/spec/web.md#states ("Monitor
-// only", "Census off", "Imported data only").
-#[tokio::test]
-async fn monitor_only_not_collected() {
-    let db = database().await;
-    census(&db, "running").await;
-    let q = query_of(&db, collects(false, Relays::Discovered)).await;
-    let page = Paging {
-        limit: 100,
-        after: None,
-    };
-    let doc = stats::events(&q, &EventsAsk::default(), page, ANSWER).await;
-    let doc = serde_json::to_value(doc.unwrap()).unwrap();
-    assert_eq!(doc["items"], Value::Null, "{doc}");
-    assert_eq!(doc["missing"], json!({"items": "not_collected"}));
-    assert_eq!(doc["coverage"], json!([]));
-    let ask = stats::DeletionsAsk::default();
-    let doc = stats::deletions(&q, &ask, page, ANSWER).await;
-    let doc = serde_json::to_value(doc.unwrap()).unwrap();
-    assert_eq!(doc["targets"], Value::Null, "{doc}");
-    let words =
-        json!({"targets": "not_collected", "marked": "not_collected", "items": "not_collected"});
-    assert_eq!(doc["missing"], words);
-    let authors = stats::authors(&q, &AuthorsAsk::default(), page, ANSWER).await;
-    let authors = serde_json::to_value(authors.unwrap()).unwrap();
-    let words = json!({"one_time_keys": "not_collected", "items": "not_collected"});
-    assert_eq!(authors["missing"], words, "{authors}");
-
-    let words = |part, word, here| {
-        let Reason { text, fix } = reason(word, part, &here);
-        (text, fix)
-    };
-    let here = q.collection().await.unwrap();
-    assert_eq!(
-        words(Part::Record, MissingWord::NotCollected, here),
-        ("this installation runs only the census".to_owned(), None)
-    );
-    census(&db, "stopped").await;
-    let here = q.collection().await.unwrap();
-    assert_eq!(
-        words(Part::Record, MissingWord::NotCollected, here.clone()).0,
-        "this installation holds imported data only"
-    );
-    assert_eq!(
-        words(Part::Census, MissingWord::NotMeasured, here),
-        ("the census does not run".to_owned(), Some(START_CENSUS))
-    );
 }

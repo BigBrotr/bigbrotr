@@ -270,9 +270,8 @@ engines() {
 # hosted), and again when units grow: stale weights gave shares of 106, 218, 274 and 467 s, and
 # on 2026-12-23 one of 985 s beside five of 260 to 430 s, which dropped a green PR from the train by its time limit.
 # CUTS: a unit that is longer than a share is two units: the tests whose name starts with a letter of the set, and all
-# the others. The second is the complement of the first, so no test is in none or in both. On 2026-12-28 "--test stats"
-# was 10,795 s of 51,867 s, more than a sixth, and "--test deploy" runs 3 tests at a time (.config/nextest.toml), so
-# alone it took 19 min; share 1 took 24 to 35 min in 14 trains, the mean of the six 20 min.
+# the others. The second is the complement of the first, so no test is in none or in both. "--test deploy" runs
+# 3 tests at a time (.config/nextest.toml), so alone it took 19 min.
 # The other units are not cut by test (cargo nextest run --partition): measured on 2026-12-20 on hosted runners, the slowest share took
 # 471, 521 and 612 s (runs 50662873293, 50664081215 and 50665471100: by position, by position, by a hash of the test
 # name) against 444 and 435 s by test binary (runs 50661960866 and 50667027669). Each share then builds every test
@@ -281,14 +280,10 @@ engines() {
 # minutes.
 BESIDE=1616
 CUTS='
---test stats [a-m]
 --test deploy [a-g]
 '
 WEIGHTS='
---test stats [a-m] 5759
---test stats [^a-m] 5713
 --bin bigbrotr 4723
---test io 4672
 --test ops 3901
 --test serve 2518
 --test web 2340
@@ -315,7 +310,6 @@ WEIGHTS='
 --lib 228
 --test chain_5 226
 --test chain_4 212
---test presence 206
 --test coverage 193
 --test census 187
 --test cycle 184
@@ -325,7 +319,6 @@ WEIGHTS='
 --test collect_lock 148
 --test generate 144
 --test plan 144
---test collection 138
 --test count 137
 --test migrate 134
 --test catch_all 131

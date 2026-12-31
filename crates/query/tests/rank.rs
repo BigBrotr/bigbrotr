@@ -9,7 +9,7 @@ use bigbrotr_core::doc::{Cost, MissingWord, RankDoc, RankedKey};
 use bigbrotr_core::policy::{KindPolicy, Selector};
 use bigbrotr_core::rank::{self, Edge, OutGraph, WALKS};
 use bigbrotr_core::{Kind, Level, PubKey, nip19};
-use bigbrotr_query::{By, CoverageFilter, Query, RankAsk, ReadError, walk};
+use bigbrotr_query::{Query, RankAsk, ReadError, walk};
 use bigbrotr_store::testkit::TempDb;
 use bigbrotr_store::testkit::ranking::{CUT, Ranked, Ranking};
 use serde_json::{Value, json};
@@ -552,7 +552,7 @@ async fn states() {
         }
     }
     let counted = "INSERT INTO derived_state (tbl, done_ins, epoch, canon, canon_removed, kept_months, state, updated) \
-                   VALUES ('kind_day', 20788, 1, 0, NULL, [], 'ok', now64(3))";
+                   VALUES ('author_kind', 20788, 1, 0, NULL, [], 'ok', now64(3))";
     run(&db, counted).await;
     let (_, _, problem) = refusal(&q, &all, None).await;
     assert!(problem.get("first_count").is_none(), "{problem}");
@@ -794,21 +794,17 @@ async fn maintain_says_failed(db: &TempDb, state: &str, failed: Option<(&str, Va
     failed.unwrap_or_default()
 }
 
-// Property: the wait for the first count names a failed table only where the answer reads it: `kind_day` for the coverage
-// and for the first ranking, and never a table of another question. Source of truth: docs/spec/api.md#first-count, the
+// Property: the wait for the first count names a failed table only where the answer reads it: `author_kind` for the
+// first ranking, and never a table of another question. Source of truth: docs/spec/api.md#first-count, the
 // failures written here.
 #[tokio::test]
 async fn a_wait_names_what_it_waits_for() {
     let db = database().await;
     let q = query(&db).await.ranking(true);
-    let every = CoverageFilter::default();
-    for (table, is_read) in [("zap_month", false), ("kind_day", true)] {
+    for (table, is_read) in [("rank", false), ("author_kind", true)] {
         let of = Some((table, Value::Null));
         let failed = maintain_says_failed(&db, "no_converged_run", of).await;
         let want = if is_read { &failed } else { &Value::Null };
-        let coverage = q.coverage(By::Relay, &every, 5, None, ANSWER);
-        let coverage = serde_json::to_value(coverage.await.unwrap()).unwrap();
-        assert_eq!(&coverage["first_count"]["failed"], want, "{coverage}");
         let (_, _, problem) = refusal(&q, &RankAsk::default(), None).await;
         assert_eq!(&problem["first_count"]["failed"], want, "{problem}");
     }
