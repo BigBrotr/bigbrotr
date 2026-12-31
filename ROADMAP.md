@@ -18,16 +18,16 @@ Between the steps come `0.1.1`, `0.2.0` and on, as often as there is something w
 
 ## The parts of the rewrite
 
-The shape of the whole is the design in #2640, and each part is a piece of it. A part takes all its callers, its tests and its texts with it in one pull request. Where a caller belongs to a part that is still old, a **bridge** stands: one small file on the old side, with a row in the register of #2640. The new code takes no form, name or type from the old, and the part that removes a bridge is not done while it stands.
+The shape of the whole is the design in #2640, and each part is a piece of it. A part takes all its callers, its tests and its texts with it in one pull request. Where a caller belongs to a part that is still old, a **bridge** stands: one small file on the old side, with a row in the register of #2640. The new code takes no form, name or type from the old, and the part that removes a bridge is not done while it stands. The five below come from which crate uses which module today: the author of a part looks at each caller first, and corrects this table and the register.
 
-| | Part | Issue | Holds | After | Bridges |
+| No. | Part | Issue | Holds | After | Bridges |
 |---|---|---|---|---|---|
 | 1 | The test world | #3098 | Made relays with a known truth, one clock, a proxy that cuts at every statement; the first story. The author of a part writes the stories that the part needs before the part begins | | |
 | 2 | The model | #3102 | The arrival spread, from the count to the page: the frame of a count and the frame of a question, the style of all the others | 1 | makes A, B, C |
 | 3 | Statistics and questions | #3063 | One runner for every count; a question described once | 2 | removes A, B |
 | 4 | The epoch | #3066 | One way in for every writer, one line of numbers for epochs and removals, one answer to which epochs are open and which days are closed | 1 | makes D |
 | 5 | The session | #2655 | A relay and a session, each one value with one owner; the rooms of the connections | 4 | makes E, removes D for `collect` |
-| 6 | The census | #3055 | Aliases, one budget of connections, one verdict | 5 | removes D, E |
+| 6 | The census | #3055 | Aliases, one budget of connections, one verdict | 5 | removes E and the rest of D |
 | 7 | Reads and documents | #2947, #3064 | One account and one end for each read, one current version, the archive relay; one form for each fact | 3, 4 | removes C |
 | 8 | Upkeep | #3067 | Prune, backup and restore, doctor, export and import | 4, 7 | |
 | 9 | The pages | #3068 | One skeleton, one name for each thing, one table, the charts; the terminal from the same documents | 3, 7 | |
