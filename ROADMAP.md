@@ -1,49 +1,15 @@
 # Roadmap
 
-What is left until the product is finished, in three steps. How the work goes: `docs/LOOP.md`. Mechanisms: `docs/spec/`. The proofs: `docs/EXIT.md`.
+What is left is in #2640: the product of today is made better one piece at a time, the heaviest first (the owner, 31 December 2026). How a piece goes: `docs/LOOP.md`. Mechanisms: `docs/spec/`. The proofs: `docs/EXIT.md`.
 
 Not in the product: a data service for others, dataset publishing (Zenodo, Hugging Face, DOI), privacy or legal frameworks, removal policies, the owner's infrastructure.
 
-## The three steps
-
-Each step is a milestone, and its open issues are the whole list of its work. No step has a date here.
-
-| Step | Ends when |
+| Release | When |
 |---|---|
-| `0.1.0` | Every feature works; no known fault loses or falsifies data, serves a stranger or stops an installation; no page is slow; the dashboard is whole. It is installed by us, and staging runs it. The checklist is #2095 |
-| `The rewrite` | The whole repository, code, tests and texts, is in the best form that we know, and a fresh reader finds nothing to make better. No feature is lost |
+| `0.1.0` | The pieces of #2640 are done. It is installed by us only; the checklist is #2095 |
 | `1.0.0` | What only days on real machines show is proven, the formats freeze, and others can install it |
 
-Between the steps come `0.1.1`, `0.2.0` and on, as often as there is something worth installing. What is free to change until `1.0.0`: `DECISIONS.md`, "Everything may change until `1.0.0`".
-
-## The parts of the rewrite
-
-The shape of the whole is the design in #2640, and each part is a piece of it. A part takes all its callers, its tests and its texts with it in one pull request. Where a caller belongs to a part that is still old, a **bridge** stands: one small file on the old side, with a row in the register of #2640. The new code takes no form, name or type from the old, and the part that removes a bridge is not done while it stands. The five below come from which crate uses which module today: the author of a part looks at each caller first, and corrects this table and the register.
-
-| No. | Part | Issue | Holds | After | Bridges |
-|---|---|---|---|---|---|
-| 1 | The test world | #3098 | Made relays with a known truth, one clock, a proxy that cuts at every statement; the filled databases; the first story. The author of a part writes its questions, its stops and the inputs of its real faults before the part begins, and a story only for a fault that no cheaper place can show | | |
-| 2 | The model | #3102 | The arrival spread, from the count to the page: the frame of a count and the frame of a question, the style of all the others | 1 | makes A, B, C |
-| 3 | Statistics and questions | #3063 | One runner for every count; a question described once | 2 | removes A, B |
-| 4 | The epoch | #3066 | One way in for every writer, one line of numbers for epochs and removals, one answer to which epochs are open and which days are closed | 1 | makes D |
-| 5 | The session | #2655 | A relay and a session, each one value with one owner; the rooms of the connections | 4 | makes E, removes D for `collect` |
-| 6 | The census | #3055 | Aliases, one budget of connections, one verdict | 5 | removes E and the rest of D |
-| 7 | Reads and documents | #2947, #3064 | One account and one end for each read, one current version, the archive relay; one form for each fact | 3, 4 | removes C |
-| 8 | Upkeep | #3067 | Prune, backup and restore, doctor, export and import | 4, 7 | |
-| 9 | The pages | #3068 | One skeleton, one name for each thing, one table, the charts; the terminal from the same documents | 3, 7 | |
-| 10 | The settings | #3064 | One place for each key; every other part takes plain values | all | |
-
-Two tracks go beside each other: what is counted and answered (2, 3, 7, 9) and what is written (4, 5, 6, 8). They meet at the tables and at the answer of part 4.
-
-| Bridge | What the old side does until then |
-|---|---|
-| A | The old day job runs a table of the new frame |
-| B | The old lists of the API, the terminal and the menu show a question of the new frame |
-| C | The old doors of `query` give the new frame its budget and its statement |
-| D | The rows of the old collector and of the old census go into the new commit |
-| E | The old census asks the new rooms for its connections |
-
-With each part go its chapter of the specification (#2752: one article on how the product works, and the guide, stay), the cut of its crate (#2899) and what the repository does not need any more (#3099: this file goes too, last). #3023 (what each piece of work costs) and #2751 (a table of the statistics that changed is counted again, with the record kept) go beside the parts that they touch.
+What is free to change until `1.0.0`: `DECISIONS.md`, "Everything may change until `1.0.0`".
 
 ## Later, each with its trigger
 

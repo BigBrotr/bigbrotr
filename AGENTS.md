@@ -2,15 +2,30 @@
 
 A self-hosted Nostr observatory and archive: one Rust binary `bigbrotr` (roles `collect`, `census`, `serve`, `maintain`), ClickHouse 26.8 (record), PostgreSQL 18 (coordination), Docker Compose on one host.
 
-Plan, order of work, locks and lanes: `ROADMAP.md`. Exit tables: `docs/EXIT.md`. Decisions: `DECISIONS.md`. Specification: `docs/spec/`.
+The order of the work: #2640. How a piece goes: `docs/LOOP.md`. Paths, locks and later rows: `ROADMAP.md`. Decisions: `DECISIONS.md`. Proofs of a release: `docs/EXIT.md`. Specification: `docs/spec/`.
 
-Who are you? Started as an agent (`.claude/agents/`): your file and this one. Told to run the loop: the coordinator, `docs/LOOP.md`. Else a person's session: this file is enough.
+## How we work
+
+**The aim is code that is right and as good as we can make it, now.** Not a small change, not a safe one: where another instruction asks for the smallest change, this page wins.
+
+1. **Free hands.** To make the piece right, change all that it needs: any file, crate, table, type, name, test or text. Write whole parts again. "It is there already", "it is outside my task" and "the change is large" are no reasons to stop. The result limits you, never the number of lines.
+2. **First understand.** Read the whole path in the code and measure. Say in five lines what is wrong, why, and the simplest form that cannot have this fault. A reason that stands only in a text does not count: look in the code.
+3. **The best form at once.** Write what you would write if nothing stood there. No "for now", no patch over a patch. The old code, its tests and its texts go in the same change.
+4. **Not good? Write it again**, at once, by its cause, whole.
+5. **One author for one piece.** What others need exists once: look before you write it.
+6. **Prove it in minutes.** Compile once, when all is written. Run the tests of the piece, then the program itself, and look at the result. What writes or removes data is also killed at each step.
+7. **Another one reads it** while it is tried, and repairs what is wrong.
+8. **Nobody waits.** The whole tests run on GitHub in the background.
+9. **Few and good tests**, written again with the piece. A test that hinders a better form and protects no promise goes. A test is never made weaker to be green.
+10. **Finished means**: it runs on staging, and the number that was bad is measured again.
+
+**What never gives way**: no data lost or falsified; live does not stop; no secret in the open; the record of staging is not deleted; no feature goes without the yes of the owner.
 
 ## The best form of today
 
 The product keeps no trace of the way it was made: only what it needs, in the best form that is known now.
 
-- Write it as new, in the best form ("What good is", below), then change every caller, table, test and text that follows, in any lane. That a thing is there is no reason to keep it. A property that a test holds today is held after, and a format, a key or a decision changes with its row in `DECISIONS.md`.
+- Every caller, table, test and text follows the new form, in any lane. A property that a test holds today is held after, and a format, a key or a decision changes with its row in `DECISIONS.md`.
 - One fact has one place, in code and in texts: a change of what is true deletes the old sentence and writes no story beside the new one. The state of one thing is one value, which ends with it. A text does not repeat what the code, the schema or the help says; for a part with no code it says "not built yet" with its open issue.
 - No old form beside the new, no mechanism beside one that does its job, no dead code, one-user layer, no path in the product that only a test takes (but the features `test-dial` and `test-clock`).
 - No repair over a repair: a rule that was repaired and fails again is written again as the simplest rule that is never wrong, and the old code goes whole.
@@ -44,25 +59,17 @@ The yardsticks: Beck's four rules of simple design, "A Philosophy of Software De
 |---|---|
 | Setup | `docker compose up -d --wait --no-recreate clickhouse postgres`; `git config core.hooksPath tools/hooks` |
 
-## The work of one agent
+## Before the push
 
-1. Read your issue with its comments. One issue, or one part, is one branch and one pull request.
-2. Decide the form, then make it work end to end.
-3. `cargo fmt --all` and, for each crate that you changed, `cargo clippy -p <crate> --all-targets --locked -- -D warnings`; read your whole diff with the questions of `.claude/agents/implementer.md`; push once.
-4. Open the pull request (`--body-file`): what a user has now that was not there before, `Closes #N` for each issue that it ends, and what is not done.
-5. How it goes in from there: `docs/LOOP.md`.
-
-## Time and tokens
-
-- Write a whole issue, code and tests, then compile: one `cargo check --tests`, all errors in one pass. Tests run when the bundle is written, only the modules of your change, 5 minutes at most. A hosted try (`docs/LOOP.md`) and the train run the rest.
-- No command over 4 minutes (after 5 your whole context is paid again): run it in the background, do the next piece, then `timeout 175 tail --pid=<pid> -f /dev/null`, no `sleep`. `git push` stands alone in its command: a `-f` after it in the line is refused as a forced push.
+- `cargo fmt --all`; for each crate that changed `cargo clippy -p <crate> --all-targets --locked -- -D warnings`; the tests of the piece: `cargo nextest run -p <crate> --test <file> --locked -E 'test(/^<module>::/)'`. Never `--workspace`: GitHub runs the rest.
+- A command over 4 minutes runs in the background, and you go on. `git push` stands alone in its command.
+- One piece is one pull request (`--body-file`): what a person has now, `Closes #N`, what was tried in the product, what is not done.
 
 ## Hard rules
 
-- The work is the open issues of the step that runs (`docs/LOOP.md`). Nothing else is begun.
 - Never relax a criterion or weaken a test. A check looks wrong: say so in the pull request.
-- Never merge, tag or write a status by hand, run `tools/merge-train` (the coordinator's), push with `--no-verify`, or push to `main`.
-- A command that is refused ends there: not in another form, not in pieces, not by another agent. Give the coordinator the exact command for the lead, and go on with what does not need it.
+- Never merge, tag or write a status by hand, run `tools/merge-train` (the lead's), push with `--no-verify`, or push to `main`.
+- A command that is refused ends there: not in another form, not in pieces, not by another agent. Give the lead the exact command, and go on with what does not need it.
 - A core file (`PROTECTED` in `tools/profile`) is the owner's: a defect in it is one line to the lead.
 - The specification or a row of `DECISIONS.md` is wrong: change it in the same pull request, with the reason in the row. Only a row marked "(the owner)" and a choice that would make another product wait for the lead.
 - A choice costly to reverse (format, key, engine, dependency) needs a row in `DECISIONS.md`: the choice, its reason, the runner-up. How it works stands in the specification.
@@ -106,8 +113,8 @@ In what your pull request writes or touches: repair it there. Any other find has
 
 | The find | Its home |
 |---|---|
-| Lost or false data, a stop, a hole for a stranger, a wrong answer in normal use | an issue of the milestone `0.1.0`, label `correctness`; after the release, of the step that runs |
-| Anything that could be clearer, simpler or cheaper | one line on the issue of its part in the milestone `The rewrite` |
+| Lost or false data, a stop, a hole for a stranger, a wrong answer in normal use | an issue, label `correctness`; it goes before every piece that is not begun |
+| Anything that could be clearer, simpler or cheaper | one line on the issue of its piece (#2640) |
 | An idea for more product | a `later` issue of one sentence |
 
 One cause, one issue: search the open ones first.
