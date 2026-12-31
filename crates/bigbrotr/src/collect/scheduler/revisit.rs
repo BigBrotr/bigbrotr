@@ -712,7 +712,7 @@ mod tests {
         assert_eq!(paged(&[&early, &again, &nothing], 59), Some(hours(33, 59)));
         let whole = ended(Status::Ok, hours(33, 59), 33);
         assert_eq!(paged(&[&early, &again, &nothing, &whole], 59), Some(rest));
-        // The relay refused the walk of hour 58: asked again a day later, and the rest after the next probe.
+        // The relay refused the walk of hour 58: the next one comes a day later, and after a probe the newest rest, its own.
         let refused = failed(Status::RefusedAuth, hours(33, 58), 58);
         let rows = [&early, &again, &refused];
         assert_eq!(paged(&rows, 81), None);
@@ -729,7 +729,7 @@ mod tests {
             )
         };
         assert_eq!(of_probe(57), None);
-        assert_eq!(of_probe(59), Some((Class::Paged, rest)));
+        assert_eq!(of_probe(59), Some((Class::Paged, hours(33, 58))));
 
         // A paged relay that got a live place, and a NIP-77 one, which live never excuses from its hour.
         let coverage = of(&[req(&early)]);

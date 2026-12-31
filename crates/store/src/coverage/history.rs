@@ -182,17 +182,20 @@ impl Windows {
 /// What sessions asked, less what each claimed itself and what sessions that began after it claimed: never less what an
 /// earlier one claimed, as a relay can have got an event there since (docs/spec/collect.md#owed). A session that comes
 /// before one that began earlier can leave a second here that is paid; it takes none away. Sorted, no two that overlap, at
-/// most `DEBTS_MAX`; each with the start of its session, Unix milliseconds.
+/// most `DEBTS_MAX`; each with when its session began.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
-struct Debts(Vec<(Window, i64)>);
+struct Debts(Vec<(Window, Began)>);
+
+/// The start of a session, Unix milliseconds. Of two in one millisecond the one with the higher id began later.
+type Began = (i64, SessionId);
 
 impl Debts {
-    /// A session that started at `started_ms` asked `w`.
-    fn owes(&mut self, w: Window, started_ms: i64) {
-        self.pays(w, started_ms);
+    /// A session that began at `began` asked `w`.
+    fn owes(&mut self, w: Window, began: Began) {
+        self.pays(w, began);
         let windows: Vec<Window> = self.0.iter().map(|(w, _)| *w).collect();
         // The seconds that a session that began later owes are its own.
-        let more = gaps(&[w], &windows).into_iter().map(|w| (w, started_ms));
+        let more = gaps(&[w], &windows).into_iter().map(|w| (w, began));
         self.0.extend(more);
         self.0.sort_unstable_by_key(|(w, _)| key(w));
         while self.0.len() > DEBTS_MAX {
@@ -200,23 +203,23 @@ impl Debts {
             let Some(nearest) = (0..self.0.len() - 1).min_by_key(between) else {
                 return;
             };
-            let (above, later_ms) = self.0.remove(nearest + 1);
-            let (below, ms) = &mut self.0[nearest];
-            (below.t_to, *ms) = (above.t_to, later_ms.max(*ms));
+            let (above, of_above) = self.0.remove(nearest + 1);
+            let (below, of_both) = &mut self.0[nearest];
+            (below.t_to, *of_both) = (above.t_to, of_above.max(*of_both));
         }
     }
 
-    /// A session that started at `started_ms` claims `w`.
-    fn pays(&mut self, w: Window, started_ms: i64) {
+    /// A session that began at `began` claims `w`.
+    fn pays(&mut self, w: Window, began: Began) {
         let debts = std::mem::take(&mut self.0).into_iter();
         self.0 = debts
-            .flat_map(|(debt, ms)| {
-                match ms <= started_ms {
+            .flat_map(|(debt, of)| {
+                match of <= began {
                     true => gaps(&[debt], &[w]),
                     false => vec![debt],
                 }
                 .into_iter()
-                .map(move |w| (w, ms))
+                .map(move |w| (w, of))
             })
             .collect();
     }
@@ -303,6 +306,7 @@ impl History {
 
     /// Takes one session more. The order of the sessions changes nothing but what is owed (`Debts`).
     fn add(&mut self, s: &Closed) {
+        let began = (s.started_ms, s.id);
         if s.present {
             if s.history() {
                 self.present.cover(s);
@@ -322,7 +326,7 @@ impl History {
                         t_to: s.window.t_to,
                     };
                     self.denies(s, asked.t_to);
-                    self.revisits.owes(asked, s.started_ms);
+                    self.revisits.owes(asked, began);
                 }
             } else {
                 let begins = s.tells() && !s.sync;
@@ -331,11 +335,11 @@ impl History {
                 self.refuse(s);
             }
             for debts in [&mut self.revisits, &mut self.recovered] {
-                debts.pays(s.window, s.started_ms);
+                debts.pays(s.window, began);
             }
         }
         if let Some(asked) = s.recovery() {
-            self.recovered.owes(asked, s.started_ms);
+            self.recovered.owes(asked, began);
         }
     }
 
@@ -501,7 +505,7 @@ impl Coverage {
     /// rest"). No row says so: after a restart the revisits ask it only as far as the recent window goes.
     pub fn leave(&mut self, relay: RelayId, w: Window, at_ms: i64) {
         let of = self.relays.entry(relay).or_default();
-        of.revisits.owes(w, at_ms);
+        of.revisits.owes(w, (at_ms, SessionId(u64::MAX)));
     }
 
     /// `add`, with what a session that ended at `oldest_ms` or later gave in the last 24 h alone.

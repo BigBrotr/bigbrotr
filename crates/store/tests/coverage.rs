@@ -441,6 +441,23 @@ fn cases() -> Vec<Row> {
         ..req(34, 6, 200, 300, AT - 6 * H, "ok")
     });
     rows.push(req(35, 6, 700, 800, AT - 5 * H, "ok"));
+    rows
+}
+
+// Property: per relay, the union of the written windows of the closed history sessions, apart from it that of those that
+// asked the present state of people alone (`"present":true`), which give the relay no top, the tops that `refused_age`,
+// `refused_auth` or `refused_size` ended, each with its newest start, but for a refusal whose window is asked again
+// with a key (`"retry":true`), what its revisits owe, the top of the first history session with an answer that is no window
+// of the operator (`"sync":true`), and the bytes of the sessions that ended in the 24 h up to the read and to 2 s after it, equal the fold of the same rows: with open, empty-window and
+// replaced rows, a live session that ended and one that runs, a `refused_auth` live recovery, a session that ended 24 h
+// and 1 s before the read, and odd values (two sums past `u64::MAX`, `t_from` above `t_to`, a `t_to` of `u64::MAX`, a
+// start before 1970, an end after the read, relay `u32::MAX`). Read as the user `collect`, with its real grants. Source
+// of truth: the fold above, from docs/spec/collect.md#history-asks, #auth, #sessions and rule 3, and
+// docs/spec/data.md#sessions.
+#[tokio::test]
+async fn reads_sessions() {
+    let db = TempDb::new().await;
+    let mut rows = cases();
     // A revisit that claimed nothing and a session that claims what it asked began in one millisecond. The higher id began
     // later, so relay 7 owes nothing and relay 8 owes it all.
     let revisit = |id: u64, relay: u32| Row {
@@ -453,24 +470,6 @@ fn cases() -> Vec<Row> {
         req(38, 8, 200, 300, AT - 2 * H, "ok"),
         revisit(39, 8),
     ]);
-    rows
-}
-
-// Property: per relay, the union of the written windows of the closed history sessions, apart from it that of those that
-// asked the present state of people alone (`"present":true`), which give the relay no top, the tops that `refused_age`,
-// `refused_auth` or `refused_size` ended, each with its newest start, but for a refusal whose window is asked again
-// with a key (`"retry":true`), the top of the first history session with an answer that is no window of the operator
-// (`"sync":true`), and the bytes of the sessions that
-// ended in the 24 h up to the read and to 2 s after it, equal the fold of the same rows: with open, empty-window and
-// replaced rows, a live session that ended and one that runs, a `refused_auth` live recovery, a session that ended 24 h
-// and 1 s before the read, and odd values (two sums past `u64::MAX`, `t_from` above `t_to`, a `t_to` of `u64::MAX`, a
-// start before 1970, an end after the read, relay `u32::MAX`). Read as the user `collect`, with its real grants. Source
-// of truth: the fold above, from docs/spec/collect.md#history-asks, #auth, #sessions and rule 3, and
-// docs/spec/data.md#sessions.
-#[tokio::test]
-async fn reads_sessions() {
-    let db = TempDb::new().await;
-    let rows = cases();
     // No merge until the reads ran once: each replaced row is still a part of its own.
     db.clickhouse()
         .query("SYSTEM STOP MERGES sessions")
@@ -2198,8 +2197,8 @@ fn no_rest_is_forgotten() {
 
 // Property: over 2,000 runs of 1 to 9 sessions (revisits, audits, sessions of history and live recoveries that claim all, a
 // part or nothing of what they asked, three of them in one millisecond), what a relay owes is exactly what each second
-// says by itself, in the order of their start and their id; in another order, and with one that comes twice, no second is
-// missing. Source of truth: `owed`.
+// says by itself, in the order of their start and their id; in the order of the ids up or down, and with one that comes
+// twice, no second is missing. Source of truth: `owed`.
 #[test]
 fn a_session_owes_what_no_later_one_claimed() {
     let mut state = 7_u64;
@@ -2270,14 +2269,17 @@ fn a_session_owes_what_no_later_one_claimed() {
             of.owed(u64::MAX, None, false).1
         };
         let mut sorted: Vec<&Row> = rows.iter().collect();
-        let twice = [&sorted[..], &sorted[..1]].concat();
-        let any = of(&twice);
+        let (first, last) = (sorted[0], sorted[sorted.len() - 1]);
+        let up: Vec<&Row> = rows.iter().chain([first]).collect();
+        let down: Vec<&Row> = rows.iter().rev().chain([last]).collect();
         sorted.sort_by_key(|r| (r.started_ms, r.id));
         let want = owed(&rows);
         assert_eq!(of(&sorted), want, "{rows:?}");
-        for w in &want {
-            let holds = |l: &Window| l.t_from <= w.t_from && w.t_to <= l.t_to;
-            assert!(any.iter().any(holds), "{w:?} is not in {any:?}: {rows:?}");
+        for any in [of(&up), of(&down)] {
+            for w in &want {
+                let holds = |l: &Window| l.t_from <= w.t_from && w.t_to <= l.t_to;
+                assert!(any.iter().any(holds), "{w:?} is not in {any:?}: {rows:?}");
+            }
         }
     }
 }
