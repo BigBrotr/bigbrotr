@@ -22,6 +22,9 @@ received    18,446,744,073,709,551,615 in the last 24 h · 0 announced
             18,446,744,073,709,551,615 in all · 9,104,331 announced · 0 rejected
 history     back to 2021-01, but for 3 d · still asking
             last history session ok
+            leaves events out of its answers, seen since 2027-01-03: where it
+            leaves out 500 in a row, up to a day can be missing, and more in
+            what was read before
 collection  seen in 30 d 38,204,117 events · on no other relay in 2026-11: 0.4 %
             beside 1,294 relays that covered it · 66.2 % declared by the author
             34.1 % of its live events came here from it first in 2026-11
