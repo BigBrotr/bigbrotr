@@ -21,8 +21,7 @@ use serde_json::Value as Json;
 use super::address::Address;
 use super::blocks::{Answer, First, Source, Title, more_in, or_unread};
 use super::chart::{
-    self, Axis, Chart, Compared, Frame, Part, Plot, Rank, Ranking, Share as Of, Tables, Value,
-    Whole,
+    self, Axis, Chart, Frame, Part, Plot, Rank, Ranking, Share as Of, Tables, Value,
 };
 use super::go_on::{self, Go};
 use super::head::{Context, Share, Visit};
@@ -548,7 +547,6 @@ fn ranked(context: &Context, kinds: &[Kept]) -> Html {
             link: page.as_deref(),
             counted: Some(&kind.href),
             value: kind.events,
-            before: None,
         })
         .collect();
     rows.sort_by_key(|row| std::cmp::Reverse(row.value));
@@ -560,9 +558,8 @@ fn ranked(context: &Context, kinds: &[Kept]) -> Html {
     let ranking = Ranking {
         things: "Kind",
         unit: "Events",
-        whole: Whole::Parts(["kind", "kinds"]),
+        names: ["kind", "kinds"],
         rows: 10,
-        compared: Compared::Nothing,
     };
     chart::ranked(&frame, &ranking, &rows).figure
 }
@@ -692,7 +689,7 @@ fn answer(doc: &AuthorDoc) -> Option<Html> {
     });
     let also = had.into_iter().chain(declared);
     let answer = Answer {
-        value: fmt::number(events).into(),
+        value: Some(fmt::number(events)),
         words: Html::text(&words),
         also: also.chain(alone).chain(elsewhere).collect(),
         ..Answer::default()
@@ -731,8 +728,6 @@ fn relays_per_event(buckets: &[RelaysBucket]) -> Option<Chart> {
     let plot = Plot {
         x: Axis::Buckets {
             names: names.collect(),
-            log: false,
-            marks: Vec::new(),
         },
         period: "Relays",
         unit: "events",
@@ -859,7 +854,7 @@ fn activity(months: &[MonthEvents], as_of_ms: i64) -> Option<Activity> {
             .map_or(0, |(_, n)| *n);
         let events = fmt::float(events);
         if month == now {
-            Value::so_far(events)
+            Value::SoFar(events)
         } else {
             Value::Whole(events)
         }

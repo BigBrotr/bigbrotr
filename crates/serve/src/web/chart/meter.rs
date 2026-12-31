@@ -4,7 +4,6 @@
 use askama::Template;
 
 use super::draw::portions;
-use super::{Cell, Chart, Frame, Head, figure, no_rows, table};
 use crate::web::fmt;
 use crate::web::html::Html;
 
@@ -79,44 +78,7 @@ struct Forms {
     parts: Vec<Drawn>,
 }
 
-/// The smallest boxes of the two forms of a chart, in pixels.
-const WIDE: u64 = 720;
 const NARROW: u64 = 236;
-
-/// A meter with its key, its numbers and its source line: two to five parts, which add up to the whole.
-pub fn meter(frame: &Frame<'_>, parts: &[Part]) -> Chart {
-    if parts.iter().all(|part| part.count == 0) {
-        return no_rows(frame);
-    }
-    let bar = |box_px| {
-        Html::of(&Bar {
-            what: frame.what,
-            id: Some(frame.id),
-            parts: drawn(parts, box_px),
-        })
-    };
-    let body = Html::of(&Forms {
-        wide: bar(WIDE),
-        narrow: bar(NARROW),
-        parts: drawn(parts, WIDE),
-    });
-    let head = vec![
-        Head::Words("Part".to_owned()),
-        Head::Number("Count".to_owned()),
-        Head::Number("Share".to_owned()),
-    ];
-    let rows = drawn(parts, WIDE)
-        .into_iter()
-        .map(|part| {
-            vec![
-                Cell::Text(part.name.to_owned()),
-                Cell::Number(part.count),
-                Cell::Quantity(part.ratio),
-            ]
-        })
-        .collect();
-    figure(Html::default(), body, table(frame, head, rows))
-}
 
 /// The line alone, for a place whose words or cells have its numbers beside it. Nothing for a whole of 0.
 pub fn meter_bar(what: &str, parts: &[Part]) -> Html {
@@ -128,19 +90,6 @@ pub fn meter_bar(what: &str, parts: &[Part]) -> Html {
         id: None,
         parts: drawn(parts, NARROW),
     })
-}
-
-/// The key of the lines of `meter_bar` in a list: the form of each part with its name.
-pub fn meter_key(parts: &[(Share, &str)]) -> Html {
-    #[derive(Template)]
-    #[template(
-        source = r##"<p class="chart-key meter-key">{% for (share, name) in parts %}<span class="kp"><span class="state {{ share.class() }} w"><svg class="sign lens" viewBox="0 0 12 12" width="12" height="12" aria-hidden="true" focusable="false"><use href="#s-lens-{{ share.lens() }}"/></svg>{{ name }}</span></span>{% endfor %}</p>"##,
-        ext = "html"
-    )]
-    struct Key<'a> {
-        parts: &'a [(Share, &'a str)],
-    }
-    Html::of(&Key { parts })
 }
 
 /// The parts for a box of `box_px` pixels.

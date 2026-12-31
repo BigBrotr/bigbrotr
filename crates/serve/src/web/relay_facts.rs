@@ -16,8 +16,6 @@ pub(super) struct Fact {
     pub group: &'static str,
     pub name: String,
     pub value: Option<Html>,
-    /// A time of the network, which compares only inside one network.
-    pub is_latency: bool,
 }
 
 /// The provider of the CDN whose edge answers for the relay.
@@ -68,13 +66,8 @@ pub(super) fn waits(doc: &RelayDoc) -> Option<Html> {
 /// The facts of a relay. `month` is the month of the shares over a month, which stands in the name of their rows.
 pub(super) fn facts(doc: &RelayDoc, month: Option<&str>) -> Vec<Fact> {
     let mut all = Vec::new();
-    let mut fact = |group, name: String, value, is_latency| {
-        all.push(Fact {
-            group,
-            name,
-            value,
-            is_latency,
-        });
+    let mut fact = |group, name: String, value| {
+        all.push(Fact { group, name, value });
     };
     let of_month = |name: &str| match month {
         Some(month) => format!("{name}, {month}"),
@@ -92,7 +85,6 @@ pub(super) fn facts(doc: &RelayDoc, month: Option<&str>) -> Vec<Fact> {
         "Reach",
         "Reachable, 30 d".to_owned(),
         doc.reach.as_ref().map(cells::reach),
-        false,
     );
     let rounds = cells::rounds(&doc.open_success);
     let rounds = rounds.map(|rounds| match cells::left_out(&doc.open_success) {
@@ -102,13 +94,13 @@ pub(super) fn facts(doc: &RelayDoc, month: Option<&str>) -> Vec<Fact> {
         }
         None => rounds,
     });
-    fact("Reach", "Answered, 7 d".to_owned(), rounds, false);
+    fact("Reach", "Answered, 7 d".to_owned(), rounds);
     let medians = [
         ("Open, median 24 h", doc.latency.open_p50_ms),
         ("Read, median 24 h", doc.latency.read_p50_ms),
     ];
     for (name, ms) in medians {
-        fact("Reach", name.to_owned(), latency(ms), true);
+        fact("Reach", name.to_owned(), latency(ms));
     }
     let by_share = doc.reach.as_ref().map(|reach| {
         let of = format!("of {{}} {} relays with a share", doc.network.as_str());
@@ -118,7 +110,7 @@ pub(super) fn facts(doc: &RelayDoc, month: Option<&str>) -> Vec<Fact> {
             None,
         )
     });
-    fact("Reach", "Place by that share".to_owned(), by_share, false);
+    fact("Reach", "Place by that share".to_owned(), by_share);
 
     let or_why = |shown: Option<Html>, path: &str| {
         let word = state::word(path, &doc.missing);
@@ -128,26 +120,24 @@ pub(super) fn facts(doc: &RelayDoc, month: Option<&str>) -> Vec<Fact> {
     let limitation = nip11.and_then(|nip11| nip11.limitation.as_ref());
     let reads = doc.access.as_ref().map(reads);
     let reads = or_why(reads, "access").filter(|_| is_measured(doc));
-    fact("Access", "Reads".to_owned(), reads, false);
+    fact("Access", "Reads".to_owned(), reads);
     let writes = doc.writes.as_ref().map(|w| fmt::said(&w.label()));
     let writes = or_why(writes, "writes").filter(|_| is_measured(doc));
-    fact("Access", "Writes".to_owned(), writes, false);
+    fact("Access", "Writes".to_owned(), writes);
     fact(
         "Access",
         "Declared limits".to_owned(),
         limitation.and_then(limits),
-        false,
     );
 
     let keeps = doc.keeps.as_ref().filter(|k| k.audited_ms.is_some());
     let keeps = or_why(keeps.map(cells::measured_horizon), "keeps.audited_ms");
-    fact("Keeps", "Goes back".to_owned(), keeps, false);
+    fact("Keeps", "Goes back".to_owned(), keeps);
     let retention = nip11.and_then(|nip11| cells::retention(nip11.retention.as_deref()?));
     fact(
         "Keeps",
         "Declares".to_owned(),
         retention.map(|said| fmt::said(&said)),
-        false,
     );
     let collection = doc.collection.as_ref();
     let removals = collection.and_then(|c| c.removals.as_ref());
@@ -156,7 +146,6 @@ pub(super) fn facts(doc: &RelayDoc, month: Option<&str>) -> Vec<Fact> {
         "Keeps",
         of_month("Gone with no cause"),
         or_why(gone, "collection.removals"),
-        false,
     );
 
     let events = collection.and_then(|c| c.events_30d);
@@ -164,7 +153,6 @@ pub(super) fn facts(doc: &RelayDoc, month: Option<&str>) -> Vec<Fact> {
         "Holds",
         "Events seen, 30 d".to_owned(),
         or_why(events.map(fmt::number), "collection.events_30d"),
-        false,
     );
     let no_other = collection.and_then(|c| c.seen_on_no_other.as_ref());
     let no_other = no_other.map(cells::no_other);
@@ -172,11 +160,10 @@ pub(super) fn facts(doc: &RelayDoc, month: Option<&str>) -> Vec<Fact> {
         "Holds",
         of_month("On no other relay"),
         or_why(no_other, "collection.seen_on_no_other"),
-        false,
     );
     let history = collection.map(|c| cells::history(c.history.as_ref()));
     let history = or_why(history, "collection.history");
-    fact("Holds", "History".to_owned(), history, false);
+    fact("Holds", "History".to_owned(), history);
     let first = collection.and_then(|c| c.arrived_first.as_ref());
     let first = first.map(|first| {
         let of = format!("of {{}} live events of {}", first.month);
@@ -186,7 +173,7 @@ pub(super) fn facts(doc: &RelayDoc, month: Option<&str>) -> Vec<Fact> {
             Some("The first live arrival at this host, which is no measure of the speed of the relay".to_owned()),
         )
     });
-    fact("Holds", "Came from it first".to_owned(), first, false);
+    fact("Holds", "Came from it first".to_owned(), first);
 
     let declared = doc.declared_by.as_ref();
     let authors = declared.map(|d| {
@@ -201,27 +188,24 @@ pub(super) fn facts(doc: &RelayDoc, month: Option<&str>) -> Vec<Fact> {
         "Who writes there",
         "Declared by".to_owned(),
         or_why(authors, "declared_by"),
-        false,
     );
     let theirs = declared.and_then(|d| d.events_share).map(fmt::share);
     fact(
         "Who writes there",
         "Events from them".to_owned(),
         theirs,
-        false,
     );
 
     let software = nip11.and_then(software);
-    fact("Software", "Software".to_owned(), software, false);
+    fact("Software", "Software".to_owned(), software);
     let declared = nip11.and_then(|nip11| nip11.declared_nips.as_deref());
     let nips = cells::nips(declared, &doc.tested_nips);
     fact(
         "Software",
         "NIPs, strong: seen to work here".to_owned(),
         nips,
-        false,
     );
-    fact("Software", "Place".to_owned(), place(doc), false);
+    fact("Software", "Place".to_owned(), place(doc));
     let net = doc.latest.net.as_ref();
     let net = net.and_then(|net| {
         let org = net.as_org.as_deref().map(fmt::stated);
@@ -233,7 +217,7 @@ pub(super) fn facts(doc: &RelayDoc, month: Option<&str>) -> Vec<Fact> {
         };
         Some(Html::text(&format!("{}{edge}", of.trim_end())))
     });
-    fact("Software", "Network of the address".to_owned(), net, false);
+    fact("Software", "Network of the address".to_owned(), net);
     all
 }
 

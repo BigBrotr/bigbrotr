@@ -250,15 +250,6 @@ impl Column {
     }
 }
 
-/// A row of the table: its relay, and the value of its box in the form that compares.
-struct Row {
-    relay: Html,
-    /// The whole URL; `None` where a document hides the path, which no form can send.
-    url: Option<String>,
-    /// The name of the box.
-    host: String,
-}
-
 /// The columns of the view in their order, each with a value or the word for none in every row. A column that says
 /// nothing at all is not one: `is_said`.
 struct Columns<'a> {
@@ -654,7 +645,8 @@ struct ListPage {
     csv: Option<String>,
     columns: Vec<Column>,
     unsaid: Vec<(&'static str, Vec<&'static str>)>,
-    rows: Vec<Row>,
+    /// The relay of each row: its values are in `columns`.
+    rows: Vec<Html>,
     is_directory: bool,
     /// The list with no filter.
     whole: String,
@@ -786,26 +778,16 @@ impl ListPage {
 
 /// `is_directory`: the view for a person who chooses a relay, who sees under its name that it serves direct messages to
 /// anyone.
-fn row(context: &Context, item: &RelayItem, is_directory: bool) -> Row {
-    let whole = relay::whole(&item.url);
-    let host = whole.as_ref().map_or(item.url.as_str(), |url| {
-        url.as_str()
-            .split_once("://")
-            .map_or(url.as_str(), |(_, rest)| rest)
-    });
+fn row(context: &Context, item: &RelayItem, is_directory: bool) -> Html {
     let link = relay::link(context, &item.url);
     let dm = item.dm_without_auth.as_ref().filter(|_| is_directory);
-    Row {
-        relay: match dm {
-            Some(dm) => cells::based(
-                link,
-                Html::text(DmWithoutAuth::LABEL),
-                Some(cells::of_dm(dm)),
-            ),
-            None => link,
-        },
-        host: fmt::visible(host),
-        url: whole.map(|url| url.as_str().to_owned()),
+    match dm {
+        Some(dm) => cells::based(
+            link,
+            Html::text(DmWithoutAuth::LABEL),
+            Some(cells::of_dm(dm)),
+        ),
+        None => link,
     }
 }
 
@@ -840,7 +822,7 @@ fn answer(doc: &RelaysDoc, asked: &Asked, health: Option<&RelayCountsDoc>) -> Ht
         ],
     };
     Answer {
-        value: fmt::number(n).into(),
+        value: Some(fmt::number(n)),
         words: Html::text(&words),
         also,
         ..Answer::default()

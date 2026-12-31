@@ -2,7 +2,7 @@
 //! `templates/blocks.html`.
 
 use askama::Template;
-use bigbrotr_core::doc::{Citation, MissingWord, ProblemField};
+use bigbrotr_core::doc::{MissingWord, ProblemField};
 use bigbrotr_query::ReadError;
 
 use super::address::Address;
@@ -31,69 +31,16 @@ pub struct Info {
 /// most.
 #[derive(Clone, Debug, Default, Template)]
 #[template(
-    source = r#"<p class="ans">{% if let Some(value) = value.on_page() %}<b class="ans-n">{{ value }}</b> {% endif %}<span class="ans-w">{{ words }}</span>{% if let Some(change) = change %} <span class="ans-c">{{ change }}</span>{% endif %}</p>
+    source = r#"<p class="ans">{% if let Some(value) = value %}<b class="ans-n">{{ value }}</b> {% endif %}<span class="ans-w">{{ words }}</span>{% if let Some(change) = change %} <span class="ans-c">{{ change }}</span>{% endif %}</p>
 {%- if !also.is_empty() %}<p class="also">{% for (value, words) in also %}<span><b>{{ value }}</b> {{ words }}</span>{% endfor %}</p>{% endif %}"#,
     ext = "html"
 )]
 pub struct Answer {
-    pub value: Shown,
+    /// None: the words say why there is no number.
+    pub value: Option<Html>,
     pub words: Html,
     pub change: Option<Html>,
     pub also: Vec<(Html, String)>,
-}
-
-impl Answer {
-    /// The number and its words, as a line that cites them has them: "2,276,365 events seen in November 2026".
-    pub(super) fn in_full(&self) -> Option<Html> {
-        #[derive(Template)]
-        #[template(source = "{{ value }} {{ words }}", ext = "html")]
-        struct InFull<'a> {
-            value: Html,
-            words: &'a Html,
-        }
-        Some(Html::of(&InFull {
-            value: self.value.in_full()?,
-            words: &self.words,
-        }))
-    }
-}
-
-/// The large number of an answer, as the page has it and as the line that cites it has it.
-#[derive(Clone, Debug, Default)]
-pub enum Shown {
-    /// The words of the answer say why there is none.
-    #[default]
-    None,
-    /// So many: rounded on the page, in full in the line.
-    Count(u64),
-    /// A share or a time: the same in both.
-    Whole(Html),
-    /// Words in the place of a number: nothing to cite.
-    Words(Html),
-}
-
-impl From<Html> for Shown {
-    fn from(value: Html) -> Shown {
-        Shown::Whole(value)
-    }
-}
-
-impl Shown {
-    fn on_page(&self) -> Option<Html> {
-        match self {
-            Shown::None => None,
-            Shown::Count(n) => Some(fmt::rounded(*n)),
-            Shown::Whole(value) | Shown::Words(value) => Some(value.clone()),
-        }
-    }
-
-    fn in_full(&self) -> Option<Html> {
-        match self {
-            Shown::Count(n) => Some(fmt::number(*n)),
-            Shown::Whole(value) => Some(value.clone()),
-            Shown::None | Shown::Words(_) => None,
-        }
-    }
 }
 
 /// One value of a choice: the same page with another period, by day, of another kind.
@@ -356,15 +303,6 @@ impl Source {
         }
     }
 
-    /// The same for `of`, a part of the page, by the document `read`.
-    pub(super) fn of_part(self, of: &'static str, read: Option<&Citation>) -> Source {
-        Source {
-            of,
-            cite: read.map(|read| read.cite.clone()),
-            ..self
-        }
-    }
-
     /// The same for a list, whose page is a file too: `document` is its JSON, if this serve answers it.
     pub fn of_list(self, document: Option<String>) -> Source {
         let sign = |json: &str| if json.contains('?') { '&' } else { '?' };
@@ -377,12 +315,6 @@ impl Source {
         }
     }
 }
-
-/// The parts of a page that more than one document gives (`Source::of`).
-pub(super) const ANSWER: &str = "The number";
-pub(super) const CHART: &str = "The chart";
-pub(super) const TABLE: &str = "The table";
-pub(super) const BESIDE: &str = "The number beside it";
 
 /// The command that gives the numbers of `cite` again: its last part.
 pub(super) fn command_of(cite: &str) -> Option<&str> {

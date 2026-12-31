@@ -26,7 +26,7 @@
   {%- endfor -%}
   </tr></thead><tbody>
   {%- for row in rows -%}
-  <tr><td class="lead">{{ row.relay }}</td>
+  <tr><td class="lead">{{ row }}</td>
   {%- for (c, cell) in self.cells(loop.index0) -%}
   <td class="{{ c.class }}" data-k="{{ c.label }}">{% if c.is_number() %}{{ cell }}{% else %}<span class="say">{{ cell }}</span>{% endif %}</td>
   {%- endfor -%}

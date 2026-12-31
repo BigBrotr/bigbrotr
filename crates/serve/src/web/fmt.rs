@@ -4,7 +4,6 @@
 use bigbrotr_core::num;
 pub(super) use bigbrotr_core::num::float;
 pub(super) use bigbrotr_core::visible_json;
-use std::cmp::Ordering;
 use std::fmt::Write;
 
 use askama::Template;
@@ -289,91 +288,6 @@ pub(super) fn percent(ratio: f64) -> Option<String> {
     Some(format!("{v:.*}", exponent + 1))
 }
 
-#[derive(Template)]
-#[template(
-    source = r##"<span class="chg">{% if let Some(way) = way %}<svg class="sign ink" viewBox="0 0 12 12" width="12" height="12" aria-hidden="true" focusable="false"><use href="#s-arrow-{{ way }}"/></svg><span class="sr">{{ way }} </span>{% endif %}{{ size }} on {{ period }} <span class="nowrap">({{ before }})</span></span>"##,
-    ext = "html"
-)]
-struct Change<'a> {
-    way: Option<&'static str>,
-    size: Html,
-    period: &'a str,
-    before: Html,
-}
-
-/// The change of a count between two closed periods: the way, the percent, the period before and its value, so a reader
-/// can check the percent. A difference under 1,000, or after a zero, stands in place of a percent; two equal counts
-/// have no way.
-pub fn change(now: u64, before: u64, period: &str) -> Html {
-    let difference = now.abs_diff(before);
-    let size = if difference == 0 {
-        Html::text("no change")
-    } else if difference < 1_000 || before == 0 {
-        Html::of(&Value {
-            value: &count(difference),
-        })
-    } else {
-        share(ratio(difference, before))
-    };
-    Html::of(&Change {
-        way: match now.cmp(&before) {
-            Ordering::Greater => Some("up"),
-            Ordering::Equal => None,
-            Ordering::Less => Some("down"),
-        },
-        size,
-        period,
-        before: rounded(before),
-    })
-}
-
-/// How two months that stand side by side were read.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum Reading {
-    /// The change is that of what was counted.
-    Alike,
-    /// The month before has low coverage.
-    LowBefore,
-    /// The later one has it, and its own label says so.
-    LowNow,
-    /// Other parts of the relays gave the two.
-    Apart,
-}
-
-impl Reading {
-    /// `low`: the month before, and the later one. `has_changed`: the flag of the document, which also marks two shares of
-    /// the relays that are far from each other.
-    pub(super) fn of(low: (bool, bool), has_changed: bool) -> Reading {
-        match low {
-            (true, _) => Reading::LowBefore,
-            (false, true) => Reading::LowNow,
-            (false, false) if has_changed => Reading::Apart,
-            (false, false) => Reading::Alike,
-        }
-    }
-}
-
-/// In the place of a change between two periods that were read from different relays.
-pub(super) const APART: &str = "not comparable";
-/// The same in "How it is counted" of each page with a change.
-pub(super) const CHANGE: &str = "A change is between two periods that have ended. It is not comparable where the two were read from different relays.";
-
-/// What low coverage is, in "How it is counted" of each page with a month.
-pub(super) const LOW: &str = "Low coverage: under 80 % of the collected relays gave the month, by their number or \
-                              weighted by their events of the three months before. The number can be low because this \
-                              installation read less.";
-
-/// `change`, or the value before alone, with the reason, where a percent would be that of the relays that were read.
-pub(super) fn against(now: u64, before: u64, period: &str, reading: Reading) -> Html {
-    let why = match reading {
-        Reading::Alike => return change(now, before, period),
-        Reading::LowBefore => ", low coverage",
-        Reading::LowNow => "",
-        Reading::Apart => return said(&format!("{period}: {}, {APART}", count(before))),
-    };
-    said(&format!("{period}: {}{why}", count(before)))
-}
-
 /// `part` of `whole`; 0 of nothing.
 pub(super) fn ratio(part: u64, whole: u64) -> f64 {
     float(part) / float(whole.max(1))
@@ -555,22 +469,6 @@ pub(super) fn first_of(text: &str) -> Option<i64> {
     match DayOrMonth::parse(text).ok()? {
         DayOrMonth::Day(day) | DayOrMonth::Month(day) => Some(day.days()),
     }
-}
-
-/// The last day of the same.
-pub(super) fn last_day(text: &str) -> Option<i64> {
-    match DayOrMonth::parse(text).ok()? {
-        DayOrMonth::Day(day) => Some(day.days()),
-        DayOrMonth::Month(first) => {
-            let (year, month, _) = civil(first.days());
-            Some(month_after(year, month) - 1)
-        }
-    }
-}
-
-/// The first day of the month after a month.
-fn month_after(year: i64, month: i64) -> i64 {
-    first_day(year + month / 12, month % 12 + 1)
 }
 
 /// A delay after `created_at` as numbers and their units: `< 2 s` under 2 s, because `created_at` has whole seconds and
@@ -851,27 +749,6 @@ mod tests {
             }
         }
         out.replace("&nbsp;", " ").replace("&#60;", "<")
-    }
-
-    // Property: a percent stands beside a number only where the relays of the two months are the same ones; else the number
-    // before is there alone, with the reason unless the later month has it already. Source of truth:
-    // docs/spec/web.md#home, the rule of the change.
-    #[test]
-    fn a_change_of_the_relays_has_no_percent() {
-        let of = |low, has_changed| {
-            text(&against(
-                110_000,
-                100_000,
-                "October",
-                Reading::of(low, has_changed),
-            ))
-        };
-        assert!(of((false, false), false).contains('%'));
-        assert_eq!(of((false, false), true), "October: 100,000, not comparable");
-        assert_eq!(of((false, true), true), "October: 100,000");
-        for now in [false, true] {
-            assert_eq!(of((true, now), true), "October: 100,000, low coverage");
-        }
     }
 
     // Property: a size has the largest unit that keeps a number above 1, and each rounding goes to the unit above at its

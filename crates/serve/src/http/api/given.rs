@@ -4,15 +4,12 @@
 
 use bigbrotr_core::Method;
 use bigbrotr_core::doc::{
-    AUTHOR_SHARE, Asks, By, CensusFact, CensusScope, CheckType, Common, Compare, CountBy,
-    GROUP_CONTAINMENT, GROUP_MIN_SHARED, GroupBy, Headline, Health, Last, MIN_ANSWERS, MIN_CHECKS,
-    Network, Only, Period, PresenceWord, REACH_DAYS, RELAY_SHARE, Reference, RelayScope,
-    RelayState, RelaysBy, Written, ZapTarget, words,
+    Asks, CheckType, GroupBy, Health, Last, Network, PresenceWord, RelayScope, RelayState,
+    RelaysBy, Written, words,
 };
 use bigbrotr_core::kinds::Family;
 use bigbrotr_core::session::Status;
 use bigbrotr_query::filter::{DEFAULT_LIMIT, EventSort, MAX_LIMIT};
-use bigbrotr_query::stats::{MAX_REACH_DAYS, MOST_LARGEST, Sort as StatsSort, SpotCheckSort};
 use bigbrotr_query::{By as CoverageBy, MOST_ESTIMATED, Socket, Sort};
 use serde_json::{Value, json};
 use utoipa::openapi::path::{Parameter, ParameterBuilder, ParameterIn, ParameterStyle};
@@ -200,16 +197,6 @@ fn kinds() -> Parameter {
     )
 }
 
-fn most_first() -> Parameter {
-    query(
-        "sort",
-        "Sort",
-        "The order: `start`, the oldest period first, or `events`, the most events first, for one period alone. Without it: \
-         `start`.",
-        one_of(words::<StatsSort>()),
-    )
-}
-
 fn families(meaning: &str) -> Parameter {
     query(
         "family",
@@ -332,25 +319,6 @@ fn whole(least: u16, most: u16) -> RefOr<Schema> {
         .schema_type(Type::Integer)
         .minimum(Some(least))
         .maximum(Some(most))
-        .into()
-}
-
-/// A whole number from `least` on, with the one that stands for none given.
-fn from(least: u16, start: Value) -> RefOr<Schema> {
-    ObjectBuilder::new()
-        .schema_type(Type::Integer)
-        .minimum(Some(least))
-        .default(Some(start))
-        .into()
-}
-
-/// A share, with the one that stands for none given.
-fn share(start: f64) -> RefOr<Schema> {
-    ObjectBuilder::new()
-        .schema_type(Type::Number)
-        .minimum(Some(0.0))
-        .maximum(Some(1.0))
-        .default(Some(json!(start)))
         .into()
 }
 

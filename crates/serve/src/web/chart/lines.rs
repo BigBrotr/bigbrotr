@@ -222,27 +222,6 @@ fn trace(
     drawing.push_paths((top, height), paths);
 }
 
-/// The line of a small chart whose columns would be too thin, over the line of the other period, which has the colour of its
-/// marks; a last value of a part of its period is a ring.
-pub(super) fn small(drawing: &mut Drawing, scale: &Scale, own: &Column, then: Option<&Column>) {
-    let (_, values) = own;
-    let n = values.len();
-    let lines: Vec<Column> = [own].into_iter().chain(then).cloned().collect();
-    let colour = |i| if i == 0 { "c-ink" } else { "cp-2" }.to_owned();
-    trace(drawing, scale, &lines, n, colour);
-    let last = values.iter().enumerate().rev();
-    let mut last = last.filter_map(|(k, value)| Some((k, value.number()?, value.of_part())));
-    if let Some((k, v, Some(_))) = last.next() {
-        drawing.marks.push(Mark::Dot {
-            x: Pc(centre(k, n)),
-            y: Px(scale.y(v)),
-            radius: Px(2.5),
-            class: "c-ink".to_owned(),
-            is_ring: true,
-        });
-    }
-}
-
 /// The name of line `i` over or under it, at the point nearest to its middle where it covers no line and no words; with no
 /// such place the key alone has it.
 fn name_beside(

@@ -18,8 +18,8 @@ use bigbrotr_query::{By, CoverageFilter};
 use super::address::Address;
 use super::blocks::{Answer, Source, Title, or_unread};
 use super::chart::{
-    self, Axis as Along, Band, Chart, Frame, Looks, Part, Period, Plot, Series, Share as Of,
-    Tables, Value as Drawn,
+    self, Axis as Along, Band, Chart, Frame, Part, Period, Plot, Series, Share as Of, Tables,
+    Value as Drawn,
 };
 use super::counted::{failure, in_doubt, last_month, month_said};
 use super::filters::Filters;
@@ -229,7 +229,7 @@ fn answer(items: &[MonthRelays], complete_to: &str) -> Option<Html> {
         ""
     };
     let answer = Answer {
-        value: fmt::share(share(of)).into(),
+        value: Some(fmt::share(share(of))),
         words: Html::text(&format!(
             "of the relays collected covered {}{low}",
             month_said(&of.month)
@@ -296,7 +296,7 @@ fn of_months(items: &[MonthRelays], address: &Address, complete_to: &str) -> Opt
             let value = |(runs, parts): &(bool, [Part; 5])| {
                 let count = fmt::float(parts.get(i)?.count);
                 Some(if *runs {
-                    Drawn::so_far(count)
+                    Drawn::SoFar(count)
                 } else {
                     Drawn::Whole(count)
                 })
@@ -319,7 +319,7 @@ fn of_months(items: &[MonthRelays], address: &Address, complete_to: &str) -> Opt
                 .map(|m| month(m, address, m.month > closed))
                 .collect(),
         }),
-        ..chart::stacked(&frame, &plot, &series, Looks::Coverage)
+        ..chart::stacked(&frame, &plot, &series)
     })
 }
 
@@ -497,12 +497,7 @@ pub(super) fn relays(
     }
     fn of_methods(relay: &RelayCoverage) -> impl Iterator<Item = Row<'_>> {
         relay.methods.iter().map(move |of| Row {
-            band: Band::of_method(
-                None,
-                of.method,
-                &of.windows,
-                of.covered_of_asked.unwrap_or_default(),
-            ),
+            band: Band::of_method(None, of.method, &of.windows),
             relay,
             method: state::method(of.method),
             history: None,

@@ -408,7 +408,7 @@ fn answer(doc: &RelayDoc) -> Option<Html> {
         (fmt::rounded(n), words)
     });
     let answer = Answer {
-        value: value.into(),
+        value: Some(value),
         words,
         also: open.into_iter().chain(events).collect(),
         ..Answer::default()

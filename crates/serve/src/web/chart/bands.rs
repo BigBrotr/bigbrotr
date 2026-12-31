@@ -2,16 +2,15 @@
 
 use std::cmp::Reverse;
 
-use askama::Template;
 use bigbrotr_core::doc::{MethodCoverage, RelayCoverage, Window};
 use bigbrotr_core::{Method, session::Status};
 
 use super::axis::{Tick, index};
 use super::draw::{Across, Drawing, FIELD, Form, Mark, Path, Pc, Px};
 use super::hit::{self, Hit, Tip};
-use super::strips::{names, strips};
-use super::{Cell, Chart, Frame, Head, figure, key, no_rows, table};
-use crate::web::fmt::{self, To};
+use super::strips::names;
+use super::{Frame, key};
+use crate::web::fmt;
 use crate::web::html::Html;
 use crate::web::state;
 
@@ -88,31 +87,22 @@ pub struct Band<'a> {
     method: Option<Method>,
     /// Each with the method that it is of; none for one that `ok` sessions of any method cover.
     windows: Vec<(Option<Method>, &'a Window)>,
-    /// The share of the time asked for that `ok` windows cover, as the document gives it.
-    covered: f64,
 }
 
 impl<'a> Band<'a> {
-    pub fn of_method(
-        relay: Option<&'a str>,
-        method: Method,
-        windows: &'a [Window],
-        covered: f64,
-    ) -> Band<'a> {
+    pub fn of_method(relay: Option<&'a str>, method: Method, windows: &'a [Window]) -> Band<'a> {
         Band {
             relay,
             method: Some(method),
             windows: windows.iter().map(|w| (Some(method), w)).collect(),
-            covered,
         }
     }
 
     /// What the methods of `item` gave together. A window that failed by more than one of them is of the one that covers a
     /// part of it: a `neg` session that did not end `ok` covers nothing.
     pub fn of_relay(item: &'a RelayCoverage) -> Band<'a> {
-        let covered = item.covered_of_asked.unwrap_or_default();
         if let [one] = &item.methods[..] {
-            return Band::of_method(Some(&item.relay), one.method, &item.windows, covered);
+            return Band::of_method(Some(&item.relay), one.method, &item.windows);
         }
         let failed_by = |window: &Window| {
             let has = |of: &&MethodCoverage| {
@@ -139,7 +129,6 @@ impl<'a> Band<'a> {
             windows: windows
                 .map(|w| ((w.status != Status::Ok).then(|| failed_by(w)).flatten(), w))
                 .collect(),
-            covered,
         }
     }
 
@@ -158,7 +147,6 @@ pub struct Bands {
     pub key: Html,
     pub lines: Vec<Html>,
     pub years: Html,
-    pub numbers: Html,
 }
 
 /// A window of a band as it is drawn and as the numbers print it, or a time that was not asked.
@@ -169,47 +157,6 @@ struct Span {
     result: Option<Status>,
 }
 
-/// Bands on one axis, each with its method and its share beside it.
-pub fn bands(frame: &Frame<'_>, axis: Period, bands: &[Band<'_>]) -> Chart {
-    #[derive(Template)]
-    #[template(
-        source = r#"{% if let Some(relay) = relay %}<span class="id">{{ relay }}</span> {% endif %}{% if let Some(method) = method %}{{ state::method(**method) }} {% endif %}{{ covered }} of the asked time covered"#,
-        ext = "html"
-    )]
-    struct Words {
-        relay: Option<String>,
-        method: Option<Method>,
-        covered: Html,
-    }
-    #[derive(Template)]
-    #[template(
-        source = r#"dates of the events (UTC), <span class="d nowrap">{{ from }}</span> to <span class="d nowrap">{{ to }}</span>"#,
-        ext = "html"
-    )]
-    struct Below {
-        from: String,
-        to: String,
-    }
-    if bands.is_empty() || axis.from >= axis.to {
-        return no_rows(frame);
-    }
-    let drawn = drawn(frame, axis, bands, ROOM, Some(frame.id));
-    let rows = bands.iter().zip(drawn.lines).map(|(band, line)| {
-        let words = Words {
-            relay: band.relay.map(fmt::visible),
-            method: band.method,
-            covered: fmt::share(band.covered),
-        };
-        (Html::of(&words), line)
-    });
-    let below = Html::of(&Below {
-        from: fmt::day(day(axis.from)),
-        to: fmt::day(day(axis.to)),
-    });
-    let body = strips(rows.collect(), drawn.years, (below, None));
-    figure(drawn.key, body, drawn.numbers)
-}
-
 /// The bands without their figure, for the rows of a table that has the relay, the method and the share in its cells, in
 /// `room` bytes; `None`: the page has little beside them.
 pub fn band_lines(
@@ -218,21 +165,9 @@ pub fn band_lines(
     bands: &[Band<'_>],
     room: Option<usize>,
 ) -> Bands {
-    drawn(frame, axis, bands, room.unwrap_or(ROOM), None)
-}
-
-/// `numbers`: the table of the numbers, where the page has it.
-fn drawn(
-    frame: &Frame<'_>,
-    axis: Period,
-    bands: &[Band<'_>],
-    room: usize,
-    numbers: Option<&str>,
-) -> Bands {
+    let room = room.unwrap_or(ROOM);
     let ticks = ticks(axis);
     let mut lines = Vec::new();
-    let mut rows = Vec::new();
-    let many = bands.iter().any(|band| band.relay.is_some());
     let spans: Vec<Vec<Span>> = bands.iter().map(|band| spans(axis, band)).collect();
     let runs: Vec<Vec<Run>> = spans.iter().map(|spans| runs(axis, spans)).collect();
     let named = |band: &Band<'_>| {
@@ -243,7 +178,7 @@ fn drawn(
     };
     let line = |i: usize, drawing: &Drawing| {
         let what = bands.get(i).map(named).unwrap_or_default();
-        drawing.drawn(numbers, (frame.id, i == 0), &what)
+        drawing.drawn(None, (frame.id, i == 0), &what)
     };
     // a piece costs what it writes: the finest ones that the page has room for
     let mut least = LEAST;
@@ -267,41 +202,16 @@ fn drawn(
     };
     let room = room.saturating_sub(taken) / WORDS;
     let said = each(room, spans.iter().map(|spans| wide(axis, spans).count()));
-    for (i, ((band, spans), (drawing, _))) in bands.iter().zip(spans).zip(&mut drawings).enumerate()
-    {
-        let name = band.relay.map(fmt::visible).unwrap_or_default();
-        say(drawing, axis, &spans, said);
+    for (i, (spans, (drawing, _))) in spans.iter().zip(&mut drawings).enumerate() {
+        say(drawing, axis, spans, said);
         lines.push(line(i, drawing));
-        for span in spans {
-            let mut row = Vec::new();
-            if many {
-                row.push(Cell::Name(name.clone(), 1));
-            }
-            row.extend([
-                Cell::Text(span.method.map_or("any", state::method).to_owned()),
-                Cell::Text(second(span.from)),
-                Cell::Text(second(span.to)),
-                match span.result {
-                    Some(status) => Cell::Text(state::session(status).to_owned()),
-                    None => Cell::Gap(1, NEVER),
-                },
-            ]);
-            rows.push(row);
-        }
     }
-    let head = many.then_some("Relay").into_iter();
-    let head = head.chain(["Method", "From (UTC)", "To (UTC), not included", "Result"]);
     let has = |look: &usize| drawings.iter().any(|(_, looks)| looks.contains(look));
     let looks = (HOLE..=COVERED).rev().filter(has).map(|look| LOOKS[look]);
     Bands {
         key: key(frame, looks.map(|(f, w)| (f, w.to_owned())).collect()),
         lines,
         years: names(&ticks, SMALLEST),
-        numbers: table(
-            frame,
-            head.map(|name| Head::Words(name.to_owned())).collect(),
-            rows,
-        ),
     }
 }
 
@@ -672,14 +582,4 @@ fn ticks(axis: Period) -> Vec<Tick> {
 /// The day of a `created_at`, since 1970-01-01.
 fn day(second: u64) -> i64 {
     i64::try_from(second / DAY).unwrap_or(i64::MAX)
-}
-
-/// A `created_at` to the second, as a column that says UTC writes it.
-fn second(second: u64) -> String {
-    let of_day = i64::try_from(second % DAY * 1000).unwrap_or_default();
-    format!(
-        "{} {}",
-        fmt::day(day(second)),
-        fmt::clock(of_day, To::Second)
-    )
 }

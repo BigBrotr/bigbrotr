@@ -10,8 +10,6 @@ use super::hit::Hit;
 use super::{Frame, Run};
 use crate::web::html::Html;
 
-/// The hatch is at least two strokes wide, so that it reads as a hatch.
-pub(super) const HATCH_MIN: f64 = 10.0;
 /// The same under a hatch: two whole steps of the pattern, whose lines move with a shifted mark, so that the two are one
 /// hatch.
 const HATCH_UNDER: f64 = 12.0;
@@ -109,11 +107,6 @@ pub(super) type Form = &'static [(&'static str, f64, f64)];
 
 /// The hatch as a key draws it.
 pub(super) const HATCH: Form = &[("hatchbox", 0.0, 14.0)];
-/// The value of another period: a thin mark over a column.
-pub(super) const THEN: Form = &[("then", 5.5, 3.0)];
-/// The marks of a row, full and empty: the key draws them as circles.
-pub(super) const DOT: Form = &[("mk", 3.0, 8.0)];
-pub(super) const RING: Form = &[("band-out", 2.0, 10.0)];
 
 pub(super) enum Mark {
     Horizontal {
@@ -500,29 +493,6 @@ impl Scale {
             top,
             step,
             unit,
-            y,
-            height,
-        }
-    }
-
-    /// The scale of a share, 0 to 100 %.
-    pub(super) fn share(y: f64, height: f64) -> Scale {
-        Scale {
-            top: 1.0,
-            step: 0.25,
-            unit: (0.01, "%", ""),
-            y,
-            height,
-        }
-    }
-
-    /// The scale of a small chart, whose highest value fills it: it has no ticks, and its words say the value.
-    pub(super) fn to(most: f64, y: f64, height: f64) -> Scale {
-        let top = if most > 0.0 { most } else { 1.0 };
-        Scale {
-            top,
-            step: top,
-            unit: (1.0, "", ""),
             y,
             height,
         }

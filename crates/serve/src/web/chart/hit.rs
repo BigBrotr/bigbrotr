@@ -17,8 +17,6 @@ const NAME: usize = 28;
 /// A target with fewer pixels than this is one that a finger cannot choose: "The numbers" have the values of such a
 /// chart, and its page keeps its bytes.
 pub(super) const LEAST: f64 = 4.0;
-/// The targets of the small charts of one figure at most (start value): more of them take the bytes of the page.
-const MOST: usize = 100;
 /// The box of a chart on a phone of 390 px, where a finger chooses.
 const PHONE: f64 = 358.0;
 
@@ -57,11 +55,6 @@ pub(super) fn has_targets(drawing: &Drawing, n: usize) -> bool {
     let phone = drawing.widest.map_or(PHONE, |widest| widest.0.min(PHONE));
     let plot_of_phone = drawing.plot() + (phone - drawing.smallest).max(0.0);
     plot_of_phone >= LEAST * index(n)
-}
-
-/// Whether `charts` small charts of `n` periods each have targets.
-pub(super) fn have_targets(charts: usize, n: usize) -> bool {
-    charts * n <= MOST
 }
 
 /// The targets of the `n` periods of `columns`, from `top` to `floor`; `lit` gives the mark of a period.
@@ -103,7 +96,7 @@ fn said(plot: &Plot<'_>, columns: &[Column], k: usize) -> Vec<(String, String)> 
         .collect();
     let written = |value: &Value| match value {
         Value::None(words) => (*words).to_owned(),
-        Value::Whole(v) | Value::Part(v, _) | Value::Low(v) => number(*v),
+        Value::Whole(v) | Value::SoFar(v) | Value::Low(v) => number(*v),
     };
     let mut lines = match values.as_slice() {
         [(_, value)] => vec![(period, written(value))],

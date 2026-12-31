@@ -29,16 +29,15 @@ use super::once::Once;
 use super::state;
 use crate::http::{Problem, params};
 use axis::index;
-use draw::{Drawing, Form, HATCH, THEN};
+use draw::{Drawing, Form, HATCH};
 
 pub use axis::Axis;
-pub use bands::{Band, Bands, Period, band_lines, bands};
-pub use columns::{columns, columns_against};
+pub use bands::{Band, Period, band_lines};
+pub use columns::columns;
 pub use health::{Day, Health, health_strip};
-pub use lines::series;
-pub use meter::{Part, Share, meter, meter_bar, meter_key};
-pub use ranked::{Compared, Rank, Ranking, Under, Whole, ranked, ranked_over, share_bar};
-pub use stacked::{Looks, stacked};
+pub use meter::{Part, Share, meter_bar};
+pub use ranked::{Rank, Ranking, ranked};
+pub use stacked::stacked;
 pub use timeline::{Arrival, Rest, timeline};
 
 /// A value of a chart, or why there is none. A number that is negative, infinite or no number is drawn as a gap too: a
@@ -47,9 +46,8 @@ pub use timeline::{Arrival, Rest, timeline};
 pub enum Value {
     /// Counted for its whole period.
     Whole(f64),
-    /// Counted for a part of its period: a column is an outline, and beside a line it is a ring that the line does not
-    /// reach.
-    Part(f64, PartOf),
+    /// Of a period that still runs: a column is an outline, and beside a line it is a ring that the line does not reach.
+    SoFar(f64),
     /// Counted with low coverage: a hatched column with its height; under a line a hatched band, because the step to it is
     /// mostly the collector.
     Low(f64),
@@ -57,29 +55,16 @@ pub enum Value {
     None(&'static str),
 }
 
-/// The period of a value that is counted for a part of it, with the words that say which part.
-#[derive(Clone, Debug, PartialEq)]
-pub enum PartOf {
-    /// It still runs: "until 09:14 UTC". A label says "so far".
-    Running(String),
-    /// It has ended: "9 of 24 hours counted". A label says "in part".
-    Ended(String),
-}
-
 /// The words on a value that a chart cannot state.
 const NO_NUMBER: &str = "no value";
 const LOW: &str = "low coverage";
+const SO_FAR: &str = "so far";
 
 impl Value {
-    /// The value of the period that still runs, with no word of when it was counted.
-    pub fn so_far(value: f64) -> Value {
-        Value::Part(value, PartOf::Running("so far".to_owned()))
-    }
-
     /// The value as a chart draws it: a number from 0 on, else a gap.
     fn shown(&self) -> Value {
         match self {
-            Value::Whole(v) | Value::Part(v, _) | Value::Low(v) if !v.is_finite() || *v < 0.0 => {
+            Value::Whole(v) | Value::SoFar(v) | Value::Low(v) if !v.is_finite() || *v < 0.0 => {
                 Value::None(NO_NUMBER)
             }
             other => other.clone(),
@@ -88,7 +73,7 @@ impl Value {
 
     fn number(&self) -> Option<f64> {
         match self {
-            Value::Whole(v) | Value::Part(v, _) | Value::Low(v) => Some(*v),
+            Value::Whole(v) | Value::SoFar(v) | Value::Low(v) => Some(*v),
             Value::None(_) => None,
         }
     }
@@ -97,24 +82,23 @@ impl Value {
     fn point(&self) -> Option<f64> {
         match self {
             Value::Whole(v) | Value::Low(v) => Some(*v),
-            Value::Part(..) | Value::None(_) => None,
+            Value::SoFar(_) | Value::None(_) => None,
         }
     }
 
     /// The words of a label for a value of a part of its period.
     fn of_part(&self) -> Option<&'static str> {
         match self {
-            Value::Part(_, PartOf::Running(_)) => Some("so far"),
-            Value::Part(_, PartOf::Ended(_)) => Some("in part"),
+            Value::SoFar(_) => Some(SO_FAR),
             _ => None,
         }
     }
 
     /// The words beside the value.
-    fn note(&self) -> Option<&str> {
+    fn note(&self) -> Option<&'static str> {
         match self {
             Value::Whole(_) => None,
-            Value::Part(_, PartOf::Running(words) | PartOf::Ended(words)) => Some(words),
+            Value::SoFar(_) => Some(SO_FAR),
             Value::Low(_) => Some(LOW),
             Value::None(words) => Some(words),
         }
@@ -182,24 +166,6 @@ impl Plot<'_> {
 pub struct Series<'a> {
     pub name: &'a str,
     pub values: Vec<Value>,
-}
-
-/// The numbers of another period that those of a chart stand against, each a thin mark over its column.
-#[derive(Clone, Debug)]
-pub struct Then<'a> {
-    /// "the period before".
-    pub name: &'a str,
-    /// For each series, its number for each period of the chart.
-    pub values: Vec<Vec<Option<f64>>>,
-}
-
-impl Then<'_> {
-    /// The numbers of the series `i`, as one more series.
-    fn column(&self, i: usize) -> Option<Column> {
-        let value = |v: &Option<f64>| v.map_or(Value::None(NO_NUMBER), Value::Whole);
-        let values = self.values.get(i)?.iter().map(value);
-        Some((self.name.to_owned(), values.collect()))
-    }
 }
 
 /// A series as a chart draws it and as its numbers print it: its name, and one value for each period.
@@ -366,7 +332,7 @@ fn numbers_of(
             for value in columns.iter().filter_map(|(_, values)| values.get(k)) {
                 row.push(match value {
                     Value::None(words) => Cell::Missing(words),
-                    Value::Whole(v) | Value::Part(v, _) | Value::Low(v) => Cell::Number(number(*v)),
+                    Value::Whole(v) | Value::SoFar(v) | Value::Low(v) => Cell::Number(number(*v)),
                 });
                 let note = value.number().and_then(|_| value.note());
                 words.extend(note.filter(|note| !words.contains(note)));
@@ -387,36 +353,6 @@ fn numbers_of(
         }
     }
     (head, rows)
-}
-
-/// The numbers of `series`, each with columns of words beside its values: `heads` for each series, and for each period a cell
-/// of each head.
-pub fn numbers_beside(
-    frame: &Frame<'_>,
-    plot: &Plot<'_>,
-    series: &[Series<'_>],
-    (heads, cells): (&[String], &[Vec<Vec<String>>]),
-) -> Html {
-    let (mut columns, n) = named(series);
-    if let [(name, _)] = columns.as_mut_slice() {
-        plot.unit.clone_into(name);
-    }
-    let (mut head, mut rows) = numbers_of(plot, n, &columns);
-    // from the last one on, so that the places of the others hold
-    for (at, cells) in cells.iter().enumerate().rev() {
-        let after = at + 2;
-        head.splice(after..after, heads.iter().cloned().map(Head::Number));
-        for (k, row) in &mut rows {
-            if let Some(Cell::Gap(columns, _)) = row.last_mut() {
-                *columns += heads.len();
-                continue;
-            }
-            let mut own = cells.get(*k).cloned().unwrap_or_default();
-            own.resize(heads.len(), String::new());
-            row.splice(after..after, own.into_iter().map(Cell::Number));
-        }
-    }
-    table(frame, head, rows.into_iter().map(|(_, row)| row).collect())
 }
 
 /// The reason why no column has a value in period `k`.

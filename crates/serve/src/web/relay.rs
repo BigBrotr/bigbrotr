@@ -37,11 +37,6 @@ pub(super) fn title(url: &str) -> Html {
     of_parts(url, None, scheme, fmt::visible(rest))
 }
 
-/// The same words with a link to another page than that of the relay; none for a URL that hides a secret path.
-pub(super) fn to(url: &str, href: impl FnOnce() -> String) -> Html {
-    written(url, whole(url).map(|_| href()))
-}
-
 fn parts(url: &str) -> (&str, &str) {
     url.split_at(url.find("://").map_or(0, |at| at + 3))
 }

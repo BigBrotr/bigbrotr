@@ -29,12 +29,6 @@ impl Address {
         Address(given.iter().filter_map(clean).collect())
     }
 
-    /// The bytes of the parameters. The cursor is none of them: the next page of a list has the form of the first one.
-    pub(super) fn bytes(&self) -> usize {
-        let own = self.0.iter().filter(|(name, _)| name != "cursor");
-        own.map(|(name, value)| name.len() + value.len() + 2).sum()
-    }
-
     pub(super) fn has(&self, name: &str) -> bool {
         self.0.iter().any(|(n, _)| n == name)
     }
