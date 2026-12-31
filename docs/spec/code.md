@@ -706,7 +706,7 @@ asked(async |w| w.asks(["stats", "events"], Known::EventsByDay, "2026-03-11\t202
 ```
 
 - The first test that asks fills it, which takes minutes, and the others wait for its lock. After that each only reads, also in the next run. In a hosted run the gate calls the test `fill` before all others.
-- Its name in both engines is `filled_<fingerprint>_<state>`. The fingerprint is that of the script and of every file that decides the rows (`WRITERS` in `crates/world/src/filled.rs`), so a change there fills a new one, and those of two branches stand beside each other. Nothing here removes one.
+- Its name in both engines is `filled_<fingerprint>_<state>`. The fingerprint is that of the script and of every file that decides the rows (`WRITERS` in `crates/world/build.rs`), so a change there fills a new one, and those of two branches stand beside each other. Nothing here removes one.
 - It is a copy of the world that filled it (`CLONE AS`, a template in PostgreSQL), so its parts are as they were. The script stands with it as the comment of the PostgreSQL database. That is written last: a database with no comment is one whose making was killed, and the next test makes it new.
 - The time of a question stands at the moment of the copy.
 
