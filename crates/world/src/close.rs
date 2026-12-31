@@ -26,7 +26,7 @@ pub(crate) async fn close(world: &World) {
     .await;
     timed(
         "a restored backup answers the same",
-        restored(world, installation, &asked),
+        Box::pin(restored(world, installation, &asked)),
     )
     .await;
 }

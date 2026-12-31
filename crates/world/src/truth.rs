@@ -10,8 +10,8 @@ use crate::script::{Away, DAY_MS, Moment, Note, Script};
 /// A question whose answer the script knows.
 #[derive(Clone, Debug)]
 pub enum Known {
-    /// `event <id> --relays`: who has the event, and when the product first had it from there.
-    RelaysOf(Note),
+    /// `event <id> --relays`: who has the event of this id, and when the product first had it from there.
+    RelaysOf(String),
     /// `relay show <relay> --sessions`: the times in which the product listened to the relay of this place in the script.
     Heard(usize),
     /// `stats events`: how many events were written on each day that is over.
@@ -62,7 +62,7 @@ impl Truth {
 
     pub(crate) fn of(&self, question: &Known, record: Record) -> Value {
         match question {
-            Known::RelaysOf(note) => self.relays_of(note),
+            Known::RelaysOf(id) => self.relays_of(id),
             Known::Heard(relay) => self.heard(*relay, record),
             Known::EventsByDay => self.events_by_day(),
             Known::Spread => self.spread(),
@@ -70,9 +70,9 @@ impl Truth {
     }
 
     /// A relay hands an event on in the moment in which it gets it, and one that was away gives it once it is back.
-    fn relays_of(&self, note: &Note) -> Value {
+    fn relays_of(&self, id: &str) -> Value {
         let mut items = Vec::new();
-        for got in self.script.got.iter().filter(|got| got.note.id == note.id) {
+        for got in self.script.got.iter().filter(|got| got.note.id == id) {
             let first_seen = match self.script.away_at(got.relay, got.at) {
                 None => json!(got.at.0),
                 Some(away) => within(away.to, self.now),

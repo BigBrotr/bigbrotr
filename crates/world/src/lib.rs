@@ -23,7 +23,7 @@ pub async fn story(program: &str, start: &str, play: impl AsyncFnOnce(&World)) {
     let world = World::new(program, start);
     let played = async {
         play(&world).await;
-        close::close(&world).await;
+        Box::pin(close::close(&world)).await;
     };
     let played = AssertUnwindSafe(played).catch_unwind().await;
     if played.is_err() {

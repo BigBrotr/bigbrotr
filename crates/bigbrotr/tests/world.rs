@@ -18,7 +18,7 @@ async fn a_relay_that_comes_back_gives_what_it_got_meanwhile() {
         a.gets(&missed, "day 1 12:20").await;
         b.gets(&missed, "day 1 12:20").await;
         w.until("day 2 01:00").await;
-        let relays = |of: &Note| Known::RelaysOf(of.clone());
+        let relays = |of: &Note| Known::RelaysOf(of.id.clone());
         w.asks(
             ["event", &missed.id, "--relays"],
             relays(&missed),
