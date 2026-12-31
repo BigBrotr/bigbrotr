@@ -2,14 +2,14 @@
 
 use axum::extract::Path;
 use bigbrotr_core::doc::{
-    ChecksDoc, Nip11VersionDoc, Nip11VersionsDoc, RelayCountsDoc, RelayDoc, RelaysBy, RelaysDoc,
-    SessionsDoc,
+    ChecksDoc, Nip11VersionDoc, Nip11VersionsDoc, ReadingsDoc, RelayCountsDoc, RelayDoc, RelaysBy,
+    RelaysDoc,
 };
 use bigbrotr_core::nip19::{Input, decode};
-use bigbrotr_query::{CheckFilter, RelayFilter, SessionFilter, country_code};
+use bigbrotr_query::{CheckFilter, ReadingFilter, RelayFilter, country_code};
 
 use super::given::{
-    Between, CheckKind, CountedPer, Ended, Matching, OneRelay, Paged, PagedOrFile, RelayOrder,
+    Between, CheckKind, CountedPer, Matching, OneRelay, Outcome, Paged, PagedOrFile, RelayOrder,
     SessionMethod, Version,
 };
 use super::{Answer, Listed, clock};
@@ -22,7 +22,7 @@ pub(super) fn routes(routes: Routes) -> Routes {
         .public(__path_counts, counts)
         .public(__path_relay, relay)
         .public(__path_checks, checks)
-        .public(__path_sessions, sessions)
+        .public(__path_readings, readings)
         .public(__path_nip11, nip11)
         .public(__path_nip11_version, nip11_version)
 }
@@ -99,24 +99,24 @@ async fn checks(caller: Caller, Relay(url): Relay, mut p: Params) -> Answer<Chec
     Ok(Document(doc.await?))
 }
 
-/// The sessions of one relay, the newest first
+/// The readings of one relay, the newest first
 #[utoipa::path(
     get,
-    path = "/v1/relays/{relay}/-/sessions",
-    params(OneRelay, SessionMethod, Ended, Between, Paged)
+    path = "/v1/relays/{relay}/-/readings",
+    params(OneRelay, SessionMethod, Outcome, Between, Paged)
 )]
-async fn sessions(caller: Caller, Relay(url): Relay, mut p: Params) -> Answer<SessionsDoc> {
+async fn readings(caller: Caller, Relay(url): Relay, mut p: Params) -> Answer<ReadingsDoc> {
     let (since, until) = p.range(clock);
-    let filter = SessionFilter {
+    let filter = ReadingFilter {
         method: p.one("method", params::word),
-        status: p.one("status", params::word),
+        outcome: p.one("outcome", params::word),
         since,
         until,
     };
     let page = p.page();
     p.done()?;
     let core = caller.query();
-    let doc = core.sessions(&url, &filter, page.limit, page.after(), caller.budget());
+    let doc = core.readings(&url, &filter, page.limit, page.after(), caller.budget());
     Ok(Document(doc.await?))
 }
 

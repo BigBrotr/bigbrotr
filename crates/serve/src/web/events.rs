@@ -159,15 +159,9 @@ pub(super) async fn events(
             return (later, None, Ok(None));
         };
         let behind = wait.within(q.behind(&f, few)).await;
-        // whole days are counted with no end, so without the events that are dated later
-        let after_end = match &later {
-            None => Some(0),
-            Some((_, Some(Ok(n)))) => Some(n.unwrap_or(0)).filter(|n| *n <= COUNTED),
-            Some(_) => None,
-        };
         // on the heap, as every future of a whole read
         let count = Box::pin(count(q, &f, budget, few, &wait));
-        let mut count = wait.of_more(count).await.unwrap_or(Ok(None));
+        let count = wait.of_more(count).await.unwrap_or(Ok(None));
         (later, behind, count)
     };
     let (list, (later, behind, count)) = visit.both(rows, beside).await;
@@ -244,8 +238,6 @@ enum Count {
     AtMost(u64),
     /// The events, up to one more than `COUNTED`.
     To(u64),
-    /// The events, all of them.
-    OfDays(u64),
 }
 
 /// What a read beside the rows gives: nothing with an error, for the page has its rows. The log has the error, and a
@@ -320,7 +312,7 @@ impl Total {
             Some(Count::AtMost(most)) => Total::AtMost(most),
             Some(Count::To(n)) if n > COUNTED => Total::MoreThan(COUNTED),
             Some(Count::To(n)) if is_untagged => Total::AtLeast(n.max(shown)),
-            Some(Count::To(n) | Count::OfDays(n)) => Total::Is(n.max(shown)),
+            Some(Count::To(n)) => Total::Is(n.max(shown)),
         }
     }
 }

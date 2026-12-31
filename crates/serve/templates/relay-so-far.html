@@ -1,3 +1,1 @@
-{%- let open = self.0.open_sessions -%}
-{% if self.0.total > 0 || *open == 0 %}<p class="ans"><b class="ans-n">{{ fmt::number(self.0.total) }}</b> <span class="ans-w">{% if self.0.total == 1 %}event{% else %}events{% endif %} received so far</span></p>
-{% endif %}<p class="say">{% if *open > 0 %}{{ fmt::number(open) }} open {% if *open == 1 %}session has{% else %}sessions have{% endif %} no number yet. {% endif %}The events by day come after the next count.</p>
+<p class="ans"><b class="ans-n">{{ fmt::number(self.0.total) }}</b> <span class="ans-w">{% if self.0.total == 1 %}event{% else %}events{% endif %} received so far</span></p>

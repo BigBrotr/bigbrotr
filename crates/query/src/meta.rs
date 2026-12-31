@@ -240,7 +240,8 @@ impl Query {
             record: RecordSpan {
                 first_insert_day: (first > 0).then(|| date(first.into())),
                 complete_to: complete_to.map(|day| date(day.into())),
-                covered_months: (newest > 0).then(|| [created_month(oldest), created_month(newest - 1)]),
+                covered_months: (newest > 0)
+                    .then(|| [created_month(oldest), created_month(newest - 1)]),
             },
             imports: imports
                 .into_iter()

@@ -48,11 +48,7 @@ impl Number {
             }
         };
         let now = beside.ground.map(|ground| q.cut_of(ground, doc.as_of_ms));
-        let Cited {
-            words,
-            at,
-            command,
-        } = cited;
+        let Cited { words, at, command } = cited;
         let Some(cut) = now else {
             lacks("cite", MissingWord::OverBudget);
             return doc;

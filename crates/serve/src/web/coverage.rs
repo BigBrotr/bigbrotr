@@ -535,7 +535,7 @@ pub(super) fn relays(
             let sessions = sessions.and_then(|url| relay::path(context, &url));
             Html::of(&StoppedOf {
                 windows: all.len(),
-                sessions: sessions.map(|path| format!("{path}?view=sessions")),
+                sessions: sessions.map(|path| format!("{path}?view=readings")),
                 all: time,
                 refused: row.refused,
             })

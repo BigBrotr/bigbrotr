@@ -4,8 +4,8 @@
 
 use bigbrotr_core::Method;
 use bigbrotr_core::doc::{
-    Asks, CheckType, GroupBy, Health, Last, Network, PresenceWord, RelayScope, RelayState,
-    RelaysBy, Written, words,
+    Asks, CheckType, GroupBy, Health, Last, Network, PresenceWord, ReadingOutcome, RelayScope,
+    RelayState, RelaysBy, Written, words,
 };
 use bigbrotr_core::kinds::Family;
 use bigbrotr_core::session::Status;
@@ -106,6 +106,7 @@ sets! {
     CheckKind = [query("type", "Type", "The type of the check.", one_of(words::<CheckType>()))];
     SessionMethod = [query("method", "Method", "How collect read the relay.", one_of(words::<Method>()))];
     Ended = [query("status", "Status", "How it ended.", one_of(words::<Status>()))];
+    Outcome = [query("outcome", "Outcome", "How the reading ended.", one_of(words::<ReadingOutcome>()))];
     /// The relays of one event: the ones with these words, or one relay.
     Holders = [
         query("presence", "Presence", "The presence words. Without it: `served` and `announced`.",

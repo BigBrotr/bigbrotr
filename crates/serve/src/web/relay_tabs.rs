@@ -1,5 +1,5 @@
 //! The tabs of the page of a relay beside its summary (docs/spec/web.md#relay): the checks, what the record has of it,
-//! the sessions, and its NIP-11 document.
+//! the readings, and its NIP-11 document.
 
 use std::collections::BTreeSet;
 
@@ -7,12 +7,12 @@ use askama::Template;
 use bigbrotr_core::Method;
 use bigbrotr_core::doc::{
     CheckItem, CheckStatus, CheckType, ChecksDoc, CoverageDoc, CoverageItems, Missing, MissingWord,
-    Nip11VersionDoc, Nip11VersionsDoc, OpenCheck, RelayDoc, Removals, SessionItem, SessionsDoc,
+    Nip11VersionDoc, Nip11VersionsDoc, OpenCheck, ReadingItem, ReadingOutcome, ReadingsDoc,
+    RelayDoc, Removals,
 };
-use bigbrotr_core::session::Status;
 use bigbrotr_core::time::End;
-use bigbrotr_query::filter::{DEFAULT_LIMIT, MAX_LIMIT};
-use bigbrotr_query::{By, CheckFilter, CoverageFilter, ReadError, SessionFilter};
+use bigbrotr_query::filter::DEFAULT_LIMIT;
+use bigbrotr_query::{By, CheckFilter, CoverageFilter, ReadError, ReadingFilter};
 use serde_json::{Map, Value as Json};
 
 use super::address::Address;
@@ -55,7 +55,7 @@ const FIELDS: usize = 20;
 /// The parameters of the list of a tab: those of its document.
 pub(super) struct List {
     checks: CheckFilter,
-    sessions: SessionFilter,
+    readings: ReadingFilter,
     page: Page,
 }
 
@@ -64,10 +64,10 @@ impl List {
     pub(super) fn of(tab: Tab, p: &mut Params) -> List {
         let mut list = List {
             checks: CheckFilter::default(),
-            sessions: SessionFilter::default(),
+            readings: ReadingFilter::default(),
             page: Page::default(),
         };
-        if matches!(tab, Tab::Checks | Tab::Sessions) {
+        if matches!(tab, Tab::Checks | Tab::Readings) {
             let (since, until) = p.range(clock);
             list.page = p.page();
             if tab == Tab::Checks {
@@ -77,9 +77,9 @@ impl List {
                     until,
                 };
             } else {
-                list.sessions = SessionFilter {
+                list.readings = ReadingFilter {
                     method: p.one("method", params::word),
-                    status: p.one("status", params::word),
+                    outcome: p.one("outcome", params::word),
                     since,
                     until,
                 };
@@ -96,8 +96,7 @@ pub(super) enum Read {
     Summary,
     Checks(ChecksDoc),
     Collection(Result<CoverageDoc, Unread>),
-    /// Those of the last 7 days, and those of the list.
-    Sessions(SessionsDoc, SessionsDoc),
+    Readings(ReadingsDoc),
     /// The versions, the current one and the one before it.
     Docs(Nip11VersionsDoc, Vec<Nip11VersionDoc>),
 }
@@ -116,15 +115,9 @@ pub(super) async fn read(tab: Tab, of: &Of<'_>, list: &List) -> Result<Read, Rea
             let coverage = q.coverage(By::Relay, &filter, DEFAULT_LIMIT, None, budget);
             Read::Collection(or_unread("The months of its history", coverage.await)?)
         }
-        Tab::Sessions => {
-            let week = SessionFilter {
-                since: clock("7d", End::First).ok(),
-                ..SessionFilter::default()
-            };
-            let week = q.sessions(url, &week, MAX_LIMIT, None, budget);
-            let sessions = q.sessions(url, &list.sessions, page.limit, page.after(), budget);
-            let (week, sessions) = of.visit.both(week, sessions).await;
-            Read::Sessions(week?, sessions?)
+        Tab::Readings => {
+            let readings = q.readings(url, &list.readings, page.limit, page.after(), budget);
+            Read::Readings(readings.await?)
         }
         Tab::Docs => {
             let versions = q.nip11(url, page.limit, page.after(), budget).await?;
@@ -154,7 +147,7 @@ pub(super) fn part(of: &Of<'_>, doc: &RelayDoc, read: &Read, list: &List) -> Par
         Read::Summary => Part::default(),
         Read::Checks(checks) => of_checks(of, doc, checks, list),
         Read::Collection(coverage) => of_collection(of, doc, coverage),
-        Read::Sessions(week, sessions) => of_sessions(of, doc, week, sessions, list),
+        Read::Readings(readings) => of_readings(of, doc, readings, list),
         Read::Docs(versions, newest) => of_documents(of, doc, versions, newest),
     }
 }
@@ -577,37 +570,29 @@ fn of_collection(of: &Of<'_>, doc: &RelayDoc, coverage: &Result<CoverageDoc, Unr
 }
 
 #[derive(Template)]
-#[template(path = "relay-sessions.html")]
-struct Sessions {
+#[template(path = "relay-readings.html")]
+struct Readings {
     missing: Option<Html>,
-    /// The sessions of 7 days by status, each with its count per method.
-    week: Vec<(Html, Vec<u64>, &'static str)>,
-    /// The count is of the newest ones only.
-    is_cut: bool,
     filters: Html,
-    rows: Vec<Session>,
+    rows: Vec<Reading>,
     pager: Html,
 }
 
-impl Sessions {
-    fn methods(&self) -> [&'static str; 3] {
-        METHODS.map(state::method)
-    }
-}
-
-struct Session {
-    id: u64,
-    status: Html,
+struct Reading {
+    outcome: Html,
+    reason: String,
     method: &'static str,
     access: &'static str,
-    window: Html,
+    /// The time that was asked, and what of it was read.
+    asked: Html,
+    read: Html,
     ran: Html,
-    found: u64,
-    missing: u64,
+    received: u64,
+    compared: u64,
 }
 
-impl Session {
-    fn new(s: &SessionItem) -> Session {
+impl Reading {
+    fn new(r: &ReadingItem) -> Reading {
         // a bound on midnight is a day
         let bound = |second: u64| {
             let ms = i64::try_from(second)
@@ -619,51 +604,52 @@ impl Session {
                 fmt::moment(ms, To::Second)
             }
         };
-        let window = match s.t_from.zip(s.t_to) {
-            Some((from, to)) if from != to => {
+        let window = |from: Option<u64>| match from.zip(r.t_to) {
+            Some((from, to)) if from < to => {
                 fmt::said(&format!("{} to {}", bound(from), bound(to)))
             }
             _ => Html::text("none"),
         };
-        let started = fmt::moment(s.started_ms, To::Second);
-        let ran = match s.ended_ms {
-            Some(ended) if fmt::day_of(ended) == fmt::day_of(s.started_ms) => {
-                format!("{started} to {}", fmt::clock(ended, To::Second))
-            }
-            Some(ended) => format!("{started} to {}", fmt::moment(ended, To::Second)),
-            None => format!("since {started}"),
+        let started = fmt::moment(r.started_ms, To::Second);
+        let ran = if fmt::day_of(r.ended_ms) == fmt::day_of(r.started_ms) {
+            format!("{started} to {}", fmt::clock(r.ended_ms, To::Second))
+        } else {
+            format!("{started} to {}", fmt::moment(r.ended_ms, To::Second))
         };
-        Session {
-            id: s.id,
-            status: coverage::status(s.status),
-            method: state::method(s.method),
-            access: s.access.as_str(),
-            window,
+        let lens = match r.outcome {
+            ReadingOutcome::Complete => Lens::Ok,
+            ReadingOutcome::Interrupted => Lens::Part,
+            ReadingOutcome::Refused => Lens::Down,
+        };
+        Reading {
+            outcome: state::lens(lens, outcome(r.outcome)),
+            reason: r.reason.clone().unwrap_or_default(),
+            method: state::method(r.method),
+            access: r.access.as_str(),
+            asked: window(r.t_from),
+            read: window(r.reached),
             ran: fmt::said(&ran),
-            found: s.found,
-            missing: s.missing,
+            received: r.received,
+            compared: r.compared,
         }
     }
 }
 
-fn of_sessions(
-    of: &Of<'_>,
-    doc: &RelayDoc,
-    week: &SessionsDoc,
-    sessions: &SessionsDoc,
-    list: &List,
-) -> Part {
-    let count = |status: Status, method: Method| {
-        let of = week.items.iter();
-        let n = of
-            .filter(|s| s.status == status && s.method == method)
-            .count();
-        u64::try_from(n).unwrap_or_default()
-    };
-    let by_status = Status::ALL.into_iter().map(|status| {
-        let counts = METHODS.map(|method| count(status, method)).to_vec();
-        (coverage::status(status), counts, coverage::covers(status))
-    });
+const OUTCOMES: [ReadingOutcome; 3] = [
+    ReadingOutcome::Complete,
+    ReadingOutcome::Interrupted,
+    ReadingOutcome::Refused,
+];
+
+fn outcome(of: ReadingOutcome) -> &'static str {
+    match of {
+        ReadingOutcome::Complete => "complete",
+        ReadingOutcome::Interrupted => "interrupted",
+        ReadingOutcome::Refused => "refused",
+    }
+}
+
+fn of_readings(of: &Of<'_>, doc: &RelayDoc, readings: &ReadingsDoc, list: &List) -> Part {
     let path = of.path();
     let mut filters = Filters::new(of.address, &path, &["cursor"]);
     filters.named(
@@ -671,43 +657,31 @@ fn of_sessions(
         "method",
         &METHODS.map(|m| (m.as_str(), state::method(m))),
     );
-    filters.named(
-        "status",
-        "status",
-        &Status::ALL.map(|s| (s.as_str(), state::session(s))),
-    );
-    if list.sessions.until.is_none() {
+    let outcomes = OUTCOMES.map(|o| (outcome(o), outcome(o)));
+    filters.named("outcome", "outcome", &outcomes);
+    if list.readings.until.is_none() {
         filters.named("since", "since", &SINCE);
     }
-    let is_empty = week.items.is_empty() && sessions.items.is_empty();
     let word = MissingWord::NotCollected;
-    let html = Html::of(&Sessions {
-        missing: (!doc.collected && is_empty)
+    let html = Html::of(&Readings {
+        missing: (!doc.collected && readings.items.is_empty())
             .then(|| state::block(Some("Its events"), word, &of.why(word))),
-        week: by_status
-            .filter(|(_, counts, _)| counts.iter().any(|n| *n > 0))
-            .collect(),
-        is_cut: week.next.is_some(),
         filters: filters.into(),
-        rows: sessions.items.iter().map(Session::new).collect(),
-        pager: pager(of, sessions.items.len(), sessions.next.as_deref()),
+        rows: readings.items.iter().map(Reading::new).collect(),
+        pager: pager(of, readings.items.len(), readings.next.as_deref()),
     });
-    let week = format!(
-        "{}?since=7d&limit={MAX_LIMIT}",
-        of.document(Some("sessions"))
-    );
-    let format = "bigbrotr.sessions/1";
     Part {
         body: html,
         numbers: Vec::new(),
         method: vec![Html::text(
-            "A session is one run of questions to the relay. Found: the events that the relay named in the window. \
-             Missing: those that this installation did not have.",
+            "A reading is one run of questions to the relay. A time that no reading got to says nothing of what the \
+             relay has.",
         )],
-        sources: vec![
-            of.source(format, sessions.as_of_ms, list_json(of, "sessions", &[])),
-            of.source(format, sessions.as_of_ms, week),
-        ],
+        sources: vec![of.source(
+            "bigbrotr.readings/1",
+            readings.as_of_ms,
+            list_json(of, "readings", &[]),
+        )],
     }
 }
 

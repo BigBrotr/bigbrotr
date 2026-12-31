@@ -268,8 +268,8 @@ document = "checks"
 "empty" = { answers = 404, refused = "not-found" }
 
 [[page]]
-routes = ["/v1/relays/{relay}/-/sessions"]
-ask = "/relays/wss/relay.example.com?view=sessions"
+routes = ["/v1/relays/{relay}/-/readings"]
+ask = "/relays/wss/relay.example.com?view=readings"
 document = "sessions"
 [page.on]
 "empty" = { answers = 404, refused = "not-found" }

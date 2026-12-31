@@ -1,0 +1,18 @@
+{%- if let Some(missing) = missing %}
+{{ missing }}
+{%- else %}
+{{ filters }}
+<section class="block" id="list" aria-labelledby="h-list">
+  <div class="head"><h2 id="h-list">Readings, newest first</h2></div>
+  {%- if rows.is_empty() %}
+  <p class="say">No reading of this relay is in this filter.</p>
+  {%- else %}
+  <table class="tbl rows wide dense"><thead><tr><th>Outcome</th><th>Reason</th><th>Method</th><th>Access</th><th>Asked (UTC)</th><th>Read (UTC)</th><th>Ran (UTC)</th><th class="num">Received</th><th class="num">Compared</th></tr></thead><tbody>
+  {%- for r in rows -%}
+  <tr><td class="lead">{{ r.outcome }}</td><td data-k="reason">{{ r.reason }}</td><td data-k="method">{{ r.method }}</td><td data-k="access">{{ r.access }}</td><td class="w" data-k="asked"><span class="say">{{ r.asked }}</span></td><td class="w" data-k="read"><span class="say">{{ r.read }}</span></td><td class="w" data-k="ran"><span class="say">{{ r.ran }}</span></td><td class="num" data-k="received">{{ fmt::number(r.received) }}</td><td class="num" data-k="compared">{{ fmt::number(r.compared) }}</td></tr>
+  {%- endfor -%}
+  </tbody></table>
+  {%- endif %}
+  {{ pager }}
+</section>
+{%- endif %}

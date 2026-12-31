@@ -1,5 +1,5 @@
 //! The page of one relay (docs/spec/web.md#relay), for two readers: a person who chooses a relay, and the operator of
-//! it. The summary answers first; the tabs `view=` give the checks, the record, the sessions and the NIP-11 document.
+//! it. The summary answers first; the tabs `view=` give the checks, the record, the readings and the NIP-11 document.
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -45,7 +45,7 @@ pub(super) enum Tab {
     Summary,
     Checks,
     Collection,
-    Sessions,
+    Readings,
     Docs,
 }
 
@@ -54,7 +54,7 @@ impl Tab {
         (Tab::Summary, "", "Summary"),
         (Tab::Checks, "checks", "Checks"),
         (Tab::Collection, "collection", "Collection"),
-        (Tab::Sessions, "sessions", "Sessions"),
+        (Tab::Readings, "readings", "Readings"),
         (Tab::Docs, "docs", "Documents"),
     ];
 
@@ -64,7 +64,7 @@ impl Tab {
             Tab::Summary => "Its summary",
             Tab::Checks => "Its checks",
             Tab::Collection => "The events of this relay",
-            Tab::Sessions => "Its sessions",
+            Tab::Readings => "Its readings",
             Tab::Docs => "Its NIP-11 documents",
         }
     }
@@ -745,9 +745,11 @@ impl<'a> Operator<'a> {
         };
         let mut day = Vec::new();
         if let Some(live) = &doc.live {
-            let (l, h) = (live.sockets.live, live.sockets.history);
-            day.push(one(l.into(), "live socket", "live sockets"));
-            day.push(one(h.into(), "history socket", "history sockets"));
+            let live = match live.since_ms {
+                Some(since) => format!("heard live since {}", (form.clock)(since)),
+                None => "not heard live now".to_owned(),
+            };
+            day.push(live);
         }
         day.push(one(doc.latency.checks, "check", "checks"));
         let received = doc.received.last_24h;
