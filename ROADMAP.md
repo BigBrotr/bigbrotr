@@ -22,7 +22,7 @@ The shape of the whole is the design in #2640, and each part is a piece of it. A
 
 | No. | Part | Issue | Holds | After | Bridges |
 |---|---|---|---|---|---|
-| 1 | The test world | #3098 | Made relays with a known truth, one clock, a proxy that cuts at every statement; the first story. The author of a part writes the stories that the part needs before the part begins | | |
+| 1 | The test world | #3098 | Made relays with a known truth, one clock, a proxy that cuts at every statement; the filled databases; the first story. The author of a part writes its questions, its stops and the inputs of its real faults before the part begins, and a story only for a fault that no cheaper place can show | | |
 | 2 | The model | #3102 | The arrival spread, from the count to the page: the frame of a count and the frame of a question, the style of all the others | 1 | makes A, B, C |
 | 3 | Statistics and questions | #3063 | One runner for every count; a question described once | 2 | removes A, B |
 | 4 | The epoch | #3066 | One way in for every writer, one line of numbers for epochs and removals, one answer to which epochs are open and which days are closed | 1 | makes D |
