@@ -200,6 +200,8 @@ async fn counted_again(installation: &Installation) {
 
 /// A backup, restored into an empty installation that then answers every question of the story.
 async fn restored(world: &World, installation: &Installation, asked: &[Asked]) {
+    // Its daily backup or the check of it can hold the lock.
+    installation.stop("maintain").await;
     let backup = installation.doc("cli", &["backup", "run"]).await;
     let id = backup["id"].as_str().unwrap_or_default();
     let other = Installation::empty(&installation.host).await;

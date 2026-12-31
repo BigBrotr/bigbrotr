@@ -273,8 +273,8 @@ impl World {
         .await;
     }
 
-    /// `until`, and maintain is killed once at each statement that writes into ClickHouse and has one of `words`: the engine has
-    /// done it, and maintain has no answer. How many times it was killed.
+    /// `until`, and maintain is killed once at each statement that writes into ClickHouse and has one of `words`: the engine
+    /// has done it, and maintain has no answer. How many times it was killed.
     pub async fn until_killed_at(&self, words: &'static [&'static str], at: &str) -> usize {
         lock(&self.seen).cuts = Cuts {
             at: words,
