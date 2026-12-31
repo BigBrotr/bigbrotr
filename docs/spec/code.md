@@ -696,6 +696,20 @@ Day 1 is 1 March 2026 in UTC. `asks` takes the arguments of a command, what the 
 - A fault that needs events too rare to wait for is planted: `plant` changes ClickHouse as the fault leaves it, and says what the checks have to find.
 - `cargo nextest run -p bigbrotr --test world --no-capture` prints what each check took. `BB_WORLD_STATEMENTS=<file>` writes every statement with its role and its time.
 
+<a id="filled"></a>
+### The filled database
+
+A test of a question writes nothing. It asks a database that one story has filled, with the real roles, and holds the answer against the script of that story. All these tests are one program, `crates/bigbrotr/tests/questions.rs`, and `questions/script.rs` says what happened: 40 days on three relays.
+
+```rust
+asked(async |w| w.asks(["stats", "events"], Known::EventsByDay, "2026-03-11\t2026-04-09").await).await;
+```
+
+- The first test that asks fills it, which takes minutes, and the others wait for its lock. After that each only reads, also in the next run. In a hosted run the gate calls the test `fill` before all others.
+- Its name in both engines is `filled_<fingerprint>_<state>`. The fingerprint is that of the script and of every file that decides the rows (`WRITERS` in `crates/world/src/filled.rs`), so a change there fills a new one, and those of two branches stand beside each other. Nothing here removes one.
+- It is a copy of the world that filled it (`CLONE AS`, a template in PostgreSQL), so its parts are as they were. The script stands with it as the comment of the PostgreSQL database. That is written last: a database with no comment is one whose making was killed, and the next test makes it new.
+- The time of a question stands at the moment of the copy.
+
 <a id="integration"></a>
 ### Integration with real engines
 

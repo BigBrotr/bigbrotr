@@ -3,13 +3,14 @@
 
 use nostr::prelude::{Event, EventId, Kind, PublicKey, Signature, Tag, Timestamp, UnsignedEvent};
 use secp256k1::{Keypair, schnorr};
+use serde::{Deserialize, Serialize};
 
 pub(crate) const DAY_MS: i64 = 86_400_000;
 /// The first moment of day 1, 1 March 2026 in UTC. It is fixed, so each run of a story has the same days and months.
 pub(crate) const DAY_ONE_MS: i64 = 1_772_323_200_000;
 
 /// A moment of a world, in Unix ms. A story writes it as `day 2 01:00`, `day 1 12:00:01.500`.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 pub struct Moment(pub i64);
 
 impl From<&str> for Moment {
@@ -59,7 +60,7 @@ impl Moment {
 }
 
 /// An event that an author signed.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Post {
     /// Lower-case hex, as `by`, the key of its author.
     pub id: String,
@@ -99,7 +100,7 @@ pub(crate) fn sign(
 }
 
 /// One relay got one event.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub(crate) struct Got {
     pub(crate) relay: usize,
     pub(crate) post: Post,
@@ -107,14 +108,14 @@ pub(crate) struct Got {
 }
 
 /// A relay could not be reached from `from` to `to`. What its own clients wrote to it in that time it has.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
 pub(crate) struct Away {
     pub(crate) relay: usize,
     pub(crate) from: Moment,
     pub(crate) to: Moment,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub(crate) struct Script {
     /// The moment in which the installation is made.
     pub(crate) start: Moment,

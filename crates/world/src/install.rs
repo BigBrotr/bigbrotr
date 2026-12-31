@@ -56,6 +56,13 @@ impl Clock {
     }
 }
 
+/// Whether the installations of a world make backups: maintain makes the first one before it counts anything.
+#[derive(Clone, Copy)]
+pub(crate) enum Backup {
+    OnS3,
+    None,
+}
+
 /// What the installations of a world have in common.
 pub(crate) struct Host {
     program: PathBuf,
@@ -66,7 +73,8 @@ pub(crate) struct Host {
     /// The URL of each relay, and the address of all.
     relays: Vec<String>,
     address: String,
-    backups: String,
+    /// Where the backups go.
+    backups: Option<String>,
 }
 
 impl Host {
@@ -74,8 +82,8 @@ impl Host {
         program: &Path,
         relays: Vec<String>,
         address: String,
-        at: Moment,
         seen: Shared,
+        backup: Backup,
     ) -> Host {
         let now = SystemTime::now()
             .duration_since(UNIX_EPOCH)
@@ -84,9 +92,11 @@ impl Host {
         let folder = program.with_file_name("worlds").join(&name);
         std::fs::create_dir_all(&folder).unwrap_or_else(|e| panic!("a folder for the world: {e}"));
         let clock = Clock(folder.join("clock"));
-        clock.run(at);
         let server = std::env::var("BB_TEST_S3").unwrap_or_else(|_| S3.to_owned());
-        let backups = format!("s3://bigbrotr-test/{name}?endpoint={server}");
+        let backups = match backup {
+            Backup::OnS3 => Some(format!("s3://bigbrotr-test/{name}?endpoint={server}")),
+            Backup::None => None,
+        };
         Host {
             program: program.to_owned(),
             folder,
@@ -100,8 +110,9 @@ impl Host {
 
     /// Removes what the backups of the world have left on the S3 server of the tests.
     pub(crate) async fn clear(&self) {
-        let target = Target::parse(&self.backups, || Ok(S3_KEY.to_owned()));
-        let target = target.unwrap_or_else(|e| panic!("{}: {e}", self.backups));
+        let Some(backups) = &self.backups else { return };
+        let target = Target::parse(backups, || Ok(S3_KEY.to_owned()));
+        let target = target.unwrap_or_else(|e| panic!("{backups}: {e}"));
         for file in target.files("").await.unwrap_or_default().keys() {
             let _ = target.delete(file).await;
         }
@@ -136,9 +147,14 @@ pub(crate) struct Installation {
 }
 
 impl Installation {
-    /// Two empty databases, and the files that `init --secrets` and `config env` make of the settings of the world.
+    /// An installation with two empty databases.
     pub(crate) async fn empty(host: &Arc<Host>) -> Installation {
-        let db = Box::pin(TempDb::unmigrated()).await;
+        Installation::on(host, Box::pin(TempDb::unmigrated()).await)
+    }
+
+    /// An installation on the databases `db`, with the files that `init --secrets` and `config env` make of the settings of
+    /// the world.
+    pub(crate) fn on(host: &Arc<Host>, db: TempDb) -> Installation {
         let folder = host.folder.join(db.name());
         let write = |name: &str, text: &str| {
             let file = folder.join(name);
@@ -162,7 +178,7 @@ impl Installation {
             ".env",
             &format!(
                 "BIGBROTR_DATA=./data\nBIGBROTR_UID={uid}\nBIGBROTR_GID={gid}\nBIGBROTR_BACKUP_URL={}\n",
-                host.backups
+                host.backups.as_deref().unwrap_or_default()
             ),
         );
         let password = format!("{}\n", db.clickhouse_password());
@@ -253,7 +269,10 @@ impl Installation {
                 "BIGBROTR_POSTGRES_URL",
                 format!("postgres://{}@{pg}/{name}", login(&postgres)),
             )
-            .env("BIGBROTR_BACKUP_URL", &self.host.backups)
+            .env(
+                "BIGBROTR_BACKUP_URL",
+                self.host.backups.as_deref().unwrap_or_default(),
+            )
             .env(
                 "BIGBROTR_BACKUP_CREDENTIALS_FILE",
                 at("secrets/backup_credentials"),

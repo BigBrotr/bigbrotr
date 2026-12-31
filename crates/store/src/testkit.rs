@@ -46,10 +46,12 @@ use crate::{Engine, Error, Store, clickhouse_client};
 
 pub mod ranking;
 mod server;
+mod standing;
 #[cfg(test)]
 mod tests;
 
 pub use server::OwnClickHouse;
+pub use standing::Making;
 
 /// The engines of `compose.yaml`, as `tools/gate` sets them.
 const CLICKHOUSE_URL: &str = "http://bigbrotr:bigbrotr@127.0.0.1:18123";
@@ -254,13 +256,7 @@ impl TempDb {
         // Boxed: this future is part of the future of each such test.
         let mut db = Box::pin(TempDb::unmigrated_on(clickhouse_admin(), postgres_url())).await;
         db.shares = Shares::Both;
-        for sql in [
-            "CREATE USER IF NOT EXISTS canon_loader IDENTIFIED WITH no_password HOST IP '127.0.0.1', IP '::1'".to_owned(),
-            format!("GRANT SELECT ON {}.relay_canon TO canon_loader", db.name),
-        ] {
-            let made = db.clickhouse().query_raw(&sql).execute().await;
-            made.unwrap_or_else(|e| panic!("{sql}: {e}"));
-        }
+        map_loader(db.clickhouse(), &db.name).await;
         db
     }
 
@@ -280,15 +276,23 @@ impl TempDb {
             );
         }
 
-        // Boxed: this future is part of the future of every test.
-        let number = Box::pin(Number::take(&admin, 0)).await;
         let name = fresh_name();
         admin
             .query_raw(&format!("CREATE DATABASE {name}"))
             .execute()
             .await
             .expect("CREATE DATABASE in ClickHouse");
-        let pg_db = create_postgres(&pg_admin, &name).await;
+        create_postgres(&pg_admin, &name).await;
+        TempDb::open(name, ch_admin, pg_url).await
+    }
+
+    /// The pair `name`, which is there in both engines.
+    async fn open(name: String, ch_admin: ClickHouseUrl, pg_url: String) -> TempDb {
+        let pg_admin: tokio_postgres::Config = pg_url.parse().expect("BB_TEST_POSTGRES");
+        // Boxed: this future is part of the future of every test.
+        let number = Box::pin(Number::take(&clickhouse_client(&ch_admin), 0)).await;
+        let mut pg_db = pg_admin.clone();
+        pg_db.dbname(&name);
         let ch_db = ClickHouseUrl {
             database: Some(name.clone()),
             ..ch_admin.clone()
@@ -877,6 +881,17 @@ fn clickhouse_admin() -> ClickHouseUrl {
     ClickHouseUrl {
         database: None,
         ..ClickHouseUrl::parse(&url).expect("BB_TEST_CLICKHOUSE")
+    }
+}
+
+/// Makes `canon_loader`, the user as which the relay map loads, and lets it read the map of the database `name`.
+async fn map_loader(ch: &clickhouse::Client, name: &str) {
+    for sql in [
+        "CREATE USER IF NOT EXISTS canon_loader IDENTIFIED WITH no_password HOST IP '127.0.0.1', IP '::1'".to_owned(),
+        format!("GRANT SELECT ON {name}.relay_canon TO canon_loader"),
+    ] {
+        let made = ch.query_raw(&sql).execute().await;
+        made.unwrap_or_else(|e| panic!("{sql}: {e}"));
     }
 }
 

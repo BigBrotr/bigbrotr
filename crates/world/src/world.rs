@@ -3,14 +3,15 @@
 use std::net::Ipv4Addr;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use bigbrotr_core::{Event, EventId, Kind, PubKey};
 use bigbrotr_replay::{Config, Handle, Rate, Server};
+use bigbrotr_store::testkit::{Making, TempDb};
 use secp256k1::Keypair;
 use tokio::sync::OnceCell;
 
-use crate::install::{Host, Installation, until};
+use crate::install::{Backup, Host, Installation, until};
 use crate::proxy::{Shared, lock};
 use crate::script::{Away, DAY_MS, DAY_ONE_MS, Got, Moment, Post, Script, sign};
 use crate::truth::{self, Known, Truth};
@@ -23,6 +24,7 @@ const HOUR_MS: i64 = 3_600_000;
 
 pub struct World {
     program: PathBuf,
+    backup: Backup,
     script: Mutex<Script>,
     /// The time of the product: it stands while the story is played, and runs from the end of each `until`.
     now: Mutex<Moment>,
@@ -71,9 +73,10 @@ pub struct Relay<'w> {
 pub struct Author(Keypair);
 
 impl World {
-    pub(crate) fn new(program: &str, start: &str) -> World {
+    pub(crate) fn new(program: &str, start: &str, backup: Backup) -> World {
         World {
             program: program.into(),
+            backup,
             script: Mutex::new(Script {
                 start: start.into(),
                 relays: Vec::new(),
@@ -90,6 +93,45 @@ impl World {
             found: Mutex::default(),
             planted: Mutex::default(),
         }
+    }
+
+    /// The world whose record stands as the pair `name`, at the moment in which it was filled. Nothing more happens in it.
+    pub(crate) async fn standing(program: &str, name: &str) -> Option<World> {
+        let (db, says) = TempDb::standing(name).await?;
+        let (script, now): (Script, Moment) =
+            serde_json::from_str(&says).unwrap_or_else(|e| panic!("the script of {name}: {e}"));
+        let world = World::new(program, "day 1 00:00", Backup::None);
+        let (urls, seen) = (script.relays.clone(), Arc::clone(&world.seen));
+        let host = Host::new(
+            &world.program,
+            urls,
+            RELAYS_AT.to_string(),
+            seen,
+            Backup::None,
+        );
+        host.clock.stand(now);
+        let installation = Installation::on(&Arc::new(host), db);
+        Some(World {
+            script: Mutex::new(script),
+            now: Mutex::new(now),
+            installation: OnceCell::new_with(Some(installation)),
+            ..world
+        })
+    }
+
+    /// Makes the pair of `making` of the record as it is now, for `standing`. No role runs after it.
+    pub(crate) async fn stand(&self, making: &Making) {
+        let installation = self.installation().await;
+        for role in ["maintain", "census", "collect", "serve"] {
+            installation.stop(role).await;
+        }
+        let ran = lock(&self.runs)
+            .take()
+            .map_or(0, |since| ms(since.elapsed()));
+        let now = Moment(lock(&self.now).0 + ran);
+        let says = serde_json::to_string(&(self.script(), now));
+        let says = says.unwrap_or_else(|e| panic!("the script: {e}"));
+        installation.db.stand(making, &says).await;
     }
 
     /// A new relay, which the installation collects. All come before the first event.
@@ -131,7 +173,8 @@ impl World {
             .get_or_init(async || {
                 let (urls, at) = (self.script().relays, *lock(&self.now));
                 let (address, seen) = (RELAYS_AT.to_string(), Arc::clone(&self.seen));
-                let host = Host::new(&self.program, urls.clone(), address, at, seen);
+                let host = Host::new(&self.program, urls.clone(), address, seen, self.backup);
+                host.clock.run(at);
                 let made = Installation::empty(&Arc::new(host)).await;
                 let made = made.made_by(&["migrate"]).await;
                 let made = made.unwrap_or_else(|e| panic!("{e}"));
@@ -190,8 +233,7 @@ impl World {
         installation.stop("maintain").await;
         installation.stop("census").await;
         if let Some(since) = lock(&self.runs).take() {
-            let ran = i64::try_from(since.elapsed().as_millis()).unwrap_or(i64::MAX);
-            lock(&self.now).0 += ran;
+            lock(&self.now).0 += ms(since.elapsed());
         }
         let now = *lock(&self.now);
         assert!(
@@ -408,6 +450,10 @@ impl Relay<'_> {
             world.heard([self.index].into_iter()).await;
         }
     }
+}
+
+fn ms(time: Duration) -> i64 {
+    i64::try_from(time.as_millis()).unwrap_or(i64::MAX)
 }
 
 /// `event` as the relays send it.

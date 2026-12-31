@@ -130,12 +130,14 @@ impl Truth {
     }
 
     /// By day, then by kind.
+    /// The answer to a question that names no days: the last 30 that are over.
     fn events_by_day(&self) -> Value {
-        let over = Moment(self.now.0 - DAY_MS).date();
+        let ago = |days: i64| Moment(self.now.0 - days * DAY_MS).date();
+        let (first, over) = (ago(30), ago(1));
         let mut events: BTreeMap<(String, u16), u64> = BTreeMap::new();
         for post in self.script.posts() {
             let day = post.created_at.date();
-            if day <= over {
+            if (&first..=&over).contains(&&day) {
                 *events.entry((day, post.kind)).or_default() += 1;
             }
         }
