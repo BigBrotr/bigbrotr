@@ -399,7 +399,7 @@ async fn maintain(db: &TempDb, now: SystemTime) {
         assert!(done.failed.is_empty() && done.beside.is_empty(), "{done:?}");
     }
     let done = Box::pin(day::run(job, now, K)).await.unwrap();
-    let done = done.expect("nothing else counts");
+    let done = done.unwrap();
     assert!(done.failed.is_empty() && !done.waits, "{done:?}");
 }
 
@@ -422,7 +422,7 @@ async fn holds(db: &TempDb, n: usize, when: &str) {
         let (day, state): (i32, String) = (row.get(0), row.get(1));
         assert_eq!(
             (u64::try_from(day).unwrap(), state.as_str()),
-            (D + n as u64, "ok"),
+            (D + u64::try_from(n).unwrap(), "ok"),
             "{table}, {when}"
         );
     }

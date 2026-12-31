@@ -108,16 +108,6 @@ impl Ways {
         }
         true
     }
-
-    /// `relays` with an open socket each, and `places` free.
-    #[cfg(test)]
-    pub(crate) fn open(places: usize, relays: impl IntoIterator<Item = RelayId>) -> Ways {
-        let mut ways = Ways::new(places);
-        for relay in relays {
-            ways.add(relay, Reach::Open, "");
-        }
-        ways
-    }
 }
 
 #[cfg(test)]

@@ -3,6 +3,8 @@
 //! this test writes byte by byte by the format: https://parquet.apache.org/docs/file-format/ and the compact protocol of
 //! Thrift.
 
+#![allow(clippy::unwrap_used)]
+
 use std::io::Cursor;
 use std::path::{Path, PathBuf};
 

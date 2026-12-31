@@ -117,7 +117,7 @@ impl Times {
 
     /// The time that is read next. A window can be longer than one turn reads: what is left is due again.
     pub(crate) fn next(&self, now: Now) -> Option<(Why, Window)> {
-        let new = self.new(now).next();
+        let new = self.not_read(now).next();
         // The past waits for what is young and due again: that changes most.
         let is_young = |w: &Window| w.t_to > now.now.saturating_sub(DAY);
         let again = if new.as_ref().is_some_and(is_young) {
@@ -148,7 +148,7 @@ impl Times {
     }
 
     /// Those times as they are read: the newest one with the whole last day, as events come late.
-    fn new(&self, now: Now) -> impl Iterator<Item = Window> {
+    fn not_read(&self, now: Now) -> impl Iterator<Item = Window> {
         self.unread(now).map(move |w| {
             let day = now.now.saturating_sub(DAY).max(now.since);
             let t_from = match w.t_to == now.now {

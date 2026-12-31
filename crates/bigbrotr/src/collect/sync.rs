@@ -159,13 +159,13 @@ mod tests {
             vec![
                 row(4, A, w(10, 100)),
                 row(7, A, w(200, 300)),
-                row(9, B, w(0, 50)),
+                row(9, B, w(0, 500)),
             ]
         };
         s.read(rows());
         assert_eq!(
             (next(&s, A), next(&s, B)),
-            (Some((4, w(10, 100))), Some((9, w(0, 50))))
+            (Some((4, w(10, 100))), Some((9, w(0, 500))))
         );
         assert!(s.asked(4) && !s.asked(4));
         s.came(4, 60, Some(Reason::NoAnswer), 0);

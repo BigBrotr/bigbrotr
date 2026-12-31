@@ -239,25 +239,6 @@ impl Inbox {
         };
         (Sinks { live, history }, inbox)
     }
-
-    /// All reports on the one channel of `reports`, whose sender is `own`: a test then chooses the order of all of them.
-    #[cfg(test)]
-    pub(super) fn one(reports: mpsc::Receiver<Report>, own: mpsc::Sender<Report>) -> Inbox {
-        Inbox {
-            live: reports,
-            history: mpsc::channel(1).1,
-            own,
-        }
-    }
-}
-
-/// The sinks of an actor whose reports all go to `sink` (`Inbox::one`).
-#[cfg(test)]
-pub(super) fn one_sink(sink: mpsc::Sender<Report>) -> Sinks {
-    Sinks {
-        live: sink.clone(),
-        history: sink,
-    }
 }
 
 /// Runs until every actor has ended and `stopping` has fired. Then the stage drains both channels, the queue of the

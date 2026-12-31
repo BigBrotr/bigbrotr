@@ -102,7 +102,7 @@ async fn the_times_of_each_relay() {
             })
             .collect();
         let (whole, half) = (DEC - OCT, DEC - MID);
-        #[allow(clippy::cast_precision_loss)]
+        #[allow(clippy::cast_precision_loss, clippy::as_conversions)]
         let half = half as f64 / whole as f64;
         assert_eq!(
             shown,

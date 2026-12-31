@@ -74,7 +74,7 @@ impl Account {
             return None;
         }
         let known = if by_lists {
-            (free.saturating_sub(READING) / 4).max(READING)
+            (free.saturating_sub(READING) / 4).max(READING) / KNOWN * KNOWN
         } else {
             0
         };

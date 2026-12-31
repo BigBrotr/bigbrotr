@@ -7,8 +7,11 @@ const DAY: u64 = 86_400;
 /// The second of the reads.
 const NOW: u64 = 1_000 * DAY;
 
+/// The kinds of a stretch, and its time.
+type Stretch<'a> = (&'a [u16], Range);
+
 /// What the rows say with kind 7 at `skip`: of each relay its last read, and its stretches by kinds.
-fn at(relays: &[(u64, &[(&[u16], Range)])]) -> CoverageAt {
+fn at(relays: &[(u64, &[Stretch<'_>])]) -> CoverageAt {
     let policy = KindPolicy::new(&[(Selector::Kind(Kind(7)), Level::Skip)], Level::Full).unwrap();
     let mut of = CoverageAt {
         at_ms: i64::try_from(NOW * 1000).unwrap() + 500,

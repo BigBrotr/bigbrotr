@@ -327,10 +327,8 @@ async fn robots_and_noindex() {
 async fn an_unknown_address_links_what_is_there() {
     let db = TempDb::new().await;
     let mut whole = web::with_api(web::pages());
-    for path in ["/relays"] {
-        if !whole.mounted().has(path) {
-            whole = whole.public(path, on_get(async || ""));
-        }
+    if !whole.mounted().has("/relays") {
+        whole = whole.public("/relays", on_get(async || ""));
     }
     let now = web::with_api(web::pages());
     let mut listed = Vec::new();

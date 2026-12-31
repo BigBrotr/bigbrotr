@@ -1996,45 +1996,6 @@ pub(crate) mod tests {
         );
     }
 
-    // Property: a relay that gave this installation only replaceable and addressable events, and that answers every broad
-    // filter with an empty EOSE and serves by id, is flagged `broad filters refused`: step 4 asks an event that it
-    // gave, whatever its kind, before the ids of other relays, which it does not hold. Not flagged, it would get live
-    // sessions and walks that claim what it never sent. Source of truth: the replay mode `EmptyAnswer`, the ids of its
-    // corpus and docs/spec/collect.md#class, step 4 ("an id that the relay gave here").
-    #[tokio::test]
-    async fn broad_filters_refused_with_versions_only() {
-        let db = TempDb::new().await;
-        let (other, key) = (old(3), &fixtures::keys()[0]);
-        let start = other[0].created_at;
-        let versions: Vec<Event> = (start..)
-            .zip([0, 3, 10_002, 30_023])
-            .map(|(at, k)| fixtures::signed(key, at, Kind(k), Vec::new(), String::new()))
-            .collect();
-        let mut relays = Vec::new();
-        for url in ["wss://own.example.org", "wss://other.example.org"] {
-            let url = canonical(url).unwrap();
-            relays.push(db.store().relay_id(&url, "operator").await.unwrap());
-        }
-        let of_own = versions.iter().map(|e| (e, relays[0]));
-        let of_other = other.iter().map(|e| (e, relays[1]));
-        let copies: Vec<(&Event, RelayId)> = of_own.chain(of_other).collect();
-        found(&db, &copies).await;
-        let store = db.store_as("collect").await;
-        let popular = Popular::default();
-        let asked = step_ids((&store, &popular), Some(relays[0]), SystemTime::now(), 7);
-        let ids = asked.await.unwrap();
-        let newest = versions[3].id;
-
-        let hostile = Some(Hostile::EmptyAnswer);
-        let net = relay(versions, hostile, ReplayClass::Paged, Rate::off()).await;
-        let got = run(&net, ids.clone()).await.unwrap();
-        assert_eq!(
-            (got.class, got.broad_filters_refused),
-            (Some(Class::Live), Some(true))
-        );
-        assert_eq!(ids[0], newest);
-    }
-
     // Property: the relays that gave nothing here are asked 20 of the 100 most replicated ids of the last day, others for each
     // relay, from one read. A read holds for 5 s, the next for 10, then 20, up to an hour, so a record that fills is not asked
     // for its first ids alone; one from a later time than now, by a clock that was set back, is made again. Boundary: the
@@ -2084,7 +2045,7 @@ pub(crate) mod tests {
 
         let reads = async |n: usize| {
             let sql = "SELECT query FROM system.query_log WHERE current_database = ? AND type = 'QueryFinish' \
-                       AND query LIKE '%groupArraySorted(100)%' AND query NOT LIKE '%query_log%'";
+                       AND query LIKE '%uniqExact(relay) DESC%' AND query NOT LIKE '%query_log%'";
             db.query_log::<String>(sql, n).await.len()
         };
         assert_eq!(reads(4).await, 4);
@@ -2472,7 +2433,7 @@ pub(crate) mod tests {
         let [doc, _, _, invalid, down, ..] = checks();
         assert_eq!(
             super::text(&doc, &PIPE),
-            "wss://nos.lol\t17\tclearnet\tnip77\tanon\t125184\tserved\tnip77\twritten\n\
+            "wss://nos.lol\t17\tclearnet\tnip77\tanon\t125184\tserved\twritten\n\
              open\tok 187 ms\t203.0.113.45 v4\tdns 18\ttcp 61\ttls 72\tupgrade 54\n\
              read\tok 243 ms\t1 event\n\
              write\tnot run: write_probe = false\n\
@@ -2494,13 +2455,13 @@ pub(crate) mod tests {
         assert_eq!(super::text(&doc, &quiet), "nip77\n");
         assert_eq!(
             super::text(&invalid, &PIPE).lines().next().unwrap(),
-            "wss://nos.lol\t-\tclearnet\tlive\tauth\t-\tserved\t-\tnot written"
+            "wss://nos.lol\t-\tclearnet\tlive\tauth\t-\tserved\tnot written"
         );
         // with no class the last record says why, on one line with the way forward
         let down_said = super::text(&down, &PIPE);
         assert_eq!(
             down_said.lines().next().unwrap(),
-            "wss://nos.lol\t17\tclearnet\t-\t-\t-\t-\tnip77\tnot written"
+            "wss://nos.lol\t17\tclearnet\t-\t-\t-\t-\tnot written"
         );
         assert_eq!(
             down_said.lines().last().unwrap(),

@@ -684,16 +684,14 @@ fn image_holds_what_the_crates_embed() {
     ] {
         assert!(embedded.contains(Path::new(known)), "{known}: {embedded:?}");
     }
-    for file in ["Dockerfile"] {
-        let dockerfile = read(file);
-        let copied = copied(&dockerfile);
-        let missing: Vec<&PathBuf> = embedded
-            .iter()
-            .filter(|path| !copied.iter().any(|copy| path.starts_with(copy)))
-            .collect();
-        assert!(missing.is_empty(), "{file} does not copy {missing:?}");
-        let mut unused = copied;
-        unused.retain(|copy| !embedded.iter().any(|path| path.starts_with(copy)));
-        assert_eq!(unused, ["Cargo.toml", "Cargo.lock", "crates"], "{file}");
-    }
+    let dockerfile = read("Dockerfile");
+    let copied = copied(&dockerfile);
+    let missing: Vec<&PathBuf> = embedded
+        .iter()
+        .filter(|path| !copied.iter().any(|copy| path.starts_with(copy)))
+        .collect();
+    assert!(missing.is_empty(), "Dockerfile does not copy {missing:?}");
+    let mut unused = copied;
+    unused.retain(|copy| !embedded.iter().any(|path| path.starts_with(copy)));
+    assert_eq!(unused, ["Cargo.toml", "Cargo.lock", "crates"]);
 }

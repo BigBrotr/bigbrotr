@@ -402,14 +402,8 @@ impl Inputs<'_> {
         // One tally for the process, with none of the state that the run before a pause told of itself.
         let tally = self.tally.next_run();
         let begun = async {
-            let started = start(
-                ch,
-                pg,
-                (self.urls.clone(), &self.setup),
-                &handles.store,
-                waiting,
-            )
-            .await?;
+            let of_history = (self.urls.clone(), &self.setup);
+            let started = Box::pin(start(ch, pg, of_history, &handles.store, waiting)).await?;
             // The governor, the relay status rows and the connection budget have connections of their own, so a row
             // never waits behind an epoch transaction, nor a count behind a tick.
             let of_governor = (
@@ -1556,7 +1550,7 @@ mod tests {
         let ch = format!("{}/{}", ch.trim_end_matches('/'), db.name());
         let (pg, setup) = (db.postgres_url(), setup_of(&config, &derived));
         let metrics = StoreMetrics::default();
-        let begun = start(&ch, &pg, (Vec::new(), &setup), &metrics, None).await;
+        let begun = Box::pin(start(&ch, &pg, (Vec::new(), &setup), &metrics, None)).await;
         drop(begun.unwrap());
         let today = crate::date::unix_ms(SystemTime::now()).div_euclid(86_400_000);
         let first = crate::date::Date::from_days(today).month_start();
