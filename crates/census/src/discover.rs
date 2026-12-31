@@ -330,7 +330,7 @@ fn day(at_ms: i64) -> Day {
 
 /// A URL text, a host or an event as the sets of a pass keep it: 8 bytes in place of up to 4 KB, with the key of the
 /// process, so nobody outside can make two that meet.
-fn mark(of: impl Hash) -> u64 {
+pub(crate) fn mark(of: impl Hash) -> u64 {
     static KEY: LazyLock<RandomState> = LazyLock::new(RandomState::new);
     KEY.hash_one(of)
 }

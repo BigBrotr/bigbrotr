@@ -675,7 +675,7 @@ impl<R: Resolve + Sync> Line<'_, R> {
         match budget {
             Budget::Dial => {}
             Budget::Paused(until) => return Err(Shut::Until(unix_ms(until))),
-            Budget::Late => return Err(late()),
+            Budget::Late(_) => return Err(late()),
         }
         let opened = publish::open(self.url, Kind::Live, &net.guard, &net.resolver, &net.table);
         match turn.open(opened).await.map_err(|_| late())? {

@@ -45,18 +45,16 @@ pub enum Step {
     /// A result with no connection: the twin of a pair alias is not `active`.
     None,
     RandomPath,
-    /// The document rule.
+    /// The access and the document, where the events prove nothing.
     Document,
     Content,
-    /// The document of the tested URL is that of the random path: no other step ran.
-    OneDocument,
 }
 
 /// One run of an alias test: a row of `alias_tests` (docs/spec/census.md#alias-row). In each pair the tested URL is
 /// first, then the reference.
 #[derive(Clone, Debug, PartialEq)]
 pub struct AliasTest {
-    /// `None` for a candidate and for the random path of an endpoint test.
+    /// `None` for a candidate and for a made-up path.
     pub relay: Option<RelayId>,
     pub url: RelayUrl,
     pub reference: RelayId,
@@ -69,13 +67,6 @@ pub struct AliasTest {
     pub overlap: f32,
     pub access: [String; 2],
     pub verdict: Verdict,
-}
-
-impl AliasTest {
-    /// Whether it makes its reference one of `Store::separate_from`.
-    pub fn separates(&self) -> bool {
-        self.verdict == Verdict::Separate && self.step != Step::None
-    }
 }
 
 /// What the tests of one relay say.
@@ -100,9 +91,9 @@ pub enum Wrote {
 }
 
 // docs/spec/census.md#alias-test.
-/// The relays of a read of the registry by id and URL, and the reference of each endpoint: its root URL while that is
-/// `active`; else, when the root is an alias, the end of its chain by the rule of the relay map, while that is
-/// `active`; else its oldest `active` URL, the one with the lowest id.
+/// The relays of a read of the registry by id and URL, and the reference of each endpoint, the relay that a made-up path
+/// most often reaches: its root URL while that is `active`; else, when the root is an alias, the end of its chain by the
+/// rule of the relay map, while that is `active`; else its oldest `active` URL, the one with the lowest id.
 pub struct Registry<'r> {
     relays: &'r [RelayEndpoint],
     by_id: HashMap<RelayId, &'r RelayEndpoint>,
@@ -180,15 +171,24 @@ impl<'r> Registry<'r> {
         self.relay(self.references.get(&endpoint(key))?.reference)
     }
 
-    /// As `reference`, for the re-test of `alias`: with its row left out, as the chain of a root alias gives the
-    /// relay that this test asks about.
-    pub fn reference_for(&self, alias: RelayId, key: &EndpointKey) -> Option<&'r RelayEndpoint> {
-        let of_endpoint = self
-            .relays
-            .iter()
-            .filter(|r| r.relay.id != alias && r.key.as_ref().map(endpoint) == Some(endpoint(key)));
-        let first = of_endpoint.filter_map(|r| self.stands(r)).min()?;
-        self.relay(first.reference)
+    /// The `active` relays that a made-up path of `key` can reach, `most` at most: the reference of the endpoint, then those
+    /// with aliases there, then the others, the newest first, as the first URL of a relay that no other one shows enters
+    /// as a relay itself.
+    pub fn reached(&self, key: &EndpointKey, most: usize) -> Vec<&'r RelayEndpoint> {
+        let on = |r: &&'r RelayEndpoint| r.key.as_ref().map(endpoint) == Some(endpoint(key));
+        let there = || self.relays.iter().filter(on);
+        let of_aliases = there()
+            .filter(|r| r.relay.state == State::Alias)
+            .filter_map(|r| self.relay(RelayId(self.map.of(r.relay.id.0))));
+        let all = self.reference(key).into_iter().chain(of_aliases);
+        let mut reached: Vec<&'r RelayEndpoint> = Vec::new();
+        for r in all.chain(there().rev()) {
+            let known = reached.iter().any(|x| x.relay.id == r.relay.id);
+            if reached.len() < most && !known && r.relay.state == State::Active {
+                reached.push(r);
+            }
+        }
+        reached
     }
 }
 
@@ -227,15 +227,9 @@ pub(crate) struct TestRow {
     verdict: i8,
 }
 
-const SEPARATE: i8 = 2;
-const NO_STEP: i8 = 0;
-
-impl TestRow {
-    /// `AliasTest::separates` of the test.
-    fn separates(&self) -> bool {
-        self.verdict == SEPARATE && self.step != NO_STEP
-    }
-}
+/// `step` of a verdict by the document alone, of the rule before this one, which no test writes any more.
+const ONE_DOCUMENT: i8 = 4;
+const INCONCLUSIVE: i8 = 3;
 
 impl From<&AliasTest> for TestRow {
     fn from(t: &AliasTest) -> TestRow {
@@ -247,11 +241,10 @@ impl From<&AliasTest> for TestRow {
             at: t.at_ms,
             method: METHOD.to_owned(),
             step: match t.step {
-                Step::None => NO_STEP,
+                Step::None => 0,
                 Step::RandomPath => 1,
                 Step::Document => 2,
                 Step::Content => 3,
-                Step::OneDocument => 4,
             },
             catch_all: t.catch_all.map(u8::from),
             doc_norm_relay: t.doc_norms[0],
@@ -263,8 +256,8 @@ impl From<&AliasTest> for TestRow {
             access_ref,
             verdict: match t.verdict {
                 Verdict::Alias => 1,
-                Verdict::Separate => SEPARATE,
-                Verdict::Inconclusive => 3,
+                Verdict::Separate => 2,
+                Verdict::Inconclusive => INCONCLUSIVE,
             },
         }
     }
@@ -277,26 +270,34 @@ async fn journal(c: &impl GenericClient, tests: &[AliasTest]) -> Result<(), Erro
 }
 
 impl Store {
-    /// The relays that were the reference of a test that said separate, one with no connection apart
-    /// (docs/spec/census.md#one-document): `AliasTest::separates` says the same of one test.
-    pub async fn separate_from(&self) -> Result<HashSet<RelayId>, Error> {
+    /// The addresses whose last alias test says alias by the document alone, or decided nothing: verdicts that the rule
+    /// before this one gave too often (docs/spec/census.md#alias-retest).
+    pub async fn earlier_verdicts(&self) -> Result<HashSet<String>, Error> {
         // The journal first: a row leaves it once it is in ClickHouse.
         let waiting = self
             .postgres_run(Again::Always, |pg| async move {
                 alias_journal::oldest(&*pg, usize::MAX).await
             })
             .await?;
-        let waiting = waiting.iter().map(|(_, test)| test);
-        let waiting = waiting.filter(|t| t.separates()).map(|t| t.reference);
-        let found: Vec<u32> = self
+        // An address can have two tests at one time: an alias by the second one counts. The made-up paths are no addresses,
+        // and there is a new one each day: without them the answer has at most the addresses that were ever tested.
+        let found: Vec<String> = self
             .clickhouse()
             .query(
-                "SELECT DISTINCT reference FROM alias_tests WHERE verdict = 'separate' AND step != 'none'",
+                "SELECT url FROM alias_tests WHERE NOT match(url, '/bb-[0-9a-f]{16}$') GROUP BY url \
+                 HAVING argMax(step = 'one-document' OR verdict = 'inconclusive', (at, verdict = 'alias'))",
             )
             .fetch_all()
             .await
-            .map_err(ch_error("read the hosts with separate paths"))?;
-        Ok(found.into_iter().chain(waiting).map(RelayId).collect())
+            .map_err(ch_error("read the doubtful verdicts of the alias tests"))?;
+        let mut found: HashSet<String> = found.into_iter().collect();
+        for (_, test) in waiting {
+            match test.step == ONE_DOCUMENT || test.verdict == INCONCLUSIVE {
+                true => found.insert(test.url),
+                false => found.remove(&test.url),
+            };
+        }
+        Ok(found)
     }
 }
 
@@ -387,42 +388,6 @@ impl CensusLock {
             )
             .await?;
             journal(&tx, &decision.tests).await?;
-            tx.commit().await.map_err(pg_error(step))?;
-            Ok(Wrote::Written)
-        };
-        dropped(written.await)
-    }
-
-    /// Writes the end of an endpoint test into `aliases`, the path aliases of its endpoint and parent path that are
-    /// still that, and its row: `recheck_at`, and with `alias_at` the time of a test that keeps them aliases.
-    pub async fn aliases_tested(
-        &self,
-        test: &AliasTest,
-        aliases: &[RelayId],
-        alias_at: Option<SystemTime>,
-        recheck_at: SystemTime,
-    ) -> Result<Wrote, Error> {
-        let step = "write the alias test of an endpoint";
-        let ids = aliases
-            .iter()
-            .map(|r| relay_key(*r))
-            .collect::<Result<Vec<i32>, Error>>()?;
-        let mut pg = self.session().await;
-        let written = async {
-            let tx = pg.transaction().await.map_err(pg_error(step))?;
-            if !references_active(&tx, std::slice::from_ref(test)).await? {
-                return Ok(Wrote::Dropped);
-            }
-            tx.execute(
-                "UPDATE relay SET recheck_at = $2, alias_at = coalesce($3, alias_at), \
-                   alias_method = CASE WHEN $3 IS NULL THEN alias_method ELSE $4 END \
-                 WHERE id IN (SELECT id FROM relay WHERE id = ANY($1) AND state = 'alias' \
-                   AND alias_method IS DISTINCT FROM 'operator' ORDER BY id FOR NO KEY UPDATE)",
-                &[&ids, &recheck_at, &alias_at, &METHOD],
-            )
-            .await
-            .map_err(pg_error(step))?;
-            journal(&tx, std::slice::from_ref(test)).await?;
             tx.commit().await.map_err(pg_error(step))?;
             Ok(Wrote::Written)
         };
