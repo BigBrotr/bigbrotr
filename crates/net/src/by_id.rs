@@ -1,6 +1,7 @@
-//! Which of some events a relay does not give. Each is asked by its id. Where nothing comes, it is asked beside one that the
-//! relay gave just now: that one comes and the other does not, so the relay did not give it. An answer without that one, or
-//! with no end, says nothing of the others. No socket and no clock is here.
+//! Which of some events a relay does not give. They are asked by their ids alone, so that whatever the relay has comes, be it one
+//! event an answer. Where nothing comes, they are asked once more beside a sign, an event that the relay gave just now: the
+//! sign alone comes, so the relay answers and does not give the others. An answer with an event that was not asked, or with no
+//! end, is none, and says nothing of any id. No socket and no clock is here.
 
 #[cfg(test)]
 mod tests;
@@ -50,13 +51,14 @@ impl Found {
 
 pub struct ById {
     rest: IntoIter<EventId>,
-    /// Those of the question that runs, but the ones that came.
+    /// Those of the question that runs, beside the sign.
     asked: HashSet<EventId>,
     /// The most ids of a question beside the sign.
     most: usize,
     /// An event that the relay gave just now.
     sign: Option<EventId>,
-    came: Came,
+    /// What the answer has by now.
+    came: HashSet<EventId>,
     ask: Ask,
     found: Found,
 }
@@ -64,16 +66,11 @@ pub struct ById {
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Ask {
     Ids,
+    /// The ids once more: they brought nothing alone.
+    WithSign,
     Newest,
     Done,
     Trouble,
-}
-
-/// What the answer has as it comes.
-#[derive(Default)]
-struct Came {
-    sign: bool,
-    others: bool,
 }
 
 impl ById {
@@ -85,7 +82,7 @@ impl ById {
             asked: HashSet::new(),
             most: most.saturating_sub(1).max(1),
             sign,
-            came: Came::default(),
+            came: HashSet::new(),
             ask: Ask::Done,
             found: Found {
                 broke,
@@ -99,7 +96,8 @@ impl ById {
     /// The same until the next answer.
     pub fn next(&self) -> Next {
         match self.ask {
-            Ask::Ids => Next::Ask(self.asked.iter().copied().chain(self.sign).collect()),
+            Ask::Ids => Next::Ask(self.asked.iter().copied().collect()),
+            Ask::WithSign => Next::Ask(self.asked.iter().copied().chain(self.sign).collect()),
             Ask::Newest => Next::Newest,
             Ask::Done => Next::Done,
             Ask::Trouble => Next::Trouble,
@@ -108,63 +106,67 @@ impl ById {
 
     /// An event of the answer.
     pub fn event(&mut self, id: EventId) -> Fate {
-        if self.ask == Ask::Newest {
-            self.sign = Some(id);
-            return Fate::Again;
-        }
-        if self.asked.remove(&id) {
-            self.came.others = true;
-            self.sign = Some(id);
-            self.found.given.insert(id);
-            return Fate::New;
-        }
-        let is_sign = self.sign == Some(id);
-        self.came.sign |= is_sign;
-        match is_sign || self.found.given.contains(&id) {
-            true => Fate::Again,
-            false => Fate::Wrong,
+        let is_first = self.came.insert(id);
+        match self.ask {
+            Ask::Newest => {
+                self.sign = Some(id);
+                Fate::Again
+            }
+            _ if self.asked.contains(&id) => match is_first {
+                true => Fate::New,
+                false => Fate::Again,
+            },
+            Ask::WithSign if self.sign == Some(id) => Fate::Again,
+            _ => Fate::Wrong,
         }
     }
 
     /// The answer came to its end (`EOSE`).
     pub fn answered(&mut self) {
-        let came = mem::take(&mut self.came);
-        match self.ask {
-            Ask::Newest if self.sign.is_none() => self.ask = Ask::Trouble,
-            Ask::Ids if !came.sign && !came.others => match self.sign {
-                Some(_) => self.fails(),
-                None => self.ask = Ask::Newest,
-            },
-            Ask::Ids => {
-                self.found.broke = 0;
-                // An answer with some of them can be cut, so the others are asked until one brings nothing.
-                if !came.others {
-                    self.found.not_given.extend(self.asked.drain());
-                }
-                self.goes_on();
-            }
-            Ask::Newest => self.goes_on(),
-            Ask::Done | Ask::Trouble => {}
-        }
+        self.ends(true);
     }
 
     /// The answer had no end: the relay closed it, or the connection, or fell silent. What came of it came all the same, and
     /// the others are asked again.
     pub fn broken(&mut self) {
+        self.ends(false);
+    }
+
+    fn ends(&mut self, is_whole: bool) {
         let came = mem::take(&mut self.came);
         match self.ask {
             Ask::Newest if self.sign.is_none() => self.ask = Ask::Trouble,
             Ask::Newest => self.goes_on(),
-            Ask::Ids if came.others => {
-                self.found.broke = 0;
-                self.goes_on();
+            Ask::Ids | Ask::WithSign => {
+                let given: Vec<EventId> = self.asked.intersection(&came).copied().collect();
+                self.asked.retain(|id| !came.contains(id));
+                self.found.given.extend(&given);
+                let signs = self
+                    .sign
+                    .filter(|sign| self.ask == Ask::WithSign && came.contains(sign));
+                match given.last() {
+                    _ if came.len() > given.len() + signs.iter().len() => self.fails(),
+                    // The answer can be cut, so the others are asked until one brings nothing.
+                    Some(id) => {
+                        (self.sign, self.found.broke) = (Some(*id), 0);
+                        self.goes_on();
+                    }
+                    None if !is_whole => self.fails(),
+                    None if signs.is_some() => {
+                        self.found.broke = 0;
+                        self.found.not_given.extend(self.asked.drain());
+                        self.goes_on();
+                    }
+                    None if self.ask == Ask::WithSign => self.fails(),
+                    None if self.sign.is_none() => self.ask = Ask::Newest,
+                    None => self.ask = Ask::WithSign,
+                }
             }
-            Ask::Ids => self.fails(),
             Ask::Done | Ask::Trouble => {}
         }
     }
 
-    /// No answer, or one without the sign: that event can be gone from the relay since, so another one takes its place.
+    /// No answer. The sign can be gone from the relay since, so another one takes its place.
     fn fails(&mut self) {
         self.found.broke = self.found.broke.saturating_add(1);
         self.sign = None;

@@ -24,6 +24,8 @@ struct Relay {
     foreign: bool,
     /// It gives the oldest events first.
     rises: bool,
+    /// It gives its newest events, whatever time and kinds are asked.
+    ignores: bool,
     asked: usize,
 }
 
@@ -39,6 +41,7 @@ impl Relay {
             breaks: usize::MAX,
             foreign: false,
             rises: false,
+            ignores: false,
             asked: 0,
         }
     }
@@ -58,7 +61,8 @@ impl Relay {
         }
         for (n, e) in events {
             let of_kind = q.kinds.as_ref().is_none_or(|k| k.contains(&Kind(e.1)));
-            if e.0 > q.until || e.0 < q.since.unwrap_or(0) || !of_kind {
+            let is_of = e.0 <= q.until && e.0 >= q.since.unwrap_or(0) && of_kind;
+            if !is_of && !self.ignores {
                 continue;
             }
             if came.len() >= q.limit.min(self.cut) {
@@ -121,8 +125,10 @@ fn read(r: &mut Relay, w: Window, of: Option<&[u16]>) -> Got {
             );
         }
         for (at, kind, n) in came {
-            assert_ne!(reading.event(id(n), at, Some(Kind(kind))), Fate::Wrong);
-            got.came.insert(n);
+            match reading.event(id(n), at, Some(Kind(kind))) {
+                Fate::Wrong => assert!(r.ignores),
+                Fate::New | Fate::Again => _ = got.came.insert(n),
+            }
         }
         let settled = if ends {
             reading.answered()
@@ -265,7 +271,9 @@ fn a_foreign_event_in_each_answer_hides_nothing_and_many_end_it() {
     );
     r.foreign = true;
     let got = read(&mut r, w(TOP - 2_000, TOP), None);
-    assert_eq!((got.came.len(), got.trouble), (900, false));
+    // No answer shows that nothing is under the oldest event.
+    assert_eq!((got.came.len(), got.trouble), (900, true));
+    assert_eq!(lacks(&r, &got, None), []);
 
     let mut reading = Reading::new(w(0, TOP), None, EVENTS, TOP);
     for n in 0..30 {
@@ -276,6 +284,19 @@ fn a_foreign_event_in_each_answer_hides_nothing_and_many_end_it() {
 }
 
 /// The relay cannot give one event, and each answer that would have it has no end: only its second is lost.
+/// It shows its newest event alone, whatever is asked: that says of no other time that it is empty.
+#[test]
+fn a_relay_that_ignores_the_times_has_no_empty_time() {
+    let events = (1..40).map(|n| (TOP - 60 * u64::from(n), 1, n));
+    let mut r = Relay::of(events.collect(), 1);
+    r.ignores = true;
+    for time in [w(0, TOP), w(0, TOP - 600)] {
+        let got = read(&mut r, time, None);
+        assert_eq!(lacks(&r, &got, None), []);
+        assert!(got.trouble && got.questions < 60, "{}", got.questions);
+    }
+}
+
 #[test]
 fn a_question_that_breaks_is_halved_down_to_the_second() {
     let events: Vec<_> = (0..3_000)

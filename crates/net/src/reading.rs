@@ -95,6 +95,7 @@ pub struct Reading {
     told: u64,
     /// The events of the largest answer: a shorter one was not cut by the limit of the relay.
     largest: usize,
+    /// The events of all answers before, those of the question and the others.
     events: usize,
     wrong: usize,
 }
@@ -152,6 +153,8 @@ struct ByKind {
 #[derive(Default)]
 struct Came {
     events: usize,
+    /// Those that are not valid, or not of the question.
+    wrong: usize,
     oldest: Option<u64>,
     at_oldest: HashSet<EventId>,
     kinds: BTreeSet<Kind>,
@@ -226,6 +229,9 @@ impl Reading {
         let Some(top) = self.top else {
             return Next::Done;
         };
+        if self.is_wrong() {
+            return Next::Trouble;
+        }
         let question = |since, until, limit| {
             let kinds = self.kinds.clone();
             Next::Ask(Question {
@@ -280,7 +286,6 @@ impl Reading {
             self.wrong();
             return Fate::Wrong;
         }
-        self.events += 1;
         self.came.events += 1;
         self.order.next(created_at);
         if self.came.oldest.is_none_or(|oldest| created_at < oldest) {
@@ -303,7 +308,7 @@ impl Reading {
 
     /// An event of the answer that is not valid: nothing that it states is used.
     pub fn wrong(&mut self) {
-        self.wrong += 1;
+        self.came.wrong += 1;
     }
 
     /// Too many events were not valid, or not of the question.
@@ -313,11 +318,25 @@ impl Reading {
 
     /// The answer came to its end (`EOSE`).
     pub fn answered(&mut self) -> Option<Settled> {
-        let came = mem::take(&mut self.came);
-        self.order.starts();
-        let settled = self.reads(came);
+        // One with nothing of the question but other events is no answer to it.
+        if self.came.oldest.is_none() && self.came.wrong > 0 {
+            self.broken();
+            return None;
+        }
+        let came = self.ends();
+        let settled = match self.is_wrong() {
+            true => None,
+            false => self.reads(came),
+        };
         self.next = self.names();
         settled
+    }
+
+    fn ends(&mut self) -> Came {
+        self.order.starts();
+        self.events += self.came.events;
+        self.wrong += self.came.wrong;
+        mem::take(&mut self.came)
     }
 
     fn reads(&mut self, came: Came) -> Option<Settled> {
@@ -326,10 +345,6 @@ impl Reading {
             Next::Ask(question) => question.limit,
             _ => 0,
         };
-        if self.is_wrong() {
-            self.ask = Ask::Trouble;
-            return None;
-        }
         let is_whole = came.events < asked && self.is_whole(came.events);
         // All above its oldest event is in it.
         let is_true = is_whole || self.order.falls();
@@ -411,8 +426,7 @@ impl Reading {
 
     /// The answer had no end: the relay closed it, or the connection, or fell silent.
     pub fn broken(&mut self) {
-        self.came = Came::default();
-        self.order.starts();
+        self.ends();
         let Some(top) = self.top else { return };
         let proof = |then| Ask::Proof(then, Sign::Newest);
         match self.ask {
