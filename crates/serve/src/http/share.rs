@@ -18,8 +18,8 @@ use tokio::time::Instant;
 use super::problem::Problem;
 use crate::access::Holder;
 
-/// The windows of one serve at one time, so that a flood of sites takes a bounded memory. Beyond them a site has none:
-/// its turns alone hold its reads (`Shares::turn`), and its logins count with those of the others beyond.
+/// The windows of one serve at one time, so that a flood of sites takes a bounded memory. Beyond them a site has none: it
+/// reads with no quota of rows, and its logins count with those of the others beyond.
 const MAX_WINDOWS: usize = 65_536;
 /// How often a full table looks for windows that ended: a look reads all of them.
 const SWEEP: Duration = Duration::from_secs(1);
@@ -44,9 +44,6 @@ pub struct Limits {
     pub anonymous_slots: usize,
     /// The requests of one class that wait.
     pub waiting: usize,
-    /// The anonymous requests of one site that wait outside the queue (`Shares::turn`). Each one holds a connection, and
-    /// the operator needs one too: with 8 slots and 64 places, the lines of all sites hold 576 of the 1,024 at most.
-    pub line: usize,
     /// The most that one request with a token reads (docs/spec/api.md#budget).
     pub operator_budget: Budget,
     /// The most that an anonymous one reads.
@@ -62,7 +59,6 @@ impl Limits {
         operator_slots: 16,
         anonymous_slots: 8,
         waiting: 64,
-        line: 8,
         operator_budget: Budget::OPERATOR,
         anonymous_budget: Budget::ANONYMOUS,
     };
@@ -83,8 +79,6 @@ struct Window {
     ends: Instant,
     rows: u64,
     logins: u64,
-    /// The requests of now (`Open`), which no window ends.
-    open: usize,
 }
 
 impl Window {
@@ -93,7 +87,6 @@ impl Window {
             ends,
             rows: 0,
             logins: 0,
-            open: 0,
         }
     }
 
@@ -166,7 +159,7 @@ impl Windows {
         }
         if self.swept.is_none_or(|at| now.duration_since(at) >= SWEEP) {
             self.swept = Some(now);
-            self.of.retain(|_, w| w.open > 0 || w.ends > now);
+            self.of.retain(|_, w| w.ends > now);
         }
         (self.of.len() < MAX_WINDOWS).then_some(payer)
     }
@@ -221,34 +214,36 @@ struct Slot {
 
 /// The anonymous requests of one site, from the first one that comes to the last one that goes.
 struct Site {
-    requests: usize,
+    /// The requests at once (`Open`).
+    open: usize,
     /// Those of them that have a slot or wait for one in the queue.
     turns: usize,
     /// The others stand in it, in the order in which they came: the first one alone waits for its turn.
     line: Arc<Semaphore>,
 }
 
-/// The place of one request among those of its site, and from its place in the queue on its right to a slot
-/// (`Shares::turn`).
+impl Site {
+    fn new() -> Site {
+        Site {
+            open: 0,
+            turns: 0,
+            line: Arc::new(Semaphore::new(1)),
+        }
+    }
+}
+
+/// The turn of one request of a site, from its place in the queue on (`Shares::turn`).
 struct Turn {
     shares: Arc<Shares>,
     site: IpAddr,
-    has_begun: bool,
 }
 
 impl Drop for Turn {
     fn drop(&mut self) {
-        if let Entry::Occupied(mut site) = self.shares.sites().entry(self.site) {
-            let of = site.get_mut();
-            of.requests -= 1;
-            of.turns -= usize::from(self.has_begun);
-            if of.requests == 0 {
-                site.remove();
-            }
+        if let Some(of) = self.shares.sites().get_mut(&self.site) {
+            of.turns -= 1;
         }
-        if self.has_begun {
-            self.shares.anonymous.ended.notify_waiters();
-        }
+        self.shares.anonymous.ended.notify_waiters();
     }
 }
 
@@ -323,7 +318,7 @@ impl Shares {
     }
 
     /// Lets a request of `holder`, or an anonymous one of `site`, read: `429` with the quota that is used, or `503`
-    /// with a full queue or a full line. The rows of `rows` go to its payer when the pass goes.
+    /// with a full queue. The rows of `rows` go to its payer when the pass goes.
     pub(super) async fn enter(
         self: &Arc<Self>,
         holder: Option<&Holder>,
@@ -333,7 +328,7 @@ impl Shares {
         // From here the pass counts, also while it waits: a client that goes away gives its place back.
         let mut pass = self.open(holder, site, rows)?;
         let (queue, turn) = match holder {
-            None => (&self.anonymous, Some(self.turn(site).await?)),
+            None => (&self.anonymous, Some(self.turn(site).await)),
             Some(_) => (&self.operator, None),
         };
         let slot = queue.enter().await.ok_or_else(Problem::busy)?;
@@ -347,32 +342,17 @@ impl Shares {
     /// Waits until `site` may take one more slot: while it has none, or no more with it than stay free. So one site alone
     /// gets half of the slots, a new one finds a slot as a rule, and the queue holds one request of each at most: the first
     /// read of a site never waits behind several of another. Its own requests go in the order in which they came: `ended`
-    /// wakes all who wait, in no order. `503` when `Limits::line` of them wait already.
-    async fn turn(self: &Arc<Self>, site: IpAddr) -> Result<Turn, Problem> {
-        let line = {
-            let mut sites = self.sites();
-            let of = sites.entry(site).or_insert_with(|| Site {
-                requests: 0,
-                turns: 0,
-                line: Arc::new(Semaphore::new(1)),
-            });
-            if of.requests - of.turns >= self.limits.line {
-                return Err(Problem::busy());
-            }
-            of.requests += 1;
-            Arc::clone(&of.line)
-        };
-        let mut turn = Turn {
-            shares: Arc::clone(self),
-            site,
-            has_begun: false,
-        };
+    /// wakes all who wait, in no order.
+    async fn turn(self: &Arc<Self>, site: IpAddr) -> Turn {
+        let line = Arc::clone(&self.sites().entry(site).or_insert_with(Site::new).line);
         let _first = line.acquire().await;
         loop {
             let ended = self.anonymous.ended.notified();
-            turn.has_begun = self.begins_turn(site);
-            if turn.has_begun {
-                return Ok(turn);
+            if self.begins_turn(site) {
+                return Turn {
+                    shares: Arc::clone(self),
+                    site,
+                };
             }
             ended.await;
         }
@@ -423,17 +403,40 @@ impl Shares {
         rows: RowCount,
     ) -> Result<Pass, Problem> {
         let payer = self.pay(holder, site, Instant::now())?;
-        let of_site = payer.clone().filter(|_| holder.is_none());
-        let open = of_site.map(|payer| Open {
-            shares: Arc::clone(self),
-            payer,
-        });
+        let open = match holder {
+            None => Some(self.one_more(site)?),
+            Some(_) => None,
+        };
         Ok(Pass {
             shares: Arc::clone(self),
             payer,
             rows,
             slot: None,
             open,
+        })
+    }
+
+    /// One more of the requests at once of `site`.
+    fn one_more(self: &Arc<Self>, site: IpAddr) -> Result<Open, Problem> {
+        let mut sites = self.sites();
+        if sites.get(&site).map_or(0, |of| of.open) >= self.limits.site_open {
+            let standing = Standing {
+                unit: "rows",
+                limit: self.limits.site_rows,
+                left: None,
+                reset_s: OPEN_RETRY_S,
+                window_s: self.limits.window.as_secs(),
+            };
+            return Err(Problem::rate_limited(
+                Quota::Site,
+                OPEN_RETRY_S,
+                Some(standing),
+            ));
+        }
+        sites.entry(site).or_insert_with(Site::new).open += 1;
+        Ok(Open {
+            shares: Arc::clone(self),
+            site,
         })
     }
 
@@ -445,32 +448,22 @@ impl Shares {
         now: Instant,
     ) -> Result<Option<Payer>, Problem> {
         let mut windows = self.windows();
-        let Some(holder) = holder else {
-            let Some(payer) = windows.site(site, now) else {
-                return Ok(None);
-            };
-            let limit = self.limits.site_rows;
-            let window = windows.at(&payer, now);
-            self.check(window, limit, Quota::Site, now)?;
-            if window.open >= self.limits.site_open {
-                let standing = Standing {
-                    left: None,
-                    ..self.standing(window, limit, now)
-                };
-                return Err(Problem::rate_limited(
-                    Quota::Site,
-                    OPEN_RETRY_S,
-                    Some(standing),
-                ));
-            }
-            window.open += 1;
-            return Ok(Some(payer));
+        let (payer, limit, quota) = match holder {
+            None => (
+                windows.site(site, now),
+                Some(self.limits.site_rows),
+                Quota::Site,
+            ),
+            Some(holder) => (
+                Some(Payer::Token(holder.name.clone())),
+                holder.rows_per_minute,
+                Quota::Token,
+            ),
         };
-        let Some(limit) = holder.rows_per_minute else {
+        let Some((payer, limit)) = payer.zip(limit) else {
             return Ok(None);
         };
-        let payer = Payer::Token(holder.name.clone());
-        self.check(windows.at(&payer, now), limit, Quota::Token, now)?;
+        self.check(windows.at(&payer, now), limit, quota, now)?;
         Ok(Some(payer))
     }
 
@@ -542,25 +535,23 @@ impl Shares {
         let window = windows.at(payer, now);
         window.rows = window.rows.saturating_add(rows);
     }
-
-    /// One request of the site `payer` is no longer open at `now`.
-    fn close(&self, payer: &Payer, now: Instant) {
-        let mut windows = self.windows();
-        let window = windows.at(payer, now);
-        window.open = window.open.saturating_sub(1);
-    }
 }
 
 /// One of the requests at once of a site, until its client has the whole answer or is gone: serve holds an answer
 /// that nobody reads in its memory.
 pub(crate) struct Open {
     shares: Arc<Shares>,
-    payer: Payer,
+    site: IpAddr,
 }
 
 impl Drop for Open {
     fn drop(&mut self) {
-        self.shares.close(&self.payer, Instant::now());
+        if let Entry::Occupied(mut of) = self.shares.sites().entry(self.site) {
+            of.get_mut().open -= 1;
+            if of.get().open == 0 {
+                of.remove();
+            }
+        }
     }
 }
 
@@ -570,7 +561,7 @@ pub(super) struct Pass {
     payer: Option<Payer>,
     rows: RowCount,
     slot: Option<Slot>,
-    /// `None` for a token, and for a site that has no window.
+    /// `None` for a token. After the slot, whose turn is one of the site.
     open: Option<Open>,
 }
 
@@ -614,19 +605,13 @@ mod tests {
         client.site
     }
 
-    fn quota(refused: &Result<Option<Payer>, Problem>) -> Option<Quota> {
+    fn quota<T>(refused: &Result<T, Problem>) -> Option<Quota> {
         refused.as_ref().err().and_then(|p| p.doc("").quota)
     }
 
     /// The payer of a request that has one.
     fn pay(shares: &Shares, site: IpAddr, now: Instant) -> Payer {
         shares.pay(None, site, now).unwrap().unwrap()
-    }
-
-    /// The request of `payer` read `rows`, and its client has the answer at `now`.
-    fn end(shares: &Shares, payer: &Payer, rows: u64, now: Instant) {
-        shares.settle(payer, rows, now);
-        shares.close(payer, now);
     }
 
     // Property: two reads of one request stand side by side only while half of the slots stay free after the second one:
@@ -827,49 +812,36 @@ mod tests {
         }
     }
 
-    // Property: a site has so many requests in its line and no more, whatever number of networks they come from: the next
-    // one gets `503 busy`, and a client that goes away gives its place in the line back. Source of truth: the one slot that
-    // the site has of 2, and the line of 3 written here.
+    // Property: a site has 4 requests at once and no more, those that read, those that wait and those whose answer nobody has
+    // taken yet, whatever number of networks they come from: the next one gets `429`, and each that ends gives its place
+    // back. Source of truth: docs/spec/api.md#access.
     #[tokio::test]
-    async fn the_line_of_a_site_is_bounded() {
+    async fn the_requests_at_once_of_a_site() {
         let shares = Arc::new(Shares::new(Limits {
             anonymous_slots: 2,
-            line: 3,
             ..Limits::START
         }));
-        let ask = |n| {
-            let shares = Arc::clone(&shares);
-            tokio::spawn(async move {
-                let pass = shares
-                    .enter(None, of_network(1, n, 1), RowCount::new(1))
-                    .await;
-                pass.map(|_pass| ())
-                    .map_err(|refused| refused.doc("").status)
-            })
-        };
-        let reads = shares
-            .enter(None, of_network(1, 0, 1), RowCount::new(1))
-            .await;
-        let waiting: Vec<_> = (1..=3).map(ask).collect();
-        let refused = ask(4);
-        // each of them runs until it waits
-        tokio::task::yield_now().await;
-        assert!(refused.is_finished());
-        assert_eq!(refused.await.unwrap(), Err(503));
-        waiting[1].abort();
-        tokio::task::yield_now().await;
-        let (last, refused) = (ask(5), ask(6));
-        tokio::task::yield_now().await;
-        assert_eq!((last.is_finished(), refused.is_finished()), (false, true));
-        assert_eq!(refused.await.unwrap(), Err(503));
-        drop(reads);
-        assert_eq!(last.await.unwrap(), Ok(()));
+        let ask = |n| shares.enter(None, of_network(1, n, 1), RowCount::new(1));
+        let unread = ask(1).await.unwrap().end();
+        let reads = ask(2).await;
+        let mut waits = [3, 4].map(|n| Box::pin(ask(n)));
+        for request in &mut waits {
+            assert!(futures_util::poll!(request).is_pending());
+        }
+        assert_eq!(quota(&ask(5).await), Some(Quota::Site));
+        let [first, _second] = waits;
+        drop(first);
+        let mut next = Box::pin(ask(5));
+        assert!(futures_util::poll!(&mut next).is_pending());
+        assert_eq!(quota(&ask(6).await), Some(Quota::Site));
+        drop(unread);
+        assert!(futures_util::poll!(Box::pin(ask(6))).is_pending());
+        drop((reads, _second, next));
         assert!(shares.sites().is_empty());
     }
 
-    // Property: rows count for one minute from the first request of their payer, and no longer; what is open stays open
-    // over the end of a minute; the rows of one site touch no other one. Source of truth: docs/spec/api.md#access (rows
-    // a minute, 4 requests at once), with the limits above.
+    // Property: rows count for one minute from the first request of their payer, and no longer; the rows of one site touch no
+    // other one. Source of truth: docs/spec/api.md#access (rows a minute), with the limits above.
     #[test]
     fn a_quota_ends_with_its_minute() {
         let shares = Shares::new(LIMITS);
@@ -877,21 +849,16 @@ mod tests {
         let at = |s: u64| start + Duration::from_secs(s);
         let (a, b, c) = (site(1), site(2), site(3));
 
-        end(&shares, &pay(&shares, a, at(0)), 99, at(1));
-        end(&shares, &pay(&shares, a, at(2)), 1, at(3));
+        shares.settle(&pay(&shares, a, at(0)), 99, at(1));
+        shares.settle(&pay(&shares, a, at(2)), 1, at(3));
         assert_eq!(quota(&shares.pay(None, a, at(59))), Some(Quota::Site));
 
-        end(&shares, &pay(&shares, b, at(10)), 200, at(11));
+        shares.settle(&pay(&shares, b, at(10)), 200, at(11));
         assert!(shares.pay(None, c, at(59)).is_ok());
-        // The minute of the first address ends; that of the second began 10 s later.
-        let held: Vec<_> = (0..4).map(|_| pay(&shares, a, at(60))).collect();
+        // The minute of the first site ends; that of the second began 10 s later.
+        assert!(shares.pay(None, a, at(60)).is_ok());
         assert_eq!(quota(&shares.pay(None, b, at(69))), Some(Quota::Site));
         assert!(shares.pay(None, b, at(70)).is_ok());
-
-        assert_eq!(quota(&shares.pay(None, a, at(61))), Some(Quota::Site));
-        assert_eq!(quota(&shares.pay(None, a, at(200))), Some(Quota::Site));
-        end(&shares, &held[0], 0, at(201));
-        assert!(shares.pay(None, a, at(202)).is_ok());
     }
 
     // Property: a site is one entry of the table, whatever number of addresses it asks from: after 70,000 addresses of one
@@ -905,7 +872,7 @@ mod tests {
             let [_, host, high, low] = n.to_be_bytes();
             let from = of_network(1, u16::from_be_bytes([high, low]), host.into());
             if let Ok(Some(payer)) = shares.pay(None, from, now) {
-                end(&shares, &payer, 100, now);
+                shares.settle(&payer, 100, now);
             }
             let _ = shares.log_in(from);
         }
@@ -925,7 +892,7 @@ mod tests {
         let start = Instant::now();
         let many = u32::try_from(MAX_WINDOWS).unwrap();
         for n in 0..many {
-            end(&shares, &pay(&shares, site(n), start), 100, start);
+            shares.settle(&pay(&shares, site(n), start), 100, start);
         }
         let (late, later) = (site(many), site(many + 1));
         let tries = [late, late, late, later].map(|site| shares.log_in(site).is_ok());

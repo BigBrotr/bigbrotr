@@ -210,7 +210,7 @@ async fn neg_caps() {
     refused(
         &mut third,
         "a",
-        "the /48 of its IPv6 address) has 4 sessions, the most of one",
+        "the site of this client (its IPv4 address, or the /48 of its IPv6 address) has 4 sessions, the most of one",
     )
     .await;
     let mut other = from("203.0.113.2").await;
