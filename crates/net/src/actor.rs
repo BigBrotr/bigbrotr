@@ -258,11 +258,12 @@ pub enum Report {
     },
     /// All from second `from` up is settled, and the known copies there that did not come are judged now: collect names those
     /// that are asked once by id, until it names none. `given`: what came of those that it named before; `None`, the first
-    /// time.
+    /// time. `so_far`: what the reading counts until now, so that its row is true also when a kill ends it here.
     Judge {
         relay: RelayId,
         from: u64,
         given: Option<HashSet<EventId>>,
+        so_far: Ended,
         reply: oneshot::Sender<Verdict>,
     },
     /// A live reading goes on, and this is what it heard until now.

@@ -59,8 +59,8 @@ const THRASH_CLOSE: Duration = Duration::from_secs(3_600);
 /// A reading open this long ends, and a new subscription follows on the same socket: its filter has the kinds of now.
 const RENEW: Duration = Duration::from_secs(24 * 3_600);
 
-/// A live reading says so often how far it got: a kill loses no more of what it claims.
-const SO_FAR: Duration = Duration::from_secs(3_600);
+/// A live reading says so often how far it got: after a kill this is all that has to be read again.
+const SO_FAR: Duration = Duration::from_secs(600);
 
 /// The first live subscription of a socket; the next ones have a number (`sub_id`).
 const LIVE: &str = "live";

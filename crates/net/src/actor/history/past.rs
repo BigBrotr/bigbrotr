@@ -22,9 +22,10 @@ use crate::msg::{ClientMsg, Filter};
 use crate::neg::{ListPermit, Local};
 use crate::reading::{self, Fate, Question, Reading, Settled};
 
-/// The events of the longest stretch (start value). The first one is a single answer, and each is twice as long as the one
-/// before: a relay that gives one answer a time still gets on.
-const STRETCH: u64 = 50_000;
+/// The events of the longest stretch (start value): the reading holds what came of a stretch in memory until it is judged. The
+/// first one is a single answer, and each is twice as long as the one before: a relay that gives one answer a time still
+/// gets on.
+const STRETCH: u64 = 10_000;
 
 /// What one reading holds while it runs.
 struct Past {
@@ -285,10 +286,16 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
         let mut given = None;
         while p.settled < p.judged {
             let (reply, verdict) = oneshot::channel();
+            let end = End::Short {
+                reached: p.judged,
+                reason: Reason::Stopped,
+            };
+            let now_ms = self.ctx.shared.clock.unix_ms();
             let judge = Report::Judge {
                 relay: self.ctx.relay,
                 from: p.settled,
                 given: given.take(),
+                so_far: self.ctx.so_far(&p.s, end, now_ms),
                 reply,
             };
             self.ctx.report(judge).await;
