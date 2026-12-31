@@ -600,10 +600,11 @@ mod socks {
         };
         run.actor.history(asked, Class::Paged, SessionId(101), None);
         let end = loop {
-            if let Report::SessionEnd(end) = run.next().await
-                && end.session == SessionId(101)
-            {
-                break end;
+            match run.next().await {
+                Report::SessionEnd(end) if end.session == SessionId(101) => break end,
+                // The first page is checked, although the walk ends by the silence.
+                Report::Checkpoint { session, .. } => run.actor.check(session, Vec::new()),
+                _ => {}
             }
         };
         let asked_ms = run.clock.unix_ms_at(kept.lock().unwrap().unwrap());
