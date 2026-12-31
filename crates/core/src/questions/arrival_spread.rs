@@ -47,7 +47,7 @@ SETTINGS optimize_aggregation_in_order = 1",
 /// The steps of the number of relays, as the count has them.
 const RELAYS: [u8; 6] = [2, 3, 5, 10, 20, 50];
 
-pub(super) const QUESTION: Question = Question {
+pub(crate) const QUESTION: Question = Question {
     name: "arrival-spread",
     asks: "How fast does an event spread to other relays?",
     how: &[

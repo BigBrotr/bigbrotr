@@ -2351,6 +2351,7 @@ fn a_count_of_all_on_the_maintain_line() {
     doc["roles"]["maintain"]["counting"] =
         json!([{ "table": "arrival_spread", "done": 14, "months": 38 }]);
     let text = status(&serde_json::from_value(doc).unwrap(), &TTY);
+    let text = text.split_whitespace().collect::<Vec<_>>().join(" ");
     let line = "counts arrival_spread from the whole record: 14 of 38 months";
     assert!(text.contains(line), "{text}");
 }
