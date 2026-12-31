@@ -6,27 +6,29 @@ The order of the work: #2640. How a piece goes, and who does what: `docs/LOOP.md
 
 ## How we work
 
-**The aim is code that is right and as good as we can make it, now.** Not a small change, not a safe one: where another instruction asks for the smallest change, this page wins.
+**The aim: the same product, much lighter, better in each part, that one person can understand whole.** This is the first round: the large parts are thought through from nothing, the new goes in, the old goes out in the same change. Later rounds make it finer, and they are easy only when this one leaves little and clean code. No feature that counts is lost on the way. Where another instruction asks for the smallest change, this page wins.
 
 1. **Free hands.** To make the piece right, change all that it needs: any file, crate, table, type, name, test or text. Write whole parts again. "It is there already", "it is outside my task" and "the change is large" are no reasons to stop. The result limits you, never the number of lines.
 2. **First understand.** Read the whole path in the code and measure. Say in few lines what is wrong, why, and the simplest form that cannot have this fault. A reason that stands only in a text does not count: look in the code.
 3. **The best form at once.** Write what you would write if nothing stood there. No "for now", no patch over a patch. The old code, its tests and its texts go in the same change.
-4. **No patches, also for a fault.** A fault shows that the idea of the part is wrong or not finished. Find the idea that cannot have this fault nor its sisters, and write the part new from it. A sign that you are patching: one more field, flag or special case for one more input, or a file that grows with each mend. Then stop and think again. The coordinator reads each mend with this question before it goes in.
+4. **No patches, also for a fault.** A fault shows that the idea of the part is wrong or not finished. Find the idea that cannot have this fault nor its sisters, and write the part new from it.
+   *You are patching when* you add a field, a flag or a special case for one more input, or when a file grows with each mend.
+   *Example.* A list stops at a bad entry. Patch: a flag "skip this one", then a counter, then a limit for the counter. Idea: each entry has its own state, tried or not and when, and the list never waits for one. The flag, the counter and the limit are not needed.
 5. **One author for one piece.** What others need exists once: look before you write it.
 6. **Prove it in minutes.** Compile once, when all is written. Run the tests of the piece, then the program itself, and look at the result. What writes or removes data is also killed at each step.
 7. **Another one reads it** while it is tried, and repairs what is wrong.
 8. **Nobody waits.** The whole tests run on GitHub in the background.
 9. **Few tests, fast, each where the fault is cheapest to see.**
-   - A decision is a pure function: a table of cases and random ones, no engine, thousandths of a second.
-   - What only SQL can get wrong: on the one small world of the repository, shared by all tests that read. No world for each folder. A test that writes has a database of its own.
-   - What a person sees, and stops and starts: few stories through the real program with made relays.
-   - One fault is tested once. One test says one promise, and its name is the promise. The set-up is never written again: it is in the world or in the kit.
-   - A test that is slow, long or hard to read is a fault of its form: write it new. It goes when it protects no promise. It is never made weaker to be green.
+   - *A decision* is a pure function: a table of cases and random ones, no engine. "Is this due today?" is a table of days with yes and no.
+   - *What only the database can get wrong*: on the one small world of the repository, that all tests that read share. No world for each folder. A test that writes has a database of its own.
+   - *What a person sees, and stops and starts*: few stories through the real program with made relays.
+   - One fault is tested once. When a rule is proved as a table, the test on the engine asks only if the rule is called, not each case again.
+   - The name of a test is its promise: "a kill loses no event", not "test_kill_2". The set-up is never written again.
+   - Slow, long or hard to read is a fault of its form: write it new. It goes when it protects no promise. It is never made weaker to be green.
 10. **Finished means**: it runs on the installation of `next`, and the number that was bad is measured again.
+11. **What the product says**: facts in plain words, no verdicts, nothing hidden, understood without being explained. "No answer since 3 Dec", not "Down", and not two lines on what that could mean. Need a sentence under a thing? First look for a better name.
 
 **What never gives way**: no data lost or falsified; live does not stop; no secret in the open; the record of the staging of `dev` is not deleted; no feature goes without the yes of the owner.
-
-**What the product says**: facts in plain words, no verdicts, nothing hidden, understood without being explained.
 
 ## The best form of today
 
