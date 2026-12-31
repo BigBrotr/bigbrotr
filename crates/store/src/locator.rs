@@ -123,9 +123,9 @@ impl Look {
         })
     }
 
-    /// The statement that finds whether an epoch whose rows a read since this look can have missed has a body of `of`, a
-    /// condition over the columns of `by_arrival`. That table names each body before it is stored.
-    pub fn unfinished(&self, of: &str) -> String {
+    /// The epochs whose rows a read since this look can have missed, a condition over the columns of `by_arrival`. That
+    /// table names each body before it is stored.
+    pub fn epochs(&self) -> String {
         let Unfinished {
             open,
             journaled,
@@ -133,9 +133,13 @@ impl Look {
         } = &self.unfinished;
         let numbers = open.iter().chain(journaled);
         let numbers: String = numbers.map(|n| format!("epoch = {n} OR ")).collect();
-        format!(
-            "SELECT count() > 0 FROM bigbrotr.by_arrival WHERE ({numbers}epoch > {last}) AND {of}"
-        )
+        format!("({numbers}epoch > {last})")
+    }
+
+    /// The statement that finds whether one of `epochs` has a body of `of`, a condition over the columns of `by_arrival`.
+    pub fn unfinished(&self, of: &str) -> String {
+        let epochs = self.epochs();
+        format!("SELECT count() > 0 FROM bigbrotr.by_arrival WHERE {epochs} AND {of}")
     }
 
     /// `proves_miss`, for an answer that says that the record has none of what was asked, not even in an epoch that is not

@@ -3,6 +3,7 @@
 
 use bigbrotr_core::clock;
 use bigbrotr_core::doc::{DISCOVERY, FailedTable, FirstCount, Missing, MissingWord};
+use bigbrotr_store::lookup::LookupError;
 use bigbrotr_store::pg::rows::role_status::{Role, RoleStatus};
 
 use crate::denominator::month_name;
@@ -92,13 +93,16 @@ impl Query {
     /// The state of the runs, and the one place that decides why it is not known: PostgreSQL, which holds it, does not
     /// answer, as while it restarts, or maintain, which writes it, does not run or has not read it.
     pub(crate) async fn failed(&self, rest: Rest) -> Failures {
-        let roles = async { Ok(self.coordination.lock().await.role_statuses().await?) };
-        match rest.half().within(roles).await {
-            Ok(roles) => {
+        let roles = rest.extra(async |_| {
+            let roles = self.coordination.lock().await.role_statuses().await;
+            roles.map_err(LookupError::Store)
+        });
+        match roles.await {
+            Ok(Ok(roles)) => {
                 let maintain = roles.iter().find(|r| r.role == Role::Maintain);
                 Failures::of(maintain, clock::now_ms())
             }
-            Err(_) => Failures {
+            _ => Failures {
                 unknown: Some(MissingWord::NotRead),
                 ..Failures::default()
             },

@@ -9,7 +9,7 @@ use std::time::{Duration, SystemTime};
 use bigbrotr_core::{clock, unix_ms};
 use serde::Deserialize;
 
-use super::{Lock, author, room};
+use super::{Lock, author, keys, room};
 use crate::disk::DiskFreeMin;
 use crate::governor::{self, Bulk};
 use crate::ops::bulk;
@@ -359,6 +359,7 @@ async fn delete(store: &Store, filter: &str) -> Result<(), Error> {
         .execute()
         .await
         .map_err(failed())?;
+    keys::gone(store, COPIES, filter).await?;
     let partitions: Vec<&str> = partitions.iter().map(String::as_str).collect();
     part_snapshot::forget(store.postgres(), COPIES, &partitions).await
 }

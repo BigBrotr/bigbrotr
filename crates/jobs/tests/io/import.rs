@@ -2593,7 +2593,8 @@ async fn left_out_rows_say_why() {
 // Property: a Parquet file of a stranger that cannot be what its manifest says is refused before a number is taken, and
 // the reason names the file and what is wrong with it: a column that is not there, one that holds other values, tags that
 // are no lists of lists, a number of rows that lies, bytes that are no Parquet, rows that need more memory than an import
-// gives a file. Source of truth: one change each to a file that is imported when it is whole.
+// gives a file, and more columns than the engine is asked to hold.
+// Source of truth: one change each to a file that is imported when it is whole.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_parquet_file_from_a_stranger() {
     let here = Here::new().await;
@@ -2604,8 +2605,14 @@ async fn a_parquet_file_from_a_stranger() {
          FROM ({whole}) AS e CROSS JOIN numbers(100000, 850) AS n \
          SETTINGS max_block_size = 16, output_format_parquet_row_group_size = 128"
     );
+    let wide: Vec<String> = (0..1_000).map(|n| format!("0 AS x{n}")).collect();
     for (sql, rows, says) in [
         (of("* EXCEPT sig"), 1, "it has no column sig"),
+        (
+            of(&format!("*, {}", wide.join(", "))),
+            1,
+            "it has 1012 columns, and an import reads a file of at most 1000",
+        ),
         (
             of("* REPLACE (toString(kind) AS kind)"),
             1,

@@ -181,6 +181,35 @@ async fn a_newer_version_after_a_stop_stays() {
     }
 }
 
+// Property: a request to delete that names nothing loses its sightings to a run that stops after step 2; the profile that
+// it names comes then, so the start that finishes the run lets both stay, and `doctor` finds nothing wrong and counts the
+// request as one that a prune left with no sighting. Failing input: that arrival, after which `doctor` exited 3 for good.
+// Source of truth: the profile and the request signed here.
+#[tokio::test]
+async fn a_request_whose_profile_comes_after_a_stop() {
+    let db = TempDb::new().await;
+    let day = |m: &str, d: u64| month(m).start_s() + d * 86_400;
+    let late = profile(0, day("2024-11", 2), "comes after the stop");
+    let address = format!("0:{}:", hex::encode(late.pubkey.0));
+    let tags = vec![vec!["a".to_owned(), address]];
+    let request = signed(&keys()[0], day("2024-12", 3), Kind(5), tags, String::new());
+    let all: Vec<Event> = events().into_iter().chain([request.clone()]).collect();
+    let (relays, _) = record(&db, &all).await;
+    prune::before_with(db.store(), month(M), History::LiveOnly, Hooks::killed(2))
+        .await
+        .unwrap();
+    commit(&mut db.writer().await, 2, &[(&late, relays[0], Seen::New)]).await;
+    assert_eq!(prune::finish_running(db.store()).await.unwrap(), [1]);
+    let left = "SELECT lower(hex(id)) FROM events WHERE created_at < {M} ORDER BY created_at";
+    let left = left.replace("{M}", &m_start().to_string());
+    let left: Vec<String> = db.clickhouse().query(&left).fetch_all().await.unwrap();
+    assert_eq!(left, [&late, &request].map(|e| hex::encode(e.id.0)));
+    doctor_clean(&db).await;
+    let kept = "SELECT lower(hex(id)) FROM prune_kept FINAL";
+    let kept: Vec<String> = db.clickhouse().query(kept).fetch_all().await.unwrap();
+    assert_eq!(kept, [hex::encode(request.id.0)]);
+}
+
 // Property: a run whose keys are gone (`prune_keys` is in no backup, and a restore gives the row `running`) still leaves
 // the newest versions.
 #[tokio::test]
@@ -205,35 +234,55 @@ async fn a_run_without_its_keys() {
 }
 
 // Property: what a prune took leaves the target with the backups from before it, also of a month in which a profile stays:
-// the next backup copies that partition whole. Failing input: a backup, `prune --before`, a backup, and one 36 days later.
+// the next backup copies that partition whole. So it is after a prune that stopped between the change of a partition and
+// its mark, and went on. Failing input: a backup, `prune --before`, a backup, and one that keeps none before it; PostgreSQL
+// refuses the mark of the second month, which has its place already.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn what_went_leaves_the_target() {
-    use super::super::backup::{clean, manifest, plan, start, target};
+    use super::super::backup::{clean, manifest, plan, start, target, today_alone};
 
-    let db = TempDb::new().await;
-    let kept = profile(0, month("2024-12").start_s() + 86_400, "stays");
-    let all: Vec<Event> = events().into_iter().chain([kept]).collect();
-    record(&db, &all).await;
-    let target = target(&db).await;
-    let t0 = start();
-    let first = run(db.store(), &target, plan(t0)).await.unwrap();
-    prune_m(db.store()).await.unwrap();
-    run(db.store(), &target, plan(t0 + 60)).await.unwrap();
-    let last = run(db.store(), &target, plan(t0 + 36 * 86_400))
-        .await
-        .unwrap();
-    let last = manifest(&target, &last.id).await;
-    let mut of_old = Vec::new();
-    for t in last.tables.iter().filter(|t| t.partition == "202412") {
-        if t.chain.iter().any(|piece| piece.contains(&first.id)) {
-            of_old.push(t.table.clone());
+    for stops in [false, true] {
+        let db = TempDb::new().await;
+        let stays = |author, of| profile(author, month(of).start_s() + 86_400, "stays");
+        let kept = [stays(1, "2024-11"), stays(0, "2024-12")];
+        let all: Vec<Event> = events().into_iter().chain(kept).collect();
+        record(&db, &all).await;
+        let target = target(&db).await;
+        let t0 = start();
+        let first = run(db.store(), &target, plan(t0)).await.unwrap();
+        if stops {
+            let refuse = "CREATE FUNCTION refuse() RETURNS trigger LANGUAGE plpgsql AS \
+                          $$ BEGIN RAISE EXCEPTION 'no mark'; END $$; \
+                          CREATE TRIGGER refuse BEFORE INSERT ON repeats FOR EACH ROW \
+                          WHEN (NEW.part = 202412) EXECUTE FUNCTION refuse()";
+            db.postgres().batch_execute(refuse).await.unwrap();
+            prune_m(db.store()).await.unwrap_err();
+            let goes_on = "DROP TRIGGER refuse ON repeats";
+            db.postgres().batch_execute(goes_on).await.unwrap();
+            assert_eq!(prune::finish_running(db.store()).await.unwrap(), [1]);
+        } else {
+            prune_m(db.store()).await.unwrap();
         }
+        run(db.store(), &target, plan(t0 + 60)).await.unwrap();
+        let last = run(db.store(), &target, today_alone(t0 + 86_400)).await;
+        let last = last.unwrap();
+        let last = manifest(&target, &last.id).await;
+        let mut of_old = Vec::new();
+        for t in last
+            .tables
+            .iter()
+            .filter(|t| t.partition.starts_with("2024"))
+        {
+            if t.chain.iter().any(|piece| piece.contains(&first.id)) {
+                of_old.push(t.table.clone());
+            }
+        }
+        clean(&target).await;
+        assert!(
+            of_old.is_empty(),
+            "stops {stops}: the pieces from before the prune stay for {of_old:?}"
+        );
     }
-    clean(&target).await;
-    assert!(
-        of_old.is_empty(),
-        "the pieces from before the prune stay for {of_old:?}"
-    );
 }
 
 // Property: a version that a newer one replaced after its month went goes with the next prune, and a month in which every

@@ -352,11 +352,14 @@ pub(crate) async fn in_one(
     session.prove().await?;
     place::slice(job.store, session, statement.target).await?;
     let params = [statement.params, bounds].concat();
-    let query = BLOCKS.iter().fold(
-        open(job.store, statement.sql, &params, kind)?,
-        |query, (name, value)| query.with_setting(*name, *value),
-    );
-    let took = send(job, session, query, kind).await?;
+    let opened = || {
+        let query = open(job.store, statement.sql, &params, kind)?;
+        let sizes = BLOCKS.iter();
+        Ok(sizes.fold(query, |query, (name, value)| {
+            query.with_setting(*name, *value)
+        }))
+    };
+    let took = send(job, session, opened, kind).await?;
     session.prove().await?;
     place::add_slice(job.store, session, statement.target).await?;
     Ok(took)

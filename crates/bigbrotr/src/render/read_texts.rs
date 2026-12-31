@@ -1437,7 +1437,7 @@ fn author_counts_say_their_time() {
     let mut doc: AuthorDoc = golden("author");
     doc.checked_from = Some(1_796_083_200);
     let cut = of_author(&doc);
-    let of_newest = "seen 54 of 61 in its newest 10,000 since 2026-12-01 (89 %)";
+    let of_newest = "seen 54 of 61 in its newest 1,000 since 2026-12-01 (89 %)";
     assert!(
         cut.contains(of_newest) && !cut.contains("61 in 90 d"),
         "{cut}"
@@ -2037,6 +2037,22 @@ fn walk<D: Paged>(pages: &[D], style: &Style) -> String {
 fn bars(text: &str) -> Vec<usize> {
     let bar = |line: &str| line.chars().filter(|c| *c == '█').count();
     text.lines().map(bar).filter(|cells| *cells > 0).collect()
+}
+
+// Property: a cited event that was not looked up says so, never that this record lacks it. Source of truth:
+// docs/spec/api.md#extras, and the golden document with `stored` null.
+#[test]
+fn a_cited_event_that_was_not_read() {
+    let doc: CitedDoc = changed("stats.cited", |doc| {
+        doc["items"][1]["stored"] = Value::Null;
+    });
+    let text = page(&doc, &TTY);
+    let says = "31 ranked · not looked up for this answer";
+    assert!(text.contains(says), "{text}");
+    assert!(
+        !text.contains("not in this record") && !text.contains("--only stored"),
+        "{text}"
+    );
 }
 
 // Property: the pages of a walk are one table: the first one says for all whether a row has a bar, and the longest bar is

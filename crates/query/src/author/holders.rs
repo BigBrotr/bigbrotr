@@ -4,7 +4,8 @@
 use std::collections::BTreeMap;
 
 use bigbrotr_core::doc::{
-    DeletionRequest, DeletionRequests, DeletionTarget, MissingWord, RelaysBucket, RelaysPerEvent,
+    CHECKED_EVENTS, DeletionRequest, DeletionRequests, DeletionTarget, MissingWord, RelaysBucket,
+    RelaysPerEvent,
 };
 use bigbrotr_core::policy::RESTRICTED;
 use bigbrotr_store::locator::Locator;
@@ -16,8 +17,6 @@ use super::Author;
 use crate::presence::DELETION;
 use crate::provenance::{Days, is_in};
 
-/// The events of `relays_per_event`: the newest of the 90 days (start value).
-const EVENTS: usize = 2_000;
 /// The requests of `deletions`: the newest (start value).
 const REQUESTS: usize = 20;
 /// The targets of a request that are looked up (start value).
@@ -70,8 +69,8 @@ impl Author<'_> {
         if one_time_key {
             return Ok(Err(MissingWord::NotMeasured));
         }
-        let reads = async {
-            let off: Vec<Days> = self.q.unrecorded_days(self.rest).await?;
+        let reads = self.rest.extra(async |rest| {
+            let off: Vec<Days> = self.q.unrecorded_days(rest).await?;
             let is_off = match off.is_empty() {
                 true => "false".to_owned(),
                 false => is_in("min(ins)", &off),
@@ -79,53 +78,45 @@ impl Author<'_> {
             let sql = include_str!("../../sql/author_relays.sql")
                 .replace("{P}", &self.key)
                 .replace("{T}", &day.to_string())
-                .replace("{N}", &EVENTS.to_string())
+                .replace("{N}", &CHECKED_EVENTS.to_string())
                 .replace("{OFF}", &is_off)
                 .replace("{RESTRICTED}", &restricted());
             self.q
-                .read::<Held>(&sql, "relays per event of the author", self.rest)
+                .read::<Held>(&sql, "relays per event of the author", rest)
                 .await
-        };
-        match self.rest.within(reads).await {
-            Err(e) if e.limit().is_some() => Ok(Err(MissingWord::OverBudget)),
-            rows => {
-                let held = per_event(&rows?);
-                Ok(if held.events > 0 && held.not_recorded == held.events {
-                    Err(MissingWord::NotRecorded)
-                } else if held.events == 0 && self.q.never_collects(&[]) {
-                    Err(MissingWord::NotCollected)
-                } else {
-                    Ok(held)
-                })
+        });
+        let held = reads.await?.map(|rows| per_event(&rows));
+        Ok(held.and_then(|held| {
+            if held.events > 0 && held.not_recorded == held.events {
+                Err(MissingWord::NotRecorded)
+            } else if held.events == 0 && self.q.never_collects(&[]) {
+                Err(MissingWord::NotCollected)
+            } else {
+                Ok(held)
             }
-        }
+        }))
     }
 
     /// The newest requests to delete, with what the relays did since, or why that is not known.
     pub(super) async fn deletions(
         &self,
     ) -> Result<Result<DeletionRequests, MissingWord>, LookupError> {
-        match self.rest.within(self.requests()).await {
-            Err(e) if e.limit().is_some() => Ok(Err(MissingWord::OverBudget)),
-            found => found,
-        }
+        let read = self.rest.extra(async |_| self.requests().await);
+        read.await.map(Result::flatten)
     }
 
     async fn requests(&self) -> Result<Result<DeletionRequests, MissingWord>, LookupError> {
-        let of = format!(
-            "FROM bigbrotr.events WHERE kind = {DELETION} AND pubkey = {}",
-            self.key
-        );
+        let months = self.written().await?.with_deletions();
+        let of = format!("WHERE kind = {DELETION} AND pubkey = {}{months}", self.key);
         let sql = format!(
             "WITH arrayMap(t -> (t[1], t[2]), arrayFilter(t -> t[1] IN ('e', 'a') AND length(t) >= 2, \
                                                           argMax(tags, ver))) AS names \
              SELECT lower(hex(e.id)) AS request, created_at, toString(argMax(level, ver)) AS at_level, \
                     length(names) AS named, arraySlice(names, 1, {TARGETS}) AS targets, \
-                    assumeNotNull((SELECT uniqExact(created_at, id) {of})) AS requests \
-             FROM bigbrotr.events AS e WHERE kind = {DELETION} AND pubkey = {} AND (created_at, id) IN ( \
-               SELECT created_at, id {of} GROUP BY created_at, id ORDER BY created_at DESC, id LIMIT {REQUESTS}) \
-             GROUP BY created_at, e.id ORDER BY created_at DESC, e.id",
-            self.key
+                    assumeNotNull((SELECT uniqExact(created_at, id) FROM bigbrotr.events {of})) AS requests \
+             FROM bigbrotr.events AS e {of} AND (created_at, id) IN ( \
+               SELECT created_at, id FROM bigbrotr.events {of} GROUP BY created_at, id ORDER BY created_at DESC, id LIMIT {REQUESTS}) \
+             GROUP BY created_at, e.id ORDER BY created_at DESC, e.id"
         );
         let sql = format!(
             "SELECT request AS id, created_at, at_level AS level, named, targets, requests FROM ({sql})"
@@ -203,7 +194,7 @@ impl Author<'_> {
 }
 
 /// The kinds of the `restricted` set as SQL: no number of the two parts counts one (docs/spec/api.md#outbox-counted).
-fn restricted() -> String {
+pub(super) fn restricted() -> String {
     let kinds: Vec<String> = RESTRICTED.iter().map(|k| k.0.to_string()).collect();
     format!("({})", kinds.join(", "))
 }

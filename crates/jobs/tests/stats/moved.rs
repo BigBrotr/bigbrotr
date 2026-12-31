@@ -10,6 +10,7 @@ use bigbrotr_jobs::stats::rebuild::{self, Removed};
 use bigbrotr_store::coordination::Coordination;
 use bigbrotr_store::ops::prune::{self, Action, Month, Poorer};
 
+use crate::coverage::{Walk, walks};
 use crate::delays::{LAGS, LAGS_DIRECT};
 use crate::first;
 use crate::horizons::STATEMENT;
@@ -311,6 +312,29 @@ async fn equals_a_rebuild() {
     assert_eq!(now, rebuilt(&rig, &SUMS, day).await);
 }
 
+// Property: a repair counts by the map that is loaded, also when a newer version is written and not loaded yet, as a kill
+// between the two leaves it. Here the newer one takes back the only change of the loaded one: a repair that read it would
+// find nothing to move. Source of truth: `rebuild::run`, which counts by the loaded map.
+#[tokio::test]
+async fn a_version_that_is_not_loaded_moves_nothing() {
+    let rig = rig().await;
+    registry(&rig).await;
+    rig.write(&drawn(30)).await;
+    rig.pg(&format!("UPDATE derived SET done_ins = {}", FIRST - 1))
+        .await;
+    only(&rig, &[&SUMS, &READ_BY_SUMS]).await;
+    let day = D + 2;
+    rig.run(day).await;
+    let before = seen(&rig, &SUMS).await;
+    map(&rig, &[(5, 1)], 1).await;
+    rig.ch("INSERT INTO relay_canon VALUES (5, 5, 2, now64(3), 'operator')")
+        .await;
+    repaired(&rig, day).await;
+    let now = seen(&rig, &SUMS).await;
+    assert_ne!(now, before);
+    assert_eq!(now, rebuilt(&rig, &SUMS, day).await);
+}
+
 // Property: so does every other table that counts relays, and a month that no changed address touches keeps its last
 // run. Source of truth: as above.
 #[tokio::test]
@@ -449,6 +473,44 @@ async fn a_parted_alias_after_a_removal() {
     map(&rig, &[(5, 5)], 2).await;
     repaired(&rig, D).await;
     assert_eq!(seen(&rig, &SUMS).await, rebuilt(&rig, &SUMS, D).await);
+}
+
+// Property: an address that was an alias and is a relay again is covered where its own sessions read, and nowhere else: not
+// in the time in which its target alone was asked, though it counted as covered with it while it was the alias. Its
+// next session covers what that one asked. The target keeps what it read, less what only the address read. Source of
+// truth: the windows as written here.
+#[tokio::test]
+async fn a_parted_alias_is_covered_by_its_own_sessions() {
+    let rig = five(true, &[&["coverage_month", "coverage_span"]]).await;
+    let [first, second, third] = [T - 40 * DAY, T - 30 * DAY, T - 10 * DAY];
+    // The relay 5 was asked before it became the alias of 1; then 1 alone was asked.
+    walks(
+        &rig,
+        1,
+        &[Walk::ok(5, (first, second)), Walk::ok(1, (second, third))],
+    )
+    .await;
+    rig.run(D).await;
+    let covered = async || {
+        rig.read(
+            "SELECT relay, s.1, s.2 FROM coverage_span FINAL ARRAY JOIN spans AS s ORDER BY ALL",
+        )
+        .await
+    };
+    let of = |relay: u32, from: u64, to: u64| format!("{relay} {from} {to}");
+    assert_eq!(covered().await, [of(1, first, third)]);
+    map(&rig, &[(5, 5)], 2).await;
+    repaired(&rig, D).await;
+    let own = [of(1, second, third), of(5, first, second)];
+    assert_eq!(covered().await, own);
+    let next = Walk {
+        day: D + 1,
+        ..Walk::ok(5, (third, T))
+    };
+    walks(&rig, 3, &[next]).await;
+    rig.run(D + 1).await;
+    let [target, before] = own;
+    assert_eq!(covered().await, [target, before, of(5, third, T)]);
 }
 
 // Property: a relay that takes in an address counts an event of both from the first insert day of the two, so its first

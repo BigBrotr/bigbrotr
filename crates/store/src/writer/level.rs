@@ -50,7 +50,7 @@ pub(crate) async fn lower_to(
         .await
         .map_err(ch_error(at))?;
     for p in partitions {
-        Lowering { run, to }.copy(store, p, true).await?;
+        Lowering { run, to }.copy(store, &window(p), true).await?;
     }
     ch.query(&format!("DELETE FROM prune_keys WHERE run = {run}"))
         .execute()
@@ -199,10 +199,9 @@ pub(crate) struct Lowering {
 }
 
 impl Lowering {
-    /// The rows of `partition` that `copy` writes there: those of the keys that are not lowered that far yet; `trusts` as
-    /// in `Rewrite::uncopied`. The requests never are, whatever the keys name.
-    pub(crate) fn missing(self, partition: u32, trusts: bool) -> String {
-        let window = window(partition);
+    /// The rows of `window`, a part of one partition, that `copy` writes there: those of the keys that are not lowered that
+    /// far yet; `trusts` as in `Rewrite::uncopied`. The requests never are, whatever the keys name.
+    pub(crate) fn missing(self, window: &str, trusts: bool) -> String {
         let keys = format!(
             "(SELECT kind, pubkey, created_at, id FROM prune_keys WHERE run = {} AND {window})",
             self.run
@@ -224,15 +223,10 @@ impl Lowering {
 
     /// Writes the lowered row of each event of `missing`, at the lower of its level and the target: also of one that is
     /// at the target or below it, so that no later copy raises it. The caller has checked the room and proved its lock.
-    pub(crate) async fn copy(
-        self,
-        store: &Store,
-        partition: u32,
-        trusts: bool,
-    ) -> Result<(), Error> {
+    pub(crate) async fn copy(self, store: &Store, window: &str, trusts: bool) -> Result<(), Error> {
         let level = format!("if(level = 'meta', 'meta', '{}')", self.to.as_str());
         let at = "lower the marked events".to_owned();
-        let missing = self.missing(partition, trusts);
+        let missing = self.missing(window, trusts);
         copy_rows(store, self.to, &level, "1", &missing, at).await
     }
 }

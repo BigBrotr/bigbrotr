@@ -656,6 +656,48 @@ async fn marked_reads_under_the_limits_of_a_job() {
     }
 }
 
+// prune::marked_of_an_author_with_millions_of_requests. Property: one author with 3 M requests to delete, 1.1 M of them of
+// events of 1,000 seconds, is lowered whole inside a limit that holds neither the requests nor the keys, and so is the
+// event of another author with the same first byte. Source of truth: the events written here, all of them named; the ids
+// are SHA-256 as those of events are.
+#[tokio::test]
+async fn marked_of_an_author_with_millions_of_requests() {
+    let db = TempDb::new().await;
+    let (first, second) = (at("2024-11", 0), "ab".repeat(31) + "ff");
+    let id = |of: &str| format!("substring(SHA256(concat({of}, toString(number))), 1, 32)");
+    for (author, named, events) in [("ab".repeat(32), 3_000_000, 1_100_000), (second, 1, 1)] {
+        let id = id(&format!("'{author}'"));
+        for sql in [
+            format!(
+                "INSERT INTO deletion (tk, target, author, scope, del_ca) \
+                 SELECT 'e', {id}, unhex('{author}'), '', 1 FROM numbers({named})"
+            ),
+            format!(
+                "INSERT INTO events (kind, pubkey, created_at, id, sig, tags, content, content_len, level, ins) \
+                 SELECT 1, unhex('{author}'), {first} + number % 1000, {id}, '', [], 'x', 1, 'full', {D} \
+                 FROM numbers({events})"
+            ),
+        ] {
+            db.clickhouse().query(&sql).execute().await.unwrap();
+        }
+    }
+    close(&db).await;
+    // Small blocks: those of an insert alone would take the half of this limit.
+    let small = db.store_limited(
+        "max_memory_usage = 300000000, max_threads = 2, min_insert_block_size_rows = 100000",
+    );
+    let doc = confirmed(&small.await, Action::Marked(Poorer::Lean)).await;
+    assert_eq!(doc.events, Some(1_100_001));
+    let sql = "SELECT countIf(lowered = 1 AND level = 'lean') = count() AND count() = 1100001 FROM events FINAL";
+    assert!(
+        db.clickhouse()
+            .query(sql)
+            .fetch_one::<bool>()
+            .await
+            .unwrap()
+    );
+}
+
 // prune::marked_twice_writes_nothing. Property: a second run finds nothing: no row of `events`, no key, no row of
 // `prune_log` and no mark; neither does a run at `lean` after one at `meta`. Source of truth: the rows read before it.
 #[tokio::test]

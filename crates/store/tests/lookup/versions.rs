@@ -636,3 +636,45 @@ async fn older_sessions_cost_nothing() {
     let read: Vec<u64> = db.query_log(asked, 1).await;
     assert!(matches!(read[..], [rows] if rows < 60_000), "{read:?}");
 }
+
+// Property: a version that an epoch has stored and not acknowledged is the current one also where the author has an older
+// version. Source of truth: the rows of `events` written here.
+#[tokio::test]
+async fn a_newer_version_that_is_being_stored_is_the_current_one() {
+    const NUMBER: u64 = 1_000;
+    let db = fixture::database().await;
+    let author = hex_of(2, 1);
+    let of = |n: u64, at: u64| Ev::new(&hex_of(1, n), &author, 0, at);
+    let (old, new) = (of(1, C0), of(2, C0 + 60));
+    let events = vec![old, new.clone()];
+    let rec = Rec {
+        relays: vec![super::relay(1)],
+        sightings: events.iter().map(|e| Sg::of(e, 1, "live", S0)).collect(),
+        events,
+        ..Rec::default()
+    };
+    rec.write(&db).await;
+    let of_new = format!("substring(unhex('{}'), 1, 8)", new.id);
+    for sql in [
+        format!("DELETE FROM by_author WHERE id8 = {of_new}"),
+        "DELETE FROM by_arrival WHERE 1".to_owned(),
+        format!(
+            "INSERT INTO by_arrival SELECT {NUMBER}, substring(id, 1, 8), kind, created_at, substring(pubkey, 1, 4) \
+             FROM events WHERE substring(id, 1, 8) = {of_new}"
+        ),
+    ] {
+        db.clickhouse().query(&sql).execute().await.unwrap();
+    }
+    let open = format!("INSERT INTO open_epoch (epoch, writer) VALUES ({NUMBER}, 'live')");
+    db.postgres().batch_execute(&open).await.unwrap();
+    let store = db.store_as(&db.reader().await).await;
+    let Input::Address(of) = address(0, &author, "") else {
+        unreachable!()
+    };
+    let (versions, _) = lookup::Door::from(&store)
+        .versions(std::slice::from_ref(&of))
+        .await
+        .unwrap();
+    let got = versions[0].current.map(|v| v.id);
+    assert_eq!((versions[0].stored, got), (2, Some(id(&new.id))));
+}

@@ -152,13 +152,14 @@ async fn computed<T>(
             (found, None)
         }
         Weights::IfTheyFit(of) => {
-            let found = coverage::weighed(q.door(rest.half()), counts, of, as_of).await;
-            match found {
-                Err(e) if e.limit().is_some() => {
+            let weighed = async |rest| coverage::weighed(q.door(rest), counts, of, as_of).await;
+            match rest.extra(weighed).await {
+                Ok(Err(word)) => {
                     let found = coverage::weighed(q.door(rest), counts, &[], as_of).await;
-                    (found, Some(MissingWord::OverBudget))
+                    (found, Some(word))
                 }
-                found => (found, None),
+                Ok(Ok(found)) => (Ok(found), None),
+                Err(e) => (Err(e), None),
             }
         }
     };

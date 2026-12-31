@@ -339,7 +339,7 @@ impl Query {
              WHERE name = 'e' AND value = '{id}' AND kind IN ({}) GROUP BY kind",
             citing()
         );
-        let count = async {
+        let count = rest.extra(async |rest| {
             let before = look().await?;
             let counts: Vec<(u16, u64)> = self.read(&sql, "references of the event", rest).await?;
             if before.proves_miss(&look().await?).is_err() {
@@ -360,11 +360,8 @@ impl Query {
                 reposts: of(&[6, 16]),
                 zaps: of(&[9735]),
             }))
-        };
-        match rest.within(count).await {
-            Err(e) if e.limit().is_some() => Ok(Err(MissingWord::OverBudget)),
-            count => count,
-        }
+        });
+        count.await.map(Result::flatten)
     }
 }
 
