@@ -63,8 +63,8 @@ fn next(tries: &mut &'static [ReqFilter]) -> bool {
 }
 
 impl<R: Resolve + Send + Sync + 'static> History<R> {
-    /// Steps 1 to 5. With a result, the actor takes its frame limit and its flags before it answers, and forgets the
-    /// cut of the pages, so the next walk asks for more again; without one, `reply` drops and the actor keeps what it
+    /// Steps 1 to 5. With a result, the actor takes its frame limit and its flags before it answers, and forgets where the
+    /// relay cuts its answers, so the next walk asks for more again; without one, `reply` drops and the actor keeps what it
     /// had. The live part comes back when a step 1 passed: the relay refuses it no more.
     pub(super) async fn probe(&mut self, ids: &[EventId], reply: oneshot::Sender<Probed>) {
         let Ok((steps, stored)) = self.steps(ids).await else {
@@ -92,6 +92,10 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
             s.auth_required = Some(probed.probe.auth_required);
             s.page = None;
         });
+        self.largest = 0;
+        for course in self.courses.iter_mut().flatten() {
+            course.probed();
+        }
         // It wakes the live part, which can wait for what the probe found.
         self.ctx
             .refuses(refused.or(broad.then_some(NoLive::BroadFiltersRefused)));
@@ -410,7 +414,7 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
             _ if self.stopping() => return Err(NoResult),
             Reconciled::Blocked(_)
             | Reconciled::Above
-            | Reconciled::Silent
+            | Reconciled::Broken
             | Reconciled::End(_) => None,
         };
         Ok(ms.map(|ms| Step::Nip77 { asks, done, ms }))

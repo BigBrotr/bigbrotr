@@ -34,12 +34,12 @@ mod sync {
     use proptest::prelude::*;
     use tokio::sync::watch;
 
-    use crate::common::DAY;
     use crate::common::actor::{
         Run, config, limits, replay, spawn_limits, spawn_onion, spawn_stored,
     };
     use crate::common::socks::{self as fake, NO_AUTH, Then};
     use crate::common::tap::{DownHook, Frame, Play, Tap, Up};
+    use crate::common::{DAY, times};
 
     /// 2023-11-01 00:00 UTC.
     const T0: u64 = 1_698_796_800;
@@ -911,15 +911,15 @@ mod sync {
         }
     }
 
-    /// Property: only an answer of the relay shows a set whole. With none (silence, a `CLOSED`, a lost socket) the next session
-    /// asks again; one with nothing from the second in which the set names an event proves nothing, and nobody claims the piece;
-    /// one with an event of the piece that the set does not name sends it to pages, also when it lies above the question. A
-    /// second that a stranger or large messages fill is a gap, and the rest of the piece is claimed. Source of truth: the frames
-    /// that the tap sends in place of the relay, by hand.
+    /// Property: only an answer of the relay shows a set whole. One that the relay closes, or breaks off twice, one with
+    /// nothing from the second in which the set names an event, and ten of ten that are too large to read, prove nothing:
+    /// nobody claims the piece, and the session ends all the same, as the relay will answer so again. One with an event of
+    /// the piece that the set does not name sends it to pages, also when it lies above the question. A second that a
+    /// stranger or large messages fill is a gap, and the rest of the piece is claimed. Source of truth: the frames that the
+    /// tap sends in place of the relay, by hand.
     #[tokio::test(start_paused = true)]
     async fn what_an_answer_says_of_a_set() {
         enum Says {
-            Nothing,
             Unclaimed,
             Cut,
             Whole,
@@ -945,22 +945,38 @@ mod sync {
                 .swap(false, Ordering::Relaxed)
                 .then_some(Up::Later(all))
         };
-        let plays: [(&str, Says, Play); 9] = [
+        let begun = AtomicBool::new(false);
+        let once = move |_: &str| (!begun.swap(true, Ordering::Relaxed)).then_some(Up::Close);
+        let plays: [(&str, Says, Play); 11] = [
             (
                 "silence",
-                Says::Nothing,
+                Says::Unclaimed,
                 at_the_question(|_| Some(Up::Later(Vec::new()))),
             ),
             (
+                "closed for a login, and there is no key",
+                Says::Unclaimed,
+                at_the_question(|sub| {
+                    Some(Up::Answer(format!(
+                        r#"["CLOSED","{sub}","auth-required: sign in"]"#
+                    )))
+                }),
+            ),
+            (
                 "closed",
-                Says::Nothing,
+                Says::Unclaimed,
                 at_the_question(|sub| {
                     Some(Up::Answer(format!(
                         r#"["CLOSED","{sub}","error: too broad"]"#
                     )))
                 }),
             ),
-            ("lost", Says::Nothing, at_the_question(|_| Some(Up::Close))),
+            (
+                "lost",
+                Says::Unclaimed,
+                at_the_question(|_| Some(Up::Close)),
+            ),
+            ("lost once", Says::Whole, at_the_question(once)),
             (
                 "empty",
                 Says::Unclaimed,
@@ -989,7 +1005,6 @@ mod sync {
             let (end, _) = stage.session(&mut run, 101, w).await;
             let got = (end.status, end.cut, end.unclaimed, end.parked);
             let want = match says {
-                Says::Nothing => (Status::Interrupted, None, None, true),
                 Says::Unclaimed => (Status::Ok, None, Some(w), false),
                 Says::Cut => (Status::Ok, Some(w), None, false),
                 Says::Whole => (Status::Ok, None, None, false),
@@ -997,7 +1012,7 @@ mod sync {
             assert_eq!(got, want, "{case}");
             assert_eq!(end.window == w, matches!(says, Says::Whole), "{case}");
             let named = end.filter.contains(r#""saturated":"#);
-            assert_eq!(named, end.window == w, "{case}");
+            assert_eq!(named, case == "20 with the large ones", "{case}");
             // An event that the set does not name comes with the question, and stays.
             let more = usize::from(case == "not named");
             assert_eq!(stage.bodies.len(), 300 + more, "{case}");
@@ -1015,6 +1030,81 @@ mod sync {
             assert_eq!((end.cut, end.window), (None, w), "{n}");
             assert_eq!(end.filter.contains(&gap), named, "{n}: {}", end.filter);
             assert_eq!(stage.bodies.len(), 300 + n);
+        }
+    }
+
+    /// Property: whatever a relay answers, always the same way, the sessions of its history come to the end of the window in a
+    /// bounded number: they cover it, or pages ask what is left. Here it closes, stays silent or gives an error at each set
+    /// of more than an hour, at the set with one second in it, and at each `COUNT`. A probe follows three ends in a row, as
+    /// the runner asks for one. Source of truth: the frames of the tap, by hand.
+    #[tokio::test(start_paused = true)]
+    async fn an_answer_that_never_changes_ends_the_history() {
+        let (events, w) = signed(300);
+        let at = events[150].created_at;
+        let of_sets = |broken: fn(u64, u64, u64) -> bool, how: fn(&str) -> Up| Play {
+            up: Box::new(move |text| {
+                if !text.starts_with(r#"["NEG-OPEN""#) {
+                    return Up::Pass(text.to_owned());
+                }
+                let (since, until) = times(text).unwrap();
+                match broken(since, until, at) {
+                    true => how(text.split('"').nth(3).unwrap()),
+                    false => Up::Pass(text.to_owned()),
+                }
+            }),
+            ..Play::pass()
+        };
+        let long = |since: u64, until: u64, _| until - since >= HOUR;
+        let with = |since: u64, until: u64, at| (since..=until).contains(&at);
+        let error = |sub: &str| Up::Answer(format!(r#"["NEG-ERR","{sub}","error: timeout"]"#));
+        let counts = Play {
+            up: Box::new(|text| match text.starts_with(r#"["COUNT""#) {
+                true => Up::Close,
+                false => Up::Pass(text.to_owned()),
+            }),
+            ..Play::pass()
+        };
+        let plays: [(&str, bool, Play); 7] = [
+            ("closes at a long set", false, of_sets(long, |_| Up::Close)),
+            (
+                "silent at a long set",
+                false,
+                of_sets(long, |_| Up::Later(Vec::new())),
+            ),
+            ("error at a long set", false, of_sets(long, error)),
+            ("closes at one second", true, of_sets(with, |_| Up::Close)),
+            (
+                "silent at one second",
+                true,
+                of_sets(with, |_| Up::Later(Vec::new())),
+            ),
+            ("error at one second", true, of_sets(with, error)),
+            ("closes at a count", false, counts),
+        ];
+        for (case, by_pages, play) in plays {
+            let (_net, _tap, mut run) = tapped(events.clone(), 1_000_000, play).await;
+            let mut stage = Stage::new(u64::MAX);
+            let (mut left, mut n, mut in_a_row) = (w, 100, 0);
+            while !left.is_empty() {
+                n += 1;
+                assert!(n < 110, "{case}: no end above {}", left.t_to);
+                let (end, _) = stage.session(&mut run, n, left).await;
+                if end.status == Status::RefusedSize {
+                    break;
+                }
+                in_a_row = match end.window.is_empty() {
+                    true => in_a_row + 1,
+                    false => 0,
+                };
+                left.t_to = end.window.t_from;
+                if in_a_row == 3 {
+                    let probed = run.actor.probe(Vec::new()).await.unwrap();
+                    assert_eq!(probed.probe.class, Class::Nip77, "{case}");
+                    in_a_row = 0;
+                }
+            }
+            assert_eq!(!left.is_empty(), by_pages, "{case}");
+            assert!(left.is_empty() || left.t_to > at, "{case}");
         }
     }
 

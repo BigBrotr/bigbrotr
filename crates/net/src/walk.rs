@@ -36,6 +36,9 @@ pub const CHECK_EVENTS: usize = 50_000;
 /// The most questions by kind for one second that a page left in doubt (start value): with one for each kind of it a stranger
 /// would hold a walk for half an hour with 500 events of 500 kinds.
 const KINDS: usize = 20;
+/// A second whose answer broke off alone so often in a row is a named gap, once another second came: one chance break costs
+/// no second.
+const ALONE: u32 = 2;
 
 /// One NIP-01 filter. `since` and `until` are both included; `kinds: None` asks every kind.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -78,9 +81,9 @@ pub enum CheckResult {
     Served,
 }
 
-/// A second with at least a page of events that the walk could not read whole (filter key `saturated`). `kinds`: the
-/// kinds that still filled a page alone. The whole second is a gap: in a walk over every kind, the kinds that were
-/// on no page cannot be asked (NIP-01 has no negation).
+/// A second that the walk could not read whole (filter key `saturated`): it holds a page of events at least, or the relay
+/// breaks off its answer. `kinds`: the kinds that still filled a page alone. The whole second is a gap: in a walk over every
+/// kind, the kinds that were on no page cannot be asked (NIP-01 has no negation).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Gap {
     pub second: u64,
@@ -112,6 +115,81 @@ pub struct Outcome {
     pub cut: Option<usize>,
     /// What this walk saw too of the relay.
     pub seen: Seen,
+    pub broke: Option<Broke>,
+}
+
+/// The relay broke off an answer: the next questions ask less time, so that their answers come whole. The time is what
+/// shrinks and not the `limit`: one event at which a relay closes is then passed at the price of its second, and a second
+/// with many events is asked as ever (docs/spec/collect.md#broken-answer).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Broke {
+    /// The most seconds that the next question asks.
+    secs: u64,
+    /// The events at which the relay is taken to break off: a question asks the time that brings three quarters of them.
+    events: usize,
+    /// The last second that broke off alone, until an answer settles it.
+    alone: Option<Alone>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Alone {
+    second: u64,
+    /// How often it broke off since the last witness.
+    times: u32,
+    /// The witnesses that broke off too.
+    lost: u32,
+}
+
+impl Alone {
+    /// The second whose answer says that the relay is there, so that this one is the cause: each time further below, as its
+    /// neighbours can break off as well, or above where none is below.
+    fn witness(self) -> u64 {
+        let far = 1 << self.lost.min(31);
+        let below = self.second.checked_sub(far);
+        below.unwrap_or(self.second.saturating_add(far))
+    }
+}
+
+impl Broke {
+    /// The answer to `from..=until` broke off after `events`, down to `oldest`; `last` is what broke off alone before it. A
+    /// relay need not send the newest first, so the next question asks half of that time at most.
+    fn of(
+        (from, until): (u64, u64),
+        (events, oldest): (usize, Option<u64>),
+        last: Option<Alone>,
+    ) -> Self {
+        let half = (until - from).div_ceil(2);
+        let came = oldest.map(|oldest| until.saturating_sub(oldest));
+        let came = came.filter(|secs| *secs > 0).map(|secs| secs - secs / 4);
+        let alone = match last {
+            _ if from < until => last,
+            Some(last) if last.second == until => Some(Alone {
+                times: last.times.saturating_add(1),
+                ..last
+            }),
+            _ => Some(Alone {
+                second: until,
+                times: 1,
+                lost: 0,
+            }),
+        };
+        Self {
+            secs: came.map_or(half, |secs| secs.min(half)).max(1),
+            events: events.max(FEW),
+            alone,
+        }
+    }
+
+    /// An answer with `events` came whole. The bound rises by an eighth (start value), so a chance break is forgotten, and a
+    /// relay that breaks off at a number of events or bytes does it again once in some four answers.
+    fn holds(mut self, events: usize, page: usize) -> Option<Self> {
+        self.events = self.events.saturating_add(self.events / 8);
+        let fits = u64::try_from(self.events - self.events / 4).unwrap_or(u64::MAX);
+        let events = u64::try_from(events.max(1)).unwrap_or(u64::MAX);
+        let secs = self.secs.saturating_mul(fits) / events;
+        self.secs = secs.clamp(1, self.secs.saturating_mul(2));
+        (self.events < page || self.alone.is_some()).then_some(self)
+    }
 }
 
 pub struct Walk {
@@ -141,6 +219,7 @@ pub struct Walk {
     refused: bool,
     mode: Mode,
     acc: Acc,
+    broke: Option<Broke>,
     /// The ids of the second that the request out asks again: they are not new.
     given: HashSet<EventId>,
     /// `[checked, to)` is read and its last spot check passed.
@@ -156,6 +235,8 @@ enum Mode {
     /// The next page. Its `from` and its `limit` are set when its answer comes (`walk_page`), as both can change before.
     Walk(Asked),
     Split(Split),
+    /// The witness of a second that broke off alone `ALONE` times.
+    Witness(Alone),
     Check {
         stretch: Window,
         after: After,
@@ -279,6 +360,7 @@ impl Walk {
             refused: false,
             mode,
             acc: Acc::default(),
+            broke: None,
             given: HashSet::new(),
             checked: window.t_to,
             pages_since_check: 0,
@@ -301,6 +383,18 @@ impl Walk {
         self
     }
 
+    /// The last answer that the relay broke off (`Outcome::broke`).
+    pub fn after(mut self, broke: Option<Broke>) -> Self {
+        self.broke = broke;
+        if let Some(alone) = broke.and_then(|broke| broke.alone)
+            && alone.times >= ALONE
+            && matches!(self.mode, Mode::Walk(asked) if asked.until == alone.second)
+        {
+            self.mode = Mode::Witness(alone);
+        }
+        self
+    }
+
     /// The first page asks at most `events`, as more did not fit in what a page reserves; the next ones grow as any other.
     /// Never one event alone: an answer with it is a full one, and proves nothing of its second.
     pub fn starts_at(mut self, events: usize) -> Self {
@@ -319,8 +413,14 @@ impl Walk {
     pub fn next(&self) -> Step {
         match &self.mode {
             Mode::Walk(asked) => Step::Request(Filter {
-                since: self.window.t_from,
+                since: self.from(asked.until),
                 until: asked.until,
+                kinds: self.kinds.clone(),
+                limit: self.page,
+            }),
+            Mode::Witness(alone) => Step::Request(Filter {
+                since: alone.witness(),
+                until: alone.witness(),
                 kinds: self.kinds.clone(),
                 limit: self.page,
             }),
@@ -341,6 +441,13 @@ impl Walk {
             },
             Mode::End(status) => Step::Done(self.outcome(*status)),
         }
+    }
+
+    /// The first second that a page up to `until` asks.
+    fn from(&self, until: u64) -> u64 {
+        let secs = self.broke.map_or(u64::MAX, |broke| broke.secs);
+        let from = until.saturating_sub(secs - 1);
+        from.max(self.window.t_from)
     }
 
     /// Events of the request out, in the order received; `eose`: this call ends the page (rule 3: only `EOSE` does).
@@ -406,11 +513,14 @@ impl Walk {
             }
             return Fate::Out;
         }
-        let fate = if boundary != Some(created_at) || !self.given.contains(&id) {
+        // A witness says that the relay is there, and nothing of the window.
+        let is_witness = matches!(self.mode, Mode::Witness(_));
+        let is_given = boundary == Some(created_at) && self.given.contains(&id);
+        let fate = if is_witness || is_given {
+            Fate::Seen
+        } else {
             a.new += 1;
             Fate::New
-        } else {
-            Fate::Seen
         };
         if a.oldest.is_none_or(|o| created_at < o) {
             a.oldest = Some(created_at);
@@ -442,24 +552,43 @@ impl Walk {
         }
     }
 
-    /// The request out got no `EOSE`: 30 s of silence, the socket closed, two missed pongs (rule 8).
-    pub fn on_silence(&mut self) {
+    /// The answer to the request out broke off: 30 s of silence, a socket that closed, two missed pongs (rule 8). The walk ends,
+    /// and the next one asks less time at once. One that asks a second alone comes to its witness: when that breaks off too,
+    /// the relay can be gone, so the second begins anew.
+    pub fn on_break(&mut self) {
         self.no_page();
+        let acc = mem::take(&mut self.acc);
+        let last = self.broke.and_then(|broke| broke.alone);
+        let asked = match &self.mode {
+            Mode::Walk(asked) => Some((self.from(asked.until), asked.until)),
+            Mode::Split(split) => Some((split.second, split.second)),
+            Mode::Witness(_) | Mode::Check { .. } | Mode::End(_) => None,
+        };
+        // A page above every answered one can be too large: one cause at a time.
+        if let Some(asked) = asked.filter(|_| !self.refused) {
+            self.broke = Some(Broke::of(asked, (acc.received, acc.oldest), last));
+        }
+        if let (Mode::Witness(alone), Some(broke)) = (&self.mode, &mut self.broke) {
+            broke.alone = Some(Alone {
+                times: 0,
+                lost: alone.lost.saturating_add(1),
+                ..*alone
+            });
+        }
         self.stop(Status::Interrupted);
     }
 
-    /// The next request did not go out, as no socket opened for it: it says nothing of its page.
+    /// Our own side ended the answer to the request out, or no socket opened for the next one: it says nothing of the relay.
     pub fn on_unsent(&mut self) {
         self.stop(Status::Interrupted);
     }
 
     /// `CLOSED`, by its NIP-01 prefix (`Closed::status`).
     pub fn on_closed(&mut self, closed: Closed) {
-        let status = closed.status();
-        if status == Status::Interrupted {
-            self.no_page();
+        match closed.status() {
+            Status::Interrupted => self.on_break(),
+            status => self.stop(status),
         }
-        self.stop(status);
     }
 
     /// The host is paused: the next request, or the answer to the request out, is refused
@@ -534,6 +663,7 @@ impl Walk {
                 split.second
             }
             Mode::Split(split) => split.second.saturating_add(1),
+            Mode::Witness(alone) => alone.second.saturating_add(1),
         };
         if !status.covers_nothing() && read < self.checked {
             self.check(read, After::Stop(status));
@@ -545,7 +675,6 @@ impl Walk {
         let rejects = mem::take(&mut acc.rejects);
         self.answered = self.answered.max(self.page);
         let came = rejects.and(Came {
-            ended: true,
             events: acc.received,
             oldest: acc.oldest,
             unnamed: false,
@@ -556,6 +685,10 @@ impl Walk {
         let is_forged = |out: usize| out >= FEW && out > came.events / 100;
         match mem::replace(&mut self.mode, Mode::End(Status::Violation)) {
             Mode::Walk(asked) if !is_forged(acc.out) => self.walk_page(asked, acc, &came),
+            Mode::Witness(alone) if !is_forged(acc.out) => {
+                self.name(alone.second, Vec::new());
+                self.goes_on(alone.second.checked_sub(1).map(|until| self.asks(until)));
+            }
             // The split of a second is our question and not the filter of the session: a relay that ignores `kinds` cannot
             // answer it.
             Mode::Split(mut split)
@@ -567,21 +700,38 @@ impl Walk {
             Mode::Split(split) if !is_forged(acc.out) => self.split_page(split, &acc, &came),
             _ => {}
         }
+        self.broke = (self.broke).and_then(|broke| broke.holds(came.events, self.first));
+    }
+
+    /// The page up to `until`, when nothing is known of it.
+    fn asks(&self, until: u64) -> Asked {
+        Asked {
+            from: self.window.t_from,
+            until,
+            limit: self.page,
+            usual: self.page,
+            held: false,
+            above: None,
+        }
     }
 
     fn walk_page(&mut self, asked: Asked, acc: Acc, came: &Came) {
         let asked = Asked {
-            from: self.window.t_from,
+            from: self.from(asked.until),
             limit: self.page,
             usual: self.first.min(PAGE_START).min(self.most),
             ..asked
         };
+        let is_part = asked.from > self.window.t_from;
         let proof = proves(&asked, self.seen, came);
         self.seen.learns(&asked, came);
         if came.events >= self.page {
             self.full = self.full.max(came.events);
         }
-        self.measures(came.events, acc.new > 0);
+        // What lies below a part was not asked: it shows no cut.
+        if !is_part {
+            self.measures(came.events, acc.new > 0);
+        }
         let is_full = came.events >= self.page;
         if is_full || (self.begun && acc.new > 0) {
             self.outgrows(came.oldest.unwrap_or(asked.until));
@@ -598,17 +748,31 @@ impl Walk {
             self.page = self.page.saturating_mul(2).min(most).min(self.most);
         }
         self.still = false;
-        let next = asked.next(proof, came);
+        let next = match proof {
+            Proof::All if is_part => asked.from.checked_sub(1).map(|until| self.asks(until)),
+            _ => {
+                let whole = Asked {
+                    from: self.window.t_from,
+                    ..asked
+                };
+                let next = whole.next(proof, came);
+                next.map(|next| Asked {
+                    above: next.above.filter(|_| !is_part),
+                    ..next
+                })
+            }
+        };
         match proof {
             Proof::Nothing => {
                 self.page = self.page.max(asked.usual);
                 self.mode = Mode::Walk(asked);
             }
             Proof::Unclaimed | Proof::SetIsCut => {
-                self.unclaimed = Some(Window {
+                let left = Window {
                     t_from: self.window.t_from,
                     t_to: asked.until.saturating_add(1),
-                });
+                };
+                self.unclaimed = Some(left).filter(|w| !w.is_empty());
                 self.mode = Mode::Walk(asked);
                 self.stop(Status::Interrupted);
             }
@@ -699,14 +863,7 @@ impl Walk {
         if split.open || !split.filled.is_empty() {
             self.name(split.second, split.filled);
         }
-        self.goes_on(split.second.checked_sub(1).map(|until| Asked {
-            from: self.window.t_from,
-            until,
-            limit: self.page,
-            usual: self.page,
-            held: false,
-            above: None,
-        }));
+        self.goes_on(split.second.checked_sub(1).map(|until| self.asks(until)));
     }
 
     /// `second` is a gap; `kinds` are those of it that are known to lack events.
@@ -734,6 +891,10 @@ impl Walk {
         let next = next.filter(|asked| asked.until >= self.window.t_from);
         let read = next.map_or(self.window.t_from, |asked| asked.until.saturating_add(1));
         let due = self.pages_since_check >= CHECK_EVERY || self.events_since_check >= CHECK_EVENTS;
+        if let Some(broke) = &mut self.broke {
+            let is_settled = |alone: &Alone| (read..self.window.t_to).contains(&alone.second);
+            broke.alone = broke.alone.filter(|alone| !is_settled(alone));
+        }
         match next {
             Some(asked) if !due || read >= self.checked => self.mode = Mode::Walk(asked),
             _ if read >= self.checked => self.mode = Mode::End(self.finished()),
@@ -784,6 +945,7 @@ impl Walk {
             page,
             cut,
             seen: self.seen,
+            broke: self.broke,
         }
     }
 }

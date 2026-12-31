@@ -169,7 +169,7 @@ pub(crate) fn drive(
             && at == step
         {
             match stop {
-                Stop::Silence => walk.on_silence(),
+                Stop::Silence => walk.on_break(),
                 Stop::NoCredit => walk.on_no_credit(),
                 Stop::Closed(text) => walk.on_closed(Closed::parse(text)),
                 Stop::Refused => walk.on_refused(),
@@ -298,6 +298,16 @@ pub(crate) fn relay_content() -> impl Strategy<Value = Vec<Ev>> {
 /// A page from 1 to 500, small in half the cases.
 pub(crate) fn page() -> impl Strategy<Value = usize> {
     prop_oneof![1..=20usize, 1..=500usize]
+}
+
+/// The `since` and the `until` of a frame that a tap reads; `None`: it has not both.
+pub(crate) fn times(text: &str) -> Option<(u64, u64)> {
+    let of = |key: &str| {
+        let digits = text.split_once(key)?.1;
+        let end = digits.find(|c: char| !c.is_ascii_digit())?;
+        digits[..end].parse().ok()
+    };
+    Some((of(r#""since":"#)?, of(r#""until":"#)?))
 }
 
 /// Every kind, or a part of the generated kinds.

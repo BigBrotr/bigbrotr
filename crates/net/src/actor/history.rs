@@ -42,7 +42,7 @@ use crate::limit::Mark;
 use crate::msg::{ClientMsg, Filter, RelayMsg};
 use crate::proof::Seen;
 use crate::refused;
-use crate::walk::{CheckResult, EVENT_BYTES_START, Fate, PAGE_START, Rejects, Step, Walk};
+use crate::walk::{Broke, CheckResult, EVENT_BYTES_START, Fate, PAGE_START, Rejects, Step, Walk};
 
 /// The history socket closes after this long without work (docs/spec/collect.md#limits).
 const IDLE: Duration = Duration::from_secs(600);
@@ -135,6 +135,8 @@ pub(super) struct History<R> {
     came: Option<usize>,
     /// The events of the largest answer to a question without ids.
     largest: usize,
+    /// The last answer that the relay broke off, until its answers come whole for some time.
+    broke: Option<Broke>,
     /// The time that the relay took for the answer that is read now, without our own waits (`read`).
     waited: Duration,
 }
@@ -353,6 +355,7 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
             event_bytes: EVENT_BYTES_START,
             came: None,
             largest: 0,
+            broke: None,
             waited: Duration::ZERO,
         }
     }
@@ -633,7 +636,7 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
             false => usize::MAX,
         };
         walk = walk.starts_at(self.came.unwrap_or(usize::MAX).min(fits));
-        walk = walk.knows(self.seen());
+        walk = walk.knows(self.seen()).after(self.broke);
         if most.is_none() {
             walk = walk.by_month();
         }
@@ -677,7 +680,7 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
                         }
                         // `stop`.
                         Err(_) => {
-                            walk.on_silence();
+                            walk.on_unsent();
                             continue;
                         }
                     }
@@ -720,8 +723,8 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
                             let _ = walk.on_page(&[], true);
                         }
                         Answer::Closed(text) => walk.on_closed(Closed::parse(&text)),
-                        Answer::Lost => walk.on_silence(),
-                        Answer::Unsent => walk.on_unsent(),
+                        Answer::Lost if !self.is_ours() => walk.on_break(),
+                        Answer::Lost | Answer::Unsent => walk.on_unsent(),
                         Answer::Violation => walk.on_violation(),
                         // The next request cannot go out: the walk ends `refused` at the point reached.
                         Answer::Refused { open: true } => walk.on_notice(),
@@ -749,7 +752,7 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
                         })
                         .await;
                     let Some(ids) = self.answer(session).await else {
-                        walk.on_silence();
+                        walk.on_unsent();
                         continue;
                     };
                     self.check(&ids, &mut sub, &mut s, &mut reserve, &mut walk)
@@ -764,6 +767,7 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
         // A walk that `stop` ended says nothing of the page that was out. A cut that is kept stays until a probe: a walk
         // finds a lower one again, and a relay that leaves events out of its answers would lower it with each walk.
         let kept = self.ctx.status.borrow().page.is_some();
+        self.broke = outcome.broke;
         if !self.stopping() && !kept {
             self.ctx.page.store(outcome.page, Ordering::Relaxed);
             if let Some(cut) = outcome.cut {
@@ -899,23 +903,24 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
     ) {
         let targets = self.named(s.id);
         let mut outcomes = Outcomes::default();
-        let mut answer = Answer::Eose;
+        let mut stopped = None;
         for chunk in [ids, &targets].concat().chunks(self.ctx.ids_per_request()) {
-            let served;
-            (answer, served) = match self.can_check(chunk.len(), sub, s, reserve).await {
+            let (answer, served) = match self.can_check(chunk.len(), sub, s, reserve).await {
                 Ok(()) => self.by_ids(chunk.to_vec(), sub, s, reserve).await,
                 Err(answer) => (answer, None),
             };
             if let Some(served) = served {
                 outcomes.once(chunk, &served, &answer, s.sent_ms);
             }
-            match &answer {
-                Answer::Eose => {}
-                // An id refused for AUTH is not checkable: neither served nor not served.
-                Answer::Closed(text) if Closed::parse(text).status() == Status::RefusedAuth => {
-                    answer = Answer::Eose;
+            match answer {
+                // An id that got no answer is not checkable, neither served nor not served: a relay that never answers a
+                // question by ids would else be asked its pages for ever.
+                Answer::Eose | Answer::Closed(_) => {}
+                Answer::Lost if !self.is_ours() => {}
+                answer => {
+                    stopped = Some(answer);
+                    break;
                 }
-                _ => break,
             }
         }
         let of = outcomes.0.extract_if(.., |c| targets.contains(&c.id));
@@ -923,20 +928,19 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
         self.targeted(s.id, of).await;
         let served = outcomes.served();
         self.checked(s.id, outcomes).await;
-        match answer {
-            Answer::Eose => walk.on_check(if served {
+        match stopped {
+            None => walk.on_check(if served {
                 CheckResult::Served
             } else {
                 CheckResult::Passed
             }),
-            Answer::Closed(text) => walk.on_closed(Closed::parse(&text)),
-            Answer::Lost | Answer::Unsent => walk.on_silence(),
-            Answer::Violation => walk.on_violation(),
+            Some(Answer::Violation) => walk.on_violation(),
             // A check does not go out during a host pause: the stretch stays unproved.
-            Answer::Refused { .. } | Answer::Paused => walk.on_refused(),
+            Some(Answer::Refused { .. } | Answer::Paused) => walk.on_refused(),
             // At credit 0 the answer does not fit its permit, or the check could not go out (`can_check`): the stretch stays
             // unproved.
-            Answer::Budget | Answer::NoPermit => walk.on_no_credit(),
+            Some(Answer::Budget | Answer::NoPermit) => walk.on_no_credit(),
+            Some(_) => walk.on_unsent(),
         }
     }
 
@@ -1256,6 +1260,16 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
         }
         of.unsent.extend(requests.into_iter().flatten());
         Asked { of, end }
+    }
+
+    /// The socket has a challenge of the relay that the one `AUTH` of it can still answer.
+    fn can_sign_in(&self) -> bool {
+        self.ctx.shared.auth.is_some() && self.nip42.can_answer()
+    }
+
+    /// Our own side ended the last answer: it says nothing of the relay.
+    fn is_ours(&self) -> bool {
+        self.stopping() || self.ctx.own.fault().is_some()
     }
 
     /// `stop`, the end of the `Handle`, or the end of collect.
@@ -1844,9 +1858,9 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
     /// request still goes out with the permit of its answer (docs/spec/flow.md#permits, item 3). That take is a new
     /// take under the credit (`reserve`): it ends at credit 0, so no request waits for credit there
     /// (docs/spec/collect.md#scheduler, "Budget"; docs/spec/collect.md#spot-checks). A history session `s` that had its
-    /// `Report::Asked` waits for no new connection (`redials`). `Err` as `dial`; `Unsent` also for that; `NoPermit` at
-    /// credit 0, with the socket kept; `Lost` when `stop` comes before the permits are back, and when the socket that
-    /// was authenticated is gone: a new one reads anonymously, and the session of the walk has `access = auth`.
+    /// `Report::Asked` waits for no new connection (`redials`). `Err` as `dial`; `Unsent` also for that, and when the
+    /// socket that was authenticated is gone: a new one reads anonymously, and the session of the walk has
+    /// `access = auth`; `NoPermit` at credit 0, with the socket kept; `Lost` when `stop` comes before the permits are back.
     async fn open(
         &mut self,
         s: Option<&Running>,
@@ -1856,7 +1870,7 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
             return Ok(socket);
         }
         if self.nip42.may_be_in() {
-            return Err(Answer::Lost);
+            return Err(Answer::Unsent);
         }
         if s.is_some_and(|s| s.asked == Some(true)) && !self.redials() {
             return Err(Answer::Unsent);

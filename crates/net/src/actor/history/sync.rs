@@ -371,6 +371,16 @@ pub(super) struct Course {
     started_ms: Option<i64>,
     /// `Took::full` of its last piece.
     full: bool,
+    least: Least,
+}
+
+/// What came of the shortest piece, since the last piece that the relay reconciled.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Least {
+    NotAsked,
+    Broke,
+    /// It broke off, and then a probe found the relay sound: it is the piece and not the relay.
+    Probed,
 }
 
 impl Course {
@@ -397,6 +407,7 @@ impl Course {
             checks: None,
             started_ms: None,
             full: false,
+            least: Least::NotAsked,
         }
     }
 
@@ -439,6 +450,13 @@ impl Course {
         Some(self)
     }
 
+    /// A probe of the relay has a result: with no NIP-77 in it, no session goes on with the course.
+    pub(super) fn probed(&mut self) {
+        if self.least == Least::Broke {
+            self.least = Least::Probed;
+        }
+    }
+
     /// What the session covers.
     fn claimed(&self) -> Window {
         Window {
@@ -470,11 +488,9 @@ fn shorter(p: &Piece, room: u64, ids: u64) -> u64 {
 /// How a `COUNT` ended.
 enum Counted {
     Of(Count),
-    /// No count from this relay: a `CLOSED`, a `NOTICE`, silence, or a `COUNT` that breaks NIP-45. The session goes
-    /// on without `COUNT`, with whole pieces and halving.
+    /// No count from this relay: a `CLOSED`, a `NOTICE`, silence, a closed socket, or a `COUNT` that breaks NIP-45. The
+    /// session goes on without `COUNT`, with whole pieces and halving.
     Unsupported,
-    /// The socket ended before an answer.
-    Lost,
     End(Status),
 }
 
@@ -559,8 +575,9 @@ pub(super) enum Reconciled {
     Above,
     /// `NEG-ERR blocked`, with the largest set the relay serves when it names it.
     Blocked(Option<u64>),
-    /// Nothing within the silence limit; the socket is gone.
-    Silent,
+    /// The relay gave nothing within the silence limit, closed the socket, or ended it with an error that names no size: it
+    /// answers the same piece so again.
+    Broken,
     End(Status),
 }
 
@@ -693,7 +710,7 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
                     Status::Refused | Status::NoCredit | Status::Interrupted
                 );
                 // What a fault of this installation cut is asked again once it is over (`own::Own`), from the top.
-                let cut = self.stopping() || self.unanswered || self.ctx.own.fault().is_some();
+                let cut = self.is_ours() || self.unanswered;
                 s.parked = goes_on && !is_audit && !cut;
                 status
             }
@@ -853,8 +870,9 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
     }
 
     /// What the relay has in the open piece from the oldest second that its set is known to name down, once every body came:
-    /// the questions of a walk. The last proof is that of the piece: `SetIsCut` and `Unclaimed` do not claim it. `Err`:
-    /// another end of the session; the next one asks again.
+    /// the questions of a walk. The last proof is that of the piece: `SetIsCut` and `Unclaimed` do not claim it, and a
+    /// question that the relay closes, or breaks off twice, leaves it `Unclaimed`. `Err`: another end of the session; the
+    /// next one asks again.
     async fn proof(
         &mut self,
         c: &mut Course,
@@ -866,7 +884,9 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
         };
         c.saturated.retain(|g| !open.w.contains(g.second));
         let mut seen = self.seen();
-        let usual = self.ctx.page.load(Ordering::Relaxed).min(PAGE_START);
+        let page = self.ctx.page.load(Ordering::Relaxed);
+        let usual = self.ctx.at_most(page.min(PAGE_START));
+        let mut broke = false;
         let mut asked = Asked {
             from: open.w.t_from,
             // With no time known the questions begin at the top of the piece.
@@ -886,10 +906,7 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
                 until: Some(asked.until),
                 limit: u32::try_from(usual).ok(),
             };
-            let mut came = Came {
-                ended: true,
-                ..Came::default()
-            };
+            let mut came = Came::default();
             b.r.past = usual;
             b.r.lost = Some(Rejects::of(asked.from, asked.until));
             let answer = self
@@ -921,8 +938,19 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
             let came = b.r.lost.take().unwrap_or_default().and(came);
             s.asked = b.r.asked;
             match answer {
-                Answer::Eose => {}
-                Answer::Closed(text) => return Err(Closed::parse(&text).status()),
+                Answer::Eose => broke = false,
+                // The relay will say so again, unless a login changes it.
+                Answer::Closed(text) => match Closed::parse(&text).status() {
+                    Status::RefusedAuth if self.can_sign_in() => return Err(Status::RefusedAuth),
+                    _ => return Ok(Proof::Unclaimed),
+                },
+                // One break can be chance, so it goes out once more, on a new connection.
+                Answer::Lost if !self.is_ours() => {
+                    if std::mem::replace(&mut broke, true) {
+                        return Ok(Proof::Unclaimed);
+                    }
+                    continue;
+                }
                 Answer::Violation => return Err(Status::Violation),
                 Answer::Budget => return Err(Status::NoCredit),
                 other => return Err(unsent(&other)),
@@ -970,7 +998,7 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
                     self.need(s.id, (w, sizes), need, u64::MAX, room).await?;
                 }
                 Reconciled::End(status) => return Err(status),
-                Reconciled::Above | Reconciled::Blocked(_) | Reconciled::Silent => {}
+                Reconciled::Above | Reconciled::Blocked(_) | Reconciled::Broken => {}
             }
         }
         if let Some(open) = c.open.as_mut() {
@@ -1024,16 +1052,17 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
         if c.counts && p.count.is_none() {
             let counted = self.count(&p, Some(s)).await;
             // It stays the next one, whatever ends the session here.
-            let Counted::Of(n) = counted else {
-                c.todo.pieces.push(p);
-                return match counted {
-                    Counted::Unsupported => {
-                        c.counts = false;
-                        Ok(())
-                    }
-                    Counted::End(status) => Err(status),
-                    _ => Err(Status::Interrupted),
-                };
+            let n = match counted {
+                Counted::Of(n) => n,
+                Counted::Unsupported => {
+                    c.todo.pieces.push(p);
+                    c.counts = false;
+                    return Ok(());
+                }
+                Counted::End(status) => {
+                    c.todo.pieces.push(p);
+                    return Err(status);
+                }
             };
             p.count = Some(n);
             if !n.approximate {
@@ -1070,6 +1099,7 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
                 room,
                 ..
             } => {
+                c.least = Least::NotAsked;
                 let sizes = set.beside(p.w, remote_ids, &have);
                 self.lists_of((c, set), p, (need, have), (sizes, room), s)
                     .await
@@ -1079,8 +1109,8 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
                 note(&p, "months");
                 Ok(())
             }
-            Reconciled::Silent if c.todo.falls(Fit::Silent) => {
-                note(&p, "silence");
+            Reconciled::Broken if c.todo.falls(Fit::Silent) => {
+                note(&p, "broken off");
                 Ok(())
             }
             Reconciled::Blocked(max) => self.blocked(c, p, max, s).await,
@@ -1090,17 +1120,20 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
                 c.todo.cut(p.cut(2));
                 Ok(())
             }
-            // The relay needs longer than the silence limit for so large a set, or it is down: its newest hour
-            // tells which, at the cost of one more silence.
-            Reconciled::Silent => {
-                note(&p, "silence");
-                let shortest = p.shortest();
+            // The relay needs longer than the silence limit for so large a set, or closes at it, or it is down: its newest
+            // hour tells which, at the cost of one more break. When that hour alone breaks off, before and after a probe,
+            // pages ask the window (docs/spec/collect.md#broken-answer).
+            Reconciled::Broken => {
+                note(&p, "broken off");
                 c.longest = (p.length() / 2).max(HOUR);
                 c.todo.cut(p.newest(HOUR));
-                if shortest {
-                    Err(Status::Interrupted)
-                } else {
-                    Ok(())
+                match c.least {
+                    _ if !p.shortest() => Ok(()),
+                    Least::Probed => Err(Status::RefusedSize),
+                    Least::NotAsked | Least::Broke => {
+                        c.least = Least::Broke;
+                        Err(Status::Interrupted)
+                    }
                 }
             }
             Reconciled::End(status) => {
@@ -1207,10 +1240,6 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
                 }
                 // No count now: no proof, and the piece is cut as one refused for its size.
                 Counted::Unsupported => c.counts = false,
-                Counted::Lost => {
-                    c.todo.pieces.push(p);
-                    return Err(Status::Interrupted);
-                }
                 Counted::End(status) => {
                     c.todo.pieces.push(p);
                     return Err(status);
@@ -1238,7 +1267,7 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
         self.set_max(self.ctx.shared.limits.message_max);
         let _ = match counted {
             Counted::Of(c) => reply.send(Some(c.n)),
-            Counted::Unsupported | Counted::Lost => reply.send(None),
+            Counted::Unsupported => reply.send(None),
             Counted::End(_) => return,
         };
     }
@@ -1283,7 +1312,7 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
                 }
                 // At credit 0 the answer does not wait for credit, and the socket drops with it.
                 Read::NoCredit => return Counted::End(Status::NoCredit),
-                Read::Closed | Read::Limit => return Counted::Lost,
+                Read::Closed | Read::Limit => return Counted::Unsupported,
                 Read::Stopped => return Counted::End(Status::Interrupted),
                 Read::Unsent(answer) => return Counted::End(unsent(&answer)),
             };
@@ -1497,18 +1526,17 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
                     if fresh {
                         self.halve();
                     }
-                    return Reconciled::End(Status::Interrupted);
+                    return self.broken();
                 }
                 Read::Silent => {
                     self.ctx.silence();
-                    return Reconciled::Silent;
+                    return self.broken();
                 }
                 // At credit 0 a frame past the reservation is not read, and the socket drops with it.
                 Read::NoCredit => return Reconciled::End(Status::NoCredit),
                 Read::Unsent(answer) => return Reconciled::End(unsent(&answer)),
-                Read::Limit | Read::Stopped => {
-                    return Reconciled::End(Status::Interrupted);
-                }
+                Read::Limit => return Reconciled::Broken,
+                Read::Stopped => return Reconciled::End(Status::Interrupted),
             };
             let answers = std::mem::replace(&mut fresh, false);
             let msg = match RelayMsg::parse_neg(&text).map_err(|_| RelayMsg::kind(&text)) {
@@ -1533,7 +1561,7 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
                 // Its subscription is unread: the frame of a reconciliation that cannot go on.
                 Err(Some(kind)) if kind == "NEG-MSG" || kind == "NEG-ERR" => {
                     self.neg_close(socket, &sub).await;
-                    return Reconciled::End(Status::Interrupted);
+                    return Reconciled::Broken;
                 }
                 // A `NOTICE` that is not of its shape refuses nothing.
                 Err(Some(kind)) if kind == "NOTICE" => {
@@ -1635,14 +1663,15 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
                         params: None,
                     };
                     let login = Closed::parse(&reason).status() == Status::RefusedAuth;
-                    let status = if self.ctx.refused(&answer).await {
-                        Status::Refused
-                    } else if login && self.ctx.shared.auth.is_none() {
-                        Status::RefusedAuth
+                    return if self.ctx.refused(&answer).await {
+                        Reconciled::End(Status::Refused)
+                    } else if !login {
+                        Reconciled::Broken
+                    } else if self.ctx.shared.auth.is_none() {
+                        Reconciled::End(Status::RefusedAuth)
                     } else {
-                        Status::Interrupted
+                        Reconciled::End(Status::Interrupted)
                     };
-                    return Reconciled::End(status);
                 }
                 Step::Error(NegError::TooManyIds) => {
                     self.neg_close(socket, &sub).await;
@@ -1650,7 +1679,7 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
                 }
                 Step::Error(_) => {
                     self.neg_close(socket, &sub).await;
-                    return Reconciled::End(Status::Interrupted);
+                    return Reconciled::Broken;
                 }
             }
         }
@@ -1862,6 +1891,13 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
             checks.outcomes.add(need, left, b.r.sent_ms);
         }
         Ok(())
+    }
+
+    fn broken(&self) -> Reconciled {
+        match self.is_ours() {
+            true => Reconciled::End(Status::Interrupted),
+            false => Reconciled::Broken,
+        }
     }
 
     /// The message limit of the history socket, when it is open.

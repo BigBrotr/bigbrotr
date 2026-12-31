@@ -15,7 +15,6 @@ fn asked(until: u64, held: bool) -> Asked {
 
 fn gave(events: usize, oldest: Option<u64>) -> Came {
     Came {
-        ended: true,
         events,
         oldest,
         unnamed: false,
@@ -40,23 +39,17 @@ fn each_row_at_its_edges() {
         limit: 7,
         ..asked(at, false)
     };
-    let cut = Came {
-        ended: false,
-        ..gave(300, Some(150))
+    // A relay that states a `max_limit` of 10.
+    let ten = Asked {
+        limit: 10,
+        usual: 10,
+        ..asked(at, false)
     };
     let unnamed = Came {
         unnamed: true,
         ..gave(1, Some(150))
     };
     for (case, asked, seen, came, proof, until) in [
-        (
-            "a lost socket",
-            asked(at, true),
-            knows,
-            cut,
-            Proof::Nothing,
-            None,
-        ),
         (
             "a set of 999 of 472,154",
             asked(at, true),
@@ -97,6 +90,15 @@ fn each_row_at_its_edges() {
             Proof::Unclaimed,
             None,
         ),
+        (
+            "10 of 10 too large to read",
+            ten,
+            knows,
+            gave(10, None),
+            Proof::Unclaimed,
+            None,
+        ),
+        ("9 of 10", ten, knows, gave(9, None), Proof::All, None),
         (
             "19 events of another time",
             asked(at, false),
@@ -327,7 +329,6 @@ fn missed(relay: Relay, rows: &[Row], names: Option<&[Row]>, mut seen: Seen, sec
         assert!(questions <= 3 * seconds, "no end");
         let shown: Vec<Row> = relay.page(rows, asked.until).copied().collect();
         let came = Came {
-            ended: true,
             events: (shown.len() + relay.extra) * EACH,
             oldest: shown.iter().map(|r| r.at * STEP).min(),
             unnamed: names.is_some_and(|names| shown.iter().any(|r| !names.contains(r))),

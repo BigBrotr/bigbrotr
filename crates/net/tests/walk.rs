@@ -22,7 +22,7 @@ use bigbrotr_core::time::Partition;
 use bigbrotr_core::{Class, EventId, Kind, Level, Method, SessionId, Window};
 use bigbrotr_net::actor::{HistoryAsks, IdOutcome, Limits, LocalSet, Report};
 use bigbrotr_net::addr::Part;
-use bigbrotr_net::proof::Seen;
+use bigbrotr_net::proof::{FEW, Seen};
 use bigbrotr_net::walk::{
     CHECK_EVERY, CheckResult, EVENT_BYTES_START, Fate, Filter, Gap, PAGE_MAX, PAGE_START, Step,
     Walk,
@@ -35,7 +35,8 @@ use common::actor::{
 };
 use common::tap::{Frame, Play, Tap, Up, lower_limit};
 use common::{
-    Ev, FakeRelay, KNOWN, Stop, asked, config, drive, kinds, page, rejects, relay_content, window,
+    DAY, Ev, FakeRelay, KNOWN, Stop, asked, config, drive, kinds, page, rejects, relay_content,
+    times, window,
 };
 use proptest::collection;
 use proptest::prelude::*;
@@ -67,6 +68,73 @@ fn page_of(events: &[Ev]) -> Vec<(EventId, u64, Kind)> {
         .iter()
         .map(|e| (e.id, e.created_at, e.kind))
         .collect()
+}
+
+/// Where a relay breaks off an answer: it sends what comes before, no `EOSE`, and closes.
+#[derive(Clone, Copy, Debug)]
+enum Breaks {
+    /// After so many events.
+    Events(usize),
+    /// Before the event with which the answer is larger than so many bytes (`size`).
+    Bytes(u64),
+    /// At one event in so many, wherever it comes.
+    At(u64),
+    /// At a question of more than so many seconds, before it sends anything.
+    Broad(u64),
+    /// One answer in three, anywhere.
+    Chance,
+}
+
+fn breaks() -> impl Strategy<Value = Breaks> {
+    prop_oneof![
+        (0..=600_usize).prop_map(Breaks::Events),
+        (0..=600_u64).prop_map(|n| Breaks::Bytes(n * 5_000)),
+        (2..=600_u64).prop_map(Breaks::At),
+        (1..=DAY).prop_map(Breaks::Broad),
+        Just(Breaks::Chance),
+    ]
+}
+
+/// SplitMix64.
+fn mixed(n: u64) -> u64 {
+    let z = (n ^ (n >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+    let z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+    z ^ (z >> 31)
+}
+
+/// A number of the event, the same each time.
+fn of_event(id: &EventId) -> u64 {
+    mixed(
+        id.0.iter()
+            .fold(0, |n, b| n.wrapping_mul(257).wrapping_add(u64::from(*b))),
+    )
+}
+
+impl Breaks {
+    /// How many events of `answer` to a question of `secs` come when it breaks off; `None`: it comes whole.
+    fn after(self, answer: &[(EventId, u64, Kind)], secs: u64, draw: &mut u64) -> Option<usize> {
+        match self {
+            Self::Events(n) => Some(n).filter(|n| answer.len() > *n),
+            Self::Bytes(most) => {
+                let mut sent = 0;
+                answer.iter().position(|e| {
+                    // From 300 B to 60 KB.
+                    sent += 300 + of_event(&e.0) % 60_000;
+                    sent > most
+                })
+            }
+            Self::At(one_in) => answer
+                .iter()
+                .position(|e| of_event(&e.0).is_multiple_of(one_in)),
+            Self::Broad(most) => (secs > most).then_some(0),
+            Self::Chance => {
+                *draw = draw.wrapping_add(0x9e37_79b9_7f4a_7c15);
+                let n = mixed(*draw);
+                let at = usize::try_from(n / 3).unwrap() % (answer.len() + 1);
+                n.is_multiple_of(3).then_some(at)
+            }
+        }
+    }
 }
 
 proptest! {
@@ -217,6 +285,88 @@ proptest! {
             if left.is_empty() {
                 break;
             }
+        }
+    }
+
+    /// Rule 8, at a relay that breaks its answers off (`Breaks`), and at first is not there at all, for `gone` walks: walks
+    /// that each go on from where the one before stopped come to the end of the window. A restart forgets at random what the
+    /// walk before knew. Every event came or its second is named. While the relay is gone nothing is claimed and nothing is
+    /// named. A second is named only when its own answer broke off twice in a row and another second came, or when it holds
+    /// so many events that its answer can be a cut: so by chance too, one break costs no second. At a relay that breaks off
+    /// by a rule a walk that covers nothing halves the time that is asked, or asks a second again, or its witness, each time
+    /// twice as far away: so there is no longer row of them than the halves of the window and three for each of a few
+    /// witnesses. Source of truth: the generated content.
+    #[test]
+    fn a_relay_that_breaks_off_is_read_to_the_end(
+        events in relay_content(),
+        breaks in breaks(),
+        (w, gone) in (window(), prop_oneof![Just(0_u32), 0..40_u32]),
+        restarts in collection::vec(prop::bool::weighted(0.05), 64),
+        seed in any::<u64>(),
+    ) {
+        let relay = FakeRelay::new(&events, PAGE_MAX);
+        let (mut left, mut draw) = (w, seed);
+        let (mut broke, mut page, mut kept) = (None, PAGE_START, None);
+        let (mut ids, mut named) = (HashSet::new(), BTreeSet::new());
+        // The breaks in a row of each second that was asked alone, up to now and at most.
+        let mut alone: HashMap<u64, (u32, u32)> = HashMap::new();
+        let halves = u64::BITS - (w.t_to - w.t_from).leading_zeros() + 1;
+        let (mut walks, mut of_nothing) = (0_u32, 0);
+        while !left.is_empty() {
+            let mut walk = Walk::new(left, None, kept.unwrap_or(page)).knows(KNOWN).after(broke);
+            if kept.is_none() {
+                walk = walk.up_to(PAGE_MAX);
+            }
+            let end = loop {
+                match walk.next() {
+                    Step::Request(f) => {
+                        let got = relay.answer(&f);
+                        let came = match walks < gone {
+                            true => Some(0),
+                            false => breaks.after(&got, f.until - f.since + 1, &mut draw),
+                        };
+                        let of = (f.since == f.until).then(|| alone.entry(f.until).or_default());
+                        if let Some((now, most)) = of {
+                            *now = came.map_or(0, |_| *now + 1);
+                            *most = (*most).max(*now);
+                        }
+                        let got = &got[..came.unwrap_or(got.len())];
+                        ids.extend(got.iter().map(|e| e.0));
+                        walk.on_page(got, came.is_none());
+                        if came.is_some() {
+                            walk.on_break();
+                        }
+                    }
+                    Step::Check { .. } => walk.on_check(CheckResult::Passed),
+                    Step::Done(end) => break end,
+                }
+            };
+            prop_assert!(walks >= gone || end.window.is_empty() && end.saturated.is_empty());
+            named.extend(end.saturated.iter().map(|g| g.second));
+            left.t_to = end.window.t_from;
+            of_nothing = match end.window.is_empty() {
+                true => of_nothing + 1,
+                false => 0,
+            };
+            let by_chance = matches!(breaks, Breaks::Chance);
+            prop_assert!(by_chance || of_nothing <= gone + halves + 12, "{:?} at {:?}", breaks, left);
+            broke = end.broke;
+            if kept.is_none() {
+                (page, kept) = (end.page, end.cut);
+            }
+            if usize::try_from(walks).is_ok_and(|n| restarts[n % restarts.len()]) {
+                (broke, page, kept, of_nothing) = (None, PAGE_START, None, 0);
+            }
+            walks += 1;
+            prop_assert!(walks < 100_000);
+        }
+        for e in events.iter().filter(|e| asked(e, w, None)) {
+            prop_assert!(ids.contains(&e.id) || named.contains(&e.created_at), "lost {:?}", e);
+        }
+        for second in named {
+            let held = events.iter().filter(|e| e.created_at == second).count();
+            let broken = alone.get(&second).map_or(0, |(_, most)| *most);
+            prop_assert!(broken >= 2 || held >= FEW, "{} is named: {} {}", second, broken, held);
         }
     }
 
@@ -1278,7 +1428,7 @@ fn a_stop_keeps_what_the_pages_read() {
     };
     type Ends = (fn(&mut Walk), Status);
     let ends: [Ends; 6] = [
-        (Walk::on_silence, Status::Interrupted),
+        (Walk::on_break, Status::Interrupted),
         (Walk::on_unsent, Status::Interrupted),
         (Walk::on_refused, Status::Refused),
         (Walk::on_notice, Status::Refused),
@@ -1314,7 +1464,7 @@ fn a_stop_keeps_what_the_pages_read() {
         walk.on_check(CheckResult::Served);
         assert_eq!(end(&walk), (Status::Inconsistent, 2_000));
         let unanswered: [Ends; 3] = [
-            (Walk::on_silence, Status::Interrupted),
+            (Walk::on_unsent, Status::Interrupted),
             (Walk::on_refused, Status::Refused),
             (Walk::on_no_credit, status),
         ];
@@ -1327,6 +1477,48 @@ fn a_stop_keeps_what_the_pages_read() {
         walk.on_violation();
         assert_eq!(end(&walk), (Status::Violation, 2_000));
     }
+}
+
+/// Rule 8 in numbers: a relay that breaks off after 148 events, as one of staging did 100 times at one place (31 December
+/// 2026), is read to the end of a month of 20,000 events, names nothing, and breaks off fewer than one answer in three.
+#[test]
+fn a_relay_that_breaks_off_costs_few_answers_more() {
+    let w = Window {
+        t_from: 0,
+        t_to: 30 * 86_400,
+    };
+    let events: Vec<Ev> = (0..20_000).map(|n| ev(n, mixed(n) % w.t_to, 1)).collect();
+    let relay = FakeRelay::new(&events, PAGE_MAX);
+    let (mut left, mut broke, mut answers, mut broken) = (w, None, 0, 0);
+    let mut ids = HashSet::new();
+    while !left.is_empty() {
+        let mut walk = Walk::new(left, None, PAGE_START).knows(KNOWN).after(broke);
+        let end = loop {
+            match walk.next() {
+                Step::Request(f) => {
+                    let got = relay.answer(&f);
+                    let is_broken = got.len() > 148;
+                    let got = &got[..got.len().min(148)];
+                    ids.extend(got.iter().map(|e| e.0));
+                    walk.on_page(got, !is_broken);
+                    answers += 1;
+                    if is_broken {
+                        walk.on_break();
+                        broken += 1;
+                    }
+                }
+                Step::Check { .. } => walk.on_check(CheckResult::Passed),
+                Step::Done(end) => break end,
+            }
+        };
+        assert!(end.saturated.is_empty(), "{end:?}");
+        (left.t_to, broke) = (end.window.t_from, end.broke);
+    }
+    assert_eq!(ids.len(), events.len());
+    assert!(
+        broken * 3 < answers,
+        "{answers} answers, {broken} broken off"
+    );
 }
 
 /// A page of only copies of a kind at `skip`, below the last kept event of the window, moves `until` below them, and
@@ -1616,7 +1808,7 @@ fn closed_on_a_skipped_page() {
         if closed {
             walk.on_closed(Closed::parse("error: shutting down"));
         } else {
-            walk.on_silence();
+            walk.on_break();
         }
         walk.on_check(CheckResult::Passed);
         let Step::Done(out) = walk.next() else {
@@ -2134,6 +2326,58 @@ async fn one_request_in_flight() {
     assert!((0..fetch).any(|i| asks_ids(text(i), unknown)));
     assert!(fetch + 1 < reqs.len() && (fetch + 1..reqs.len()).all(page));
     assert_eq!(tap.most_open(), (1, 1));
+}
+
+/// Rule 8 over sockets: a relay that closes at each question of more than 400 s, at the one with a second in it, and at
+/// each question by ids, is read to the end by the sessions of one actor. Every event came but those of that second, which
+/// is a named gap, and a check that gets no answer holds no window back. Source of truth: the corpus.
+#[tokio::test(start_paused = true)]
+async fn a_relay_that_closes_is_read_to_the_end() {
+    let corpus = fixtures::synthetic(2_000);
+    let net = replay(config_replay(corpus.clone(), Vec::new())).await;
+    let at = corpus[700].created_at;
+    let play = Play {
+        up: Box::new(move |text| {
+            let closes = match times(text) {
+                Some((since, until)) => until - since >= 400 || (since..=until).contains(&at),
+                None => text.contains(r#""ids":"#),
+            };
+            match closes {
+                true => Up::Close,
+                false => Up::Pass(text.to_owned()),
+            }
+        }),
+        ..Play::pass()
+    };
+    let tap = Tap::play(net.addr(0), play).await;
+    let mut run = spawn_at(Some(tap.addr), None);
+    assert_eq!(run.open().await.method, Method::Live);
+    let mut left = Window {
+        t_from: SYNTHETIC_BASE,
+        t_to: SYNTHETIC_BASE + 2_000,
+    };
+    let (mut came, mut named, mut n) = (HashSet::new(), Vec::new(), 100);
+    while !left.is_empty() {
+        n += 1;
+        assert!(n < 160, "no end above {}", left.t_to);
+        run.actor.history(left, Class::Paged, SessionId(n), None);
+        let unknown = EventId([0xee; 32]);
+        let (reports, _, end) = walk_to_end(&mut run, SessionId(n), &[unknown]).await;
+        // The relay has a new connection each 5 minutes once the first ones are spent.
+        tokio::time::advance(Duration::from_secs(300)).await;
+        came.extend(reports.iter().filter_map(|r| match r {
+            Report::Copy { copy, .. } => Some(copy.event().id),
+            _ => None,
+        }));
+        named.extend(end.filter.contains(r#""saturated""#).then_some(end.filter));
+        left.t_to = end.window.t_from;
+    }
+    for e in &corpus {
+        assert_eq!(came.contains(&e.id), e.created_at != at, "{}", e.created_at);
+    }
+    assert_eq!(named.len(), 1, "{named:?}");
+    let gap = format!(r#""saturated":[{{"second":{at}"#);
+    assert!(named[0].contains(&gap), "{named:?}");
 }
 
 /// A relay that writes 1 byte a second: the first `EVENT` of the page takes minutes to arrive, so 30 s after the
@@ -2817,9 +3061,9 @@ async fn check_at_credit_zero() {
 
 /// Property: collect gets what came of each id of the check of a walk (`Report::Checked`), before the walk goes on or
 /// ends. A normal relay serves the one that it holds and not the other: the walk ends `inconsistent`. Hostile: the
-/// request is answered with `CLOSED auth-required:`, which leaves the walk as it was, with another `CLOSED` or with
-/// nothing, which ends it: in each case both ids are not checkable, and none counts as passed. A walk whose check asks
-/// no id gives none. Source of truth: docs/spec/collect.md#spot-checks ("Not checkable", the table of what each check
+/// request is answered with a `CLOSED`, for a login or another one, or with nothing: both ids are not checkable, none
+/// counts as passed, and the walk covers its window all the same, as a relay that never answers a question by ids would
+/// else be asked its pages for ever. A walk whose check asks no id gives none. Source of truth: docs/spec/collect.md#spot-checks ("Not checkable", the table of what each check
 /// writes); the corpus and the answers of the tap.
 #[tokio::test(start_paused = true)]
 async fn check_says_what_came_of_each_id() {
@@ -2829,8 +3073,8 @@ async fn check_says_what_came_of_each_id() {
     let cases = [
         (None, Status::Inconsistent, nothing),
         (Some("auth-required: members only"), Status::Ok, TEN),
-        (Some("error: internal"), Status::Interrupted, nothing),
-        (Some(""), Status::Interrupted, nothing),
+        (Some("error: internal"), Status::Ok, TEN),
+        (Some(""), Status::Ok, TEN),
     ];
     for (closed, status, window) in cases {
         let net = replay(config_replay(corpus.clone(), Vec::new())).await;
@@ -3257,7 +3501,8 @@ async fn no_credit_check_flooded() {
 }
 
 /// Hostile: the relay never answers the `no_credit` check. The answer is inside the reservation, so the 30 s silence
-/// limit ends it, as any request: the walk ends `interrupted` with nothing covered, and the pool returns to 0.
+/// limit ends it, as any request: its ids are not checkable, the walk ends `no_credit` with what its page read, and the
+/// pool returns to 0.
 #[tokio::test(start_paused = true)]
 async fn no_credit_check_unanswered() {
     let (_net, _tap, mut run) = credit_drop_check(|_| Vec::new()).await;
@@ -3265,7 +3510,7 @@ async fn no_credit_check_unanswered() {
     assert_eq!(checkpoints, [walked_of_ten()]);
     assert_eq!(
         (end.status, end.window),
-        (Status::Interrupted, nothing(TEN))
+        (Status::NoCredit, walked_of_ten())
     );
     drop(copies);
     assert_eq!(run.pool.in_use(PoolKind::History), 0);
