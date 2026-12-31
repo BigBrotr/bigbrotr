@@ -148,7 +148,10 @@ async fn a_wrong_value_stays_in_the_form(addr: SocketAddr) {
     for (query, wanted) in [
         ("kinds=a", "is no kind from 0 to 65535"),
         ("format=csv", "a page is no file"),
-        ("relay=wss://r1.example", "arrival-spread takes since,"),
+        (
+            "relay=wss://r1.example",
+            "there is no such parameter: arrival-spread takes since,",
+        ),
         ("as_of=2027-01-01", "the numbers go to 2026-12-09"),
         ("cursor=20796-5-0", "all was counted again since"),
     ] {

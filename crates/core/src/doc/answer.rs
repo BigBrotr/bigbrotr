@@ -25,9 +25,9 @@ pub struct Answer {
     pub relay_map: Option<RelayMap>,
     /// What counts, as 8 hex digits: another number when a text of the count is another one. Null before the first count.
     pub rule: Option<String>,
-    /// The first and the last month of the answer, `YYYY-MM`.
+    /// The first month of the answer, `YYYY-MM`.
     pub since: String,
-    /// The last month of the answer.
+    /// The last month of the answer, `YYYY-MM`.
     pub until: String,
     /// The kinds that were asked for; `[]`: every kind.
     pub kinds: Vec<u16>,

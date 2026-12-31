@@ -1002,6 +1002,11 @@ async fn statistics_interrupted_then_again() {
 #[tokio::test]
 async fn a_request_holds_while_another_job_writes() {
     let (db, collect) = observed().await;
+    for (n, at) in [(7, NOVEMBER), (8, JANUARY)] {
+        for relay in [1, 2] {
+            observe(&db, n, at, &[(relay, INS)]).await;
+        }
+    }
     count_asks(&db, "now()", "'may_start'").await;
     let run = |args: &[&str]| bigbrotr(db.name(), &config(&db, None), args);
     let out = run(&["rebuild", "arrival_spread"]);

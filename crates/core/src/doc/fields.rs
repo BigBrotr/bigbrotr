@@ -128,6 +128,7 @@ const COMMON: &[(&str, &str)] = &[
     ),
     ("table", "The name of the table."),
     ("url", "The canonical URL of the relay."),
+    ("why", "The word of the reason."),
 ];
 
 /// The names, and the words of a name, whose label has another spelling.

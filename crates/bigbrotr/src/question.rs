@@ -43,7 +43,7 @@ fn command(question: &'static Question) -> Command {
             .long(of.flag)
             .value_name(of.value)
             .help(of.says);
-        match question.words(of.name) {
+        match question.words(of) {
             Some(words) => argument.value_parser(PossibleValuesParser::new(words)),
             None => argument,
         }

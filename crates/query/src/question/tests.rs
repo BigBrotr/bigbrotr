@@ -18,7 +18,7 @@ fn day(day: u16) -> Date {
 }
 
 /// What stands is counted to the day `counted`, of an installation that listens since the day `began`.
-fn found(counted: Option<u16>, as_of: u16, began: u16) -> Read {
+fn found(counted: Option<u16>, as_of: u16, began: impl Into<Option<u16>>) -> Read {
     Read {
         stands: counted.map(|day| Stands {
             day,
@@ -28,7 +28,7 @@ fn found(counted: Option<u16>, as_of: u16, began: u16) -> Read {
         }),
         as_of: day(as_of),
         beside: Beside {
-            began,
+            began: began.into(),
             ..Beside::default()
         },
         not_recorded: Vec::new(),
@@ -54,7 +54,7 @@ fn no_row_has_its_reason() {
         ..found(Some(D), D, D - 365)
     };
     for (read, why) in [
-        (found(None, D, 0), not_yet(None)),
+        (found(None, D, None), not_yet(None)),
         (found(None, D, D - 3), not_yet(Some(D + 5))),
         (found(None, D, D - 8), not_yet(Some(D))),
         // Counted again from the start, and nobody knows when it ends.

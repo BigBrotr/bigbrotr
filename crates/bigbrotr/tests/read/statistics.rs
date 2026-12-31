@@ -501,11 +501,14 @@ async fn stats_index_is_the_list() {
             .iter()
             .find(|q| q.split(' ').next() == Some(&question));
         let (_, of_question) = cite(with_flags.unwrap(), &env);
-        assert_eq!(item["meaning"], of_question["meaning"], "{question}");
-        assert_eq!(
-            item["complete_to"], of_question["complete_to"],
+        // An answer says no meaning of its own: the question is its title.
+        let is_answer = of_question["format"] == "bigbrotr.answer/1";
+        assert!(
+            is_answer || item["meaning"] == of_question["meaning"],
             "{question}"
         );
+        let day = if is_answer { "as_of" } else { "complete_to" };
+        assert_eq!(item["complete_to"], of_question[day], "{question}");
     }
     let events = items.iter().find(|item| word(item) == "events").unwrap();
     assert_eq!(events["now"]["value"], 3, "{events}");

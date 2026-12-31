@@ -233,10 +233,10 @@ struct Counted {
 /// What stands beside the numbers.
 #[derive(Default, Row, Deserialize)]
 struct Beside {
-    /// The day of the relay map, days since 1970-01-01; 0 without one.
-    map_of: u16,
-    /// The day on which collect first ran; 0: never.
-    began: u16,
+    /// The day of the relay map, days since 1970-01-01; `None` without one.
+    map_of: Option<u16>,
+    /// The day on which collect first ran; `None`: never.
+    began: Option<u16>,
     /// The partitions that a removal took.
     removed: Vec<u32>,
 }
@@ -263,8 +263,8 @@ async fn begin(
     asked: &Asked,
 ) -> Result<(Answer, Option<Counted>), ReadError> {
     const BESIDE: &str = "SELECT map_of, began, months AS removed \
-         FROM (SELECT toUInt16(toDate(max(at), 'UTC')) AS map_of FROM bigbrotr.relay_canon WHERE version = {map:UInt32}) AS canon \
-         CROSS JOIN (SELECT toUInt16(toDate(min(at), 'UTC')) AS began FROM bigbrotr.config_log) AS starts \
+         FROM (SELECT toUInt16(toDate(maxOrNull(at), 'UTC')) AS map_of FROM bigbrotr.relay_canon WHERE version = {map:UInt32}) AS canon \
+         CROSS JOIN (SELECT toUInt16(toDate(minOrNull(at), 'UTC')) AS began FROM bigbrotr.config_log) AS starts \
          CROSS JOIN bigbrotr.removed_whole AS gone";
     let table = [("table", question.count.table.to_owned())];
     let stands = format!("SELECT day, map, rule, {NAME} AS name FROM {STANDS}");
@@ -310,13 +310,10 @@ fn frame(
         question: question.name.to_owned(),
         as_of: is_counted.then(|| as_of.to_string()),
         counted_to: is_counted.then(|| counted_to(question, as_of).to_string()),
-        relay_map: stands
-            .as_ref()
-            .filter(|_| beside.map_of > 0)
-            .map(|stands| RelayMap {
-                version: stands.map,
-                of: Date::from_days(beside.map_of.into()).to_string(),
-            }),
+        relay_map: (stands.as_ref().zip(beside.map_of)).map(|(stands, day)| RelayMap {
+            version: stands.map,
+            of: Date::from_days(day.into()).to_string(),
+        }),
         rule: stands.as_ref().map(rule),
         since: month_of(since),
         until: month_of(until),
@@ -324,11 +321,12 @@ fn frame(
         rows: Vec::new(),
         why_none: Some(if !read.is_collected {
             WhyNone::NotCollected
-        } else if beside.began == 0 {
-            WhyNone::NotCountedYet { first_day: None }
         } else {
-            let first = i64::from(beside.began) + i64::from(question.count.waits_days);
-            why_none(is_counted, as_of, Date::from_days(first), &not_recorded)
+            let waits = i64::from(question.count.waits_days);
+            let first = beside
+                .began
+                .map(|day| Date::from_days(i64::from(day) + waits));
+            why_none(is_counted, as_of, first, &not_recorded)
         }),
         months_removed: removed.map(month_of).collect(),
         counting: read.counting,
@@ -357,11 +355,18 @@ fn frame(
 
 /// Why an answer that goes to `as_of` has no row, where events of its kinds are collected: the end of the day `first` brings
 /// the first ones.
-fn why_none(is_counted: bool, as_of: Date, first: Date, not_recorded: &[String]) -> WhyNone {
-    if !is_counted || as_of < first {
+fn why_none(
+    is_counted: bool,
+    as_of: Date,
+    first: Option<Date>,
+    not_recorded: &[String],
+) -> WhyNone {
+    if !is_counted || first.is_none_or(|first| as_of < first) {
         WhyNone::NotCountedYet {
-            // A count of all goes on where it went by.
-            first_day: (first >= as_of).then(|| first.to_string()),
+            // Where it went by, a count of all goes on.
+            first_day: first
+                .filter(|first| *first >= as_of)
+                .map(|first| first.to_string()),
         }
     } else if not_recorded.is_empty() {
         WhyNone::NothingFound

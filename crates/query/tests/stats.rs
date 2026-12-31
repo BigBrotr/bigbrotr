@@ -356,7 +356,7 @@ async fn world() -> TempDb {
     .await;
     close(&db, &DAILY, D).await;
     close(&db, &MONTHLY, D).await;
-    let spread = format!("SELECT toDate({FIRST}), toDate('2026-11-01'), 1, 2, 8, 4");
+    let spread = format!("SELECT toDate({D} - 8), toDate('2026-11-01'), 1, 2, 8, 4");
     db.counted("arrival_spread", D, &spread).await;
     db
 }

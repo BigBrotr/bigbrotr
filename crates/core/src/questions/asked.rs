@@ -93,9 +93,9 @@ impl Question {
         own.chain(OF_EVERY_QUESTION)
     }
 
-    /// The values of the parameter `name`; `None`: more than a list has.
-    pub fn words(&self, name: &str) -> Option<Vec<&'static str>> {
-        match name {
+    /// The values of the parameter `of`; `None`: more than a list has.
+    pub fn words(&self, of: &Parameter) -> Option<Vec<&'static str>> {
+        match of.name {
             "sort" => Some(self.orders.iter().map(|order| order.word).collect()),
             "format" => Some(vec!["csv"]),
             _ => None,
@@ -210,7 +210,8 @@ impl Asked {
     fn read(&mut self, question: &Question, name: &str, value: &str) -> Result<(), String> {
         if !question.parameters().any(|of| of.name == name) {
             let names: Vec<&str> = question.parameters().map(|of| of.name).collect();
-            return Err(format!("{} takes {}", question.name, names.join(", ")));
+            let (name, names) = (question.name, names.join(", "));
+            return Err(format!("there is no such parameter: {name} takes {names}"));
         }
         match name {
             "since" if value == "all" => self.since = Since::First,

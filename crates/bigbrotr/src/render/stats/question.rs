@@ -7,7 +7,7 @@ use bigbrotr_core::doc::Answer;
 use bigbrotr_core::questions::{Cell, Table, Word};
 
 use super::super::form::{Columns, count, table};
-use super::super::inert::inert_line;
+use super::super::inert::{inert, inert_line};
 use super::super::screen::{WIDTH, words};
 use super::length;
 use crate::cli::Style;
@@ -51,9 +51,14 @@ pub(crate) fn beside(answer: &Answer, style: &Style) -> String {
     if let Some(next) = &answer.next {
         let _ = writeln!(s, "next: --cursor {next}");
     }
-    if let (true, Some(cite)) = (style.cites(), &answer.cite) {
-        let gap = if style.tty { '\n' } else { '\t' };
-        let _ = writeln!(s, "cite{gap}{}", inert_line(cite));
+    match &answer.cite {
+        Some(cite) if style.cites() && style.tty => {
+            let _ = writeln!(s, "cite\n{}", super::cite(cite).join("\n"));
+        }
+        Some(cite) if style.cites() => {
+            let _ = writeln!(s, "cite\t{}", inert(cite));
+        }
+        _ => {}
     }
     s
 }

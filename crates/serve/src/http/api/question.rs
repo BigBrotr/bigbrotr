@@ -114,7 +114,7 @@ fn parameter(question: &Question, of: &Parameter) -> utoipa::openapi::path::Para
     let value = ObjectBuilder::new()
         .schema_type(Type::String)
         .title(Some(of.name));
-    let value = value.enum_values(question.words(of.name));
+    let value = value.enum_values(question.words(of));
     ParameterBuilder::new()
         .name(of.name)
         .parameter_in(ParameterIn::Query)
