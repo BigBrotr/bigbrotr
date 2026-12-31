@@ -1044,9 +1044,9 @@ mod sync {
         assert_eq!(questions(&tap.history()).len(), 2);
     }
 
-    /// Property: a set that a relay cut just above 30 events that it leaves out, all of one second as a stranger can publish them,
-    /// is not whole: the page reaches past them, and pages ask the piece. With no event below them the set is whole. Source of truth: the events that the
-    /// relay shows, and the answers that the tap makes from them.
+    /// Property: a set that a relay cut just above 30 events that it leaves out, all of one second as a stranger can publish
+    /// them, is not whole: the page reaches past them, and pages ask the piece. With no event below them the set is whole.
+    /// Source of truth: the events that the relay shows, and the answers that the tap makes from them.
     #[tokio::test(start_paused = true)]
     async fn events_that_a_relay_leaves_out_show_no_set_whole() {
         let newer = synthetic_at(300, T0 + 12 * HOUR);

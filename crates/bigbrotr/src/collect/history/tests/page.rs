@@ -69,10 +69,10 @@ async fn archive_of_november(
 
 // page::left_out_events_end_no_window. Property: a relay that reads its `limit` of events first and then leaves some out
 // of the answer (messages for others, expired events) gives short pages of many sizes. Every event that it shows is in
-// the archive when 2023-11 counts as covered, and its row says what it does. Hostile: the tap leaves out half of 3,000 events, by their ids. A page that
-// follows each short answer down comes to 1, where the next event left out gives an empty page: `ok`, all of 2023-11
-// covered, and 544 of 1,490 events lost. Sources of truth: the corpus; `sessions FINAL` and
-// `sightings`; docs/spec/collect.md#leaves-out and #req-walk, rule 4.
+// the archive when 2023-11 counts as covered, and its row says what it does. Hostile: the tap leaves out half of 3,000
+// events, by their ids. A page that follows each short answer down comes to 1, where the next event left out gives an
+// empty page: `ok`, all of 2023-11 covered, and 544 of 1,490 events lost. Sources of truth: the corpus; `sessions FINAL`
+// and `sightings`; docs/spec/collect.md#leaves-out and #req-walk, rule 4.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn left_out_events_end_no_window() {
     fn left_out(id: &str) -> bool {
