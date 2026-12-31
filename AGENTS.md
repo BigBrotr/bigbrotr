@@ -84,16 +84,20 @@ One to three lines, beside the line that it explains, and gone or changed with i
 
 ## Tests
 
-Few and good: together they cover all that the product does, and each one would be missed.
+Few, good and fast: together they cover all that the product does, and each one would be missed. **A thing is tested at the cheapest place where it can go wrong:**
 
-- **Through the product first.** A test runs what a user runs: it feeds events through relays to the real roles and engines, and reads the answer from the command, the page or the document. It holds the promise and not the form of the code, so it stays when the code is written again.
-- **Deep where it is dangerous**: what can lose or falsify data, what a stranger can send, what a stop can cut in half, what is counted. There every edge has its case: empty, one, the largest, twice, late, out of order, cut, refused, the turn of a day, a month and a year.
-- **A test of one function alone** only where the function is hard by itself (a parser, a cut, a count) and the cases are too many to go through the product.
+- **A decision** (what to ask next, what an answer proves, what is due, a limit, a cut, a page) is a function that takes values and gives values, with no engine, socket or clock. Random cases against a plain model hold its edges, by the thousand, in seconds. The inputs of real faults stand beside them by hand, because an author puts the same mistake into the rule and into the model. One test more goes through its real reads and writes, with a case that is not the default: a right rule can be given a wrong value.
+- **A question or a count** (its SQL) reads a database that one world has filled for the whole run. There are a few of them, one for each state that a reader can meet: parts not merged, merged, statistics behind, after a removal. Each question runs on each state, all at once, and none writes. The truth comes from the script of the world, never from a second SQL.
+- **What writes and removes** has a real engine and a database of its own, with no more in it than it needs, and is stopped at each step.
+- **The whole product**, as a user runs it, from the relay to the page: about ten stories. One more only for a fault that no cheaper place can show.
+
+Every edge has its case where data can be lost or falsified, a stranger can send something, a stop can cut the work in half, or something is counted: empty, one, the largest, twice, late, out of order, cut, refused, the turn of a day, a month and a year. What an installation gets from outside (users, rights, files) is tested on an engine that never had it.
+
 - None for what the compiler or another test holds, for a constant, or for the words of a text.
 - It is red when what the product does changes, and only then; what is red says what is broken; the same result in any order, on any machine, at any hour.
 - A test names its property and an independent source of truth; a sentence of our own specification is none. One property has one test.
 - **Where a test stands**: in `tests/`, named by what the user asks and not by the file that answers. Rust lets only code of the same crate see what is private, so the test of a private piece that is hard by itself stands beside it, in a file of its own (`cut.rs`, `cut/tests.rs`). No test stands inside a file of the product.
-- One kit of events, relays and engines for all, one form for every file. Real engines of `compose.yaml`, never a mock; one database `t_UNIXSECONDS_RANDOM` per test; no sleep and no verdict by the wall clock.
+- One kit of events, relays and engines for all, one form for every file. Real engines of `compose.yaml`, never a mock; a test that writes has its own database `t_UNIXSECONDS_RANDOM`; no sleep and no verdict by the wall clock.
 
 ## Where a find goes
 
