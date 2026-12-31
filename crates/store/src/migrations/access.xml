@@ -3,10 +3,10 @@
        with no fsync, and does not start on one that a power loss emptied. -->
   <user_directories replace="replace">
     <users_xml><path>users.xml</path></users_xml>
-    <memory/>
+    <!-- The name says which rights these are: ClickHouse reads this section at its start alone, as it runs the statements
+         below. A program with others does not use them. -->
+    <memory><name>{fingerprint}</name></memory>
   </user_directories>
-  <!-- The rights that this container started with: a program with others does not use them. -->
-  <macros><bigbrotr_access from_env="{variable}" optional="true"/></macros>
   <resources_and_workloads>
 {workloads}  </resources_and_workloads>
   <!-- Before ClickHouse answers anybody. One that fails ends the server. -->

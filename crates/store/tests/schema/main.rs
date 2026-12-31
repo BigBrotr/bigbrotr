@@ -34,6 +34,7 @@ use std::path::{Path, PathBuf};
 
 use bigbrotr_replay::cases::Cases;
 use bigbrotr_store::Engine;
+use bigbrotr_store::migrations::access::ACCESS;
 use bigbrotr_store::migrations::{Migration, STATISTICS, Target, VIEWS, list, statements};
 use bigbrotr_store::testkit::TempDb;
 
@@ -56,6 +57,13 @@ fn migrations_dir(engine: Engine) -> PathBuf {
         .join(engine.name())
 }
 
+/// The files beside the migrations of ClickHouse, each with the text that the binary holds.
+const BESIDE: [(&str, &str); 3] = [
+    ("access.sql", ACCESS),
+    ("statistics.sql", STATISTICS),
+    ("views.sql", VIEWS),
+];
+
 /// Every difference between the static list and the numbered `.sql` files of `dir`: a file the list lacks, an entry with no
 /// file, other bytes, a list out of order, or a file whose first line does not declare `online` or `heavy`
 /// (docs/spec/deploy.md#upgrade).
@@ -64,7 +72,7 @@ fn differences(list: &[Migration], dir: &Path) -> Vec<String> {
     let mut files: Vec<String> = std::fs::read_dir(dir)
         .unwrap()
         .map(|e| e.unwrap().file_name().into_string().unwrap())
-        .filter(|f| f.ends_with(".sql") && f != "statistics.sql" && f != "views.sql")
+        .filter(|f| f.ends_with(".sql") && BESIDE.iter().all(|(beside, _)| f != beside))
         .collect();
     files.sort();
     for f in &files {
@@ -101,7 +109,7 @@ fn list_equals_directory() {
             "{engine}"
         );
     }
-    for (file, text) in [("statistics.sql", STATISTICS), ("views.sql", VIEWS)] {
+    for (file, text) in BESIDE {
         let file = migrations_dir(Engine::ClickHouse).join(file);
         assert_eq!(std::fs::read_to_string(file).unwrap(), text);
     }

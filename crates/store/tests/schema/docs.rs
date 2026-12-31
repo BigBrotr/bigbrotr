@@ -223,6 +223,7 @@ async fn reader_reads_what_admin_reads() {
         format!("GRANT SELECT ON {}.schema_views TO {user}", db.name()),
         format!("GRANT SHOW TABLES ON {}.* TO {user}", db.name()),
         format!("GRANT SELECT ON system.macros TO {user}"),
+        format!("GRANT SELECT ON system.user_directories TO {user}"),
     ] {
         db.clickhouse().query_raw(&sql).execute().await.unwrap();
     }

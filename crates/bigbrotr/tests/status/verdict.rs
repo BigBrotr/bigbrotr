@@ -191,7 +191,8 @@ async fn rights_of_another_build_say_the_two_commands() {
     f.runs(&f.load("")).await;
     let folder = f.dir.join("conf.d");
     fs::create_dir(&folder).unwrap();
-    let mark = "<clickhouse><macros><bigbrotr_access>of another build</bigbrotr_access></macros></clickhouse>";
+    let mark = "<clickhouse><user_directories replace=\"replace\"><users_xml><path>users.xml</path></users_xml>\
+                <memory><name>of another build</name></memory></user_directories></clickhouse>";
     fs::write(folder.join("access.xml"), mark).unwrap();
     let own = OwnClickHouse::start_configured(&f.dir, &folder);
     own.docker(&[

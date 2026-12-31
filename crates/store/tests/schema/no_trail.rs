@@ -10,6 +10,8 @@ use bigbrotr_replay::cases::Cases;
 use bigbrotr_store::migrations::statements;
 use regex::Regex;
 
+use super::BESIDE;
+
 /// The folders and the file that the checks read, from the root of the repository: the paths of the product. A test
 /// file, a study of `gates/` and a tool hold relay paths and test inputs that are no mark of the product.
 const ROOTS: [&str; 6] = [
@@ -234,8 +236,7 @@ fn findings(files: &[(String, String)]) -> Vec<String> {
         .1;
     let mut out = Vec::new();
 
-    // 1. One migration file per engine, with the statistics and the views of ClickHouse beside it, and no statement in them for an earlier
-    // state.
+    // 1. One migration file per engine, with those of `BESIDE`, and no statement in them for an earlier state.
     for engine in ["clickhouse", "postgres"] {
         let dir = format!("migrations/{engine}/");
         let found: BTreeSet<&str> = files
@@ -250,8 +251,7 @@ fn findings(files: &[(String, String)]) -> Vec<String> {
         }
         for f in &found {
             let file = format!("{engine}/{f}");
-            let beside = ["statistics.sql", "views.sql", "access.sql"];
-            let beside = engine == "clickhouse" && beside.contains(f);
+            let beside = engine == "clickhouse" && BESIDE.iter().any(|(beside, _)| f == beside);
             let listed = beside || AFTER_THE_TAG.contains(&file.as_str());
             if *f != "0001_record.sql" && !listed {
                 out.push(format!(
@@ -261,14 +261,11 @@ fn findings(files: &[(String, String)]) -> Vec<String> {
         }
     }
     for (path, text) in files.iter().filter(|(p, _)| {
-        [
-            "0001_record.sql",
-            "statistics.sql",
-            "views.sql",
-            "access.sql",
-        ]
-        .iter()
-        .any(|file| p.starts_with("migrations/") && p.ends_with(&format!("/{file}")))
+        let mut names = BESIDE.iter().map(|(name, _)| *name);
+        let file = p
+            .strip_prefix("migrations/")
+            .and_then(|p| p.split_once('/'));
+        file.is_some_and(|(_, f)| f == "0001_record.sql" || names.any(|name| f == name))
     }) {
         // The statements come in the order of the text: each is found after the end of the one before it.
         let mut end = 0;

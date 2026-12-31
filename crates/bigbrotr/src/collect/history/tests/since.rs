@@ -144,7 +144,7 @@ async fn present_state_goes_to_the_bottom() {
     let file = "[collect]\nrelays = [\"wss://relay.damus.io\"]\nsince = \"30d\"\n\n[resources]\nmemory = \"8GB\"\n";
     let (config, _) = crate::collect::tests::checked_of("since", file);
     let url = db.postgres_url();
-    let core = crate::read::on(db.store_as("reader").await, &url, &config);
+    let core = crate::read::on(db.store_as(&db.reader().await).await, &url, &config);
     let document = core
         .await
         .unwrap()
