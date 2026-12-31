@@ -54,13 +54,13 @@ use bigbrotr_core::doc::{
 };
 use bigbrotr_core::policy::KindPolicy;
 use bigbrotr_core::url::canonical;
-use bigbrotr_core::{EventId, Kind, Level, PubKey};
+use bigbrotr_core::{EventId, Kind, Level};
 use bigbrotr_store::Store;
 use bigbrotr_store::coordination::Coordination;
 use bigbrotr_store::locator::{Later, Locator, Look};
 use bigbrotr_store::lookup::LookupError;
 use bigbrotr_store::migrations::Target;
-pub use bigbrotr_store::pg::rows::own_events::Publication;
+pub use bigbrotr_store::pg::rows::own_events::{Publication, Signer};
 use bigbrotr_store::pg::rows::seen::Acknowledged;
 use bigbrotr_store::reading::Read;
 use tokio::sync::Mutex;
@@ -511,8 +511,9 @@ impl Query {
         budget: Budget,
     ) -> Result<Served, ReadError> {
         let (_, page, f) = &self.admit(f, after)?;
-        let (parts, ranks) = self.parts(f, party).await?;
-        let reads = self.reads_served(f, budget).await?;
+        let signers = self.signers_for(f).await?;
+        let (parts, ranks) = self.parts(f, party, &signers).await?;
+        let reads = self.reads_served(f, budget).await?.of_signers(signers);
         // the future of a whole read is large, as in `costed`
         let read = reads.served(&parts, ranks.as_ref(), f.limit, *page, bytes);
         let (events, next) = Box::pin(read).await?;
@@ -533,7 +534,8 @@ impl Query {
     ) -> Result<ServedCount, ReadError> {
         let rest = doors::Rest::of(budget);
         let (_, _, f) = &self.admit(f, None)?;
-        let (mut parts, ranks) = self.parts(f, party).await?;
+        let signers = self.signers_for(f).await?;
+        let (mut parts, ranks) = self.parts(f, party, &signers).await?;
         let (open, budget) = match f.is_of_all() {
             true => (self.stored(true, rest).await?, rest.left()),
             false => (None, budget),
@@ -541,7 +543,7 @@ impl Query {
         if open.is_some() {
             parts.retain(|part| part.share != Share::Open);
         }
-        let reads = self.reads_served(f, budget).await?;
+        let reads = self.reads_served(f, budget).await?.of_signers(signers);
         let exact = Box::pin(reads.served_count(&parts, ranks.as_ref())).await?;
         Ok(ServedCount {
             count: open.unwrap_or(0).saturating_add(exact),
@@ -558,8 +560,9 @@ impl Query {
         budget: Budget,
     ) -> Result<Vec<(u64, EventId)>, ReadError> {
         let (_, _, f) = &self.admit(f, None)?;
-        let (parts, ranks) = self.parts(f, party).await?;
-        let reads = self.reads_served(f, budget).await?;
+        let signers = self.signers_for(f).await?;
+        let (parts, ranks) = self.parts(f, party, &signers).await?;
+        let reads = self.reads_served(f, budget).await?.of_signers(signers);
         Box::pin(reads.served_ids(&parts, ranks.as_ref(), most)).await
     }
 
@@ -569,8 +572,9 @@ impl Query {
         &self,
         f: &Filter,
         party: &Party,
+        signers: &[Signer],
     ) -> Result<(Vec<Part>, Option<Filter>), ReadError> {
-        let keys = self.service_keys(f).await?;
+        let keys = walk::service_keys(signers, f);
         let others = f.authors.iter().copied().filter(|a| !keys.contains(a));
         let rest = Filter {
             authors: others.collect(),
@@ -616,21 +620,6 @@ impl Query {
     pub fn stores_none_whole(&self, f: &Filter) -> bool {
         let is_full = |k: &u16| self.kinds.level(Kind(*k)) == Level::Full;
         !f.kinds.is_empty() && !f.kinds.iter().any(is_full)
-    }
-
-    /// The key that signs the events of the monitor; `None` while there are none to serve.
-    pub async fn own_key(&self) -> Result<Option<PubKey>, ReadError> {
-        if !self.own.contains(&Publication::Nip66) {
-            return Ok(None);
-        }
-        let signer = self.coordination.lock().await.own_signer().await?;
-        Ok(signer.map(PubKey))
-    }
-
-    /// Whether there are NIP-85 events of this installation to serve.
-    pub async fn serves_ranks(&self) -> Result<bool, ReadError> {
-        let ranks = Publication::Nip85;
-        Ok(self.own.contains(&ranks) && self.coordination.lock().await.has_own(ranks).await?)
     }
 
     /// The one plan of `f` when it has one, the position of `after`, and `f` with the window of its page 1: the checks

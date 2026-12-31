@@ -10,7 +10,9 @@ use bigbrotr_core::refusal::{RateWord, Refusal};
 use bigbrotr_store::Error;
 use bigbrotr_store::pg::rows::epoch_journal::{self, Entry, Held, Journal, PART, Sample};
 use bigbrotr_store::pg::rows::governor::{self, Bulk, Governor, Guard, Live};
-use bigbrotr_store::pg::rows::own_events::{self, OwnEvent, Publication, Send, Try};
+use bigbrotr_store::pg::rows::own_events::{
+    self, OwnEvent, Publication, Send, Signer, Try, Wanted,
+};
 use bigbrotr_store::pg::rows::rank_run;
 use bigbrotr_store::pg::rows::refetch;
 use bigbrotr_store::pg::rows::relay_status::{
@@ -728,6 +730,62 @@ async fn own_event_send_cascades() {
         .await
         .unwrap();
     assert_eq!(sends(pg).await, ["2: wss://x/"]);
+}
+
+// Property: who signs costs a few pages however many events a key has signed, also before the engine has statistics of the
+// table, and so does a read by keys that are in no row: with two keys the planner takes each for half of the table, and a read
+// that hopes for a first row reads it whole for each key. Of the monitor the key with the announcement is served, the one
+// of the probe is not. Source of truth: the pages that the engine counts, against the about 1,000 of this table.
+#[tokio::test]
+async fn a_read_by_keys_costs_no_table() {
+    let db = TempDb::postgres_only().await;
+    let pg = db.postgres();
+    let fill = "INSERT INTO own_events (publication, pubkey, addr, id, kind, created_at, event) \
+                  SELECT p, decode(repeat(key, 32), 'hex'), CASE n WHEN 1 THEN '10166:' ELSE concat('30382:', n) END, \
+                         sha256(convert_to(concat(key, n), 'UTF8')), 30382, n, 'x'::bytea \
+                  FROM generate_series(1, 30000) AS n, (VALUES ('nip66', 'aa'), ('nip85', 'bb')) AS of (p, key) \
+                  UNION ALL SELECT 'nip66', decode(repeat('cc', 32), 'hex'), '0:', sha256('probe'), 0, 1, 'x'::bytea";
+    pg.batch_execute(fill).await.unwrap();
+    let pages = async || {
+        // the engine counts for others at the end of this statement
+        let flush = "SELECT pg_stat_force_next_flush()";
+        pg.batch_execute(flush).await.unwrap();
+        let sql = "SELECT heap_blks_read + heap_blks_hit + idx_blks_read + idx_blks_hit \
+                   FROM pg_statio_user_tables WHERE relname = 'own_events'";
+        pg.query_one(sql, &[]).await.unwrap().get::<_, i64>(0)
+    };
+    let signer = |publication, key, is_served| Signer {
+        pubkey: id(key),
+        publication,
+        is_served,
+    };
+    let every = [
+        signer(Publication::Nip66, 0xaa, true),
+        signer(Publication::Nip85, 0xbb, true),
+        signer(Publication::Nip66, 0xcc, false),
+    ];
+    let mut at = pages().await;
+    for statistics in ["none", "fresh"] {
+        assert_eq!(own_events::signers(pg).await.unwrap(), every);
+        let read = pages().await - at;
+        assert!(read < 100, "{read} pages, statistics: {statistics}");
+        pg.batch_execute("ANALYZE own_events").await.unwrap();
+        at = pages().await;
+    }
+
+    let strangers: Vec<[u8; 32]> = (1..=40).map(id).collect();
+    let wanted = Wanted {
+        pubkeys: strangers.clone(),
+        limit: 500,
+        ..Wanted::default()
+    };
+    let page = own_events::wanted(pg, &wanted).await.unwrap();
+    let keys = own_events::wanted_keys(pg, &wanted).await.unwrap();
+    let count = own_events::wanted_count(pg, &wanted).await.unwrap();
+    let versions = own_events::versions(pg, &strangers, None).await.unwrap();
+    assert_eq!((page, keys, count, versions), (vec![], vec![], 0, vec![]));
+    let read = pages().await - at;
+    assert!(read < 500, "{read} pages for 40 keys in 4 reads");
 }
 
 // Property: put keeps one event per key and address, the newest: a newer one takes the place of the older with new

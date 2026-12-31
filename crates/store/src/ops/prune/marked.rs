@@ -109,9 +109,10 @@ impl Marks {
             .fetch_all()
             .await
             .map_err(ch_error("count the requests to delete"))?;
+        let own = own_events::signers(pg).await?;
         Ok(Some(Marks {
             day: deletion.done_ins,
-            own: own_events::signers(pg).await?,
+            own: own.iter().map(|signer| signer.pubkey).collect(),
             slices: slices(&requests, MOST_REQUESTS),
         }))
     }

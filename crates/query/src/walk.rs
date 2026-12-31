@@ -21,6 +21,7 @@ mod seen;
 mod served;
 pub(crate) use count::Counted;
 pub(crate) use estimate::SIGHTING_ROWS;
+pub(crate) use own::service_keys;
 pub(crate) use served::json;
 
 use std::cmp::Reverse;
@@ -49,7 +50,7 @@ use crate::party::Share;
 use crate::plan::{self, BODY as OF_BODY, Path, SEEN as OF_SEEN, Table};
 use crate::search::Question;
 use crate::slice::{Slice, Slicer};
-use crate::{Budget, Estimate, Plan, Query, ReadError, TooBroad, from_lookup};
+use crate::{Budget, Estimate, Plan, Query, ReadError, Signer, TooBroad, from_lookup};
 
 /// The rows of one batch of a count, and of a statement of a sorted read after the first one of its request.
 const BATCH: usize = 500;
@@ -842,6 +843,8 @@ pub(crate) struct Reads<'q> {
     share: Share,
     /// The ids of a filter of a relay that no part has found yet.
     unfound: Option<Unfound>,
+    /// The keys of this installation whose own events the filter of a relay can ask for.
+    signers: Vec<Signer>,
     /// The most bytes of the events of a page.
     page_bytes: u64,
     /// The end of the time of the budget.
@@ -952,9 +955,16 @@ impl<'q> Reads<'q> {
             is_served: false,
             share: Share::Open,
             unfound: None,
+            signers: Vec::new(),
             page_bytes: PAGE_BYTES,
             deadline: Instant::now() + budget.max_time,
         }
+    }
+
+    /// The same for a filter of a relay, whose own events can be of `signers` (`Query::signers_for`).
+    #[must_use]
+    pub(crate) fn of_signers(self, signers: Vec<Signer>) -> Self {
+        Reads { signers, ..self }
     }
 
     /// The same with this limit for the bytes of a page.

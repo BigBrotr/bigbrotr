@@ -12,10 +12,9 @@ use axum::http::request::Parts;
 use axum::http::{HeaderMap, HeaderValue, header};
 use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
-use bigbrotr_core::PubKey;
 use bigbrotr_core::doc::{CallerLimits, SearchSurface, StatusDoc};
 use bigbrotr_query::live::{Arrivals, Lane, Position};
-use bigbrotr_query::{Budget, Filter, Installation, Query, ReadError, RowCount, meta};
+use bigbrotr_query::{Budget, Filter, Installation, Query, ReadError, RowCount, Signer, meta};
 
 use super::client::{Client, Trust};
 use super::origins::Operator;
@@ -204,14 +203,9 @@ impl App {
         Ok(read.await?)
     }
 
-    /// The key that signs the own events.
-    pub(crate) async fn own_key(&self) -> Result<Option<PubKey>, Problem> {
-        Ok(self.read.own_key().await?)
-    }
-
-    /// Whether there are NIP-85 events of this installation to serve.
-    pub(crate) async fn serves_ranks(&self) -> Result<bool, Problem> {
-        Ok(self.read.serves_ranks().await?)
+    /// `Query::own_signers`.
+    pub(crate) async fn own_signers(&self) -> Result<Vec<Signer>, Problem> {
+        Ok(self.read.own_signers().await?)
     }
 
     /// `Query::is_of_floor_set`: by the filter alone, so for every reader the same.
