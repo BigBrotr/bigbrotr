@@ -101,6 +101,8 @@ pub enum Said {
     Ended,
     /// A prune action removed months while the run read the record: it reads every month again.
     Again,
+    /// Another writer of the table wrote over the request: it is made again, and every month is read again.
+    Crossed,
 }
 
 /// Who hears what a run says.

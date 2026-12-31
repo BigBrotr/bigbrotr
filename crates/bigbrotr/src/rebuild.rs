@@ -444,6 +444,10 @@ impl Run<'_> {
                 "a prune removed months of the record meanwhile: every month is read again\n"
                     .to_owned()
             }
+            Said::Crossed => {
+                "a job of maintain wrote over this request at the same moment: every month is counted again\n"
+                    .to_owned()
+            }
         });
         match said {
             Said::Begins { .. } => progress.stage = Stage::Began,
@@ -453,7 +457,7 @@ impl Run<'_> {
                 month: label(month),
                 took_s: seconds(millis(took)),
             }),
-            Said::Again => progress.months.clear(),
+            Said::Again | Said::Crossed => progress.months.clear(),
             Said::Waits | Said::MapLoaded { .. } => {}
         }
     }

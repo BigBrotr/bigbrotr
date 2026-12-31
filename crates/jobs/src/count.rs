@@ -7,7 +7,7 @@
 
 use std::collections::hash_map::RandomState;
 use std::hash::BuildHasher;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use bigbrotr_core::clock;
 use bigbrotr_core::questions::Count;
@@ -158,8 +158,7 @@ impl Counter<'_> {
         };
         // A removal says what it takes before it takes the first row, and a statement reads the parts that it opened to
         // their end: so on the same ground all that was read was whole. Between this look and the write stands no lock:
-        // what another one writes in that moment is lost, a piece of it is counted again, and a request (`again`) is not
-        // done.
+        // what another one writes in that moment is lost, so a piece of it is counted again, and `all` asks once more.
         if counted::ground(self.store, count).await? != ground {
             return Ok(Piece::Again);
         }
@@ -170,6 +169,31 @@ impl Counter<'_> {
             counted::sweep(self.store, count, counted::number(yesterday, 0)).await?;
         }
         Ok(did)
+    }
+
+    /// Asks for a count of all and does it to its end. `tell` hears of each piece, with its time. `Nothing`: another writer
+    /// wrote over the request, so the numbers are of a count that began before it.
+    pub async fn all(
+        &self,
+        count: &Count,
+        before: Before,
+        tell: impl Fn(Piece, Duration),
+    ) -> Result<Piece, Error> {
+        let begins = |counted: Option<Counted>| counted?.fills.first().copied();
+        let known = Counts::read(self.store, count).await?;
+        let known = [known.stands, known.coming].map(begins);
+        self.again(count, before).await?;
+        loop {
+            let start = Instant::now();
+            let did = self.piece(count).await?;
+            tell(did, start.elapsed());
+            if matches!(did, Piece::All | Piece::Nothing) {
+                break;
+            }
+        }
+        let stands = begins(Counts::read(self.store, count).await?.stands);
+        let is_known = stands.is_some() && known.contains(&stands);
+        Ok(if is_known { Piece::Nothing } else { Piece::All })
     }
 
     /// Asks for a count of all, which the next pieces do.

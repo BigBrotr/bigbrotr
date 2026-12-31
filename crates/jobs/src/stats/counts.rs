@@ -2,8 +2,6 @@
 //! end, and says of it in `derived` what the status, the doctor and the pages of the other tables read there. It goes with
 //! the day job.
 
-use std::time::Instant;
-
 use bigbrotr_core::clock;
 use bigbrotr_core::questions::{COUNTS, Count};
 use bigbrotr_store::counted::Counts;
@@ -134,17 +132,13 @@ pub(super) async fn asked(
     } else {
         Before::Goes
     };
-    counter.again(count, before).await?;
-    loop {
-        let start = Instant::now();
-        match counter.piece(count).await? {
-            count::Piece::Month(month) => tell(Said::Month {
-                month,
-                took: start.elapsed(),
-            }),
-            count::Piece::Again | count::Piece::Days | count::Piece::Map => {}
-            count::Piece::All | count::Piece::Nothing => break,
+    let hears = |did, took| {
+        if let count::Piece::Month(month) = did {
+            tell(Said::Month { month, took });
         }
+    };
+    while counter.all(count, before, hears).await? == count::Piece::Nothing {
+        tell(Said::Crossed);
     }
     failed::settle_all(&session, count.table).await?;
     say(job, &session, count).await?;
