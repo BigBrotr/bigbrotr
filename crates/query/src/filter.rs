@@ -661,8 +661,8 @@ impl Filter {
     }
 }
 
-/// The most refused fields that an answer names. A body of 64 KiB can have 13,000, and each is there twice, with its
-/// reason.
+/// The most refused fields that an answer names. A body of 64 KiB can have 13,000, and the answer has the name of each three
+/// times.
 const REFUSED: usize = 20;
 
 /// `400 invalid-filter` with the first of these fields and the number of the others.

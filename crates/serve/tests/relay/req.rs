@@ -464,6 +464,12 @@ async fn a_count_that_names_no_kind() {
             Some("unsupported: kind 7 is not stored in full here"),
         ),
         (vec![(gift_wrap, Level::Skip)], Level::Full, None),
+        // the levels of a new installation: the encrypted kinds that everybody gets have no content here
+        (
+            vec![(Selector::Encrypted, Level::Lean)],
+            Level::Full,
+            Some("unsupported: kinds 13, 445, 1234, 7374-7376, 10013, 17375, 30024, 31234 are"),
+        ),
     ] {
         let kinds = KindPolicy::new(&rules, default).unwrap();
         let store = async || db.store_as(&db.reader().await).await;

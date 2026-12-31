@@ -1,3 +1,4 @@
+use bigbrotr_core::doc::ProblemDoc;
 use serde_json::{Value, json};
 
 use super::*;
@@ -194,28 +195,36 @@ fn every_field_named() {
     assert_eq!(refused(&json!({ "authors": [note] })).1, ["authors"]);
 }
 
-// Property: a filter with many refused fields names the first 20 and how many more there are, so a stranger gets no more
-// than he sends. Source of truth: docs/spec/api.md#errors, the count of the fields written here.
+// Property: the answer to a filter with refused fields names the first 20 and how many more there are, and does not grow with
+// what was sent: for 8,000 fields it is the one for 21 but for that number, and for a name of 60,000 characters the one for
+// its first 256. Source of truth: docs/spec/api.md#errors, the counts of the fields written here.
 #[test]
 fn twenty_refused_fields_are_named() {
+    let answer = |fields: &[String]| {
+        let fields: Vec<String> = fields.iter().map(|name| format!("\"{name}\":0")).collect();
+        let body = format!("{{{}}}", fields.join(","));
+        let refused = Filter::parse(body.as_bytes(), NOW_MS).unwrap_err();
+        refused.problem()
+    };
+    let text = |problem: &ProblemDoc| serde_json::to_string(problem).unwrap();
+    let names: Vec<String> = (0..8_000).map(|i| format!("{i:x}")).collect();
     for (n, more) in [
         (20, None),
         (21, Some("and 1 more")),
         (8_000, Some("and 7980 more")),
     ] {
-        let fields: Vec<String> = (0..n).map(|i| format!("\"{i:x}\":0")).collect();
-        let body = format!("{{{}}}", fields.join(","));
-        let problem = Filter::parse(body.as_bytes(), NOW_MS)
-            .unwrap_err()
-            .problem();
-        let named = problem.errors.iter().map(|e| e.field.clone());
-        let mut want: Vec<String> = (0..20).map(|i| format!("{i:x}")).collect();
-        want.extend(more.map(|_| String::new()));
+        let problem = answer(&names[..n]);
+        let named = problem.errors.iter().map(|e| e.field.as_str());
+        let mut want: Vec<&str> = names[..20].iter().map(String::as_str).collect();
+        want.extend(more.map(|_| ""));
         assert_eq!(named.collect::<Vec<_>>(), want, "{n}");
         assert_eq!(more, problem.errors.get(20).map(|e| e.reason.as_str()));
-        let answer = serde_json::to_string(&problem).unwrap();
-        assert!(answer.len() < 4_096, "{n}: {} bytes", answer.len());
     }
+    let of_all = text(&answer(&names)).replace("and 7980 more", "and 1 more");
+    assert_eq!(of_all, text(&answer(&names[..21])));
+
+    let long = |n: usize| text(&answer(&["x".repeat(n)]));
+    assert_eq!(long(60_000), long(256));
 }
 
 // Property: a body that is not a JSON object is one error on the whole filter, never a panic. Source of truth: RFC 8259

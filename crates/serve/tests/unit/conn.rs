@@ -19,11 +19,6 @@ async fn door(most: usize) -> (Door, SocketAddr) {
     (door, addr)
 }
 
-fn working(conn: &Conn) -> Working {
-    conn.place.now().works += 1;
-    Working(Arc::clone(&conn.place))
-}
-
 // Property: while serve works for every connection a new one waits, and none ends for it; the first that has its answer
 // gives its place. Source of truth: docs/spec/security.md#hostile-reader.
 #[tokio::test(start_paused = true)]
@@ -35,7 +30,7 @@ async fn a_full_house_at_work_waits() {
     }
     let (mut first, _) = door.accept().await;
     let (mut second, _) = door.accept().await;
-    let (_of_first, of_second) = (working(&first), working(&second));
+    let (_of_first, of_second) = (first.place.work(), second.place.work());
     let mut next = Box::pin(door.accept());
     assert!(timeout(HOUR, &mut next).await.is_err());
 
@@ -63,7 +58,7 @@ async fn the_longest_wait_gives_its_place() {
         open.push(door.accept().await.0);
         sleep(second).await;
     }
-    let _at_work = working(&open[0]);
+    let _at_work = open[0].place.work();
     open[1].write_all(b"a").await.unwrap();
     clients[2].write_all(b"GET / HT").await.unwrap();
     assert_eq!(open[2].read(&mut [0; 8]).await.unwrap(), 8);
@@ -80,5 +75,27 @@ async fn the_longest_wait_gives_its_place() {
         assert_eq!(from.elapsed(), Duration::ZERO, "{longest}");
         open.push(next.0);
         sleep(second).await;
+    }
+}
+
+// Property: a place whose connection ends in the middle of a look is free at that look or at the next one, whatever the look
+// had seen of it, so the door never asks a connection that is gone. Source of truth: two places, of which one ends; the
+// look stands at the other one, whose lock is held, for some of the rounds.
+#[tokio::test]
+async fn an_end_during_a_look_is_seen() {
+    let (mut door, _) = door(2).await;
+    for round in 0..2_000 {
+        let [ends, stays] = [0, 1].map(|_| Place::new(Arc::clone(&door.moved)));
+        door.places = vec![Arc::clone(&ends), Arc::clone(&stays)];
+        let held = stays.now();
+        let found = std::thread::scope(|threads| {
+            let look = threads.spawn(|| door.has_place());
+            let end = threads.spawn(|| ends.leave());
+            std::thread::yield_now();
+            drop(held);
+            end.join().unwrap();
+            look.join().unwrap()
+        });
+        assert!(found || door.has_place(), "round {round}");
     }
 }

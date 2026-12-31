@@ -359,7 +359,7 @@ fn alerts(r: &Registered, collect: &Collect, of: usize, now_ms: i64) -> Vec<Rela
     let mut out = Vec::new();
     // collect writes no share of a relay that it asks no more: the last one stays in the row
     let is_high = |share: &f32| {
-        r.state == RelayState::Active
+        r.is_collected(collect)
             && of >= SEEN_ON_NO_OTHER_OF
             && f64::from(*share) > SEEN_ON_NO_OTHER_HIGH
     };

@@ -2176,16 +2176,14 @@ async fn relay_pace_and_alerts() {
     assert_eq!(pace(&out).map(|p| p.1), Some(1_800));
     assert!(out.alerts.is_empty() && out.live.is_none());
     // not listed: no ListedRelayDown
+    let read = doc("wss://big.example", discovered()).await;
+    let names: Vec<&str> = read.alerts.iter().map(|a| a.name.as_str()).collect();
+    assert_eq!(names, ["SeenOnNoOtherHigh"]);
+    // collect does not run: its last share says nothing of now
     let big = doc("wss://big.example", off).await;
     assert_eq!(pace(&big).map(|p| p.1), Some(5_400));
     assert_eq!(big.pace.as_ref().map(|p| p.host_ceiling_per_h), Some(50));
-    assert_eq!(
-        big.alerts
-            .iter()
-            .map(|a| a.name.as_str())
-            .collect::<Vec<_>>(),
-        ["SeenOnNoOtherHigh"]
-    );
+    assert!(big.alerts.is_empty(), "{:?}", big.alerts);
 }
 
 // Property: the links of the documents follow the relay path of docs/spec/api.md#relay-path: the canonical URL

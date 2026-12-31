@@ -54,24 +54,31 @@ impl Door {
     }
 
     /// Whether a place is free. With none, the connection that waits the longest for its client is to give its own, one
-    /// at a time.
+    /// at a time. Each place is looked at once and judged by what it was then: one that ends after it wakes the door again.
     fn has_place(&mut self) -> bool {
-        self.places.retain(|place| place.now().held != Held::Free);
         if self.places.len() < self.most {
             return true;
         }
+        let mut is_asked = false;
         let mut longest: Option<(&Place, MutexGuard<'_, Now>)> = None;
-        for place in &self.places {
+        for (i, place) in self.places.iter().enumerate() {
             let now = place.now();
-            if now.held == Held::AskedBack {
-                return false;
-            }
-            let is_longer = |of: &(_, MutexGuard<'_, Now>)| now.since < of.1.since;
-            if now.works == 0 && longest.as_ref().is_none_or(is_longer) {
-                longest = Some((place, now));
+            match now.held {
+                Held::Free => {
+                    drop((now, longest));
+                    self.places.swap_remove(i);
+                    return true;
+                }
+                Held::AskedBack => is_asked = true,
+                Held::Taken => {
+                    let is_longer = |of: &(_, MutexGuard<'_, Now>)| now.since < of.1.since;
+                    if now.works == 0 && longest.as_ref().is_none_or(is_longer) {
+                        longest = Some((place, now));
+                    }
+                }
             }
         }
-        if let Some((place, mut now)) = longest {
+        if let Some((place, mut now)) = longest.filter(|_| !is_asked) {
             now.held = Held::AskedBack;
             drop(now);
             place.task.wake();
@@ -106,6 +113,18 @@ enum Held {
 }
 
 impl Place {
+    fn new(moved: Arc<Notify>) -> Arc<Place> {
+        Arc::new(Place {
+            now: Mutex::new(Now {
+                works: 0,
+                since: Instant::now(),
+                held: Held::Taken,
+            }),
+            task: AtomicWaker::new(),
+            moved,
+        })
+    }
+
     fn now(&self) -> MutexGuard<'_, Now> {
         self.now.lock().unwrap_or_else(PoisonError::into_inner)
     }
@@ -117,6 +136,20 @@ impl Place {
             Held::AskedBack => Err(io::ErrorKind::ConnectionAborted.into()),
             _ => Ok(()),
         }
+    }
+
+    /// The connection keeps its place until the guard goes.
+    fn work(self: &Arc<Self>) -> Working {
+        self.now().works += 1;
+        Working(Arc::clone(self))
+    }
+
+    /// Its connection is gone.
+    fn leave(&self) {
+        self.now().held = Held::Free;
+        // else it holds the memory of the task until the door needs the place
+        drop(self.task.take());
+        self.moved.notify_one();
     }
 }
 
@@ -132,15 +165,7 @@ impl Listener for Door {
         // An answer is written whole; without this the last part of it can wait for an acknowledgement.
         let _ = stream.set_nodelay(true);
         let _ = SockRef::from(&stream).set_tcp_notsent_lowat(MAX_UNSENT_BYTES);
-        let place = Arc::new(Place {
-            now: Mutex::new(Now {
-                works: 0,
-                since: Instant::now(),
-                held: Held::Taken,
-            }),
-            task: AtomicWaker::new(),
-            moved: Arc::clone(&self.moved),
-        });
+        let place = Place::new(Arc::clone(&self.moved));
         self.places.push(Arc::clone(&place));
         (Conn::new(stream, place), addr)
     }
@@ -175,8 +200,7 @@ impl Peer {
 
     /// The connection keeps its place until the guard goes.
     pub(crate) fn working(&self) -> Working {
-        self.place.now().works += 1;
-        Working(Arc::clone(&self.place))
+        self.place.work()
     }
 }
 
@@ -224,8 +248,7 @@ pub(super) struct Conn {
 
 impl Drop for Conn {
     fn drop(&mut self) {
-        self.place.now().held = Held::Free;
-        self.place.moved.notify_one();
+        self.place.leave();
     }
 }
 

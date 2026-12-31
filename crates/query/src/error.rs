@@ -150,7 +150,7 @@ fn with_a_token() -> Vec<String> {
 
 #[derive(Debug)]
 pub enum ReadError {
-    /// `400 invalid-filter`: a malformed request, one entry per refused field.
+    /// `400 invalid-filter`: a malformed request, with the refused fields as `filter::invalid` lists them.
     InvalidFilter { errors: Vec<ProblemField> },
     /// `422 cut-not-kept`: a well-formed request for the insert day `as_of`, at which this installation cannot answer.
     CutNotKept {
