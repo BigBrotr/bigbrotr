@@ -29,6 +29,7 @@ pub mod plan;
 mod presence;
 mod provenance;
 mod prunes;
+pub mod question;
 mod rank;
 pub mod resolve;
 pub mod search;

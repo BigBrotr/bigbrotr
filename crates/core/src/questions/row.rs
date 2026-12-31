@@ -1,0 +1,88 @@
+//! The rows of an answer. A question has a type for them; what gives, prints or draws an answer knows only what stands here.
+
+use std::fmt;
+
+use schemars::{JsonSchema, Schema, SchemaGenerator, schema_for};
+use serde::Serialize;
+use serde::de::DeserializeOwned;
+use serde_json::value::RawValue;
+
+/// A row as the engine gives it, an item of the document and a line of the file, and how it is shown.
+pub trait Row: Serialize + DeserializeOwned + JsonSchema {
+    /// The columns of a table: the head of each, and its cell of a row.
+    const COLUMNS: &'static [(&'static str, fn(&Self) -> Cell)];
+
+    /// The one number that answers, then the sentence around it. Empty without a row.
+    fn said(rows: &[Self]) -> Vec<Word>;
+}
+
+/// What stands in a cell. The terminal and the page write it each in its own way.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Cell {
+    /// `YYYY-MM`.
+    Month(String),
+    Kind(u16),
+    /// From so many relays up to so many; `None`: or more.
+    Relays(u8, Option<u8>),
+    Events(u64),
+    /// Less than so many milliseconds.
+    Under(u32),
+}
+
+/// A piece of a sentence.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Word {
+    Text(&'static str),
+    Cell(Cell),
+}
+
+/// The rows of an answer as they are shown.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Table {
+    pub said: Vec<Word>,
+    pub heads: Vec<&'static str>,
+    pub rows: Vec<Vec<Cell>>,
+}
+
+/// The type of the rows of one question, with its name forgotten, so that all questions stand in one list.
+#[derive(Clone, Copy)]
+pub struct Rows {
+    /// The names of its fields, in their order.
+    pub names: fn() -> Vec<String>,
+    pub schema: fn(&mut SchemaGenerator) -> Schema,
+    pub table: fn(&[Box<RawValue>]) -> serde_json::Result<Table>,
+}
+
+impl Rows {
+    pub const fn of<R: Row>() -> Rows {
+        Rows {
+            names: names::<R>,
+            schema: SchemaGenerator::subschema_for::<R>,
+            table: table::<R>,
+        }
+    }
+}
+
+impl fmt::Debug for Rows {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_tuple("Rows").field(&(self.names)()).finish()
+    }
+}
+
+fn names<R: Row>() -> Vec<String> {
+    let schema = schema_for!(R);
+    let names = schema.get("required").and_then(|names| names.as_array());
+    let names = names.into_iter().flatten().filter_map(|name| name.as_str());
+    names.map(str::to_owned).collect()
+}
+
+fn table<R: Row>(rows: &[Box<RawValue>]) -> serde_json::Result<Table> {
+    let rows = rows.iter().map(|row| serde_json::from_str(row.get()));
+    let rows: Vec<R> = rows.collect::<serde_json::Result<_>>()?;
+    let cells = |row| R::COLUMNS.iter().map(|(_, cell)| cell(row)).collect();
+    Ok(Table {
+        said: R::said(&rows),
+        heads: R::COLUMNS.iter().map(|(head, _)| *head).collect(),
+        rows: rows.iter().map(cells).collect(),
+    })
+}

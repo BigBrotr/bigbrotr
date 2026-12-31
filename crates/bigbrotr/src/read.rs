@@ -12,7 +12,7 @@ use bigbrotr_core::nip19::{AUTHOR_FORMS, Input, decode, encode};
 use bigbrotr_core::time::DayOrMonth;
 use bigbrotr_query::meta::{self, About};
 use bigbrotr_query::stats::{
-    self, ArrivalSpreadAsk, AuthorVolumeAsk, AuthorsAsk, CitedAsk, DelayAsk, DeletionComplianceAsk,
+    self, AuthorVolumeAsk, AuthorsAsk, CitedAsk, DelayAsk, DeletionComplianceAsk,
     DeletionsAsk, EventsAsk, GroupsAsk, NoHolderLeftAsk, OneGroupAsk, OverlapAsk, Paging, RelayAsk,
     RelayCensusAsk, RelayReachAsk, ReplicationAsk, SelectiveAbsenceAsk, Sort, SpotCheckSort,
     SpotChecksAsk, SummaryAsk, When, Zapped, ZapsAsk,
@@ -235,7 +235,7 @@ fn ends(range: &Range) -> (Option<DayOrMonth>, Option<DayOrMonth>) {
 }
 
 /// Runs `ask` on the query core, as `reader` when the URL names no user.
-fn on_core(global: &Global, out: &Out, ask: impl AsyncFnOnce(Query) -> Result<u8, Failure>) -> u8 {
+pub(crate) fn on_core(global: &Global, out: &Out, ask: impl AsyncFnOnce(Query) -> Result<u8, Failure>) -> u8 {
     // The file says which kinds the record holds: an empty answer about the others would read as "none exist".
     let (config, _) = crate::file_to_read(global);
     with_core(&config, out, ask)
@@ -461,8 +461,10 @@ pub(crate) fn kinds(args: &KindsArgs, global: &Global, out: &Out) -> u8 {
 /// `stats`: `bigbrotr.stats/1`, every question with its answer now; `stats <question>`: the pages of the document of the
 /// question, or its one document.
 pub(crate) fn stats(args: &StatsArgs, global: &Global, out: &Out) -> u8 {
-    let Some(cmd) = &args.question else {
-        return stats_index(global, out);
+    let cmd = match &args.question {
+        None => return stats_index(global, out),
+        Some(Word::Question(given)) => return crate::question::stats(given, global, out),
+        Some(Word::Own(cmd)) => cmd,
     };
     let ask = match question(cmd) {
         Ok(ask) => ask,
@@ -526,12 +528,6 @@ pub(crate) fn stats(args: &StatsArgs, global: &Global, out: &Out) -> u8 {
         Ask::Summary(ask, page) => {
             answer(out, page, is_csv, async |after| {
                 stats::summary(&core, ask, after, budget).await
-            })
-            .await
-        }
-        Ask::ArrivalSpread(ask, page) => {
-            answer(out, page, is_csv, async |after| {
-                stats::arrival_spread(&core, ask, after, budget).await
             })
             .await
         }
@@ -662,7 +658,6 @@ enum Ask<'a> {
     Deletions(DeletionsAsk, &'a Page),
     Overlap(OverlapAsk, &'a Page),
     Summary(SummaryAsk, &'a Page),
-    ArrivalSpread(ArrivalSpreadAsk, &'a Page),
     SpotChecks(SpotChecksAsk, &'a Page),
     DeletionCompliance(DeletionComplianceAsk, &'a Page),
     NoHolderLeft(NoHolderLeftAsk, &'a Page),
@@ -893,18 +888,6 @@ fn question(cmd: &StatsCmd) -> Result<Ask<'_>, Failure> {
                 },
                 page,
             )
-        }
-        StatsCmd::ArrivalSpread {
-            kinds, order, page, ..
-        } => {
-            let kinds = kinds.kinds.clone();
-            let ask = ArrivalSpreadAsk {
-                range,
-                kinds,
-                sort: sorted(order),
-                as_of,
-            };
-            Ask::ArrivalSpread(ask, page)
         }
         StatsCmd::SpotChecks {
             relay,

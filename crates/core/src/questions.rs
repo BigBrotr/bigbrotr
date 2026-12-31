@@ -3,10 +3,21 @@
 //! sends none.
 
 mod arrival_spread;
+mod asked;
 mod live_arrival;
+mod row;
+
+/// For the old list of the questions, which goes with the last of them.
+pub(crate) use arrival_spread::QUESTION as ARRIVAL_SPREAD;
+pub use arrival_spread::Spread;
+pub use asked::{After, Asked, Parameter, Since, Takes, month_of};
+pub use row::{Cell, Row, Rows, Table, Word};
 
 /// The statistics that maintain counts by these files.
 pub const COUNTS: &[&Count] = &[&arrival_spread::COUNT];
+
+/// The questions that a reader can ask.
+pub const QUESTIONS: &[&Question] = &[&arrival_spread::QUESTION];
 
 /// What maintain counts from the record, day by day.
 #[derive(Debug)]
@@ -40,6 +51,43 @@ pub struct Source {
     /// Gives a row when an address that is of another relay in the map `{map}` than in the older one `{from}` has rows here.
     /// Else the new map changes no number.
     pub moved: &'static str,
+}
+
+/// What a reader asks of the numbers of a count, and all that is said of it. The command, the resource, the file and the page
+/// are made from this one value.
+#[derive(Debug)]
+pub struct Question {
+    /// Its word in the command and in the path.
+    pub name: &'static str,
+    pub asks: &'static str,
+    /// What is counted, and what the numbers do not say: a sentence each.
+    pub how: &'static [&'static str],
+    pub count: &'static Count,
+    pub takes: &'static [Takes],
+    /// Arguments of the command that a reader can copy.
+    pub example: &'static str,
+    /// Gives the rows, with a column `month` as `YYYY-MM`, of the days up to `{to}` and of what the request asks: the first
+    /// days of its months `{since}` and `{until}`, and its `{kinds}`, an empty list for all of them. It groups by its
+    /// columns, so nothing found is no row, and never a row of zeros.
+    pub select: &'static str,
+    /// The orders of the rows, the one without `sort` first.
+    pub orders: &'static [Order],
+    pub rows: Rows,
+}
+
+/// An order of rows.
+#[derive(Clone, Copy, Debug)]
+pub struct Order {
+    /// Its word in `sort`.
+    pub word: &'static str,
+    /// By these columns, which are different in every two rows.
+    pub by: &'static str,
+}
+
+impl Question {
+    pub fn path(&self) -> String {
+        format!("/v1/stats/{}", self.name)
+    }
 }
 
 impl Count {

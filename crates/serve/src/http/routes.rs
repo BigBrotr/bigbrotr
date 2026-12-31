@@ -12,7 +12,7 @@ use axum::middleware::from_fn;
 use axum::routing::{MethodFilter, MethodRouter, get, on};
 use bigbrotr_core::doc::{IndexRoute, RouteAccess};
 use utoipa::openapi::RefOr;
-use utoipa::openapi::path::{HttpMethod, Paths};
+use utoipa::openapi::path::{HttpMethod, Operation, Paths};
 
 use super::caller::{App, Unread, ops_only};
 use super::document::Text;
@@ -135,14 +135,38 @@ impl Routes {
             .fold(MethodRouter::new(), |route, method| {
                 route.merge(on(filter(method), handler.clone()))
             });
-        self.mounted = match access {
-            RouteAccess::Public => self.mounted.public(&P::path(), route),
-            RouteAccess::Ops => self.mounted.ops(&P::path(), route),
-        };
         let methods = P::methods();
         let operation = match methods.first() {
             Some(method) => openapi::placed(P::operation(), method, &P::path(), access),
             None => P::operation(),
+        };
+        self.add((P::path(), methods), operation, route, access);
+        self
+    }
+
+    /// Serves `route`, a `GET` that is made from a value and so has no annotation, to every caller.
+    #[must_use]
+    pub(super) fn resource(
+        mut self,
+        path: String,
+        operation: Operation,
+        route: MethodRouter<Arc<App>>,
+    ) -> Routes {
+        self.add((path, vec![HttpMethod::Get]), operation, route, RouteAccess::Public);
+        self
+    }
+
+    fn add(
+        &mut self,
+        (path, methods): (String, Vec<HttpMethod>),
+        operation: Operation,
+        route: MethodRouter<Arc<App>>,
+        access: RouteAccess,
+    ) {
+        let mounted = std::mem::take(&mut self.mounted);
+        self.mounted = match access {
+            RouteAccess::Public => mounted.public(&path, route),
+            RouteAccess::Ops => mounted.ops(&path, route),
         };
         // the description of the answer is the name of its document, from the type that the handler returns; of two, the
         // first is the one of a request without parameters
@@ -155,12 +179,11 @@ impl Routes {
         };
         self.listed.extend(methods.iter().map(|m| IndexRoute {
             method: name(m).to_owned(),
-            path: P::path(),
+            path: path.clone(),
             document: document.clone(),
             access,
         }));
-        self.paths.add_path_operation(P::path(), methods, operation);
-        self
+        self.paths.add_path_operation(path, methods, operation);
     }
 
     /// The routes by path, for the index and for the pages that name them.

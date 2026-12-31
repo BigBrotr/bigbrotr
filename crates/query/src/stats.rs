@@ -2,7 +2,6 @@
 //! its numbers rest on, the line to cite them with, and their denominators, so the same request at the same cut gives
 //! the same answer.
 
-mod arrival_spread;
 mod ask;
 mod author_volume;
 mod authors;
@@ -13,12 +12,14 @@ mod cursor;
 mod delay;
 mod deletion_compliance;
 mod deletions;
+pub(crate) mod door;
 pub(crate) mod events;
 mod first_month;
 mod frame;
 mod groups;
 mod headline;
 mod index;
+mod new;
 mod no_holder_left;
 mod one_group;
 mod overlap;
@@ -31,7 +32,8 @@ mod selective_absence;
 mod spot_checks;
 mod zaps;
 
-pub use arrival_spread::{ArrivalSpreadAsk, arrival_spread};
+use bigbrotr_core::questions::COUNTS;
+
 pub use ask::{Paging, Range, Since, When, day_number, insert_day};
 pub use author_volume::{AuthorVolumeAsk, author_volume};
 pub use authors::{AuthorsAsk, authors};
@@ -59,7 +61,6 @@ pub use zaps::{Zapped, ZapsAsk, zaps};
 /// are not complete.
 pub(crate) fn daily_tables() -> Vec<&'static str> {
     let of = [
-        &arrival_spread::TABLES,
         &authors::TABLES,
         &cited::TABLES,
         &delay::TABLES,
@@ -74,6 +75,7 @@ pub(crate) fn daily_tables() -> Vec<&'static str> {
     let tables = of.iter().flat_map(|t| t.needed.iter().chain(t.daily));
     let tables = tables.filter(|table| **table != deletions::LOG);
     let tables = tables.chain(&["current", "deletion"]);
+    let tables = tables.chain(COUNTS.iter().map(|count| &count.table));
     let tables: std::collections::BTreeSet<&str> = tables.copied().collect();
     tables.into_iter().collect()
 }

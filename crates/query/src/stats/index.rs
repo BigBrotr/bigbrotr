@@ -13,8 +13,8 @@ use super::ask::{Range, next_month};
 use super::frame::{ByRun, Origin, Reads, Tables, first_off, runs, states, written};
 use super::headline::Log;
 use super::{
-    arrival_spread, author_volume, authors, cited, delay, deletion_compliance, deletions, events,
-    no_holder_left, one_group, overlap, relay, relay_census, relay_reach, replication,
+    author_volume, authors, cited, delay, deletion_compliance, deletions, events,
+    new, no_holder_left, one_group, overlap, relay, relay_census, relay_reach, replication,
     selective_absence, spot_checks, zaps,
 };
 use crate::error::date;
@@ -27,7 +27,7 @@ const NO_MONTH: &str = "999999";
 
 /// The questions that the build answers, each with a route of its own.
 pub fn questions() -> impl Iterator<Item = (&'static StatsQuestion, &'static Built)> {
-    questions_of_the_build().filter(|(_, built)| Source::of(built.question).is_some())
+    questions_of_the_build().filter(|(_, built)| new::of(built).is_some() || Source::of(built.question).is_some())
 }
 
 /// Every question that the build answers.
@@ -66,11 +66,6 @@ async fn read(r: Reads<'_>) -> Result<StatsIndexDoc, ReadError> {
     }
     let done = |table: &str| states.get(table).map_or(0, |state| state.done_ins);
     let periods = r.periods().await?;
-    let first_spread = arrival_spread::first_day(r, done("arrival_spread")).await?;
-    // of an old installation only the table is behind: its rows come with the next count
-    let days = states.values().map(|state| state.done_ins);
-    let last_day = days.filter(|day| *day > 0).max();
-    let of_week = first_spread.filter(|first| last_day.is_some_and(|last| *first > last));
     // why there is no number of `kinds` from `source`, as `Frame::known` says it, with the word of its wait; `None`: it is
     // known that none exists. `is_lost`: a month that the document asks for is not recorded
     let cause = |source: &Source, kinds: &[u16], wait: Option<MissingWord>, is_lost: bool| {
@@ -82,13 +77,11 @@ async fn read(r: Reads<'_>) -> Result<StatsIndexDoc, ReadError> {
             is_lost.then_some(MissingWord::NotRecorded).or(wait)
         }
     };
-    // the same of what a question needs beside its kinds: the references and the targets are in the tags of their events,
-    // and an event has 7 days to arrive on other relays
+    // the same of what a question needs beside its kinds: the references and the targets are in the tags of their events
     let lacks = |question: Question| match question {
         Question::Cited => cited::unknown(q, &periods, done("cited_day"), Reference::Any),
         Question::DeletionCompliance => deletion_compliance::unknown(q, &periods),
         Question::Zaps => zaps::unknown(q),
-        Question::ArrivalSpread => first_spread.map(|_| MissingWord::NotYet),
         _ => None,
     };
     let can_be_empty = |(_, built, source): &&(_, &Built, Source)| {
@@ -158,7 +151,6 @@ async fn read(r: Reads<'_>) -> Result<StatsIndexDoc, ReadError> {
             }
             Question::Cited | Question::Zaps if lacks.is_some() => lacks,
             _ if has_items => None,
-            Question::ArrivalSpread => cause_of_kinds.or(lacks),
             _ => lacks.or(cause_of_kinds),
         };
         let now = now(&log, built);
@@ -169,40 +161,27 @@ async fn read(r: Reads<'_>) -> Result<StatsIndexDoc, ReadError> {
             let word = word.or(lacking.get(&name).copied())?;
             Some((format!("{}.now", built.question.word()), word))
         });
-        let links = QuestionLinks {
-            self_: (built.question != Question::Relay).then(|| format!("/v1/stats/{word}")),
-            now: now.as_ref().map(|(_, link)| link.clone()),
-            methods: built.question.methods(),
-        };
         items.push(IndexItem {
-            question: word.to_owned(),
-            theme: question.theme,
-            asks: question.asks.to_owned(),
-            meaning: question.meaning.to_owned(),
-            counts: question.counted,
-            axis: built.axis,
-            periods: built.periods.to_vec(),
-            params: built.params.iter().map(IndexParam::from).collect(),
-            denominator: built.denominator.map(str::to_owned),
-            as_of: if built.question.per_insert_day() {
-                KeptState::PerInsertDay
-            } else {
-                KeptState::LastState
-            },
-            views: built.views.iter().map(|view| (*view).to_owned()).collect(),
             available: why.is_none(),
             complete_to: newest
                 .filter(|_| !matches!(why, Some(MissingWord::NotYet | MissingWord::Failed)))
                 .map(|day| date(day.into())),
-            first_day: of_week
-                .filter(|_| why == Some(MissingWord::NotYet))
-                .filter(|_| built.question == Question::ArrivalSpread)
-                .map(|day| date(day.into())),
-            now: now.map(|(now, _)| now),
-            links,
+            now: now.as_ref().map(|(now, _)| now.clone()),
+            links: QuestionLinks {
+                now: now.map(|(_, link)| link),
+                ..links_of(built)
+            },
+            ..item_of(question, built)
         });
         let why = why.map(|why| (word.to_owned(), why));
         missing.0.extend(why.or(no_now));
+    }
+    for (at, (question, built)) in questions().enumerate() {
+        if let Some(of) = new::of(built) {
+            let (item, why) = new::item(r, (question, built), of).await?;
+            items.insert(at, item);
+            missing.0.extend(why);
+        }
     }
     Ok(StatsIndexDoc {
         format: StatsIndexFormat::V1,
@@ -211,6 +190,41 @@ async fn read(r: Reads<'_>) -> Result<StatsIndexDoc, ReadError> {
         first_count: None,
         links: IndexOfStatsLinks::default(),
     })
+}
+
+/// The entry of a question before anything is read.
+pub(super) fn item_of(question: &StatsQuestion, built: &Built) -> IndexItem {
+    IndexItem {
+        question: built.question.word().to_owned(),
+        theme: question.theme,
+        asks: question.asks.to_owned(),
+        meaning: question.meaning.to_owned(),
+        counts: question.counted,
+        axis: built.axis,
+        periods: built.periods.to_vec(),
+        params: built.params.iter().map(IndexParam::from).collect(),
+        denominator: built.denominator.map(str::to_owned),
+        as_of: if built.question.per_insert_day() {
+            KeptState::PerInsertDay
+        } else {
+            KeptState::LastState
+        },
+        views: built.views.iter().map(|view| (*view).to_owned()).collect(),
+        available: false,
+        complete_to: None,
+        first_day: None,
+        now: None,
+        links: links_of(built),
+    }
+}
+
+fn links_of(built: &Built) -> QuestionLinks {
+    let word = built.question.word();
+    QuestionLinks {
+        self_: (built.question != Question::Relay).then(|| format!("/v1/stats/{word}")),
+        now: None,
+        methods: built.question.methods(),
+    }
 }
 
 /// Where the items of a question come from.
@@ -262,11 +276,6 @@ impl Source {
                  WHERE r1 != r2 AND n > 0",
             ),
             Question::Relay => of(&relay::TABLES, "bigbrotr.relay_span"),
-            Question::ArrivalSpread => of(
-                &arrival_spread::TABLES,
-                "bigbrotr.arrival_spread WHERE toYYYYMM(month) IN ({recorded}) AND fill IN (\
-                 SELECT arrayJoin(fills) FROM bigbrotr.counted FINAL WHERE table = 'arrival_spread' AND state = 'stands')",
-            ),
             Question::SpotChecks => of(
                 &spot_checks::TABLES,
                 "bigbrotr.id_checks WHERE claim != 'deleted_target'",
@@ -296,7 +305,7 @@ impl Source {
                 kinds: Reference::Zap.kinds(),
                 ..of(&zaps::TABLES, "bigbrotr.zap_signer_month")
             },
-            Question::Summary => return None,
+            Question::ArrivalSpread | Question::Summary => return None,
         })
     }
 }

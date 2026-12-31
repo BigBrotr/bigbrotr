@@ -5,6 +5,7 @@
 use std::fmt::Write as _;
 use std::sync::LazyLock;
 
+use bigbrotr_core::questions::QUESTIONS;
 use bigbrotr_store::Engine;
 use bigbrotr_store::migrations::list;
 use clap::{Arg, ArgMatches, Command, CommandFactory, Id};
@@ -334,10 +335,6 @@ const EXAMPLES: &[(&str, &[(&str, &str)])] = &[
         ],
     ),
     ("stats relay", &[("stats relay nos.lol", "")]),
-    (
-        "stats arrival-spread",
-        &[("stats arrival-spread --month 2026-11 --kinds 1", "")],
-    ),
     (
         "stats spot-checks",
         &[
@@ -756,10 +753,22 @@ fn about(command: &Command) -> String {
         .unwrap_or_default()
 }
 
+/// The examples of the command `path`, each with what it is for.
+fn examples_of(path: &str) -> Vec<(String, &'static str)> {
+    let question = QUESTIONS.iter().find(|of| format!("stats {}", of.name) == path);
+    if let Some(question) = question {
+        return vec![(format!("{path} {}", question.example), "")];
+    }
+    let examples = EXAMPLES.iter().filter(|(of, _)| *of == path);
+    let examples = examples.flat_map(|(_, examples)| *examples);
+    examples.map(|(command, says)| ((*command).to_owned(), *says)).collect()
+}
+
 fn examples(s: &mut String, path: &str) {
-    let Some((_, examples)) = EXAMPLES.iter().find(|(of, _)| *of == path) else {
+    let examples = examples_of(path);
+    if examples.is_empty() {
         return;
-    };
+    }
     let _ = writeln!(s, "\nExamples:");
     let lines: Vec<_> = examples
         .iter()
@@ -793,7 +802,7 @@ pub(crate) mod tests {
 
     use clap::{ArgMatches, Command, FromArgMatches};
 
-    use super::{EXAMPLES, NOT_FIRST, listed, of};
+    use super::{EXAMPLES, NOT_FIRST, examples_of, listed, of};
     use crate::cli::Cli;
     use crate::render::screens::Reference;
 
@@ -919,13 +928,13 @@ pub(crate) mod tests {
             if command.is_subcommand_required_set() {
                 continue;
             }
-            assert!(have.remove(path.as_str()), "{path} has no example");
-            let (_, examples) = EXAMPLES.iter().find(|(of, _)| *of == path).unwrap();
+            have.remove(path.as_str());
+            let examples = examples_of(&path);
             let most = if path == "init" { 5 } else { 3 };
             assert!((1..=most).contains(&examples.len()), "{path}");
             let help = help(&path);
             let (_, shown) = help.split_once("\nExamples:\n").unwrap();
-            for (example, _) in *examples {
+            for (example, _) in &examples {
                 assert!(shown.contains(&format!("  bigbrotr {example}")), "{shown}");
                 assert!(
                     format!("{example} ").starts_with(&format!("{path} ")),

@@ -24,6 +24,7 @@ mod metrics;
 mod open;
 mod probe;
 mod prune;
+mod question;
 mod read;
 mod rebuild;
 // The SQL rows of the read tests, shared with the process tests of `tests/read.rs`.

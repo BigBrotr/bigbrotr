@@ -197,6 +197,19 @@ impl Reading {
     }
 }
 
+/// The rows of one statement of a request, one after the other. It has the slot of the request until it drops.
+pub struct Flow<T> {
+    rows: RowStream<T>,
+    _sent: Sent,
+}
+
+impl<T: RowOwned + RowRead> Flow<T> {
+    /// The next row; `None` after the last.
+    pub async fn next(&mut self) -> Result<Option<T>> {
+        self.rows.next().await
+    }
+}
+
 /// The head of an answer holds the rows read so far. With this parameter, which is no setting, the answer waits for the
 /// end of the statement, and they are all of them.
 const WHOLE: (&str, &str) = ("wait_end_of_query", "1");
@@ -233,6 +246,14 @@ impl Read {
     /// request (`RowCount::over`) does not see its rows.
     pub fn stream<T>(self) -> RowStream<T> {
         self.query.fetch()
+    }
+
+    /// `stream` for a request. The engine says what it read only behind the last row, so it counts by its time.
+    pub fn flow<T>(self) -> Flow<T> {
+        Flow {
+            _sent: Sent::now(self.sql.clone()),
+            rows: self.stream(),
+        }
     }
 
     pub async fn fetch_all<T: RowOwned + RowRead>(self) -> Result<Vec<T>> {

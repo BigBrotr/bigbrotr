@@ -4,11 +4,11 @@
 use std::collections::BTreeSet;
 
 use bigbrotr_core::doc::{
-    ArrivalSpread, ArrivalSpreadDoc, AuthorCell, CensusFact, CensusScope, DeletionCompliance,
-    DeletionComplianceDoc, Explanation, KBand, MissingWord, NoHolderLeft, NoHolderLeftDoc,
+    AuthorCell, CensusFact, CensusScope, DeletionCompliance,
+    DeletionComplianceDoc, Explanation, MissingWord, NoHolderLeft, NoHolderLeftDoc,
     OneGroup, OneGroupDoc, RelayCensus, RelayCensusDoc, RelayReach, RelayReachDoc,
     SelectiveAbsence, SelectiveAbsenceDoc, SpotCheckCounts, SpotChecks, SpotChecksDoc,
-    SpreadBucket, StatedLimit,
+    StatedLimit,
 };
 
 use super::super::form::{Columns, DASH, Listing, count, or_dash, percent, span, thousands, word};
@@ -28,82 +28,6 @@ pub(super) fn first_rows(day: &str) -> String {
         "not yet: an event has 7 days to arrive, so the first rows are those of insert day {}",
         inert_line(day)
     )
-}
-
-impl Answer for ArrivalSpreadDoc {
-    fn frame(&self) -> Frame<'_> {
-        frame!(self, &[])
-    }
-
-    fn none(&self) -> String {
-        match (why(&self.missing, "items"), &self.first_day) {
-            (Some(MissingWord::NotYet), Some(day)) => first_rows(day),
-            _ => no_rows(&self.missing),
-        }
-    }
-
-    fn facts(&self, style: &Style) -> Vec<Fact> {
-        let mut facts = Vec::new();
-        // The whole distribution of one month, kind and band; of more of them `--json` has it.
-        if let Some([only]) = self.items.as_deref() {
-            let bucket = |b: &bigbrotr_core::doc::SpreadEvents| {
-                format!("{}: {}", under(style, b.bounds), count(style, b.events))
-            };
-            facts.extend(some("spread", only.buckets.iter().map(bucket).collect()));
-        }
-        facts.extend(not_recorded(&self.not_recorded));
-        facts
-    }
-}
-
-/// The end of a bucket: each of its spreads is under it.
-fn under(style: &Style, bucket: SpreadBucket) -> String {
-    let to = length(style, bucket.to_ms);
-    if style.tty { format!("< {to}") } else { to }
-}
-
-/// The numbers of relays of a band.
-fn relays(style: &Style, band: KBand) -> String {
-    let least = u8::from(band);
-    if !style.tty {
-        return least.to_string();
-    }
-    let next = KBand::ALL.into_iter().map(u8::from).find(|b| *b > least);
-    match next.map(|next| next - 1) {
-        None => format!("{least}+"),
-        Some(most) if most == least => least.to_string(),
-        Some(most) => format!("{least}-{most}"),
-    }
-}
-
-impl Paged for ArrivalSpreadDoc {
-    fn next(&self) -> Option<&String> {
-        self.page.next.as_ref()
-    }
-
-    fn rows(&self, s: &mut String, style: &Style, listing: &mut Listing) {
-        let row = |i: &ArrivalSpread| {
-            vec![
-                inert_line(&i.month),
-                i.kind.to_string(),
-                relays(style, i.k_band),
-                count(style, i.events),
-                under(style, i.p50_ms),
-                under(style, i.p95_ms),
-                under(style, i.max_ms),
-            ]
-        };
-        let items = self.items.iter().flatten();
-        let rows: Vec<Vec<String>> = items.map(row).collect();
-        let columns = Columns {
-            header: &[
-                "MONTH", "KIND", "RELAYS", "EVENTS", "HALF IN", "95 % IN", "ALL IN",
-            ],
-            right: &[1, 2, 3, 4, 5, 6],
-            ..PLAIN
-        };
-        table(s, style, &columns, &rows, listing);
-    }
 }
 
 impl Answer for SpotChecksDoc {

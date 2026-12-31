@@ -1,13 +1,13 @@
 //! The statistics questions (docs/spec/api.md#res-stats). A parameter that a question does not take is refused.
 
 use bigbrotr_core::doc::{
-    ArrivalSpreadDoc, AuthorVolumeDoc, AuthorsDoc, CitedDoc, CountBy, DeletionComplianceDoc,
+    AuthorVolumeDoc, AuthorsDoc, CitedDoc, CountBy, DeletionComplianceDoc,
     DeletionsDoc, NoHolderLeftDoc, OneGroupDoc, OverlapDoc, RelayCensusDoc, RelayReachDoc,
     ReplicationDoc, SelectiveAbsenceDoc, SpotChecksDoc, StatsDelayDoc, StatsEventsDoc,
     StatsIndexDoc, StatsRelayDoc, StatsSummaryDoc, ZapsDoc,
 };
 use bigbrotr_query::stats::{
-    self, ArrivalSpreadAsk, AuthorVolumeAsk, AuthorsAsk, CitedAsk, DelayAsk, DeletionComplianceAsk,
+    self, AuthorVolumeAsk, AuthorsAsk, CitedAsk, DelayAsk, DeletionComplianceAsk,
     DeletionsAsk, EventsAsk, GroupsAsk, NoHolderLeftAsk, OneGroupAsk, OverlapAsk, Paging, Range,
     RelayAsk, RelayCensusAsk, RelayReachAsk, ReplicationAsk, SelectiveAbsenceAsk, Since,
     SpotChecksAsk, SummaryAsk, When, Zapped, ZapsAsk, insert_day,
@@ -38,7 +38,6 @@ pub(super) fn routes(routes: Routes) -> Routes {
         .public(__path_deletions, deletions)
         .public(__path_overlap, overlap)
         .public(__path_relay, relay)
-        .public(__path_arrival_spread, arrival_spread)
         .public(__path_spot_checks, spot_checks)
         .public(__path_deletion_compliance, deletion_compliance)
         .public(__path_no_holder_left, no_holder_left)
@@ -158,16 +157,6 @@ async fn relay(caller: Caller, Relay(url): Relay, mut p: Params) -> Answer<Stats
     p.done()?;
     let doc = stats::relay(caller.query(), &ask, caller.budget()).await?;
     Ok(Document(doc))
-}
-
-/// How far apart the first and the last relay gave one event, by month, kind and number of relays
-#[utoipa::path(
-    get,
-    path = "/v1/stats/arrival-spread",
-    params(Periods, Kinds, MostFirst, AsOf, PagedOrFile)
-)]
-async fn arrival_spread(caller: Caller, p: Params) -> Listed<ArrivalSpreadDoc> {
-    listed(caller, p, arrival_spread_of, stats::arrival_spread).await
 }
 
 /// What each relay did when this installation asked it for one event by its id
@@ -341,15 +330,6 @@ fn deletions_of(p: &mut Params) -> DeletionsAsk {
     DeletionsAsk {
         range: range(p),
         compare: p.one("compare", params::word),
-        as_of: p.one("as_of", insert_day),
-    }
-}
-
-fn arrival_spread_of(p: &mut Params) -> ArrivalSpreadAsk {
-    ArrivalSpreadAsk {
-        range: range(p),
-        kinds: p.list("kinds", params::number),
-        sort: p.one("sort", params::word).unwrap_or_default(),
         as_of: p.one("as_of", insert_day),
     }
 }

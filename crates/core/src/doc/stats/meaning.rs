@@ -6,6 +6,7 @@ use super::headline::Headline;
 use super::{Axis, Period};
 use crate::doc::{CensusFact, Common};
 use crate::doc::{CountBy, Question};
+use crate::questions::ARRIVAL_SPREAD;
 
 // The tokens of docs/spec/web.md#stats-index.
 /// The group of a question on a page. An open list.
@@ -187,7 +188,7 @@ pub fn built() -> impl Iterator<Item = (&'static StatsQuestion, &'static Built)>
 /// One type for each sentence, with one variant: the sentence is the same in every answer of a release and no other
 /// string reads as it.
 macro_rules! meanings {
-    ($($name:ident = $question:literal, $theme:ident, $counted:ident, $asks:literal, $text:literal, $built:expr;)*) => {
+    ($($name:ident = $question:literal, $theme:ident, $counted:ident, $asks:expr, $text:literal, $built:expr;)*) => {
         $(
             /// The value of `meaning`: the sentence that says what the numbers count, on which axis and among what.
             #[derive(
@@ -366,7 +367,7 @@ meanings! {
             field: None,
             headline: None,
         });
-    ArrivalSpreadMeaning = "arrival_spread", Spread, Published, "How fast does an event spread to other relays?",
+    ArrivalSpreadMeaning = "arrival_spread", Spread, Published, ARRIVAL_SPREAD.asks,
         "\"Arrival spread across relays\": for one published event, the time between its first and its last live arrival here from distinct relays, within 7 days of the first one, by the clock of this host.",
         Some(Built {
             question: Question::ArrivalSpread,

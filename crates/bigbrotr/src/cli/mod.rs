@@ -793,7 +793,7 @@ fn write(text: &str) -> std::io::Result<()> {
 }
 
 /// The exit code when stdout takes no more. A closed pipe (`| head`) is the reader's choice: nothing more to say.
-fn closed(e: &std::io::Error) -> u8 {
+pub(crate) fn closed(e: &std::io::Error) -> u8 {
     u8::from(e.kind() != std::io::ErrorKind::BrokenPipe)
 }
 

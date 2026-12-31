@@ -322,8 +322,13 @@ impl Head {
         if has_none.contains(&status) {
             return response;
         }
+        let is_empty = self.method == Method::HEAD;
+        if response.extensions().get::<Flows>().is_some() {
+            let (parts, body) = response.into_parts();
+            return Response::from_parts(parts, if is_empty { Body::empty() } else { body });
+        }
         let (mut parts, body) = response.into_parts();
-        // Every body of serve is whole in memory.
+        // Every other body of serve is whole in memory.
         let mut body = to_bytes(body, usize::MAX).await.unwrap_or_default();
         let media = parts.headers.get(header::CONTENT_TYPE);
         let media = media.and_then(|m| m.to_str().ok()).unwrap_or_default();
@@ -340,7 +345,7 @@ impl Head {
         parts
             .headers
             .insert(header::CONTENT_LENGTH, HeaderValue::from(body.len()));
-        let body = if self.method == Method::HEAD {
+        let body = if is_empty {
             Body::empty()
         } else {
             Body::from(Bytes::from_owner(Held { body, _open: open }))
@@ -378,6 +383,10 @@ impl Head {
         Response::from_parts(parts, Body::from(body))
     }
 }
+
+/// On an answer of any size, whose body goes out as it is read.
+#[derive(Clone)]
+pub(super) struct Flows;
 
 /// The bytes of an answer. The connection drops them when it has written the last one, and with them the place of the
 /// request.

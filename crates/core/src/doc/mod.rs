@@ -35,6 +35,7 @@ macro_rules! format_word {
     };
 }
 
+mod answer;
 mod author;
 mod count;
 mod coverage;
@@ -58,6 +59,7 @@ mod stats;
 mod status;
 mod status_hours;
 
+pub use answer::{Answer, AnswerFormat, RelayMap, WhyNone};
 pub use author::{
     AuthorCounts, AuthorDoc, AuthorEvents, AuthorFormat, AuthorMarked, AuthorRank, AuthorRankRun,
     CHECKED_EVENTS, DeclaredRelay, DeletionRequest, DeletionRequests, DeletionTarget,
@@ -130,8 +132,8 @@ pub use relay_facts::{
     ProbeWrite, RelayAccess, RelayKeeps, RelayWrites, Written, software_name,
 };
 pub use stats::{
-    AUTHOR_SHARE, Against, AnnouncedAnswers, ArrivalDelay, ArrivalSpread, ArrivalSpreadDoc,
-    ArrivalSpreadFormat, ArrivalSpreadMeaning, AuthorCell, AuthorVolume, AuthorVolumeDoc,
+    AUTHOR_SHARE, Against, AnnouncedAnswers, ArrivalDelay, 
+    ArrivalSpreadMeaning, AuthorCell, AuthorVolume, AuthorVolumeDoc,
     AuthorVolumeFormat, AuthorVolumeMeaning, AuthorVolumeNumbers, AuthorVolumeThen, AuthorsDoc,
     AuthorsFormat, AuthorsMeaning, AuthorsPerPeriod, AuthorsThen, Axis, Built, By, ByParams,
     CensusFact, CensusScope, Change, CitedDoc, CitedEvent, CitedFormat, CitedMeaning, CitedParams,
@@ -140,7 +142,7 @@ pub use stats::{
     DeletionComplianceDoc, DeletionComplianceFormat, DeletionComplianceMeaning, Deletions,
     DeletionsDoc, DeletionsFormat, DeletionsMeaning, DeletionsThen, EventsMeaning, EventsNumbers,
     EventsParams, EventsPerPeriod, EventsThen, Explanation, Explanations, Form, GROUP_CONTAINMENT,
-    GROUP_MIN_SHARED, Grain, Headline, IndexItem, IndexOfStatsLinks, IndexParam, KBand, KeptState,
+    GROUP_MIN_SHARED, Grain, Headline, IndexItem, IndexOfStatsLinks, IndexParam, KeptState,
     KindGroup, KindMonth, LEFT_OUT, Late, MIN_ANSWERS, MIN_CHECKS, Marked, MonthCoverage,
     MonthGroups, MonthKindCoverage, Moved, NoHolderLeft, NoHolderLeftDoc, NoHolderLeftFormat,
     NoHolderLeftMeaning, NoParams, NotStored, Now, Number, OneGroup, OneGroupDoc, OneGroupFormat,
@@ -152,8 +154,8 @@ pub use stats::{
     ReplicationFormat, ReplicationMeaning, ReplicationNumbers, ReplicationThen, SUMMARY_ASKS,
     SelectiveAbsence, SelectiveAbsenceDoc, SelectiveAbsenceFormat, SelectiveAbsenceMeaning,
     SelectiveAbsenceParams, Shown, ShownCoverage, SpotCheckCounts, SpotChecks, SpotChecksDoc,
-    SpotChecksFormat, SpotChecksMeaning, SpotChecksParams, SpreadBounds, SpreadBucket,
-    SpreadEvents, StatedLimit, StatsDelayDoc, StatsDelayFormat, StatsEventsDoc, StatsEventsFormat,
+    SpotChecksFormat, SpotChecksMeaning, SpotChecksParams, 
+    StatedLimit, StatsDelayDoc, StatsDelayFormat, StatsEventsDoc, StatsEventsFormat,
     StatsIndexDoc, StatsIndexFormat, StatsQuestion, StatsRelayDoc, StatsRelayFormat,
     StatsSummaryDoc, StatsSummaryFormat, SummaryItem, SummaryLinks, SummaryMeaning, SummaryParams,
     Targets, Theme, Unit, Unverified, VolumeBucket, ZapClass, ZapTarget, Zaps, ZapsDoc, ZapsFormat,
@@ -184,6 +186,11 @@ pub struct Document {
 
 /// Every document type of core.
 pub const DOCUMENTS: &[Document] = &[
+    Document {
+        name: "answer",
+        major: 1,
+        schema: schema_of::<Answer>,
+    },
     Document {
         name: "status",
         major: 1,
@@ -338,11 +345,6 @@ pub const DOCUMENTS: &[Document] = &[
         name: "stats.relay",
         major: 1,
         schema: schema_of::<StatsRelayDoc>,
-    },
-    Document {
-        name: "stats.arrival_spread",
-        major: 1,
-        schema: schema_of::<ArrivalSpreadDoc>,
     },
     Document {
         name: "stats.spot_checks",

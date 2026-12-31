@@ -16,6 +16,7 @@ use clap::{Subcommand, ValueEnum};
 use super::Failure;
 use super::args::{Network, State, parse_month};
 use crate::date::Date;
+use crate::question::Word;
 
 /// `author <hex|npub|nprofile>`.
 #[derive(clap::Args, Debug)]
@@ -307,7 +308,7 @@ impl From<EventSort> for bigbrotr_query::EventSort {
 #[derive(clap::Args, Debug)]
 pub(crate) struct StatsArgs {
     #[command(subcommand)]
-    pub(crate) question: Option<StatsCmd>,
+    pub(crate) question: Option<Word>,
     /// Also print how to cite the answer
     #[arg(long, global = true)]
     pub(crate) cite: bool,
@@ -465,19 +466,6 @@ pub(crate) enum StatsCmd {
         url: String,
         #[command(flatten)]
         asked: Asked,
-    },
-    /// How far apart the first and the last relay gave one event, by the number of its relays
-    ArrivalSpread {
-        #[command(flatten)]
-        asked: Asked,
-        #[command(flatten)]
-        kinds: Kinds,
-        #[command(flatten)]
-        order: Order,
-        #[command(flatten)]
-        page: Page,
-        #[command(flatten)]
-        file: AsFile,
     },
     /// What each relay did when it was asked for one event by its id
     #[command(mut_arg("since", |arg| arg.help("The first day YYYY-MM-DD or month YYYY-MM (UTC) in which the relays were asked, or all; without it the last 12 months")),
@@ -673,7 +661,6 @@ impl StatsCmd {
             | StatsCmd::Deletions { file, .. }
             | StatsCmd::Overlap { file, .. }
             | StatsCmd::Summary { file, .. }
-            | StatsCmd::ArrivalSpread { file, .. }
             | StatsCmd::SpotChecks { file, .. }
             | StatsCmd::DeletionCompliance { file, .. }
             | StatsCmd::NoHolderLeft { file, .. }
@@ -701,7 +688,6 @@ impl StatsCmd {
             StatsCmd::Overlap { asked, .. } => (Question::Overlap, asked),
             StatsCmd::Relay { asked, .. } => (Question::Relay, asked),
             StatsCmd::Summary { asked, .. } => (Question::Summary, asked),
-            StatsCmd::ArrivalSpread { asked, .. } => (Question::ArrivalSpread, asked),
             StatsCmd::SpotChecks { asked, .. } => (Question::SpotChecks, asked),
             StatsCmd::DeletionCompliance { asked, .. } => (Question::DeletionCompliance, asked),
             StatsCmd::NoHolderLeft { asked, .. } => (Question::NoHolderLeft, asked),

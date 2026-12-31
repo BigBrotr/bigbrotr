@@ -122,7 +122,10 @@ macro_rules! frame {
 
 // after the macro that it takes
 mod analytics;
+mod question;
 mod zaps;
+
+pub(crate) use question::{answer as answer_of, facts as facts_of};
 
 pub(crate) type Fact = (String, Vec<String>);
 

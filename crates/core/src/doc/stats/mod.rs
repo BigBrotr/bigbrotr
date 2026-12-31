@@ -12,7 +12,6 @@ use super::{present, sum};
 use crate::Kind;
 use crate::kinds::Family;
 
-mod arrival_spread;
 mod author_volume;
 mod authors;
 mod cited;
@@ -35,10 +34,6 @@ mod selective_absence;
 mod spot_checks;
 mod zaps;
 
-pub use arrival_spread::{
-    ArrivalSpread, ArrivalSpreadDoc, ArrivalSpreadFormat, KBand, SpreadBounds, SpreadBucket,
-    SpreadEvents,
-};
 pub use author_volume::{
     AuthorVolume, AuthorVolumeDoc, AuthorVolumeFormat, AuthorVolumeNumbers, AuthorVolumeThen,
     ByParams, VolumeBucket, top_shares,

@@ -403,6 +403,11 @@ impl Caller {
         &self.visit.rows
     }
 
+    /// The right of this request to read, for an answer that still reads when its handler is done.
+    pub(super) fn take_pass(&self) -> Option<Pass> {
+        self.visit.pass().take()
+    }
+
     /// Ends the reads of this request. The quota of its token after them, if it has one, and its place among the
     /// requests of its address, which the answer keeps.
     pub(crate) fn leave(&self) -> (Option<Standing>, Option<Open>) {

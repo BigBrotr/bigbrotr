@@ -22,6 +22,17 @@ pub fn text(text: &str) -> String {
     format!("\"{guard}{}\"", text.replace('"', "\"\""))
 }
 
+/// The first line of a file whose rows have the fields `names`.
+pub fn header(names: &[String]) -> String {
+    line(names.iter().map(|name| text(name)))
+}
+
+/// The line of `row`, a JSON object with these fields.
+pub fn row(names: &[String], row: &str) -> serde_json::Result<String> {
+    let row: Value = serde_json::from_str(row)?;
+    Ok(line(names.iter().map(|name| cell(&row[name.as_str()]))))
+}
+
 /// The columns of the items of a document: each field in the order of the item, one of an object by its path. They come
 /// from the type, so an object that is `null` in every item of a page has its columns too.
 #[derive(Clone, Debug, PartialEq, Eq)]

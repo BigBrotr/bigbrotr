@@ -12,6 +12,7 @@ use bigbrotr_store::ops::backup::BackupCmd;
 use super::Service;
 use super::keys::{INSTALLED, KEYS, Key};
 use crate::cli::read::{StatsArgs, StatsCmd};
+use crate::question::Word;
 use crate::cli::{Command, ConfigCmd, Failure, RelayCmd, StatusPart};
 use crate::render::form::few;
 
@@ -147,7 +148,7 @@ fn needs(command: &Command) -> &'static [&'static str] {
         // Their answer says the place in the ranking, or that no seeds are set.
         Command::Author(_)
         | Command::Stats(StatsArgs {
-            question: Some(StatsCmd::Cited { .. }),
+            question: Some(Word::Own(StatsCmd::Cited { .. })),
             ..
         }) => &["rank.seeds"],
         Command::Rebuild(_) => &["resources.disk_free_min", "resources.memory"],
@@ -371,7 +372,6 @@ mod tests {
         "stats overlap",
         "stats summary",
         "stats relay",
-        "stats arrival-spread",
         "stats spot-checks",
         "stats deletion-compliance",
         "stats no-holder-left",
@@ -465,6 +465,7 @@ mod tests {
             every.iter().filter(of_it).max_by_key(|c| c.len()).cloned()
         };
         let mut seen: BTreeSet<String> = GO_BY_NONE.iter().map(|&c| c.to_owned()).collect();
+        seen.extend(QUESTIONS.iter().map(|question| format!("stats {}", question.name)));
         for words in GO_BY_KEYS {
             let command = command(words);
             let needs = needs(&command);
