@@ -1,6 +1,6 @@
 # Roadmap
 
-What is left is in #2640: the product of today is made better one piece at a time, the heaviest first (the owner, 31 December 2026). How a piece goes: `docs/LOOP.md`. Mechanisms: `docs/spec/`. The proofs: `docs/EXIT.md`.
+What is left is in #2640: the product of today is made better one piece at a time, the heaviest first (the owner, 31 December 2026). How a piece goes: `docs/LOOP.md`. The proofs: `docs/EXIT.md`.
 
 Not in the product: a data service for others, dataset publishing (Zenodo, Hugging Face, DOI), privacy or legal frameworks, removal policies, the owner's infrastructure.
 

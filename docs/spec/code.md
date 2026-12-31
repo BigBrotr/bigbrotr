@@ -158,7 +158,7 @@ tests/load/, tests/acceptance/                    load test (run), crash drill (
 gates/                                            studies that inform the layout before the v1.0 freeze (gates/density/run); the seed and CDN range builder (gates/seeds/); the project tool of the test corpus (gates/corpus/)
 compose.yaml                                      the development engines of the tests and the gate
 docs/                                             spec/, ARCHITECTURE.md, CODEMAP.md; guide/ (the user pages of the project site), blog/ (its posts, from the first one on)
-tools/                                            gate, hooks/pre-push, longrun, status, merge-train, promote, next, tick, profile, signs, publish-issues
+tools/                                            gate, hooks/pre-push, longrun, status, merge-train, promote, next, profile, signs, publish-issues
 ```
 
 <a id="corpus-tool"></a>
@@ -1304,7 +1304,7 @@ A lane is a set of paths. Lanes do not share files, and a lane takes at most its
 
 | Lock | Paths | Why |
 |---|---|---|
-| plan | `ROADMAP.md`, `DECISIONS.md`, `docs/ARCHITECTURE.md`, `docs/EXIT.md`, `docs/spec/`, `plan/` | the plan changes with a decision row; one exception: a section, or a row of `DECISIONS.md`, that an issue shows to be wrong, or that its change makes untrue ([Code quality rules](#quality)) |
+| plan | `ROADMAP.md`, `DECISIONS.md`, `docs/ARCHITECTURE.md`, `docs/EXIT.md`, `docs/spec/`, `plan/` | the plan changes with a decision row; a piece deletes its chapters of `docs/spec/` with none ([AGENTS.md](../../AGENTS.md)) |
 | deps | `Cargo.toml`, `Cargo.lock` | the lockfile is the classic collision point; `rust-toolchain.toml` and `.cargo/` are core files, the owner's |
 | ci | `.github/workflows/` | decides what green means; the CI issue holds every `ci.yml` change of a wave |
 | process | `tools/next`, `tools/status`, `tools/longrun`, `tools/publish-issues`, `tools/signs`, `.github/ISSUE_TEMPLATE/`, `.github/pull_request_template.md`, `.github/ruleset-dev.json`, `.github/ruleset-main.json` | the process files outside the core: the run changes them, one PR at a time |

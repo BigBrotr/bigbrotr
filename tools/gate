@@ -765,7 +765,7 @@ share() {
 SELF_TESTS=6
 rest() {
   {
-    for t in profile next status merge-train promote publish-issues tick signs longrun; do
+    for t in profile next status merge-train promote publish-issues signs longrun; do
       if [ -f "tools/$t" ]; then echo "python3 tools/$t --self-test"; fi
     done
     echo "sh tools/gate self-test"
