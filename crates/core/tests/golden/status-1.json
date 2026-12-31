@@ -145,6 +145,7 @@
       "migration": null,
       "waiting": [],
       "waits_for_space": null,
+      "counting": [],
       "failed": [],
       "statistics_held_by": null,
       "refetch": null

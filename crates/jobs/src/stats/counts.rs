@@ -142,7 +142,7 @@ pub(super) async fn asked(
                 month,
                 took: start.elapsed(),
             }),
-            count::Piece::Again | count::Piece::Days => {}
+            count::Piece::Again | count::Piece::Days | count::Piece::Map => {}
             count::Piece::All | count::Piece::Nothing => break,
         }
     }

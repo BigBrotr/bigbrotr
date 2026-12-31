@@ -37,6 +37,9 @@ pub struct Source {
     pub view: &'static str,
     /// The second of `created_at` in the middle of a piece that did not fit in the memory of a statement.
     pub middle: &'static str,
+    /// Gives a row when an address that is of another relay in the map `{map}` than in the older one `{from}` has rows here.
+    /// Else the new map changes no number.
+    pub moved: &'static str,
 }
 
 impl Count {

@@ -166,6 +166,8 @@ pub const MIGRATION: &str = "migration";
 pub const WAITING: &str = "waiting";
 /// The key of `roles.maintain.waits_for_space` in the fields of the status row of maintain.
 pub const WAITS_FOR_SPACE: &str = "waits_for_space";
+/// The key of `roles.maintain.counting` in the fields of the status row of maintain.
+pub const COUNTING: &str = "counting";
 /// The key of `roles.maintain.failed` in the fields of the status row of maintain.
 pub const FAILED: &str = "failed";
 /// The field with the refetches.
@@ -319,6 +321,7 @@ fn maintain(
         migration: field(row, MIGRATION),
         waiting: field(row, WAITING).unwrap_or_default(),
         waits_for_space: field(row, WAITS_FOR_SPACE),
+        counting: field(row, COUNTING).unwrap_or_default(),
         failed: field(row, FAILED),
         statistics_held_by: sessions
             .live

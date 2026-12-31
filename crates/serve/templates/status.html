@@ -150,6 +150,9 @@
 {%- for f in m.failed.iter().flatten() -%}
 <dt>{% if f.waits_for.is_some() %}waits{% else %}failed{% endif %}</dt><dd class="w">{{ fmt::visible(f.says().as_str()) }}<span class="note">{{ f.tried() }}{% if let Some(next) = f.next_ms %}&nbsp;· next try {{ self.at(next) }}{% else %}&nbsp;· the next try runs now, or after this run{% endif %}</span></dd>
 {%- endfor -%}
+{%- for c in m.counting -%}
+<dt>counts</dt><dd class="w"><code>{{ fmt::visible(c.table) }}</code> from the whole record: {{ fmt::number(c.done) }} of {{ fmt::number(c.months) }} {{ fmt::things(c.months, "month") }}</dd>
+{%- endfor -%}
 {%- if m.statistics_held_by.is_some() -%}
 <dt>daily statistics</dt><dd class="w">wait for a prune</dd>
 {%- endif -%}

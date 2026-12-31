@@ -44,6 +44,8 @@ pub enum Piece {
     Month(u32),
     /// A count of all is in the place of the numbers before it.
     All,
+    /// The numbers are by the newest relay map too, or a count of all is asked for that makes them so.
+    Map,
     /// A removal took a part of what the piece read, or another writer said meanwhile what counts: it is counted again.
     Again,
     /// The table lacks nothing.
@@ -71,11 +73,14 @@ pub async fn is_due(store: &Store, count: &Count, closed: u16) -> Result<bool, E
 enum Next {
     Days(Counted),
     All(Counted),
+    /// To look whether the newest relay map changes the numbers.
+    Map(Counted),
     Nothing,
 }
 
 /// The days first, by the map that the table is of, so no page waits for a count of all. All is counted again when nothing
-/// stands, by another rule, and by another relay map: of these no stranger brings more than one in `canon::RELOAD_AGE`.
+/// stands, by another rule, and by another relay map when that changes a number: no stranger brings more than one of these
+/// in `canon::RELOAD_AGE`.
 fn next(count: &Count, counts: &Counts, closed: u16, map: u32) -> Next {
     let rule = counted::rule(count);
     let of_this_rule =
@@ -85,7 +90,8 @@ fn next(count: &Count, counts: &Counts, closed: u16, map: u32) -> Next {
         (Some(stands), _) if stands.day < closed => Next::Days(stands),
         (_, Some(coming)) => Next::All(coming),
         (Some(stands), None) if stands.map == map => Next::Nothing,
-        _ => Next::All(from_nothing(count, closed, map)),
+        (Some(stands), None) => Next::Map(stands),
+        (None, None) => Next::All(from_nothing(count, closed, map)),
     }
 }
 
@@ -108,6 +114,14 @@ impl Counter<'_> {
         let map = counted::map(self.store).await?;
         let did = match next(count, &counts, self.closed, map) {
             Next::Nothing => return Ok(Piece::Nothing),
+            Next::Map(stands) => {
+                if self.moves(count, stands.map, map).await? {
+                    counts.coming = Some(from_nothing(count, self.closed, map));
+                } else {
+                    counts.stands = Some(Counted { map, ..stands });
+                }
+                Piece::Map
+            }
             Next::Days(mut stands) => {
                 let days = (stands.day + 1, self.closed);
                 self.fill(count, &mut stands, days, Range::ALL).await?;
@@ -150,7 +164,7 @@ impl Counter<'_> {
             return Ok(Piece::Again);
         }
         counts.write(self.store, count).await?;
-        if !matches!(did, Piece::Month(_)) {
+        if matches!(did, Piece::Days | Piece::All) {
             // A reader that began before can still read what counted then.
             let yesterday = clock::now_ms() - DAY_MS;
             counted::sweep(self.store, count, counted::number(yesterday, 0)).await?;
@@ -167,6 +181,15 @@ impl Counter<'_> {
             counts.stands = None;
         }
         Ok(counts.write(self.store, count).await?)
+    }
+
+    /// Whether the relay map `map` changes a number that is by the map `from`.
+    async fn moves(&self, count: &Count, from: u32, map: u32) -> Result<bool, Error> {
+        let moved = self.store.job_query(count.reads.moved, count.table)?;
+        let moved = moved.param("from", from).param("map", map);
+        let _turn = self.turn(Bulk::MayStart).await?;
+        let row: Option<u8> = moved.fetch_optional().await.map_err(failed(count))?;
+        Ok(row.is_some())
     }
 
     /// Adds what counted on the days `first` to `last` before a removal took it from the record, of one month of `created_at`
@@ -247,18 +270,22 @@ impl Counter<'_> {
         Ok(())
     }
 
-    /// Sends one statement once the governor gives the go-ahead `needs`. Where only the new days may go on, a job of maintain
-    /// ends and that of a person waits.
     async fn send(&self, count: &Count, query: Query, needs: Bulk) -> Result<(), Error> {
+        let _turn = self.turn(needs).await?;
+        query.execute().await.map_err(failed(count))
+    }
+
+    /// The turn of one statement, once the governor gives the go-ahead `needs`. Where only the new days may go on, a job of
+    /// maintain ends and that of a person waits.
+    async fn turn(&self, needs: Bulk) -> Result<Option<Turn<'_>>, Error> {
         let days = needs == Bulk::Days;
-        let _turn: Option<Turn<'_>> = loop {
+        loop {
             match governor::may_start(self.store, self.disk_free_min, self.turns, days).await {
-                Ok(turn) => break turn,
+                Ok(turn) => return Ok(turn),
                 Err(Bulk::Days) if self.turns.is_some() => return Err(Error::HistoryGuard),
                 Err(_) => tokio::time::sleep(ASKS_EVERY).await,
             }
-        };
-        query.execute().await.map_err(failed(count))
+        }
     }
 }
 

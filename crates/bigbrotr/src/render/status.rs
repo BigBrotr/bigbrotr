@@ -678,7 +678,8 @@ fn census_facts(style: &Style, doc: &StatusDoc, c: &CensusStatus) -> Vec<Vec<Str
 /// `next: backup in 2 h 10 min · verify in 2 h 40 min`: the next two of the four daily jobs that a user plans around.
 /// The others end in a moment or run only when there is work for them; the document has every job
 /// (docs/spec/code.md#maintain-jobs). Below them the month that `keep` removes next, once it is announced,
-/// the share of the text index while it is built, or why it stopped, the run that waits for space, and what a guard holds.
+/// the share of the text index while it is built, or why it stopped, the statistics that are counted from the whole record, the
+/// run that waits for space, and what a guard holds.
 fn maintain_facts(doc: &StatusDoc, m: &MaintainStatus) -> Vec<Vec<String>> {
     let jobs = m
         .next
@@ -745,9 +746,17 @@ fn maintain_facts(doc: &StatusDoc, m: &MaintainStatus) -> Vec<Vec<String>> {
             format!("needs {} more free space", disk_size(w.missing_free_bytes)),
         ]
     });
+    let counting = m.counting.iter().map(|c| {
+        let (table, done) = (inert_line(&c.table), thousands(c.done));
+        let months = thousands(c.months);
+        vec![format!(
+            "counts {table} from the whole record: {done} of {months} months"
+        )]
+    });
     std::iter::once(jobs)
         .chain(keep)
         .chain(index)
+        .chain(counting)
         .chain(waiting)
         .chain(space)
         .chain(failures(m))

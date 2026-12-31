@@ -12,8 +12,8 @@ use std::time::{Duration, SystemTime};
 use bigbrotr_core::KindRuns;
 use bigbrotr_core::clock;
 use bigbrotr_core::doc::{
-    HeavyMigration, JobWait, NextJob, RankOver, RankRun, RankStatus, RankSurface, Refetches,
-    SearchSurface, SpaceWait, TextIndex,
+    CountOfAll, HeavyMigration, JobWait, NextJob, RankOver, RankRun, RankStatus, RankSurface,
+    Refetches, SearchSurface, SpaceWait, TextIndex,
 };
 use bigbrotr_core::sign::may_sign;
 use bigbrotr_jobs::graph::{self, Due, Outcome, Standing, View};
@@ -26,6 +26,7 @@ use bigbrotr_jobs::stats::{day, health, rebuild as tables};
 use bigbrotr_jobs::{Error, NoRoom};
 use bigbrotr_store::Store;
 use bigbrotr_store::canon::{self, Daily};
+use bigbrotr_store::counted;
 use bigbrotr_store::governor::{self, Bulk, Turns};
 use bigbrotr_store::locator::Locator;
 use bigbrotr_store::migrations::rewrite::{self, Ran as Rewritten};
@@ -462,6 +463,7 @@ pub(crate) struct Jobs {
     rewrites: Option<rewrite::Open>,
     /// The refetches at the last `start` that read them.
     refetch: Option<Refetches>,
+    counting: Vec<CountOfAll>,
     /// A removal, of a person or of `keep`, had stopped in the middle at the last `start`.
     stopped_prune: bool,
     /// Where the ranking stood at the last `start` that read it; `None`: the next one reads it.
@@ -520,6 +522,7 @@ impl Jobs {
             part_out_ms: None,
             rewrites: None,
             refetch: None,
+            counting: Vec::new(),
             stopped_prune: false,
             ranking: None,
             said_ranking: None,
@@ -578,6 +581,11 @@ impl Jobs {
     /// `maintain.refetch` of `bigbrotr.status/1`, as `start` last read it.
     pub(crate) fn refetches(&self) -> Option<&Refetches> {
         self.refetch.as_ref()
+    }
+
+    /// `maintain.counting` of `bigbrotr.status/1`, as `start` last read it.
+    pub(crate) fn counting(&self) -> &[CountOfAll] {
+        &self.counting
     }
 
     /// `maintain.waits_for_space` of `bigbrotr.status/1`. A restart forgets it, and tries the run again at once.
@@ -838,6 +846,12 @@ impl Jobs {
             Ok(refetches) => self.refetch = refetches,
             Err(e) => {
                 tracing::warn!(error = %e, "the refetches were not read; the next tick reads them");
+            }
+        }
+        match counted::counting(store).await {
+            Ok(counting) => self.counting = counting,
+            Err(e) => {
+                tracing::warn!(error = %e, "the counts on their way were not read; the next tick reads them");
             }
         }
         if self.with.rank.is_some() && self.ranking.is_none() {

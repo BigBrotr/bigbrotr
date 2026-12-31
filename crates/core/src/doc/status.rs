@@ -645,6 +645,8 @@ pub struct MaintainStatus {
     pub waiting: Vec<JobWait>,
     /// The run of the statistics that waits for free space; null when there is none.
     pub waits_for_space: Option<SpaceWait>,
+    /// The statistics that are counted from the whole record now, beside the numbers before them; empty when none is.
+    pub counting: Vec<CountOfAll>,
     /// The statistics tables whose last run failed, the oldest failure first, and those that wait behind one of them;
     /// empty when every one is made, null while maintain has not read them.
     pub failed: Option<Vec<FailedTable>>,
@@ -721,6 +723,18 @@ pub struct SpaceWait {
     pub need_bytes: u64,
     /// The free space that was missing at the last try.
     pub missing_free_bytes: u64,
+}
+
+// docs/spec/statistics.md#counted.
+/// A count of a statistic from the whole record, one month of `created_at` after the other.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct CountOfAll {
+    /// The statistics table.
+    pub table: String,
+    /// The months that it has.
+    pub done: u64,
+    /// The months that there are.
+    pub months: u64,
 }
 
 // docs/spec/cli.md#migrate.

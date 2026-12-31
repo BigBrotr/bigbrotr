@@ -47,8 +47,8 @@ use crate::heartbeat::silent;
 use crate::maintain::jobs::Jobs;
 use crate::maintain::lag::Lag;
 use crate::status::{
-    self, BACKUP_TARGET, EVALUATED, FAILED, KEEP, MIGRATION, PENDING, RANK, REFETCH, SETUP,
-    STALE_MS, WAITING, WAITS, WAITS_FOR_SPACE, setup_gaps,
+    self, BACKUP_TARGET, COUNTING, EVALUATED, FAILED, KEEP, MIGRATION, PENDING, RANK, REFETCH,
+    SETUP, STALE_MS, WAITING, WAITS, WAITS_FOR_SPACE, setup_gaps,
 };
 
 /// The name of maintain on the connection of its schema lock.
@@ -854,6 +854,7 @@ impl Maintain<'_> {
         fields.insert(WAITING.into(), serde_json::json!(self.jobs.waiting()));
         let space = self.jobs.waits_for_space();
         fields.insert(WAITS_FOR_SPACE.into(), serde_json::json!(space));
+        fields.insert(COUNTING.into(), serde_json::json!(self.jobs.counting()));
         let mut rank = self.jobs.ranking();
         match failed::standing(&self.coordination, now).await {
             Ok(failed) => {

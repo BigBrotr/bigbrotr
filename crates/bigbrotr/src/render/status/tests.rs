@@ -2343,6 +2343,18 @@ fn text_index_on_the_maintain_line() {
     );
 }
 
+// Property: a statistic that is counted from the whole record is on the line of maintain with its months. Source of truth:
+// the line `maintain` of the table of docs/spec/cli.md#status.
+#[test]
+fn a_count_of_all_on_the_maintain_line() {
+    let mut doc = cli_status();
+    doc["roles"]["maintain"]["counting"] =
+        json!([{ "table": "arrival_spread", "done": 14, "months": 38 }]);
+    let text = status(&serde_json::from_value(doc).unwrap(), &TTY);
+    let line = "counts arrival_spread from the whole record: 14 of 38 months";
+    assert!(text.contains(line), "{text}");
+}
+
 // render::refetch_on_the_maintain_line. Property: a refetch that waits or runs is on the line of maintain with its kind,
 // the events below the level at its start, those done, those with no known holder and the kinds behind it; one that ended
 // is there for a week with the rows made richer, those that no relay gave and those with no holder. Source of truth: the line

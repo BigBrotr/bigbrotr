@@ -1,9 +1,14 @@
 //! The count of `core::questions::arrival_spread`: an event counts once, whatever happens between two statements.
 
+use std::time::{Duration, UNIX_EPOCH};
+
 use bigbrotr_core::Level;
+use bigbrotr_core::doc::CountOfAll;
 use bigbrotr_core::questions::{COUNTS, Count, Source};
 use bigbrotr_jobs::count::{Before, Counter, Piece};
 use bigbrotr_store::Store;
+use bigbrotr_store::canon::{self, Daily};
+use bigbrotr_store::counted;
 use bigbrotr_store::disk::DiskFreeMin;
 use bigbrotr_store::governor::Turns;
 use bigbrotr_store::ops::prune::{self, Action, KindList};
@@ -142,7 +147,8 @@ fn on(k: u32, ms: u64) -> Vec<(u32, u64)> {
 // 50 relays are from 2, 3, 5, 10, 20 and 50; a time under 1 ms is under 1, and a step of the time has its lower end. An
 // event with a live arrival on one relay is in no row, whatever else it has: a second address of that relay, a `req`, a live
 // row of an import or of a pseudo relay. An arrival at 7 days counts, one a millisecond later not, and a row written after
-// midnight does. The days one by one and all at once give the same rows, and a run with nothing new writes none. Source of
+// midnight does. The days one by one and all at once give the same rows, and a run with nothing new writes none. A count of all says how
+// many months it has. Source of
 // truth: the rows written here, and the direct query over `sightings`.
 #[tokio::test]
 async fn an_event_counts_once_by_its_relays_and_its_time() {
@@ -217,7 +223,16 @@ async fn an_event_counts_once_by_its_relays_and_its_time() {
         .again(count(), Before::Stands)
         .await
         .unwrap();
-    assert_eq!(bring(counter(store, D)).await, months);
+    let first = counter(store, D).piece(count()).await.unwrap();
+    assert_eq!(first, months[0]);
+    let on_its_way = CountOfAll {
+        table: "arrival_spread".to_owned(),
+        done: 1,
+        months: 4,
+    };
+    assert_eq!(counted::counting(store).await.unwrap(), [on_its_way]);
+    assert_eq!(bring(counter(store, D)).await, months[1..]);
+    assert_eq!(counted::counting(store).await.unwrap(), []);
     assert_eq!(rig.read(ROWS).await, expected);
 }
 
@@ -337,6 +352,60 @@ async fn a_request_in_the_middle_of_a_piece_is_done() {
     };
     let (did, ()) = tokio::join!(bring(counting), request);
     assert_eq!(rig.read(ROWS).await, before[1..], "{did:?}");
+}
+
+// Property: a new relay map counts all again when it gives another relay to an address with a live arrival, and is only
+// named when it does not. The addresses that turn out to be second ones in the days before it come in one map, so they cost
+// one count together. Source of truth: the events written here, whose relays are counted by hand.
+#[tokio::test]
+async fn the_addresses_that_move_in_a_week_cost_one_count() {
+    let rig = uncounted().await;
+    rig.pg(
+        "INSERT INTO relay (id, url, norm_version, network, state, state_at, alias_of, discovered_at, discovered_source) \
+         OVERRIDING SYSTEM VALUE SELECT n, 'wss://r' || n || '.example', 1, 'clearnet', CASE n WHEN 3 THEN 'alias' ELSE 'active' END, now(), \
+                CASE n WHEN 3 THEN 1 END, now(), 'nip66' FROM generate_series(1, 30) AS n",
+    )
+    .await;
+    rig.load_map().await;
+    live(&rig, 1, 1, NOON, &[(10, 0), (11, 5)]).await;
+    live(&rig, 1, 2, NOON, &[(10, 0), (12, 5), (13, 7)]).await;
+    let first = u64::try_from(FIRST).unwrap();
+    let asked = row(1, 1, NOON, 20, "req", 0, NOON * 1_000 + 5, first);
+    sightings(&rig, &[asked]).await;
+    let store = rig.db.store();
+    let becomes = async |relay: u32, of: u32, day: u64| {
+        let at = (T + day * DAY) * 1_000;
+        let alias = format!(
+            "UPDATE relay SET state = 'alias', alias_of = {of}, state_at = to_timestamp({at} / 1000) WHERE id = {relay}"
+        );
+        rig.pg(&alias).await;
+        let now = UNIX_EPOCH + Duration::from_millis(at);
+        canon::daily(store, now).await.unwrap()
+    };
+    let months = bring(counter(store, D)).await;
+    let line = |relays: u8, n: u8| format!("2026-12-01 1 {relays} 8 {FIRST} {n}");
+    assert_eq!(rig.read(ROWS).await, [line(2, 1), line(3, 1)]);
+    let named = "SELECT toString(fills) FROM counted FINAL WHERE state = 'stands'";
+    let of_all = rig.read(named).await;
+
+    // An address that only gave what it was asked for.
+    let loaded = becomes(20, 10, 0).await;
+    assert!(matches!(loaded, Daily::Reloaded { .. }), "{loaded:?}");
+    assert_eq!(bring(counter(store, D)).await, [Piece::Map]);
+    assert_eq!(rig.read(named).await, of_all);
+    // One more each day: 13 is 12, 11 is 10, and others that nobody heard.
+    for (day, (relay, of)) in
+        (1..).zip([(13, 12), (21, 10), (11, 10), (22, 10), (23, 10), (24, 10)])
+    {
+        let waits = becomes(relay, of, day).await;
+        assert!(matches!(waits, Daily::Pending { .. }), "{waits:?}");
+        assert_eq!(bring(counter(store, D)).await, []);
+    }
+    let loaded = becomes(25, 10, 7).await;
+    assert!(matches!(loaded, Daily::Reloaded { .. }), "{loaded:?}");
+    let did = bring(counter(store, D)).await;
+    assert_eq!(did, [vec![Piece::Map], months].concat());
+    assert_eq!(rig.read(ROWS).await, [line(2, 1)]);
 }
 
 // Property: with another text of the view that says what a live arrival is, all is counted again, so no number of the old

@@ -45,4 +45,16 @@ SELECT arraySort(groupArraySample(999)(created_at) AS some)[intDiv(length(some) 
 FROM sightings
 WHERE created_at BETWEEN {from_s:UInt64} AND {to_s:UInt64} AND method IN ('live', 'live_auth') AND src = 0
   AND ({first:Date} = toDate(0) OR ins BETWEEN toUInt16({first:Date}) AND toUInt16({last:Date}) + 1)",
+    // Over all of the record, for a new map comes once in a week and a count of all costs many times that. Not by the index of
+    // the addresses: the engine asks it for each address and granule before it reads, with 131 MiB in place of 6 for 11,263
+    // addresses and 200 million rows.
+    moved: "\
+SELECT 1
+FROM sightings
+WHERE method IN ('live', 'live_auth') AND src = 0 AND relay IN (
+  SELECT relay FROM relay_canon WHERE version <= {map:UInt32} GROUP BY relay
+  HAVING argMax(canonical, version)
+         != if(min(version) <= {from:UInt32}, argMaxIf(canonical, version, version <= {from:UInt32}), relay))
+LIMIT 1
+SETTINGS use_skip_indexes = 0",
 };

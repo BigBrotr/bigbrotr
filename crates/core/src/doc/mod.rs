@@ -162,13 +162,13 @@ pub use stats::{
 };
 pub use status::{
     AccessMode, Alert, AlertSeverity, BackupStatus, Broken, CensusRelays, CensusStatus,
-    CollectRelays, CollectStatus, Delivery, Disk, EndedAlert, Governor, HeavyMigration, HeavyState,
-    HistoryLeft, HistoryWaits, Imported, IndexStep, Ingest, JobWait, KeepNext, Lag, MaintainStatus,
-    Memory, MemoryLimit, MemoryUse, NetworkPace, NextJob, NoLiveRelays, OpenPrune, Pending,
-    PresentLeft, RankOver, RankRun, RankStatus, RefetchEnded, RefetchOpen, Refetches, RoleState,
-    Roles, SchemaVersions, Seen, ServeStatus, SetupGap, SetupId, SetupState, Sightings, SpaceWait,
-    StatusDoc, StatusFormat, StopReason, TextIndex, TextIndexStop, Traffic, Verdict, VerdictState,
-    VerifyCycle, every_key_required,
+    CollectRelays, CollectStatus, CountOfAll, Delivery, Disk, EndedAlert, Governor, HeavyMigration,
+    HeavyState, HistoryLeft, HistoryWaits, Imported, IndexStep, Ingest, JobWait, KeepNext, Lag,
+    MaintainStatus, Memory, MemoryLimit, MemoryUse, NetworkPace, NextJob, NoLiveRelays, OpenPrune,
+    Pending, PresentLeft, RankOver, RankRun, RankStatus, RefetchEnded, RefetchOpen, Refetches,
+    RoleState, Roles, SchemaVersions, Seen, ServeStatus, SetupGap, SetupId, SetupState, Sightings,
+    SpaceWait, StatusDoc, StatusFormat, StopReason, TextIndex, TextIndexStop, Traffic, Verdict,
+    VerdictState, VerifyCycle, every_key_required,
 };
 pub use status_hours::{Last, StatusHour, StatusHoursDoc, StatusHoursFormat};
 

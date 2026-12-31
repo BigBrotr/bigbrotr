@@ -40,7 +40,7 @@ fn a_range_is_cut_down_to_one_event() {
 }
 
 // Property: what a count does next, in each state that a run, a kill or a change of the relay map leaves. The new days go
-// first; a count of all goes on with its own map; another map, nothing that stands and another rule begin one. Source of
+// first; a count of all goes on with its own map; another map is looked at last; nothing that stands and another rule begin one. Source of
 // truth: the states written here.
 #[test]
 fn the_days_go_before_a_count_of_all() {
@@ -72,6 +72,6 @@ fn the_days_go_before_a_count_of_all() {
         does(Some(of(10, 1)), Some(half.clone()), 2),
         Next::All(half.clone())
     );
-    assert_eq!(does(Some(of(10, 1)), None, 2), new);
+    assert_eq!(does(Some(of(10, 1)), None, 2), Next::Map(of(10, 1)));
     assert_eq!(does(Some(old(of(10, 2))), Some(old(half)), 2), new);
 }

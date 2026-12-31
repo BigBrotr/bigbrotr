@@ -239,6 +239,7 @@ fn the_status_page() {
         maintain["waits_for_space"] = json!({
             "table": "replication_month", "need_bytes": 61_000_000_000_u64, "missing_free_bytes": 20_000_000_000_u64
         });
+        maintain["counting"] = json!([{ "table": "arrival_spread", "done": 14, "months": 38 }]);
         maintain["failed"] = json!([{
             "table": "overlap", "waits_for": null, "why": "memory", "reason": "there was not enough memory for it",
             "months": ["2026-10", "2026-11"], "since_ms": at - 90_000_000, "tries": 3, "tried_ms": at - 60_000,
@@ -264,6 +265,7 @@ fn the_status_page() {
             "at the growth of the last week",
             "more free space",
             "waits for space",
+            "from the whole record: 14 of 38 months",
             "· the next try runs now, or after this run",
             "not computed: the graph of 2027-07-08 needs",
             "no run in force",

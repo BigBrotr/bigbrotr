@@ -3,7 +3,8 @@
 //! one record of how far a table is, so nothing else can say something other than the rows.
 
 use bigbrotr_core::clock;
-use bigbrotr_core::questions::{Count, Source};
+use bigbrotr_core::doc::CountOfAll;
+use bigbrotr_core::questions::{COUNTS, Count, Source};
 use serde::{Deserialize, Serialize};
 
 use crate::migrations::{self, fingerprint};
@@ -218,24 +219,50 @@ pub async fn sweep(store: &Store, count: &Count, before: u64) -> Result<(), Erro
     Ok(())
 }
 
-/// The first month of `created_at` after `after` of which `source` has rows, or from which a removal took them, as a partition
-/// value.
+/// The months of `created_at` of a source as `month`, partition values: those of which it has rows, and those from which a
+/// removal took them.
+const MONTHS: &str = "SELECT DISTINCT month FROM ( \
+                        SELECT toUInt32(partition) AS month FROM system.parts \
+                        WHERE database = currentDatabase() AND table = ? AND active \
+                        UNION ALL SELECT arrayJoin(months) FROM removed_whole)";
+
+/// The first month of `source` after `after`.
 pub async fn next_month(
     store: &Store,
     source: &Source,
     after: Option<u32>,
 ) -> Result<Option<u32>, Error> {
-    let sql = "SELECT month FROM ( \
-                 SELECT toUInt32(partition) AS month FROM system.parts \
-                 WHERE database = currentDatabase() AND table = ? AND active \
-                 UNION ALL SELECT arrayJoin(months) FROM removed_whole) \
-               WHERE month > ? OR ? ORDER BY month LIMIT 1";
-    let query = store.clickhouse().query(sql).bind(source.table);
+    let sql = format!("SELECT month FROM ({MONTHS}) WHERE month > ? OR ? ORDER BY month LIMIT 1");
+    let query = store.clickhouse().query(&sql).bind(source.table);
     let month = query.bind(after.unwrap_or(0)).bind(after.is_none());
     month
         .fetch_optional()
         .await
         .map_err(ch_error("read the months of the record"))
+}
+
+/// The counts of all that are on their way, with the months that they have.
+pub async fn counting(store: &Store) -> Result<Vec<CountOfAll>, Error> {
+    let failed = || ch_error("read what is counted from the whole record");
+    let sql = "SELECT table, month FROM counted FINAL WHERE state = 'coming' AND day > toDate(0) ORDER BY table";
+    let coming = store.clickhouse().query(sql).fetch_all();
+    let coming: Vec<(String, Option<u32>)> = coming.await.map_err(failed())?;
+    let mut counting = Vec::new();
+    for (table, month) in coming {
+        let Some(count) = COUNTS.iter().find(|count| count.table == table) else {
+            continue;
+        };
+        let sql = format!("SELECT countIf(month <= ? AND ?), count() FROM ({MONTHS})");
+        let query = store.clickhouse().query(&sql).bind(month.unwrap_or(0));
+        let query = query.bind(month.is_some()).bind(count.reads.table);
+        let (done, months) = query.fetch_one().await.map_err(failed())?;
+        counting.push(CountOfAll {
+            table,
+            done,
+            months,
+        });
+    }
+    Ok(counting)
 }
 
 /// What a piece of `count` begins from, as one number: all that removals took whole so far, and when it was last written what

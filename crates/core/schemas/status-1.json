@@ -810,6 +810,36 @@
         "auth_clock_off_s"
       ]
     },
+    "CountOfAll": {
+      "description": "A count of a statistic from the whole record, one month of `created_at` after the other.",
+      "type": "object",
+      "properties": {
+        "done": {
+          "title": "Done",
+          "description": "The months that it has.",
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "months": {
+          "title": "Months",
+          "description": "The months that there are.",
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "table": {
+          "title": "Table",
+          "description": "The statistics table.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "table",
+        "done",
+        "months"
+      ]
+    },
     "Delivery": {
       "description": "One alert target, `notify_url` or `heartbeat_url`: whether its secret file exists and the last delivery; the URL is never printed.",
       "type": "object",
@@ -1629,6 +1659,14 @@
             "null"
           ]
         },
+        "counting": {
+          "title": "Counting",
+          "description": "The statistics that are counted from the whole record now, beside the numbers before them; empty when none is.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/CountOfAll"
+          }
+        },
         "failed": {
           "title": "Failed",
           "description": "The statistics tables whose last run failed, the oldest failure first, and those that wait behind one of them; empty when every one is made, null while maintain has not read them.",
@@ -1767,6 +1805,7 @@
         "migration",
         "waiting",
         "waits_for_space",
+        "counting",
         "failed",
         "statistics_held_by",
         "refetch"
