@@ -372,25 +372,16 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
     async fn fetch(&mut self, ids: Vec<EventId>) {
         let mut s = self.ctx.running(Access::Anon, Method::Req);
         let mut sub = self.sub();
-        let (mut missed, mut unsent, mut broken) = (Vec::new(), Vec::new(), None);
+        let Given {
+            ids: given, broken, ..
+        } = self.by_ids(&ids, &mut sub, &mut s).await;
         let mut once = HashSet::with_capacity(ids.len());
-        let ids: Vec<EventId> = ids.into_iter().filter(|id| once.insert(*id)).collect();
-        for asked in ids.chunks(self.ctx.ids_per_request()) {
-            let given = match broken {
-                None => self.by_ids(asked, &mut sub, &mut s).await,
-                Some(_) => Given {
-                    ids: HashSet::new(),
-                    oldest: None,
-                    broken,
-                },
-            };
-            broken = given.broken;
-            let left = asked.iter().filter(|id| !given.ids.contains(id)).copied();
-            match broken {
-                None => missed.extend(left),
-                Some(_) => unsent.extend(left),
-            }
-        }
+        let left = ids.into_iter();
+        let left = left.filter(|id| !given.contains(id) && once.insert(*id));
+        let (missed, unsent) = match broken {
+            None => (left.collect(), Vec::new()),
+            Some(_) => (Vec::new(), left.collect()),
+        };
         self.unsubscribe(&sub).await;
         if self.stopping() {
             return;
@@ -405,14 +396,21 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
         self.ctx.report(fetched).await;
     }
 
-    /// `ids` asked for, at most one question of them at a time. An answer with some of them and not all can be cut, so the
+    /// `ids` asked for, as many a question as the relay takes. An answer with some of them and not all can be cut, so the
     /// others are asked again until one brings nothing.
     async fn by_ids(&mut self, ids: &[EventId], sub: &mut Sub, s: &mut Running) -> Given {
-        let mut left: HashSet<EventId> = ids.iter().copied().collect();
         let mut given = Given::default();
         // A cut answer leaves an id whose body is bad, and asking again brings the same body: it counts once.
         s.bad = Some(HashMap::new());
-        while !left.is_empty() && given.broken.is_none() {
+        let mut parts = ids.chunks(self.ctx.ids_per_request());
+        let mut left: HashSet<EventId> = HashSet::new();
+        while given.broken.is_none() {
+            if left.is_empty() {
+                let Some(part) = parts.next() else { break };
+                let new = part.iter().filter(|id| !given.ids.contains(id));
+                left = new.copied().collect();
+                continue;
+            }
             let asked: Vec<EventId> = left.iter().copied().collect();
             let before = left.len();
             let answer = self
@@ -440,7 +438,8 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
                 )
                 .await;
             match answer {
-                Answer::Whole if left.len() == before => break,
+                // The relay lacks these.
+                Answer::Whole if left.len() == before => left.clear(),
                 Answer::Whole => {}
                 Answer::Broken(reason) | Answer::Halt(reason) => given.broken = Some(reason),
             }

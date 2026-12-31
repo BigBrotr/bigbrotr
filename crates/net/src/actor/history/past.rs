@@ -283,15 +283,12 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
         };
         self.ctx.report(announced).await;
         let lacks = self.reply(lacks).await?;
-        let mut all = Given::default();
-        for ids in lacks.chunks(self.ctx.ids_per_request()) {
-            self.may_go_on(p)?;
-            let given = self.by_ids(ids, &mut p.sub, &mut p.s).await;
-            given.broken.map_or(Ok(()), Err)?;
-            all.ids.extend(given.ids);
-            all.oldest = all.oldest.into_iter().chain(given.oldest).min();
+        if lacks.is_empty() {
+            return Ok(Given::default());
         }
-        Ok(all)
+        self.may_go_on(p)?;
+        let given = self.by_ids(&lacks, &mut p.sub, &mut p.s).await;
+        given.broken.map_or(Ok(given), Err)
     }
 
     /// The settled time that is not judged yet: what collect names is asked by id, a question at a time, until it names none.

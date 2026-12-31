@@ -638,17 +638,34 @@ async fn kinds_that_are_not_kept() {
 async fn stated_limits_are_kept() {
     let corpus = corpus(700);
     let (net, mut run) = relay_of(corpus.clone()).await;
-    run.actor.stated(Limitation {
+    let limits = Limitation {
         max_limit: Some(90),
         max_message_length: Some(4_000),
         ..Limitation::default()
-    });
+    };
+    run.actor.stated(limits);
     for lists in [false, true] {
         let mut record = Record::default();
         let read = run.read(record.order(day(), lists), &mut record).await;
         assert_eq!((why(&read), read.ids().len()), (None, corpus.len()));
     }
-    for req in net.counters(0).reqs {
+    // The known events that did not come are asked by id, in questions of the same size.
+    let (lost, kept) = corpus.split_at(200);
+    let (small, mut run) = relay_of(kept.to_vec()).await;
+    run.actor.stated(limits);
+    for lists in [false, true] {
+        let mut record = Record::of(&corpus);
+        let read = run.read(record.order(day(), lists), &mut record).await;
+        assert_eq!(
+            (why(&read), &record.gone),
+            (None, &ids(lost)),
+            "lists {lists}"
+        );
+    }
+    let small = small.counters(0).reqs;
+    let by_id = small.iter().filter(|req| req.filters[0].ids.is_some());
+    assert!(by_id.count() > 2);
+    for req in net.counters(0).reqs.into_iter().chain(small) {
         let ids = req.filters[0].ids.as_ref().map_or(0, |ids| ids.len());
         assert!(ids <= (4_000 - 1_024) / 67, "{ids} ids");
         assert!(req.filters[0].limit.is_none_or(|limit| limit <= 90));
