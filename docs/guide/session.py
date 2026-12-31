@@ -43,6 +43,8 @@ ASKS = re.compile(r"\binit\b|/install \| sh")
 # What is of one run of init: the sum and the public half of a secret, the sum of a file with one of these, the day, and
 # what the host has free at that moment.
 OWN = re.compile(r"(?<!sha256:)\b[0-9a-f]{64}\b|\bnpub1[0-9a-z]+|(?<=toml[: ])[0-9a-f]{8}|(?<=secrets:)[0-9a-f]{8}"
+                 # The hash of what ClickHouse starts with, which has the sum of each password; the files of it are compared.
+                 r"|(?<=BIGBROTR_APPLIED: \")[0-9a-f]{16}\b|(?<= clickhouse:)[0-9a-f]{16}\b"
                  r"|(?<= on )\d{4}-\d\d-\d\d|[\d.]+ GB available|[\d.]+ [GT]B free")
 # restore asks for the id of the backup that it names above the question.
 CONFIRM = re.compile(r"Type the backup id to confirm: $")
@@ -130,12 +132,12 @@ def site(root, repository, work):
 
 
 def contents(folder):
-    """What init made in a folder: each path with its mode, and what is in a file, but the bytes of a secret and OWN."""
+    """What init made in a folder: each path with its mode, and what is in a file; of a secret its length, and "?" for OWN."""
     out = {}
     for path in sorted(folder.rglob("*")):
         name, holds = path.relative_to(folder).as_posix(), None
         if path.is_file():
-            holds = len(path.read_bytes()) if name.startswith("secrets/") else OWN.sub("", path.read_text(encoding="utf-8"))
+            holds = len(path.read_bytes()) if name.startswith("secrets/") else OWN.sub("?", path.read_text(encoding="utf-8"))
         out[name] = (oct(path.lstat().st_mode), holds)
     return out
 
