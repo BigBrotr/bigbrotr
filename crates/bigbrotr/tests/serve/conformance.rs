@@ -1,6 +1,7 @@
 //! Each read command and its HTTP request give one document (docs/spec/api.md#documents).
 
 use std::collections::BTreeSet;
+use std::fmt::Debug;
 use std::time::SystemTime;
 
 use bigbrotr_store::pg::rows::governor::{self, Bulk, Governor, Guard, Live};
@@ -617,15 +618,21 @@ pub(super) fn is_late(said: &str) -> bool {
     said.contains("the time of the request ended")
 }
 
-/// The answer of `ask`, which is asked again while `is_none` says that it is none.
-pub(super) fn again<T>(ask: impl Fn() -> T, is_none: impl Fn(&T) -> bool) -> T {
+/// Whether a page or a document is no answer: its time ended, or the graph of the ranking is still on its way (`busy`).
+pub(super) fn is_none((status, _, body): &(u16, String, String)) -> bool {
+    is_late(body) || *status == 503 && body.contains("problems#busy")
+}
+
+/// The answer of `ask`, the request `of`, which is asked again while `is_none` says that it is none.
+pub(super) fn again<T: Debug>(of: &str, ask: impl Fn() -> T, is_none: impl Fn(&T) -> bool) -> T {
     let mut answer = ask();
-    for _ in 0..30 {
+    for _ in 1..30 {
         if !is_none(&answer) {
             break;
         }
         answer = ask();
     }
+    assert!(!is_none(&answer), "{of}, asked 30 times: {answer:?}");
     answer
 }
 
@@ -648,15 +655,11 @@ async fn cli_equals_http() {
     let bearer = format!("Authorization: Bearer {}", ops());
     let shown = |folder: &Folder, args: &[String]| {
         let args: Vec<&str> = args.iter().map(String::as_str).chain(["--json"]).collect();
-        again(|| folder.run(&args, &env), |out| is_late(&out.2))
+        let of = args.join(" ");
+        again(&of, || folder.run(&args, &env), |out| is_late(&out.2))
     };
-    let page = |addr, path: &str, headers: &[&str]| {
-        // `busy`: the graph of the ranking is still on its way
-        let is_none = |(status, _, body): &(u16, String, String)| {
-            *status == 422 && is_late(body) || *status == 503 && body.contains("problems#busy")
-        };
-        again(|| page(addr, path, headers), is_none)
-    };
+    let page =
+        |addr, path: &str, headers: &[&str]| again(path, || page(addr, path, headers), is_none);
     let same = |schema: &str, args: &[String], path: &str| {
         let mut last = None;
         for _ in 0..20 {
