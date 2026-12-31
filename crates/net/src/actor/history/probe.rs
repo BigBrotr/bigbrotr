@@ -90,11 +90,11 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
             s.page = None;
         });
         let probed = Probed { probe, steps };
-        if probed.broad_filters() == Some(false) {
-            self.ctx.proven.store(true, Ordering::Relaxed);
-        } else if broad {
+        if let Some(refused) = probed.broad_filters() {
+            self.ctx.proven.store(!refused, Ordering::Relaxed);
+        }
+        if broad {
             // An empty answer says nothing again.
-            self.ctx.proven.store(false, Ordering::Relaxed);
             self.largest = None;
         }
         // It wakes the live part, which reads `proven` then.
