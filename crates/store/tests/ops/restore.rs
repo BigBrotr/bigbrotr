@@ -455,9 +455,8 @@ async fn backup_verify_restores_counts() {
             .find(|(t, _)| *t == f.table)
             .map(|(_, n)| *n)
             .unwrap();
-        // restore's reconcile rebuilds cursors and copies relays and hosts; restore writes the state
-        // of each locator.
-        if ["cursor", "relay", "host"].contains(&f.table.as_str()) {
+        // restore's reconcile copies relays and hosts; restore writes the state of each locator.
+        if ["relay", "host"].contains(&f.table.as_str()) {
             assert!(
                 u64::try_from(n).unwrap() >= f.rows,
                 "{}: {n} of {}",
@@ -773,8 +772,7 @@ async fn a_disk_with_no_room() {
 // ClickHouse after the PostgreSQL copy are in the backup with ids that its sequences never gave. After the restore the
 // next relay id and the next import id are above every id in ClickHouse, the next row of
 // each table whose ids come from a sequence (an alias test that waits, a host, a relay, a job) takes an id above those
-// loaded, and `doctor`
-// counts no cursor beyond acknowledged and no sequence behind the data. A copy of a later import with no `imports`
+// loaded, and `doctor` counts no sequence behind the data. A copy of a later import with no `imports`
 // row (the import was cut) makes `doctor` count the sequence, and `reconcile` moves it above that number once. Source of
 // truth: the ids planted here in the pause of the backup, the catalog of B for the tables with a sequence, and the ids
 // that B then gives. Restricted: the PostgreSQL user that restores owns the database and is no superuser.
@@ -969,12 +967,9 @@ async fn rows_written_during_the_backup() {
     assert_eq!(import().await, 42);
     let behind = async || {
         let inv = doctor().await.invariants.unwrap();
-        (
-            inv.cursors_beyond_acknowledged,
-            inv.identity_sequences_behind_data,
-        )
+        inv.identity_sequences_behind_data
     };
-    assert_eq!(behind().await, (0, 0));
+    assert_eq!(behind().await, 0);
 
     // After the check that `doctor` exits 0: this copy has no event.
     t.case("a copy of an import that was cut");
@@ -983,7 +978,7 @@ async fn rows_written_during_the_backup() {
         .execute()
         .await
         .unwrap();
-    t.eq(behind().await, (0, 1));
+    t.eq(behind().await, 1);
     let moved = reconcile::sequences(b.store()).await.unwrap();
     let moved: Vec<(&str, i64, i64)> = moved
         .iter()
@@ -991,7 +986,7 @@ async fn rows_written_during_the_backup() {
         .collect();
     t.eq(moved, [("import", 43, 61)]);
     t.eq(import().await, 61);
-    t.eq(behind().await, (0, 0));
+    t.eq(behind().await, 0);
     t.ok(
         reconcile::sequences(b.store()).await.unwrap().is_empty(),
         "a second reconcile moved a sequence",

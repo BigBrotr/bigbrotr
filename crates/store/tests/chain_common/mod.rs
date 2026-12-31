@@ -20,8 +20,8 @@ use bigbrotr_store::dedupe::Seen;
 use bigbrotr_store::ops::{LOCATORS, doctor};
 use bigbrotr_store::testkit::{self, Manual, TempDb};
 use bigbrotr_store::writer::{
-    Ack, Acked, Change, Cold, ColdBytes, CursorMove, Epoch, Hot, Judged, Most, PresenceChange,
-    Reading, ReadingRows, What, Writer,
+    Ack, Acked, Cold, ColdBytes, Epoch, Hot, Judged, Most, PresenceChange, Reading, ReadingRows,
+    What, Writer,
 };
 use sha2::{Digest, Sha256};
 
@@ -111,8 +111,8 @@ pub(crate) fn known_copy_at(e: &Event, relay: RelayId, recv_ms: i64, level: Leve
     admit(&r, &policy, 1 << 20, |_| digest[..8].try_into().ok()).unwrap()
 }
 
-/// One epoch of the pages of a time: every event served by every relay, the complete reading of each relay over the
-/// events, and its cursor at the oldest `created_at`. `nth`: the reading of the first relay starts that many milliseconds
+/// One epoch of the pages of a time: every event served by every relay, and the complete reading of each relay over
+/// the events. `nth`: the reading of the first relay starts that many milliseconds
 /// after `STARTED_MS`, that of each other one a millisecond after the one before.
 pub(crate) fn walk(number: u64, events: &[Event], relays: &[RelayId], nth: i64) -> Epoch {
     walk_of(testkit::epoch(number), events, relays, nth, copy)
@@ -142,11 +142,6 @@ pub(crate) fn walk_of(
     let window = around(events);
     for (&r, nth) in relays.iter().zip(nth..) {
         epoch.push_reading(read(r, window, nth));
-        epoch.push_cursor(CursorMove {
-            relay: r,
-            pos: Change::Set(i64::try_from(window.t_from).unwrap()),
-            pinned: Change::Keep,
-        });
     }
     testkit::seal(&mut epoch, SEAL_MS, W_MS);
     epoch
@@ -292,22 +287,10 @@ pub(crate) async fn dump(db: &TempDb) -> Vec<(String, Vec<u8>)> {
             .unwrap();
         out.push((table.to_owned(), text.to_vec()));
     }
-    for sql in [
-        "SELECT epoch::text, writer, w::text, ins::text, rows::text FROM batch ORDER BY epoch",
-        "SELECT relay::text, pos::text, coalesce(pinned::text, '') FROM cursor ORDER BY relay",
-    ] {
-        let rows = db.postgres().query(sql, &[]).await.unwrap();
-        let text: Vec<String> = rows
-            .iter()
-            .map(|r| {
-                (0..r.len())
-                    .map(|i| r.get::<_, String>(i))
-                    .collect::<Vec<_>>()
-                    .join("\t")
-            })
-            .collect();
-        out.push((sql.to_owned(), text.join("\n").into_bytes()));
-    }
+    let sql = "SELECT concat_ws(' ', epoch, writer, w, ins, rows) FROM batch ORDER BY epoch";
+    let rows = db.postgres().query(sql, &[]).await.unwrap();
+    let batch: Vec<String> = rows.iter().map(|r| r.get(0)).collect();
+    out.push(("batch".to_owned(), batch.join("\n").into_bytes()));
     out
 }
 
@@ -336,15 +319,6 @@ pub(crate) async fn broken(db: &TempDb) -> Vec<(&'static str, u64)> {
         .into_iter()
         .filter(|(_, n)| *n > 0)
         .collect()
-}
-
-/// The gap of `relay` starts at `pos`.
-pub(crate) fn gap(relay: RelayId, pos: i64) -> CursorMove {
-    CursorMove {
-        relay,
-        pos: Change::Set(pos),
-        pinned: Change::Keep,
-    }
 }
 
 /// The copy of `e` that `relay` served, admitted at `level`.
@@ -425,18 +399,6 @@ pub(crate) fn id_hex(e: &Event) -> String {
     hex::encode_upper(e.id.0)
 }
 
-/// The `pinned` time of `relay`.
-pub(crate) async fn pinned_of(db: &TempDb, relay: RelayId) -> Option<i64> {
-    db.postgres()
-        .query_opt(
-            "SELECT pinned FROM cursor WHERE relay = $1",
-            &[&i32::try_from(relay.0).unwrap()],
-        )
-        .await
-        .unwrap()
-        .and_then(|r| r.get(0))
-}
-
 /// The chain of the live lane alone on the engines, with the clock and the hot months of the test.
 pub(crate) struct Run {
     pub(crate) tx: tokio::sync::mpsc::Sender<bigbrotr_store::chain::Item>,
@@ -512,6 +474,11 @@ impl Run {
             last,
             registry,
         }
+    }
+
+    /// The receive time of the oldest cold row of `relay` at the last acknowledgement, as collect reads it.
+    pub(crate) fn pinned(&self, relay: RelayId) -> Option<i64> {
+        self.cold.borrow().pinned.get(&relay).copied()
     }
 
     /// The value of the gauge `name` of the writer's registry.

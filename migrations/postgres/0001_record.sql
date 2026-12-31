@@ -1,5 +1,5 @@
 -- online
--- The whole PostgreSQL schema (docs/spec/data.md#fold, docs/spec/data.md#postgresql): the registry, the cursors, the
+-- The whole PostgreSQL schema (docs/spec/data.md#fold, docs/spec/data.md#postgresql): the registry, the
 -- epochs and their journal, the jobs, the coordination and status rows, and the fence of the batch row. Until the tag
 -- 1.0.0 a schema change edits this file in place: no second file, and no ALTER TABLE,
 -- DROP or RENAME. migrate refuses a database that an earlier content of this file made, and it is built again.
@@ -37,12 +37,6 @@ CREATE TABLE relay (
   last_mentioned_at timestamptz
 );
 CREATE INDEX relay_host ON relay (host);  -- each session, pause and new connection asks for the relays of one host: without it, a read of the whole registry
-
-CREATE TABLE cursor (                    -- live: what history has of a relay is in sessions
-  relay  integer PRIMARY KEY REFERENCES relay(id),
-  pos    bigint,                         -- start of the oldest gap that no recovery answered, a receive time (Unix ms)
-  pinned bigint                          -- oldest receive time not yet acknowledged of a cold partition
-);
 
 CREATE TABLE batch (                     -- one row per acknowledged epoch: the history of W
   epoch    bigint PRIMARY KEY,           -- the number that the writer took in open_epoch: the millisecond of the seal
@@ -371,8 +365,8 @@ CREATE TABLE live_journal (              -- each epoch of live from its seal unt
   part     integer NOT NULL,             -- the place of the row among those of its epoch, from 0
   parts    integer NOT NULL,             -- how many rows the epoch has
   ins      integer NOT NULL,             -- its insert day, which stays open for the day job while the row is there
-  acked    boolean NOT NULL DEFAULT false,  -- the epoch has its batch row, and its cursors have moved
-  whole    bytea STORAGE EXTERNAL NOT NULL,  -- a cut of at most 1 MB of the epoch: its rows of each table and its cursor moves, as JSON in one zstd frame
+  acked    boolean NOT NULL DEFAULT false,  -- the epoch has its batch row
+  whole    bytea STORAGE EXTERNAL NOT NULL,  -- a cut of at most 1 MB of the epoch: its rows of each table, as JSON in one zstd frame
   PRIMARY KEY (epoch, part)
 );
 

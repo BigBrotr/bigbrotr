@@ -838,8 +838,6 @@ async fn reopens_after_terminate() {
     assert_eq!(store.relay_id(&url, "operator").await.unwrap(), a);
     assert_eq!(opened_since(&db, "store", since).await, 1);
     end_backends(&db).await;
-    assert_eq!(store.cursor(a).await.unwrap(), None);
-    end_backends(&db).await;
     assert_eq!(store.w_ms().await.unwrap(), None);
     end_backends(&db).await;
     assert_eq!(store.relay_id(&url, "operator").await.unwrap(), a);

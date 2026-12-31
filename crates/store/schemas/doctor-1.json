@@ -669,13 +669,6 @@
           "format": "uint64",
           "minimum": 0
         },
-        "cursors_beyond_acknowledged": {
-          "title": "Cursors beyond acknowledged",
-          "description": "Cursors after W, which `reconcile` moves back to it.",
-          "type": "integer",
-          "format": "uint64",
-          "minimum": 0
-        },
         "events_without_copy": {
           "title": "Events without copy",
           "description": "The events with no copy, without those of the days and the months that keep no copy. An event whose copy the next start of collect writes is a warning, not counted here.",
@@ -709,7 +702,6 @@
         "copies_without_event",
         "events_without_copy",
         "readings_beyond_data",
-        "cursors_beyond_acknowledged",
         "relays_missing_in_clickhouse",
         "identity_sequences_behind_data"
       ]

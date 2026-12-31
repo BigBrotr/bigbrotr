@@ -1,4 +1,4 @@
-//! `doctor` (docs/spec/cli.md#doctor): the six invariants of docs/spec/data.md#write-chain, the document and its
+//! `doctor` (docs/spec/cli.md#doctor): the five invariants of docs/spec/data.md#write-chain, the document and its
 //! committed schema.
 
 use bigbrotr_core::url::canonical;
@@ -49,12 +49,11 @@ async fn doctor(db: &TempDb) -> (OpsReport, DoctorDoc) {
 }
 
 /// The faults, one per invariant, and the key each one must raise.
-const FAULTS: [(&str, &str); 7] = [
+const FAULTS: [(&str, &str); 6] = [
     ("copy with no event", "copies_without_event"),
     ("event with no copy", "events_without_copy"),
     ("live past W", "readings_beyond_data"),
     ("reading past the W of history", "readings_beyond_data"),
-    ("cursor past W", "cursors_beyond_acknowledged"),
     ("relay only in PostgreSQL", "relays_missing_in_clickhouse"),
     (
         "sequence below the maximum id",
@@ -62,9 +61,8 @@ const FAULTS: [(&str, &str); 7] = [
     ),
 ];
 
-/// The three keys that `reconcile` repairs: docs/spec/cli.md#doctor.
-const RECONCILE_KEYS: [&str; 3] = [
-    "cursors_beyond_acknowledged",
+/// The two keys that `reconcile` repairs: docs/spec/cli.md#doctor.
+const RECONCILE_KEYS: [&str; 2] = [
     "relays_missing_in_clickhouse",
     "identity_sequences_behind_data",
 ];
@@ -105,14 +103,6 @@ async fn plant(db: &TempDb, fault: &str, relays: &[RelayId]) {
             bigbrotr_store::testkit::seal(&mut epoch, super::SEAL_MS + 2_000, W_MS - 2_000);
             db.writers().await.bulk.commit(&epoch).await.unwrap();
         }
-        "cursor past W" => {
-            pg.execute(
-                "UPDATE cursor SET pos = $2 WHERE relay = $1",
-                &[&i32::try_from(relay).unwrap(), &(W_MS + 1_000)],
-            )
-            .await
-            .unwrap();
-        }
         "relay only in PostgreSQL" => {
             let url = canonical("wss://only-in-postgres.example.com").unwrap();
             let only = db.store().relay_id(&url, "operator").await.unwrap();
@@ -127,8 +117,8 @@ async fn plant(db: &TempDb, fault: &str, relays: &[RelayId]) {
     }
 }
 
-// Property: each planted fault raises exactly its invariant to 1 and leaves the other five at 0; doctor exits 3, and
-// the three invariants that reconcile repairs print it as their repair. The record with no fault has every invariant
+// Property: each planted fault raises exactly its invariant to 1 and leaves the other four at 0; doctor exits 3, and
+// the two invariants that reconcile repairs print it as their repair. The record with no fault has every invariant
 // at 0 and exits 0; a copy of an import is counted, and its placeholder relay is no relay with copies
 // (docs/spec/cli.md#import). Source of truth: the faults planted here with SQL, one rule of
 // docs/spec/data.md#write-chain each, on a record written by the writer.
@@ -215,8 +205,7 @@ async fn waiting_n(db: &TempDb, n: i64) {
 }
 
 // Property: an epoch that a writer commits while doctor reads is no fault. The epoch takes a relay id, writes its
-// rows, moves W and then two cursors, all after doctor has read
-// ClickHouse and before it reads the cursors. Source of truth: the same record read by doctor with no writer, which
+// rows and moves W, all after doctor has read ClickHouse and before it reads W and the sequences. Source of truth: the same record read by doctor with no writer, which
 // has every invariant at 0, and the write order of docs/spec/data.md#write-chain.
 #[tokio::test]
 async fn epoch_during_the_run_is_no_fault() {
@@ -226,10 +215,10 @@ async fn epoch_during_the_run_is_no_fault() {
     let mut writer = db.writer().await;
     let (doctor_store, registry) = (another_store(&db).await, another_store(&db).await);
 
-    // The test's connection holds the cursor table: doctor stops at its read of the cursors, and the epoch commits
-    // meanwhile. The writer's own transaction would wait on the lock too, so this connection moves the cursors.
+    // The test's connection holds a sequence that the writer takes no number of: doctor stops at its last read of
+    // PostgreSQL, and the epoch commits meanwhile.
     db.postgres()
-        .batch_execute("BEGIN; LOCK TABLE cursor IN ACCESS EXCLUSIVE MODE")
+        .batch_execute("BEGIN; ALTER SEQUENCE rank_run RENAME TO held")
         .await
         .unwrap();
     let mut run = tokio::spawn(async move {
@@ -245,7 +234,7 @@ async fn epoch_during_the_run_is_no_fault() {
     });
     tokio::select! {
         () = waiting(&db) => {}
-        r = &mut run => panic!("doctor ended before it read the cursors: {r:?}"),
+        r = &mut run => panic!("doctor ended before it read the sequences: {r:?}"),
     }
 
     let url = canonical("wss://relay-of-the-epoch.example.com").unwrap();
@@ -262,19 +251,7 @@ async fn epoch_during_the_run_is_no_fault() {
     }
     bigbrotr_store::testkit::seal(&mut epoch, super::SEAL_MS + 2_000, W_MS + 2_000);
     writer.commit(&epoch).await.unwrap();
-    db.postgres()
-        .execute(
-            "INSERT INTO cursor (relay, pos) VALUES ($1, $3), ($2, $3) \
-             ON CONFLICT (relay) DO UPDATE SET pos = EXCLUDED.pos",
-            &[
-                &i32::try_from(relay.0).unwrap(),
-                &i32::try_from(relays[0].0).unwrap(),
-                &(W_MS + 1_000),
-            ],
-        )
-        .await
-        .unwrap();
-    db.postgres().batch_execute("COMMIT").await.unwrap();
+    db.postgres().batch_execute("ROLLBACK").await.unwrap();
 
     let report = run.await.unwrap().unwrap();
     let OpsReport::Doctor(doc) = &report else {

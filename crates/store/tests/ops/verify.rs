@@ -845,29 +845,22 @@ async fn verify_fails_on_each_damage() {
         let doc = done(&db, &collect, &target, Some(&second.id), Scope::All).await;
         assert!(!doc.ok, "{path}");
         if table == "pg:relay" {
-            // `relay` fails its BLAKE3 and loads nothing; the two tables with rows whose foreign key names `relay`
-            // (docs/spec/data.md#postgresql) fail with it, as a restore of this backup would: `cursor`, and
+            // `relay` fails its BLAKE3 and loads nothing; the one table with rows whose foreign key names `relay`
+            // (docs/spec/data.md#postgresql) fails with it, as a restore of this backup would:
             // `relay_state_log`, which holds the entry of each listed URL (reason `listed`, docs/spec/data.md#relays).
             let bad: Vec<_> = doc.postgres.iter().filter(|p| !p.ok).collect();
             let names: Vec<&str> = bad.iter().map(|p| p.table.as_str()).collect();
-            assert_eq!(
-                names,
-                ["cursor", "relay", "relay_state_log"],
-                "{path}: {doc:?}"
-            );
+            assert_eq!(names, ["relay", "relay_state_log"], "{path}: {doc:?}");
             assert!(bad.iter().all(|p| p.loaded.is_none()), "{bad:?}");
             assert!(
-                bad[1].detail.as_deref().unwrap().starts_with(step),
+                bad[0].detail.as_deref().unwrap().starts_with(step),
                 "{bad:?}"
             );
-            for p in [bad[0], bad[2]] {
-                let detail = p.detail.as_deref().unwrap();
-                assert!(
-                    detail.starts_with("load: ") && detail.contains("foreign key"),
-                    "{}: {detail}",
-                    p.table
-                );
-            }
+            let detail = bad[1].detail.as_deref().unwrap();
+            assert!(
+                detail.starts_with("load: ") && detail.contains("foreign key"),
+                "{detail}"
+            );
             assert!(doc.partitions.iter().all(|p| p.ok), "{doc:?}");
         } else {
             let bad: Vec<_> = doc.partitions.iter().filter(|p| !p.ok).collect();

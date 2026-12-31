@@ -7,24 +7,24 @@ mod chain_common;
 #[path = "../../replay/tests/common/rounds.rs"]
 mod rounds;
 
-use bigbrotr_core::{Access, Event, Level, RelayId};
+use bigbrotr_core::{Access, Event, Level, RelayId, Window};
 use bigbrotr_replay::fixtures::synthetic;
 use bigbrotr_store::dedupe::Seen;
 use bigbrotr_store::testkit::{self, TempDb};
-use bigbrotr_store::writer::{Change, Epoch};
+use bigbrotr_store::writer::{Epoch, Reading, ReadingRows, What};
 use sha2::{Digest, Sha256};
 
 use chain_common::*;
 
 mod chain {
-    use std::collections::{BTreeMap, BTreeSet};
+    use std::collections::{BTreeMap, BTreeSet, HashMap};
     use std::sync::Arc;
     use std::time::Duration;
 
     use bigbrotr_core::nip19::Input;
     use bigbrotr_core::{EventId, Kind};
     use bigbrotr_replay::fixtures::{keys, signed};
-    use bigbrotr_store::chain::{COLD_QUOTA_MAX, Inputs, Item};
+    use bigbrotr_store::chain::{Inputs, Item};
     use bigbrotr_store::dedupe::Recent;
     use bigbrotr_store::locator::Locator;
     use bigbrotr_store::lookup::{self, LookupError};
@@ -1440,21 +1440,35 @@ mod chain {
         ]
     }
 
+    /// What a relay does with its reading of live after a burst of rows.
+    #[derive(Clone, Copy, Debug)]
+    enum Turn {
+        Nothing,
+        /// Writes it up to now; with none that goes on, one starts.
+        Write,
+        /// Writes it again with the end of its last row, as when the connection breaks right after that.
+        Same,
+        /// Writes it up to now for the last time.
+        End,
+    }
+
     /// One random epoch. An insert costs the same for one row as for many, so an epoch carries several bursts of rows
     /// and refuses several steps; an epoch with no burst shows what the epoch before it, or a crash, left.
     #[derive(Clone, Debug)]
-    struct Random<T> {
-        /// Each burst: its steps, then its readings, each drawn as a `T`.
-        bursts: Vec<(Vec<Op>, Vec<T>)>,
+    struct Random {
+        /// Each burst: its steps, then the turn of each relay.
+        bursts: Vec<(Vec<Op>, Vec<Turn>)>,
         advance_ms: i64,
         faults: Vec<&'static str>,
         crash: bool,
     }
 
-    fn random<T: Clone + std::fmt::Debug>(
-        readings: impl Strategy<Value = Vec<T>>,
-    ) -> impl Strategy<Value = Random<T>> {
-        let burst = (prop::collection::vec(op(), 0..20), readings);
+    fn random() -> impl Strategy<Value = Random> {
+        let turn = prop::sample::select(vec![Turn::Nothing, Turn::Write, Turn::Same, Turn::End]);
+        let burst = (
+            prop::collection::vec(op(), 0..20),
+            prop::collection::vec(turn, RELAYS),
+        );
         (
             prop_oneof![1 => Just(Vec::new()), 3 => prop::collection::vec(burst, 0..6)],
             prop_oneof![Just(2_000i64), 0..400_000i64],
@@ -1498,23 +1512,15 @@ mod chain {
         }
     }
 
-    /// A row of `readings`, its times in Unix ms; a relay has one for each start.
-    #[derive(clickhouse::Row, serde::Deserialize)]
-    struct Read {
-        relay: u32,
-        started_ms: i64,
-        ended_ms: i64,
-    }
-
-    /// A row of `cursor`: relay, `pos`, `pinned`.
-    type CursorRow = (u32, Option<i64>, Option<i64>);
+    /// The readings, by relay and start in Unix ms: the end, and `received`, by which a test tells the rows of one reading
+    /// apart.
+    type Readings = BTreeMap<(u32, i64), (i64, u64)>;
 
     /// What the random epochs left on the engines, read at once, with no writer at work.
     struct Facts {
         /// The keys `(id, relay)` of `presence_changes`, the id as upper hex, each with whether `events` holds its body.
         present: BTreeMap<(String, u32), bool>,
-        readings: Vec<Read>,
-        cursors: Vec<CursorRow>,
+        readings: Readings,
         /// The `w` of the newest `batch` row, 0 before the first.
         w: i64,
     }
@@ -1531,68 +1537,26 @@ mod chain {
             let readings = db
                 .clickhouse()
                 .query(
-                    "SELECT relay, toUnixTimestamp64Milli(started_at) AS started_ms, \
-                       toUnixTimestamp64Milli(ended_at) AS ended_ms FROM readings FINAL",
+                    "SELECT relay, toUnixTimestamp64Milli(started_at), toUnixTimestamp64Milli(ended_at), received \
+                     FROM readings FINAL",
                 )
-                .fetch_all::<Read>();
-            let cursors = async {
-                db.postgres()
-                    .query("SELECT relay, pos, pinned FROM cursor", &[])
-                    .await
-                    .unwrap()
-                    .iter()
-                    .map(|r| {
-                        let relay = u32::try_from(r.get::<_, i32>(0)).unwrap();
-                        (relay, r.get(1), r.get(2))
-                    })
-                    .collect()
-            };
+                .fetch_all::<(u32, i64, i64, u64)>();
             let w = pg_count(
                 db,
                 "SELECT coalesce((SELECT (extract(epoch FROM w) * 1000)::bigint FROM batch \
                  ORDER BY epoch DESC LIMIT 1), 0)",
             );
-            let (present, readings, cursors, w) = tokio::join!(present, readings, cursors, w);
+            let (present, readings, w) = tokio::join!(present, readings, w);
             let present = present.unwrap().into_iter();
+            let readings = readings.unwrap().into_iter();
             Facts {
                 present: present
                     .map(|(id, relay, body)| ((id, relay), body))
                     .collect(),
-                readings: readings.unwrap(),
-                cursors,
+                readings: readings
+                    .map(|(relay, started, ended, received)| ((relay, started), (ended, received)))
+                    .collect(),
                 w,
-            }
-        }
-
-        fn cursor(&self, relay: RelayId) -> (Option<i64>, Option<i64>) {
-            self.cursors
-                .iter()
-                .find(|c| c.0 == relay.0)
-                .map_or((None, None), |c| (c.1, c.2))
-        }
-
-        /// Three invariants of the chain: each copy has its body; a `pos` lies at or before W; no reading ends after W. The
-        /// last one only when the newest epoch is acknowledged: its readings are written before its W.
-        fn assert_invariants(&self, acked: bool, at: &str) {
-            for (key, body) in &self.present {
-                assert!(*body, "{at}: the copy {key:?} has no body");
-            }
-            for (relay, pos, _) in &self.cursors {
-                assert!(
-                    pos.is_none_or(|pos| pos <= self.w),
-                    "{at}: the cursor of relay {relay} at {pos:?} is after W {}",
-                    self.w
-                );
-            }
-            for r in &self.readings {
-                assert!(
-                    !acked || r.ended_ms <= self.w,
-                    "{at}: the reading of relay {} from {} ends at {}, after W {}",
-                    r.relay,
-                    r.started_ms,
-                    r.ended_ms,
-                    self.w
-                );
             }
         }
     }
@@ -1629,25 +1593,32 @@ mod chain {
         u64::try_from(last.await).unwrap()
     }
 
-    /// Commits epochs from `number` on until no row is cold or held. At least one: after a crash in the last round, the
-    /// first epoch of the new writer clears `pinned`.
+    /// Commits epochs from `number` on until no row is cold and no reading waits.
     async fn drain(w: &mut Writer, cold: &mut Cold, mut number: u64, now: i64, recv: i64) {
-        loop {
+        while !cold.is_empty() {
             let mut epoch = testkit::epoch(number);
             cold.fill(&mut epoch, now, true);
             testkit::seal(&mut epoch, now, recv);
             w.commit(&epoch).await.unwrap();
-            if cold.is_empty() {
-                break;
-            }
+            cold.acknowledged();
             number += 1;
         }
     }
 
-    /// The checks of a random epoch, after a refused commit and after an acknowledged one: no reading before a row of its
-    /// relay received while it ran; after an acknowledgement, each `pinned` is the oldest row of its relay that is neither
-    /// in the record nor lost; and the invariants of `Facts`.
-    fn random_checks(facts: &Facts, relays: &[RelayId], sent: &[Sent], acked: bool, at: &str) {
+    /// The checks of a random epoch, after a refused commit and after an acknowledged one: each copy has its body, and no
+    /// reading is there before a row of its relay received while it ran. After an acknowledgement, `pinned`, what the
+    /// writer gives, is the oldest row of each relay that is neither in the record nor lost, and no reading ends after W:
+    /// those of an epoch are written before its W.
+    fn random_checks(
+        facts: &Facts,
+        relays: &[RelayId],
+        sent: &[Sent],
+        pinned: Option<&HashMap<RelayId, i64>>,
+        at: &str,
+    ) {
+        for (key, body) in &facts.present {
+            assert!(*body, "{at}: the copy {key:?} has no body");
+        }
         // The receive times of the rows of each relay that are not in the record, each with whether a crash lost it.
         let mut absent: Vec<Vec<(i64, bool)>> = vec![Vec::new(); relays.len()];
         for s in sent {
@@ -1656,31 +1627,43 @@ mod chain {
                 absent[s.relay].push((s.recv, s.lost));
             }
         }
-        for (relay, rows) in relays.iter().zip(&absent) {
-            for r in facts.readings.iter().filter(|r| r.relay == relay.0) {
-                for (recv, _) in rows {
-                    assert!(
-                        !(r.started_ms..r.ended_ms).contains(recv),
-                        "{at}: the reading of {relay:?} that ends at {} is there before its row at {recv}",
-                        r.ended_ms
-                    );
-                }
-            }
-            if acked {
-                let oldest = rows.iter().filter(|r| !r.1).map(|r| r.0).min();
-                let pinned = facts.cursor(*relay).1;
-                assert_eq!(pinned, oldest, "{at}: the pinned time of {relay:?}");
+        for (&(relay, started), &(ended, _)) in &facts.readings {
+            let k = relays.iter().position(|r| r.0 == relay).unwrap();
+            for (recv, _) in &absent[k] {
+                assert!(
+                    !(started..=ended).contains(recv),
+                    "{at}: the reading of {relay} that ends at {ended} is there before its row at {recv}"
+                );
             }
         }
-        facts.assert_invariants(acked, at);
+        let Some(pinned) = pinned else { return };
+        for (relay, rows) in relays.iter().zip(&absent) {
+            let oldest = rows.iter().filter(|r| !r.1).map(|r| r.0).min();
+            assert_eq!(pinned.get(relay).copied(), oldest, "{at}: {relay:?}");
+        }
+        let last = facts.readings.values().map(|r| r.0).max();
+        assert!(last.is_none_or(|end| end <= facts.w), "{at}: {last:?}");
+    }
+
+    /// A row of the reading of live of `relay` that began at `started_ms`, up to `ended_ms`.
+    fn heard(relay: RelayId, started_ms: i64, ended_ms: i64, received: u64) -> ReadingRows {
+        let live = Reading {
+            started_ms,
+            ended_ms,
+            of: What::Live(None),
+            received,
+            ..reading(relay, Window::EMPTY, 0)
+        };
+        ReadingRows::new(&live, &[]).unwrap()
     }
 
     // Property: the order of `cold_flush_and_the_order_of_a_reading` over random epochs (`rounds::rounds`) of hot and cold
-    // rows, known copies and announcements of earlier events, readings and moves, with months that the clock turns hot and
-    // cold inside an epoch, up to three refused steps and some crashes: a reading is never in the record before a row of its
-    // relay received while it ran, `pinned` is the receive time of the oldest row of its relay not in the record, no reading
-    // ends beyond W, no cursor is beyond the record and no copy is without its body; at the end `doctor` finds nothing
-    // broken. Source of truth: the rows the test sent, the rows read by SQL, and `bigbrotr doctor`.
+    // rows, known copies and announcements of earlier events, and readings that are written as they go on, with months that
+    // the clock turns hot and cold inside an epoch, up to three refused steps and some crashes: a reading is never in the
+    // record before a row of its relay received while it ran, `pinned` is the receive time of the oldest row of its relay
+    // not in the record, no reading ends beyond W and no copy is without its body. At the end the record has each reading
+    // that no crash took, as its last row says, and `doctor` finds nothing broken. Source of truth: the rows the test
+    // sent, the rows read by SQL, and `bigbrotr doctor`.
     #[tokio::test]
     async fn random_epochs() {
         let db = TempDb::without_fsync().await;
@@ -1689,19 +1672,17 @@ mod chain {
         let base = synthetic(1).remove(0);
         let (mut w, mut cold) = random_writer(&db).await;
         let mut runner = draws();
-        // Per relay: whether its reading ends, or one starts.
-        let strategy = random(prop::collection::vec(any::<bool>(), RELAYS));
+        let strategy = random();
         let mut sent: Vec<Sent> = Vec::new();
         let mut announced = 0;
         // Each event sent new, and the relay that brought it.
         let mut bodies: Vec<(Event, usize)> = Vec::new();
         let mut map = Recent::default();
-        // The start of the reading of each relay that goes on.
+        // The last row of each reading that no crash took, and the start of the one of each relay that goes on.
+        let mut last = Readings::new();
         let mut open: [Option<i64>; RELAYS] = [None; RELAYS];
         let (mut now, mut recv, mut number) = (CLOCK0, RECV0, 0);
         let mut failed = 0;
-        // Not 40: the rarest seeded bug, a `pinned` time that no epoch clears after a crash, comes up once in 10 rounds
-        // (16 seeds, the latest in round 20); a buffer that waits while its month is hot, once in 5.
         let rounds = rounds::rounds(80);
         for step in 0..rounds {
             let c = strategy.new_tree(&mut runner).unwrap().current();
@@ -1756,48 +1737,67 @@ mod chain {
                         lost: false,
                     });
                 }
-                for k in (0..RELAYS).filter(|&k| turns[k]) {
+                for (k, turn) in turns.iter().enumerate() {
                     recv += 1;
-                    match open[k].take() {
-                        None => open[k] = Some(recv),
-                        Some(started) => {
-                            let done = testkit::heard(relays[k], started, recv);
-                            cold.reading(&mut epoch, done, Change::Keep);
-                        }
+                    let Some(started) = open[k] else {
+                        open[k] = matches!(turn, Turn::Write).then_some(recv);
+                        continue;
+                    };
+                    let row = last.get(&(relays[k].0, started));
+                    let (ended, received) = row.copied().unwrap_or((started, 0));
+                    let ended = match turn {
+                        Turn::Nothing => continue,
+                        Turn::Same => ended,
+                        Turn::Write | Turn::End => recv,
+                    };
+                    if matches!(turn, Turn::End) {
+                        open[k] = None;
                     }
+                    cold.reading(&mut epoch, heard(relays[k], started, ended, received + 1));
+                    last.insert((relays[k].0, started), (ended, received + 1));
                 }
             }
             cold.fill(&mut epoch, now, false);
             testkit::seal(&mut epoch, now, recv);
+            let published = w.cold();
             failed += refused(&db, &mut w, &epoch, &c.faults, |facts, acked| {
-                random_checks(facts, &relays, &sent, acked, &at);
+                if acked {
+                    cold.acknowledged();
+                }
+                let pinned = acked.then(|| published.borrow().pinned.clone());
+                random_checks(facts, &relays, &sent, pinned.as_ref(), &at);
             })
             .await;
             // A run can draw no crash, and a crash can lose no row: until one did, the first epoch of the second half
             // that has rows of its own and no refused step crashes too.
             let due = step >= rounds / 2 && !sent.iter().any(|s| s.lost);
             if c.crash || due && c.faults.is_empty() && sent.len() > before {
-                // The writer dies with the sealed epoch and the cold rows: what the record lacks now is lost.
-                let present = Facts::read(&db).await.present;
-                for s in &mut sent {
-                    s.lost = !present.contains_key(&(s.id.clone(), relays[s.relay].0));
-                }
+                // The writer dies with the sealed epoch and all that waits: what the record lacks now is lost.
                 drop((w, cold));
                 (w, cold) = random_writer(&db).await;
+                let facts = Facts::read(&db).await;
+                random_checks(&facts, &relays, &sent, None, &at);
+                for s in &mut sent {
+                    let key = (s.id.clone(), relays[s.relay].0);
+                    s.lost = !facts.present.contains_key(&key);
+                }
+                last = facts.readings;
                 map = Recent::default();
                 open = [None; RELAYS];
-                let facts = Facts::read(&db).await;
-                random_checks(&facts, &relays, &sent, false, &at);
                 number = last_number(&db).await;
                 continue;
             }
             w.commit(&epoch).await.unwrap();
+            cold.acknowledged();
             let facts = Facts::read(&db).await;
-            random_checks(&facts, &relays, &sent, true, &at);
+            let pinned = published.borrow().pinned.clone();
+            random_checks(&facts, &relays, &sent, Some(&pinned), &at);
         }
         drain(&mut w, &mut cold, number + 1, now, recv).await;
         let facts = Facts::read(&db).await;
-        random_checks(&facts, &relays, &sent, true, "drained");
+        let pinned = w.cold().borrow().pinned.clone();
+        random_checks(&facts, &relays, &sent, Some(&pinned), "drained");
+        assert_eq!(facts.readings, last);
         assert_eq!(broken(&db).await, []);
         assert!(sent.iter().any(|s| s.lost), "no crash lost a row");
         assert!(sent.len() > bodies.len(), "no event came again");
@@ -1805,291 +1805,52 @@ mod chain {
         assert!(failed > 0, "no refused step");
     }
 
-    /// The live `pos` of `relay` by SQL: `None` with no position or no cursor row.
-    async fn live_pos(db: &TempDb, relay: RelayId) -> Option<i64> {
-        db.postgres()
-            .query_opt(
-                "SELECT pos FROM cursor WHERE relay = $1",
-                &[&i32::try_from(relay.0).unwrap()],
-            )
-            .await
-            .unwrap()
-            .and_then(|r| r.get(0))
-    }
-
-    /// Whether the reading of `relay` that started at `started_ms` is in the record, as the user `reader` sees it.
-    async fn is_written(db: &TempDb, relay: RelayId, started_ms: i64) -> bool {
-        let sql = "SELECT count() FROM readings FINAL WHERE relay = ? AND toUnixTimestamp64Milli(started_at) = ?";
-        let reader = db.clickhouse_as(&db.reader().await);
-        let rows = reader.query(sql).bind(relay.0).bind(started_ms);
-        rows.fetch_one::<u64>().await.unwrap() == 1
-    }
-
-    // Property: the moves of one live `pos` that wait for the cold rows of their relay are written in the order in
-    // which collect sent them, not in the order in which their readings ended. A gap start t1, its answer (a clear) and a
-    // new gap start t2 with the earliest end, held by one cold row and released in one epoch, leave `pos` = t2; t1 and the
-    // clear alone leave NULL. When the cold wait of t2 ends first (`pinned` moves past its end and past the one of t1, not
-    // past the clear's), t1 is written and t2 is not; the clean stop then writes the clear and t2, and `pos` is t2. A
-    // reading that moves nothing, held by the same cold row, does not hold the others. Race: the cold wait ends in another
-    // order than the reports, and the stop comes while two rows are held. Restricted: the writer is the user `collect`; the
-    // readings are read as the user `reader`. Source of truth: the order of the rows that the test sent, the `cursor` rows
-    // read by SQL, and the invariants of `bigbrotr doctor`.
+    // Property: the readings of a relay go out in the order in which they came. One that waits for a cold row holds those
+    // behind it, also when nothing else holds them: the row has just gone into the open epoch, or their end is earlier. So
+    // of two rows of one reading with one end, as when a connection breaks right after the first, the later one stands.
+    // Another relay waits for nothing of it. Source of truth: the order of the calls here, the readings by SQL.
     #[tokio::test]
-    async fn held_moves_keep_order() {
+    async fn readings_keep_their_order() {
         let db = TempDb::without_fsync().await;
-        let r = relays(&db, 3).await;
-        let months = vec![202_305, 202_304];
-        let mut f = Feed {
-            starts: month_starts(&db, &months).await,
-            months,
-            base: synthetic(1).remove(0),
-            n: 0,
-            recv: RECV0,
-        };
-        let mut run = Run::start(&db, CLOCK0, COLD_QUOTA_MAX).await;
-        let t0 = run.clock.now();
-        let (t1, t2) = (RECV0 - 2_000, RECV0 - 1_000);
-
-        // One epoch: r[0] sends t1, a clear and t2, whose end is the earliest; r[1] sends t1 and a clear. A cold row
-        // of each relay, received before every end, holds them.
-        for &relay in &r[..2] {
-            run.send(f.copy(relay, 202_305, 10).0).await;
-        }
-        let ends = [f.recv + 30, f.recv + 20, f.recv + 10];
-        let moves = [Change::Set(t1), Change::Clear, Change::Set(t2)];
-        let mut sent = Vec::new();
-        for (k, &relay) in r[..2].iter().enumerate() {
-            for (n, (&ended, &pos)) in (0..).zip(ends.iter().zip(&moves)).take(3 - k) {
-                let started = STARTED_MS + n;
-                let done = Box::new(testkit::heard(relay, started, ended));
-                run.send(Item::Reading(done, pos)).await;
-                sent.push((relay, started));
-            }
-        }
-        run.send(Item::Watermark(f.recv + 1_000)).await;
-        run.epoch().await;
-        for &relay in &r[..2] {
-            assert_eq!(live_pos(&db, relay).await, None);
-        }
-        for &(relay, started) in &sent {
-            assert!(!is_written(&db, relay, started).await);
-        }
-        run.epoch_at(t0 + 300_000).await;
-        assert_eq!(live_pos(&db, r[0]).await, Some(t2));
-        assert_eq!(live_pos(&db, r[1]).await, None);
-        for &(relay, started) in &sent {
-            assert!(is_written(&db, relay, started).await);
-        }
-
-        // r[2]: x1 in a month that goes out first, x2 in one that goes out 100 s later. The reading that moves
-        // nothing ends after x2, then t1 ends between x1 and x2, the clear after x2, t2 between x1 and t1.
-        let t = run.clock.now();
-        let (first, x1) = f.copy(r[2], 202_305, 10);
-        run.send(first).await;
-        run.epoch_at(t + 100_000).await;
-        f.recv += 100;
-        let (second, x2) = f.copy(r[2], 202_304, 10);
-        run.send(second).await;
-        let ends = [
-            (x2 + 5, Change::Keep),
-            (x1 + 20, Change::Set(t1)),
-            (x2 + 10, Change::Clear),
-            (x1 + 10, Change::Set(t2)),
-        ];
-        for (n, (ended, pos)) in (0..).zip(ends) {
-            let done = Box::new(testkit::heard(r[2], STARTED_MS + n, ended));
-            run.send(Item::Reading(done, pos)).await;
-        }
-        run.send(Item::Watermark(x2 + 1_000)).await;
-        run.epoch_at(t + 300_000).await;
-        assert_eq!(pinned_of(&db, r[2]).await, Some(x2));
-        assert_eq!(live_pos(&db, r[2]).await, Some(t1));
-        let written = async || {
-            let mut out = Vec::new();
-            for n in 0..4 {
-                out.push(is_written(&db, r[2], STARTED_MS + n).await);
-            }
-            out
-        };
-        assert_eq!(written().await, [false, true, false, false]);
-
-        run.stop().await;
-        assert_eq!(live_pos(&db, r[2]).await, Some(t2));
-        assert_eq!(pinned_of(&db, r[2]).await, None);
-        assert_eq!(written().await, [true; 4]);
-        assert_eq!(broken(&db).await, []);
-    }
-
-    /// The changes that the test sent for the `pos` of one relay, in order, each with the start of the reading that brings it,
-    /// and how many of them are committed.
-    #[derive(Default)]
-    struct Column {
-        sent: Vec<(i64, Option<i64>)>,
-        committed: usize,
-    }
-
-    impl Column {
-        /// The committed value `value` is the last committed change, NULL before the first. An acknowledged epoch
-        /// (`acked`) commits the changes of the readings it wrote, so then those in the record are an unbroken first part of
-        /// those sent. `readings`: the starts of those of the relay.
-        fn check(&mut self, readings: &BTreeSet<i64>, value: Option<i64>, acked: bool, what: &str) {
-            if acked {
-                let written = |c: &(i64, Option<i64>)| readings.contains(&c.0);
-                self.committed = self.sent.iter().take_while(|c| written(c)).count();
-                if let Some(c) = self.sent[self.committed..].iter().find(|c| written(c)) {
-                    let first = self.sent[self.committed];
-                    panic!("{what}: the change {c:?} passed {first:?}, sent before it");
-                }
-            }
-            let last = self.sent[..self.committed].last().and_then(|c| c.1);
-            assert_eq!(value, last, "{what}, after {} changes", self.committed);
-        }
-
-        /// A crash: the changes after the committed one are lost.
-        fn crashed(&mut self) {
-            self.sent.truncate(self.committed);
-        }
-    }
-
-    /// A reading of a random epoch: (relay, what, how far its end lies before the newest receive time). What: 0 the start of
-    /// a gap of live, 1 a clear, 2 one that changes nothing.
-    fn ends() -> impl Strategy<Value = Vec<(usize, u8, i64)>> {
-        prop::collection::vec((0..RELAYS, 0..3u8, 0..40i64), 0..16)
-    }
-
-    // Property: over random epochs (`rounds::rounds`) of hot and cold rows, with up to three refused steps and some
-    // crashes, readings that change the live `pos` (each set with its own value, or a clear) beside others that do not, whose
-    // end lies up to 40 ms before the newest row (so a later one often ended earlier, and they wait for cold rows), those in
-    // the record that change a `pos` are for each relay an unbroken first part of those sent, and its committed value is the
-    // change of the last of them, so it never goes back to an earlier change; after the last epoch, with none held, it is
-    // the last change sent. A crash loses only the changes after the committed one. No reading ends beyond W, no cursor is
-    // beyond the record and no copy is without its body; at the end `doctor` finds nothing broken. Restricted: the writer is
-    // the user `collect`. Source of truth: the list of changes that the test sent, in its order, against the `readings` and
-    // `cursor` rows read by SQL, and `bigbrotr doctor`.
-    #[tokio::test]
-    async fn moves_never_go_back() {
-        let db = TempDb::without_fsync().await;
-        let relays = relays(&db, RELAYS).await;
-        let starts = month_starts(&db, &RANDOM_MONTHS).await;
+        let r = relays(&db, 2).await;
+        let start = month_starts(&db, &[202_305]).await[0];
         let base = synthetic(1).remove(0);
         let (mut w, mut cold) = random_writer(&db).await;
-        let mut runner = draws();
-        let strategy = random(ends());
-        let mut live: [Column; RELAYS] = Default::default();
-        let mut last_end = [i64::MIN; RELAYS];
-        let (mut bodies, mut crashes, mut passed, mut behind, mut failed) =
-            (Vec::new(), 0, 0, 0, 0);
-        let (mut now, mut recv, mut number) = (CLOCK0, RECV0, 0);
-        // One for each reading, before every end.
-        let mut started = RECV0 - 1_000_000;
+        let copy =
+            |n: usize, relay, recv| known_copy(&month_event(&base, start, n, 40), relay, recv);
+        let (one, two, three) = (RECV0 - 3, RECV0 - 2, RECV0 - 1);
 
-        // Checks each column against the changes sent, and the invariants of `Facts`.
-        let check = |facts: &Facts, live: &mut [Column], acked: bool, at: &str| {
-            for (k, &relay) in relays.iter().enumerate() {
-                let own = facts.readings.iter().filter(|r| r.relay == relay.0);
-                let readings = own.map(|r| r.started_ms).collect();
-                let (pos, _) = facts.cursor(relay);
-                live[k].check(&readings, pos, acked, &format!("{at}: live {k}"));
-            }
-            facts.assert_invariants(acked, at);
-        };
-
-        // Not 40: a held live row that passes an earlier one of its cursor, seeded, comes up once in 8 rounds (16 seeds,
-        // the latest in round 21).
-        let rounds = rounds::rounds(80);
-        for step in 0..rounds {
-            let c = strategy.new_tree(&mut runner).unwrap().current();
-            let at = format!("step {step}: {c:?}");
-            number += 1;
-            now += c.advance_ms;
-            let mut clock = now;
-            let mut epoch = testkit::epoch(number);
-            for (ops, ends) in &c.bursts {
-                for op in ops {
-                    let (e, k) = match op {
-                        &Op::Copy(k, m) => {
-                            let e = month_event(&base, starts[m], bodies.len(), 40);
-                            bodies.push((e.clone(), k));
-                            (e, k)
-                        }
-                        Op::Again(i, off, _) if !bodies.is_empty() => {
-                            let (e, first) =
-                                &bodies[bodies.len() - 1 - i.index(bodies.len().min(4))];
-                            (e.clone(), (first + off) % RELAYS)
-                        }
-                        Op::Again(..) => continue,
-                        &Op::Hot(month) => {
-                            clock = month.map_or(now, |m| second_ms(starts[m]));
-                            continue;
-                        }
-                    };
-                    recv += 1;
-                    let a = known_copy(&e, relays[k], recv);
-                    cold.copy(&mut epoch, a, Seen::New, permit(), clock);
-                }
-                for &(k, what, back) in ends {
-                    recv += 1;
-                    started += 1;
-                    let ended = recv - back;
-                    let done = testkit::heard(relays[k], started, ended);
-                    if what == 2 {
-                        cold.reading(&mut epoch, done, Change::Keep);
-                        continue;
-                    }
-                    if ended < last_end[k] {
-                        passed += 1;
-                    }
-                    last_end[k] = last_end[k].max(ended);
-                    let pos = if what == 0 {
-                        Change::Set(recv)
-                    } else {
-                        Change::Clear
-                    };
-                    cold.reading(&mut epoch, done, pos);
-                    live[k].sent.push((started, (what == 0).then_some(recv)));
-                }
-            }
-            cold.fill(&mut epoch, now, false);
-            testkit::seal(&mut epoch, now, recv);
-            failed += refused(&db, &mut w, &epoch, &c.faults, |facts, acked| {
-                check(facts, &mut live, acked, &at);
-            })
-            .await;
-            // A run can draw no crash, so one crash is sure.
-            if c.crash || crashes == 0 && step == rounds / 2 {
-                // The writer dies with the sealed epoch and its held rows: the changes not committed are lost.
-                let facts = Facts::read(&db).await;
-                check(&facts, &mut live, false, &at);
-                for col in &mut live {
-                    col.crashed();
-                }
-                crashes += 1;
-                drop((w, cold));
-                (w, cold) = random_writer(&db).await;
-                number = last_number(&db).await;
-                continue;
-            }
-            w.commit(&epoch).await.unwrap();
-            let facts = Facts::read(&db).await;
-            check(&facts, &mut live, true, &at);
-            behind += live
-                .iter()
-                .filter(|col| col.committed < col.sent.len())
-                .count();
-        }
-        drain(&mut w, &mut cold, number + 1, now, recv).await;
-        let facts = Facts::read(&db).await;
-        check(&facts, &mut live, true, "drained");
-        for (k, col) in live.iter().enumerate() {
-            assert_eq!(col.committed, col.sent.len(), "column {k}: {:?}", col.sent);
-        }
-        assert_eq!(broken(&db).await, []);
-        assert!(crashes > 0, "no crash");
-        assert!(failed > 0, "no refused step");
-        assert!(
-            passed > 0,
-            "no reading with an earlier end than one sent before it"
+        let mut epoch = testkit::epoch(1);
+        let end = RECV0 + 10;
+        cold.copy(
+            &mut epoch,
+            copy(0, r[0], RECV0),
+            Seen::New,
+            permit(),
+            CLOCK0,
         );
-        assert!(behind > 0, "no acknowledgement with a change still held");
+        cold.reading(&mut epoch, heard(r[0], one, end, 1));
+        // The month turns hot, and its rows go into the open epoch.
+        let hot = second_ms(start);
+        cold.copy(&mut epoch, copy(1, r[1], RECV0), Seen::New, permit(), hot);
+        cold.reading(&mut epoch, heard(r[0], one, end, 2));
+        // Cold again: the second ends before the row, and the first after it.
+        let copy = copy(2, r[0], RECV0 + 20);
+        cold.copy(&mut epoch, copy, Seen::New, permit(), CLOCK0);
+        cold.reading(&mut epoch, heard(r[0], two, RECV0 + 30, 1));
+        cold.reading(&mut epoch, heard(r[0], three, RECV0 + 15, 1));
+        cold.reading(&mut epoch, heard(r[1], one, RECV0 + 30, 1));
+        cold.fill(&mut epoch, CLOCK0, false);
+        testkit::seal(&mut epoch, CLOCK0, RECV0 + 30);
+        w.commit(&epoch).await.unwrap();
+        let mut want =
+            Readings::from([((r[0].0, one), (end, 2)), ((r[1].0, one), (RECV0 + 30, 1))]);
+        assert_eq!(Facts::read(&db).await.readings, want);
+
+        drain(&mut w, &mut cold, 2, CLOCK0, RECV0 + 30).await;
+        want.insert((r[0].0, two), (RECV0 + 30, 1));
+        want.insert((r[0].0, three), (RECV0 + 15, 1));
+        assert_eq!(Facts::read(&db).await.readings, want);
+        assert_eq!(broken(&db).await, []);
     }
 }

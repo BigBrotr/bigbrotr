@@ -36,7 +36,7 @@ use bigbrotr_store::Store;
 use bigbrotr_store::dedupe::Seen;
 use bigbrotr_store::ops::OpsReport;
 use bigbrotr_store::testkit::{self, TempDb};
-use bigbrotr_store::writer::{Change, CursorMove, Judged, Reading, ReadingRows, What};
+use bigbrotr_store::writer::{Judged, Reading, ReadingRows, What};
 use serde_json::Value;
 
 /// 2026-12-09 23:59:59.900 UTC: the seal of the epoch of `record`.
@@ -136,7 +136,7 @@ pub fn around(events: &[Event]) -> Window {
 }
 
 /// A record with no fault, as collect writes it and then stops cleanly: one epoch in which two relays serve every event
-/// of `events` and are heard live until W, with the gap of each at W; then the clean-stop mark (`clean_stop`). Returns
+/// of `events` and are heard live until W; then the clean-stop mark (`clean_stop`). Returns
 /// the relays.
 pub async fn record(db: &TempDb, events: &[Event]) -> Vec<RelayId> {
     let relays = relays(db, 2).await;
@@ -149,11 +149,6 @@ pub async fn record(db: &TempDb, events: &[Event]) -> Vec<RelayId> {
     }
     for &r in &relays {
         epoch.push_reading(live(r, W_MS));
-        epoch.push_cursor(CursorMove {
-            relay: r,
-            pos: Change::Set(W_MS),
-            pinned: Change::Keep,
-        });
     }
     testkit::seal(&mut epoch, SEAL_MS, W_MS);
     db.writer().await.commit(&epoch).await.unwrap();

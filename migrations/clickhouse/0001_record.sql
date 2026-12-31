@@ -78,8 +78,8 @@ SETTINGS index_granularity = 2048,           -- collect asks for the relays of s
          storage_policy = 'record';
 
 -- Each reading of a relay: what was asked, how far down it was read, and why it ended. What presence_changes does not say
--- of a time, this table says whether anybody looked. A reading that goes on is written again as it gets further, a live one
--- each hour; the row that ended last stands.
+-- of a time, this table says whether anybody looked. A reading that goes on is written again as it gets further: the
+-- row that ended last stands.
 CREATE TABLE IF NOT EXISTS readings (
   relay      UInt32 CODEC(Delta, ZSTD(1)),              -- registry id of the address that was read
   started_at DateTime64(3) CODEC(Delta, ZSTD(1)),

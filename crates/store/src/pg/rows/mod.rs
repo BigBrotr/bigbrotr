@@ -2,7 +2,7 @@
 //! or writes these tables (docs/spec/code.md#lanes, docs/spec/data.md#postgresql).
 //!
 //! Each function takes any `GenericClient`: a plain connection, or the transaction of the caller (the epoch
-//! transaction of docs/spec/data.md#postgresql writes the cursors with the batch row). A write that
+//! transaction writes the counts of `seen` with the batch row). A write that
 //! changes more than one row is one statement, so it is whole or absent on a plain connection too. Times are
 //! arguments, never the clock of the database, so a test injects them. No business rule lives here: the census decides
 //! relay state, maintain decides compaction; a function writes what its caller decided.

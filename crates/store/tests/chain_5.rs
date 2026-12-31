@@ -9,7 +9,7 @@ use bigbrotr_core::{Access, Event, KindRuns, Level, RelayId, Window};
 use bigbrotr_replay::fixtures::{synthetic, synthetic_at};
 use bigbrotr_store::dedupe::Seen;
 use bigbrotr_store::testkit::{self, Manual, TempDb};
-use bigbrotr_store::writer::{Ack, Change, Lane, Lanes, Looked, LookedAt};
+use bigbrotr_store::writer::{Ack, Lane, Lanes, Looked, LookedAt};
 use sha2::{Digest, Sha256};
 
 use chain_common::*;
@@ -22,7 +22,7 @@ mod chain {
     use bigbrotr_store::metrics::StoreMetrics;
     use bigbrotr_store::pg::rows::epoch_journal::{AT_ONCE, PART};
     use bigbrotr_store::pg::rows::open_epoch;
-    use bigbrotr_store::writer::{Acked, Hot, Most, Writer};
+    use bigbrotr_store::writer::{Acked, ColdBytes, Hot, Most, Writer};
     use tokio::sync::{mpsc, watch};
 
     use super::*;
@@ -31,6 +31,7 @@ mod chain {
     struct Both {
         rows: Rows,
         acks: Lanes<watch::Receiver<Option<Ack>>>,
+        cold: Lanes<watch::Receiver<ColdBytes>>,
         clocks: Lanes<Manual>,
         metrics: StoreMetrics,
         /// What each acknowledged epoch of both lanes tells, as collect gets it.
@@ -64,6 +65,10 @@ mod chain {
                 live: of(writers.live, &clocks.live),
                 bulk: of(writers.bulk, &clocks.bulk),
             };
+            let cold = Lanes {
+                live: writers.live.cold(),
+                bulk: writers.bulk.cold(),
+            };
             let (rows, items) = chain::queues(&writers);
             let ends = Lanes::each(|_| watch::channel(None));
             let acks = Lanes {
@@ -78,6 +83,7 @@ mod chain {
             Both {
                 rows,
                 acks,
+                cold,
                 clocks,
                 metrics,
                 acked,
@@ -183,7 +189,7 @@ mod chain {
             Lane::Live => testkit::heard(relay, started_ms, ended_ms),
             Lane::Bulk => read_from(relay, started_ms, ended_ms),
         };
-        Item::Reading(Box::new(rows), Change::Keep)
+        Item::Reading(Box::new(rows))
     }
 
     /// The numbers that the bulk lane holds.
@@ -421,19 +427,19 @@ mod chain {
     // Property: a copy of a body that the other lane has not acknowledged goes out only after that acknowledgement,
     // and before the reading that it came in; and a kill at each step of the chain of the body, or of the chain of the
     // copy, leaves neither a copy without its body nor a body without a copy, once the next start has completed the
-    // journal. A copy that such a kill loses is asked again: no reading says that its time was looked at, and in live its
-    // cursor holds at or before it. Both directions: the body in the live lane and in the bulk lane. Source of truth: the
-    // anti-joins, the `cursor` and `batch` rows and the readings, by SQL.
+    // journal. A copy that such a kill loses is asked again: no reading says that its time was looked at. While it waits,
+    // the times that the writer gives have it. Both directions: the body in the live lane and in the bulk lane. Source of truth: the anti-joins and the readings,
+    // by SQL.
     #[tokio::test]
     async fn a_copy_follows_its_body_across_lanes() {
         let db = TempDb::without_fsync().await;
         // (the lane of the body, whether its own chain is killed, else that of the copy, the step)
         let mut cases = Vec::new();
         for lane in Lane::ALL {
-            cases.extend(STEPS.map(|step| (lane, true, step)));
             cases.extend(
                 ["relays", "presence_changes", "readings", "batch"].map(|s| (lane, false, s)),
             );
+            cases.extend(STEPS.map(|step| (lane, true, step)));
         }
         // Each with a row in `tags`, so every step has something to insert.
         let mut events = synthetic(20 * cases.len());
@@ -479,6 +485,8 @@ mod chain {
             } else {
                 before = Some(both.epoch(of_copy).await.epoch);
                 assert_eq!(readings(&db, relays[1]).await, 0, "{case}");
+                let pinned = both.cold.of(of_copy).borrow().pinned.clone();
+                assert_eq!(pinned, [(relays[1], recv + 1)].into(), "{case}");
                 both.epoch(of_body).await;
                 assert!(has_copy(&db, e, relays[0]).await, "{case}");
                 refuse(&db, step).await;
@@ -501,15 +509,6 @@ mod chain {
             assert_eq!(events_without_copy(&db).await, 0, "{case}: start");
             if !has_copy(&db, e, relays[1]).await {
                 assert_eq!(readings(&db, relays[1]).await, 0, "{case}");
-                if of_copy == Lane::Live {
-                    let w = "SELECT coalesce((extract(epoch FROM max(w)) * 1000)::bigint, 0) \
-                             FROM batch WHERE writer = 'live'";
-                    let pinned = pinned_of(&db, relays[1]).await;
-                    assert!(
-                        pg_count(&db, w).await <= recv || pinned.is_some_and(|p| p <= recv + 1),
-                        "{case}: pinned {pinned:?}"
-                    );
-                }
             }
 
             // The next run asks both again, and nothing is killed.
@@ -521,7 +520,8 @@ mod chain {
             both.epoch(of_copy).await;
             assert!(has_copy(&db, e, relays[1]).await, "{case}: again");
             assert_eq!(readings(&db, relays[1]).await, 1, "{case}: again");
-            assert_eq!(pinned_of(&db, relays[1]).await, None, "{case}: again");
+            let pinned = both.cold.of(of_copy).borrow().pinned.clone();
+            assert_eq!(pinned, [].into(), "{case}: again");
             both.kill().await;
             assert_eq!(copies_without_event(&db).await, 0, "{case}: again");
         }
@@ -568,9 +568,8 @@ mod chain {
 
     // Property: the rows of 30 old months that have waited 300 s go out at the same pace in both lanes, 2 parts a
     // second: 4 months in each epoch of 2 s of live, 20 in one of 10 s of history. Before the 300 s an epoch of live
-    // takes none and one of history 4; the rows that wait after it pin the cursor of their relay in live, never in
-    // history. Source of truth: the months of the stored bodies and the cursor by SQL, docs/spec/flow.md#epoch ("Hot
-    // and cold months"), docs/spec/flow.md#lanes (only the live lane writes a cursor).
+    // takes none and one of history 4. Source of truth: the months of the stored bodies by SQL, docs/spec/flow.md#epoch
+    // ("Hot and cold months").
     #[tokio::test]
     async fn cold_parts_follow_the_length_of_the_epoch() {
         let db = TempDb::without_fsync().await;
@@ -580,9 +579,9 @@ mod chain {
             .map(|i| synthetic_at(1, 1_609_459_200 + i * 31 * 86_400).remove(0))
             .collect();
         let months = "SELECT uniqExact(toYYYYMM(toDateTime(created_at, 'UTC'))) FROM events";
-        for (relay, lane, after, pinned) in [
-            (relays[0], Lane::Live, [0, 4, 8], Some(SEAL_MS)),
-            (relays[1], Lane::Bulk, [4, 24, 30], None),
+        for (relay, lane, after) in [
+            (relays[0], Lane::Live, [0, 4, 8]),
+            (relays[1], Lane::Bulk, [4, 24, 30]),
         ] {
             let cold = Hot::Recent;
             let mut both = Both::start_with(db.writers().await, SEAL_MS, cold);
@@ -595,7 +594,6 @@ mod chain {
             }
             both.epoch(lane).await;
             assert_eq!(ch_count(&db, months).await, after[0], "{lane:?}");
-            assert_eq!(pinned_of(&db, relay).await, pinned, "{lane:?}");
             let mut acks = both.acks.of(lane).clone();
             acks.mark_unchanged();
             both.clocks.of(lane).set(SEAL_MS + 300_000);
@@ -1217,7 +1215,7 @@ mod one_sync {
     }
 
     // Property: after a power cut the next start gives back every row of each acknowledged epoch of live that no call had
-    // covered, in every table, and moves no cursor; the walk by arrival gets them under a new number. Source of truth:
+    // covered, in every table; the walk by arrival gets them under a new number. Source of truth:
     // the rows before the cut.
     #[tokio::test]
     async fn a_power_cut_takes_no_row_of_live() {
@@ -1235,10 +1233,6 @@ mod one_sync {
                 .all(|(table, rows)| !rows.is_empty() || *table == "check_day")
         );
         let last = pg_count(&db, "SELECT max(epoch) FROM batch").await;
-        let cursors = "SELECT string_agg(relay || ' ' || pos, ',' ORDER BY relay) FROM cursor";
-        let cursor =
-            async || -> String { db.postgres().query_one(cursors, &[]).await.unwrap().get(0) };
-        let moved = cursor().await;
         drop(w);
         cut(&db).await;
 
@@ -1249,7 +1243,6 @@ mod one_sync {
             let then = &before.iter().find(|(t, _)| *t == table).unwrap().1;
             assert!(now == *then, "{table}");
         }
-        assert_eq!(cursor().await, moved);
         assert!(
             ch_count(&db, "SELECT min(epoch) FROM by_arrival").await > u64::try_from(last).unwrap()
         );
@@ -1259,7 +1252,7 @@ mod one_sync {
     }
 
     // Property: an epoch of live that a stop cut before its acknowledgement ends at the next start as its chain would
-    // have: every row, its `batch` row and its cursors, under its own number, or under a new one once that was freed.
+    // have: every row, its `batch` row and its counts, under its own number, or under a new one once that was freed.
     // Source of truth: the events and the relays of the epoch, and the rows in both engines.
     #[tokio::test]
     async fn a_cut_epoch_of_live_ends_at_the_next_start() {
@@ -1271,7 +1264,7 @@ mod one_sync {
             refuse(&db, "batch").await;
             testkit::commit(&mut w, &mut epoch).await.unwrap_err();
             allow(&db, "batch").await;
-            assert_eq!(db.store().cursor(relays[0]).await.unwrap(), None);
+            assert_eq!(pg_count(&db, "SELECT count(*) FROM seen").await, 0);
             let number = pg_count(&db, "SELECT epoch FROM open_epoch").await;
             drop(w);
             cut(&db).await;
@@ -1291,9 +1284,7 @@ mod one_sync {
                 20
             );
             assert_eq!(ch_count(&db, "SELECT count() FROM readings FINAL").await, 3);
-            let first = events.iter().map(|e| e.created_at).min().unwrap();
-            let first = i64::try_from(first).unwrap();
-            assert_eq!(db.store().cursor(relays[0]).await.unwrap(), Some(first));
+            assert_eq!(pg_count(&db, "SELECT events FROM seen").await, 20);
             let acknowledged = pg_count(&db, "SELECT epoch FROM batch").await;
             assert_eq!(acknowledged == number, !freed);
             assert_eq!(pg_count(&db, EPOCHS).await, 0);

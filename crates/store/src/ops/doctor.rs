@@ -1,4 +1,4 @@
-//! `bigbrotr doctor`: the engines, the schema, the data counts, the six record invariants, the parts of the record
+//! `bigbrotr doctor`: the engines, the schema, the data counts, the five record invariants, the parts of the record
 //! tables and the free disk; then one finding per problem and their count (docs/spec/cli.md#doctor). It writes
 //! nothing. The two invariants that read the record come from `invariant_day` for the days that the day job checked and
 //! are read on the record for the open days; a closed day that it has not checked is named, and `--full` reads every
@@ -240,9 +240,6 @@ pub struct Invariants {
     /// `readings` whose `ended_at` is after W, the `w` of the newest `batch` row of the lane that wrote them: a claim
     /// that no acknowledged epoch holds.
     pub readings_beyond_data: u64,
-    // docs/spec/collect.md#start-stop-crash.
-    /// Cursors after W, which `reconcile` moves back to it.
-    pub cursors_beyond_acknowledged: u64,
     /// Relays that a `presence_changes` or `readings` row names and the ClickHouse table `relays` does not hold.
     pub relays_missing_in_clickhouse: u64,
     /// PostgreSQL sequences whose next value gives an id that ClickHouse already holds: `relay` against
@@ -358,7 +355,7 @@ pub struct Summary {
 
 /// A finding names at most this many stored insert days one by one.
 const STORED_DAYS_NAMED: usize = 5;
-/// The fix of the three invariants that `reconcile` repairs (docs/spec/cli.md#doctor); `RECONCILE_AGAIN` follows it.
+/// The fix of the two invariants that `reconcile` repairs (docs/spec/cli.md#doctor); `RECONCILE_AGAIN` follows it.
 pub const RECONCILE: &str = "bigbrotr reconcile: repairs this from the record and deletes nothing; then bigbrotr doctor shows 0";
 const RECONCILE_AGAIN: &str = "bigbrotr doctor --report > report.json: if it comes back after reconcile, open an issue and attach the file";
 /// The fix of an invariant that no command repairs: the record lost rows that it acknowledged.
@@ -962,17 +959,15 @@ enum Invariant {
     CopiesWithoutEvent,
     EventsWithoutCopy,
     ReadingsBeyondData,
-    CursorsBeyondAcknowledged,
     RelaysMissingInClickhouse,
     IdentitySequencesBehindData,
 }
 
 impl Invariant {
-    const ALL: [Invariant; 6] = [
+    const ALL: [Invariant; 5] = [
         Invariant::CopiesWithoutEvent,
         Invariant::EventsWithoutCopy,
         Invariant::ReadingsBeyondData,
-        Invariant::CursorsBeyondAcknowledged,
         Invariant::RelaysMissingInClickhouse,
         Invariant::IdentitySequencesBehindData,
     ];
@@ -983,7 +978,6 @@ impl Invariant {
             Invariant::CopiesWithoutEvent => "copies_without_event",
             Invariant::EventsWithoutCopy => "events_without_copy",
             Invariant::ReadingsBeyondData => "readings_beyond_data",
-            Invariant::CursorsBeyondAcknowledged => "cursors_beyond_acknowledged",
             Invariant::RelaysMissingInClickhouse => "relays_missing_in_clickhouse",
             Invariant::IdentitySequencesBehindData => "identity_sequences_behind_data",
         }
@@ -1002,14 +996,13 @@ impl Invariants {
             Invariant::CopiesWithoutEvent => self.copies_without_event,
             Invariant::EventsWithoutCopy => self.events_without_copy,
             Invariant::ReadingsBeyondData => self.readings_beyond_data,
-            Invariant::CursorsBeyondAcknowledged => self.cursors_beyond_acknowledged,
             Invariant::RelaysMissingInClickhouse => self.relays_missing_in_clickhouse,
             Invariant::IdentitySequencesBehindData => self.identity_sequences_behind_data,
         }
     }
 
-    /// The six keys and values, in the order of the document.
-    pub fn list(&self) -> [(&'static str, u64); 6] {
+    /// The five keys and values, in the order of the document.
+    pub fn list(&self) -> [(&'static str, u64); 5] {
         Invariant::ALL.map(|i| (i.key(), self.get(i)))
     }
 }
@@ -1034,12 +1027,6 @@ fn invariant_finding(invariant: Invariant, n: u64, days: &[Day]) -> Finding {
                 "{n} readings end after W, the watermark of the last acknowledged epoch: they claim what no acknowledged epoch holds"
             ),
             &[REPORT][..],
-        ),
-        Invariant::CursorsBeyondAcknowledged => (
-            format!(
-                "{n} cursors claim live events that the record does not hold: the record lost rows after they were acknowledged, or a restore was partial"
-            ),
-            &[RECONCILE, RECONCILE_AGAIN][..],
         ),
         Invariant::RelaysMissingInClickhouse => (
             format!(
@@ -1280,10 +1267,9 @@ async fn invariants(
     let events_without_copy = stored[1].0 + found.counts[1];
     let relays_missing_in_clickhouse = relays_missing(ch, limits).await?;
 
-    // A writer can commit while doctor reads. It writes the ClickHouse rows of an epoch, then moves W and the
-    // cursors in one PostgreSQL transaction, and an id leaves its sequence before its row reaches ClickHouse. So
-    // each ClickHouse read that a PostgreSQL value bounds comes before that value, and W, the cursors and the
-    // sequences come from one snapshot: an epoch that commits between two reads is never a fault. The epoch of a
+    // A writer can commit while doctor reads. It writes the ClickHouse rows of an epoch, then moves W in a
+    // PostgreSQL transaction, and an id leaves its sequence before its row reaches ClickHouse. So each ClickHouse read
+    // that a PostgreSQL value bounds comes before that value, and W and the sequences come from one snapshot: an epoch that commits between two reads is never a fault. The epoch of a
     // reading after W can still be in flight, so W is read again once that epoch is over.
     let pg = store.postgres();
     // Each W only grows: a reading after that of the snapshot below is after this one too.
@@ -1332,7 +1318,6 @@ async fn invariants(
         copies_without_event,
         events_without_copy,
         readings_beyond_data: crate::count(readings_beyond_data),
-        cursors_beyond_acknowledged: progress.cursors_beyond,
         relays_missing_in_clickhouse,
         identity_sequences_behind_data: behind.iter().map(|b| u64::from(*b)).sum(),
     };
@@ -1769,15 +1754,13 @@ fn written(w: &Lanes<i64>, method: &str) -> i64 {
     }
 }
 
-/// W, the cursors above it and the next value of each id sequence, from one PostgreSQL statement and so one snapshot.
+/// W and the next value of each id sequence, from one PostgreSQL statement and so one snapshot.
 struct Progress {
     /// The W of each lane.
     w: Lanes<i64>,
     relay_next: i64,
     import_next: i64,
     rank_next: i64,
-    /// The cursors above W.
-    cursors_beyond: u64,
 }
 
 impl Progress {
@@ -1789,16 +1772,14 @@ impl Progress {
                     "SELECT {}, {}, \
                      (SELECT CASE WHEN is_called THEN last_value + 1 ELSE last_value END FROM relay_id_seq), \
                      (SELECT CASE WHEN is_called THEN last_value + 1 ELSE last_value END FROM import_id), \
-                     (SELECT CASE WHEN is_called THEN last_value + 1 ELSE last_value END FROM rank_run), \
-                     (SELECT count(*) FROM cursor WHERE pos > {})",
+                     (SELECT CASE WHEN is_called THEN last_value + 1 ELSE last_value END FROM rank_run)",
                     w_ms(Lane::Live),
-                    w_ms(Lane::Bulk),
-                    w_ms(Lane::Live)
+                    w_ms(Lane::Bulk)
                 ),
                 &[],
             )
             .await
-            .map_err(pg_error("read W, the cursors and the sequences"))?;
+            .map_err(pg_error("read W and the sequences"))?;
         let at = |i: usize| row.get::<_, i64>(i);
         Ok(Progress {
             w: Lanes {
@@ -1808,7 +1789,6 @@ impl Progress {
             relay_next: at(2),
             import_next: at(3),
             rank_next: at(4),
-            cursors_beyond: u64::try_from(at(5)).unwrap_or(0),
         })
     }
 }

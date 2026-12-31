@@ -75,7 +75,7 @@ flowchart LR
   N -->|checks| CEN[census]
   COL --> CH[(ClickHouse: record and reads)]
   CEN --> CH
-  COL <--> PG[(PostgreSQL: registry, cursors, jobs)]
+  COL <--> PG[(PostgreSQL: registry, jobs)]
   CEN <--> PG
   MAI[maintain] --> CH
   MAI --> PG

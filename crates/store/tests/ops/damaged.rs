@@ -570,7 +570,7 @@ async fn bad_registry_stops() {
             .await
             .unwrap();
         assert_eq!(left, Vec::<String>::new(), "{path}");
-        for table in ["relay", "job", "batch", "backup_proof", "cursor"] {
+        for table in ["relay", "job", "batch", "backup_proof"] {
             let sql = format!("SELECT count(*) FROM {table}");
             let n: i64 = b.postgres().query_one(&sql, &[]).await.unwrap().get(0);
             assert_eq!(n, 0, "{path}: {table}");

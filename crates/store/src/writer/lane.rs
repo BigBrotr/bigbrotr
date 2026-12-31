@@ -38,8 +38,7 @@ impl Default for Most {
     }
 }
 
-/// A lane of the writer of collect. The lane of a row is that of its reading. Only live has a cursor,
-/// so one lane moves it, and the order of its moves holds (docs/spec/flow.md#move-order).
+/// A lane of the writer of collect. The lane of a row is that of its reading.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum Lane {
     /// The live subscriptions and the recoveries of their gaps.

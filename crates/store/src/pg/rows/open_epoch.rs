@@ -238,7 +238,7 @@ pub(crate) async fn take_with_journal(
 
 /// `take` of the lane live, with its epoch `whole` in `live_journal` under the number that it gives, in the same
 /// transaction: with this commit the epoch is safe (docs/spec/flow.md#one-sync). `whole` as `live_journal::pack` made
-/// it, `None` for an epoch with no row and no cursor move; `ins`: its insert day. `CollectLocked` as for
+/// it, `None` for an epoch with no row; `ins`: its insert day. `CollectLocked` as for
 /// `take_with_journal`.
 pub(crate) async fn take_whole(
     c: &Client,

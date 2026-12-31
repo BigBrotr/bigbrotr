@@ -5,7 +5,7 @@
 
 mod chain_common;
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering};
 
@@ -19,7 +19,7 @@ use bigbrotr_store::chain::Item;
 use bigbrotr_store::dedupe::Seen;
 use bigbrotr_store::dedupe::fallback::{Key, resolve};
 use bigbrotr_store::testkit::{self, INSERT_INTO, TempDb};
-use bigbrotr_store::writer::{Ack, Change, ReadingRows};
+use bigbrotr_store::writer::{Ack, ReadingRows};
 use sha2::{Digest, Sha256};
 
 use chain_common::*;
@@ -345,7 +345,7 @@ async fn epoch_retry_is_idempotent() {
 }
 
 // Property: an epoch that is in no journal is acknowledged only after two good syncs of the disk, one after its bodies and
-// one after its last row: when the second one fails all its rows are in ClickHouse, and no batch row, no cursor and no
+// one after its last row: when the second one fails all its rows are in ClickHouse, and no batch row and no
 // acknowledgement. An epoch of live waits for none, and after each failed one it is sent again whole from its journal, as
 // the disk can have lost any of its rows. Source of truth: the rows in both engines, and the calls counted here.
 #[tokio::test]
@@ -372,7 +372,6 @@ async fn an_epoch_waits_for_the_disk() {
     assert_eq!(ch_count(&db, raw).await, 120);
     assert_eq!(ch_count(&db, of_locators).await, 120);
     assert_eq!(pg_count(&db, "SELECT count(*) FROM batch").await, 0);
-    assert_eq!(db.store().cursor(relays[0]).await.unwrap(), None);
 
     let (tx, rx) = tokio::sync::mpsc::channel(16);
     let (acks, ack) = tokio::sync::watch::channel(None);
@@ -398,41 +397,7 @@ async fn an_epoch_waits_for_the_disk() {
     );
 }
 
-// Property: a cursor moves only with the acknowledgement of its epoch: a failure at any step leaves it where the
-// last acknowledged epoch put it. Source of truth: the cursor row in PostgreSQL, read by the test.
-#[tokio::test]
-async fn cursor_moves_only_after_ack() {
-    let db = TempDb::without_fsync().await;
-    let relays = relays(&db, 2).await;
-    let events = synthetic(60);
-    let mut w = db.writer().await;
-    w.commit(&walk(1, &events[..30], &relays, 1_000))
-        .await
-        .unwrap();
-    let first = i64::try_from(events[..30].iter().map(|e| e.created_at).min().unwrap()).unwrap();
-    let moved = walk(2, &events[30..], &relays, 2_000);
-    let second = i64::try_from(events[30..].iter().map(|e| e.created_at).min().unwrap()).unwrap();
-    assert_ne!(first, second);
-    for step in ["readings", "batch"] {
-        refuse(&db, step).await;
-        assert!(w.commit(&moved).await.is_err(), "{step}");
-        for &r in &relays {
-            assert_eq!(db.store().cursor(r).await.unwrap(), Some(first), "{step}");
-        }
-        assert_eq!(
-            pg_count(&db, "SELECT count(*) FROM batch WHERE epoch = 2").await,
-            0
-        );
-        allow(&db, step).await;
-    }
-    let ack = w.commit(&moved).await.unwrap();
-    assert_eq!(ack.epoch, 2);
-    for &r in &relays {
-        assert_eq!(db.store().cursor(r).await.unwrap(), Some(second));
-    }
-}
-
-// Property: `run` commits every item it was sent (copies, an announced id, a reading with a change of its cursor),
+// Property: `run` commits every item it was sent (copies, an announced id, a reading),
 // and passes back the acknowledgement of the last one; it returns when the sender closes. Source of truth: the rows in
 // both engines.
 #[tokio::test]
@@ -461,12 +426,9 @@ async fn run_commits_every_item() {
     .await
     .unwrap();
     let window = around(&events);
-    tx.send(Item::Reading(
-        Box::new(read(relays[1], window, 0)),
-        Change::Set(42),
-    ))
-    .await
-    .unwrap();
+    tx.send(Item::Reading(Box::new(read(relays[1], window, 0))))
+        .await
+        .unwrap();
     drop(tx);
     chain.await.unwrap().unwrap();
     let last = ack.borrow().unwrap();
@@ -491,7 +453,6 @@ async fn run_commits_every_item() {
         1
     );
     assert_eq!(ch_count(&db, "SELECT count() FROM readings FINAL").await, 1);
-    assert_eq!(db.store().cursor(relays[1]).await.unwrap(), Some(42));
     assert_eq!(copies_without_event(&db).await, 0);
 }
 
@@ -663,80 +624,6 @@ async fn lean_row_replaced_by_full() {
 
 mod writer {
     use super::*;
-
-    // Property: the `pos` statement of a start sets the live `pos` of each relay to the earliest of the time W less
-    // the longest that a dead socket goes unseen, its `pinned` time and its `pos`: a relay with no cursor row or no position
-    // gets the first, an older gap keeps its start, a `pinned` time before it wins and stays. A relay outside the run with a cursor gets the same, and is not returned.
-    // With no `batch` row of collect, or with only rows of `w` 0, nothing is written. Source of truth:
-    // docs/spec/collect.md#live (the `pos` statement), the `cursor` rows read by SQL against the values the test set.
-    #[tokio::test]
-    async fn live_gaps_take_the_earliest() {
-        const UNHEARD: std::time::Duration = std::time::Duration::from_secs(180);
-        const FROM: i64 = W_MS - 180_000;
-        let db = TempDb::without_fsync().await;
-        let r = relays(&db, 6).await;
-        let key = |r: RelayId| i32::try_from(r.0).unwrap();
-        let pg = db.postgres();
-        // r[0] no position; r[1] a gap 100 ms before `FROM`; r[2] `pinned` before it; r[3] `pinned` after W; r[4] no row;
-        // r[5] outside the run, with no position.
-        for (relay, pos, pinned) in [
-            (r[0], None, None),
-            (r[1], Some(FROM - 100), None),
-            (r[2], Some(FROM - 100), Some(FROM - 200)),
-            (r[3], None, Some(W_MS + 1)),
-            (r[5], None, None),
-        ] {
-            pg.execute(
-                "INSERT INTO cursor (relay, pos, pinned) VALUES ($1, $2, $3)",
-                &[&key(relay), &pos, &pinned],
-            )
-            .await
-            .unwrap();
-        }
-        let run = &r[..5];
-        let before = live_cursors(&db).await;
-        let mut w = db.writer().await;
-        assert_eq!(w.live_gaps(run, UNHEARD).await.unwrap(), HashMap::new());
-        let mut zero = testkit::epoch(1);
-        testkit::seal(&mut zero, SEAL_MS, 0);
-        w.commit(&zero).await.unwrap();
-        assert_eq!(w.live_gaps(run, UNHEARD).await.unwrap(), HashMap::new());
-        assert_eq!(live_cursors(&db).await, before);
-
-        let mut epoch = testkit::epoch(2);
-        testkit::seal(&mut epoch, SEAL_MS, W_MS);
-        w.commit(&epoch).await.unwrap();
-        let want = HashMap::from([
-            (r[0], FROM),
-            (r[1], FROM - 100),
-            (r[2], FROM - 200),
-            (r[3], FROM),
-            (r[4], FROM),
-        ]);
-        assert_eq!(w.live_gaps(run, UNHEARD).await.unwrap(), want);
-        assert_eq!(
-            live_cursors(&db).await,
-            vec![
-                (key(r[0]), Some(FROM), None),
-                (key(r[1]), Some(FROM - 100), None),
-                (key(r[2]), Some(FROM - 200), Some(FROM - 200)),
-                (key(r[3]), Some(FROM), Some(W_MS + 1)),
-                (key(r[4]), Some(FROM), None),
-                (key(r[5]), Some(FROM), None),
-            ]
-        );
-    }
-
-    /// The cursors: relay, `pos`, `pinned`, by relay.
-    async fn live_cursors(db: &TempDb) -> Vec<(i32, Option<i64>, Option<i64>)> {
-        db.postgres()
-            .query("SELECT relay, pos, pinned FROM cursor ORDER BY relay", &[])
-            .await
-            .unwrap()
-            .iter()
-            .map(|r| (r.get(0), r.get(1), r.get(2)))
-            .collect()
-    }
 
     // Property: an epoch sealed at 23:59:59.900 UTC and committed on a later day carries the day of the seal in
     // `ins` on every row and in its `batch` row, also when its rows were pushed before the seal. Source of truth:
@@ -1227,18 +1114,18 @@ mod pg {
     use super::*;
 
     // Property: the transaction of an epoch is atomic: a backend killed inside it leaves neither the batch row nor
-    // a cursor nor the line of an acknowledged epoch, and the next commit of the same epoch, on a new connection,
-    // writes both rows and one line.
-    // Source of truth: the batch and cursor tables, read by the test.
+    // a count of what it brought nor the line of an acknowledged epoch, and the next commit of the same epoch, on a new
+    // connection, writes both rows and one line.
+    // Source of truth: the batch and seen tables, read by the test.
     #[tokio::test]
     async fn epoch_commit_is_atomic() {
         let db = TempDb::without_fsync().await;
         let relays = relays(&db, 3).await;
         let epoch = walk(1, &synthetic(20), &relays, 1_000);
         let mut w = db.writer().await;
-        // The test's connection holds a lock that the cursor writes of the transaction wait on, after its batch row.
+        // The test's connection holds a lock that the count of the transaction waits on, after its batch row.
         db.postgres()
-            .batch_execute("BEGIN; LOCK TABLE cursor IN EXCLUSIVE MODE")
+            .batch_execute("BEGIN; LOCK TABLE seen IN EXCLUSIVE MODE")
             .await
             .unwrap();
         let mut killed = false;
@@ -1260,16 +1147,16 @@ mod pg {
         assert!(killed && result.is_err(), "{result:?}");
         assert_eq!(log::take_acknowledged(), []);
         assert_eq!(pg_count(&db, "SELECT count(*) FROM batch").await, 0);
-        assert_eq!(pg_count(&db, "SELECT count(*) FROM cursor").await, 0);
+        assert_eq!(pg_count(&db, "SELECT count(*) FROM seen").await, 0);
         let ack = w.commit(&epoch).await.unwrap();
         assert_eq!(pg_count(&db, "SELECT count(*) FROM batch").await, 1);
-        assert_eq!(pg_count(&db, "SELECT count(*) FROM cursor").await, 3);
+        assert_eq!(pg_count(&db, "SELECT events FROM seen").await, 20);
         assert_eq!(log::take_acknowledged(), [ack_line(&db, &ack).await]);
     }
 
     // Property: an epoch number whose `batch` row another writer committed is never acknowledged, and the
-    // transaction that found it moves no cursor; the `batch` row stays the other writer's. Source of truth: the
-    // batch and cursor tables, read by the test, and data.md#postgresql (`w`: "all rows of this writer up to w are
+    // transaction that found it counts nothing; the `batch` row stays the other writer's. Source of truth: the
+    // batch and seen tables, read by the test, and data.md#postgresql (`w`: "all rows of this writer up to w are
     // written").
     #[tokio::test]
     async fn epoch_of_another_writer_is_refused() {
@@ -1277,9 +1164,11 @@ mod pg {
         let relays = relays(&db, 2).await;
         // Both writers open before either commits, so both number their first epoch 1.
         let (mut w1, mut w2) = (db.writer().await, db.writer().await);
+        let event = synthetic(1).remove(0);
         let epoch = |relay, w_ms| {
             let mut e = testkit::epoch(1);
-            e.push_cursor(gap(relay, 42));
+            let known = known_copy(&event, relay, STARTED_MS);
+            e.push(known, Seen::Known { sig8: None });
             testkit::seal(&mut e, SEAL_MS, w_ms);
             e
         };
@@ -1302,13 +1191,14 @@ mod pg {
             .map(|r| (r.get(0), r.get(1)))
             .collect();
         assert_eq!(batch, [(1, 1_000_000)]);
-        assert_eq!(db.store().cursor(relays[1]).await.unwrap(), None);
-        assert_eq!(db.store().cursor(relays[0]).await.unwrap(), Some(42));
+        let counted = db.postgres().query_one("SELECT relays FROM seen", &[]);
+        let counted: Vec<i32> = counted.await.unwrap().get(0);
+        assert_eq!(counted, [i32::try_from(relays[0].0).unwrap()]);
     }
 
     // Property: a transaction that committed but whose answer the writer never read is acknowledged by the retry
     // of its epoch, with no second transaction; the commit stopped between the write and its log line writes no
-    // line, and the retry writes one. Source of truth: the batch and cursor tables, read by the test.
+    // line, and the retry writes one. Source of truth: the batch and seen tables, read by the test.
     #[tokio::test]
     async fn lost_answer_is_acknowledged() {
         let db = TempDb::without_fsync().await;
@@ -1342,7 +1232,7 @@ mod pg {
         let ack = w.commit(&epoch).await.unwrap();
         assert_eq!(ack.epoch, 1);
         assert_eq!(pg_count(&db, "SELECT count(*) FROM batch").await, 1);
-        assert_eq!(pg_count(&db, "SELECT count(*) FROM cursor").await, 3);
+        assert_eq!(pg_count(&db, "SELECT events FROM seen").await, 20);
         assert_eq!(log::take_acknowledged(), [ack_line(&db, &ack).await]);
     }
 
@@ -1427,7 +1317,7 @@ async fn provenance_off_writes_no_copies() {
     }
     for &r in &served {
         let rows = Box::new(read(r, around(&events), 0));
-        tx.send(Item::Reading(rows, Change::Keep)).await.unwrap();
+        tx.send(Item::Reading(rows)).await.unwrap();
     }
     drop(tx);
     chain.await.unwrap().unwrap();
@@ -1517,10 +1407,9 @@ async fn a_copy_with_provenance_off_is_refused() {
             served[1],
             Access::Anon,
         ),
-        Item::Reading(
-            Box::new(ReadingRows::new(&reading(served[0], window, 0), &[gone]).unwrap()),
-            Change::Keep,
-        ),
+        Item::Reading(Box::new(
+            ReadingRows::new(&reading(served[0], window, 0), &[gone]).unwrap(),
+        )),
     ];
     for item in items {
         let writer = db

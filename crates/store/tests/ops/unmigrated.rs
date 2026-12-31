@@ -66,7 +66,7 @@ async fn ledger_behind(db: &TempDb, engine: &str) -> u32 {
 }
 
 /// What reconcile would change on this pair: the tables of each engine, the relay copies in ClickHouse, and the
-/// cursors and the sequences in PostgreSQL.
+/// sequences in PostgreSQL.
 async fn state(db: &TempDb) -> (Vec<String>, u64, Vec<String>) {
     let ch = db.clickhouse();
     let tables: Vec<String> = ch
@@ -94,20 +94,11 @@ async fn state(db: &TempDb) -> (Vec<String>, u64, Vec<String>) {
         .fetch_one()
         .await
         .unwrap();
-    for sql in [
-        "SELECT relay || ' ' || coalesce(pos::text, '-') FROM cursor ORDER BY 1",
-        "SELECT 'relay_id_seq ' || last_value || ' ' || is_called FROM relay_id_seq \
-         UNION ALL SELECT 'host_id_seq ' || last_value || ' ' || is_called FROM host_id_seq \
-         UNION ALL SELECT 'import_id ' || last_value || ' ' || is_called FROM import_id",
-    ] {
-        rows.extend(
-            pg.query(sql, &[])
-                .await
-                .unwrap()
-                .iter()
-                .map(|r| r.get::<_, String>(0)),
-        );
-    }
+    let sql = "SELECT 'relay_id_seq ' || last_value || ' ' || is_called FROM relay_id_seq \
+               UNION ALL SELECT 'host_id_seq ' || last_value || ' ' || is_called FROM host_id_seq \
+               UNION ALL SELECT 'import_id ' || last_value || ' ' || is_called FROM import_id";
+    let sequences = pg.query(sql, &[]).await.unwrap();
+    rows.extend(sequences.iter().map(|r| r.get::<_, String>(0)));
     (tables, copies, rows)
 }
 

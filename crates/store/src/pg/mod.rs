@@ -1,5 +1,5 @@
 //! The coordination rows in PostgreSQL (docs/spec/data.md#postgresql): the collect lock, the registry row of a
-//! relay, the cursors and the transaction of an epoch. `rows` holds the row functions of lane
+//! relay and the transaction of an epoch. `rows` holds the row functions of lane
 //! store-schema.
 
 pub(crate) mod lock;
@@ -19,7 +19,7 @@ use bigbrotr_core::{Class, EventId, RelayId, clock};
 use tokio::sync::Mutex;
 use tokio_postgres::{Client, GenericClient, Row};
 
-use crate::writer::{Ack, Change, Epoch, Lane};
+use crate::writer::{Ack, Epoch, Lane};
 use crate::{Error, Store, pg_error, registry};
 use lock::Key;
 use rows::endpoint::{self, Endpoint, Random, Scheme, Step1};
@@ -128,20 +128,6 @@ impl Store {
             .await?;
         let id = u32::try_from(id).map_err(|_| Error::NoRelay { relay: 0 })?;
         Ok((RelayId(id), host_id(host)))
-    }
-
-    /// The start of the oldest gap of `relay` that no recovery answered, in Unix milliseconds; `None`: it has none
-    /// (docs/spec/collect.md#live).
-    pub async fn cursor(&self, relay: RelayId) -> Result<Option<i64>, Error> {
-        let relay = relay_key(relay)?;
-        let row = self
-            .postgres_run(Again::Always, |pg| async move {
-                pg.query_opt("SELECT pos FROM cursor WHERE relay = $1", &[&relay])
-                    .await
-                    .map_err(pg_error("read a cursor"))
-            })
-            .await?;
-        Ok(row.and_then(|r| r.get::<_, Option<i64>>(0)))
     }
 
     /// W, in Unix milliseconds: the receive time up to which every live row of every relay is in a confirmed epoch
@@ -657,7 +643,7 @@ pub struct Probed {
 
 /// The W of a lane: the highest `w` of its `batch` rows, not the `w` of its newest row: the first epoch after a restart
 /// is sealed with W 0 when the producer has sent no watermark yet (`chain::lane`). W alone is that of the live lane;
-/// that of the bulk lane is the watermark of history, which no live cursor may pass for.
+/// that of the bulk lane is the watermark of history.
 pub(crate) async fn w_ms(
     pg: &tokio_postgres::Client,
     lane: Lane,
@@ -1061,9 +1047,8 @@ pub(crate) struct Sent {
 }
 
 /// The transaction of an epoch, with `limit` as the `statement_timeout` of each statement, the limit of the writer's
-/// wait for the whole (docs/spec/flow.md#commit-limit): its `batch` row with W, then the cursor positions and `pinned`
-/// times that moved (docs/spec/flow.md#epoch, step 5), the counts of `seen`, the richer rows of stored ids by kind, `raised`, and
-/// the deletes of the `epoch_journal` and `open_epoch` rows of the epoch. The rows of the epoch in `live_journal`,
+/// wait for the whole (docs/spec/flow.md#commit-limit): its `batch` row with W, the counts of `seen`, the
+/// richer rows of stored ids by kind, `raised`, and the deletes of the `epoch_journal` and `open_epoch` rows of the epoch. The rows of the epoch in `live_journal`,
 /// under the number `kept`, stay until a call covers it; those of the epochs `on_disk` go. `sent` is the last
 /// transaction sent before this one. When that transaction is of this epoch and committed, its answer was lost (or the epoch is sent again after
 /// its ack): only the journal row, which a send after the ack wrote again, is deleted. Any other `batch` row of this
@@ -1121,33 +1106,6 @@ pub(crate) async fn commit_epoch(
         epoch: ack.epoch,
         xid,
     });
-    // One statement per column: a move writes only what it changes, and a cursor with no row gets one.
-    let (mut pos, mut pinned) = (Moves::default(), Moves::default());
-    for (&relay, m) in epoch.cursors() {
-        let key = relay_key(relay)?;
-        for (column, change) in [(&mut pos, m.pos), (&mut pinned, m.pinned)] {
-            match change {
-                Change::Keep => {}
-                Change::Set(t) => column.push(key, Some(t)),
-                Change::Clear => column.push(key, None),
-            }
-        }
-    }
-    for (column, moves) in [("pos", pos), ("pinned", pinned)] {
-        if moves.relay.is_empty() {
-            continue;
-        }
-        pg.execute(
-            &format!(
-                "INSERT INTO cursor (relay, {column}) \
-                 SELECT * FROM unnest($1::integer[], $2::bigint[]) \
-                 ON CONFLICT (relay) DO UPDATE SET {column} = EXCLUDED.{column}"
-            ),
-            &[&moves.relay, &moves.value],
-        )
-        .await
-        .map_err(pg_error(at))?;
-    }
     seen::add(pg, lane, added).await?;
     // A journal row exists exactly while its epoch is not acknowledged (docs/spec/flow.md#epoch, step 5).
     end_journal(pg, epoch, journal).await?;
@@ -1185,20 +1143,6 @@ async fn end_journal(
         Ok(())
     } else {
         Err(Error::CollectLocked)
-    }
-}
-
-/// The cursor changes of one column, as the arrays of one `unnest`.
-#[derive(Default)]
-struct Moves {
-    relay: Vec<i32>,
-    value: Vec<Option<i64>>,
-}
-
-impl Moves {
-    fn push(&mut self, relay: i32, value: Option<i64>) {
-        self.relay.push(relay);
-        self.value.push(value);
     }
 }
 

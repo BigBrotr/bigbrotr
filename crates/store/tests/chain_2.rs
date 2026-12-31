@@ -14,7 +14,7 @@ use bigbrotr_core::{Access, Event, RelayId, Window};
 use bigbrotr_replay::fixtures::synthetic;
 use bigbrotr_store::dedupe::Seen;
 use bigbrotr_store::testkit::{self, TempDb};
-use bigbrotr_store::writer::{Ack, Change, CursorMove, ReadingRows};
+use bigbrotr_store::writer::{Ack, ReadingRows};
 
 use chain_common::*;
 
@@ -172,199 +172,6 @@ mod chain {
             .into_iter()
             .collect();
         assert_eq!(rows, m.neg);
-    }
-
-    /// The `batch` rows and the cursors `(relay, pos, pinned)` of `db`.
-    type Coordination = (i64, Vec<(i32, Option<i64>, Option<i64>)>);
-
-    async fn coordination(db: &TempDb) -> Coordination {
-        let pg = db.postgres();
-        let batch = pg_count(db, "SELECT count(*) FROM batch").await;
-        let cursors = pg
-            .query("SELECT relay, pos, pinned FROM cursor ORDER BY relay", &[])
-            .await
-            .unwrap()
-            .iter()
-            .map(|r| (r.get(0), r.get(1), r.get(2)))
-            .collect();
-        (batch, cursors)
-    }
-
-    fn pin(relay: RelayId, pinned: Change) -> CursorMove {
-        CursorMove {
-            relay,
-            pos: Change::Keep,
-            pinned,
-        }
-    }
-
-    // Property: an epoch with one `pos`, one `pinned` set and one `pinned` cleared commits all of them with its `batch`
-    // row. A backend killed with `pg_terminate_backend` inside the transaction, while it waits at its cursor writes,
-    // leaves none of them, and the retry commits all. The same epoch sent again after its acknowledgement, and an epoch
-    // whose COMMIT answer was lost, write nothing a second time: a cursor that moved after them stays. Source of truth:
-    // the `batch` and `cursor` rows read by SQL, against the values the test moved.
-    #[tokio::test]
-    async fn cursor_moves_in_one_transaction() {
-        let db = TempDb::without_fsync().await;
-        let r = relays(&db, 3).await;
-        let key = |r: RelayId| i32::try_from(r.0).unwrap();
-        let moves = async |relay: RelayId, pos: i64| {
-            let sql = "UPDATE cursor SET pos = $2 WHERE relay = $1";
-            db.postgres()
-                .execute(sql, &[&key(relay), &pos])
-                .await
-                .unwrap();
-        };
-        let mut w = db.writer().await;
-        let mut first = testkit::epoch(1);
-        first.push_cursor(pin(r[2], Change::Set(1_000)));
-        testkit::seal(&mut first, SEAL_MS, W_MS);
-        w.commit(&first).await.unwrap();
-        let before = coordination(&db).await;
-
-        let mut second = testkit::epoch(2);
-        second.push_cursor(gap(r[0], 1_700_000_000));
-        second.push_cursor(pin(r[1], Change::Set(2_000)));
-        // A second move of the same cursor that changes nothing keeps the first.
-        second.push_cursor(pin(r[1], Change::Keep));
-        second.push_cursor(pin(r[2], Change::Clear));
-        testkit::seal(&mut second, SEAL_MS, W_MS);
-
-        db.postgres()
-            .batch_execute("BEGIN; LOCK TABLE cursor IN EXCLUSIVE MODE")
-            .await
-            .unwrap();
-        let mut killed = false;
-        let result = {
-            let commit = w.commit(&second);
-            tokio::pin!(commit);
-            loop {
-                tokio::select! {
-                    r = &mut commit => break r,
-                    pid = waiting(&db), if !killed => {
-                        db.postgres().execute("SELECT pg_terminate_backend($1)", &[&pid]).await.unwrap();
-                        killed = true;
-                    }
-                }
-            }
-        };
-        db.postgres().batch_execute("ROLLBACK").await.unwrap();
-        assert!(killed && result.is_err(), "{result:?}");
-        assert_eq!(coordination(&db).await, before);
-
-        w.commit(&second).await.unwrap();
-        let mut want = (
-            2,
-            vec![
-                (key(r[0]), Some(1_700_000_000), None),
-                (key(r[1]), None, Some(2_000)),
-                (key(r[2]), None, None),
-            ],
-        );
-        assert_eq!(coordination(&db).await, want);
-
-        // Sent again after its acknowledgement: a cursor that moved in between stays.
-        moves(r[0], 1_710_000_000).await;
-        want.1[0].1 = Some(1_710_000_000);
-        w.commit(&second).await.unwrap();
-        assert_eq!(coordination(&db).await, want, "sent twice");
-
-        // A lost COMMIT answer: the transaction committed while the writer stopped waiting for it.
-        let mut third = testkit::epoch(3);
-        third.push_cursor(pin(r[1], Change::Clear));
-        third.push_cursor(gap(r[0], 1_690_000_000));
-        testkit::seal(&mut third, SEAL_MS, W_MS);
-        db.postgres()
-            .batch_execute(
-                "CREATE FUNCTION hold_commit() RETURNS trigger LANGUAGE plpgsql AS \
-                 $$BEGIN PERFORM pg_advisory_xact_lock(7); RETURN NULL; END$$; \
-                 CREATE CONSTRAINT TRIGGER hold_commit AFTER INSERT ON batch DEFERRABLE INITIALLY DEFERRED \
-                 FOR EACH ROW EXECUTE FUNCTION hold_commit(); \
-                 SELECT pg_advisory_lock(7)",
-            )
-            .await
-            .unwrap();
-        tokio::select! {
-            r = w.commit(&third) => panic!("COMMIT answered while held: {r:?}"),
-            _ = waiting(&db) => {}
-        }
-        db.postgres()
-            .batch_execute("SELECT pg_advisory_unlock(7)")
-            .await
-            .unwrap();
-        // The cursor moves again once the held transaction moved it.
-        moves(r[0], 1_720_000_000).await;
-        assert_eq!(w.commit(&third).await.unwrap().epoch, 3);
-        want.0 = 3;
-        want.1[0].1 = Some(1_720_000_000);
-        want.1[1].2 = None;
-        assert_eq!(coordination(&db).await, want, "lost answer");
-    }
-
-    // Property: the moves of one cursor in one epoch merge per column, and a `pos` clear writes NULL. A `pos`
-    // change (a set or a clear) and a `pinned` clear of one relay commit both, in either order; a move that changes
-    // only `pinned` keeps `pos`; of two changes of one column the later one is written, also a set after a clear; a
-    // clear of a relay with no cursor row writes a row with no position. Then doctor finds no cursor beyond the
-    // acknowledged data. Source of truth: the `cursor` rows read by SQL, against the values the test moved
-    // (docs/spec/flow.md#epoch, step 5: "a `pos` change and a `pinned` change of one cursor in one epoch both commit; of
-    // two changes of one column, the later one is written"); the invariants of `bigbrotr doctor` (lane store-ops).
-    #[tokio::test]
-    async fn cursor_move_to_null() {
-        let db = TempDb::without_fsync().await;
-        let r = relays(&db, 7).await;
-        let key = |r: RelayId| i32::try_from(r.0).unwrap();
-        let mut w = db.writer().await;
-        let at = |relay, pos, pinned| CursorMove {
-            pos,
-            ..pin(relay, pinned)
-        };
-        let mut first = testkit::epoch(1);
-        for &relay in &r[..6] {
-            first.push_cursor(at(relay, Change::Set(1_000), Change::Set(500)));
-        }
-        testkit::seal(&mut first, SEAL_MS, W_MS);
-        w.commit(&first).await.unwrap();
-
-        let mut second = testkit::epoch(2);
-        // A `pos` clear, then a `pinned` clear; and the other order.
-        second.push_cursor(at(r[0], Change::Clear, Change::Keep));
-        second.push_cursor(at(r[0], Change::Keep, Change::Clear));
-        second.push_cursor(at(r[1], Change::Keep, Change::Clear));
-        second.push_cursor(at(r[1], Change::Clear, Change::Keep));
-        // A `pos` set, then a `pinned` clear; and the other order.
-        second.push_cursor(at(r[2], Change::Set(2_000), Change::Keep));
-        second.push_cursor(at(r[2], Change::Keep, Change::Clear));
-        second.push_cursor(at(r[3], Change::Keep, Change::Clear));
-        second.push_cursor(at(r[3], Change::Set(2_000), Change::Keep));
-        // Only `pinned` moves.
-        second.push_cursor(at(r[4], Change::Keep, Change::Set(800)));
-        // A clear, then a set of `pos`.
-        second.push_cursor(at(r[5], Change::Clear, Change::Keep));
-        second.push_cursor(at(r[5], Change::Set(3_000), Change::Keep));
-        // No row yet.
-        second.push_cursor(at(r[6], Change::Clear, Change::Keep));
-        testkit::seal(&mut second, SEAL_MS, W_MS);
-        w.commit(&second).await.unwrap();
-
-        let (_, cursors) = coordination(&db).await;
-        let row = |relay, pos, pinned| (key(relay), pos, pinned);
-        assert_eq!(
-            cursors,
-            vec![
-                row(r[0], None, None),
-                row(r[1], None, None),
-                row(r[2], Some(2_000), None),
-                row(r[3], Some(2_000), None),
-                row(r[4], Some(1_000), Some(800)),
-                row(r[5], Some(3_000), Some(500)),
-                row(r[6], None, None),
-            ]
-        );
-        let invariants = invariants(&db).await;
-        assert!(
-            invariants.contains(&("cursors_beyond_acknowledged", 0)),
-            "{invariants:?}"
-        );
     }
 
     /// The quota of one relay (docs/spec/flow.md#path, step 6).
@@ -821,8 +628,7 @@ mod chain {
             assert_eq!(due, CLOCK0 + length);
             for nth in first..first + 3 {
                 run.clock.set(due - 1);
-                run.send(Item::Reading(ended(relay, nth, due - 1), Change::Keep))
-                    .await;
+                run.send(Item::Reading(ended(relay, nth, due - 1))).await;
                 run.epoch_at(due).await;
                 assert_eq!(end_of(&db, relay, nth).await, Some(due - 1));
                 let next = run.deadline().await;
@@ -928,14 +734,14 @@ mod chain {
     // Property: one relay that serves events of 242 months (the two overflow partitions included) fills cold
     // buffers of the 240 months that are not hot: its cold bytes, published at each row, reach 32 MB at the row that
     // crosses it, so a producer that stops there holds at most 32 MB and one row; they are at least the content of its
-    // cold rows. No buffer goes out before 300 s; then each epoch writes 4 cold parts, the oldest first, and the
-    // relay's `pinned` after each acknowledgement is the receive time of its oldest row not in the record. A crash in
-    // the middle of an epoch keeps that `pinned`, and every row missing from the record is received at or after it;
-    // the open live session closes there. A restart that serves the relay again from `pinned` leaves each row once
-    // and no invariant broken. Source of truth: the rows the test sent, the parts and rows read by SQL, and
-    // docs/spec/flow.md#epoch ("Hot and cold months").
+    // cold rows. No buffer goes out before 300 s; then each epoch writes 4 cold parts, the oldest first. After
+    // each acknowledgement the time that `Writer::cold` gives for the relay is that of its oldest row not in the record,
+    // and the reading of live, sent again as it goes on, reaches up to that row and no further. So after a crash in the
+    // middle of an epoch each row missing from the record was received after the end of the reading; a restart that
+    // serves the relay again from there leaves each row once and no invariant broken. Source of truth: the rows and the
+    // readings that the test sent, the parts and the rows read by SQL, docs/spec/flow.md#epoch ("Hot and cold months").
     #[tokio::test]
-    async fn cold_quota_and_pinned() {
+    async fn a_reading_speaks_for_no_row_that_a_crash_takes() {
         let db = TempDb::without_fsync().await;
         let relay = relays(&db, 1).await[0];
         db.clickhouse()
@@ -955,6 +761,8 @@ mod chain {
         let mut run = Run::start(&db, CLOCK0, COLD_QUOTA_MAX).await;
         // (event, receive time, month)
         let mut sent: Vec<(Event, i64, u32)> = Vec::new();
+        // Up to when live heard the relay, as each row of its reading says.
+        let mut ends = Vec::new();
         let mut before = 0;
         loop {
             let n = sent.len();
@@ -963,6 +771,10 @@ mod chain {
             run.send(Item::Copy(known_copy(&e, relay, recv), Seen::New, permit()))
                 .await;
             sent.push((e, recv, months[n % 242]));
+            if n.is_multiple_of(7) {
+                run.send(Item::Reading(ended(relay, 0, recv))).await;
+                ends.push(recv);
+            }
             run.settle().await;
             let now = run.cold.borrow().relays.get(&relay).copied().unwrap_or(0);
             if now >= RELAY_QUOTA {
@@ -987,14 +799,14 @@ mod chain {
         let w_ms = sent.last().unwrap().1;
         run.send(Item::Watermark(w_ms)).await;
 
-        let check_pinned = async |db: &TempDb| {
-            let present = present(db, relay).await;
-            let oldest = sent
-                .iter()
-                .filter(|s| !present.contains(&id_hex(&s.0)))
-                .map(|s| s.1)
-                .min();
-            assert_eq!(pinned_of(db, relay).await, oldest);
+        // The receive time of the oldest row that the record lacks.
+        let check = async |run: &Run| {
+            let present = present(&db, relay).await;
+            let absent = sent.iter().filter(|s| !present.contains(&id_hex(&s.0)));
+            let oldest = absent.map(|s| s.1).min().unwrap();
+            assert_eq!(run.pinned(relay), Some(oldest));
+            let heard = ends.iter().copied().filter(|&end| end < oldest).max();
+            assert_eq!(end_of(&db, relay, 0).await, heard);
             oldest
         };
         let mut seen = HashSet::new();
@@ -1006,39 +818,37 @@ mod chain {
             parts.iter().all(|p| p == "202611" || p == "202612"),
             "{parts:?}"
         );
-        assert_eq!(check_pinned(&db).await, Some(cold[0].1));
+        assert_eq!(check(&run).await, cold[0].1);
         // 300 s later every buffer is due: 4 parts per epoch, the oldest first (all came at one time: by month).
         let mut at = CLOCK0 + 300_000;
         for k in 0..10 {
             run.epoch_at(at).await;
             let parts: Vec<String> = new_parts(&db, &mut seen).await.into_iter().collect();
             assert_eq!(parts, cold_months[4 * k..4 * k + 4], "epoch {k}");
-            check_pinned(&db).await.unwrap();
+            check(&run).await;
             at = run.deadline().await;
         }
 
         // The crash: the next epoch writes its ClickHouse rows, and its transaction is refused until the chain dies.
-        let pinned = check_pinned(&db).await.unwrap();
         db.refuse_insert_postgres("batch").await;
         let due = run.deadline().await;
         run.clock.set(due);
         while new_parts(&db, &mut seen).await.is_empty() {}
         run.crash().await;
         db.allow_insert_postgres("batch").await;
-        assert_eq!(pinned_of(&db, relay).await, Some(pinned));
+        let heard = end_of(&db, relay, 0).await.unwrap();
         let kept = present(&db, relay).await;
         assert!(kept.len() < sent.len());
         for (e, recv, _) in &sent {
             assert!(
-                kept.contains(&id_hex(e)) || *recv >= pinned,
-                "row at {recv} lost below pinned {pinned}"
+                kept.contains(&id_hex(e)) || *recv > heard,
+                "the row at {recv} is lost, and the reading says that it was heard up to {heard}"
             );
         }
-        assert!(pinned < w_ms);
 
-        // The restart serves the relay again from `pinned`; the clean stop writes every cold row.
+        // The restart serves the relay again from there; the clean stop writes every cold row.
         let run = Run::start(&db, CLOCK0 + 3_600_000, COLD_QUOTA_MAX).await;
-        for (e, recv, _) in sent.iter().filter(|s| s.1 >= pinned) {
+        for (e, recv, _) in sent.iter().filter(|s| s.1 > heard) {
             run.send(Item::Copy(known_copy(e, relay, *recv), Seen::New, permit()))
                 .await;
         }
@@ -1051,140 +861,79 @@ mod chain {
             n
         );
         assert_eq!(ch_count(&db, "SELECT count() FROM events FINAL").await, n);
-        assert_eq!(pinned_of(&db, relay).await, None);
         assert_eq!(broken(&db).await, []);
     }
 
-    /// Fails unless the `pinned` times on `Writer::cold()` are, relay by relay, the `pinned` of the cursor read by
-    /// SQL: a relay with none has no entry. Returns them.
-    async fn published_is_sql(
-        db: &TempDb,
-        cold: &tokio::sync::watch::Receiver<ColdBytes>,
-        relays: &[RelayId],
-    ) -> BTreeMap<RelayId, i64> {
-        let published = cold.borrow().pinned.clone();
-        let mut sql = BTreeMap::new();
-        for &r in relays {
-            if let Some(p) = pinned_of(db, r).await {
-                sql.insert(r, p);
-            }
-        }
-        assert_eq!(published.into_iter().collect::<BTreeMap<_, _>>(), sql);
-        sql
-    }
-
-    // Property: the value on `Writer::cold()` holds, for each relay, the `pinned` time of its cursor by SQL, at
-    // every step: two relays whose rows of old months wait in cold buffers (one with an older row that came later),
-    // a third with rows of a hot month only (no entry), while an epoch that sets `pinned` is in flight (the old
-    // value: its transaction waits), after its acknowledgement (the receive time of the oldest cold row), after the
-    // cold rows are written and acknowledged (no entry, `pinned` NULL), across a crash between the cold rows written
-    // to ClickHouse and the transaction that clears `pinned` (the old value stays on both), at the open of the next
-    // writer (the value that the crash left) and after its clean stop (no entry). The cold bytes of a relay show at
-    // once, its `pinned` only with its acknowledged epoch. Source of truth: the `cursor` rows read by SQL, the receive
-    // times the test sent, and docs/spec/data.md#postgresql (`pinned`: the oldest receive time not acknowledged of a
-    // cold partition).
+    // Property: `Writer::cold` gives for each relay with cold rows the receive time of the oldest one, as the last
+    // acknowledged epoch left it: two relays whose rows of old months wait (one with an older row that came later) have an
+    // entry, a third with rows of a hot month only has none; the value changes with an acknowledgement alone, never
+    // while the epoch is in flight, and the entry goes with the epoch that writes the rows. The cold bytes of a relay show
+    // at once. Collect takes a row of a relay with no entry, or of before its time, for written, so each such row is in
+    // the record. Source of truth: the receive times that the test sent, the rows by SQL.
     #[tokio::test]
-    async fn cold_publishes_pinned() {
+    async fn cold_rows_are_published_with_their_epoch() {
         let db = TempDb::without_fsync().await;
         let r = relays(&db, 3).await;
         let (a, b, c) = (r[0], r[1], r[2]);
         let starts = month_starts(&db, &[202_305, 202_103, 202_612]).await;
         let base = synthetic(1).remove(0);
-        let mut n = 0;
-        let mut event = |start: u64| {
-            n += 1;
-            month_event(&base, start, n, 100)
-        };
         let mut run = Run::start(&db, CLOCK0, COLD_QUOTA_MAX).await;
-        let mut sent: Vec<(Event, RelayId)> = Vec::new();
+        // The rows sent: id, relay, receive time.
+        type Sent = Vec<(String, RelayId, i64)>;
+        let mut sent = Sent::new();
+        let send = async |run: &Run, sent: &mut Sent, relay, start, recv| {
+            let e = month_event(&base, start, sent.len(), 100);
+            sent.push((id_hex(&e), relay, recv));
+            let copy = Item::Copy(known_copy(&e, relay, recv), Seen::New, permit());
+            run.send(copy).await;
+        };
+        let published = async |run: &Run, sent: &Sent| {
+            let pinned: BTreeMap<_, _> = run.cold.borrow().pinned.clone().into_iter().collect();
+            for (id, relay, recv) in sent {
+                let is_written = pinned.get(relay).is_none_or(|p| p > recv);
+                let is_there = present(&db, *relay).await.contains(id);
+                assert!(is_there || !is_written, "{relay:?} {recv}: {pinned:?}");
+            }
+            pinned
+        };
         for (relay, start, recv) in [
             (a, starts[0], RECV0 + 30),
             (a, starts[0], RECV0 + 10),
             (b, starts[1], RECV0 + 20),
             (c, starts[2], RECV0 + 5),
         ] {
-            let e = event(start);
-            run.send(Item::Copy(known_copy(&e, relay, recv), Seen::New, permit()))
-                .await;
-            sent.push((e, relay));
+            send(&run, &mut sent, relay, start, recv).await;
         }
         run.settle().await;
-        let bytes = run.cold.borrow().clone();
-        assert_eq!(
-            bytes.relays.keys().copied().collect::<BTreeSet<_>>(),
-            BTreeSet::from([a, b])
-        );
-        assert!(published_is_sql(&db, &run.cold, &r).await.is_empty());
+        let bytes = run.cold.borrow().relays.clone();
+        assert_eq!(bytes.into_keys().collect::<BTreeSet<_>>(), [a, b].into());
+        assert!(run.cold.borrow().pinned.is_empty());
 
-        // The epoch that sets `pinned` is in flight: its transaction waits for `batch`.
+        // The first epoch is in flight: its transaction waits for `batch`.
         hold_batch(&db).await;
         let due = run.deadline().await;
         run.clock.set(due);
         batch_waiter(&db, None).await;
-        assert!(published_is_sql(&db, &run.cold, &r).await.is_empty());
+        assert!(run.cold.borrow().pinned.is_empty());
         db.postgres().batch_execute("COMMIT").await.unwrap();
         let want = run.number(due);
         ack_of(&mut run, want).await;
-        assert_eq!(
-            published_is_sql(&db, &run.cold, &r).await,
-            BTreeMap::from([(a, RECV0 + 10), (b, RECV0 + 20)])
-        );
-        assert!(present(&db, c).await.contains(&id_hex(&sent[3].0)));
-        assert!(present(&db, a).await.is_empty());
+        let two = BTreeMap::from([(a, RECV0 + 10), (b, RECV0 + 20)]);
+        assert_eq!(published(&run, &sent).await, two);
 
         // An older row of b comes later, in another cold month.
-        let e = event(starts[0]);
-        run.send(Item::Copy(
-            known_copy(&e, b, RECV0 + 1),
-            Seen::New,
-            permit(),
-        ))
-        .await;
-        sent.push((e, b));
+        send(&run, &mut sent, b, starts[0], RECV0 + 1).await;
+        run.settle().await;
+        assert_eq!(run.pinned(b), Some(RECV0 + 20));
         run.epoch().await;
-        assert_eq!(
-            published_is_sql(&db, &run.cold, &r).await,
-            BTreeMap::from([(a, RECV0 + 10), (b, RECV0 + 1)])
-        );
+        let two = BTreeMap::from([(a, RECV0 + 10), (b, RECV0 + 1)]);
+        assert_eq!(published(&run, &sent).await, two);
 
         // 300 s later the cold rows are written and acknowledged.
         run.epoch_at(CLOCK0 + 300_000).await;
-        assert!(published_is_sql(&db, &run.cold, &r).await.is_empty());
+        assert_eq!(published(&run, &sent).await, BTreeMap::new());
         assert_eq!(run.cold.borrow().total, 0);
-        for (e, relay) in &sent {
-            assert!(present(&db, *relay).await.contains(&id_hex(e)));
-        }
-
-        // The crash: new cold rows of a set `pinned`; the epoch that writes them is refused until the chain dies.
-        let e = event(starts[1]);
-        run.send(Item::Copy(
-            known_copy(&e, a, RECV0 + 40),
-            Seen::New,
-            permit(),
-        ))
-        .await;
-        run.epoch().await;
-        let pinned = BTreeMap::from([(a, RECV0 + 40)]);
-        assert_eq!(published_is_sql(&db, &run.cold, &r).await, pinned);
-        db.refuse_insert_postgres("batch").await;
-        run.clock.set(CLOCK0 + 600_000);
-        // A hang guard, no clock in the assertion: the chain writes the cold row in its first try.
-        tokio::time::timeout(Duration::from_secs(600), async {
-            while !present(&db, a).await.contains(&id_hex(&e)) {}
-        })
-        .await
-        .expect("the cold row of a not written in 600 s");
-        let cold = run.cold.clone();
-        run.crash().await;
-        db.allow_insert_postgres("batch").await;
-        assert_eq!(published_is_sql(&db, &cold, &r).await, pinned);
-
-        // The next writer opens with what the crash left; its first epoch clears it.
-        let run = Run::start(&db, CLOCK0 + 3_600_000, COLD_QUOTA_MAX).await;
-        assert_eq!(published_is_sql(&db, &run.cold, &r).await, pinned);
-        let cold = run.cold.clone();
         run.stop().await;
-        assert!(published_is_sql(&db, &cold, &r).await.is_empty());
     }
 
     /// The kinds of the events of `many_months`: a regular kind and each kind of the restricted set, which is
@@ -1730,7 +1479,7 @@ mod chain {
 
         let run = bulk(CLOCK0 + 60_000).await;
         part(&run, 0..3_000).await;
-        let done = Item::Reading(Box::new(read(relay, window, 0)), Change::Keep);
+        let done = Item::Reading(Box::new(read(relay, window, 0)));
         run.send(done).await;
         run.stop().await;
         assert_eq!(stored().await, (3_000, 1));
@@ -1738,8 +1487,7 @@ mod chain {
 
     // Property: a cold month goes out at 8,192 rows or 300 s after its first row, and not 1 ms before; at most 4 a
     // epoch, the one that waited longest first. The rows of a month past the 8,192 go out with them and take nothing of
-    // the cold quota. A reading, with the change of the live `pos` that rides with it, waits while the relay has a cold row
-    // received before its end, and lands in the epoch that writes those rows; one of a relay without such rows goes at
+    // the cold quota. A reading waits while the relay has a cold row received before its end, and lands in the epoch that writes those rows; one of a relay without such rows goes at
     // once. A crash before that leaves no reading. The same over random epochs: `random_epochs`, a test of its own so the
     // two run side by side. Source of truth: the rows the test sent, the rows read by SQL, and the invariants of
     // `bigbrotr doctor`.
@@ -1818,8 +1566,7 @@ mod chain {
         assert_eq!(new_parts(&db, &mut seen).await, second);
 
         // r[2]: three cold rows, then a reading that ended after them. r[3]: a reading with no cold row. r[4]: a cold row
-        // received after the end of its reading comes before it. Each reading carries a change of its relay's live `pos`,
-        // which goes into the same epoch: with that of r[2] it waits.
+        // received after the end of its reading comes before it.
         let mut held = Vec::new();
         for _ in 0..3 {
             let (item, at) = f.copy(r[2], 202_212, 10);
@@ -1831,51 +1578,44 @@ mod chain {
         let (late, late_at) = f.copy(r[4], 202_212, 10);
         run.send(late).await;
         for relay in [r[2], r[3], r[4]] {
-            run.send(Item::Reading(ended(relay, 0, end), Change::Set(end)))
-                .await;
+            run.send(Item::Reading(ended(relay, 0, end))).await;
         }
         run.send(Item::Watermark(f.recv + 1)).await;
         run.epoch().await;
         assert_eq!(end_of(&db, r[2], 0).await, None);
-        assert_eq!(db.store().cursor(r[2]).await.unwrap(), None);
-        assert_eq!(pinned_of(&db, r[2]).await, Some(held[0]));
+        assert_eq!(run.pinned(r[2]), Some(held[0]));
         for relay in [r[3], r[4]] {
             assert_eq!(end_of(&db, relay, 0).await, Some(end));
-            assert_eq!(db.store().cursor(relay).await.unwrap(), Some(end));
         }
-        assert_eq!(pinned_of(&db, r[4]).await, Some(late_at));
+        assert_eq!(run.pinned(r[4]), Some(late_at));
         let at = run.clock.now() + 300_000;
         run.epoch_at(at).await;
         assert_eq!(end_of(&db, r[2], 0).await, Some(end));
-        assert_eq!(db.store().cursor(r[2]).await.unwrap(), Some(end));
         assert_eq!(present(&db, r[2]).await.len(), 3);
-        assert_eq!(
-            (pinned_of(&db, r[2]).await, pinned_of(&db, r[4]).await),
-            (None, None)
-        );
+        assert_eq!((run.pinned(r[2]), run.pinned(r[4])), (None, None));
 
         // The crash while a reading waits: nobody can say that the relay was read.
-        let (item, pinned) = f.copy(r[2], 202_212, 10);
+        let (item, at) = f.copy(r[2], 202_212, 10);
         run.send(item).await;
-        run.send(Item::Reading(ended(r[2], 1, pinned + 5), Change::Keep))
-            .await;
-        run.send(Item::Watermark(pinned + 10)).await;
+        run.send(Item::Reading(ended(r[2], 1, at + 5))).await;
+        run.send(Item::Watermark(at + 10)).await;
         run.epoch().await;
-        assert_eq!(pinned_of(&db, r[2]).await, Some(pinned));
+        assert_eq!(run.pinned(r[2]), Some(at));
         run.crash().await;
         assert_eq!(end_of(&db, r[2], 1).await, None);
         let invariants = invariants(&db).await;
-        for name in ["readings_beyond_data", "cursors_beyond_acknowledged"] {
-            assert!(invariants.contains(&(name, 0)), "{name}: {invariants:?}");
-        }
+        assert!(
+            invariants.contains(&("readings_beyond_data", 0)),
+            "{invariants:?}"
+        );
     }
 
     // Property: a month that is hot for only part of an epoch leaves no copy in the record without its body. The
     // body of an event waits in the buffer of its cold month; the month turns hot, a known copy and a `neg`
     // announcement of the event go into the open epoch, and the month turns cold before the seal: the epoch that holds
     // the two copies holds the body. The same holds when the month turns hot while the epoch before is sealed and
-    // its transaction is refused; and a kill right after the month turned hot loses no row below `pinned`, so a
-    // restart from `pinned` writes the event once. The writer runs as the user `collect`, with its grants. Source of
+    // its transaction is refused; and after a kill right after the month turned hot, which takes the body, no reading
+    // speaks for its time, so a restart that reads it again writes the event once. The writer runs as the user `collect`, with its grants. Source of
     // truth: the invariants of `bigbrotr doctor` (lane store-ops), the rows read by SQL, and docs/spec/flow.md#epoch
     // ("Hot and cold months").
     #[tokio::test]
@@ -1929,7 +1669,6 @@ mod chain {
             ),
             (1, 3)
         );
-        assert_eq!(pinned_of(&db, r[0]).await, None);
 
         // The month turns hot and cold again while the epoch before is sealed and its transaction refused.
         let y = month_event(&base, starts[1], 1, 40);
@@ -1940,7 +1679,6 @@ mod chain {
         cold.fill(&mut epoch, CLOCK0, false);
         testkit::seal(&mut epoch, CLOCK0, RECV0 + 3);
         w.commit(&epoch).await.unwrap();
-        assert_eq!(pinned_of(&db, r[0]).await, Some(RECV0 + 3));
         let mut sealed = testkit::epoch(3);
         cold.fill(&mut sealed, CLOCK0 + 2_000, false);
         testkit::seal(&mut sealed, CLOCK0 + 2_000, RECV0 + 3);
@@ -1966,14 +1704,14 @@ mod chain {
             ),
             (1, 2)
         );
-        assert_eq!(pinned_of(&db, r[0]).await, None);
 
-        // The kill right after the month turned hot: the open epoch is lost, `pinned` still covers the body.
+        // The kill right after the month turned hot: the open epoch is lost, and with it the body and the reading.
         let z = month_event(&base, starts[2], 2, 40);
         let mut epoch = testkit::epoch(5);
         let a = known_copy(&z, r[0], RECV0 + 5);
         let seen = map.enter(&a, 5);
         cold.copy(&mut epoch, a, seen, permit(), CLOCK0 + 4_000);
+        cold.reading(&mut epoch, *ended(r[0], 0, RECV0 + 5));
         cold.fill(&mut epoch, CLOCK0 + 4_000, false);
         testkit::seal(&mut epoch, CLOCK0 + 4_000, RECV0 + 5);
         w.commit(&epoch).await.unwrap();
@@ -1984,7 +1722,7 @@ mod chain {
         drop((w, cold, epoch, map));
         assert_eq!(broken(&db).await, []);
         assert_eq!(of(&db, &z, "presence_changes").await, 0);
-        assert_eq!(pinned_of(&db, r[0]).await, Some(RECV0 + 5));
+        assert_eq!(end_of(&db, r[0], 0).await, None);
         let (mut w, mut cold) = random_writer(&db).await;
         let mut epoch = testkit::epoch(6);
         cold.copy(
@@ -1994,6 +1732,7 @@ mod chain {
             permit(),
             CLOCK0 + 6_000,
         );
+        cold.reading(&mut epoch, *ended(r[0], 0, RECV0 + 5));
         cold.fill(&mut epoch, CLOCK0 + 6_000, true);
         testkit::seal(&mut epoch, CLOCK0 + 6_000, RECV0 + 6);
         w.commit(&epoch).await.unwrap();
@@ -2005,6 +1744,6 @@ mod chain {
             ),
             (1, 1)
         );
-        assert_eq!(pinned_of(&db, r[0]).await, None);
+        assert_eq!(end_of(&db, r[0], 0).await, Some(RECV0 + 5));
     }
 }

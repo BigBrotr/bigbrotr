@@ -106,9 +106,6 @@ pub struct Epoch {
     /// The `checks` rows of collect's own connections (docs/spec/collect.md#backoff).
     checks: Vec<CheckRecord>,
     readings: Vec<ReadingRow>,
-    /// The moves of the cursor of each relay in this epoch, merged.
-    #[serde(with = "live::cursors")]
-    cursors: BTreeMap<RelayId, Move>,
     /// The permits of the copies whose rows it holds (`keep`). They give their bytes back when the epoch is dropped:
     /// the chain drops it once its commit is acknowledged (docs/spec/flow.md#permits, item 2).
     #[serde(skip)]
@@ -149,13 +146,6 @@ impl Body {
     }
 }
 
-/// The merged moves of one cursor: the last `pos` and the last `pinned` change.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub(crate) struct Move {
-    pub(crate) pos: Change,
-    pub(crate) pinned: Change,
-}
-
 impl Epoch {
     /// An open epoch of a writer with `provenance`; `seal` sets its seal time.
     pub(crate) fn new(number: u64, provenance: Provenance) -> Epoch {
@@ -170,7 +160,6 @@ impl Epoch {
             changes: HashMap::new(),
             checks: Vec::new(),
             readings: Vec::new(),
-            cursors: BTreeMap::new(),
             permits: Vec::new(),
             provenance,
             copies: 0,
@@ -394,18 +383,6 @@ impl Epoch {
         }
     }
 
-    /// A cursor move. Moves of one cursor in this epoch merge per column: the later `pos` change and the later
-    /// `pinned` change win, and a `Change::Keep` changes nothing.
-    pub fn push_cursor(&mut self, c: CursorMove) {
-        let m = self.cursors.entry(c.relay).or_default();
-        if c.pos != Change::Keep {
-            m.pos = c.pos;
-        }
-        if c.pinned != Change::Keep {
-            m.pinned = c.pinned;
-        }
-    }
-
     /// It has `bytes` of `events` rows, or `rows` of one table (`Cold::is_full`).
     fn is_over(&self, bytes: u64, rows: usize) -> bool {
         count(self.body_bytes) >= bytes
@@ -415,9 +392,9 @@ impl Epoch {
             || self.checks.len() >= rows
     }
 
-    /// Nothing is in it: neither a row nor a cursor move nor a copy to count.
+    /// Nothing is in it: neither a row nor a copy to count.
     pub(crate) fn is_empty(&self) -> bool {
-        self.rows(&Found::new()) == 0 && self.cursors.is_empty() && self.copies == 0
+        self.rows(&Found::new()) == 0 && self.copies == 0
     }
 
     /// The ids of its bodies.
@@ -598,35 +575,9 @@ impl Epoch {
                 .collect(),
         }
     }
-
-    pub(crate) fn cursors(&self) -> &BTreeMap<RelayId, Move> {
-        &self.cursors
-    }
 }
 
-/// A move of the cursor of a relay in the transaction of the epoch (docs/spec/flow.md#epoch, step 5): the start of its
-/// oldest gap that no recovery answered (docs/spec/collect.md#live), and its `pinned` time. A field that does not move
-/// keeps the stored value.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct CursorMove {
-    pub relay: RelayId,
-    pub pos: Change,
-    pub pinned: Change,
-}
-
-/// A change of one column of a cursor (docs/spec/data.md#postgresql): `pos`, or `pinned`, the receive time of the
-/// oldest unacknowledged row of a cold partition of the relay.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub enum Change {
-    /// The stored value stays.
-    #[default]
-    Keep,
-    Set(i64),
-    /// The column becomes NULL.
-    Clear,
-}
-
-/// An acknowledged epoch: every row of it is on disk and its `batch` row and cursors are committed.
+/// An acknowledged epoch: every row of it is on disk and its `batch` row is committed.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Ack {
     pub epoch: u64,
@@ -720,9 +671,6 @@ pub struct Writer {
     pub(crate) taken: watch::Sender<Option<SystemTime>>,
     /// The chain times of the epochs that `chain::run` acknowledged.
     pub(crate) times: watch::Sender<ChainTimes>,
-    /// The cursors with a `pinned` time when the writer opened: the cold rows of a run that stopped without
-    /// writing them. The first epoch clears each one that no cold row of this run holds.
-    pub(crate) pinned: Vec<(RelayId, i64)>,
     /// The query ids of the inserts of the chain of collect that have no deadline (docs/spec/data.md#writer-stopped).
     chain: ChainIds,
     /// The query ids of the inserts of the census epoch (docs/spec/data.md#writer-stopped, "The census ids").
@@ -892,11 +840,6 @@ impl Writer {
         let pg = connection.client().await?;
         let (copied, hosts) = copied_ids(&ch).await?;
         let chain = ChainIds::read(&ch, pg, Form::Collect(lane)).await?;
-        // Only the live lane moves the live cursors.
-        let pinned: Vec<(RelayId, i64)> = match lane {
-            Lane::Live => pinned(pg).await?.into_iter().collect(),
-            Lane::Bulk => Vec::new(),
-        };
         let sighted = seen::relays(pg, lane).await?;
         Ok(Writer {
             lane,
@@ -917,13 +860,9 @@ impl Writer {
             sighted,
             inputs: Inputs::default(),
             provenance: Provenance::All,
-            cold: watch::Sender::new(ColdBytes {
-                pinned: pinned.iter().copied().collect(),
-                ..ColdBytes::default()
-            }),
+            cold: watch::Sender::new(ColdBytes::default()),
             taken: watch::Sender::new(None),
             times: watch::Sender::new(ChainTimes::default()),
-            pinned,
             census: chain.of(Form::Census),
             chain,
         })
@@ -1132,8 +1071,8 @@ impl Writer {
     }
 
     /// The cold bytes, per relay and in total, at each change (docs/spec/flow.md#cold-quota): collect stops reading a
-    /// relay at its quota and gives no history permit while the total holds. Also the `pinned` time of each live
-    /// cursor that has one, at each acknowledged change (`ColdBytes::pinned`).
+    /// relay at its quota and gives no history permit while the total holds. Also since when each relay has cold rows, at
+    /// each acknowledged change (`ColdBytes::pinned`).
     pub fn cold(&self) -> watch::Receiver<ColdBytes> {
         self.cold.subscribe()
     }
@@ -1222,8 +1161,8 @@ impl Writer {
 
     /// The read of the `Unsure` keys -> hosts and relays copies and the `epoch_journal` row in parallel -> by_arrival ->
     /// events -> presence_changes, checks, id_index, tags, by_time and by_author in parallel -> readings, each step
-    /// acknowledged before the next; then the `batch` row, the cursors, the
-    /// repeated rows and the delete of the journal row and of the open number in one PostgreSQL transaction. `Err` means
+    /// acknowledged before the next; then the `batch` row, the repeated rows and the delete of the journal row and of the
+    /// open number in one PostgreSQL transaction. `Err` means
     /// nothing was acknowledged: the same epoch can be sent again under its number, and a step that the engine
     /// acknowledged is not sent again.
     pub async fn commit(&mut self, epoch: &Epoch) -> Result<Ack, Error> {
@@ -1543,48 +1482,6 @@ impl Writer {
             .await
             .mark_clean(commit_limit(&self.commits))
             .await
-    }
-
-    /// The `pos` statement of a start (docs/spec/collect.md#live): sets the live `pos` of each relay of `relays`, and
-    /// of each relay with a cursor, to the earliest of W less `unheard`, its `pinned` time and its `pos`, in one
-    /// statement that also reads W. The gap of the stop starts where it ended the live coverage of the relay: at W, but
-    /// a socket can have been dead for `unheard` by then, with no row that says so; or at `pinned` when the stop lost
-    /// its cold rows; an older gap that no recovery answered keeps its start. With no `batch` row
-    /// of collect, or a W of 0, it writes nothing: no live row was confirmed, and no gap is asked. Runs between
-    /// epochs, on the connection of the collect lock. Returns the `pos` of each relay of `relays` that has one.
-    pub async fn live_gaps(
-        &mut self,
-        relays: &[RelayId],
-        unheard: Duration,
-    ) -> Result<HashMap<RelayId, i64>, Error> {
-        let unheard = i64::try_from(unheard.as_millis()).unwrap_or(i64::MAX);
-        let keys = relays
-            .iter()
-            .map(|&r| pg::relay_key(r))
-            .collect::<Result<Vec<i32>, Error>>()?;
-        let mut connection = self.pg.lock().await;
-        let rows = connection
-            .client()
-            .await?
-            .query(
-                "WITH w AS (SELECT (extract(epoch FROM max(w)) * 1000)::bigint AS ms FROM batch \
-                            WHERE writer = 'live') \
-                 INSERT INTO cursor (relay, pos) \
-                 SELECT r, GREATEST(w.ms - $2, 0) \
-                 FROM w, (SELECT unnest($1::integer[]) UNION SELECT relay FROM cursor) AS run(r) \
-                 WHERE w.ms > 0 \
-                 ON CONFLICT (relay) DO UPDATE SET pos = LEAST(EXCLUDED.pos, cursor.pinned, cursor.pos) \
-                 RETURNING relay, pos",
-                &[&keys, &unheard],
-            )
-            .await
-            .map_err(pg_error("set the live gap starts"))?;
-        let pos: HashMap<i32, i64> = rows.iter().map(|r| (r.get(0), r.get(1))).collect();
-        Ok(relays
-            .iter()
-            .zip(&keys)
-            .filter_map(|(&relay, key)| Some((relay, *pos.get(key)?)))
-            .collect())
     }
 
     /// Step 1: the copy of each relay of `relays` and each host of `hosts` that has none yet, from the registry, with
@@ -2067,26 +1964,6 @@ fn tag_rows(epoch: &Epoch, found: &Found) -> Vec<TagRow> {
             })
         })
         .collect()
-}
-
-/// The `pinned` time of each cursor that has one.
-async fn pinned(pg: &tokio_postgres::Client) -> Result<HashMap<RelayId, i64>, Error> {
-    let rows = pg
-        .query(
-            "SELECT relay, pinned FROM cursor WHERE pinned IS NOT NULL",
-            &[],
-        )
-        .await
-        .map_err(pg_error("read the pinned times"))?;
-    Ok(rows
-        .iter()
-        .map(|r| {
-            (
-                RelayId(u32::try_from(r.get::<_, i32>(0)).unwrap_or(0)),
-                r.get(1),
-            )
-        })
-        .collect())
 }
 
 /// The time limit of the next epoch transaction after the transaction times `commits` (docs/spec/flow.md#commit-limit):

@@ -28,7 +28,7 @@ Why each item is costly to change later; its checks and proofs are in [spec/data
 ```mermaid
 flowchart LR
   subgraph PG[PostgreSQL: coordination]
-    relay[relay / host / endpoint / candidate] --- cursor[cursor]
+    relay[relay / host / endpoint / candidate]
     batch[batch: one row per acknowledged epoch] --- derived[derived: checkpoint per table]
     refetch[refetch] --- job[job] --- gov[governor / relay_status] --- inv[invariant_day / repeats]
   end

@@ -3,13 +3,12 @@
 //! epoch transaction, once a call has covered it. An epoch that a failed call or a stop can have taken rows of is sent
 //! again from there, whole: each of its rows has the key of the first time.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::HashMap;
 
-use bigbrotr_core::RelayId;
 use serde::de::Error as _;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
-use super::{Change, ChangeKey, ChangeRow, Completed, Epoch, Found, Move, Writer, Written};
+use super::{ChangeKey, ChangeRow, Completed, Epoch, Found, Writer, Written};
 use crate::dedupe::fallback::Stored;
 use crate::disk_sync::{Ended, Rows};
 use crate::pg::rows::epoch_journal::Journal;
@@ -81,9 +80,9 @@ impl Read {
 }
 
 impl Epoch {
-    /// Its bytes in `live_journal`; `None` when it has no row and moves no cursor.
+    /// Its bytes in `live_journal`; `None` when it has no row.
     pub(super) fn whole(&self, found: &Found) -> Result<Option<Vec<u8>>, Error> {
-        if self.rows(found) == 0 && self.cursors.is_empty() {
+        if self.rows(found) == 0 {
             return Ok(None);
         }
         let found = found.values().collect();
@@ -206,8 +205,7 @@ impl Writer {
         )
     }
 
-    /// Writes every row of an acknowledged epoch again, under a new number: a walk by arrival has passed its own. Its
-    /// cursors have moved, and a later epoch can have moved them on.
+    /// Writes every row of an acknowledged epoch again, under a new number: a walk by arrival has passed its own.
     async fn send_again(&mut self, kept: Kept) -> Result<Ended, Error> {
         let now_ms = self.inputs.clock.now_ms();
         let number = {
@@ -248,8 +246,7 @@ impl Writer {
     }
 
     /// Sends again each epoch that an earlier process left in `live_journal`, whatever of it landed. One that it did not
-    /// acknowledge ends as its chain would have, with its transaction: it is the last one of live, so its cursor moves
-    /// are newer than every stored one.
+    /// acknowledge ends as its chain would have, with its transaction.
     pub(super) async fn finish_live(&mut self) -> Result<Vec<Completed>, Error> {
         let held = live_journal::list(self.pg.lock().await.client().await?).await?;
         let mut done = Vec::with_capacity(held.len());
@@ -314,26 +311,6 @@ pub(super) mod changes {
     ) -> Result<HashMap<ChangeKey, ChangeRow>, D::Error> {
         let rows = Vec::<ChangeRow>::deserialize(d)?;
         Ok(rows.into_iter().map(|r| (r.key(), r)).collect())
-    }
-}
-
-/// `Epoch::cursors` as the relay, its `pos` and its `pinned`.
-pub(super) mod cursors {
-    use super::*;
-
-    pub(crate) fn serialize<S: Serializer>(
-        moves: &BTreeMap<RelayId, Move>,
-        s: S,
-    ) -> Result<S::Ok, S::Error> {
-        s.collect_seq(moves.iter().map(|(relay, m)| (relay.0, m.pos, m.pinned)))
-    }
-
-    pub(crate) fn deserialize<'de, D: Deserializer<'de>>(
-        d: D,
-    ) -> Result<BTreeMap<RelayId, Move>, D::Error> {
-        let moves = Vec::<(u32, Change, Change)>::deserialize(d)?;
-        let of = |(relay, pos, pinned)| (RelayId(relay), Move { pos, pinned });
-        Ok(moves.into_iter().map(of).collect())
     }
 }
 

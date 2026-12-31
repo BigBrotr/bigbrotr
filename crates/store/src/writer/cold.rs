@@ -1,14 +1,10 @@
-//! Hot and cold months (docs/spec/flow.md#epoch). Each month that an epoch touches adds a part per table, so the rows
-//! of a month before the previous one wait here, one buffer per month. At 8,192 rows or 300 s a buffer is due; an epoch
-//! takes at most `Lane::cold_parts` that are due, the one that waited longest first, and up to `Lane::early_parts` in
-//! all. While a relay has cold rows, its cursor holds `pinned`, the receive time of its oldest unwritten one; a
-//! reading, with its change of the live `pos`, waits for the cold rows of its relay received before it ended
-//! (docs/spec/flow.md#cold-wait). A held row that changes the `pos` goes out only after every row of its relay held
-//! before it that changes it
-//! (docs/spec/flow.md#move-order).
+//! Hot and cold months. Each month that an epoch touches adds a part per table, so the rows of a month before the
+//! previous one wait here, one buffer per month. At 8,192 rows or 300 s a buffer is due; an epoch takes at most
+//! `Lane::cold_parts` that are due, the one that waited longest first, and up to `Lane::early_parts` in all. A copy whose
+//! body is in the other lane and not acknowledged waits here too, by the same rules, whatever its month.
 //!
-//! A copy whose body is in the other lane and not acknowledged waits here too, by the same rules, whatever its
-//! month (docs/spec/flow.md#lanes).
+//! A kill loses what waits here, and what no reading covers is read again. So a reading waits here too, for the rows of
+//! its relay that were received before it ended.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 
@@ -20,8 +16,7 @@ use prometheus_client::metrics::gauge::Gauge;
 use tokio::sync::watch;
 
 use super::{
-    Bodies, CHANGE_BYTES, Change, ChangeRow, CursorMove, Epoch, Lane, Most, PresenceChange,
-    ReadingRows, Writer,
+    Bodies, CHANGE_BYTES, ChangeRow, Epoch, Lane, Most, PresenceChange, ReadingRows, Writer,
 };
 use crate::calendar::{Month, partition};
 use crate::chain::Quota;
@@ -62,8 +57,8 @@ fn previous(month: u32) -> u32 {
     }
 }
 
-/// The cold bytes that the writer publishes at each change (docs/spec/flow.md#cold-quota), and the `pinned` time of
-/// each relay.
+/// The cold bytes that the writer publishes at each change (docs/spec/flow.md#cold-quota), and since when each relay has
+/// cold rows.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct ColdBytes {
     /// The bytes on the total quota: of the cold rows that moved their bytes from their permits to it. A row that
@@ -75,15 +70,13 @@ pub struct ColdBytes {
     /// The total reached its quota, or a row did not fit in it, and it is not yet below 3/4 of it: no new history
     /// permit, the cold buffers go out without their wait, and a new cold row keeps its permit.
     pub hold: bool,
-    /// Per relay with one, the receive time of its oldest cold row not yet acknowledged, Unix ms. It changes only with
-    /// an acknowledgement. In the live lane it is the `pinned` time of its cursor (docs/spec/data.md#postgresql),
-    /// never one that a crash before the commit would lose; at the open of the writer, the times that a run which
-    /// stopped without writing its cold rows left (docs/spec/collect.md#start-stop-crash). Collect copies that one into
-    /// `relay_status.pinned` (docs/spec/flow.md#status). No cursor covers the rows of the bulk lane.
+    /// Per relay with cold rows at the newest acknowledgement, the receive time of the oldest one, Unix ms. Of the rows
+    /// that came before the W of that epoch, those received before this time are in the record, and so is each one of a
+    /// relay that is not here.
     pub pinned: HashMap<RelayId, i64>,
 }
 
-/// The cold buffers of a chain, its held rows and the `pinned` times it has written.
+/// The cold buffers of a chain, and the readings that wait for them.
 pub struct Cold {
     lane: Lane,
     hot: Hot,
@@ -105,10 +98,9 @@ pub struct Cold {
     total: u64,
     quota: Quota,
     hold: bool,
-    /// Per relay, the readings that wait for its cold rows, and those after one of them that change the `pos` as it does, in the order they came.
-    held: HashMap<RelayId, VecDeque<Held>>,
-    /// The `pinned` time of each relay as the epochs sealed so far leave it: the value of the cursor rows once the
-    /// epoch in flight is acknowledged.
+    /// Per relay, the readings that wait for its cold rows, in the order they came.
+    held: HashMap<RelayId, VecDeque<ReadingRows>>,
+    /// `ColdBytes::pinned` once the epoch sealed last is acknowledged.
     pinned: HashMap<RelayId, i64>,
     published: watch::Sender<ColdBytes>,
     /// Both lanes count on it: each adds its own changes.
@@ -148,31 +140,6 @@ struct Waiting {
     permit: Option<Permit>,
 }
 
-/// A reading that waits, with the change of the live `pos` of its relay.
-struct Held {
-    rows: ReadingRows,
-    pos: Change,
-}
-
-impl Held {
-    /// It changes the `pos` of its relay: each later one of the relay that does so waits behind it.
-    fn moves(&self) -> bool {
-        self.pos != Change::Keep
-    }
-
-    /// The change of the `pos` commits in the transaction that acknowledges the reading.
-    fn go(self, open: &mut Epoch) {
-        if self.moves() {
-            open.push_cursor(CursorMove {
-                relay: self.rows.relay(),
-                pos: self.pos,
-                pinned: Change::Keep,
-            });
-        }
-        open.push_reading(self.rows);
-    }
-}
-
 /// `bytes` less of the cold rows of `relay`.
 fn less(relays: &mut HashMap<RelayId, u64>, relay: RelayId, bytes: u64) {
     if let Some(left) = relays.get_mut(&relay) {
@@ -183,18 +150,13 @@ fn less(relays: &mut HashMap<RelayId, u64>, relay: RelayId, bytes: u64) {
     }
 }
 
-/// A change of the `pinned` time of `relay`.
-fn pin(relay: RelayId, pinned: Change) -> CursorMove {
-    CursorMove {
-        relay,
-        pos: Change::Keep,
-        pinned,
-    }
+/// Whether `reading` waits for the cold rows of its relay, the oldest of which was received at `oldest_ms`.
+fn waits(oldest_ms: Option<i64>, reading: &ReadingRows) -> bool {
+    oldest_ms.is_some_and(|at| at <= reading.ended_ms())
 }
 
 impl Cold {
-    /// The cold state of a chain of `w`, with the quota of its inputs. Each relay with a `pinned` time when `w`
-    /// opened gets it cleared by the first epoch, unless a cold row of this run sets it again.
+    /// The cold state of a chain of `w`, with the quota of its inputs.
     pub fn of(w: &Writer) -> Cold {
         let Most { bytes, rows, cold } = w.inputs.most;
         let rows = usize::try_from(w.lane.part(rows)).unwrap_or(usize::MAX);
@@ -213,7 +175,7 @@ impl Cold {
             quota: w.inputs.cold_quota.clone(),
             hold: false,
             held: HashMap::new(),
-            pinned: w.pinned.iter().copied().collect(),
+            pinned: HashMap::new(),
             published: w.cold.clone(),
             gauge: w.metrics().cold_bytes.clone(),
             shown: 0,
@@ -340,19 +302,14 @@ impl Cold {
         self.buffers.is_empty() && !self.waiting.is_empty() && self.waiting.iter().all(waits)
     }
 
-    /// A reading, and the change of its relay's live `pos` that goes into the same epoch. It waits while its relay has a
-    /// cold row received at or before its end: it says what was looked at, so it never goes out before the rows of that
-    /// time. One that changes the `pos` also waits, whatever its end, while an earlier held one of its relay changes it: a
-    /// clear of the `pos` that passed a later set would lose the start of a gap.
-    pub fn reading(&mut self, open: &mut Epoch, rows: ReadingRows, pos: Change) {
-        let (relay, ended_ms) = (rows.relay(), rows.ended_ms());
-        let next = Held { rows, pos };
-        let waits = (next.moves() && self.moves(relay))
-            || self.oldest(relay).is_some_and(|p| p <= ended_ms);
-        if waits {
-            self.held.entry(relay).or_default().push_back(next);
+    /// A reading waits while its relay has a cold row received at or before its end, and behind each one of the relay that
+    /// waits: of two rows of one reading with one end the later one stands, and what was read last is told last.
+    pub fn reading(&mut self, open: &mut Epoch, reading: ReadingRows) {
+        let relay = reading.relay();
+        if self.held.contains_key(&relay) || waits(self.oldest(relay), &reading) {
+            self.held.entry(relay).or_default().push_back(reading);
         } else {
-            next.go(open);
+            open.push_reading(reading);
         }
     }
 
@@ -360,8 +317,8 @@ impl Cold {
     /// buffer of a month that is hot now; every full one; with them at most
     /// `Lane::cold_parts` cold buffers, the longest waiting first, among those at 8,192 rows or
     /// 300 s old, or all of them while the total holds or when `drain` (a stop writes every cold row); more of the others
-    /// up to `Lane::early_parts`; then the held rows that may go, and the `pinned` moves of what stays. When the epoch is as
-    /// large as it may be, one that is due goes with it, and the others wait for the next.
+    /// up to `Lane::early_parts`; then the readings that wait for no row that stays. When the epoch is as large as it may be,
+    /// one that is due goes with it, and the others wait for the next.
     pub fn fill(&mut self, open: &mut Epoch, now_ms: i64, drain: bool) {
         self.release(open);
         let now_hot: Vec<u32> = self
@@ -410,43 +367,18 @@ impl Cold {
         }
         self.publish_all();
 
-        // The receive time of the oldest cold row of each relay.
-        let pinned = self.oldest_of_each();
+        self.pinned = self.oldest_of_each();
         self.held.retain(|relay, queue| {
-            // A row that changes the `pos` stays: each later one that does so stays too.
-            let mut moves = false;
-            for next in std::mem::take(queue) {
-                let wait = (moves && next.moves())
-                    || pinned
-                        .get(relay)
-                        .is_some_and(|&p| p <= next.rows.ended_ms());
-                if wait {
-                    moves |= next.moves();
-                    queue.push_back(next);
-                } else {
-                    next.go(open);
-                }
+            let oldest_ms = self.pinned.get(relay).copied();
+            while let Some(reading) = queue.pop_front_if(|r| !waits(oldest_ms, r)) {
+                open.push_reading(reading);
             }
             !queue.is_empty()
         });
-        // A crash loses the cold rows of history with the readings that wait for them, so their windows are asked again: only the live rows need the time from which a cursor holds.
-        if self.lane == Lane::Live {
-            for (&relay, &p) in &pinned {
-                if self.pinned.get(&relay) != Some(&p) {
-                    open.push_cursor(pin(relay, Change::Set(p)));
-                }
-            }
-            for &relay in self.pinned.keys() {
-                if !pinned.contains_key(&relay) {
-                    open.push_cursor(pin(relay, Change::Clear));
-                }
-            }
-        }
-        self.pinned = pinned;
     }
 
-    /// The epoch sealed last is acknowledged: its `pinned` moves are in the cursor rows, so they are published. One
-    /// epoch is in flight at a time, so the `pinned` times of the last `fill` are those of that epoch.
+    /// The epoch sealed last is acknowledged, so what it left here is published. One epoch is in flight at a time: it is
+    /// that of the last `fill`.
     pub fn acknowledged(&self) {
         self.published.send_if_modified(|c| {
             let changed = c.pinned != self.pinned;
@@ -455,13 +387,6 @@ impl Cold {
             }
             changed
         });
-    }
-
-    /// Whether a held row of `relay` changes its `pos`.
-    fn moves(&self, relay: RelayId) -> bool {
-        self.held
-            .get(&relay)
-            .is_some_and(|q| q.iter().any(Held::moves))
     }
 
     /// No cold row, no waiting copy and no held reading.

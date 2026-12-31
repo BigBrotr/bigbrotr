@@ -12,7 +12,7 @@ use bigbrotr_replay::cases::Cases;
 use bigbrotr_replay::fixtures::{synthetic, synthetic_at};
 use bigbrotr_store::dedupe::Seen;
 use bigbrotr_store::testkit::{self, INSERT_INTO, TempDb};
-use bigbrotr_store::writer::{Ack, Change, CursorMove, Epoch};
+use bigbrotr_store::writer::{Ack, Epoch};
 
 use chain_common::*;
 
@@ -98,17 +98,12 @@ mod chain {
             let at = 1_796_860_100_000 + i64::try_from(k).unwrap();
             epoch.push_check(collect_check(host, r, at)).unwrap();
             epoch.push_check(collect_check(host, r, at)).unwrap();
-            epoch.push_cursor(CursorMove {
-                relay: r,
-                pos: Change::Set(i64::try_from(window.t_from).unwrap()),
-                pinned: Change::Keep,
-            });
         }
         testkit::seal(&mut epoch, SEAL_MS, W_MS);
         epoch
     }
 
-    /// Every row that the inserts of the chain left, before any merge, and the `batch` and `cursor` rows: the
+    /// Every row that the inserts of the chain left, before any merge, and the `batch` and `seen` rows: the
     /// lines of each table. The discovery time of a relay is the time of `relay_id` and the chain time a measure, so
     /// neither is compared.
     async fn rows_v03(db: &TempDb) -> Vec<(&'static str, Vec<String>)> {
@@ -139,8 +134,8 @@ mod chain {
                 "SELECT concat_ws(' ', epoch, writer, w, ins, rows) FROM batch ORDER BY epoch",
             ),
             (
-                "cursor",
-                "SELECT concat_ws(' ', relay, pos, 'pinned', pinned) FROM cursor ORDER BY relay",
+                "seen",
+                "SELECT concat_ws(' ', lane, events, relays, ins, events_ins, events_before) FROM seen",
             ),
         ] {
             let rows = db.postgres().query(sql, &[]).await.unwrap();
@@ -168,8 +163,8 @@ mod chain {
     }
 
     // Property: a commit stopped at any step of the chain (the right to insert into the table of that step revoked for
-    // real, or the `batch` insert refused) acknowledges nothing: no `batch` row, so W does not move, no cursor, no
-    // copy without its body. After the grant, the same epoch leaves the record of a run with no fault,
+    // real, or the `batch` insert refused) acknowledges nothing: no `batch` row, so W does not move, nothing
+    // counted, no copy without its body. After the grant, the same epoch leaves the record of a run with no fault,
     // row for row in every table before any merge: a step that the engine acknowledged is not sent again; and its `Ack`
     // counts the rows of the epoch once. A step is a case, with an epoch of its own events, hosts and relays on one
     // pair; the rows that its epoch added are compared, so a wrong step does not make the next one wrong. Source of
@@ -204,13 +199,11 @@ mod chain {
             refuse(&db, step).await;
             t.ok(w.commit(&epoch).await.is_err(), "the commit passed");
             let batches = pg_count(&db, "SELECT count(*) FROM batch").await;
-            let cursors = pg_count(&db, "SELECT count(*) FROM cursor").await;
+            let counted = "SELECT coalesce(sum(events), 0)::bigint FROM seen";
+            let counted = pg_count(&db, counted).await;
             let done = i64::try_from(n - 1).unwrap();
             t.ok(batches == done, "W moved");
-            t.ok(
-                cursors == done * i64::try_from(RELAYS).unwrap(),
-                "a cursor moved",
-            );
+            t.eq(counted, done * i64::try_from(EVENTS).unwrap());
             t.eq(copies_without_event(&db).await, 0);
             if ["hosts", "relays", "events"].contains(&step) {
                 let bodies = ch_count(&db, "SELECT count() FROM events").await;

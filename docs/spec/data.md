@@ -15,8 +15,8 @@ Where a number comes from:
 
 | Engine | Its only job | What it holds | What it never does |
 |---|---|---|---|
-| ClickHouse 26.8 | Store of record and read engine | The record, the locators, the statistics, the census | Coordinate: no cursors, no locks, no transactions across tables |
-| PostgreSQL 18 | Coordination | Relay and host registry, cursors, epochs, ids that wait for a body, jobs, checkpoints, own events | Hold events or answer analysis questions |
+| ClickHouse 26.8 | Store of record and read engine | The record, the locators, the statistics, the census | Coordinate: no locks, no transactions across tables |
+| PostgreSQL 18 | Coordination | Relay and host registry, epochs, ids that wait for a body, jobs, checkpoints, own events | Hold events or answer analysis questions |
 
 There is no third engine. No RocksDB, no DuckLake, no Parquet store. Parquet and JSONL are export formats only ([#export](#export)).
 
@@ -87,7 +87,7 @@ ClickHouse has no foreign keys. In their place: the order of the write chain ([#
 | `derived_state` | ClickHouse | derived | a copy of the checkpoint of one derived table, for SQL readers ([statistics.md#checkpoint](statistics.md#checkpoint)) | — | — | v0.3 |
 | `alias_journal` | PostgreSQL | coordination | the rows of the alias tests that ClickHouse does not hold yet ([census.md#alias-journal](census.md#alias-journal)) | — | — | v0.5 |
 | `host`, `endpoint`, `relay`, `candidate`, `candidate_day` | PostgreSQL | coordination | a host name; a scheme, port and parent path of a host; a relay URL with its state; a URL waiting for validation | — | — | `host` and `relay` v0.1; `endpoint` and `candidate` v0.3 |
-| `cursor`, `batch` | PostgreSQL | coordination | the open gap of one relay; one acknowledged epoch | — | — | v0.1 |
+| `batch` | PostgreSQL | coordination | one acknowledged epoch | — | — | v0.1 |
 | `refetch` | PostgreSQL | coordination | a stored id that a refetch asks again for a richer body ([collect.md#refetch](collect.md#refetch)) | transient | — | v0.5 |
 | `live_journal` | PostgreSQL | coordination | the epochs of live, whole, until a sync of the disk covers them ([flow.md#one-sync](flow.md#one-sync)) | transient; 1 row for each MB of an epoch of the last seconds, at most 512 MB | — | v1.0 |
 | `epoch_journal`, `chain_token` | PostgreSQL | coordination | the bodies with their sightings and, from v0.3, the samples of one epoch of collect that is not acknowledged ([flow.md#epoch](flow.md#epoch)); the token that ends every chain query id of collect ([#writer-stopped](#writer-stopped)) | transient; one row for each 5,000 entries of an open epoch, and 1 row | — | v0.2 |
@@ -1321,7 +1321,7 @@ GROUP BY day, relay;
 - **Computed again** by `maintain` at the start of ClickHouse or of the host ([#unclean-stop](#unclean-stop)), and by `restore` before it ends, from the checks of the last 40 days: a backup does not hold the table. Each statement has the limits of a job ([flow.md#jobs-limits](flow.md#jobs-limits)) and reads the checks of one day: 40 days of 1,800 relays, 3.0 M `open` and `read` rows as staging has them, take 39 MB of memory at most, and of 5,000 relays 164 MB (measured), where one statement for all the days fails at the 477 MB of a job on the smallest machine.
 
 <a id="postgresql"></a>
-## PostgreSQL: registry, cursors, epochs, jobs
+## PostgreSQL: registry, epochs, jobs
 
 Everything that must change together, in one transaction, and that weighs megabytes.
 
@@ -1414,12 +1414,6 @@ CREATE TABLE relay_state_log (           -- every change of state, health or rou
 
 CREATE INDEX relay_state_log_not_copied ON relay_state_log (relay, at) WHERE NOT copied;  -- v0.3: the rows the census copies next
 
-CREATE TABLE cursor (
-  relay  integer PRIMARY KEY REFERENCES relay(id),
-  pos    bigint,                         -- start of the oldest gap of live that no recovery answered, Unix ms, NULL = none (collect.md#live)
-  pinned bigint                          -- oldest receive time not yet acknowledged of a cold partition, Unix ms
-);
-
 CREATE TABLE batch (                     -- one row per acknowledged epoch: the history of W
   epoch    bigint PRIMARY KEY,           -- from v0.4 the number that the writer took in open_epoch: the millisecond of the seal (flow.md#epoch-number)
   writer   text NOT NULL,                -- live | bulk (the lanes of collect) | import:<id>
@@ -1460,8 +1454,8 @@ CREATE TABLE live_journal (              -- each epoch of live from its seal unt
   part     integer NOT NULL,             -- the place of the row among those of its epoch, from 0
   parts    integer NOT NULL,             -- how many rows the epoch has
   ins      integer NOT NULL,             -- its insert day, which stays open for the day job while the row is there
-  acked    boolean NOT NULL DEFAULT false,  -- the epoch has its batch row, and its cursors have moved
-  whole    bytea STORAGE EXTERNAL NOT NULL,  -- a cut of at most 1 MB of the epoch: its rows of each table and its cursor moves, as JSON in one zstd frame
+  acked    boolean NOT NULL DEFAULT false,  -- the epoch has its batch row
+  whole    bytea STORAGE EXTERNAL NOT NULL,  -- a cut of at most 1 MB of the epoch: its rows of each table, as JSON in one zstd frame
   PRIMARY KEY (epoch, part)
 );
 
@@ -1772,7 +1766,7 @@ Rules:
 - **`status_hour`.** maintain writes one row at its first tick of each UTC hour that ClickHouse answered, gives it at a later tick the samples that it does not have (`disk_free`, `memory`, `delay_ms`: NULL until collect has run for ten minutes), and removes those more than 400 days older: the source of the charts of the status page ([flow.md#hours](flow.md#hours)) and of the growth of the last 7 days ([flow.md#growth](flow.md#growth)).
 - **`backup_proof`.** The verify step of maintain and `bigbrotr backup verify` write one row per proven partition. A partition with no row is proven first, then the one whose `proven_at` is oldest. `ok_backup` keeps the newest backup on which a proof of the partition passed, also after a failed proof of a newer piece: expiry keeps that backup until a newer piece is proven ([deploy.md#backup](deploy.md#backup)), and `status` and `doctor` show the oldest of them as the last proven one. A failed proof of the piece that passed, whose copy at the target went bad since, makes it NULL. A failed proof sets `chain_bad`; the next backup starts a new base for each such partition and ends every mark, also that of a PostgreSQL file and of a partition that left the record, and the fix text of the alert says that `bigbrotr backup run` does this now. When the same partition of the record is damaged on the data disk too, the row gets `record_bad` in its place, which ends with a proof that finds the record whole, or with a backup that does not name the partition ([deploy.md#record-bad](deploy.md#record-bad)). `restored` and `restored_at` say which files the last restore that passed brought back, by which engine, and when: with the same files and the same engine the next proof reads them alone ([deploy.md#proof-ways](deploy.md#proof-ways)). `status` reads the rows of the current `cycle` ("verified 41 of 112 partitions this cycle") ([deploy.md#backup-verify](deploy.md#backup-verify)).
 
-The end-of-epoch transaction of history, as PostgreSQL logs it (one of live moves `pos` and `pinned` of the live cursors):
+The end-of-epoch transaction of history, as PostgreSQL logs it:
 
 ```sql
 BEGIN;
@@ -1782,7 +1776,7 @@ DELETE FROM open_epoch WHERE epoch = 1796811262031;   -- from v0.4: the number i
 COMMIT;
 ```
 
-If the commit fails, the epoch is not acknowledged: a live cursor stays behind, a session of history covers nothing, and the next round fetches the same window again. The rows already in ClickHouse are not duplicated, because each row has a content key.
+If the commit fails, the epoch is not acknowledged: a session of history covers nothing, and the next round fetches the same window again. The rows already in ClickHouse are not duplicated, because each row has a content key.
 
 `host` holds only its identity columns. What the checks find about a host goes into `endpoint` (v0.3) and the census tables (v0.3 and v0.5), never into new columns of `host`.
 
@@ -1796,8 +1790,7 @@ collect writes in epochs, those of live and those of history each in a chain of 
 | No sighting before its body | `events` is the first step; a sighting whose body is in the other lane waits for the acknowledgement of that body ([flow.md#lanes](flow.md#lanes)); NIP-77 ids without a body wait in memory, and their session closes after their bodies | `sightings_without_event` = 0 |
 | Every event has at least one sighting when provenance is `all` | Body and first sighting are in the same epoch; from v0.2 the epoch's `epoch_journal` rows hold those sightings until the epoch is acknowledged, and the next start of collect writes them after a crash between the two steps ([collect.md#start-stop-crash](collect.md#start-stop-crash), step 3.0) | `events_without_sighting`, outside `off` periods and removed months, and without the events of `prune_kept`, which a `prune --import` kept with no sighting and `doctor` names by their number ([#prune-import-events](#prune-import-events)); a body that a journal row holds is not counted while collect does not run ([cli.md#doctor](cli.md#doctor)). Until that start the statistics job reads `events` by `ins`, so counts stay exact ([statistics.md#no-sighting](statistics.md#no-sighting)) |
 | No session beyond the data | `sessions` after `sightings`; a final row waits for the cold rows of its relay ([flow.md#cold-wait](flow.md#cold-wait)) | `doctor`: sessions beyond data = 0 |
-| Progress is never newer than the data | cursors and W move only in the last transaction; a cursor move waits with its final row; collect takes a window as covered only once its epoch is acknowledged ([collect.md#coverage-ram](collect.md#coverage-ram)) | `doctor`: cursors beyond acknowledged = 0 |
-| The moves of one cursor are written in the order they were reported (from v0.2) | the final rows that move one cursor keep their report order from the actor to the commit ([flow.md#move-order](flow.md#move-order)) | `admit::final_rows_keep_order`, `chain::held_moves_keep_order`, `chain::moves_never_go_back` |
+| Progress is never newer than the data | W moves only in the last transaction; collect takes a window as covered only once its epoch is acknowledged ([collect.md#coverage-ram](collect.md#coverage-ram)) | `doctor`: sessions beyond data = 0 |
 | A relay or host has its copy before its first row | the copy is inserted synchronously before the first insert that cites it | `doctor`; `reconcile` copies missing rows both ways |
 | A relay, session or import id and the number of a ranking run are never reused | PostgreSQL sequences; after a restore `reconcile` moves them above the maximum in ClickHouse (`import_id` above `imports.id`, `sightings.src` and the runs that `prune_log` names: an import that was cut can have sightings and no `imports` row, and one that `prune --import` removed has neither; `rank_run` above `rank_runs.run`) | restore test with the two stores at different times |
 | `events.ins` is the first insert day of the id | the writer copies the stored `ins` from the dedupe map or the body store ([#events](#events)) | statistics validation against the record |
@@ -2734,7 +2727,7 @@ Each item has a fast check: the gate, a load test on replay, the crash drill, th
 | `ins` meaning (first insert day, UTC); time units (`created_at` UInt64 seconds, `first_seen` milliseconds) | replay tests r1 to r3 (measured) | — | every statistic, export delta and rebuild selects by them |
 | Meaning and statuses of sessions (with `inconsistent` and `remote_ids`); the presence rule; the `restricted` set (kinds 4, 1059, 78, 30078, [collect.md#restricted](collect.md#restricted)) | the oracle's history part: every `ok` session holds every id that an independent paged `REQ` of the same window returns; NIP-77 against real strfry relays; no session claims absence of a `restricted` kind, anonymous or authenticated | the 72 h and 7-day runs | every coverage and absence answer; after the freeze the set changes only under the rules of [#migrations](#migrations), never with the `encrypted` group |
 | Relay identity: canonical URL with path, URL rules v1, ids never reused, one id per address in every sighting; the canonical relay applied at read time | URL rules on the 19,286 URLs of the test corpus with 0 collisions; `schema::canon_map_equals_merged` on a fixture: the pair count from address rows through `dictGetOrDefault` equals the count from the merged rows. The undo test of [#canonical](#canonical) confirms it at v0.4 | — | relay ids are in the key of every sighting |
-| Partition granularity of `events` and `sightings` (month, with no half-month form) | `prune::overflow_partitions` holds 0, a month and 1 on a migrated table, `chain::cold_quota_and_pinned` 38 months in a row | the full-density run (one month at 10 G sightings: write, read, an `OPTIMIZE FINAL` of one partition with time and peak free space, lookups at 1, 10, 30 and 100 parts); the multi-month test (6 months at full density, then a history sync into all 6 at once: compaction backlog, peak free disk, `bb.*` read times during it); the owner's run on a disk of the target class | a change of partition rewrites the table; a heavy month stays in a few parts below the engine merge limit ([#partitions](#partitions)) |
+| Partition granularity of `events` and `sightings` (month, with no half-month form) | `prune::overflow_partitions` holds 0, a month and 1 on a migrated table, `chain::a_reading_speaks_for_no_row_that_a_crash_takes` 38 months in a row | the full-density run (one month at 10 G sightings: write, read, an `OPTIMIZE FINAL` of one partition with time and peak free space, lookups at 1, 10, 30 and 100 parts); the multi-month test (6 months at full density, then a history sync into all 6 at once: compaction backlog, peak free disk, `bb.*` read times during it); the owner's run on a disk of the target class | a change of partition rewrites the table; a heavy month stays in a few parts below the engine merge limit ([#partitions](#partitions)) |
 | Fsync policy (`syncfs` for the rows of an epoch where the role sees the disk of ClickHouse, else a sync of each insert into the record and `by_arrival`; the statistics and `derived_state` always synced) | the crash drill ([#unclean-stop](#unclean-stop)) | chain p95 at 1 s with this policy on the target disk class | the chain time and what a power loss can lose |
 | `samples`: columns, key, partition, codecs ([#samples](#samples)) | the `samples::*` tests | the 72 h and 7-day runs | the input of the id checks and of deletion compliance; rows lost cannot be asked again |
 | Codecs and index granularity of `events`, `sightings`, `sessions` | the codec table on the test corpus (measured, [#codecs](#codecs)) | sessions bytes per day in the 72 h run | a codec change rewrites the parts |

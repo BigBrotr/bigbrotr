@@ -21,7 +21,7 @@ use bigbrotr_store::ops::doctor::{Args, Invariants, run_with};
 use bigbrotr_store::pg::CollectLock;
 use bigbrotr_store::pg::rows::open_epoch::{self, BodyWriter};
 use bigbrotr_store::testkit::{self, Manual, TempDb};
-use bigbrotr_store::writer::{Ack, Change, Epoch, Lane, Writer};
+use bigbrotr_store::writer::{Ack, Epoch, Lane, Writer};
 use bigbrotr_store::{Error, Store};
 
 /// "bbcollec", as docs/spec/collect.md#role writes it.
@@ -864,11 +864,7 @@ async fn lost_session_keeps_the_mark_false() {
             .unwrap();
     }
     let heard = Box::new(testkit::heard(relay, 1_000, 2_000));
-    chain
-        .tx
-        .send(Item::Reading(heard, Change::Keep))
-        .await
-        .unwrap();
+    chain.tx.send(Item::Reading(heard)).await.unwrap();
     let before = readings_steps();
     chain.seal().await;
     // The `readings` step of the epoch ran and was refused: its `presence_changes` step is done.

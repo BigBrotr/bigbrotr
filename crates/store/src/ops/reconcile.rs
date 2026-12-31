@@ -1,6 +1,5 @@
 //! `bigbrotr reconcile`: the coordination in PostgreSQL computed again from the record in ClickHouse
-//! (docs/spec/cli.md#short-commands, docs/spec/collect.md#start-stop-crash, docs/spec/data.md#write-chain). Three
-//! steps, each idempotent, none deletes a row. collect's start repair calls `cursors` alone.
+//! (docs/spec/cli.md#short-commands, docs/spec/data.md#write-chain). Two steps, each idempotent, none deletes a row.
 
 use std::collections::HashSet;
 
@@ -11,39 +10,15 @@ use serde::{Deserialize, Serialize};
 
 use crate::{Error, Store, ch_error, pg_error};
 
-/// The three steps, in the order of docs/spec/cli.md#short-commands. The sequences go last: the copied relay and host
-/// rows keep their ids, so the sequences must then move above them.
+/// The sequences go last: the copied relay and host rows keep their ids, so the sequences must then move above them.
 pub async fn run(store: &Store) -> Result<ReconcileDoc, Error> {
-    let cursors = cursors(store).await?;
     let copied = relays(store).await?;
     let sequences = sequences(store).await?;
     Ok(ReconcileDoc {
         format: ReconcileFormat::V1,
         ok: true,
-        cursors,
         relays: copied,
         sequences,
-    })
-}
-
-/// Moves each cursor above W, the highest W of the live lane (docs/spec/flow.md#epoch), back to it, and
-/// never one forward: the live rows are acknowledged up to W alone. With no acknowledged epoch a cursor has no position.
-/// collect's start repair calls this with no command around it (docs/spec/collect.md#start-stop-crash, step 3.1).
-pub async fn cursors(store: &Store) -> Result<CursorsDone, Error> {
-    let row = super::open_postgres(store)
-        .await?
-        .query_one(
-            "WITH w AS (SELECT (extract(epoch FROM max(w)) * 1000)::bigint AS ms FROM batch WHERE writer = 'live'), \
-             back AS (UPDATE cursor SET pos = w.ms FROM w WHERE pos > coalesce(w.ms, 0) RETURNING relay) \
-             SELECT (SELECT count(pos) FROM cursor), (SELECT count(*) FROM back)",
-            &[],
-        )
-        .await
-        .map_err(pg_error("move the cursors back"))?;
-    let n = |i: usize| u64::try_from(row.get::<_, i64>(i)).unwrap_or(0);
-    Ok(CursorsDone {
-        checked: n(0),
-        moved_back: n(1),
     })
 }
 
@@ -85,7 +60,8 @@ const NETWORKS: [(&str, i8); 5] = [
 /// (docs/spec/data.md#write-chain). A relay row rebuilt in PostgreSQL is `active` from now: the copy holds no state,
 /// and the states of `relay_state_log` are not read. Its host row is inserted with the copy's host id when missing.
 pub async fn relays(store: &Store) -> Result<Copied, Error> {
-    let (ch, pg) = (store.clickhouse(), store.postgres());
+    // A restore comes here after hours of ClickHouse, in which the connection of PostgreSQL can have ended.
+    let (ch, pg) = (store.clickhouse(), super::open_postgres(store).await?);
     let in_clickhouse: Vec<RelayCopy> = ch
         .query("SELECT ?fields FROM relays FINAL ORDER BY id")
         .fetch_all()
@@ -314,8 +290,6 @@ pub struct ReconcileDoc {
     pub format: ReconcileFormat,
     /// True when every step ran: reconcile repairs what the record proves and reports the rest.
     pub ok: bool,
-    /// What was done to the positions of collect.
-    pub cursors: CursorsDone,
     pub relays: Copied,
     /// The sequences that moved; empty when each was above the record.
     pub sequences: Vec<SequenceMove>,
@@ -325,12 +299,4 @@ pub struct ReconcileDoc {
 pub enum ReconcileFormat {
     #[serde(rename = "bigbrotr.reconcile/1")]
     V1,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-pub struct CursorsDone {
-    /// The cursors with a position.
-    pub checked: u64,
-    /// The cursors moved back to W.
-    pub moved_back: u64,
 }

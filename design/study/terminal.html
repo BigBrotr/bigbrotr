@@ -1328,8 +1328,7 @@ The record is whole: 13 checks passed.
 <span class="ok">✓</span> invariants  checked to insert day 2027-05-17, and the open days now
               sightings without event 0
               events without sighting 0
-              sessions beyond data 0 <span class="dim">·</span> cursors beyond acknowledged 0
-              relays missing in clickhouse 0
+              sessions beyond data 0 <span class="dim">·</span> relays missing in clickhouse 0
               identity sequences behind data 0
 <span class="ok">✓</span> detached    broken or unexpected parts of record tables 0
 <span class="ok">✓</span> parts       snapshot of 2027-05-18 03:00 UTC <span class="dim">·</span> block ranges in no part 0
@@ -1340,9 +1339,8 @@ The record is whole: 13 checks passed.
 <span class="p">$</span> bigbrotr doctor
 1 of 13 checks found a problem, with 1 warning.
 
-<span class="err">✗</span> cursors beyond acknowledged: 41 cursors claim live events that the record does
-  not hold: the record lost rows after they were acknowledged, or a restore was
-  partial
+<span class="err">✗</span> relays missing in clickhouse: 41 relays are cited by record rows and have no
+  copy in the ClickHouse table relays
   ways forward, none deletes anything:
     bigbrotr reconcile
                       repairs this from the record and deletes nothing; then
@@ -1365,8 +1363,7 @@ The record is whole: 13 checks passed.
 <span class="err">✗</span> invariants  checked to insert day 2027-05-17, and the open days now
               sightings without event 0 (prune in progress)
               events without sighting 6 (prune in progress)
-              sessions beyond data 0 <span class="dim">·</span> cursors beyond acknowledged 41
-              relays missing in clickhouse 0
+              sessions beyond data 0 <span class="dim">·</span> relays missing in clickhouse 41
               identity sequences behind data 0
 <span class="ok">✓</span> detached    broken or unexpected parts of record tables 0
 <span class="ok">✓</span> parts       snapshot of 2027-05-18 03:00 UTC <span class="dim">·</span> block ranges in no part 0
@@ -1385,8 +1382,7 @@ The record is whole: 13 checks passed.
 ✓ invariants  checked to insert day 2027-05-17, and the open days now
               sightings without event 0
               events without sighting 0
-              sessions beyond data 0 · cursors beyond acknowledged 0
-              relays missing in clickhouse 0
+              sessions beyond data 0 · relays missing in clickhouse 0
               identity sequences behind data 0
 ✓ detached    broken or unexpected parts of record tables 0
 ✓ parts       snapshot of 2027-05-18 03:00 UTC · block ranges in no part 0
@@ -1397,9 +1393,8 @@ The record is whole: 13 checks passed.
 $ bigbrotr doctor
 1 of 13 checks found a problem, with 1 warning.
 
-✗ cursors beyond acknowledged: 41 cursors claim live events that the record does
-  not hold: the record lost rows after they were acknowledged, or a restore was
-  partial
+✗ relays missing in clickhouse: 41 relays are cited by record rows and have no
+  copy in the ClickHouse table relays
   ways forward, none deletes anything:
     bigbrotr reconcile
                       repairs this from the record and deletes nothing; then
@@ -1422,8 +1417,7 @@ $ bigbrotr doctor
 ✗ invariants  checked to insert day 2027-05-17, and the open days now
               sightings without event 0 (prune in progress)
               events without sighting 6 (prune in progress)
-              sessions beyond data 0 · cursors beyond acknowledged 41
-              relays missing in clickhouse 0
+              sessions beyond data 0 · relays missing in clickhouse 41
               identity sequences behind data 0
 ✓ detached    broken or unexpected parts of record tables 0
 ✓ parts       snapshot of 2027-05-18 03:00 UTC · block ranges in no part 0
@@ -1442,8 +1436,7 @@ The record is whole: 13 checks passed.
 + invariants  checked to insert day 2027-05-17, and the open days now
               sightings without event 0
               events without sighting 0
-              sessions beyond data 0 | cursors beyond acknowledged 0
-              relays missing in clickhouse 0
+              sessions beyond data 0 | relays missing in clickhouse 0
               identity sequences behind data 0
 + detached    broken or unexpected parts of record tables 0
 + parts       snapshot of 2027-05-18 03:00 UTC | block ranges in no part 0
@@ -1454,9 +1447,8 @@ The record is whole: 13 checks passed.
 $ bigbrotr doctor
 1 of 13 checks found a problem, with 1 warning.
 
-x cursors beyond acknowledged: 41 cursors claim live events that the record does
-  not hold: the record lost rows after they were acknowledged, or a restore was
-  partial
+x relays missing in clickhouse: 41 relays are cited by record rows and have no
+  copy in the ClickHouse table relays
   ways forward, none deletes anything:
     bigbrotr reconcile
                       repairs this from the record and deletes nothing; then
@@ -1479,8 +1471,7 @@ x cursors beyond acknowledged: 41 cursors claim live events that the record does
 x invariants  checked to insert day 2027-05-17, and the open days now
               sightings without event 0 (prune in progress)
               events without sighting 6 (prune in progress)
-              sessions beyond data 0 | cursors beyond acknowledged 41
-              relays missing in clickhouse 0
+              sessions beyond data 0 | relays missing in clickhouse 41
               identity sequences behind data 0
 + detached    broken or unexpected parts of record tables 0
 + parts       snapshot of 2027-05-18 03:00 UTC | block ranges in no part 0

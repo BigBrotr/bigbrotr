@@ -1,6 +1,5 @@
-//! `reconcile` (docs/spec/cli.md#short-commands, docs/spec/collect.md#start-stop-crash). The expected positions are
-//! written by hand; the invariants before and after a run are
-//! those of `doctor` (docs/spec/cli.md#doctor), which must find the three that reconcile repairs at 0 after it.
+//! `reconcile` (docs/spec/cli.md#short-commands). The invariants before and after a run are those of `doctor`
+//! (docs/spec/cli.md#doctor), which must find the two that reconcile repairs at 0 after it.
 
 use std::collections::BTreeMap;
 use std::io::{Read, Write};
@@ -32,18 +31,6 @@ async fn heard(db: &TempDb, relays: &[RelayId]) {
     db.writer().await.commit(&epoch).await.unwrap();
 }
 
-/// The lying disk: a cursor that PostgreSQL holds and no acknowledged row of ClickHouse justifies.
-async fn set_pos(db: &TempDb, relay: RelayId, pos: i64) {
-    db.postgres()
-        .execute(
-            "INSERT INTO cursor (relay, pos) VALUES ($1, $2) \
-             ON CONFLICT (relay) DO UPDATE SET pos = EXCLUDED.pos",
-            &[&i32::try_from(relay.0).unwrap(), &pos],
-        )
-        .await
-        .unwrap();
-}
-
 /// The invariants that `bigbrotr doctor` finds on `db`.
 async fn doctor(db: &TempDb) -> Invariants {
     match (OpsCmd::Doctor {
@@ -62,56 +49,12 @@ async fn doctor(db: &TempDb) -> Invariants {
     }
 }
 
-/// The three invariants of doctor that reconcile repairs (docs/spec/cli.md#doctor), in the order of its document.
-fn repaired(i: &Invariants) -> [u64; 3] {
+/// The two invariants of doctor that reconcile repairs (docs/spec/cli.md#doctor), in the order of its document.
+fn repaired(i: &Invariants) -> [u64; 2] {
     [
-        i.cursors_beyond_acknowledged,
         i.relays_missing_in_clickhouse,
         i.identity_sequences_behind_data,
     ]
-}
-
-/// Property: a cursor after W moves back to W, and before the first acknowledged epoch to no position; one at W or
-/// before it, and one with no position, do not move; no row is deleted, and a second run moves nothing. Doctor counts
-/// the cursors that reconcile moves, one for one, and none after it. Source of truth: the positions below, from
-/// docs/spec/flow.md#epoch by hand, and `bigbrotr doctor`.
-#[tokio::test]
-async fn cursors_move_back_to_w() {
-    let db = TempDb::new().await;
-    let r = relays(&db, 6).await;
-    let store = db.store();
-    let pos = async |relay: RelayId| store.cursor(relay).await.unwrap();
-    set_pos(&db, r[0], 1).await;
-    let first = reconcile::cursors(store).await.unwrap();
-    assert_eq!((first.checked, first.moved_back), (1, 1));
-    assert_eq!(pos(r[0]).await, None);
-
-    heard(&db, &[]).await;
-    set_pos(&db, r[1], W_MS + 1).await;
-    set_pos(&db, r[2], W_MS).await;
-    set_pos(&db, r[3], W_MS - 1).await;
-    set_pos(&db, r[4], i64::MAX).await;
-    assert_eq!(repaired(&doctor(&db).await), [2, 0, 0], "r1 and r4");
-
-    let all = reconcile::cursors(store).await.unwrap();
-    assert_eq!((all.checked, all.moved_back), (4, 2));
-    assert_eq!(pos(r[0]).await, None);
-    for back in &r[1..3] {
-        assert_eq!(pos(*back).await, Some(W_MS));
-    }
-    assert_eq!(pos(r[3]).await, Some(W_MS - 1));
-    assert_eq!(pos(r[4]).await, Some(W_MS));
-    assert_eq!(repaired(&doctor(&db).await), [0, 0, 0]);
-    let rows: i64 = db
-        .postgres()
-        .query_one("SELECT count(*) FROM cursor", &[])
-        .await
-        .unwrap()
-        .get(0);
-    assert_eq!(rows, 5, "no cursor row is deleted");
-
-    let again = reconcile::cursors(store).await.unwrap();
-    assert_eq!((again.checked, again.moved_back), (4, 0));
 }
 
 /// The rows of every table of both engines; ClickHouse counts with FINAL, so that a background merge of repeated keys
@@ -233,7 +176,7 @@ async fn relays_and_sequences() {
     }
     assert_eq!(
         repaired(&doctor(&db).await),
-        [0, 1, 3],
+        [1, 3],
         "r1 has no copy; the sequences of the relays, the imports and the rankings are behind"
     );
     let before = counts(&db).await;
@@ -314,7 +257,7 @@ async fn relays_and_sequences() {
         .await
         .unwrap();
     assert!(new.0 > 503, "{new:?}");
-    assert_eq!(repaired(&doctor(&db).await), [0, 0, 0]);
+    assert_eq!(repaired(&doctor(&db).await), [0, 0]);
 
     let after = counts(&db).await;
     for (table, n) in &before {
@@ -403,11 +346,10 @@ impl Relay {
     }
 }
 
-/// The PostgreSQL facts that reconcile may change: the cursors, the relay rows, the next value of each sequence.
+/// The PostgreSQL facts that reconcile may change: the relay rows, the next value of each sequence.
 async fn coordination(db: &TempDb) -> Vec<String> {
     let mut out = Vec::new();
     for sql in [
-        "SELECT relay || ' ' || coalesce(pos::text, '-') FROM cursor ORDER BY 1",
         "SELECT id || ' ' || url || ' ' || coalesce(host::text, '-') FROM relay ORDER BY 1",
         "SELECT 'relay ' || CASE WHEN is_called THEN last_value + 1 ELSE last_value END FROM relay_id_seq",
         "SELECT 'import ' || CASE WHEN is_called THEN last_value + 1 ELSE last_value END FROM import_id",
@@ -420,13 +362,12 @@ async fn coordination(db: &TempDb) -> Vec<String> {
 }
 
 /// Property: with ClickHouse stopped, the command fails with the error of the engine that names it, exit code 1, and
-/// leaves PostgreSQL as it was, although its cursors, relays and sequences all need a repair. Source of truth:
+/// leaves PostgreSQL as it was, although its relays and sequences need a repair. Source of truth:
 /// docs/spec/cli.md#short-commands (exit 1 when an engine is unreachable) and the PostgreSQL rows read before.
 #[tokio::test]
 async fn engine_down_exits_1() {
     let db = TempDb::new().await;
-    let r = relays(&db, 2).await;
-    set_pos(&db, r[0], 900).await;
+    relays(&db, 2).await;
     db.postgres()
         .batch_execute("SELECT setval('relay_id_seq', 1, false)")
         .await
@@ -455,8 +396,8 @@ async fn engine_down_exits_1() {
 }
 
 /// Property (#1574): a store whose PostgreSQL session ended, as a restart of PostgreSQL ends every session, runs each
-/// operations command at the first call after the end: `reconcile`, `doctor`, `scrub`, `prune` and collect's start
-/// repair, each one after an end of its own (hostile; the start of maintain: `prune::restart_after_crash`), and two
+/// operations command at the first call after the end: `reconcile`, `doctor`, `scrub` and `prune`, each one
+/// after an end of its own (hostile; the start of maintain: `prune::restart_after_crash`), and two
 /// commands at once after one end (race: one opens the new connection, the other takes it). With PostgreSQL
 /// unreachable (restricted: nothing listens), the command fails with exit 1 and names postgres. Source of truth: the
 /// answers of the commands, the end of the session as PostgreSQL gives it (57P01), and docs/spec/cli.md#exit-codes.
@@ -496,9 +437,6 @@ async fn ended_session_opens_again() {
             panic!("{name}: {e}");
         }
     }
-    end_session(&db).await;
-    reconcile::cursors(db.store()).await.unwrap();
-
     end_session(&db).await;
     let (a, b) = tokio::join!(
         StoreCmd::Ops(OpsCmd::Reconcile).run(db.store()),

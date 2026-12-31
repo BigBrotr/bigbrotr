@@ -183,29 +183,6 @@
         "conflicts"
       ]
     },
-    "CursorsDone": {
-      "type": "object",
-      "properties": {
-        "checked": {
-          "title": "Checked",
-          "description": "The cursors with a position.",
-          "type": "integer",
-          "format": "uint64",
-          "minimum": 0
-        },
-        "moved_back": {
-          "title": "Moved back",
-          "description": "The cursors moved back to W.",
-          "type": "integer",
-          "format": "uint64",
-          "minimum": 0
-        }
-      },
-      "required": [
-        "checked",
-        "moved_back"
-      ]
-    },
     "Damaged": {
       "description": "One part of the record that the backup does not give back as it was written.",
       "type": "object",
@@ -271,11 +248,6 @@
       "description": "`bigbrotr.reconcile/1`: what one `reconcile` changed.",
       "type": "object",
       "properties": {
-        "cursors": {
-          "title": "Cursors",
-          "description": "What was done to the positions of collect.",
-          "$ref": "#/$defs/CursorsDone"
-        },
         "format": {
           "title": "Format",
           "description": "The name of the document and its major version.",
@@ -303,7 +275,6 @@
       "required": [
         "format",
         "ok",
-        "cursors",
         "relays",
         "sequences"
       ]

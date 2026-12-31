@@ -25,8 +25,7 @@ pub use self::queue::{Ended, Items, Rows, queues};
 use crate::Error;
 use crate::dedupe::Seen;
 use crate::writer::{
-    Ack, Acked, Change, CheckRow, Cold, Epoch, Hot, Lanes, Most, PresenceChange, ReadingRows,
-    Writer,
+    Ack, Acked, CheckRow, Cold, Epoch, Hot, Lanes, Most, PresenceChange, ReadingRows, Writer,
 };
 
 /// The cold quota of a writer without a configuration.
@@ -49,16 +48,15 @@ pub enum Item {
     /// An event whose body is stored or in an open epoch is on the relay: a reading of the past compared what came with what
     /// the record had of the relay. What vanished goes with its reading alone.
     Change(PresenceChange, RelayId, Access),
-    /// A reading as far as it got, with what it found gone, and the change of its relay's live `pos` (`Change::Keep` for
-    /// one of the past). They wait together for the cold rows of the relay received before the reading ended, and go into
-    /// one epoch.
-    Reading(Box<ReadingRows>, Change),
+    /// A reading as far as it got, with what it found gone. It waits for the cold rows of its relay received before it
+    /// ended (`Cold::reading`).
+    Reading(Box<ReadingRows>),
     /// A `checks` row of one of collect's own connections (`Epoch::push_check`): into the open epoch.
     /// Boxed: a row is about ten times the size of the other items.
     Check(Box<CheckRow>),
     /// W: the receive time in milliseconds up to which the producer has sent every live row of every relay. The
-    /// rows it covers came before it on the channel, so they are in the open epoch, an earlier one or a cold buffer,
-    /// whose relay has `pinned` (docs/spec/collect.md#start-stop-crash). Each lane has a W of its own rows; that of the
+    /// rows it covers came before it on the channel, so they are in the open epoch, an earlier one or a cold buffer
+    /// (`ColdBytes::pinned`). Each lane has a W of its own rows; that of the
     /// live lane is W, the one of the bulk lane says what history has stored. The epoch sealed next takes the highest W
     /// received, 0 before any: only the producer knows which rows are still on their way, so the seal time is never
     /// W (docs/spec/collect.md, W).
@@ -265,11 +263,11 @@ pub async fn lane(
                     Some(Item::Change(..)) if provenance == Provenance::Off => {
                         return Err(Error::ProvenanceOffRow { rows: 1 });
                     }
-                    Some(Item::Reading(r, _)) if provenance == Provenance::Off && r.changes() > 0 => {
+                    Some(Item::Reading(r)) if provenance == Provenance::Off && r.changes() > 0 => {
                         return Err(Error::ProvenanceOffRow { rows: r.changes() });
                     }
                     Some(Item::Change(c, relay, access)) => cold.change(&mut open, c, relay, access, now),
-                    Some(Item::Reading(r, pos)) => cold.reading(&mut open, *r, pos),
+                    Some(Item::Reading(r)) => cold.reading(&mut open, *r),
                     // A refused row is a fault of collect: the chain logs it and goes on.
                     Some(Item::Check(c)) => if let Err(e) = open.push_check(*c) {
                         tracing::error!(error = %e, "a checks row of collect refused");
@@ -294,7 +292,7 @@ pub async fn lane(
                 idle = Some(w);
                 let ack = ack?;
                 bodies.acknowledged(lane);
-                // The `pinned` times that the epoch wrote are now in the cursor rows.
+                // Before the ack too: who sees it reads which rows are still cold.
                 cold.acknowledged();
                 acks.send_replace(Some(ack));
             }

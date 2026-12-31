@@ -223,7 +223,7 @@ pub enum OpsCmd {
         #[arg(skip)]
         facts: Facts,
     },
-    /// Rebuild cursors and identities from the record
+    /// Rebuild relays and identities from the record
     Reconcile,
     /// Compute ids and verify signatures of stored events again
     Scrub {
