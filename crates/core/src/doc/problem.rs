@@ -589,8 +589,8 @@ pub enum Instead {
 pub enum Quota {
     /// Of the token.
     Token,
-    /// Of the address of an anonymous reader.
-    Address,
+    /// Of the site of an anonymous reader: its IPv4 address, or the /48 of its IPv6 address.
+    Site,
     /// The requests of this kind at once, those of all callers together.
     Busy,
 }

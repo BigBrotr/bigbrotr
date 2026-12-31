@@ -148,7 +148,7 @@ PUBLIC_PAGES = ("the home, the relay list and each relay page, the comparison of
 
 def anon_block(public=False):
     """What an anonymous reader can open (web.md#config): the access mode, the public pages and resources, the budget
-    of one anonymous request and the quota per address, the relay interface, the contact. An operator reads it before
+    of one anonymous request and the quota per site, the relay interface, the contact. An operator reads it before
     the installation is opened: in private mode the block says "Nothing", then what `access = "public"` would open."""
     rows = [
         ("pages", PUBLIC_PAGES, "never: status and configuration"),
@@ -161,8 +161,8 @@ def anon_block(public=False):
          "a mark takes nothing away"),
         ("one request", f"at most {q(20, 'M')} rows read{SEP}{q(5, 's')}{SEP}{q(1, 'GB')} of memory",
          f"{n(8)} anonymous queries at once; a wider question answers <code>422</code>, a full queue <code>503 busy</code>"),
-        ("one address", f"{q(200, 'M')} rows read a minute{SEP}{n(4)} requests at once",
-         "an IPv4 address or an IPv6 /64. A page is one request; the rows of its reads count against the quota. Above "
+        ("one site", f"{q(200, 'M')} rows read a minute{SEP}{n(4)} requests at once",
+         "an IPv4 address, or the /48 of an IPv6 address. A page is one request; the rows of its reads count against the quota. Above "
          "it: <code>429 rate-limited</code>"),
         ("relay interface", "<code>off</code>", "this serve has no relay interface: no Nostr client can read this installation"),
         ("contact", f'<a href="{IDENTITY[1]}"><code>{IDENTITY[1]}</code></a>',

@@ -1,5 +1,5 @@
-//! The address of a client (docs/spec/security.md#public-mode, "The one trust rule"). It keys the quotas of the
-//! anonymous readers, and it decides nothing about access.
+//! The site of a client, from its address (docs/spec/security.md#public-mode, "The one trust rule"). It keys the quotas and
+//! the turns of the anonymous readers, and it decides nothing about access.
 
 use std::net::{IpAddr, Ipv6Addr, SocketAddr};
 
@@ -9,6 +9,10 @@ use crate::settings::Block;
 
 const FORWARDED_FOR: HeaderName = HeaderName::from_static("x-forwarded-for");
 const FORWARDED_PROTO: HeaderName = HeaderName::from_static("x-forwarded-proto");
+
+/// The site of a client in the words of a refusal.
+pub(crate) const SITE: &str =
+    "the site of this client (its IPv4 address, or the /48 of its IPv6 address)";
 
 /// The peers whose forwarded headers count.
 #[derive(Clone, Debug, Default)]
@@ -23,8 +27,9 @@ pub struct Trust {
 /// Where a request comes from.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Client {
-    /// The IPv4 address, or the /64 of the IPv6 address: a network gives one of its machines a /64.
-    pub(crate) address: IpAddr,
+    /// The IPv4 address, or the /48 of the IPv6 address: one customer of a provider can have a whole /48, which is 65,536
+    /// networks of /64.
+    pub(crate) site: IpAddr,
     /// It came through a trusted proxy over HTTPS.
     pub(crate) is_https: bool,
 }
@@ -41,7 +46,7 @@ impl Trust {
         let peer = peer.to_canonical();
         if !self.trusts(peer) {
             return Client {
-                address: network(peer),
+                site: site(peer),
                 is_https: false,
             };
         }
@@ -55,30 +60,16 @@ impl Trust {
             }
         }
         Client {
-            address: network(address),
+            site: site(address),
             is_https: is_https(headers),
         }
     }
 }
 
-fn network(address: IpAddr) -> IpAddr {
-    block(address, 64)
-}
-
-/// The site of a client: its IPv4 address, or the /48 of its IPv6 address. One customer of a provider can have a /48:
-/// 65,536 networks.
-pub(super) fn site(address: IpAddr) -> IpAddr {
-    block(address, 48)
-}
-
-/// An IPv4 address, or the first `bits` of an IPv6 address.
-fn block(address: IpAddr, bits: u32) -> IpAddr {
+fn site(address: IpAddr) -> IpAddr {
     match address {
         IpAddr::V4(_) => address,
-        IpAddr::V6(a) => {
-            let rest = 128 - bits;
-            Ipv6Addr::from(u128::from(a) >> rest << rest).into()
-        }
+        IpAddr::V6(a) => Ipv6Addr::from(u128::from(a) >> 80 << 80).into(),
     }
 }
 
@@ -156,7 +147,7 @@ mod tests {
 
     // Property: the forwarded headers count from a trusted peer alone, and then the key is the rightmost address that is
     // no trusted peer, whatever a client wrote left of it, in each form that the two headers have. An address of IPv6 is
-    // its /64, and one of IPv4 inside IPv6 is the one of IPv4. Source of truth: docs/spec/security.md#public-mode, and
+    // its /48, and one of IPv4 inside IPv6 is the one of IPv4. Source of truth: docs/spec/security.md#public-mode, and
     // the forms of RFC 7239, 4 and 6.
     #[test]
     fn one_trust_rule() {
@@ -222,11 +213,11 @@ mod tests {
             ),
             // the forms
             ("10.0.0.5", &[(xff, "198.51.100.7:4711")], "198.51.100.7"),
-            ("10.0.0.5", &[(xff, "2001:db8:9:8:7::1")], "2001:db8:9:8::"),
+            ("10.0.0.5", &[(xff, "2001:db8:9:8:7::1")], "2001:db8:9::"),
             (
                 "10.0.0.5",
                 &[(xff, "[2001:db8:9:8:7::1]:4711")],
-                "2001:db8:9:8::",
+                "2001:db8:9::",
             ),
             (
                 "10.0.0.5",
@@ -234,7 +225,7 @@ mod tests {
                     "forwarded",
                     "for=192.0.2.1, For=\"[2001:db8:9:8:7::1]\";proto=https",
                 )],
-                "2001:db8:9:8::",
+                "2001:db8:9::",
             ),
             (
                 "10.0.0.5",
@@ -248,10 +239,10 @@ mod tests {
                 &[("forwarded", "for=192.0.2.1"), (xff, "198.51.100.7")],
                 "198.51.100.7",
             ),
-            ("2001:db8:9:8:7::1", &[], "2001:db8:9:8::"),
+            ("2001:db8:9:8:7::1", &[], "2001:db8:9::"),
         ] {
-            let address: IpAddr = key.parse().unwrap();
-            assert_eq!(client(peer, lines).address, address, "{peer} {lines:?}");
+            let site: IpAddr = key.parse().unwrap();
+            assert_eq!(client(peer, lines).site, site, "{peer} {lines:?}");
         }
     }
 

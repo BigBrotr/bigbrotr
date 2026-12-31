@@ -147,7 +147,7 @@ async fn config_page_before_the_restart() {
 }
 
 // Property (`web::config_anonymous_block`): in `public` mode the block names the access mode, the budget of one
-// anonymous request, the quota of an address and each public resource, and says that a marked event is served with its
+// anonymous request, the quota of a site and each public resource, and says that a marked event is served with its
 // mark; in `private` mode it says that nothing is open. Source of truth: the index of the API for the resources,
 // `/v1/meta` as an anonymous reader gets it for the numbers, docs/spec/web.md#config for the words.
 #[tokio::test]

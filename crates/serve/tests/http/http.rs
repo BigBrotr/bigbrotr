@@ -343,7 +343,7 @@ async fn problem_types() {
         send(addr, "POST", "/v1/probe/events", &[], &body).await,
         get(addr, "/v1/probe/broad?kinds=1").await,
         refusing(Limits {
-            address_open: 0,
+            site_open: 0,
             ..HOUR
         })
         .await,

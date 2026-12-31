@@ -432,7 +432,7 @@ fn exposed(s: &mut String, x: &ExposedDoc, style: &Style) {
     for (label, mut lines) in exposed_lines(x, style) {
         if is_first(style) {
             // the numbers of a budget, and who gets the events of a party
-            let is_limit = ["one request", "one address", "all readers", "events"].contains(&label);
+            let is_limit = ["one request", "one site", "all readers", "events"].contains(&label);
             if is_limit {
                 continue;
             }
@@ -546,12 +546,15 @@ fn exposed_lines(x: &ExposedDoc, style: &Style) -> Vec<(&'static str, Vec<String
             )],
         ),
         (
-            "one address",
-            vec![format!(
-                "{} rows a minute, {} requests at once",
-                rounded(limits.address_rows_per_minute),
-                limits.address_requests
-            )],
+            "one site",
+            vec![
+                format!(
+                    "{} rows a minute, {} requests at once",
+                    rounded(limits.site_rows_per_minute),
+                    limits.site_requests
+                ),
+                "(its IPv4 address, or the /48 of its IPv6 address)".to_owned(),
+            ],
         ),
         (
             "all readers",

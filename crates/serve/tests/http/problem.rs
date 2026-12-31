@@ -26,7 +26,7 @@ async fn serve(db: &TempDb, limits: Limits) -> std::net::SocketAddr {
 }
 
 // Property: a `429` names the quota that is used, with the wait in its body and in `Retry-After`, the state of that
-// quota in the RateLimit headers, and nobody keeps it: the quota of a token over its rows; that of an address over its
+// quota in the RateLimit headers, and nobody keeps it: the quota of a token over its rows; that of a site over its
 // rows, with its requests at once open and with its tries at the login used; that of all addresses together. Source of
 // truth: the row `rate-limited` of docs/spec/api.md#errors, and docs/spec/api.md#conventions ("Headers").
 #[tokio::test]
@@ -53,14 +53,14 @@ async fn quota_is_named() {
     };
     let rows = |q: u64| format!("\"rows\";q={q};w=3600");
     let few = Limits {
-        address_rows: 1,
+        site_rows: 1,
         ..HOUR
     };
     let addr = serve(&db, few).await;
     get(addr, "/v1/probe/relays").await.ok();
     check(
         &get(addr, "/v1/probe/relays").await,
-        "address",
+        "site",
         &rows(1),
         "its rows",
     );
@@ -68,13 +68,13 @@ async fn quota_is_named() {
     let addr = serve(
         &db,
         Limits {
-            address_open: 0,
+            site_open: 0,
             ..HOUR
         },
     )
     .await;
     let open = get(addr, "/v1/probe/relays").await;
-    check(&open, "address", &rows(200_000_000), "at once");
+    check(&open, "site", &rows(200_000_000), "at once");
 
     let addr = serve(&db, few).await;
     get(addr, "/v1/probe/relays").await.ok();
@@ -90,7 +90,7 @@ async fn quota_is_named() {
     );
     assert!(last.text().contains("too often"), "{}", last.text());
 
-    // Beside the full quota of its address the token reads on, to the end of its own.
+    // Beside the full quota of its site the token reads on, to the end of its own.
     let bearer = format!("authorization: Bearer {OPS}");
     let token = async || send(addr, "GET", "/v1/probe/relays", &[&bearer], "").await;
     assert_eq!(token().await.status, 200);

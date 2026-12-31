@@ -1,4 +1,4 @@
-//! The limits of a connection and of an address, and what a program reads of them.
+//! The limits of a connection and of a site, and what a program reads of them.
 
 use std::sync::Arc;
 
@@ -21,11 +21,11 @@ async fn app_behind(db: &TempDb, limits: Limits, trust: Trust) -> Arc<App> {
     Arc::new(app.relaying(Settings::default(), limits))
 }
 
-// Property: one more connection of an address than its limit gets `429` with the wait, another address none of it, and a
+// Property: one more connection of a site than its limit gets `429` with the wait, another site none of it, and a
 // closed connection gives its place back; over the limit of all it is `503`. Source of truth:
-// docs/spec/api.md#archive-relay (8 connections per client address, HTTP 429 with `Retry-After: 60` at the upgrade).
+// docs/spec/api.md#archive-relay (8 connections per site, HTTP 429 with `Retry-After: 60` at the upgrade).
 #[tokio::test(flavor = "multi_thread")]
-async fn places_of_an_address() {
+async fn places_of_a_site() {
     let db = TempDb::new().await;
     let limits = Limits {
         connections: 10,
@@ -70,7 +70,7 @@ async fn places_of_an_address() {
 async fn a_client_does_not_name_itself() {
     let db = TempDb::new().await;
     let limits = Limits {
-        per_address: 1,
+        per_site: 1,
         ..Limits::START
     };
     // The client comes from 127.0.0.1: outside the first network, the gateway of the second, a peer in the third.
@@ -129,14 +129,14 @@ async fn archive_relay_limits() {
     assert_eq!(client.heard().await, None);
 }
 
-// Property: a request that has used the rows of its address gets the wait in milliseconds beside its reason, and a
+// Property: a request that has used the rows of its site gets the wait in milliseconds beside its reason, and a
 // client that sends no array or an unknown word gets a notice and stays connected. Source of truth: NIP-01 (the 4th
 // element of a `CLOSED`, a decimal text) and docs/spec/api.md#archive-relay ("The relay sends the signals that collect obeys").
 #[tokio::test(flavor = "multi_thread")]
 async fn signals_a_program_reads() {
     let db = crate::record::fixture::fixture().await;
     let shares = Shares {
-        address_rows: 1,
+        site_rows: 1,
         ..common::HOUR
     };
     let addr = start(common::limited(&db, shares, trust()).await).await;

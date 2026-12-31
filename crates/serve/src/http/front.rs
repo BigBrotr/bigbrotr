@@ -131,7 +131,7 @@ pub(super) async fn front(
             // The relay admits a client with no token, to let it prove a key, and reads nothing for it before.
             let is_relay = path == relay::PATH && mounted.has(relay::PATH);
             let is_open = is_relay || web::is_open(path);
-            app.admit(request.headers(), is_open, client.address, now_ms() / 1000)
+            app.admit(request.headers(), is_open, client.site, now_ms() / 1000)
         },
         Err,
     );
@@ -240,7 +240,7 @@ struct Head {
 
 impl Head {
     /// The body of a problem, `304`, the headers of every answer (docs/spec/api.md#conventions) and its compression.
-    /// `standing`: the quota of the token of the request. `open`: its place among the requests of its address.
+    /// `standing`: the quota of the token of the request. `open`: its place among the requests of its site.
     async fn finish(
         &self,
         app: &App,

@@ -94,20 +94,20 @@ def busy_body():
 def rate_body():
     return (head("A quota is used up", 429, "rate-limited", ["route <code>/events</code>"])
             + '<div class="state-page">'
-            + W.lede(f"<b>The quota of your address is used.</b> Anonymous visitors of this public installation may read "
-                     f"{W.q("200", "M")} rows a minute from one address, and at most {n(4)} requests at once. "
+            + W.lede(f"<b>Your quota is used.</b> Anonymous visitors of this public installation may read "
+                     f"{W.q("200", "M")} rows a minute from one site, and at most {n(4)} requests at once. "
                      f"It comes back in {q(41, 's')}.")
             + W.block("why", "Why a quota", W.say(
                 "A quota counts rows read, not requests: a lookup by id costs a few thousand rows, a scan millions. "
                 "It keeps one visitor from spending the disk and the processor of the installation.")
-                + facts([("quota", f"{W.q("200", "M")} rows a minute", "per IPv4 address or IPv6 /64", True),
+                + facts([("quota", f"{W.q("200", "M")} rows a minute", "per site: an IPv4 address, or the /48 of an IPv6 address", True),
                            ("used", f"{W.q('200', 'M')} of {W.q('200', 'M')} rows this minute", None, True),
                            ("back in", q(41, "s"), "<code>Retry-After</code>", True)]))
             + W.block("next", "Ways forward", W.marks([
                 ("1", [W.a("/events", "Load this page again") + f" in {q(41, 's')}."]),
-                ("2", ["A token holder has the quota of its token, not of its address: " + W.a("/login", "operator login") + "."])]))
+                ("2", ["A token holder has the quota of its token, not of its site: " + W.a("/login", "operator login") + "."])]))
             + problem({"type": "/docs/problems#rate-limited", "title": "A quota is used up", "status": 429,
-                       "detail": "the quota of this address is used: 200 M rows per minute", "fix": ["wait for Retry-After: 41"]})
+                       "detail": "the quota of this site is used: 200 M rows per minute", "fix": ["wait for Retry-After: 41"]})
             + "</div>")
 
 
@@ -143,7 +143,7 @@ def pages():
         W.Page("busy.html", "/stats/overlap", "Busy", busy_body(), status=503, state="the query queue is full",
                **anon_public),
         W.Page("rate-limited.html", "/events", "Rate limited", rate_body(), status=429,
-               state="the quota of an anonymous address is used", **anon_public),
+               state="the quota of an anonymous reader is used", **anon_public),
         W.Page("token-required.html", "/relays", "Token needed", token_body(), status=401,
                state="an anonymous visitor in private mode", operator=False, public=False),
         W.Page("token-required-operator.html", "/status", "Token needed", token_body(True), status=401,

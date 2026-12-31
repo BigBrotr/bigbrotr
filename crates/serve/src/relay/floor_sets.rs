@@ -1,5 +1,5 @@
 //! The places of the answers that hold a whole floor set (docs/spec/nip85.md#serve): few of them for the installation, one
-//! at most for a client address, each for a limited time. Who waits stands in one line, in which an address that has just
+//! at most for a site (`Client::site`), each for a limited time. Who waits stands in one line, in which a site that has just
 //! had its answer lets the others go before it.
 
 use std::collections::VecDeque;
@@ -21,7 +21,7 @@ pub(super) struct FloorSets {
 
 #[derive(Default)]
 struct State {
-    /// The addresses whose answers run.
+    /// The sites whose answers run.
     running: Vec<IpAddr>,
     line: VecDeque<Waiter>,
 }
@@ -65,7 +65,7 @@ impl FloorSets {
         come.try_recv().ok()
     }
 
-    /// Gives the free places to the line. `after`: the address whose answer has just ended.
+    /// Gives the free places to the line. `after`: the site whose answer has just ended.
     fn advance(&self, after: Option<IpAddr>) {
         loop {
             let next = self.state().next(self.most, after);
@@ -117,17 +117,17 @@ mod tests {
 
     const HOUR: Duration = Duration::from_secs(3_600);
 
-    fn address(n: u8) -> IpAddr {
+    fn site(n: u8) -> IpAddr {
         IpAddr::from([127, 0, 0, n])
     }
 
-    // Property: an address has one place, whatever is free; the first in line with none gets the next one; an address that
+    // Property: a site has one place, whatever is free; the first in line with none gets the next one; a site that
     // has just had its answer goes behind the others that wait, also behind those that came later, and gets the place when
     // nobody else waits; one that has given up holds nothing. Source of truth: docs/spec/nip85.md#serve ("The places").
     #[tokio::test]
-    async fn one_place_for_an_address_and_others_go_first() {
+    async fn one_place_for_a_site_and_others_go_first() {
         let sets = FloorSets::new(2, HOUR);
-        let [a, b, c] = [1, 2, 3].map(address);
+        let [a, b, c] = [1, 2, 3].map(site);
         let first = sets.place(a, HOUR).await.unwrap();
         let mut again = Box::pin(sets.place(a, HOUR));
         assert!(poll!(&mut again).is_pending(), "a second place for one");
@@ -136,7 +136,7 @@ mod tests {
         assert!(poll!(&mut third).is_pending(), "a third place");
 
         drop(first);
-        assert!(poll!(&mut again).is_pending(), "the same address again");
+        assert!(poll!(&mut again).is_pending(), "the same site again");
         let Poll::Ready(Some(third)) = poll!(&mut third) else {
             panic!("the next one waits on");
         };

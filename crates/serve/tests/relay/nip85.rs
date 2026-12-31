@@ -298,7 +298,7 @@ async fn slow_from(host: u8, addr: SocketAddr) -> Client {
 }
 
 // Property (`relay::floor_set_slots`): of three clients of three addresses that ask for the floor set at once two get it,
-// whole, and one the reason with the wait; an address with one of the places gets no second one, while a client of
+// whole, and one the reason with the wait; a site with one of the places gets no second one, while a client of
 // another address has the free place. The count, the set of NIP-77, the named subjects, a `limit`, the kind 0 and another
 // author beside the key need no place. Source of truth: docs/spec/nip85.md#serve ("The places"). A place is held by a
 // client that has the first event and does not read on.
@@ -330,7 +330,7 @@ async fn floor_set_slots() {
     let busy = json!(["CLOSED", "s", BUSY, "1000"]);
     let (mut one, first) = ask(1).await;
     assert_eq!(first[0], "EVENT");
-    assert_eq!(ask(1).await.1, busy, "a second place for one address");
+    assert_eq!(ask(1).await.1, busy, "a second place for one site");
     let (mut two, first) = ask(2).await;
     assert_eq!(first[0], "EVENT");
     assert_eq!(ask(3).await.1, busy, "a third place");

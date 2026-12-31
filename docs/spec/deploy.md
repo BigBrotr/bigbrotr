@@ -1233,7 +1233,7 @@ Open: the 5-minute heartbeat and the 3-tick `RoleDown` are start values, set aft
 serve has two access modes, `[serve] access` ([config.md#serve](config.md#serve), [api.md#access](api.md#access)):
 
 - `"private"` (default): every request needs a token, read or operator.
-- `"public"`: anonymous requests may read the public API and pages, with a budget per request and a rate limit per address; the operator view (`/status`, `/config`, SQL) still needs a token.
+- `"public"`: anonymous requests may read the public API and pages, with a budget per request and a quota per site; the operator view (`/status`, `/config`, SQL) still needs a token.
 
 The peer address is never a security boundary: inside a container, a remote client can arrive with the Docker gateway address. The token is the boundary, and the port bound to `127.0.0.1` is only a second wall. `init` writes one `ops` token into `secrets/serve_tokens`. `bigbrotr open` prints `http://127.0.0.1:7070/login?token=…`; the browser exchanges it for a signed cookie that survives a restart of serve. Over SSH, forward the port first (`ssh -L 7070:127.0.0.1:7070 host`).
 
@@ -1257,9 +1257,9 @@ Caddy reads your additions at its start: after a change of one, `docker compose 
 
 A test without a public name puts `tls internal` in `local/caddy/tls.caddy`: Caddy then signs the certificate with its own CA, whose root is `${BIGBROTR_DATA}/caddy/caddy/pki/authorities/local/root.crt`, and the client of the test trusts that file (`tests/acceptance/pages.sh`).
 
-**The container of Caddy.** It runs as `BIGBROTR_UID`, which owns `${BIGBROTR_DATA}/caddy`, with a read-only root and a small tmpfs for the copy of its configuration. As root with `cap_drop: [ALL]` it cannot open that folder, whose mode is 0700 (measured on `caddy:2.10`: it exits at its start). `NET_BIND_SERVICE` is a capability of the file of its binary: without it in the container the binary does not start (`operation not permitted`, measured). The `edge` network has the IPv6 of the `default` one ([The network](#network)): without it a visitor over IPv6 is refused where Docker runs with no userland proxy (measured), and else arrives with the gateway address, so that all of them share the quota of one address. Caddy reaches serve over IPv4 (`tcp4/`), because serve trusts the declared IPv4 subnet.
+**The container of Caddy.** It runs as `BIGBROTR_UID`, which owns `${BIGBROTR_DATA}/caddy`, with a read-only root and a small tmpfs for the copy of its configuration. As root with `cap_drop: [ALL]` it cannot open that folder, whose mode is 0700 (measured on `caddy:2.10`: it exits at its start). `NET_BIND_SERVICE` is a capability of the file of its binary: without it in the container the binary does not start (`operation not permitted`, measured). The `edge` network has the IPv6 of the `default` one ([The network](#network)): without it a visitor over IPv6 is refused where Docker runs with no userland proxy (measured), and else arrives with the gateway address, so that all of them share the quota of one site. Caddy reaches serve over IPv4 (`tcp4/`), because serve trusts the declared IPv4 subnet.
 
-serve trusts `X-Forwarded-For` only by the one rule of [security.md#public-mode](security.md#public-mode) (the declared `edge` subnet without its gateway address, plus `trusted_proxies`), so per-address quotas see the real visitor. The address only keys those quotas; access never depends on it. The operator keeps using `127.0.0.1:7070` (the port is `BIGBROTR_HTTP_PORT` of `.env`) or the public name with the token.
+serve trusts `X-Forwarded-For` only by the one rule of [security.md#public-mode](security.md#public-mode) (the declared `edge` subnet without its gateway address, plus `trusted_proxies`), so the quotas see the real visitor. Access never depends on the address. The operator keeps using `127.0.0.1:7070` (the port is `BIGBROTR_HTTP_PORT` of `.env`) or the public name with the token.
 
 <a id="troubleshooting"></a>
 ## When something goes wrong

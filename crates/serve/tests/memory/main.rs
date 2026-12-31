@@ -119,7 +119,7 @@ async fn slow_clients_hold_one_tail() {
     };
     let app = common::limited(&db, common::HOUR, trust).await;
     let limits = Limits {
-        per_address: 100,
+        per_site: 100,
         ..Limits::START
     };
     let app = Arc::into_inner(app).unwrap();
