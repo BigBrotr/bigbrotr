@@ -181,6 +181,10 @@ async fn restored(world: &World, installation: &Installation, asked: &[Asked]) {
     let id = backup["id"].as_str().unwrap_or_default();
     let other = Installation::empty(&installation.host).await;
     let other = other.made_by(&["restore", id, "--confirm", id]).await;
+    // A backup holds the record and what a removal took from it, no statistic.
+    for count in COUNTS {
+        other.runs("cli", &["rebuild", count.table]).await;
+    }
     for asked in asked {
         world.answered(&other, asked, Record::Restored).await;
     }
