@@ -302,7 +302,6 @@ proptest! {
         events in relay_content(),
         breaks in breaks(),
         (w, gone) in (window(), prop_oneof![Just(0_u32), 0..40_u32]),
-        restarts in collection::vec(prop::bool::weighted(0.05), 64),
         seed in any::<u64>(),
     ) {
         let relay = FakeRelay::new(&events, PAGE_MAX);
@@ -355,11 +354,13 @@ proptest! {
             if kept.is_none() {
                 (page, kept) = (end.page, end.cut);
             }
-            if usize::try_from(walks).is_ok_and(|n| restarts[n % restarts.len()]) {
+            // One walk in twenty, each time by chance: restarts at fixed places could all come before the last of the walks that a
+            // second needs.
+            if mixed(seed ^ u64::from(walks)).is_multiple_of(20) {
                 (broke, page, kept, of_nothing) = (None, PAGE_START, None, 0);
             }
             walks += 1;
-            prop_assert!(walks < 10_000, "no end above {}", left.t_to);
+            prop_assert!(walks < 50_000, "no end above {}", left.t_to);
         }
         for e in events.iter().filter(|e| asked(e, w, None)) {
             prop_assert!(ids.contains(&e.id) || named.contains(&e.created_at), "lost {:?}", e);
