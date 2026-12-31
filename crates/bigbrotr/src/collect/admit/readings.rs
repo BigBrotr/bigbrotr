@@ -26,8 +26,9 @@ pub(in crate::collect) enum Told {
     Hears(RelayId, i64, KindRuns),
     /// This time was looked at. A reading of the past says it stretch by stretch, a live one at its end.
     Looked(Looked),
-    /// A reading of the past ended, and all that came of it is on its way to the record.
-    Ended(Ended),
+    /// A reading of the past ended, and all that came of it is on its way to the record. `is_new`: it brought a copy that the
+    /// record did not have.
+    Ended { e: Ended, is_new: bool },
 }
 
 /// A question to the record for the reading `of`.
@@ -254,7 +255,6 @@ impl Readings {
                     until_ms: e.ended_ms,
                 },
             }));
-            self.out.told.push(Told::Ended(e));
             return;
         }
         let Some(of) = self.now.remove(&e.relay) else {
@@ -378,7 +378,8 @@ impl Readings {
         if let What::Past { end, .. } = row.of {
             e.end = end;
         }
-        self.out.told.push(Told::Ended(e));
+        let is_new = open.past.is_new();
+        self.out.told.push(Told::Ended { e, is_new });
     }
 }
 

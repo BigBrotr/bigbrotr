@@ -1,9 +1,9 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use bigbrotr_core::Window;
 use proptest::prelude::*;
 
-use super::{DAY, HOUR, LATE, LONGEST, Now, Times, Why, rest, wait};
+use super::{At, DAY, HOUR, LATE, LONGEST, Now, Times, Why, rest};
 
 /// Noon of a day that is long after the oldest second wanted.
 const NOW: u64 = 1_000 * DAY + 12 * HOUR;
@@ -22,15 +22,20 @@ fn at(now: u64) -> Now {
     }
 }
 
+/// What is read first.
+fn next(times: &Times, now: Now) -> Option<(Why, Window)> {
+    times.due(now).next()
+}
+
 #[test]
 fn a_new_relay_is_read_from_now_down() {
     let mut times = Times::default();
-    assert_eq!(times.next(at(NOW)), Some((Why::New, w(SINCE, NOW))));
+    assert_eq!(next(&times, at(NOW)), Some((Why::New, w(SINCE, NOW))));
     // One turn read a part of it.
     times.read(w(NOW - 5 * DAY, NOW), NOW);
     times.heard(NOW, NOW + 600);
     assert_eq!(
-        times.next(at(NOW + 600)),
+        next(&times, at(NOW + 600)),
         Some((Why::New, w(SINCE, NOW - 5 * DAY)))
     );
 }
@@ -42,9 +47,9 @@ fn a_gap_of_live_is_read_at_once_with_the_minutes_before_it() {
     times.heard(NOW, NOW + 5 * HOUR);
     times.heard(NOW + 6 * HOUR, NOW + 7 * HOUR);
     let gap = w(NOW + 5 * HOUR - LATE, NOW + 6 * HOUR);
-    assert_eq!(times.next(at(NOW + 7 * HOUR)), Some((Why::New, gap)));
+    assert_eq!(next(&times, at(NOW + 7 * HOUR)), Some((Why::New, gap)));
     times.read(gap, NOW + 7 * HOUR);
-    assert_eq!(times.next(at(NOW + 7 * HOUR)), None);
+    assert_eq!(next(&times, at(NOW + 7 * HOUR)), None);
 }
 
 /// With no live, the last day is read every hour, and never less than an hour of it.
@@ -52,9 +57,9 @@ fn a_gap_of_live_is_read_at_once_with_the_minutes_before_it() {
 fn a_relay_with_no_live_is_read_each_hour() {
     let mut times = Times::default();
     times.read(w(SINCE, NOW), NOW);
-    assert_eq!(times.next(at(NOW + HOUR - 1)), None);
+    assert_eq!(next(&times, at(NOW + HOUR - 1)), None);
     let now = NOW + HOUR;
-    assert_eq!(times.next(at(now)), Some((Why::New, w(now - DAY, now))));
+    assert_eq!(next(&times, at(now)), Some((Why::New, w(now - DAY, now))));
 }
 
 /// A day is read when it is 1, 2, 4, 8 days old, and so on, then once a month.
@@ -68,7 +73,7 @@ fn a_day_is_read_again_when_its_age_doubled() {
     for hour in 0..200 * 24 {
         let now = end + hour * HOUR;
         // Every other day of these is read as it falls due too.
-        while let Some((why, window)) = times.next(at(now)) {
+        while let Some((why, window)) = next(&times, at(now)) {
             assert_eq!(why, Why::Again);
             if window.contains(end - 1) {
                 ages.push((now - end) / DAY);
@@ -87,11 +92,11 @@ fn the_far_past_is_read_again_each_month() {
     times.heard(NOW, NOW + 2 * LONGEST);
     let old = w(SINCE, 970 * DAY);
     // What is young is due before.
-    while let Some((_, window)) = times.next(at(NOW + LONGEST - 1)) {
+    while let Some((_, window)) = next(&times, at(NOW + LONGEST - 1)) {
         assert!(window.t_from >= old.t_to, "{window:?}");
         times.read(window, NOW + LONGEST - 1);
     }
-    let next = times.next(at(NOW + LONGEST));
+    let next = next(&times, at(NOW + LONGEST));
     assert_eq!(next, Some((Why::Again, old)));
 }
 
@@ -117,7 +122,7 @@ fn with_too_little_time_no_day_waits_for_ever() {
                 again: true,
             };
             for _ in 0..a_day {
-                let Some((_, window)) = times.next(now) else {
+                let Some((_, window)) = next(&times, now) else {
                     break;
                 };
                 let day = window.t_to / DAY - 1;
@@ -142,16 +147,19 @@ fn reading_again_waits_for_a_gap_and_goes_before_the_past() {
     times.heard(NOW - 2 * DAY, NOW - 5 * HOUR);
     times.heard(NOW - HOUR, NOW);
     let gap = w(NOW - 5 * HOUR - LATE, NOW - HOUR);
-    assert_eq!(times.next(at(NOW)), Some((Why::New, gap)));
+    assert_eq!(next(&times, at(NOW)), Some((Why::New, gap)));
     times.read(gap, NOW);
-    let (why, window) = times.next(at(NOW)).unwrap();
+    let (why, window) = next(&times, at(NOW)).unwrap();
     assert!(why == Why::Again && window.t_from >= NOW - 10 * DAY);
     let past = Some((Why::New, w(SINCE, NOW - 10 * DAY)));
     assert_eq!(
-        times.next(Now {
-            again: false,
-            ..at(NOW)
-        }),
+        next(
+            &times,
+            Now {
+                again: false,
+                ..at(NOW)
+            }
+        ),
         past
     );
 }
@@ -160,7 +168,6 @@ fn reading_again_waits_for_a_gap_and_goes_before_the_past() {
 fn how_long_a_relay_waits() {
     assert_eq!(rest(10, 25), 30, "a quarter of its time");
     assert_eq!((rest(10, 100), rest(0, 25)), (0, 0));
-    assert_eq!([0, 90, 9 * DAY].map(|t| wait(NOW - t, NOW)), [60, 90, DAY]);
 }
 
 /// A reading says nothing of what is dated after its start, as a clock that stepped back can make it.
@@ -226,18 +233,69 @@ proptest! {
         }
         for (n, hour) in (0..).zip(&hours) {
             let part = times.0.iter().find(|p| w(p.from, p.to).contains(n * HOUR));
-            let says = part.map_or(0, |p| p.at.map_or(1, |at| at - READ + 2));
+            let says = part.map_or(0, |p| match p.at {
+                At::Heard(_) => 1,
+                At::Read(at) => at - READ + 2,
+            });
             prop_assert_eq!(says, *hour, "hour {}", n);
         }
         // Whoever reads what is named, in turns of any length, comes to the end of what is new.
         let now = Now { now: 139 * HOUR, since: 3 * HOUR, until: 139 * HOUR, again: false };
         for turn in 0.. {
-            let Some((why, window)) = times.next(now) else { break };
+            let Some((why, window)) = next(&times, now) else { break };
             prop_assert!(why == Why::New && turn < 300);
             let from = window.t_from.max(window.t_to.saturating_sub(7 * HOUR));
             times.read(Window { t_from: from, ..window }, READ);
         }
         let is_new = |n: u64| !times.0.iter().any(|p| w(p.from, p.to).contains(n * HOUR));
         prop_assert!(!(3..138).any(is_new));
+    }
+}
+
+/// What a clock wrote that was wrong is read again as soon as the clock is right, and live is heard there.
+#[test]
+fn what_is_dated_later_than_now_counts_for_nothing() {
+    let mut times = Times::default();
+    times.read(w(SINCE, NOW - DAY), NOW - DAY);
+    times.heard(NOW - DAY, NOW - DAY + HOUR + LATE);
+    times.read(w(SINCE, NOW + 9 * DAY), NOW + 365 * DAY);
+    times.heard(NOW, NOW + 365 * DAY);
+    let left = |times: &Times, now| times.unread(at(now)).collect::<Vec<_>>();
+    assert_eq!(
+        left(&times.at(NOW + HOUR, None), NOW + HOUR),
+        [w(SINCE, NOW + HOUR)]
+    );
+    let heard = times.at(NOW + HOUR, Some(NOW));
+    assert_eq!(left(&heard, NOW + HOUR), [w(SINCE, NOW)]);
+    assert_eq!(left(&times.at(NOW + 365 * DAY, None), NOW + 9 * DAY), []);
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig::with_cases(5_000))]
+
+    /// A turn reads as much as it can of the first thing that is due. However short the turns are, all that is due is read, and
+    /// no hour of it twice.
+    #[test]
+    fn what_was_just_read_is_not_read_again(
+        parts in prop::collection::vec((0..60 * 24_u64, 1..400_u64, 0..90 * 24_u64), 1..25),
+        turn in 1..40_u64,
+    ) {
+        let mut times = Times::default();
+        times.read(w(NOW - 60 * DAY, NOW), NOW - HOUR);
+        let mut parts = parts;
+        parts.sort_by_key(|(.., ago)| std::cmp::Reverse(*ago));
+        for (from, length, ago) in parts {
+            let from = NOW - 60 * DAY + from * HOUR;
+            times.read(w(from, from + length * HOUR), NOW - ago * HOUR);
+        }
+        let mut read = HashSet::new();
+        let now = Now { since: NOW - 60 * DAY, ..at(NOW) };
+        while let Some((_, window)) = next(&times, now) {
+            let from = window.t_from.max(window.t_to.saturating_sub(turn * HOUR));
+            for hour in from / HOUR..window.t_to.div_ceil(HOUR) {
+                prop_assert!(read.insert(hour), "hour {} of {:?}", hour, window);
+            }
+            times.read(Window { t_from: from, ..window }, NOW);
+        }
     }
 }

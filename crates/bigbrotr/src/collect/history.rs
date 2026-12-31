@@ -1,4 +1,4 @@
-//! The runner of history: it asks each relay what is due there (`course`), one reading at a time, as many relays at once as
+//! The runner of history: it asks each relay what is due there (`plan`), one reading at a time, as many relays at once as
 //! there are connections and memory. What a relay was asked is in the record (`presence::looked`), read once at the start
 //! and kept from what the stage tells since. The relay that waits longest goes first. The windows of the operator (`sync`) and
 //! the richer bodies that a job asks (`refetch`) go out from here too.
@@ -10,7 +10,7 @@ use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use bigbrotr_core::permit::Credit;
-use bigbrotr_core::reading::{End, LooksAt, Reason};
+use bigbrotr_core::reading::{End, Reason};
 use bigbrotr_core::{EventId, KindRuns, RelayId, Window};
 use bigbrotr_jobs::io::keep::{self, Keep};
 use bigbrotr_net::actor::{Ended, Order, OwnFault};
@@ -26,10 +26,10 @@ use tokio::time::{Instant, MissedTickBehavior, sleep_until};
 
 use super::actors::{Crew, Done};
 use super::admit::{Told, Toward};
-use super::course::{Asks, Came, Course, Of, Wants};
 use super::due::Why;
 use super::flow::{Actors, Shares, read_actors};
 use super::memory::{Account, Charge};
+use super::plan::{Asks, Brought, Came, Of, ReadingPlan, Wants};
 use super::refetch::Refetch;
 use super::rows::Board;
 use super::stages;
@@ -132,7 +132,7 @@ pub(super) struct Runner {
     parts: Parts,
     setup: Setup,
     wants: Wants,
-    courses: HashMap<RelayId, Course>,
+    plans: HashMap<RelayId, ReadingPlan>,
     /// The record told what was looked at before this start.
     is_loaded: bool,
     /// The memory of each reading that runs, and why each one was ordered.
@@ -161,7 +161,7 @@ impl Runner {
             bottom_at: (setup.clock)(),
             parts,
             setup,
-            courses: HashMap::new(),
+            plans: HashMap::new(),
             is_loaded: false,
             charges: HashMap::new(),
             syncs: Syncs::default(),
@@ -230,27 +230,27 @@ impl Runner {
 
     /// What the record says of the times that were looked at.
     async fn load(&mut self) -> Result<(), Error> {
-        let mut courses: HashMap<RelayId, Course> = HashMap::new();
+        let mut plans: HashMap<RelayId, ReadingPlan> = HashMap::new();
         let mut looked = std::pin::pin!(presence::looked(&self.parts.store));
         let mut readings = 0_u64;
         while let Some(l) = looked.next().await {
             let l = l?;
-            let course = courses.entry(l.relay).or_default();
-            course.looked(l.at, &l.kinds, &self.wants);
+            let plan = plans.entry(l.relay).or_default();
+            plan.looked(l.at, &l.kinds, &self.wants);
             readings += 1;
         }
-        self.courses = courses;
+        self.plans = plans;
         tracing::info!(
             readings,
-            relays = self.courses.len(),
+            relays = self.plans.len(),
             "the readings of the record are known"
         );
         Ok(())
     }
 
     fn stopped(&mut self, relay: RelayId) {
-        if let Some(course) = self.courses.get_mut(&relay) {
-            course.stopped();
+        if let Some(plan) = self.plans.get_mut(&relay) {
+            plan.stopped();
         }
         self.charges.remove(&relay);
         self.refetch.stop_relay(relay);
@@ -328,18 +328,18 @@ impl Runner {
         match told {
             Toward::Reading(Told::Hears(relay, from_ms, kinds)) => {
                 let from = u64::try_from(from_ms / 1_000).unwrap_or(0);
-                let course = self.courses.entry(relay).or_default();
-                course.hears(from, &kinds, &self.wants);
+                let plan = self.plans.entry(relay).or_default();
+                plan.hears(from, &kinds, &self.wants);
             }
             Toward::Reading(Told::Looked(l)) => {
-                let course = self.courses.entry(l.relay).or_default();
-                course.looked(l.at, &l.kinds, &self.wants);
+                let plan = self.plans.entry(l.relay).or_default();
+                plan.looked(l.at, &l.kinds, &self.wants);
                 // Live ended: what comes meanwhile is read as soon as an hour is missing.
                 if matches!(l.at, LookedAt::Heard { .. }) {
                     self.soon();
                 }
             }
-            Toward::Reading(Told::Ended(e)) => self.ended(&e),
+            Toward::Reading(Told::Ended { e, is_new }) => self.ended(&e, is_new),
             Toward::Fetched {
                 relay,
                 missed,
@@ -358,10 +358,7 @@ impl Runner {
     }
 
     /// A reading of the past ended, and what it read came before.
-    fn ended(&mut self, e: &Ended) {
-        if e.looks_at == LooksAt::Live {
-            return;
-        }
+    fn ended(&mut self, e: &Ended, is_new: bool) {
         let now = self.now_s();
         let gave = self.gave.entry(e.relay).or_default();
         gave.add(now, e.received, e.bytes);
@@ -378,16 +375,21 @@ impl Runner {
         }
         let came = Came {
             end: e.end,
+            brought: match e.received {
+                _ if is_new => Brought::New,
+                0 => Brought::Nothing,
+                _ => Brought::Known,
+            },
             is_our_fault: self.crew.fault(e.relay).is_some(),
             has_lists: e.has_lists,
         };
-        let course = self.courses.entry(e.relay).or_default();
+        let plan = self.plans.entry(e.relay).or_default();
         // One of an actor that stopped: another one is asked already.
         let started = u64::try_from(e.started_ms / 1_000).unwrap_or(0);
-        if course.reads_since().is_none_or(|since| started < since) {
+        if plan.reads_since().is_none_or(|since| started < since) {
             return;
         }
-        let Some(asks) = course.ended(came, &self.wants, now) else {
+        let Some(asks) = plan.ended(came, &self.wants, now) else {
             return;
         };
         self.charges.remove(&e.relay);
@@ -432,12 +434,14 @@ impl Runner {
         let mut due = Vec::new();
         for relay in self.crew.running() {
             let job = self.syncs.next(relay);
-            if job.is_none() && self.crew.is_copy(relay) {
+            let plan = self.plans.entry(relay).or_default();
+            let Some(asks) = plan.next(job, &self.wants, now) else {
                 continue;
-            }
-            let course = self.courses.entry(relay).or_default();
-            if let Some(asks) = course.next(job, &self.wants, now) {
-                due.push(((job.is_none(), course.last(), relay), asks));
+            };
+            let is_job = matches!(asks.of, Of::Job(_));
+            // A copy of another relay is read where the operator asks it alone.
+            if is_job || !self.crew.is_copy(relay) {
+                due.push(((!is_job, plan.last(), relay), asks));
             }
         }
         due.sort_unstable_by_key(|(place, _)| *place);
@@ -446,7 +450,7 @@ impl Runner {
         let pool = u64::try_from(self.crew.history_pool()).unwrap_or(0);
         let mut again = (pool * self.wants.again).div_ceil(100);
         for relay in self.charges.keys() {
-            let reads = self.courses.get(relay).and_then(Course::reads);
+            let reads = self.plans.get(relay).and_then(ReadingPlan::reads);
             again -= u64::from(is_again(reads.as_ref())).min(again);
         }
         for ((.., relay), asks) in due {
@@ -457,14 +461,14 @@ impl Runner {
             if self.crew.fault(relay).is_some_and(|f| f != OwnFault::Path) {
                 continue;
             }
-            let course = self.courses.entry(relay).or_default();
-            let by_lists = course.has_lists(now);
+            let plan = self.plans.entry(relay).or_default();
+            let by_lists = plan.has_lists(now);
             let Some(charge) = self.parts.account.charge(by_lists) else {
                 break;
             };
             ways.take(relay);
             again -= u64::from(is_again(Some(&asks))).min(again);
-            course.began(asks, now);
+            plan.began(asks, now);
             if let Of::Job(id) = asks.of
                 && self.syncs.asked(id)
                 && let Err(e) = job::sync_runs(&self.parts.store, id, self.now).await
@@ -519,12 +523,12 @@ impl Runner {
             copies,
             from,
         } = known;
-        let course = self.courses.entry(relay).or_default();
-        if course.reads() != Some(asks) {
+        let plan = self.plans.entry(relay).or_default();
+        if plan.reads() != Some(asks) {
             return;
         }
         let Some(copies) = copies else {
-            course.stopped();
+            plan.stopped();
             self.soon();
             return;
         };
@@ -536,7 +540,7 @@ impl Runner {
             asks.window.t_from = asks.window.t_from.max(from);
         }
         // What is below was not asked: the end of this reading says nothing of it.
-        course.began(asks, unix_s(self.now));
+        plan.began(asks, unix_s(self.now));
         self.orders(relay, asks, known);
     }
 

@@ -8,7 +8,7 @@ use bigbrotr_core::reading::Reason;
 use bigbrotr_core::{RelayId, Window};
 use bigbrotr_store::pg::rows::job::SyncRow;
 
-use super::course::Job;
+use super::plan::Job;
 
 /// A window ends `failed` when its relay gave nothing of it for this long (start value).
 const FAILS_S: u64 = 2 * 86_400;

@@ -10,8 +10,8 @@ use bigbrotr_core::{RelayId, Window};
 use bigbrotr_net::addr::Reach;
 
 use super::Runner;
-use crate::collect::course::Course;
 use crate::collect::ends::{self, Months, ends};
+use crate::collect::plan::ReadingPlan;
 use crate::collect::stages::{Progress, Wait};
 use crate::date::Date;
 use crate::status::stages::Received;
@@ -44,7 +44,7 @@ impl Gave {
 impl Runner {
     pub(super) fn tells(&mut self) {
         let now = self.now_s();
-        let none = Course::default();
+        let none = ReadingPlan::default();
         let mut states = BTreeMap::new();
         let mut progress = Progress::default();
         let mut tops = Vec::new();
@@ -58,8 +58,8 @@ impl Runner {
                 states.insert(relay, HistoryState::NotAsked);
                 continue;
             };
-            let course = self.courses.get(&relay).unwrap_or(&none);
-            let left = course.left(&self.wants, now);
+            let plan = self.plans.get(&relay).unwrap_or(&none);
+            let left = plan.left(&self.wants, now);
             let all = Window {
                 t_from: since,
                 t_to: now,
@@ -84,12 +84,12 @@ impl Runner {
             progress.relays.insert(relay);
             progress.months += months;
             tops.push(left.first().map_or(0, |w| w.t_to));
-            states.insert(relay, state(course, &left));
+            states.insert(relay, state(plan, &left));
             if left.is_empty() {
                 continue;
             }
             progress.begun += usize::from(months.done > 0);
-            let wait = self.waits(relay, course, reach);
+            let wait = self.waits(relay, plan, reach);
             if matches!(wait, Wait::Host | Wait::Connection) {
                 progress.holding.insert(host);
             }
@@ -105,18 +105,20 @@ impl Runner {
         self.parts.tally.history(progress);
     }
 
-    fn waits(&self, relay: RelayId, course: &Course, reach: Option<Reach>) -> Wait {
+    fn waits(&self, relay: RelayId, plan: &ReadingPlan, reach: Option<Reach>) -> Wait {
         let now = self.now_s();
         if let Some(fault) = self.crew.fault(relay) {
             return Wait::Fault(fault);
         }
-        if course.reads().is_some() {
+        if plan.reads().is_some() {
             return Wait::Asked;
         }
         if self.crew.is_paused(relay) {
             return Wait::Host;
         }
-        if course.stuck().is_some_and(|(_, until)| until > now) {
+        // Where one time rests, the others go on.
+        let rests = plan.stuck().is_some_and(|(_, until)| until > now);
+        if rests && plan.next(None, &self.wants, now).is_none() {
             return Wait::Relay;
         }
         match reach {
@@ -128,8 +130,8 @@ impl Runner {
     }
 }
 
-fn state(course: &Course, left: &[Window]) -> HistoryState {
-    match course.stuck() {
+fn state(plan: &ReadingPlan, left: &[Window]) -> HistoryState {
+    match plan.stuck() {
         _ if left.is_empty() => HistoryState::Done,
         Some((Reason::TooOld, _)) => HistoryState::RefusedAge,
         Some((Reason::TooLarge, _)) => HistoryState::RefusedSize,

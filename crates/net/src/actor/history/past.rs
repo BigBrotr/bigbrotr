@@ -109,6 +109,17 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
             Some(known) => self.by_lists(order.window, known, &mut p).await,
             None => self.by_pages(order.window, &mut p).await,
         };
+        // Does it refuse this time, or all? Its newest event tells: it counts as received.
+        if matches!(read, Err(Reason::Said(_))) && p.s.received == 0 {
+            let newest = Question {
+                since: None,
+                until: self.now_s(),
+                kinds: None,
+                limit: 1,
+            };
+            // Whatever comes of it, the reading ended by the refusal.
+            let _ = self.question(newest, &mut p, |_| Fate::Again).await;
+        }
         // Its last stretch has as much time as the reading had. A relay that takes no question then leaves it unread.
         p.until = self.ctx.shared.clock.now() + order.turn;
         let judged = self.judge(&mut p).await;

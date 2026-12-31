@@ -1,21 +1,23 @@
-//! What history asks of one relay next, and when it rests. The times come from the record at a start and from the stage
-//! while collect runs; the end of each reading says whether the relay rests. No I/O and no clock: times are Unix seconds.
+//! What history asks of one relay next, and when it rests. The time of a relay is a line of parts (`due::Times`): each was
+//! heard, read, or neither, and what is due goes in its order. Where the relay gives nothing, that time rests (`tries`) and all
+//! other goes on. No I/O and no clock: times are Unix seconds.
 
 #[cfg(test)]
 mod tests;
+mod tries;
 
 use bigbrotr_core::reading::{End, Reason};
 use bigbrotr_core::{KindRuns, Window};
 use bigbrotr_net::actor::Part;
 use bigbrotr_store::writer::LookedAt;
 
-use super::due::{self, Now, Times, Why};
+use super::due::{self, DAY, Now, Times, Why};
+use tries::{RELAY, Tried, Tries};
 
 /// Some events are dated ahead: a time that nobody heard is asked this far past its end.
 const AHEAD: u64 = 900;
 /// A relay with no lists is asked for them again after this long.
-const BY_PAGES: u64 = 86_400;
-
+const BY_PAGES: u64 = DAY;
 /// What this installation wants of the past, alike for every relay.
 #[derive(Clone, Debug)]
 pub(super) struct Wants {
@@ -34,7 +36,7 @@ pub(super) struct Wants {
 pub(super) struct Job {
     pub(super) id: i64,
     pub(super) window: Window,
-    /// It was asked before, so it rests with its relay.
+    /// It was asked before, so it rests with its relay, and with its newest second.
     pub(super) is_tried: bool,
 }
 
@@ -57,31 +59,36 @@ pub(super) enum Of {
 #[derive(Clone, Copy, Debug)]
 pub(super) struct Came {
     pub(super) end: End,
+    pub(super) brought: Brought,
     /// Something of ours stood between us and the relay.
     pub(super) is_our_fault: bool,
     /// Whether the relay compares lists, when the reading showed it.
     pub(super) has_lists: Option<bool>,
 }
 
-/// A second that the relay does not let us pass: it fails there, or says no. What is above it is read all the same.
+/// What the relay gave in a reading, however far it got.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-struct Stuck {
-    at: u64,
-    since: u64,
-    /// Nothing below `at` is asked before.
-    until: u64,
-    why: Reason,
+pub(super) enum Brought {
+    /// No event at all: the relay as a whole gives nothing now.
+    Nothing,
+    /// Events that the record had: the relay gives, but maybe not of the time that was asked.
+    Known,
+    /// Also some that the record did not have. It goes on at once, however it ended.
+    New,
 }
 
 #[derive(Clone, Debug, Default)]
-pub(super) struct Course {
+pub(super) struct ReadingPlan {
     all: Times,
     present: Times,
     /// Live hears the relay from this second on, with a question that counts for all, and for the present state.
     hears: Option<(u64, bool, bool)>,
     /// What runs, and when it began.
     reads: Option<(Asks, u64)>,
-    stuck: Option<Stuck>,
+    /// Where the relay gives nothing, though it gives other times.
+    tries: Tries,
+    /// It gives nothing, whatever it is asked.
+    away: Option<Tried>,
     /// No reading again before.
     again_from: u64,
     /// By pages until then.
@@ -89,7 +96,7 @@ pub(super) struct Course {
     last: u64,
 }
 
-impl Course {
+impl ReadingPlan {
     fn counts(kinds: &KindRuns, wants: &Wants) -> (bool, bool) {
         let present = wants.present.as_ref();
         (
@@ -107,8 +114,9 @@ impl Course {
     /// This time was looked at with a question of `kinds`; a live one hears no more.
     pub(super) fn looked(&mut self, at: LookedAt, kinds: &KindRuns, wants: &Wants) {
         let (all, present) = Self::counts(kinds, wants);
-        if matches!(at, LookedAt::Heard { .. }) {
-            self.hears = None;
+        match at {
+            LookedAt::Heard { .. } => self.hears = None,
+            LookedAt::Read { window, .. } => self.tries.read(window),
         }
         for (counts, times) in [(all, &mut self.all), (present, &mut self.present)] {
             match at {
@@ -121,60 +129,66 @@ impl Course {
         }
     }
 
-    /// The reading to order now; `None`: one runs, nothing is due, or what is due rests.
+    /// The times as they count at `now`, all and the present state.
+    fn times(&self, now: u64) -> (Times, Times) {
+        let from = |counts: fn(&(u64, bool, bool)) -> bool| {
+            self.hears.filter(counts).map(|(from, ..)| from)
+        };
+        (
+            self.all.at(now, from(|h| h.1)),
+            self.present.at(now, from(|h| h.2)),
+        )
+    }
+
+    /// The reading to order now; `None`: one runs, or nothing is due that does not rest. A window of the operator goes before
+    /// all, and while it rests the others go on.
     pub(super) fn next(&self, job: Option<Job>, wants: &Wants, now: u64) -> Option<Asks> {
         if self.reads.is_some() {
             return None;
         }
-        let asks = match job {
-            Some(job) => Asks {
+        let is_away = self.away.is_some_and(|away| away.rests(RELAY, now));
+        let is_free = |job: &Job| {
+            let free = self.tries.free(job.window, now).filter(|_| !is_away);
+            !job.is_tried || free.is_some_and(|free| free.t_to == job.window.t_to)
+        };
+        match job.filter(is_free) {
+            Some(job) => Some(Asks {
                 part: Part::All,
                 window: job.window,
                 of: Of::Job(job.id),
-            },
-            None => self.due(wants, now)?,
-        };
-        let is_new = job.is_some_and(|job| !job.is_tried);
-        let rests = |s: Stuck| s.until > now && asks.window.t_from < s.at;
-        (is_new || !self.stuck.is_some_and(rests)).then_some(asks)
+            }),
+            None if is_away => None,
+            None => self.due(wants, now),
+        }
     }
 
-    /// What is due, also while it rests. The present state of people from before `since` comes after all the rest.
+    /// The first time that is due and does not rest. The present state of people from before `since` comes after all the rest.
     fn due(&self, wants: &Wants, now: u64) -> Option<Asks> {
         let since = wants.since?;
         let again = wants.again > 0 && self.again_from <= now;
-        let (hears_all, hears_present) = self.hears.map_or((None, None), |(from, all, present)| {
-            (all.then_some(from), present.then_some(from))
-        });
-        let of = |times: &Times, hears: Option<u64>, since, until| {
-            let mut times = times.clone();
-            if let Some(from) = hears {
-                times.heard(from, now);
-            }
-            times.next(Now {
-                now,
-                since,
-                until,
-                again,
-            })
+        let (all, present) = self.times(now);
+        let of = |since, until| Now {
+            now,
+            since,
+            until,
+            again,
         };
-        if let Some((why, window)) = of(&self.all, hears_all, since, now) {
-            let ahead = if why == Why::New { AHEAD } else { 0 };
-            return Some(Asks {
-                part: Part::All,
-                window: Window {
-                    t_to: window.t_to + ahead,
-                    ..window
-                },
+        let ahead = |(why, window): (Why, Window)| {
+            let to = window.t_to + if why == Why::New { AHEAD } else { 0 };
+            // What a reading read past its end came with that.
+            let t_to = all.read_above(window.t_to).map_or(to, |read| read.min(to));
+            (Part::All, why, Window { t_to, ..window })
+        };
+        let present = present.due(of(0, since));
+        let present = present.map(|(why, window)| (Part::Present, why, window));
+        let present = present.filter(|_| wants.present.is_some());
+        let mut due = all.due(of(since, now)).map(ahead).chain(present);
+        due.find_map(|(part, why, window)| {
+            Some(Asks {
+                part,
+                window: self.tries.free(window, now)?,
                 of: Of::Due(why),
-            });
-        }
-        wants.present.as_ref()?;
-        let (why, window) = of(&self.present, hears_present, 0, since)?;
-        Some(Asks {
-            part: Part::Present,
-            window,
-            of: Of::Due(why),
+            })
         })
     }
 
@@ -196,26 +210,24 @@ impl Course {
         self.reads.map(|(_, since)| since)
     }
 
-    /// Why it does not go on below some second, and from when on it is asked there again.
+    /// Why it gives nothing, all of it or some time, and from when on it is asked for that again.
     pub(super) fn stuck(&self) -> Option<(Reason, u64)> {
-        self.stuck.map(|s| (s.why, s.until))
+        let away = self.away.map(|t| (t.why, t.until(RELAY)));
+        away.or_else(|| self.tries.next())
     }
 
     /// The times since `wants.since` that nobody looked at, the newest first.
     pub(super) fn left(&self, wants: &Wants, now: u64) -> Vec<Window> {
-        let mut times = self.all.clone();
-        if let Some((from, true, _)) = self.hears {
-            times.heard(from, now);
-        }
         let all = Now {
             now,
             since: wants.since.unwrap_or(now),
             until: now,
             again: false,
         };
-        times.unread(all).collect()
+        self.times(now).0.unread(all).collect()
     }
 
+    /// Again for what runs already, when its window was cut.
     pub(super) fn began(&mut self, asks: Asks, now: u64) {
         self.reads = Some((asks, now));
     }
@@ -230,24 +242,22 @@ impl Course {
         if asks.of == Of::Due(Why::Again) {
             self.again_from = now + due::rest(now.saturating_sub(began), wants.again);
         }
-        let reached = came.end.read(asks.window).t_from;
-        let passed = self.stuck.filter(|s| reached < s.at);
-        match came.end {
-            End::Short { reason, .. } if reason.is_of_relay() && !came.is_our_fault => {
-                // It was to pass the same second again, and did not.
-                let before = self
-                    .stuck
-                    .filter(|s| passed.is_none() && asks.window.t_from < s.at);
-                let since = before.map_or(now, |s| s.since);
-                self.stuck = Some(Stuck {
-                    at: reached,
-                    since,
-                    until: now + due::wait(since, now),
-                    why: reason,
-                });
+        let is_read = !came.end.read(asks.window).is_empty();
+        match (came.end, came.brought) {
+            (End::Short { reason, .. }, Brought::Nothing) if !is_read => {
+                if reason.is_of_relay() && !came.is_our_fault {
+                    self.away = Some(Tried::again(self.away, reason, now));
+                }
             }
-            _ if passed.is_some() => self.stuck = None,
-            _ => {}
+            (End::Short { reason, .. }, Brought::Known) if !is_read => {
+                self.away = None;
+                // A whole turn that got nowhere says the same as a relay that fails.
+                let is_of_time = reason.is_of_relay() || reason == Reason::TurnOver;
+                if is_of_time && !came.is_our_fault {
+                    self.tries.failed(asks.window, reason, now);
+                }
+            }
+            _ => self.away = None,
         }
         Some(asks)
     }

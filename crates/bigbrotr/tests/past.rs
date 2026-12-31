@@ -1,6 +1,6 @@
 //! The past of relays, from the relay to the record: what each of them has is in it, however they answer and however often
 //! collect is killed, and nothing says more than that. What a reading proves is tested without a process
-//! (`collect::course`, `collect::reading`, `net::reading`).
+//! (`collect::plan`, `collect::reading`, `net::reading`).
 
 #![allow(clippy::unwrap_used, clippy::panic)]
 

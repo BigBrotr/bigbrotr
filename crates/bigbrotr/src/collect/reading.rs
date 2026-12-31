@@ -102,6 +102,7 @@ pub(crate) struct Past {
     done: Place,
     piece: Option<Piece>,
     is_over: bool,
+    is_new: bool,
     counts: Judged,
 }
 
@@ -126,12 +127,18 @@ impl Past {
             unread: BTreeSet::new(),
             piece: None,
             is_over: false,
+            is_new: false,
             counts: Judged::default(),
         }
     }
 
     pub(crate) fn asked(&self) -> &Asked {
         &self.asked
+    }
+
+    /// It brought a copy that the record did not have.
+    pub(crate) fn is_new(&self) -> bool {
+        self.is_new
     }
 
     pub(crate) fn found(&self) -> Judged {
@@ -142,6 +149,7 @@ impl Past {
     }
 
     pub(crate) fn came(&mut self, (created_at, id): Place, kind: Kind, how: How, at_ms: i64) {
+        self.is_new |= how == How::New;
         let came = Came { kind, how, at_ms };
         self.came.entry((created_at, id)).or_insert(came);
     }
@@ -216,7 +224,7 @@ impl Past {
                 missing.push(*k);
             }
         }
-        there.extend(Self::are_new(came));
+        there.extend(self.are_new(came));
         self.piece = Some(Piece {
             bottom: lowest,
             missing,
@@ -243,16 +251,19 @@ impl Past {
     }
 
     /// Those that the relay never had as far as the record knows.
-    fn are_new(came: BTreeMap<Place, Came>) -> impl Iterator<Item = PresenceChange> {
+    fn are_new(&mut self, came: BTreeMap<Place, Came>) -> Vec<PresenceChange> {
         let came = came.into_iter().filter(|(_, came)| came.how != How::New);
-        came.map(|((created_at, id), came)| PresenceChange {
+        let rows = came.map(|((created_at, id), came)| PresenceChange {
             created_at,
             id,
             kind: came.kind,
             seq: 0,
             method: came.method(),
             noticed_ms: came.at_ms,
-        })
+        });
+        let rows: Vec<PresenceChange> = rows.collect();
+        self.is_new |= !rows.is_empty();
+        rows
     }
 
     /// The next thing to do, and what is judged by now: down to the next copy that has to be asked, or to the end of the piece.
@@ -264,7 +275,8 @@ impl Past {
             let done = next.map_or(piece.bottom, |k| bottom(k.created_at + 1));
             if next.is_none() || !piece.gone.is_empty() {
                 self.done = self.done.min(done);
-                there.extend(Self::are_new(self.came.split_off(&self.done)));
+                let came = self.came.split_off(&self.done);
+                there.extend(self.are_new(came));
                 self.lists.retain(|l| bottom(l.window.t_from) < self.done);
                 let rest = piece.gone.partition_point(|k| k.created_at >= done.0);
                 let rest = piece.gone.split_off(rest);

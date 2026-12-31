@@ -11,7 +11,7 @@ use bigbrotr_net::reading::{self, EVENTS, Fate, Question, Reading};
 use bigbrotr_store::presence::{Copy, Place};
 use bigbrotr_store::writer::{LookedAt, PresenceChange};
 
-use super::course::{Asks, Came, Course, Wants};
+use super::plan::{Asks, Brought, Came, ReadingPlan, Wants};
 use super::reading::{Asked, How, Next, Past, Read, Step};
 
 const HOUR: u64 = 3_600;
@@ -219,14 +219,14 @@ struct Record {
 
 impl Record {
     /// What a start reads.
-    fn course(&self) -> Course {
-        let mut course = Course::default();
+    fn plan(&self) -> ReadingPlan {
+        let mut plan = ReadingPlan::default();
         let heard = self.heard.iter().map(|(from, to)| heard(*from, *to));
         let read = self.readings.iter().map(|(at, window)| read(*window, *at));
         for at in heard.chain(read) {
-            course.looked(at, &KindRuns::all(), &wants());
+            plan.looked(at, &KindRuns::all(), &wants());
         }
-        course
+        plan
     }
 
     fn got(&mut self, (created_at, id): Place, t: u64) {
@@ -313,7 +313,7 @@ struct Run<'a> {
     r: Rng,
     t: u64,
     record: Record,
-    course: Course,
+    plan: ReadingPlan,
     /// The events by their arrival, and how many of them came.
     arrivals: Vec<&'a Event>,
     arrived: usize,
@@ -325,6 +325,8 @@ struct Run<'a> {
     /// The last event that the relay gave, and its questions by id in a row that had no answer.
     sign: Option<EventId>,
     broke: u32,
+    /// The events that it gave, those that were known too.
+    given: u64,
     kills: bool,
     tally: Tally,
 }
@@ -344,7 +346,7 @@ impl Run<'_> {
             if self.r.one_in(1_200) {
                 self.record.heard.push((self.opened, e.arrives));
                 let at = heard(self.opened, e.arrives);
-                self.course.looked(at, &KindRuns::all(), &wants());
+                self.plan.looked(at, &KindRuns::all(), &wants());
                 self.down = e.arrives + self.r.of(&[60, HOUR, 9 * HOUR]);
                 self.opened = self.down;
             } else if self.relay.has(e, e.arrives) {
@@ -352,7 +354,7 @@ impl Run<'_> {
             }
         }
         if self.opened < self.t {
-            self.course.hears(self.opened, &KindRuns::all(), &wants());
+            self.plan.hears(self.opened, &KindRuns::all(), &wants());
         }
     }
 
@@ -362,14 +364,14 @@ impl Run<'_> {
         if killed {
             self.tally.kills += 1;
             self.judge_disk(started);
-            self.course = self.record.course();
+            self.plan = self.record.plan();
         }
         killed
     }
 
     /// One turn; `None`: a kill came.
-    fn read(&mut self, Asks { window, .. }: Asks) -> Option<End> {
-        let started = self.t;
+    fn read(&mut self, Asks { window, .. }: Asks) -> Option<(End, Brought)> {
+        let (started, given) = (self.t, self.given);
         let mut reading = Reading::new(window, None, EVENTS, started);
         let mut past = Past::new(Asked {
             window,
@@ -398,6 +400,7 @@ impl Run<'_> {
                     self.came(&mut past, e);
                 }
                 came += 1;
+                self.given += 1;
                 self.sign = Some(e.id);
             }
             if answer.is_none() {
@@ -419,13 +422,19 @@ impl Run<'_> {
         let judged = self.judge_from(&mut past, settled, started)?;
         let step = past.ends();
         self.settles(&mut past, step, started)?;
-        Some(match end.and(judged) {
+        let end = match end.and(judged) {
             Ok(()) => End::Complete,
             Err(reason) => End::Short {
                 reached: self.judged,
                 reason,
             },
-        })
+        };
+        let brought = match self.given > given {
+            _ if past.is_new() => Brought::New,
+            true => Brought::Known,
+            false => Brought::Nothing,
+        };
+        Some((end, brought))
     }
 
     fn came(&mut self, past: &mut Past, e: &Event) {
@@ -473,6 +482,7 @@ impl Run<'_> {
                 self.tally.questions += 1;
                 let of = |e: &&Event| given.as_ref().is_some_and(|given| given.contains(&e.id));
                 for e in relay.events.iter().filter(of) {
+                    self.given += 1;
                     if by_id.event(e.id) == Fate::New {
                         self.came(past, e);
                     }
@@ -517,7 +527,7 @@ impl Run<'_> {
                 self.record.named.extend(past.found().unread);
                 self.judged = from;
                 let at = read(window, started);
-                self.course.looked(at, &KindRuns::all(), &wants());
+                self.plan.looked(at, &KindRuns::all(), &wants());
                 self.judge(window, started);
             }
             match step.next {
@@ -563,19 +573,20 @@ impl Run<'_> {
 
     fn run(mut self) -> Tally {
         while self.t < END {
-            let Some(asks) = self.course.next(None, &wants(), self.t) else {
+            let Some(asks) = self.plan.next(None, &wants(), self.t) else {
                 self.passes(60);
                 continue;
             };
-            self.course.began(asks, self.t);
+            self.plan.began(asks, self.t);
             self.judged = asks.window.t_to;
-            if let Some(end) = self.read(asks) {
+            if let Some((end, brought)) = self.read(asks) {
                 let came = Came {
                     end,
+                    brought,
                     is_our_fault: false,
                     has_lists: None,
                 };
-                self.course.ended(came, &wants(), self.t);
+                self.plan.ended(came, &wants(), self.t);
             }
         }
         for e in &self.relay.events {
@@ -606,10 +617,11 @@ fn one(sort: Sort, seed: u64) -> Tally {
         r,
         t: START,
         record: Record::default(),
-        course: Course::default(),
+        plan: ReadingPlan::default(),
         judged: 0,
         sign: None,
         broke: 0,
+        given: 0,
         arrivals,
         arrived: 0,
         opened: START,

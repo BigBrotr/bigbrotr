@@ -4,7 +4,6 @@
 mod actors;
 mod admit;
 mod budget;
-mod course;
 mod due;
 mod ends;
 mod evidence;
@@ -14,6 +13,7 @@ mod lists;
 mod live_cap;
 mod memory;
 pub(crate) mod metrics;
+mod plan;
 pub(crate) mod reach;
 mod reading;
 mod refetch;
@@ -80,8 +80,8 @@ use crate::login::User;
 use crate::metrics::Handles;
 
 use actors::{Crew, Listed};
-use course::Wants;
 pub(crate) use history::known_copies;
+use plan::Wants;
 use reach::Reach;
 
 /// The live reports, the history reports and the rows of the chain wait in channels of this many messages; a full

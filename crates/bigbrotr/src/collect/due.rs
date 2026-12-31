@@ -1,5 +1,5 @@
-//! Which time of a relay is read next. One rule for a gap of live, for the past and for reading again: each second of
-//! `created_at` was heard by live as it came, was read at some moment, or neither. What is neither is read at once, the
+//! Which times of a relay are to be read, in their order. One rule for a gap of live, for the past and for reading again: each
+//! second of `created_at` was heard by live as it came, was read at some moment, or neither. What is neither comes first, the
 //! newest first; the rest again when its age doubled, and 30 days later at most, as events come late and vanish: the most
 //! late first. No I/O and no clock.
 
@@ -8,8 +8,8 @@ mod tests;
 
 use bigbrotr_core::Window;
 
-const HOUR: u64 = 3_600;
-const DAY: u64 = 24 * HOUR;
+pub(super) const HOUR: u64 = 3_600;
+pub(super) const DAY: u64 = 24 * HOUR;
 /// An event can come this long after its `created_at` and count as heard (9 of 10 come within a minute).
 const LATE: u64 = 180;
 
@@ -22,8 +22,16 @@ pub(crate) struct Times(Vec<Part>);
 struct Part {
     from: u64,
     to: u64,
-    /// When it was read, in Unix seconds; `None`: live heard it as it came.
-    at: Option<u64>,
+    at: At,
+}
+
+/// When somebody looked at a part last, Unix seconds.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum At {
+    /// Live heard it as it came, in a session that got to this moment.
+    Heard(u64),
+    /// A reading that began then.
+    Read(u64),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -46,30 +54,68 @@ pub(crate) struct Now {
 
 /// The longest rest of a time that was read, on every relay (the owner): what vanished from the far past is noticed within a
 /// month, where the share of the time allows it.
-const LONGEST: u64 = 30 * DAY;
+pub(super) const LONGEST: u64 = 30 * DAY;
+
+impl Part {
+    /// How late the day of `second` is, in hundredths of its rest; `None`: it still rests. A young day rests little, so it
+    /// comes early.
+    fn late(&self, second: u64, now: u64) -> Option<u64> {
+        let end = (second / DAY + 1) * DAY;
+        let age = match self.at {
+            At::Heard(_) => 0,
+            At::Read(at) => at.saturating_sub(end),
+        };
+        let rest = DAY.max(2 * age).min(age.saturating_add(LONGEST)) - age;
+        let since = now.checked_sub(end + age)?;
+        (since >= rest).then(|| since * 100 / rest)
+    }
+
+    /// The newest days of this part that are due side by side, and how late the first of them is. One reading rests the longer
+    /// the older a day is, so these are the most late of what it read.
+    fn due(&self, now: Now) -> Option<(u64, Window)> {
+        // A day of today is not whole yet.
+        let to = self.to.min(now.until).min(now.now - now.now % DAY);
+        let from = self.from.max(now.since);
+        let day_below = |top: &u64| (*top > from).then(|| (top - 1) / DAY * DAY);
+        let mut tops = std::iter::successors(Some(to), day_below).take_while(|top| *top > from);
+        // The last days can still rest where live heard them, or a reading before they were over.
+        let (late, t_to) = tops.find_map(|top| Some((self.late(top - 1, now.now)?, top)))?;
+        let still = tops.find(|top| self.late(top - 1, now.now).is_none());
+        let t_from = still.unwrap_or(from);
+        Some((late, Window { t_from, t_to }))
+    }
+}
 
 impl Times {
+    /// What counts at `now`: with what live hears since `hears`, and without what was looked at later than that, which a clock
+    /// that was wrong wrote.
+    pub(crate) fn at(&self, now: u64, hears: Option<u64>) -> Times {
+        let is_past = |p: &&Part| match p.at {
+            At::Heard(at) | At::Read(at) => at <= now,
+        };
+        let mut times = Times(self.0.iter().filter(is_past).copied().collect());
+        if let Some(from) = hears {
+            times.heard(from, now);
+        }
+        times
+    }
+
     /// Live had the relay open from `opened` to `until`, Unix seconds of arrival.
     pub(crate) fn heard(&mut self, opened: u64, until: u64) {
+        let at = At::Heard(until);
         let mut from = opened;
         let until = until.saturating_sub(LATE);
         let known = std::mem::take(&mut self.0);
         for part in known.iter().filter(|p| p.to > opened) {
-            if from < part.from.min(until) {
-                self.0.push(Part {
-                    from,
-                    to: part.from.min(until),
-                    at: None,
-                });
+            let to = part.from.min(until);
+            if from < to {
+                self.0.push(Part { from, to, at });
             }
             from = from.max(part.to);
         }
         if from < until {
-            self.0.push(Part {
-                from,
-                to: until,
-                at: None,
-            });
+            let to = until;
+            self.0.push(Part { from, to, at });
         }
         self.0.extend(known);
         self.settle();
@@ -83,23 +129,24 @@ impl Times {
         if from >= to {
             return;
         }
+        let hole = Window {
+            t_from: from,
+            t_to: to,
+        };
         let around = std::mem::take(&mut self.0).into_iter().flat_map(|p| {
-            let below = Part {
-                to: p.to.min(from),
-                ..p
+            let time = Window {
+                t_from: p.from,
+                t_to: p.to,
             };
-            let above = Part {
-                from: p.from.max(to),
-                ..p
-            };
-            [below, above]
+            outside(time, hole).map(move |w| Part {
+                from: w.t_from,
+                to: w.t_to,
+                at: p.at,
+            })
         });
         self.0 = around.collect();
-        self.0.push(Part {
-            from,
-            to,
-            at: Some(at),
-        });
+        let at = At::Read(at);
+        self.0.push(Part { from, to, at });
         self.settle();
     }
 
@@ -115,19 +162,18 @@ impl Times {
         });
     }
 
-    /// The time that is read next. A window can be longer than one turn reads: what is left is due again.
-    pub(crate) fn next(&self, now: Now) -> Option<(Why, Window)> {
-        let new = self.not_read(now).next();
-        // The past waits for what is young and due again: that changes most.
-        let is_young = |w: &Window| w.t_to > now.now.saturating_sub(DAY);
-        let again = if new.as_ref().is_some_and(is_young) {
-            None
-        } else {
-            self.again(now)
+    /// All that is due, what is read first before the rest. A window can be longer than one turn reads: what is left of it is
+    /// due again, and what was read is not. The past waits for what is young, and for what is due again: that changes most.
+    pub(crate) fn due(&self, now: Now) -> impl Iterator<Item = (Why, Window)> {
+        let is_young = move |w: &Window| w.t_to > now.now.saturating_sub(DAY);
+        let new = |young| {
+            let new = self.not_read(now).filter(move |w| is_young(w) == young);
+            new.map(|w| (Why::New, w))
         };
-        again
-            .map(|w| (Why::Again, w))
-            .or(new.map(|w| (Why::New, w)))
+        let again = std::iter::once_with(move || self.again(now)).flatten();
+        new(true)
+            .chain(again.map(|w| (Why::Again, w)))
+            .chain(new(false))
     }
 
     /// The times that nobody heard or read, the newest first. One that ends now counts from an hour on: without live there is
@@ -141,9 +187,9 @@ impl Times {
                 t_to: top,
             };
             top = top.min(from);
-            let is_young =
+            let is_short =
                 window.t_to == now.now && window.t_to < window.t_from.saturating_add(HOUR);
-            (!window.is_empty() && !is_young).then_some(window)
+            (!window.is_empty() && !is_short).then_some(window)
         })
     }
 
@@ -159,67 +205,28 @@ impl Times {
         })
     }
 
-    /// The whole day that is the most late, with those below it that are due too. A window is read from its newest second down,
-    /// so the most late day is read first and none waits for ever, however little time there is. How late a day is counts in
-    /// its rests: a young day rests little, so it still comes early.
-    fn again(&self, now: Now) -> Option<Window> {
-        let mut most: Option<(u64, Window)> = None;
-        let mut parts = self.0.iter().rev().peekable();
-        // A day of today is not whole yet.
-        let mut end = now.until.min(now.now - now.now % DAY);
-        while now.again && end > now.since {
-            let day = Window {
-                t_from: ((end - 1) / DAY * DAY).max(now.since),
-                t_to: end,
+    /// What is due again, the most late first, so that none waits for ever however little time there is. Each part with what is
+    /// due right below it: a window is read from its newest second down, so nothing of that goes before its turn.
+    fn again(&self, now: Now) -> impl Iterator<Item = Window> {
+        let mut due: Vec<(u64, Window)> = Vec::new();
+        for part in self.0.iter().filter(|_| now.again) {
+            let Some((late, mut window)) = part.due(now) else {
+                continue;
             };
-            while parts.next_if(|p| p.from >= day.t_to).is_some() {}
-            // Below the last part nothing was read.
-            if parts.peek().is_none() {
-                break;
+            if let Some((_, below)) = due.last().filter(|(_, b)| b.t_to >= window.t_from) {
+                window.t_from = window.t_from.min(below.t_from);
             }
-            let late = self
-                .age(day, parts.clone().copied())
-                .and_then(|age| late(now.now - end, age));
-            match &mut most {
-                Some((_, window)) if window.t_from == end && late.is_some() => {
-                    window.t_from = day.t_from;
-                }
-                _ => {}
-            }
-            if let Some(late) = late
-                && most.is_none_or(|(most, _)| late > most)
-            {
-                most = Some((late, day));
-            }
-            end = day.t_from;
+            due.push((late, window));
         }
-        most.map(|(_, window)| window)
+        due.sort_unstable_by_key(|(late, w)| std::cmp::Reverse((*late, w.t_to)));
+        due.into_iter().map(|(_, window)| window)
     }
 
-    /// The age that the end of `day` had when the day was read, of the part that was read first; `None`: not all of it was.
-    fn age(&self, day: Window, parts: impl Iterator<Item = Part>) -> Option<u64> {
-        let mut top = day.t_to;
-        let mut age = u64::MAX;
-        for part in parts {
-            if part.to < top {
-                return None;
-            }
-            age = age.min(part.at.map_or(0, |at| at.saturating_sub(day.t_to)));
-            top = part.from;
-            if top <= day.t_from {
-                return Some(age);
-            }
-        }
-        None
+    /// The first second from `second` up that a reading read.
+    pub(crate) fn read_above(&self, second: u64) -> Option<u64> {
+        let is_read = |p: &&Part| matches!(p.at, At::Read(_)) && p.to > second;
+        self.0.iter().find(is_read).map(|p| p.from.max(second))
     }
-}
-
-/// How late a day is whose end is `old` seconds ago, when it was `age` seconds ago as the day was read: the time since then in
-/// hundredths of its rest; `None`: it still rests.
-fn late(old: u64, age: u64) -> Option<u64> {
-    let rest = DAY.max(2 * age).min(age.saturating_add(LONGEST)) - age;
-    let since = old.checked_sub(age)?;
-    (since >= rest).then(|| since * 100 / rest)
 }
 
 /// How long a relay rests after a reading again of `spent` seconds, so that it gets `share` percent of its time.
@@ -227,7 +234,15 @@ pub(crate) fn rest(spent: u64, share: u64) -> u64 {
     spent * 100_u64.saturating_sub(share) / share.max(1)
 }
 
-/// How long a relay in trouble since `since` waits: as long as that, a minute at least and a day at most.
-pub(crate) fn wait(since: u64, now: u64) -> u64 {
-    now.saturating_sub(since).clamp(60, DAY)
+/// What of `time` is not in `hole`: below it, and above it.
+pub(super) fn outside(time: Window, hole: Window) -> impl Iterator<Item = Window> {
+    let below = Window {
+        t_to: time.t_to.min(hole.t_from),
+        ..time
+    };
+    let above = Window {
+        t_from: time.t_from.max(hole.t_to),
+        ..time
+    };
+    [below, above].into_iter().filter(|w| !w.is_empty())
 }
