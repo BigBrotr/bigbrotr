@@ -2463,9 +2463,17 @@ async fn torn(store: &Store, lock: &Lock, run: &Run, kept: Month) -> Result<u64,
     );
     let mut rows = 0;
     for (table, key) in POINTERS {
-        rows += delete_marked(store, lock, table, &window, key).await?;
+        rows += delete_marked(store, lock, table, &window, key, Beside::Nobody).await?;
     }
     Ok(rows)
+}
+
+/// Who writes the table while a delete runs. A row that is left after it says that the delete was not made only where
+/// nobody writes: beside collect it can be a row of just now.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Beside {
+    Nobody,
+    Collect,
 }
 
 /// A lightweight delete of the rows of `table` that `filter` keeps, under a proof of the lock, and the mark
@@ -2478,6 +2486,7 @@ async fn delete_marked(
     table: Table,
     filter: &str,
     key: &str,
+    beside: Beside,
 ) -> Result<u64, Error> {
     let ch = bulk::limited(store.clickhouse());
     let name = table.as_str();
@@ -2497,7 +2506,9 @@ async fn delete_marked(
         sent.map_err(ch_error(format!("delete the rows of {name}")))
     })
     .await?;
-    keys::gone(store, name, filter).await?;
+    if beside == Beside::Nobody {
+        keys::gone(store, name, filter).await?;
+    }
     // A lightweight delete frees its space when maintain compacts the partition. The marks follow their delete with
     // no proof of their own: they name only the partitions that this delete touched.
     let at = SystemTime::now();

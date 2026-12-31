@@ -8,8 +8,8 @@ use bigbrotr_core::{EventId, PubKey};
 use serde::{Deserialize, Serialize};
 
 use super::{
-    Form, Lock, Month, POINTERS, Plan, Run, SAMPLES, Stop, delete_marked, freed, npub, parts, room,
-    window,
+    Beside, Form, Lock, Month, POINTERS, Plan, Run, SAMPLES, Stop, delete_marked, freed, npub,
+    parts, room, window,
 };
 use crate::locator::Locator;
 use crate::locator::{Incomplete, Look};
@@ -350,7 +350,8 @@ impl Rows {
         let mut removed = 0;
         for (p, filter) in self.left(store).await? {
             room::check(store, self.table.as_str(), p, None).await?;
-            removed += delete_marked(store, lock, self.table, filter, self.key).await?;
+            removed +=
+                delete_marked(store, lock, self.table, filter, self.key, Beside::Nobody).await?;
         }
         Ok(removed)
     }
