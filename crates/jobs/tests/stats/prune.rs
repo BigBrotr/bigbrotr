@@ -71,6 +71,7 @@ async fn import_two(rig: &Rig) {
 async fn import_rebuilds_statistics() {
     let counted_with = async |two: bool| {
         let rig = rig().await;
+        rig.db.make_views().await;
         every_table(&rig).await;
         if two {
             import_two(&rig).await;
@@ -225,6 +226,7 @@ fn removal(n: u64) -> Action {
 }
 
 async fn remove(rig: &Rig, n: u64) -> Result<PruneDoc, Error> {
+    rig.db.make_views().await;
     let action = removal(n);
     let name = action.name();
     prune::apply(rig.db.store(), action, Some(&name), false).await
@@ -496,6 +498,7 @@ async fn beside<T>(
     (key, named): (&str, &str),
     first: bool,
 ) -> T {
+    rig.db.make_views().await;
     let mut job = Box::pin(job);
     let turn = during(job.as_mut(), async {
         loop {
@@ -722,6 +725,7 @@ async fn two_authors_at_once() {
 async fn a_killed_removal_ends_later() {
     for step in [1, 3] {
         let rig = rig().await;
+        rig.db.make_views().await;
         rig.write(&of_a_removed_author(1, D, true)).await;
         rig.run(D).await;
         assert!(left(&rig).await.len() > 5);

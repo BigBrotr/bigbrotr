@@ -194,6 +194,7 @@ async fn a_rebuild_of_the_month_end_stays_in_the_part() {
 #[tokio::test]
 async fn a_removal_stays_in_the_part() {
     let rig = whole_rig().await;
+    rig.db.make_views().await;
     // The 3 newest months of the record never go.
     for (days, n) in [
         (220, 40_000),

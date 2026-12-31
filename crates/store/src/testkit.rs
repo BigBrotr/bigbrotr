@@ -201,7 +201,9 @@ impl TempDb {
     /// Makes the views that this pair lacks, as `migrate` does for a build with other views: for one test, or one door of
     /// the product, on a pair that a helper of many tests makes with `new`.
     pub async fn make_views(&self) {
-        self.apply(VIEWS).await;
+        if self.lacks_views.load(Ordering::Relaxed) {
+            self.apply(VIEWS).await;
+        }
     }
 
     /// Moves the grants on this database from the shared users `collect` and `census` to users of the pair

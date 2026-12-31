@@ -290,6 +290,7 @@ async fn written_once() {
 #[tokio::test]
 async fn not_rebuilt() {
     let rig = rig().await;
+    rig.db.make_views().await;
     two_days(&rig).await;
     rig.run(D).await;
     months(&rig).await;

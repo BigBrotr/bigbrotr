@@ -810,6 +810,7 @@ fn read_month(month: u32) -> Said {
 
 /// `prune --before month`, and the rebuild that maintain makes after it.
 pub(crate) async fn prune_before(rig: &Rig, month: &str) {
+    rig.db.make_views().await;
     let until = Month::parse(month).unwrap();
     prune::before(rig.db.store(), until, History::LiveOnly, Some(month), false)
         .await
@@ -844,6 +845,7 @@ async fn a_removed_month_through_a_backup_and_a_restore() {
     const GONE: u32 = 202_609;
     let gone = Month::parse("2026-09").unwrap();
     let a = rig().await;
+    a.db.make_views().await;
     let author = hex32(0xa1, 1);
     // `keep` leaves the three newest months of the record alone: October, November and December here.
     let september = START - 35 * DAY;
@@ -1427,6 +1429,7 @@ async fn rebuilt_alone_after_a_reload() {
 #[tokio::test]
 async fn removed_provenance() {
     let rig = rig().await;
+    rig.db.make_views().await;
     rig.write(&on_three_and_one(START - 5 * DAY, 1)).await;
     rig.run(D).await;
     months(&rig).await;

@@ -648,6 +648,7 @@ async fn lists_that_wait_for_their_rebuild() {
 #[tokio::test]
 async fn an_undone_import_before_the_map() {
     let rig = five(true, &[&SUMS, &READ_BY_SUMS]).await;
+    rig.db.make_views().await;
     let author = hex32(0xa1, 1);
     let list = Ev::new(10_002, &author, T - 10 * DAY, &hex32(0xc0, 1), D).tag(&["r", &url(5)]);
     let mut brought = on(5, &author, T - 20 * DAY, 2);
@@ -941,6 +942,7 @@ async fn drawn_days_with_removals() {
     // As in an installation, whose first tables a rebuild makes.
     rebuilt(&rig, &OF_LISTS, D + 9).await;
     let september = Month::parse("2026-09").unwrap();
+    rig.db.make_views().await;
     prune::keep(rig.db.store(), september).await.unwrap();
     rig.locate().await;
     sums_after(&rig, D + 9, &[(5, 5), (6, 2), (8, 1)], 2, &[]).await;

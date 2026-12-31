@@ -977,7 +977,7 @@ async fn a_removal_waits_for_the_day_past_the_history_guard() {
 }
 
 async fn a_day_beside_a_removal(min: u64, refusal: u64) {
-    let rig = Rig::new().await;
+    let rig = Rig::with_views().await;
     rig.ch(&format!(
         "INSERT INTO events (kind, pubkey, created_at, id, content_len, level, ins) \
          SELECT 1, toFixedString(char(number % 7 + 1), 32), \

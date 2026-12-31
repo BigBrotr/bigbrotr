@@ -744,6 +744,7 @@ async fn a_removed_month() {
 #[tokio::test]
 async fn a_list_holds_after_its_month_is_removed() {
     let rig = rig(&LAG_STEPS, D + 1).await;
+    rig.db.make_views().await;
     let x = NOON * 1_000;
     let mut rows = Rows::default();
     list(&mut rows, 1, T - 177 * DAY, D, &[(A, "")]);

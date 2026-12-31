@@ -264,6 +264,7 @@ async fn a_refetched_list_has_its_keys() {
 #[tokio::test]
 async fn a_prune_of_sightings_rebuilds_the_lists() {
     let rig = whole_rig().await;
+    rig.db.make_views().await;
     let author = hex32(0xa1, 1);
     let list = |at: u64, n: u64, day: i32| {
         Ev::new(3, &author, at, &hex32(1, n), day).tag(&["p", &hex32(0xb1, n)])

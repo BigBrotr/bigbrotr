@@ -587,7 +587,7 @@ async fn the_two_newest_runs_are_kept() {
 // docs/spec/data.md#postgresql (`part_snapshot`), docs/spec/cli.md#doctor (`parts`), the tables of the storage policy.
 #[tokio::test]
 async fn a_run_is_no_lost_part() {
-    let rig = Rig::new().await;
+    let rig = Rig::with_views().await;
     let cycle = cycle();
     lists(&rig, &cycle).await;
     day_done(&rig, D).await;

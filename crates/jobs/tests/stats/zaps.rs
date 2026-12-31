@@ -1089,6 +1089,7 @@ async fn one_table_after_a_prune() {
     let numbers = &mut Numbers(889);
     for table in ["zap_month", "zap_signer_month", "zap_invoice"] {
         let rig = new_rig().await;
+        rig.db.make_views().await;
         let receipt = Receipt::new(&format!("lnbc10n1{}", data(numbers)), 1_000);
         let first = Receipt {
             signer: hex32(0x52, 1),
