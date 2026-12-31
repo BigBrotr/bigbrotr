@@ -190,11 +190,7 @@ pub(super) fn facts(doc: &RelayDoc, month: Option<&str>) -> Vec<Fact> {
         or_why(authors, "declared_by"),
     );
     let theirs = declared.and_then(|d| d.events_share).map(fmt::share);
-    fact(
-        "Who writes there",
-        "Events from them".to_owned(),
-        theirs,
-    );
+    fact("Who writes there", "Events from them".to_owned(), theirs);
 
     let software = nip11.and_then(software);
     fact("Software", "Software".to_owned(), software);
