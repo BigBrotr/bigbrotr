@@ -1517,6 +1517,40 @@ fn a_relay_that_refuses_live_waits_for_its_probe() {
     }
 }
 
+/// Property: `relay show` says why a relay whose socket is open has no live session: its probe has not run, or found no
+/// event. A relay with no event is no fault: its state is that of any relay that is up, and a relay whose probe got an
+/// event has none of the two texts. Source of truth: docs/spec/collect.md#live-proof.
+#[test]
+fn a_relay_with_no_event_waits_for_its_proof() {
+    let mut shown = limited_relay();
+    let live = shown.relay.live.as_mut().unwrap();
+    "connected".clone_into(&mut live.socket);
+    (live.no_live, live.session, live.since_ms) = (None, None, None);
+    let text = |shown: &RelayShown| {
+        let text = relay(shown, &TTY);
+        text.split_whitespace().collect::<Vec<_>>().join(" ")
+    };
+    let empty = "no live session: its probe found no event, so it is not known to answer";
+    let before = "no live session: its probe has not run yet";
+    for (class, refuses, says) in [
+        (None, None, Some(before)),
+        (Some(bigbrotr_core::Class::Paged), None, Some(empty)),
+        (Some(bigbrotr_core::Class::Paged), Some(false), None),
+    ] {
+        shown.relay.class = class;
+        shown.now.as_mut().unwrap().broad_filters_refused = refuses;
+        let text = text(&shown);
+        for words in [before, empty] {
+            assert_eq!(
+                text.contains(words),
+                says == Some(words),
+                "{class:?}: {text}"
+            );
+        }
+        assert!(text.contains("no live session"), "{text}");
+    }
+}
+
 // render::relay_asked_line. Property: `relay show` says what the installation asked of the relay today on one line
 // after `rounds`: the refusals with their answers, the most frequent first, and one of each in the singular; a document
 // whose `asked` is null has no such line and is else the same. Hostile: an answer with a control character is printed

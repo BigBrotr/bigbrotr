@@ -8,6 +8,7 @@ use bigbrotr_replay::fixtures;
 use bigbrotr_replay::tap::{Play, Tap, Up};
 use bigbrotr_store::migrations::Target;
 
+use super::common::role::{health, listening, nothing_proven};
 use super::history::history_env;
 use super::start::now_ms;
 use super::*;
@@ -190,4 +191,80 @@ async fn new_kind_joins_the_list() {
         .await
         .unwrap();
     assert_eq!(received, (2, 0), "the two kept events, nothing dropped");
+}
+
+// live::an_empty_relay_is_no_fault. Property: a relay that never got an event is a normal one, for as long as it has none.
+// Collect is ready, counts the relay as live, writes no row that covers its time, and leaves nothing that `doctor` finds;
+// `status` has no `NothingLive`. The same after a restart, where the gap of the stop stays open, as nobody read that time.
+// Its first event then is stored once, one live session starts with it, and the gap is asked and ends. Source of truth: the
+// `REQ`s that the relay got, the rows by SQL; docs/spec/collect.md#live-proof.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_empty_relay_is_no_fault() {
+    let db = TempDb::new().await;
+    let net = replay(1, Vec::new(), Rate::off()).await;
+    let env = history_env(&db, &urls(&net));
+    nothing_proven(&db);
+    let live = "SELECT count() FROM sessions FINAL WHERE method = 'live'";
+    // The second recovery of a socket is `gap-1`.
+    let gap = |r: &bigbrotr_replay::Req| r.sub.starts_with("gap").then(|| r.filters[0].since)?;
+    let gaps = || -> Vec<u64> { net.counters(0).reqs.iter().filter_map(gap).collect() };
+
+    for start in 0..2 {
+        let before = now_ms();
+        let c = Collect::spawn(&env, &[], std::process::Stdio::null());
+        let at = listening(&c).await;
+        wait_until("collect counts it as live", &c, || async {
+            let mut status = std::process::Command::new(env!("CARGO_BIN_EXE_bigbrotr"));
+            let status = status.args(["status", "--json"]).env_clear();
+            let out = status.envs(env.iter().cloned()).output().unwrap();
+            let doc: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+            assert!(!doc.to_string().contains("NothingLive"), "{doc}");
+            doc["roles"]["collect"]["relays"]["live"] == 1
+                && doc["roles"]["collect"]["since_ms"]
+                    .as_i64()
+                    .is_some_and(|at| at >= before)
+        })
+        .await;
+        let probed = "SELECT count(*) FROM relay_status \
+                      WHERE class IS NOT NULL AND broad_filters_refused IS NULL";
+        wait_until("its probe found no event", &c, || async {
+            let row = db.postgres().query_one(probed, &[]).await.unwrap();
+            row.get::<_, i64>(0) == 1
+        })
+        .await;
+        assert_eq!(health("collect", at), (Some(0), String::new()));
+        assert_eq!(count(&db, live).await, 0);
+        let ids = relay_ids(&db, &net).await;
+        if start == 0 {
+            assert_eq!((gaps(), live_pos(&db, &ids).await), (vec![], vec![None]));
+        } else {
+            wait_until("the gap of the stop goes on", &c, || async {
+                let pos = live_pos(&db, &ids).await[0];
+                gaps().len() == 1 && pos.is_some_and(|at| at > before)
+            })
+            .await;
+            let at = u64::try_from(now_ms()).unwrap() / 1_000;
+            let key = &fixtures::keys()[0];
+            net.publish(
+                0,
+                fixtures::signed(key, at, Kind(1), Vec::new(), "first".into()),
+            );
+            live_open(&db, &c, 1).await;
+            wait_until("the event is stored and the gap ends", &c, || async {
+                count(&db, "SELECT count() FROM events").await == 1
+                    && live_pos(&db, &ids).await == [None]
+            })
+            .await;
+            let gaps = gaps();
+            assert!(
+                matches!(gaps[..], [first, next] if next > first),
+                "{gaps:?}"
+            );
+        }
+        let (status, log) = c.term().await;
+        assert_eq!(status.code(), Some(0), "log:\n{log}");
+        assert_doctor_zero(&db);
+    }
+    let one = format!("{live} AND status = 'ok' AND found = 1");
+    assert_eq!((count(&db, live).await, count(&db, &one).await), (1, 1));
 }

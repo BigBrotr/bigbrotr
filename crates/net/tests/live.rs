@@ -29,7 +29,8 @@ mod live {
         Access, Class, Digest, Event, Kind, KindPolicy, Level, Method, SessionId, Sha256, Window,
     };
     use bigbrotr_net::actor::status::{NoLive, ReqFilter, Socket};
-    use bigbrotr_net::actor::{FirstAnswer, Ladder, Report, SessionOpen, Stop, Stored};
+    use bigbrotr_net::actor::{FirstAnswer, Ladder, Report, SessionEnd, SessionOpen, Stop, Stored};
+    use bigbrotr_net::addr::Clock;
     use bigbrotr_replay::{Filter, Hostile, fixtures};
     use futures_util::{SinkExt, StreamExt};
     use tokio::net::{TcpListener, TcpStream};
@@ -756,6 +757,148 @@ mod live {
         }
     }
 
+    /// The live sessions that opened within an hour of the clock of the actor.
+    async fn opened(run: &mut Run) -> Vec<SessionOpen> {
+        hour_of(run).await.0
+    }
+
+    /// `opened`, and the sessions that ended in that hour.
+    async fn hour_of(run: &mut Run) -> (Vec<SessionOpen>, Vec<SessionEnd>) {
+        let hour = Instant::now() + Duration::from_secs(3_600);
+        let (mut opens, mut ends) = (Vec::new(), Vec::new());
+        for r in drain(run, hour).await {
+            match r {
+                Report::SessionOpen(o) if o.method == Method::Live => opens.push(o),
+                Report::SessionEnd(e) => ends.push(e),
+                _ => {}
+            }
+        }
+        (opens, ends)
+    }
+
+    fn unproven() -> Stored {
+        Stored {
+            unproven: true,
+            ..Stored::default()
+        }
+    }
+
+    /// Property: the live session of a relay whose broad filters nobody measured claims no time before a probe says that
+    /// it answers them: it starts at that instant, on the subscription that runs; a probe with no id to ask on a relay
+    /// that gives nothing says nothing, and one that finds the refusal leaves no live session at all. A relay that an
+    /// earlier probe proved starts at its `EOSE`. Source of truth: the replay relays, one that serves its events and one
+    /// that answers each broad filter with an empty `EOSE` (`Hostile::EmptyAnswer`); docs/spec/collect.md#live-proof.
+    #[tokio::test(start_paused = true)]
+    async fn no_claim_before_the_proof() {
+        let events = fixtures::synthetic(3);
+        let net = replay(config(events.clone(), 1, vec![Hostile::EmptyAnswer])).await;
+        let (serves, refuses) = (Some(net.addr(0)), Some(net.addr(1)));
+
+        let mut run = spawn_stored(serves, Stored::default(), None, None);
+        let first = next_live(&mut run).await;
+        assert!(
+            first.filter.contains(r#""start":"eose""#),
+            "{}",
+            first.filter
+        );
+        run.stop(Stop::Clean).await;
+
+        let mut run = spawn_stored(serves, unproven(), None, None);
+        assert!(opened(&mut run).await.is_empty());
+        let s = run.actor.status();
+        assert_eq!((s.socket, s.live_since_ms), (Socket::Connected, None));
+        let before = run.clock.unix_ms();
+        run.actor.probe(Vec::new()).await.unwrap();
+        let open = opened(&mut run).await;
+        let [open] = &open[..] else {
+            panic!("the probe proves nothing: {open:?}")
+        };
+        assert!(open.started_ms >= before, "{open:?}");
+        assert!(
+            open.filter.contains(r#""start":"proof""#),
+            "{}",
+            open.filter
+        );
+        assert_eq!(net.live_subscriptions(0), 1);
+        assert!(run.actor.status().live_since_ms.is_some());
+        run.stop(Stop::Clean).await;
+
+        let mut run = spawn_stored(refuses, unproven(), None, None);
+        let nothing = run.actor.probe(Vec::new()).await.unwrap();
+        assert!(!nothing.probe.broad_filters_refused);
+        assert!(opened(&mut run).await.is_empty());
+        let refused = run.actor.probe(vec![events[0].id]).await.unwrap();
+        assert!(refused.probe.broad_filters_refused);
+        assert!(opened(&mut run).await.is_empty());
+        assert_eq!(run.actor.status().socket, Socket::Probe);
+    }
+
+    /// Property: an event of the live subscription proves it too: its copy carries the id of the session, which starts
+    /// after it and never before. Source of truth: the event that the relay pushes; docs/spec/collect.md#live-proof.
+    #[tokio::test(start_paused = true)]
+    async fn an_event_is_a_proof() {
+        let net = replay(config(Vec::new(), 1, Vec::new())).await;
+        let mut run = spawn_stored(Some(net.addr(0)), unproven(), None, None);
+        assert!(opened(&mut run).await.is_empty());
+        let now = unix_s(run.clock.unix_ms());
+        net.publish(0, fixtures::synthetic_at(1, now).remove(0));
+        let (mut copy, mut open) = (None, None);
+        let hour = Instant::now() + Duration::from_secs(3_600);
+        while copy.is_none() || open.is_none() {
+            let report = tokio::time::timeout_at(hour, run.next()).await;
+            match report.expect("the event proves nothing") {
+                Report::Copy { copy: c, .. } => copy = Some((c.session(), c.method(), c.recv_ms())),
+                Report::SessionOpen(o) => open = Some(o),
+                _ => {}
+            }
+        }
+        let ((session, method, recv_ms), open) = (copy.unwrap(), open.unwrap());
+        assert_eq!((session, method), (open.session, Method::Live));
+        assert!(open.started_ms >= recv_ms, "{open:?} {recv_ms}");
+    }
+
+    /// Property: a gap stays open while a relay waits for its proof, as after a restart of collect: the recovery asks from
+    /// the start that the record kept, and the gap goes on from that request, whether the `EOSE` of the live `REQ` or that
+    /// of the recovery comes first, because no session reads the time yet. Source of truth: the `REQ` that the relay got;
+    /// docs/spec/collect.md#live-proof.
+    #[tokio::test(start_paused = true)]
+    async fn a_wait_goes_on_after_a_restart() {
+        let from = BASE_MS - 30 * 86_400_000;
+        for live_first in [true, false] {
+            let net = replay(config(Vec::new(), 1, Vec::new())).await;
+            let play = Play {
+                up: Box::new(move |text| match text.starts_with(r#"["REQ","live""#) {
+                    true if !live_first => {
+                        let eose = r#"["EOSE","live"]"#.to_owned();
+                        Up::Later(vec![(Duration::from_secs(5), eose)])
+                    }
+                    _ => Up::Pass(text.to_owned()),
+                }),
+                ..Play::pass()
+            };
+            let tap = Tap::play(net.addr(0), play).await;
+            let stored = Stored {
+                gap_from_ms: Some(from),
+                ..unproven()
+            };
+            let mut run = spawn_stored(Some(tap.addr), stored, None, None);
+            let (opens, ends) = hour_of(&mut run).await;
+            assert!(opens.is_empty(), "{live_first}: {opens:?}");
+            let [recovery] = &ends[..] else {
+                panic!("{live_first}: {ends:?}");
+            };
+            assert_eq!(recovery.method, Method::Req);
+            assert_eq!(
+                recovery.gap_from_ms,
+                Some(Some(recovery.started_ms)),
+                "{live_first}"
+            );
+            let reqs = net.counters(0).reqs;
+            let gap = reqs.iter().find(|r| r.sub == "gap").unwrap();
+            assert_eq!(gap.filters[0].since, Some(unix_s(from) - 120));
+        }
+    }
+
     /// Property: where live asks the open filter alone, one `blocked:` to it waits for the next probe too, and the status
     /// says that and no login. A new start of the actor asks again at once, as one answer can be of the moment, and a
     /// probe that passes brings live back. Source of truth: the live `REQ`s that the relay got;
@@ -1199,6 +1342,78 @@ mod live {
         assert_eq!(c.reqs[1].sub, "gap");
         assert_eq!(c.reqs[1].filters[0].since, Some(unix_s(w) - 120));
         assert_eq!(c.reqs[1].filters[0].until, Some(unix_s(BASE_MS) + 900));
+    }
+
+    /// Property: no session covers a time in which the machine slept: the wall clock went on by 8 h and the clock of the
+    /// timers stood still. The live session ends at its last frame, whatever the actor meets first: the end of the socket, as
+    /// the relay gave up; an event on a socket that still lives; a stop of collect. The gap starts there, and the next
+    /// connection asks it. Source of truth: the script; the last frame is the answer to the live `REQ`, before the sleep.
+    #[tokio::test(start_paused = true)]
+    async fn a_sleep_of_the_host_is_a_gap() {
+        const SLEEP_MS: i64 = 8 * 3_600_000;
+        for first in ["the relay gave up", "an event", "a stop"] {
+            let net = replay(config(fixtures::synthetic(1), 1, Vec::new())).await;
+            let mut run = spawn(Some((&net, 0)), None);
+            let open = run.open().await;
+            run.clock.step(SLEEP_MS);
+            match first {
+                "an event" => {
+                    let at = unix_s(BASE_MS + SLEEP_MS);
+                    net.publish(0, fixtures::synthetic_at(1, at).remove(0));
+                }
+                "a stop" => run.actor.stop(Stop::Clean),
+                _ => net.kill(0).await,
+            }
+            let end = run.end().await;
+            assert_eq!(
+                (end.session, end.status),
+                (open.session, Status::Interrupted),
+                "{first}"
+            );
+            assert_eq!(end.cause.as_deref(), Some("machine_slept"), "{first}");
+            let covers_ms = end.ended_ms - open.started_ms;
+            assert!((0..1_000).contains(&covers_ms), "{first}: {covers_ms} ms");
+            assert_eq!(end.gap_from_ms, Some(Some(end.ended_ms)), "{first}");
+            if first == "a stop" {
+                continue;
+            }
+            if first == "the relay gave up" {
+                net.restart(0).await.unwrap();
+            }
+            let since = format!(r#""since":{},"#, unix_s(end.ended_ms) - 120);
+            let gap = loop {
+                match run.next().await {
+                    Report::SessionOpen(o) if o.method == Method::Req => break o,
+                    _ => {}
+                }
+            };
+            assert!(gap.filter.contains(&since), "{first}: {}", gap.filter);
+        }
+    }
+
+    /// Property: a wall clock that is set back, or forward by less than the 10 s that a session may go unread, ends no live
+    /// session; one that is set forward by more ends it at its last frame. Source of truth: docs/spec/collect.md#sleep.
+    #[tokio::test(start_paused = true)]
+    async fn a_step_of_the_clock_claims_nothing() {
+        for (step_ms, ends) in [(-3_600_000, false), (10_000, false), (11_000, true)] {
+            let net = replay(config(fixtures::synthetic(1), 1, Vec::new())).await;
+            let mut run = spawn(Some((&net, 0)), None);
+            let open = run.open().await;
+            run.clock.step(step_ms);
+            net.publish(0, fixtures::synthetic_at(1, unix_s(BASE_MS)).remove(0));
+            let ended = loop {
+                match run.next().await {
+                    Report::Copy { .. } => break false,
+                    Report::SessionEnd(e) if e.session == open.session => {
+                        assert_eq!(e.cause.as_deref(), Some("machine_slept"));
+                        assert!(e.ended_ms - open.started_ms < 1_000);
+                        break true;
+                    }
+                    _ => {}
+                }
+            };
+            assert_eq!(ended, ends, "{step_ms} ms");
+        }
     }
 
     /// Property: the recovery `REQ` carries `limit` = the relay's page (docs/spec/collect.md#live, "The session of a

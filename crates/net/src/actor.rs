@@ -62,6 +62,7 @@ pub use asks::HistoryAsks;
 use asks::HistoryFilter;
 use history::{Check, History, Work};
 use live::Actor;
+pub use live::UNHEARD;
 use own::Own;
 pub use own::OwnFault;
 use status::{Fault, NoLive, Outcome, ReqFilter};
@@ -1088,6 +1089,9 @@ pub struct Stored {
     /// What the relay refuses of what live asks, by its last probe or its last actor of this run: the actor opens no live
     /// socket until a probe takes it back (docs/spec/collect.md#no-live).
     pub no_live: Option<NoLive>,
+    /// Nobody knows whether the relay answers a broad filter: no probe measured it. Its live session claims no time before a
+    /// probe or an event of its live subscription says so (docs/spec/collect.md#live-proof).
+    pub unproven: bool,
     /// `relay_status.history_filter`: the filter that the relay took at its last probe.
     pub history_filter: Option<ReqFilter>,
     pub ladder: Ladder,
@@ -1178,6 +1182,7 @@ fn start<R: Resolve + Send + Sync + 'static>(
         pool,
         sink,
         no_live: Arc::new(watch::channel(stored.no_live).0),
+        proven: Arc::new(AtomicBool::new(!stored.unproven)),
         limit_zero_ignored: Arc::clone(&limit_zero_ignored),
         probed: Arc::new(AtomicBool::new(false)),
         page: Arc::new(AtomicUsize::new(page)),
@@ -1238,6 +1243,9 @@ struct Ctx<R> {
     /// What the relay refuses of what live asks (docs/spec/collect.md#no-live): the live part keeps no socket while it
     /// holds. The live part sets it at a fixed refusal of its `REQ`, a probe sets and clears it (`refuses`).
     no_live: Arc<watch::Sender<Option<NoLive>>>,
+    /// The relay is known to answer a broad filter (`Stored::unproven`): the live part sets it at an event of its live
+    /// subscription, a probe that measured it too.
+    proven: Arc<AtomicBool>,
     /// The relay answered `{"limit":0}` with a page of its store (`live::Stored`): each live `REQ` to it asks from now
     /// (docs/spec/collect.md#live). The live part sets it from the answer to its `REQ`; a probe sets or clears it.
     limit_zero_ignored: Arc<AtomicBool>,
@@ -1269,6 +1277,7 @@ impl<R> Clone for Ctx<R> {
             pool: self.pool.clone(),
             sink: self.sink.clone(),
             no_live: Arc::clone(&self.no_live),
+            proven: Arc::clone(&self.proven),
             limit_zero_ignored: Arc::clone(&self.limit_zero_ignored),
             probed: Arc::clone(&self.probed),
             page: Arc::clone(&self.page),

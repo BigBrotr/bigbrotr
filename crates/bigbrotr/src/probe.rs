@@ -520,7 +520,7 @@ pub(crate) fn command(input: &str, global: &Global, out: &Out) -> u8 {
             }
             _ => None,
         };
-        let next = written.map(|at| at + again(broad_filters(&probed), config.provenance));
+        let next = written.map(|at| at + again(probed.broad_filters(), config.provenance));
         let mut doc = document(&url, &probed, of, next);
         doc.next_probe_ms = doc.next_probe_ms.filter(|_| is_active);
         Ok(Ok(doc))
@@ -720,7 +720,7 @@ pub(crate) fn row(p: &Probed, at: SystemTime) -> Probe {
         class: Some(p.probe.class),
         probed_at: Some(at),
         auth_required: Some(p.probe.auth_required),
-        broad_filters_refused: broad_filters(p),
+        broad_filters_refused: p.broad_filters(),
         history_filter: Some(filter_column(p.probe.filter)),
     }
 }
@@ -743,23 +743,6 @@ pub(crate) fn filter_of(f: relay_status::ReqFilter) -> ReqFilter {
         relay_status::ReqFilter::Public => ReqFilter::Public,
         relay_status::ReqFilter::All => ReqFilter::All,
     }
-}
-
-/// The broad-filters flag as the probe measured it (docs/spec/collect.md#class): what step 4 found when it went out;
-/// `false` when step 3 did not end with an empty `EOSE`, so the relay made no claim that step 4 tests; `None` when
-/// step 3 was empty and step 4 had no id to ask, or step 3 did not go out.
-fn broad_filters(p: &Probed) -> Option<bool> {
-    let mut flag = None;
-    for step in &p.steps {
-        match *step {
-            Step::History { end, events, .. } => {
-                flag = (end != End::Eose || events > 0).then_some(false);
-            }
-            Step::Ids { .. } => flag = Some(p.probe.broad_filters_refused),
-            Step::Live { .. } | Step::Nip77 { .. } => {}
-        }
-    }
-    flag
 }
 
 /// What the command knows of the relay before its probe.
@@ -925,7 +908,7 @@ fn document(url: &RelayUrl, p: &Probed, of: Checked, next: Option<SystemTime>) -
         next_probe_ms: next.map(unix_ms),
         auth_required: Some(p.probe.auth_required),
         frame_limit_bytes: (p.probe.class == Class::Nip77).then_some(p.probe.frame_limit),
-        broad_filters_refused: broad_filters(p),
+        broad_filters_refused: p.broad_filters(),
         ..without_class(url, of, &NoClass::Nothing, true)
     }
 }

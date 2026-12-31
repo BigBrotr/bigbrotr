@@ -1142,7 +1142,8 @@ impl Runner {
 
     /// Starts the actor of each of `new`, with a live part or without. The live part starts from the start of the
     /// relay's gap: the one that its last actor of this run reported, else its live `pos`
-    /// (docs/spec/collect.md#live, "Recovery after a gap"); and with what the relay refuses of what live asks (`refusals`).
+    /// (docs/spec/collect.md#live, "Recovery after a gap"), or for the first live session of a relay from where its walks
+    /// stopped (#first-live); and with what the relay refuses of what live asks (`refusals`).
     async fn start_actors(
         &mut self,
         new: Vec<(RelayId, RelayUrl, bool)>,
@@ -1154,11 +1155,15 @@ impl Runner {
         let probes = self.parts.store.probes(&ids).await?;
         let probes: HashMap<RelayId, _> = probes.into_iter().map(|p| (p.relay, p)).collect();
         let stated = self.stated(&ids).await;
+        let of_live = new.iter().filter(|(.., live)| *live);
+        let of_live: Vec<RelayId> = of_live.map(|(relay, ..)| *relay).collect();
+        let firsts = self.parts.store.first_gaps(&of_live).await?;
         for (relay, url, live) in new {
             let probed = probes.get(&relay);
             let mut stored = Stored {
                 gap_from_ms: None,
                 no_live: self.refused_by(relay),
+                unproven: probed.is_none_or(|p| p.probe.broad_filters_refused.is_none()),
                 history_filter: probed
                     .and_then(|p| p.probe.history_filter)
                     .map(probe::filter_of),
@@ -1169,9 +1174,10 @@ impl Runner {
                 stated: stated.get(&relay).copied().unwrap_or_default(),
             };
             // Also of a relay with no live place: its revisits go on from there (`unread`).
-            let gap_from_ms = match self.parts.board.gap_of(relay) {
-                Some(from) => from,
-                None => self.parts.store.cursor(relay).await?,
+            let gap_from_ms = match (firsts.get(&relay), self.parts.board.gap_of(relay)) {
+                (Some(first), _) => Some(*first),
+                (None, Some(from)) => from,
+                (None, None) => self.parts.store.cursor(relay).await?,
             };
             self.parts.board.gap(relay, gap_from_ms);
             if live {
