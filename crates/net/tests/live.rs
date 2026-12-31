@@ -831,6 +831,40 @@ mod live {
         assert!(refused.probe.broad_filters_refused);
         assert!(opened(&mut run).await.is_empty());
         assert_eq!(run.actor.status().socket, Socket::Probe);
+        run.stop(Stop::Clean).await;
+
+        // The refusal ends the proof of an earlier probe too: a later one with no id to ask lets live ask again, and proves
+        // nothing.
+        let mut run = spawn_stored(refuses, Stored::default(), None, None);
+        next_live(&mut run).await;
+        run.actor.probe(vec![events[0].id]).await.unwrap();
+        run.actor.probe(Vec::new()).await.unwrap();
+        assert!(opened(&mut run).await.is_empty());
+        assert_eq!(run.actor.status().socket, Socket::Connected);
+    }
+
+    /// Property: what a relay gets while its socket is down is asked by the next connection, also before the relay is proven:
+    /// with `since = "none"` nothing else asks it. Source of truth: the event that no live socket brought;
+    /// docs/spec/collect.md#live-proof.
+    #[tokio::test(start_paused = true)]
+    async fn a_socket_lost_before_the_proof_is_a_gap() {
+        let net = replay(config(Vec::new(), 1, Vec::new())).await;
+        let mut run = spawn_stored(Some(net.addr(0)), unproven(), None, None);
+        assert!(opened(&mut run).await.is_empty());
+        net.kill(0).await;
+        let missed = fixtures::synthetic_at(1, unix_s(run.clock.unix_ms())).remove(0);
+        net.publish(0, missed.clone());
+        net.restart(0).await.unwrap();
+        let hour = Instant::now() + Duration::from_secs(3_600);
+        let copies: Vec<_> = drain(&mut run, hour)
+            .await
+            .into_iter()
+            .filter_map(|r| match r {
+                Report::Copy { copy, .. } => Some((copy.event().id, copy.method())),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(copies, [(missed.id, Method::Req)]);
     }
 
     /// Property: an event of the live subscription proves it too: its copy carries the id of the session, which starts

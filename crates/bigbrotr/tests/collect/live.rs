@@ -268,3 +268,38 @@ async fn an_empty_relay_is_no_fault() {
     let one = format!("{live} AND status = 'ok' AND found = 1");
     assert_eq!((count(&db, live).await, count(&db, &one).await), (1, 1));
 }
+
+// live::a_refusal_is_no_proof. Property: a relay whose last probe found that it refuses broad filters, and whose next one has
+// no id to ask, as after a stop of more than a day, is asked live again, and no live session covers its time: nothing says
+// that it answers. Source of truth: the live subscription that the relay holds, the rows by SQL;
+// docs/spec/collect.md#live-proof. Hostile: the relay answers each broad filter with an empty `EOSE`.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_refusal_is_no_proof() {
+    let db = TempDb::new().await;
+    let net = replay(1, Vec::new(), Rate::off()).await;
+    net.set_hostile(0, Some(Hostile::EmptyAnswer)).unwrap();
+    let env = history_env(&db, &urls(&net));
+    nothing_proven(&db);
+    let probed = "SELECT count(*) FROM relay_status WHERE class IS NOT NULL AND broad_filters_refused IS NULL \
+                  AND probed_at > now() - interval '1 day'";
+    for start in 0..2 {
+        let c = Collect::spawn(&env, &[], std::process::Stdio::null());
+        listening(&c).await;
+        wait_until("its probe had no id to ask", &c, || async {
+            let row = db.postgres().query_one(probed, &[]).await.unwrap();
+            row.get::<_, i64>(0) == 1
+        })
+        .await;
+        wait_until("live asks it", &c, || async {
+            net.live_subscriptions(0) == 1
+        })
+        .await;
+        let (status, log) = c.term().await;
+        assert_eq!(status.code(), Some(0), "log:\n{log}");
+        let live = "SELECT count() FROM sessions FINAL WHERE method = 'live'";
+        assert_eq!(count(&db, live).await, 0, "start {start}");
+        db.postgres_now(
+            "UPDATE relay_status SET broad_filters_refused = true, probed_at = now() - interval '8 days'",
+        );
+    }
+}
