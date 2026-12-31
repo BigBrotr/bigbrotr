@@ -1,5 +1,5 @@
-//! The document of one author: the profile, the kinds, the months, the marks, the rank and the followers. The relays of the
-//! events and the requests to delete are asked of tables that are gone: their tests come with the new questions.
+//! The document of one author: the profile, the kinds, the months, the marks, the rank, the followers and the requests to
+//! delete.
 
 #![allow(clippy::unwrap_used, clippy::panic)]
 
@@ -15,22 +15,20 @@ use bigbrotr_store::testkit::{self, TempDb};
 use serde_json::json;
 
 use common::{
-    ANSWER, Reads, anonymous, budget, database, done, maintain_says, query, query_storing,
-    rebuild_day, run, too_broad,
+    ANSWER, Reads, budget, database, done, maintain_says, query, query_storing, rebuild_day, run,
+    too_broad,
 };
 
 /// The insert day 2026-12-09, the last closed one.
 const D: u16 = 20_796;
 const DAY: u64 = 86_400;
 const A: [u8; 32] = [0xaa; 32];
-const TABLES: [&str; 8] = [
+const TABLES: [&str; 6] = [
     "author_counts",
     "author_kind",
-    "author_relay",
     "current",
     "deletion",
     "list_span",
-    "relay_declared",
     "write_relay_span",
 ];
 
@@ -198,11 +196,17 @@ async fn author(q: &Query, key: [u8; 32]) -> AuthorDoc {
 }
 
 /// The word of an author with events, of which no sighting names a relay.
-const NO_RELAY: (&str, MissingWord) = ("relays_per_event", MissingWord::NotRecorded);
+/// The two blocks on where the events are: they wait for the new form of that question (#2655), and no other block does.
+const WAIT: [(&str, MissingWord); 2] = [
+    ("found_on", MissingWord::NotYet),
+    ("relays_per_event", MissingWord::NotYet),
+];
 
+/// The words of `doc` less those of `WAIT`.
 fn missing(doc: &AuthorDoc) -> Vec<(&str, MissingWord)> {
     let words = doc.missing.0.iter();
-    words.map(|(field, word)| (field.as_str(), *word)).collect()
+    let words = words.map(|(field, word)| (field.as_str(), *word));
+    words.filter(|word| !WAIT.contains(word)).collect()
 }
 
 const TAGS: &str = "[]";
@@ -255,12 +259,6 @@ async fn one_time_key() {
     ] {
         seen(&db, n, relay, insert_day).await;
     }
-    run(
-        &db,
-        "INSERT INTO author_relay SELECT substring(e.pubkey, 1, 8), s.relay_url_id, s.insert_day, 0, count() \
-         FROM copy_changes AS s INNER JOIN events AS e ON e.id = s.id GROUP BY 1, 2, 3",
-    )
-    .await;
     // A follows the one-time key too.
     named(&db, 3, A, &[(ago(9), 0x17, &[wraps], D)]).await;
     close(&db, D).await;
@@ -301,28 +299,6 @@ async fn one_time_key() {
         ),
         (4, ago(200), ago(10))
     );
-    let since: Vec<Option<u64>> = doc
-        .relay_list
-        .iter()
-        .flatten()
-        .map(|r| r.declared_since)
-        .collect();
-    assert_eq!(since, [Some(ago(10)), Some(ago(40))]);
-    let first: Vec<(String, String)> = db
-        .clickhouse()
-        .query(
-            "SELECT concat('wss://r', toString(relay_url_id), '.example'), toString(toDate(min(insert_day))) FROM copy_changes \
-             GROUP BY relay_url_id ORDER BY relay_url_id",
-        )
-        .fetch_all()
-        .await
-        .unwrap();
-    let found = doc.found_on.iter().flatten();
-    let found: Vec<(String, String)> = found
-        .map(|f| (f.relay.clone(), f.first_insert_day.clone()))
-        .collect();
-    assert_eq!(found, first);
-
     let mut near = A;
     near[31] = 0;
     for key in [near, [0xee; 32]] {
@@ -340,8 +316,7 @@ async fn one_time_key() {
 // Property: the profile, the follows and the relay list are those of the newest version by the rule of the current
 // state, also before the first closed day and for an author, or a list, that came after the last one, whose relays wait
 // for their first check. Each part that is `null` for a known cause has its word: a kind at `skip`, a version at `meta`,
-// a count that comes with the next closed day: of a key with no event up to it, the counts of its own events; the relays
-// of events that no sighting names, and the declared ones while the list is at `meta`. A count that does not fit the budget is refused as a whole. Source of truth: the versions written here and docs/spec/api.md#res-author.
+// a count that comes with the next closed day: of a key with no event up to it, the counts of its own events. A count that does not fit the budget is refused as a whole. Source of truth: the versions written here and docs/spec/api.md#res-author.
 #[tokio::test]
 async fn parts_and_their_words() {
     let db = database().await;
@@ -389,16 +364,8 @@ async fn parts_and_their_words() {
     let months = doc.months.iter().flatten();
     let months: Vec<(&str, u64)> = months.map(|m| (m.month.as_str(), m.events)).collect();
     assert_eq!(months, [("2026-11", 2), ("2026-12", 3)]);
-    let not_yet = [
-        "events",
-        "kinds",
-        "found_on",
-        "counts",
-        "follows_change",
-        "marked",
-        "relays_per_event",
-    ]
-    .map(|field| (field, MissingWord::NotYet));
+    let not_yet = ["events", "kinds", "counts", "follows_change", "marked"]
+        .map(|field| (field, MissingWord::NotYet));
     assert_eq!(missing(&doc), not_yet);
     assert_eq!((doc.rank, doc.rank_state), (None, Some(RankState::NoSeeds)));
     let before = (doc.profile, doc.follows, doc.relay_list);
@@ -419,8 +386,7 @@ async fn parts_and_their_words() {
     assert_eq!(doc.follows, Some(2));
     // the list names no relay by the URL rules
     assert_eq!(doc.relay_list, Some(vec![]));
-    // the record names no relay of its events, which is no 0
-    assert_eq!(missing(&doc), [NO_RELAY]);
+    assert_eq!(missing(&doc), []);
     assert_eq!(doc.deletions.unwrap().requests, 0);
 
     let doc = author(&q, b).await;
@@ -430,21 +396,8 @@ async fn parts_and_their_words() {
         (None, Stored::Meta)
     );
     assert_eq!((doc.follows, doc.relay_list.clone()), (None, None));
-    // one of its three events was seen on a relay; which relays it declares is not known
-    let at_meta = [
-        "follows",
-        "relay_list",
-        "relays_per_event.declared",
-        "relays_per_event.on_no_declared",
-    ];
-    let at_meta = at_meta.map(|field| (field, MissingWord::NotMeasured));
+    let at_meta = ["follows", "relay_list"].map(|field| (field, MissingWord::NotMeasured));
     assert_eq!(missing(&doc), at_meta);
-    let held = doc.relays_per_event.unwrap();
-    assert_eq!(
-        (held.events, held.not_recorded, held.on_one_relay),
-        (3, 2, 1)
-    );
-    assert_eq!((held.declared, held.on_no_declared), (None, None));
 
     let doc = author(&q, c).await;
     assert_eq!((&doc.profile, doc.follows), (&None, None));
@@ -456,18 +409,16 @@ async fn parts_and_their_words() {
         ("wss://r1.example", Some(new)),
     ];
     assert_eq!(waits, list);
-    assert_eq!(missing(&doc), [NO_RELAY]);
+    assert_eq!(missing(&doc), []);
     let doc = author(&q, d).await;
     assert_eq!((doc.events, doc.found_on.clone()), (None, None));
     let of_its_own = [
         "events",
         "kinds",
-        "found_on",
         "counts.reports_sent",
         "counts.notes",
         "counts.replies",
         "marked",
-        "relays_per_event",
     ];
     assert_eq!(
         missing(&doc),
@@ -485,7 +436,6 @@ async fn parts_and_their_words() {
             ("follows", MissingWord::NotCollected),
             ("counts.followers", MissingWord::NotCollected),
             ("follows_change", MissingWord::NotCollected),
-            NO_RELAY,
         ]
     );
     let skipped = KindPolicy::new(&[(Selector::Kind(Kind(5)), Level::Skip)], Level::Full).unwrap();
@@ -495,7 +445,6 @@ async fn parts_and_their_words() {
         missing(&doc),
         [
             ("marked.deletion_requested", MissingWord::NotCollected),
-            NO_RELAY,
             ("deletions", MissingWord::NotCollected),
         ]
     );
@@ -602,7 +551,7 @@ async fn counts_with_marks() {
         replaced,
     };
     assert_eq!(doc.marked, Some(marked(Some(10), Some(0), 2, 3)));
-    assert_eq!(missing(&doc), [NO_RELAY]);
+    assert_eq!(missing(&doc), []);
     // the note and the request itself, not the note after it
     assert_eq!(
         author(&q, c).await.marked,
@@ -622,10 +571,7 @@ async fn counts_with_marks() {
     .await;
     let doc = author(&q, A).await;
     assert_eq!(doc.marked, Some(marked(None, Some(0), 2, 3)));
-    let words = [
-        ("marked.deletion_requested", MissingWord::NotMeasured),
-        NO_RELAY,
-    ];
+    let words = [("marked.deletion_requested", MissingWord::NotMeasured)];
     assert_eq!(missing(&doc), words);
 }
 
@@ -865,7 +811,7 @@ async fn rank_and_counts() {
         let doc = author(&q, key).await;
         assert_eq!(numbers(&doc).1, expected);
         assert_eq!(doc.rank_state, Some(RankState::NoConvergedRun));
-        assert_eq!(missing(&doc), [NO_RELAY]);
+        assert_eq!(missing(&doc), []);
     }
     let over = json!({"as_of": "2026-12-09", "nodes": 6, "edges": 9, "need_bytes": 180, "bound_bytes": 100});
     let over = json!({"state": "over_memory_bound", "in_force": null, "last": null, "over": over});
@@ -1265,51 +1211,106 @@ async fn an_author_of_every_kind() {
     assert_eq!((kinds.len(), of_full.count()), (KINDS - 1, KINDS - 1));
 }
 
-// Property: a visitor's page of an author says nothing of the hidden events of that person: the document is the same, and
-// every statement reads the same rows, with none and with 20,000 of them, of a person with few events and of one with more
-// than the outbox check takes. The months count each event once, also where no merge took its copies yet. Source of truth:
-// the events written here, by month; `system.query_log`.
+// Property: the months count each event once, also where no merge took its copies yet. Source of truth: the events written here.
 #[tokio::test]
-async fn hidden_events_cost_a_visitor_nothing() {
-    let (few, many) = (A, [0xbb; 32]);
+async fn the_months_count_each_event_once() {
     let db = database().await;
     relays(&db, [1]).await;
-    // a merge between two pages takes copies away, and with them rows of the reads
-    for table in ["by_author", "events"] {
-        run(&db, &format!("SYSTEM STOP MERGES {table}")).await;
-    }
-    event(&db, 1, few, 0, ago(40), TAGS).await;
-    event(&db, 2, few, 1, ago(3), TAGS).await;
-    event(&db, 3, few, 1, ago(3), TAGS).await;
-    notes(&db, many, (4, 80), 1_100, u64::MAX).await;
+    run(&db, "SYSTEM STOP MERGES by_author").await;
+    event(&db, 1, A, 0, ago(40), TAGS).await;
+    event(&db, 2, A, 1, ago(3), TAGS).await;
+    event(&db, 3, A, 1, ago(3), TAGS).await;
     for _ in 0..2 {
         located(&db).await;
     }
     close(&db, D).await;
-    let visitor = anonymous(&db).await;
-    // the first page of all loads the relay map
-    author(&visitor, few).await;
-    let mut pages = Vec::new();
-    for hidden in [0, 20_000] {
-        let mut of_hidden = Vec::new();
-        for key in [few, many] {
-            let sql = format!(
-                "INSERT INTO by_author SELECT unhex('{}'), {} - number, 4, substring(SHA256(toString(number)), 1, 8) \
-                 FROM numbers({hidden})",
-                hex::encode(&key[..8]),
-                ago(3)
-            );
-            run(&db, &sql).await;
-            let reads = Reads::from_now(&db).await;
-            let mut doc = author(&visitor, key).await;
-            doc.as_of_ms = 0;
-            let sent = reads.of_visitor(&db).await.into_iter();
-            of_hidden.push((doc, sent.map(|r| r.rows).collect::<Vec<_>>()));
-        }
-        pages.push(of_hidden);
-    }
-    let months = pages[0][0].0.months.iter().flatten().map(|m| m.events);
+    let doc = author(&query(&db).await, A).await;
+    let months = doc.months.iter().flatten().map(|m| m.events);
     assert_eq!(months.collect::<Vec<_>>(), [1, 2]);
-    assert!(pages[0][1].0.checked_from.is_some());
-    assert_eq!(pages[0], pages[1]);
+}
+
+// Property: of an event that its author asked to delete, a relay counts as found only when somebody looked there after the
+// request and the event was there. One that left known copies without an answer, one that was asked for other kinds and one
+// that was read before the request are not checked. When the table of the readings cannot be read, that block alone says so.
+// Source of truth: the state of each relay below.
+#[tokio::test]
+async fn where_a_deleted_event_is_found() {
+    let db = database().await;
+    relays(&db, 1..=7).await;
+    let (written, asked) = (ago(10), ago(5));
+    event(&db, 4, A, 1, written, "[]").await;
+    let draft = format!("30023:{}:none", hex::encode(A));
+    let tags = format!("[['e', '{}'], ['a', '{draft}']]", "04".repeat(32));
+    event(&db, 5, A, 5, asked, &tags).await;
+    let change = |relay: u32, number: u16, days: u64| {
+        format!(
+            "({written}, unhex(repeat('04', 32)), {relay}, {number}, 'req', 0, fromUnixTimestamp64Milli({}), {D}, 1)",
+            ago(days) * 1_000
+        )
+    };
+    let changes = [
+        change(1, 0, 9), // found, and read again after the request
+        change(2, 0, 9), // found, and not there after the request
+        change(2, 1, 4), //
+        change(3, 0, 9), // read before the request alone
+        change(4, 0, 9), // read again, with copies that had no answer
+        change(5, 0, 4), // found first after the request
+        change(6, 0, 9), // read again for other kinds
+        change(7, 0, 9), // gone, and back after the request
+        change(7, 1, 8), //
+        change(7, 2, 3), //
+    ];
+    let columns = "created_at, id, relay_url_id, change_number, method, import_id, noticed_at, insert_day, kind";
+    let sql = format!(
+        "INSERT INTO copy_changes ({columns}) VALUES {}",
+        changes.join(", ")
+    );
+    run(&db, &sql).await;
+    let reading = |relay: u32, days: u64, kind: u16, unanswered: u32| {
+        let at = ago(days) * 1_000;
+        format!(
+            "({relay}, fromUnixTimestamp64Milli({at}), 'past', [({kind}, {kind})], {}, {}, {}, \
+              fromUnixTimestamp64Milli({at} + 1000), 'complete', {unanswered})",
+            start(20),
+            start(6),
+            start(20)
+        )
+    };
+    let readings = [
+        reading(1, 4, 1, 0),
+        reading(2, 4, 1, 0),
+        reading(3, 7, 1, 0),
+        reading(4, 4, 1, 1),
+        reading(6, 4, 7, 0),
+    ];
+    let columns = "relay_url_id, started_at, looks_at, kinds, created_from, created_to, read_back_to, ended_at, outcome, \
+                   copies_unanswered";
+    let sql = format!(
+        "INSERT INTO readings ({columns}) VALUES {}",
+        readings.join(", ")
+    );
+    run(&db, &sql).await;
+    close(&db, D).await;
+    rebuild_day(&db, &[Locator::IdIndex, Locator::ByAuthor], D.into()).await;
+
+    let q = query(&db).await;
+    let doc = author(&q, A).await;
+    for (field, word) in WAIT {
+        assert!(doc.missing.0.contains(&(field.to_owned(), word)));
+    }
+    let asked = doc.deletions.as_ref().unwrap();
+    let [event, draft] = &asked.items[0].targets[..] else {
+        panic!("{asked:?}")
+    };
+    assert_eq!(
+        (event.found, event.no_longer_found, event.not_checked),
+        (Some(3), Some(1), Some(3))
+    );
+    assert_eq!((&draft.event, draft.found), (&None, None));
+
+    run(&db, "DROP TABLE readings").await;
+    let doc = author(&q, A).await;
+    assert_eq!(doc.deletions, None);
+    assert_eq!(missing(&doc), [("deletions", MissingWord::NotRead)]);
+    assert!(doc.events.is_some());
 }

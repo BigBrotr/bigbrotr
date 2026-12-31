@@ -69,20 +69,22 @@ impl Query {
             let fix = vec![USE_SQL.to_owned()];
             refused(e, Sought::Relay, Some(rest.budget), fix)
         };
-        let mut beside = Beside {
-            ground: None,
-            behind: Behind(Err(Some(MissingWord::OverBudget))),
-        };
         let ground = rest.extra(async |rest| self.ground(rest).await).await;
-        let Ok((ground, state)) = ground.map_err(failed)? else {
-            return Ok(beside);
+        let (ground, state) = match ground.map_err(failed)? {
+            Ok(ground) => ground,
+            Err(word) => {
+                return Ok(Beside {
+                    ground: None,
+                    behind: Behind(Err(Some(word))),
+                });
+            }
         };
-        beside.ground = Some(ground);
         let covered = rest.extra(async |rest| self.covered(f, state, rest).await);
-        if let Ok(coverage) = covered.await.map_err(failed)? {
-            beside.behind = Behind(coverage);
-        }
-        Ok(beside)
+        let coverage = covered.await.map_err(failed)?;
+        Ok(Beside {
+            ground: Some(ground),
+            behind: Behind(coverage.unwrap_or_else(|word| Err(Some(word)))),
+        })
     }
 
     /// What a count rests on now, and a hash of what can take from a coverage (`NOW`).

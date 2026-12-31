@@ -1,5 +1,5 @@
 //! What the relays hold of an author (docs/spec/api.md#res-author): on how many relays each event of the last 90 days was
-//! seen, and what the relays did with the events that the author asked to delete.
+//! seen, and where those are found that the author asked to delete.
 
 use std::collections::BTreeMap;
 
@@ -48,10 +48,9 @@ struct Since {
     at: u32,
     event: String,
     kind: u16,
-    not_returned: u64,
-    still_served: u64,
-    still_announced: u64,
-    not_known: u64,
+    found: u64,
+    no_longer_found: u64,
+    not_checked: u64,
 }
 
 impl Author<'_> {
@@ -62,12 +61,12 @@ impl Author<'_> {
         day: Option<u16>,
         one_time_key: bool,
     ) -> Result<Result<RelaysPerEvent, MissingWord>, LookupError> {
-        let Some(day) = day else {
-            return Ok(Err(MissingWord::NotYet));
-        };
         if one_time_key {
             return Ok(Err(MissingWord::NotMeasured));
         }
+        let Some(day) = day else {
+            return Ok(Err(MissingWord::NotYet));
+        };
         let reads = self.rest.extra(async |rest| {
             let off: Vec<Days> = self.q.unrecorded_days(rest).await?;
             let is_off = match off.is_empty() {
@@ -95,7 +94,7 @@ impl Author<'_> {
         }))
     }
 
-    /// The newest requests to delete, with what the relays did since, or why that is not known.
+    /// The newest requests to delete, with where the events are found since, or why that is not known.
     pub(super) async fn deletions(
         &self,
     ) -> Result<Result<DeletionRequests, MissingWord>, LookupError> {
@@ -136,10 +135,9 @@ impl Author<'_> {
                 target: value.clone(),
                 event: of.map(|s| s.event.clone()),
                 kind: of.map(|s| s.kind),
-                not_returned: of.map(|s| s.not_returned),
-                still_served: of.map(|s| s.still_served),
-                still_announced: of.map(|s| s.still_announced),
-                not_known: of.map(|s| s.not_known),
+                found: of.map(|s| s.found),
+                no_longer_found: of.map(|s| s.no_longer_found),
+                not_checked: of.map(|s| s.not_checked),
             }
         };
         let item = |(n, r): (usize, &Request)| DeletionRequest {
@@ -154,7 +152,7 @@ impl Author<'_> {
         }))
     }
 
-    /// What the relays did with the events that the tags of `requests` name, by the place of the tag; `None` where an id
+    /// Where the events that the tags of `requests` name are found, by the place of the tag; `None` where an id
     /// has no row and `id_index` can lack one.
     async fn since(
         &self,

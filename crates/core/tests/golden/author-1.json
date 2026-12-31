@@ -136,19 +136,17 @@
             "target": "5e1f3ad10b8c7e24a6d9c0f1b2837465f0e1d2c3b4a5968778695a4b3c2d1e0f",
             "event": "5e1f3ad10b8c7e24a6d9c0f1b2837465f0e1d2c3b4a5968778695a4b3c2d1e0f",
             "kind": 1,
-            "not_returned": 3,
-            "still_served": 1,
-            "still_announced": 1,
-            "not_known": 1
+            "found": 2,
+            "no_longer_found": 3,
+            "not_checked": 1
           },
           {
             "target": "30023:74b5e5ee60b911b3e732c05bad4e1188179bd4ee88d801d71c043fb8d46e9742:draft",
             "event": null,
             "kind": null,
-            "not_returned": null,
-            "still_served": null,
-            "still_announced": null,
-            "not_known": null
+            "found": null,
+            "no_longer_found": null,
+            "not_checked": null
           }
         ]
       },

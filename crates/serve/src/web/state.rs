@@ -174,7 +174,7 @@ pub fn block(things: Option<&str>, word: MissingWord, why: &Reason) -> Html {
 mod tests {
     use super::*;
 
-    const ALL: [MissingWord; 13] = [
+    const ALL: [MissingWord; 12] = [
         MissingWord::NotRecorded,
         MissingWord::NotCollected,
         MissingWord::NotAudited,

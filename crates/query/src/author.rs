@@ -37,16 +37,17 @@ const PROFILE: u16 = 0;
 pub(crate) const FOLLOWS: u16 = 3;
 const RELAY_LIST: u16 = 10_002;
 /// The statistics tables of the document, all of the day job.
-const TABLES: [&str; 8] = [
+const TABLES: [&str; 6] = [
     "author_counts",
     "author_kind",
-    "author_relay",
     "current",
     "deletion",
     "list_span",
-    "relay_declared",
     "write_relay_span",
 ];
+/// Those that say where the events of the author are. No job fills them until the new form of that question is there
+/// (#2655), so the blocks on them are not counted yet, and no other block waits for them.
+const PLACES: [&str; 2] = ["author_relay", "relay_declared"];
 
 /// One row of `outbox.sql`: the events of the 90 days that pass each test and every one before it.
 #[derive(Debug, Row, Deserialize)]
@@ -138,7 +139,6 @@ impl Query {
             Err(word) => doc.missing.0.push(("months".to_owned(), word)),
         }
         let counted = day.zip(doc.events.as_ref().map(|events| events.total));
-        let day = counted.map(|(day, _)| day);
         let marked = author.marked(counted, doc.one_time_key).await;
         let (marked, words) = marked.map_err(refused)?;
         doc.marked = marked;
@@ -147,7 +147,8 @@ impl Query {
         let no_list = doc.missing.0.iter().find(|(of, _)| of == "relay_list");
         let no_list = no_list.map(|(_, word)| *word);
         let mut absent = |field: &str, word| doc.missing.0.push((field.to_owned(), word));
-        let held = author.relays_per_event(day, doc.one_time_key).await;
+        let placed = author.placed().await.map_err(refused)?;
+        let held = author.relays_per_event(placed, doc.one_time_key).await;
         let held = held.map_err(refused)?;
         doc.relays_per_event = held.map_err(|word| absent("relays_per_event", word)).ok();
         // what an earlier list declares stands
@@ -263,6 +264,7 @@ impl<'a> Author<'a> {
         let one_time_key =
             seen.is_empty() && stored.keys().all(|kind| Kind(*kind).has_one_time_key());
         let day = self.q.last_day(&TABLES, self.rest).await?.ok();
+        let placed = self.placed().await?;
         let off = self.q.unrecorded_days(self.rest).await?;
         let mut missing = Vec::new();
 
@@ -314,7 +316,7 @@ impl<'a> Author<'a> {
         let mut checked_from = None;
         let relay_list = match with_tags("relay_list", RELAY_LIST) {
             Some(list) => {
-                let (checked, why) = match day {
+                let (checked, why) = match placed {
                     Some(day) => match self.outbox(day, &off, by_kind).await? {
                         Some((checked, from)) => {
                             checked_from = from;
@@ -329,7 +331,7 @@ impl<'a> Author<'a> {
             None => None,
         };
 
-        let found_on = match day {
+        let found_on = match placed {
             // the job has none by its rule: `[]` would read as "found nowhere"
             _ if one_time_key => Err(MissingWord::NotMeasured),
             Some(day) if events.is_some() => {
@@ -554,6 +556,11 @@ impl<'a> Author<'a> {
             .read(&sql, "current versions of the author", self.rest)
             .await?;
         Ok((rows.into_iter().map(|w| (w.kind, w)).collect(), seen))
+    }
+
+    /// The last closed insert day of what says where the events are.
+    async fn placed(&self) -> Result<Option<u16>, LookupError> {
+        Ok(self.q.last_day(&PLACES, self.rest).await?.ok())
     }
 
     /// The relays of the current list, each with its outbox check at the end of the insert day `day`, and the `created_at`

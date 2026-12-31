@@ -253,10 +253,9 @@ fn deletions(asked: &DeletionRequests, style: &Style) -> Vec<Vec<String>> {
             let mut facts = vec![inert_field(style, id), at.clone()];
             facts.extend(t.kind.map(|kind| format!("kind {kind}")));
             let relays = [
-                (t.not_returned, "did not return it when asked"),
-                (t.still_served, "still served it"),
-                (t.still_announced, "still announced it"),
-                (t.not_known, "not known"),
+                (t.found, "found"),
+                (t.no_longer_found, "no longer found"),
+                (t.not_checked, "not checked since"),
             ];
             facts.extend(
                 t.event

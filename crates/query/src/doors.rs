@@ -420,8 +420,15 @@ impl Rest {
         }
         match tokio::time::timeout_at(rest.ends.into(), reads(rest)).await {
             Err(_) => Ok(Err(MissingWord::OverBudget)),
-            Ok(Err(e)) if e.is_unfit() => Ok(Err(MissingWord::OverBudget)),
-            Ok(read) => read.map(Ok),
+            Ok(Err(e)) => match e.absent() {
+                Some(MissingWord::NotRead) => {
+                    tracing::warn!(error = %e, "a part of an answer is not read; the answer says so");
+                    Ok(Err(MissingWord::NotRead))
+                }
+                Some(word) => Ok(Err(word)),
+                None => Err(e),
+            },
+            Ok(Ok(read)) => Ok(Ok(read)),
         }
     }
 
@@ -459,19 +466,27 @@ impl Rest {
 }
 
 /// An error of a read that can have passed a limit of its budget.
-pub(crate) trait Unfit {
-    fn is_unfit(&self) -> bool;
+pub(crate) trait Unfit: std::fmt::Display {
+    fn absent(&self) -> Option<MissingWord>;
 }
 
 impl Unfit for LookupError {
-    fn is_unfit(&self) -> bool {
-        self.limit().is_some()
+    fn absent(&self) -> Option<MissingWord> {
+        match self {
+            _ if self.limit().is_some() => Some(MissingWord::OverBudget),
+            LookupError::Store(_) => Some(MissingWord::NotRead),
+            _ => None,
+        }
     }
 }
 
 impl Unfit for ReadError {
-    fn is_unfit(&self) -> bool {
-        matches!(self, ReadError::QueryTooBroad { .. })
+    fn absent(&self) -> Option<MissingWord> {
+        match self {
+            ReadError::QueryTooBroad { .. } => Some(MissingWord::OverBudget),
+            ReadError::Store(_) => Some(MissingWord::NotRead),
+            _ => None,
+        }
     }
 }
 

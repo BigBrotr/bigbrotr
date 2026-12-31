@@ -122,8 +122,7 @@ pub struct DeletionRequest {
     pub targets: Vec<DeletionTarget>,
 }
 
-/// What a deletion request names, and the relays that were seen holding it, by what the record says of them after the
-/// request.
+/// What a deletion request names, and the relays where it was found at some time, by what is known since the request.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct DeletionTarget {
     /// The id of an `e` tag or the coordinate of an `a` tag.
@@ -133,16 +132,13 @@ pub struct DeletionTarget {
     pub event: Option<String>,
     /// The kind number; null with `event`.
     pub kind: Option<u16>,
-    /// Relays that did not return the event when asked after the request, or that hold nothing as old as it since; null
-    /// with `event`, as the three below.
-    pub not_returned: Option<u64>,
-    /// Relays that still gave it after the request. A relay may never have received the request.
-    pub still_served: Option<u64>,
-    /// Relays of which only an id came after the request: they said that they have the event and were not asked for it.
-    pub still_announced: Option<u64>,
-    /// The other relays: since the request no copy came from them, and no audit says that they lost it. An answer to a
-    /// request for the event by its id is not read here: `bigbrotr.stats.deletion_compliance/1` counts it.
-    pub not_known: Option<u64>,
+    /// Relays where the event is found, by a look after the request; null with `event`, as the two below. A relay may never
+    /// have received the request.
+    pub found: Option<u64>,
+    /// Relays where it is not found any more.
+    pub no_longer_found: Option<u64>,
+    /// Relays where it was found, and where nobody looked since the request.
+    pub not_checked: Option<u64>,
 }
 
 /// The current kind 0; `content` is null at `lean` and `meta`.

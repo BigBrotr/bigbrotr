@@ -25,6 +25,8 @@ serde_json.workspace = true
 # The one PostgreSQL connection of the state of the locators, shared by the requests; the time of a request; the threads of the
 # walks.
 tokio = { workspace = true, features = ["macros", "rt", "sync", "time"] }
+# A part of an answer that an engine did not give.
+tracing.workspace = true
 
 [dev-dependencies]
 # TempDb and its reader (docs/spec/code.md#integration).

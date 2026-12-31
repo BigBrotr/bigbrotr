@@ -146,7 +146,7 @@ struct Asked {
     /// `None`: the request is stored without its tags.
     target: Option<String>,
     /// Those that did not return it, that still served it, that still announced it, and of which that is not known.
-    relays: Option<[u64; 4]>,
+    relays: Option<[u64; 3]>,
 }
 
 #[derive(Template)]
@@ -750,10 +750,7 @@ fn asked(requests: &DeletionRequests) -> impl Iterator<Item = Asked> + '_ {
             event: target.event.clone(),
             kind: target.kind,
             target: Some(fmt::first_bytes(&target.target, TARGET)),
-            relays: (|| {
-                let (gone, served) = (target.not_returned?, target.still_served?);
-                Some([gone, served, target.still_announced?, target.not_known?])
-            })(),
+            relays: (|| Some([target.found?, target.no_longer_found?, target.not_checked?]))(),
             ..of.clone()
         });
         let unread = request.named.is_none().then(|| of.clone());
@@ -806,10 +803,8 @@ fn method(doc: &AuthorDoc) -> Vec<Html> {
             doc.deletions
                 .as_ref()
                 .is_some_and(|asked| asked.requests > 0),
-            "Deletion requests: a relay counts as one that did not return the event when this installation asked it for \
-             the event after the request, or when it holds nothing as old as the event any more. A relay may never have \
-             got the request, and one that does not return an event can have dropped it for another reason. Not known: \
-             no copy came since, and no audit says that the event is gone.",
+            "Deletion requests: a relay counts as found when this installation looked there after the request and the event \
+             was there. A relay may never have got the request.",
         ),
         (
             doc.profile.is_some(),
@@ -1081,7 +1076,7 @@ mod tests {
             "deletions",
             &[
                 "the newest first",
-                "2026-12-05 5e1f…1e0f kind 1 3 1 1 1",
+                "2026-12-05 5e1f…1e0f kind 1 2 3 1",
                 "2026-12-05 30023:74b5e5ee60b911b3e7… no published event of this author here",
                 "2026-10-03 its tags are not stored",
             ],
@@ -1111,7 +1106,7 @@ mod tests {
         );
 
         doc.deletions.as_mut().unwrap().items.clear();
-        assert!(!text(&doc, None, Operator::default()).contains("Deletion requests and"));
+        assert!(!html(&doc, None, Operator::default()).contains("h-deletions"));
     }
 
     // Property: the text of a profile is never cut inside the escape of a character. Source of truth: the text.
