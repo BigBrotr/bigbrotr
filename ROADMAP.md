@@ -18,24 +18,32 @@ Between the steps come `0.1.1`, `0.2.0` and on, as often as there is something w
 
 ## The parts of the rewrite
 
-The shape of the whole is the design in #2640, and each part is a piece of it. This is the order of the work: what does not touch another part goes beside it.
+The shape of the whole is the design in #2640, and each part is a piece of it. A part takes all its callers, its tests and its texts with it in one pull request. Where a caller belongs to a part that is still old, a **bridge** stands: one small file on the old side, with a row in the register of #2640. The new code takes no form, name or type from the old, and the part that removes a bridge is not done while it stands.
 
-| Part | Issue | Holds |
-|---|---|---|
-| The test world | #3098 | Made relays with a known truth, one clock, a proxy that cuts at every statement; the first stories, written before anything is taken away |
-| The model | #3102 | The arrival spread, from the count to the page: the style of all the others |
-| The epoch | #3066 | One way in for every writer, one line of numbers for epochs and removals |
-| The session | #2655 | A relay and a session, each one value with one owner |
-| Statistics and questions | #3063 | One runner for every count; a question described once |
-| The pages | #3068 | One skeleton, one name for each thing, one table, the charts; the terminal from the same documents |
-| Upkeep | #3067 | Prune, backup and restore, doctor, export and import |
-| The census | #3055 | Aliases, one budget of connections, one verdict |
-| Reads | #2947 | One account and one end for each read, one current version |
-| Settings and documents | #3064 | One place for each key, one form for each fact |
-| The texts | #2752 | No specification beside the code: each part takes its chapter away; one article on how the product works; the guide |
-| The repository | #3099 | Only what somebody needs who installs, uses or changes the product; this file goes too; last |
+| | Part | Issue | Holds | After | Bridges |
+|---|---|---|---|---|---|
+| 1 | The test world | #3098 | Made relays with a known truth, one clock, a proxy that cuts at every statement; the first story. The author of a part writes the stories that the part needs before the part begins | | |
+| 2 | The model | #3102 | The arrival spread, from the count to the page: the frame of a count and the frame of a question, the style of all the others | 1 | makes A, B, C |
+| 3 | Statistics and questions | #3063 | One runner for every count; a question described once | 2 | removes A, B |
+| 4 | The epoch | #3066 | One way in for every writer, one line of numbers for epochs and removals, one answer to which epochs are open and which days are closed | 1 | makes D |
+| 5 | The session | #2655 | A relay and a session, each one value with one owner; the rooms of the connections | 4 | makes E, removes D for `collect` |
+| 6 | The census | #3055 | Aliases, one budget of connections, one verdict | 5 | removes D, E |
+| 7 | Reads and documents | #2947, #3064 | One account and one end for each read, one current version, the archive relay; one form for each fact | 3, 4 | removes C |
+| 8 | Upkeep | #3067 | Prune, backup and restore, doctor, export and import | 4, 7 | |
+| 9 | The pages | #3068 | One skeleton, one name for each thing, one table, the charts; the terminal from the same documents | 3, 7 | |
+| 10 | The settings | #3064 | One place for each key; every other part takes plain values | all | |
 
-A part takes its tests and its texts with it. #2899 (the crates) is cut with the parts; #3023 (what each piece of work costs) and #2751 (a table of the statistics that changed is counted again, with the record kept) go beside the parts that they touch.
+Two tracks go beside each other: what is counted and answered (2, 3, 7, 9) and what is written (4, 5, 6, 8). They meet at the tables and at the answer of part 4.
+
+| Bridge | What the old side does until then |
+|---|---|
+| A | The old day job runs a table of the new frame |
+| B | The old lists of the API, the terminal and the menu show a question of the new frame |
+| C | The old doors of `query` give the new frame its budget and its statement |
+| D | The rows of the old collector and of the old census go into the new commit |
+| E | The old census asks the new rooms for its connections |
+
+With each part go its chapter of the specification (#2752: one article on how the product works, and the guide, stay), the cut of its crate (#2899) and what the repository does not need any more (#3099: this file goes too, last). #3023 (what each piece of work costs) and #2751 (a table of the statistics that changed is counted again, with the record kept) go beside the parts that they touch.
 
 ## Later, each with its trigger
 
