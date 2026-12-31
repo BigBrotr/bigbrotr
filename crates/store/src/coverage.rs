@@ -87,11 +87,10 @@ pub const ASKED: &str = "if(t_from >= t_to AND JSONType(filter, 'since') IN ('In
 const CHECKED: &str = "kind NOT IN ? AND kind NOT IN (0, 3) AND kind NOT BETWEEN 10000 AND 19999 \
      AND kind NOT BETWEEN 30000 AND 39999";
 
-/// One row of the statement of `given_ids`.
+/// One id of `sightings`.
 #[derive(clickhouse::Row, Deserialize)]
-struct GivenId {
-    relay: u32,
-    largest: [u8; 32],
+struct Id {
+    id: [u8; 32],
 }
 
 /// An id that this installation holds from other relays and never from the relay asked: the pool of the spot check
@@ -204,40 +203,30 @@ impl Store {
         Ok(rows.into_iter().map(|(r, n)| (RelayId(r), n)).collect())
     }
 
-    /// One id that each relay gave here at the second of its `given_at` (docs/spec/collect.md#class, step 4), the largest of
-    /// several; `None`: the record holds none there now, as after a removal. An imported sighting is no proof that the relay
-    /// served the id here, one behind AUTH none that it serves it to every reader (`unseen`), and no probe asks a restricted
-    /// kind (docs/spec/collect.md#restricted, rule 1). One statement for all relays, and one more for each `SECONDS` of
-    /// them: it names the seconds, so it reads the key head of those alone.
-    pub async fn given_ids(&self) -> Result<HashMap<RelayId, Option<EventId>>, Error> {
-        let given = self
-            .postgres_run(Again::Always, relay_status::given)
-            .await?;
-        let mut ids: HashMap<RelayId, Option<EventId>> =
-            given.iter().map(|(relay, _)| (*relay, None)).collect();
-        for part in given.chunks(SECONDS) {
-            let seconds: Vec<u64> = part.iter().map(|(_, at)| *at).collect();
-            let pairs: Vec<(u64, u32)> = part.iter().map(|(relay, at)| (*at, relay.0)).collect();
-            let rows: Vec<GivenId> = self
-                .clickhouse()
-                .query(
-                    "SELECT relay, max(id) AS largest FROM sightings \
-                     WHERE created_at IN ? AND (created_at, relay) IN ? AND src = 0 AND kind NOT IN ? \
-                       AND NOT has(?, toInt8(method)) GROUP BY relay",
-                )
-                .bind(seconds)
-                .bind(pairs)
-                .bind(RESTRICTED.map(|k| k.0))
-                .bind(unseen(Access::Anon))
-                .fetch_all()
-                .await
-                .map_err(ch_error("read an id that each relay gave"))?;
-            ids.extend(
-                rows.iter()
-                    .map(|r| (RelayId(r.relay), Some(EventId(r.largest)))),
-            );
-        }
-        Ok(ids)
+    /// An id that `relay` gave here at the second of its `given_at` (docs/spec/collect.md#class, step 4), the largest of
+    /// several; `None`: it has no `given_at`, or the record holds no such id there now, as after a removal. An imported
+    /// sighting is no proof that the relay served the id here, one behind AUTH none that it serves it to every reader
+    /// (`unseen`), and no probe asks a restricted kind (docs/spec/collect.md#restricted, rule 1). It reads one second by the
+    /// head of the key, and does not grow with the record.
+    pub async fn given_id(&self, relay: RelayId) -> Result<Option<EventId>, Error> {
+        let at = self.postgres_run(Again::Always, |c| relay_status::given_at(c, relay));
+        let Some(at) = at.await? else {
+            return Ok(None);
+        };
+        let row: Option<Id> = self
+            .clickhouse()
+            .query(
+                "SELECT id FROM sightings WHERE created_at = ? AND relay = ? AND src = 0 AND kind NOT IN ? \
+                 AND NOT has(?, toInt8(method)) ORDER BY id DESC LIMIT 1",
+            )
+            .bind(at)
+            .bind(relay.0)
+            .bind(RESTRICTED.map(|k| k.0))
+            .bind(unseen(Access::Anon))
+            .fetch_optional()
+            .await
+            .map_err(ch_error("read an id that a relay gave"))?;
+        Ok(row.map(|r| EventId(r.id)))
     }
 
     /// The relays that gave this installation an id (`src = 0`) of each of `months`, of any kind and to any session. It

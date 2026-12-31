@@ -1082,13 +1082,13 @@ async fn sighted(
         .unwrap();
 }
 
-// Property: `Store::given_ids` gives for each relay with a `given_at` an id that the relay served here at that second, the
-// largest of several, of a kind outside the restricted set and to a reader with no login; `None` where the record has none
-// there: only an imported one, one behind AUTH, one of a restricted kind, one of another relay, or none any more. A relay
-// with no `given_at` is not in it. The stores of the roles `collect` and `census`, with their real grants, read the same.
+// Property: `Store::given_id` gives an id that the relay served here at the second of its `given_at`, the largest of
+// several, of a kind outside the restricted set and to a reader with no login; `None` for a relay with no `given_at`, and
+// where the record has none there: only an imported one, one behind AUTH, one of a restricted kind, one of another relay, or
+// none any more. The stores of the roles `collect` and `census`, with their real grants, read the same.
 // Source of truth: the rows by hand; docs/spec/collect.md#class, step 4, and #restricted, rule 1.
 #[tokio::test]
-async fn an_id_that_each_relay_gave() {
+async fn an_id_that_a_relay_gave() {
     const T1: u64 = 1_700_000_000;
     let db = TempDb::without_fsync().await;
     let r = relays(&db, 8).await;
@@ -1110,7 +1110,9 @@ async fn an_id_that_each_relay_gave() {
     store_copies(&db, 2, &stored[4..]).await;
     let other = |n| of_kind(&base, T1, n, 1).id;
     imported(&db, T1 + 2, other(100), r[4], 1).await;
-    sighted(&db, T1 + 2, other(101), r[5], ("req_auth", 0)).await;
+    for (n, method) in [(101, "live_auth"), (102, "req_auth"), (103, "neg_auth")] {
+        sighted(&db, T1 + 2, other(n), r[5], (method, 0)).await;
+    }
     let given_at = [
         (r[0], T1),
         (r[1], 2_300_000_000),
@@ -1126,19 +1128,21 @@ async fn an_id_that_each_relay_gave() {
         let (relay, at) = (i32::try_from(relay.0).unwrap(), i64::try_from(at).unwrap());
         db.postgres().execute(sql, &[&relay, &at]).await.unwrap();
     }
-    let mut want: HashMap<RelayId, Option<EventId>> = r[..7].iter().map(|r| (*r, None)).collect();
-    want.insert(r[0], stored[..2].iter().map(|(e, _)| e.id).max());
-    want.insert(r[1], Some(stored[8].0.id));
+    let mut want = [None; 8];
+    want[0] = stored[..2].iter().map(|(e, _)| e.id).max();
+    want[1] = Some(stored[8].0.id);
     let (collect, census) = (db.store_as("collect").await, db.store_as("census").await);
     for store in [db.store(), &collect, &census] {
-        assert_eq!(store.given_ids().await.unwrap(), want);
+        for (relay, want) in r.iter().zip(want) {
+            assert_eq!(store.given_id(*relay).await.unwrap(), want, "{relay:?}");
+        }
     }
 }
 
-// Property: the ids of all relays come with one statement, which reads the granules of their seconds and not the record.
-// Source of truth: `read_rows` of the statements in `system.query_log`; a granule of `sightings` has 2,048 rows.
+// Property: the read of an id of a relay takes the granules of its second and does not grow with the record. Source of
+// truth: `read_rows` of the statements in `system.query_log`; a granule of `sightings` has 2,048 rows.
 #[tokio::test]
-async fn the_ids_of_all_relays_come_with_one_statement() {
+async fn an_id_is_found_by_its_second() {
     const N: usize = 80_000;
     let db = TempDb::without_fsync().await;
     let r = relays(&db, 4).await;
@@ -1158,19 +1162,20 @@ async fn the_ids_of_all_relays_come_with_one_statement() {
             .await
             .unwrap();
     }
-    let want: HashMap<_, _> = given
-        .iter()
-        .map(|&n| (stored[n].1, Some(stored[n].0.id)))
-        .collect();
-    assert_eq!(db.store().given_ids().await.unwrap(), want);
+    for n in given {
+        let (event, relay) = &stored[n];
+        let id = db.store().given_id(*relay).await.unwrap();
+        assert_eq!(id, Some(event.id), "{n}");
+    }
     let read: Vec<u64> = db
         .query_log(
             "SELECT read_rows FROM system.query_log WHERE current_database = ? AND type = 'QueryFinish' \
-             AND query LIKE 'SELECT relay, max(id) AS largest FROM sightings%'",
-            1,
+             AND query LIKE 'SELECT id FROM sightings WHERE created_at =%'",
+            4,
         )
         .await;
-    assert!(read.len() == 1 && read[0] <= 2 * 4 * 2_048, "{read:?}");
+    assert_eq!(read.len(), 4);
+    assert!(read.iter().all(|rows| *rows <= 2 * 2_048), "{read:?}");
 }
 
 mod writer {
