@@ -3,8 +3,6 @@
 //! it on a server that runs. So a program finds the rights that the server started with, and refuses those of another
 //! build (`is_of_this_build`).
 
-use std::collections::BTreeMap;
-
 use super::fingerprint::{comment, quoted};
 use super::limits::Limits;
 use super::views::sha256;
@@ -17,10 +15,6 @@ pub const ACCESS: &str = include_str!("../../../../migrations/clickhouse/access.
 
 /// The SQL users of the file, each with its secret file `ch_<user>` (docs/spec/deploy.md#secrets).
 pub const USERS: [&str; 4] = ["collect", "census", "reader", "reader_public"];
-
-/// The variable of the container of ClickHouse that holds the fingerprint of the file that it starts with. The file holds
-/// none: ClickHouse reads it again while it runs, and the rights are those of its start.
-pub const VARIABLE: &str = "BIGBROTR_ACCESS";
 
 /// What makes a statement one of the CPU shares, which ClickHouse takes from a section of its own.
 const SHARES: [&str; 2] = ["CREATE RESOURCE ", "CREATE WORKLOAD "];
@@ -55,7 +49,7 @@ pub fn xml(machine: Machine, hash: impl Fn(&str) -> String) -> String {
         }
     }
     include_str!("access.xml")
-        .replace("{variable}", VARIABLE)
+        .replace("{fingerprint}", &fingerprint())
         .replace("{workloads}", &shares)
         .replace("{scripts}", &scripts)
 }
@@ -65,19 +59,19 @@ pub fn fingerprint() -> String {
     sha256(ACCESS)
 }
 
-/// Whether the server started with the file of this build. One of an installation that started without it has the users that
-/// an earlier build made in its data folder. `None`: no `config env` made the configuration of this server, as in
-/// development, and each of its users is of a person.
+/// Whether the server started with the file of this build, by the name of its storage of users in memory. One of an
+/// installation that started without it has the users that an earlier build made in its data folder. `None`: no `config env`
+/// made the configuration of this server, as in development, and each of its users is of a person.
 pub(super) async fn is_of_this_build(ch: &Client) -> Result<Option<bool>, Error> {
-    let marks: BTreeMap<String, String> = ch
-        .query("SELECT macro, substitution FROM system.macros WHERE macro IN ('bigbrotr', 'bigbrotr_access')")
-        .fetch_all::<(String, String)>()
+    let (started, is_configured): (String, bool) = ch
+        .query(
+            "SELECT anyIf(name, type = 'memory'), toBool('bigbrotr' IN (SELECT macro FROM system.macros)) \
+             FROM system.user_directories",
+        )
+        .fetch_one()
         .await
-        .map_err(ch_error("read which rights ClickHouse started with"))?
-        .into_iter()
-        .collect();
-    let started = marks.get("bigbrotr_access");
-    Ok((!marks.is_empty()).then(|| started == Some(&fingerprint())))
+        .map_err(ch_error("read which rights ClickHouse started with"))?;
+    Ok((is_configured || !started.is_empty()).then(|| started == fingerprint()))
 }
 
 /// `sql` on one line, without its comments.

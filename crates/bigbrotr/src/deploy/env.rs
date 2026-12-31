@@ -1433,7 +1433,6 @@ impl Added {
         // check look for it. Not one below a mount that the cli has: Docker would make the place of the mount in it.
         let data = Path::new(&machine.data);
         let texts = engine.iter().map(|f| f.text.as_str());
-        clickhouse.line(access::VARIABLE, &access::fingerprint());
         let of_clickhouse = engine_hash(input, &clickhouse, "clickhouse", texts);
         clickhouse.line(APPLIED, &of_clickhouse);
         let of_postgres = engine_hash(input, &postgres, "postgres", std::iter::empty());

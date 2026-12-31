@@ -5,7 +5,6 @@ use std::process::Command;
 use std::time::Duration;
 
 use super::fresh_name;
-use crate::migrations::access;
 
 /// A ClickHouse server of its own: a container of the image of compose.yaml, with the storage policies of its
 /// `clickhouse-storage` config and the health check of its service, on a free port of 127.0.0.1, for a property that the
@@ -32,16 +31,13 @@ impl OwnClickHouse {
     }
 
     /// `start`, and the server reads the files `*.xml` of `configuration` too, at each of its starts. As in an installation
-    /// nothing else makes the database `bigbrotr`: the entrypoint has no server of its own before this one. Its environment
-    /// names the rights of this build, as the one that `config env` gives the container does.
+    /// nothing else makes the database `bigbrotr`: the entrypoint has no server of its own before this one.
     pub fn start_configured(dir: &Path, configuration: &Path) -> OwnClickHouse {
         let mount = format!(
             "{}:/etc/clickhouse-server/conf.d:ro",
             configuration.display()
         );
-        let rights = format!("{}={}", access::VARIABLE, access::fingerprint());
-        let env = ["-e", "CLICKHOUSE_DB=", "-e", &rights];
-        Self::run(dir, &[&["-v", &mount], &env[..]].concat(), false)
+        Self::run(dir, &["-v", &mount, "-e", "CLICKHOUSE_DB="], false)
     }
 
     fn run(dir: &Path, more: &[&str], has_derived: bool) -> OwnClickHouse {

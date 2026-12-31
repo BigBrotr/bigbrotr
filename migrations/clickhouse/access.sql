@@ -54,7 +54,7 @@ REVOKE
 -- the server; the parts, active and set aside, of the tables that the user may read. None holds a row of a database.
 GRANT SELECT ON system.disks, SELECT ON system.storage_policies, SELECT ON system.asynchronous_metrics,
     SELECT ON system.metrics, SELECT ON system.events, SELECT ON system.parts, SELECT ON system.detached_parts,
-    SELECT ON system.macros
+    SELECT ON system.macros, SELECT(name, type) ON system.user_directories
   TO collect;
 
 -- Whether an insert with a chain query id still runs (docs/spec/data.md#writer-stopped). The column query_id only: user,
@@ -83,7 +83,7 @@ GRANT SELECT ON bigbrotr.*,
 -- As for collect: the disk that ClickHouse writes, for its one sync (docs/spec/flow.md#one-sync), and the build of these
 -- rights.
 GRANT SELECT ON system.disks, SELECT ON system.storage_policies, SELECT ON system.asynchronous_metrics,
-    SELECT ON system.macros
+    SELECT ON system.macros, SELECT(name, type) ON system.user_directories
   TO census;
 
 -- The operator's reader. readonly = 2 lets a query set every setting that has no constraint: each setting that would pass
@@ -121,7 +121,9 @@ CREATE USER reader IDENTIFIED WITH sha256_hash BY '{ch_reader}' SETTINGS PROFILE
 
 -- The raw tables, the views, the relay map that every view applies (docs/spec/data.md#canonical), and the build of these
 -- rights. Never *.*.
-GRANT SELECT ON bigbrotr.*, SELECT ON bb.*, dictGet ON bigbrotr.canon, SELECT ON system.macros TO reader;
+GRANT SELECT ON bigbrotr.*, SELECT ON bb.*, dictGet ON bigbrotr.canon, SELECT ON system.macros,
+    SELECT(name, type) ON system.user_directories
+  TO reader;
 
 -- The anonymous reader: serve reads as it for every request with no token, and sends no setting. The whole budget is
 -- here, so the engine refuses a read over it whatever serve estimated. readonly = 1 refuses every setting of a query,

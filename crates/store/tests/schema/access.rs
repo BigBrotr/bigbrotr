@@ -64,6 +64,12 @@ impl Server {
         self.own.ready();
     }
 
+    /// The server reads its configuration again, as it does by itself some seconds after a change.
+    async fn reload(&self) {
+        let reload = "SYSTEM RELOAD CONFIG";
+        self.admin().query(reload).execute().await.unwrap();
+    }
+
     /// The URL of the record for `user` with `password`.
     fn url(&self, user: &str, password: &str) -> String {
         let login = format!("://{user}:{password}@");
@@ -231,9 +237,13 @@ async fn an_installation_of_before(server: &Server, pair: &TempDb) -> Vec<String
     assert!(before.iter().any(|l| l.contains("of_a_person")));
     assert_eq!(server.login("collect", "collect-0").await, None);
     server.is_refused(pair).await;
+    // The file comes while the server runs: it reads it, and its users stay the old ones.
+    server.configure(&file(password));
+    server.reload().await;
+    assert_eq!(server.login("collect", "collect-0").await, None);
+    server.is_refused(pair).await;
 
     std::fs::write(server.folder.join("own.xml"), OF_THE_OPERATOR).unwrap();
-    server.configure(&file(password));
     server.restart();
     let state = server.state().await;
     let none = |what: &str| assert!(!state.iter().any(|l| l.contains(what)), "{what}: {state:?}");
@@ -370,26 +380,28 @@ async fn a_new_password_takes_the_next_start(server: &Server, first: &[String]) 
 }
 
 // Between `config env` and the next start the server has its old rights, although it reads the new file at once: what it
-// says of them stays, and the programs that run with them go on. Source of truth: the file of a build whose rights are
-// other ones, read again by the statement of the engine for it.
+// says of them stays, and the programs that run with them go on. Source of truth: the state before, and a file with a
+// right less and the fingerprint of another build, read again by the statement of the engine for it.
 async fn the_next_file_waits_for_a_start(server: &Server, pair: &TempDb) {
     let ours = file(password);
-    server.configure(&ours.replace(&fingerprint(), &"0".repeat(64)));
-    let reload = "SYSTEM RELOAD CONFIG";
-    server.admin().query(reload).execute().await.unwrap();
-    let refusals = server.refusals(pair).await;
+    let right = "GRANT SELECT(name, value, remote) ON system.errors TO collect";
+    assert!(ours.contains(right));
+    let next = ours.replace(right, "SELECT 1");
+    let before = server.state().await;
+    server.configure(&next.replace(&fingerprint(), &"0".repeat(64)));
+    server.reload().await;
+    let (refusals, after) = (server.refusals(pair).await, server.state().await);
     server.configure(&ours);
     assert!(refusals.iter().all(Option::is_none), "{refusals:?}");
+    assert_eq!(after, before);
 }
 
 // A server that started with the rights of another build is used by no program: `migrate`, a role and `status` say so, but
 // for a record that is refused for its tables. Source of truth: a server that says another fingerprint, and the commands of
 // docs/spec/deploy.md#secrets.
 async fn another_build_is_refused(server: &Server, pair: &TempDb) {
-    let of_the_start = "from_env=\"BIGBROTR_ACCESS\" optional=\"true\"/>";
-    let of_another = ">of another build</bigbrotr_access>";
     let ours = file(password);
-    let other = ours.replace(&format!(" {of_the_start}"), of_another);
+    let other = ours.replace(&fingerprint(), "of another build");
     assert_ne!(ours, other);
     server.configure(&other);
     server.restart();
