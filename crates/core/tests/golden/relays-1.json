@@ -34,7 +34,6 @@
         "last_error": null,
         "refused_since_ms": null
       },
-      "class": "nip77",
       "software": "strfry",
       "version": "1.0.4",
       "declared_nips": [
@@ -98,7 +97,6 @@
       },
       "removals": {
         "month": "2026-11",
-        "retention": 0,
         "superseded": 9,
         "deleted": 2,
         "expired": 0,
@@ -112,8 +110,7 @@
         "state_ms": 1796812930000,
         "t_from": 0,
         "uncovered_s": 0,
-        "oldest_event": 1717243215,
-        "last_status": "ok"
+        "oldest_event": 1717243215
       },
       "reach": {
         "reachable_share": 0.971,
@@ -138,7 +135,6 @@
       "failing": null,
       "collected": false,
       "live": null,
-      "class": null,
       "software": "nostr-rs-relay",
       "version": "0.9.0",
       "declared_nips": [

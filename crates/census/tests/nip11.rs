@@ -49,7 +49,7 @@ mod nip11 {
 
     use crate::clock::{Going, STILL, Virtual};
     use crate::common::Canaries;
-    use crate::log::Lines;
+    use crate::log::Text;
 
     /// 2026-12-09 22:00:00 UTC: an hour boundary and a slice boundary.
     const T0: i64 = 1_796_853_600_000;
@@ -1014,7 +1014,7 @@ mod nip11 {
     // budget.
     #[tokio::test]
     async fn redirects_to_one_url_end_the_round() {
-        let log = Lines::everything();
+        let log = Text::of_this_thread();
         let w = World::new().await;
         let (landing, landed) = site(|_| answer(OK, r#"{"version":"1"}"#), false).await;
         w.name("landing.test", landing);
@@ -1040,8 +1040,8 @@ mod nip11 {
             "{rows:?}"
         );
         assert_eq!((gets(), landed.lock().unwrap().len()), (16, got));
-        let late = r#""its connection would wait for the budget""#;
-        assert_eq!(log.text().matches(late).count(), 16 - got);
+        let late = "its connection would wait for the budget";
+        assert_eq!(log.take().matches(late).count(), 16 - got);
         ids.retain(|id| !rows.contains_key(id));
         // The interval of another one can start here too.
         let (rows, _) = w.round(&mut checks, T0 + HOUR).await;
@@ -1061,7 +1061,7 @@ mod nip11 {
     // docs/spec/collect.md#limits; `relay_status` read with SQL; the connections that the servers counted.
     #[tokio::test]
     async fn redirects_in_the_budget() {
-        let log = Lines::everything();
+        let log = Text::of_this_thread();
         // Each checked relay is new, so its check is due at once.
         let w = World::new().await;
         let doc = || answer(OK, r#"{"version":"1"}"#);
@@ -1186,7 +1186,7 @@ mod nip11 {
         for (i, conns) in [(0, 6), (2, 6), (4, 1)] {
             assert_eq!(w.conns(away[i].1).await, conns, "{}", away[i].0);
         }
-        let text = log.text();
+        let text = log.take();
         for from in [near, probed, away[1].2, away[3].2, away[5].2] {
             let line = format!(
                 r#""relay_id": "{}", "why": "the budget let no connection of it go""#,
@@ -1413,7 +1413,7 @@ mod nip11 {
     #[tokio::test]
     async fn a_redirect_after_its_round() {
         for (past, followed) in [(119_999, 1), (120_000, 0)] {
-            let log = Lines::everything();
+            let log = Text::of_this_thread();
             let w = World::new().await;
             let (target, opened) = site(|_| answer(OK, "{}"), false).await;
             w.name("landing.test", target);
@@ -1428,8 +1428,8 @@ mod nip11 {
             let (rows, _) = w.round(&mut w.checks(), T0).await;
             let got = (rows.len(), opened.lock().unwrap().len());
             assert_eq!(got, (followed, followed), "{past}");
-            let late = r#""the turn of its redirect came too long after the round""#;
-            assert_eq!(log.text().matches(late).count(), 1 - followed, "{past}");
+            let late = "the turn of its redirect came too long after the round";
+            assert_eq!(log.take().matches(late).count(), 1 - followed, "{past}");
         }
     }
 
@@ -1453,7 +1453,7 @@ mod nip11 {
     // docs/spec/code.md#logs and docs/spec/security.md#logs; the markers made here; SQL.
     #[tokio::test]
     async fn logs_hold_no_relay_bytes() {
-        let log = Lines::everything();
+        let log = Text::of_this_thread();
         let mut fields = serde_json::Map::new();
         for field in [
             "name",
@@ -1560,7 +1560,7 @@ mod nip11 {
         let none = "SELECT state, health FROM relay WHERE url LIKE '%none%'";
         let none = db.postgres().query_one(none, &[]).await.unwrap();
         assert_eq!((none.get(0), none.get(1)), ("active", "up"));
-        let text = log.text();
+        let text = log.take();
         assert!(text.contains("census epoch acknowledged"), "{text}");
         assert!(!text.contains("mark"), "{text}");
     }

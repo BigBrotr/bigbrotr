@@ -10,7 +10,6 @@
     "gone": 1,
     "unknown": 252,
     "gone_by_cause": {
-      "retention": 0,
       "superseded": 0,
       "deleted": 0,
       "expired": 0,
@@ -37,28 +36,23 @@
           "access": "anon",
           "import_id": null,
           "first_seen_ms": 1795874591902,
-          "delay_ms": 902,
-          "session": 81204340
+          "delay_ms": 902
         }
       ],
       "transitions": [
         {
-          "change": "gone",
+          "change": "vanished",
           "at_ms": 1796224200000,
-          "ended_ms": 1796224289000,
-          "session": 81630044,
           "cause": "unexplained",
           "method": null
         }
       ],
       "proof": {
-        "transition": {
-          "change": "gone",
-          "at_ms": 1796224200000,
-          "ended_ms": 1796224289000,
-          "session": 81630044,
-          "cause": "unexplained",
-          "method": null
+        "change": {
+          "method": "req",
+          "access": "anon",
+          "import_id": null,
+          "noticed_ms": 1796224200000
         }
       }
     },
@@ -71,14 +65,16 @@
       "sightings": [],
       "transitions": [],
       "proof": {
-        "session": {
-          "id": 81388120,
+        "reading": {
           "method": "neg",
           "access": "anon",
+          "started_ms": 1796302790118,
+          "ended_ms": 1796302818004,
           "t_from": 1795824000,
           "t_to": 1795910400,
-          "status": "ok",
-          "ended_ms": 1796302818004
+          "reached": 1795824000,
+          "outcome": "complete",
+          "reason": ""
         }
       }
     },

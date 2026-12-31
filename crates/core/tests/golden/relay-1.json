@@ -11,8 +11,6 @@
   "failing": null,
   "seen_up_by": null,
   "collected": true,
-  "class": "nip77",
-  "page": 500,
   "aliases": [
     "wss://relay.example.com/inbox",
     "wss://relay.example.com/nostr"
@@ -56,22 +54,13 @@
   "live": {
     "socket": "connected",
     "no_live": null,
-    "sockets": {
-      "live": 1,
-      "history": 1
-    },
-    "session": 4118022,
     "since_ms": 1796790000000
   },
   "received": {
     "last_24h": 544918,
     "total": 1733207,
     "rejected": 0,
-    "announced": {
-      "last_24h": 0,
-      "total": 9104331
-    },
-    "open_sessions": 0
+    "unserved": 0
   },
   "alerts": [],
   "latest": {
@@ -269,7 +258,6 @@
     },
     "removals": {
       "month": "2026-11",
-      "retention": 0,
       "superseded": 2611,
       "deleted": 340,
       "expired": 41,
@@ -290,8 +278,7 @@
       "state_ms": 1796812930000,
       "t_from": 1609459200,
       "uncovered_s": 259200,
-      "oldest_event": 1609459207,
-      "last_status": "ok"
+      "oldest_event": 1609459207
     },
     "days": [
       {
@@ -309,6 +296,6 @@
     "self": "/v1/relays/wss/relay.example.com",
     "checks": "/v1/relays/wss/relay.example.com/-/checks",
     "nip11": "/v1/relays/wss/relay.example.com/-/nip11",
-    "sessions": "/v1/relays/wss/relay.example.com/-/sessions"
+    "readings": "/v1/relays/wss/relay.example.com/-/readings"
   }
 }

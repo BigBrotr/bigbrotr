@@ -81,7 +81,6 @@
         "waits": {
           "asked": 0,
           "host_pace": 9,
-          "host_pace_at_key": 0,
           "hourly_connections": 0,
           "relay_wait": 159,
           "memory": 0,

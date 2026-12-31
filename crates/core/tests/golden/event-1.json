@@ -46,7 +46,6 @@
     "gone": 1,
     "unknown": 252,
     "gone_by_cause": {
-      "retention": 0,
       "superseded": 0,
       "deleted": 0,
       "expired": 0,

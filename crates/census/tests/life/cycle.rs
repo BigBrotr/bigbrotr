@@ -19,7 +19,7 @@ use bigbrotr_store::writer::RoundRow;
 use tokio::sync::{mpsc, watch};
 
 use crate::clock::STILL;
-use crate::log::Lines;
+use crate::log::Text;
 use crate::world::*;
 
 /// `relays` normal replay relays, then one for each mode of `hostile`, with no stored event.
@@ -1162,7 +1162,7 @@ async fn state_log_outcomes() {
 // docs/spec/data.md#census-tables (`subjects`), docs/spec/flow.md#metrics.
 #[tokio::test]
 async fn outage_drill() {
-    let lines = Lines::everything();
+    let lines = Text::of_this_thread();
     let mut w = World::new().await;
     let net = Server::spawn(replay(12, Vec::new())).await.unwrap();
     let mut relays = Vec::new();
@@ -1278,7 +1278,7 @@ async fn outage_drill() {
     let of_outage = subjects.iter().filter(|s| outage.contains(&s.0));
     assert_eq!(of_outage.count(), 8, "{subjects:?}");
 
-    let text = lines.text();
+    let text = lines.take();
     for round in outage {
         assert!(text.contains(&format!(
             "census round {round}: canary 0/3 reachable, DNS ok"

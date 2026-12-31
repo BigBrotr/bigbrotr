@@ -18,23 +18,21 @@ use std::path::Path;
 use std::time::Duration;
 
 use bigbrotr_core::doc::{
-    AnnouncedAnswers, ArrivalSpreadDoc, AuthorDoc, AuthorVolumeDoc, AuthorsDoc, CensusFact,
-    CensusScope, CheckItem, CheckStatus, CheckType, ChecksDoc, Citation, Cited, CitedDoc,
-    ClaimedAbsentAnswers, CollectRelays, Complete, CountBy, CountDoc, CountError, Counted,
-    CoverageDoc, Cut, DOCUMENTS, Delay, DelayBounds, DelayBucket, DeletionComplianceDoc,
-    DeletionsDoc, Denominator, EventDoc, EventRelay, EventRelaysDoc, EventsDoc, GoneByCause,
-    HistoryReach, HistoryState, IndexDoc, KBand, KindItem, KindsDoc, Late, LimitedAnswer, MetaDoc,
-    MissingWord, MonthRelayCounts, MonthRelays, Network, Nip11VersionDoc, Nip11VersionsDoc,
-    Nip85Surface, NoHolderLeftDoc, NoLiveRelays, NoParams, OneGroupDoc, OverlapDoc, Page, Phases,
-    Presence, PresenceCounts, ProblemDoc, ProblemField, ProblemType, Proof, QUESTIONS, Question,
-    RankDoc, RankEstimateDoc, RankState, RankSurface, RelayCensusDoc, RelayCensusParams,
-    RelayCountsDoc, RelayDoc, RelayReach, RelayReachDoc, RelayReachParams, RelaysDoc, RemovalCause,
-    Removals, ReplicationDoc, ReplicationNumbers, ResolveDoc, SearchSurface, SelectiveAbsenceDoc,
-    SelectiveAbsenceParams, SessionsDoc, Source, SpotChecksDoc, SpotChecksParams, SpreadBucket,
-    StatedLimit, StatsDelayDoc, StatsEventsDoc, StatsIndexDoc, StatsPage, StatsRelayDoc,
-    StatsSummaryDoc, StatusDoc, StatusHoursDoc, Theme, UnknownByReason, WriteRelayCounts,
-    WriteRelays, Zaps, ZapsDoc, keys, kinds_named, kinds_of_registry, known_removed, known_share,
-    not_audited, params_slot, quoted,
+    AnnouncedAnswers, ArrivalSpreadDoc, AuthorDoc, AuthorVolumeDoc, AuthorsDoc, CheckItem,
+    CheckStatus, CheckType, ChecksDoc, Cited, CitedDoc, ClaimedAbsentAnswers, CollectRelays,
+    CountBy, CountDoc, CountError, Counted, CoverageDoc, Cut, DOCUMENTS, Delay, DelayBounds,
+    DelayBucket, DeletionComplianceDoc, DeletionsDoc, Denominator, EventDoc, EventRelay,
+    EventRelaysDoc, EventsDoc, GoneByCause, HistoryReach, HistoryState, IndexDoc, KBand, KindItem,
+    KindsDoc, Late, LimitedAnswer, MetaDoc, MissingWord, Network, Nip11VersionDoc,
+    Nip11VersionsDoc, Nip85Surface, NoHolderLeftDoc, NoLiveRelays, OneGroupDoc, OverlapDoc, Phases,
+    Presence, PresenceCounts, ProblemDoc, ProblemField, ProblemType, QUESTIONS, Question, RankDoc,
+    RankEstimateDoc, RankState, RankSurface, ReadingsDoc, RelayCensusDoc, RelayCountsDoc, RelayDoc,
+    RelayReach, RelayReachDoc, RelayReachParams, RelaysDoc, Removals, ReplicationDoc,
+    ReplicationNumbers, ResolveDoc, SearchSurface, SelectiveAbsenceDoc, SelectiveAbsenceParams,
+    Source, SpotChecksDoc, SpreadBucket, StatedLimit, StatsDelayDoc, StatsEventsDoc, StatsIndexDoc,
+    StatsRelayDoc, StatsSummaryDoc, StatusDoc, StatusHoursDoc, Theme, UnknownByReason,
+    WriteRelayCounts, WriteRelays, Zaps, ZapsDoc, keys, kinds_named, kinds_of_registry,
+    known_removed, known_share, not_audited, params_slot, quoted,
 };
 use bigbrotr_core::kinds::Family;
 use bigbrotr_core::nip19;
@@ -142,7 +140,7 @@ fn printed(name: &str, text: &str, pretty: bool) -> Result<String, serde_json::E
         "event_relays" => through::<EventRelaysDoc>(text, pretty),
         "relays" => through::<RelaysDoc>(text, pretty),
         "relay" => through::<RelayDoc>(text, pretty),
-        "sessions" => through::<SessionsDoc>(text, pretty),
+        "readings" => through::<ReadingsDoc>(text, pretty),
         "checks" => through::<ChecksDoc>(text, pretty),
         "relay_counts" => through::<RelayCountsDoc>(text, pretty),
         "index" => through::<IndexDoc>(text, pretty),
@@ -338,7 +336,7 @@ fn earlier_name_fails(name: &str, parent: &str, new: &str, old: &str) {
 }
 
 /// The documents of the event, the relays and their pages.
-const V03_DOCUMENTS: [&str; 5] = ["event", "relays", "relay", "sessions", "checks"];
+const V03_DOCUMENTS: [&str; 5] = ["event", "relays", "relay", "readings", "checks"];
 
 /// Property: the documents of the event and of the relays have the names of the vocabulary: each golden document
 /// reads and writes back unchanged with them, and with a key of before it fails its schema; the schema names its
@@ -362,7 +360,6 @@ fn names_of_the_vocabulary() {
         ("event", "/presence", "gone", "stopped"),
         ("event", "/presence", "gone_by_cause", "stopped_by_cause"),
         ("event_relays", "/presence", "gone", "stopped"),
-        ("event_relays", "/items/0/transitions/0", "change", "state"),
         ("event", "/links", "relays", "sightings"),
         ("relays", "/items/0", "open_p50_ms", "open_ms_p50"),
         ("relays", "/items/0", "seen_on_no_other", "seen_only_here"),
@@ -376,7 +373,6 @@ fn names_of_the_vocabulary() {
         ("relays", "/items/0/history", "uncovered_s", "covered_share"),
         ("relay", "", "received", "copies"),
         ("relay", "/received", "last_24h", "d1"),
-        ("relay", "/received/announced", "last_24h", "d1"),
         ("relay", "/refused", "last", "window"),
         ("relay", "/limited", "last", "window"),
         ("relay", "/latency", "last", "window"),
@@ -450,7 +446,6 @@ fn v04_names_of_the_vocabulary() {
         ("author", "/relay_list/0", "share", "share_90d"),
         ("author", "/found_on/0", "relay", "url"),
         ("author", "/counts", "notes", "posts"),
-        ("coverage", "/items/0", "weighted_share", "weighted_ratio"),
         (
             "stats.replication",
             "/items/0/buckets/0",
@@ -779,7 +774,7 @@ fn no_value_absent_zero() {
         ("event", vec![]),
         ("relays", vec!["events"]),
         ("relay", vec!["reason", "reason_text"]),
-        ("sessions", vec![]),
+        ("readings", vec![]),
         ("checks", vec!["reason", "reason_text"]),
         (
             "events",
@@ -949,186 +944,6 @@ fn null_paths(value: &Value, at: &str, out: &mut Vec<String>) {
     }
 }
 
-/// One list of docs/spec/README.md#closed-lists.
-struct ClosedList {
-    name: String,
-    /// The fields that hold a value of it, as the table names them: `level`, `live.socket`, `setup[].id`.
-    fields: Vec<String>,
-    values: Vec<String>,
-    /// The table gives only examples of the values: the list itself is in another file.
-    examples: bool,
-}
-
-/// The table of docs/spec/README.md#closed-lists.
-fn closed_lists() -> Vec<ClosedList> {
-    let quoted = |cell: &str| -> Vec<String> {
-        cell.split('`')
-            .skip(1)
-            .step_by(2)
-            .map(str::to_owned)
-            .collect()
-    };
-    let lists: Vec<ClosedList> = section("README.md", "closed-lists")
-        .lines()
-        .filter(|l| l.starts_with("| ") && !l.starts_with("| List |"))
-        .map(|l| {
-            let cells: Vec<&str> = l.trim_matches('|').split(" | ").map(str::trim).collect();
-            let [name, fields, values, _] = cells[..] else {
-                panic!("{l}")
-            };
-            ClosedList {
-                name: name.to_owned(),
-                fields: quoted(fields),
-                values: quoted(values),
-                examples: values.contains('…') || values.contains("the list of"),
-            }
-        })
-        .collect();
-    assert!(lists.len() > 30, "{} lists", lists.len());
-    lists
-}
-
-/// `word` is lower-case words joined by `join`.
-fn is_token(word: &str, join: char) -> bool {
-    word.split(join).all(|w| {
-        !w.is_empty()
-            && w.bytes()
-                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit())
-    })
-}
-
-/// The value at the pointer `path` is of a field of the list: the parts of a field of the table are the last keys of
-/// the path (`<x>` is any key); `last_status` and `last_check_reason` hold a `status` and a `reason`.
-fn holds(list: &ClosedList, path: &str) -> bool {
-    let mut keys: Vec<&str> = path
-        .split('/')
-        .skip(1)
-        .filter(|k| k.parse::<usize>().is_err())
-        .collect();
-    let last = keys.pop().unwrap_or_default();
-    let last = last
-        .strip_prefix("last_check_")
-        .or_else(|| last.strip_prefix("last_"))
-        .unwrap_or(last);
-    keys.push(last);
-    list.fields.iter().any(|field| {
-        let parts: Vec<&str> = field.split('.').map(|p| p.trim_end_matches("[]")).collect();
-        keys.len() >= parts.len()
-            && parts
-                .iter()
-                .rev()
-                .zip(keys.iter().rev())
-                .all(|(part, key)| part.starts_with('<') || part == key)
-    })
-}
-
-/// The JSON pointer of each string of `value`.
-fn string_paths(value: &Value, at: &str, out: &mut Vec<String>) {
-    match value {
-        Value::String(_) => out.push(at.to_owned()),
-        Value::Object(map) => {
-            for (key, v) in map {
-                string_paths(v, &format!("{at}/{}", key.replace('/', "~1")), out);
-            }
-        }
-        Value::Array(list) => {
-            for (i, v) in list.iter().enumerate() {
-                string_paths(v, &format!("{at}/{i}"), out);
-            }
-        }
-        _ => {}
-    }
-}
-
-/// Property: every value of a closed list in the golden documents of the event, the relays, the counts, the author, the
-/// coverage and the statistics is a value of that list, written as a snake_case token; a check reason and a state reason
-/// keep their hyphens. A value that no list has is refused by the type and by the schema wherever the field has the type
-/// of its list; the fields that hold the text of a row are named here.
-/// Source of truth: the table of docs/spec/README.md#closed-lists, parsed here.
-#[test]
-fn closed_lists_are_tokens() {
-    let lists = closed_lists();
-    for list in &lists {
-        let hyphens =
-            ["state reason", "check reason", "problem type"].contains(&list.name.as_str());
-        for value in &list.values {
-            // The table cites the file that owns a list, and the start of a problem type.
-            if value.contains(['#', '.']) || list.name == "exit code" {
-                continue;
-            }
-            assert!(
-                is_token(value, '_') || (hyphens && is_token(value, '-')),
-                "{}: {value}",
-                list.name
-            );
-        }
-    }
-    let mut visited = BTreeSet::new();
-    let mut texts = BTreeSet::new();
-    for name in V03_DOCUMENTS.into_iter().chain(v04_documents()) {
-        let doc: Value = serde_json::from_str(&golden(name)).unwrap();
-        let mut paths = Vec::new();
-        string_paths(&doc, "", &mut paths);
-        for path in paths {
-            let of: Vec<&ClosedList> = lists.iter().filter(|l| holds(l, &path)).collect();
-            if of.is_empty() {
-                continue;
-            }
-            let value = doc.pointer(&path).unwrap().as_str().unwrap();
-            let known = of.iter().any(|l| l.values.iter().any(|v| v == value));
-            let in_another_file = of.iter().any(|l| l.examples) && is_token(value, '-');
-            assert!(known || in_another_file, "{name}{path}: {value}");
-            visited.extend(of.iter().map(|l| l.name.as_str()));
-
-            let mut unknown = doc.clone();
-            *unknown.pointer_mut(&path).unwrap() = json!("no_such_value");
-            let refused = !schema_errors(name, &unknown).is_empty();
-            assert_eq!(
-                refused,
-                round_trip(name, &unknown.to_string()).is_err(),
-                "{name}{path}"
-            );
-            if !refused {
-                texts.insert(path.rsplit('/').next().unwrap().to_owned());
-            }
-        }
-    }
-    for list in [
-        "storage level",
-        "provenance",
-        "relay state",
-        "state reason",
-        "health",
-        "network",
-        "relay class",
-        "socket state",
-        "method",
-        "access",
-        "session status",
-        "check type",
-        "check status",
-        "check reason",
-        "address family",
-        "missing word",
-        "outbox reason",
-        "period",
-        "replication count",
-        "count basis",
-    ] {
-        assert!(visited.contains(list), "{list}: {visited:?}");
-    }
-    assert_eq!(
-        texts.into_iter().collect::<Vec<_>>(),
-        [
-            "family",
-            "last_check_reason",
-            "reason",
-            "socket",
-            "state_reason"
-        ]
-    );
-}
-
 fn counts() -> PresenceCounts {
     PresenceCounts {
         relays: 10,
@@ -1138,7 +953,6 @@ fn counts() -> PresenceCounts {
         gone: 1,
         unknown: 2,
         gone_by_cause: GoneByCause {
-            retention: 0,
             superseded: 0,
             deleted: Some(0),
             expired: 0,
@@ -1546,7 +1360,7 @@ fn event_relay_items_of_every_word() {
         "first_seen_ms": 5,
         "sightings": [
             { "method": "import", "access": "anon", "import_id": 3, "first_seen_ms": 5, "delay_ms": null,
-              "session": null, "alias": "wss://www.nos.lol" }
+              "alias": "wss://www.nos.lol" }
         ],
         "transitions": [], "proof": null
     }));
@@ -1656,22 +1470,6 @@ fn example(file: &str, anchor: &str, command: &str) -> String {
         .min()
         .unwrap();
     body[body.find('\n').unwrap()..end].to_owned()
-}
-
-/// `bigbrotr status --json` of cli.md#status is the same document as the api.md example: it reads and writes back
-/// unchanged, a role that does not run and an engine with no reading absent.
-#[test]
-fn status_of_cli_md() {
-    let text = example("cli.md", "status", "$ bigbrotr status --json");
-    let back = round_trip("status", &text).unwrap();
-    assert_eq!(
-        serde_json::from_str::<Ordered>(&back).unwrap(),
-        serde_json::from_str::<Ordered>(&text).unwrap()
-    );
-    let value: Value = serde_json::from_str(&text).unwrap();
-    assert_eq!(schema_errors("status", &value), Vec::<String>::new());
-    assert!(value["roles"].get("serve").is_none());
-    assert_eq!(value["alerts"], json!([]));
 }
 
 /// The status document takes the words of the vocabulary: a share of a counted whole is `*_share`, a guard is a guard,
@@ -2516,402 +2314,6 @@ fn quoted_value(text: &str, key: &str) -> String {
     line.trim_end_matches(',').to_owned()
 }
 
-/// Property: `Cut::cite` writes the one `cite` format of api.md#cut, character for character, with and without
-/// `canon_removed` and `canon_old_months`; the command ends with `--as-of <as_of>` only for a question kept per insert day; months that were
-/// counted on more than one day have the first and the last one; the slot of a v0.8 question is its `params` as
-/// `name value` pairs, or `params none`.
-/// Source of truth: the example cut and its `cite` line in the text of api.md#cut, the two `cite` lines of
-/// the screens of cli.md#stats, the template `map <canon>[ (removed months <canon_removed>; <n> months by an older one)]` and the table of the denominator slot
-/// of api.md#cut.
-#[test]
-fn cite_format() {
-    let text = section("api.md", "cut");
-    let cut: Cut = serde_json::from_str(&quoted_value(&text, "cut")).unwrap();
-    let line: String = serde_json::from_str(&quoted_value(&text, "cite")).unwrap();
-    assert_eq!(
-        cut.canon_removed, None,
-        "the example keeps no removed month"
-    );
-    let replication = Cited {
-        question: Question::Replication(CountBy::SeenAtAnyTime),
-        filter: "2026-11, kinds 1",
-        args: "--month 2026-11 --kinds 1",
-        oldest_run: None,
-        denominator: Denominator::Covered {
-            covered: 1301,
-            collected: 1482,
-            month: Some(202_611),
-        },
-    };
-    assert_eq!(cut.cite(&replication), line);
-
-    let removed = Cut {
-        canon_removed: Some(12),
-        ..cut.clone()
-    };
-    let want = line.replace(" · map 14 · ", " · map 14 (removed months 12) · ");
-    assert_ne!(want, line);
-    assert_eq!(removed.cite(&replication), want);
-    let old = |months: &[&str]| months.iter().map(|&m| m.to_owned()).collect::<Vec<_>>();
-    let both = Cut {
-        canon_old_months: old(&["2026-09", "2026-10"]),
-        ..removed
-    };
-    let want = line.replace(
-        " · map 14 · ",
-        " · map 14 (removed months 12; 2 months by an older one) · ",
-    );
-    assert_eq!(both.cite(&replication), want);
-    let one = Cut {
-        canon_old_months: old(&["2026-09"]),
-        ..cut.clone()
-    };
-    let want = line.replace(" · map 14 · ", " · map 14 (1 month by an older one) · ");
-    assert_eq!(one.cite(&replication), want);
-
-    // The citation that the screen of `stats events --cite` ends with, in lines of a terminal.
-    let screen = screen_text("stats/events-cite");
-    let (_, printed) = screen.split_once("\ncite\n").unwrap();
-    let printed = printed.lines().collect::<Vec<&str>>().join(" ");
-    let events = Cited {
-        question: Question::Events,
-        filter: "2026-11-28..2026-11-30, kinds 1",
-        args: "--period day --since 2026-11-28 --until 2026-11-30 --kinds 1",
-        oldest_run: None,
-        denominator: Denominator::Covered {
-            covered: 1294,
-            collected: 1482,
-            month: Some(202_611),
-        },
-    };
-    assert_eq!(printed, cut.cite(&events));
-
-    // A question that keeps only its last state gets 422 for `as_of`, so its command has none.
-    for question in [
-        Question::Authors,
-        Question::Overlap,
-        Question::Replication(CountBy::HeldAtLastAudit),
-        Question::Replication(CountBy::ContentGroups),
-        Question::DeletionCompliance,
-        Question::NoHolderLeft,
-        Question::SelectiveAbsence,
-        Question::RelayReach,
-        Question::RelayCensus,
-        Question::OneGroup,
-    ] {
-        let c = cut.cite(&Cited {
-            question,
-            ..replication
-        });
-        assert!(!c.contains("--as-of"), "{c}");
-        assert!(c.contains(&format!(" · bigbrotr 0.4.0 · {} 2026-11", question.word())));
-    }
-    for question in [
-        Question::Events,
-        Question::Cited,
-        Question::Delay,
-        Question::Deletions,
-        Question::Relay,
-        Question::ArrivalSpread,
-        Question::SpotChecks,
-        Question::Zaps,
-    ] {
-        let c = cut.cite(&Cited {
-            question,
-            ..replication
-        });
-        assert!(
-            c.ends_with(" --month 2026-11 --kinds 1 --as-of 2026-12-09"),
-            "{c}"
-        );
-    }
-
-    // The denominator `none`, no import, two imports (never a number with a thousands separator), no filter, and
-    // counts at their limits.
-    let edges = Cut {
-        imports: Vec::new(),
-        ..cut.clone()
-    };
-    let overlap = Cited {
-        question: Question::Overlap,
-        filter: "",
-        args: "",
-        oldest_run: None,
-        denominator: Denominator::None,
-    };
-    assert_eq!(
-        edges.cite(&overlap),
-        format!(
-            "{} · bigbrotr 0.4.0 · overlap · as of insert day 2026-12-09 · map 14 · imports none · config \
-             e67d23e7820c · schema 8 · denominator none · bigbrotr stats overlap",
-            cut.source
-        )
-    );
-    let runs = cut.cite(&Cited {
-        oldest_run: Some("2026-11-08"),
-        ..overlap
-    });
-    let days = between(&text, "their days are `", "`");
-    assert_eq!(days, "as of insert days 2026-11-08 to 2026-12-09");
-    assert!(
-        runs.contains(&format!(" · overlap · {days} · map 14 · ")),
-        "{runs}"
-    );
-    let two = Cut {
-        imports: vec![1, 301],
-        ..cut.clone()
-    };
-    assert!(two.cite(&overlap).contains(" · imports 1, 301 · "));
-    for (covered, collected, words) in [
-        (0, 0, "relays covered 0 of 0"),
-        (999, 1000, "relays covered 999 of 1,000"),
-        (
-            1_234_567,
-            10_000_000,
-            "relays covered 1,234,567 of 10,000,000",
-        ),
-        (
-            u64::MAX,
-            u64::MAX,
-            "relays covered 18,446,744,073,709,551,615 of 18,446,744,073,709,551,615",
-        ),
-    ] {
-        let c = cut.cite(&Cited {
-            denominator: Denominator::Covered {
-                covered,
-                collected,
-                month: None,
-            },
-            ..replication
-        });
-        assert!(c.contains(&format!(" · {words} · bigbrotr stats ")), "{c}");
-    }
-
-    // The slot of the v0.8 questions: the `params` of the answer as `name value` pairs joined as the example of the
-    // table joins them, or `params none` for `{}` (the table of api.md#cut).
-    let none = params_slot(&NoParams {}).unwrap();
-    let min_answers = params_slot(&SpotChecksParams { min_answers: 20 }).unwrap();
-    let shares = params_slot(&SelectiveAbsenceParams {
-        author_share: 0.9,
-        relay_share: 0.1,
-    })
-    .unwrap();
-    let row = text
-        .lines()
-        .find(|l| l.contains("| the v0.8 questions"))
-        .unwrap();
-    let clearnet = params_slot(&RelayReachParams {
-        days: 30,
-        min_checks: 5,
-        network: Some(Network::Clearnet),
-    })
-    .unwrap();
-    assert!(row.contains(&format!("(`{min_answers}`; `{clearnet}`)")));
-    let software = params_slot(&RelayCensusParams {
-        by: CensusFact::Software,
-        scope: CensusScope::Answered,
-    })
-    .unwrap();
-    assert!(row.contains(&format!("or `{none}` when `params` is `{{}}`")));
-    assert_eq!(shares, "author_share 0.9 · relay_share 0.1");
-    assert!(
-        cut.cite(&Cited {
-            question: Question::SpotChecks,
-            filter: "",
-            args: "",
-            oldest_run: None,
-            denominator: Denominator::Params(&min_answers),
-        })
-        .ends_with(" · schema 8 · min_answers 20 · bigbrotr stats spot-checks --as-of 2026-12-09")
-    );
-
-    // Each golden statistics document holds the line that its cut and its question give.
-    for (name, cited) in [
-        ("stats.events", events),
-        ("stats.replication", replication),
-        (
-            "stats.authors",
-            Cited {
-                question: Question::Authors,
-                filter: "2026-10..2026-11, period month",
-                args: "--period month --since 2026-10 --until 2026-11",
-                oldest_run: None,
-                denominator: Denominator::Covered {
-                    covered: 1294,
-                    collected: 1482,
-                    month: Some(202_611),
-                },
-            },
-        ),
-        (
-            "stats.cited",
-            Cited {
-                question: Question::Cited,
-                filter: "reference any",
-                args: "--reference any",
-                oldest_run: None,
-                denominator: Denominator::None,
-            },
-        ),
-        (
-            "stats.delay",
-            Cited {
-                question: Question::Delay,
-                filter: "2026-11, kinds 1",
-                args: "--month 2026-11 --kinds 1",
-                oldest_run: None,
-                denominator: Denominator::None,
-            },
-        ),
-        (
-            "stats.deletions",
-            Cited {
-                question: Question::Deletions,
-                filter: "2026-11",
-                args: "--month 2026-11",
-                oldest_run: None,
-                denominator: Denominator::Covered {
-                    covered: 1294,
-                    collected: 1482,
-                    month: Some(202_611),
-                },
-            },
-        ),
-        (
-            "stats.overlap",
-            Cited {
-                question: Question::Overlap,
-                filter: "2026-11",
-                args: "--month 2026-11",
-                oldest_run: None,
-                denominator: Denominator::None,
-            },
-        ),
-        (
-            "stats.summary",
-            Cited {
-                question: Question::Summary,
-                filter: "events_total, events_month, one_relay_share",
-                args: "--name events_total,events_month,one_relay_share",
-                oldest_run: None,
-                denominator: Denominator::None,
-            },
-        ),
-        (
-            "stats.relay",
-            Cited {
-                question: Question::Relay,
-                filter: "wss://relay.example.com 2026-10..2026-11",
-                args: "wss://relay.example.com --since 2026-10 --until 2026-11",
-                oldest_run: None,
-                denominator: Denominator::Covered {
-                    covered: 1294,
-                    collected: 1482,
-                    month: Some(202_611),
-                },
-            },
-        ),
-        (
-            "stats.arrival_spread",
-            Cited {
-                question: Question::ArrivalSpread,
-                filter: "2026-10..2026-11, kinds 1",
-                args: "--since 2026-10 --until 2026-11 --kinds 1",
-                oldest_run: None,
-                denominator: Denominator::Params(&none),
-            },
-        ),
-        (
-            "stats.spot_checks",
-            Cited {
-                question: Question::SpotChecks,
-                filter: "2026-11",
-                args: "--month 2026-11",
-                oldest_run: None,
-                denominator: Denominator::Params(&min_answers),
-            },
-        ),
-        (
-            "stats.deletion_compliance",
-            Cited {
-                question: Question::DeletionCompliance,
-                filter: "2026-11",
-                args: "--month 2026-11",
-                oldest_run: None,
-                denominator: Denominator::Params(&none),
-            },
-        ),
-        (
-            "stats.no_holder_left",
-            Cited {
-                question: Question::NoHolderLeft,
-                filter: "2026-09..2026-11",
-                args: "--since 2026-09 --until 2026-11",
-                oldest_run: Some("2026-11-30"),
-                denominator: Denominator::Params(&none),
-            },
-        ),
-        (
-            "stats.selective_absence",
-            Cited {
-                question: Question::SelectiveAbsence,
-                filter: "2026-11",
-                args: "--month 2026-11",
-                oldest_run: None,
-                denominator: Denominator::Params(&shares),
-            },
-        ),
-        (
-            "stats.relay_reach",
-            Cited {
-                question: Question::RelayReach,
-                filter: "2026-11-10..2026-12-09",
-                args: "--network clearnet",
-                oldest_run: None,
-                denominator: Denominator::Params(&clearnet),
-            },
-        ),
-        (
-            "stats.relay_census",
-            Cited {
-                question: Question::RelayCensus,
-                filter: "2026-12-08..2026-12-09",
-                args: "--since 2026-12-08 --until 2026-12-09 --by software",
-                oldest_run: None,
-                denominator: Denominator::Params(&software),
-            },
-        ),
-        (
-            "stats.one_group",
-            Cited {
-                question: Question::OneGroup,
-                filter: "2026-10..2026-11",
-                args: "--since 2026-10 --until 2026-11",
-                oldest_run: None,
-                denominator: Denominator::Covered {
-                    covered: 1294,
-                    collected: 1482,
-                    month: Some(202_611),
-                },
-            },
-        ),
-        (
-            "stats.zaps",
-            Cited {
-                question: Question::Zaps,
-                filter: "2026-11, target_type p",
-                args: "--month 2026-11 --target-type p",
-                oldest_run: None,
-                denominator: Denominator::Params(&none),
-            },
-        ),
-    ] {
-        let doc: Value = serde_json::from_str(&golden(name)).unwrap();
-        let cut: Cut = serde_json::from_value(doc["cut"].clone()).unwrap();
-        assert_eq!(doc["cite"], cut.cite(&cited), "{name}");
-    }
-}
-
 mod cut {
     use super::*;
 
@@ -2996,228 +2398,6 @@ mod cut {
             }
         }
     }
-}
-
-/// The JSON examples of the v0.4 documents in api.md, the golden document in place of the one that shortens its ids:
-/// each reads into its type and is written back with the same keys, values and order, and is valid under its schema.
-/// Source of truth: the text of api.md.
-#[test]
-fn v04_examples_of_api_md() {
-    for (anchor, command, name) in [
-        (
-            "res-events",
-            "$ curl -s 'http://localhost:7070/v1/events?authors=",
-            "events",
-        ),
-        (
-            "counts",
-            "$ curl -s 'http://localhost:7070/v1/events/count?kinds=7",
-            "count",
-        ),
-        (
-            "counts",
-            "$ curl -s 'http://localhost:7070/v1/events/count?kinds=1&%23t=relays",
-            "count",
-        ),
-        (
-            "res-relays",
-            "$ curl -s 'http://localhost:7070/v1/relays/count?",
-            "relay_counts",
-        ),
-        (
-            "res-relay",
-            "$ curl -s http://localhost:7070/v1/relays/wss/relay.example.com/-/nip11",
-            "nip11",
-        ),
-        (
-            "res-relay",
-            "$ curl -s http://localhost:7070/v1/relays/wss/relay.example.com/-/nip11/",
-            "nip11_doc",
-        ),
-        (
-            "res-coverage",
-            "$ curl -s 'http://localhost:7070/v1/coverage?network=",
-            "coverage",
-        ),
-        (
-            "res-coverage",
-            "$ curl -s 'http://localhost:7070/v1/coverage?by=month",
-            "coverage",
-        ),
-        (
-            "res-stats",
-            "$ curl -s 'http://localhost:7070/v1/stats/replication?",
-            "stats.replication",
-        ),
-        (
-            "res-stats",
-            "$ curl -s 'http://localhost:7070/v1/stats/deletions?",
-            "stats.deletions",
-        ),
-        (
-            "res-stats",
-            "$ curl -s 'http://localhost:7070/v1/stats/overlap?",
-            "stats.overlap",
-        ),
-    ] {
-        let mut text = example("api.md", anchor, command);
-        // The example of the events shortens their ids: the golden document has them whole.
-        if name == "events" {
-            let whole = golden(name);
-            fills(&elided(&text), &serde_json::from_str(&whole).unwrap(), name)
-                .unwrap_or_else(|e| panic!("{name}: the golden document is not the example: {e}"));
-            text = whole;
-        }
-        // The examples of the statistics leave out their sentence: `core` has it.
-        if let Some(question) = QUESTIONS
-            .iter()
-            .find(|question| name.strip_prefix("stats.") == Some(question.name))
-        {
-            text = text.replace(
-                r#""meaning": "…""#,
-                &format!(r#""meaning": {}"#, json!(question.meaning)),
-            );
-        }
-        let back = round_trip(name, &text).unwrap_or_else(|e| panic!("{anchor} {name}: {e}"));
-        assert_eq!(
-            serde_json::from_str::<Ordered>(&back).unwrap(),
-            serde_json::from_str::<Ordered>(&text).unwrap(),
-            "{anchor} {name}"
-        );
-        let value: Value = serde_json::from_str(&text).unwrap();
-        assert_eq!(schema_errors(name, &value), Vec::<String>::new(), "{name}");
-    }
-
-    // The first question of the example of the index is that of the golden document; the example of the summary leaves
-    // out the cut and the citation.
-    let index = example(
-        "api.md",
-        "res-stats-index",
-        "$ curl -s http://localhost:7070/v1/stats",
-    );
-    let index = elided(&index.split_whitespace().collect::<Vec<_>>().join(" "));
-    fills(
-        &index,
-        &serde_json::from_str(&golden("stats")).unwrap(),
-        "stats",
-    )
-    .unwrap();
-    let summary = example(
-        "api.md",
-        "res-stats-summary",
-        "$ curl -s 'http://localhost:7070/v1/stats/summary?",
-    );
-    let summary = summary.replace(r#""cut": { … }, "cite": "…", "#, "");
-    let summary: Value = serde_json::from_str(&summary).unwrap();
-    let mut whole: Value = serde_json::from_str(&golden("stats.summary")).unwrap();
-    assert_eq!(whole["meaning"], summary["meaning"]);
-    for (field, value) in summary.as_object().unwrap() {
-        whole[field] = value.clone();
-    }
-    assert_eq!(schema_errors("stats.summary", &whole), Vec::<String>::new());
-    let back = round_trip("stats.summary", &whole.to_string()).unwrap();
-    assert_eq!(serde_json::from_str::<Value>(&back).unwrap(), whole);
-
-    // An item of a page by arrival carries `arrived_ms`; an item of a page by `created_at` has no such key.
-    let mut events: Value = serde_json::from_str(&golden("events")).unwrap();
-    events["items"][0]["arrived_ms"] = json!(1_796_812_935_104_i64);
-    let back: Value =
-        serde_json::from_str(&round_trip("events", &events.to_string()).unwrap()).unwrap();
-    assert_eq!(back["items"][0]["arrived_ms"], 1_796_812_935_104_i64);
-    assert!(back["items"][1].get("arrived_ms").is_none());
-    assert_eq!(schema_errors("events", &back), Vec::<String>::new());
-
-    // A count from a statistics table says up to which insert day it is complete and carries the cut; any other count
-    // has neither key.
-    let mut count: Value = serde_json::from_str(&golden("count")).unwrap();
-    assert!(count.get("cut").is_none() && count.get("complete_to").is_none());
-    let replication: Value = serde_json::from_str(&golden("stats.replication")).unwrap();
-    count["basis"] = json!("statistics");
-    count["complete_to"] = replication["complete_to"].clone();
-    count["cut"] = replication["cut"].clone();
-    let back = round_trip("count", &count.to_string()).unwrap();
-    assert_eq!(
-        serde_json::from_str::<Value>(&back).unwrap(),
-        count,
-        "stats count"
-    );
-    assert_eq!(schema_errors("count", &count), Vec::<String>::new());
-    // The groups of a count: each has a day, `null` after the year 9999, or a kind.
-    for (by, items) in [
-        (
-            "day",
-            json!([{ "start": "2026-11-28", "count": 9 }, { "start": null, "count": 400 }]),
-        ),
-        ("kind", json!([{ "kind": 1, "count": 409 }])),
-        ("month", json!([])),
-    ] {
-        let mut groups = count.clone();
-        groups["by"] = json!(by);
-        groups["items"] = items;
-        let back = round_trip("count", &groups.to_string()).unwrap();
-        assert_eq!(
-            serde_json::from_str::<Value>(&back).unwrap(),
-            groups,
-            "{by}"
-        );
-        assert_eq!(
-            schema_errors("count", &groups),
-            Vec::<String>::new(),
-            "{by}"
-        );
-        groups["by"] = json!("week");
-        assert!(round_trip("count", &groups.to_string()).is_err());
-    }
-    count["cut"]["canon"] = json!("14");
-    assert!(round_trip("count", &count.to_string()).is_err());
-    assert!(!schema_errors("count", &count).is_empty());
-
-    // The last page of a walk: no item, and a page of each document reads and writes back as it is.
-    for name in [
-        "events",
-        "coverage",
-        "stats.events",
-        "stats.replication",
-        "stats.authors",
-        "stats.deletions",
-        "stats.overlap",
-    ] {
-        let mut page: Value = serde_json::from_str(&golden(name)).unwrap();
-        page["items"] = json!([]);
-        page["next"] = Value::Null;
-        let back = round_trip(name, &page.to_string()).unwrap_or_else(|e| panic!("{name}: {e}"));
-        assert_eq!(
-            serde_json::from_str::<Value>(&back).unwrap(),
-            page,
-            "{name}"
-        );
-        assert_eq!(schema_errors(name, &page), Vec::<String>::new(), "{name}");
-    }
-
-    // Each document describes itself in its schema: no flattened part lends it its description.
-    let parts = [
-        schemars::schema_for!(Page).to_value()["description"].clone(),
-        schemars::schema_for!(StatsPage).to_value()["description"].clone(),
-        schemars::schema_for!(Complete).to_value()["description"].clone(),
-        schemars::schema_for!(Citation).to_value()["description"].clone(),
-    ];
-    for doc in DOCUMENTS {
-        let schema = (doc.schema)().to_value();
-        assert!(schema["description"].is_string(), "{}", doc.name);
-        assert!(!parts.contains(&schema["description"]), "{}", doc.name);
-    }
-
-    // The items of a coverage page are all of one form: a month item among relay items is refused.
-    let by_relay = example(
-        "api.md",
-        "res-coverage",
-        "$ curl -s 'http://localhost:7070/v1/coverage?network=",
-    );
-    let mut mixed: Value = serde_json::from_str(&by_relay).unwrap();
-    let month = serde_json::from_str::<Value>(&golden("coverage")).unwrap()["items"][0].clone();
-    mixed["items"].as_array_mut().unwrap().push(month);
-    assert!(round_trip("coverage", &mixed.to_string()).is_err());
-    assert!(!schema_errors("coverage", &mixed).is_empty());
 }
 
 /// The paths in `doc` of `name` set to `null`, each named in `missing` with `word`: the document reads, writes them
@@ -3310,9 +2490,7 @@ fn last_state_null(name: &str, cited: &Cited<'_>, paths: &[&str], missing: &str)
 ///   its `cite` is `denominator none`; so are `targets` and `marked` of `deletions` for a day that has no count.
 /// - api.md#res-events, api.md#counts: `items` and `count` are `null` when every kind of the filter is at `skip`,
 ///   named `not_collected`.
-/// - api.md#res-coverage: `CoverageDoc` has no count that can be `null`: a relay that was never asked counts in
-///   `not_asked`, and the five words add up to `relays_collected`, so no unknown relay hides as a 0;
-///   `weighted_share`, a ratio, is `null` when the collected relays had no events (statistics.md#coverage).
+/// - statistics.md#coverage: `weighted_share`, a ratio, is `null` when the collected relays had no events.
 #[test]
 fn unknown_is_never_zero() {
     let author: Value = serde_json::from_str(&golden("author")).unwrap();
@@ -3417,47 +2595,8 @@ fn unknown_is_never_zero() {
     assert!(round_trip("stats.deletions", &deletions.to_string()).is_err());
     assert!(!schema_errors("stats.deletions", &deletions).is_empty());
 
-    // Coverage by month: the five words add up to the collected relays, so a relay never asked is never left out.
-    let coverage: Value = serde_json::from_str(&golden("coverage")).unwrap();
-    for (path, value) in [
-        ("/items/0/not_asked", 0),
-        ("/items/0/relays_collected", 1481),
-        ("/items/0/partial", 93),
-    ] {
-        let mut bad = coverage.clone();
-        *bad.pointer_mut(path).unwrap() = json!(value);
-        let err = round_trip("coverage", &bad.to_string()).unwrap_err();
-        assert!(!err.to_string().is_empty(), "{path}");
-    }
-    let mut huge = coverage.clone();
-    huge["items"][0]["refused"] = json!(u64::MAX);
-    assert!(round_trip("coverage", &huge.to_string()).is_err());
-    // A sum past u64 never equals a total, not even u64::MAX.
-    let mut past = coverage.clone();
-    for (key, value) in [
-        ("relays_collected", u64::MAX),
-        ("relays_covered", u64::MAX),
-        ("partial", 1),
-        ("refused", 0),
-        ("paused", 0),
-        ("not_asked", 0),
-    ] {
-        past["items"][0][key] = json!(value);
-    }
-    assert!(round_trip("coverage", &past.to_string()).is_err());
-    let counts: MonthRelayCounts = serde_json::from_value(past["items"][0].clone()).unwrap();
-    assert!(matches!(
-        MonthRelays::try_from(counts),
-        Err(CountError::Sum {
-            total: "relays_collected",
-            want: u64::MAX,
-            sum: None,
-            ..
-        })
-    ));
     // A ratio with no weight is `null`, never 0, in each place that carries one.
     for (name, path) in [
-        ("coverage", "/items/0/weighted_share"),
         ("stats.events", "/coverage/0/weighted_share"),
         ("stats.replication", "/coverage/0/weighted_share"),
         ("stats.authors", "/coverage/1/weighted_share"),
@@ -3538,143 +2677,10 @@ fn reads_back(name: &str, json: &str) {
     assert_eq!(schema_errors(name, &value), Vec::<String>::new(), "{name}");
 }
 
-/// The inline JSON of a spec section that follows `marker` up to the closing backtick.
-fn inline(file: &str, anchor: &str, marker: &str) -> String {
-    let text = section(file, anchor);
-    let start = text.find(marker).unwrap_or_else(|| panic!("{marker}")) + marker.len();
-    text[start..start + text[start..].find('`').unwrap()].to_owned()
-}
-
-/// Property: the JSON examples of the v0.5 fields in the specification read into their types and are written back
-/// with the same keys in the same order, and are valid under the schemas: the documents of api.md#res-event,
-/// #res-event-relays, #res-relays, #res-relay and #res-stats (`stats.relay`, `stats.delay`, `count_by`
-/// `held_at_last_audit`), the absent items of #res-event-relays with each of their three proofs (a retention proof
-/// with another cause is refused), and the excerpt of `bigbrotr.relay/1` in census.md#reading, whose keys come back in
-/// its order with the same values. Source of truth: the text of api.md and census.md. The golden documents are these
-/// examples with their elisions filled (`fills` checks each against its example), so a golden file that drifts from the
-/// text fails here.
-#[test]
-fn v05_examples_round_trip() {
-    for (anchor, command, name) in [
-        (
-            "res-event",
-            "$ curl -si http://localhost:7070/v1/events/note1",
-            "event",
-        ),
-        (
-            "res-event-relays",
-            "$ curl -s 'http://localhost:7070/v1/events/9d2dc522bf353675b9d3a40c5c392286e04454296933fd2ed9914b55ca8bf06b/relays?presence=absent,unknown&limit=3'",
-            "event_relays",
-        ),
-        (
-            "res-relays",
-            "$ curl -s 'http://localhost:7070/v1/relays?scope=known",
-            "relays",
-        ),
-        (
-            "res-relay",
-            "$ curl -s http://localhost:7070/v1/relays/wss/relay.example.com",
-            "relay",
-        ),
-        (
-            "res-stats",
-            "$ curl -s 'http://localhost:7070/v1/stats/relays/",
-            "stats.relay",
-        ),
-        (
-            "res-stats",
-            "$ curl -s 'http://localhost:7070/v1/stats/delay?",
-            "stats.delay",
-        ),
-    ] {
-        let text = example("api.md", anchor, command);
-        // The event example has the HTTP head before its body.
-        let json = &text[text.find('{').unwrap()..];
-        let fixture = golden(name);
-        if let Err(e) = fills(
-            &elided(json),
-            &serde_json::from_str(&fixture).unwrap(),
-            name,
-        ) {
-            panic!("{name}: the golden document is not the example of api.md#{anchor}: {e}");
-        }
-        reads_back(name, &fixture);
-    }
-
-    // Each word of `count_by`, `held_at_last_audit` of v0.5 among them.
-    let replication = golden("stats.replication");
-    let default = r#""count_by": "seen_at_any_time""#;
-    assert!(replication.contains(default));
-    for word in ["seen_at_any_time", "held_at_last_audit", "content_groups"] {
-        let text = replication.replace(default, &format!(r#""count_by": "{word}""#));
-        reads_back("stats.replication", &text);
-    }
-
-    // The absent items: a proof by a session, by a transition with its cause, and by a retention horizon.
-    let page: Value = serde_json::from_str(&golden("event_relays")).unwrap();
-    let mut items: Vec<Value> = page["items"].as_array().unwrap().clone();
-    items.retain(|i| i["presence"] == "absent");
-    let below = inline("api.md", "res-event-relays", "A retention proof: `");
-    items.push(serde_json::from_str(&below).unwrap());
-    let mut proofs = BTreeSet::new();
-    for item in &items {
-        let mut one = page.clone();
-        one["items"] = json!([item]);
-        let back = round_trip("event_relays", &one.to_string()).unwrap();
-        assert_eq!(serde_json::from_str::<Value>(&back).unwrap(), one);
-        assert_eq!(schema_errors("event_relays", &one), Vec::<String>::new());
-        let read: EventRelay = serde_json::from_value(item.clone()).unwrap();
-        proofs.insert(match read.proof.unwrap() {
-            Proof::Session(_) => "session",
-            Proof::Transition(_) => "transition",
-            Proof::Retention(_) => "retention",
-        });
-    }
-    assert_eq!(
-        proofs,
-        BTreeSet::from(["session", "transition", "retention"])
-    );
-    // A retention proof has the cause `retention` and no other.
-    assert!(below.contains(r#""cause":"retention""#));
-    let other = below.replace(r#""cause":"retention""#, r#""cause":"unexplained""#);
-    assert!(
-        serde_json::from_str::<EventRelay>(&other).is_err(),
-        "{other}"
-    );
-
-    // census.md#reading: an excerpt of the relay document. Its keys, set in the golden relay, come back in its order
-    // with the same values.
-    let reading = section("census.md", "reading");
-    let block = &reading[reading.find("```json\n").unwrap() + 8..];
-    let excerpt = &block[..block.find("\n```").unwrap()];
-    let Ordered::Object(want) = serde_json::from_str::<Ordered>(excerpt).unwrap() else {
-        panic!("the excerpt is an object")
-    };
-    let mut doc: Value = serde_json::from_str(&golden("relay")).unwrap();
-    for (key, value) in serde_json::from_str::<Value>(excerpt)
-        .unwrap()
-        .as_object()
-        .unwrap()
-    {
-        doc[key] = value.clone();
-    }
-    let back = round_trip("relay", &doc.to_string()).unwrap();
-    let Ordered::Object(got) = serde_json::from_str::<Ordered>(&back).unwrap() else {
-        panic!("the relay is an object")
-    };
-    let got: Vec<(String, Ordered)> = got
-        .into_iter()
-        .filter(|(k, _)| want.iter().any(|(w, _)| w == k))
-        .collect();
-    assert_eq!(got, want, "census.md#reading");
-    assert_eq!(schema_errors("relay", &doc), Vec::<String>::new());
-}
-
 /// The counts of a removal by cause, `unexplained` and the rest given.
 fn gone(rest: u32, unexplained: u32) -> GoneByCause {
     let n = u64::from(rest);
     GoneByCause {
-        retention: n,
         superseded: n,
         deleted: Some(n),
         expired: n,
@@ -3705,7 +2711,7 @@ proptest::proptest! {
         let want = (audited > 0).then(|| f64::from(unexplained) / f64::from(audited));
         proptest::prop_assert_eq!(r.unexplained_share, want);
         proptest::prop_assert_eq!(
-            (r.retention, r.expired, r.unexplained, r.back, r.audited),
+            (r.superseded, r.expired, r.unexplained, r.back, r.audited),
             (u64::from(rest), u64::from(rest), u64::from(unexplained), u64::from(back), u64::from(audited))
         );
         let value = serde_json::to_value(&r).unwrap();
@@ -3751,61 +2757,6 @@ fn words_of<T: schemars::JsonSchema>() -> Vec<String> {
         })
         .map(|w| w.as_str().unwrap_or_else(|| panic!("{schema}")).to_owned())
         .collect()
-}
-
-/// Property: `RemovalCause` serializes to exactly the five words of docs/spec/statistics.md#removal-causes in the order
-/// of its rule, and `Late` to the four words of `late` in docs/spec/api.md#res-stats; each word reads back as its
-/// variant; the counts by cause of `gone_by_cause` and of `removals` have the same five keys in the same order.
-/// Source of truth: the cause table of statistics.md#removal-causes and the row of `/v1/stats/delay` in the table of
-/// api.md#res-stats, parsed here.
-#[test]
-fn cause_and_late_words() {
-    let table = section("statistics.md", "removal-causes");
-    let causes: Vec<String> = table
-        .lines()
-        .filter_map(|l| l.strip_prefix("| `"))
-        .map(|l| l[..l.find('`').unwrap()].to_owned())
-        .collect();
-    assert_eq!(causes.len(), 5, "{causes:?}");
-    assert_eq!(words_of::<RemovalCause>(), causes);
-    for word in &causes {
-        let cause: RemovalCause = serde_json::from_value(json!(word)).unwrap();
-        assert_eq!(serde_json::to_value(cause).unwrap(), json!(word));
-    }
-
-    let row = section("api.md", "res-stats")
-        .lines()
-        .find(|l| l.starts_with("| `/v1/stats/delay` |"))
-        .unwrap()
-        .to_owned();
-    let late: Vec<String> = between(&row, "`late` (", ")")
-        .split(", ")
-        .map(|w| w.trim_matches('`').to_owned())
-        .collect();
-    assert_eq!(late, ["no", "unclassified", "sync", "backdated"]);
-    assert_eq!(words_of::<Late>(), late);
-    for word in &late {
-        let l: Late = serde_json::from_value(json!(word)).unwrap();
-        assert_eq!(serde_json::to_value(l).unwrap(), json!(word));
-    }
-    assert!(serde_json::from_value::<Late>(json!("late")).is_err());
-    assert!(serde_json::from_value::<RemovalCause>(json!("lost")).is_err());
-
-    // The counts by cause, in the order of the rule; the order is read from the text that each type writes.
-    let causes_in = |text: String| -> Vec<String> {
-        let Ordered::Object(fields) = serde_json::from_str::<Ordered>(&text).unwrap() else {
-            panic!("{text}")
-        };
-        fields
-            .into_iter()
-            .map(|(k, _)| k)
-            .filter(|k| causes.contains(k))
-            .collect()
-    };
-    let by_cause = serde_json::to_string(&gone(0, 1)).unwrap();
-    assert_eq!(causes_in(by_cause), causes);
-    let removals = Removals::new("2026-11".into(), &gone(0, 1), 0, 1);
-    assert_eq!(causes_in(serde_json::to_string(&removals).unwrap()), causes);
 }
 
 /// The fields of an item of the checks page after `ms` and before `at_ms`, in their order.

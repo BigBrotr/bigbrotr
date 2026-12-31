@@ -61,7 +61,6 @@
   "removals": [
     {
       "month": "2026-11",
-      "retention": 0,
       "superseded": 2611,
       "deleted": 340,
       "expired": 41,

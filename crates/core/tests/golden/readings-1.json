@@ -1,0 +1,62 @@
+{
+  "format": "bigbrotr.readings/1",
+  "relay": "wss://relay.primal.net",
+  "items": [
+    {
+      "method": "neg",
+      "access": "anon",
+      "kinds": [
+        [
+          0,
+          9999
+        ],
+        [
+          30000,
+          39999
+        ]
+      ],
+      "t_from": 1795824000,
+      "t_to": 1795910400,
+      "reached": 1795824000,
+      "unread": [],
+      "started_ms": 1796302790118,
+      "ended_ms": 1796302818004,
+      "outcome": "complete",
+      "reason": null,
+      "received": 1204,
+      "compared": 1204,
+      "unserved": 0
+    },
+    {
+      "method": "live",
+      "access": "anon",
+      "kinds": [
+        [
+          0,
+          65535
+        ]
+      ],
+      "t_from": null,
+      "t_to": null,
+      "reached": null,
+      "unread": [],
+      "started_ms": 1795885500016,
+      "ended_ms": 1795885711940,
+      "outcome": "interrupted",
+      "reason": "connection-lost",
+      "received": 41022,
+      "compared": 0,
+      "unserved": 0
+    }
+  ],
+  "next": "eyJrIjpbMTc5NTg4NTUwMDAxNl0sImYiOiI1YTBjOWUyZDQxYjc4ZjMzIn0",
+  "plan": "readings",
+  "cost": {
+    "rows": 33819,
+    "ms": 99
+  },
+  "as_of_ms": 1796812937104,
+  "links": {
+    "self": "/v1/relays/wss/relay.primal.net/-/readings?limit=2"
+  }
+}
