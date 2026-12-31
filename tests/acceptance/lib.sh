@@ -225,6 +225,7 @@ backup_folder() {
   BACKUP=$(cd "$ACC_BACKUP" && pwd)/bigbrotr-acceptance-$ACC_NAME || acc_fail "no folder ACC_BACKUP=$ACC_BACKUP"
   rm -rf "$BACKUP"; mkdir -p "$BACKUP" "$ACC_WORK"
   [ "$(stat -c %d "$BACKUP")" != "$(stat -c %d "$ACC_WORK")" ] || acc_fail "$BACKUP is on the file system of $ACC_WORK: name another place with ACC_BACKUP"
+  [ "$(stat -c %d "$BACKUP")" != "$(stat -c %d /)" ] || acc_fail "$BACKUP is on the disk of the system: name another place with ACC_BACKUP"
   room "$BACKUP" "$1"
 }
 

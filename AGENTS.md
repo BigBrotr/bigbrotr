@@ -12,7 +12,7 @@ The product keeps no trace of the way it was made: only the lines that it needs,
 
 - Write it as new, in the fewest lines that say it clearly, then change every caller, table, test and text that follows, in any lane. That a thing is there is no reason to keep it. A property that a test holds today is held after, and a format, a key or a decision changes with its row in `DECISIONS.md`.
 - One fact has one place, in code and in texts: a change of what is true deletes the old sentence and writes no story beside the new one. The state of one thing is one value, which ends with it. A text does not repeat what the code, the schema or the help says; for a part with no code it says "not built yet" with its open issue.
-- No old form beside the new, no mechanism beside one that does its job, no dead code, one-user layer, no path in the product that only a test takes (but the feature `test-dial`).
+- No old form beside the new, no mechanism beside one that does its job, no dead code, one-user layer, no path in the product that only a test takes (but the features `test-dial` and `test-clock`).
 - No repair over a repair: a rule that was repaired and fails again is written again as the smallest rule that is never wrong, and the old code goes whole.
 - A length is judged by reading: as long as the matter needs, and no longer. No count of words or lines is a goal.
 
