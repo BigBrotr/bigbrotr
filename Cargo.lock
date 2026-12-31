@@ -247,6 +247,7 @@ dependencies = [
  "bigbrotr-replay",
  "bigbrotr-serve",
  "bigbrotr-store",
+ "bigbrotr-world",
  "bytes",
  "clap",
  "clap_complete",
@@ -466,6 +467,23 @@ dependencies = [
  "tracing",
  "url",
  "zstd",
+]
+
+[[package]]
+name = "bigbrotr-world"
+version = "0.1.0"
+dependencies = [
+ "bigbrotr-core",
+ "bigbrotr-replay",
+ "bigbrotr-store",
+ "futures-util",
+ "http-body-util",
+ "hyper",
+ "hyper-util",
+ "nostr",
+ "secp256k1 0.33.1",
+ "serde_json",
+ "tokio",
 ]
 
 [[package]]
