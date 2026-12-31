@@ -38,6 +38,15 @@ pub(super) fn memory(share: Option<u64>) -> u64 {
     share.map_or(DAY_MEMORY, |s| (s / 2).clamp(1, DAY_MEMORY))
 }
 
+/// `memory` from the limit that the server has now, for a command with no checked configuration file.
+pub(in crate::ops) async fn memory_of(ch: &Client) -> Result<u64, Error> {
+    let limit =
+        "SELECT toUInt64(value) FROM system.server_settings WHERE name = 'max_server_memory_usage'";
+    let limit = ch.query(limit).fetch_one().await;
+    let limit: u64 = limit.map_err(ch_error("read the memory limit of ClickHouse"))?;
+    Ok(memory((limit > 0).then_some(limit)))
+}
+
 /// The most rows of the record that one read of a run without `--full` takes (start value): a read of 4 M keys is a second
 /// or two of two threads beside a busy writer, and a day of a small installation fits.
 pub(super) const ROWS: u64 = 4_000_000;
@@ -346,12 +355,41 @@ pub(super) fn keys_sql(check: Invariant, days: Days) -> String {
             first = days.on("min(ins)"),
         ),
         Invariant::EventsWithoutSighting => format!(
-            "SELECT DISTINCT created_at, id FROM events WHERE {rows} AND {unnamed} \
-             AND (created_at, id) NOT IN (SELECT created_at, id FROM sightings \
-               WHERE (created_at, id) IN (SELECT created_at, id FROM events WHERE {rows}){part})",
-            unnamed = kept::unnamed(&days.rows()),
+            "SELECT DISTINCT created_at, id FROM events WHERE {}",
+            unsighted(days)
         ),
     }
+}
+
+/// The bodies of `events_without_sighting` (`keys_sql`), as a filter of `events`.
+fn unsighted(days: Days) -> String {
+    let rows = read_rows(Invariant::EventsWithoutSighting, days);
+    format!(
+        "{rows} AND {unnamed} AND (created_at, id) NOT IN (SELECT created_at, id FROM sightings \
+           WHERE (created_at, id) IN (SELECT created_at, id FROM events WHERE {rows}){part})",
+        unnamed = kept::unnamed(&days.rows()),
+        part = days.within(),
+    )
+}
+
+/// The bodies of `events_without_sighting` from the insert day `from` on, for `restore`, which removes them: the filters of
+/// the parts that `memory` holds (`parts`).
+pub(in crate::ops) async fn unsighted_from(
+    ch: &Client,
+    from: Day,
+    memory: u64,
+) -> Result<Vec<String>, Error> {
+    let days = Days {
+        after: Some(from - 1),
+        to: None,
+        partition: None,
+        keys: None,
+        unread: None,
+    };
+    let (check, limits) = (Invariant::EventsWithoutSighting, Limits::full(memory));
+    let at = "count the events that must have a sighting";
+    let parts = parts(|sql| ch.query(sql), check, days, limits, at).await?;
+    Ok(parts.into_iter().map(unsighted).collect())
 }
 
 /// The newest insert day that is closed at `today` (docs/spec/statistics.md#day-job): day *d* is closed when it has

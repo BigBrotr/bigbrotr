@@ -1871,13 +1871,13 @@ An id whose first sighting is before day *d* was checked on its own day, so a la
 DELETE FROM bigbrotr.transitions
 WHERE (created_at, id) IN (SELECT created_at, id FROM bigbrotr.events
   WHERE ins >= {cut}
-    AND (created_at, id) NOT IN (SELECT created_at, id FROM bigbrotr.sightings WHERE ins >= {cut}));
+    AND (created_at, id) NOT IN (SELECT created_at, id FROM bigbrotr.sightings));
 DELETE FROM bigbrotr.events
 WHERE ins >= {cut}
-  AND (created_at, id) NOT IN (SELECT created_at, id FROM bigbrotr.sightings WHERE ins >= {cut});
+  AND (created_at, id) NOT IN (SELECT created_at, id FROM bigbrotr.sightings);
 ```
 
-It asks this for each of these insert days in each month, of the sightings of these events alone, so the time since the cut takes no memory. A body with `ins` at or after the cut has all its sightings at or after it, because a sighting is never written before its body. The backup took `sessions` first ([#engines](#engines)), so no restored session covers those events and `collect` fetches them again, with their real arrival time. An import of a folder that had not ended reads its source from the start when a person runs it again, as beside a `prune --import` (test `prune::a_folder_comes_whole_after_a_restore`). Then `events_without_sighting` is 0 and `doctor` exits 0 after a restore ([deploy.md#restore](deploy.md#restore)).
+It asks this as `doctor` does, in the same parts ("The parts of a check"), so neither the time since the cut nor the events of one day take more memory than that check. The backup took `sessions` first ([#engines](#engines)), so no restored session covers those events and `collect` fetches them again, with their real arrival time. An import of a folder that had not ended reads its source from the start when a person runs it again, as beside a `prune --import` (test `prune::a_folder_comes_whole_after_a_restore`). Then `events_without_sighting` is 0 and `doctor` exits 0 after a restore ([deploy.md#restore](deploy.md#restore)).
 
 <a id="unclean-stop"></a>
 ## After an unclean stop

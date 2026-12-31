@@ -24,6 +24,7 @@ use day::{CHECKS, Days, Limits};
 pub use day::{
     Day, closed_days, is_closed, last_closed, last_removal, off_days, put_checks, unread_folder,
 };
+pub(super) use day::{memory_of, unsighted_from};
 pub use open::InvariantsPart;
 pub use parts::{Parts, broken_parts};
 pub use probe::{DiskSpeed, DiskState, HostProbe, MemoryRoom, ProcessorSpeed};
