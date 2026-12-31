@@ -247,6 +247,7 @@ class Session(unittest.TestCase):
         for name, change in (("made", lambda f: f.chmod(0o600)), ("secrets/ch_admin", lambda f: f.write_text("short")),
                              ("compose.yaml", lambda f: f.write_text(f.read_text().replace("0" * 64, "1" * 64))),
                              ("compose.yaml", lambda f: f.write_text(f.read_text().replace(postgres, "0" * 16))),
+                             ("compose.yaml", lambda f: f.write_text(f.read_text().replace('"%s"' % ("9a" * 8), '""'))),
                              (".env", lambda f: f.write_text(f.read_text() + "MORE=1\n")), ("bigbrotr.toml", lambda f: f.unlink())):
             with self.subTest(name):
                 shutil.copytree(root / "two", root / "other")
