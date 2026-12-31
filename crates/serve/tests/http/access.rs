@@ -962,7 +962,7 @@ async fn by_id(caller: Caller, Path(id): Path<String>) -> Result<Document<Value>
 /// come from. The gateway is `127.9.0.1`.
 const EDGE: &str = "127.9.0.0/28";
 
-/// A serve in `public` mode with one try a minute at the login for each address, and with the proxies of `edge` and
+/// A serve in `public` mode with one try a minute at the login for each site, and with the proxies of `edge` and
 /// `127.8.0.1`. The second try of a key is refused, so two requests show whether they have one key.
 async fn one_try(db: &TempDb) -> SocketAddr {
     let limits = Limits { logins: 1, ..HOUR };
@@ -1038,7 +1038,7 @@ async fn xff_ignored_from_untrusted_peer() {
 }
 
 // Property: behind a trusted proxy the key is the rightmost address that is no trusted peer; what a client wrote left
-// of it changes nothing, and two addresses of one IPv6 /64 are one key. Source of truth:
+// of it changes nothing, and two addresses of one IPv6 /48 are one key. Source of truth:
 // docs/spec/security.md#public-mode ("Tests").
 #[tokio::test]
 async fn xff_used_from_trusted_proxy() {
@@ -1051,8 +1051,8 @@ async fn xff_used_from_trusted_proxy() {
     assert!(!has_a_try(addr, file, "203.0.113.6, 198.51.100.1").await);
     assert!(!has_a_try(addr, file, "198.51.100.1, 127.9.0.3").await);
     assert!(has_a_try(addr, file, "2001:db8:1:2::3").await);
-    assert!(!has_a_try(addr, file, "2001:db8:1:2:ffff::4").await);
-    assert!(has_a_try(addr, file, "2001:db8:1:3::3").await);
+    assert!(!has_a_try(addr, file, "2001:db8:1:ffff::4").await);
+    assert!(has_a_try(addr, file, "2001:db8:2:2::3").await);
 }
 
 /// One relay, and `rows` look-ups of the country of one address that has one. The relay list aggregates every look-up,
@@ -1212,7 +1212,7 @@ async fn queues_apart() {
     let head = "POST /v1/probe/hold HTTP/1.1\r\nhost: serve\r\ncontent-length: 5\r\n\r\n";
     slow.write_all(head.as_bytes()).await.unwrap();
 
-    // each from an address of its own: of one address a single request stands in the queue
+    // each from a site of its own: of one site a single request stands in the queue
     let mut hosts = 1..;
     let mut anonymous = || {
         let from = std::net::Ipv4Addr::from(0x7f00_0100 + hosts.next().unwrap()).into();
@@ -1254,17 +1254,16 @@ async fn queues_apart() {
     }
 }
 
-// Property: all addresses together have one cap: requests from 64 networks of one IPv6 /48 get `429` with the quota
-// `global` once their rows together pass it, each of them still under its own quota, and a token is not touched. Source
-// of truth: docs/spec/api.md#budget (2 G rows for all, 200 M for one; here the 1,000th part of each).
+// Property: nobody's rows are paid by another one: ten visitors read until each has used its quota, and the eleventh gets
+// every answer that its own quota has. Two networks of one IPv6 /48 are one visitor. No answer to a visitor says what is left
+// of anything. Source of truth: 50,000 rows an answer and 200,000 for a site, both written here, so four answers for each.
 #[tokio::test]
-async fn global_cap() {
+async fn ten_greedy_visitors_shut_nobody_out() {
     let db = database().await;
     checked(&db, 50_000).await;
     let reader = db.reader().await;
     let limits = Limits {
-        address_rows: 200_000,
-        anonymous_rows: 2_000_000,
+        site_rows: 200_000,
         ..HOUR
     };
     let trust = Trust {
@@ -1281,32 +1280,25 @@ async fn global_cap() {
         Pages::default(),
     )
     .await;
-    let from = async |network: u16| {
-        let said = format!("x-forwarded-for: 2001:db8:7:{network:x}::1");
-        send_from(
-            "127.9.0.2".parse().unwrap(),
-            addr,
-            "GET",
-            "/v1/probe/relays",
-            &[&said],
-            "",
-        )
-        .await
-    };
-    let mut answered = 0;
-    for network in 0..64 {
-        let answer = from(network).await;
-        if answer.status == 200 {
+    let answers = async |site: u16, network: u16| {
+        let said = format!("x-forwarded-for: 2001:db8:{site:x}:{network}::1");
+        let mut answered = 0;
+        loop {
+            let edge = "127.9.0.2".parse().unwrap();
+            let answer = send_from(edge, addr, "GET", "/v1/probe/relays", &[&said], "").await;
+            if answer.status != 200 {
+                assert_eq!(answer.status, 429, "{}", answer.text());
+                assert_eq!(answer.json()["quota"], "site", "{}", answer.text());
+                return answered;
+            }
             assert_eq!(answer.header("ratelimit"), None, "a cache can hand it on");
             answered += 1;
-            continue;
         }
-        assert_eq!(answer.status, 429);
-        assert_eq!(answer.json()["quota"], "global", "{}", answer.text());
+    };
+    for site in 1..=11 {
+        assert_eq!(answers(site, 1).await, 4, "site {site}");
     }
-    // 2 M rows of at least 50,000 each: 40 answers at most, and fewer by the few rows of the other reads.
-    assert!((30..=40).contains(&answered), "{answered}");
-    assert_eq!(asked(addr, "/v1/probe/relays", OPS).await.status, 200);
+    assert_eq!(answers(1, 2).await, 0, "another network of the first site");
 }
 
 /// A client that asks for `target` and reads nothing.
@@ -1333,9 +1325,9 @@ async fn unanswered_reads_count() {
     let db = database().await;
     checked(&db, 1_000_000).await;
     let limits = Limits {
-        address_rows: 1,
+        site_rows: 1,
         // serve sees some time later that a client is gone.
-        address_open: 64,
+        site_open: 64,
         ..HOUR
     };
     let reader = db.reader().await;
@@ -1362,11 +1354,11 @@ async fn unanswered_reads_count() {
         left += 1;
     };
     assert_eq!(refused.status, 429, "{}", refused.text());
-    assert_eq!(refused.json()["quota"], "address");
+    assert_eq!(refused.json()["quota"], "site");
     assert!(refused.text().contains("its rows"), "{}", refused.text());
 }
 
-// Property: a request is one of those at once of its address until its client has the whole answer: with one request
+// Property: a request is one of those at once of its site until its client has the whole answer: with one request
 // allowed, a client that does not read its answer holds the place, and gives it back when it goes. Source of truth:
 // docs/spec/api.md#access (at most 4 requests at once).
 #[tokio::test]
@@ -1378,7 +1370,7 @@ async fn an_unread_answer_is_open() {
     }
     let db = TempDb::unmigrated().await;
     let limits = Limits {
-        address_open: 1,
+        site_open: 1,
         ..HOUR
     };
     let app = limited(&db, limits, Trust::default()).await;
@@ -1398,15 +1390,15 @@ async fn an_unread_answer_is_open() {
     while get(addr, "/v1/probe").await.status != 200 {}
 }
 
-// Property: the two large answers that read no table are among the requests at once of an address too: with all of them
+// Property: the two large answers that read no table are among the requests at once of a site too: with all of them
 // open, `/openapi.json` and `/docs` are refused, also to a client that reads its answer, and a token gets them. Without
-// it one address stops serve with some hundred requests whose answers it does not read. Source of truth:
+// it one site stops serve with some hundred requests whose answers it does not read. Source of truth:
 // docs/spec/api.md#access (at most 4 requests at once), here with none, and the 64 KiB of an unread answer there.
 #[tokio::test]
 async fn the_reference_is_one_of_the_requests_at_once() {
     let db = TempDb::unmigrated().await;
     let limits = Limits {
-        address_open: 0,
+        site_open: 0,
         ..HOUR
     };
     let app = limited(&db, limits, Trust::default()).await;
@@ -1628,7 +1620,7 @@ async fn problem_crosses_origins() {
         assert_eq!(answer.json()["status"], status);
     }
     let limits = Limits {
-        address_open: 0,
+        site_open: 0,
         ..HOUR
     };
     let app = limited(&db, limits, Trust::default()).await;

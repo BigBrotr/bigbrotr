@@ -87,10 +87,10 @@ default it stores private messages without their content, so there are none to g
 
 ## Limits for strangers
 
-Each address gets 4 requests at once and 200 million rows a minute, and all strangers together have one limit too. So a visitor
-cannot stop the collection. A search or a count that is too large gets an error that says what to ask instead.
+Each visitor gets 4 requests at once and 200 million rows a minute, and cannot stop the collection. A visitor is an IPv4 address, or
+a whole IPv6 network of the size `/48`. A search or a count that is too large gets an error that says what to ask instead.
 
-Visitors take turns by their network. Somebody with very many networks can still fill all places for visitors, so that the others
+Visitors take turns. Somebody with very many networks can still fill all places for visitors, so that the others
 wait or get `503`: only what stands in front of BigBrotr, your proxy or your provider, can stop that. A request with your token has
 places of its own.
 

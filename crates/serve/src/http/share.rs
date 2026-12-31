@@ -1,6 +1,6 @@
-//! The share of a reader (docs/spec/api.md#budget, docs/spec/api.md#access): the rows of a minute that a token, an
-//! address and all anonymous readers together may read, the requests of an address at once, and the queue of each class
-//! of readers. All numbers are start values.
+//! The share of a reader (docs/spec/api.md#budget, docs/spec/api.md#access): the rows of a minute that a token or a site
+//! (`Client::site`) may read, the requests of a site at once, and the queue of each class of readers. All numbers are
+//! start values. No two readers share a quota of rows: whoever used it up would shut the others out.
 
 use std::collections::HashMap;
 use std::collections::hash_map::Entry;
@@ -15,16 +15,15 @@ use bigbrotr_query::{Budget, RowCount, in_a_slot};
 use tokio::sync::{Notify, OwnedSemaphorePermit, Semaphore, SemaphorePermit};
 use tokio::time::Instant;
 
-use super::client;
 use super::problem::Problem;
 use crate::access::Holder;
 
-/// The addresses that have a window of their own at one time; beyond them all others share one, so a flood of addresses
-/// takes a bounded memory.
-const MAX_ADDRESSES: usize = 65_536;
+/// The windows of one serve at one time, so that a flood of sites takes a bounded memory. Beyond them a site has none: it
+/// reads with no quota of rows, and its logins count with those of the others beyond.
+const MAX_WINDOWS: usize = 65_536;
 /// How often a full table looks for windows that ended: a look reads all of them.
 const SWEEP: Duration = Duration::from_secs(1);
-/// An address with its requests at once all open: one of them ends in this time as a rule.
+/// A site with its requests at once all open: one of them ends in this time as a rule.
 const OPEN_RETRY_S: u32 = 1;
 
 /// The limits of one serve.
@@ -32,13 +31,11 @@ const OPEN_RETRY_S: u32 = 1;
 pub struct Limits {
     /// The time of a quota: a minute.
     pub window: Duration,
-    /// The rows of one address in it.
-    pub address_rows: u64,
-    /// The requests at once of one address.
-    pub address_open: usize,
-    /// The rows of all anonymous readers together.
-    pub anonymous_rows: u64,
-    /// The tries of one address at `/login`.
+    /// The rows of one site in it.
+    pub site_rows: u64,
+    /// The requests at once of one site.
+    pub site_open: usize,
+    /// The tries of one site at `/login`.
     pub logins: u64,
     /// The requests with a token that read at once, as many as the places of serve on the login `reader`
     /// (docs/spec/deploy.md#places); the others wait.
@@ -47,9 +44,6 @@ pub struct Limits {
     pub anonymous_slots: usize,
     /// The requests of one class that wait.
     pub waiting: usize,
-    /// The anonymous requests of one site that wait outside the queue (`Shares::turn`). Each one holds a connection, and
-    /// the operator needs one too: with 8 slots and 64 places, the lines of all sites hold 576 of the 1,024 at most.
-    pub line: usize,
     /// The most that one request with a token reads (docs/spec/api.md#budget).
     pub operator_budget: Budget,
     /// The most that an anonymous one reads.
@@ -59,29 +53,25 @@ pub struct Limits {
 impl Limits {
     pub const START: Limits = Limits {
         window: Duration::from_secs(60),
-        address_rows: 200_000_000,
-        address_open: 4,
-        anonymous_rows: 2_000_000_000,
+        site_rows: 200_000_000,
+        site_open: 4,
         logins: 10,
         operator_slots: 16,
         anonymous_slots: 8,
         waiting: 64,
-        line: 8,
         operator_budget: Budget::OPERATOR,
         anonymous_budget: Budget::ANONYMOUS,
     };
 }
 
-/// Who pays for the rows of a request.
+/// Whose window it is.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 enum Payer {
     /// By the name of the token.
     Token(String),
-    Address(IpAddr),
-    /// The addresses beyond `MAX_ADDRESSES`.
-    OtherAddresses,
-    /// Every anonymous reader together.
-    Anonymous,
+    Site(IpAddr),
+    /// Every site beyond `MAX_WINDOWS`, for its logins alone.
+    OtherSites,
 }
 
 /// The window of one payer: `Limits::window` from its first request.
@@ -89,8 +79,6 @@ struct Window {
     ends: Instant,
     rows: u64,
     logins: u64,
-    /// The requests of now (`Open`), which no window ends.
-    open: usize,
 }
 
 impl Window {
@@ -99,7 +87,6 @@ impl Window {
             ends,
             rows: 0,
             logins: 0,
-            open: 0,
         }
     }
 
@@ -164,21 +151,17 @@ impl Windows {
         window
     }
 
-    /// The payer of an address: itself while it has a window or the table has a place.
-    fn address(&mut self, address: IpAddr, now: Instant, max: usize) -> Payer {
-        let payer = Payer::Address(address);
-        if self.of.len() < max || self.of.contains_key(&payer) {
-            return payer;
+    /// `site` as a payer, while it has a window or the table has a place for one.
+    fn site(&mut self, site: IpAddr, now: Instant) -> Option<Payer> {
+        let payer = Payer::Site(site);
+        if self.of.len() < MAX_WINDOWS || self.of.contains_key(&payer) {
+            return Some(payer);
         }
         if self.swept.is_none_or(|at| now.duration_since(at) >= SWEEP) {
             self.swept = Some(now);
-            self.of.retain(|_, w| w.open > 0 || w.ends > now);
+            self.of.retain(|_, w| w.ends > now);
         }
-        if self.of.len() < max {
-            payer
-        } else {
-            Payer::OtherAddresses
-        }
+        (self.of.len() < MAX_WINDOWS).then_some(payer)
     }
 }
 
@@ -188,7 +171,7 @@ struct Queue {
     slots: Arc<Semaphore>,
     /// Half of the slots.
     half: usize,
-    /// Wakes the requests that wait for a turn of their address, at the end of each turn.
+    /// Wakes the requests that wait for a turn of their site, at the end of each turn.
     ended: Notify,
 }
 
@@ -229,36 +212,38 @@ struct Slot {
     _turn: Option<Turn>,
 }
 
-/// The anonymous requests of one site (`client::site`), from the first one that comes to the last one that goes.
+/// The anonymous requests of one site, from the first one that comes to the last one that goes.
 struct Site {
-    requests: usize,
+    /// The requests at once (`Open`).
+    open: usize,
     /// Those of them that have a slot or wait for one in the queue.
     turns: usize,
     /// The others stand in it, in the order in which they came: the first one alone waits for its turn.
     line: Arc<Semaphore>,
 }
 
-/// The place of one request among those of its site, and from its place in the queue on its right to a slot
-/// (`Shares::turn`).
+impl Site {
+    fn new() -> Site {
+        Site {
+            open: 0,
+            turns: 0,
+            line: Arc::new(Semaphore::new(1)),
+        }
+    }
+}
+
+/// The turn of one request of a site, from its place in the queue on (`Shares::turn`).
 struct Turn {
     shares: Arc<Shares>,
     site: IpAddr,
-    has_begun: bool,
 }
 
 impl Drop for Turn {
     fn drop(&mut self) {
-        if let Entry::Occupied(mut site) = self.shares.sites().entry(self.site) {
-            let of = site.get_mut();
-            of.requests -= 1;
-            of.turns -= usize::from(self.has_begun);
-            if of.requests == 0 {
-                site.remove();
-            }
+        if let Some(of) = self.shares.sites().get_mut(&self.site) {
+            of.turns -= 1;
         }
-        if self.has_begun {
-            self.shares.anonymous.ended.notify_waiters();
-        }
+        self.shares.anonymous.ended.notify_waiters();
     }
 }
 
@@ -310,9 +295,9 @@ impl Shares {
         self.limits
     }
 
-    /// The rows of a minute of one anonymous address, and its requests at once.
-    pub(super) fn of_address(&self) -> (u64, usize) {
-        (self.limits.address_rows, self.limits.address_open)
+    /// The rows of a minute of one site, and its requests at once.
+    pub(super) fn of_site(&self) -> (u64, usize) {
+        (self.limits.site_rows, self.limits.site_open)
     }
 
     /// The most that one request reads.
@@ -332,18 +317,18 @@ impl Shares {
         self.sites.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// Lets a request of `holder`, or an anonymous one from `address`, read: `429` with the quota that is used, or `503`
-    /// with a full queue or a full line. The rows of `rows` go to its payers when the pass goes.
+    /// Lets a request of `holder`, or an anonymous one of `site`, read: `429` with the quota that is used, or `503`
+    /// with a full queue. The rows of `rows` go to its payer when the pass goes.
     pub(super) async fn enter(
         self: &Arc<Self>,
         holder: Option<&Holder>,
-        address: IpAddr,
+        site: IpAddr,
         rows: RowCount,
     ) -> Result<Pass, Problem> {
         // From here the pass counts, also while it waits: a client that goes away gives its place back.
-        let mut pass = self.open(holder, address, rows)?;
+        let mut pass = self.open(holder, site, rows)?;
         let (queue, turn) = match holder {
-            None => (&self.anonymous, Some(self.turn(address).await?)),
+            None => (&self.anonymous, Some(self.turn(site).await)),
             Some(_) => (&self.operator, None),
         };
         let slot = queue.enter().await.ok_or_else(Problem::busy)?;
@@ -354,36 +339,20 @@ impl Shares {
         Ok(pass)
     }
 
-    /// Waits until the site of `address` may take one more slot: while it has none, or no more with it than stay free. So
-    /// one site alone gets half of the slots, a new one finds a slot as a rule, and the queue holds one request of each at
-    /// most: the first read of a site never waits behind several of another. Its own requests go in the order in which
-    /// they came: `ended` wakes all who wait, in no order. `503` when `Limits::line` of them wait already.
-    async fn turn(self: &Arc<Self>, address: IpAddr) -> Result<Turn, Problem> {
-        let site = client::site(address);
-        let line = {
-            let mut sites = self.sites();
-            let of = sites.entry(site).or_insert_with(|| Site {
-                requests: 0,
-                turns: 0,
-                line: Arc::new(Semaphore::new(1)),
-            });
-            if of.requests - of.turns >= self.limits.line {
-                return Err(Problem::busy());
-            }
-            of.requests += 1;
-            Arc::clone(&of.line)
-        };
-        let mut turn = Turn {
-            shares: Arc::clone(self),
-            site,
-            has_begun: false,
-        };
+    /// Waits until `site` may take one more slot: while it has none, or no more with it than stay free. So one site alone
+    /// gets half of the slots, a new one finds a slot as a rule, and the queue holds one request of each at most: the first
+    /// read of a site never waits behind several of another. Its own requests go in the order in which they came: `ended`
+    /// wakes all who wait, in no order.
+    async fn turn(self: &Arc<Self>, site: IpAddr) -> Turn {
+        let line = Arc::clone(&self.sites().entry(site).or_insert_with(Site::new).line);
         let _first = line.acquire().await;
         loop {
             let ended = self.anonymous.ended.notified();
-            turn.has_begun = self.begins_turn(site);
-            if turn.has_begun {
-                return Ok(turn);
+            if self.begins_turn(site) {
+                return Turn {
+                    shares: Arc::clone(self),
+                    site,
+                };
             }
             ended.await;
         }
@@ -425,63 +394,77 @@ impl Shares {
         }
     }
 
-    /// The same for a request that reads no table: it is one of the requests at once of its address, and it waits for no
+    /// The same for a request that reads no table: it is one of the requests at once of its site, and it waits for no
     /// slot.
     pub(super) fn open(
         self: &Arc<Self>,
         holder: Option<&Holder>,
-        address: IpAddr,
+        site: IpAddr,
         rows: RowCount,
     ) -> Result<Pass, Problem> {
-        let payers = self.pay(holder, address, Instant::now())?;
-        let open = holder.is_none().then(|| Open {
-            shares: Arc::clone(self),
-            payers: payers.clone(),
-        });
+        let payer = self.pay(holder, site, Instant::now())?;
+        let open = match holder {
+            None => Some(self.one_more(site)?),
+            Some(_) => None,
+        };
         Ok(Pass {
             shares: Arc::clone(self),
-            payers,
+            payer,
             rows,
             slot: None,
             open,
         })
     }
 
-    /// The payers of a request at `now`, each with a quota that is not used.
+    /// One more of the requests at once of `site`.
+    fn one_more(self: &Arc<Self>, site: IpAddr) -> Result<Open, Problem> {
+        let mut sites = self.sites();
+        if sites.get(&site).map_or(0, |of| of.open) >= self.limits.site_open {
+            let standing = Standing {
+                unit: "rows",
+                limit: self.limits.site_rows,
+                left: None,
+                reset_s: OPEN_RETRY_S,
+                window_s: self.limits.window.as_secs(),
+            };
+            return Err(Problem::rate_limited(
+                Quota::Site,
+                OPEN_RETRY_S,
+                Some(standing),
+            ));
+        }
+        sites.entry(site).or_insert_with(Site::new).open += 1;
+        Ok(Open {
+            shares: Arc::clone(self),
+            site,
+        })
+    }
+
+    /// The payer of a request at `now`, whose quota is not used; `None`: nobody counts it.
     fn pay(
         &self,
         holder: Option<&Holder>,
-        address: IpAddr,
+        site: IpAddr,
         now: Instant,
-    ) -> Result<Vec<Payer>, Problem> {
+    ) -> Result<Option<Payer>, Problem> {
         let mut windows = self.windows();
-        let Some(holder) = holder else {
-            let payer = windows.address(address, now, MAX_ADDRESSES);
-            let limit = self.limits.address_rows;
-            let window = windows.at(&payer, now);
-            self.check(window, limit, Quota::Address, now)?;
-            if window.open >= self.limits.address_open {
-                let standing = Standing {
-                    left: None,
-                    ..self.standing(window, limit, now)
-                };
-                return Err(Problem::rate_limited(
-                    Quota::Address,
-                    OPEN_RETRY_S,
-                    Some(standing),
-                ));
-            }
-            let all = windows.at(&Payer::Anonymous, now);
-            self.check(all, self.limits.anonymous_rows, Quota::Global, now)?;
-            windows.at(&payer, now).open += 1;
-            return Ok(vec![payer, Payer::Anonymous]);
+        let (payer, limit, quota) = match holder {
+            None => (
+                windows.site(site, now),
+                Some(self.limits.site_rows),
+                Quota::Site,
+            ),
+            Some(holder) => (
+                Some(Payer::Token(holder.name.clone())),
+                holder.rows_per_minute,
+                Quota::Token,
+            ),
         };
-        let Some(limit) = holder.rows_per_minute else {
-            return Ok(Vec::new());
+        let Some((payer, limit)) = payer.zip(limit) else {
+            return Ok(None);
         };
-        let payer = Payer::Token(holder.name.clone());
-        self.check(windows.at(&payer, now), limit, Quota::Token, now)?;
-        Ok(vec![payer])
+        self.check(windows.at(&payer, now), limit, quota, now)?;
+        Ok(Some(payer))
     }
 
     /// The quota of a token, for the headers of an answer to it; `None` for one that has none.
@@ -492,11 +475,11 @@ impl Shares {
         Some(self.standing(self.windows().at(&payer, now), limit, now))
     }
 
-    /// One more try at the login from `address`.
-    pub(super) fn log_in(&self, address: IpAddr) -> Result<(), Problem> {
+    /// One more try at the login from `site`.
+    pub(super) fn log_in(&self, site: IpAddr) -> Result<(), Problem> {
         let now = Instant::now();
         let mut windows = self.windows();
-        let payer = windows.address(address, now, MAX_ADDRESSES);
+        let payer = windows.site(site, now).unwrap_or(Payer::OtherSites);
         let window = windows.at(&payer, now);
         if window.logins >= self.limits.logins {
             let standing = Standing {
@@ -507,7 +490,7 @@ impl Shares {
                 window_s: self.limits.window.as_secs(),
             };
             return Err(Problem::rate_limited(
-                Quota::Address,
+                Quota::Site,
                 standing.reset_s,
                 Some(standing),
             ));
@@ -546,47 +529,39 @@ impl Shares {
         }
     }
 
-    /// Adds `rows` to the windows of `payers`, whose request ended at `now`.
-    fn settle(&self, payers: &[Payer], rows: u64, now: Instant) {
+    /// Adds `rows` to the window of `payer`, whose request ended at `now`.
+    fn settle(&self, payer: &Payer, rows: u64, now: Instant) {
         let mut windows = self.windows();
-        for payer in payers {
-            let window = windows.at(payer, now);
-            window.rows = window.rows.saturating_add(rows);
-        }
-    }
-
-    /// One request of the address among `payers` is no longer open at `now`.
-    fn close(&self, payers: &[Payer], now: Instant) {
-        let mut windows = self.windows();
-        for payer in payers {
-            if matches!(payer, Payer::Address(_) | Payer::OtherAddresses) {
-                let window = windows.at(payer, now);
-                window.open = window.open.saturating_sub(1);
-            }
-        }
+        let window = windows.at(payer, now);
+        window.rows = window.rows.saturating_add(rows);
     }
 }
 
-/// One of the requests at once of an address, until its client has the whole answer or is gone: serve holds an answer
+/// One of the requests at once of a site, until its client has the whole answer or is gone: serve holds an answer
 /// that nobody reads in its memory.
 pub(crate) struct Open {
     shares: Arc<Shares>,
-    payers: Vec<Payer>,
+    site: IpAddr,
 }
 
 impl Drop for Open {
     fn drop(&mut self) {
-        self.shares.close(&self.payers, Instant::now());
+        if let Entry::Occupied(mut of) = self.shares.sites().entry(self.site) {
+            of.get_mut().open -= 1;
+            if of.get().open == 0 {
+                of.remove();
+            }
+        }
     }
 }
 
 /// The right of one request to read. Its end settles the rows, also when the client went away in the middle.
 pub(super) struct Pass {
     shares: Arc<Shares>,
-    payers: Vec<Payer>,
+    payer: Option<Payer>,
     rows: RowCount,
     slot: Option<Slot>,
-    /// `None` for a token.
+    /// `None` for a token. After the slot, whose turn is one of the site.
     open: Option<Open>,
 }
 
@@ -599,8 +574,9 @@ impl Pass {
 
 impl Drop for Pass {
     fn drop(&mut self) {
-        self.shares
-            .settle(&self.payers, self.rows.rows(), Instant::now());
+        if let Some(payer) = &self.payer {
+            self.shares.settle(payer, self.rows.rows(), Instant::now());
+        }
     }
 }
 
@@ -608,27 +584,34 @@ impl Drop for Pass {
 mod tests {
     use std::net::{Ipv4Addr, Ipv6Addr};
 
+    use crate::http::client::Trust;
+
     use super::*;
 
     const LIMITS: Limits = Limits {
-        address_rows: 100,
-        anonymous_rows: 250,
+        site_rows: 100,
         logins: 2,
         ..Limits::START
     };
 
-    fn address(n: u32) -> IpAddr {
+    fn site(n: u32) -> IpAddr {
         Ipv4Addr::from(n).into()
     }
 
-    fn quota(refused: &Result<Vec<Payer>, Problem>) -> Option<Quota> {
+    /// The site of the address `host` in the /64 number `network` of the /48 number `of`.
+    fn of_network(of: u16, network: u16, host: u16) -> IpAddr {
+        let address = Ipv6Addr::new(0x2001, 0xdb8, of, network, 0, 0, 0, host);
+        let client = Trust::default().client(address.into(), &HeaderMap::new());
+        client.site
+    }
+
+    fn quota<T>(refused: &Result<T, Problem>) -> Option<Quota> {
         refused.as_ref().err().and_then(|p| p.doc("").quota)
     }
 
-    /// The request of `paid` read `rows`, and its client has the answer at `now`.
-    fn end(shares: &Shares, paid: &[Payer], rows: u64, now: Instant) {
-        shares.settle(paid, rows, now);
-        shares.close(paid, now);
+    /// The payer of a request that has one.
+    fn pay(shares: &Shares, site: IpAddr, now: Instant) -> Payer {
+        shares.pay(None, site, now).unwrap().unwrap()
     }
 
     // Property: two reads of one request stand side by side only while half of the slots stay free after the second one:
@@ -640,7 +623,7 @@ mod tests {
             anonymous_slots: 4,
             ..LIMITS
         }));
-        let enter = |n| shares.enter(None, address(n), RowCount::new(1));
+        let enter = |n| shares.enter(None, site(n), RowCount::new(1));
         let order = |met: Arc<Semaphore>, waits: bool| {
             let shares = Arc::clone(&shares);
             async move {
@@ -689,7 +672,7 @@ mod tests {
     async fn a_read_of_two_takes_no_third_slot() {
         let shares = Arc::new(Shares::new(Limits::START));
         let free = || shares.anonymous.slots.available_permits();
-        let _pass = shares.enter(None, address(1), RowCount::new(1)).await;
+        let _pass = shares.enter(None, site(1), RowCount::new(1)).await;
         let slot = SecondSlot::default();
         let count = async || free();
         for _ in 0..2 {
@@ -710,11 +693,11 @@ mod tests {
         assert_eq!(free(), 7);
     }
 
-    // Property: at every number of slots an address whose requests never end, each with two reads, leaves a slot to the first
-    // request of another address; when they go away, all slots are free. Source of truth: the numbers of slots of
+    // Property: at every number of slots a site whose requests never end, each with two reads, leaves a slot to the first
+    // request of another one; when they go away, all slots are free. Source of truth: the numbers of slots of
     // docs/spec/deploy.md#places, 2 to 8, and the 4 requests at once of docs/spec/api.md#access.
     #[tokio::test(start_paused = true)]
-    async fn one_address_leaves_slots() {
+    async fn one_site_leaves_slots() {
         for (slots, held) in [(2, 1), (3, 1), (4, 2), (6, 3), (8, 5)] {
             let shares = Arc::new(Shares::new(Limits {
                 anonymous_slots: slots,
@@ -724,7 +707,7 @@ mod tests {
             let endless = || {
                 let shares = Arc::clone(&shares);
                 tokio::spawn(async move {
-                    let _pass = shares.enter(None, address(1), RowCount::new(1)).await;
+                    let _pass = shares.enter(None, site(1), RowCount::new(1)).await;
                     let second = SecondSlot::default();
                     let read = std::future::pending::<()>;
                     shares.both(false, &second, read(), read()).await
@@ -734,7 +717,7 @@ mod tests {
             // the clock goes on when nothing else can
             tokio::time::sleep(Duration::from_secs(1)).await;
             assert_eq!(free(), slots - held, "{slots} slots");
-            let other = shares.enter(None, address(2), RowCount::new(1));
+            let other = shares.enter(None, site(2), RowCount::new(1));
             let other = tokio::time::timeout(Duration::ZERO, other).await;
             assert!(other.unwrap().is_ok(), "{slots} slots");
             for request in open {
@@ -745,11 +728,11 @@ mod tests {
         }
     }
 
-    // Property: on the smallest machine two addresses that read without end, each with all its requests at once, let every
+    // Property: on the smallest machine two sites that read without end, each with all its requests at once, let every
     // request of a third one through after one of their reads at most. Source of truth: 2 slots
     // (docs/spec/deploy.md#places), and reads of 5 s on a clock that stands still while anything runs.
     #[tokio::test(start_paused = true)]
-    async fn addresses_take_turns() {
+    async fn sites_take_turns() {
         const READ: Duration = Duration::from_secs(5);
         let shares = Arc::new(Shares::new(Limits {
             anonymous_slots: 2,
@@ -760,7 +743,7 @@ mod tests {
             let shares = Arc::clone(&shares);
             greedy.spawn(async move {
                 loop {
-                    let pass = shares.enter(None, address(of), RowCount::new(1)).await;
+                    let pass = shares.enter(None, site(of), RowCount::new(1)).await;
                     tokio::time::sleep(READ).await;
                     drop(pass);
                 }
@@ -770,29 +753,29 @@ mod tests {
             // at another moment of their reads each time
             tokio::time::sleep(Duration::from_millis(3_700)).await;
             let asked = Instant::now();
-            let pass = shares.enter(None, address(3), RowCount::new(1)).await;
+            let pass = shares.enter(None, site(3), RowCount::new(1)).await;
             assert!(pass.is_ok());
             assert!(asked.elapsed() <= READ, "{:?}", asked.elapsed());
         }
         assert!(greedy.try_join_next().is_none());
     }
 
-    // Property: the requests of one address get their slots in the order in which they came, also when the next one comes at
+    // Property: the requests of one site get their slots in the order in which they came, also when the next one comes at
     // the moment at which a slot is free, and one whose client goes away holds nobody up. Source of truth: the order
     // written here.
     #[tokio::test]
-    async fn an_address_goes_in_order() {
+    async fn a_site_goes_in_order() {
         let shares = Arc::new(Shares::new(Limits {
             anonymous_slots: 2,
             ..Limits::START
         }));
-        let first = shares.enter(None, address(1), RowCount::new(1)).await;
+        let first = shares.enter(None, site(1), RowCount::new(1)).await;
         let order = Arc::new(Mutex::new(Vec::new()));
         let mut waiting = Vec::new();
         for n in 1..=3 {
             let (shares, order) = (Arc::clone(&shares), Arc::clone(&order));
             waiting.push(tokio::spawn(async move {
-                let _pass = shares.enter(None, address(1), RowCount::new(1)).await;
+                let _pass = shares.enter(None, site(1), RowCount::new(1)).await;
                 order.lock().unwrap().push(n);
             }));
             tokio::task::yield_now().await;
@@ -800,26 +783,21 @@ mod tests {
         waiting.swap_remove(0).abort();
         tokio::task::yield_now().await;
         drop(first);
-        let last = shares.enter(None, address(1), RowCount::new(1)).await;
+        let last = shares.enter(None, site(1), RowCount::new(1)).await;
         assert!(last.is_ok());
         assert_eq!(*order.lock().unwrap(), [2, 3]);
     }
 
-    /// The /64 number `network` of the /48 number `site`.
-    fn network(site: u16, network: u16) -> IpAddr {
-        Ipv6Addr::new(0x2001, 0xdb8, site, network, 0, 0, 0, 0).into()
-    }
-
-    // Property: the networks of one /48 take turns as one address does, those of another /48 have a turn of their own, and
-    // so has each address of IPv4. Source of truth: 2 slots, of which one site alone gets one.
+    // Property: the networks of one /48 take turns as one, those of another /48 have a turn of their own, and so has each
+    // address of IPv4. Source of truth: 2 slots, of which one site alone gets one.
     #[tokio::test]
     async fn a_site_takes_turns_as_one() {
         for (first, next, is_one) in [
-            (network(1, 1), network(1, 2), true),
-            (network(1, 0), network(1, 0xffff), true),
-            (network(1, 1), network(2, 1), false),
-            (address(1), address(2), false),
-            (address(1), address(1), true),
+            (of_network(1, 1, 1), of_network(1, 2, 1), true),
+            (of_network(1, 0, 1), of_network(1, 0xffff, 1), true),
+            (of_network(1, 1, 1), of_network(2, 1, 1), false),
+            (site(1), site(2), false),
+            (site(1), site(1), true),
         ] {
             let shares = Arc::new(Shares::new(Limits {
                 anonymous_slots: 2,
@@ -834,100 +812,100 @@ mod tests {
         }
     }
 
-    // Property: a site has so many requests in its line and no more, whatever number of networks they come from: the next
-    // one gets `503 busy`, and a client that goes away gives its place in the line back. Source of truth: the one slot that
-    // the site has of 2, and the line of 3 written here.
+    // Property: a site has 4 requests at once and no more, those that read, those that wait and those whose answer nobody has
+    // taken yet, whatever number of networks they come from: the next one gets `429`, and each that ends gives its place
+    // back. Source of truth: docs/spec/api.md#access.
     #[tokio::test]
-    async fn the_line_of_a_site_is_bounded() {
+    async fn the_requests_at_once_of_a_site() {
         let shares = Arc::new(Shares::new(Limits {
             anonymous_slots: 2,
-            line: 3,
             ..Limits::START
         }));
-        let ask = |n| {
-            let shares = Arc::clone(&shares);
-            tokio::spawn(async move {
-                let pass = shares.enter(None, network(1, n), RowCount::new(1)).await;
-                pass.map(|_pass| ())
-                    .map_err(|refused| refused.doc("").status)
-            })
-        };
-        let reads = shares.enter(None, network(1, 0), RowCount::new(1)).await;
-        let waiting: Vec<_> = (1..=3).map(ask).collect();
-        let refused = ask(4);
-        // each of them runs until it waits
-        tokio::task::yield_now().await;
-        assert!(refused.is_finished());
-        assert_eq!(refused.await.unwrap(), Err(503));
-        waiting[1].abort();
-        tokio::task::yield_now().await;
-        let (last, refused) = (ask(5), ask(6));
-        tokio::task::yield_now().await;
-        assert_eq!((last.is_finished(), refused.is_finished()), (false, true));
-        assert_eq!(refused.await.unwrap(), Err(503));
-        drop(reads);
-        assert_eq!(last.await.unwrap(), Ok(()));
+        let ask = |n| shares.enter(None, of_network(1, n, 1), RowCount::new(1));
+        let unread = ask(1).await.unwrap().end();
+        let reads = ask(2).await;
+        let mut waits = [3, 4].map(|n| Box::pin(ask(n)));
+        for request in &mut waits {
+            assert!(futures_util::poll!(request).is_pending());
+        }
+        assert_eq!(quota(&ask(5).await), Some(Quota::Site));
+        let [first, _second] = waits;
+        drop(first);
+        let mut next = Box::pin(ask(5));
+        assert!(futures_util::poll!(&mut next).is_pending());
+        assert_eq!(quota(&ask(6).await), Some(Quota::Site));
+        drop(unread);
+        assert!(futures_util::poll!(Box::pin(ask(6))).is_pending());
+        drop((reads, _second, next));
         assert!(shares.sites().is_empty());
     }
 
-    // Property: rows count for one minute from the first request of their payer, and no longer; what is open stays open
-    // over the end of a minute; the rows of one address do not touch another before both together pass the share of all.
-    // Source of truth: docs/spec/api.md#access and #budget (rows a minute, 4 requests at once), with the limits above.
+    // Property: rows count for one minute from the first request of their payer, and no longer; the rows of one site touch no
+    // other one. Source of truth: docs/spec/api.md#access (rows a minute), with the limits above.
     #[test]
     fn a_quota_ends_with_its_minute() {
         let shares = Shares::new(LIMITS);
         let start = Instant::now();
         let at = |s: u64| start + Duration::from_secs(s);
-        let (a, b, c) = (address(1), address(2), address(3));
+        let (a, b, c) = (site(1), site(2), site(3));
 
-        let paid = shares.pay(None, a, at(0)).unwrap();
-        end(&shares, &paid, 99, at(1));
-        let paid = shares.pay(None, a, at(2)).unwrap();
-        end(&shares, &paid, 1, at(3));
-        assert_eq!(quota(&shares.pay(None, a, at(59))), Some(Quota::Address));
+        shares.settle(&pay(&shares, a, at(0)), 99, at(1));
+        shares.settle(&pay(&shares, a, at(2)), 1, at(3));
+        assert_eq!(quota(&shares.pay(None, a, at(59))), Some(Quota::Site));
 
-        let paid = shares.pay(None, b, at(10)).unwrap();
-        end(&shares, &paid, 200, at(11));
-        assert_eq!(quota(&shares.pay(None, c, at(59))), Some(Quota::Global));
-        // The minute of the first address and of all ends; that of the second began 10 s later.
-        let held: Vec<_> = (0..4)
-            .map(|_| shares.pay(None, a, at(60)).unwrap())
-            .collect();
-        assert_eq!(quota(&shares.pay(None, b, at(69))), Some(Quota::Address));
+        shares.settle(&pay(&shares, b, at(10)), 200, at(11));
+        assert!(shares.pay(None, c, at(59)).is_ok());
+        // The minute of the first site ends; that of the second began 10 s later.
+        assert!(shares.pay(None, a, at(60)).is_ok());
+        assert_eq!(quota(&shares.pay(None, b, at(69))), Some(Quota::Site));
         assert!(shares.pay(None, b, at(70)).is_ok());
-
-        assert_eq!(quota(&shares.pay(None, a, at(61))), Some(Quota::Address));
-        assert_eq!(quota(&shares.pay(None, a, at(200))), Some(Quota::Address));
-        end(&shares, &held[0], 0, at(201));
-        assert!(shares.pay(None, a, at(202)).is_ok());
     }
 
-    // Property: a flood of addresses takes a bounded table: past its size new ones share one quota, an address that has
-    // a window keeps it, and the places of ended windows are given again. Source of truth: `MAX_ADDRESSES`.
+    // Property: a site is one entry of the table, whatever number of addresses it asks from: after 70,000 addresses of one
+    // /48 that took all they get, a new visitor reads and has all its tries at the login. Source of truth: the 65,536
+    // windows (docs/spec/api.md#access), which so many addresses would fill, and the 2 tries of the limits above.
     #[test]
-    fn a_flood_of_addresses_is_bounded() {
-        let shares = Shares::new(Limits {
-            anonymous_rows: u64::MAX,
-            ..LIMITS
-        });
-        let start = Instant::now();
-        let many = u32::try_from(MAX_ADDRESSES).unwrap() + 1_000;
-        for n in 0..many {
-            if let Ok(paid) = shares.pay(None, address(n), start) {
-                end(&shares, &paid, 1, start);
+    fn a_site_of_many_addresses_is_one() {
+        let shares = Shares::new(LIMITS);
+        let now = Instant::now();
+        for n in 0..70_000u32 {
+            let [_, host, high, low] = n.to_be_bytes();
+            let from = of_network(1, u16::from_be_bytes([high, low]), host.into());
+            if let Ok(Some(payer)) = shares.pay(None, from, now) {
+                shares.settle(&payer, 100, now);
             }
+            let _ = shares.log_in(from);
         }
-        assert!(shares.windows().of.len() <= MAX_ADDRESSES + 2);
-        let late = shares.pay(None, address(many + 1), start);
-        assert_eq!(
-            quota(&late),
-            Some(Quota::Address),
-            "the others used 100 rows"
-        );
-        assert!(shares.pay(None, address(7), start).is_ok());
+        assert_eq!(shares.windows().of.len(), 1);
+        let new = of_network(2, 1, 1);
+        assert_eq!(pay(&shares, new, now), Payer::Site(new));
+        let tries: Vec<bool> = (0..3).map(|_| shares.log_in(new).is_ok()).collect();
+        assert_eq!(tries, [true, true, false]);
+    }
 
-        let later = start + LIMITS.window + SWEEP;
-        assert!(shares.pay(None, address(many + 1), later).is_ok());
-        assert!(shares.windows().of.len() < 10);
+    // Property: a flood of sites takes a bounded table and shuts no reader out: past its size one more reads without a
+    // quota, while those beyond share the tries at the login; a site that has a window keeps it, and the places of ended
+    // windows are given again. Source of truth: `MAX_WINDOWS` and the limits above.
+    #[test]
+    fn a_flood_of_sites_shuts_no_reader_out() {
+        let shares = Shares::new(LIMITS);
+        let start = Instant::now();
+        let many = u32::try_from(MAX_WINDOWS).unwrap();
+        for n in 0..many {
+            shares.settle(&pay(&shares, site(n), start), 100, start);
+        }
+        let (late, later) = (site(many), site(many + 1));
+        let tries = [late, late, late, later].map(|site| shares.log_in(site).is_ok());
+        assert_eq!(tries, [true, true, false, false]);
+        for _ in 0..200 {
+            let paid = shares.pay(None, late, start);
+            assert!(matches!(paid, Ok(None)), "{:?}", quota(&paid));
+        }
+        assert!(shares.windows().of.len() <= MAX_WINDOWS + 1);
+        assert_eq!(quota(&shares.pay(None, site(7), start)), Some(Quota::Site));
+
+        let next = start + LIMITS.window + SWEEP;
+        assert_eq!(pay(&shares, late, next), Payer::Site(late));
+        assert_eq!(shares.windows().of.len(), 1);
     }
 }

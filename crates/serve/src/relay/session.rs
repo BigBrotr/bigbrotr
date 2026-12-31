@@ -32,7 +32,7 @@ use super::history::History;
 use super::sync::{self, Answered, Ended, Rest, Sync};
 use super::tail::{Batch, Batches, LATE_S, Walked};
 use super::{Reader, auth};
-use crate::http::{Open, Problem};
+use crate::http::{Open, Problem, SITE};
 
 /// serve reads no message while more than this waits for the client.
 const INPUT_ROOM: usize = 256 * 1024;
@@ -68,7 +68,7 @@ struct Item {
     what: What,
     /// The request that it answers, for `Out::forget`.
     of: u64,
-    /// The place of that request among those of its address.
+    /// The place of that request among those of its site.
     _open: Option<Open>,
 }
 
@@ -859,11 +859,10 @@ impl Session {
         may_ask.map_err(|why| why.text)?;
         let app = Arc::clone(&self.reader.app);
         let relay = app.relay();
-        let most = relay.limits.sessions_per_address;
-        let place = relay.sync_places.take(self.reader.address, most);
-        let place = place.ok_or_else(|| {
-            format!("rate-limited: this address has {most} sessions, the most of one")
-        })?;
+        let most = relay.limits.sessions_per_site;
+        let place = relay.sync_places.take(self.reader.site, most);
+        let place = place
+            .ok_or_else(|| format!("rate-limited: {SITE} has {most} sessions, the most of one"))?;
         let seat = relay.syncs.seat(self.conn).map_err(|e| e.to_string())?;
         let of = self.number();
         self.syncs.push(Sync::new(sub.to_owned(), of, place));

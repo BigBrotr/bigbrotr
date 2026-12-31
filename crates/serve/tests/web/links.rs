@@ -48,7 +48,7 @@ fn form(target: &str) -> String {
 async fn crawl(addr: SocketAddr, is_operator: bool) -> BTreeSet<String> {
     let mut asked = BTreeSet::new();
     let (mut seen, mut forms) = (BTreeSet::new(), BTreeMap::new());
-    // as many requests as one address may have at once
+    // as many requests as one site may have at once
     let places = Arc::new(Semaphore::new(4));
     let mut level = vec![("/".to_owned(), "the start".to_owned())];
     while !level.is_empty() {

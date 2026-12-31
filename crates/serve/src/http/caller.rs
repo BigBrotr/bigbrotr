@@ -226,33 +226,29 @@ impl App {
         self.trust.client(peer, headers)
     }
 
-    /// One more try at the login from `address`: `429` over its limit.
-    pub(crate) fn try_login(&self, address: IpAddr) -> Result<(), Problem> {
-        self.shares.log_in(address)
+    /// One more try at the login from `site`: `429` over its limit.
+    pub(crate) fn try_login(&self, site: IpAddr) -> Result<(), Problem> {
+        self.shares.log_in(site)
     }
 
-    /// The caller of a request from `address` at `now_s`. `None`: a request without a token in `private` mode, for a path
+    /// The caller of a request from `site` at `now_s`. `None`: a request without a token in `private` mode, for a path
     /// that `is_open` to everybody.
     pub(super) fn admit(
         &self,
         headers: &HeaderMap,
         is_open: bool,
-        address: IpAddr,
+        site: IpAddr,
         now_s: u64,
     ) -> Result<Option<Caller>, Problem> {
         let holder = self.access.holder(headers, now_s)?;
-        match self.caller_of(holder, address) {
+        match self.caller_of(holder, site) {
             None if !is_open => Err(Problem::token_required()),
             caller => Ok(caller),
         }
     }
 
     /// The caller of one read of a connection of the archive relay, which showed `ticket` at its start.
-    pub(crate) fn caller(
-        &self,
-        ticket: Option<&Ticket>,
-        address: IpAddr,
-    ) -> Result<Caller, Problem> {
+    pub(crate) fn caller(&self, ticket: Option<&Ticket>, site: IpAddr) -> Result<Caller, Problem> {
         let holder = match ticket {
             Some(ticket) => {
                 let holder = self.access.renewed(ticket);
@@ -260,16 +256,16 @@ impl App {
             }
             None => None,
         };
-        let caller = self.caller_of(holder, address);
+        let caller = self.caller_of(holder, site);
         caller.ok_or_else(Problem::token_required)
     }
 
     /// The one rule of who asks: a token reads as `reader`, nobody as `reader_public` in `public` mode alone.
-    fn caller_of(&self, holder: Option<Holder>, address: IpAddr) -> Option<Caller> {
+    fn caller_of(&self, holder: Option<Holder>, site: IpAddr) -> Option<Caller> {
         let public = self.is_public();
         let visit = Arc::new(Visit {
             shares: Arc::clone(&self.shares),
-            address,
+            site,
             rows: RowCount::new(budget(holder.is_some()).max_rows_to_read),
             pass: Mutex::default(),
             second_slot: SecondSlot::default(),
@@ -315,7 +311,7 @@ pub struct Caller {
 /// One request while it is answered. The clones of its `Caller` share it.
 struct Visit {
     shares: Arc<Shares>,
-    address: IpAddr,
+    site: IpAddr,
     rows: RowCount,
     pass: Mutex<Option<Pass>>,
     second_slot: SecondSlot,
@@ -343,7 +339,7 @@ impl Caller {
         let (per_minute, at_once) = match &self.holder {
             Some(holder) => (holder.rows_per_minute, None),
             None => {
-                let (rows, open) = self.visit.shares.of_address();
+                let (rows, open) = self.visit.shares.of_site();
                 (Some(rows), u32::try_from(open).ok())
             }
         };
@@ -363,7 +359,7 @@ impl Caller {
         let (visit, holder) = (&self.visit, self.holder.as_ref());
         let pass = visit
             .shares
-            .enter(holder, visit.address, visit.rows.clone())
+            .enter(holder, visit.site, visit.rows.clone())
             .await?;
         *visit.pass() = Some(pass);
         Ok(())
@@ -382,12 +378,10 @@ impl Caller {
             .both(self.has_token(), &self.visit.second_slot, first, second)
     }
 
-    /// Takes a place among the requests at once of its address, and no slot (`Unread`).
+    /// Takes a place among the requests at once of its site, and no slot (`Unread`).
     fn hold(&self) -> Result<(), Problem> {
         let (visit, holder) = (&self.visit, self.holder.as_ref());
-        let pass = visit
-            .shares
-            .open(holder, visit.address, visit.rows.clone())?;
+        let pass = visit.shares.open(holder, visit.site, visit.rows.clone())?;
         *visit.pass() = Some(pass);
         Ok(())
     }
@@ -398,7 +392,7 @@ impl Caller {
     }
 
     /// Ends the reads of this request. The quota of its token after them, if it has one, and its place among the
-    /// requests of its address, which the answer keeps.
+    /// requests of its site, which the answer keeps.
     pub(crate) fn leave(&self) -> (Option<Standing>, Option<Open>) {
         let open = self.visit.pass().take().and_then(Pass::end);
         let holder = self.holder.as_ref();
@@ -440,7 +434,7 @@ impl<S: Sync> FromRequestParts<S> for Caller {
 }
 
 /// For a handler with a large answer that reads no table: serve holds the answer until its client has read it, so the
-/// request is one of those at once of its address, as one that reads.
+/// request is one of those at once of its site, as one that reads.
 pub(crate) struct Unread;
 
 impl<S: Sync> FromRequestParts<S> for Unread {

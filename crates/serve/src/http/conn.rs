@@ -30,7 +30,7 @@ const IDLE_TIME: Duration = Duration::from_secs(60);
 const MAX_HEAD_BYTES: usize = 64 * 1024;
 /// The most bytes that the kernel takes of an answer before it can send them. Without it the kernel takes a whole answer
 /// of 1 MiB from serve and keeps it for a client that does not read. Its request then counts no more among those at once
-/// of its address, and 1024 such answers are more than the memory of serve. The bytes on their way have no bound here,
+/// of its site, and 1024 such answers are more than the memory of serve. The bytes on their way have no bound here,
 /// so a client that reads is as fast as before.
 const MAX_UNSENT_BYTES: u32 = 64 * 1024;
 

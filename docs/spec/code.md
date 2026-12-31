@@ -978,7 +978,7 @@ Tests next to the rows. Their pass values are in [docs/EXIT.md](../EXIT.md).
 | Scale | 5,000 registered relays and 2,500 live sockets on the replay server, 1 × live, the computed `connections`; one step of 20 min | `load.sh scale` | `scale` |
 | Smallest supported memory | load test rows 0, 1, 3, 4, 7 at `memory = "3GB"`, `--relays seeds:20`, units scaled ([config.md#init-tests](config.md#init-tests)) | `load.sh small` | none |
 | Read load | the harness feeds the writer at 300 k sightings/s and 20 k events/s, the peak need of a history sync (measured, engine probe): collect of the test-dial build, fed by the replay relays with 15 copies of each event, because `replay` depends on `core` only ([dependency rules](#dependency-rules)) and cannot drive `store::Writer`; three phases of 20 min (`--quick`: 5) on one stack, the writer alone, then with 128 clients of the `bb.*` lookup views as `reader` (the reads of `event` and `relay show`), then with those and 32 clients of heavy SQL scans as `reader` | `load.sh`; the point reads through `serve`: `load.sh serve` | `readload` |
-| Public load | `public` mode: anonymous reads from 1,000 client addresses at the per-address limits plus 10,000 addresses of one IPv6 /48, writer at 10 × live; during the load, one token request per second and `bigbrotr event` and `bigbrotr sql` from the operator | `load.sh public` | none |
+| Public load | `public` mode: anonymous reads from 1,000 sites, each at its limits, plus 10,000 addresses of one IPv6 /48, writer at 10 × live; during the load, one token request per second and `bigbrotr event` and `bigbrotr sql` from the operator | `load.sh public` | none |
 | Full-density month | one month at 10 G sightings written and read on the engines; one `OPTIMIZE FINAL` of a full-density `events` partition; lookups at 1, 10, 30 and 100 parts; the month through export and import in several orders | `load.sh density` | `density` |
 | Many months | 6 months at full density, then a simulated history sync that inserts into all 6 at once, with one `OPTIMIZE FINAL` of a month that the sync writes into; about 4.2 TB on `/work`, up to 4.8 TB at the peak of the history sync, and about 3 days of run (estimates: 597 GB per merged month at 9.69 sightings per event with every kind `full`, from the bytes per row of the full-density month, #523; the peak adds one `OPTIMIZE` of a month and the parts in flight) | `load.sh multimonth` | `multimonth` |
 | Target disks | rows 0 to 4, the disk stall test of the engine probe and event-by-id p95 truly cold, on two mirrored SATA SSDs | `disks.sh` | none: the owner's host |
@@ -1341,7 +1341,7 @@ The rest:
 - `prune`, `keep` and `refetch` (they delete or replace data); import (`delete`).
 - Every parser of bytes from a relay or a reader (`parsers`).
 - The dial guard (`dial-guard`).
-- Access modes, tokens, the signed cookie, trusted proxies, the two reader users, the request budget and the global anonymous cap (`access`).
+- Access modes, tokens, the signed cookie, trusted proxies, the two reader users, the request budget and the quotas (`access`).
 - Output escaping in the templates (`escaping`).
 - Key loading and signing with the identity key and the probe key; the NIP-85 key derivation (`keys`).
 - A migration; the release and signing workflow (`release`).

@@ -12,6 +12,7 @@ use utoipa::IntoResponses;
 use utoipa::openapi::RefOr;
 use utoipa::openapi::response::Response as Described;
 
+use super::client::SITE;
 use super::share::Standing;
 
 /// The way on from `token-required` that only a serve with the pages has.
@@ -91,23 +92,21 @@ impl Problem {
         retry_after_s: u32,
         standing: Option<Standing>,
     ) -> Problem {
+        let of_site = match standing {
+            Some(s) if s.unit == "logins" => "has tried to log in too often in this minute",
+            Some(s) if s.left.is_none() => "has as many requests open as one may have at once",
+            _ => "has used its rows of this minute",
+        };
         let detail = match quota {
             Quota::Token => "the token of this request has used its rows of this minute",
-            Quota::Address if standing.is_some_and(|s| s.unit == "logins") => {
-                "this address has tried to log in too often in this minute"
-            }
-            Quota::Address if standing.is_some_and(|s| s.left.is_none()) => {
-                "this address has as many requests open as one may have at once"
-            }
-            Quota::Address => "this address has used its rows of this minute",
-            Quota::Global => "all readers without a token have used their rows of this minute",
+            Quota::Site => &format!("{SITE} {of_site}"),
             Quota::Busy => {
                 "as many estimates run as one installation makes at once, for all callers together"
             }
         };
         let fix: &[&str] = match quota {
             Quota::Token | Quota::Busy => &["wait for Retry-After"],
-            Quota::Address | Quota::Global => &["wait for Retry-After", "ask with a token"],
+            Quota::Site => &["wait for Retry-After", "ask with a token"],
         };
         let mut problem = Problem::new(ProblemType::RateLimited, "The quota is used", detail, fix)
             .again_in(retry_after_s);
@@ -116,10 +115,9 @@ impl Problem {
         problem
     }
 
-    /// `429` for one more connection to the archive relay than the `most` of an address.
-    pub(crate) fn connections_of_address(most: usize, retry_after_s: u32) -> Problem {
-        let detail =
-            format!("this address has {most} connections to the relay, the most of one address");
+    /// `429` for one more connection to the archive relay than the `most` of a site.
+    pub(crate) fn connections_of_site(most: usize, retry_after_s: u32) -> Problem {
+        let detail = format!("{SITE} has {most} connections to the relay, the most of one");
         let fix = &["close a connection", "wait for Retry-After"];
         let mut problem = Problem::new(
             ProblemType::RateLimited,
@@ -128,7 +126,7 @@ impl Problem {
             fix,
         )
         .again_in(retry_after_s);
-        problem.doc.quota = Some(Quota::Address);
+        problem.doc.quota = Some(Quota::Site);
         problem
     }
 

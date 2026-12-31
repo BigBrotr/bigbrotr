@@ -21,7 +21,7 @@ pub(super) struct Sync {
     pub(super) of: u64,
     /// `None` while a message is answered.
     pub(super) at_rest: Option<Rest>,
-    /// Among those of its address.
+    /// Among those of its site.
     _place: Place,
 }
 

@@ -48,16 +48,16 @@ pub(crate) fn mount(pages: Pages) -> Pages {
 /// The limits of the relay interface (start values, docs/spec/config.md#constants).
 #[derive(Clone, Copy, Debug)]
 pub struct Limits {
-    /// The connections of one client address.
-    pub per_address: usize,
+    /// The connections of one site (`Client::site`).
+    pub per_site: usize,
     /// Those of all clients: fewer than the listener takes, so the pages answer beside a full relay.
     pub connections: usize,
     /// The subscriptions of one connection, with the reads that wait.
     pub subscriptions: usize,
     /// The sessions of NIP-77, and the records of one.
     pub sessions: Caps,
-    /// The sessions of one client address.
-    pub sessions_per_address: usize,
+    /// The sessions of one site.
+    pub sessions_per_site: usize,
     /// The reads at once that take a whole floor set (docs/spec/nip85.md#serve), and how long one waits for its place.
     pub floor_sets: usize,
     pub floor_set_wait: Duration,
@@ -84,11 +84,11 @@ impl Limits {
     }
 
     pub const START: Limits = Limits {
-        per_address: 8,
+        per_site: 8,
         connections: 256,
         subscriptions: 20,
         sessions: Caps::START,
-        sessions_per_address: 4,
+        sessions_per_site: 4,
         floor_sets: 2,
         floor_set_wait: Duration::from_secs(10),
         floor_set_page: Duration::from_secs(30),
@@ -154,7 +154,7 @@ impl Relay {
     }
 }
 
-/// What each client address holds of something of which it gets a few.
+/// What each site holds of something of which it gets a few.
 #[derive(Clone, Default)]
 struct Places(Arc<Mutex<HashMap<IpAddr, usize>>>);
 
@@ -173,16 +173,16 @@ impl Places {
         self.of().values().sum()
     }
 
-    /// One more for `address`, which gets at most `most`.
-    fn take(&self, address: IpAddr, most: usize) -> Option<Place> {
+    /// One more for `site`, which gets at most `most`.
+    fn take(&self, site: IpAddr, most: usize) -> Option<Place> {
         let mut of = self.of();
-        let held = of.get(&address).copied().unwrap_or(0);
+        let held = of.get(&site).copied().unwrap_or(0);
         if held >= most {
             return None;
         }
-        of.insert(address, held + 1);
+        of.insert(site, held + 1);
         Some(Place {
-            of: address,
+            of: site,
             places: self.clone(),
         })
     }
@@ -208,13 +208,13 @@ struct Reader {
     ticket: Option<Ticket>,
     /// The keys that the connection has proven: the events of a restricted kind go to a party of them.
     party: Party,
-    address: IpAddr,
+    site: IpAddr,
 }
 
 impl Reader {
     /// Refuses a client that has to prove a key first.
     fn is_known(&self) -> Result<(), Reason> {
-        let caller = self.app.caller(self.ticket.as_ref(), self.address);
+        let caller = self.app.caller(self.ticket.as_ref(), self.site);
         caller.map(drop).map_err(|e| reason(&e))
     }
 
@@ -256,7 +256,7 @@ impl Reader {
     async fn floor_set(&self) -> Result<floor_sets::Place, Reason> {
         let relay = self.app.relay();
         let wait = relay.limits.floor_set_wait;
-        let place = relay.floor_sets.place(self.address, wait).await;
+        let place = relay.floor_sets.place(self.site, wait).await;
         place.ok_or_else(|| Reason {
             wait_ms: Some(u64::try_from(wait.as_millis()).unwrap_or(u64::MAX)),
             ..Reason::new("rate-limited: floor set busy")
@@ -264,12 +264,12 @@ impl Reader {
     }
 
     /// One read as one request of HTTP: with the token as it stands now, in the queue of its class, under its quotas and
-    /// its budget. The place among the requests at once of its address goes with the answer, to the client.
+    /// its budget. The place among the requests at once of its site goes with the answer, to the client.
     async fn ask<T>(
         &self,
         read: impl AsyncFnOnce(&Query, Budget) -> Result<T, ReadError>,
     ) -> Result<(T, Option<Open>), Problem> {
-        let caller = self.app.caller(self.ticket.as_ref(), self.address)?;
+        let caller = self.app.caller(self.ticket.as_ref(), self.site)?;
         caller.enter().await?;
         let read = read(caller.query(), caller.budget());
         let answer = caller.rows().over(read).await;
@@ -284,7 +284,7 @@ impl Reader {
         records: u64,
         work: impl FnOnce() -> T + Send + 'static,
     ) -> Result<(T, Option<Open>), Problem> {
-        let caller = self.app.caller(self.ticket.as_ref(), self.address)?;
+        let caller = self.app.caller(self.ticket.as_ref(), self.site)?;
         caller.enter().await?;
         caller.rows().add(records);
         let done = tokio::task::spawn_blocking(work).await;
@@ -321,21 +321,21 @@ async fn connect(State(app): State<Arc<App>>, mut request: Request) -> Response 
     if relay.places.all() >= relay.limits.connections {
         return Problem::busy().into_response();
     }
-    let most = relay.limits.per_address;
-    let Some(place) = relay.places.take(client.address, most) else {
-        return Problem::connections_of_address(most, PLACES_RETRY_S).into_response();
+    let most = relay.limits.per_site;
+    let Some(place) = relay.places.take(client.site, most) else {
+        return Problem::connections_of_site(most, PLACES_RETRY_S).into_response();
     };
     let reader = Reader {
         ticket: app.access.ticket(request.headers()),
         party: Party::default(),
-        address: client.address,
+        site: client.site,
         app: Arc::clone(&app),
     };
     let upgrade = hyper::upgrade::on(&mut request);
     let stop = relay.stop.subscribe();
     let conn = relay.conns.fetch_add(1, Ordering::Relaxed);
     // The connection has no deadline of its own while serve works on it, and the session has one. A client that listens is
-    // quiet for a good reason: it keeps its place among those of its address.
+    // quiet for a good reason: it keeps its place among those of its site.
     let held = (place, peer.answering(), peer.working());
     tokio::spawn(async move {
         let _held = held;

@@ -46,13 +46,11 @@ pub(crate) struct AnonymousPlan {
     pub(crate) request_s: u64,
     /// The most memory of one request, in bytes.
     pub(crate) request_memory_bytes: u64,
-    /// The rows that one address may read in a minute.
-    pub(crate) address_rows_per_minute: u64,
-    /// The requests at once of one address.
-    pub(crate) address_requests: usize,
-    /// Of all addresses together.
-    pub(crate) rows_per_minute: u64,
-    /// The requests at once of all addresses together.
+    /// The rows that one site, an IPv4 address or an IPv6 /48, may read in a minute.
+    pub(crate) site_rows_per_minute: u64,
+    /// The requests at once of one site.
+    pub(crate) site_requests: usize,
+    /// The requests at once of all sites together.
     pub(crate) requests: usize,
     /// The requests that may wait for a place.
     pub(crate) waiting: usize,
@@ -126,9 +124,8 @@ impl AnonymousPlan {
             request_rows: request.max_rows_to_read,
             request_s: request.max_time.as_secs(),
             request_memory_bytes: ANONYMOUS_MEMORY,
-            address_rows_per_minute: limits.address_rows,
-            address_requests: limits.address_open,
-            rows_per_minute: limits.anonymous_rows,
+            site_rows_per_minute: limits.site_rows,
+            site_requests: limits.site_open,
             requests: limits.anonymous_slots,
             waiting: limits.waiting,
         }

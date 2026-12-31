@@ -148,7 +148,7 @@ async fn refusal(client: &mut Client, sub: &str, filter: Value) -> Value {
 }
 
 // Property: a filter with more events than a session takes gets both numbers in words and the cap as a number that the
-// client of collect reads; a third session of a connection, a fifth of an address and one over the limit of the relay
+// client of collect reads; a third session of a connection, a fifth of a site and one over the limit of the relay
 // are refused before a read; a closed session, one that a message outside the protocol ended, and a closed
 // connection give their places back. Source of truth:
 // docs/spec/api.md#archive-relay ("The NIP-77 cap") and the limits of this test.
@@ -210,7 +210,7 @@ async fn neg_caps() {
     refused(
         &mut third,
         "a",
-        "this address has 4 sessions, the most of one",
+        "the site of this client (its IPv4 address, or the /48 of its IPv6 address) has 4 sessions, the most of one",
     )
     .await;
     let mut other = from("203.0.113.2").await;

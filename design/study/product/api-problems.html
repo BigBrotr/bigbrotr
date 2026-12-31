@@ -72,7 +72,7 @@
       <tr><td class="r">404</td><td class="lead"><a href="#not-found"><code>not-found</code></a></td><td class="w br"><span class="say">Id, address, relay or question not present, index complete.</span></td><td data-k="exit">4</td></tr>
       <tr><td class="r">413</td><td class="lead"><a href="#body-too-large"><code>body-too-large</code></a></td><td class="w br"><span class="say">POST body over <span class="q"><span class="d">64</span><span class="unit">&nbsp;KiB</span></span>.</span></td><td class="w muted" data-k="exit">– <span class="unit">the command line sends no body</span></td></tr>
       <tr><td class="r">422</td><td class="lead"><a href="#query-too-broad"><code>query-too-broad</code></a></td><td class="w br"><span class="say">The estimate is over the request budget.</span></td><td data-k="exit">2</td></tr>
-      <tr><td class="r">429</td><td class="lead"><a href="#rate-limited"><code>rate-limited</code></a></td><td class="w br"><span class="say">The token quota, the address quota or the global anonymous cap is used.</span></td><td class="w muted" data-k="exit">– <span class="unit">no quota on the command line</span></td></tr>
+      <tr><td class="r">429</td><td class="lead"><a href="#rate-limited"><code>rate-limited</code></a></td><td class="w br"><span class="say">The quota of the token or of the site is used.</span></td><td class="w muted" data-k="exit">– <span class="unit">no quota on the command line</span></td></tr>
       <tr><td class="r">503</td><td class="lead"><a href="#index-incomplete"><code>index-incomplete</code></a></td><td class="w br"><span class="say">Not found while a lookup table is rebuilt for an insert day; <code>detail</code> names the day and the progress.</span></td><td data-k="exit">1</td></tr>
       <tr><td class="r">503</td><td class="lead"><a href="#busy"><code>busy</code></a></td><td class="w br"><span class="say">The query queue of the caller's class is full.</span></td><td class="w muted" data-k="exit">– <span class="unit">the command line has no queue</span></td></tr>
       <tr><td class="r">503</td><td class="lead"><a href="#store-unavailable"><code>store-unavailable</code></a></td><td class="w br"><span class="say">ClickHouse does not answer.</span></td><td data-k="exit">1</td></tr>
@@ -191,7 +191,7 @@
 </section>
 <section class="prob" id="rate-limited" aria-labelledby="h-rate-limited">
   <div class="head"><h2 id="h-rate-limited">rate-limited</h2><span class="st">429 <span class="w">Too Many Requests</span></span></div>
-  <p class="say">The token quota, the address quota or the global anonymous cap is used.</p>
+  <p class="say">The quota of the token or of the site is used.</p>
   <dl class="facts">
     <dt>Title</dt><dd>A quota is used up</dd>
     <dt>What to do</dt><dd>Wait for <code>Retry-After</code>.</dd>

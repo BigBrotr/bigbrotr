@@ -47,7 +47,7 @@ pub(super) struct Events {
     pub(super) events: Vec<ServedEvent>,
     /// Those of them that `History::whole` does not know.
     pub(super) ids: Vec<EventId>,
-    /// The place of the read among those of its address, which the answer keeps.
+    /// The place of the read among those of its site, which the answer keeps.
     pub(super) open: Option<Open>,
     /// The answer is whole.
     pub(super) end: Option<Hint>,
@@ -76,7 +76,7 @@ impl Source {
     async fn fill(&mut self, reader: &Reader, bytes: u64) -> Result<Option<Open>, Reason> {
         let mut place = None;
         while self.page.is_empty() && !self.is_read {
-            // each read is a request of its address, and one `REQ` is no more than one of those at once
+            // each read is a request of its site, and one `REQ` is no more than one of those at once
             drop(place.take());
             let filter = Filter {
                 limit: u16::try_from(self.left).unwrap_or(u16::MAX).min(MAX_LIMIT),

@@ -83,9 +83,9 @@ fn token(form: &str) -> Result<Option<String>, Problem> {
 }
 
 /// The session of the token `secret`, or the form again. The way on is always the home: a target from the request
-/// would send the reader wherever a link says. An address has a few tries a minute, right ones too.
+/// would send the reader wherever a link says. A site has a few tries a minute, right ones too.
 fn open(app: &App, context: Context, client: Client, secret: &str) -> Result<Response, Problem> {
-    app.try_login(client.address)?;
+    app.try_login(client.site)?;
     let Some(token) = app.access.token(secret.as_bytes()) else {
         let mut response = super::answer(StatusCode::UNAUTHORIZED, page(context, true));
         response

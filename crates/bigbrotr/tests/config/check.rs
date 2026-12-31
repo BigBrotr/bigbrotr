@@ -4235,18 +4235,8 @@ async fn exposed_limits_are_those_of_serve() {
     let serve = Limits::START;
     assert_eq!(serve.window, std::time::Duration::from_secs(60));
     assert_eq!(
-        (
-            plan.address_rows_per_minute,
-            plan.address_requests,
-            plan.rows_per_minute,
-            plan.waiting
-        ),
-        (
-            serve.address_rows,
-            serve.address_open,
-            serve.anonymous_rows,
-            serve.waiting
-        )
+        (plan.site_rows_per_minute, plan.site_requests, plan.waiting),
+        (serve.site_rows, serve.site_open, serve.waiting)
     );
 
     let marks = bigbrotr_serve::marks(&bigbrotr_serve::settings::Surface::ALL);
