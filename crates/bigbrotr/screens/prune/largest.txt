@@ -3,7 +3,7 @@ plan     kind 65535
          9,999,999,999,999 events, 9,999,999,999,999 rows in 22 partitions
          kind 65534
          9,999,999,999,999 events, 9,999,999,999,999 rows in 22 partitions
-         the events go, with their sightings, transitions and spot checks
+         the events go, with their copies
 frees    about 10 TB (estimate), as maintain compacts
          22 partitions (before 2020, 2020-06, 2021-06, 2022-06, 2023-06,
          2024-06, 2025-06, 2026-06, 2027-06, 2028-06, 2029-06, 2030-06, 2031-06,

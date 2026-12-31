@@ -1,6 +1,5 @@
 $ bigbrotr coverage --by month --month 2026-11
-MONTH    RELAYS  COVERED     PARTIAL  REFUSED  PAUSED  NOT ASKED  EVENTS
-2026-11   1,482  1,294 87 %       92       40      12         44  58.2 M
+MONTH    RELAYS  COVERED     NOT COVERED
+2026-11   1,482  1,294 87 %          188
 
-a relay that was not asked is unknown: it says nothing of its events
-complete to 2026-12-09
+of a relay that did not cover a month nobody knows here what it has of it

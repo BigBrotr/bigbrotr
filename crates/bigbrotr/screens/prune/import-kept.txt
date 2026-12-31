@@ -1,7 +1,7 @@
 $ bigbrotr prune --import 2 --confirm=2
 plan     import 2, from jsonl:archive-2024 on 2027-05-20
-         9,879,959 sightings go: each one with src = 2
-         3,103,208 events go: no other source has a sighting of them
+         9,879,959 copies go: each one with import_id = 2
+         3,103,208 events go: no other source has a copy of them
          41,204 events stay: collect can have received them with no trace,
          as provenance was off or pruned since they came
          the relays that it added to the registry stay
@@ -14,7 +14,7 @@ rebuild  every statistics table, without import 2:
 backup   there is none: what goes is gone for good
 collect  stands still until the prune ends: no relay is read;
          then it asks the relays for the gap
-✓ removed import 2: 9,879,959 sightings, 3,103,208 events
+✓ removed import 2: 9,879,959 copies, 3,103,208 events
 later    maintain compacts 14 partitions
          and rebuilds 27 statistics tables
          progress: bigbrotr status

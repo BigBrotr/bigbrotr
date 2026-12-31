@@ -10,14 +10,12 @@ changes since the last bigbrotr config env
         bigbrotr refetch --kinds 5
       it asks the relays that served each id; an id that no relay serves any
       more stays meta
-      then maintain rebuilds deletion, facet_day, facet_month
   collect.kinds."30023"       meta → lean                 bigbrotr.toml:21
       new and imported events of kind 30023 are stored with tags and signature
       rows already stored stay meta. To make them lean:
         bigbrotr refetch --kinds 30023
       it asks the relays that served each id; an id that no relay serves any
       more stays meta
-      then maintain rebuilds facet_day, facet_month
   collect.kinds.encrypted     full → lean                 line removed: default
       new events of kinds 4, 13, 445, 1059, 1234, 7374-7376, 10013, 17375,
       30024, 31234 are stored without content

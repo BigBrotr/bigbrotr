@@ -1,54 +1,54 @@
 $ bigbrotr relay sync wss://nos.lol --since 2024-05-15 --until 2026-10-31 --dry-run
 The relay has 149,999,970 ids that are new here: 149,999,970 bodies to ask.
-relay     wss://nos.lol · relay 17 · nip77
+relay     wss://nos.lol · relay 17
 window    created 2024-05-15 → 2026-10-31
 here      149,999,940 ids · read in 3.1 s
-1/30      2024-05-15 → 2024-06-13 · COUNT 4,999,999 · 4,999,999 ids there
-          4,999,998 here · 1.4 s
+1/30      2024-05-15 → 2024-06-13 · 4,999,999 ids there · 4,999,998 here
+          1.4 s
           4,999,999 ids new here, 0 of them stored already · 4,999,999 to ask
           4,999,998 no longer there
-2/30      2024-06-14 → 2024-07-13 · COUNT 4,999,999 · 4,999,999 ids there
-          4,999,998 here · 1.4 s
+2/30      2024-06-14 → 2024-07-13 · 4,999,999 ids there · 4,999,998 here
+          1.4 s
           4,999,999 ids new here, 0 of them stored already · 4,999,999 to ask
           4,999,998 no longer there
-3/30      2024-07-14 → 2024-08-12 · COUNT 4,999,999 · 4,999,999 ids there
-          4,999,998 here · 1.4 s
+3/30      2024-07-14 → 2024-08-12 · 4,999,999 ids there · 4,999,998 here
+          1.4 s
           4,999,999 ids new here, 0 of them stored already · 4,999,999 to ask
           4,999,998 no longer there
-4/30      2024-08-13 → 2024-09-11 · COUNT 4,999,999 · 4,999,999 ids there
-          4,999,998 here · 1.4 s
+4/30      2024-08-13 → 2024-09-11 · 4,999,999 ids there · 4,999,998 here
+          1.4 s
           4,999,999 ids new here, 0 of them stored already · 4,999,999 to ask
           4,999,998 no longer there
-5/30      2024-09-12 → 2024-10-11 · COUNT 4,999,999 · 4,999,999 ids there
-          4,999,998 here · 1.4 s
+5/30      2024-09-12 → 2024-10-11 · 4,999,999 ids there · 4,999,998 here
+          1.4 s
           4,999,999 ids new here, 0 of them stored already · 4,999,999 to ask
           4,999,998 no longer there
-6/30      2024-10-12 → 2024-11-10 · COUNT 4,999,999 · 4,999,999 ids there
-          4,999,998 here · 1.4 s
+6/30      2024-10-12 → 2024-11-10 · 4,999,999 ids there · 4,999,998 here
+          1.4 s
           4,999,999 ids new here, 0 of them stored already · 4,999,999 to ask
           4,999,998 no longer there
-7/30      2024-11-11 → 2024-12-10 · COUNT 4,999,999 · 4,999,999 ids there
-          4,999,998 here · 1.4 s
+7/30      2024-11-11 → 2024-12-10 · 4,999,999 ids there · 4,999,998 here
+          1.4 s
           4,999,999 ids new here, 0 of them stored already · 4,999,999 to ask
           4,999,998 no longer there
-8/30      2024-12-11 → 2025-01-09 · COUNT 4,999,999 · 4,999,999 ids there
-          4,999,998 here · 1.4 s
+8/30      2024-12-11 → 2025-01-09 · 4,999,999 ids there · 4,999,998 here
+          1.4 s
           4,999,999 ids new here, 0 of them stored already · 4,999,999 to ask
           4,999,998 no longer there
-9/30      2025-01-10 → 2025-02-08 · COUNT 4,999,999 · 4,999,999 ids there
-          4,999,998 here · 1.4 s
+9/30      2025-01-10 → 2025-02-08 · 4,999,999 ids there · 4,999,998 here
+          1.4 s
           4,999,999 ids new here, 0 of them stored already · 4,999,999 to ask
           4,999,998 no longer there
-10/30     2025-02-09 → 2025-03-10 · COUNT 4,999,999 · 4,999,999 ids there
-          4,999,998 here · 1.4 s
+10/30     2025-02-09 → 2025-03-10 · 4,999,999 ids there · 4,999,998 here
+          1.4 s
           4,999,999 ids new here, 0 of them stored already · 4,999,999 to ask
           4,999,998 no longer there
-11/30     2025-03-11 → 2025-04-09 · COUNT 4,999,999 · 4,999,999 ids there
-          4,999,998 here · 1.4 s
+11/30     2025-03-11 → 2025-04-09 · 4,999,999 ids there · 4,999,998 here
+          1.4 s
           4,999,999 ids new here, 0 of them stored already · 4,999,999 to ask
           4,999,998 no longer there
-12/30     2025-04-10 → 2025-05-09 · COUNT 4,999,999 · 4,999,999 ids there
-          4,999,998 here · 1.4 s
+12/30     2025-04-10 → 2025-05-09 · 4,999,999 ids there · 4,999,998 here
+          1.4 s
           4,999,999 ids new here, 0 of them stored already · 4,999,999 to ask
           4,999,998 no longer there
           … 18 more parts, all in --json

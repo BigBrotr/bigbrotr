@@ -1,7 +1,6 @@
 $ bigbrotr status history
 History is as fast as the hosts let it ask: 412 relays wait for the pace of a
-host. A higher requests_per_minute in bigbrotr.toml can make it faster. Nothing
-to do.
+host. No setting makes it faster. Nothing to do.
 history   1,211 of 1,812 relays done, 598 begun
           since all · 98,204 of 152,208 months done
           half of the relays are done down to 2024-03-01

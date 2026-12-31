@@ -1,7 +1,7 @@
 $ bigbrotr relay show wss://relay.example.com
 This relay is up, but not always, and is read each hour or each day.
 relay       wss://relay.example.com
-            204 · clearnet · class nip77 · at most 500 events an answer
+            204 · clearnet
 state       ◐ active    it answers, but 2 of 3 checks failed since 2026-12-09
                         09:12 UTC
 discovered  2024-03-11 08:02:51 UTC · source event
@@ -14,18 +14,16 @@ pace        checked every 7.5 h, not every 30 min: host relay.example.com has 40
             active relays (the census opens at most 10 new connections an hour
             to a host)
 live        socket revisit (over the limit of live relays at one address)
-            sockets live 0, history 1
-            no live session
+            not heard live now
             0 events/s now
             0.4 % of the new events of the last 24 h came from no other relay
-received    544,918 in the last 24 h · 0 announced
-            1,733,207 in all · 9,104,331 announced · 0 rejected
+received    544,918 in the last 24 h
+            1,733,207 in all · 0 rejected
 history     all of it, from 2021-01
-            last history session ok
 collection  seen in 30 d 38,204,117 events · on no other relay in 2026-11: 0.4 %
             beside 1,294 relays that covered it · 66.2 % declared by the author
             34.1 % of its live events came here from it first in 2026-11
-removals    2026-11: superseded 2,611 · deleted 340 · expired 41 · retention 0
+removals    2026-11: superseded 2,611 · deleted 340 · expired 41
             unexplained 112 (under 0.1 % of 1,220,400 audited) · back 12
 keeps       90 d measured, kind 7: 30 d · audited 2026-12-08
             states that it keeps kinds 1 7: 90 d, 365 d

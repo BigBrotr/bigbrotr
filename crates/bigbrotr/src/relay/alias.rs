@@ -127,8 +127,8 @@ impl Wanted {
             Some(to) => {
                 let of = inert_line(&to.url);
                 format!(
-                    "Make {url} (relay {id}, {}) an alias of {of} (relay {})?\nIts {} copies in all sessions stay in the \
-                     record and count under {of} from the next relay map.\n",
+                    "Make {url} (relay {id}, {}) an alias of {of} (relay {})?\nIts {} events stay in the record and \
+                     count under {of} from the next relay map.\n",
                     word(&address.state),
                     to.relay_id,
                     thousands(address.received.total)

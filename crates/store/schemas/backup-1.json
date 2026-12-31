@@ -137,7 +137,7 @@
       "properties": {
         "insert_day": {
           "title": "Insert day",
-          "description": "`YYYY-MM-DD`: the day of that epoch, or that of the lane of collect that is behind while collect runs. A manifest without this key does not read: a restore that did not know the cut would leave the events without a sighting of that day unrepaired.",
+          "description": "`YYYY-MM-DD`: the day of that epoch, or that of the lane of collect that is behind while collect runs. A manifest without this key does not read: a restore that did not know the cut would leave the events without a copy of that day unrepaired.",
           "type": [
             "string",
             "null"

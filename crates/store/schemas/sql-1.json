@@ -96,7 +96,7 @@
         },
         "slow": {
           "title": "Slow",
-          "description": "The statement reads the events or the sightings with no kind and no `created_at` range: add both.",
+          "description": "The statement reads the events or the copies with no kind and no `created_at` range: add both.",
           "type": "boolean"
         },
         "subquery_rows": {

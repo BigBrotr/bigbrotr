@@ -1,7 +1,7 @@
 $ bigbrotr prune --author npub1sg6…63m
 plan     author npub1sg6plzptd64u62a878hep2kev88swjh3tw00gjsfl8f237lmu63q0uf63m
          1,204 events · 41,118 rows in 3 partitions
-         the events go, with their sightings, transitions and spot checks;
+         the events go, with their copies;
          after this prune an answer names the author only where others do:
          in a follow list, a reaction, a zap;
          no copy of a relay or of an import brings one back;

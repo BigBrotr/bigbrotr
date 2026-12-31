@@ -1,14 +1,14 @@
 $ bigbrotr relay sync wss://nos.lol --month 2026-11 --dry-run
 The relay has 125,409 ids that are new here: 2,678 bodies to ask.
-relay     wss://nos.lol · relay 17 · nip77
+relay     wss://nos.lol · relay 17
 window    created 2026-11-01 → 2026-11-30
 here      626,132 ids · read in 3.1 s
-1/2       2026-11-15 12:34:56 → 2026-11-30 23:59:59 · COUNT 370,905
-          370,905 ids there · 306,018 here · 1.4 s
+1/2       2026-11-15 12:34:56 → 2026-11-30 23:59:59 · 370,905 ids there
+          306,018 here · 1.4 s
           64,902 ids new here, 64,041 of them stored already · 861 to ask
           15 no longer there
-2/2       2026-11-01 00:00:00 → 2026-11-15 12:34:55 · COUNT 380,610
-          380,610 ids there · 320,114 here · 1.4 s
+2/2       2026-11-01 00:00:00 → 2026-11-15 12:34:55 · 380,610 ids there
+          320,114 here · 1.4 s
           60,507 ids new here, 58,690 of them stored already · 1,817 to ask
           11 no longer there
 total     751,515 ids there

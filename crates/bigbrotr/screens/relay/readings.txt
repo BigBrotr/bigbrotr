@@ -1,0 +1,5 @@
+$ bigbrotr relay show wss://relay.primal.net --readings --limit 2
+STARTED (UTC)     METHOD  READ (UTC)               RECEIVED  OUTCOME      REASON
+2026-12-03 12:59  neg     2026-11-28 → 2026-11-29     1,204  complete     —
+2026-11-28 17:05  live    —                          41,022  interrupted  con…
+next: --cursor eyJrIjpbMTc5NTg4NTUwMDAxNl0sImYiOiI1YTBjOWUyZDQxYjc4ZjMzIn0

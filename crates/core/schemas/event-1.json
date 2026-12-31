@@ -420,13 +420,6 @@
           "format": "uint64",
           "minimum": 0
         },
-        "retention": {
-          "title": "Retention",
-          "description": "The relays that dropped it with every older event: it was older than they keep.",
-          "type": "integer",
-          "format": "uint64",
-          "minimum": 0
-        },
         "superseded": {
           "title": "Superseded",
           "description": "The relays that dropped it after a newer version came.",
@@ -443,7 +436,6 @@
         }
       },
       "required": [
-        "retention",
         "superseded",
         "deleted",
         "expired",
@@ -617,7 +609,7 @@
       ]
     },
     "SightingCounts": {
-      "description": "The sighting rows of the event by method (`bb.sightings_of`).",
+      "description": "The sightings of the event by method: a relay, a method, an access and an import run count once (`bb.presence_changes_of`).",
       "type": "object",
       "properties": {
         "by_method": {
@@ -627,7 +619,7 @@
         },
         "first_live_ms": {
           "title": "First live",
-          "description": "The first `live` sighting of this installation (`src = 0`); null when no relay sent it live.",
+          "description": "The first `live` sighting of this installation; null when no relay sent it live.",
           "type": [
             "integer",
             "null"
@@ -670,21 +662,21 @@
       "properties": {
         "not_asked": {
           "title": "Not asked",
-          "description": "No closed history session covers that time.",
+          "description": "No reading asked for that time and kind.",
           "type": "integer",
           "format": "uint64",
           "minimum": 0
         },
         "not_provable": {
           "title": "Not provable",
-          "description": "A session exists but cannot prove absence.",
+          "description": "A reading got through, and cannot prove absence.",
           "type": "integer",
           "format": "uint64",
           "minimum": 0
         },
         "refused": {
           "title": "Refused",
-          "description": "The sessions over that time ended `refused_auth`, `refused_size` or `refused_age`.",
+          "description": "The relay refused each reading that asked.",
           "type": "integer",
           "format": "uint64",
           "minimum": 0

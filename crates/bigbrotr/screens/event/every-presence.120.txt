@@ -21,10 +21,9 @@ of 1,482 relays, at 2026-12-09 10:42:17 UTC
   wss://nos.lol             ● served     imported (import 3)  2026-11-28 17:05:02.118  —
   wss://nos.lol             ● served     req auth             2026-11-28 17:05:02.118  —
   wss://relay.nostr.bg      ◐ announced  neg                  2026-11-28 17:05:02.118  —
-  wss://relay.example.org   ○ absent     req                  2026-11-28 17:05:02.118  —
-absent    an ok history session covered 14:03:11 without it, or a later audit
-          found it gone; each as of its session's start
+absent    a reading of history got through 14:03:11 without it, or noticed that
+          it vanished; each as of that time
           --relays --presence absent lists them with proofs and dates
-unknown   not asked: no ok session covers that time yet
+unknown   not asked: no reading got to that time yet
           refused: the relay refused that window
-          not provable: a session exists but cannot prove absence
+          not provable: a reading asked, and cannot prove absence

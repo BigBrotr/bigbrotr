@@ -1,6 +1,6 @@
 $ bigbrotr prune --before 2025-01 --dry-run
 plan     drop 48 months, 2021-01 → 2024-12
-         their events, sightings, transitions, samples and indexes
+         their events, copies and indexes
 frees    about 412 GB at once
 keeps    the newest profile, contact list and relay list of each author,
          and the requests to delete or to vanish that name one;

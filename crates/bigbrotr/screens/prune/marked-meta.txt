@@ -3,7 +3,7 @@ plan     events marked up to 2027-05-17 → meta, for good
          1,204,772 events in 61 partitions
          deleted 1,020,518 · expired 181,240 · vanished 3,014
          content, signature and the tags but d and expiration go;
-         id, author, kind, time, marks and sightings stay
+         id, author, kind, time, marks and copies stay
          requests (kinds 5 and 62) and the events that this
          installation signed stay as they are
 gone     from every page, route and export now

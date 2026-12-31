@@ -93,9 +93,10 @@ files       .env generated block matches
   new_connections_per_second
                 20 → collect 67 ms · census 200 ms        default
                 between opens
-  requests_per_minute
-                60                                        default
-  page_max      5,000 → 2,808 events at this memory       default
+  questions_at_once
+                2                                         default
+  read_again_percent
+                25                                        default
   own_hosts     none                                      default
   quiet_hour    03:00                                     default
   arrivals      35 days                                   default

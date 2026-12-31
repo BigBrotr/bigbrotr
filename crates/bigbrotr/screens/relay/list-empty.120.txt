@@ -1,5 +1,5 @@
 $ bigbrotr relay list --health unknown
-RELAY  STATE  HEALTH  CLASS  OPEN P50  SEEN 30D  ON NO OTHER
+RELAY  STATE  HEALTH  OPEN P50  SEEN 30D  ON NO OTHER
 0 matching
 collected 1,482 · known 21,604
 wait (rate limit) 9 · refuse this installation 3

@@ -25,9 +25,8 @@ $ bigbrotr doctor
               on 1,688 relays
               received 2027-05-12 09:11 → 2027-05-17 23:58 UTC, in 5 d 15 h
 ✗ invariants  checked to insert day 2027-05-17, and the open days now
-              sightings without event 0 (prune in progress)
-              events without sighting 6 (prune in progress)
-              cursors beyond acknowledged 41
+              copies without event 0 (prune in progress)
+              events without copy 6 (prune in progress)
 ✓ parts       snapshot of 2027-05-18 03:00 UTC
   disk        3.19 TB free · 88.6 % of the volume
               history stops at 52 GB · live stops at 41 GB

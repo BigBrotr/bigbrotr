@@ -1294,14 +1294,7 @@
         },
         "host_pace": {
           "title": "Host pace",
-          "description": "Its host had its requests of this minute, or asked for a pause.",
-          "type": "integer",
-          "format": "uint32",
-          "minimum": 0
-        },
-        "host_pace_at_key": {
-          "title": "Host pace at key",
-          "description": "Of `host_pace`, the relays whose host showed no limit below `requests_per_minute`, while that key can be higher.",
+          "description": "Its host asked for a pause.",
           "type": "integer",
           "format": "uint32",
           "minimum": 0
@@ -1359,7 +1352,6 @@
       "required": [
         "asked",
         "host_pace",
-        "host_pace_at_key",
         "hourly_connections",
         "relay_wait",
         "memory",

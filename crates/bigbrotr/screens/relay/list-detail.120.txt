@@ -1,20 +1,20 @@
 $ bigbrotr relay list -v
-RELAY                     STATE     HEALTH  CLASS  OPEN P50  SEEN 30D    ON NO OTHER 2026-11
-wss://relay.damus.io      ● active  up      nip77  121 ms    18,204,118  3.1 % (of 1,294 covering)
+RELAY                     STATE     HEALTH  OPEN P50  SEEN 30D    ON NO OTHER 2026-11
+wss://relay.damus.io      ● active  up      121 ms    18,204,118  3.1 % (of 1,294 covering)
   access open · writes stored, kept 24 h
   keeps 90 d measured, kind 7: 30 d, 365 d declared · declared by 41,207 authors
-wss://nos.lol             ● active  up      nip77  143 ms    16,912,005  1.9 % (of 1,294 covering)
+wss://nos.lol             ● active  up      143 ms    16,912,005  1.9 % (of 1,294 covering)
   access auth · writes refused · keeps no limit seen, 2 kinds sooner
   declared by 1 author · serves direct-message kinds without AUTH
-wss://relay.primal.net    ● active  up      paged  188 ms    14,880,417  4.4 % (of 1,294 covering)
+wss://relay.primal.net    ● active  up      188 ms    14,880,417  4.4 % (of 1,294 covering)
   access payment · writes stored, readable late
   keeps not asked again yet, declared by kind · declared by 0 authors
-wss://relay.nostr.bg      ◐ active  up      paged  402 ms     2,901,330  0.8 % (of 1,294 covering)
+wss://relay.nostr.bg      ◐ active  up      402 ms     2,901,330  0.8 % (of 1,294 covering)
   it answers, but 2 of 3 checks failed since 2026-12-09 09:05 UTC
   access not measured here · writes not tested · keeps not asked again yet
-wss://relay.noswhere.com  ● active  up      live   347 ms       611,020  0.2 % (of 1,294 covering)
+wss://relay.noswhere.com  ● active  up      347 ms       611,020  0.2 % (of 1,294 covering)
   access not measured here · writes not tested · keeps not asked again yet
-wss://relay.example.net   ○ active  down    —      —                  0  —
+wss://relay.example.net   ○ active  down    —                  0  —
   access not measured here · writes not tested · keeps not asked again yet
 … 1,476 more
 1,482 matching

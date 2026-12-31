@@ -24,9 +24,9 @@ of 100 relays, at 2027-05-14 09:41:12 UTC
   wss://relay.primal.net    ● served     live    2027-05-14 08:58:22.617  < 2 s
   wss://nostr.mom           ● served     live    2027-05-14 08:58:25.080  +4.1 s
   wss://relay.snort.social  ◐ announced  neg     2027-05-14 09:31:07.112  —
-absent    an ok history session covered 08:58:21 without it, or a later audit
-          found it gone; each as of its session's start
+absent    a reading of history got through 08:58:21 without it, or noticed that
+          it vanished; each as of that time
           --relays --presence absent lists them with proofs and dates
-unknown   not asked: no ok session covers that time yet
+unknown   not asked: no reading got to that time yet
           refused: the relay refused that window
-          not provable: a session exists but cannot prove absence
+          not provable: a reading asked, and cannot prove absence
