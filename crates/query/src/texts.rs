@@ -33,7 +33,11 @@ impl Query {
     pub(crate) async fn texts(&self, ids: &[EventId], rest: Rest) -> Result<Texts, ReadError> {
         let mut texts = Texts::default();
         let read = rest.extra(async |rest| self.add_texts(ids, rest, &mut texts).await);
-        texts.word = read.await?.err();
+        texts.word = match read.await {
+            // an id that the index lacks can be of an event that it does not have yet
+            Err(ReadError::IndexIncomplete(_)) => Some(MissingWord::NotMeasured),
+            read => read?.err(),
+        };
         Ok(texts)
     }
 

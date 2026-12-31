@@ -97,7 +97,7 @@ struct Row {
     id: String,
     /// None for an event that is not in the record, or that was not looked up.
     stored: Option<Stored>,
-    /// Whether the time of the page ended before the event was looked up.
+    /// Whether the event was not looked up.
     is_unread: bool,
 }
 

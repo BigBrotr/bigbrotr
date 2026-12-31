@@ -768,7 +768,7 @@ impl Paged for CitedDoc {
                         row.push(format!("{ranked}{}: {text}", short(&author)));
                     }
                     (None, _) if style.tty => row.push(match i.stored {
-                        None => format!("{ranked}not read in the time of this answer"),
+                        None => format!("{ranked}not looked up for this answer"),
                         Some(_) => format!("{ranked}not in this record"),
                     }),
                     // a pipe has a field for each

@@ -1992,8 +1992,8 @@ async fn counts_with_marks() {
 }
 
 // Property: an author with more events than the budget reads has every part of the document but `months` and `marked`,
-// which are `null` with `over_budget`; the time is in `months_with_no_time`. Source of truth: the same document with a
-// budget for all of its rows, and the number of rows written here.
+// which are `null` with `over_budget`. Source of truth: the same document with a budget for all of its rows, and the number
+// of rows written here.
 #[tokio::test]
 async fn months_over_the_budget() {
     let db = database().await;
@@ -2036,6 +2036,46 @@ async fn months_over_the_budget() {
     whole.missing = cut.missing.clone();
     cut.as_of_ms = whole.as_of_ms;
     assert_eq!(cut, whole);
+}
+
+// Property: where the levels of the kinds do not fit the budget, each kind stands with its number and no level, and
+// `missing` says why. Source of truth: the rows written here: 300 kinds of the author, each among 299 events of others,
+// more than one granule of `events` has.
+#[tokio::test]
+async fn levels_over_the_budget() {
+    let db = database().await;
+    event(&db, 1, A, 0, ago(8), "[]").await;
+    run(
+        &db,
+        &format!(
+            "INSERT INTO events (kind, pubkey, created_at, id, level, ins) \
+             SELECT 2000 + number % 300, if(number < 300, unhex('{}'), SHA256(toString(number))), {}, \
+                    SHA256(concat('e', toString(number))), 'full', {D} FROM numbers(90000)",
+            hex::encode(A),
+            ago(7)
+        ),
+    )
+    .await;
+    located(&db).await;
+    close(&db, D).await;
+    let q = query(&db).await;
+    let levels = |doc: AuthorDoc| -> Vec<(u16, u64, Option<Stored>)> {
+        let kinds = doc.kinds.unwrap().into_iter();
+        kinds.map(|k| (k.kind, k.events, k.level)).collect()
+    };
+    let mut whole = levels(author(&q, A).await);
+    let is_whole = |(_, events, level): &(u16, u64, Option<Stored>)| {
+        (*events, *level) == (1, Some(Stored::Full))
+    };
+    assert_eq!(whole.len(), 301);
+    assert!(whole.iter().all(is_whole), "{whole:?}");
+    let cut = q.author(&PubKey(A), budget(40_000)).await.unwrap();
+    let word = ("kinds.level", MissingWord::OverBudget);
+    assert!(missing(&cut).contains(&word), "{:?}", cut.missing);
+    for (_, _, level) in &mut whole {
+        *level = None;
+    }
+    assert_eq!(levels(cut), whole);
 }
 
 /// `n` notes of `key`, one a minute back from the end of the window; those from the number `tie` on are of one second. A

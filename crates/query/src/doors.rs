@@ -388,6 +388,10 @@ impl Rest {
         reads: impl AsyncFnOnce(Rest) -> Result<T, E>,
     ) -> Result<Result<T, MissingWord>, E> {
         let rest = self.half();
+        // as `within`: with no time left the reads do not start
+        if rest.ends <= Instant::now() {
+            return Ok(Err(MissingWord::OverBudget));
+        }
         match tokio::time::timeout_at(rest.ends.into(), reads(rest)).await {
             Err(_) => Ok(Err(MissingWord::OverBudget)),
             Ok(Err(e)) if e.is_unfit() => Ok(Err(MissingWord::OverBudget)),
@@ -532,3 +536,6 @@ pub(crate) fn refused(
         fits: None,
     }
 }
+
+#[cfg(test)]
+mod tests;

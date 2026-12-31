@@ -123,8 +123,7 @@ pub struct CitedEvent {
     pub reposts: Option<u64>,
     /// The services that signed a zap receipt for it.
     pub zaps: Option<u64>,
-    /// Whether this record holds the event. Null, with `over_budget` for `items.event` in `missing`, when the time of the
-    /// request ended before it was looked up.
+    /// Whether this record holds the event. Null, with the word of `items.event` in `missing`, when it was not looked up.
     pub stored: Option<bool>,
     /// The signed event, as in `bigbrotr.events/1`; null, as `level` and `marks`, when `stored` is not true.
     pub event: Option<EventBody>,

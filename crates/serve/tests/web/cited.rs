@@ -194,7 +194,7 @@ async fn rows_stand_without_their_events() {
     let wanted: Vec<String> = (76..=100).rev().map(|n| n.to_string()).collect();
     assert_eq!(authors, wanted);
     for row in &rows {
-        let says = "not read in the time of this page";
+        let says = "not looked up for this page";
         assert!(row.iter().any(|cell| cell.contains(says)), "{row:?}");
     }
     let ways = links(within(&list, "events")).into_iter();

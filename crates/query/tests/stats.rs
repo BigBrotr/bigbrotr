@@ -3378,6 +3378,26 @@ async fn cited_events_are_an_extra_of_the_list() {
     }
     want["missing"]["items.event"] = json!("over_budget");
     assert_eq!(inside, want);
+
+    // While the index is built again it proves no miss: the list stands, and says of no event that it is not stored.
+    let begun = "INSERT INTO derived (tbl, done_ins, state, since, updated) \
+                 VALUES ('id_index', 0, 'rebuilding', now(), now())";
+    db.postgres().execute(begun, &[]).await.unwrap();
+    let rebuilt = read(ANSWER).await;
+    for item in want["items"].as_array_mut().unwrap() {
+        item["stored"] = Value::Null;
+    }
+    want["missing"]["items.event"] = json!("not_measured");
+    assert_eq!(rebuilt, want);
+    let only = CitedAsk {
+        only: Some(Only::Stored),
+        ..ask
+    };
+    let refused = stats::cited(&q, &only, WHOLE, ANSWER).await.unwrap_err();
+    assert!(
+        matches!(refused, ReadError::IndexIncomplete(_)),
+        "{refused}"
+    );
 }
 
 // Property: an empty answer says why it is empty: `[]` when nothing exists, null with `not_collected` when none of the

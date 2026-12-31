@@ -4,7 +4,7 @@
 {%- if let Some(of) = row.stored -%}
 <td class="w br"><a href="/events/{{ row.id }}">{% match of.content %}{% when Content::Text(text) %}<span class="stranger" lang="">{{ text }}</span>{% when Content::Not(why) %}{{ why }}{% endmatch %}</a>{% for mark in of.marks %}<span class="unit">&nbsp;· {{ mark }}</span>{% endfor %}</td><td data-k="kind">{{ of.kind }}{% if !of.kind_name.is_empty() %} <span class="unit">{{ of.kind_name }}</span>{% endif %}</td><td data-k="by">{% if let Some(author) = of.author %}<a class="d" href="{{ author.path() }}">{{ author.short() }}</a>{% endif %}</td>
 {%- else if row.is_unread -%}
-<td class="w br"><a href="/events/{{ row.id }}">{{ fmt::short_id(row.id) }}</a> <span class="muted">not read in the time of this page</span></td><td></td><td></td>
+<td class="w br"><a href="/events/{{ row.id }}">{{ fmt::short_id(row.id) }}</a> <span class="muted">not looked up for this page</span></td><td></td><td></td>
 {%- else -%}
 <td class="w br">{{ fmt::short_id(row.id) }} <span class="muted">not in this record</span></td><td></td><td></td>
 {%- endif -%}
