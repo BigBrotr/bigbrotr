@@ -174,7 +174,9 @@ async fn counted_again(installation: &Installation) {
                     "SELECT toString(tuple({columns})) AS row FROM bb_{table} GROUP BY ALL ORDER BY row"
                 )
             } else {
-                format!("SELECT toString(tuple(*)) AS row FROM `{table}` FINAL ORDER BY row")
+                format!(
+                    "SELECT toString(tuple(*)) AS row FROM `{table}` ORDER BY row SETTINGS final = 1"
+                )
             };
             let rows = ch.query(&sql).fetch_all().await;
             rows.unwrap_or_else(|e| panic!("{table}: {e}"))

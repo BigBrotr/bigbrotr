@@ -941,8 +941,13 @@ impl Rebuild<'_> {
         };
         let now = self.now + self.start.elapsed();
         let health = Box::pin(health::run(job, now)).await;
-        let days = day::days(job, self.session, now, self.limits, &self.held);
-        let days = match Box::pin(days).await {
+        let days = async {
+            let mut report = day::days(job, self.session, now, self.limits, &self.held).await?;
+            counts::run(job, self.session, &mut report).await?;
+            Ok(report)
+        };
+        let days: Result<day::Report, Error> = Box::pin(days).await;
+        let days = match days {
             Ok(days) => days.failed.into_iter().map(|f| f.error).collect(),
             Err(error) => vec![error],
         };

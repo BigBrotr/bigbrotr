@@ -15,6 +15,7 @@ async fn log(db: &TempDb, day: u16) {
     let sql = LOG
         .replace("{d:UInt16}", &day.to_string())
         .replace("{kept_from:UInt16}", "0")
+        .replace("{now:Int64}", "toInt64(0)")
         .replace("{names:Array(String)}", &format!("['{names}']"));
     run(db, &target.statement(&sql)).await;
 }

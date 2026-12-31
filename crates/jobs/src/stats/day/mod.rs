@@ -201,11 +201,7 @@ pub async fn run(
     // still meet it.
     session.unlock(LOCK).await?;
     session.unlock(JOB).await?;
-    if let Some(closed) = report.closed {
-        let (failures, waits) = counts::run(job, &session, closed).await?;
-        report.failed.extend(failures);
-        report.waits |= waits;
-    }
+    counts::run(job, &session, &mut report).await?;
     Ok(Some(report))
 }
 

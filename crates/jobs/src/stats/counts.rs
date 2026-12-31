@@ -12,7 +12,7 @@ use bigbrotr_store::ops::prune::statistics;
 use bigbrotr_store::pg::rows::derived::{self, Derived, State};
 use bigbrotr_store::pg::rows::job;
 
-use super::day::Failure;
+use super::day::{Failure, Report};
 use super::failed::{self, Piece};
 use super::rebuild::{Ended, Leaving, Said, Tell};
 use super::run::{Job, Session};
@@ -44,14 +44,12 @@ pub(super) async fn due(job: Job<'_>, session: &Session, closed: Day) -> Result<
     Ok(false)
 }
 
-/// One piece of each count: another heavy job goes between two. Returns the failures, and whether more pieces wait.
-pub(super) async fn run(
-    job: Job<'_>,
-    session: &Session,
-    closed: Day,
-) -> Result<(Vec<Failure>, bool), Error> {
+/// One piece of each count, after the days of the other tables that `report` is of: another heavy job goes between two.
+pub(super) async fn run(job: Job<'_>, session: &Session, report: &mut Report) -> Result<(), Error> {
+    let Some(closed) = report.closed else {
+        return Ok(());
+    };
     let counter = counter(job, closed)?;
-    let (mut failures, mut waits) = (Vec::new(), false);
     for count in COUNTS {
         let table = count.table;
         // A table that lost its rows is counted again without being asked, and this is all that these rows ask for.
@@ -60,13 +58,13 @@ pub(super) async fn run(
         job::end(&session.pg, &rows, true, clock::now()).await?;
         match counter.piece(count).await {
             Ok(piece) => {
-                waits |= piece != count::Piece::Nothing;
+                report.waits |= piece != count::Piece::Nothing;
                 failed::settle_all(session, table).await?;
             }
             Err(Error::HistoryGuard) => {}
             Err(error) => {
                 failed::note(session, table, Piece::Day, &error).await;
-                failures.push(Failure {
+                report.failed.push(Failure {
                     table,
                     day: closed,
                     error,
@@ -75,7 +73,7 @@ pub(super) async fn run(
         }
         say(job, session, count).await?;
     }
-    Ok((failures, waits))
+    Ok(())
 }
 
 /// What `derived` has to say of `count`, and what it says. The epoch is the day on which the numbers began, so it is another

@@ -5,6 +5,7 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use bigbrotr_core::questions::COUNTS;
 use bigbrotr_core::{Event, EventId, Kind, PubKey};
 use bigbrotr_replay::{Config, Handle, Rate, Server};
 use secp256k1::Keypair;
@@ -239,29 +240,32 @@ impl World {
             .await;
         }
         installation.start("maintain").await;
-        let over = Moment(at.0 - DAY_MS).date();
-        if at.0 >= DAY_ONE_MS + DAY_MS {
-            until(&format!("the statistics of {over}"), async || {
-                if lock(&self.seen).cuts.now {
-                    installation.kill("maintain");
-                    lock(&self.seen).cuts.now = false;
-                    installation.start("maintain").await;
-                }
-                let meta = installation.get("/v1/meta").await;
-                let meta: Value = serde_json::from_str(&meta).unwrap_or_default();
-                meta["statistics"]["complete_to"] == over.as_str()
-            })
-            .await;
+        if at.0 < DAY_ONE_MS + DAY_MS {
+            return;
         }
-        let second = self.script().second.len() as u64;
-        until("the counts by the newest relay map", async || {
-            // Each second address is in the map, and no count that stands is of an older one.
-            let sql = "SELECT toUInt8(ifNull((SELECT uniqExact(relay) FROM relay_canon WHERE relay != canonical) = ?, 0) \
-                         AND NOT has(groupArrayIf(map != (SELECT max(version) FROM relay_canon), state = 'stands'), true)) \
-                       FROM counted FINAL";
+        let over = Moment(at.0 - DAY_MS).date();
+        // Each second address is in the relay map, and each count stands at the day that is over, by the newest map.
+        let counted = format!(
+            "SELECT ifNull((SELECT uniqExact(relay) FROM relay_canon WHERE relay != canonical) = {} AND \
+               countIf(day = '{over}' AND map = (SELECT max(version) FROM relay_canon)) = {}, 0) \
+             FROM counted FINAL WHERE state = 'stands'",
+            self.script().second.len(),
+            COUNTS.len(),
+        );
+        until(&format!("the statistics of {over}"), async || {
+            if lock(&self.seen).cuts.now {
+                installation.kill("maintain");
+                lock(&self.seen).cuts.now = false;
+                installation.start("maintain").await;
+            }
             let ch = installation.db.clickhouse();
-            let done = ch.query(sql).bind(second).fetch_one::<u8>().await;
-            done.is_ok_and(|done| done == 1)
+            let counted = ch.query(&counted).fetch_one::<u8>().await;
+            if !counted.is_ok_and(|counted| counted == 1) {
+                return false;
+            }
+            let meta = installation.get("/v1/meta").await;
+            let meta: Value = serde_json::from_str(&meta).unwrap_or_default();
+            meta["statistics"]["complete_to"] == over.as_str()
         })
         .await;
     }

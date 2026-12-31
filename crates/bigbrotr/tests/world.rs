@@ -69,7 +69,8 @@ async fn an_event_that_spreads_counts_once_however_often_maintain_dies() {
         c.gets(&late, "day 9 12:00:00.001").await;
         let all = w.until_killed_at(OF_THE_COUNT, "day 10 01:00").await;
         let days = w.until_killed_at(OF_THE_COUNT, "day 11 01:00").await;
-        assert!(all > days && days >= 3, "killed {all} and {days} times");
+        // The rows of the record, those that a removal took, and the name of both; of a day the rows and the name.
+        assert_eq!((all, days), (3, 2));
         w.asks(SPREAD, Known::Spread, "2026-03\t512").await;
     })
     .await;

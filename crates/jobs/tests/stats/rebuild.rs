@@ -1878,6 +1878,11 @@ async fn a_day_closes_during_a_rebuild() {
     let days: Vec<i32> = stood.iter().map(|at| at[0]).collect();
     assert_eq!(days[..3], [D, D + 1, D + 2]);
     assert!(stood.iter().all(|at| at[1..] == [D, D]), "{stood:?}");
+    let counted = "SELECT table, toUInt16(day) FROM counted FINAL WHERE state = 'stands'";
+    assert_eq!(
+        rig.read(counted).await,
+        [format!("arrival_spread {}", D + 2)]
+    );
 
     rig.run(D + 2).await;
     assert_eq!(rig.read(LOGS).await, alone.read(LOGS).await);
