@@ -118,7 +118,8 @@ pub struct RecordSpan {
     pub first_insert_day: Option<String>,
     /// The last insert day of the statistics (`statistics.complete_to`), `YYYY-MM-DD`; null before the first one.
     pub complete_to: Option<String>,
-    /// The first and the last month of `created_at` that a session read to its end, `YYYY-MM`; null before the first.
+    /// The first and the last month of `created_at` that history sessions read, whole or in part, `YYYY-MM`; null before the
+    /// first.
     pub covered_months: Option<[String; 2]>,
 }
 

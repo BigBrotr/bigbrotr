@@ -3,15 +3,16 @@
 
 use askama::Template;
 use bigbrotr_core::doc::{
-    Asks, DmWithoutAuth, Health, History, HistoryReach, KindRange, Network, OpenSuccess, Reach,
-    RelayAccess, RelayCountsDoc, RelayKeeps, RelayReach, Removals, RetentionEntry, SeenOnNoOther,
-    Vantage, software_name,
+    Asks, DmWithoutAuth, Health, History, HistoryReach, KindRange, MissingWord, Network,
+    OpenSuccess, Reach, RelayAccess, RelayCountsDoc, RelayKeeps, RelayReach, Removals,
+    RetentionEntry, SeenOnNoOther, Vantage, software_name,
 };
 use bigbrotr_core::relay_lines::Form;
 use bigbrotr_core::relay_state::Failing;
 
 use super::fmt::{self, To};
 use super::html::Html;
+use super::question;
 use super::state::{self, Lens};
 
 /// What the health word says, for a reader who has not met it.
@@ -146,9 +147,10 @@ pub(super) fn left_out(o: &OpenSuccess) -> Option<String> {
 pub(super) fn no_other(o: &SeenOnNoOther) -> Html {
     let split = no_other_split(o);
     let share = titled(fmt::share(o.share), split);
-    match o.low_coverage {
-        Some(true) => joined(&[share, low_coverage()]),
-        _ => share,
+    if question::is_low(o.low_coverage) {
+        joined(&[share, low_coverage()])
+    } else {
+        share
     }
 }
 
@@ -223,7 +225,7 @@ pub(super) fn how_far(of: &HistoryReach, more: Option<Html>) -> Html {
 }
 
 pub(super) fn not_audited() -> Html {
-    state::unknown("not audited")
+    state::unknown(MissingWord::NotAudited.label())
 }
 
 /// What a relay names as its software, short: `strfry 1.0.4` of `git+https://github.com/hoytech/strfry.git`, with the
@@ -242,7 +244,7 @@ pub(super) fn software(name: Option<&str>, version: Option<&str>) -> Option<Html
     let parts: Vec<&str> = [software_name(name)].into_iter().chain(version).collect();
     Some(Html::of(&Software {
         whole: fmt::visible(name),
-        short: cut(&fmt::visible(&parts.join(" ")), 48),
+        short: fmt::stated(&parts.join(" ")),
     }))
 }
 
@@ -468,7 +470,7 @@ mod tests {
             assert_eq!(text(shown(nameless, Some("1"))), format!("{nameless} 1"));
         }
         let long = text(shown(&"x".repeat(500), None));
-        assert_eq!(long.chars().count(), 49);
+        assert_eq!(long.chars().count(), 65);
         assert!(!shown("<b>", None).contains("<b>"));
         assert_eq!(software(Some("  "), Some("1")), None);
         assert_eq!(software(None, Some("1")), None);

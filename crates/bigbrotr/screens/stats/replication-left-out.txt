@@ -6,5 +6,5 @@ counted    relays seen holding an event at any time
 events on  1: 4,620,117 · 2: 2,190,044 · 3: 1,402,118 · 4: 1,001,337
            5: 705,316
 missing    kind 20001: not collected
-           kind 445: left out of this question
+           kind 445: not counted for this kind
 complete   to 2026-12-09 · relays covered 1,301 of 1,482 (93 % by events)

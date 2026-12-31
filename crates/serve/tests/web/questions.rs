@@ -4,7 +4,7 @@
 use std::collections::BTreeMap;
 use std::net::SocketAddr;
 
-use bigbrotr_core::doc::{QUESTIONS, thousands};
+use bigbrotr_core::doc::{QUESTIONS, SUMMARY_ASKS, thousands};
 use bigbrotr_core::policy::{KindPolicy, Selector};
 use bigbrotr_core::{Kind, Level};
 use bigbrotr_query::LOOK;
@@ -121,10 +121,11 @@ pub(crate) fn links(page: &[Tag]) -> Vec<&str> {
 fn note_of(doc: &Value, month: &str) -> &'static str {
     let coverage = doc["coverage"].as_array().unwrap();
     let is_low = |of: &Value| of["month"] == month && of["low_coverage"] == true;
-    match month {
-        "2026-12" => "so far",
-        _ if coverage.iter().any(is_low) => "low coverage",
-        _ => "",
+    match (month, coverage.iter().any(is_low)) {
+        ("2026-12", true) => "so far, low coverage",
+        ("2026-12", false) => "so far",
+        (_, true) => "low coverage",
+        (_, false) => "",
     }
 }
 
@@ -142,6 +143,8 @@ pub(crate) fn rows(page: &[Tag], id: &str) -> Vec<Vec<String>> {
                 rows.push(Vec::new());
                 is_cell = false;
             }
+            // a drawing repeats a number of its row
+            "td" if tag.is("barc") => is_cell = false,
             "td" => {
                 rows.last_mut().unwrap().push(tag.text.clone());
                 is_cell = true;
@@ -192,6 +195,26 @@ pub(crate) fn documents(page: &[Tag]) -> Vec<String> {
 pub(crate) async fn document(addr: SocketAddr, page: &[Tag], which: usize) -> Value {
     let documents = documents(page);
     asked(addr, &documents[which], OPS).await.ok()
+}
+
+/// The text of the element that begins at `at`, with that of the pieces in it: the number of an answer is one in the line
+/// that cites it.
+pub(crate) fn whole(tags: &[Tag], at: usize) -> String {
+    let name = &tags[at].name;
+    let end = tags[at..]
+        .iter()
+        .position(|tag| tag.name.strip_prefix('/') == Some(name));
+    said(&tags[at..at + end.unwrap()])
+}
+
+/// Whether one line of `page` is `cite`, byte for byte: that of the answer has the number and its words before it.
+pub(crate) fn has_cite(page: &[Tag], cite: &str) -> bool {
+    let mut codes = (0..page.len()).filter(|at| page[*at].name == "code");
+    codes.any(|at| {
+        let line = whole(page, at);
+        let before = line.strip_suffix(cite);
+        before.is_some_and(|before| before.is_empty() || before.ends_with(" · "))
+    })
 }
 
 /// The pages of the questions that this serve has, each with the parameters of a second request.
@@ -275,10 +298,7 @@ async fn has_the_form(db: &TempDb, addr: SocketAddr, name: &str, path: &str, tar
     }
     let first = document(addr, &page, 0).await;
     let cite = first["cite"].as_str().unwrap();
-    let shown = page
-        .iter()
-        .any(|tag| tag.name == "code" && tag.text == cite);
-    assert!(shown, "{target}: {cite}: {text}");
+    assert!(has_cite(&page, cite), "{target}: {cite}: {text}");
     let command = cite.rsplit_once(" · ").unwrap().1;
     assert!(
         text.contains(&format!("in a terminal: {command}")),
@@ -286,7 +306,7 @@ async fn has_the_form(db: &TempDb, addr: SocketAddr, name: &str, path: &str, tar
     );
     // the parts stand in one order: the question, what can be changed, its numbers, the closed parts
     let main = words(within(&page, "main"));
-    let asks = of.map_or("How did the headline numbers change?", |of| of.asks);
+    let asks = of.map_or(SUMMARY_ASKS, |of| of.asks);
     let mut from = 0;
     for part in [
         "Statistics › ",
@@ -379,7 +399,7 @@ async fn has_the_form(db: &TempDb, addr: SocketAddr, name: &str, path: &str, tar
         assert_eq!(rows(&again, table), rows(&page, table), "{later}");
     } else {
         assert!(
-            text.contains("This table keeps only its last state."),
+            text.contains("Only the last count is kept:"),
             "{target}: {text}"
         );
         // the recipe of the question, where the documentation has one
@@ -398,6 +418,99 @@ async fn has_the_form(db: &TempDb, addr: SocketAddr, name: &str, path: &str, tar
         let rows: u64 = db.clickhouse().query(&rows).fetch_one().await.unwrap();
         assert!(rows > 0, "{target}: {sql}");
     }
+}
+
+// Property (`web::a_month_that_nobody_was_asked_for_has_low_coverage`): a month before the history of the installation has
+// no coverage in any document, and no page takes that for a month that was read whole: its number has the mark of low
+// coverage in each chart and table, the line of the relays says that none was asked, and a change on it has no percent. A
+// month with no number says nothing of its relays. Source of truth: the start of the history, written here, and
+// docs/spec/web.md#state-of-a-period.
+#[tokio::test]
+async fn a_month_that_nobody_was_asked_for_has_low_coverage() {
+    let db = a_year().await;
+    for sql in [
+        "TRUNCATE TABLE config_log".to_owned(),
+        // from 2 July 2026 on
+        "INSERT INTO config_log (at, provenance, levels, since) \
+         VALUES ('2026-07-02 00:00:00', 'all', '{\"default\":\"full\"}', 1782950400)"
+            .to_owned(),
+        // two relays that hold events of 2025, so each month that they were asked for is whole
+        "INSERT INTO relay_span (relay, first_ca, last_ca) SELECT number, 1735689600, 1796256000 FROM numbers(1, 2)"
+            .to_owned(),
+        // the log as it is of a month that no relay was asked for
+        format!(
+            "INSERT INTO headline_log (insert_day, name, start, value, relays_covered, relays_collected, low_coverage, at) \
+             SELECT insert_day, name, start, value, 0, 0, false, now64(3) + 60 FROM headline_log FINAL \
+             WHERE start = '2026-11-01' AND insert_day >= toDate({D} - 9)"
+        ),
+    ] {
+        ch(&db, &sql).await;
+    }
+    let addr = open(&db).await;
+    let is_asked = |month: &str| month >= "2026-07";
+    for (target, table) in [
+        ("/stats/events?period=month&since=all", "nums-over-time"),
+        ("/stats/authors?period=month&since=all", "nums-over-time"),
+        ("/stats/author-volume?kinds=1&since=all", "nums-over-time"),
+        ("/stats/deletions?since=all", "numbers"),
+        ("/stats/replication?kinds=1&since=all", "nums-over-time"),
+        ("/kinds/1", "numbers"),
+    ] {
+        let page = page(addr, target).await;
+        let table = rows(&page, table);
+        let with_number = |row: &&Vec<String>| {
+            row[0].starts_with("202") && row[1].starts_with(|c: char| c.is_ascii_digit())
+        };
+        let months: Vec<&Vec<String>> = table.iter().filter(with_number).collect();
+        let before = months.iter().filter(|row| !is_asked(&row[0])).count();
+        assert!(before >= 5 && before < months.len(), "{target}: {months:?}");
+        for row in months {
+            let is_low = !is_asked(&row[0]) || row[0] == "2026-12";
+            let note = row.last().unwrap();
+            assert_eq!(note.contains("low coverage"), is_low, "{target}: {row:?}");
+        }
+    }
+
+    let nobody = "No relay was asked for the history of June 2026: low coverage";
+    for target in [
+        "/stats/events?month=2026-06",
+        "/stats/authors?month=2026-06",
+        "/stats/author-volume?month=2026-06",
+        "/stats/deletions?month=2026-06",
+    ] {
+        let text = words(&page(addr, target).await);
+        assert!(text.contains(nobody), "{target}: {text}");
+        assert!(text.contains("June 2026 (low coverage)"), "{target}");
+    }
+    let text = words(&page(addr, "/stats/replication?kinds=1&month=2026-06").await);
+    assert!(
+        text.contains("No relay was asked for the history of June 2026 for kind 1"),
+        "{text}"
+    );
+    // the month after it, which every relay gave
+    let text = words(&page(addr, "/stats/authors?month=2026-07").await);
+    assert!(
+        text.contains("collected relays covered July 2026"),
+        "{text}"
+    );
+    assert!(text.contains("June: 37,000, low coverage"), "{text}");
+    // no number, and so no word of who gave it
+    let text = words(&page(addr, "/stats/events?month=2026-06&kinds=12345").await);
+    assert!(!text.contains("No relay was asked"), "{text}");
+
+    let text = words(&page(addr, "/").await);
+    assert!(
+        text.contains("Events seen, November 2026 (low coverage)"),
+        "{text}"
+    );
+    let summary = page(addr, "/stats/summary").await;
+    let november = summary.iter().filter(|tag| tag.text == "low coverage");
+    assert!(november.count() >= 5, "{}", words(&summary));
+    let text = words(within(&page(addr, "/stats").await, "main"));
+    assert!(
+        text.contains("November 2026, low coverage"),
+        "the list of the questions: {text}"
+    );
 }
 
 // Property (`web::questions_equal_documents`): the numbers of each page are the items of its document, in the order of time,
@@ -424,7 +537,7 @@ async fn questions_equal_documents() {
         .map(|item| {
             let month = &item["start"].as_str().unwrap()[..7];
             let days = match &item["two_days"] {
-                Value::Null => "not yet: after the next count".to_owned(),
+                Value::Null => "not counted yet".to_owned(),
                 days => count(days),
             };
             [month.to_owned(), count(&item["authors"]), days]
@@ -439,19 +552,17 @@ async fn questions_equal_documents() {
     assert_eq!(
         cells
             .iter()
-            .filter(|cells| cells[2].contains("not yet"))
+            .filter(|cells| cells[2].contains("not counted yet"))
             .count(),
         1
     );
     assert!(low("2026-03"));
     for row in &seen {
         let note = row.last().unwrap();
-        // a month that still runs is not judged yet
-        let is_running = row[0] == "2026-12";
-        assert_eq!(note.contains("so far"), is_running, "{row:?}");
-        let is_low = low(&row[0]) && !is_running;
-        assert_eq!(note.contains("low coverage"), is_low, "{row:?}");
+        assert_eq!(note.contains("so far"), row[0] == "2026-12", "{row:?}");
+        assert_eq!(note.contains("low coverage"), low(&row[0]), "{row:?}");
     }
+    assert!(low("2026-12"), "the running month was read by none");
     let text = words(&keys);
     assert!(
         text.contains("42.0 k keys that signed an event in November 2026"),
@@ -672,7 +783,7 @@ async fn a_part_that_is_not_kept_says_so() {
         assert!(rows(&old, id).is_empty(), "{id}");
         let block = within(&old, id);
         let text = words(block);
-        assert!(text.contains("not kept per insert day"), "{text}");
+        assert!(text.contains("Not kept by day."), "{text}");
         assert_eq!(links(block), ["/stats/deletions"], "{id}");
     }
 }
@@ -692,12 +803,11 @@ async fn the_catalogue_is_the_list() {
         items.iter().filter(|item| item["now"].is_object()).count() >= 4,
         "{doc}"
     );
-    // the rows of each theme stand after its name
+    // the rows of each group stand after its name
     let mut themes: BTreeMap<String, Vec<Vec<String>>> = BTreeMap::new();
     let mut theme = String::new();
     for row in rows(&index, "questions") {
         match row.as_slice() {
-            [more] if more.starts_with("More pages:") => {}
             [name] => theme.clone_from(name),
             _ => themes.entry(theme.clone()).or_default().push(row),
         }
@@ -707,7 +817,8 @@ async fn the_catalogue_is_the_list() {
         let link = index.iter().find(|tag| tag.get("href") == Some(&*href));
         link.unwrap_or_else(|| panic!("{href}")).text.clone()
     };
-    for item in items {
+    // the question about one relay stands in the row of the list of the relays
+    for item in items.iter().filter(|item| item["question"] != "relay") {
         let rows = &themes[&name_of(item["theme"].as_str().unwrap())];
         let asks = item["asks"].as_str().unwrap();
         let row = rows
@@ -726,12 +837,9 @@ async fn the_catalogue_is_the_list() {
         } else {
             assert!(!row[1].starts_with('0'), "{asks}: {row:?}");
         }
-        // its page, that of each relay, or the command that has the answer
+        // its page, or the command that has the answer
         let question = item["question"].as_str().unwrap();
-        let path = match item["links"]["self"].is_null() {
-            true => "/relays".to_owned(),
-            false => format!("/stats/{question}"),
-        };
+        let path = format!("/stats/{question}");
         let has_page = links(within(&index, "questions")).contains(&&*path);
         let command = format!("bigbrotr stats {question}");
         assert!(has_page || row[1].contains(&command), "{asks}: {row:?}");
@@ -744,21 +852,24 @@ async fn the_catalogue_is_the_list() {
     let kinds = rows(&page(addr, "/kinds").await, "list");
     let first = format!(
         "{} has the most: {} events, November 2026",
-        kinds[0][0], kinds[0][4]
+        kinds[0][0], kinds[0][3]
     );
-    assert_eq!(of("Which kinds are in use?"), first);
+    assert_eq!(of("Kinds: which are in use"), first);
     let relays = asked(addr, "/v1/relays/count?by=network", OPS).await.ok();
     let most = relays["items"].as_array().unwrap();
     let most = most.iter().max_by_key(|item| item["relays"].as_u64());
     let most = most.unwrap();
-    let place = of("Where do the relays answer from?");
+    let place = of("Relays by country and network: where they are");
     let network = format!(
         "{} has the most: {} of ",
         most["value"].as_str().unwrap(),
         count(&most["relays"])
     );
     assert!(place.starts_with(&network), "{place}: {relays}");
-    assert_eq!(of("Which keys do the seeds trust?"), "no ranking: no seeds");
+    assert_eq!(
+        of("Ranking: which keys the seeds trust"),
+        "no ranking: no seeds"
+    );
     let moved = |is: fn(f64) -> bool| {
         let now = items.iter().map(|item| &item["now"]);
         let now = now.filter(|now| now["coverage_changed"] != true);
@@ -766,12 +877,15 @@ async fn the_catalogue_is_the_list() {
         changes.filter(|change| is(*change)).count()
     };
     let (rose, fell) = (moved(|change| change > 0.0), moved(|change| change < 0.0));
-    let change = of("How did the headline numbers change?");
+    let change = of(SUMMARY_ASKS);
     let ends = format!(" that have a change, {rose} rose and {fell} fell");
     assert!(change.ends_with(&ends), "{change}: {doc}");
+    assert_eq!(
+        of("Relays: which there are, and what each offers"),
+        "a list of relays"
+    );
     // the label of the field, as its schema has it
     let text = words(within(&index, "questions"));
-    assert!(text.contains("More pages: Which relays do authors declare?"));
     for wanted in [
         "52,000 events, November 2026",
         "42,000 authors, November 2026",
@@ -779,18 +893,28 @@ async fn the_catalogue_is_the_list() {
     ] {
         assert!(text.contains(wanted), "{wanted}: {text}");
     }
-    // each way in is a page, and each theme of the specification has its place
+    // each way in is a page, and each group of the specification has its place, also under an anchor of before
+    let has = |id: &str| index.iter().any(|tag| tag.get("id") == Some(id));
     for href in links(within(&index, "main")) {
-        if let Some(theme) = href.strip_prefix('#') {
-            assert!(!within(&index, theme).is_empty(), "{href}");
+        if let Some(group) = href.strip_prefix('#') {
+            assert!(has(group), "{href}");
         } else if href.starts_with("/stats") {
             assert_eq!(asked(addr, href, OPS).await.status, 200, "{href}");
         }
     }
-    for theme in [
-        "size", "keys", "relays", "spread", "speed", "removal", "outbox", "protocol", "money",
+    for group in [
+        "published",
+        "keys",
+        "relays",
+        "spread",
+        "removal",
+        "size",
+        "speed",
+        "outbox",
+        "protocol",
+        "money",
     ] {
-        assert!(!within(&index, theme).is_empty(), "{theme}");
+        assert!(has(group), "{group}");
     }
 }
 
@@ -801,7 +925,7 @@ pub(crate) fn answer_of(stats: &[Tag], asks: &str) -> String {
     row.unwrap_or_else(|| panic!("{asks}"))[1].clone()
 }
 
-// Property: where each number was read from other relays than the one before, the row of the changes says that, and not that
+// Property: where no number is comparable with the one before, the row of the changes says that, and not that
 // a month is still to come. Source of truth: `/v1/stats` over the same socket, and the coverage written here.
 #[tokio::test]
 async fn numbers_of_other_relays_give_no_change() {
@@ -821,8 +945,8 @@ async fn numbers_of_other_relays_give_no_change() {
         "{doc}"
     );
     assert_eq!(
-        answer_of(&index, "How did the headline numbers change?"),
-        "no change to give: the last two months were read from other relays"
+        answer_of(&index, SUMMARY_ASKS),
+        "not comparable: the last two months were read from different relays"
     );
 }
 
@@ -861,13 +985,12 @@ async fn the_catalogue_says_why_there_is_no_number() {
             let reason = own.get(1).and_then(|now| now.split_once(": "));
             let of = |row: &&Vec<String>| row.get(1) == own.get(1);
             let many = shown.iter().filter(of).count();
-            // "no single number: see its page" is no reason
-            let is_reason = reason.is_some_and(|(_, why)| !why.starts_with("see "));
-            assert!(!is_reason || many < 3, "{many}: {own:?}");
+            assert!(reason.is_none() || many < 3, "{many}: {own:?}");
         }
         let items = doc["items"].as_array().unwrap();
         items
             .iter()
+            .filter(|item| item["question"] != "relay")
             .map(|item| (item["question"].clone(), row(item)))
             .collect()
     };
@@ -889,10 +1012,7 @@ async fn the_catalogue_says_why_there_is_no_number() {
         .iter()
         .find(|(question, _)| question == "deletions")
         .unwrap();
-    assert!(
-        now.starts_with("not measured by this installation: kinds 5, 62"),
-        "{now}"
-    );
+    assert!(now.starts_with("not measured here: kinds 5, 62"), "{now}");
     assert!(
         found.iter().all(|(_, now)| !now.starts_with('0')),
         "{found:?}"
@@ -915,8 +1035,11 @@ async fn the_catalogue_says_why_there_is_no_number() {
     )
     .await;
     for (days, wanted) in [
-        (1, "not yet: an event has 7 days to arrive on other relays"),
-        (60, "not yet: after the next count"),
+        (
+            1,
+            "not counted yet: an event has 7 days to arrive on other relays",
+        ),
+        (60, "not counted yet"),
     ] {
         let start = format!(
             "INSERT INTO config_log (at, provenance, levels, since) \
@@ -1070,7 +1193,7 @@ async fn a_question_says_what_it_shows() {
     let addr = start(private(&census, core).await, http::api(), pages).await;
     let text = words(&page(addr, "/stats/summary").await);
     assert!(
-        text.contains("this installation runs only the census"),
+        text.contains("This installation runs only the census."),
         "{text}"
     );
 }
@@ -1091,21 +1214,33 @@ fn printed(item: &Value, at: &str) -> String {
 async fn a_comparison_is_that_of_the_document() {
     let db = a_year().await;
     let addr = open(&db).await;
-    // the page, the field of its number, the columns between it and the other period, and the kinds side by side
-    let pages: [(&str, &str, usize, &[u64]); 6] = [
-        ("/stats/events?period=month", "events", 0, &[]),
-        ("/stats/events?period=month&kinds=1,7", "events", 0, &[1, 7]),
-        ("/stats/authors?period=month", "authors", 0, &[]),
-        ("/stats/author-volume?kinds=1,7", "authors", 0, &[1, 7]),
+    // the page, the field that the change of its document is of, the columns of a kind and the places in them of that number,
+    // of the other period's and of the change, and the kinds side by side
+    let pages: [(&str, &str, [usize; 4], &[u64]); 6] = [
+        ("/stats/events?period=month", "events", [3, 0, 1, 2], &[]),
+        (
+            "/stats/events?period=month&kinds=1,7",
+            "events",
+            [3, 0, 1, 2],
+            &[1, 7],
+        ),
+        ("/stats/authors?period=month", "authors", [3, 0, 1, 2], &[]),
+        // the chart has the share of the most active keys, and the change is that of the keys
+        (
+            "/stats/author-volume?kinds=1,7",
+            "authors",
+            [6, 2, 3, 4],
+            &[1, 7],
+        ),
         (
             "/stats/replication?kinds=1,7",
             "one_relay_share",
-            3,
+            [6, 0, 4, 5],
             &[1, 7],
         ),
-        ("/stats/deletions", "requests", 0, &[5, 62]),
+        ("/stats/deletions", "requests", [3, 0, 1, 2], &[5, 62]),
     ];
-    for (path, field, between, kinds) in pages {
+    for (path, field, [columns, own, other, change], kinds) in pages {
         for compare in ["previous", "year"] {
             let sign = if path.contains('?') { '&' } else { '?' };
             let target = format!("{path}{sign}compare={compare}");
@@ -1118,13 +1253,20 @@ async fn a_comparison_is_that_of_the_document() {
                 [] => vec![None],
                 kinds => kinds.iter().map(Some).collect(),
             };
+            // where every change has the same words, they stand once above the table
+            let others = "not comparable";
+            let known = items.iter().filter(|item| !item["change"].is_null());
+            let is_once = known.clone().count() > 1
+                && known.clone().all(|item| item["coverage_changed"] == true);
+            let table = words(within(&page, "nums-over-time"));
+            assert_eq!(table.contains(&format!(": {others}")), is_once, "{target}");
             let mut compared = 0;
             for item in items {
                 let start = item["start"].as_str().or(item["month"].as_str()).unwrap();
                 let row = seen.iter().find(|row| row[0] == start[..7]).unwrap();
                 let line = lines.iter().position(|kind| is_of(item, *kind)).unwrap();
-                let at = 1 + line * (3 + between);
-                let number = row[at].split(' ').next().unwrap();
+                let of_line = &row[1 + line * columns..];
+                let number = of_line[own].split(' ').next().unwrap();
                 match field {
                     // the chart has it as a number of percent
                     "one_relay_share" => {
@@ -1137,22 +1279,30 @@ async fn a_comparison_is_that_of_the_document() {
                     _ => assert_eq!(number, count(&item[field]), "{target}: {row:?}"),
                 }
                 let then = &item["compared"];
-                let change = match &item["change"] {
+                let changed = match &item["change"] {
                     _ if item["change"].is_null() => String::new(),
-                    _ if item["coverage_changed"] == true => "read from other relays".to_owned(),
+                    _ if is_once => "\u{2013}".to_owned(),
+                    _ if item["coverage_changed"] == true => others.to_owned(),
                     change => {
                         let percent = change.as_f64().unwrap() * 100.0;
                         format!("{percent:+.1} %")
                     }
                 };
-                let cells = [printed(then, field), change];
+                let cells = [printed(then, field), changed];
                 let zero = cells[1].replace(['+', '-'], "");
-                let shown = [&row[at + 1 + between], &row[at + 2 + between]];
+                let shown = [&of_line[other], &of_line[change]];
                 assert_eq!(*shown[0], cells[0], "{target}: {item}: {row:?}");
                 assert!(
                     *shown[1] == cells[1] || zero == *shown[1],
                     "{target}: {item}: {row:?}"
                 );
+                if field == "authors" && columns == 6 {
+                    let share = item["top100_share"].as_f64().unwrap() * 100.0;
+                    let drawn: f64 = of_line[0].split(' ').next().unwrap().parse().unwrap();
+                    assert!((drawn - share).abs() < 0.006, "{target}: {row:?}");
+                    assert_eq!(of_line[1], printed(then, "top100_share"), "{row:?}");
+                    assert_eq!(of_line[5], printed(item, "top10_share"), "{row:?}");
+                }
                 compared += usize::from(!then.is_null());
             }
             assert!(compared > 0, "{target}");
@@ -1261,7 +1411,7 @@ pub(crate) async fn ten_years() -> TempDb {
 // Property (`web::the_largest_address_has_its_budget`): no address of a question page is over 100 KB, on ten years with one
 // to six kinds, each month beside that of a year before: fewer kinds are not always fewer bytes, because a figure with
 // fewer periods has the words of each one under the pointer. A table that has no room for every period has the newest 24,
-// and names the file that has them all; and the answer is that of the last closed month also where the document of the
+// and links the document that has them all; and the answer is that of the last closed month also where the document of the
 // chart does not go so far. Source of truth: docs/spec/web.md#speed, and the documents over the same socket.
 #[tokio::test]
 async fn the_largest_address_has_its_budget() {
@@ -1343,19 +1493,22 @@ async fn the_largest_address_has_its_budget() {
             let shown = rows(&page, "nums-over-time");
             assert_eq!(
                 shown.len(),
-                if text.contains("The newest 24 of the") {
+                if text.contains(" in the JSON") {
                     24
                 } else {
                     30
                 },
                 "{target}"
             );
-            let csv = links(table)
+            let json = links(table)
                 .into_iter()
-                .find(|href| href.contains("format=csv"));
-            if let Some(csv) = csv {
-                let file = asked(addr, csv, OPS).await;
-                assert!(file.text().lines().count() > 24, "{target}: {csv}");
+                .find(|href| href.starts_with("/v1/"));
+            if let Some(json) = json {
+                let doc = asked(addr, json, OPS).await.ok();
+                assert!(
+                    doc["items"].as_array().unwrap().len() > 24,
+                    "{target}: {json}"
+                );
             } else {
                 assert_eq!(shown.len(), 30, "{target}");
             }
@@ -1383,6 +1536,12 @@ async fn the_largest_address_has_its_budget() {
 
     // so does the document of one relay, or of one pair
     let (six, one) = (kinds.join(","), "relay=wss://r1.example");
+    // of the newest months up to the last closed one, and not of all ten years
+    let ends_there = |doc: &Value| {
+        let items = doc["items"].as_array().unwrap().iter();
+        let months: Vec<&str> = items.map(|item| item["month"].as_str().unwrap()).collect();
+        months.contains(&"2026-11") && months.iter().all(|month| *month > "2016-12")
+    };
     for (target, wanted) in [
         (
             format!("/stats/deletion-compliance?since=all&kinds={six}&{one}"),
@@ -1398,22 +1557,18 @@ async fn the_largest_address_has_its_budget() {
         ),
     ] {
         let page = page(addr, &target).await;
+        // the page has no room for the whole record: its document is of the newest months, and a link leads to the others
         let doc = document(addr, &page, 0).await;
-        assert!(doc["next"].is_string(), "{target}");
+        assert!(doc["next"].is_null() && ends_there(&doc), "{target}");
         let text = words(&page);
+        assert!(text.contains("Earlier ones, from "), "{target}: {text}");
         assert!(text.contains(wanted), "{target}: {text}");
     }
 
-    // the document of the chart ends years before the month of the answer
+    // and so has the delay, whose answer is of the same month
     let delay = page(addr, &format!("/stats/delay?since=all&kinds={six}")).await;
     let doc = document(addr, &delay, 0).await;
-    assert!(
-        doc["items"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .all(|item| item["month"] != "2026-11")
-    );
+    assert!(ends_there(&doc), "{}", doc["cite"]);
     let text = words(&delay);
     assert!(
         text.contains("of the notes of November 2026 that came live had arrived here"),
@@ -1463,7 +1618,10 @@ async fn the_first_month_has_its_answer() {
     }
     let addr = open(&db).await;
     for (target, answer) in [
-        ("/stats/events", "events seen in December 2026 so far"),
+        (
+            "/stats/events",
+            "events seen in December 2026 so far (low coverage)",
+        ),
         (
             "/stats/events?period=month",
             "events seen in December 2026 so far",
@@ -1516,9 +1674,9 @@ async fn the_first_month_has_its_answer() {
         row.unwrap_or_else(|| panic!("{name}: {shown:?}"))[1].clone()
     };
     for name in ["events", "authors", "author_volume"] {
-        assert_eq!(now(name), "not yet", "{name}");
+        assert_eq!(now(name), "not counted yet", "{name}");
     }
-    let once = "not yet: the number of a whole month is counted after the end of the month";
+    let once = "not counted yet: a month is counted after its end";
     assert_eq!(words(within(&index, "reasons")), once);
 
     // a table that has a month after its end has no document yet: one word and its hour, and no second one for the month
@@ -1528,12 +1686,16 @@ async fn the_first_month_has_its_answer() {
     ] {
         let text = words(&page(addr, target).await);
         for part in [
-            "not yet: after the next count",
-            "a month is counted after its end, at the earliest at ",
+            "not counted yet",
+            "A month is counted after its end, at the earliest at ",
         ] {
             assert!(text.contains(part), "{target}: {part}: {text}");
         }
-        assert_eq!(text.matches("not yet:").count(), 1, "{target}: {text}");
+        assert_eq!(
+            text.matches("are not counted yet.").count(),
+            1,
+            "{target}: {text}"
+        );
         let is_empty = ["none seen", "No notes", "None has a date"];
         assert!(
             is_empty.iter().all(|words| !text.contains(words)),
@@ -1584,14 +1746,11 @@ async fn a_month_that_waits_is_no_failure() {
         ] {
             assert!(text.contains(part), "{target}: {part}: {text}");
         }
-        assert!(!text.contains("not read this time"), "{target}: {text}");
+        assert!(!text.contains("read this time"), "{target}: {text}");
         let rows = rows(&page, "nums-over-time");
-        let november = rows.iter().find(|row| row[0] == "2026-11");
-        assert_eq!(
-            november.unwrap()[1],
-            "not yet: after the next count",
-            "{target}"
-        );
+        // the two months that wait are one row
+        let last = &rows.last().unwrap()[..2];
+        assert_eq!(last, ["2026-11 to 2026-12", "not counted yet"], "{target}");
     }
 }
 
@@ -1651,7 +1810,7 @@ async fn a_period_says_its_state() {
     let core = query_storing(&db, store, policy).await;
     let pages = web::with_api(web::pages());
     let addr = start(private(&db, core).await, http::api(), pages).await;
-    let left = "left out of this question";
+    let left = "not counted for this kind";
     let cells = |target: &'static str| async move {
         let page = page(addr, target).await;
         let rows = rows(&page, "nums-over-time");
@@ -1659,13 +1818,10 @@ async fn a_period_says_its_state() {
     };
 
     for (target, why) in [
-        (
-            "/stats/replication?kinds=4",
-            "The question never counts the kind 4.",
-        ),
+        ("/stats/replication?kinds=4", "Kind 4 is not counted here"),
         (
             "/stats/author-volume?kinds=1059",
-            "The question never counts the kind 1059.",
+            "Kind 1059 is not counted here",
         ),
     ] {
         let (rows, text) = cells(target).await;
@@ -1680,11 +1836,13 @@ async fn a_period_says_its_state() {
         "/stats/replication?kinds=1,20001",
         "/stats/author-volume?kinds=1,20001",
     ] {
-        let (rows, _) = cells(target).await;
+        let (rows, text) = cells(target).await;
+        // once above the table where every month has the words, else in each month that ended
+        let is_said_once = text.contains("kind 20001: not collected");
         let skipped = |row: &Vec<String>| row.iter().any(|cell| cell == "not collected");
         let ended = rows.iter().filter(|row| row[0] != "2026-12");
         assert!(
-            ended.clone().count() > 0 && ended.clone().all(skipped),
+            ended.clone().count() > 0 && (is_said_once || ended.clone().all(skipped)),
             "{target}: {rows:?}"
         );
         assert!(
@@ -1693,10 +1851,7 @@ async fn a_period_says_its_state() {
         );
     }
     let (rows, _) = cells("/stats/author-volume").await;
-    assert_eq!(
-        rows.last().unwrap()[..],
-        ["2026-12", "not yet: after the next count"]
-    );
+    assert_eq!(rows.last().unwrap()[..], ["2026-12", "not counted yet"]);
     // a kind that is collected and has nothing
     let (rows, text) = cells("/stats/events?period=month&kinds=9").await;
     assert!(rows.iter().all(|row| row[1] == "no event seen"), "{rows:?}");
@@ -1771,7 +1926,7 @@ async fn the_answer_goes_past_the_page() {
         ),
         (
             "/stats/author-volume?kinds=6,7&since=2025-01&limit=1",
-            "in September 2025",
+            "of the events of kind 6 repost of September 2025",
         ),
         (
             "/stats/delay?kinds=8,9&since=2024-01&limit=1",
@@ -1789,7 +1944,7 @@ async fn the_answer_goes_past_the_page() {
     }
     let text = words(&page(addr, "/stats/summary?month=2024-01").await);
     assert!(
-        text.contains("No headline number of this time") && !text.contains("not yet"),
+        text.contains("No headline number of this time") && !text.contains("not counted yet"),
         "{text}"
     );
 }

@@ -151,7 +151,7 @@ pub fn is_imported(reason: &str) -> bool {
 pub const BEING_CHECKED: &str = "unblocked, being checked";
 
 /// Nothing measures the relay.
-const NOT_MEASURED: &str = "its health is not measured by this installation";
+const NOT_MEASURED: &str = "its health is not measured here";
 
 /// Why no role of this installation asks a relay anything, whatever the relay does: no word on its health is true of it. An open
 /// list.

@@ -17,7 +17,7 @@ use bigbrotr_core::doc::{
     ServeStatus, SetupGap, SetupId, SetupState, Sightings, StatusDoc, StatusFormat, TextIndexStop,
     Traffic, Verdict, VerdictState, VerifyCycle, failed_first,
 };
-use bigbrotr_core::num::{disk_size, float, whole};
+use bigbrotr_core::num::{disk_sizes, float, whole};
 use bigbrotr_core::path::Kept;
 use bigbrotr_core::service::{self, Service};
 use bigbrotr_core::time::age;
@@ -45,6 +45,7 @@ use serde_json::{Map, Value, json};
 use crate::search::TEXT_INDEX;
 use crate::{Query, ReadError};
 pub use roles::PRUNE;
+pub(crate) use roles::runs;
 use roles::{
     CAUSES, COLLECT, COLLECTION_PAUSED, Life, MAINTAIN, ROLE_DOWN, ROLE_LATE, RoleRow, down_fix,
     of_part,
@@ -415,13 +416,14 @@ fn first_check() -> Verdict {
 /// `4.1 GB free, live stops below 41 GB`: the value of `CollectionPaused`. `left`: the free space above which the guard
 /// is left.
 pub fn paused_value(free: u64, guards: Guards) -> String {
-    let limit = if free < guards.collection {
-        format!("stops below {}", disk_size(guards.collection))
+    let (what, limit) = if free < guards.collection {
+        ("stops below", guards.collection)
     } else {
         let left = guards.collection.saturating_add(guards.resume);
-        format!("starts again above {}", disk_size(left))
+        ("starts again above", left)
     };
-    format!("{} free, live {limit}", disk_size(free))
+    let [free, limit] = disk_sizes(free, limit);
+    format!("{free} free, live {what} {limit}")
 }
 
 /// The verdict of docs/spec/flow.md#alerts at the time of the read, on the roles `lives`: a disk below the collection

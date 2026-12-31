@@ -3053,8 +3053,7 @@ fn what_comes_after_the_notes() {
     doc.months_done = Some(12_000);
     let h = &mut doc.collect.as_mut().unwrap().history;
     (h.days_left, h.end) = (Some(6), Some("bandwidth".to_owned()));
-    let after =
-        "then the newest profiles and lists from before 2026-11-13, which 1 relay already gives";
+    let after = "then the profiles and lists from before 2026-11-13: 1 relay gives them already";
     let days = end(&doc);
     assert!(
         days.starts_with("end\tat least 6 days left\tbandwidth sets the end"),

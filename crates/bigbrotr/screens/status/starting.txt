@@ -4,7 +4,7 @@ collect   ◌ no state  collect has not given a first tick yet
 census    ◌ no state  census has not given a first tick yet
 maintain  ◌ no state  maintain has not given a first tick yet
 stored    nothing yet
-          sightings unknown: ClickHouse did not give it
+          sightings not read this time
 disk      not known yet
 bigbrotr 0.1.0 · 2027-05-12 08:54 UTC
 try       bigbrotr relay list

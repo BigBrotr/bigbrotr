@@ -11,6 +11,7 @@ use bigbrotr_core::doc::{
     Missing, MissingWord, MonthCoverage, Moved, NotStored, Now, OverlapDoc, OverlapPair, Period,
     RelaysBucket, Removals, Replication, ReplicationDoc, SeenOnNoOther, StatsDelayDoc,
     StatsEventsDoc, StatsIndexDoc, StatsRelayDoc, StatsSummaryDoc, SummaryItem, Unit,
+    unknown_failure,
 };
 use bigbrotr_core::time::DayOrMonth;
 use serde::Serialize;
@@ -329,16 +330,19 @@ pub(super) fn missing(missing: &Missing) -> Vec<Fact> {
     let mut facts: Vec<Fact> = Vec::new();
     for (path, word) in &missing.0 {
         let (part, label) = match path.as_str() {
-            // the one part of these documents that is in the other engine
-            "failed" => (
-                "a count that failed".to_owned(),
-                "unknown: PostgreSQL did not give it",
+            "failed" | "failed.next_ms" => (
+                match path.as_str() {
+                    "failed" => "a count that failed",
+                    _ => "the next try",
+                }
+                .to_owned(),
+                format!("unknown: {}", unknown_failure(*word)),
             ),
-            path => (inert_line(&path.replace('_', " ")), word.label()),
+            path => (inert_line(&path.replace('_', " ")), word.label().to_owned()),
         };
-        match facts.iter_mut().find(|(l, _)| l == label) {
+        match facts.iter_mut().find(|(l, _)| *l == label) {
             Some((_, parts)) => parts.push(part),
-            None => facts.push((label.into(), vec![part])),
+            None => facts.push((label, vec![part])),
         }
     }
     // The longest words are longer than the column of the labels.
@@ -451,7 +455,10 @@ fn not_counted(skipped: &[u16], left_out: &[u16]) -> Vec<Fact> {
 fn not_stored(months: &[NotStored]) -> Option<Fact> {
     let month = |m: &NotStored| {
         let month = inert_line(&m.month);
-        format!("{month}: not in the stored set (SQL recipe {})", m.recipe)
+        format!(
+            "{month}: not among the 1,000 largest (SQL recipe {})",
+            m.recipe
+        )
     };
     some("missing", months.iter().map(month).collect())
 }
@@ -1094,7 +1101,7 @@ impl Answer for OverlapDoc {
     fn none(&self) -> String {
         match self.not_stored.is_empty() {
             true => no_rows(&self.missing),
-            false => "not in the stored set".to_owned(),
+            false => "not among the 1,000 largest".to_owned(),
         }
     }
 
@@ -1185,15 +1192,8 @@ pub(crate) fn index(doc: &StatsIndexDoc, style: &Style) -> String {
         .collect();
     let start = numbers.first().map(|(_, now)| &now.start);
     let is_one = numbers.iter().all(|(_, now)| Some(&now.start) == start);
-    // both parts of the screen have one column of names
-    let names = doc.items.iter().map(|i| width(&inert_line(&i.question)));
-    let wide = names.max().unwrap_or(0);
-    let name = |i: &IndexItem| {
-        vec![
-            format!("{:<wide$}", inert_line(&i.question)),
-            inert_line(&i.asks),
-        ]
-    };
+    // each part has its own column of names: a long name with no number takes no room from the questions beside one
+    let name = |i: &IndexItem| vec![inert_line(&i.question), inert_line(&i.asks)];
     let more = |i: &IndexItem| style.detail.then(|| inert(&i.meaning));
     let of_number = |(i, now): &(&IndexItem, &Now)| {
         let mut row = name(i);
@@ -1213,6 +1213,8 @@ pub(crate) fn index(doc: &StatsIndexDoc, style: &Style) -> String {
     let columns = Columns {
         header: &header,
         right: &[2, 3],
+        // beside the largest numbers a long question has no room
+        cut: Some(1),
         ..PLAIN
     };
     table(&mut s, style, &columns, &rows, &mut Listing::default());

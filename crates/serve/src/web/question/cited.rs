@@ -9,13 +9,15 @@ use bigbrotr_query::ReadError;
 use bigbrotr_query::stats::{self, CitedAsk, Paging, insert_day};
 
 use super::own::Own;
-use super::{Asks, Block, Body, Counted, Question, said};
+use super::{Answered, Asks, Block, Body, Counted, Question, said};
 use crate::http::params::{self, Params};
 use crate::web::blocks::{Answer, Choice, Choices, Source};
 use crate::web::events::{Content, content, marks};
 use crate::web::fmt;
+use crate::web::go_on::Go;
 use crate::web::head::{Context, Visit};
 use crate::web::html::Html;
+use crate::web::page::Place;
 use crate::web::person::Person;
 use crate::web::rank;
 use crate::web::state;
@@ -117,6 +119,11 @@ impl Asks for Cited {
     const NAME: &'static str = "cited";
     const PATH: &'static str = "/stats/cited";
     const NUMBERS: &'static str = "The events that others refer to";
+    const GO_ON: [Go; 3] = [
+        Go::Question("zaps"),
+        Go::Question("events"),
+        Go::Place(Place::Ranking),
+    ];
     type Read = Read;
 
     fn of(own: Own, p: &mut Params) -> Cited {
@@ -126,14 +133,6 @@ impl Asks for Cited {
             as_of: p.one("as_of", insert_day),
         };
         Cited { own, ask }
-    }
-
-    fn own(&self) -> &Own {
-        &self.own
-    }
-
-    fn own_mut(&mut self) -> &mut Own {
-        &mut self.own
     }
 
     async fn read(&self, visit: &Visit) -> Result<Read, ReadError> {
@@ -248,7 +247,7 @@ fn short(content: Content) -> Content {
 fn ranked_by(context: &Context, run: &AuthorRankRun) -> Html {
     #[derive(Template)]
     #[template(
-        source = r#"Ranked: the authors that {% if let Some(href) = href %}<a href="{{ href }}">run {{ run }} of the ranking</a>{% else %}run {{ run }} of the ranking{% endif %}, of the insert day <span class="d nowrap">{{ as_of }}</span>, puts closer to its seeds than a key picked at random."#,
+        source = r#"Ranked: the authors that {% if let Some(href) = href %}<a href="{{ href }}">run {{ run }} of the ranking</a>{% else %}run {{ run }} of the ranking{% endif %}, counted to <span class="d nowrap">{{ as_of }}</span>, puts closer to its seeds than a key picked at random."#,
         ext = "html"
     )]
     struct RankedBy<'a> {
@@ -384,11 +383,11 @@ impl Cited {
     }
 
     /// The authors of the first event of the day.
-    fn answer(&self, doc: &CitedDoc) -> Option<Html> {
+    fn answer(&self, doc: &CitedDoc) -> Option<Answered> {
         let first = doc.items.as_ref()?.first()?;
         if self.own.page.after().is_some() {
             // the first one of a later page is no answer, and the page is there all the same
-            return Some(Html::default());
+            return Some(Html::default().into());
         }
         let who = match self.ask.reference {
             Reference::Zap => fmt::things(first.authors, "service"),
@@ -399,7 +398,7 @@ impl Cited {
             None => "the most cited event",
         };
         let answer = Answer {
-            value: fmt::number(first.authors),
+            value: fmt::number(first.authors).into(),
             words: fmt::said(&format!(
                 "{who} {} {which}, on {}",
                 self.verbs()[0],

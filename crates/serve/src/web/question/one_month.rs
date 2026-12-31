@@ -3,12 +3,16 @@
 //! page has the months of that relay.
 
 use bigbrotr_core::doc::{
-    ArrivalSpreadDoc, CollectionOf, CollectionScope, DeletionComplianceDoc, MissingWord,
-    NoHolderLeftDoc, OneGroupDoc, OverlapDoc, Period, SelectiveAbsenceDoc, SpotChecksDoc,
+    ArrivalSpreadDoc, AuthorVolumeDoc, AuthorsDoc, CollectionOf, CollectionScope,
+    DeletionComplianceDoc, DeletionsDoc, MissingWord, NoHolderLeftDoc, OneGroupDoc, OverlapDoc,
+    Period, RelayCensusDoc, ReplicationDoc, SelectiveAbsenceDoc, SpotChecksDoc, StatsDelayDoc,
+    StatsEventsDoc, ZapsDoc,
 };
 use bigbrotr_query::ReadError;
 use bigbrotr_query::stats::Range;
 
+use super::newest::{Newest, Room, newest};
+use super::over_time::Earlier;
 use super::own::{Own, month_of, of_one};
 use super::periods::State;
 use super::table::Cell;
@@ -31,14 +35,14 @@ const MOST_TRIES: usize = 12;
 pub(super) trait ByMonth {
     fn as_of(&self) -> &str;
     fn goes_on(&self) -> bool;
-    /// The months that have a number, one for each item.
+    /// The months that have a number, one for each item; the first days of the periods in a document by day.
     fn months(&self) -> impl DoubleEndedIterator<Item = &str>;
     /// The word in the place of its numbers.
     fn silent(&self) -> Option<MissingWord>;
 }
 
 macro_rules! by_month {
-    ($($doc:ident)*) => {$(
+    ($($first:ident: $($doc:ident)*;)*) => {$($(
         impl ByMonth for $doc {
             fn as_of(&self) -> &str {
                 &self.citation.cut.as_of
@@ -49,18 +53,21 @@ macro_rules! by_month {
             }
 
             fn months(&self) -> impl DoubleEndedIterator<Item = &str> {
-                self.items.iter().flatten().map(|item| &*item.month)
+                self.items.iter().flatten().map(|item| &*item.$first)
             }
 
             fn silent(&self) -> Option<MissingWord> {
                 state::word("items", &self.missing)
             }
         }
-    )*};
+    )*)*};
 }
 
 by_month! {
-    OverlapDoc SpotChecksDoc DeletionComplianceDoc SelectiveAbsenceDoc NoHolderLeftDoc OneGroupDoc ArrivalSpreadDoc
+    month: ArrivalSpreadDoc AuthorVolumeDoc DeletionComplianceDoc DeletionsDoc NoHolderLeftDoc OneGroupDoc OverlapDoc
+        ReplicationDoc SelectiveAbsenceDoc SpotChecksDoc StatsDelayDoc ZapsDoc;
+    start: AuthorsDoc StatsEventsDoc;
+    day: RelayCensusDoc;
 }
 
 /// The document of the page.
@@ -70,6 +77,8 @@ pub(super) struct Found<D> {
     pub doc: D,
     /// Of one relay, the document of that month where `doc` has a next page and does not go so far.
     newest: Option<D>,
+    /// Of one relay, the months before those of `doc`.
+    pub earlier: Option<Earlier>,
 }
 
 impl<D> Found<D> {
@@ -133,6 +142,7 @@ pub(super) async fn found<D: ByMonth, F: Future<Output = Result<D, ReadError>>>(
                     month: Some(month),
                     doc,
                     newest: None,
+                    earlier: None,
                 });
             }
         }
@@ -152,23 +162,31 @@ pub(super) async fn found<D: ByMonth, F: Future<Output = Result<D, ReadError>>>(
         month,
         doc,
         newest: None,
+        earlier: None,
     })
 }
 
-/// The document of the months of one relay, or of one pair, and the month of its answer.
+/// The document of the months of one relay, or of one pair, and the month of its answer. `rows`: the items of a month at
+/// most.
 pub(super) async fn months_of<D: ByMonth, F: Future<Output = Result<D, ReadError>>>(
     own: &Own,
     asked: Range,
+    rows: usize,
     read: impl Fn(Range, bool) -> F,
 ) -> Result<Found<D>, ReadError> {
-    let doc = read(asked, false).await?;
+    let Newest { doc, earlier } = newest(own, asked, Room::of_months(rows), |range| {
+        read(range, false)
+    })
+    .await?;
     if !doc.goes_on() {
-        let of = own.month_of_answer(doc.as_of(), doc.months(), false);
+        let counted = |doc: &D| doc.months().map(str::to_owned).collect();
+        let of = own.month_of_answer(doc.as_of(), (&doc, None), counted);
         let month = of.map(|(month, _)| month);
         return Ok(Found {
             month,
             doc,
             newest: None,
+            earlier,
         });
     }
     let mut tried = own.last_month(doc.as_of());
@@ -190,6 +208,7 @@ pub(super) async fn months_of<D: ByMonth, F: Future<Output = Result<D, ReadError
                 month: Some(month),
                 doc,
                 newest: alone,
+                earlier,
             });
         }
         tried = own.month_before(&month);
@@ -200,6 +219,7 @@ pub(super) async fn months_of<D: ByMonth, F: Future<Output = Result<D, ReadError
         month,
         doc,
         newest: None,
+        earlier,
     })
 }
 

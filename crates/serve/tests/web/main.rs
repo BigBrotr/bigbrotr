@@ -6,6 +6,7 @@
 mod analytics;
 mod author;
 mod chart;
+mod choices;
 mod cited;
 #[allow(dead_code)] // each test binary uses its part
 #[path = "../common/mod.rs"]
@@ -34,6 +35,7 @@ mod recorded;
 mod relay;
 mod relays;
 mod search;
+mod states;
 mod status;
 mod story;
 mod watched;

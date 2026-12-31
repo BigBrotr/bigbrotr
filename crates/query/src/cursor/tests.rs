@@ -122,16 +122,16 @@ fn malformed() {
     }
     assert_eq!(
         refused(&format!("{good}=")),
-        "not base64url without padding"
+        "it is not base64url without padding"
     );
     assert_eq!(
         refused(&format!("{good}+")),
-        "not base64url without padding"
+        "it is not base64url without padding"
     );
-    assert_eq!(refused("é"), "not base64url without padding");
+    assert_eq!(refused("é"), "it is not base64url without padding");
     // 4n + 1 characters, and bits after the last byte that are not zero: another spelling of the same bytes
-    assert_eq!(refused("A"), "not base64url without padding");
-    assert_eq!(refused("AB"), "not base64url without padding");
+    assert_eq!(refused("A"), "it is not base64url without padding");
+    assert_eq!(refused("AB"), "it is not base64url without padding");
 
     // the size limit counts the decoded bytes: 512 decode, 513 are refused before they are decoded
     let pad = |n: usize| {
@@ -162,9 +162,16 @@ fn malformed() {
         json!({ "k": [1, id], "f": format!("{hash}00") }),
         json!([1, id, hash]),
     ] {
-        assert_eq!(refused(&wire(v.clone())), "not a cursor of a page", "{v}");
+        assert_eq!(
+            refused(&wire(v.clone())),
+            "it is not a cursor of a page",
+            "{v}"
+        );
     }
-    assert_eq!(refused(&b64url(b"\xff\x00")), "not a cursor of a page");
+    assert_eq!(
+        refused(&b64url(b"\xff\x00")),
+        "it is not a cursor of a page"
+    );
 }
 
 // Property: `b64url` and `from_b64url` are inverse on every length, and match the base64url of RFC 4648. Source of

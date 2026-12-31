@@ -550,6 +550,12 @@ async fn an_id_tells_nothing() {
                     assert!(a.contains(text), "{}: {a}", request.target);
                     seen += 1;
                 }
+                // no word of the list says that it is not stored
+                if request.target.starts_with("/events?ids=") {
+                    let text = "Not stored here, or shown only with a token";
+                    assert!(a.contains(text), "{}: {a}", request.target);
+                    assert!(!a.contains("No stored event"), "{}: {a}", request.target);
+                }
             }
             break;
         }

@@ -302,11 +302,10 @@ def tiles(items, label="The headline numbers"):
 def ranked(head, rows, rest=None, size=""):
     """A ranked list: the position and the name, the value, the share with a bar, the change or the position before.
     head: (name, value, change) column heads. rows: (name, value, share, change); rest: the same for the last row,
-    "others", which has no position. The bar of the largest share fills its cell."""
-    top = max(r[2] for r in rows)
+    "others", which has no position. The room of a bar is 100 %."""
     def bar(share):
         return (f'<svg class="ch ch-rankbar" width="100%" height="8" aria-hidden="true">'
-                f'<rect x="0" y="0" width="{share / top * 100:.2f}%" height="8" class="bar"/></svg>')
+                f'<rect width="100%" height="8" class="track-r"/><rect width="{share * 100:.2f}%" height="8" class="bar"/></svg>')
     body = [[f'<span class="pos d">{i}</span> {nm}', v, pct(sh), bar(sh), ch or ""] for i, (nm, v, sh, ch) in enumerate(rows, 1)]
     if rest:
         nm, v, sh, ch = rest
@@ -654,16 +653,14 @@ def form(action, fields, submit, method="get", extra=""):
 BOX_WORDS = "Event id, npub, relay, kind or #hashtag"      # the placeholder of the box, in the bar and on the home
 
 
-def ubox(value="", disabled=None, big=True, label=None):
+def ubox(value="", big=True, label=None):
     """The universal box: any identifier goes to its page (GET /go?q=). label: its words, shown over the field
     (the home); a page that has the box under its own title keeps the label for a screen reader."""
-    dis = " disabled" if disabled else ""
     v = f' value="{esc(value)}"' if value else ""
-    note = f'<p class="hint">{disabled}</p>' if disabled else ""
     lab = (f'<label class="ubox-l" for="go-q">{label}</label>' if label else '<label class="sr" for="go-q">An identifier to open</label>')
     return ((lab if label else "") + '<form class="ubox" action="/go" role="search" aria-label="Open from this page">' + ("" if label else lab)
-            + f'<input class="field" id="go-q" name="q" type="search"{v}{dis} placeholder="{BOX_WORDS}" spellcheck="false" autocomplete="off">'
-            f'<button class="btn primary"{dis}>Go</button></form>{note}')
+            + f'<input class="field" id="go-q" name="q" type="search"{v} placeholder="{BOX_WORDS}" spellcheck="false" autocomplete="off">'
+            f'<button class="btn primary">Go</button></form>')
 
 
 # ---------------------------------------------------------------- the table template
@@ -872,7 +869,6 @@ class Page:
     state: str = None               # the state this file shows (web.html lists it)
     status: int = 200               # the HTTP status of the page
     footer_extra: str = None
-    store_down: bool = False        # ClickHouse does not answer: the documents of the page answer 503, so no link to them
     version: str = None             # a page of a later stage shows the version that brings it (analytics 0.8.0, search 0.9.0, rank 0.10.0)
     identity: str = S.IDENTITY_NAME   # [identity] name: the context line of an anonymous reader names the installation ("" when not set)
     permalinks: list = dc_field(default_factory=list)     # the address of the page at this instant
@@ -971,8 +967,7 @@ def twins(p):
     out = []
     documents = p.json if isinstance(p.json, list) else [p.json] if p.json else []
     for j in documents:
-        twin = f"<code>{wbr(j)}</code>" + (" (it answers 503 now)" if p.store_down else "")
-        out.append("as JSON: " + (twin if p.store_down else f'<a href="{esc(j)}">{twin}</a>'))
+        out.append(f'as JSON: <a href="{esc(j)}"><code>{wbr(j)}</code></a>')
     if p.cli:
         out.append(f"in a terminal: <code>{unbroken(esc(p.cli))}</code>")
     out += p.permalinks

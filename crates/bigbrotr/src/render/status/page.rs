@@ -198,8 +198,12 @@ fn each_number_is_a_field() {
         let mut fields = vec!["0".to_owned()];
         numbers(&json, &mut fields);
         for role in json["roles"].as_object().unwrap().values() {
-            let age_ms = role["heartbeat_age_s"].as_i64().unwrap() * 1000;
-            fields.push(super::super::form::second(doc.as_of_ms - age_ms));
+            let age_s = role["heartbeat_age_s"].as_i64().unwrap();
+            fields.push(super::super::form::second(doc.as_of_ms - age_s * 1000));
+            // the age itself, in minutes, hours or days
+            for unit in [60, 3_600, 86_400] {
+                forms(&((age_s + unit / 2) / unit).into(), &mut fields);
+            }
         }
         // the line of the past says how many of all are done, and at the end how many are not asked
         let relays = &json["roles"]["collect"]["relays"];
@@ -248,17 +252,25 @@ fn each_number_is_a_field() {
     assert!(seen > 100, "{seen}");
 }
 
-// Property: while a prune has collect wait, each part that shows the row of collect says so over its last values, and the
-// table of the roles names the wait in place of the relays that were live. Source of truth:
-// docs/spec/collect.md#prune-pause (every live subscription is closed until the prune ends).
+// Property: while a prune has collect wait, the page says once, at its top, what that means, and each part that shows the
+// row of collect that these are its last values, with no word of what limits it now; the table of the roles names the
+// wait in place of the relays that were live. Source of truth: docs/spec/collect.md#prune-pause (every live subscription
+// is closed until the prune ends).
 #[test]
 fn a_prune_is_named_beside_the_last_values() {
     let doc = a_prune_runs();
     let page = page(&doc, true);
     for id in ["collect", "history", "relays", "disk"] {
         let part = said(within(&page, id));
-        assert!(part.contains("collect waits for a prune"), "{id}: {part}");
+        assert!(
+            part.contains("paused for a prune: these are the last values.")
+                && !part.contains("limits now"),
+            "{id}: {part}"
+        );
     }
+    let why = "no relay is read until it ends";
+    assert!(said(within(&page, "verdict")).contains(why));
+    assert_eq!(said(within(&page, "main")).matches(why).count(), 1);
     let roles = said(within(&page, "roles"));
     assert!(roles.contains("waits for a prune"), "{roles}");
     assert!(!roles.contains("relays live"), "{roles}");
@@ -277,6 +289,63 @@ fn a_prune_is_named_beside_the_statistics() {
     let held = of(Some("prune"));
     assert!(held.contains("daily statisticswait for a prune"), "{held}");
     assert!(!of(None).contains("daily statistics"));
+}
+
+// Property: a heavy migration that waits for its command names the free space that it misses before the command, one that
+// has its room names the command alone, and one that runs asks for none. Source of truth: docs/spec/cli.md#migrate (with
+// no room nothing is rewritten, whatever the command answers), and the fields of `maintain.migration`.
+#[test]
+fn a_migration_says_the_space_first() {
+    let mut doc = documents().remove(0).1;
+    let mut of = |state: &str, missing: Option<u64>| {
+        let migration = json!({ "name": "0014_tags_codec", "state": state, "partitions": 88, "partitions_done": 12,
+                                "bytes": 310_000_000_000_u64, "missing_free_bytes": missing });
+        let maintain = doc.roles.maintain.as_mut().unwrap();
+        maintain.migration = serde_json::from_value(migration).unwrap();
+        said(within(&page(&doc, true), "maintain")).replace('\u{a0}', " ")
+    };
+    let command = "bigbrotr migrate --confirm=0014_tags_codec";
+    let missing = Some(171_000_000_000);
+    for state in ["waiting", "failed"] {
+        let said = of(state, missing);
+        let line =
+            format!("first 171 GB more free space: nothing is rewritten with lessthen: {command}");
+        assert!(said.contains(&line), "{said}");
+        let said = of(state, None);
+        assert!(
+            said.contains(&format!("fix: {command}")) && !said.contains("free space"),
+            "{said}"
+        );
+    }
+    let said = of("running", missing);
+    let line = "171 GB more free space: nothing is rewritten with less";
+    assert!(
+        said.contains(line) && !said.contains("first 171") && !said.contains(command),
+        "{said}"
+    );
+}
+
+// Property: the part of the alerts says that nothing ended only where the rules were evaluated; before that it says that
+// it is not known, and no word of an end. Source of truth: docs/spec/api.md#res-status (`alerts_ended` is null until
+// maintain has evaluated the rules).
+#[test]
+fn no_rule_is_no_quiet_day() {
+    let mut doc = documents().remove(0).1;
+    let mut of = |ended| {
+        doc.alerts_ended = ended;
+        said(within(&page(&doc, true), "alerts"))
+    };
+    let none = of(Some(Vec::new()));
+    assert!(none.contains("Ended in the last 24 hNone."), "{none}");
+    let not_known = of(None);
+    assert!(
+        not_known.contains("No alert was checked yet."),
+        "{not_known}"
+    );
+    assert!(
+        !not_known.contains("Ended") && !not_known.contains('—'),
+        "{not_known}"
+    );
 }
 
 // Property: in the first seconds the page says `starting` with what comes, and its part of the disk says that the disk is
@@ -349,7 +418,7 @@ fn the_ranking_says_its_run() {
     };
     let last = json!({ "run": 413, "as_of": "2026-12-10", "passes": 256, "converged": false });
     let ran = rank(json!({ "state": "ready", "in_force": 412, "last": last, "over": null }));
-    let line = "run 413 of 2026-12-10\u{a0}· not converged after 256 passes";
+    let line = "run 413 of 2026-12-10\u{a0}· the scores still changed after 256 passes";
     assert!(ran.contains(line), "{ran}");
     assert!(ran.contains("run 412 in force"), "{ran}");
     let over = json!({ "as_of": "2026-12-10", "nodes": 6_728_225, "edges": 50_676_898, "need_bytes": 364_184_992,
