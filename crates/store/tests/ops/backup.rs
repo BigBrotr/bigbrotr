@@ -1625,7 +1625,7 @@ async fn a_failed_run_keeps_the_last_that_does_not_read() {
 // times of the events, read from the record and from a restore of the pieces.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn changed_by_content() {
-    let db = TempDb::new().await;
+    let db = TempDb::with_views().await;
     let target = target(&db).await;
     insert(&db, NOV, 5, 0).await;
     insert(&db, DEC, 5, 0).await;
@@ -1701,7 +1701,7 @@ async fn files_of(target: &Target, piece: &str) -> Vec<String> {
 // the entry of a quiet partition again without a look at the target.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn missing_piece_of_a_quiet_month() {
-    let db = TempDb::new().await;
+    let db = TempDb::with_views().await;
     let target = target(&db).await;
     insert(&db, NOV, 40, 0).await;
     insert(&db, DEC, 3, 0).await;
@@ -2975,7 +2975,7 @@ async fn only_verify_needs_disk_free_min() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn missing_install_files() {
     use std::os::unix::fs::PermissionsExt;
-    let db = TempDb::new().await;
+    let db = TempDb::with_views().await;
     let target = target(&db).await;
     insert(&db, DEC, 2, 0).await;
     let (facts, install) = binary_facts(&db);
@@ -3317,7 +3317,7 @@ async fn backup_expiry_keeps_bases() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn kept_by_the_key() {
     const AHEAD: i64 = 3_650;
-    let db = TempDb::new().await;
+    let db = TempDb::with_views().await;
     let target = target(&db).await;
     insert(&db, DEC, 2, 0).await;
     let t0 = start();
@@ -3373,7 +3373,7 @@ async fn json_matches_schema() {
     use bigbrotr_store::ops::OpsReport;
     use bigbrotr_store::ops::backup::list;
 
-    let a = TempDb::new().await;
+    let a = TempDb::with_views().await;
     super::record(&a, &bigbrotr_replay::fixtures::synthetic(3)).await;
     let target = target(&a).await;
     let done = run(a.store(), &target, plan(start())).await.unwrap();
@@ -3560,7 +3560,7 @@ fn schemas_hold_the_read_keys() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn list_from_before_env() {
     use super::restore::command;
-    let db = TempDb::new().await;
+    let db = TempDb::with_views().await;
     let target = target(&db).await;
     insert(&db, DEC, 2, 0).await;
     let done = run(db.store(), &target, plan(start())).await.unwrap();
@@ -3655,7 +3655,7 @@ async fn ranking(db: &TempDb) -> [Vec<String>; 3] {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn the_runs_come_back_and_no_key() {
     use bigbrotr_store::ops::backup::verify::{self, Ended, Scope, Verify};
-    let a = TempDb::new().await;
+    let a = TempDb::with_views().await;
     let target = target(&a).await;
     let t0 = start();
     let verified = async |id: &str| {

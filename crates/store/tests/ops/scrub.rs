@@ -132,7 +132,7 @@ async fn nostr_verdicts(db: &TempDb) -> (BTreeSet<String>, BTreeSet<String>) {
 #[tokio::test]
 async fn finds_flipped_byte() {
     let events = synthetic(1_000);
-    let db = TempDb::new().await;
+    let db = TempDb::with_views().await;
     through_chain(&db, &events).await;
     let (report, doc) = scrub(&db, None).await;
     assert_eq!((doc.checked, doc.bad), (1_000, 0));
@@ -182,7 +182,7 @@ async fn finds_flipped_byte() {
 #[tokio::test]
 async fn reads_every_row() {
     let events = synthetic(10_050);
-    let db = TempDb::new().await;
+    let db = TempDb::with_views().await;
     through_chain(&db, &events).await;
     let (_, doc) = scrub(&db, None).await;
     assert_eq!((doc.checked, doc.bad), (10_050, 0));
@@ -435,7 +435,7 @@ async fn levels(db: &TempDb) -> Levels {
 // the rows the test wrote, `events FINAL`, and the memory that ClickHouse counted (`system.query_log`).
 #[tokio::test]
 async fn reads_in_bounded_memory() {
-    let db = TempDb::new().await;
+    let db = TempDb::with_views().await;
     db.clickhouse()
         .query("SYSTEM STOP MERGES events")
         .execute()
@@ -475,7 +475,7 @@ async fn reads_in_bounded_memory() {
 // FINAL`, ordered by the sort key of the events DDL.
 #[tokio::test]
 async fn reads_past_a_page() {
-    let db = TempDb::new().await;
+    let db = TempDb::with_views().await;
     db.clickhouse()
         .query("SYSTEM STOP MERGES events")
         .execute()
@@ -620,7 +620,7 @@ fn engine() -> String {
 // after, and the reads that reached ClickHouse.
 #[tokio::test]
 async fn reads_a_page_again_after_a_merge() {
-    let db = TempDb::new().await;
+    let db = TempDb::with_views().await;
     insert(&db, 0, 10, 10, "'lean'").await;
     insert(&db, 5, 10, 10, "'full'").await;
     let before = active_parts(&db).await;
@@ -658,7 +658,7 @@ async fn reads_a_page_again_after_a_merge() {
 // `lean` keys, and the reads that reached ClickHouse.
 #[tokio::test]
 async fn checks_its_key_read_while_the_writer_inserts() {
-    let db = TempDb::new().await;
+    let db = TempDb::with_views().await;
     db.clickhouse()
         .query("SYSTEM STOP MERGES events")
         .execute()
@@ -704,7 +704,7 @@ async fn flip_sig(db: &TempDb, e: &Event, at: usize, mask: u8) {
 #[tokio::test]
 async fn checks_lean_rows() {
     let events = synthetic(1_000);
-    let db = TempDb::new().await;
+    let db = TempDb::with_views().await;
     through_chain_at(&db, &events, Some(&mixed())).await;
     let at = levels(&db).await;
     assert!(at.full > 0 && at.lean > 0, "{at:?}");
@@ -739,7 +739,7 @@ async fn checks_lean_rows() {
 #[tokio::test]
 async fn meta_rows_are_skipped() {
     let events = synthetic(600);
-    let db = TempDb::new().await;
+    let db = TempDb::with_views().await;
     through_chain_at(&db, &events, Some(&mixed())).await;
     let at = levels(&db).await;
     assert!(at.meta > 0 && at.lean > 0, "{at:?}");
@@ -813,7 +813,7 @@ async fn plant(db: &TempDb, id: &[u8; 32], set: &[(&str, &str)]) {
 #[tokio::test]
 async fn hostile_rows() {
     let events = synthetic(300);
-    let db = TempDb::new().await;
+    let db = TempDb::with_views().await;
     through_chain_at(&db, &events, Some(&mixed())).await;
     let lean: Vec<&Event> = events.iter().filter(|e| e.kind == Kind(7)).collect();
     let full: Vec<&Event> = events.iter().filter(|e| e.kind == Kind(1)).collect();
@@ -883,7 +883,7 @@ impl std::io::Write for Cancel {
 #[tokio::test]
 async fn a_cancelled_scrub_changes_nothing() {
     let events = synthetic(2_000);
-    let db = TempDb::new().await;
+    let db = TempDb::with_views().await;
     through_chain_at(&db, &events, Some(&mixed())).await;
     let bad = events.iter().find(|e| e.kind == Kind(1111)).unwrap();
     flip_sig(&db, bad, 3, 0x80).await;

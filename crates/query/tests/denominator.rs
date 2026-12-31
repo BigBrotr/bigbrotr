@@ -144,6 +144,7 @@ fn of_month(relays: (u64, u64), weighted_share: f64, low_coverage: bool) -> Mont
 #[tokio::test]
 async fn low_coverage_month_wide() {
     let db = record().await;
+    db.make_views().await;
     built(&db).await;
     run(
         &db,

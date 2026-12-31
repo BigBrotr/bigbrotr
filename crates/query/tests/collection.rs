@@ -1190,6 +1190,7 @@ async fn audit(db: &TempDb, id: u32, relay: u32, ended: u64, status: &str, compa
 #[tokio::test]
 async fn facts_of_a_choice() {
     let db = installation().await;
+    db.make_views().await;
     let at = NOVEMBER + 22 * DAY;
     insert(
         &db,

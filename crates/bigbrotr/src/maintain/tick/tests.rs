@@ -183,7 +183,7 @@ fn doc(got: &Got) -> NotifyDoc {
 // rule list, the requests that the two receivers read.
 #[tokio::test]
 async fn alert_metrics() {
-    let db = TempDb::new().await;
+    let db = TempDb::with_views().await;
     let pg = db.postgres();
     let (hook, mut posts) = receiver(Answering::FailFirst(2)).await;
     let (dead_man, mut beats) = receiver(Answering::Status(200)).await;
@@ -289,7 +289,7 @@ async fn alert_metrics() {
 // `status` is `ok`. Source of truth: docs/spec/flow.md#who-watches; the lock ("bbschema") that this test holds.
 #[tokio::test]
 async fn tick_names_the_lock_it_waits_for() {
-    let db = TempDb::new().await;
+    let db = TempDb::with_views().await;
     let mut m = maintain(&db, &db.postgres_url(), courier(None, None)).await;
     let mut reader = Coordination::connect(&db.postgres_url()).await.unwrap();
     let held = |f: &str| format!("SELECT pg_advisory_{f}(x'6262736368656d61'::bigint)");
@@ -333,7 +333,7 @@ async fn tick_names_the_lock_it_waits_for() {
 // docs/spec/flow.md#governor (who writes the row), `system.disks` of the engine.
 #[tokio::test]
 async fn governor_row_with_no_collect() {
-    let db = TempDb::new().await;
+    let db = TempDb::with_views().await;
     let (dead_man, mut beats) = receiver(Answering::Status(200)).await;
     let mut m = maintain(&db, &db.postgres_url(), courier(None, Some(dead_man))).await;
     m.keys = monitor_only().keys;
@@ -361,7 +361,7 @@ async fn governor_row_with_no_collect() {
     drop(lock);
     unlock(m).await;
 
-    let db = TempDb::new().await;
+    let db = TempDb::with_views().await;
     let mut m = maintain(&db, &db.postgres_url(), courier(None, None)).await;
     for (now, down) in [(NOW, vec![]), (NOW + 40_000, vec!["RoleDown"])] {
         m.tick(at(now)).await;
@@ -387,7 +387,7 @@ async fn governor_row_with_no_collect() {
 // (`CollectionPaused`), the requests that the two receivers read.
 #[tokio::test]
 async fn collection_paused_is_critical() {
-    let db = TempDb::new().await;
+    let db = TempDb::with_views().await;
     let (hook, mut posts) = receiver(Answering::Status(200)).await;
     let (dead_man, mut beats) = receiver(Answering::Status(200)).await;
     let targets = courier(Some(hook), Some(dead_man));
@@ -470,7 +470,7 @@ async fn collection_paused_is_critical() {
 // docs/spec/flow.md#alerts (the alert state), docs/spec/deploy.md#setup-gaps, the rows read back here.
 #[tokio::test]
 async fn tick_writes_its_row() {
-    let db = TempDb::new().await;
+    let db = TempDb::with_views().await;
     let mut m = maintain(&db, &db.postgres_url(), courier(None, None)).await;
     let mut reader = Coordination::connect(&db.postgres_url()).await.unwrap();
     for (now, part_ms, down) in [
@@ -550,7 +550,7 @@ async fn tick_writes_its_row() {
 // restart), the bodies the receivers read, the rows by SQL.
 #[tokio::test]
 async fn state_survives_a_restart() {
-    let db = TempDb::new().await;
+    let db = TempDb::with_views().await;
     let url = db.postgres_url();
 
     let (hung, mut held) = receiver(Answering::Never).await;
@@ -712,7 +712,7 @@ async fn state_survives_a_restart() {
 // runs"), the rows planted here by SQL.
 #[tokio::test]
 async fn backup_rules_read_the_jobs() {
-    let db = TempDb::new().await;
+    let db = TempDb::with_views().await;
     let url = db.postgres_url();
     let pg = db.postgres();
     let run = async |m: &mut Maintain<'_>, ms: i64| {
@@ -835,7 +835,7 @@ async fn begins(db: &TempDb, by: &str, ms: i64) -> i64 {
 // SQL.
 #[tokio::test]
 async fn a_backup_that_moves_is_not_late() {
-    let db = TempDb::new().await;
+    let db = TempDb::with_views().await;
     let url = db.postgres_url();
     let pg = db.postgres();
     let mut m = maintain(&db, &url, courier(None, None)).await;
@@ -870,7 +870,7 @@ async fn a_backup_that_moves_is_not_late() {
 async fn a_backup_that_never_ends_well_is_one_alert() {
     // How long a try takes, and the pause after it: a failed one is due again in an hour, a killed one at once.
     for (takes, pause) in [(20 * 60_000, HOUR), (20 * 60_000, 0)] {
-        let db = TempDb::new().await;
+        let db = TempDb::with_views().await;
         let pg = db.postgres();
         let mut m = maintain(&db, &db.postgres_url(), courier(None, None)).await;
         m.target = Some("file");
@@ -916,7 +916,7 @@ async fn a_backup_that_never_ends_well_is_one_alert() {
 // (`BackupLate`), the rows planted here by SQL.
 #[tokio::test]
 async fn backup_late_speaks_after_a_clock_ahead() {
-    let db = TempDb::new().await;
+    let db = TempDb::with_views().await;
     let mut m = maintain(&db, &db.postgres_url(), courier(None, None)).await;
     m.target = Some("file");
     let mut tick = async |ms: i64| {
@@ -1006,7 +1006,7 @@ pub(in crate::maintain) async fn break_a_part(db: &TempDb, table: &str) {
 // still fire), the part cut here on the disk of the engine.
 #[tokio::test]
 async fn record_part_broken() {
-    let db = TempDb::new().await;
+    let db = TempDb::with_views().await;
     let url = db.postgres_url();
     sighting(&db).await;
     break_a_part(&db, "sightings").await;
@@ -1067,7 +1067,7 @@ async fn record_part_broken() {
 // (`DerivedLag`), the rows and times written here.
 #[tokio::test]
 async fn derived_lag() {
-    let db = TempDb::new().await;
+    let db = TempDb::with_views().await;
     let put = async |tbl: &str, state: checkpoint::State, ms: i64| {
         let row = checkpoint::Derived {
             tbl: tbl.to_owned(),
@@ -1116,7 +1116,7 @@ async fn derived_lag() {
 // that ends ends the alert. Source of truth: docs/spec/flow.md#alerts (`DerivedLag`), the rows written here.
 #[tokio::test]
 async fn a_job_killed_twice_is_an_alert() {
-    let db = TempDb::new().await;
+    let db = TempDb::with_views().await;
     let url = db.postgres_url();
     let mut m = maintain(&db, &url, courier(None, None)).await;
     let mut tick = async |ms: i64, row: &str| {
@@ -1154,7 +1154,7 @@ async fn a_job_killed_twice_is_an_alert() {
 // (`RelayMapCycle`), docs/spec/data.md#canonical (a cycle maps each address to itself), the rows written here.
 #[tokio::test]
 async fn relay_map_cycle() {
-    let db = TempDb::new().await;
+    let db = TempDb::with_views().await;
     let url = db.postgres_url();
     db.postgres()
         .batch_execute(
@@ -1209,7 +1209,7 @@ async fn relay_map_cycle() {
 // docs/spec/flow.md#growth, docs/spec/flow.md#alerts (`DiskLow`), the sizes in `system.parts`, the readings planted here.
 #[tokio::test]
 async fn growth_feeds_disk_low() {
-    let db = TempDb::new().await;
+    let db = TempDb::with_views().await;
     let url = db.postgres_url();
     let pg = db.postgres();
     sighting(&db).await;
@@ -1272,7 +1272,7 @@ async fn growth_feeds_disk_low() {
 // written here.
 #[tokio::test]
 async fn a_row_of_an_hour_says_what_the_tick_saw() {
-    let db = TempDb::new().await;
+    let db = TempDb::with_views().await;
     let url = db.postgres_url();
     let pg = db.postgres();
     let mut m = maintain(&db, &url, courier(None, None)).await;
@@ -1322,7 +1322,7 @@ async fn a_row_of_an_hour_says_what_the_tick_saw() {
 #[tokio::test]
 async fn a_young_collect_does_not_speak_for_its_hour() {
     const MIN: i64 = 60_000;
-    let db = TempDb::new().await;
+    let db = TempDb::with_views().await;
     let url = db.postgres_url();
     let start = (NOW / HOUR) * HOUR + 5 * MIN;
     let run = async |m: &mut Maintain<'_>, after: i64, used: u64, delay_s: f64| {
@@ -1375,7 +1375,7 @@ async fn a_young_collect_does_not_speak_for_its_hour() {
 // are in the binary), the requests the receivers read, the rows by SQL.
 #[tokio::test]
 async fn posts_leave_a_read_only_postgres() {
-    let db = TempDb::new().await;
+    let db = TempDb::with_views().await;
     let url = db.postgres_url();
     let read_only = format!("{url}&options=-c%20default_transaction_read_only%3Don");
     let (hook, mut got) = receiver(Answering::Status(200)).await;
@@ -1409,7 +1409,7 @@ async fn posts_leave_a_read_only_postgres() {
 // in one transaction"), the two instants chosen here, one of which is `since` of the rule that fires.
 #[tokio::test]
 async fn two_maintains_write_whole_ticks() {
-    let db = TempDb::new().await;
+    let db = TempDb::with_views().await;
     let url = db.postgres_url();
     let mut a = maintain(&db, &url, courier(None, None)).await;
     let mut b = maintain(&db, &url, courier(None, None)).await;
@@ -1440,7 +1440,7 @@ async fn two_maintains_write_whole_ticks() {
 // ("Three warnings wake nobody"; a value that was not read), the requests the receiver read, the rows by SQL.
 #[tokio::test]
 async fn warnings_wake_nobody() {
-    let db = TempDb::new().await;
+    let db = TempDb::with_views().await;
     let url = db.postgres_url();
     let left = Alert {
         alert: "ChainSlow".to_owned(),
@@ -1488,7 +1488,7 @@ async fn warnings_wake_nobody() {
 // docs/spec/statistics.md#failed, docs/spec/flow.md#failed-statistic, the position written here, the rows by SQL.
 #[tokio::test]
 async fn a_failed_statistic_wakes_nobody() {
-    let db = TempDb::new().await;
+    let db = TempDb::with_views().await;
     let url = db.postgres_url();
     let since = NOW - 2 * HOUR + 5_000;
     let noted = serde_json::json!({ "day": { "since_ms": since, "tries": 3, "tried_ms": NOW - HOUR, "why": "memory",
@@ -1597,7 +1597,7 @@ fn a_failed_run_is_the_state_of_no_ranking() {
 // status verdict is not `fail`"), the requests the receivers read.
 #[tokio::test]
 async fn restarts_of_maintain_stop_the_heartbeat() {
-    let db = TempDb::new().await;
+    let db = TempDb::with_views().await;
     let url = db.postgres_url();
     let (hook, mut got) = receiver(Answering::Status(200)).await;
     let (beats, mut beat) = receiver(Answering::Status(200)).await;
@@ -1658,7 +1658,7 @@ async fn restarts_of_maintain_stop_the_heartbeat() {
 // and goes on until then. Source of truth: the setting of the table, changed here as `migrate` does.
 #[tokio::test]
 async fn ends_without_a_sync_of_either_form() {
-    let mut db = TempDb::new().await;
+    let mut db = TempDb::with_views().await;
     db.sync_each_insert().await.unwrap();
     let mut m = maintain(&db, &db.postgres_url(), courier(None, None)).await;
     // The second tick reads the sync that the first one started.
@@ -1689,7 +1689,7 @@ async fn ends_without_a_sync_of_either_form() {
 // #late-role and #alerts, the locks held here on their own sessions, the requests the receivers read.
 #[tokio::test]
 async fn a_prune_is_no_alert() {
-    let db = TempDb::new().await;
+    let db = TempDb::with_views().await;
     let (hook, mut got) = receiver(Answering::Status(200)).await;
     let (beats, mut beat) = receiver(Answering::Status(200)).await;
     let targets = courier(Some(hook), Some(beats));
@@ -1743,7 +1743,7 @@ async fn a_prune_is_no_alert() {
 // `prune` sends here; docs/spec/flow.md#alerts (`PruneStands`: 1 h).
 #[tokio::test]
 async fn a_prune_that_stands_is_told() {
-    let db = TempDb::new().await;
+    let db = TempDb::with_views().await;
     let mut m = maintain(&db, &db.postgres_url(), courier(None, None)).await;
     let (lock, pause) = (db.postgres_beside().await, db.postgres_beside().await);
     for (session, key) in [(&lock, "prune"), (&pause, "prune_pause")] {
@@ -1799,7 +1799,7 @@ async fn a_migrate_holds_the_alerts() {
 
 /// A `migrate` under maintain; with `replaced`, a new maintain comes after it.
 async fn migrate_under(replaced: bool) {
-    let db = TempDb::new().await;
+    let db = TempDb::with_views().await;
     let url = db.postgres_url();
     let pg = db.postgres();
     let put = async |g: row::Governor| row::upsert(pg, &g).await.unwrap();
@@ -1932,7 +1932,7 @@ async fn migrate_under(replaced: bool) {
 // verdict), the rows planted here, the requests the receivers read.
 #[tokio::test]
 async fn no_governor_row_waits() {
-    let db = TempDb::new().await;
+    let db = TempDb::with_views().await;
     let url = db.postgres_url();
     let (hook, mut got) = receiver(Answering::Status(200)).await;
     let (beats, mut beat) = receiver(Answering::Status(200)).await;
@@ -1987,7 +1987,7 @@ async fn others(db: &TempDb) {
 // unblock`), the rows that the tick of collect writes.
 #[tokio::test]
 async fn an_old_share_starts_nothing() {
-    let db = TempDb::new().await;
+    let db = TempDb::with_views().await;
     let pg = db.postgres();
     others(&db).await;
     let mut m = maintain(&db, &db.postgres_url(), courier(None, None)).await;
@@ -2070,7 +2070,7 @@ async fn an_old_share_starts_nothing() {
 // planted here.
 #[tokio::test]
 async fn a_block_ends_it_whatever_collect_does() {
-    let db = TempDb::new().await;
+    let db = TempDb::with_views().await;
     let pg = db.postgres();
     others(&db).await;
     let mut m = maintain(&db, &db.postgres_url(), courier(None, None)).await;
@@ -2143,7 +2143,7 @@ async fn a_block_ends_it_whatever_collect_does() {
 // docs/spec/flow.md#seen-on-no-other (when a share is known) and #alerts (above 25%), the rows planted here.
 #[tokio::test]
 async fn seen_on_no_other_ends() {
-    let db = TempDb::new().await;
+    let db = TempDb::with_views().await;
     let pg = db.postgres();
     others(&db).await;
     let mut m = maintain(&db, &db.postgres_url(), courier(None, None)).await;
@@ -2214,7 +2214,7 @@ async fn seen_on_no_other_ends() {
 // rows planted here, the bodies that the receiver reads.
 #[tokio::test]
 async fn two_relays_above() {
-    let db = TempDb::new().await;
+    let db = TempDb::with_views().await;
     let pg = db.postgres();
     let (hook, mut got) = receiver(Answering::Status(200)).await;
     others(&db).await;
@@ -2278,7 +2278,7 @@ async fn two_relays_above() {
 // census and collect write them, the rows that the tick of collect writes, the bodies that the receiver reads.
 #[tokio::test]
 async fn no_actor_ends_the_alert() {
-    let db = TempDb::new().await;
+    let db = TempDb::with_views().await;
     let pg = db.postgres();
     let (hook, mut got) = receiver(Answering::Status(200)).await;
     others(&db).await;
@@ -2371,7 +2371,7 @@ pub(in crate::maintain) fn log_lines() -> Vec<String> {
 // state"); `xmin` of each row, which names the transaction that wrote it.
 #[tokio::test]
 async fn a_tick_writes_only_the_alerts_that_change() {
-    let db = TempDb::new().await;
+    let db = TempDb::with_views().await;
     let url = db.postgres_url();
     let tick = async |m: &mut Maintain<'_>, n: i64, p: f32| {
         let now = NOW + n * 10_000;
@@ -2423,7 +2423,7 @@ async fn a_tick_writes_only_the_alerts_that_change() {
 // census does here.
 #[tokio::test]
 async fn a_tick_reads_no_registry() {
-    let db = TempDb::new().await;
+    let db = TempDb::with_views().await;
     let url = db.postgres_url();
     db.postgres()
         .batch_execute(
@@ -2483,7 +2483,7 @@ async fn open_and_token(db: &TempDb) -> (Vec<(i64, String)>, String) {
 // here, `open_epoch` by SQL, the lines of the log.
 #[tokio::test]
 async fn tick_frees_stopped_imports() {
-    let db = TempDb::new().await;
+    let db = TempDb::with_views().await;
     let first = Default::default();
     let running = db.store().import(3.try_into().unwrap(), &first);
     let running = running.await.unwrap();
@@ -2531,7 +2531,7 @@ async fn release_ends(m: &Maintain<'_>) {
 // `open_epoch` by SQL.
 #[tokio::test]
 async fn a_release_that_waits_holds_no_tick() {
-    let db = TempDb::new().await;
+    let db = TempDb::with_views().await;
     db.postgres()
         .batch_execute(
             "INSERT INTO open_epoch VALUES (11, 'import:1'); INSERT INTO job (name, state) VALUES ('import:1', 'running')",
@@ -2658,7 +2658,7 @@ async fn tick_frees_a_dead_collect() {
 // crates/core/schemas/status-1.json, the rows written here.
 #[tokio::test]
 async fn keep_announcement() {
-    let db = TempDb::new().await;
+    let db = TempDb::with_views().await;
     let m = maintain(&db, &db.postgres_url(), courier(None, None)).await;
     let schema = std::fs::read_to_string(concat!(
         env!("CARGO_MANIFEST_DIR"),

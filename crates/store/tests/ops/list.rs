@@ -257,7 +257,7 @@ async fn takes(target: &Target) -> (Vec<String>, String, u64) {
 // take a damaged month from the one of the wrong clock. Source of truth: the order and the rows of the backups made here.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_clock_that_was_ahead() {
-    let db = TempDb::new().await;
+    let db = TempDb::with_views().await;
     let collect = db.store().collect_lock().await.unwrap();
     let target = target(&db).await;
     let now = start() - 3_600;

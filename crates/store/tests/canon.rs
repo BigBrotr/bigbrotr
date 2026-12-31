@@ -174,7 +174,7 @@ async fn through_dictionary(db: &TempDb, relays: &[u32]) -> Vec<(u32, u32)> {
 // wrote, counted by SQL on the table.
 #[tokio::test]
 async fn identity_until_aliases() {
-    let db = TempDb::new().await;
+    let db = TempDb::with_views().await;
     canon_loader(&db).await;
     let relays = relays(&db, 100).await;
     let events = synthetic(30);
@@ -561,7 +561,7 @@ async fn reload_writes_once_an_address_that_differs_from_both_maps() {
 // and gives, the code 497 (ACCESS_DENIED) of ClickHouse, docs/spec/data.md#map-load.
 #[tokio::test]
 async fn a_map_that_failed_is_loaded_again() {
-    let db = TempDb::new().await;
+    let db = TempDb::with_views().await;
     canon_loader(&db).await;
     let store = db.store();
     let map = format!("{}.relay_canon", db.name());

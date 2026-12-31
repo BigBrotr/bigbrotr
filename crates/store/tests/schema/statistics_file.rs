@@ -166,7 +166,7 @@ async fn only_what_changed_is_made_new() {
 // docs/spec/security.md#public-mode hides, and one that it does not.
 #[tokio::test]
 async fn a_table_made_new_hides_what_it_hid() {
-    let db = TempDb::new().await;
+    let db = TempDb::with_views().await;
     let visitor = db.reader_public().await;
     let doc = run(
         db.store(),

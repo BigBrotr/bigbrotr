@@ -512,6 +512,7 @@ async fn statements(db: &TempDb, reader: &str, n: usize) -> Vec<(String, String,
 #[tokio::test]
 async fn scan_under_sql_limits() {
     let db = database().await;
+    db.make_views().await;
     // one event every 50 s from T0: 29 days
     let author = format!("unhex('{A1}')");
     let at = format!("{T0} + number * 50");
@@ -589,6 +590,7 @@ async fn scan_under_sql_limits() {
 #[tokio::test]
 async fn doors_have_the_budget() {
     let db = database().await;
+    db.make_views().await;
     let (urls, collect) = six(&db).await;
     let q = query_of(&db, collect).await;
     let reader = db.reader().await;

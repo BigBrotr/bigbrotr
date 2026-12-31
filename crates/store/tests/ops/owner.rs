@@ -68,7 +68,7 @@ async fn events(db: &TempDb, month: &str) -> u64 {
 // pair after a restore.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn target_of_another_installation() {
-    let (a, b) = (TempDb::new().await, TempDb::new().await);
+    let (a, b) = (TempDb::with_views().await, TempDb::with_views().await);
     let target = target(&a).await;
     insert(&a, NOV, 4, 0).await;
     insert(&b, NOV, 4, 9_000).await;
@@ -167,7 +167,7 @@ async fn target_of_another_installation() {
 // truth: the manifests at the target and the rows of the two pairs.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn two_installations_at_once() {
-    let (a, b) = (TempDb::new().await, TempDb::new().await);
+    let (a, b) = (TempDb::with_views().await, TempDb::with_views().await);
     let target = target(&a).await;
     insert(&a, NOV, 4, 0).await;
     insert(&b, DEC, 3, 0).await;
@@ -254,7 +254,7 @@ async fn taken_over_in_a_verify() {
 // change, and the next complete run ends it. Source of truth: the row of the first run and the error of the command.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn refused_run_is_no_failure() {
-    let a = TempDb::new().await;
+    let a = TempDb::with_views().await;
     let target = target(&a).await;
     insert(&a, NOV, 4, 0).await;
     let c = Coordination::connect(&a.postgres_url()).await.unwrap();
@@ -266,7 +266,7 @@ async fn refused_run_is_no_failure() {
     assert_eq!((good.refused.clone(), good.room), (None, Some(first.room)));
     assert_eq!(good.runs[0].state, State::Done);
 
-    let elsewhere = TempDb::new().await;
+    let elsewhere = TempDb::with_views().await;
     let of_b = super::backup::target(&elsewhere).await;
     run(elsewhere.store(), &of_b, plan(t0)).await.unwrap();
     let no_wait = Hooks::awaiting(Point::NextMinute, async { panic!("it waits") });

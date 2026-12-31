@@ -531,7 +531,7 @@ async fn store_as(db: &TempDb, user: &str) -> Store {
 // refuses the reads with ACCESS_DENIED (issue #1180).
 #[tokio::test]
 async fn collect_runs_doctor() {
-    let db = TempDb::new().await;
+    let db = TempDb::with_views().await;
     let ch = db.clickhouse();
     ch.query("INSERT INTO config_log (at, config_hash, provenance, levels) VALUES (1, repeat('a', 32), 'all', '{}')")
         .execute()

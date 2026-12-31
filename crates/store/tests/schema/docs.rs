@@ -79,7 +79,7 @@ fn uncommented(views: &[View]) -> Vec<String> {
 // docs/spec/statistics.md#v08.
 #[tokio::test]
 async fn schema_md_is_fresh() {
-    let db = TempDb::new().await;
+    let db = TempDb::with_views().await;
     let reader = db.store_as(&db.reader().await).await;
     let read = views(&reader).await.unwrap();
     assert_eq!(uncommented(&read), Vec::<String>::new());
@@ -184,7 +184,7 @@ fn slow_views_are_those_of_the_question_page() {
 // read of the same database, the text of migrations/clickhouse/0001_record.sql, and the grants written here.
 #[tokio::test]
 async fn reader_reads_what_admin_reads() {
-    let db = TempDb::new().await;
+    let db = TempDb::with_views().await;
     let reader = db.store_as(&db.reader().await).await;
     let read = views(&reader).await.unwrap();
     assert_eq!(read, views(db.store()).await.unwrap());
@@ -240,7 +240,7 @@ async fn reader_reads_what_admin_reads() {
 // every view that system.columns lists (it lists no parametric view). Source of truth: system.columns of the engine.
 #[tokio::test]
 async fn declared_columns_equal_system_columns() {
-    let db = TempDb::new().await;
+    let db = TempDb::with_views().await;
     let rows: Vec<(String, String)> = db
         .clickhouse()
         .query(
@@ -277,7 +277,7 @@ async fn declared_columns_equal_system_columns() {
 // does not list says so. Source of truth: the sections written here by hand from the CommonMark escapes.
 #[tokio::test]
 async fn hostile_comments_stay_in_their_cell() {
-    let db = TempDb::new().await;
+    let db = TempDb::with_views().await;
     let name = db.name();
     for sql in [
         format!(

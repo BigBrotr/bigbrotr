@@ -508,6 +508,7 @@ fn adds_up(p: &Presence, answers: &BTreeMap<String, Answer>) {
 #[tokio::test]
 async fn presence_words_match_bb_presence() {
     let db = database().await;
+    db.make_views().await;
     let rec = record();
     rec.write(&db).await;
     alias(&db, 3, 1, 1).await;
@@ -676,6 +677,7 @@ type Seen = (String, String, String, Option<u16>, i64, Option<i64>);
 #[tokio::test]
 async fn event_relays_one_shape() {
     let db = database().await;
+    db.make_views().await;
     let mut rec = record();
     // a relay that served the event of February before its month was removed
     let served = Sg::of(&rec.events[6], 2, "live", at(5));

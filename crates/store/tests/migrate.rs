@@ -134,7 +134,7 @@ async fn tables(db: &TempDb) -> (Vec<String>, Vec<String>) {
 // with its fingerprint. Source of truth: the files of migrations/, read here.
 #[tokio::test]
 async fn twice_is_noop() {
-    let db = TempDb::new().await;
+    let db = TempDb::with_views().await;
     let (ch, pg) = (ch_ledger(&db).await, pg_ledger(&db).await);
     assert_eq!(without_time(&ch), files_in("clickhouse"));
     assert_eq!(without_time(&pg), files_in("postgres"));
@@ -204,7 +204,7 @@ async fn kinds_rows_equal_file() {
             );
         }
     }
-    let db = TempDb::new().await;
+    let db = TempDb::with_views().await;
     let (rows, table) = kinds(&db).await;
     assert_eq!(rows, want);
 
@@ -258,7 +258,7 @@ async fn kinds_rows_equal_file() {
 // that `twice_is_noop` proves equal to the files.
 #[tokio::test]
 async fn check_after_the_connection_ended() {
-    let db = TempDb::new().await;
+    let db = TempDb::with_views().await;
     assert_eq!(migrate(db.store(), Mode::Check).await.unwrap(), []);
     let ended = db
         .postgres()
@@ -277,7 +277,7 @@ async fn check_after_the_connection_ended() {
 // in each engine, by Apply and by Check. Source of truth: the file names of migrations/.
 #[tokio::test]
 async fn changed_file_refused() {
-    let db = TempDb::new().await;
+    let db = TempDb::with_views().await;
     let record = files_in("postgres")
         .into_iter()
         .find(|(_, n, _)| n == "record")
@@ -644,7 +644,7 @@ async fn one_row_tables_once() {
         ("collect_stop", "clean"),
         ("chain_token", "token"),
     ];
-    let db = TempDb::new().await;
+    let db = TempDb::with_views().await;
     let pg = db.postgres();
     let rows = async || {
         let mut all: Vec<(&str, Vec<String>)> = Vec::new();
@@ -705,7 +705,7 @@ async fn migrate_again(db: &TempDb) {
 // truth: docs/spec/data.md#postgresql ("Clean stop"), the rows written here and the two rows read by SQL.
 #[tokio::test]
 async fn collect_never_ran_sets_the_mark() {
-    let db = TempDb::new().await;
+    let db = TempDb::with_views().await;
     let pg = db.postgres();
     let new = mark_and_token(&db).await;
     assert!(new.0, "a new database");
@@ -794,7 +794,7 @@ async fn collect_lock_free(db: &TempDb) {
 // ("Clean stop"), docs/spec/collect.md#role (the sessions of a collect), `pg_terminate_backend`, the rows read by SQL.
 #[tokio::test]
 async fn mark_fences_a_writer_with_no_session() {
-    let db = TempDb::new().await;
+    let db = TempDb::with_views().await;
     let lock = db.store().collect_lock().await.unwrap();
     let writers = db.store().collect_writers(lock).await.unwrap();
     let ended: i64 = db
@@ -971,7 +971,7 @@ async fn pid_of(db: &TempDb, role: &str) -> i32 {
 // 300 s of DECISIONS.md.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn waits_for_shared_holders() {
-    let db = TempDb::new().await;
+    let db = TempDb::with_views().await;
     assert_eq!(SCHEMA_WAIT, Duration::from_secs(300));
     let extra = [after(1, "probe", PROBE), after(2, "probe_two", PROBE_TWO)];
     let chain = with(&extra);
@@ -1068,7 +1068,7 @@ async fn waits_for_shared_holders() {
 // read by SQL.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn nothing_pending_writes_nothing() {
-    let db = TempDb::new().await;
+    let db = TempDb::with_views().await;
     let holder = SchemaLock::shared(db.store(), "collect")
         .await
         .unwrap()
@@ -1145,7 +1145,7 @@ async fn nothing_pending_writes_nothing() {
 // nothing and leaves no announcement. Source of truth: the ledger, read by SQL.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn two_at_once_apply_once() {
-    let db = TempDb::new().await;
+    let db = TempDb::with_views().await;
     let ch_url = std::env::var("BB_TEST_CLICKHOUSE")
         .unwrap_or_else(|_| "http://bigbrotr:bigbrotr@127.0.0.1:18123".to_owned());
     let other = Store::connect(&format!("{ch_url}/{}", db.name()), &db.postgres_url())
@@ -1177,7 +1177,7 @@ async fn two_at_once_apply_once() {
 // written here by SQL, and pg_stat_activity.backend_start.
 #[tokio::test]
 async fn stale_announcement_pauses_no_role() {
-    let db = TempDb::new().await;
+    let db = TempDb::with_views().await;
     let micros = std::time::SystemTime::now()
         .duration_since(std::time::SystemTime::UNIX_EPOCH)
         .unwrap()
@@ -1309,7 +1309,7 @@ async fn stopped_read(db: &TempDb, reader: &Arc<Store>) -> Option<Announce> {
 // 0x6262736368656d61 ("bbschema").
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn announcement_read_takes_no_lock() {
-    let db = TempDb::new().await;
+    let db = TempDb::with_views().await;
     let collect = Arc::new(db.store_as("collect").await);
     let census = db.store_as("census").await;
     let bbschema = 0x6262_7363_6865_6d61_i64;
@@ -1582,7 +1582,7 @@ fn manifest(id: &str, tag: Option<&str>) -> Manifest {
 // (`backups/<id>/BACKUP.json`, the manifest bigbrotr.backup/1) written here, and the rows of system.tables.
 #[tokio::test]
 async fn pre_backup_required() {
-    let db = TempDb::new().await;
+    let db = TempDb::with_views().await;
     let folder = Folder::new(&db);
     let target = || -> Result<BackupTarget, Error> { Ok(folder.target()) };
     let tag = format!("pre-{}", env!("CARGO_PKG_VERSION"));
@@ -1694,7 +1694,7 @@ async fn pre_backup_required() {
 // docs/spec/deploy.md#upgrade, the job and batch rows planted here, and the ledgers.
 #[tokio::test]
 async fn restored_installation_needs_no_pre_backup() {
-    let db = TempDb::new().await;
+    let db = TempDb::with_views().await;
     let folder = Folder::new(&db);
     let here = || -> Result<BackupTarget, Error> { Ok(folder.target()) };
     let gone = || -> Result<BackupTarget, Error> {
@@ -1787,7 +1787,7 @@ async fn announce_rows(db: &TempDb) -> Vec<String> {
 // without the suffix), the manifests written here, and the ledgers, tables and announcement read with SQL of this test.
 #[tokio::test]
 async fn pre_backup_suffix() {
-    let db = TempDb::new().await;
+    let db = TempDb::with_views().await;
     let folder = Folder::new(&db);
     let target = || -> Result<BackupTarget, Error> { Ok(folder.target()) };
     let extra = [after(1, "probe", PROBE), after(2, "probe_two", PROBE_TWO)];
@@ -1895,7 +1895,7 @@ async fn pre_backup_suffix() {
 // the file names of migrations/ and docs/spec/deploy.md#upgrade.
 #[tokio::test]
 async fn fingerprint_names_data_folder() {
-    let db = TempDb::new().await;
+    let db = TempDb::with_views().await;
     let record = files_of("postgres", "record");
     db.postgres()
         .execute(
@@ -2020,7 +2020,7 @@ async fn mutations(db: &TempDb) -> u64 {
 // system.parts and system.mutations of ClickHouse, the job table read by SQL, and the rewrite run here by hand.
 #[tokio::test]
 async fn heavy_waits_for_confirm() {
-    let db = TempDb::new().await;
+    let db = TempDb::with_views().await;
     for i in 0..3 {
         db.clickhouse()
             .query(
@@ -2225,7 +2225,7 @@ async fn heavy_on_new_installation() {
     assert!(again.applied.is_empty());
     assert_eq!(state(&again), only("done"));
 
-    let filled = TempDb::new().await;
+    let filled = TempDb::with_views().await;
     let row = "INSERT INTO config_log VALUES (now64(3), repeat('0', 32), 'all', '{}', 0, [])";
     filled.clickhouse().query(row).execute().await.unwrap();
     for _ in 0..2 {

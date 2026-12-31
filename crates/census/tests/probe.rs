@@ -90,7 +90,7 @@ mod probe {
             })
             .await
             .unwrap();
-            let db = TempDb::new().await;
+            let db = TempDb::with_views().await;
             let mut hosts = Hosts::default();
             let mut ids = Vec::new();
             for (i, (mode, doc)) in relays.into_iter().enumerate() {

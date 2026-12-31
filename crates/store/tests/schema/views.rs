@@ -43,7 +43,7 @@ async fn scan_views(db: &TempDb) -> Vec<(&'static str, Vec<String>)> {
 // the record tables read with GROUP BY the key, an exact form other than the FINAL of the views.
 #[tokio::test]
 async fn views_exact_after_replay() {
-    let db = TempDb::new().await;
+    let db = TempDb::with_views().await;
     fixture::write(&db).await;
     let once = scan_views(&db).await;
     fixture::again(&db).await;
@@ -244,7 +244,7 @@ async fn views_exact_after_replay() {
 // docs/spec/census.md#checks ("Not applicable"); the rows written here.
 #[tokio::test]
 async fn an_ssl_check_is_of_its_port() {
-    let db = TempDb::new().await;
+    let db = TempDb::with_views().await;
     crate::canon_loader(&db).await;
     for sql in [
         "INSERT INTO relays (id, url, network, host) VALUES (1, 'wss://p.example', 'clearnet', 1), \
@@ -298,7 +298,7 @@ async fn an_ssl_check_is_of_its_port() {
 // docs/spec/data.md#views (delay_ms for a live sighting of this installation only).
 #[tokio::test]
 async fn lookups_hit_their_key() {
-    let db = TempDb::new().await;
+    let db = TempDb::with_views().await;
     fixture::write(&db).await;
     fixture::again(&db).await;
 
@@ -614,7 +614,7 @@ const BY_ADDRESS: &str = "(SELECT lower(hex(s.id)) AS id, s.created_at AS create
 #[tokio::test]
 async fn sighting_groups_by_the_canonical_relay() {
     const ROWS: u64 = 120_000;
-    let db = TempDb::new().await;
+    let db = TempDb::with_views().await;
     crate::canon_loader(&db).await;
     let ch = db.clickhouse();
     let run = async |sql: &str| ch.query_raw(sql).execute().await.unwrap();
@@ -737,7 +737,7 @@ async fn a_filter_of_the_help_reads_its_key() {
 #[tokio::test]
 async fn lookups_do_not_grow_with_the_kind() {
     const T0: u64 = 1_734_000_000; // 2024-12-12
-    let db = TempDb::new().await;
+    let db = TempDb::with_views().await;
     keep_locator_copies(&db).await;
     let author = |n: &str| bytes32(n, "author");
     feed_events(
@@ -909,7 +909,7 @@ async fn lookups_do_not_grow_with_the_kind() {
 async fn tagged_reads_its_authors_only() {
     const T0: u64 = 1_734_000_000; // 2024-12-12
     const GRANULE: u64 = 256; // of events; tags has 8,192
-    let db = TempDb::new().await;
+    let db = TempDb::with_views().await;
     let ch = db.clickhouse();
     let at = format!("{T0} - number * 11");
     let filler = bytes32("number % 5000", "filler");
@@ -980,7 +980,7 @@ async fn tagged_reads_its_authors_only() {
 #[tokio::test]
 async fn feed_exact_at_any_copy_count() {
     const T0: u64 = 1_734_000_000; // 2024-12-12
-    let db = TempDb::new().await;
+    let db = TempDb::with_views().await;
     keep_locator_copies(&db).await;
     feed_events(
         &db,
@@ -1023,7 +1023,7 @@ async fn feed_exact_at_any_copy_count() {
 // its own test.
 #[tokio::test]
 async fn coverage_unions_closed_windows() {
-    let db = TempDb::new().await;
+    let db = TempDb::with_views().await;
     fixture::write(&db).await;
     fixture::again(&db).await;
     db.clickhouse()
@@ -1225,7 +1225,7 @@ async fn started(db: &TempDb, id: u64) -> i64 {
 // #presence (removed data), docs/spec/config.md#prune (what each form deletes) and the events written here.
 #[tokio::test]
 async fn presence_reads_prune_forms() {
-    let db = TempDb::new().await;
+    let db = TempDb::with_views().await;
     crate::canon_loader(&db).await;
     let jan = start("2025-01");
     let mut events: Vec<Pruned> = vec![
@@ -1394,7 +1394,7 @@ const ARGS: [(&str, &str); 12] = [
 // docs/spec/data.md#canonical.
 #[tokio::test]
 async fn relay_health_day_canonical() {
-    let db = TempDb::new().await;
+    let db = TempDb::with_views().await;
     let ch = db.clickhouse();
     crate::canon_loader(&db).await;
     let run = async |sql: &str| ch.query_raw(sql).execute().await.unwrap();
@@ -1553,7 +1553,7 @@ async fn after_removals(db: &TempDb, n: u64, hour: i64, ms: i64) -> Vec<(String,
 // hand.
 #[tokio::test]
 async fn presence_reads_removals() {
-    let db = TempDb::new().await;
+    let db = TempDb::with_views().await;
     crate::canon_loader(&db).await;
     let h = |hour: i64| format!("fromUnixTimestamp64Milli({})", S0 + hour * HOUR);
     // Each session that found something ran for half an hour, up to its hour below.
@@ -2209,7 +2209,7 @@ fn declared(create: &str) -> Vec<(String, String, String)> {
 // the view), against the column list of its CREATE text.
 #[tokio::test]
 async fn views_declare_their_columns() {
-    let db = TempDb::new().await;
+    let db = TempDb::with_views().await;
     crate::canon_loader(&db).await; // bb.presence reads the dictionary canon
     let views: Vec<(String, String, String)> = db
         .clickhouse()

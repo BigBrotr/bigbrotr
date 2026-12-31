@@ -71,6 +71,7 @@ const REMOVED: [&str; 9] = [
 #[tokio::test]
 async fn removals_by_month() {
     let db = world().await;
+    db.make_views().await;
     let q = query(&db).await;
     let doc = whole(&db, &q, "relay wss://old.example.com").await;
     let november = json!(["2026-11", 40, 3, 1, 1, 4, 1, 1500, 4.0 / 1500.0]);
@@ -176,6 +177,7 @@ async fn removals_by_month() {
 #[tokio::test]
 async fn delay_buckets() {
     let db = world().await;
+    db.make_views().await;
     insert(
         &db,
         "kind_day",

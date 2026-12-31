@@ -1178,7 +1178,7 @@ async fn role_user_cannot_verify() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn doctor_reports_the_cycle() {
     use bigbrotr_store::ops::doctor::{Args, DoctorDoc, Severity, run_with};
-    let db = TempDb::new().await;
+    let db = TempDb::with_views().await;
     let collect = db.store().collect_lock().await.unwrap();
     let target = target(&db).await;
     seed(&db).await;
@@ -1975,7 +1975,7 @@ async fn requests(
 // target, and the messages to PostgreSQL, whose form is that of its protocol, version 3.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_large_table_is_copied_in_parts() {
-    let db = TempDb::new().await;
+    let db = TempDb::with_views().await;
     let collect = db.store().collect_lock().await.unwrap();
     let target = target(&db).await;
     seed(&db).await;

@@ -1683,6 +1683,7 @@ fn holds_from(out: &Path, manifest: &Manifest, kept: u64) {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_month_goes_while_it_runs() {
     let db = fixture::record().await;
+    db.make_views().await;
     let dir = Dir::new(&db);
     let mut whole = export(&db, command(&dir.join("whole")))
         .await
@@ -1727,6 +1728,7 @@ async fn a_month_goes_while_it_runs() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_month_goes_after_the_last_line() {
     let db = fixture::record().await;
+    db.make_views().await;
     let dir = Dir::new(&db);
     let lines = |out: &Path| ExportCmd {
         format: Form::Jsonl,
@@ -1833,6 +1835,7 @@ async fn an_event_leaves_full_before_its_line() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_prune_has_not_ended() {
     let db = fixture::record().await;
+    db.make_views().await;
     let dir = Dir::new(&db);
     let out = dir.join("out");
     let killed = drop_before(&db, "2026-11", Hooks::killed(2));
@@ -1891,6 +1894,7 @@ async fn a_prune_has_not_ended() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_prune_waits() {
     let db = fixture::record().await;
+    db.make_views().await;
     let dir = Dir::new(&db);
     let room = async |refuse: u64| {
         let set = format!(
@@ -1972,6 +1976,7 @@ async fn held_by(db: &TempDb, dir: &Dir, action: &Action, name: &str) -> StoreEr
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_prune_takes_nothing() {
     let db = fixture::record().await;
+    db.make_views().await;
     let dir = Dir::new(&db);
     let before = export(&db, command(&dir.join("before"))).await.unwrap().0;
     let (pg, connection) = tokio_postgres::connect(&db.postgres_url(), tokio_postgres::NoTls)
@@ -2018,6 +2023,7 @@ async fn a_prune_takes_nothing() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_month_outside_the_filter() {
     let db = fixture::record().await;
+    db.make_views().await;
     let dir = Dir::new(&db);
     let named = stored(6, NOV + 60, 1, &[], "named by an earlier request", CUT);
     let request = stored(6, OCT + 60, 5, &[&["e", &named.id()]], "", CUT);
@@ -3776,6 +3782,7 @@ async fn requests_of_its_marks() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_pruned_month_says_removed() {
     let db = fixture::empty().await;
+    db.make_views().await;
     let dir = Dir::new(&db);
     let of = |at, kind, content| stored(1, at, kind, &[], content, CUT);
     let one = of(NOV + 5, 1, "one event");

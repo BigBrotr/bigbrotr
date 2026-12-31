@@ -46,6 +46,7 @@ async fn doctor_clean(here: &Here) {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn passes_an_import_that_waits() {
     let here = Here::new().await;
+    here.db.make_views().await;
     let [old, new] = ["old.jsonl", "new.jsonl"].map(|name| here.file(name));
     let e = |at| line(&stored(1, at, 1, &[], "a line", CUT));
     write_dump(&old, &[e(OCT), e(OCT + 1)]);
@@ -111,6 +112,7 @@ async fn passes_an_import_that_waits() {
 async fn a_checkpoint_of_another_version() {
     let e = |at| line(&stored(1, NOV + at, 1, &[], "a line", CUT));
     let here = Here::new().await;
+    here.db.make_views().await;
     let file = here.file("dump.jsonl");
     write_dump(&file, &[e(1), e(2)]);
     here.import(&file, Some("dump")).await.unwrap();
@@ -161,6 +163,7 @@ async fn a_checkpoint_of_another_version() {
 async fn import_again_after_its_prune() {
     let e = |at| line(&stored(1, NOV + at, 1, &[], "a line", CUT));
     let here = Here::new().await;
+    here.db.make_views().await;
     let [first, second] = ["first.jsonl", "second.jsonl"].map(|name| here.file(name));
     write_dump(&first, &[e(1), e(2)]);
     write_dump(&second, &[e(2), e(3), e(4)]);
@@ -217,6 +220,7 @@ async fn a_folder_beside_a_prune_leaves_no_sighting_alone() {
         ];
         let (_dir, folder) = folder_of(&events.map(|(at, relay)| of(at, relay))).await;
         let here = Arc::new(Here::new().await);
+        here.db.make_views().await;
         let mut pruning = None;
         let mut said = |line: &Said<'_>| {
             let ends = matches!(line, Said::Progress { phase: p, done, of: Some(all) } if *p == phase && done == all);
@@ -266,6 +270,7 @@ async fn a_folder_brings_back_what_a_prune_took() {
     let copies: [Stored; 4] = [1, 2, 3, 4].map(|at| stored(1, NOV + at, 1, &[], "text", CUT));
     let (_dir, folder) = folder_of(&copies.clone().map(|e| (e, 1))).await;
     let here = Here::new().await;
+    here.db.make_views().await;
     let wrong = here.file("wrong.jsonl");
     write_dump(&wrong, &copies.iter().map(line).collect::<Vec<_>>());
     here.import(&wrong, Some("wrong")).await.unwrap();
@@ -312,6 +317,7 @@ async fn a_folder_comes_whole_after_a_restore() {
     let copies: [Stored; 4] = [1, 2, 3, 4].map(|at| stored(1, NOV + at, 1, &[], "text", CUT));
     let (_dir, folder) = folder_of(&copies.map(|e| (e, 1))).await;
     let here = Here::new().await;
+    here.db.make_views().await;
     let stopped = here.stopped_at(2, here.cmd(&folder, None)).await;
     assert_eq!(stopped, None);
     let events = "SELECT toString(count()) FROM events";
@@ -371,6 +377,7 @@ async fn an_import_keeps_what_another_one_holds() {
         ([Folder(0), File], 1),
     ] {
         let here = Here::new().await;
+        here.db.make_views().await;
         for (source, events) in sources.into_iter().zip(brought) {
             let (report, _) = match source {
                 File => {
@@ -442,6 +449,7 @@ async fn an_undone_import_beside_another_one_counts_once() {
     ];
     for (month, by, back) in cases {
         let here = Here::new().await;
+        here.db.make_views().await;
         let [wrong, file] = ["wrong.jsonl", "file.jsonl"].map(|name| here.file(name));
         write_dump(&wrong, &all);
         here.import(&wrong, Some("wrong")).await.unwrap();

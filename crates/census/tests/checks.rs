@@ -1028,7 +1028,7 @@ mod host {
     // counted.
     #[tokio::test]
     async fn budget_enforced() {
-        let db = TempDb::new().await;
+        let db = TempDb::with_views().await;
         let paths = (0..40).map(|i| (At::Exact(format!("/r{i}")), i)).collect();
         let net = Server::spawn_with_paths(config(40, Vec::new()), vec![paths])
             .await
@@ -1397,7 +1397,7 @@ mod cycle {
     // (the addresses of the latest `open`, CDN apart) and #pace rule 3; the addresses typed here.
     #[tokio::test]
     async fn address_counts() {
-        let db = TempDb::new().await;
+        let db = TempDb::with_views().await;
         let mut hosts = Fixed::default();
         let mut nets: Vec<Handle> = Vec::new();
         for (n, ip) in [
@@ -1473,7 +1473,7 @@ mod scope {
     /// them. Returns, for each relay, its stored `open` rows, its stored `read` rows and the upgrades that its replay
     /// relay counted.
     async fn interval(listed: Option<&[usize]>) -> Vec<(u64, u64, usize)> {
-        let db = TempDb::new().await;
+        let db = TempDb::with_views().await;
         let net = Server::spawn(config(3, Vec::new())).await.unwrap();
         let mut hosts = Fixed::default();
         let mut ids = Vec::new();
@@ -2071,7 +2071,7 @@ mod line {
 
     impl Many {
         async fn new(n: usize, collects: bool) -> Many {
-            let db = TempDb::new().await;
+            let db = TempDb::with_views().await;
             let paths = (0..n).map(|i| (At::Exact(format!("/{i}")), i)).collect();
             let net = Server::spawn_with_paths(config(n, Vec::new()), vec![paths])
                 .await

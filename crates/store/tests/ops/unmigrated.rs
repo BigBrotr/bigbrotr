@@ -182,7 +182,7 @@ fn behind(engine: &str, at: u32) -> String {
 #[tokio::test]
 async fn refused_on_a_schema_behind() {
     // `collect` and `census` are users of the engine; the first migrated pair makes them.
-    let migrated = TempDb::new().await;
+    let migrated = TempDb::with_views().await;
 
     let empty = TempDb::unmigrated().await;
     let before = state(&empty).await;
@@ -198,7 +198,7 @@ async fn refused_on_a_schema_behind() {
     assert_eq!(state(&empty).await, before);
 
     for engine in ["clickhouse", "postgres"] {
-        let db = TempDb::new().await;
+        let db = TempDb::with_views().await;
         super::record(&db, &synthetic(3)).await;
         relays(&db, 1).await;
         db.postgres()
@@ -304,7 +304,7 @@ fn sample_zero_is_usage() {
 // test wrote, and doctor on the same pair.
 #[tokio::test]
 async fn empty_record_and_large_samples() {
-    let db = TempDb::new().await;
+    let db = TempDb::with_views().await;
     assert_eq!(doctor(db.store()).await, (0, Vec::new()));
     for sample in [None, Some(3)] {
         let report = OpsCmd::Scrub { sample }.run(db.store()).await.unwrap();
@@ -334,7 +334,7 @@ async fn empty_record_and_large_samples() {
 // row, with and without a sample, as the admin user and as `collect`. Source of truth: the table the test dropped.
 #[tokio::test]
 async fn missing_events_table_is_an_error() {
-    let db = TempDb::new().await;
+    let db = TempDb::with_views().await;
     record(&db, &synthetic(5)).await;
     db.clickhouse()
         .query("DROP TABLE events SETTINGS check_table_dependencies = 0")

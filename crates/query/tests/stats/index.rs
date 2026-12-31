@@ -35,6 +35,7 @@ fn headlines_of_the_job() {
 #[tokio::test]
 async fn views_are_there() {
     let db = database().await;
+    db.make_views().await;
     let target = Target::of(db.store().clickhouse()).await.unwrap();
     let help = target.statement("SELECT view, ifNull(parameters, '') FROM bb.help");
     let help: Vec<(String, String)> = db.clickhouse().query(&help).fetch_all().await.unwrap();

@@ -55,7 +55,7 @@ async fn estimate(db: &TempDb, user: &str, sql: &str) -> Result<u64, String> {
 // answer of `reader`, and the id and the four copies of the event that the fixture writes on that day.
 #[tokio::test]
 async fn public_reads_scan_views() {
-    let db = TempDb::new().await;
+    let db = TempDb::with_views().await;
     fixture::write(&db).await;
     let (reader, public) = (db.reader().await, db.reader_public().await);
     let day = C1 - C1 % 86_400;

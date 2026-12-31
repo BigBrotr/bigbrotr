@@ -662,7 +662,7 @@ async fn marked_reads_under_the_limits_of_a_job() {
 // are SHA-256 as those of events are.
 #[tokio::test]
 async fn marked_of_an_author_with_millions_of_requests() {
-    let db = TempDb::new().await;
+    let db = TempDb::with_views().await;
     let (first, second) = (at("2024-11", 0), "ab".repeat(31) + "ff");
     let id = |of: &str| format!("substring(SHA256(concat({of}, toString(number))), 1, 32)");
     for (author, named, events) in [("ab".repeat(32), 3_000_000, 1_100_000), (second, 1, 1)] {

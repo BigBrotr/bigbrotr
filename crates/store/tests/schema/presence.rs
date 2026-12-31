@@ -80,7 +80,7 @@ fn sighting(method: &str, first_seen: i64) -> String {
 // the sightings had not arrived. Source of truth: the case table below, written from that section and the fixture.
 #[tokio::test]
 async fn presence_view_cases() {
-    let db = TempDb::new().await;
+    let db = TempDb::with_views().await;
     fixture::write(&db).await;
     fixture::again(&db).await;
     let none = "{}";
@@ -271,7 +271,7 @@ async fn presence_view_cases() {
 // newer proof, though it ended before. Source of truth: docs/spec/data.md#presence, the hours written here.
 #[tokio::test]
 async fn an_absence_is_as_old_as_its_lists() {
-    let db = TempDb::new().await;
+    let db = TempDb::with_views().await;
     fixture::write(&db).await;
     let relay = "wss://h.example";
     let add = |id: u64, method: &'static str, (started, ended): (i64, i64), filter: String| {
@@ -303,7 +303,7 @@ async fn an_absence_is_as_old_as_its_lists() {
 // written here.
 #[tokio::test]
 async fn a_proof_behind_auth_is_the_last_one() {
-    let db = TempDb::new().await;
+    let db = TempDb::with_views().await;
     fixture::write(&db).await;
     let early = F1 - HOUR;
     for (relay, method) in [
@@ -781,7 +781,7 @@ async fn beside_a_prune(db: &TempDb, state: &str) -> Vec<Case> {
 // the engine merged them. The prune is last: it removes the month of E1 on every relay.
 #[tokio::test]
 async fn presence_by_session_and_prune() {
-    let db = TempDb::new().await;
+    let db = TempDb::with_views().await;
     fixture::write(&db).await;
     reader_with_its_profile(&db).await;
     let mut t = Cases::default();
@@ -865,7 +865,7 @@ async fn prune_row(db: &TempDb, id: u64, at: i64, what: &str, arg: &str, state: 
 // docs/spec/data.md#presence, and the answers before the rows.
 #[tokio::test]
 async fn level_removes_nothing() {
-    let db = TempDb::new().await;
+    let db = TempDb::with_views().await;
     fixture::write(&db).await;
     let answers = async || {
         let mut all = Vec::new();
@@ -895,7 +895,7 @@ async fn level_removes_nothing() {
 // docs/spec/data.md#small-record and the lists written here.
 #[tokio::test]
 async fn presence_reads_large_prune_lists() {
-    let db = TempDb::new().await;
+    let db = TempDb::with_views().await;
     fixture::write(&db).await;
     reader_with_its_profile(&db).await;
     let at = AT - HOUR;
@@ -944,7 +944,7 @@ async fn presence_reads_large_prune_lists() {
 // truth: `read_rows` of ClickHouse's own `system.query_log`, and the answer before the rows.
 #[tokio::test]
 async fn presence_reads_no_check_rows() {
-    let db = TempDb::new().await;
+    let db = TempDb::with_views().await;
     fixture::write(&db).await;
     let before = presence_of(&db, E1, AT).await;
     db.clickhouse()
@@ -974,7 +974,7 @@ async fn presence_reads_no_check_rows() {
 // here, and `read_rows` of ClickHouse's own `system.query_log`.
 #[tokio::test]
 async fn an_address_is_found_by_its_tag() {
-    let db = TempDb::new().await;
+    let db = TempDb::with_views().await;
     fixture::write(&db).await;
     let run = async |sql: String| {
         db.clickhouse().query_raw(&sql).execute().await.unwrap();
@@ -1062,7 +1062,7 @@ async fn an_address_is_found_by_its_tag() {
 // docs/spec/data.md#presence, the fixture, and the locator row written here.
 #[tokio::test]
 async fn presence_of_an_id_with_a_stored_prefix() {
-    let db = TempDb::new().await;
+    let db = TempDb::with_views().await;
     fixture::write(&db).await;
     let whole = presence_of(&db, E1, AT).await;
     assert!(whole.len() > 5, "{whole:?}");
@@ -1110,7 +1110,7 @@ async fn presence_of_an_id_with_a_stored_prefix() {
 // replace nothing. Source of truth: docs/spec/data.md#silence and the rows written here.
 #[tokio::test]
 async fn replaced_version_is_unknown() {
-    let db = TempDb::new().await;
+    let db = TempDb::with_views().await;
     fixture::write(&db).await;
     reader_with_its_profile(&db).await;
     let (url, holder, cut) = ("wss://v.example", "wss://w.example", "wss://x.example");
@@ -1208,7 +1208,7 @@ async fn replaced_version_is_unknown() {
 // truth: docs/spec/data.md#silence and the rows written here.
 #[tokio::test]
 async fn a_horizon_keeps_the_rule() {
-    let db = TempDb::new().await;
+    let db = TempDb::with_views().await;
     fixture::write(&db).await;
     reader_with_its_profile(&db).await;
     let holder = "wss://w.example";
@@ -1284,7 +1284,7 @@ async fn a_horizon_keeps_the_rule() {
 // truth: docs/spec/data.md#transitions ("The horizon of a kind") and the rows written here.
 #[tokio::test]
 async fn a_horizon_of_a_kind_is_of_that_kind_alone() {
-    let db = TempDb::new().await;
+    let db = TempDb::with_views().await;
     fixture::write(&db).await;
     reader_with_its_profile(&db).await;
     write_relays(&db, &[(23, "wss://drops.example".to_owned())]).await;

@@ -159,7 +159,7 @@ async fn plant(db: &TempDb, fault: &str, relays: &[RelayId], ids: &mut SessionId
 #[tokio::test]
 async fn finds_seeded_faults() {
     let events = synthetic(20);
-    let db = TempDb::new().await;
+    let db = TempDb::with_views().await;
     record(&db, &events).await;
     let sql = "INSERT INTO relay (url, norm_version, network, state, state_at, discovered_at, discovered_source) \
                VALUES ('import:x', 1, 'import', 'dormant', now(), now(), 'import:1') \
@@ -192,7 +192,7 @@ async fn finds_seeded_faults() {
     assert_eq!((data.exact, data.events), (true, 20));
 
     for (fault, key) in FAULTS {
-        let db = TempDb::new().await;
+        let db = TempDb::with_views().await;
         let (relays, mut ids) = record(&db, &events).await;
         plant(&db, fault, &relays, &mut ids).await;
         let (report, doc) = doctor(&db).await;
@@ -244,7 +244,7 @@ async fn waiting_n(db: &TempDb, n: i64) {
 #[tokio::test]
 async fn epoch_during_the_run_is_no_fault() {
     let events = synthetic(25);
-    let db = TempDb::new().await;
+    let db = TempDb::with_views().await;
     let (relays, _) = record(&db, &events[..20]).await;
     let mut writer = db.writer().await;
     let (doctor_store, registry) = (another_store(&db).await, another_store(&db).await);
@@ -491,7 +491,7 @@ async fn collect_gone(db: &TempDb) {
 #[tokio::test]
 async fn epoch_between_its_steps_is_no_fault() {
     let events = synthetic(25);
-    let db = TempDb::new().await;
+    let db = TempDb::with_views().await;
     let (relays, _) = record(&db, &events[..20]).await;
     let collect = another_store(&db).await;
     let collect = collect.collect_lock().await.unwrap();
@@ -563,7 +563,7 @@ async fn session_row(db: &TempDb, id: SessionId, relay: RelayId, ended_ms: i64) 
 // docs/spec/data.md#write-chain, and the W that each epoch here moves.
 #[tokio::test]
 async fn a_session_of_the_epoch_in_flight_is_no_fault() {
-    let db = TempDb::new().await;
+    let db = TempDb::with_views().await;
     let (relays, _) = record(&db, &synthetic(5)).await;
     let collect = another_store(&db).await;
     let _collect = collect.collect_lock().await.unwrap();
@@ -599,7 +599,7 @@ async fn a_session_of_the_epoch_in_flight_is_no_fault() {
 #[tokio::test]
 async fn collect_killed_mid_epoch_leaves_a_fault() {
     let events = synthetic(25);
-    let db = TempDb::new().await;
+    let db = TempDb::with_views().await;
     let (relays, mut ids) = record(&db, &events[..20]).await;
     let collect = another_store(&db).await;
     let collect = collect.collect_lock().await.unwrap();
@@ -648,7 +648,7 @@ async fn epoch_in_flight_past_the_wait_is_exit_1() {
         other => panic!("{other:?}"),
     };
     let events = synthetic(25);
-    let db = TempDb::new().await;
+    let db = TempDb::with_views().await;
     let (relays, _) = record(&db, &events[..20]).await;
     let collect = another_store(&db).await;
     let collect = collect.collect_lock().await.unwrap();
@@ -756,7 +756,7 @@ async fn json_matches_schema() {
         value
     };
 
-    let clean = TempDb::new().await;
+    let clean = TempDb::with_views().await;
     let (report, _) = doctor(&clean).await;
     let value = check(&report);
     assert_eq!(report.exit_code(), 0);
@@ -784,7 +784,7 @@ async fn json_matches_schema() {
         serde_json::json!({"ok": 11, "warn": 0, "fail": 0})
     );
 
-    let stored = TempDb::new().await;
+    let stored = TempDb::with_views().await;
     record(&stored, &synthetic(3)).await;
     check_closed(&stored, D + 2).await;
     snapshot(&stored).await;
@@ -798,7 +798,7 @@ async fn json_matches_schema() {
         serde_json::json!({"ok": 12, "warn": 0, "fail": 0})
     );
 
-    let faulty = TempDb::new().await;
+    let faulty = TempDb::with_views().await;
     let (relays, mut ids) = record(&faulty, &synthetic(5)).await;
     plant(&faulty, "relay only in PostgreSQL", &relays, &mut ids).await;
     let (report, _) = doctor(&faulty).await;
@@ -1176,7 +1176,7 @@ async fn collect_holders(db: &TempDb) -> Vec<i32> {
 // the rows counted with SQL.
 #[tokio::test]
 async fn lost_session_keeps_day_open() {
-    let db = TempDb::new().await;
+    let db = TempDb::with_views().await;
     let relay = super::relays(&db, 1).await[0];
     let events = synthetic(10);
     let collect = another_store(&db).await;
@@ -1316,7 +1316,7 @@ async fn collect_ran(db: &TempDb) {
 // docs/spec/statistics.md#clean-stop ("`doctor` checks them directly"), the fault seeded here with SQL on D - 1.
 #[tokio::test]
 async fn open_days_checked() {
-    let db = TempDb::new().await;
+    let db = TempDb::with_views().await;
     collect_ran(&db).await;
     batches_on(&mut db.writers().await, 1, D - 1).await;
     lone_sighting(&db, D - 1, 0xa3).await;
@@ -1392,7 +1392,7 @@ fn unclean_warnings(report: &OpsReport) -> Vec<String> {
 // here, the lock and the mark set here.
 #[tokio::test]
 async fn unclean_stop_named() {
-    let db = TempDb::new().await;
+    let db = TempDb::with_views().await;
     let doctor_at = async |today: Day| {
         let doc = run_with(
             db.store(),
@@ -1439,7 +1439,7 @@ async fn unclean_stop_named() {
 // test, docs/spec/cli.md#doctor.
 #[tokio::test]
 async fn an_import_that_left_blocks_open_is_named() {
-    let db = TempDb::new().await;
+    let db = TempDb::with_views().await;
     collect_ran(&db).await;
     let warnings = |doc: &DoctorDoc| -> Vec<String> {
         let of = doc.findings.iter().filter(|f| f.key == "imports");
@@ -1478,7 +1478,7 @@ async fn an_import_that_left_blocks_open_is_named() {
 // the mark read with SQL.
 #[tokio::test]
 async fn no_unclean_stop_in_a_prune_pause() {
-    let db = TempDb::new().await;
+    let db = TempDb::with_views().await;
     let unclean = async || {
         let (exit, doc) = doctor_on(&db, D, false).await;
         assert_eq!(exit, 0, "{doc:?}");
@@ -1540,7 +1540,7 @@ fn record_checks(doc: &DoctorDoc) -> (u64, u64) {
 // ("What each check costs"), and the closure at `today` with no collect lock.
 #[tokio::test]
 async fn stored_invariants() {
-    let db = TempDb::new().await;
+    let db = TempDb::with_views().await;
     record(&db, &synthetic(5)).await;
     lone_sighting(&db, D, 0xa1).await;
     body(&db, D, 0xb1).await;
@@ -1615,7 +1615,7 @@ async fn stored_invariants() {
 // reads the days itself. Source of truth: docs/spec/cli.md#doctor, the fault seeded here with SQL.
 #[tokio::test]
 async fn closed_days_not_checked_are_said() {
-    let db = TempDb::new().await;
+    let db = TempDb::with_views().await;
     record(&db, &synthetic(5)).await;
     lone_sighting(&db, D, 0xa1).await;
     let left = |doc: &DoctorDoc| {
@@ -1649,7 +1649,7 @@ async fn closed_days_not_checked_are_said() {
 // no day back. Source of truth: docs/spec/data.md#write-chain, the bodies seeded here with SQL.
 #[tokio::test]
 async fn an_import_of_a_folder_that_did_not_end() {
-    let db = TempDb::new().await;
+    let db = TempDb::with_views().await;
     let import = |source: &str, state: &str| {
         format!(
             "DELETE FROM job; INSERT INTO job (name, state, started, checkpoint) \
@@ -1709,7 +1709,7 @@ pub(super) async fn config_start(db: &TempDb, at_ms: i64, provenance: &str) {
 // takes its own body out of the count and names it: the body of D with the insert day D, and nothing with another day.
 #[tokio::test]
 async fn provenance_off_days_left_out() {
-    let db = TempDb::new().await;
+    let db = TempDb::with_views().await;
     record(&db, &synthetic(5)).await;
     let hour = 3_600_000;
     for (day, after, provenance) in [
@@ -1811,7 +1811,7 @@ pub(crate) async fn break_a_part(db: &TempDb, table: &str) -> String {
 // the engine gives for each in `system.detached_parts`, read as the admin user.
 #[tokio::test]
 async fn detached_record_part() {
-    let db = TempDb::new().await;
+    let db = TempDb::with_views().await;
     record(&db, &synthetic(5)).await;
     let (report, doc) = doctor(&db).await;
     assert_eq!((report.exit_code(), doc.detached_parts), (0, Some(0)));
@@ -2078,7 +2078,7 @@ async fn uncovered_part_range() {
 #[tokio::test]
 async fn an_emptied_part_is_not_lost() {
     for again in [false, true] {
-        let db = TempDb::new().await;
+        let db = TempDb::with_views().await;
         let events = synthetic(6);
         let (relays, _) = record(&db, &events).await;
         let gone: Vec<(&Event, u64)> = events.iter().map(|e| (e, 1)).collect();
@@ -2195,7 +2195,7 @@ async fn parts_read_beside_merges_and_a_prune() {
 // docs/spec/cli.md#exit-codes.
 #[tokio::test]
 async fn detached_read_denied_is_an_error() {
-    let db = TempDb::new().await;
+    let db = TempDb::with_views().await;
     record(&db, &synthetic(3)).await;
     let census = db.store_as("census").await;
     let e = run_with(&census, Args::waiting(NO_BOUND))
@@ -2245,7 +2245,7 @@ async fn check_memory_follows_the_share() {
         ),
         (350, 2144)
     );
-    let db = TempDb::new().await;
+    let db = TempDb::with_views().await;
     // A fault of each check on D, so doctor makes both reads of each check.
     lone_sighting(&db, D, 0xa1).await;
     body(&db, D, 0xb1).await;
@@ -2282,7 +2282,7 @@ async fn check_memory_follows_the_share() {
 // seeded here with SQL on D, and docs/spec/data.md#write-chain.
 #[tokio::test]
 async fn check_over_its_memory_fails_alone() {
-    let db = TempDb::new().await;
+    let db = TempDb::with_views().await;
     lone_sighting(&db, D, 0xa1).await;
     let e = run_with(
         db.store(),
@@ -2376,7 +2376,7 @@ async fn open_days_read_in_parts() {
     /// A power of two: the hash tables of the engine double at powers of two of the keys, so a part of 2.44 M / 16 rows
     /// is as far above one as a part of 2.44 M rows, and takes the same share of its limit.
     const SCALE: u64 = 16;
-    let db = TempDb::new().await;
+    let db = TempDb::with_views().await;
     let (relays, _) = record(&db, &synthetic(1)).await;
     let share = SHARE_8GB / SCALE;
     keyed(&db, 5_000_000 / SCALE, &relays, (100, ""), "open").await;
@@ -2411,7 +2411,7 @@ async fn open_days_read_in_parts() {
 #[tokio::test]
 async fn epochs_between_the_parts_are_no_fault() {
     let events = synthetic(50);
-    let db = TempDb::new().await;
+    let db = TempDb::with_views().await;
     let (relays, _) = record(&db, &events[..1]).await;
     keyed(&db, 400_000, &relays, (100, ""), "race").await;
     let collect = another_store(&db).await;
@@ -2485,7 +2485,7 @@ async fn epochs_between_the_parts_are_no_fault() {
 // `system.query_log`, and docs/spec/data.md#write-chain.
 #[tokio::test]
 async fn one_second_split_by_ids() {
-    let db = TempDb::new().await;
+    let db = TempDb::with_views().await;
     let (relays, _) = record(&db, &synthetic(1)).await;
     keyed(&db, 300_000, &relays, (1_000_000, "abcd"), "two").await;
     let share = 400_000_000;
@@ -2627,7 +2627,7 @@ async fn open_day_is_bounded() {
     const ROWS: u64 = 20_000;
     let mut read = Vec::new();
     for epochs in [1_000, 4_000] {
-        let db = TempDb::new().await;
+        let db = TempDb::with_views().await;
         open_day(&db, epochs, 60).await;
         let mut since = 0;
         let doc = bounded(&db, ROWS, false).await;
@@ -2674,7 +2674,7 @@ async fn open_day_is_bounded() {
 // here with SQL, and docs/spec/cli.md#doctor-bound.
 #[tokio::test]
 async fn finds_a_missing_sighting_with_full() {
-    let db = TempDb::new().await;
+    let db = TempDb::with_views().await;
     open_day(&db, 1_000, 60).await;
     lose(&db, "sightings", 998 * 60 + 7).await;
     let doc = bounded(&db, 20_000, false).await;
@@ -2695,7 +2695,7 @@ async fn finds_a_missing_sighting_with_full() {
 // nothing. Source of truth: the rows written here with SQL and docs/spec/data.md#write-chain.
 #[tokio::test]
 async fn a_sample_keeps_the_rule_of_the_checks() {
-    let db = TempDb::new().await;
+    let db = TempDb::with_views().await;
     open_day(&db, 1_000, 30).await;
     let newest = 999 * 30;
     lose(&db, "sightings", newest).await;
@@ -2714,7 +2714,7 @@ async fn a_sample_keeps_the_rule_of_the_checks() {
     assert_eq!(record_checks(&bounded(&db, 20_000, false).await), (0, 0));
 
     // The epoch after the newest: its bodies are the two that lost their sightings, and its row names 2 relays of each.
-    let db = TempDb::new().await;
+    let db = TempDb::with_views().await;
     open_day(&db, 1_000, 30).await;
     let mut entries = Vec::new();
     for k in [newest, newest + 1] {
@@ -2770,7 +2770,7 @@ async fn a_sample_keeps_the_rule_of_the_checks() {
 // truth: the engine's clock at the change of the row, and `system.query_log`.
 #[tokio::test]
 async fn full_reads_in_the_room_of_the_governor() {
-    let db = TempDb::new().await;
+    let db = TempDb::with_views().await;
     record(&db, &synthetic(5)).await;
     let collect = another_store(&db).await;
     let _live = collect.collect_lock().await.unwrap();
@@ -2938,7 +2938,7 @@ async fn doctor_as(
 #[tokio::test]
 async fn journaled_cut_epoch_is_no_fault() {
     let events = synthetic(28);
-    let db = TempDb::new().await;
+    let db = TempDb::with_views().await;
     let (relays, _) = record(&db, &events[..20]).await;
     let collect = another_store(&db).await;
     let lock = collect.collect_lock().await.unwrap();
@@ -2999,7 +2999,7 @@ async fn journaled_cut_epoch_is_no_fault() {
 #[tokio::test]
 async fn what_live_sends_again_is_no_fault() {
     let events = synthetic(28);
-    let mut db = TempDb::new().await;
+    let mut db = TempDb::with_views().await;
     db.sync_with(|| Ok(()));
     let (relays, _) = record(&db, &events[..20]).await;
     let mut writer = db.writer().await;
@@ -3074,7 +3074,7 @@ fn entry(created_at: u64, id: [u8; 32], relay: RelayId, first_seen: i64) -> Entr
 #[tokio::test]
 async fn journal_row_hides_only_its_cut_bodies() {
     let events = synthetic(5);
-    let db = TempDb::new().await;
+    let db = TempDb::with_views().await;
     let (relays, mut ids) = record(&db, &events).await;
     plant(&db, "event with no sighting", &relays, &mut ids).await;
     for b in [0xe1, 0xe2, 0xe3] {
@@ -3136,7 +3136,7 @@ async fn journal_row_hides_only_its_cut_bodies() {
 #[tokio::test]
 async fn cut_epoch_of_many_rows() {
     let events = synthetic(25);
-    let db = TempDb::new().await;
+    let db = TempDb::with_views().await;
     let (relays, _) = record(&db, &events[..20]).await;
     let mut writer = db.writer().await;
     half_written(&db, &mut writer, &events[20..], relays[0]).await;
@@ -3174,7 +3174,7 @@ async fn cut_epoch_of_many_rows() {
 #[tokio::test]
 async fn start_between_the_reads_is_no_fault() {
     let events = synthetic(25);
-    let db = TempDb::new().await;
+    let db = TempDb::with_views().await;
     let (relays, _) = record(&db, &events[..20]).await;
     let mut writer = db.writer().await;
     half_written(&db, &mut writer, &events[20..], relays[0]).await;
@@ -3393,7 +3393,7 @@ fn hold(
 // it) until the test stops it, which drops the waiting 5.
 #[tokio::test]
 async fn waits_for_a_running_chain_insert() {
-    let db = TempDb::new().await;
+    let db = TempDb::with_views().await;
     let id = chain_id(&db, "events", &token(&db).await);
     let ch = db.clickhouse_as("collect");
     let insert = tokio::spawn({
@@ -3474,7 +3474,7 @@ async fn waits_for_a_running_chain_insert() {
 // docs/spec/security.md#hostile-reader, the ids built here, `system.processes` as the admin user, and `truth`.
 #[tokio::test]
 async fn foreign_query_is_no_chain_insert() {
-    let db = TempDb::new().await;
+    let db = TempDb::with_views().await;
     let (relays, mut ids) = record(&db, &synthetic(5)).await;
     plant(&db, "event with no sighting", &relays, &mut ids).await;
     let public = format!("chain:{}:events", db.name());
@@ -3527,7 +3527,7 @@ async fn foreign_query_is_no_chain_insert() {
 // migrations/clickhouse, and the body planted here with SQL.
 #[tokio::test]
 async fn no_processes_read_is_an_error() {
-    let db = TempDb::new().await;
+    let db = TempDb::with_views().await;
     let (relays, mut ids) = record(&db, &synthetic(5)).await;
     plant(&db, "event with no sighting", &relays, &mut ids).await;
     let denied = |e: &bigbrotr_store::Error, table: &str| {
@@ -3571,7 +3571,7 @@ async fn no_processes_read_is_an_error() {
 #[tokio::test]
 async fn disk_guards() {
     use bigbrotr_store::disk::DiskFreeMin;
-    let db = TempDb::new().await;
+    let db = TempDb::with_views().await;
     for (min, refuse, collection, history) in [
         (
             DiskFreeMin::Bytes(30_000_000_000),
@@ -3650,7 +3650,7 @@ async fn disk_guards() {
 // written here.
 #[tokio::test]
 async fn strict_counts_warnings() {
-    let db = TempDb::new().await;
+    let db = TempDb::with_views().await;
     let doctor = async |strict: bool| {
         let report = OpsCmd::Doctor {
             full: false,

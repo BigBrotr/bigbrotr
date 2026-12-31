@@ -12,7 +12,7 @@ use std::future::Future;
 use std::hash::{BuildHasher, RandomState};
 use std::net::SocketAddr;
 use std::pin::Pin;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -123,7 +123,7 @@ pub struct TempDb {
     /// a server does not show whether an old pair is at work, and its lock holds back no other test.
     own_clickhouse: bool,
     /// Whether `migrate` left out views of `bb` (`views_for`).
-    lacks_views: bool,
+    lacks_views: AtomicBool,
 }
 
 /// The inserts of `ch` build no text index, as in an installation with search off (docs/spec/config.md#search): it costs
@@ -178,8 +178,12 @@ impl TempDb {
 
     /// Applies every migration, with `views` as the file of the views, then gives the pair its users, as the command
     /// `migrate` does.
-    async fn migrate(mut self, views: &str) -> TempDb {
-        self.lacks_views = views != VIEWS;
+    async fn migrate(self, views: &str) -> TempDb {
+        self.apply(views).await;
+        Box::pin(self.with_own_users()).await
+    }
+
+    async fn apply(&self, views: &str) {
         let options = Options {
             files: Files {
                 views: Some(views),
@@ -187,11 +191,17 @@ impl TempDb {
             },
             ..Options::new()
         };
-        // Boxed, as the users below: this future is part of the future of every test.
+        // Boxed: this future is part of the future of every test.
         if let Err(e) = Box::pin(migrations::run(&self.store, &options)).await {
             panic!("migrate {}: {e}", self.name);
         }
-        Box::pin(self.with_own_users()).await
+        self.lacks_views.store(views != VIEWS, Ordering::Relaxed);
+    }
+
+    /// Makes the views that this pair lacks, as `migrate` does for a build with other views: for one test, or one door of
+    /// the product, on a pair that a helper of many tests makes with `new`.
+    pub async fn make_views(&self) {
+        self.apply(VIEWS).await;
     }
 
     /// Moves the grants on this database from the shared users `collect` and `census` to users of the pair
@@ -280,7 +290,7 @@ impl TempDb {
             reader_public: tokio::sync::OnceCell::new(),
             holds: Holds::PostgresOnly,
             own_clickhouse: false,
-            lacks_views: false,
+            lacks_views: AtomicBool::new(false),
         }
     }
 
@@ -342,7 +352,7 @@ impl TempDb {
             reader_public: tokio::sync::OnceCell::new(),
             holds: Holds::Nothing,
             own_clickhouse: false,
-            lacks_views: false,
+            lacks_views: AtomicBool::new(false),
         }
     }
 
@@ -1294,7 +1304,7 @@ fn rename(text: &str, from: &str, to: &str) -> String {
 
 impl Drop for TempDb {
     fn drop(&mut self) {
-        if self.lacks_views && std::thread::panicking() {
+        if self.lacks_views.load(Ordering::Relaxed) && std::thread::panicking() {
             eprintln!(
                 "{} lacks views of bb: a test that reads one, or runs a role or a command, takes TempDb::with_views",
                 self.name

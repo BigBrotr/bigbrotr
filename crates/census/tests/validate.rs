@@ -459,7 +459,7 @@ async fn attempt_ladder() {
 // "Seeds" of docs/spec/census.md#sources; the rows read here with SQL.
 #[tokio::test]
 async fn seeds_once_per_release() {
-    let db = TempDb::new().await;
+    let db = TempDb::with_views().await;
     let pg = db.postgres();
     pg.batch_execute(
         "INSERT INTO host (name, network) VALUES ('known.example.com', 'clearnet'); \

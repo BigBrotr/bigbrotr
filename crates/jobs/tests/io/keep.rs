@@ -78,7 +78,7 @@ impl Rig {
     /// overflow partition, at 2019-12-31 23:59:59 and 2040-01-01 00:00:00. Relay 0 served each of them; a closed `req`
     /// session of each relay covers them all, so relay 1 did not hold them. Two samples were asked in each month.
     async fn of(n: usize) -> Rig {
-        let db = TempDb::new().await;
+        let db = TempDb::with_views().await;
         let url = db.postgres_url();
         for table in statistics::TABLES {
             built(&db, table.table, "20795, 1, 0, 0, 'ok'").await;
@@ -872,7 +872,7 @@ async fn short_and_small() {
     rig.holds_all_but(&[]).await;
 
     let empty = Rig {
-        db: TempDb::new().await,
+        db: TempDb::with_views().await,
         ..rig
     };
     let url = empty.db.postgres_url();

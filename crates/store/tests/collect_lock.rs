@@ -297,7 +297,7 @@ fn in_flight<T>(r: Result<T, Error>) -> Option<u64> {
 // order of docs/spec/data.md#write-chain.
 #[tokio::test]
 async fn doctor_waits_for_the_epoch_of_a_lock_taken_again() {
-    let db = TempDb::new().await;
+    let db = TempDb::with_views().await;
     let collect = db.store_as("collect").await;
     let lock = collect.collect_lock().await.unwrap();
     let mut w = live_writer(&db, &collect, lock).await;

@@ -43,7 +43,7 @@ fn refused(error: Option<&str>, code: &str) -> bool {
 // the image) and the row count that the admin user reads before and after.
 #[tokio::test]
 async fn reader_cannot_write() {
-    let db = TempDb::new().await;
+    let db = TempDb::with_views().await;
     // a database that no migration granted to reader: every migrated test database grants it, as bigbrotr does
     let other = TempDb::unmigrated().await;
     other

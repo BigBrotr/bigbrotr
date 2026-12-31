@@ -304,7 +304,7 @@ async fn reader_limits_hold() {
 // is 32 times its byte), docs/spec/cli.md#sql and #json-contract, the batch row written here.
 #[tokio::test]
 async fn document_form() {
-    let db = TempDb::new().await;
+    let db = TempDb::with_views().await;
     let secrets = reader_secrets(&db);
     let hostile = "say \"hi\"\\\n\u{7}é?";
     events(
@@ -488,7 +488,7 @@ fn schema_holds_the_read_keys() {
 // `SqlDoc::estimated`.
 #[tokio::test]
 async fn document_keys_are_the_schema() {
-    let db = TempDb::new().await;
+    let db = TempDb::with_views().await;
     let secrets = reader_secrets(&db);
     let schema = committed_schema();
     let three = "SELECT number AS n, toString(number) AS s FROM numbers(3)";
@@ -785,7 +785,7 @@ async fn describe(db: &TempDb, statement: &str) -> Vec<(String, String)> {
 // format specification).
 #[tokio::test]
 async fn parquet_out_equals_rows() {
-    let db = TempDb::new().await;
+    let db = TempDb::with_views().await;
     let secrets = reader_secrets(&db);
     db.clickhouse()
         .query(
@@ -1765,7 +1765,7 @@ async fn logged(db: &TempDb, n: usize) -> Vec<Logged> {
 // admin, the 20,000 events written here, and `system.query_log`.
 #[tokio::test]
 async fn dry_run_reads_no_row() {
-    let db = TempDb::new().await;
+    let db = TempDb::with_views().await;
     let secrets = reader_secrets(&db);
     scanned(&db, 20_000).await;
     let whole = "SELECT count() FROM bb_event";
@@ -1824,7 +1824,7 @@ async fn dry_run_reads_no_row() {
 // were written here.
 #[tokio::test]
 async fn dry_run_marks_a_scan() {
-    let db = TempDb::new().await;
+    let db = TempDb::with_views().await;
     canon_loader(&db).await;
     let secrets = reader_secrets(&db);
     assert_eq!(

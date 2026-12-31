@@ -886,6 +886,7 @@ async fn marks_not_known() {
 #[tokio::test]
 async fn marks_inside_the_budget() {
     let db = database().await;
+    db.make_views().await;
     let author = format!("unhex('{A1}')");
     let at = format!("{T0} + number");
     bodies(&db, "m", 400, ["1", &author, &at, "[]"]).await;

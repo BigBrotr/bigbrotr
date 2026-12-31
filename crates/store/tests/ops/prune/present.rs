@@ -67,7 +67,7 @@ async fn the_present_state_stays() {
     let want: BTreeSet<String> = stays.iter().map(|e| hex::encode(e.id.0)).collect();
     assert_eq!(want.len(), 4);
     let made = async || {
-        let db = TempDb::new().await;
+        let db = TempDb::with_views().await;
         let (relays, _) = record(&db, &all).await;
         let of_each: Vec<(&Event, u64)> = all.iter().map(|e| (e, 1)).collect();
         audited(&db, relays[0], &of_each).await;
@@ -158,7 +158,7 @@ fn profile(author: usize, at: u64, text: &str) -> Event {
 #[tokio::test]
 async fn a_newer_version_after_a_stop_stays() {
     for stop in [1u8, 2] {
-        let db = TempDb::new().await;
+        let db = TempDb::with_views().await;
         let day = |d: u64| month("2024-12").start_s() + d * 86_400;
         let old = profile(0, day(1), "old");
         let all: Vec<Event> = events().into_iter().chain([old]).collect();
@@ -187,7 +187,7 @@ async fn a_newer_version_after_a_stop_stays() {
 // Source of truth: the profile and the request signed here.
 #[tokio::test]
 async fn a_request_whose_profile_comes_after_a_stop() {
-    let db = TempDb::new().await;
+    let db = TempDb::with_views().await;
     let day = |m: &str, d: u64| month(m).start_s() + d * 86_400;
     let late = profile(0, day("2024-11", 2), "comes after the stop");
     let address = format!("0:{}:", hex::encode(late.pubkey.0));
@@ -214,7 +214,7 @@ async fn a_request_whose_profile_comes_after_a_stop() {
 // the newest versions.
 #[tokio::test]
 async fn a_run_without_its_keys() {
-    let db = TempDb::new().await;
+    let db = TempDb::with_views().await;
     let newest = profile(0, month("2024-12").start_s() + 86_400, "newest");
     let all: Vec<Event> = events().into_iter().chain([newest.clone()]).collect();
     record(&db, &all).await;
@@ -242,7 +242,7 @@ async fn what_went_leaves_the_target() {
     use super::super::backup::{clean, manifest, plan, start, target, today_alone};
 
     for stops in [false, true] {
-        let db = TempDb::new().await;
+        let db = TempDb::with_views().await;
         let stays = |author, of| profile(author, month(of).start_s() + 86_400, "stays");
         let kept = [stays(1, "2024-11"), stays(0, "2024-12")];
         let all: Vec<Event> = events().into_iter().chain(kept).collect();
@@ -289,7 +289,7 @@ async fn what_went_leaves_the_target() {
 // row stays is in no plan. Failing input: `prune --before M`, a newer profile of the author after `M`, the same prune.
 #[tokio::test]
 async fn a_replaced_version_goes_with_the_next_prune() {
-    let db = TempDb::new().await;
+    let db = TempDb::with_views().await;
     let old = profile(0, month("2024-12").start_s() + 86_400, "old");
     let stays = profile(1, month("2024-11").start_s() + 86_400, "stays");
     let all: Vec<Event> = (events().into_iter())
@@ -319,7 +319,7 @@ async fn a_replaced_version_goes_with_the_next_prune() {
 // "vanish"), and the requests marked by hand.
 #[tokio::test]
 async fn the_requests_of_what_stays() {
-    let db = TempDb::new().await;
+    let db = TempDb::with_views().await;
     let day = |m: &str, d: u64| month(m).start_s() + d * 86_400;
     let authors = keys();
     let request = |author: usize, at: u64, kind: u16, tags: &[[&str; 2]]| {

@@ -735,7 +735,7 @@ async fn refuses_non_empty() {
     let a = seeded().await;
     let target = target(&a).await;
     let backup = run(a.store(), &target, plan(start())).await.unwrap();
-    let b = TempDb::new().await;
+    let b = TempDb::with_views().await;
     canon_loader(&b).await;
     let (secrets, out) = (
         Folder::new(&format!("{}_secrets", b.name())),
@@ -884,7 +884,7 @@ async fn refuses_non_empty() {
 // the policy `derived` in `system.parts` of A, and the sizes that the test writes into the manifest.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_disk_with_no_room() {
-    let a = TempDb::new().await;
+    let a = TempDb::with_views().await;
     record(&a, &synthetic_at(20, NOV + 1_000)).await;
     clean_stop(&a).await;
     let target = target(&a).await;
@@ -1836,7 +1836,7 @@ async fn ledger_whole_while_restoring() {
     let a = seeded().await;
     let target = target(&a).await;
     let backup = run(a.store(), &target, plan(start())).await.unwrap();
-    let b = TempDb::new().await;
+    let b = TempDb::with_views().await;
     canon_loader(&b).await;
     let of_a: Vec<(u32, String, String, i64)> =
         a.clickhouse().query(ledger).fetch_all().await.unwrap();
@@ -2105,7 +2105,7 @@ async fn old_and_new() -> (TempDb, Event, Event) {
 // its insert day, the `batch` rows by hand, docs/spec/data.md#write-chain ("After a restore").
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn cut_is_the_day_of_the_lane_behind() {
-    let a = TempDb::new().await;
+    let a = TempDb::with_views().await;
     a.clickhouse()
         .query("INSERT INTO config_log (at, config_hash, provenance, levels) VALUES (toDateTime64('2026-01-01', 3, 'UTC'), '', 'all', '{}')")
         .execute()
@@ -2356,7 +2356,7 @@ async fn arrival_walk_waits_for_its_rebuild() {
 // docs/spec/flow.md#epoch-number (rules 3 and 4) and docs/spec/data.md#write-chain ("After a restore").
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn open_numbers_of_both_lanes() {
-    let a = TempDb::new().await;
+    let a = TempDb::with_views().await;
     let events = synthetic_at(30, DEC + 1_000);
     let (relays, _) = record(&a, &events[..10]).await;
     a.revoke_insert("sightings").await;
@@ -2612,7 +2612,7 @@ async fn document_names_statistics() {
 // Source of truth: docs/spec/deploy.md#restore (step 8), the record with no row.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn empty_backup_waits_for_the_rebuild() {
-    let a = TempDb::new().await;
+    let a = TempDb::with_views().await;
     let target = target(&a).await;
     let backup = run(a.store(), &target, plan(start())).await.unwrap();
     let b = TempDb::unmigrated().await;
@@ -2681,7 +2681,7 @@ async fn the_first_prune_after_a_restore() {
 // docs/spec/flow.md#one-sync ("Every other writer"), docs/spec/deploy.md#restore.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_restore_is_not_done_before_its_call() {
-    let a = TempDb::new().await;
+    let a = TempDb::with_views().await;
     let target = target(&a).await;
     let backup = run(a.store(), &target, plan(start())).await.unwrap();
     let mut b = TempDb::unmigrated().await;
@@ -2751,7 +2751,7 @@ async fn interrupted_restore_says_what_it_left() {
 // of truth: the requests as the way to the bucket saw them, and the rows of A.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_target_that_loses_a_request_ends_no_restore() {
-    let a = TempDb::new().await;
+    let a = TempDb::with_views().await;
     let bucket = target(&a).await;
     super::backup::insert(&a, DEC, 5, 0).await;
     let backup = run(a.store(), &bucket, plan(start())).await.unwrap();
@@ -2794,7 +2794,7 @@ async fn a_target_that_loses_a_request_ends_no_restore() {
 // rows of A, and the golden problem of the type.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_target_that_goes_away_ends_the_restore() {
-    let a = TempDb::new().await;
+    let a = TempDb::with_views().await;
     let own = OwnCollection::new(&a);
     let target = own.target(&a, SECRET).await;
     super::backup::insert(&a, DEC, 5, 0).await;
@@ -2889,7 +2889,7 @@ async fn a_target_that_goes_away_ends_the_restore() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn rank_run_goes_on() {
     use bigbrotr_store::pg::rows::rank_run;
-    let a = TempDb::new().await;
+    let a = TempDb::with_views().await;
     let target = target(&a).await;
     for n in 1..=3 {
         let number = rank_run::next(a.postgres()).await.unwrap();
@@ -3048,7 +3048,7 @@ async fn alias_tests_that_wait_come_back_once() {
         of.collect()
     };
 
-    let a = TempDb::new().await;
+    let a = TempDb::with_views().await;
     let target = target(&a).await;
     let census = a.store_as("census").await;
     let lock = census.census_lock().await.unwrap();
@@ -3134,7 +3134,7 @@ async fn alias_tests_of_a_round_during_the_backup() {
             .unwrap();
         (rows, waiting.get(0))
     };
-    let a = TempDb::new().await;
+    let a = TempDb::with_views().await;
     let target = target(&a).await;
     // `sessions` is the first table of the copy, and `alias_tests` comes after it: each is there by a row.
     a.clickhouse()

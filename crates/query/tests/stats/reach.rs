@@ -60,6 +60,7 @@ const SHARES: [&str; 3] = ["relay", "reachable_share", "checks"];
 #[tokio::test]
 async fn relay_reach_document() {
     let db = world().await;
+    db.make_views().await;
     with_tor(&db).await;
     let q = query(&db).await;
     let doc = whole(&db, &q, "relay-reach").await;

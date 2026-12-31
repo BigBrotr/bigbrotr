@@ -1040,7 +1040,7 @@ fn assert_lock_lost(e: &Error) {
 // `pg_terminate_backend` called here, the partitions read from `system.parts`.
 #[tokio::test]
 async fn lock_lost_before_samples_drop() {
-    let db = TempDb::new().await;
+    let db = TempDb::with_views().await;
     sample(&db, month("2024-11").start_s() + 3_600).await;
     record(&db, &synthetic_at(1, m_start() + 1_000)).await;
     let all = partitions(&db).await;
@@ -1378,7 +1378,7 @@ async fn sample(db: &TempDb, asked_s: u64) {
 // ("a `samples` month ... needs no marker"), the rows planted here.
 #[tokio::test]
 async fn samples_need_no_marker() {
-    let db = TempDb::new().await;
+    let db = TempDb::with_views().await;
     sample(&db, month("2024-11").start_s() + 3_600).await;
     record(&db, &synthetic_at(1, m_start() + 1_000)).await;
     let doc = prune_m(db.store()).await.unwrap();
@@ -1400,7 +1400,7 @@ async fn samples_need_no_marker() {
         ])
     );
 
-    let db = TempDb::new().await;
+    let db = TempDb::with_views().await;
     sample(&db, month("2024-11").start_s() + 3_600).await;
     record(&db, &synthetic_at(1, month("2024-12").start_s() + 1_000)).await;
     let doc = prune_m(db.store()).await.unwrap();
@@ -1542,7 +1542,7 @@ async fn drops_pass_engine_limits() {
 // here.
 #[tokio::test]
 async fn overflow_partitions() {
-    let db = TempDb::new().await;
+    let db = TempDb::with_views().await;
     let empty = prune_m(db.store()).await.unwrap();
     assert_eq!((empty.months.len(), empty.id), (0, None));
     assert!(log(&db).await.is_empty());
@@ -2663,7 +2663,7 @@ async fn import_counts_the_events_that_stay() {
 // import run"), docs/spec/config.md#prune (`--provenance`: the events stay), the bodies before the import.
 #[tokio::test]
 async fn import_keeps_local_bodies() {
-    let db = TempDb::new().await;
+    let db = TempDb::with_views().await;
     let [november, december] = ["2024-11", "2024-12"].map(|m| month(m).start_s() + 1_000);
     let local = [synthetic_at(3, november), synthetic_at(3, december)].concat();
     let (relays, _) = record(&db, &local).await;
@@ -2828,7 +2828,7 @@ async fn a_lost_sighting_after_an_import_went() {
 // table of docs/spec/data.md#prune-import-events, the events before the import.
 #[tokio::test]
 async fn import_keeps_the_events_of_a_month_with_no_provenance() {
-    let db = TempDb::new().await;
+    let db = TempDb::with_views().await;
     let own = synthetic_at(3, month("2024-11").start_s() + 1_000);
     let (relays, _) = record(&db, &own).await;
     super::doctor::config_start(&db, 0, "all").await;
@@ -4350,7 +4350,7 @@ async fn many_of_one_kind(db: &TempDb) {
 // Source of truth: the rows that this test wrote, and `prune_log`.
 #[tokio::test]
 async fn kind_with_more_keys_than_a_statement_holds() {
-    let db = TempDb::new().await;
+    let db = TempDb::with_views().await;
     many_of_one_kind(&db).await;
     // Of the statements of the run, the plan needs the most: 80 MB at these rows, with two threads.
     let store = db
@@ -4557,7 +4557,7 @@ async fn level_keeps_lowered() {
         (&[("meta", 0)], "full"),
     ];
     for to in [Poorer::Meta, Poorer::Lean] {
-        let db = TempDb::new().await;
+        let db = TempDb::with_views().await;
         record(&db, &events).await;
         merges(&db, "STOP").await;
         let plant = async |e: &Event, level: &str, lowered: u8| {
@@ -4708,7 +4708,7 @@ async fn to_meta_equals_writer() {
         }
     }
     let stored = async |levels: [Level; 2]| {
-        let db = TempDb::new().await;
+        let db = TempDb::with_views().await;
         let relay = super::relays(&db, 1).await[0];
         let mut epoch = testkit::epoch(1);
         for (i, e) in events.iter().enumerate() {

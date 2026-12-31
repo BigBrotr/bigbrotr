@@ -1820,6 +1820,7 @@ async fn compare_has_both_values() {
 #[tokio::test]
 async fn delay_item_is_a_month_and_kind() {
     let db = world().await;
+    db.make_views().await;
     let q = query(&db).await;
     let of = ["month", "kind", "events", "events_live", "p50_s", "p95_s"];
     let bounds = |from: Option<u64>, to: u64| json!({"from_s": from, "to_s": to});
@@ -1902,6 +1903,7 @@ type DelayRow = (
 
 /// A kind of each sort: two of one family and two NIPs, one of a range of the registry, one that no line names.
 async fn kinds_rows(db: &TempDb) {
+    db.make_views().await;
     insert(
         db,
         "kind_day",

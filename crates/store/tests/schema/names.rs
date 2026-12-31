@@ -472,7 +472,7 @@ async fn migrated(db: &TempDb) -> BTreeMap<String, Vec<(String, String)>> {
 // rules under it, and the keyword list of DuckDB 2.0.1.
 #[tokio::test]
 async fn views_have_vocabulary_names() {
-    let db = TempDb::new().await;
+    let db = TempDb::with_views().await;
     let migrated = migrated(&db).await;
     let built: BTreeSet<String> = migrated.keys().cloned().collect();
     let names: BTreeMap<String, Vec<String>> = migrated
@@ -516,7 +516,7 @@ async fn views_have_vocabulary_names() {
 // docs/spec/data.md#views.
 #[tokio::test]
 async fn no_sentinel() {
-    let db = TempDb::new().await;
+    let db = TempDb::with_views().await;
     fixture::write(&db).await;
     db.clickhouse()
         .query(
@@ -612,7 +612,7 @@ async fn no_sentinel() {
 // parameters).
 #[tokio::test]
 async fn help_lists_every_view() {
-    let db = TempDb::new().await;
+    let db = TempDb::with_views().await;
     crate::canon_loader(&db).await;
     let views: Vec<(String, String)> = db
         .clickhouse()

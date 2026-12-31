@@ -672,6 +672,7 @@ async fn one_slot_has_one_statement() {
 #[tokio::test]
 async fn deletion_of_today() {
     let db = database().await;
+    db.make_views().await;
     let like_a1 = format!("{}{}", &A1[..8], &A2[8..]);
     let d = |d: &str| format!("[['d', '{d}']]");
     let of = |tag: &str, value: &str| format!("[['{tag}', '{value}']]");

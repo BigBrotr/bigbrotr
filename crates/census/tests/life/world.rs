@@ -142,6 +142,7 @@ impl World {
     /// A database with no relay, at `T0`, and no census yet.
     pub(crate) async fn new() -> World {
         let db = TempDb::without_fsync().await;
+        db.make_views().await;
         let clock = Manual::new(T0);
         let hosts = Hosts::default();
         // The stand-in for collect makes more connections than the budget has, so it waits for the next.

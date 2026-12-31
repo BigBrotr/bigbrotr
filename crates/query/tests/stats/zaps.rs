@@ -264,6 +264,7 @@ async fn zaps_order_and_pages() {
     ];
     receipts[1].names = [Some(0xb3), Some(0xe1), Some(0xb1)];
     let db = with(&receipts).await;
+    db.make_views().await;
     let q = query(&db).await;
 
     let months = whole(&db, &q, "zaps").await;

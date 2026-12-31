@@ -295,7 +295,7 @@ async fn written(store: &Store, ms: i64) -> Report {
 // arithmetic of this comment.
 #[tokio::test]
 async fn caps() {
-    let db = TempDb::new().await;
+    let db = TempDb::with_views().await;
     let many = "arrayMap(i -> ['r', concat('wss://h', toString(i), '.example.com')], range(10000))";
     event(&db, 0xa1, 10_002, TODAY, many, "").await;
     let lists = async |first_id: u8, ins: i64| {
@@ -1753,7 +1753,7 @@ fn asked(net: &Handle, i: usize) -> usize {
 // and #scope; docs/spec/collect.md#limits (the refusal measure); the `REQ`s that the replay relays counted and SQL.
 #[tokio::test]
 async fn own_subscription() {
-    let db = TempDb::new().await;
+    let db = TempDb::with_views().await;
     let key = &fixtures::keys()[0];
     let list = |url: &str, n: u64| {
         let tags = vec![vec!["r".to_owned(), url.to_owned()]];
@@ -1889,7 +1889,7 @@ async fn own_subscription() {
 // read, what the own subscription hears); the events of the replay relay and SQL.
 #[tokio::test]
 async fn a_refused_write_loses_nothing_that_was_heard() {
-    let db = TempDb::new().await;
+    let db = TempDb::with_views().await;
     let key = &fixtures::keys()[0];
     let names = |kind, tag: &str, url: &str| {
         let tags = vec![vec![tag.to_owned(), url.to_owned()]];
@@ -2014,7 +2014,7 @@ async fn site(
 // the server got and SQL.
 #[tokio::test]
 async fn directories() {
-    let db = TempDb::new().await;
+    let db = TempDb::with_views().await;
     let (addr, got) = site(|path| match path {
         "/list" => answer(
             "200 OK",
@@ -2098,7 +2098,7 @@ async fn directories() {
 // (configured directories); the paths that the two servers got and SQL.
 #[tokio::test]
 async fn a_redirect_with_no_room_waits_for_the_next_pass() {
-    let db = TempDb::new().await;
+    let db = TempDb::with_views().await;
     let (addr, plain) = site(|_| answer("200 OK", r#"{"relays":["wss://a.example.com"]}"#)).await;
     let to = format!("http://busy.test:{}/plain", addr.port());
     let moved = move |_: &str| answer(&format!("302 Found\r\nlocation: {to}"), "");

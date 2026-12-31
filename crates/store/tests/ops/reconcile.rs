@@ -127,7 +127,7 @@ fn repaired(i: &Invariants) -> [u64; 3] {
 /// docs/spec/flow.md#epoch by hand, and `bigbrotr doctor`.
 #[tokio::test]
 async fn cursors_move_back_to_w() {
-    let db = TempDb::new().await;
+    let db = TempDb::with_views().await;
     let r = relays(&db, 6).await;
     let store = db.store();
     let pos = async |relay: RelayId| store.cursor(relay).await.unwrap();
@@ -226,7 +226,7 @@ async fn next(db: &TempDb, sequence: &str) -> i64 {
 /// a second run copies and moves nothing. Source of truth: the planted rows, and `bigbrotr doctor`.
 #[tokio::test]
 async fn relays_and_sequences() {
-    let db = TempDb::new().await;
+    let db = TempDb::with_views().await;
     let r = relays(&db, 3).await;
     let mut ids = db.writer().await.session_ids();
     let mut sessions = Vec::new();
@@ -483,7 +483,7 @@ async fn coordination(db: &TempDb) -> Vec<String> {
 /// docs/spec/cli.md#short-commands (exit 1 when an engine is unreachable) and the PostgreSQL rows read before.
 #[tokio::test]
 async fn engine_down_exits_1() {
-    let db = TempDb::new().await;
+    let db = TempDb::with_views().await;
     let r = relays(&db, 2).await;
     db.clickhouse()
         .query(
@@ -531,7 +531,7 @@ async fn engine_down_exits_1() {
 /// answers of the commands, the end of the session as PostgreSQL gives it (57P01), and docs/spec/cli.md#exit-codes.
 #[tokio::test]
 async fn ended_session_opens_again() {
-    let db = TempDb::new().await;
+    let db = TempDb::with_views().await;
     let plan = Args {
         before: Month::parse("2020-01").ok(),
         import: None,

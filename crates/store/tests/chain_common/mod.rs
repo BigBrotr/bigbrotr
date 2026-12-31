@@ -394,6 +394,8 @@ pub(crate) async fn dump(db: &TempDb) -> Vec<(String, Vec<u8>)> {
 /// On the first day of 1970 no day is closed, so it reads them all as one range; `--full` reads one month at a time, which
 /// takes minutes on the 242 partitions of a hostile epoch.
 pub(crate) async fn invariants(db: &TempDb) -> Vec<(&'static str, u64)> {
+    // The doctor judges no database that waits for `migrate`.
+    db.make_views().await;
     let args = doctor::Args {
         today: 0,
         ..doctor::Args::waiting(Duration::from_secs(300))
