@@ -204,8 +204,9 @@ async fn a_clock_set_back_ends_the_wait() {
 #[tokio::test]
 async fn a_first_run_takes_what_was_there() {
     let more = format!(
-        "{VIEWS}CREATE OR REPLACE VIEW of_another_build AS SELECT 7 AS n;\n\
-         GRANT SELECT ON bigbrotr.schema_migrations TO reader_public;\n"
+        "{}CREATE OR REPLACE VIEW of_another_build AS SELECT 7 AS n;\n\
+         GRANT SELECT ON bigbrotr.schema_migrations TO reader_public;\n",
+        *VIEWS
     );
     let left = async |db: &TempDb| {
         let of_more = |row: &String| {

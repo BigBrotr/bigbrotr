@@ -493,7 +493,7 @@ async fn run_again(share: usize, whole: Arc<Vec<(String, String)>>) {
     run(LEDGER).await.unwrap();
     run(VIEWS_LEDGER).await.unwrap();
     for (file, sql) in ch_files() {
-        if sql == VIEWS {
+        if sql == *VIEWS {
             for s in statements(&STATISTICS) {
                 run(s).await.unwrap();
             }

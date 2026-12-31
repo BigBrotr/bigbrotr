@@ -301,7 +301,7 @@ impl World {
     /// terminal has `says`: values that a person worked out, a tab between two, against a mistake that the oracle and the
     /// product share. At the end of the story the question is asked again, in every other way.
     pub async fn asks<const N: usize>(&self, args: [&str; N], known: Known, says: &'static str) {
-        let asked = self.asks_now(args, known, says).await;
+        let asked = self.ask(&args, known, says).await;
         lock(&self.asked).push(asked);
     }
 
@@ -311,8 +311,12 @@ impl World {
         args: [&str; N],
         known: Known,
         says: &'static str,
-    ) -> Asked {
-        let args = args.map(str::to_owned).to_vec();
+    ) {
+        self.ask(&args, known, says).await;
+    }
+
+    async fn ask(&self, args: &[&str], known: Known, says: &'static str) -> Asked {
+        let args = args.iter().map(|arg| (*arg).to_owned()).collect();
         let asked = Asked { args, known, says };
         self.answered(self.installation().await, &asked, Record::Collected)
             .await;
