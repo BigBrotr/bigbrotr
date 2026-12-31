@@ -162,10 +162,6 @@ async fn requires_filter() {
     ] {
         assert_eq!(listed(&more, &env), [""; 0], "{more:?}");
     }
-    assert_eq!(
-        listed(&["--nip", "77"], &env),
-        holding(&db, "s.class = 'nip77'").await
-    );
 }
 
 // Property: one list of filters finds each relay: `--q` by a part of its host, in any case, and the aliases by their

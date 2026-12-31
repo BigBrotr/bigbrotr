@@ -7,7 +7,7 @@ use serde_json::Value;
 
 use super::common::role::wait_until;
 use super::conformance::{parsed, world};
-use super::record::{self, DAY, HOUR, MIN};
+use super::record::{self, HOUR};
 use super::{Folder, installed, ops, page, serving};
 
 /// Where a document has the answer: a pointer, or what a list of them holds.
@@ -166,15 +166,8 @@ async fn asked(db: &bigbrotr_store::testkit::TempDb) -> Asked {
         content: String::new(),
     };
     record::event(db, &deletion).await;
-    record::sighting(db, &deletion, 1, now - HOUR).await;
-    let ended = now - 2 * HOUR;
-    let session = format!(
-        "INSERT INTO sessions (id, relay, access, method, filter, t_from, t_to, started, ended, found, missing, status) \
-         VALUES (8, 2, 'anon', 'req', '{{}}', 1, 2, fromUnixTimestamp64Milli({}), fromUnixTimestamp64Milli({ended}), 0, 0, \
-         'refused_auth')",
-        ended - MIN
-    );
-    record::ch(db, &session).await;
+    record::change(db, &deletion, 1, now - HOUR).await;
+    record::reading(db, 2, (1, 2), now - 2 * HOUR, Some("auth-required")).await;
     let config = "INSERT INTO config_log (at, provenance, levels, since) VALUES \
                   (fromUnixTimestamp64Milli(1), 'all', '{\"default\":\"full\"}', 0)";
     record::ch(db, config).await;
@@ -190,7 +183,7 @@ async fn asked(db: &bigbrotr_store::testkit::TempDb) -> Asked {
     let seen: Vec<i64> = db
         .clickhouse()
         .query(&format!(
-            "SELECT toUnixTimestamp64Milli(min(first_seen)) FROM sightings WHERE id = unhex('{event}')"
+            "SELECT toUnixTimestamp64Milli(min(noticed_at)) FROM presence_changes WHERE id = unhex('{event}')"
         ))
         .fetch_all()
         .await
@@ -224,7 +217,6 @@ fn questions(a: &Asked) -> Vec<Question> {
         page,
     };
     let page = |path: String, says: String| Some((path, says));
-    let yesterday = record::now_ms() / DAY - 1;
     vec![
         of(
             "how many events did this key write",
@@ -271,7 +263,7 @@ fn questions(a: &Asked) -> Vec<Question> {
             format!("/v1/events/{event}/relays?presence=served,announced"),
             At::Items("relay"),
             format!(
-                "SELECT arrayStringConcat(arraySort(groupUniqArray(relay)), ' ') FROM bb.sightings_of(id = '{event}')"
+                "SELECT arrayStringConcat(arraySort(groupUniqArray(relay)), ' ') FROM bb.presence_changes_of(id = '{event}')"
             ),
             page(format!("/events/{event}"), "quiet.example.com".to_owned()),
         ),
@@ -282,7 +274,7 @@ fn questions(a: &Asked) -> Vec<Question> {
             format!("/v1/events/{event}"),
             At::Value("/presence/served"),
             format!(
-                "SELECT countIf(presence = 'served') FROM bb.presence_of(id = '{event}', at = toString(now64(3, 'UTC')))"
+                "SELECT countIf(presence = 'served') FROM bb.presence_of(id = '{event}', at = now64(3))"
             ),
             page(format!("/events/{event}"), "2 relays".to_owned()),
         ),
@@ -293,7 +285,7 @@ fn questions(a: &Asked) -> Vec<Question> {
             format!("/v1/events/{event}/relays?presence=served&limit=1"),
             At::Value("/items/0/sightings/0/first_seen_ms"),
             format!(
-                "SELECT toUnixTimestamp64Milli(min(first_seen)) FROM bb.sightings_of(id = '{event}')"
+                "SELECT toUnixTimestamp64Milli(min(noticed_at)) FROM bb.presence_changes_of(id = '{event}')"
             ),
             None,
         ),
@@ -327,9 +319,7 @@ fn questions(a: &Asked) -> Vec<Question> {
             "relay show quiet.example.com",
             "/v1/relays/wss/quiet.example.com".to_owned(),
             At::Value("/refused/by/login"),
-            format!(
-                "SELECT count() FROM bb.session WHERE url = '{quiet}' AND status = 'refused_auth'"
-            ),
+            format!("SELECT count() FROM bb.reading WHERE url = '{quiet}' AND outcome = 'refused'"),
             None,
         ),
         of(
@@ -339,17 +329,6 @@ fn questions(a: &Asked) -> Vec<Question> {
             "/v1/relays/count?by=health&scope=known".to_owned(),
             At::Item("value", "up", "relays"),
             "SELECT count() FROM bb.relay WHERE health = 'up'".to_owned(),
-            None,
-        ),
-        of(
-            "how many events of the last closed day are notes",
-            "3",
-            "stats events --by kind",
-            "/v1/stats/events?by=kind".to_owned(),
-            At::Item("kind", "1", "events"),
-            format!(
-                "SELECT sum(events) FROM bb.kind_day WHERE kind = 1 AND day = toDate({yesterday})"
-            ),
             None,
         ),
         of(
@@ -364,7 +343,7 @@ fn questions(a: &Asked) -> Vec<Question> {
     ]
 }
 
-/// Property: twelve questions of a person have one answer, the same number and the same word, by the command, the API, SQL
+/// Property: eleven questions of a person have one answer, the same number and the same word, by the command, the API, SQL
 /// and the page, also when each row of the tables that can have one twice is there twice. Source of truth: the rows
 /// written here, counted by hand; docs/spec/data.md#equal-rows.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -376,17 +355,15 @@ async fn same_answer_by_each_door() {
     let bearer = format!("Authorization: Bearer {}", ops());
     let mut wrong = Vec::new();
     let questions = questions(&a);
-    assert_eq!(questions.len(), 12);
+    assert_eq!(questions.len(), 11);
     for rows in ["once", "twice"] {
         if rows == "twice" {
             for table in [
                 "checks",
                 "rounds",
                 "relay_state_log",
-                "retention",
-                "sessions",
-                "transitions",
-                "samples",
+                "presence_changes",
+                "readings",
             ] {
                 record::ch(&db, &format!("INSERT INTO {table} SELECT * FROM {table}")).await;
             }
@@ -470,7 +447,6 @@ async fn every_printed_line_runs() {
         format!("/events/{}", a.event),
         format!("/events/{}?presence=absent", a.event),
         format!("/authors/{}", a.author),
-        "/map".to_owned(),
         "/status".to_owned(),
         "/config".to_owned(),
         "/docs".to_owned(),

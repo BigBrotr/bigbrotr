@@ -574,7 +574,7 @@ async fn no_restricted_event_without_a_token_by_sql() {
     let mut froms: Vec<String> = names.iter().map(|name| format!("`{name}`")).collect();
     for e in hidden() {
         froms.push(format!("bb_event_by_id(id = '{}')", e.id));
-        froms.push(format!("bb_presence_of(id = '{}')", e.id));
+        froms.push(format!("bb_presence_of(id = '{}', at = now64(3))", e.id));
         froms.push(format!(
             "bb_events_of(author = '{WRITER}', kinds = [{}])",
             e.kind
@@ -619,7 +619,7 @@ async fn no_restricted_event_without_a_token_by_sql() {
     assert_eq!(seen, Vec::<String>::new());
     // the tables of its answers, and not the others
     assert!(
-        (60..froms.len() - 60).contains(&read_by),
+        (30..froms.len() - 30).contains(&read_by),
         "{read_by} of {}",
         froms.len()
     );

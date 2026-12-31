@@ -552,7 +552,8 @@ async fn states() {
         }
     }
     let counted = "INSERT INTO derived_state (tbl, done_ins, epoch, canon, canon_removed, kept_months, state, updated) \
-                   VALUES ('author_kind', 20788, 1, 0, NULL, [], 'ok', now64(3))";
+                   SELECT arrayJoin(['author_counts', 'author_kind', 'current', 'deletion', 'list_span', \
+                     'write_relay_span']), 20788, 1, 0, NULL, [], 'ok', now64(3)";
     run(&db, counted).await;
     let (_, _, problem) = refusal(&q, &all, None).await;
     assert!(problem.get("first_count").is_none(), "{problem}");

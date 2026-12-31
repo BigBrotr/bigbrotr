@@ -45,7 +45,7 @@ async fn events(db: &TempDb) -> Vec<Ev> {
         record::event(db, e).await;
         let relay = if e.content == "relay two" { 2 } else { 1 };
         let seen = i64::try_from(e.created_at).unwrap() * 1000 + 250;
-        record::sighting(db, e, relay, seen).await;
+        record::change(db, e, relay, seen).await;
     }
     events
 }
@@ -481,10 +481,6 @@ async fn time_values_one_grammar() {
         (&["query"], "all", "invalid-filter"),
         (&checks, "all", "usage"),
         (&checks, "1795874591250", "usage"),
-        (&["stats", "events"], "1795874591", "usage"),
-        (&["stats", "events"], "2026-11-28T14:03:11Z", "usage"),
-        (&["stats", "events"], "24h", "usage"),
-        (&["stats", "events"], "now", "usage"),
     ] {
         let out = bigbrotr(&[command, &["--since", form, "--json"]].concat(), &env, "");
         assert_eq!(out.status.code(), Some(2), "{command:?} {form}");

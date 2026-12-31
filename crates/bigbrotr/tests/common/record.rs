@@ -457,50 +457,47 @@ pub(crate) async fn event(db: &TempDb, e: &Ev) {
     .await;
 }
 
-/// A `live` sighting of `e` on `relay`, first seen at `first_seen`.
-pub(crate) async fn sighting(db: &TempDb, e: &Ev, relay: u32, first_seen: i64) {
+/// `e` appeared on `relay` at `noticed`, live.
+pub(crate) async fn change(db: &TempDb, e: &Ev, relay: u32, noticed: i64) {
     ch(
         db,
         &format!(
-            "INSERT INTO sightings (created_at, id, relay, method, src, first_seen, ins, kind) VALUES \
-             ({}, unhex('{}'), {relay}, 'live', 0, {}, {}, {})",
+            "INSERT INTO presence_changes (created_at, id, relay, method, noticed_at, insert_day, kind) VALUES \
+             ({}, unhex('{}'), {relay}, 'live', {}, {}, {})",
             e.created_at,
             e.id,
-            ch_ms(first_seen),
-            first_seen.div_euclid(DAY),
+            ch_ms(noticed),
+            noticed.div_euclid(DAY),
             e.kind
         ),
     )
     .await;
 }
 
-/// A closed `ok` history session of `relay` that covered the seconds `[t_from, t_to)` and ended at `ended`.
-pub(crate) async fn session(
+/// A reading by `req` of every kind of `relay`, for the seconds `[t_from, t_to)`, which ended at `ended` after an hour:
+/// it read them all and got 12 events, or the relay refused with the word `refused` and it read none.
+pub(crate) async fn reading(
     db: &TempDb,
-    id: u64,
     relay: u32,
     (t_from, t_to): (u64, u64),
     ended: i64,
+    refused: Option<&str>,
 ) {
-    let filter = format!(
-        "{{\"since\":{t_from},\"until\":{},\"skipped\":[],\"saturated\":[]}}",
-        t_to - 1
-    );
-    let started = ch_ms(ended - HOUR);
-    let row = |ended: i64, status: &str| {
-        format!(
-            "({id}, {relay}, 'anon', 'req', {}, {t_from}, {t_to}, {started}, {}, 12, 0, '{status}')",
-            quote(&filter),
-            ch_ms(ended)
-        )
+    let (reached, outcome, received) = match refused {
+        None => (t_from, "complete", 12),
+        Some(_) => (t_to, "refused", 0),
     };
     ch(
         db,
         &format!(
-            "INSERT INTO sessions (id, relay, access, method, filter, t_from, t_to, started, ended, found, missing, \
-             status) VALUES {}, {}",
-            row(0, "open"),
-            row(ended, "ok")
+            "INSERT INTO readings (relay, started_at, method, access, kinds, t_from, t_to, reached, ended_at, outcome, \
+               reason, received, insert_day) \
+             VALUES ({relay}, {}, 'req', 'anon', [(0, 65535)], {t_from}, {t_to}, {reached}, {}, '{outcome}', '{}', \
+               {received}, {})",
+            ch_ms(ended - HOUR),
+            ch_ms(ended),
+            refused.unwrap_or_default(),
+            ended.div_euclid(DAY)
         ),
     )
     .await;

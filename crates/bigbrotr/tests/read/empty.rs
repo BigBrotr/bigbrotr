@@ -24,8 +24,7 @@ async fn an_empty_list_says_so() {
     // each relay was asked, for a time without the event
     let asked = e.created_at - 172_800;
     for relay in 1..=3 {
-        let id = 70 + u64::from(relay);
-        record::session(&db, id, relay, (asked, asked + 60), now - HOUR).await;
+        record::reading(&db, relay, (asked, asked + 60), now - HOUR, None).await;
     }
     let nobody = "served 0, announced 0, absent 0, unknown 3 (not asked 3); --presence unknown for the others";
     let of_event = format!("no relay to list: {nobody}");
@@ -73,7 +72,7 @@ async fn an_empty_list_says_so() {
         );
     }
 
-    record::sighting(&db, &e, 1, now - HOUR).await;
+    record::change(&db, &e, 1, now - HOUR).await;
     let (code, shown) = terminal::run(&["event", &e.id, "--relays"], "", |command| {
         command.envs(env.iter().map(|(k, v)| (*k, v)));
     });

@@ -26,6 +26,8 @@ pub(crate) fn filled(path: &str) -> String {
         "/v1/events/count" => format!("{path}?kinds=1"),
         // with no end the document has that of the minute
         "/v1/events" => format!("{path}?until=4102444800"),
+        // with no end the seconds that no reading covers grow with the clock
+        "/v1/coverage" => format!("{path}?until=2026-12-09"),
         _ => path,
     }
 }

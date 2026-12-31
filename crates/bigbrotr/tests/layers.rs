@@ -2,7 +2,7 @@
 //! Rules 1, 2, 4, 6: every crate has a row in ALLOWED and every edge between workspace crates is in it.
 //! Rule 3: `core` has no I/O or async dependency, at any depth, and its source names no I/O or async item; each
 //! public parser of `core` has a fuzz target that calls it.
-//! Rule 5: only the writer of `store` holds an INSERT into `events` or `sightings`.
+//! Rule 5: only the writer of `store` holds an INSERT into `events` or `presence_changes`.
 //! One clock (docs/spec/code.md#one-clock): only `core::clock` reads the time of the host, no statement asks an engine for it,
 //! and no release build can be told another time.
 //! Rule 7 (engine part): only store, query and jobs depend on an engine client (DECISIONS.md).
@@ -520,9 +520,9 @@ const FUZZED: &[(&str, &str)] = &[
 ];
 /// The one function of `store::lookup` that the binary calls itself: it gives a number for a notification and no document.
 const LOOKUPS: &[&str] = &["silent"];
-/// Rule 5: the only files that may insert into `events` or `sightings`.
+/// Rule 5: the only files that may insert into `events` or `presence_changes`.
 const WRITER_FILES: &[&str] = &["crates/store/src/writer.rs", "crates/store/src/writer/"];
-const RECORD_TABLES: &[&str] = &["events", "sightings"];
+const RECORD_TABLES: &[&str] = &["events", "presence_changes"];
 
 fn workspace_root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
@@ -877,7 +877,7 @@ fn core_parsers_are_fuzzed() {
 }
 
 #[test]
-fn only_the_writer_inserts_events_and_sightings() {
+fn only_the_writer_inserts_the_record() {
     let found = record_insert_findings(&workspace_root());
     assert!(
         found.is_empty(),
@@ -946,7 +946,7 @@ fn scanners_find_planted_violations() {
     );
     write(
         "crates/jobs/sql/bad.sql",
-        "INSERT  INTO\n  sightings SELECT * FROM t;\n",
+        "INSERT  INTO\n  presence_changes SELECT * FROM t;\n",
     );
     write(
         "crates/core/src/nip19.rs",
@@ -1011,6 +1011,6 @@ fn scanners_find_planted_violations() {
     assert_eq!(io, vec!["crates/core/src/load.rs:1: std::fs".to_owned()]);
     assert_eq!(
         ins,
-        vec!["crates/jobs/sql/bad.sql: insert into sightings".to_owned()]
+        vec!["crates/jobs/sql/bad.sql: insert into presence_changes".to_owned()]
     );
 }

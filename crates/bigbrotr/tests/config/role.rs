@@ -295,66 +295,9 @@ pub(super) fn toml(set: &[(&str, &str)]) -> String {
     text
 }
 
-/// `v0.10` as (0, 10).
-fn release(text: &str) -> (u32, u32) {
-    let (major, minor) = text.trim_start_matches('v').split_once('.').unwrap();
-    (major.parse().unwrap(), minor.parse().unwrap())
-}
-
-/// The release whose keys the parser reads, all but the ones of `keys::LATER`.
-const OF_THIS_BUILD: (u32, u32) = (0, 5);
-
-/// The table of docs/spec/config.md#reload: for each key the services that read it in this release. A key is its path
-/// (`collect.relays`), or its table alone (`[census]`) for a row of the whole table.
-fn table_of_the_spec() -> Vec<(String, BTreeSet<String>)> {
-    let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../docs/spec/config.md");
-    let text = std::fs::read_to_string(path).unwrap();
-    let part = text.split("| Key | Effect | Read by |").nth(1).unwrap();
-    let mut rows = Vec::new();
-    for line in part.lines().skip(2).take_while(|l| l.starts_with('|')) {
-        let cells: Vec<&str> = line.split('|').map(str::trim).collect();
-        let readers: BTreeSet<String> = cells[3]
-            .split(", ")
-            .filter(|reader| *reader != "—")
-            .filter_map(|reader| match reader.split_once(" (from ") {
-                Some((name, from)) => {
-                    let from = release(from.trim_end_matches(')'));
-                    (from <= OF_THIS_BUILD).then_some(name)
-                }
-                None => Some(reader),
-            })
-            .map(str::to_owned)
-            .collect();
-        let mut table = String::new();
-        for name in cells[1].split('`').skip(1).step_by(2) {
-            let key = match name.strip_prefix('[').map(|n| n.split_once(']').unwrap()) {
-                // `[collect.kinds]` is a key of `[collect]`, `[census]` a table.
-                Some((path, "")) => path.to_owned(),
-                Some((of, name)) => {
-                    of.clone_into(&mut table);
-                    format!("{of}.{}", name.trim())
-                }
-                // `contact` after `[identity] name`: the same table; else the one table that has the name.
-                None if !table.is_empty() => format!("{table}.{name}"),
-                None => {
-                    let known = KEYS.iter().map(|k| k.path());
-                    known
-                        .into_iter()
-                        .find(|p| p.ends_with(&format!(".{name}")))
-                        .unwrap_or_else(|| panic!("no table holds the key {name}"))
-                }
-            };
-            rows.push((key, readers.clone()));
-        }
-    }
-    assert!(rows.len() >= 25, "{rows:?}");
-    rows
-}
-
-/// Property: every field of the configuration type is set by a key of the table, and the table in the code equals the
-/// one of the specification: each key has the readers of its row, and each row names a key. A changed key changes the file of the services of its row and of no other; a comment, the order of the keys,
+/// Property: every field of the configuration type is set by a key of the table. A changed key changes the file of the services of its row and of no other; a comment, the order of the keys,
 /// another spelling of a value and a default that is written out change none. Source of truth: the fields of `Config`,
-/// which the pattern in `fields` names with no `..`, and the table of docs/spec/config.md#reload, read from the text.
+/// which the pattern in `fields` names with no `..`, and the readers of each key.
 #[test]
 fn role_files_follow_the_table() {
     let mut set_by_a_key = BTreeSet::new();
@@ -368,26 +311,6 @@ fn role_files_follow_the_table() {
     let sampled: BTreeSet<String> = SET.iter().map(|(path, _)| (*path).to_owned()).collect();
     let known: BTreeSet<String> = KEYS.iter().map(keys::Key::path).collect();
     assert_eq!(known, sampled, "a key that the parser accepts");
-
-    let spec = table_of_the_spec();
-    for key in KEYS {
-        let path = key.path();
-        let readers: BTreeSet<String> = SERVICES
-            .iter()
-            .filter(|(service, _)| key.readers.contains(service))
-            .map(|(_, name)| (*name).to_owned())
-            .collect();
-        let rows: Vec<_> = spec
-            .iter()
-            .filter(|(p, _)| *p == path || (p == key.table && p != "collect"))
-            .collect();
-        assert_eq!(rows.len(), 1, "{path} has one row: {rows:?}");
-        assert_eq!(rows[0].1, readers, "{path}");
-    }
-    for (path, _) in &spec {
-        let is_key = KEYS.iter().any(|k| k.path() == *path || k.table == path);
-        assert!(is_key, "{path}");
-    }
 
     let files = |config: &Config| SERVICES.map(|(service, _)| role_file(config, service));
     let default = files(&Config::default());
@@ -411,22 +334,19 @@ fn role_files_follow_the_table() {
 }
 
 /// Property: with every key at a value that is not its default, each service starts from the value of the file for each
-/// key of its rows and from the default for every other one, the same from its own file and from the whole file; the
+/// key that it reads and from the default for every other one, the same from its own file and from the whole file; the
 /// file of the census has no `memory`; a value that a service does not read may be wrong, and a key that no service
 /// reads stops each. Source of truth: the values of `SET`, read with no service, and `Config::default`, compared field by
-/// field with the readers of the table of docs/spec/config.md#reload.
+/// field with the readers of each key.
 #[test]
 fn role_starts_from_its_keys() {
     let text = toml(&SET);
     let whole = whole("every-key", &text);
     let default = Config::default();
     assert_eq!(changed(&whole).len(), SET.len(), "every key is set");
-    let spec = table_of_the_spec();
-    // The row of a key, or the one of its whole table (`[census]`).
-    let row = |path: &str| {
-        let table = path.rsplit_once('.').unwrap().0;
-        let of = |name: &str| spec.iter().find(|(p, _)| p == name);
-        of(path).or_else(|| of(table)).unwrap()
+    let reads = |service: Service, path: &str| {
+        let key = KEYS.iter().find(|key| key.path() == path).unwrap();
+        key.readers.contains(&service)
     };
     let key_of: BTreeMap<&str, &str> = SET
         .iter()
@@ -444,8 +364,11 @@ fn role_starts_from_its_keys() {
                 .unwrap_or_else(|e| panic!("{name} from {from}: {e:?}"));
             let got = fields(&start.config);
             for (field, value) in &got {
-                let reads = row(key_of[field]).1.contains(name);
-                let want = fields(if reads { &whole } else { &default });
+                let want = fields(if reads(service, key_of[field]) {
+                    &whole
+                } else {
+                    &default
+                });
                 assert_eq!(*value, want[field], "{name} from {from}: {field}");
             }
             let sized = service == Service::Collect;

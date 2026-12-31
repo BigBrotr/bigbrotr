@@ -1495,54 +1495,6 @@ async fn warnings_wake_nobody() {
     unlock(m).await;
 }
 
-// alerts::a_failed_statistic_wakes_nobody. Property: what a run left in the position of its job is in the status row of a
-// maintain that starts after it, with the table that waits for it; 2 h after the first failure `StatisticFailed` fires, and
-// nothing is posted; when a run took it away the list is empty and the warning ends. Source of truth:
-// docs/spec/statistics.md#failed, docs/spec/flow.md#failed-statistic, the position written here, the rows by SQL.
-#[tokio::test]
-async fn a_failed_statistic_wakes_nobody() {
-    let db = TempDb::new().await;
-    let url = db.postgres_url();
-    let since = NOW - 2 * HOUR + 5_000;
-    let noted = serde_json::json!({ "day": { "since_ms": since, "tries": 3, "tried_ms": NOW - HOUR, "why": "memory",
-        "reason": "there was not enough memory for it", "waits_for": null } });
-    db.postgres()
-        .execute(
-            "INSERT INTO job (name, state, checkpoint) VALUES ('failed:author_day', 'done', $1::text::jsonb)",
-            &[&noted.to_string()],
-        )
-        .await
-        .unwrap();
-    let (hook, _got) = receiver(Answering::Status(200)).await;
-    let mut m = maintain(&db, &url, courier(Some(hook), None)).await;
-    let mut tick = async |ms: i64| {
-        row::upsert(db.postgres(), &collect(ms, ms)).await.unwrap();
-        m.tick(at(ms)).await;
-        assert!(idle(&m.courier), "a post of a warning at {ms}");
-        let roles = m.coordination.role_statuses().await.unwrap();
-        let own = roles
-            .into_iter()
-            .find(|r| r.role == Role::Maintain)
-            .unwrap();
-        let failed = own.fields[status::FAILED].clone();
-        let failed: Vec<FailedTable> = serde_json::from_value(failed).unwrap();
-        let named = failed.into_iter().map(|f| (f.table, f.waits_for));
-        (named.collect::<Vec<_>>(), firing(&db).await)
-    };
-    let (failed, fires) = tick(NOW).await;
-    assert_eq!(failed[0], ("author_day".to_owned(), None));
-    let waits = ("active_authors".to_owned(), Some("author_day".to_owned()));
-    assert!(failed.contains(&waits), "{failed:?}");
-    assert_eq!(fires, [""; 0]);
-    tick(NOW + 10_000).await;
-    assert_eq!(tick(NOW + 20_000).await.1, ["StatisticFailed"]);
-    let made = "UPDATE job SET checkpoint = '{}' WHERE name = 'failed:author_day'";
-    db.postgres().execute(made, &[]).await.unwrap();
-    assert_eq!(tick(NOW + 30_000).await.0, []);
-    assert_eq!(tick(NOW + 40_000).await.1, [""; 0]);
-    unlock(m).await;
-}
-
 // Property: the next try of a failed table is the time from which its own job is due, and there is none while that job
 // runs, when it is no next job; a job of another role says its own. Source of truth: docs/spec/statistics.md#failed.
 #[test]

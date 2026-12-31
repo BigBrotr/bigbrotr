@@ -155,7 +155,7 @@ async fn steps_printed() {
         let doc = closing(&net, closes, check(&url, &env, 0)).await;
         assert!(!doc.to_string().contains("stranger"), "{doc}");
         assert_eq!(doc["class"], word, "{doc}");
-        assert_eq!((&doc["was"], &doc["stored"]), (&Value::Null, &json!(false)));
+        assert_eq!(doc["stored"], false);
         let steps = doc["steps"].as_array().unwrap();
         let of = |key: &str| -> Vec<Value> { steps.iter().map(|s| s[key].clone()).collect() };
         assert_eq!(of("step"), ["live", "nip77", "history"], "{doc}");
@@ -316,11 +316,11 @@ async fn broad_filters_flag() {
     // A restricted kind is no id to ask. The connections of the relay for an hour are not enough for three checks.
     let rested = || record::pg(&db, "UPDATE relay_status SET conns_full = NULL");
     rested().await;
-    record::sighting(&db, &seen(1, 1059), 7, record::now_ms()).await;
+    record::change(&db, &seen(1, 1059), 7, record::now_ms()).await;
     let doc = check("7", &env, 0).await;
     assert_eq!(doc["broad_filters_refused"], Value::Null, "{doc}");
     rested().await;
-    record::sighting(&db, &seen(0, 1), 7, record::now_ms()).await;
+    record::change(&db, &seen(0, 1), 7, record::now_ms()).await;
     let doc = check("7", &env, 0).await;
     assert_eq!(doc["broad_filters_refused"], true, "{doc}");
     assert_eq!(asked(), [ids[0].clone()]);
@@ -333,7 +333,7 @@ async fn broad_filters_flag() {
     let fresh = record::database().await;
     let (url, env) = command_env(&fresh, &net, "fresh", &[OTHER]).await;
     record::registry(&fresh, &registry[..1], record::now_ms()).await;
-    record::sighting(&fresh, &seen(2, 1), 1, record::now_ms()).await;
+    record::change(&fresh, &seen(2, 1), 1, record::now_ms()).await;
     let doc = check(&url, &env, 0).await;
     assert_eq!(doc["relay_id"], Value::Null, "{doc}");
     assert_eq!(doc["broad_filters_refused"], true, "{doc}");
@@ -543,12 +543,8 @@ async fn checks_without_room_for_the_class() {
     assert_eq!(net.counters(0).http.len(), before + 2, "{doc}");
     let why = &doc["no_class"];
     assert_eq!(
-        (&doc["class"], &doc["was"], &why["type"]),
-        (
-            &Value::Null,
-            &json!("paged"),
-            &json!("/docs/problems#probe-limit")
-        ),
+        (&doc["class"], &why["type"]),
+        (&Value::Null, &json!("/docs/problems#probe-limit")),
         "{doc}"
     );
     let detail = why["detail"].as_str().unwrap();
@@ -578,9 +574,8 @@ async fn checks_without_room_for_the_class() {
     }
 }
 
-// Property: with no collect the row of the relay gets the class that the document prints, the time of the probe, the
-// access and the flag, and loses its page and its depth limit; every other column but the counters keeps its value; the
-// next check says the class before. A URL that the registry does not hold leaves no row. Source of truth: the row as
+// Property: with no collect the row of the relay gets the time of the probe, the access, the flag and the kinds that
+// the relay takes; every other column but the counters keeps its value. A URL that the registry does not hold leaves no row. Source of truth: the row as
 // PostgreSQL gives it before and after, the class that the relay plays, and docs/spec/collect.md#class.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn writes_without_collect() {
@@ -598,9 +593,9 @@ async fn writes_without_collect() {
     record::registry(&db, &[R::active(7, &url, 1, "up")], record::now_ms()).await;
     record::pg(
         &db,
-        "INSERT INTO relay_status (relay, at, socket, attempts, class, probed_at, page, depth_limit, auth_required, \
+        "INSERT INTO relay_status (relay, at, socket, attempts, probed_at, auth_required, \
            broad_filters_refused, outcome, outcome_at, wanted, last_error, seen_on_no_other) \
-         VALUES (7, '2026-01-01Z', 'backoff', 4, 'nip77', '2026-01-01Z', 300, 1700000000, true, true, 'failed', \
+         VALUES (7, '2026-01-01Z', 'backoff', 4, '2026-01-01Z', true, true, 'failed', \
            '2026-01-01Z', 12, 'timeout', 0.5)",
     )
     .await;
@@ -608,8 +603,8 @@ async fn writes_without_collect() {
     let from = record::now_ms();
     let doc = check("7", &env, 0).await;
     assert_eq!(
-        (&doc["class"], &doc["was"], &doc["stored"]),
-        (&json!("paged"), &json!("nip77"), &json!(true))
+        (&doc["class"], &doc["stored"]),
+        (&json!("paged"), &json!(true))
     );
     let after = row(&db, 7).await;
     let probed: i64 = db
@@ -624,12 +619,9 @@ async fn writes_without_collect() {
     assert!((from..=record::now_ms()).contains(&probed), "{probed}");
     assert_eq!(doc["next_probe_ms"], probed + 7 * record::DAY, "{doc}");
     for (key, want) in [
-        ("class", json!("paged")),
-        ("page", Value::Null),
         ("auth_required", json!(false)),
         ("broad_filters_refused", json!(false)),
         ("history_filter", json!("all")),
-        ("depth_limit", Value::Null),
     ] {
         assert_eq!(after[key], want, "{key}");
     }
@@ -640,20 +632,12 @@ async fn writes_without_collect() {
         "conns_day",
         "requests_day",
     ];
-    let written = [
-        "class",
-        "page",
-        "auth_required",
-        "broad_filters_refused",
-        "history_filter",
-        "depth_limit",
-    ];
+    let written = ["auth_required", "broad_filters_refused", "history_filter"];
     for (key, value) in before.as_object().unwrap() {
         if !counters.contains(&key.as_str()) && !written.contains(&key.as_str()) {
             assert_eq!(&after[key], value, "{key}");
         }
     }
-    assert_eq!(check("7", &env, 0).await["was"], "paged");
 }
 
 // Property: while another session holds the collect lock, a relay that the file lists keeps its row but for the counts,
@@ -680,7 +664,7 @@ async fn no_write_while_collect_uses() {
     let broken = with_file("[collect]\nrelays = 5\n");
     let mut missing = broken.clone();
     missing[0].1 += ".missing";
-    let class = async || row(&db, 7).await["class"].clone();
+    let takes = async || row(&db, 7).await["history_filter"].clone();
 
     let lock = db.store().collect_lock().await.unwrap();
     // Each check takes 3 of the 12 connections of the relay: this test makes more checks than an hour gives.
@@ -692,7 +676,7 @@ async fn no_write_while_collect_uses() {
             (&doc["class"], &doc["stored"], &doc["next_probe_ms"]),
             (&json!("paged"), &json!(false), &Value::Null)
         );
-        assert_eq!(class().await, Value::Null, "{env:?}");
+        assert_eq!(takes().await, Value::Null, "{env:?}");
     }
     let dials = net.counters(0).upgrades.len();
     let problem = check("7", &broken, 2).await;
@@ -715,7 +699,7 @@ async fn no_write_while_collect_uses() {
         shown.contains("not written: a collect runs, and it probes this relay itself"),
         "{shown}"
     );
-    assert_eq!(class().await, Value::Null);
+    assert_eq!(takes().await, Value::Null);
 
     let (_, other) = command_env(&db, &net, "other", &[OTHER]).await;
     rested().await;
@@ -724,8 +708,8 @@ async fn no_write_while_collect_uses() {
         (&doc["class"], &doc["stored"]),
         (&json!("paged"), &json!(true))
     );
-    assert_eq!(class().await, "paged");
-    record::pg(&db, "UPDATE relay_status SET class = NULL; UPDATE relay SET state = 'blocked', health = 'unknown'").await;
+    assert_eq!(takes().await, "all");
+    record::pg(&db, "UPDATE relay_status SET history_filter = NULL; UPDATE relay SET state = 'blocked', health = 'unknown'").await;
     for env in [&listed, &discovered] {
         rested().await;
         let doc = check("7", env, 0).await;
@@ -733,7 +717,7 @@ async fn no_write_while_collect_uses() {
             (&doc["class"], &doc["stored"], &doc["next_probe_ms"]),
             (&json!("paged"), &json!(true), &Value::Null)
         );
-        assert_eq!(class().await, "paged");
+        assert_eq!(takes().await, "all");
     }
     drop(lock);
 }

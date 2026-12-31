@@ -55,31 +55,21 @@ fn document(args: &[&str], env: &[(&str, String)]) -> Value {
 
 // Property: a relay that asks for a login in the place of an event is named so, and not as one that nobody checked; its
 // refusals are counted by word, those of collect with those of the census. A login that was asked before the relay gave
-// something is no wall. A session that is open is not counted yet, and is no 0.
-// Source of truth: docs/spec/api.md#res-relay (`refused`, `received`), docs/spec/census.md#sentence and the rows written
+// something is no wall. Source of truth: docs/spec/api.md#res-relay (`refused`), docs/spec/census.md#sentence and the rows written
 // here.
 #[tokio::test]
 async fn login_wall_is_named() {
     let (db, env) = installed().await;
     let now = record::now_ms();
-    let session = async |id: u32, relay: u32, ended: Option<i64>, status: &str, found: u32| {
-        let at = |ms: i64| format!("fromUnixTimestamp64Milli({ms})");
-        let end = ended.map_or("NULL".to_owned(), at);
-        let row = format!(
-            "INSERT INTO sessions (id, relay, access, method, filter, t_from, t_to, started, ended, found, missing, status) \
-             VALUES ({id}, {relay}, 'anon', 'req', '{{}}', 1, 2, {}, {end}, {found}, 0, '{status}')",
-            at(ended.unwrap_or(now) - MIN)
-        );
-        record::ch(&db, &row).await;
+    let read = async |relay: u32, ago: i64, refused: Option<&str>| {
+        record::reading(&db, relay, (1, 2), now - ago, refused).await;
     };
-    // 17 asks each time; 18 asked once, and gave three events later; 20 is read now
-    for (id, hours) in [(1, 50), (2, 5), (3, 1)] {
-        session(id, 17, Some(now - hours * HOUR), "refused_auth", 0).await;
+    // 17 asks each time; 18 asked once, and gave events later
+    for ago in [50 * HOUR, 5 * HOUR, HOUR, 9 * DAY] {
+        read(17, ago, Some("auth-required")).await;
     }
-    session(4, 17, Some(now - 9 * DAY), "refused_auth", 0).await;
-    session(5, 18, Some(now - 5 * HOUR), "refused_auth", 0).await;
-    session(6, 18, Some(now - 2 * HOUR), "ok", 3).await;
-    session(7, 20, None, "open", 0).await;
+    read(18, 5 * HOUR, Some("auth-required")).await;
+    read(18, 2 * HOUR, None).await;
     let rows = [
         record::Chk::census("read", 17, 1, now - 2 * HOUR, "fail").reason("auth-required"),
         record::Chk::census("read", 17, 1, now - 3 * HOUR, "fail").reason("payment-required"),
@@ -106,49 +96,20 @@ async fn login_wall_is_named() {
     assert!(!gave.contains("asks for a login"), "{gave}");
 
     let open = document(&["relay", "show", "20"], &env);
-    assert_eq!(open["received"]["open_sessions"], 1);
     assert_eq!(open["refused"]["by"]["blocked"], 1);
-    let open = pages::printed(&["relay", "show", "20"], &env);
-    let received = open.lines().find(|l| l.starts_with("received")).unwrap();
-    assert_eq!(received, "received\t1 session is open, not counted yet");
 }
 
-// relay::open_session_is_counted. Property: what a relay sent in a session that is still open counts, in the document
-// and on the screen: 10 events of a session that ended and 5 of an open one are 15. Before collect wrote a number of the
-// open session the count is 10, and the session is named as not counted. The number that the row still has of a session
-// that ended counts nothing. Source of truth: the rows written here, and docs/spec/api.md#res-relay (`received`).
-#[tokio::test]
-async fn open_session_is_counted() {
-    let (db, env) = installed().await;
-    let now = record::now_ms();
-    for (id, ended, status, found) in [(1, true, "ok", 10), (2, false, "open", 0)] {
-        let at = |ms: i64| format!("fromUnixTimestamp64Milli({ms})");
-        let row = format!(
-            "INSERT INTO sessions (id, relay, access, method, filter, t_from, t_to, started, ended, found, missing, status) \
-             VALUES ({id}, 18, 'anon', 'live', '{{}}', 1, 0, {}, {}, {found}, 0, '{status}')",
-            at(now - HOUR),
-            if ended {
-                at(now - MIN)
-            } else {
-                "NULL".to_owned()
-            },
-        );
-        record::ch(&db, &row).await;
-    }
-    let received = || {
-        let doc = document(&["relay", "show", "18"], &env)["received"].take();
-        ["last_24h", "total", "open_sessions"].map(|key| doc[key].as_u64().unwrap())
-    };
-    let shown = || {
-        let shown = pages::printed(&["relay", "show", "18"], &env);
-        shown.contains("session is open, not counted yet")
-    };
-    assert_eq!((received(), shown()), ([10, 10, 1], true));
-    let status = "INSERT INTO relay_status (relay, at, socket, attempts, open_found) \
-                  VALUES (18, now(), 'connected', 0, '{\"1\": 7, \"2\": 5}') \
-                  ON CONFLICT (relay) DO UPDATE SET open_found = EXCLUDED.open_found";
-    record::pg(&db, status).await;
-    assert_eq!((received(), shown()), ([15, 15, 0], false));
+/// The live reading of `relay` with `access`, which began 5 h before `now` and goes on.
+async fn live(db: &TempDb, relay: u32, access: &str, now: i64) {
+    record::status(db, relay, ("connected", now), None, None).await;
+    let row = format!(
+        "INSERT INTO readings (relay, started_at, method, access, kinds, ended_at, outcome, reason, received, insert_day) \
+         VALUES ({relay}, {}, 'live', '{access}', [(0, 65535)], {}, 'interrupted', 'open', 0, {})",
+        record::ch_ms(now - 5 * HOUR),
+        record::ch_ms(now),
+        now / DAY
+    );
+    record::ch(db, &row).await;
 }
 
 // Property: with `auth = "on"` a relay lets the identity key read: its live session behind the login is open, and
@@ -159,26 +120,8 @@ async fn open_session_is_counted() {
 async fn a_key_that_reads_is_no_wall() {
     let (db, mut env) = installed().await;
     let now = record::now_ms();
-    for (id, access, method, started, ended, status) in [
-        (
-            1,
-            "anon",
-            "live",
-            now - 5 * HOUR - 1_000,
-            Some(now - 5 * HOUR),
-            "refused_auth",
-        ),
-        (2, "auth", "live", now - 5 * HOUR, None, "open"),
-    ] {
-        let at = |ms: i64| format!("fromUnixTimestamp64Milli({ms})");
-        let end = ended.map_or("NULL".to_owned(), at);
-        let row = format!(
-            "INSERT INTO sessions (id, relay, access, method, filter, t_from, t_to, started, ended, found, missing, status) \
-             VALUES ({id}, 17, '{access}', '{method}', '{{}}', 1, 2, {}, {end}, 0, 0, '{status}')",
-            at(started)
-        );
-        record::ch(&db, &row).await;
-    }
+    record::reading(&db, 17, (1, 2), now - 5 * HOUR, Some("auth-required")).await;
+    live(&db, 17, "auth", now).await;
     let read = record::Chk::census("read", 17, 1, now - 10 * MIN, "fail").reason("auth-required");
     record::checks(&db, &[read]).await;
     let file = &mut env
@@ -627,33 +570,14 @@ async fn registry_rows(db: &TempDb) -> (Vec<(String, String, String)>, i64, i64)
 // what the block ends, with the open sockets and the copies of the relay, and like each refusal it changes no
 // registry row. A URL of no relay is said to be one, and a URL that a shell would read is quoted. On a terminal the
 // host typed at the prompt blocks. `--confirm` takes the URL too, with no ClickHouse. A second block changes nothing.
-// Source of truth: docs/spec/cli.md#relay and #rules, the rows read here, and the sessions written here (2 open, 3
-// copies in a closed one).
+// Source of truth: docs/spec/cli.md#relay and #rules, the rows read here, and the reading written here (12
+// events).
 #[tokio::test]
 async fn block_refusal_and_dry_run() {
     let (db, env) = installed().await;
     let now = record::now_ms();
-    let columns =
-        "INSERT INTO sessions (id, relay, started, ended, method, status, t_from, t_to, found)";
-    for (id, method, status, found) in [
-        (1, "live", "open", 0),
-        (2, "req", "open", 0),
-        (3, "req", "ok", 3),
-    ] {
-        record::ch(
-            &db,
-            &format!(
-                "{columns} VALUES ({id}, 17, fromUnixTimestamp64Milli({}), {}, '{method}', '{status}', 0, 0, {found})",
-                now - HOUR,
-                if status == "open" {
-                    "fromUnixTimestamp64Milli(0)".to_owned()
-                } else {
-                    format!("fromUnixTimestamp64Milli({})", now - HOUR / 2)
-                },
-            ),
-        )
-        .await;
-    }
+    record::reading(&db, 17, (1, 2), now - HOUR, None).await;
+    live(&db, 17, "anon", now).await;
     let before = registry_rows(&db).await;
     let command = "bigbrotr relay block wss://nos.lol --confirm=nos.lol";
     for args in [
@@ -680,9 +604,9 @@ async fn block_refusal_and_dry_run() {
     assert_eq!(
         text(&out.stdout),
         "Block wss://nos.lol (relay 17, active)?\n\
-         collect closes its 2 sockets at its next registry read.\n\
+         collect closes its sockets at its next registry read.\n\
          census stops checking it; nothing new is stored from it.\n\
-         Its 3 copies in all sessions stay in the record.\n\
+         Its 12 events stay in the record.\n\
          dry run: nothing was changed; to block it:\n  bigbrotr relay block wss://nos.lol\n"
     );
     let doc = document(&["relay", "block", "nos.lol", "--dry-run"], &env);
@@ -690,7 +614,7 @@ async fn block_refusal_and_dry_run() {
         doc,
         serde_json::json!({
             "format": "bigbrotr.relay.block/1", "ok": true, "relay": "wss://nos.lol", "relay_id": 17, "was": "active",
-            "changed": false, "dry_run": true, "plan": {"health": null, "sockets": 2, "received": 3}
+            "changed": false, "dry_run": true, "plan": {"health": null, "live": true, "received": 12}
         })
     );
     let out = bigbrotr(
@@ -888,21 +812,12 @@ async fn alias_refusals() {
 // each says the version of the relay map that the next day pass writes, or, when the loaded map holds the decision
 // already, that version. On a terminal the question names both relays and the copies of the address, the address typed
 // goes on, and another word changes nothing. Source of truth: docs/spec/cli.md#relay, the log rows and the
-// sessions written here (3 copies).
+// reading written here (12 events).
 #[tokio::test]
 async fn alias_and_undo() {
     let (db, env) = installed().await;
     let now = record::now_ms();
-    record::ch(
-        &db,
-        &format!(
-            "INSERT INTO sessions (id, relay, started, ended, method, status, t_from, t_to, found) \
-             VALUES (1, 19, fromUnixTimestamp64Milli({}), fromUnixTimestamp64Milli({}), 'req', 'ok', 0, 0, 3)",
-            now - HOUR,
-            now - HOUR / 2
-        ),
-    )
-    .await;
+    record::reading(&db, 19, (1, 2), now - HOUR, None).await;
     let before = registry_rows(&db).await;
     let typed = |args: &[&str], answer: &str| {
         terminal::run(
@@ -923,7 +838,7 @@ async fn alias_and_undo() {
     assert_eq!(code, Some(0), "{said}");
     for line in [
         "Make wss://nos.lol/Inbox (relay 19, active) an alias of wss://nos.lol (relay 17)?",
-        "Its 3 copies in all sessions stay in the record and count under wss://nos.lol from the next relay map.",
+        "Its 12 events stay in the record and count under wss://nos.lol from the next relay map.",
         "Type the address to confirm: ",
         "wss://nos.lol/Inbox is an alias of wss://nos.lol now",
         "the counts say it from the next day pass · relay map version 1",
@@ -1159,20 +1074,20 @@ async fn a_row_enters_between_two_pages() {
     assert_eq!(text(&ended.stderr), "");
 }
 
-// Property: `relay show <relay> --sessions --all` and `--checks --all` give every row once, in the order of the pages
+// Property: `relay show <relay> --readings --all` and `--checks --all` give every row once, in the order of the pages
 // that a caller gets by hand, newest first, also when the last page is full. Source of truth: docs/spec/cli.md#relay,
-// and the 4 sessions and the 6 checks written here.
+// and the 4 readings and the 6 checks written here.
 #[tokio::test]
-async fn sessions_and_checks_all() {
+async fn readings_and_checks_all() {
     let now = record::now_ms();
     let (db, env) = pages::installed(2, now).await;
     let day = u64::try_from(now / DAY).unwrap() * 86_400;
-    for id in 1..=4u32 {
-        let from = day - u64::from(id) * 86_400;
-        let ended = now - i64::from(id) * HOUR;
-        record::session(&db, id.into(), 1, (from, from + 86_400), ended).await;
+    for n in 1..=4u32 {
+        let from = day - u64::from(n) * 86_400;
+        let ended = now - i64::from(n) * HOUR;
+        record::reading(&db, 1, (from, from + 86_400), ended, None).await;
     }
-    record::session(&db, 9, 2, (day - 86_400, day), now - MIN).await;
+    record::reading(&db, 2, (day - 86_400, day), now - MIN, None).await;
     let checks: Vec<_> = (1..=3)
         .flat_map(|i| record::answered(1, 1, now - i * HOUR))
         .chain(record::answered(2, 2, now - MIN))
@@ -1180,8 +1095,20 @@ async fn sessions_and_checks_all() {
     record::checks(&db, &checks).await;
 
     for (flag, format, limit, want, key) in [
-        ("--sessions", "bigbrotr.sessions/1", "2", vec![2, 2], "id"),
-        ("--sessions", "bigbrotr.sessions/1", "3", vec![3, 1], "id"),
+        (
+            "--readings",
+            "bigbrotr.readings/1",
+            "2",
+            vec![2, 2],
+            "started_ms",
+        ),
+        (
+            "--readings",
+            "bigbrotr.readings/1",
+            "3",
+            vec![3, 1],
+            "started_ms",
+        ),
         ("--checks", "bigbrotr.checks/1", "4", vec![4, 2], "at_ms"),
         ("--checks", "bigbrotr.checks/1", "3", vec![3, 3], "at_ms"),
     ] {
@@ -1193,13 +1120,8 @@ async fn sessions_and_checks_all() {
         for (i, row) in rows.iter().enumerate() {
             assert!(!rows[..i].contains(row), "{args:?}: twice {row}");
         }
-        if key == "id" {
-            let ids: Vec<u64> = rows.iter().map(|r| r["id"].as_u64().unwrap()).collect();
-            assert_eq!(ids, [1, 2, 3, 4], "{args:?}");
-        } else {
-            let at: Vec<i64> = rows.iter().map(|r| r["at_ms"].as_i64().unwrap()).collect();
-            assert!(at.is_sorted_by(|a, b| a >= b), "{args:?}: {at:?}");
-        }
+        let at: Vec<i64> = rows.iter().map(|r| r[key].as_i64().unwrap()).collect();
+        assert!(at.is_sorted_by(|a, b| a >= b), "{args:?}: {at:?}");
         let text = pages::printed(&[&args[..], &["--all"]].concat(), &env);
         assert_eq!(text.lines().count(), rows.len(), "{args:?}: {text}");
     }

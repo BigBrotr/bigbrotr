@@ -141,7 +141,7 @@ async fn one_event(db: &TempDb, now: i64) {
         content: "a note of a backup".to_owned(),
     };
     record::event(db, &e).await;
-    record::sighting(db, &e, 1, now - HOUR).await;
+    record::change(db, &e, 1, now - HOUR).await;
 }
 
 // Property: on a terminal `restore <tag>` prints the plan (the id, the tag, the partitions and the size), then asks for

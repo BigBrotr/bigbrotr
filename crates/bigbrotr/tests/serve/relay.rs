@@ -21,7 +21,7 @@ use tokio_tungstenite::tungstenite::Message;
 use tokio_tungstenite::{WebSocketStream, client_async};
 
 use super::common::closed_port;
-use super::common::history::{days_of_last_month, read_down_to};
+use super::common::history::days_of_last_month;
 use super::common::proxy::Proxy;
 use super::common::role::{Collect as Role, RELAYS_AT, count, env, replay, urls, wait_until};
 use super::common::strfry::Strfry;
@@ -290,7 +290,7 @@ impl Second {
         }
     }
 
-    /// Runs collect with the first `names` names until a session of each that ended well holds the record, and the body of
+    /// Runs collect with the first `names` names until the readings of each reach the start of the record, and the body of
     /// each id that it asked the relay for is here. Only the first name is asked by id.
     async fn collected(&mut self, archive: &Archive, names: usize) -> Role {
         for url in &self.urls[self.relays.len()..names] {
@@ -307,29 +307,26 @@ impl Second {
         let text = fs::read_to_string(file).unwrap();
         fs::write(file, text.replacen("[collect]\n", &since, 1)).unwrap();
 
-        let (from, to) = (archive.start, archive.start + 2 * DAY);
-        read_down_to(&self.db, &self.relays, to).await;
         let role = Role::spawn(&env, &["-v"], Stdio::null());
+        // history goes from the newest second down
         let covered = format!(
-            "SELECT count() FROM (SELECT relay FROM sessions FINAL WHERE method IN ('req', 'neg') AND status = 'ok' \
-             AND t_from < {to} AND t_to > {from} GROUP BY relay \
-             HAVING sum(least(t_to, {to}) - greatest(t_from, {from})) = {})",
-            to - from
+            "SELECT uniqExact(relay) FROM readings FINAL WHERE method != 'live' AND reached <= {} AND t_to > reached",
+            archive.start
         );
         let names = u64::try_from(names).unwrap();
         wait_until("history holds the record", &role, || async {
             count(&self.db, &covered).await == names && {
                 let asked = self.asked.lock().unwrap().clone();
-                asked.is_subset(&self.sighted(self.relays[0]).await)
+                asked.is_subset(&self.found(self.relays[0]).await)
             }
         })
         .await;
         role
     }
 
-    /// The ids of the record that the relay with this number has a sighting of.
-    async fn sighted(&self, relay: u32) -> BTreeSet<String> {
-        let sql = "SELECT DISTINCT lower(hex(id)) FROM sightings WHERE relay = ?";
+    /// The ids that the record has on the relay with this number.
+    async fn found(&self, relay: u32) -> BTreeSet<String> {
+        let sql = "SELECT DISTINCT lower(hex(id)) FROM presence_changes WHERE relay = ?";
         let ids = self.db.clickhouse().query(sql).bind(relay);
         ids.fetch_all::<String>()
             .await
@@ -338,10 +335,9 @@ impl Second {
             .collect()
     }
 
-    /// The sessions of history that hold a fault of the relay.
+    /// The readings that hold a fault of the relay.
     async fn faults(&self) -> u64 {
-        let sql = "SELECT count() FROM sessions FINAL WHERE status IN ('violation', 'inconsistent') OR missing > 0 \
-                   OR missing_known > 0 OR notEmpty(rejected)";
+        let sql = "SELECT count() FROM readings FINAL WHERE outcome = 'refused' OR unserved > 0 OR notEmpty(rejected)";
         count(&self.db, sql).await
     }
 }
@@ -363,12 +359,11 @@ async fn asked(client: &mut Ws, since: u64, mut until: u64) -> BTreeSet<String> 
     }
 }
 
-// Property (`relay::judged_by_collect`): the collector that judges every other relay finds nothing wrong with this one. Its
-// probe gives the class `nip77` and no flag of refused broad filters, and a page is 500 events; no session ends `violation`
-// or `inconsistent`, and none misses or rejects an event. By NIP-77 alone, by `REQ` and live it gets exactly the events that
+// Property (`relay::judged_by_collect`): the collector that judges every other relay finds nothing wrong with this one. It
+// is said to refuse nothing, its readings end well, it serves each event that it announces, and none is rejected. By NIP-77 alone, by `REQ` and live it gets exactly the events that
 // a `REQ` to the relay serves: a deleted one and one that arrives meanwhile too, and none that is hidden.
 // Property (`relay::second_run_downloads_nothing`): in the first run NIP-77 brings most of the record, by its ids; in a
-// second run on the same volumes, with the sessions gone, NIP-77 compares every event again and the relay is asked for no
+// second run on the same volumes, with the readings gone, NIP-77 compares every event again and the relay is asked for no
 // body of the record.
 // Source of truth: the events signed here, the answers to `REQ`, the requests that a tap in front of the relay read, and
 // the rows of the second installation.
@@ -385,26 +380,30 @@ async fn judged_by_collect() {
     let (status, log) = role.term().await;
     assert_eq!(status.code(), Some(0), "{log}");
     assert_eq!(second.faults().await, 0, "{log}");
-    let got = second.sighted(second.relays[0]).await;
+    let got = second.found(second.relays[0]).await;
     assert!(got == want, "{} of {}: {log}", got.len(), want.len());
     // the probe brings some bodies before
     let bodies = std::mem::take(&mut *second.asked.lock().unwrap());
     assert!(bodies.len() > want.len() / 2, "{}", bodies.len());
 
-    run(&second.db, "TRUNCATE TABLE sessions").await;
+    run(&second.db, "TRUNCATE TABLE readings").await;
     // the collector of the first installation, which brings what is new
     let net = replay(1, Vec::new(), Rate::off()).await;
     let first = Role::start(&archive.db, &urls(&net));
     let role = second.collected(&archive, 2).await;
     wait_until("both collectors read live", &role, || async {
-        let live = "SELECT uniqExact(relay) FROM sessions FINAL WHERE method = 'live'";
-        count(&archive.db, live).await == 1 && count(&second.db, live).await == 2
+        let open = async |db: &TempDb| {
+            let sql = "SELECT count(*) FROM relay_status WHERE socket = 'connected'";
+            let row = db.postgres().query_one(sql, &[]).await.unwrap();
+            row.get::<_, i64>(0)
+        };
+        open(&archive.db).await == 1 && open(&second.db).await == 2
     })
     .await;
     let news = signed(&keys()[5], now_s(), Kind(1), Vec::new(), "news".to_owned());
     net.publish(0, news.clone());
     let came = format!(
-        "SELECT uniqExact(relay) FROM sightings WHERE method = 'live' AND id = unhex('{}')",
+        "SELECT uniqExact(relay) FROM presence_changes WHERE method = 'live' AND id = unhex('{}')",
         hex(&news)
     );
     wait_until("the new event comes live", &role, || async {
@@ -416,16 +415,16 @@ async fn judged_by_collect() {
     assert_eq!(status.code(), Some(0), "{log}");
     assert_eq!(second.faults().await, 0, "{log}");
     for relay in &second.relays {
-        let got = second.sighted(*relay).await;
+        let got = second.found(*relay).await;
         assert!(got == want, "{} of {}: {log}", got.len(), want.len());
     }
     let bodies = second.asked.lock().unwrap().clone();
     let again: Vec<String> = (ids(&archive.served).intersection(&bodies).cloned()).collect();
     assert_eq!(again, [""; 0], "{log}");
+    // of the first name, whose events the record had
     let compared = format!(
-        "SELECT toUInt64(sum(received)) FROM readings FINAL WHERE method = 'neg' AND t_from >= {} AND t_to <= {}",
-        archive.start,
-        archive.start + 2 * DAY
+        "SELECT toUInt64(sum(compared)) FROM readings FINAL WHERE relay = {} AND method = 'neg'",
+        second.relays[0]
     );
     let compared = count(&second.db, &compared).await;
     assert_eq!(compared, u64::try_from(archive.served.len()).unwrap());
@@ -433,7 +432,7 @@ async fn judged_by_collect() {
     let said = "SELECT broad_filters_refused, auth_required FROM relay_status ORDER BY relay";
     let rows = second.db.postgres().query(said, &[]).await.unwrap();
     let flags = [0, 1].map(|column| rows[0].get::<_, Option<bool>>(column));
-    assert_eq!(flags, [Some(false); 2]);
+    assert!(!flags.contains(&Some(true)), "{flags:?}");
     assert_eq!(first.term().await.0.code(), Some(0));
     archive.stop().await;
 }

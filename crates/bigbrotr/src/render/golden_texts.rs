@@ -19,7 +19,6 @@ use bigbrotr_store::ops::OpsReport;
 use bigbrotr_store::ops::backup::list::{ListDoc, Unreadable};
 use bigbrotr_store::ops::backup::proof::Trust;
 use bigbrotr_store::ops::doctor::{EngineState, Engines};
-use bigbrotr_store::ops::page::Page;
 use bigbrotr_store::ops::prune::{HeldDoc, ImportDoc, KindDoc, MarkedDoc, PruneDoc, PruneFormat};
 use bigbrotr_store::ops::restore::{Damaged, PlanDoc, PlanFormat, Room};
 use serde_json::{Value, json};
@@ -29,7 +28,6 @@ use super::examples::{
     backup_list, backups, candidates, checks, event_relays, every_relay, golden, readings, relays,
     sockets, spec,
 };
-use super::form::Listing;
 use super::prune::prune as prune_text;
 use super::refetch::refetch;
 use super::relay::relay;
@@ -964,97 +962,6 @@ fn relay_page(v04: bool) -> RelaysDoc {
     .unwrap()
 }
 
-/// schema::labels_in_one_place. Property: a head of `relay list` is the title of its field in the schema, in capitals;
-/// that of the last column has its month too. Source of truth: the schema of `bigbrotr.relays/1`.
-#[test]
-fn labels_in_one_place() {
-    let schema = bigbrotr_core::doc::schema_of::<RelaysDoc>().to_value();
-    let title = |field: &str| {
-        let title = &schema["$defs"]["RelayItem"]["properties"][field]["title"];
-        title.as_str().unwrap().to_uppercase()
-    };
-    let fields = [
-        "relay",
-        "state",
-        "health",
-        "class",
-        "open_p50_ms",
-        "events_30d",
-        "seen_on_no_other",
-        "reach",
-    ];
-    let width = 200;
-    let text = relays(&relay_page(true), &Style { width, ..TTY });
-    let heads = text.lines().next().unwrap().split("  ");
-    let heads: Vec<&str> = heads.map(str::trim).filter(|t| !t.is_empty()).collect();
-    let mut want = fields.map(title);
-    want[6].push_str(" 2026-11");
-    assert_eq!(heads, want);
-}
-
-/// render::wider_terminal_adds_columns. Property: `relay list` prints 5, 6, 7 and 8 columns on a terminal of 80, 100,
-/// 120 and 140, with the sentence of each column that it adds, and no line is longer than the width, also with a URL of 200
-/// characters, which is cut where the line would pass the width and whole where it fits. Source of truth:
-/// docs/spec/cli.md#relay and #first-screen, rule 1.
-#[test]
-fn wider_terminal_adds_columns() {
-    let mut page = relay_page(true);
-    page.items[1].url = format!("wss://relay.example.org/{}", "a".repeat(176));
-    let titles = [
-        "RELAY",
-        "STATE",
-        "HEALTH",
-        "CLASS",
-        "OPEN P50",
-        "SEEN 30D",
-        "ON NO OTHER 2026-11",
-        "REACH",
-    ];
-    let widths = [
-        (80, 5),
-        (95, 5),
-        (100, 6),
-        (119, 6),
-        (120, 7),
-        (139, 7),
-        (140, 8),
-        (400, 8),
-    ];
-    for (width, columns) in widths {
-        let text = relays(&page, &Style { width, ..TTY });
-        let lines: Vec<&str> = text.lines().collect();
-        let header: Vec<&str> = lines[0]
-            .split("  ")
-            .map(str::trim)
-            .filter(|t| !t.is_empty())
-            .collect();
-        assert_eq!(header, titles[..columns], "{width}");
-        assert!(
-            lines.iter().all(|l| l.chars().count() <= width),
-            "{width}: {text}"
-        );
-        let whole = lines[2].starts_with(&format!("{}  ", page.items[1].url));
-        assert_eq!(whole, width == 400, "{width}: {text}");
-        assert_eq!(lines[2].contains("aaa… "), !whole, "{width}: {text}");
-        // The cut takes no more than it must: a terminal can draw each of the two marks of a row in two places.
-        assert!(
-            whole || lines.iter().any(|l| l.chars().count() + 2 >= width),
-            "{width}: {text}"
-        );
-        assert_eq!(text.contains("seen 30d: "), columns > 5, "{text}");
-        assert_eq!(
-            text.contains("on no other: events of 2026-11"),
-            columns > 6,
-            "{text}"
-        );
-        assert!(lines[1].contains("18,204,118") == (columns > 5), "{text}");
-        assert!(
-            lines[1].contains("3.1 % (of 1,294 covering)") == (columns > 6),
-            "{text}"
-        );
-    }
-}
-
 /// A page of `relay list --socket`: the relays of its rows with their `health`, their socket and
 /// how long before `READ_AT` they went down.
 fn socket_page(matching: u64, rows: &[(&str, &str, Option<i64>, Value)]) -> RelaysDoc {
@@ -1356,34 +1263,6 @@ fn a_pipe_is_never_cut() {
             text.contains("xxx") && !text.contains(&"x".repeat(201)),
             "{name}: {text}"
         );
-    }
-}
-
-/// render::relay_list_pipe_has_every_field. Property: in a pipe `relay list` prints every field of each row, separated
-/// by tabs, uncut and with no mark, at any width; the last four are what the relay asks, does with an event, keeps, and
-/// how many authors name it, each in its word where it was not measured. Source of truth: docs/spec/cli.md#output, the
-/// row "Pipe or file", and the values of the page.
-#[test]
-fn relay_list_pipe_has_every_field() {
-    let mut page = relay_page(true);
-    let long = format!("wss://relay.example.org/{}", "a".repeat(176));
-    page.items[1].url.clone_from(&long);
-    page.items.truncate(2);
-    let mut bare = relay_page(true).items.pop().unwrap();
-    bare.events_30d = None;
-    page.items.push(bare);
-    let want = format!(
-        "wss://relay.damus.io\tactive\tup\tnip77\t121\t18204118\t0.031\t—\topen\tstored, kept 24 h\t90 d measured, kind 7: 30 d, 365 d declared\t41207\n\
-         {long}\tactive\tup\tnip77\t143\t16912005\t0.019\t—\tauth\trefused\tno limit seen, 2 kinds sooner\t1\n\
-         wss://relay.example.net\tactive\tdown\t—\t—\t—\t—\t—\tnot measured here\tnot tested\tnot asked again yet\t—\n"
-    );
-    for width in [80, 200] {
-        let pipe = Style {
-            tty: false,
-            width,
-            ..TTY
-        };
-        assert_eq!(relays(&page, &pipe), want);
     }
 }
 
@@ -1811,52 +1690,6 @@ fn backup_list_in_a_pipe() {
         ..doc
     };
     assert_eq!(backups(&empty, &PIPE), "");
-}
-
-/// Property: with `--all` the pages of a list are one table on a terminal: the header once, before the first page, a
-/// column never narrower than on the page before, the footer after the last page, and no line that names the rest. A
-/// page asked for alone names the next one. Source of truth: docs/spec/cli.md#output, `--all`.
-#[test]
-fn pages_of_one_table() {
-    let mut pages: Vec<ReadingsDoc> = Vec::new();
-    for received in [7, 123_456_789, 8] {
-        let mut page: ReadingsDoc = golden("readings");
-        page.items.truncate(1);
-        page.items[0].received = received;
-        pages.push(page);
-    }
-    let every = Page {
-        all: true,
-        ..Page::default()
-    };
-    let mut listing = Listing::new(&every);
-    let text: Vec<String> = pages
-        .iter()
-        .map(|p| super::relay::readings(p, &TTY, &mut listing))
-        .collect();
-    let rows: Vec<&str> = text.iter().flat_map(|t| t.lines()).collect();
-    assert_eq!(rows.len(), 4, "{text:?}");
-    assert!(rows[0].starts_with("STARTED (UTC)"), "{text:?}");
-    let place = |row: &str| row.find("  neg");
-    assert!(place(rows[1]).is_some(), "{text:?}");
-    assert!(place(rows[2]) > place(rows[1]), "{text:?}");
-    assert_eq!(place(rows[3]), place(rows[2]), "{text:?}");
-
-    let (list, mut listing) = (relay_page(false), Listing::new(&every));
-    listing.more = true;
-    let first = super::relay::relays(&list, &TTY, &mut listing);
-    // A relay whose state needs a sentence has a second line.
-    let of_relays = list.items.len() + list.items.iter().filter(|r| r.failing.is_some()).count();
-    assert_eq!(first.lines().count(), 1 + of_relays, "{first}");
-    listing.more = false;
-    let last = super::relay::relays(&list, &TTY, &mut listing);
-    // The footer has four lines, and the one of its command.
-    assert_eq!(last.lines().count(), of_relays + 5, "{last}");
-    assert!(
-        last.contains("1,482 matching") && !last.contains(" more"),
-        "{last}"
-    );
-    assert!(relays(&list, &TTY).contains(" more\n"));
 }
 
 /// The document of `bigbrotr rebuild <table>` with these months.

@@ -6,25 +6,11 @@ use serde_json::Value;
 use super::record::{self, DAY, Ev, HOUR};
 use super::{bigbrotr, pages, problem, text};
 
-/// A closed `ok` history session of each of the relays 1 to `n` that covered the seconds `[from, to)`.
-async fn sessions_of_each(db: &TempDb, n: u32, (from, to): (u64, u64), ended: i64) {
-    let filter = format!(
-        "{{\"since\":{from},\"until\":{},\"skipped\":[],\"saturated\":[]}}",
-        to - 1
-    );
-    record::ch(
-        db,
-        &format!(
-            "INSERT INTO sessions (id, relay, access, method, filter, t_from, t_to, started, ended, found, missing, \
-               status) \
-             SELECT 1000 + number, toUInt32(number + 1), 'anon', 'req', {}, {from}, {to}, \
-                    fromUnixTimestamp64Milli(toInt64({})), fromUnixTimestamp64Milli(toInt64({ended})), 12, 0, 'ok' \
-             FROM numbers({n})",
-            record::quote(&filter),
-            ended - HOUR
-        ),
-    )
-    .await;
+/// A reading of each of the relays 1 to `n` for the seconds `window`, which got through.
+async fn read_each(db: &TempDb, n: u32, window: (u64, u64), ended: i64) {
+    for relay in 1..=n {
+        record::reading(db, relay, window, ended, None).await;
+    }
 }
 
 // Property: no run of `event` sends a statement twice, but the read of the levels before and after the count of the
@@ -44,9 +30,9 @@ async fn event_asks_nothing_twice() {
         content: "first light".into(),
     };
     record::event(&db, &e).await;
-    record::sighting(&db, &e, 3, now - 2 * DAY + 1_500).await;
+    record::change(&db, &e, 3, now - 2 * DAY + 1_500).await;
     let covered = (e.created_at - 3_600, e.created_at + 3_600);
-    sessions_of_each(&db, 3, covered, now - DAY).await;
+    read_each(&db, 3, covered, now - DAY).await;
     let mark = "SELECT 'the next run'";
     let runs = [
         (&["event", &e.id][..], 1),
@@ -79,7 +65,7 @@ async fn event_asks_nothing_twice() {
     let of_runs: Vec<&[String]> = sent.split(|sql| sql.starts_with(mark)).skip(1).collect();
     assert_eq!(of_runs.len(), runs.len());
     for ((args, presence), sent) in runs.iter().zip(of_runs) {
-        let asked = sent.iter().filter(|sql| sql.contains("AS removed_by"));
+        let asked = sent.iter().filter(|sql| sql.contains("AS absent_as_of"));
         assert_eq!(asked.count(), *presence, "{args:?}: {sent:#?}");
         for sql in sent {
             let times = sent.iter().filter(|other| *other == sql).count();
@@ -89,7 +75,7 @@ async fn event_asks_nothing_twice() {
     }
 }
 
-// Property: `event <ref> --relays --presence absent --all` gives each of the 250 relays whose session covered the event
+// Property: `event <ref> --relays --presence absent --all` gives each of the 250 relays whose reading covered the event
 // without it, and not the relay that served it: 250 rows, 3 page documents with `--json`. A cursor holds in the next
 // command although the record grew between the two: with no `--at` each page is at the newest instant, and with a span
 // as `--at` at the instant of page 1. A cursor of another event exits 2 as one of another list, never as a wrong
@@ -109,10 +95,10 @@ async fn absent_relays_all() {
     });
     for e in &events {
         record::event(&db, e).await;
-        record::sighting(&db, e, 251, now - 2 * DAY + 1_500).await;
+        record::change(&db, e, 251, now - 2 * DAY + 1_500).await;
     }
     let covered = (created - 3_600, created + 3_600);
-    sessions_of_each(&db, 250, covered, now - DAY).await;
+    read_each(&db, 250, covered, now - DAY).await;
 
     let args = [
         "event",
@@ -199,13 +185,13 @@ mod event_relays {
             content: "first light".into(),
         };
         record::event(&db, &e).await;
-        record::sighting(&db, &e, 1, now - 2 * DAY + 1_500).await;
-        let announced = "INSERT INTO sightings (created_at, id, relay, method, src, first_seen, ins, kind) \
-                         SELECT created_at, id, 2, 'neg', src, first_seen, ins, kind FROM sightings WHERE relay = 1";
+        record::change(&db, &e, 1, now - 2 * DAY + 1_500).await;
+        let announced = "INSERT INTO presence_changes (created_at, id, relay, method, noticed_at, insert_day, kind) \
+                         SELECT created_at, id, 2, 'neg', noticed_at, insert_day, kind FROM presence_changes WHERE relay = 1";
         record::ch(&db, announced).await;
         // the relays 1 to 3 asked the time of the event, the relay 4 another one
-        sessions_of_each(&db, 3, (created - 3_600, created + 3_600), now - DAY).await;
-        record::session(&db, 9, 4, (created + 7_200, created + 7_300), now - DAY).await;
+        read_each(&db, 3, (created - 3_600, created + 3_600), now - DAY).await;
+        record::reading(&db, 4, (created + 7_200, created + 7_300), now - DAY, None).await;
         let of = |relay: &str, more: &[&str]| {
             let args = [
                 &["event", e.id.as_str(), "--relays", "--relay", relay],
@@ -279,9 +265,9 @@ async fn the_document_goes_on_without_the_file() {
     let reaction = ev(2, 7, vec![vec!["e".into(), cited.id.clone()]]);
     for e in [&cited, &reaction] {
         record::event(&db, e).await;
-        record::sighting(&db, e, 1, record::now_ms() - 2 * HOUR).await;
+        record::change(&db, e, 1, record::now_ms() - 2 * HOUR).await;
     }
-    sessions_of_each(&db, 1, (now - 86_400, now), record::now_ms() - HOUR).await;
+    read_each(&db, 1, (now - 86_400, now), record::now_ms() - HOUR).await;
     let doc: Value =
         serde_json::from_str(&pages::printed(&["event", &cited.id, "--json"], &env)).unwrap();
     assert_eq!(doc["marks"]["expired"], true, "{doc}");
@@ -321,84 +307,4 @@ async fn the_document_goes_on_without_the_file() {
         );
         assert!(shown.contains(holds), "{args:?}: {shown}");
     }
-}
-
-// Property: an event below the horizon that a later audit found is gone from the relay that served it and absent from
-// the one that never did: `event --relays --presence absent` has a row for each with the words of the horizon, the text
-// says what the document holds, and the summary of `event` counts the first as gone, for retention, and not the second.
-// Source of truth: docs/spec/cli.md#event (its text for these times), docs/spec/data.md#presence, and the rows written
-// here.
-#[tokio::test]
-async fn absent_below_a_horizon() {
-    let first_seen = 1_795_885_502_118;
-    let (db, env) = pages::installed(2, first_seen).await;
-    let e = Ev {
-        id: record::hex_of(1, 1),
-        pubkey: record::hex_of(2, 1),
-        kind: 1,
-        created_at: 1_795_885_500,
-        tags: Vec::new(),
-        content: "first light".into(),
-    };
-    record::event(&db, &e).await;
-    record::sighting(&db, &e, 1, first_seen).await;
-    let covered = (e.created_at - 3_600, e.created_at + 3_600);
-    sessions_of_each(&db, 2, covered, first_seen + DAY).await;
-    let horizon = |relay: u32| {
-        format!(
-            "({relay}, {}, {}, 'anon', 1793491200, 1795910400, 5)",
-            record::ch_ms(1_796_480_412_000),
-            81_711_501 + u64::from(relay)
-        )
-    };
-    let rows = [1, 2].map(horizon).join(", ");
-    record::ch(
-        &db,
-        &format!(
-            "INSERT INTO retention (relay, at, session, access, t_from, t_min, n) VALUES {rows}"
-        ),
-    )
-    .await;
-
-    let args = ["event", &e.id, "--relays", "--presence", "absent"];
-    let page = pages::printed(&[&args[..], &["--json"]].concat(), &env);
-    let page: Value = serde_json::from_str(&page).unwrap();
-    let below = |item: &Value| {
-        format!(
-            "below the horizon 2026-11-29 00:00:00 of session {} ({})",
-            item["proof"]["retention"]["session"],
-            item["proof"]["retention"]["cause"].as_str().unwrap()
-        )
-    };
-    let items = page["items"].as_array().unwrap();
-    let relays: Vec<String> = pages::relays(2).into_iter().map(|r| r.url).collect();
-    let [served, never] = &items[..] else {
-        panic!("{page}")
-    };
-    assert_eq!(
-        (&served["relay"], &never["relay"]),
-        (&relays[0].as_str().into(), &relays[1].as_str().into())
-    );
-    assert_eq!(
-        (below(served), below(never)),
-        (
-            "below the horizon 2026-11-29 00:00:00 of session 81711502 (retention)".to_owned(),
-            "below the horizon 2026-11-29 00:00:00 of session 81711503 (retention)".to_owned()
-        )
-    );
-    let text = pages::printed(&args, &env);
-    let at = "absent\t2026-12-05 14:20";
-    let want = [
-        format!(
-            "{}\t{at}\tserved live 2026-11-28 17:05:02.118, {}",
-            relays[0],
-            below(served)
-        ),
-        format!("{}\t{at}\t{}", relays[1], below(never)),
-    ];
-    assert_eq!(text.lines().collect::<Vec<_>>(), want);
-
-    let summary = pages::printed(&["event", &e.id], &env);
-    let line = "absent\t2\tat the last check\tgone 1: retention 1\n";
-    assert!(summary.contains(line), "{summary}");
 }

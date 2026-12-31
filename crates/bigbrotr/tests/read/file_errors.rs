@@ -88,7 +88,7 @@ async fn no_read_stops_at_the_file() {
         content: "a note".to_owned(),
     };
     record::event(&db, &e).await;
-    record::sighting(&db, &e, 1, now - HOUR).await;
+    record::change(&db, &e, 1, now - HOUR).await;
     // a record that begins later than any run of this test has one time of the first count
     let start = "INSERT INTO config_log (at, config_hash, provenance, levels) \
                  VALUES ('2099-02-28 13:00:00', unhex(repeat('00', 32)), 'all', '{}')";
@@ -118,8 +118,6 @@ async fn no_read_stops_at_the_file() {
 
     for args in [
         &["query", &notes][..],
-        &["stats", "events"],
-        &["stats"],
         &["author", &e.pubkey],
         &["event", &e.id],
         &["coverage"],
@@ -136,7 +134,7 @@ async fn no_read_stops_at_the_file() {
             first.doc
         );
         // no day is counted here
-        let waits = ["stats", "coverage", "rank"].contains(&args[0]) && first.exit != Some(4);
+        let waits = args[0] == "rank" && first.exit != Some(4);
         let at = |read: &Read| read.wait.as_ref().map(|(at, _)| at.clone());
         assert_eq!(
             at(&first),

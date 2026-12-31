@@ -140,7 +140,7 @@ async fn insert(db: &TempDb, versions: &[Version]) {
         )
     });
     let seen: Vec<String> = seen.collect();
-    let columns = "created_at, id, relay, method, src, first_seen, ins, kind";
+    let columns = "created_at, id, relay, method, import_id, noticed_at, insert_day, kind";
     run(
         db,
         &format!(

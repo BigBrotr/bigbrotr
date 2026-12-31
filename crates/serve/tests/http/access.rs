@@ -1250,7 +1250,7 @@ async fn silent(addr: SocketAddr, target: &str) -> TcpStream {
 /// The reads of `begun` that began.
 static BEGUN: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(0);
 
-// Property: a client that goes away in the middle of each of its reads, before any of them has an answer, uses its quota
+// Property: a client that goes away while ClickHouse reads for it, before any of its reads has an answer, uses its quota
 // all the same. Source of truth: docs/spec/api.md#access (a statement with no answer counts by its time), here with a
 // quota of one row.
 #[tokio::test]
@@ -1261,7 +1261,7 @@ async fn unanswered_reads_count() {
         relays(caller).await
     }
     let db = database().await;
-    checked(&db, 1_000_000).await;
+    checked(&db, 20_100_000).await;
     let limits = Limits {
         site_rows: 1,
         // serve sees some time later that a client is gone.
@@ -1288,6 +1288,16 @@ async fn unanswered_reads_count() {
         );
         let client = silent(addr, "/v1/probe/begun").await;
         BEGUN.acquire().await.unwrap().forget();
+        let reads = "SELECT count() FROM system.processes WHERE current_database = currentDatabase() \
+                     AND query LIKE '%checks%' AND query NOT LIKE '%system.processes%'";
+        while db
+            .clickhouse()
+            .query(reads)
+            .fetch_one::<u64>()
+            .await
+            .unwrap()
+            == 0
+        {}
         drop(client);
         left += 1;
     };

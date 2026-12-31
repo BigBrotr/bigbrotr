@@ -79,7 +79,7 @@ fn collects(runs: bool, relays: Relays) -> Collect {
 // imported-only installation the document has the roles, the scope, the surfaces, the periods, the span of the record
 // and the import runs of that installation, with the limits of the caller, and no relay URL or host name. A start of
 // collect that changes nothing begins no period, and the day before the first start has none. Source of truth: the
-// rows written here, the counts of this test's own SQL, and docs/spec/api.md#res-meta.
+// rows written here, and docs/spec/api.md#res-meta.
 #[tokio::test]
 async fn fields_per_installation() {
     let db = database().await;
@@ -106,10 +106,14 @@ async fn fields_per_installation() {
     )
     .await;
     for sql in [
-        "INSERT INTO seen_day (ins, month, events) VALUES (20789, 20758, 0), (20790, 20758, 4), (20791, 20758, 2)",
-        "INSERT INTO coverage_month (relay, month, access, method, covered_s, window_s, kinds_skipped, as_of) VALUES \
-         (1, 202609, 'anon', 'req', 0, 100, [], 20791), (1, 202610, 'anon', 'req', 1, 100, [], 20791), \
-         (2, 202612, 'anon', 'neg', 9, 100, [], 20791)",
+        // the first events came on 2026-12-03
+        "INSERT INTO by_arrival (epoch, id8, kind, created_at, pk4) \
+         SELECT 86400000 * (20790 + number), toString(10000000 + number), 1, 1, 'aaaa' FROM numbers(2)",
+        // one that read nothing, of September 2026, and two that did, of October and December
+        "INSERT INTO readings (relay, started_at, method, access, t_from, t_to, reached, ended_at, outcome, reason) VALUES \
+         (1, 1, 'req', 'anon', 1789000000, 1789900000, 1789900000, 2, 'refused', 'blocked'), \
+         (1, 3, 'req', 'anon', 1791500000, 1791600000, 1791500000, 4, 'complete', ''), \
+         (2, 5, 'neg', 'anon', 1796100000, 1796200000, 1796100000, 6, 'complete', '')",
         "INSERT INTO imports (id, job, source, format, started, ended) VALUES \
          (3, 1, 'export:staging', 'export', 1796083200, 1796083260), (7, 2, 'jsonl:v0l', 'jsonl', 1796169600, 1796256001)",
         "INSERT INTO imports (id, job, source, format, started, ended) VALUES \
@@ -151,20 +155,7 @@ async fn fields_per_installation() {
             period(second + DAY, None, HASHES[1], true, "none", later),
         ])
     );
-    let (first, oldest, newest): (String, u32, u32) = db
-        .clickhouse()
-        .query(
-            "SELECT toString(assumeNotNull(toDate((SELECT min(ins) FROM seen_day WHERE events > 0)))), min(month), max(month) \
-             FROM coverage_month WHERE covered_s > 0",
-        )
-        .fetch_one()
-        .await
-        .unwrap();
-    assert_eq!(
-        (first.as_str(), oldest, newest),
-        ("2026-12-03", 202_610, 202_612)
-    );
-    let span = |complete_to: Value| json!({"first_insert_day": first, "complete_to": complete_to, "covered_months": ["2026-10", "2026-12"]});
+    let span = |complete_to: Value| json!({"first_insert_day": "2026-12-03", "complete_to": complete_to, "covered_months": ["2026-10", "2026-12"]});
     assert_eq!(as_json["record"], span(Value::Null), "no day is closed yet");
     assert_eq!(
         as_json["imports"],

@@ -1189,7 +1189,7 @@ mod nip11 {
         let text = log.take();
         for from in [near, probed, away[1].2, away[3].2, away[5].2] {
             let line = format!(
-                r#""relay_id": "{}", "why": "the budget let no connection of it go""#,
+                "relay_id={} why=the budget let no connection of it go",
                 from.0
             );
             assert_eq!(text.matches(&line).count(), 1, "{line} in {text}");

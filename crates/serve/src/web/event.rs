@@ -1454,55 +1454,6 @@ mod tests {
 
     use super::*;
 
-    // Property: a relay that had the event and did not return it to an audit is named with its first sighting, the time
-    // and the session of the audit and its cause, and since a request it counts as not returned. While the requests to
-    // delete are not known, the word of it stands beside the causes. Source of truth: the golden documents of
-    // docs/spec/api.md#res-event and #res-event-relays, whose relay `relay.snort.social` is it.
-    #[test]
-    fn a_relay_that_did_not_return_it() {
-        let text = include_str!("../../../core/tests/golden/event-1.json");
-        let doc: EventDoc = serde_json::from_str(text).unwrap();
-        let relays = include_str!("../../../core/tests/golden/event_relays-1.json");
-        let relays: EventRelaysDoc = serde_json::from_str(relays).unwrap();
-        let person = Person::of(&doc.event.pubkey, None).unwrap();
-        let declared = Declared::default();
-        let known = || Beside {
-            reads: true,
-            seen: &relays.items,
-            is_all: true,
-            declared: &declared,
-            person: &person,
-            unrecorded: None,
-            as_of_ms: 1,
-        };
-        let view = View {
-            address: Input::Hex(event_id(&doc.event.id).unwrap()),
-            is_whole: false,
-            tables: Tables::Closed,
-        };
-        let page = Html::of(&EventPage::new(Page::default(), &doc, &view, known()));
-        for words in [
-            "did not return it when asked again (no cause in the record <span class=\"d\">1</span>)",
-            r#"<span class="d">2026-11-28 14:03:11.902</span></td><td data-k="not returned (UTC)"><span class="d">2026-12-02 15:10</span>"#,
-            r#"<span class="d">81630044</span></td><td data-k="change"><span class="d">gone</span>"#,
-            "<code>unexplained</code>: no cause in the record",
-        ] {
-            assert!(page.as_str().contains(words), "{words}: {page}");
-        }
-        let mut lacks: serde_json::Value = serde_json::from_str(text).unwrap();
-        lacks["presence"]["gone_by_cause"]["deleted"] = serde_json::Value::Null;
-        lacks["missing"]["presence.gone_by_cause.deleted"] = "not_collected".into();
-        let lacks: EventDoc = serde_json::from_value(lacks).unwrap();
-        let page = Html::of(&EventPage::new(Page::default(), &lacks, &view, known()));
-        let word = state::unknown("not collected");
-        let words = format!("<span class=\"d\">1</span>&nbsp;· <code>deleted</code> {word})");
-        assert!(page.as_str().contains(&words), "{page}");
-        // The end of the audit: a request that came while it ran can be why the event is gone.
-        let audited_ms = 1_796_224_289_000;
-        assert_eq!(since(&relays.items, audited_ms), [1, 0, 0, 0]);
-        assert_eq!(since(&relays.items, audited_ms + 1), [0, 0, 0, 1]);
-    }
-
     // Property: each place of the pages that says how a relay gave the event says that it gave it only after a login:
     // the table, the numbers of the chart, the line of a declared relay and the list of the relays. Source of truth:
     // the golden sighting with its `access` changed here; docs/spec/api.md#res-event-relays.
@@ -1590,53 +1541,6 @@ mod tests {
         ] {
             assert!(page.contains(says) && !page.contains(not), "{says}: {page}");
         }
-    }
-
-    // Property: an event that more relays had than the page reads says the count of its document, not the count of the
-    // rows, and gives no split since a request, which it cannot count. An event with a short content and long tags has
-    // its signed form only when the reader asks for all of it. Source of truth: the document written here.
-    #[test]
-    fn a_page_counts_what_it_does_not_have() {
-        let doc = include_str!("../../../core/tests/golden/event-1.json")
-            .replace("\"gone\": 1,", "\"gone\": 600,")
-            .replace("\"unexplained\": 1", "\"unexplained\": 600");
-        let mut doc: EventDoc = serde_json::from_str(&doc).unwrap();
-        doc.event.tags = Some(vec![vec!["p".to_owned(), "a".repeat(64)]; 1_000]);
-        let relays = include_str!("../../../core/tests/golden/event_relays-1.json");
-        let relays: EventRelaysDoc = serde_json::from_str(relays).unwrap();
-        let page = |is_all, is_whole| {
-            let known = Beside {
-                reads: true,
-                seen: &relays.items,
-                is_all,
-                declared: &Declared::default(),
-                person: &Person::of(&doc.event.pubkey, None).unwrap(),
-                unrecorded: None,
-                as_of_ms: 1,
-            };
-            let view = View {
-                address: Input::Hex(event_id(&doc.event.id).unwrap()),
-                is_whole,
-                tables: Tables::Closed,
-            };
-            Html::of(&EventPage::new(Page::default(), &doc, &view, known)).to_string()
-        };
-        let part = page(false, false);
-        assert!(
-            part.contains(r#"when asked again: <span class="d">600</span>&nbsp;relays</h3>"#),
-            "{}",
-            part.split("id=\"h-gone\"")
-                .nth(1)
-                .unwrap_or("no such block")
-                .get(..200)
-                .unwrap_or_default()
-        );
-        assert!(part.contains("all the absent relays") && part.contains("Show all of it"));
-        assert!(!part.contains("<pre class=\"code signed\""));
-        assert!(page(false, true).contains("<pre class=\"code signed\""));
-        let request = |is_all| requests(&doc, &relays.items, is_all);
-        assert!(request(false).iter().all(|r| r.since.is_none()));
-        assert_eq!(request(true).is_empty(), request(false).is_empty());
     }
 
     // Property: the parts of a content are its whole text in its order, with each address apart, and a cut falls between

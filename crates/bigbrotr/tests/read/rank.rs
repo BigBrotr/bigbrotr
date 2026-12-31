@@ -97,52 +97,6 @@ async fn v010_exit_codes() {
         let said = text(&out.stderr);
         assert!(said.starts_with("The first ranking"), "{said}");
     }
-    // every read of a pipe says when, and no word that there is none: nothing was counted; with `-q` nothing could say
-    // it, so a question without its answer is no success
-    let lists = [
-        &["stats", "events"][..],
-        &["stats", "overlap"],
-        &["stats", "summary"],
-        &["stats", "deletions", "--all"],
-        &["coverage"],
-        &["coverage", "--by", "month"],
-        &["coverage", "--all"],
-    ];
-    for args in [&["stats"][..]].into_iter().chain(lists) {
-        let out = bigbrotr(args, &env, "");
-        let said = text(&out.stderr);
-        assert_eq!(out.status.code(), Some(0), "{args:?}: {said}");
-        assert_eq!(
-            said.matches("query '{}' --count --by kind").count(),
-            1,
-            "{args:?}: {said}"
-        );
-        assert!(
-            !said.lines().any(|line| line.starts_with("no ")),
-            "{args:?}: {said}"
-        );
-    }
-    // the command that they name runs, also on a record with no event
-    let out = bigbrotr(&["query", "{}", "--count", "--by", "kind"], &env, "");
-    assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
-    for args in lists.map(|args| [&["-q"], args].concat()) {
-        let out = bigbrotr(&args, &env, "");
-        assert_eq!((out.status.code(), &*text(&out.stdout)), (Some(1), ""));
-        let said = text(&out.stderr);
-        assert!(
-            said.contains("the first full day is counted at ")
-                && said.contains("query '{}' --count --by kind"),
-            "{args:?}: {said}"
-        );
-    }
-    // a terminal has the text that says it
-    for args in lists.map(|args| [&["-q"], args].concat()) {
-        let said = on_terminal(&args, &env);
-        assert!(
-            said.contains("query '{}' --count --by kind"),
-            "{args:?}: {said}"
-        );
-    }
     let day = record::now_ms() / 86_400_000 - 1;
     record::closed(&db, day.unsigned_abs()).await;
     for args in [&["rank"][..], &from] {

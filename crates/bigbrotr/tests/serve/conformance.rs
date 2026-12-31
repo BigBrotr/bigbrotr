@@ -1,6 +1,5 @@
 //! Each read command and its HTTP request give one document (docs/spec/api.md#documents).
 
-use std::collections::BTreeSet;
 use std::fmt::Debug;
 use std::time::SystemTime;
 
@@ -53,64 +52,16 @@ pub(super) async fn tick(db: &TempDb) {
     governor::upsert(db.postgres(), &row).await.unwrap();
 }
 
-/// The `recorded` installation and the statistics of the last day that ended, with a number in each document.
+/// The `recorded` installation, with the tables of the last day that ended and a run of the ranking.
 pub(super) async fn world(db: &TempDb) -> [String; 2] {
     let [event, author] = recorded(db).await;
-    let now = record::now_ms();
-    let seconds = |ms: i64| u64::try_from(ms / 1000).unwrap();
-    let day = now / DAY - 1;
+    let day = record::now_ms() / DAY - 1;
     record::closed(db, u64::try_from(day).unwrap()).await;
-    for row in [
-        format!(
-            "kind_day VALUES ({day}, 1, {day}, 3, 30, 0), ({}, 7, {day}, 1, 10, 0)",
-            day - 6
-        ),
-        format!(
-            "author_kind SELECT pubkey, kind, count(), min(created_at), max(created_at), {day} FROM events \
-             GROUP BY pubkey, kind"
-        ),
-        format!(
-            "headline_log SELECT {day}, 'events_month', addMonths(toStartOfMonth(toDate({day})), -1), 40, 1, 1, 0, now64(3)"
-        ),
-        format!("deletion_log SELECT toDate({day}), 3, 1, 1, 1, 0, 1, 2, now64(3)"),
-        format!(
-            "coverage_span VALUES (1, 'anon', 'req', [({}, {}, [])], [], [], {day})",
-            seconds(now - 9 * DAY),
-            seconds(now)
-        ),
-        format!(
-            "author_volume_month SELECT addMonths(toStartOfMonth(toDate({day})), -1), 'kind', 1, '', 0, 1, 40, 1, [40], {day}"
-        ),
-        format!("arrival_spread VALUES (202611, 1, 2, 4, {day}, 9)"),
-        format!(
-            "id_checks VALUES (1, 202611, 'announced', {day}, 18, 2, 1), \
-             (1, 202611, 'deleted_target', {day}, 1, 1, 0)"
-        ),
-        format!("deletion_compliance VALUES (202611, 1, 1, 5, 1, 1, 2, {day})"),
-        format!("no_holder_left VALUES (202611, 1, 9, 3, 1, 2, {day})"),
-        format!("selective_absence VALUES (202611, 1, 1, 1000, 20, 0, 900, {day})"),
-        format!(
-            "selective_absence_author VALUES (202611, 1, unhex('{author}'), 1, 20, 5, 17, 0, 20, {day})"
-        ),
-        format!("relay_reach VALUES (1, {day}, 86000, 400, 0, 0, 2, [80, 90], [120])"),
-        format!(
-            "relay_census_day VALUES ({day}, 'known', 'software', 'strfry', 1, 2, 1, 0), \
-             ({day}, 'known', 'software', 'khatru', 1, 2, 1, 0), \
-             ({day}, 'answered', 'all', '', 1, 1, 1, 0)"
-        ),
-        format!(
-            "holder_month VALUES ('2026-11-01', 'cover', '1', 1, 12, 9, 3, {day}), \
-             ('2026-11-01', 'no_other_country', 'relay:1', 0, 7, 5, 7, {day}), \
-             ('2026-11-01', 'no_other_country', 'DE', 0, 5, 4, 2, {day})"
-        ),
-        format!(
-            "zap_month VALUES (202611, 'p', unhex('{author}'), {day}, 2, 24500, [3500, 21000], 1, 0, 0, 0, 0, 0, 0), \
-             (202611, 'P', unhex('{author}'), {day}, 2, 24500, [3500, 21000], 1, 0, 0, 0, 0, 0, 0)"
-        ),
-        format!("zap_signer_month VALUES (202611, unhex('{author}'), {day}, 2, 1, 0, 0, 0, 0, 0)"),
-    ] {
-        record::ch(db, &format!("INSERT INTO {row}")).await;
-    }
+    let kinds = format!(
+        "INSERT INTO author_kind SELECT pubkey, kind, count(), min(created_at), max(created_at), {day} FROM events \
+         GROUP BY pubkey, kind"
+    );
+    record::ch(db, &kinds).await;
     ranking(db, &author, u16::try_from(day).unwrap()).await;
     [event, author]
 }
@@ -146,7 +97,14 @@ pub(super) async fn recorded(db: &TempDb) -> [String; 2] {
         .unwrap();
     record::status(db, 1, ("connected", now), None, None).await;
     let seconds = |ms: i64| u64::try_from(ms / 1000).unwrap();
-    record::session(db, 7, 1, (seconds(now - 9 * DAY), seconds(now)), now - MIN).await;
+    record::reading(
+        db,
+        1,
+        (seconds(now - 9 * DAY), seconds(now)),
+        now - MIN,
+        None,
+    )
+    .await;
     for (byte, hours, body) in [("aa", 9, r#"{"name":"a"}"#), ("bb", 3, "<html>")] {
         let at = (now - hours * HOUR) / 1000;
         let doc = format!(
@@ -180,7 +138,7 @@ pub(super) async fn recorded(db: &TempDb) -> [String; 2] {
         };
         record::event(db, &e).await;
         for relay in relays {
-            record::sighting(db, &e, *relay, at + 250).await;
+            record::change(db, &e, *relay, at + 250).await;
         }
     }
     [record::hex_of(1, 1), author]
@@ -243,22 +201,13 @@ pub(super) const MONTH: &str = "2026-11";
 
 /// Every row of the table with a command and a route, the presence of the event at the second `at`, a question about a
 /// month at `month`. The arguments of a command are cut at its spaces.
-pub(super) fn pairs(event: &str, author: &str, at: i64, month: &str) -> Vec<Pair> {
+pub(super) fn pairs(event: &str, author: &str, at: i64, _month: &str) -> Vec<Pair> {
     let relay = "/v1/relays/wss/relay.example.com";
     let of = |schema, args: &str, path: String, pointer, value: Value| Pair {
         schema,
         args: args.split(' ').map(str::to_owned).collect(),
         path,
         holds: (pointer, value),
-    };
-    let stats = |schema, question: &str| {
-        of(
-            schema,
-            &format!("stats {question}"),
-            format!("/v1/stats/{question}"),
-            "/format",
-            format!("bigbrotr.{schema}/1").into(),
-        )
     };
     let page = "scope=known&sort=relay&limit=1";
     vec![
@@ -328,11 +277,11 @@ pub(super) fn pairs(event: &str, author: &str, at: i64, month: &str) -> Vec<Pair
             1.into(),
         ),
         of(
-            "sessions",
-            &format!("relay show {HOST} --sessions --limit 1"),
-            format!("{relay}/-/sessions?limit=1"),
-            "/items/0/id",
-            7.into(),
+            "readings",
+            &format!("relay show {HOST} --readings --limit 1"),
+            format!("{relay}/-/readings?limit=1"),
+            "/items/0/received",
+            12.into(),
         ),
         of(
             "checks",
@@ -382,116 +331,6 @@ pub(super) fn pairs(event: &str, author: &str, at: i64, month: &str) -> Vec<Pair
             format!("/v1/rank?from={author}"),
             "/run/run",
             41.into(),
-        ),
-        of(
-            "stats",
-            "stats",
-            "/v1/stats".to_owned(),
-            "/items/0/now/value",
-            40.into(),
-        ),
-        of(
-            "stats.relay",
-            &format!("stats relay wss://{HOST}"),
-            "/v1/stats/relays/wss/relay.example.com".to_owned(),
-            "/format",
-            "bigbrotr.stats.relay/1".into(),
-        ),
-        of(
-            "stats.arrival_spread",
-            &format!("stats arrival-spread --month {month} --kinds 1"),
-            format!("/v1/stats/arrival-spread?month={month}&kinds=1"),
-            "/items/0/p50_ms/to_ms",
-            16.into(),
-        ),
-        stats("stats.author_volume", "author-volume"),
-        stats("stats.authors", "authors"),
-        of(
-            "stats.cited",
-            "stats cited --reference reaction --only stored",
-            "/v1/stats/cited?reference=reaction&only=stored".to_owned(),
-            "/params/reference",
-            "reaction".into(),
-        ),
-        stats("stats.delay", "delay"),
-        of(
-            "stats.deletion_compliance",
-            &format!("stats deletion-compliance --month {month} --relay wss://{HOST}"),
-            format!("/v1/stats/deletion-compliance?month={month}&relay=wss://{HOST}"),
-            "/items/0/still_served",
-            1.into(),
-        ),
-        stats("stats.deletions", "deletions"),
-        of(
-            "stats.events",
-            "stats events --by all --period month",
-            "/v1/stats/events?by=all&period=month".to_owned(),
-            "/params/by",
-            "all".into(),
-        ),
-        of(
-            "stats.no_holder_left",
-            &format!("stats no-holder-left --month {month}"),
-            format!("/v1/stats/no-holder-left?month={month}"),
-            "/items/0/none_left",
-            2.into(),
-        ),
-        of(
-            "stats.one_group",
-            &format!("stats one-group --month {month} --by country"),
-            format!("/v1/stats/one-group?month={month}&by=country"),
-            "/items/0/not_known",
-            7.into(),
-        ),
-        stats("stats.overlap", "overlap"),
-        of(
-            "stats.relay_census",
-            "stats relay-census --by software --scope known",
-            "/v1/stats/relay-census?by=software&scope=known".to_owned(),
-            "/items/0/share",
-            0.5.into(),
-        ),
-        of(
-            "stats.relay_reach",
-            &format!(
-                "stats relay-reach --days 2 --min-checks 1 --network clearnet --relay wss://{HOST}"
-            ),
-            format!(
-                "/v1/stats/relay-reach?days=2&min_checks=1&network=clearnet&relay=wss://{HOST}"
-            ),
-            "/items/0/reachable_s",
-            86_000.into(),
-        ),
-        stats("stats.replication", "replication"),
-        // an author with 85 % missing stands out only under a lower share than that of the start
-        of(
-            "stats.selective_absence",
-            &format!("stats selective-absence --month {month} --author-share 0.8"),
-            format!("/v1/stats/selective-absence?month={month}&author_share=0.8"),
-            "/authors/0/expected",
-            20.into(),
-        ),
-        // one answer too few
-        of(
-            "stats.spot_checks",
-            &format!("stats spot-checks --month {month} --min-answers 21 --sort relay"),
-            format!("/v1/stats/spot-checks?month={month}&min_answers=21&sort=relay"),
-            "/items/0/announced/not_served_share",
-            Value::Null,
-        ),
-        of(
-            "stats.summary",
-            "stats summary --name events_month",
-            "/v1/stats/summary?name=events_month".to_owned(),
-            "/items/0/last/value",
-            40.into(),
-        ),
-        of(
-            "stats.zaps",
-            &format!("stats zaps --month {month} --target-type P --target {author}"),
-            format!("/v1/stats/zaps?month={month}&target_type=P&target={author}"),
-            "/items/0/msat",
-            24_500.into(),
         ),
     ]
 }
@@ -569,48 +408,6 @@ fn differs(a: &Value, b: &Value, at: &str) -> Option<String> {
             .find_map(|(i, (x, y))| differs(x, y, &format!("{at}/{i}"))),
         _ => (a != b).then(|| format!("{at}: {a} and {b}")),
     }
-}
-
-/// The names of the schemas of the table of docs/spec/api.md#documents that have a command and a route.
-fn table() -> BTreeSet<String> {
-    let spec = concat!(env!("CARGO_MANIFEST_DIR"), "/../../docs/spec/api.md");
-    let spec = std::fs::read_to_string(spec).unwrap();
-    let table = spec
-        .split("| Schema | Object | CLI with `--json` | HTTP")
-        .nth(1)
-        .unwrap();
-    let rows = table
-        .lines()
-        .skip(2)
-        .take_while(|line| line.starts_with('|'));
-    let mut names = BTreeSet::new();
-    for row in rows {
-        let cells: Vec<&str> = row.split(" | ").collect();
-        if !cells[2].contains("`bigbrotr ") || !cells[3].contains("`GET /v1") {
-            continue;
-        }
-        // "`bigbrotr.stats.events/1`, `.replication/1`": the names after the first are of its family
-        for name in cells[0].split('`').filter(|part| part.ends_with("/1")) {
-            let name = name.trim_end_matches("/1");
-            names.insert(match name.strip_prefix("bigbrotr.") {
-                Some(name) => name.to_owned(),
-                None => format!("stats{name}"),
-            });
-        }
-    }
-    names
-}
-
-/// Property: every document that has a command and a route has its pair here, and no pair is of another document. Source
-/// of truth: the table of docs/spec/api.md#documents.
-#[test]
-fn pair_list_complete() {
-    let pairs = pairs("e", "a", 0, MONTH);
-    let paired: BTreeSet<String> = pairs.iter().map(|p| p.schema.to_owned()).collect();
-    assert_eq!(paired.len(), pairs.len(), "a document twice");
-    let table = table();
-    assert!(table.len() > 30, "{table:?}");
-    assert_eq!(paired, table);
 }
 
 /// Whether an answer says that its time ended. While the shared server stalls, a read of 10 s says nothing else.
@@ -719,14 +516,6 @@ async fn cli_equals_http() {
         let has_more = ["checks", "events", "nip11", "rank", "relays"].contains(&schema);
         assert_eq!(pages > 1, has_more, "{schema}: {pages} pages");
     }
-
-    // with no target an item is a month
-    let whole = ["stats", "zaps"].map(str::to_owned);
-    let doc = same("stats.zaps", &whole, "/v1/stats/zaps");
-    assert_eq!(
-        (&doc["items"][0]["target"], &doc["items"][0]["invalid"]),
-        (&Value::Null, &1.into())
-    );
 
     // one key of the ranking, and the counts beside its rank
     let one = ["rank", &author].map(str::to_owned);

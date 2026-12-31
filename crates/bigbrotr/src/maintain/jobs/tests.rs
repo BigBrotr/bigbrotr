@@ -835,7 +835,7 @@ async fn backup_between_months() {
     let filled_next = "SELECT count() > 0 FROM system.parts WHERE database = currentDatabase() AND active AND rows > 0 \
                        AND match(table, '_(next|day|month)$') AND NOT startsWith(table, 'day_')";
     let of_index = "startsWith(query, 'INSERT INTO id_index ')";
-    let of_next = "match(query, '^INSERT INTO [a-z_]+_next ')";
+    let of_next = "match(query, '(^|\\n)INSERT INTO [a-z_]+_(slice|next)\\\\s')";
     for (table, filled, fills) in [
         (LOCATORS, filled_index, of_index),
         (REBUILDS, filled_next, of_next),
@@ -1732,6 +1732,7 @@ async fn daily_jobs() {
     assert_eq!(
         daily,
         [
+            (15, "statistics"),
             (15, "rebuilds"),
             (180, "relay_map"),
             (180, "keep"),
@@ -2148,7 +2149,9 @@ async fn statistics_jobs() {
     };
     let minutes = [0, 14, 15, 20, 60, 180, 300, 1430];
     let tables = ["author_kind", "current"];
-    assert_eq!(watch(&mut m, JUNE, &minutes).await, [(15, "rebuilds")]);
+    // the day job has no table to bring on, so the rebuilds make them
+    let first = watch(&mut m, JUNE, &minutes).await;
+    assert_eq!(first, [(15, "statistics"), (15, "rebuilds")]);
     assert_eq!(done(&db, &tables).await, [JUNE / DAY_MS - 1; 2]);
 
     bring(100, day(0) + 12 * HOUR_MS).await;
@@ -2640,8 +2643,9 @@ async fn statistics_after_a_restore() {
     bring(&a, -1, vec![list(0, second(-1), &[1, 2])]).await;
     let mut m = with_table(&a, &no_target(), jobs, 1).await;
     Arc::get_mut(&mut m.jobs.with).unwrap().rank = Some(seed(0));
-    let (made, _) = until_idle(&mut m, day(0) + 15 * MINUTE_MS).await;
-    assert_eq!(made, ["rebuilds", "rank"]);
+    let (mut made, _) = until_idle(&mut m, day(0) + 15 * MINUTE_MS).await;
+    made.extend(until_idle(&mut m, day(0) + 3 * HOUR_MS).await.0);
+    assert_eq!(made, ["statistics", "rebuilds", "rank"]);
     let first = JUNE / DAY_MS - 1;
     assert_eq!(done(&a, &["author_kind", "list_span"]).await, [first; 2]);
 
@@ -2689,11 +2693,11 @@ async fn statistics_after_a_restore() {
     assert_eq!(runs().await, [(first, 3)]);
 
     let mut started = running(&m);
-    for minutes in [0, 10] {
+    for minutes in [0, 180] {
         let from = now + minutes * MINUTE_MS + TICK_MS;
         started.extend(until_idle(&mut m, from).await.0);
     }
-    assert_eq!(started, ["rebuilds", "rank"]);
+    assert_eq!(started, ["statistics", "rebuilds", "rank"]);
     assert_eq!(held("ok").await.len(), 6);
     assert_eq!(runs().await, [(first, 3), (first + 1, 3)]);
     let r = ranking().await;

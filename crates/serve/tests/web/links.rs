@@ -79,12 +79,15 @@ async fn crawl(addr: SocketAddr, is_operator: bool) -> BTreeSet<String> {
 /// The routes that no page links: two forms, and two files that a crawler asks for by their names.
 const UNLINKED: [&str; 4] = ["/go", "/logout", "/robots.txt", "/sitemap.xml"];
 
-/// Whether `route`, `/relays/{*url}`, answers `path`.
+/// Whether `route`, `/relays/{relay}`, answers `path`, `/relays/wss/r1.example`: the URL of a relay ends at a `-`.
 fn answers(route: &str, path: &str) -> bool {
-    let (mut route, mut path) = (route.split('/'), path.split('/'));
+    let (mut route, mut path) = (route.split('/'), path.split('/').peekable());
     loop {
         match (route.next(), path.next()) {
             (None, None) => return true,
+            (Some("{relay}"), Some("ws" | "wss")) => {
+                while path.next_if(|own| *own != "-").is_some() {}
+            }
             (Some(part), Some(own)) if part.starts_with("{*") => return !own.is_empty(),
             (Some(part), Some(own)) if part == own => {}
             (Some(part), Some(own)) if part.starts_with('{') && !own.is_empty() => {}

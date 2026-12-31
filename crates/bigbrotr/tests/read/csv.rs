@@ -28,38 +28,19 @@ fn file(args: &[&str], env: &Env) -> (Vec<String>, Vec<String>) {
 
 // Property: a file of a list with more items than the page has one row per item of the JSON page and says on stderr that
 // more follow, with the cursor of the next page; that page has the rest and says nothing; `--all` writes every row once
-// under one header. Source of truth: the 120 relays and the 120 kinds written here, and the JSON of the same page.
+// under one header. Source of truth: the 120 relays written here, and the JSON of the same page.
 #[tokio::test]
 async fn says_when_more_follows() {
-    let (db, env) = pages::installed(120, record::now_ms()).await;
-    let day = record::now_ms().unsigned_abs() / 86_400_000;
-    record::closed(&db, day).await;
-    let kinds = format!(
-        "INSERT INTO kind_day SELECT toDate('2026-11-28'), number, {day}, number + 1, 9, 0 FROM numbers(120)"
-    );
-    record::ch(&db, &kinds).await;
-    for args in [
-        &["relay", "list", "--sort", "relay"][..],
-        &[
-            "stats",
-            "events",
-            "--since",
-            "2026-11-28",
-            "--until",
-            "2026-11-28",
-        ],
-    ] {
+    let (_db, env) = pages::installed(120, record::now_ms()).await;
+    {
+        let args = &["relay", "list", "--sort", "relay"][..];
         let (first, more) = file(&[args, &["--limit", "100"]].concat(), &env);
         assert_eq!(first.len(), 101, "{args:?}");
         let page = pages::printed(&[args, &["--limit", "100", "--json"]].concat(), &env);
         let page: Value = serde_json::from_str(&page).unwrap();
         for (row, item) in first[1..].iter().zip(page["items"].as_array().unwrap()) {
-            let named = item["relay"].as_str().map(|url| format!("\"{url}\","));
-            let kind = || format!("\"2026-11-28\",{},", item["kind"]);
-            assert!(
-                row.starts_with(&named.unwrap_or_else(kind)),
-                "{row}\n{item}"
-            );
+            let named = format!("\"{}\",", item["relay"].as_str().unwrap());
+            assert!(row.starts_with(&named), "{row}\n{item}");
         }
         let cursor = page["next"].as_str().unwrap();
         assert_eq!(
@@ -79,17 +60,8 @@ async fn says_when_more_follows() {
         assert!(more.is_empty(), "{args:?}: {more:?}");
     }
     for refused in [
-        &["stats", "events", "--format", "csv", "--json"][..],
-        &["relay", "list", "--candidates", "--format", "csv", "--json"],
-        &[
-            "stats",
-            "relay",
-            "wss://r001.example",
-            "--format",
-            "csv",
-            "--json",
-        ],
-        &["stats", "events", "--format", "tsv", "--json"],
+        &["relay", "list", "--candidates", "--format", "csv", "--json"][..],
+        &["relay", "list", "--format", "tsv", "--json"],
     ] {
         let out = bigbrotr(refused, &env, "");
         assert_eq!(

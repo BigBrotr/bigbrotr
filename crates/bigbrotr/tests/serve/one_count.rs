@@ -288,13 +288,14 @@ async fn first_day_so_far() {
         if n != 1 {
             record::event(&db, e).await;
         }
-        record::sighting(&db, e, relay, first + at).await;
+        record::change(&db, e, relay, first + at).await;
     }
     // Event 0 again on relay 1 by a second method; relay 3 becomes an alias of relay 2, and event 0 is on both.
-    ch("INSERT INTO sightings SELECT created_at, id, relay, 'neg', src, first_seen + 5, ins, kind FROM sightings \
-        WHERE relay = 1 LIMIT 1")
+    ch("INSERT INTO presence_changes (created_at, id, relay, method, noticed_at, insert_day, kind) \
+        SELECT created_at, id, relay, 'neg', noticed_at + 5, insert_day, kind FROM presence_changes WHERE relay = 1 LIMIT 1")
     .await;
-    ch("INSERT INTO sightings SELECT created_at, id, 3, method, src, first_seen + 5, ins, kind FROM sightings WHERE relay = 2")
+    ch("INSERT INTO presence_changes (created_at, id, relay, method, noticed_at, insert_day, kind) \
+        SELECT created_at, id, 3, method, noticed_at + 5, insert_day, kind FROM presence_changes WHERE relay = 2")
         .await;
     ch("INSERT INTO relay_canon (relay, canonical, version) SELECT 3, 2, max(version) + 1 FROM relay_canon").await;
     ch("SYSTEM RELOAD DICTIONARY canon").await;

@@ -2717,8 +2717,8 @@ fn keep_values() {
     }
 }
 
-/// Twenty events in each of the 6 newest months.
-async fn six_months(db: &bigbrotr_store::testkit::TempDb) {
+/// Twenty events in each of the 6 newest months, and the bytes of the content of each kind.
+async fn six_months(db: &bigbrotr_store::testkit::TempDb) -> BTreeMap<u16, u64> {
     use bigbrotr_core::permit::{Pool, PoolKind};
     use bigbrotr_core::{KindPolicy, Level, Method, Received, url::canonical};
     use bigbrotr_store::dedupe::Seen;
@@ -2726,6 +2726,7 @@ async fn six_months(db: &bigbrotr_store::testkit::TempDb) {
 
     let relay = canonical("wss://relay.example.com").unwrap();
     let relay = db.store().relay_id(&relay, "operator").await.unwrap();
+    let mut text = BTreeMap::new();
     let mut writer = db.writer().await;
     let mut epoch = epoch(1);
     let w = bigbrotr_core::clock::now_ms() - 60_000;
@@ -2733,6 +2734,7 @@ async fn six_months(db: &bigbrotr_store::testkit::TempDb) {
         let month = crate::date::today().months_ago(back).month_start();
         let start = u64::try_from(month.start_ms() / 1_000).unwrap();
         for event in bigbrotr_replay::fixtures::synthetic_at(20, start) {
+            *text.entry(event.kind.0).or_default() += u64::try_from(event.content.len()).unwrap();
             let raw = event.to_json();
             let len = u64::try_from(raw.len()).unwrap();
             let received = Received {
@@ -2750,6 +2752,7 @@ async fn six_months(db: &bigbrotr_store::testkit::TempDb) {
     }
     seal(&mut epoch, w + 50_000, w);
     writer.commit(&epoch).await.unwrap();
+    text
 }
 
 /// The URLs of ClickHouse and PostgreSQL that `config check` reads `db` with.
@@ -2764,7 +2767,7 @@ fn engines(db: &bigbrotr_store::testkit::TempDb) -> (String, String) {
 /// row of a month is a warning; with text the archive gives its own numbers, those of the kinds of the search by their
 /// share of the bytes, whose first row fits the same `memory`, so the warning goes; engines that do not answer are a
 /// note, and the seed list stays. Source of truth: the sizes of the column as `system.columns` of ClickHouse counts
-/// them, the bytes per kind written here, and docs/spec/config.md#search-cost.
+/// them, the bytes of each kind that this test wrote, and docs/spec/config.md#search-cost.
 #[test]
 fn search_cost_of_the_archive() {
     use bigbrotr_store::testkit::TempDb;
@@ -2796,9 +2799,9 @@ fn search_cost_of_the_archive() {
 
     let wide =
         "ALTER TABLE events MODIFY SETTING min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0";
-    runtime.block_on(async {
+    let text_of = runtime.block_on(async {
         db.clickhouse().query(wide).execute().await.unwrap();
-        six_months(&db).await;
+        six_months(&db).await
     });
     let (compressed, plain): (u64, u64) = runtime.block_on(async {
         db.clickhouse()
@@ -2821,15 +2824,26 @@ fn search_cost_of_the_archive() {
     assert!(text.contains("in the largest part"), "{text}");
     assert!(text.contains("(archive)"), "{text}");
 
-    for (kinds, share) in [("\"text\"", 4), ("[1]", 4), ("[7, 1]", 1)] {
+    // notes and comments are text, reposts and reactions are not
+    let whole: u64 = text_of.values().sum();
+    for (kinds, named) in [
+        ("\"text\"", [1, 1_111]),
+        ("[1111]", [1_111; 2]),
+        ("[7, 1]", [1, 7]),
+    ] {
         let (_, search, _) = check(&of(kinds), &urls.1);
-        let of_kinds = Some(compressed / share * 204 / 100);
+        let of_named: u64 = std::collections::BTreeSet::from(named)
+            .iter()
+            .map(|kind| text_of[kind])
+            .sum();
+        let share = |bytes: u64| bytes * of_named / whole;
+        let of_kinds = Some(share(compressed) * 204 / 100);
         assert_eq!(
             (search.disk_bytes, search.at_most),
             (of_kinds, false),
             "{kinds}"
         );
-        assert_eq!(search.largest_text_bytes, Some(largest / share), "{kinds}");
+        assert_eq!(search.largest_text_bytes, Some(share(largest)), "{kinds}");
     }
 
     let all = of("\"all\"");

@@ -397,11 +397,6 @@ async fn command_at_the_top_level() {
     );
     let doc: Value = serde_json::from_str(&raw).unwrap();
     assert_eq!(doc["table"], "id_index");
-    assert_eq!(doc["statistics"], Value::Null);
-    assert_eq!(
-        (&doc["dry_run"], &doc["drop"]),
-        (&Value::Bool(false), &Value::Null)
-    );
     let named: Vec<&str> = doc["months"]
         .as_array()
         .unwrap()

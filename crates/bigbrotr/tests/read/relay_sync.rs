@@ -41,7 +41,7 @@ async fn sync(args: &[&str], env: &[(&'static str, String)], exit: i32) -> Value
 /// The rows of each table that a window writes.
 async fn written(db: &TempDb) -> [u64; 4] {
     let mut counts = [0; 4];
-    let tables = ["sessions", "sightings", "events"];
+    let tables = ["readings", "presence_changes", "events"];
     for (n, table) in counts.iter_mut().zip(tables) {
         let sql = format!("SELECT count() FROM {table}");
         *n = db.clickhouse().query(&sql).fetch_one().await.unwrap();
@@ -117,7 +117,7 @@ async fn dry_run_writes_nothing() {
     for (relay, of) in [(1, &SEEN[..]), (2, &ELSEWHERE[..])] {
         for n in of {
             record::event(&db, &ev(*n)).await;
-            record::sighting(&db, &ev(*n), relay, record::now_ms()).await;
+            record::change(&db, &ev(*n), relay, record::now_ms()).await;
         }
     }
     let mut env = env(&db, &config(&db, "sync", &[&url], None)).await;

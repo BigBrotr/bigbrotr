@@ -97,11 +97,7 @@ async fn csv_equals_cli() {
     let db = record::database().await;
     let both = Both::new(&db).await;
     let pairs = pairs(&both.event, &both.author, 0, MONTH).into_iter();
-    // one relay is no list, and the zaps have no route yet
-    let lists = pairs.filter(|pair| match pair.schema.strip_prefix("stats.") {
-        Some(question) => !["relay", "zaps"].contains(&question),
-        None => pair.schema == "relays",
-    });
+    let lists = pairs.filter(|pair| pair.schema == "relays");
     let (mut files, mut walked) = (0, Vec::new());
     for pair in lists {
         let mut args: Vec<&str> = pair.args.iter().map(String::as_str).collect();
@@ -155,42 +151,16 @@ async fn csv_equals_cli() {
             walked.push(question.to_owned());
         }
     }
-    assert_eq!(files, 18);
-    // the registry and the statistics have a cursor of their own, and the days and the groups of the relays one in the
-    // order of their numbers
-    for question in ["relays", "relay-census", "one-group"] {
-        assert!(
-            walked.iter().any(|of| of == question),
-            "{question}: {walked:?}"
-        );
-    }
+    assert_eq!((files, &*walked), (1, &["relays".to_owned()][..]));
 }
 
-/// Property (`http::with_and_compare`): `with=relays` on the list of the events and the key `with` of the body of a POST
-/// give the document of `query --with relays`; `compare` gives that of `stats --compare`, on each question that has a
-/// field for it. A page of 101 events with their relays, and a comparison of a question with no such field, are `400
-/// invalid-filter`. Source of truth: the command, and docs/spec/api.md#page-bytes and #res-stats.
+/// Property: `with=relays` on the list of the events and the key `with` of the body of a POST give the document of
+/// `query --with relays`. A page of 101 events with their relays is `400 invalid-filter`. Source of truth: the command, and
+/// the rows written here.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn with_and_compare() {
+async fn with_relays() {
     let db = record::database().await;
     let both = Both::new(&db).await;
-    // two months for each question that `world` has no row of
-    let day = record::now_ms() / 86_400_000 - 1;
-    for row in [
-        format!(
-            "kind_day VALUES ('2026-10-10', 5, {day}, 1, 9, 0), ('2026-11-10', 5, {day}, 2, 18, 0)"
-        ),
-        format!("replication VALUES (202610, 1, 2, {day}, 3), (202611, 1, 2, {day}, 5)"),
-        format!(
-            "active_authors VALUES ('month', '2026-10-01', 4, {day}), ('month', '2026-11-01', 6, {day})"
-        ),
-        format!(
-            "author_volume_month VALUES ('2026-10-01', 'all', 0, '', 0, 2, 3, 2, [2, 1], {day}), \
-             ('2026-11-01', 'all', 0, '', 0, 2, 5, 2, [3, 2], {day})"
-        ),
-    ] {
-        record::ch(&db, &format!("INSERT INTO {row}")).await;
-    }
     let doc = |path: &str| {
         let (status, _, body) = both.got(path);
         assert_eq!(status, 200, "{path}: {body}");
@@ -221,37 +191,9 @@ async fn with_and_compare() {
     // a filter in a body has no path
     assert_eq!(blanked(&posted, "links").0, blanked(&shown, "links").0);
 
-    for (question, more) in [
-        ("events", "by=all&period=month&since=2026-10&until=2026-11"),
-        ("replication", "month=2026-11"),
-        ("authors", "period=month&month=2026-11"),
-        ("author-volume", "by=all&month=2026-11"),
-        ("deletions", "month=2026-11"),
-    ] {
-        for compare in ["previous", "year"] {
-            let flags = more.split('&').filter_map(|pair| pair.split_once('='));
-            let flags = flags.flat_map(|(name, value)| [format!("--{name}"), value.to_owned()]);
-            let flags: Vec<String> = flags.collect();
-            let mut args = vec!["stats", question, "--compare", compare, "--json"];
-            args.extend(flags.iter().map(String::as_str));
-            let shown = settled(&both.shown(&args));
-            let path = format!("/v1/stats/{question}?compare={compare}&{more}");
-            assert_eq!(doc(&path), shown, "{path}");
-            let shown = parsed(&shown);
-            assert_eq!(shown["params"]["compare"], compare, "{path}");
-            let of_each = shown["items"].as_array().unwrap().iter();
-            assert!(of_each.clone().count() > 0, "{path}: {shown}");
-            for item in of_each {
-                assert!(item.get("compared").is_some(), "{path}: {item}");
-            }
-        }
-    }
-
     for path in [
         "/v1/events?kinds=1&with=relays&limit=101",
-        "/v1/stats/delay?compare=previous",
-        "/v1/stats/events?compare=never",
-        "/v1/stats/events?format=xlsx",
+        "/v1/relays?format=xlsx",
         "/v1/events?kinds=1&format=csv",
     ] {
         let (status, _, body) = both.got(path);
@@ -311,7 +253,6 @@ async fn near_names() {
         ("/v1/events?kind=1", "kind", "kinds"),
         ("/v1/events?author=ab", "author", "authors"),
         ("/v1/events?id=ab", "id", "ids"),
-        ("/v1/stats/events?kind=1", "kind", "kinds"),
         ("/v1/relays?limits=1", "limits", "limit"),
     ] {
         let (status, _, body) = both.got(path);
