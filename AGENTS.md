@@ -8,13 +8,23 @@ Who are you? Started as an agent (`.claude/agents/`): your file and this one. To
 
 ## The best form of today
 
-The product keeps no trace of the way it was made: only the lines that it needs, in the best form that is known now.
+The product keeps no trace of the way it was made: only what it needs, in the best form that is known now.
 
-- Write it as new, in the fewest lines that say it clearly, then change every caller, table, test and text that follows, in any lane. That a thing is there is no reason to keep it. A property that a test holds today is held after, and a format, a key or a decision changes with its row in `DECISIONS.md`.
+- Write it as new, in the form that is easiest to understand and to change, then change every caller, table, test and text that follows, in any lane. That a thing is there is no reason to keep it. A property that a test holds today is held after, and a format, a key or a decision changes with its row in `DECISIONS.md`.
 - One fact has one place, in code and in texts: a change of what is true deletes the old sentence and writes no story beside the new one. The state of one thing is one value, which ends with it. A text does not repeat what the code, the schema or the help says; for a part with no code it says "not built yet" with its open issue.
 - No old form beside the new, no mechanism beside one that does its job, no dead code, one-user layer, no path in the product that only a test takes (but the features `test-dial` and `test-clock`).
-- No repair over a repair: a rule that was repaired and fails again is written again as the smallest rule that is never wrong, and the old code goes whole.
-- A length is judged by reading: as long as the matter needs, and no longer. No count of words or lines is a goal.
+- No repair over a repair: a rule that was repaired and fails again is written again as the simplest rule that is never wrong, and the old code goes whole.
+- A length is judged by reading: as long as the matter needs, and no longer. No count of words or lines is a goal. Code made tight to save space is a fault as much as code that repeats.
+
+### What good is
+
+Code, tests and texts are judged by one question: would you be glad to maintain this?
+
+- A stranger finds the place in one try and understands it in one read.
+- One thing has one place and one name, and the name says what it is.
+- The parts hang together by few and clear ways. The next change touches one place.
+- It does no needless work: no read, write, wait or copy that the answer does not need.
+- The same kind of thing has the same form everywhere, and is pleasant to read.
 
 What the product promises, before any detail:
 
@@ -86,7 +96,7 @@ In what your pull request writes or touches: repair it there. Any other find has
 | The find | Its home |
 |---|---|
 | Lost or false data, a stop, a hole for a stranger, a wrong answer in normal use | an issue of the milestone `0.1.0`, label `correctness`; after the release, of the step that runs |
-| Anything that could be shorter, clearer or cheaper | one line on the issue of its part in the milestone `The rewrite` |
+| Anything that could be clearer, simpler or cheaper | one line on the issue of its part in the milestone `The rewrite` |
 | An idea for more product | a `later` issue of one sentence |
 
 One cause, one issue: search the open ones first.
