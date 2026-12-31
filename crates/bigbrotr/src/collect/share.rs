@@ -117,7 +117,7 @@ mod tests {
     #![allow(clippy::unwrap_used)]
 
     use super::*;
-    use crate::collect::memory::Lists;
+    use crate::collect::memory::READING;
     use crate::config::{Connections, part_for};
 
     // Property (#2955): a registry that jumps from 100 to 2,500 relays opens no connection whose memory a queue still
@@ -137,8 +137,9 @@ mod tests {
         let share = Share::new(of, first, pools);
         let live = share.pool.try_take(PoolKind::Live, first.live_bytes);
         let history = share.pool.try_take_past_credit(first.history_cap);
-        let mut lists = share.account.charge(Lists::Walks);
-        lists.set(first.lists);
+        // Readings without lists, until no room is left.
+        let mut lists: Vec<_> = std::iter::from_fn(|| share.account.charge(false)).collect();
+        let held = first.lists / READING * READING;
         let mut permits = vec![history.unwrap(), live.unwrap()];
         let jump = Demand {
             live_held: 100,
@@ -149,7 +150,7 @@ mod tests {
         let mut queues = [
             (sizes.history_cap, first.history_cap),
             (sizes.live_bytes, first.live_bytes),
-            (sizes.lists, first.lists),
+            (sizes.lists, held),
         ];
         let room = sizes.sockets() * SOCKET + queues.iter().map(|(size, _)| size).sum::<u64>();
         let mut open = 0;
@@ -161,7 +162,7 @@ mod tests {
             open = now;
             queues[queue].1 = 0;
             match permits.is_empty() {
-                true => lists.set(0),
+                true => lists.clear(),
                 false => drop(permits.remove(0)),
             }
         }

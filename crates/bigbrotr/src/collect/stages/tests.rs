@@ -407,13 +407,7 @@ fn next_run_forgets_the_run_before() {
             }),
             all_days: 1.0,
         }),
-        present: Some(PresentLeft {
-            before: "2024-03-01".to_owned(),
-            relays: 1,
-            alone: false,
-        }),
     });
-    t.waiting_since(Some(base + 57_000));
 
     // The pause, then the next run: 100 live copies that one acknowledgement covers.
     let next = t.next_run();
@@ -442,7 +436,6 @@ fn next_run_forgets_the_run_before() {
         (0, 0)
     );
     assert_eq!((c.stages.dedupe.waiting, c.stages.dedupe.oldest_ms), (0, 0));
-    assert_eq!(c.stages.wanted.oldest_ms, 0);
     assert_eq!((c.since_ms, next.copies()), (1_700_000_000_000, 220));
 }
 
@@ -579,15 +572,13 @@ fn windows_exact_under_jittered_ticks() {
 
 /// One tick of collect, `k` ticks of 10 s (0 to 6 ms late) after its start at `since`, by a wall clock that is
 /// `ahead` ms off. Since the start the sockets received 80 B/s of history and paused their reads 0.01 s a second;
-/// since the tick before, the stage sent 10 copies, all new, `lag_ms` after their receipt, and 10 bodies came
-/// that a session asked by id.
+/// since the tick before, the stage sent 10 copies, all new, `lag_ms` after their receipt.
 fn tick(t: &Tally, since: i64, k: i64, ahead: i64, lag_ms: i64) -> Collect {
     let real = k * 10_000 + k % 7;
     let wall = since + real + ahead;
     for _ in 0..10 {
         t.copy(wall, wall - lag_ms, Decided::New);
     }
-    t.fetched(wall, 10);
     let real = u64::try_from(real).unwrap();
     t.collect(
         wall,
@@ -628,7 +619,6 @@ fn windows_after_a_clock_step() {
             if k == stepped + 1 && step != -100_000 {
                 let before = since + k * 10_000 - 5_000;
                 t.copy(before, before - 5, Decided::New);
-                t.fetched(before, 1);
             }
             let c = tick(&t, since, k, step, 3);
             let case = format!("step {step} ms, tick {} after it: {c:?}", k - stepped);
@@ -636,7 +626,6 @@ fn windows_after_a_clock_step() {
                 c.ingest.received_per_s,
                 c.ingest.events_per_s,
                 c.stages.admission.received_per_s,
-                c.stages.wanted.fetch_per_s,
             ];
             let s = &c.stages.sockets;
             // The byte counter is whole: a rate of 60 s is within 1 B / 60 s.
@@ -648,7 +637,7 @@ fn windows_after_a_clock_step() {
             if k - stepped >= 7 {
                 assert_eq!(s.history_bytes_60s, 4_800, "{case}");
                 assert!((s.history_bytes_per_s - 80.0).abs() < 0.02, "{case}");
-                assert_eq!(rates, [1.0; 4], "{case}");
+                assert_eq!(rates, [1.0; 3], "{case}");
                 assert_eq!(c.lag.admit_s, 0.003, "{case}");
             }
             if k - stepped >= 61 {

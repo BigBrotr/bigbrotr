@@ -12,7 +12,7 @@ use bigbrotr_store::pg::rows::alert_state::{self, Alert};
 use bigbrotr_store::pg::rows::batch::Batch;
 use bigbrotr_store::pg::rows::governor::{self as row, Bulk, Governor, Guard, Live};
 use bigbrotr_store::pg::rows::job::{self, BackupRun, BackupStatus};
-use bigbrotr_store::pg::rows::relay_status::{self, Class, Socket, Tick};
+use bigbrotr_store::pg::rows::relay_status::{self, Socket, Tick};
 use bigbrotr_store::pg::rows::role_status::{
     self, PRUNE_PAUSE, REMOVAL, Role, RoleStatus, Sessions, State,
 };
@@ -815,7 +815,6 @@ pub(crate) async fn hostile_relay(db: &TempDb) -> RelayUrl {
     let id = db.store().relay_id(&url, "operator").await.unwrap().0;
     let tick = Tick {
         socket: Socket::Backoff,
-        class: Some(Class::Paged),
         attempts: 3,
         last_error: Some("closed \u{1b}[31mred\u{202e}txt".to_owned()),
         live_rate: Some(412.0),
@@ -1205,7 +1204,7 @@ async fn one_builder() {
 async fn seen_days() {
     use bigbrotr_core::permit::{Pool, PoolKind};
     use bigbrotr_core::verify::admit;
-    use bigbrotr_core::{KindPolicy, Level, Method, Received, RelayId, SessionId};
+    use bigbrotr_core::{KindPolicy, Level, Method, Received, RelayId};
     use bigbrotr_replay::fixtures::synthetic;
     use bigbrotr_store::dedupe::Seen as Known;
     use bigbrotr_store::testkit;
@@ -1227,7 +1226,6 @@ async fn seen_days() {
             let len = u64::try_from(raw.len()).unwrap();
             let copy = Received {
                 relay,
-                session: SessionId(1),
                 method: Method::Req,
                 access: bigbrotr_core::Access::Anon,
                 raw: raw.into(),

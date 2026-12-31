@@ -6,14 +6,13 @@ use std::fs;
 use std::net::SocketAddr;
 use std::process::{Command, Output, Stdio};
 use std::sync::{Arc, Mutex};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::UNIX_EPOCH;
 
 use bigbrotr_core::url::canonical;
-use bigbrotr_core::{Class, Event, Kind};
+use bigbrotr_core::{Event, Kind};
 use bigbrotr_replay::Rate;
 use bigbrotr_replay::fixtures::{keys, signed};
 use bigbrotr_replay::tap::{Play, Tap, Up};
-use bigbrotr_store::pg::Probe;
 use bigbrotr_store::testkit::TempDb;
 use futures_util::{SinkExt, StreamExt};
 use serde_json::{Value, json};
@@ -247,8 +246,7 @@ async fn strfry_syncs_from_archive_relay() {
     archive.stop().await;
 }
 
-/// A second installation that reads the relay of `archive` under one name or two: its own probe finds the class of the
-/// first, so it reads that one by NIP-77; the second is `paged` in its registry, so it reads the same events by `REQ`.
+/// A second installation that reads the relay of `archive` under one name or two.
 struct Second {
     db: TempDb,
     urls: [String; 2],
@@ -298,21 +296,6 @@ impl Second {
         for url in &self.urls[self.relays.len()..names] {
             let url = canonical(url).unwrap();
             let relay = self.db.store().relay_id(&url, "operator").await.unwrap();
-            if url.host() == "paged.test" {
-                let now = SystemTime::now();
-                let paged = Probe {
-                    class: Some(Class::Paged),
-                    probed_at: Some(now),
-                    auth_required: Some(false),
-                    broad_filters_refused: None,
-                    history_filter: None,
-                };
-                self.db
-                    .store()
-                    .write_probe(relay, now, &paged)
-                    .await
-                    .unwrap();
-            }
             self.relays.push(relay.0);
         }
         let env = env(&self.db, &self.urls[..names]);
@@ -440,24 +423,16 @@ async fn judged_by_collect() {
     let again: Vec<String> = (ids(&archive.served).intersection(&bodies).cloned()).collect();
     assert_eq!(again, [""; 0], "{log}");
     let compared = format!(
-        "SELECT toUInt64(sum(remote_ids)) FROM sessions FINAL WHERE method = 'neg' AND t_from >= {} AND t_to <= {}",
+        "SELECT toUInt64(sum(received)) FROM readings FINAL WHERE method = 'neg' AND t_from >= {} AND t_to <= {}",
         archive.start,
         archive.start + 2 * DAY
     );
     let compared = count(&second.db, &compared).await;
     assert_eq!(compared, u64::try_from(archive.served.len()).unwrap());
 
-    let said =
-        "SELECT class, page, broad_filters_refused, auth_required FROM relay_status ORDER BY relay";
+    let said = "SELECT broad_filters_refused, auth_required FROM relay_status ORDER BY relay";
     let rows = second.db.postgres().query(said, &[]).await.unwrap();
-    let class = |i: usize| rows[i].get::<_, Option<String>>(0);
-    assert_eq!(
-        (class(0).as_deref(), class(1).as_deref()),
-        (Some("nip77"), Some("paged"))
-    );
-    let page = rows[1].get::<_, Option<i32>>(1);
-    assert_eq!(page, Some(500), "the walk by REQ met the limit of a page");
-    let flags = [2, 3].map(|column| rows[0].get::<_, Option<bool>>(column));
+    let flags = [0, 1].map(|column| rows[0].get::<_, Option<bool>>(column));
     assert_eq!(flags, [Some(false); 2]);
     assert_eq!(first.term().await.0.code(), Some(0));
     archive.stop().await;

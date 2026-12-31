@@ -320,11 +320,7 @@ fn operators_page_has_the_limits_of_the_code() {
     use bigbrotr_net::addr;
 
     let page = read("docs/guide/operators.md");
-    let of_census = addr::Part::CENSUS.requests_per_minute;
-    let (first, most) = (
-        addr::REQUESTS_PER_MINUTE + of_census,
-        addr::REQUESTS_PER_MINUTE_MAX + of_census,
-    );
+    let (reads, checks) = (addr::QUESTIONS_AT_ONCE, addr::Part::CENSUS.questions);
     let day = 86_400_000;
     for words in [
         format!(
@@ -333,7 +329,9 @@ fn operators_page_has_the_limits_of_the_code() {
             pace::RELAY_CONNS.every_ms / 60_000,
             pace::HOST_CONNS.size
         ),
-        format!("| Requests in a minute | {first} at the start, up to {most} | the same, for all"),
+        format!(
+            "| Questions at once | {reads} to read it, {checks} to check it | the same, for all"
+        ),
         format!(
             "| every {} minutes, or every {} hours while its live subscription delivers |",
             pace::OPEN_READ_S / 60,

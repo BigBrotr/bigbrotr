@@ -2,13 +2,11 @@
 //! relays that it refuses (docs/spec/collect.md#relay-sync).
 
 use std::collections::BTreeSet;
-use std::time::SystemTime;
 
 use bigbrotr_core::url::canonical;
-use bigbrotr_core::{Class, Event, Kind, RelayId};
+use bigbrotr_core::{Event, Kind};
 use bigbrotr_replay::fixtures::{keys, signed};
 use bigbrotr_replay::{Config, Nip77, Rate, Server};
-use bigbrotr_store::pg::Probe;
 use bigbrotr_store::testkit::TempDb;
 use serde_json::{Value, json};
 
@@ -19,21 +17,6 @@ use super::{bigbrotr, config, env, text};
 /// 2023-11-01 00:00 UTC, and the length of that month.
 const NOV: u64 = 1_698_796_800;
 const MONTH: u64 = 30 * 86_400;
-
-async fn classed(db: &TempDb, relay: u32, class: Class) {
-    let at = SystemTime::now();
-    let probe = Probe {
-        history_filter: None,
-        class: Some(class),
-        probed_at: Some(at),
-        auth_required: Some(false),
-        broad_filters_refused: Some(false),
-    };
-    db.store()
-        .write_probe(RelayId(relay), at, &probe)
-        .await
-        .unwrap();
-}
 
 /// The document of `relay sync <args> --json`, off the runtime that serves the relay, with the exit code `exit`.
 async fn sync(args: &[&str], env: &[(&'static str, String)], exit: i32) -> Value {
@@ -131,7 +114,6 @@ async fn dry_run_writes_nothing() {
     let other = "wss://other.example.net";
     let relays = [R::active(1, &url, 1, "up"), R::active(2, other, 2, "up")];
     record::registry(&db, &relays, 0).await;
-    classed(&db, 1, Class::Nip77).await;
     for (relay, of) in [(1, &SEEN[..]), (2, &ELSEWHERE[..])] {
         for n in of {
             record::event(&db, &ev(*n)).await;
@@ -228,7 +210,6 @@ async fn a_full_hour_gives_no_plan() {
     .unwrap();
     let url = canonical(&urls(&net)[0]).unwrap().to_string();
     record::registry(&db, &[R::active(1, &url, 1, "up")], 0).await;
-    classed(&db, 1, Class::Nip77).await;
     let mut env = env(&db, &config(&db, "sync-hour", &[&url], None)).await;
     env.push(("BB_TEST_HOSTS", hosts(&urls(&net))));
     let day = [
@@ -248,32 +229,23 @@ async fn a_full_hour_gives_no_plan() {
 }
 
 // relay_sync::errors. Property: a relay that the registry does not hold exits 4; a window that does not end in the past,
-// a relay that is not active or that serves no history, and a plan on a relay of class `paged`, exit 2; a plan while the
+// and a relay that is not active, exit 2; a plan while the
 // host of the relay is paused exits 1 with the time. None of them writes a row. A window that can be asked is one row,
 // with the id that the document gives, also when it is queued twice. Source of truth: docs/spec/collect.md#relay-sync.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn errors() {
     let db = record::database().await;
-    let names = ["neg", "paged", "live", "blocked", "paused"];
+    let names = ["neg", "paged", "blocked", "paused"];
     let urls = names.map(|n| format!("wss://{n}.example.net"));
     let mut relays: Vec<R> = (1..)
         .zip(&urls)
         .map(|(id, url)| R::active(id, url, id, "up"))
         .collect();
-    relays[3].state = "blocked";
+    relays[2].state = "blocked";
     record::registry(&db, &relays, 0).await;
-    for (relay, class) in [
-        (1, Class::Nip77),
-        (2, Class::Paged),
-        (3, Class::Live),
-        (4, Class::Nip77),
-        (5, Class::Nip77),
-    ] {
-        classed(&db, relay, class).await;
-    }
     record::pg(
         &db,
-        "UPDATE relay_status SET refused_until = '2100-01-02 03:04:05+00', refused_wait = 3600 WHERE relay = 5",
+        "UPDATE relay_status SET refused_until = '2100-01-02 03:04:05+00', refused_wait = 3600 WHERE relay = 4",
     )
     .await;
     let env = env(
@@ -281,7 +253,7 @@ async fn errors() {
         &config(&db, "sync-errors", &["wss://neg.example.net"], None),
     )
     .await;
-    let [neg, paged, live, blocked, paused] = urls.each_ref().map(String::as_str);
+    let [neg, paged, blocked, paused] = urls.each_ref().map(String::as_str);
     let month = ["--month", "2023-11"];
     for (relay, more, exit, says) in [
         (
@@ -303,14 +275,7 @@ async fn errors() {
             2,
             "does not end in the past",
         ),
-        (live, &month, 2, "serves no history"),
         (blocked, &month, 2, "is blocked"),
-        (
-            paged,
-            &["--month", "2023-11", "--dry-run"],
-            2,
-            "does not serve NIP-77",
-        ),
         (
             paused,
             &["--month", "2023-11", "--dry-run"],

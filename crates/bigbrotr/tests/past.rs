@@ -7,15 +7,18 @@
 mod common;
 
 use std::collections::{BTreeSet, HashMap};
-use std::process::Stdio;
+use std::process::{Command, Stdio};
 use std::time::Duration;
 
-use bigbrotr_core::Event;
+use bigbrotr_core::time::Date;
 use bigbrotr_core::url::canonical;
+use bigbrotr_core::{Event, Kind};
+use bigbrotr_replay::fixtures::{keys, signed};
 use bigbrotr_replay::{Class, Config, Handle, Hostile, Nip77, Rate, Server};
 use bigbrotr_store::testkit::TempDb;
 
 use common::role::{Collect, RELAYS_AT, count, env, recent, urls, wait_until};
+use common::strfry::Strfry;
 
 /// Relays with the events `corpus`, one of each way to answer: with lists; by pages; by pages that it cuts at 60 events;
 /// with lists, and a socket that it closes after 700 bodies; with lists, and no answer to a question by id.
@@ -37,20 +40,13 @@ async fn relays(corpus: &[Event]) -> Handle {
     net.await.unwrap()
 }
 
-/// Each (event, relay) that `net` holds: all of `corpus` on each relay, by its number in the registry.
-async fn held(db: &TempDb, net: &Handle, corpus: &[Event]) -> BTreeSet<(String, u32)> {
+/// The number of each of `urls` in the registry, in their order.
+async fn numbers(db: &TempDb, urls: &[String]) -> Vec<u32> {
     let rows = db.postgres().query("SELECT url, id FROM relay", &[]);
     let rows = rows.await.unwrap();
     let ids: HashMap<String, i32> = rows.iter().map(|r| (r.get(0), r.get(1))).collect();
     let id = |url: &String| u32::try_from(ids[canonical(url).unwrap().as_str()]).unwrap();
-    let relays: Vec<u32> = urls(net).iter().map(id).collect();
-    let at = |r: &u32| {
-        corpus
-            .iter()
-            .map(|e| (hex::encode(e.id.0), *r))
-            .collect::<Vec<_>>()
-    };
-    relays.iter().flat_map(at).collect()
+    urls.iter().map(id).collect()
 }
 
 /// The relays with a reading that got down to the first second.
@@ -93,7 +89,14 @@ async fn all_that_a_relay_has_is_in_the_record() {
     let (status, log) = c.term().await;
     assert!(status.success(), "{status}; log:\n{log}");
 
-    assert_eq!(there(&db).await, held(&db, &net, &corpus).await);
+    let relays = numbers(&db, &urls(&net)).await;
+    let at = |r: &u32| {
+        corpus
+            .iter()
+            .map(|e| (hex::encode(e.id.0), *r))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(there(&db).await, relays.iter().flat_map(at).collect());
     for (what, sql) in [
         ("went", "SELECT count() FROM presence_changes WHERE seq > 0"),
         (
@@ -109,4 +112,97 @@ async fn all_that_a_relay_has_is_in_the_record() {
     }
     let events = count(&db, "SELECT count() FROM events FINAL").await;
     assert_eq!(events, u64::try_from(corpus.len()).unwrap());
+}
+
+// Property: of a relay that we did not write the record says what the relay itself says that it keeps: what it had before we
+// came, by lists and by pages, what it gets while we listen, and what an author deleted there, which is found no more once we
+// ask that day again. Source of truth: `strfry scan`.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_real_relay_is_in_the_record_as_it_is() {
+    const DAY: u64 = 86_400;
+    let db = TempDb::new().await;
+    // An answer of strfry has 500 events at most.
+    let corpus = recent(800);
+    let day = (corpus[0].created_at / DAY - 3) * DAY;
+    let note = |at: u64, text: &str| signed(&keys()[0], at, Kind(1), Vec::new(), text.to_owned());
+    let old: Vec<Event> = (0..20)
+        .map(|n| note(day + n * 60, &n.to_string()))
+        .collect();
+    let (lists, pages) = tokio::join!(
+        Strfry::start(&[]),
+        Strfry::start(&[("STRFRY_NEGENTROPY", "false")])
+    );
+    let both = [&lists, &pages];
+    both.iter()
+        .for_each(|relay| relay.publish(&[&old[..], &corpus].concat()));
+    let urls = [lists.url("lists"), pages.url("pages")];
+    let env = env(&db, &urls);
+    let c = Collect::spawn(&env, &[], Stdio::null());
+    wait_until("both are read", &c, || async {
+        count(&db, DONE).await == 2
+    })
+    .await;
+    let relays = numbers(&db, &urls).await;
+    let ways = "SELECT relay, toString(any(method)) FROM readings FINAL WHERE method != 'live' GROUP BY relay ORDER BY relay";
+    let ways: Vec<(u32, String)> = db.clickhouse().query(ways).fetch_all().await.unwrap();
+    let mut expected = vec![(relays[0], "neg".to_owned()), (relays[1], "req".to_owned())];
+    expected.sort();
+    assert_eq!(ways, expected);
+
+    // Both hear it as it comes: the author takes one of the old notes back.
+    let gone = hex::encode(old[7].id.0);
+    let tags = vec![vec!["e".to_owned(), gone.clone()]];
+    let deletion = signed(
+        &keys()[0],
+        corpus[799].created_at + 1,
+        Kind(5),
+        tags,
+        String::new(),
+    );
+    wait_until("both are heard", &c, || async {
+        let sql = "SELECT count(*) FROM relay_status WHERE socket = 'connected'";
+        db.postgres()
+            .query_one(sql, &[])
+            .await
+            .unwrap()
+            .get::<_, i64>(0)
+            == 2
+    })
+    .await;
+    both.iter()
+        .for_each(|relay| relay.publish(std::slice::from_ref(&deletion)));
+    let heard = "SELECT count() FROM presence_changes WHERE kind = 5 AND method = 'live'";
+    wait_until("the deletion came", &c, || async {
+        count(&db, heard).await == 2
+    })
+    .await;
+
+    let day = Date::from_days(i64::try_from(day / DAY).unwrap()).to_string();
+    for url in &urls {
+        let out = Command::new(env!("CARGO_BIN_EXE_bigbrotr"))
+            .args(["relay", "sync", url, "--since", &day, "--until", &day])
+            .envs(env.iter().map(|(k, v)| (*k, v)))
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
+    let went = "SELECT count() FROM presence_changes WHERE seq = 1";
+    wait_until("the day was asked again", &c, || async {
+        count(&db, went).await == 2
+    })
+    .await;
+    let (status, log) = c.term().await;
+    assert!(status.success(), "{status}; log:\n{log}");
+
+    let kept = |(relay, number): (&Strfry, u32)| {
+        let ids = relay.keeps("{}").into_iter();
+        ids.map(move |id| (id, number)).collect::<Vec<_>>()
+    };
+    let kept: BTreeSet<(String, u32)> = both.into_iter().zip(relays).flat_map(kept).collect();
+    assert!(!kept.iter().any(|(id, _)| *id == gone));
+    assert_eq!(there(&db).await, kept);
 }

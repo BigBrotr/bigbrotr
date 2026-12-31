@@ -49,14 +49,13 @@ For one installation, all of these together:
 | Limit | One relay | All relays of one host |
 |---|---|---|
 | New connections | 12, and one more each 5 minutes | 60, and one more each minute |
-| Requests in a minute | 20 at the start, up to 62 | the same, for all of them together |
+| Questions at once | 2 to read it, 2 to check it | the same, for all of them together |
 | Open sockets | 1 for live, 1 for history, and a check now and then | the same for each relay |
 
 The person who runs it can name the hosts that are their own: there only the limits of one relay hold.
 
-The requests grow only while your relay answers all of them, and BigBrotr sends the next one after the answer to the
-last. When a limit is reached, it waits. It reads each event once, then only new ones. These are start values: they can
-become lower.
+A question more goes out only after an answer. When your relay says that it is too much, BigBrotr waits, longer each time.
+It asks for the text of an event once. What it has read it looks at again later, more and more seldom.
 
 ## How to slow it
 
@@ -66,12 +65,12 @@ Answer with one of these, and add how long to wait if you like:
 - `CLOSED` with `rate-limited:` and the milliseconds to wait, as NIP-01 has it
 
 BigBrotr then asks nothing new of the whole host, for the time that you gave or at least 60 seconds. Each further refusal
-doubles the pause, up to 6 hours, and halves its rate of requests, which stays below the refused one for a day. It never reads this as "down". An open subscription
-stays open until you close it.
+doubles the pause, up to 6 hours. After it the questions go one at a time, 3 seconds apart, and twice as far apart after each
+further refusal, up to an hour; the distance is half after each 10 minutes without one. It never reads this as "down". An open
+subscription stays open until you close it.
 
 It reads the usual words of a `NOTICE` (`rate`, `limit`, `slow`) in the same way, and the maximum of a `NEG-ERR blocked`. It
-asks for as many events in one request as your relay gives in one answer, and for what it stores never for more than the
-`max_limit` of its NIP-11 document; only an installation that does not keep the events of the kinds 10002 and 30166 asks for the
+asks for 500 events in one question, or for the `max_limit` of your NIP-11 document when that is less; only an installation that does not keep the events of the kinds 10002 and 30166 asks for the
 last 500 of those too, of 20 relays at most and whatever that document says.
 
 ## How to block it

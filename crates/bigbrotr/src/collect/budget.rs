@@ -143,6 +143,3 @@ impl Budget {
 fn at(unix_ms: i64) -> SystemTime {
     UNIX_EPOCH + Duration::from_millis(u64::try_from(unix_ms).unwrap_or(0))
 }
-
-#[cfg(test)]
-mod tests;

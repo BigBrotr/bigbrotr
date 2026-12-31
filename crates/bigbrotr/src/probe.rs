@@ -49,7 +49,7 @@ use bigbrotr_net::probe::{End, Probed, Step};
 use bigbrotr_net::socks::Proxy;
 use bigbrotr_query::{Budget, ReadError, checks_by_hand};
 use bigbrotr_store::chain::Wall;
-use bigbrotr_store::coordination::{Coordination, RelayLookup, UrlRow};
+use bigbrotr_store::coordination::{Coordination, UrlRow};
 use bigbrotr_store::pg::Probe;
 use bigbrotr_store::pg::rows::relay_status;
 use bigbrotr_store::writer::CheckKind;
@@ -1605,7 +1605,9 @@ pub(crate) mod tests {
     use bigbrotr_core::refusal::{RateWord, Refusal};
     use bigbrotr_core::sign::Signer;
     use bigbrotr_core::url::canonical;
-    use bigbrotr_core::{Access, Class, Event, EventId, Kind, KindPolicy, Level, RelayId, unix_ms};
+    use bigbrotr_core::{
+        Access, Class, Event, EventId, Kind, KindPolicy, Level, Method, RelayId, unix_ms,
+    };
     use bigbrotr_net::actor::status::ReqFilter;
     use bigbrotr_net::auth::Identity;
     use bigbrotr_net::dial::{Dns, Guard, Resolve};
@@ -1615,7 +1617,8 @@ pub(crate) mod tests {
         Class as ReplayClass, Config, Hostile, Over, Rate, Refusal as Mode, Server,
     };
     use bigbrotr_store::coordination::Coordination;
-    use bigbrotr_store::testkit::TempDb;
+    use bigbrotr_store::testkit::{self, TempDb};
+    use bigbrotr_store::writer::PresenceChange;
     use serde_json::{Value, json};
     use tokio::sync::watch;
     use tokio::time::Instant;
@@ -1625,7 +1628,6 @@ pub(crate) mod tests {
         admitted, document, guarded, probe, step_ids, without_class,
     };
     use crate::cli::Style;
-    use crate::collect::history::tests::sightings_by_writer;
     use crate::date::unix_s;
     use crate::render::screens::{PIPE, Reference};
     use bigbrotr_core::doc::{CheckItem, Nip11Version};
@@ -1643,6 +1645,25 @@ pub(crate) mod tests {
         async fn lookup(&self, _host: &str) -> Result<Vec<IpAddr>, Dns> {
             Ok(vec![self.0])
         }
+    }
+
+    /// The copies `of` in the record, each found today.
+    async fn found(db: &TempDb, of: &[(&Event, RelayId)]) {
+        let now = unix_ms(SystemTime::now());
+        let mut epoch = testkit::epoch(1);
+        for (e, relay) in of {
+            let found = PresenceChange {
+                created_at: e.created_at,
+                id: e.id,
+                kind: e.kind,
+                seq: 0,
+                method: Method::Req,
+                noticed_ms: now,
+            };
+            epoch.push_change(found, *relay, Access::Anon);
+        }
+        testkit::seal(&mut epoch, now, now);
+        db.writer().await.commit(&epoch).await.unwrap();
     }
 
     /// Events two hours old by the wall clock that the probe reads: below `until` of step 3 (now − 1 h) and outside
@@ -1997,7 +2018,7 @@ pub(crate) mod tests {
         let of_own = versions.iter().map(|e| (e, relays[0]));
         let of_other = other.iter().map(|e| (e, relays[1]));
         let copies: Vec<(&Event, RelayId)> = of_own.chain(of_other).collect();
-        sightings_by_writer(&db, &copies).await;
+        found(&db, &copies).await;
         let store = db.store_as("collect").await;
         let popular = Popular::default();
         let asked = step_ids((&store, &popular), Some(relays[0]), SystemTime::now(), 7);
@@ -2050,7 +2071,7 @@ pub(crate) mod tests {
         let twice = events[..POPULAR].iter().map(|e| (e, of[1]));
         let copies: Vec<(&Event, RelayId)> =
             events.iter().map(|e| (e, of[0])).chain(twice).collect();
-        sightings_by_writer(&db, &copies).await;
+        found(&db, &copies).await;
         assert_eq!(ask(14, 1).await, [], "an empty read holds");
         let most: BTreeSet<EventId> = events[..POPULAR].iter().map(|e| e.id).collect();
         let mut samples = BTreeSet::new();

@@ -200,6 +200,7 @@ configs:
           port = 0
           nofiles = 0
           negentropy {
+              enabled = ${STRFRY_NEGENTROPY:-true}
               maxSyncEvents = ${STRFRY_MAX_SYNC_EVENTS:-1000000}
           }
       }

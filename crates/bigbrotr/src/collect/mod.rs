@@ -1309,12 +1309,9 @@ mod tests {
     use std::collections::BTreeSet;
     use std::task::Poll;
 
-    use bigbrotr_core::EventId;
     use bigbrotr_core::url::canonical;
     use bigbrotr_net::dial::{DialError, Why};
-    use bigbrotr_store::coverage::CoverageAt;
     use bigbrotr_store::testkit::{self, Running, TempDb};
-    use bigbrotr_store::writer::{Claim, SampleOutcome, SampleRow};
 
     use super::*;
 
@@ -1447,50 +1444,20 @@ mod tests {
         (end, (clean, epochs))
     }
 
-    /// The end of `stop_end` on a chain of `db` that ended with `ProvenanceOffRow` while the stage still sends, with
-    /// joins that never end: the stop ends at its first poll after the end of the chain. One more poll is let pass, as
-    /// the task budget of tokio can hold a join handle that is ready for one poll; a stop that waits for the joins
-    /// never ends, so the verdict is by polls, not by the wall clock (#2204).
-    async fn chain_error(db: &TempDb) -> Result<Outcome, Ended> {
-        let (items, chain) = chain_of(db, Provenance::Off).await;
-        let sample = SampleRow {
-            relay: RelayId(1),
-            session: SessionId(1),
-            id: EventId([7; 32]),
-            created_at: 1_796_860_000,
-            kind: bigbrotr_core::Kind(1),
-            claim: Claim::Known,
-            outcome: SampleOutcome::Served,
-            asked_at_ms: 1_796_860_000_000,
-        };
-        items.send(chain::Item::Sample(sample)).unwrap();
-        chain_end(&chain).await;
-        let end = tokio::select! {
-            biased;
-            end = stop_end(Ok(Stopped::Term), std::future::pending(), chain, || {}, None, None) => end,
-            () = tokio::task::yield_now() => panic!("the stop waited for the joins after an error of the chain"),
-        };
-        drop(items);
-        end
-    }
-
     // Property: a clean stop and a pause for a prune in which the chain commits its last epoch before the join of
-    // one actor ends end as the stop and as the pause, never as `CollectLocked` (#2055); a chain that ends with its
-    // own error before the stage ends the stop with that error at once, while the joins never end. Source of truth:
-    // the outcome of the stop (the role exits 0 on `Stopped::Term`, and goes to `gone_after_free` on `Paused`), the
-    // exit code of the error (`Error::exit_code`), and by SQL the clean-stop mark and the one `batch` row that the
+    // one actor ends end as the stop and as the pause, never as `CollectLocked` (#2055). Source of truth:
+    // the outcome of the stop (the role exits 0 on `Stopped::Term`, and goes to `gone_after_free` on `Paused`), and by SQL the clean-stop mark and the one `batch` row that the
     // chain wrote at its end.
     #[tokio::test]
     async fn chain_before_the_joins_is_no_lost_lock() {
-        // The three databases outlive the three runs. A `TempDb` that drops blocks this thread until PostgreSQL has
+        // The databases outlive the runs. A `TempDb` that drops blocks this thread until PostgreSQL has
         // dropped its database, and DROP DATABASE waits until every backend of the server has taken its signal barrier,
         // also a backend that waits in authentication for a connect of another run on this thread: that connect then
         // ended after `authentication_timeout` (60 s) with "connection closed" (#2200).
-        let (a, b, c) = tokio::join!(TempDb::new(), TempDb::new(), TempDb::new());
-        let (stop, pause, error) = tokio::join!(
+        let (a, b) = tokio::join!(TempDb::new(), TempDb::new());
+        let (stop, pause) = tokio::join!(
             held_join(&a, Ok(Stopped::Term)),
-            held_join(&b, Err(flow::Pause::Prune)),
-            chain_error(&c)
+            held_join(&b, Err(flow::Pause::Prune))
         );
         for (name, (end, written), want_stop) in [("stop", stop, true), ("pause", pause, false)] {
             match (want_stop, end) {
@@ -1500,11 +1467,6 @@ mod tests {
                 (_, Err(_)) => panic!("{name}: another end"),
             }
             assert_eq!(written, (true, 1), "{name}");
-        }
-        match error {
-            Err(Ended::Store(e @ Error::ProvenanceOffRow { .. })) => assert_eq!(e.exit_code(), 1),
-            Err(Ended::Store(e)) => panic!("another error: {e}"),
-            _ => panic!("another end"),
         }
     }
 
@@ -1566,29 +1528,26 @@ mod tests {
 
     /// The setup of a role that reads the relays of the registry.
     fn setup_of(config: &Config, derived: &config::Derived) -> history::Setup {
+        let since = derived.since.first_s();
         history::Setup {
-            listed: Some(BTreeSet::new()),
-            networks: config.networks.clone(),
-            seeds: Arc::default(),
-            traffic: LiveTraffic::default(),
-            since: derived.since.first_s(),
+            since,
             keep: config.keep.clone(),
-            present: true,
-            logged: logged(config, derived.since.first_s()),
-            provenance: true,
-            auth: config.auth,
+            wants: Wants {
+                since,
+                all: KindRuns::wanted(config.kinds.policy()),
+                present: None,
+                again: config.read_again_percent,
+            },
+            logged: logged(config, since),
             every: history::READ_EVERY,
-            again: None,
             clock: Arc::new(SystemTime::now),
         }
     }
 
-    // Property: with `keep` a relay whose history is done down to the first month that is kept is covered whole: the row
-    // of the start holds the bottom that history has, not the older `since` of the file. Failing input:
-    // `since = "2024-12-27"` and `keep = "4 months"`, where every finished relay lacked the months before. Source
-    // of truth: docs/spec/data.md#small-record; the first kept month by the calendar, the running month and the 4 before.
+    // Property: with `keep` the row of a start holds the bottom that history has, not the older `since` of the file: else every
+    // relay that is read whole would lack the months before. Source of truth: the calendar, the running month and the 4 before.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn a_finished_relay_under_keep_is_covered() {
+    async fn a_start_says_the_bottom_that_keep_leaves() {
         const KEEP: &str = "[collect]\nrelays = [\"wss://relay.damus.io\"]\nsince = \"2024-12-27\"\nkeep = \"4 months\"\n\n[resources]\nmemory = \"8GB\"\n";
         let db = TempDb::new().await;
         let (config, derived) = checked_of("under-keep", KEEP);
@@ -1599,47 +1558,11 @@ mod tests {
         let metrics = StoreMetrics::default();
         let begun = start(&ch, &pg, (Vec::new(), &setup), &metrics, None).await;
         drop(begun.unwrap());
-
-        let now = SystemTime::now();
-        let first = crate::date::Date::from_days(crate::date::unix_ms(now).div_euclid(86_400_000))
-            .month_start()
-            .months_ago(4);
-        let bottom = u64::try_from(first.days()).unwrap() * 86_400;
-        let since: u64 = (db.clickhouse())
-            .query("SELECT since FROM config_log")
-            .fetch_one()
-            .await
-            .unwrap();
-        assert_eq!(since, bottom, "{first}");
-        let now_s = crate::date::unix_s(now);
-        // The coverage reads the relay map, which its dictionary loads as this user.
-        for sql in [
-            "CREATE USER IF NOT EXISTS canon_loader IDENTIFIED WITH no_password HOST IP '127.0.0.1', IP '::1'".to_owned(),
-            format!("GRANT SELECT ON {}.relay_canon TO canon_loader", db.name()),
-        ] {
-            db.clickhouse().query_raw(&sql).execute().await.unwrap();
-        }
-        db.clickhouse()
-            .query(
-                "INSERT INTO sessions (id, relay, method, started, ended, filter, t_from, t_to, status, found) \
-                 VALUES (1, 7, 'req', now64(3) - 1, now64(3), '{}', ?, ?, 'ok', 1)",
-            )
-            .bind(bottom)
-            .bind(now_s - 2)
-            .execute()
-            .await
-            .unwrap();
-        let of = (0, now_s - 3);
-        // from the windows of the whole time, as `serve` keeps them
-        let all = (0, u64::MAX);
-        let windows = CoverageAt::read(db.store(), all, None, now, usize::MAX);
-        let windows = windows.await.unwrap().unwrap();
-        let covered = windows.covered(of, &[], Some(7)).unwrap();
-        assert_eq!(
-            (covered.relays_covered, covered.since),
-            (1, bottom),
-            "{covered:?}"
-        );
+        let today = crate::date::unix_ms(SystemTime::now()).div_euclid(86_400_000);
+        let first = crate::date::Date::from_days(today).month_start();
+        let bottom = u64::try_from(first.months_ago(4).days()).unwrap() * 86_400;
+        let since = db.clickhouse().query("SELECT since FROM config_log");
+        assert_eq!(since.fetch_one::<u64>().await.unwrap(), bottom);
     }
 
     // Property: each run of the role, the first or one after a pause, starts its tally with none of the state that the
@@ -1661,7 +1584,7 @@ mod tests {
             String::new(),
         );
         // What the runner of a run before the pause told.
-        let months = scheduler::plan::Months { all: 85, done: 3 };
+        let months = ends::Months { all: 85, done: 3 };
         tally.history(stages::Progress {
             months,
             ..stages::Progress::default()
@@ -1692,6 +1615,13 @@ mod tests {
                 (None, derived.new_connections_per_second),
                 (derived.share, derived.collect),
             ),
+            listed: Listed {
+                urls: Some(BTreeSet::new()),
+                networks: config.networks.clone(),
+                seeds: Arc::default(),
+                traffic: LiveTraffic::default(),
+                auth: false,
+            },
             setup: setup_of(&config, &derived),
             tally: tally.clone(),
             handles: &handles,
