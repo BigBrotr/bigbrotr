@@ -2787,33 +2787,46 @@ async fn an_author_of_every_kind() {
     assert_eq!((kinds.len(), of_full.count()), (KINDS - 1, KINDS - 1));
 }
 
-// Property: what a visitor's page of an author costs says nothing of the hidden events of that person: every statement reads
-// the same rows with none and with 20,000 of them. Source of truth: docs/spec/api.md#restricted-cost; `system.query_log`.
+// Property: a visitor's page of an author says nothing of the hidden events of that person: the document is the same, and
+// every statement reads the same rows, with none and with 20,000 of them, of a person with few events and of one with more
+// than the outbox check takes. The months count each event once, also where no merge took its copies yet. Source of truth:
+// the events written here, by month; `system.query_log`.
 #[tokio::test]
 async fn hidden_events_cost_a_visitor_nothing() {
+    let (few, many) = (A, [0xbb; 32]);
     let db = database().await;
     relays(&db, [1]).await;
-    // more than the outbox check takes, so that it looks for the newest ones
-    notes(&db, A, (1, 80), 1_100, u64::MAX).await;
-    located(&db).await;
+    run(&db, "SYSTEM STOP MERGES by_author").await;
+    event(&db, 1, few, 0, ago(40), TAGS).await;
+    event(&db, 2, few, 1, ago(3), TAGS).await;
+    event(&db, 3, few, 1, ago(3), TAGS).await;
+    notes(&db, many, (4, 80), 1_100, u64::MAX).await;
+    for _ in 0..2 {
+        located(&db).await;
+    }
     close(&db, D).await;
     let visitor = anonymous(&db).await;
-    let mut read = Vec::new();
+    let mut pages = Vec::new();
     for hidden in [0, 20_000] {
-        let sql = format!(
-            "INSERT INTO by_author SELECT unhex('{}'), {} - number, 4, substring(SHA256(toString(number)), 1, 8) \
-             FROM numbers({hidden})",
-            hex::encode(&A[..8]),
-            ago(3)
-        );
-        run(&db, &sql).await;
-        let reads = Reads::from_now(&db).await;
-        let doc = author(&visitor, A).await;
-        assert!(doc.checked_from.is_some());
-        let sent = reads.of_visitor(&db).await.into_iter();
-        let of_author = sent.filter(|r| r.reads("by_author"));
-        read.push(of_author.map(|r| r.rows).collect::<Vec<_>>());
+        let mut of_hidden = Vec::new();
+        for key in [few, many] {
+            let sql = format!(
+                "INSERT INTO by_author SELECT unhex('{}'), {} - number, 4, substring(SHA256(toString(number)), 1, 8) \
+                 FROM numbers({hidden})",
+                hex::encode(&key[..8]),
+                ago(3)
+            );
+            run(&db, &sql).await;
+            let reads = Reads::from_now(&db).await;
+            let mut doc = author(&visitor, key).await;
+            doc.as_of_ms = 0;
+            let sent = reads.of_visitor(&db).await.into_iter();
+            of_hidden.push((doc, sent.map(|r| r.rows).collect::<Vec<_>>()));
+        }
+        pages.push(of_hidden);
     }
-    assert!(!read[0].is_empty());
-    assert_eq!(read[0], read[1]);
+    let months = pages[0][0].0.months.iter().flatten().map(|m| m.events);
+    assert_eq!(months.collect::<Vec<_>>(), [1, 2]);
+    assert!(pages[0][1].0.checked_from.is_some());
+    assert_eq!(pages[0], pages[1]);
 }
