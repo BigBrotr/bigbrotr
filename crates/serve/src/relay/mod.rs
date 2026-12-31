@@ -335,7 +335,7 @@ async fn connect(State(app): State<Arc<App>>, mut request: Request) -> Response 
     let stop = relay.stop.subscribe();
     let conn = relay.conns.fetch_add(1, Ordering::Relaxed);
     // The connection has no deadline of its own while serve works on it, and the session has one. A client that listens is
-    // quiet for a good reason: it keeps its place among those of its address.
+    // quiet for a good reason: it keeps its place among those of its site.
     let held = (place, peer.answering(), peer.working());
     tokio::spawn(async move {
         let _held = held;

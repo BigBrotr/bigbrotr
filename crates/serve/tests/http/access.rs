@@ -962,7 +962,7 @@ async fn by_id(caller: Caller, Path(id): Path<String>) -> Result<Document<Value>
 /// come from. The gateway is `127.9.0.1`.
 const EDGE: &str = "127.9.0.0/28";
 
-/// A serve in `public` mode with one try a minute at the login for each address, and with the proxies of `edge` and
+/// A serve in `public` mode with one try a minute at the login for each site, and with the proxies of `edge` and
 /// `127.8.0.1`. The second try of a key is refused, so two requests show whether they have one key.
 async fn one_try(db: &TempDb) -> SocketAddr {
     let limits = Limits { logins: 1, ..HOUR };
