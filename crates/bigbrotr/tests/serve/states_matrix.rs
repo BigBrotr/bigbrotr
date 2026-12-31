@@ -19,7 +19,7 @@ use serde::Deserialize;
 use serde_json::Value;
 
 use super::conformance::{
-    again, blanked, is_late, pairs, ranking, recorded, settled, sha256, tick,
+    again, blanked, is_late, is_none, pairs, ranking, recorded, settled, sha256, tick,
 };
 use super::one_count::words;
 use super::record::{self, DAY, HOUR, MIN};
@@ -249,13 +249,7 @@ async fn reads(name: &str) {
     let pairs = pairs(&event, &author, now / 1_000, &month);
     let key = PubKey(hex::decode(&author).unwrap().try_into().unwrap());
     let npub = nip19::encode(&nip19::Input::Author(key));
-    let page = |ask: &str| {
-        // `busy`: the graph of the ranking is still on its way
-        let is_none = |(_, _, body): &(u16, String, String)| {
-            is_late(body) || body.contains("problems#busy\"")
-        };
-        again(|| page(addr, ask, &[&bearer]), is_none)
-    };
+    let page = |ask: &str| again(ask, || page(addr, ask, &[&bearer]), is_none);
     let mut wrong = String::new();
     for row in &matrix.page {
         let none = Case::default();
@@ -289,8 +283,7 @@ async fn reads(name: &str) {
                 fails(&ask, what);
             }
             // a page that a visitor gets says as little that is wrong
-            let is_none = |(_, _, body): &(u16, String, String)| is_late(body);
-            let (status, _, body) = again(|| super::page(addr, &ask, &[]), is_none);
+            let (status, _, body) = again(&ask, || super::page(addr, &ask, &[]), is_none);
             let of = format!("{ask}, for a visitor");
             match status {
                 401 | 403 => {}
@@ -313,7 +306,7 @@ async fn reads(name: &str) {
         let (status, _, body) = page(&pair.path);
         let args: Vec<&str> = pair.args.iter().map(String::as_str).collect();
         let is_cut = |(_, out, err): &(_, String, String)| is_late(out) || is_late(err);
-        let (exit, out, err) = again(|| folder.run(&args, &env), is_cut);
+        let (exit, out, err) = again(document, || folder.run(&args, &env), is_cut);
         let doc: Value = serde_json::from_str(&body).unwrap();
         let refused = case.refused.as_ref().or(row.refused.as_ref());
         let refused = refused.filter(|kind| !kind.is_empty());
@@ -655,12 +648,9 @@ async fn said(db: &TempDb, [event, author]: &[String; 2], at_ms: i64) -> BTreeMa
     let npub = nip19::encode(&nip19::Input::Author(key));
     let bearer = format!("Authorization: Bearer {}", ops());
     let page = |ask: &str| {
-        // the last one: the relays behind a number did not fit the time of a page
-        let late = ["problems#busy\"", "how many relays gave it is not known"];
-        let is_none = |(_, _, body): &(u16, String, String)| {
-            is_late(body) || late.iter().any(|said| body.contains(said))
-        };
-        let (status, _, body) = again(|| page(addr, ask, &[&bearer]), is_none);
+        let answer = || page(addr, ask, &[&bearer]);
+        let is_cut = |said: &_| is_none(said) || lacks_a_part(&said.2);
+        let (status, _, body) = again(ask, answer, is_cut);
         (status, body)
     };
     // the signs of life of the roles are of the start of the test
@@ -693,7 +683,8 @@ async fn said(db: &TempDb, [event, author]: &[String; 2], at_ms: i64) -> BTreeMa
         out.insert(ask, format!("{status} {}", settled(&body)));
     }
     for of in ["census", "collect", "history", "relays"] {
-        let (exit, text, _) = folder.run(&["status", of, "--json"], &env);
+        let answer = || folder.run(&["status", of, "--json"], &env);
+        let (exit, text, _) = again(of, answer, |(_, text, _)| lacks_a_part(text));
         out.insert(
             format!("status {of}"),
             format!("{exit:?} {}", settled(&text)),
@@ -706,6 +697,24 @@ async fn said(db: &TempDb, [event, author]: &[String; 2], at_ms: i64) -> BTreeMa
         *text = timeless(text, at_ms);
     }
     out
+}
+
+/// Whether an answer lacks a part that did not come in the time that it waits for it, and says so: by the word of
+/// `missing` in its place, or on a page by a sentence. That time goes from a hundredth of the time of its request to the
+/// half, so on a slow machine each answer can lack a part. The two pages of a relay leave out its reach with no word.
+fn lacks_a_part(answer: &str) -> bool {
+    let answer = answer.to_lowercase();
+    let words = [MissingWord::OverBudget, MissingWord::NotRead].map(|word| {
+        let key = serde_json::to_string(&word).unwrap();
+        [key, word.label().to_owned(), word.clause().to_owned()]
+    });
+    let sentences = [
+        "how many relays gave it is not known",
+        "events can be dated later than",
+        "whether the last count of these numbers failed",
+    ];
+    let mut said = words.iter().flatten().map(String::as_str).chain(sentences);
+    said.any(|said| answer.contains(said))
 }
 
 /// What `page` gives for each of `asks`, four at a time.

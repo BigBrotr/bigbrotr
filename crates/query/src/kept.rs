@@ -201,13 +201,16 @@ impl<A> Places<A> {
     }
 }
 
-/// The bytes of `answer` with its question; `None` when this read left a part out for its budget, which another one can
-/// have.
+/// The bytes of `answer` with its question; `None` when this read left out a part that the next one can have: it did not
+/// fit the budget, or PostgreSQL did not answer.
 fn bytes(question: &str, answer: &impl Serialize) -> Option<usize> {
-    let json = serde_json::to_vec(answer).ok()?;
-    let word = serde_json::to_vec(&MissingWord::OverBudget).ok()?;
-    let is_whole = !json.windows(word.len()).any(|part| part == word);
-    is_whole.then_some(question.len() + json.len())
+    let json = serde_json::to_string(answer).ok()?;
+    for word in [MissingWord::OverBudget, MissingWord::NotRead] {
+        if json.contains(&serde_json::to_string(&word).ok()?) {
+            return None;
+        }
+    }
+    Some(question.len() + json.len())
 }
 
 /// What `answer` gives, or the refusal at the end of the time of `budget` while it still waits for another caller: a read
@@ -385,6 +388,22 @@ mod tests {
         assert_eq!(held(&kept), ["a", "c", "d", "e"]);
         filled(&kept, "large", at(7), MIB + 1);
         assert_eq!(held(&kept), ["a", "c", "d", "e"]);
+    }
+
+    // Property: an answer without a part that the next read can have is not kept, else a page says for 10 minutes that
+    // PostgreSQL does not answer; one without a part that no read has is kept. Source of truth: what each word of
+    // `missing` says of the next read.
+    #[test]
+    fn an_answer_without_a_late_part_is_not_kept() {
+        let of = |word| {
+            bytes(
+                "q",
+                &serde_json::json!({ "missing": { "failed.next_ms": word } }),
+            )
+        };
+        assert_eq!(of(MissingWord::NotRead), None);
+        assert_eq!(of(MissingWord::OverBudget), None);
+        assert!(of(MissingWord::NotAudited).is_some());
     }
 
     // Property (`query::equal_questions_end_in_time`): callers whose shared read fails do not try it one after the other:
