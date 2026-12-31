@@ -18,42 +18,19 @@ const DUCKDB_WORDS: &str = "all analyse analyze and any array as asc asymmetric 
     try_cast tuple unpack verbose";
 
 /// The columns of a view whose type is not the one that their name has in the other views: the state of a derived table is
-/// never missing; the content of a day is a sum, and so are the unknown targets and the unknown receipts of a month; a key
-/// can have reactions and no event; a list itself has a row, and the newest list has no end; the removals of a month are
-/// counts, and a census counts in one of two scopes; a value left out of a facet has no number of events; a group of
-/// `author_volume_month` has one of its three names; a headline has a name and a number; a live reading asks no time, and a
-/// list names each of its kinds.
+/// never missing; a key can have reactions and no event; a list itself has a row, and the newest list has no end; a live
+/// reading asks no time.
 const OTHER_TYPES: &[(&str, &str)] = &[
     ("author_counts", "first_created_at"),
-    ("author_volume_month", "kind"),
-    ("author_volume_month", "family"),
-    ("author_volume_month", "scope"),
-    ("deletion_compliance", "unknown"),
     ("derived_state", "state"),
-    ("facet_day", "events"),
-    ("facet_month", "events"),
     ("follow_span", "followed"),
     ("follow_span", "t_to"),
-    ("gone_month", "expired"),
-    ("headline_log", "name"),
-    ("headline_log", "start"),
-    ("headline_log", "value"),
-    ("holder_month", "notes"),
-    ("holder_month", "position"),
-    ("kind_day", "received_bytes"),
-    ("kind_day", "family"),
     ("rank", "first_created_at"),
     ("reading", "t_from"),
     ("reading", "t_to"),
-    ("relay_census_day", "scope"),
-    ("relay_removal_month", "expired"),
-    ("seen_day", "received_bytes"),
-    ("selective_absence", "removed"),
-    ("selective_absence_author", "removed"),
     ("write_relay_span", "url"),
     ("write_relay_span", "relay"),
     ("write_relay_span", "t_to"),
-    ("zap_signer_month", "unknown"),
 ];
 
 /// `ty` with the values of an enum left out: `Nullable(Enum8('a' = 1))` is `Nullable(Enum8)`.
@@ -158,8 +135,8 @@ async fn no_sentinel() {
         .query(
             "INSERT INTO derived_state (tbl, done_ins, epoch, canon, canon_removed, kept_months, moved_months, \
                state, updated) \
-             VALUES ('kind_day', 0, 1, 1, NULL, [0, 1, 202610], [202609], 'rebuilding', now64(3)), \
-                    ('relay_day', 20788, 2, 1, 0, [], [], 'ok', now64(3))",
+             VALUES ('author_kind', 0, 1, 1, NULL, [0, 1, 202610], [202609], 'rebuilding', now64(3)), \
+                    ('current', 20788, 2, 1, 0, [], [], 'ok', now64(3))",
         )
         .execute()
         .await
@@ -208,11 +185,11 @@ async fn no_sentinel() {
              WHERE as_of IS NULL AND canon_removed IS NULL"
         )
         .await,
-        text(&["kind_day ['1970-01-01','2040-01-01','2026-10-01'] ['2026-09-01']"])
+        text(&["author_kind ['1970-01-01','2040-01-01','2026-10-01'] ['2026-09-01']"])
     );
     assert_eq!(
         null("SELECT table_name FROM bb.derived_state WHERE canon_removed = 0").await,
-        text(&["relay_day"]),
+        text(&["current"]),
         "0 is the relay map before the first alias decision"
     );
 

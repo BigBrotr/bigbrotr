@@ -16,7 +16,6 @@ mod pg;
 mod postgres_reader;
 mod presence;
 mod public;
-mod question_views;
 mod reader;
 mod relay_status;
 mod role_status;

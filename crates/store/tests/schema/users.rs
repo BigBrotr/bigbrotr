@@ -14,7 +14,7 @@ use bigbrotr_store::testkit::TempDb;
 use bigbrotr_store::transfer::Received;
 use tokio::sync::watch;
 
-use crate::statistics::{BESIDE_QUESTIONS, QUESTIONS, REACH, STATISTICS, V08, V010, WORKING};
+use crate::statistics::{RANKING, STATISTICS, WORKING};
 
 /// The engines of `compose.yaml`, as `tools/gate` sets them in `BB_TEST_CLICKHOUSE` and `BB_TEST_POSTGRES`.
 const CLICKHOUSE: &str = "http://bigbrotr:bigbrotr@127.0.0.1:18123";
@@ -144,10 +144,10 @@ async fn collect_never_writes_relay_state() {
 }
 
 // Property (restricted): collect writes by_arrival, and the row reads back; census and the reader are refused it, and every
-// statistics table, the working tables and imports too, and no row lands. Source of truth: the answers of the engine, and the
+// table that a job fills, the working tables, imports and kinds too, and no row lands. Source of truth: the answers of the engine, and the
 // count that the test makes itself as the user of the engine URL.
 #[tokio::test]
-async fn v04_grants() {
+async fn only_maintain_writes_what_it_counts() {
     const EPOCH_ROW: &str = "INSERT INTO by_arrival VALUES (12, unhex('0102030405060708'), 1, 1700000000, unhex('0a0b0c0d'))";
     let db = TempDb::new().await;
     let rows = |table: &'static str| {
@@ -172,9 +172,8 @@ async fn v04_grants() {
         for table in STATISTICS
             .into_iter()
             .chain(WORKING)
-            .chain(V08)
-            .chain(V010)
-            .chain(["imports"])
+            .chain(RANKING.map(|(table, _)| table))
+            .chain(["imports", "kinds"])
         {
             let sql = format!("INSERT INTO {table} SELECT * FROM {table}");
             refused(
@@ -188,62 +187,6 @@ async fn v04_grants() {
     let collect = db.clickhouse_as("collect");
     collect.query(EPOCH_ROW).execute().await.unwrap();
     assert_eq!(rows("by_arrival").await.unwrap(), 1);
-}
-
-// Property: collect, census and the reader are refused an insert into each table of the questions and into
-// relay_reach, and no row lands;
-// the reader reads every one, a row that the user of the engine URL wrote included. Source of truth:
-// docs/spec/security.md (least privilege: maintain, the user of the engine URL, is the one writer of the derived tables
-// and of the logs of the closed days) and docs/spec/code.md#roles, and the counts that the test makes itself.
-#[tokio::test]
-async fn v04_question_grants() {
-    const SHOWN: &str = "INSERT INTO headline_log VALUES ('2026-12-21', 'events_total', '1970-01-01', 7, 0, 0, 0, now64(3))";
-    const SEEN: &str = "INSERT INTO seen_day VALUES (20808, '2026-12-01', 3, 90, 5)";
-    let db = TempDb::new().await;
-    let reader = db.reader().await;
-    let tables = || QUESTIONS.into_iter().chain(BESIDE_QUESTIONS).chain([REACH]);
-    let count = async |ch: &clickhouse::Client, table: &str| -> u64 {
-        ch.query(&format!("SELECT count() FROM {table}"))
-            .fetch_one()
-            .await
-            .unwrap()
-    };
-    let kinds = count(db.clickhouse(), "kinds").await;
-    assert!(kinds > 0);
-    for user in ["collect", "census", &reader] {
-        let ch = db.clickhouse_as(user);
-        // The engine checks the grant before it reads: the source of a copy needs no row.
-        let copies = tables().map(|t| format!("INSERT INTO {t} SELECT * FROM {t}"));
-        for sql in [SHOWN.to_owned(), SEEN.to_owned()]
-            .into_iter()
-            .chain(copies)
-        {
-            let error = ch.query(&sql).execute().await.err().map(|e| e.to_string());
-            assert!(
-                error
-                    .as_deref()
-                    .is_some_and(|e| e.contains("ACCESS_DENIED")),
-                "{user}: {sql}: {error:?}"
-            );
-        }
-    }
-    for table in tables() {
-        let rows = if table == "kinds" { kinds } else { 0 };
-        assert_eq!(count(db.clickhouse(), table).await, rows, "{table}");
-    }
-
-    for sql in [SHOWN, SEEN] {
-        db.clickhouse().query(sql).execute().await.unwrap();
-    }
-    let ch = db.clickhouse_as(&reader);
-    for table in tables() {
-        let rows = match table {
-            "kinds" => kinds,
-            "headline_log" | "seen_day" => 1,
-            _ => 0,
-        };
-        assert_eq!(count(&ch, table).await, rows, "{table}");
-    }
 }
 
 /// `table: <role> <privilege>` of each grant on a table of the schema `public` to a role that does not own the

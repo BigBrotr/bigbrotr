@@ -350,7 +350,6 @@ const JUDGED: [(&str, &[Read]); 6] = [
     (
         "the select around it takes the newest one, a set, or each once",
         &[
-            ("crates/jobs/sql/relay_census_day.sql", "rounds", 1),
             ("crates/jobs/sql/relay_health_day.sql", "checks", 1),
             ("crates/jobs/sql/relay_health_day.sql", "relay_state_log", 1),
             ("crates/query/sql/outbox.sql", "checks", 1),
@@ -361,10 +360,7 @@ const JUDGED: [(&str, &[Read]); 6] = [
     (
         "a count that only says if there is one, or an order by distinct rounds",
         &[
-            ("crates/jobs/sql/census_days.sql", "rounds", 1),
             ("crates/jobs/sql/census_rounds_ends.sql", "rounds", 1),
-            ("crates/jobs/sql/holder_groups.sql", "checks", 1),
-            ("crates/jobs/sql/relay_census_day.sql", "checks", 1),
             ("crates/store/src/census.rs", "rounds", 1),
             ("crates/store/src/discover.rs", "checks", 1),
             ("crates/store/src/lookup/evidence.rs", "checks", 1),
@@ -393,7 +389,6 @@ const JUDGED: [(&str, &[Read]); 6] = [
     (
         "which rows are there: a set of keys, and the newest check of the rows of a folder",
         &[
-            ("crates/jobs/sql/deletion_compliance.sql", "checks", 1),
             ("crates/jobs/src/io/views/tables.sql", "checks", 2),
             ("crates/store/src/census/copies.rs", "relay_state_log", 1),
         ],

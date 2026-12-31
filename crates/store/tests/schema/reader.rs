@@ -8,7 +8,7 @@ use bigbrotr_store::migrations::access::ACCESS;
 use bigbrotr_store::testkit::TempDb;
 
 use crate::fixture;
-use crate::statistics::{REACH, V08, V010};
+use crate::statistics::STATISTICS;
 
 /// The error of `sql` as `reader` in `db`, or `None` when it runs.
 async fn as_reader(db: &TempDb, sql: &str) -> Option<String> {
@@ -83,17 +83,12 @@ async fn reader_cannot_write() {
                 db.clickhouse_password()
             ),
         )])
-        .chain(
-            V08.into_iter()
-                .chain(V010)
-                .chain(["absence_pairs", REACH])
-                .map(move |t| {
-                    (
-                        u,
-                        format!("INSERT INTO bigbrotr.{t} SELECT * FROM bigbrotr.{t}"),
-                    )
-                }),
-        )
+        .chain(STATISTICS.into_iter().chain(["rank"]).map(move |t| {
+            (
+                u,
+                format!("INSERT INTO bigbrotr.{t} SELECT * FROM bigbrotr.{t}"),
+            )
+        }))
     }) {
         let e = run_as(&db, user, &sql).await;
         assert!(

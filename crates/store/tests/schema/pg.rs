@@ -1065,9 +1065,9 @@ async fn checkpoint_rows() {
     let pg = db.postgres();
 
     // derived
-    assert_eq!(derived::get(pg, "relay_day").await.unwrap(), None);
+    assert_eq!(derived::get(pg, "author_kind").await.unwrap(), None);
     let d = Derived {
-        tbl: s("relay_day"),
+        tbl: s("author_kind"),
         done_ins: 20_796,
         epoch: 2,
         canon: 3,
@@ -1089,7 +1089,7 @@ async fn checkpoint_rows() {
     assert_eq!(
         dump(pg, "derived").await,
         [
-            "(relay_day,20796,2,3,0,\"{202611,202612}\",{202610},20700,failed,\"2026-12-09 00:00:00+00\",\"2026-12-09 \
+            "(author_kind,20796,2,3,0,\"{202611,202612}\",{202610},20700,failed,\"2026-12-09 00:00:00+00\",\"2026-12-09 \
              00:01:00+00\")"
         ]
     );
@@ -1101,10 +1101,10 @@ async fn checkpoint_rows() {
         ..d.clone()
     };
     derived::put(pg, &done).await.unwrap();
-    assert_eq!(derived::get(pg, "relay_day").await.unwrap(), Some(done));
+    assert_eq!(derived::get(pg, "author_kind").await.unwrap(), Some(done));
     assert_eq!(
         dump(pg, "derived").await,
-        ["(relay_day,20796,2,3,,{},{},20700,ok,,\"2026-12-09 00:00:00+00\")"]
+        ["(author_kind,20796,2,3,,{},{},20700,ok,,\"2026-12-09 00:00:00+00\")"]
     );
 
     // invariant_day

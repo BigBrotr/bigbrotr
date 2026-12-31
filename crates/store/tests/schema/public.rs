@@ -466,7 +466,7 @@ const NO_NAME: [&str; 13] = [
 
 /// The tables with an id or a key and no kind that the anonymous reader reads whole, each with the reason that no row of
 /// it tells that a person has an event of a restricted kind.
-const OPEN: [(&str, &str); 11] = [
+const OPEN: [(&str, &str); 8] = [
     (
         "author_counts",
         "counts of kinds 1, 7 and 1984, and a first time without the restricted kinds",
@@ -476,10 +476,6 @@ const OPEN: [(&str, &str); 11] = [
         "the ids of the probe events of this installation, as in checks",
     ),
     ("checks", "the id of a probe event of this installation"),
-    (
-        "cited_day",
-        "the ids that events of the kinds 1, 6, 7, 16, 1111 and 9735 name",
-    ),
     ("deletion", "the targets that a public kind 5 or 62 names"),
     (
         "prune_log",
@@ -491,14 +487,6 @@ const OPEN: [(&str, &str); 11] = [
         "the seeds of the ranking and the key of its service",
     ),
     ("write_relay_span", "kind 10002"),
-    (
-        "zap_month",
-        "the keys and the ids that receipts, events of kind 9735, name",
-    ),
-    (
-        "zap_signer_month",
-        "the keys that signed events of kind 9735",
-    ),
 ];
 
 // Property: the index of `tags` and `by_author` has the time: a slice of 2% of the time of a person with 100,000 of the
@@ -576,13 +564,7 @@ async fn a_key_of_an_id_or_a_person_is_cut() {
         db.clickhouse().query(&sql).fetch_all().await.unwrap()
     };
     assert_eq!(read(by_first("false")).await, [""; 0]);
-    let cut = [
-        "author_kind",
-        "author_relay",
-        "by_author",
-        "id_index",
-        "tags",
-    ];
+    let cut = ["author_kind", "by_author", "id_index", "tags"];
     assert_eq!(read(by_first("true")).await, cut);
 }
 
@@ -737,15 +719,9 @@ async fn policy_on_each_table() {
         assert!(all.len() > want.len(), "{table}: {all:?}");
         hidden += 1;
     }
-    assert_eq!(hidden, 12);
+    assert_eq!(hidden, 10);
     assert_eq!(open, OPEN.map(|(table, _)| table));
-    for table in [
-        "author_day",
-        "day_bodies",
-        "month_events",
-        "prune_keys",
-        "prune_stats",
-    ] {
+    for table in ["day_bodies", "day_new", "prune_keys", "prune_stats"] {
         assert!(refused.iter().any(|t| t == table), "{table}: {refused:?}");
     }
 }

@@ -284,29 +284,8 @@ fn questions(is_pruned: bool) -> Vec<(String, Vec<String>)> {
         let of = |s: u64| i64::try_from(s).unwrap() - i64::try_from(C1).unwrap();
         format!("{} {} {kinds} {readings}", of(from), of(to))
     };
-    let gone = |from: u16, to: u16| {
-        format!(
-            "SELECT concat(toString(relay), ' ', lower(hex(substring(id, 1, 2))), ' ', toString(ins), ' ', \
-             toString((toUnixTimestamp64Milli(at) - {S0}) / {HOUR}), ' ', cause) AS line \
-             FROM bigbrotr.gone_causes(a = 0, b = 18446744073709551615, i = '{}', j = '{}', d1 = {from}, d2 = {to}) \
-             ORDER BY relay, id, at",
-            "00".repeat(32),
-            "ff".repeat(32)
-        )
-    };
     let every = "[(0,65535)]";
     let around = vec![stretch(FROM, TO, every, 1)];
-    let lost = lines(&[
-        "1 4040 20788 5 expired",
-        "1 4141 20788 5 deleted",
-        "1 4242 20788 5 deleted",
-        "1 5050 20788 5 superseded",
-        "1 e1e1 20788 5 unexplained",
-        "1 e1e1 20788 12 unexplained",
-        "4 4040 20788 5 expired",
-        "4 e1e1 20788 5 unexplained",
-        "12 4242 20788 5 unexplained",
-    ]);
     let ms = |ms: i64| ms - S0;
     // the end of what the second reading of `never` can say
     let second = S0 / 1_000 + 3 * 3_600 + 1;
@@ -406,10 +385,6 @@ fn questions(is_pruned: bool) -> Vec<(String, Vec<String>)> {
         (coverage("wss://live.example", "live", "anon"), Vec::new()),
         (coverage("wss://login.example", "req", "auth"), Vec::new()),
         (coverage("wss://nowhere.example", "req", "anon"), Vec::new()),
-        // Each loss is of the day on which it came first, whichever days are asked.
-        (gone(DEC, DEC), lost.clone()),
-        (gone(1, u16::MAX), lost),
-        (gone(DEC + 1, DEC + 1), Vec::new()),
         ("SELECT toString(off) FROM bigbrotr.off_days".to_owned(), lines(&["20793"])),
         // The prune ended before the second reading began, which so says all again.
         (

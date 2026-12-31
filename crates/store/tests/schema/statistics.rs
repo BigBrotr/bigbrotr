@@ -5,111 +5,36 @@ use std::collections::BTreeMap;
 
 use bigbrotr_store::testkit::TempDb;
 
-/// The statistics tables of v0.4 and v0.5. Source of truth: the release lines of docs/spec/statistics.md, from
-/// `kind_day` to `coverage_month`, and the two sets of its section "The tables that read authors, the current state
-/// and time" without `expiration`.
-pub(crate) const STATISTICS: [&str; 22] = [
-    "active_authors",
-    "author_day",
+/// The tables that the job of a day fills.
+pub(crate) const STATISTICS: [&str; 6] = [
+    "author_counts",
     "author_kind",
-    "author_relay",
-    "coverage_month",
-    "coverage_span",
     "current",
-    "delay_first",
     "deletion",
-    "kind_day",
     "list_span",
-    "overlap",
-    "relay_day",
-    "relay_declared",
-    "relay_kind_month",
-    "relay_lag",
-    "relay_removal_month",
-    "relay_span",
-    "replication",
-    "replication_month",
-    "seen_only_here",
     "write_relay_span",
 ];
 
-/// The statistics tables of docs/spec/statistics.md#v08 that no facet fills.
-pub(crate) const V08: [&str; 5] = [
-    "arrival_spread",
-    "deletion_compliance",
-    "no_holder_left",
-    "selective_absence",
-    "selective_absence_author",
-];
-
-/// The tables of docs/spec/statistics.md#v010, without `relay_reach`, which is a table of v0.5.
-pub(crate) const V010: [&str; 7] = [
-    "author_counts",
-    "rank",
-    "rank_edges",
-    "rank_runs",
-    "zap_invoice",
-    "zap_month",
-    "zap_signer_month",
-];
-
-/// The three of them that no rebuild gives again, each column with its codec: the runs are of the record; the keys and
-/// the follows of a run are not, as the next run makes them (docs/spec/data.md#tables).
-const RANKING: [(&str, &str); 3] = [
+/// The three of the ranking, each column with its codec: the runs are of the record; the keys and the follows of a run are
+/// not, as the next run makes them.
+pub(crate) const RANKING: [(&str, &str); 3] = [
     ("rank", "derived"),
     ("rank_edges", "derived"),
     ("rank_runs", "record"),
 ];
 
-/// The table of docs/spec/statistics.md#relay-reach, which names one codec per column.
-pub(crate) const REACH: &str = "relay_reach";
-
-/// The working tables of the day pass (docs/spec/statistics.md#day-job, #day-tags), of the month step of
-/// `selective_absence` and of the ranking (#rank-steps), which each run makes new.
-pub(crate) const WORKING: [&str; 15] = [
-    "absence_pairs",
+/// The working tables of the day pass and of the ranking, which each run makes new.
+pub(crate) const WORKING: [&str; 10] = [
     "day_bodies",
     "day_events",
     "day_faults",
     "day_new",
-    "day_pairs",
-    "day_tags",
     "list_versions",
-    "month_bodies",
-    "month_events",
     "rank_follows",
     "rank_nodes",
     "rank_scores",
     "rank_seeds",
     "rank_targets",
-];
-
-/// The statistics tables of the questions q-108 to q-145 at v0.4, v0.5 and v0.8. Source of truth: the release lines of
-/// docs/spec/statistics.md, `seen_day` to `relay_census_day`, `facet_day` and `cited_day`.
-pub(crate) const QUESTIONS: [&str; 12] = [
-    "author_cohort",
-    "author_dist",
-    "author_volume_month",
-    "cited_day",
-    "facet_day",
-    "facet_month",
-    "holder_month",
-    "relay_list_stats",
-    "seen_day",
-    "relay_first",
-    "restricted_served",
-    "relay_census_day",
-];
-
-/// The tables beside them: the two logs of the closed days, the kind registry, and the working tables of
-/// `author_volume_month` and `holder_month` (docs/spec/data.md#small-record, #kind-registry,
-/// docs/spec/statistics.md#author-volume-month, #holder-month).
-pub(crate) const BESIDE_QUESTIONS: [&str; 5] = [
-    "author_month_work",
-    "deletion_log",
-    "headline_log",
-    "holder_groups",
-    "kinds",
 ];
 
 /// Table name to its storage policy, then its values of `fsync_after_insert`, `fsync_part_directory`,
@@ -135,45 +60,27 @@ async fn settings(db: &TempDb) -> BTreeMap<String, [String; 5]> {
         .collect()
 }
 
-// Property: every statistics table, imports, the logs of the closed days, by_arrival and the plain tables of the record write
-// each part synced with its directory; a working table is not synced, nor is kinds, which migrate writes again from its
-// file; every statistics table names its codec; and no table remembers its inserts, so none skips a repeated one: no table
-// names the window, and the default of the engine for it is 0. Source of truth:
-// docs/spec/data.md#equal-rows, docs/spec/statistics.md#sum-once ("no insert token"), the DDL of docs/spec/statistics.md#day-job,
-// docs/spec/statistics.md#v08, #v010, #author-volume-month, #relay-first and #holder-month, docs/spec/data.md#small-record, #kind-registry and
-// #locators, and the policies and the codec rule of
-// docs/spec/data.md#engines and #codec-rule.
+// Property: every table that a job fills, imports, by_arrival and the plain tables of the record write each part synced with
+// its directory; a working table is not synced, nor is kinds, which migrate writes again from its file; every table that a day
+// fills names its codec; and no table remembers its inserts, so none skips a repeated one: no table names the window, and
+// the default of the engine for it is 0. Source of truth: the settings as `system.tables` shows them.
 #[tokio::test]
 async fn stats_tables_sync() {
     let db = TempDb::new().await;
     let read = settings(&db).await;
     let of = |table: &str| read.get(table).unwrap().each_ref().map(String::as_str);
-    for table in STATISTICS
-        .into_iter()
-        .chain(QUESTIONS)
-        .chain(V08)
-        .chain(V010)
-    {
-        if RANKING.iter().all(|(name, _)| *name != table) {
-            assert_eq!(of(table), ["derived", "1", "1", "", "ZSTD(3)"], "{table}");
-        }
+    for table in STATISTICS {
+        assert_eq!(of(table), ["derived", "1", "1", "", "ZSTD(3)"], "{table}");
     }
     for (table, class) in RANKING {
         assert_eq!(of(table), [class, "1", "1", "", ""], "{table}");
     }
-    for table in WORKING
-        .into_iter()
-        .chain(["author_month_work", "holder_groups", "kinds"])
-    {
+    for table in WORKING.into_iter().chain(["kinds"]) {
         assert_eq!(of(table), ["derived", "", "", "", ""], "{table}");
     }
-    for table in ["by_arrival", REACH] {
-        assert_eq!(of(table), ["derived", "1", "1", "", ""], "{table}");
-    }
-    for table in ["imports", "headline_log", "deletion_log"] {
-        assert_eq!(of(table), ["record", "1", "1", "", ""], "{table}");
-    }
+    assert_eq!(of("by_arrival"), ["derived", "1", "1", "", ""]);
     for table in [
+        "imports",
         "checks",
         "rounds",
         "relay_state_log",
@@ -222,7 +129,7 @@ async fn each_merge_is_synced() {
         .unwrap();
     let without: Vec<&String> = tables.iter().filter(|t| !t.1).map(|t| &t.0).collect();
     assert_eq!(without, [""; 0]);
-    for table in ["schema_migrations", "events_next", "tags_next", "day_pairs"] {
+    for table in ["schema_migrations", "events_next", "tags_next", "day_new"] {
         assert!(tables.iter().any(|t| t.0 == table), "{table}");
     }
 }

@@ -33,8 +33,8 @@ fn without(table: &str) -> String {
     STATISTICS.replacen(&format!("{};", statement(table)), "", 1)
 }
 
-/// The end of the statement of `kind_day` that a build with another key of its rows has.
-const KEY: (&str, &str) = ("ORDER BY (day, kind, ins)", "ORDER BY (kind, day, ins)");
+/// The end of the statement of `current` that a build with another key of its rows has.
+const KEY: (&str, &str) = ("ORDER BY (kind, pubkey, d)", "ORDER BY (pubkey, kind, d)");
 
 async fn run(store: &Store, statistics: &str) -> Result<MigrateDoc, Error> {
     let o = Options {
@@ -42,7 +42,6 @@ async fn run(store: &Store, statistics: &str) -> Result<MigrateDoc, Error> {
             statistics: Some(statistics),
             ..Files::BINARY
         },
-        reads: &[("author_volume_month", &["kind_day"])],
         ..Options::new()
     };
     migrations::run(store, &o).await
@@ -53,23 +52,21 @@ async fn ch(db: &TempDb, sql: &str) {
     done.unwrap_or_else(|e| panic!("{sql}: {e}"));
 }
 
-/// An event with its copy, and the numbers of three tables of the statistics, each up to the day 20796.
+/// An event with its copy, and the rows of two tables that a day fills, each up to the day 20796.
 async fn counted(db: &TempDb) {
     for sql in [
         "INSERT INTO events (kind, pubkey, created_at, id, level, ins) \
          VALUES (1, repeat('a', 32), 1700000000, repeat('b', 32), 'full', 20796)",
         "INSERT INTO presence_changes (created_at, id, relay, method, noticed_at, insert_day, kind) \
          VALUES (1700000000, repeat('b', 32), 1, 'live', now64(3), 20796, 1)",
-        "INSERT INTO kind_day (day, kind, ins, n) VALUES (toDate(1700000000), 1, 20796, 1)",
-        "INSERT INTO relay_day (day) VALUES (toDate(1700000000))",
-        "INSERT INTO author_volume_month (month) VALUES (toDate(1698796800))",
-        "INSERT INTO derived_state (tbl, done_ins, epoch, state) SELECT arrayJoin(['kind_day', 'relay_day', \
-           'author_volume_month']), 20796, 1, 'ok'",
+        "INSERT INTO current (kind, d) VALUES (30023, 'a')",
+        "INSERT INTO deletion (tk, target) VALUES ('a', 'b')",
+        "INSERT INTO derived_state (tbl, done_ins, epoch, state) SELECT arrayJoin(['current', 'deletion']), 20796, 1, 'ok'",
     ] {
         ch(db, sql).await;
     }
     let sql = "INSERT INTO derived (tbl, done_ins, epoch, state, updated) SELECT t, 20796, 1, 'ok', now() \
-               FROM unnest(ARRAY['kind_day', 'relay_day', 'author_volume_month']) t";
+               FROM unnest(ARRAY['current', 'deletion']) t";
     db.postgres().batch_execute(sql).await.unwrap();
 }
 
@@ -117,38 +114,36 @@ fn state(tbl: &str, state: &str, done_ins: i32) -> (String, String, i32) {
     (tbl.to_owned(), state.to_owned(), done_ins)
 }
 
-/// The key of `kind_day` in the engine.
+/// The key of `current` in the engine.
 async fn key(db: &TempDb) -> String {
-    let sql = "SELECT sorting_key FROM system.tables WHERE database = currentDatabase() AND name = 'kind_day'";
+    let sql = "SELECT sorting_key FROM system.tables WHERE database = currentDatabase() AND name = 'current'";
     db.clickhouse().query(sql).fetch_one().await.unwrap()
 }
 
-// Property: a build with another statement of one table makes that table new and says that it, and the table made from
-// it, wait for a count; the record and the numbers of every other table stay. The table made from it shows its numbers
-// until they are counted, and the build before goes back the same way. Source of truth: the tables of the system and the
-// rows of `derived` and `job` before and after.
+// Property: a build with another statement of one table makes that table new and says that it waits for a count; the record
+// and the rows of every other table stay, and the build before goes back the same way. Source of truth: the tables of the
+// system and the rows of `derived` and `job` before and after.
 #[tokio::test]
 async fn only_what_changed_is_made_new() {
     let db = TempDb::unmigrated().await;
     migrations::migrate(db.store(), Mode::Apply).await.unwrap();
     counted(&db).await;
     let mut held = rows(&db).await;
-    let other = with("kind_day", KEY.0, KEY.1);
+    let other = with("current", KEY.0, KEY.1);
     let doc = run(db.store(), &other).await.unwrap();
     assert!(doc.applied.is_empty(), "{doc:?}");
     assert_eq!(doc.statistics, FileState::Applied);
-    assert_eq!(doc.counted_again, ["author_volume_month", "kind_day"]);
-    held.retain(|(name, _)| name != "kind_day");
+    assert_eq!(doc.counted_again, ["current"]);
+    held.retain(|(name, _)| name != "current");
     assert_eq!(rows(&db).await, held);
-    assert_eq!(key(&db).await, "kind, day, ins");
+    assert_eq!(key(&db).await, "pubkey, kind, d");
     let (after, jobs) = states(&db).await;
     let wanted = [
-        state("author_volume_month", "rebuilding", 20796),
-        state("kind_day", "rebuilding", 0),
-        state("relay_day", "ok", 20796),
+        state("current", "rebuilding", 0),
+        state("deletion", "ok", 20796),
     ];
     assert_eq!(after, wanted);
-    assert_eq!(jobs, ["rebuild:author_volume_month", "rebuild:kind_day"]);
+    assert_eq!(jobs, ["rebuild:current"]);
 
     let again = run(db.store(), &other).await.unwrap();
     assert_eq!(again.statistics, FileState::Current);
@@ -156,7 +151,7 @@ async fn only_what_changed_is_made_new() {
     assert_eq!(waits, [Step::Statistics]);
     let back = migrations::migrate(db.store(), Mode::Apply).await.unwrap();
     assert_eq!(back, [Step::Statistics]);
-    assert_eq!(key(&db).await, "day, kind, ins");
+    assert_eq!(key(&db).await, "kind, pubkey, d");
     assert_eq!(rows(&db).await, held);
     assert_eq!(states(&db).await, (after, jobs));
 }
@@ -196,24 +191,24 @@ async fn a_stop_in_the_middle_ends_in_a_count() {
     migrations::migrate(db.store(), Mode::Apply).await.unwrap();
     counted(&db).await;
     let mut held = rows(&db).await;
-    held.retain(|(name, _)| name != "kind_day");
+    held.retain(|(name, _)| name != "current");
     // The tables go in the order of their names, and the engine refuses the second one.
-    let second = statement("relay_day");
+    let second = statement("deletion");
     let both =
-        with("kind_day", KEY.0, KEY.1).replacen(second, &second.replace("UInt32", "NoType"), 1);
+        with("current", KEY.0, KEY.1).replacen(second, &second.replace("Int32", "NoType"), 1);
     let e = run(db.store(), &both).await.unwrap_err();
-    assert!(e.to_string().contains("make the table relay_day"), "{e}");
-    assert_eq!(key(&db).await, "kind, day, ins");
+    assert!(e.to_string().contains("make the table deletion"), "{e}");
+    assert_eq!(key(&db).await, "pubkey, kind, d");
     let (after, jobs) = states(&db).await;
     assert!(
-        after.contains(&state("kind_day", "rebuilding", 0)),
+        after.contains(&state("current", "rebuilding", 0)),
         "{after:?}"
     );
     assert!(
-        after.contains(&state("relay_day", "rebuilding", 0)),
+        after.contains(&state("deletion", "rebuilding", 0)),
         "{after:?}"
     );
-    assert!(jobs.contains(&"rebuild:kind_day".to_owned()), "{jobs:?}");
+    assert!(jobs.contains(&"rebuild:current".to_owned()), "{jobs:?}");
 
     let (password, at) = (db.clickhouse_password(), db.clickhouse_addr());
     let reader = db.reader().await;
@@ -228,8 +223,8 @@ async fn a_stop_in_the_middle_ends_in_a_count() {
 
     let back = migrations::migrate(db.store(), Mode::Apply).await.unwrap();
     assert_eq!(back, [Step::Statistics]);
-    assert_eq!(key(&db).await, "day, kind, ins");
-    // `relay_day` was not reached, and is that of this build.
+    assert_eq!(key(&db).await, "kind, pubkey, d");
+    // `deletion` was not reached, and is that of this build.
     assert_eq!(rows(&db).await, held);
     assert_eq!(states(&db).await, (after, jobs));
     assert!(migrations::refused(&c, Some(&url)).await.is_none());
@@ -240,17 +235,17 @@ async fn a_stop_in_the_middle_ends_in_a_count() {
 #[tokio::test]
 async fn a_first_run_that_stopped_leaves_no_table() {
     let db = TempDb::unmigrated().await;
-    let second = statement("relay_day");
+    let second = statement("deletion");
     let both =
-        with("kind_day", KEY.0, KEY.1).replacen(second, &second.replace("UInt32", "NoType"), 1);
+        with("current", KEY.0, KEY.1).replacen(second, &second.replace("Int32", "NoType"), 1);
     run(db.store(), &both).await.unwrap_err();
-    assert_eq!(key(&db).await, "kind, day, ins");
+    assert_eq!(key(&db).await, "pubkey, kind, d");
     let doc = run(db.store(), STATISTICS).await.unwrap();
     assert!(
         doc.applied.is_empty() && doc.counted_again.is_empty(),
         "{doc:?}"
     );
-    assert_eq!(key(&db).await, "day, kind, ins");
+    assert_eq!(key(&db).await, "kind, pubkey, d");
 }
 
 // Property: a table with no mark, as an installation from before the marks has them all, is of nobody knows which build:
@@ -267,23 +262,23 @@ async fn a_table_with_no_mark_is_counted_again() {
     for table in &marked {
         ch(&db, &format!("ALTER TABLE {table} MODIFY COMMENT ''")).await;
     }
-    ch(&db, &copy_of("kind_day")).await;
-    let more = with("kind_day", ") ENGINE", ", more UInt8\n) ENGINE");
+    ch(&db, &copy_of("current")).await;
+    let more = with("current", ") ENGINE", ", more UInt8\n) ENGINE");
     let e = run(db.store(), &more).await.unwrap_err();
-    assert!(e.to_string().contains("kind_day (2022-11)"), "{e}");
+    assert!(e.to_string().contains("current (2022-11)"), "{e}");
 
     // The tables go in the order of their names, and the engine refuses this one.
-    let relay_day = statement("relay_day");
-    let stops = STATISTICS.replacen(relay_day, &relay_day.replace("UInt32", "NoType"), 1);
+    let deletion = statement("deletion");
+    let stops = STATISTICS.replacen(deletion, &deletion.replace("Int32", "NoType"), 1);
     run(db.store(), &stops).await.unwrap_err();
-    let all = ["author_volume_month", "kind_day", "relay_day"];
+    let all = ["current", "deletion"];
     let wait = (
         all.map(|table| state(table, "rebuilding", 0)).to_vec(),
         all.map(|table| format!("rebuild:{table}")).to_vec(),
     );
     assert_eq!(states(&db).await, wait);
     let doc = run(db.store(), STATISTICS).await.unwrap();
-    assert_eq!(doc.counted_again, ["relay_day"]);
+    assert_eq!(doc.counted_again, ["deletion"]);
     assert_eq!(states(&db).await, wait);
     let left = migrations::migrate(db.store(), Mode::Check).await.unwrap();
     assert_eq!(left, []);
@@ -297,7 +292,7 @@ async fn a_month_removed_while_migrate_waits_is_seen() {
     migrations::migrate(db.store(), Mode::Apply).await.unwrap();
     counted(&db).await;
     let (held, before) = (rows(&db).await, states(&db).await);
-    let more = with("kind_day", ") ENGINE", ", more UInt8\n) ENGINE");
+    let more = with("current", ") ENGINE", ", more UInt8\n) ENGINE");
     let pg = db.postgres();
     let lock = "pg_advisory_lock(hashtext('prune')::bigint)";
     pg.batch_execute(&format!("SELECT {lock}")).await.unwrap();
@@ -307,13 +302,13 @@ async fn a_month_removed_while_migrate_waits_is_seen() {
         while pg.query_one(sql, &[]).await.unwrap().get::<_, i64>(0) == 0 {
             tokio::task::yield_now().await;
         }
-        ch(&db, &copy_of("kind_day")).await;
+        ch(&db, &copy_of("current")).await;
         let unlock = lock.replace("lock(", "unlock(");
         pg.batch_execute(&format!("SELECT {unlock}")).await.unwrap();
     };
     let (ran, ()) = tokio::join!(run(db.store(), &more), prune);
     let e = ran.unwrap_err();
-    assert!(e.to_string().contains("kind_day (2022-11)"), "{e}");
+    assert!(e.to_string().contains("current (2022-11)"), "{e}");
     let mut after = rows(&db).await;
     after.retain(|(name, _)| name != "prune_stats");
     assert_eq!((after, states(&db).await), (held, before));
@@ -328,7 +323,7 @@ async fn a_count_by_hand_holds_the_tables_off() {
     migrations::migrate(db.store(), Mode::Apply).await.unwrap();
     counted(&db).await;
     let (held, before) = (rows(&db).await, states(&db).await);
-    let other = with("kind_day", KEY.0, KEY.1);
+    let other = with("current", KEY.0, KEY.1);
     let pg = db.postgres();
     for lock in ["prune", "day_job", "day_pass"] {
         let of = |what: &str| format!("SELECT pg_advisory_{what}(hashtext('{lock}')::bigint)");
@@ -349,31 +344,28 @@ async fn a_count_by_hand_holds_the_tables_off() {
 }
 
 // Property: a table that the file has no more goes with the tables of its steps, its state and its job, and with one that
-// the engine left when it stopped in a `CREATE OR REPLACE`; what was made from it is counted again. Source of truth: the
-// tables of the system and the rows of `derived` and `job`.
+// the engine left when it stopped in a `CREATE OR REPLACE`. Source of truth: the tables of the system and the rows of
+// `derived` and `job`.
 #[tokio::test]
 async fn a_table_that_is_no_more_goes_with_its_state() {
     let db = TempDb::unmigrated().await;
     migrations::migrate(db.store(), Mode::Apply).await.unwrap();
     counted(&db).await;
-    ch(&db, "CREATE TABLE kind_day_next AS kind_day").await;
-    ch(&db, "CREATE TABLE _tmp_replace_a1_b2 AS kind_day").await;
-    let sql = "INSERT INTO job (name, args, state) VALUES ('rebuild:kind_day', '{}', 'queued')";
+    ch(&db, "CREATE TABLE current_next AS current").await;
+    ch(&db, "CREATE TABLE _tmp_replace_a1_b2 AS current").await;
+    let sql = "INSERT INTO job (name, args, state) VALUES ('rebuild:current', '{}', 'queued')";
     db.postgres().batch_execute(sql).await.unwrap();
 
-    let doc = run(db.store(), &without("kind_day")).await.unwrap();
-    assert_eq!(doc.counted_again, ["author_volume_month"]);
+    let doc = run(db.store(), &without("current")).await.unwrap();
+    assert!(doc.counted_again.is_empty(), "{doc:?}");
     let sql = "SELECT count() FROM system.tables WHERE database = currentDatabase() \
-               AND (startsWith(name, 'kind_day') OR startsWith(name, '_tmp_'))";
+               AND (name IN ('current', 'current_next') OR startsWith(name, '_tmp_'))";
     let left: u64 = db.clickhouse().query(sql).fetch_one().await.unwrap();
     assert_eq!(left, 0);
     let (after, jobs) = states(&db).await;
-    let wanted = [
-        state("author_volume_month", "rebuilding", 20796),
-        state("relay_day", "ok", 20796),
-    ];
+    let wanted = [state("deletion", "ok", 20796)];
     assert_eq!(after, wanted);
-    assert_eq!(jobs, ["rebuild:author_volume_month"]);
+    assert_eq!(jobs, [""; 0]);
 }
 
 // Property: while the record holds the numbers of a removed month as rows of a table, a build with other columns of that
@@ -385,23 +377,23 @@ async fn the_numbers_of_a_removed_month_hold_their_columns() {
     let db = TempDb::unmigrated().await;
     migrations::migrate(db.store(), Mode::Apply).await.unwrap();
     counted(&db).await;
-    ch(&db, &copy_of("kind_day")).await;
+    ch(&db, &copy_of("current")).await;
     let (held, before) = (rows(&db).await, states(&db).await);
     for other in [
-        with("kind_day", ") ENGINE", ", more UInt8\n) ENGINE"),
-        without("kind_day"),
+        with("current", ") ENGINE", ", more UInt8\n) ENGINE"),
+        without("current"),
     ] {
         let e = run(db.store(), &other).await.unwrap_err();
         assert!(matches!(e, Error::MigrateRefused { .. }), "{e}");
         let said = e.to_string();
-        assert!(said.contains("kind_day (2022-11)"), "{said}");
+        assert!(said.contains("current (2022-11)"), "{said}");
         assert!(said.ends_with("nothing was changed"), "{said}");
         let fix = e.problem().fix;
         assert!(
             fix[0].contains("the compose.yaml that ran before"),
             "{fix:?}"
         );
-        let gives_up = "bigbrotr rebuild kind_day --drop-removed --confirm=kind_day";
+        let gives_up = "bigbrotr rebuild current --drop-removed --confirm=current";
         assert_eq!(fix[2..], [gives_up], "{fix:?}");
         assert_eq!(
             (rows(&db).await, states(&db).await),
@@ -412,10 +404,10 @@ async fn the_numbers_of_a_removed_month_hold_their_columns() {
             []
         );
     }
-    ch(&db, &copy_of("cited_day")).await;
-    let e = run(db.store(), &without("cited_day")).await.unwrap_err();
-    assert!(e.to_string().contains("cited_day (2022-11)"), "{e}");
-    let doc = run(db.store(), &with("kind_day", KEY.0, KEY.1))
+    ch(&db, &copy_of("author_kind")).await;
+    let e = run(db.store(), &without("author_kind")).await.unwrap_err();
+    assert!(e.to_string().contains("author_kind (2022-11)"), "{e}");
+    let doc = run(db.store(), &with("current", KEY.0, KEY.1))
         .await
         .unwrap();
     assert_eq!(doc.statistics, FileState::Applied);
@@ -429,14 +421,14 @@ async fn a_copy_of_a_person_stays() {
     let db = TempDb::unmigrated().await;
     migrations::migrate(db.store(), Mode::Apply).await.unwrap();
     counted(&db).await;
-    ch(&db, "CREATE TABLE my_kind_day AS kind_day").await;
-    ch(&db, "INSERT INTO my_kind_day SELECT * FROM kind_day").await;
+    ch(&db, "CREATE TABLE my_current AS current").await;
+    ch(&db, "INSERT INTO my_current SELECT * FROM current").await;
     let waits = migrations::migrate(db.store(), Mode::Check).await.unwrap();
     assert_eq!(waits, []);
-    for file in [with("kind_day", KEY.0, KEY.1), without("kind_day")] {
+    for file in [with("current", KEY.0, KEY.1), without("current")] {
         let doc = run(db.store(), &file).await.unwrap();
         assert_eq!(doc.statistics, FileState::Applied);
-        let mine = ("my_kind_day".to_owned(), 1);
+        let mine = ("my_current".to_owned(), 1);
         assert!(rows(&db).await.contains(&mine), "{:?}", rows(&db).await);
         let again = run(db.store(), &file).await.unwrap();
         assert_eq!(again.statistics, FileState::Current);

@@ -4,7 +4,6 @@
 use bigbrotr_store::testkit::TempDb;
 
 use crate::fixture::{self, E1, E2, E3, E4, E5, E6, E7, E8, INS, INS_OLD, P1, P2};
-use crate::statistics_views;
 
 /// The rows of each view over the record, as text.
 async fn scan_views(db: &TempDb) -> Vec<(&'static str, Vec<String>)> {
@@ -341,61 +340,11 @@ async fn read_cost(db: &TempDb, sql: &str, phase: &str) -> (Vec<String>, u64, u6
 
 /// A view whose help says that a filter makes the read fast: the insert of 400,000 rows into its table, the read with
 /// this filter, and the rows of the answer.
-const FAST: [(&str, &str, u64); 12] = [
-    (
-        "relay_day (relay, day, ins, n) SELECT 10 + number % 200, toDate('2020-01-01') + intDiv(number, 200), 1, 1",
-        "bb.relay_day(relay = 'wss://r17.example')",
-        2_000,
-    ),
-    (
-        "relay_kind_month (relay, month, kind, ins, n) \
-         SELECT 10 + number % 200, 202001 + intDiv(number, 200) % 10, intDiv(number, 2000), 1, 1",
-        "bb.relay_kind_month(relay = 'wss://r17.example')",
-        2_000,
-    ),
+const FAST: [(&str, &str, u64); 4] = [
     (
         "relay_health_day (relay, day, rounds) SELECT 10 + number % 200, toDate('2020-01-01') + intDiv(number, 200), 1",
         "bb.relay_health_day(relay = 'wss://r17.example')",
         2_000,
-    ),
-    (
-        "overlap (r1, month, r2, n, as_of) \
-         SELECT 10 + number % 200, toYYYYMM(toDate('2020-01-01') + INTERVAL intDiv(number, 20000) MONTH), \
-                10 + intDiv(number, 200) % 100, 1, 1",
-        "bb.overlap WHERE month = '2020-03-01'",
-        100 * 99,
-    ),
-    (
-        "facet_month (facet, month, kind, value, ins, events) \
-         SELECT ['client', 'hashtag', 'tag', 'bridge'][number % 4 + 1], toDate('2020-01-01') + INTERVAL intDiv(number, 4) % 10 MONTH, \
-                1, toString(number), 1, 1",
-        "bb.facet_month WHERE facet = 'client' AND month = '2020-03-01'",
-        10_000,
-    ),
-    (
-        "facet_day (facet, day, value, ins, events, keys) \
-         SELECT ['client', 'hashtag', 'bridge', 'note'][number % 4 + 1], toDate('2020-01-01') + intDiv(number, 4) % 10, \
-                toString(number), 1, 1, 1",
-        "bb.facet_day WHERE facet = 'client' AND day = '2020-01-03'",
-        10_000,
-    ),
-    (
-        "cited_day (ins, ref, target, authors, replies, quotes, reactions, reposts, zaps) \
-         SELECT 18262 + number % 100, intDiv(number, 100) % 6, reinterpretAsFixedString(toUInt256(number)), 1, 1, 0, 0, 0, 0",
-        "bb.cited_day WHERE insert_day = '2020-01-03' AND reference = 'any'",
-        667,
-    ),
-    (
-        "relay_census_day (day, scope, dim, value, relays, counted) \
-         SELECT toDate('2020-01-01') + number % 100, 'answered', ['software', 'country'][intDiv(number, 100) % 2 + 1], \
-                toString(number), 1, 1",
-        "bb.relay_census_day WHERE day = '2020-01-03' AND dim = 'software'",
-        2_000,
-    ),
-    (
-        "author_day (day, pk8) SELECT toDate('2020-01-01') + number % 100, reinterpretAsFixedString(number)",
-        "bb.author_day WHERE day >= '2020-04-01'",
-        36_000,
     ),
     (
         "current (kind, pubkey, d, w, versions) \
@@ -848,7 +797,7 @@ async fn coverage_joins_what_was_read() {
 }
 
 /// The arguments that let a reader name the columns of each parametric view.
-pub(crate) const ARGS: [(&str, &str); 12] = [
+pub(crate) const ARGS: [(&str, &str); 9] = [
     ("event_by_id", "(id = '00')"),
     ("presence_changes_of", "(id = '00')"),
     ("events_of", "(author = '00', kinds = [])"),
@@ -860,9 +809,6 @@ pub(crate) const ARGS: [(&str, &str); 12] = [
         "(relay = '', id = '00', at = '2026-12-01 00:00:00.000')",
     ),
     ("presence_of", "(id = '00', at = '2026-12-01 00:00:00.000')"),
-    ("relay_reach", "(days = 30)"),
-    ("relay_day", "(relay = '')"),
-    ("relay_kind_month", "(relay = '')"),
     ("relay_health_day", "(relay = '')"),
 ];
 
@@ -986,73 +932,6 @@ async fn relay_health_day_canonical() {
             "{sql}: {e}"
         );
     }
-}
-
-// Property: bb.relay_removal_month counts the rows of every audit day of a month under each cause, and as `audited` the
-// ids of one pass: per month of created_at the largest day, summed over those months. Two audit days over one window
-// give the larger one. A relay with `audited` 0 has no share. A row written twice counts once, a row after the
-// checkpoint is not read. Source of truth: the rows written here, summed by hand;
-// docs/spec/statistics.md#relay-removal-month.
-#[tokio::test]
-async fn relay_removal_month_one_pass() {
-    let db = statistics_views::database().await;
-    let rows = "INSERT INTO relay_removal_month VALUES \
-        (1, 202611, 202610, 20760, 1, 2, 3, 4, 5, 6, 100), (1, 202611, 202610, 20761, 0, 0, 0, 0, 5, 1, 140), \
-        (1, 202611, 202609, 20760, 0, 0, 0, 0, 2, 0, 60), (1, 202612, 202610, 20790, 0, 0, 0, 0, 1, 0, 8), \
-        (3, 202611, 202610, 20761, 0, 0, 0, 0, 7, 0, 0), (3, 202612, 202610, 20800, 0, 0, 0, 0, 9, 0, 9)";
-    statistics_views::run(&db, rows).await;
-    assert_eq!(
-        statistics_views::read(&db, "relay_removal_month").await,
-        [""; 0]
-    );
-    statistics_views::run(&db, rows).await;
-    statistics_views::done(&db, "relay_removal_month", 20790).await;
-    assert_eq!(
-        statistics_views::read(&db, "relay_removal_month").await,
-        [
-            "wss://a.example 2026-11-01 1 2 3 4 12 7 200 0.06 2026-12-03",
-            "wss://a.example 2026-12-01 0 0 0 0 1 0 8 0.125 2026-12-03",
-            "wss://b.example 2026-11-01 0 0 0 0 7 0 0 \\N 2026-12-03",
-        ]
-    );
-}
-
-// Property: bb.delay_first and bb.relay_lag give their tables summed over the insert days up to the checkpoint, each bucket by
-// its two bounds, with the arrivals before created_at under NULL; a row written twice counts once. Source of truth: the rows
-// written here, summed by hand.
-#[tokio::test]
-async fn delays_sum_up_to_the_checkpoint() {
-    use statistics_views::{done, read, run};
-    let db = statistics_views::database().await;
-    let delays = "INSERT INTO delay_first VALUES (202611, 1, -1, 'no', 20760, 2), (202611, 1, 0, 'no', 20760, 3), \
-        (202611, 1, 0, 'no', 20761, 4), (202611, 1, 1, 'no', 20761, 5), (202611, 1, 12, 'sync', 20761, 6), \
-        (202611, 1, 12, 'backdated', 20761, 7), (202611, 1, 31, 'unclassified', 20761, 1), (202611, 7, 0, 'no', 20762, 9)";
-    let lags = "INSERT INTO relay_lag VALUES (1, 202611, 0, 20760, 2), (1, 202611, 0, 20761, 3), \
-        (3, 202611, 4, 20761, 1), (3, 202611, 4, 20762, 9)";
-    for (table, sql) in [("delay_first", delays), ("relay_lag", lags)] {
-        run(&db, sql).await;
-        run(&db, sql).await;
-        assert_eq!(read(&db, table).await, [""; 0], "{table}");
-        done(&db, table, 20761).await;
-    }
-    assert_eq!(
-        read(&db, "delay_first").await,
-        [
-            "2026-11-01 1 \\N 0 no 2 2026-11-04",
-            "2026-11-01 1 0 1 no 7 2026-11-04",
-            "2026-11-01 1 1 2 no 5 2026-11-04",
-            "2026-11-01 1 2048 4096 sync 6 2026-11-04",
-            "2026-11-01 1 2048 4096 backdated 7 2026-11-04",
-            "2026-11-01 1 1073741824 2147483648 unclassified 1 2026-11-04",
-        ]
-    );
-    assert_eq!(
-        read(&db, "relay_lag").await,
-        [
-            "wss://a.example 2026-11-01 0 1 5 2026-11-04",
-            "wss://b.example 2026-11-01 8 16 1 2026-11-04",
-        ]
-    );
 }
 
 /// The column list of a `CREATE VIEW` text: name, type and comment of each column, in order.
