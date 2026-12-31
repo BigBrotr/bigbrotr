@@ -1,7 +1,7 @@
 use bigbrotr_core::Window;
 use proptest::prelude::*;
 
-use super::{DAY, HOUR, LATE, Now, Times, Why, proof, rest, wait};
+use super::{DAY, HOUR, LATE, LONGEST_ANNOUNCED, Now, Times, Why, proof, rest, wait};
 
 /// Noon of a day that is long after the oldest second wanted.
 const NOW: u64 = 1_000 * DAY + 12 * HOUR;
@@ -16,6 +16,7 @@ fn at(now: u64) -> Now {
         now,
         since: SINCE,
         again: true,
+        longest: u64::MAX,
     }
 }
 
@@ -74,6 +75,22 @@ fn a_day_is_read_again_when_its_age_doubled() {
         }
     }
     assert_eq!(ages, [1, 2, 4, 8, 16, 32, 64, 128]);
+}
+
+#[test]
+fn a_relay_that_announces_is_read_again_each_month() {
+    let mut times = Times::default();
+    times.read(w(SINCE, NOW), NOW);
+    times.heard(NOW, NOW + 2 * LONGEST_ANNOUNCED);
+    let old = 901 * DAY;
+    let due = |now, longest| {
+        let next = times.next(Now { longest, ..at(now) });
+        next.is_some_and(|(why, w)| why == Why::Again && w.contains(old))
+    };
+    let month = NOW + LONGEST_ANNOUNCED;
+    assert!(!due(month - 1, LONGEST_ANNOUNCED));
+    assert!(due(month, LONGEST_ANNOUNCED));
+    assert!(!due(month, u64::MAX));
 }
 
 #[test]
@@ -155,7 +172,7 @@ proptest! {
             prop_assert_eq!(says, *hour, "hour {}", n);
         }
         // Whoever reads what is named, in turns of any length, comes to the end of what is new.
-        let now = Now { now: 139 * HOUR, since: 3 * HOUR, again: false };
+        let now = Now { now: 139 * HOUR, since: 3 * HOUR, again: false, longest: u64::MAX };
         for turn in 0.. {
             let Some((why, window)) = times.next(now) else { break };
             prop_assert!(why == Why::New && turn < 300);

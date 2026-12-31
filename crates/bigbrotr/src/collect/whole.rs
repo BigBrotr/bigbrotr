@@ -443,6 +443,7 @@ impl Run<'_> {
                 now: self.t,
                 since: 0,
                 again: self.again_from <= self.t,
+                longest: u64::MAX,
             };
             let Some((why, window)) = self.times.next(now) else {
                 self.passes(HOUR);
