@@ -3,7 +3,8 @@
 # once. A step that a test binary did once for all of its tests (a OnceCell, a Once) now runs once per test, in several
 # processes at the same time.
 #
-# This file holds only test groups: tests that must not run beside each other, each with its reason. tools/gate
+# This file holds only test groups: tests that must not run beside each other, each with its reason; and setup scripts:
+# a command that runs once before the first test of its filter, for what many tests only read. tools/gate
 # refuses every other key (retries, a default filter, a timeout that passes a test) and gives nextest the one retry
 # that names a flaky test itself (docs/spec/code.md#flaky). A new group, or a new test in a group, needs its reason
 # here: the state of the whole server or host that the test changes, with what was measured. A test that fails beside

@@ -601,8 +601,10 @@ elif mode == "budget":
         print("slowest: " + "; ".join("%d s %s %s" % (round(s), b, t) for (b, t), s in sorted(longest.items(), key=lambda kv: (-kv[1], kv[0]))[:10]))
 elif mode == "config":
     # .config/nextest.toml of the checkout may only put tests into test groups, which bound how many of them run at
-    # a time, and say which start first. Every other key is refused: some leave a test out, run it again or pass one
-    # that fails (default-filter, retries, slow-timeout with on-timeout = "pass", a wrapper script), and the gate
+    # a time, and say which start first, and name the setup scripts: a command that runs once before the first test of
+    # its filter, as the one that fills the databases of the tests of questions (docs/spec/code.md#test-runner). A
+    # setup script that fails ends the run red. Every other key is refused: some leave a test out, run it again or pass
+    # one that fails (default-filter, retries, slow-timeout with on-timeout = "pass", a wrapper script), and the gate
     # needs none of the rest.
     import tomllib
     path = ".config/nextest.toml"
@@ -614,17 +616,27 @@ elif mode == "config":
         die("%s: %s" % (path, e))
     groups = doc.get("test-groups", {})
     profile = doc.get("profile", {})
-    overrides = profile.get("default", {}).get("overrides", []) if isinstance(profile, dict) else None
-    ok = (set(doc) <= {"test-groups", "profile"} and isinstance(groups, dict) and isinstance(profile, dict)
-          and set(profile) <= {"default"} and set(profile.get("default", {})) <= {"overrides"} and isinstance(overrides, list)
+    default = profile.get("default", {}) if isinstance(profile, dict) else {}
+    overrides, runs = default.get("overrides", []), default.get("scripts", [])
+    scripts = doc.get("scripts", {})
+    setups = scripts.get("setup", {}) if isinstance(scripts, dict) else {}
+    ok = (set(doc) <= {"test-groups", "profile", "experimental", "scripts"} and isinstance(groups, dict) and isinstance(profile, dict)
+          and set(profile) <= {"default"} and set(default) <= {"overrides", "scripts"} and isinstance(overrides, list)
+          and doc.get("experimental", ["setup-scripts"]) == ["setup-scripts"] and isinstance(scripts, dict)
+          and set(scripts) <= {"setup"} and isinstance(setups, dict) and isinstance(runs, list)
+          and all(isinstance(c, dict) and set(c) == {"command"} and isinstance(c["command"], str) for c in setups.values())
+          and all(isinstance(r, dict) and set(r) == {"filter", "setup"} and isinstance(r["filter"], str)
+                  and isinstance(r["setup"], str) and r["setup"] in setups for r in runs)
           and all(isinstance(g, dict) and set(g) == {"max-threads"} and type(g["max-threads"]) is int and g["max-threads"] >= 1
                   for g in groups.values())
           and all(isinstance(o, dict) and {"filter", "test-group"} <= set(o) <= {"filter", "test-group", "priority"}
                   and isinstance(o["filter"], str) and o["test-group"] in groups and type(o.get("priority", 0)) is int
                   for o in overrides))
     if not ok:
-        die("%s may hold only test groups ([test-groups.NAME] with max-threads) and [[profile.default.overrides]] "
-            "with filter, test-group (the name of one of them) and priority" % path)
+        die("%s may hold only test groups ([test-groups.NAME] with max-threads), [[profile.default.overrides]] "
+            "with filter, test-group (the name of one of them) and priority, and setup scripts (experimental = "
+            "[\"setup-scripts\"], [scripts.setup.NAME] with command, a text, and [[profile.default.scripts]] with filter "
+            "and setup, the name of one of them)" % path)
 EOF
 }
 
@@ -642,7 +654,8 @@ passed() {
 # cargo test ran one binary after another, each as long as its slowest test, with idle threads. Measured on this
 # host on 2026-12-18, the same commit and engines, cargo test then nextest: 3772 s then 1658 s on a busy host, 1368 s
 # then 916 s, 872 s then 680 s on a calm one (docs/spec/code.md#test-runner).
-# .config/nextest.toml holds the test groups: the tests that must not run beside each other, each with its reason.
+# .config/nextest.toml holds the test groups: the tests that must not run beside each other, each with its reason; and
+# the setup scripts, each of which runs once before the tests that need it.
 # It is no core file, so the gate refuses every other key in it (units config), and no file and no variable changes
 # these: one retry of a test that failed, and a test that passes it is flaky and named (docs/spec/code.md#flaky),
 # no test left out by a default filter, the profile, the tests at a time, the lines that name each test and each
@@ -651,7 +664,7 @@ passed() {
 # a test over it is counted and named (units budget), never red for it. HARD: BUDGET x PERIODS seconds, the hard limit
 # on hosted CI: nextest names a test SLOW at each BUDGET seconds and stops it at HARD ("TMT", "1 timed out" in the
 # summary), and a stopped test has failed. The gate gives nextest the limit in a file of its own (--tool-config-file,
-# which no key of .config/nextest.toml can take away: units config refuses every key there but test groups), so no
+# which no key of .config/nextest.toml can take away: units config refuses every key there but those two), so no
 # pull request moves it. 240 s on 2026-12-20: the slowest test of the 3 newest hosted runs took 164 to 168 s
 # (backup::backup_expiry_keeps_bases), and 236 and 238 s were seen once, in a run with other shares (50667027669).
 # Not on the development host: beside the workers the same test takes up to 3 times its hosted seconds
@@ -966,7 +979,7 @@ out of b" ] && [ -e "$ws/ran-a" ] && [ -e "$ws/ran-c" ] || fail "17. the self-te
   echo "     Summary [  61.100s] 6 tests run: 6 passed (1 slow), 1 skipped" > "$ws/log"
   [ -z "$(units flaky "$ws/log")" ] || fail "15. a log with no flaky test names one"
   [ -z "$(units failed "$ws/log")" ] || fail "15. a log with no failed test names one"
-  # .config/nextest.toml: no file and test groups alone pass, as the file of this checkout does; a key that leaves a
+  # .config/nextest.toml: no file, test groups alone and a setup script pass, as the file of this checkout does; a key that leaves a
   # test out, runs it again or passes one that fails is refused, and so is every other key.
   (cd "$ws" && units config) || fail "14. a checkout with no .config/nextest.toml failed"
   (cd "$(dirname "$self")/.." && units config) || fail "14. .config/nextest.toml of this checkout failed"
@@ -974,7 +987,14 @@ out of b" ] && [ -e "$ws/ran-a" ] && [ -e "$ws/ran-c" ] || fail "17. the self-te
   groups='[test-groups.g]\nmax-threads = 1\n[[profile.default.overrides]]\nfilter = "test(x)"\ntest-group = "g"\npriority = 100\n'
   printf '%b' "$groups" > "$ws/.config/nextest.toml"
   (cd "$ws" && units config) || fail "14. test groups alone failed"
-  for bad in 'experimental = ["setup-scripts"]' '[profile.default]\nretries = 2' '[profile.default]\ndefault-filter = "not test(x)"' \
+  setup='experimental = ["setup-scripts"]\n[scripts.setup.fill]\ncommand = "tests/fill"\n[[profile.default.scripts]]\nfilter = "test(x)"\nsetup = "fill"\n'
+  printf '%b' "$setup$groups" > "$ws/.config/nextest.toml"
+  (cd "$ws" && units config) || fail "14. a setup script failed"
+  for bad in 'experimental = ["setup-scripts", "wrapper-scripts"]' 'experimental = ["wrapper-scripts"]' \
+      '[scripts.wrapper.w]\ncommand = "true"' '[scripts.setup.s]\ncommand = "true"\nslow-timeout = "1s"' '[scripts.setup.s]\ncommand = ["true"]' \
+      '[scripts.setup.s]\ncommand = "true"\n[[profile.default.scripts]]\nfilter = "test(y)"\nsetup = "none"' \
+      '[scripts.setup.s]\ncommand = "true"\n[[profile.default.scripts]]\nfilter = "test(y)"\nsetup = "s"\nrun-wrapper = "s"' \
+      '[[profile.default.scripts]]\nfilter = "test(y)"\nrun-wrapper = "w"' '[profile.default]\nretries = 2' '[profile.default]\ndefault-filter = "not test(x)"' \
       '[profile.default]\nslow-timeout = { period = "1s", terminate-after = 1, on-timeout = "pass" }' '[profile.other]\nretries = 2' \
       '[[profile.default.overrides]]\nfilter = "test(y)"\ntest-group = "g"\nretries = 2' \
       '[[profile.default.overrides]]\nfilter = "test(y)"\ntest-group = "none"' '[[profile.default.overrides]]\nfilter = "test(y)"\npriority = 1' '[test-groups.h]\nmax-threads = 1\nx = 1' 'no toml'; do
