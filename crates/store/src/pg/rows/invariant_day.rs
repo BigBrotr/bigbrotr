@@ -47,6 +47,14 @@ pub async fn put(c: &impl GenericClient, check: &Check) -> Result<(), Error> {
     Ok(())
 }
 
+/// Deletes the checks of the insert days from `day` on.
+pub async fn forget_from(c: &impl GenericClient, day: i32) -> Result<(), Error> {
+    c.execute("DELETE FROM invariant_day WHERE ins >= $1", &[&day])
+        .await
+        .map_err(pg_error("delete the checks of days that have not ended"))?;
+    Ok(())
+}
+
 /// The newest insert day up to `to` with every check; `None` with none.
 pub async fn last_whole(c: &impl GenericClient, to: i32) -> Result<Option<i32>, Error> {
     let at = "read the last checked insert day";

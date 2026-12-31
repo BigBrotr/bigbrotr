@@ -1205,7 +1205,7 @@ const INPUTS: [(&str, Edit, Edit, Edit); 21] = [
 // is the first of a new maintain; the first tick that reads the input with nothing wrong ends it. A rule that does not
 // fire starts at no such tick. Every rule is in the table but these: the rows of `RefusedHigh`, `ListedRelayDown`,
 // `RelayMapCycle`, `RoleLate` and `TextIndexStopped` (maintain keeps the stop in its row while ClickHouse is silent and
-// over a restart) and the waits of `ClickHouseBusy` always hold a value, maintain counts that of `EngineDown` itself, and
+// over a restart), the waits of `ClickHouseBusy` and the prune of `PruneStands` always hold a value, maintain counts that of `EngineDown` itself, and
 // `RoleDown` has `a_start_ends_no_role_down`, and `LiveStopped` has `live_that_stands_still_is_told`. `InsertRejected` ends 10 min after the last refusal (`one_refusal_one_message`), and the
 // restarts of an engine have `an_engine_that_starts_again`. Source of truth: docs/spec/flow.md#alerts (the alert state:
 // "a value that was not read ends no alert").
@@ -1220,6 +1220,7 @@ fn a_reading_that_fails_ends_no_alert() {
         "PostgresRestarts",
         "ClickHouseRestarts",
         "ClickHouseBusy",
+        "PruneStands",
         "RoleDown",
         "RoleLate",
         "TextIndexStopped",

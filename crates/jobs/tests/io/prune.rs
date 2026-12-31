@@ -4,12 +4,13 @@
 use std::cell::Cell;
 use std::num::NonZeroU16;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use bigbrotr_core::{KindPolicy, Level};
 use bigbrotr_jobs::io::import::Said;
+use bigbrotr_store::ops::doctor::{self, Finding};
 use bigbrotr_store::ops::prune::{self, Action, History, Month};
-use bigbrotr_store::ops::{Hooks, OpsReport, doctor};
+use bigbrotr_store::ops::{Hooks, OpsReport};
 use bigbrotr_store::pg::rows::governor::Bulk;
 use bigbrotr_store::pg::rows::seen;
 
@@ -17,16 +18,23 @@ use crate::fixture::{CUT, NOV, OCT, Stored, stored};
 use crate::import::{
     Here, collect, folder_of, line, refused, session, waits_for_go_ahead, write_dump,
 };
+use crate::s3;
 
-/// `doctor --full` finds nothing, and exits 0: no day job checks the days of these tests.
-async fn doctor_clean(here: &Here) {
+/// What `doctor --full` finds: no day job checks the days of these tests. It exits 0.
+async fn findings(here: &Here) -> Vec<Finding> {
     let args = doctor::Args {
         full: true,
         ..doctor::Args::waiting(Duration::ZERO)
     };
     let doc = doctor::run_with(here.db.store(), args).await.unwrap();
-    assert!(doc.findings.is_empty(), "{:?}", doc.findings);
-    assert_eq!(OpsReport::Doctor(Box::new(doc)).exit_code(), 0);
+    let found = doc.findings.clone();
+    assert_eq!(OpsReport::Doctor(Box::new(doc)).exit_code(), 0, "{found:?}");
+    found
+}
+
+/// `doctor --full` finds nothing.
+async fn doctor_clean(here: &Here) {
+    assert_eq!(findings(here).await, []);
     here.db.known_by_the_rule().await;
 }
 
@@ -292,6 +300,47 @@ async fn a_folder_brings_back_what_a_prune_took() {
     let jobs = "SELECT name || ' ' || state FROM job WHERE name LIKE 'import:%'";
     assert_eq!(here.pg(jobs).await, ["import:2 done"]);
     doctor_clean(&here).await;
+}
+
+// Property: `doctor` counts no event of a folder import that was stopped between its events and its sightings as one that
+// lost its own: it exits 0 and names the import. A backup of that installation, restored into new engines, though live
+// was a day further: no event is there that nothing says who saw, and the same command reads the folder from the start and
+// brings the whole record; `doctor` names the locators that wait for their rebuild, and nothing else. Source of truth: the
+// four events of the folder written here, and `doctor`.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_folder_comes_whole_after_a_restore() {
+    let copies: [Stored; 4] = [1, 2, 3, 4].map(|at| stored(1, NOV + at, 1, &[], "text", CUT));
+    let (_dir, folder) = folder_of(&copies.map(|e| (e, 1))).await;
+    let here = Here::new().await;
+    let stopped = here.stopped_at(2, here.cmd(&folder, None)).await;
+    assert_eq!(stopped, None);
+    let events = "SELECT toString(count()) FROM events";
+    assert_eq!(here.ch(events).await, ["4"]);
+    let [found] = <[Finding; 1]>::try_from(findings(&here).await).unwrap();
+    assert!(
+        found.detail.starts_with("import:1 has not ended"),
+        "{found:?}"
+    );
+    let live = "INSERT INTO batch SELECT epoch + 1, 'live', w, ins + 1, 0, 1 FROM batch ORDER BY epoch DESC LIMIT 1";
+    here.db.postgres().execute(live, &[]).await.unwrap();
+
+    let target = s3::target(&s3::url(&format!("folder-{}", here.db.name()))).await;
+    let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap();
+    let id = s3::backup(&here.db, &target, now.as_secs() + 3_600).await;
+    let (new, doc) = s3::restored(&target, &id).await;
+    assert_eq!(doc.orphans_removed, 4, "{doc:?}");
+    let here = Here::of(new).await;
+    assert_eq!(here.ch(events).await, ["0"]);
+
+    let (report, _) = here.import(&folder, None).await.unwrap();
+    let sightings = &report.sightings;
+    assert_eq!(
+        (report.events.new, sightings.written, sightings.left_out),
+        (4, 4, 0)
+    );
+    let found = findings(&here).await;
+    assert!(found.iter().all(|f| f.key == "derived"), "{found:?}");
+    here.db.known_by_the_rule().await;
 }
 
 /// Where an import of a test reads its events.

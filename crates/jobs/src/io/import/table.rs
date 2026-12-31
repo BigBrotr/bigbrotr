@@ -339,10 +339,10 @@ impl Footer {
     /// alone, between the two marks that make a file of it: no row of the file is sent.
     pub(super) async fn read(job: Job<'_>, path: &Path) -> Result<Result<Footer, String>, Error> {
         const KIND: &str = "import.footer";
-        let bytes = match File::open(path).and_then(|mut file| parquet::footer(&mut file)) {
-            Ok(Some(bytes)) => hex::encode(bytes),
-            Ok(None) => return Ok(Err("it is no Parquet file".to_owned())),
-            Err(e) => return Ok(Err(format!("cannot be read: {e}"))),
+        let file = File::open(path).map_err(|e| format!("cannot be read: {e}"));
+        let bytes = match file.and_then(|mut file| parquet::footer(&mut file)) {
+            Ok((_, bytes)) => hex::encode(bytes),
+            Err(why) => return Ok(Err(why)),
         };
         let ask = |sql: String| -> Result<_, Error> {
             let query = run::open(job.store, &sql, &[], KIND)?;

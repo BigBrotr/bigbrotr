@@ -510,7 +510,8 @@ pub(crate) fn restore(doc: &RestoreDoc, style: &Style) -> String {
                 "{} with no sighting in the backup removed",
                 counted(style, n, "event", "events")
             ),
-            "they came while it was written; collect fetches them again".to_owned(),
+            "collect fetches them again, and an import that had not ended".to_owned(),
+            "brings its own when you run it again".to_owned(),
         ],
     };
     let orphans: Vec<_> = orphans.into_iter().map(|line| vec![line]).collect();

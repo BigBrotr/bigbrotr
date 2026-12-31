@@ -91,6 +91,37 @@ async fn found_by_the_pass() {
     assert_eq!(stored(&rig).await[3..], [(D + 3, 1, 0)]);
 }
 
+// Property: a folder brings its sightings after its last event, so no check of a day from the start of its import on is
+// stored while the import has not ended, stopped or not, and the tables go on; then these days are checked, with what came
+// since. Failing input: an event of the import whose sighting comes a day later. Source of truth: the events written here,
+// the job row of the import, and docs/spec/data.md#write-chain.
+#[tokio::test]
+async fn a_folder_that_did_not_end_holds_the_checks() {
+    let rig = Rig::new().await;
+    let of_import = Ev::new(1, &hex32(1, 2), T, &hex32(0xee, 2), D + 1).unseen();
+    rig.write(&[Ev::new(1, &hex32(1, 1), T, &hex32(2, 1), D), of_import])
+        .await;
+    let pg = rig.db.postgres();
+    let import = format!(
+        "INSERT INTO job (name, state, started, checkpoint) \
+         VALUES ('import:1', 'running', to_timestamp({}), '{{\"source\": {{\"name\": \"export:other\"}}}}')",
+        T + DAY + DAY / 2
+    );
+    pg.batch_execute(&import).await.unwrap();
+    let report = rig.run(D + 2).await;
+    assert_eq!(report.closed, Some(D + 2));
+    assert_eq!(stored(&rig).await, [(D, 0, 0)]);
+
+    lone_sighting(&rig, 2, D + 2).await;
+    let end = "UPDATE job SET state = 'done', ended = now() WHERE name = 'import:1'";
+    pg.batch_execute(end).await.unwrap();
+    rig.run(D + 2).await;
+    assert_eq!(
+        stored(&rig).await,
+        [(D, 0, 0), (D + 1, 0, 0), (D + 2, 0, 0)]
+    );
+}
+
 // Property: provenance `off` with no end, as an installation has it that writes none, stops no pass: its bodies are no
 // fault, and one of the day before is. Source of truth: the events written here and docs/spec/data.md#write-chain.
 #[tokio::test]

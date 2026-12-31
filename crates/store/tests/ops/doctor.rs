@@ -12,8 +12,8 @@ use std::time::{Duration, SystemTime};
 use bigbrotr_store::Store;
 use bigbrotr_store::chain::{self, Inputs};
 use bigbrotr_store::ops::doctor::{
-    Args, Day, DoctorDoc, Invariants, RECONCILE, Severity, broken_parts, closed_days, off_days,
-    put_checks, run_with,
+    Args, Day, DoctorDoc, Finding, Invariants, RECONCILE, Severity, broken_parts, closed_days,
+    is_closed, off_days, put_checks, run_with,
 };
 use bigbrotr_store::ops::prune::{self, History};
 use bigbrotr_store::ops::{Hooks, OpsCmd, OpsReport, compact};
@@ -976,7 +976,8 @@ async fn clean_end_on(store: &Store, ins: Day) {
 // open again. A day that has not ended is never closed. A running import keeps the day open the same way while it holds
 // its own job lock, and with that lock free while its number is open, which no release takes before the engine has ended
 // the insert of the dead process; with neither, a run that nobody ended closes the day. The days come oldest
-// first, from the first insert day of the record, and a checked day is not given again. Source of truth: the rule of
+// first, from the first insert day of the record, and a checked day is not given again; the check of a day that has not
+// ended goes. Source of truth: the rule of
 // docs/spec/statistics.md#day-job and #clean-stop, the `batch` rows written here on chosen insert days, the mark read
 // with `Store::collect_clean`, and the locks taken here.
 #[tokio::test]
@@ -1125,12 +1126,15 @@ async fn day_closure() {
         vec![D, D + 1, D + 2, D + 3]
     );
 
-    // Day D checked: the next call starts after it.
+    // Day D checked: the next call starts after it. So it does after a clock that was ahead, whose check says nothing.
     check(&db, D).await;
+    check(&db, D + 400).await;
+    assert!(!is_closed(db.store(), D + 4, D + 5).await.unwrap());
     assert_eq!(
         closed_days(db.store(), D + 5).await.unwrap(),
         vec![D + 1, D + 2, D + 3]
     );
+    assert!(stored_rows(&db).await.iter().all(|row| row.0 == D));
 }
 
 /// Epoch `number` with a copy of each of `events` from `relay`, sealed at second 1 of the insert day `ins`.
@@ -1637,6 +1641,47 @@ async fn closed_days_not_checked_are_said() {
     check_closed(&db, D + 2).await;
     let (exit, doc) = doctor_on(&db, D + 2, false).await;
     assert_eq!((exit, record_checks(&doc), left(&doc)), (3, (1, 0), None));
+}
+
+// Property: an event with no sighting is a fault, but not from the day on which the import of a folder started that has
+// not ended, on an open day and in `--full`: `doctor` names the import and exits 0. An event of the day before is one still,
+// and that of the import once the import has ended with no sighting of it. A file of events, whose blocks have both, holds
+// no day back. Source of truth: docs/spec/data.md#write-chain, the bodies seeded here with SQL.
+#[tokio::test]
+async fn an_import_of_a_folder_that_did_not_end() {
+    let db = TempDb::new().await;
+    let import = |source: &str, state: &str| {
+        format!(
+            "DELETE FROM job; INSERT INTO job (name, state, started, checkpoint) \
+             VALUES ('import:3', '{state}', to_timestamp({}), '{{\"source\": {{\"name\": \"{source}\"}}}}')",
+            i64::from(D + 1) * 86_400 + 5
+        )
+    };
+    body(&db, D + 1, 0xb1).await;
+    for (source, state, full, exit) in [
+        ("export:other", "running", false, 0),
+        ("export:other", "running", true, 0),
+        ("export:other", "failed", true, 0),
+        ("export:other", "done", true, 3),
+        ("jsonl:file", "running", false, 3),
+    ] {
+        let job = import(source, state);
+        db.postgres().batch_execute(&job).await.unwrap();
+        let (code, doc) = doctor_on(&db, D + 1, full).await;
+        let case = format!("{source} {state} {full}: {:?}", doc.findings);
+        assert_eq!(
+            (code, record_checks(&doc).1),
+            (exit, u64::from(exit > 0)),
+            "{case}"
+        );
+        let named = |f: &Finding| f.detail.starts_with("import:3 has not ended");
+        assert_eq!(doc.findings.iter().any(named), exit == 0, "{case}");
+    }
+    let job = import("export:other", "running");
+    db.postgres().batch_execute(&job).await.unwrap();
+    body(&db, D, 0xb2).await;
+    let (code, doc) = doctor_on(&db, D + 1, true).await;
+    assert_eq!((code, record_checks(&doc)), (3, (0, 1)));
 }
 
 /// The `config_log` row of a start of collect at `at_ms` with `provenance` (`all` or `off`).

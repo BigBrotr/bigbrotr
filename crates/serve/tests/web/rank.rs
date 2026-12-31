@@ -141,7 +141,7 @@ async fn the_run_stands_over_its_keys() {
     let own = page(addr, "/rank").await;
     let doc = document(addr, &own).await;
     has_items(&own, &doc);
-    assert_eq!(rows(&own, "keys").len(), 50);
+    assert_eq!(rows(&own, "keys").len(), 25);
     let alone = kinds_without_a_link(&own);
     assert!(alone.is_empty(), "{alone:?}");
     assert!(links(&own).contains(&"/kinds/3"));
@@ -200,9 +200,9 @@ async fn the_run_stands_over_its_keys() {
         assert!(is_there, "{href}: {}: {}", answer.status, answer.text());
     }
     let next = ways.iter().find(|href| href.contains("cursor=")).unwrap();
-    let last = page(addr, next).await;
-    has_items(&last, &document(addr, &last).await);
-    assert_eq!(rows(&last, "keys").len(), 10);
+    let second = page(addr, next).await;
+    has_items(&second, &document(addr, &second).await);
+    assert_eq!(rows(&second, "keys").len(), 25);
     let most = page(addr, "/rank?min_rank=90").await;
     has_items(&most, &document(addr, &most).await);
     assert_eq!(rows(&most, "keys").len(), 4);

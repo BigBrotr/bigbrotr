@@ -211,7 +211,7 @@ impl Reads<'_> {
     async fn version(&self, of: &Coordinate, version: &Version) -> Result<Body, LookupError> {
         self.query(&format!(
             "SELECT {FOUND} FROM bigbrotr.events AS e FINAL \
-             WHERE e.kind = {} AND e.pubkey = unhex('{}') AND e.created_at = {} AND e.id = unhex('{}')",
+             PREWHERE e.kind = {} AND e.pubkey = unhex('{}') AND e.created_at = {} AND e.id = unhex('{}')",
             of.kind.0,
             hex::encode(of.pubkey.0),
             version.created_at,

@@ -12,7 +12,9 @@ use bigbrotr_store::ops::backup::{Point, Run, run, run_with};
 use bigbrotr_store::pg::rows::job::{BACKUP_RUN, BACKUP_VERIFY, State};
 use bigbrotr_store::testkit::TempDb;
 
-use super::backup::{DEC, NOV, clean, entry, ids_at, insert, manifest, plan, start, target};
+use super::backup::{
+    DEC, NOV, clean, entry, ids_at, insert, manifest, plan, start, target, today_alone,
+};
 use super::governor::with_go_ahead;
 use super::restore::onto;
 
@@ -78,10 +80,10 @@ async fn target_of_another_installation() {
     let doc: serde_json::Value = serde_json::from_slice(&before[OWNER]).unwrap();
     assert_eq!(doc["id"], ours.as_str());
 
-    // Refused, also a run 40 days later, whose expiry would leave only the newest backup.
+    // Refused, also a run whose expiry would leave only the newest backup.
     let day = 86_400;
-    for at in [t0 + 60, t0 + 40 * day] {
-        refused(&run(b.store(), &target, plan(at)).await.unwrap_err());
+    for at in [t0 + 60, t0 + 2 * day] {
+        refused(&run(b.store(), &target, today_alone(at)).await.unwrap_err());
     }
     let v = super::verify::v();
     refused(
@@ -117,8 +119,8 @@ async fn target_of_another_installation() {
     );
     assert!(m.tables.iter().all(|e| e.piece.ends_with(&second)));
     let before = all(&target).await;
-    for at in [t0 + 180, t0 + 40 * day] {
-        refused(&run(a.store(), &target, plan(at)).await.unwrap_err());
+    for at in [t0 + 180, t0 + 2 * day] {
+        refused(&run(a.store(), &target, today_alone(at)).await.unwrap_err());
     }
     assert_eq!(all(&target).await, before);
 
@@ -199,14 +201,15 @@ async fn taken_over_in_an_expiry() {
     insert(&b, DEC, 3, 0).await;
     let t0 = start();
     let mut ids = Vec::new();
-    for at in [t0, t0 + 60, t0 + 120] {
+    let next = t0 + 86_400;
+    for at in [t0, next, next + 60] {
         ids.push(run(a.store(), &target, plan(at)).await.unwrap().id);
     }
     let taken = Hooks::awaiting(Point::Removed, async {
-        let doc = run(b.store(), &target, over(t0 + 180)).await.unwrap();
+        let doc = run(b.store(), &target, over(next + 120)).await.unwrap();
         ids.push(doc.id);
     });
-    let e = run_with(a.store(), &target, plan(t0 + 40 * 86_400), taken).await;
+    let e = run_with(a.store(), &target, today_alone(next + 86_400), taken).await;
     let e = e.unwrap_err();
     assert_eq!(e.exit_code(), 1, "{e}");
     assert!(e.to_string().contains("another installation took"), "{e}");
