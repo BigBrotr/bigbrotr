@@ -564,6 +564,8 @@ elif mode == "weights":
         r = re.match(r"^test result: .* finished in ([0-9.]+)s$", line)
         if re.match(r"^\s+Doc-tests \S+$", line):
             doc = True
+        elif re.match(r"^the filled databases: \d+ s$", line):  # its eight places are empty meanwhile (filled)
+            seconds["--test questions"] = seconds.get("--test questions", 0) + 8 * int(line.split()[-2])
         elif r and doc:
             seconds["--doc"], doc = seconds.get("--doc", 0) + float(r.group(1)), False
     for u, s in sorted(seconds.items(), key=lambda kv: (-kv[1], kv[0])):
@@ -713,17 +715,22 @@ covered() {
 # The databases that the tests of questions read (docs/spec/code.md#filled): the test "fill" of the test binary
 # "questions" makes each copy that is not there. $@: the selectors of a share, of which one alone has that binary. A
 # step of its own, because the fill takes minutes: in a test it would meet HARD, and the tests beside it would wait and
-# count its seconds. Red, or longer than FILL_TIME seconds, it ends the share with no test run. What it prints stands
-# behind "    | ", so nothing of it reads as a line of a test. full does not need it: with no hard limit on the
+# count its seconds. Red, or longer than FILL_TIME seconds, or with no test "fill" there, it ends the share with no test
+# run. What a red one printed stands behind "    | ", so nothing of it reads as a line of a test. full does not need it: with no hard limit on the
 # development host the first test that asks for a copy makes it.
-FILL_TIME=900
+FILL_TIME=900  # 117 s on the busy development host with 24 cores (2026-12-31); a hosted machine has 4
 filled() {
   case " $* " in *" --test questions "*) ;; *) return 0 ;; esac
   said=$(mktemp); red=0; began=$(date +%s)
+  echo "makes the filled databases, $FILL_TIME s at most"
   timeout "$FILL_TIME" cargo test --workspace --locked --test questions -- --exact fill --nocapture > "$said" 2>&1 || red=$?
-  sed 's/^/    | /' "$said"; rm -f "$said"
+  # with 0 it can have run no test: of another name, in a module, or ignored
+  if [ "$red" = 0 ] && ! grep -q '^test result: ok\. 1 passed;' "$said"; then red="no test fill"; fi
+  [ "$red" = 0 ] || tr '\r' '\n' < "$said" | sed 's/^/    | /'
+  rm -f "$said"
   echo "the filled databases: $(( $(date +%s) - began )) s"
-  [ "$red" = 0 ] || { echo "tools/gate: the filled databases are not made (exit $red): no test of this share runs" >&2; return 1; }
+  if [ "$red" = 124 ]; then red="longer than $FILL_TIME s"; fi
+  [ "$red" = 0 ] || { echo "tools/gate: the filled databases are not made ($red): no test of this share runs" >&2; return 1; }
 }
 
 # Share I/N ($1) of the test units: its build while the engines start, then its tests under nextest, as full runs
@@ -731,7 +738,7 @@ filled() {
 # features; only the target selectors and the filter of a cut unit differ. --no-fail-fast: a red test stops no share. Every test of the share
 # runs, and then its doc tests (cargo test: nextest runs none), so a hosted run names every failed test:
 # tools/merge-train reads them as the baseline while hosted dev is red, and a test after a red one is never left out.
-# The share is red when nextest or the doc tests were.
+# The share is red when nextest or the doc tests were. A share whose databases are not filled runs none of them.
 share() {
   plan=$(units part "${1%/*}" "${1#*/}")
   targets=$(echo "$plan" | sed -n 1p)  # --lib, --bin NAME, --test NAME
@@ -936,13 +943,15 @@ out of b" ] && [ -e "$ws/ran-a" ] && [ -e "$ws/ran-c" ] || fail "17. the self-te
   # The filled databases: made after the build and before the tests of the share that has the binary "questions", and of
   # no other; red, no test and no doc test runs, and no line of it reads as one of a test.
   fill="test --workspace --locked --test questions -- --exact fill --nocapture"
-  for ends in 0 101; do
+  # its exit code, the tests that it ran, and what is to come of it: 0 with no test is red too
+  for case in "0 1 0" "101 0 1" "124 0 1" "0 0 1"; do
+    ends=${case%% *}; want=${case##* }; ran=${case#* }; ran="${ran% *} passed; 0 failed;"
     : > "$ws/calls"
     ( filled --lib --test both; filled --test questions_b
-      timeout() { shift; "$@"; }
-      cargo() { echo "$*" >> "$ws/calls"; echo "test result: ok. 1 passed; 0 failed"; return "$ends"; }; filled --lib --test questions ) > "$ws/log" 2>&1 &
+      timeout() { [ "$1" = "$FILL_TIME" ] || return 9; shift; "$@"; }
+      cargo() { echo "$*" >> "$ws/calls"; printf '%s\n' "     Summary [   0.012s] 2 tests run: 1 passed, 1 failed, 0 skipped" "  TRY 2 FAIL [   7.003s] (2/2) a::t m::x" "test result: ok. $ran"; return "$ends"; }; filled --lib --test questions ) > "$ws/log" 2>&1 &
     if wait $!; then got=0; else got=1; fi
-    [ "$got" = "$(( ends > 0 ))" ] && [ "$(cat "$ws/calls")" = "$fill" ] || fail "12. the fill ended with $got for $ends: $(cat "$ws/calls" "$ws/log")"
+    [ "$got" = "$want" ] && [ "$(cat "$ws/calls")" = "$fill" ] || fail "12. the fill ended with $got for $case: $(cat "$ws/calls" "$ws/log")"
     [ "$(passed "$ws/log")" = 0 ] && [ -z "$(units failed "$ws/log")" ] || fail "12. a line of the fill reads as one of a test: $(cat "$ws/log")"
   done
   : > "$ws/calls"
@@ -983,6 +992,8 @@ out of b" ] && [ -e "$ws/ran-a" ] && [ -e "$ws/ran-c" ] || fail "17. the self-te
   [ "$(units failed "$ws/log")" = "a::bin/b m::red" ] || fail "15. the failed tests of a log: $(units failed "$ws/log")"
   [ "$(passed "$ws/log")" = 5 ] || fail "15. the tests that passed in a log with a failed and a flaky test: $(passed "$ws/log")"
   [ "$(cd "$ws" && units weights "$ws/log" | tr '\n' ' ')" = "--test t 9 --bin b 7 --doc 5 " ] || fail "15. the seconds of each unit: $(cd "$ws" && units weights "$ws/log")"
+  echo "the filled databases: 100 s" > "$ws/fill"
+  [ "$(cd "$ws" && units weights "$ws/fill")" = "--test questions 800" ] || fail "15. the weight of a fill: $(cd "$ws" && units weights "$ws/fill")"
   # The test time of that log: every try counts in the test seconds (6.004 + 1.250 + 2.004 + 0.005 + 7.003 + 0.504),
   # a test counts once with its longest try; a test that nextest stopped at the hard limit is a test line too.
   want=$(printf '%s\n' "test time: 17 test-s in 4 tests, 4.2 s per test" "over 30 s: 0 tests, 0 test-s" \
@@ -1078,7 +1089,7 @@ case "$mode" in
     if [ -z "${CI:-}" ] && [ -z "${GATE_PINNED:-}" ] && command -v taskset > /dev/null; then
       GATE_PINNED=1 exec taskset -c "$GATE_CPUS" sh "$0" __full "$@"
     fi
-    trap 'rm -f "${up_log:-}" "${built:-}" "${limits:-}"' EXIT  # the temporary files of start_engines, full and nextest, also on a red exit
+    trap 'rm -f "${up_log:-}" "${built:-}" "${limits:-}" "${said:-}"' EXIT  # the temporary files of start_engines, full, nextest and filled, also on a red exit
     unset RUSTC_WRAPPER
     export RUST_TEST_THREADS=8   # the gate owns its cores: not the 4 of the agents' environment
     unset CARGO_BUILD_JOBS        # nor their 2 build jobs
