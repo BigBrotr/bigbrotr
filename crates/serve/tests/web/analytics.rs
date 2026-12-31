@@ -1370,6 +1370,8 @@ async fn what_is_not_known_is_no_zero() {
     let says = "none of the 500 notes of November 2026 that were expected on the relay is known to be missing";
     assert!(one.contains(says), "{one}");
     assert!(!one.contains("was expected on the relay"), "{one}");
+    let two = "not asked again yet it removed";
+    assert!(one.contains(two) && !one.contains("it never gave"), "{one}");
 
     let spread = words(&page(addr, "/stats/arrival-spread").await);
     for wanted in [

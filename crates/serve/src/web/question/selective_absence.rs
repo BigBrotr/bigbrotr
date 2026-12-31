@@ -468,6 +468,9 @@ impl Expected {
             Some(_) => format!("{expected} are missing there"),
             None => format!("none {expected} is known to be missing, and no audit looked for them"),
         };
+        // where it is not known the words say so
+        let never = item.refused_or_never;
+        let never = never.map(|n| (fmt::number(n), "it never gave".to_owned()));
         let answer = Answer {
             value: match item.missing_share {
                 Some(_) => missing(item).into(),
@@ -475,10 +478,10 @@ impl Expected {
             },
             words: fmt::said(&words),
             change: None,
-            also: vec![
-                (known(item.refused_or_never), "it never gave".to_owned()),
-                (removed(item.removed, item.audited), "it removed".to_owned()),
-            ],
+            also: never
+                .into_iter()
+                .chain([(removed(item.removed, item.audited), "it removed".to_owned())])
+                .collect(),
         };
         Some(answer.into())
     }
