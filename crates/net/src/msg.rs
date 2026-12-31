@@ -1,8 +1,7 @@
-//! The message codec of a relay socket: the relay messages that the actor reads and the client messages that it
-//! sends, of NIP-01 (docs/spec/collect.md#live) and, inside a NIP-77 session, of NIP-45 and NIP-77
-//! (docs/spec/collect.md#nip77). Strict JSON for the frame; the event object is only delimited here, and
-//! `core::verify::admit` reads it strictly. Every allocation holds bytes of the input, so the WebSocket message
-//! limit bounds it (docs/spec/code.md#fuzz, `relay_msg`).
+//! The message codec of a relay socket: the relay messages that the actor reads and the client messages that it sends,
+//! of NIP-01 and, inside a NIP-77 session, of NIP-45 and NIP-77. Strict JSON for the frame; the event object is only
+//! delimited here, and `core::verify::admit` reads it strictly. Every allocation holds bytes of the input, so the
+//! WebSocket message limit bounds it.
 
 use std::fmt::Write as _;
 use std::sync::Arc;
@@ -225,13 +224,12 @@ pub struct Filter {
     pub limit: Option<u32>,
 }
 
-/// The kinds of `Filter::newest`: the profile, the notes, the follows and the relay list that most clients ask for
-/// (docs/spec/census.md#read-filter).
+/// The kinds of `Filter::newest`: the profile, the notes, the follows and the relay list that most clients ask for.
 const CLIENT_KINDS: [Kind; 4] = [Kind(0), Kind(1), Kind(3), Kind(10002)];
 
 impl Filter {
-    /// The newest `limit` events that a client asks for: the filter of a check, of a validation and of the alias test
-    /// (docs/spec/census.md#read-filter). A filter with no kinds is refused by relays that answer every client.
+    /// The newest `limit` events that a client asks for: the filter of a check, of a validation and of the alias test.
+    /// A filter with no kinds is refused by relays that answer every client.
     pub fn newest(limit: u32) -> Filter {
         Filter {
             kinds: Some(CLIENT_KINDS.into()),
@@ -286,8 +284,7 @@ pub enum ClientMsg {
     Close {
         sub: String,
     },
-    /// `NEG-OPEN` of the window of `filter`, with the kinds of the history sessions when they are listed
-    /// (docs/spec/config.md#filters).
+    /// `NEG-OPEN` of the window of `filter`, with the kinds of the history sessions when they are listed.
     NegOpen {
         sub: String,
         filter: Filter,

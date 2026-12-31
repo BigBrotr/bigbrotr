@@ -1,5 +1,5 @@
-//! The handshake of the `ssl` check (docs/spec/census.md#checks): one TLS handshake with the host and port of a relay,
-//! over a connection of the dial guard, that gives the certificate and what its verification found.
+//! The handshake of the `ssl` check: one TLS handshake with the host and port of a relay, over a connection of the dial
+//! guard, that gives the certificate and what its verification found.
 //!
 //! The handshake goes on when the certificate does not verify, so its protocol version is known. Nothing is sent over
 //! it: the connection ends inside `handshake`, and no caller gets it. The signature of the handshake is checked in

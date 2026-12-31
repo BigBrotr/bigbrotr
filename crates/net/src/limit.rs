@@ -1,7 +1,7 @@
-//! The message limit under the WebSocket layer (docs/spec/config.md#event-size, docs/spec/flow.md#path, step 2):
-//! a data message above the limit is read and dropped as its bytes arrive, and the socket stays open. tungstenite
-//! refuses such a frame at its header and leaves the payload on the stream, so a socket that met one could only
-//! close, and each new connection took one of the budget of the relay (`addr::CONNECTIONS_PER_RELAY`).
+//! The message limit under the WebSocket layer: a data message above the limit is read and dropped as its bytes arrive,
+//! and the socket stays open. tungstenite refuses such a frame at its header and leaves the payload on the stream, so a
+//! socket that met one could only close, and each new connection took one of the budget of the relay
+//! (`addr::CONNECTIONS_PER_RELAY`).
 //!
 //! `Limit` reads the bytes of the relay before tungstenite does, above TLS on a `wss` socket (`dial::upgrade`).
 //!
@@ -20,9 +20,9 @@
 //! reads the frame (`Limit::mark`). No relay byte becomes a mark, and a mark holds no secret that a pong could echo.
 //!
 //! On a live socket (`client` with a reserve) a text message above the socket reserve waits at its frame header for the
-//! bytes above the reserve from the message pool (docs/spec/flow.md#permits, item 5): a `Large` mark before the
-//! header asks for them, and no byte of the socket is read until the actor grants them (`Limit::grant`). The bytes of
-//! the read that held the header stay unparsed meanwhile: at most one chunk, inside the reserve.
+//! bytes above the reserve from the message pool: a `Large` mark before the header asks for them, and no byte of the
+//! socket is read until the actor grants them (`Limit::grant`). The bytes of the read that held the header stay
+//! unparsed meanwhile: at most one chunk, inside the reserve.
 
 use std::collections::VecDeque;
 use std::future::Future;
@@ -48,8 +48,7 @@ const HEADER_MAX: usize = 14;
 /// The frame of a mark: FIN, the binary opcode, no payload.
 const MARK_FRAME: [u8; 2] = [0x82, 0];
 
-/// The bytes of a live text message that sit in the fixed socket reserve, outside the pools (docs/spec/flow.md#permits,
-/// item 5).
+/// The bytes of a live text message that sit in the fixed socket reserve, outside the pools.
 pub(crate) const RESERVE: u64 = 128 * 1024;
 
 /// The upgrade of `io` to a WebSocket, with the frames above `max` bytes dropped, and the headers of its `101`. Any answer other than `101` is
@@ -112,9 +111,9 @@ impl<S: std::fmt::Debug> std::fmt::Debug for Limit<S> {
     }
 }
 
-/// The bandwidth budget of a history socket (docs/spec/flow.md#governor, "Bandwidth"): no byte is read beyond the
-/// bytes taken. The first take of a request comes from the actor (`Limit::allow`); the reads past it take `CHUNK` at
-/// a time as they come, and while such a take waits the socket is not read.
+/// The bandwidth budget of a history socket: no byte is read beyond the bytes taken. The first take of a request comes
+/// from the actor (`Limit::allow`); the reads past it take `CHUNK` at a time as they come, and while such a take waits
+/// the socket is not read.
 struct Gate {
     bandwidth: Bandwidth,
     held: Option<Take>,
@@ -197,9 +196,8 @@ impl<S> Limit<S> {
         &self.io
     }
 
-    /// The limit of the messages that start from here on: a NIP-77 session reads its frames on the history socket
-    /// with a limit of its own (docs/spec/flow.md#path, step 2). The limit of tungstenite, set at the upgrade, must
-    /// not be below it.
+    /// The limit of the messages that start from here on: a NIP-77 session reads its frames on the history socket with
+    /// a limit of its own. The limit of tungstenite, set at the upgrade, must not be below it.
     pub(crate) fn set_max(&mut self, max: usize) {
         self.frames.max = u64::try_from(max).unwrap_or(u64::MAX);
     }

@@ -34,8 +34,8 @@ fn references_resolve() {
     assert_eq!(next.authority(), "b.example:8443");
 }
 
-/// Property: the NIP-11 URL of a relay is the relay with `https` for `wss` and `http` for `ws`, the path kept and
-/// `/` for the root (docs/spec/census.md#checks, row `nip11`).
+/// Property: the NIP-11 URL of a relay is the relay with `https` for `wss` and `http` for `ws`, the path kept and `/`
+/// for the root.
 #[test]
 fn nip11_url_of_a_relay() {
     for (relay, want) in [
@@ -52,9 +52,9 @@ fn nip11_url_of_a_relay() {
     }
 }
 
-/// Property: a target that a URL rule rejects is not followed, with that rule; a target at a literal blocked
-/// address or `localhost` is `blocked-address`, every other one `http` with the status. Source of truth: the
-/// URL rules R1 to R10 of docs/spec/census.md#url-rules with `http` and `https`.
+/// Property: a target that a URL rule rejects is not followed, with that rule; a target at a literal blocked address or
+/// `localhost` is `blocked-address`, every other one `http` with the status. Source of truth: the rules of a relay URL
+/// with `http` and `https`.
 #[test]
 fn hostile_locations_refused() {
     let base = at("http://a.example/");

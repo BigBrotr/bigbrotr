@@ -1,9 +1,8 @@
-//! Property: rule 3 "fuzzed" (docs/spec/code.md#dependency-rules): each public parser of `core` and of `net`, a
-//! public function (`pub fn`, also `const`, `async` or `unsafe`) that takes outside bytes (`&[u8]`, `&str`, `Bytes`
-//! or a `Received`), is called by a target under crates/<crate>/fuzz/fuzz_targets/ (docs/spec/code.md#fuzz). One
-//! check for both crates: `net` is the upper one. A function whose `&str` is only a key, never parsed, says so in a
-//! comment line `// Not a parser: <why>` among the lines right above it. Source of truth: the source files and the
-//! targets themselves, not a list kept beside them.
+//! Property: rule 3 "fuzzed": each public parser of `core` and of `net`, a public function (`pub fn`, also `const`,
+//! `async` or `unsafe`) that takes outside bytes (`&[u8]`, `&str`, `Bytes` or a `Received`), is called by a target
+//! under crates/<crate>/fuzz/fuzz_targets/. One check for both crates: `net` is the upper one. A function whose `&str`
+//! is only a key, never parsed, says so in a comment line `// Not a parser: <why>` among the lines right above it.
+//! Source of truth: the source files and the targets themselves, not a list kept beside them.
 
 // clippy.toml allows unwrap in #[test] functions only; the helpers below are test code too.
 #![allow(clippy::unwrap_used, clippy::panic)]
@@ -35,8 +34,10 @@ fn rust_files(dir: &Path) -> Vec<PathBuf> {
 fn parsers(src: &Path) -> Vec<String> {
     let mut found = Vec::new();
     for file in rust_files(src) {
+        if file.file_name().is_some_and(|name| name == "tests.rs") {
+            continue;
+        }
         let text = std::fs::read_to_string(&file).unwrap();
-        let text = text.split("#[cfg(test)]").next().unwrap();
         for (at, _) in text.match_indices("pub ") {
             let mut rest = &text[at + 4..];
             while let Some(q) = QUALIFIERS.iter().find(|q| rest.starts_with(**q)) {

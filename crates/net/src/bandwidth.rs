@@ -1,6 +1,6 @@
-//! The bandwidth budget of one process (docs/spec/flow.md#governor, "Bandwidth"): the bytes received for history and
-//! audit, at most `bandwidth` a second. It fills at that rate, holds at most 1 s of it, and is empty at the start.
-//! Every take waits in one queue, first in, first out, so small takes cannot keep a large one waiting for ever.
+//! The bandwidth budget of one process: the bytes received for history and audit, at most `bandwidth` a second. It
+//! fills at that rate, holds at most 1 s of it, and is empty at the start. Every take waits in one queue, first in,
+//! first out, so small takes cannot keep a large one waiting for ever.
 //!
 //! The budget counts whole KiB: a tokio `Semaphore`, which is first in, first out also for `acquire_many`, holds one
 //! permit per KiB, so a budget of any `bandwidth` fits its `u32` takes. A take rounds up; the refill and the budget

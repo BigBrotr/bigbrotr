@@ -348,11 +348,11 @@ fn fragments_that_sum_to_the_limit() {
     }
 }
 
-/// The pool wait at the frame header (docs/spec/flow.md#permits, item 5), with a reserve of 1,000 bytes: a message
-/// under the reserve, one of 50,000 bytes (it waits for 49,000), one in three fragments of 600 (it waits at the second
-/// for 200 and at the third for 600), one above the limit (dropped, it asks nothing), one at the reserve exactly. At
-/// each wait the next read returns `Pending` and reads nothing; the bytes read from the socket end at most one chunk
-/// after the header that waits. tungstenite reads every message whole after its grant.
+/// The pool wait at the frame header, with a reserve of 1,000 bytes: a message under the reserve, one of 50,000 bytes
+/// (it waits for 49,000), one in three fragments of 600 (it waits at the second for 200 and at the third for 600), one
+/// above the limit (dropped, it asks nothing), one at the reserve exactly. At each wait the next read returns `Pending`
+/// and reads nothing; the bytes read from the socket end at most one chunk after the header that waits. tungstenite
+/// reads every message whole after its grant.
 #[test]
 fn waits_for_the_pool_at_the_header() {
     let (reserve, max) = (1_000, 100_000);

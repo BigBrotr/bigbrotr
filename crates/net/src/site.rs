@@ -1,5 +1,5 @@
-//! The pages of the documentation site that a text names (docs/spec/cli.md#rules): a person has an install folder and a
-//! browser, never the repository.
+//! The pages of the documentation site that a text names: a person has an install folder and a browser, never the
+//! repository.
 
 /// The home page, for a text that is read for longer than one release: it names no version.
 pub const HOME: &str = crate::site!();
@@ -43,7 +43,7 @@ mod texts {
     use super::{PAGES, docs, here};
 
     // Property: each address of the documentation has the version of this binary and a page of the closed list, and a
-    // page that is not in it stops a test. Source of truth: docs/spec/cli.md#rules (`https://bigbrotr.com/docs/0.3/backup`).
+    // page that is not in it stops a test. Source of truth: `https://bigbrotr.com/docs/0.3/backup`, by hand.
     #[test]
     fn docs_urls_of_the_closed_list() {
         let version = env!("CARGO_PKG_VERSION").rsplit_once('.').unwrap().0;

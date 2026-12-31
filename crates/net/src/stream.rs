@@ -1,5 +1,5 @@
 //! The TCP connection to a relay or to its proxy, which counts the bytes that it reads: below TLS, because of a short
-//! connection the handshake is the larger part (docs/spec/flow.md#transfer).
+//! connection the handshake is the larger part.
 
 use std::io::{self, IoSlice};
 use std::pin::Pin;

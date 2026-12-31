@@ -1,11 +1,10 @@
-//! The dial guard (docs/spec/census.md#dial-guard, docs/spec/collect.md#dial-guard): the one function that opens a
-//! socket to a relay. It resolves the host once, refuses the connection when any answer is in the address table of
-//! `core::url::blocked` or is an engine endpoint, connects only to a checked address (both families by RFC 8305),
-//! and upgrades to a WebSocket that must answer `101`: a redirect is never followed. It reports what the `open` rows
-//! of both roles store (docs/spec/census.md#check-result): the time of each phase, the TCP outcome of each family,
-//! and the kept headers of an answer other than `101`. `reach` is the part that the NIP-11 GET of `fetch` shares: the
-//! guarded connection up to TLS. A Tor relay is reached through the proxy of the guard (`crate::socks`), with no
-//! lookup.
+//! The dial guard: the one function that opens a socket to a relay. It resolves the host once, refuses the connection
+//! when any answer is in the address table of `core::url::blocked` or is an engine endpoint, connects only to a checked
+//! address (both families by RFC 8305), and upgrades to a WebSocket that must answer `101`: a redirect is never
+//! followed. It reports what the `open` rows of both roles store: the time of each phase, the TCP outcome of each
+//! family, and the kept headers of an answer other than `101`. `reach` is the part that the NIP-11 GET of `fetch`
+//! shares: the guarded connection up to TLS. A Tor relay is reached through the proxy of the guard (`crate::socks`),
+//! with no lookup.
 
 use std::fmt;
 use std::future::Future;
@@ -46,10 +45,10 @@ pub const OPEN_TIMEOUT: Duration = Duration::from_secs(10);
 pub const TOR_OPEN_TIMEOUT: Duration = Duration::from_secs(30);
 /// RFC 8305, Connection Attempt Delay: the first IPv4 attempt starts this long after the first IPv6 attempt.
 pub const ATTEMPT_DELAY: Duration = Duration::from_millis(250);
-/// `SO_RCVBUF` of a relay socket (docs/spec/flow.md#path, step 1).
+/// `SO_RCVBUF` of a relay socket.
 pub const RECEIVE_BUFFER: usize = 128 * 1024;
-/// The most bytes the WebSocket layer holds unsent (docs/spec/flow.md#path, step 2). A relay that pings and reads
-/// nothing gets one pong held and the rest dropped, and a send over it fails, which ends the socket.
+/// The most bytes the WebSocket layer holds unsent. A relay that pings and reads nothing gets one pong held and the
+/// rest dropped, and a send over it fails, which ends the socket.
 const SEND_BUFFER: usize = 1 << 20;
 /// The bytes that tungstenite takes from the layer below at once, a buffer that each socket holds and that the library
 /// fills with zeros before each read (its default is 128 KiB). `limit` hands over at most `CHUNK`.
@@ -69,19 +68,18 @@ pub struct Guard {
     tls: Result<Arc<ClientConfig>, DialError>,
     /// The roots of `tls`, for the `ssl` check, which reads a certificate that does not verify too (`crate::ssl`).
     pub(crate) roots: Arc<RootCertStore>,
-    /// The `User-Agent` of every upgrade and every HTTP request (docs/spec/collect.md#user-agent).
+    /// The `User-Agent` of every upgrade and every HTTP request.
     agent: HeaderValue,
     /// The way to Tor relays; `None`: they are not dialled.
     tor: Option<socks::Route>,
-    /// The archive relay of this installation, which it never reads (docs/spec/config.md#serve, `url`).
+    /// The archive relay of this installation, which it never reads.
     own: Option<RelayUrl>,
     /// What every connection of this guard and of its clones read (`crate::stream::Stream`).
     received: Arc<AtomicU64>,
 }
 
 impl Default for Guard {
-    /// A `test-dial` build allows loopback and the Compose test network too; nothing else differs
-    /// (docs/spec/code.md#replay).
+    /// A `test-dial` build allows loopback and the Compose test network too; nothing else differs.
     fn default() -> Self {
         Self {
             test_network: cfg!(feature = "test-dial"),
@@ -145,8 +143,8 @@ impl Guard {
         &self.agent
     }
 
-    /// Trusts `roots` instead of the `webpki-roots` roots: the guard of a test that dials the TLS front of the
-    /// tests. Not in a release build, so no role can give its guard other roots (docs/spec/census.md#dial-guard).
+    /// Trusts `roots` instead of the `webpki-roots` roots: the guard of a test that dials the TLS front of the tests.
+    /// Not in a release build, so no role can give its guard other roots.
     #[cfg(any(test, feature = "test-dial"))]
     pub fn with_roots(mut self, roots: RootCertStore) -> Self {
         self.roots = Arc::new(roots);
@@ -214,8 +212,7 @@ impl Guard {
         url::blocked(target)
     }
 
-    /// Whether `ip` is a public address: the place of a private or a shared one is not known
-    /// (docs/spec/nip66.md#announcement, the vantage).
+    /// Whether `ip` is a public address: the place of a private or a shared one is not known.
     pub fn public(&self, ip: IpAddr) -> bool {
         self.block(ip).is_none()
     }
@@ -332,7 +329,7 @@ pub enum Why {
     Engine,
 }
 
-/// Why a dial failed. `Display` gives the reason of docs/spec/collect.md#dial-guard.
+/// Why a dial failed. `Display` gives the reason.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum DialError {
     /// An overlay name (`.onion`, `.i2p`, `.loki`) of a network that the guard does not dial, or that has no address; or
@@ -361,11 +358,11 @@ pub enum DialError {
     Closed,
     /// The upgrade answer broke the WebSocket handshake.
     Protocol,
-    /// No live socket: every address of the race holds its cap of live sockets (docs/spec/collect.md#limits). The
-    /// relay's socket state is `revisit`; no connection was made and it is no failure.
+    /// No live socket: every address of the race holds its cap of live sockets. The relay's socket state is `revisit`;
+    /// no connection was made and it is no failure.
     Revisit,
     /// The refusal pause of the host runs: a socket that is not live does not wait for its end (`Table::admit`). No
-    /// connection was made and it is no failure (docs/spec/collect.md#backoff).
+    /// connection was made and it is no failure.
     Paused(Pause),
 }
 
@@ -397,10 +394,10 @@ impl fmt::Display for DialError {
 impl core::error::Error for DialError {}
 
 impl DialError {
-    /// The reason of an `open` row (docs/spec/census.md#check-result) for this failure; `DialError::Http` gives its
-    /// status in `http_status`. A socket that the relay closed during TLS or the upgrade broke the handshake:
-    /// `protocol`. `revisit` and `paused` are no relay evidence: no connection was made; a dial of the census or the
-    /// CLI (`Kind::Other`) never gets `revisit`, and a live dial never gets `paused`.
+    /// The reason of an `open` row for this failure; `DialError::Http` gives its status in `http_status`. A socket that
+    /// the relay closed during TLS or the upgrade broke the handshake: `protocol`. `revisit` and `paused` are no relay
+    /// evidence: no connection was made; a dial of the census or the CLI (`Kind::Other`) never gets `revisit`, and a
+    /// live dial never gets `paused`.
     pub fn reason(&self) -> CheckReason {
         match self {
             DialError::NotApplicable => CheckReason::NotApplicable,
@@ -470,7 +467,7 @@ impl Family {
     }
 }
 
-/// The TCP outcome of one family: `tcp_v4` and `tcp_v6` of docs/spec/census.md#check-result.
+/// The TCP outcome of one family: the census stores it as `tcp_v4` and `tcp_v6`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Tcp {
     Ok,
@@ -479,7 +476,7 @@ pub enum Tcp {
     Timeout,
     PortClosed,
     Unreachable,
-    /// No route for the family on this host (`ENETUNREACH`): a local fault (docs/spec/census.md#canary).
+    /// No route for the family on this host (`ENETUNREACH`): a local fault.
     Monitor,
 }
 
@@ -532,8 +529,8 @@ impl Outcomes {
     }
 }
 
-/// The outcome of each family, final once the attempt that lost has ended: it runs on to the open timeout at most
-/// (docs/spec/census.md#health-evidence). The census awaits it; collect keeps only `Dialed::family`.
+/// The outcome of each family, final once the attempt that lost has ended: it runs on to the open timeout at most. The
+/// census awaits it; collect keeps only `Dialed::family`.
 #[derive(Debug, Default)]
 pub struct Families {
     /// The outcomes when the dial returned; an attempt still running counts as `timeout`, which it becomes when it
@@ -584,10 +581,9 @@ impl Families {
     }
 }
 
-/// The time of each phase of the open, in whole milliseconds; a phase not reached or not used is `None`, never 0
-/// (docs/spec/census.md#check-result). `ms` runs from the start of the TCP attempt that won to the end of the
-/// last phase reached, and equals `tcp_ms + tls_ms + upgrade_ms`: each phase is the difference of two times rounded
-/// once.
+/// The time of each phase of the open, in whole milliseconds; a phase not reached or not used is `None`, never 0. `ms`
+/// runs from the start of the TCP attempt that won to the end of the last phase reached, and equals `tcp_ms + tls_ms +
+/// upgrade_ms`: each phase is the difference of two times rounded once.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Phases {
     pub dns_ms: Option<u32>,
@@ -645,7 +641,7 @@ pub struct Kept {
     pub via: Option<String>,
 }
 
-/// docs/spec/census.md#check-result: "each at most 64 characters".
+/// The characters of a kept header.
 pub const KEPT_CHARS: usize = 64;
 
 impl Kept {
@@ -678,10 +674,10 @@ pub struct Dialed {
     pub family: Option<Family>,
     pub phases: Phases,
     pub families: Families,
-    /// The `Server` header of the `101`, cut to `KEPT_CHARS` characters: the `http` check (docs/spec/census.md#checks).
+    /// The `Server` header of the `101`, cut to `KEPT_CHARS` characters: the `http` check.
     pub server: Option<String>,
     /// The address of this host that the connection leaves from; `None` through a proxy. For the vantage alone: no row
-    /// holds it (docs/spec/nip66.md#announcement).
+    /// holds it.
     pub local: Option<IpAddr>,
     /// The wall clock of the table, in Unix milliseconds, when `Table::admit` counted the connection: the dial waits
     /// there for a new connection and for the pause of its host, so the row has the time at which the budget counted.
@@ -732,8 +728,8 @@ impl core::error::Error for Failed {}
 /// engine endpoints, a `HostResolver` and the one `Table` of the process.
 ///
 /// `reach` gives the connection: the lookup, the room in the budget (not part of the open timeout), TCP to a checked
-/// address (or the `CONNECT` of the proxy) and, for `wss`, TLS. The upgrade runs on it, timed apart.
-/// `message_max`: the largest WebSocket message and frame of the socket (docs/spec/flow.md#path, step 2).
+/// address (or the `CONNECT` of the proxy) and, for `wss`, TLS. The upgrade runs on it, timed apart. `message_max`: the
+/// largest WebSocket message and frame of the socket.
 pub async fn dial(
     url: &RelayUrl,
     guard: &Guard,
@@ -833,8 +829,8 @@ pub(crate) struct Wire {
     local: Option<IpAddr>,
 }
 
-/// Steps 1 to 7 of docs/spec/collect.md#dial-guard for one connection, within `timeout`: TCP by `direct`, or through
-/// the proxy of the network by `proxied`; then TLS (`wss`, with the roots of the guard).
+/// One connection through the guard, within `timeout`: TCP by `direct`, or through the proxy of the network by
+/// `proxied`; then TLS (`wss`, with the roots of the guard).
 pub(crate) async fn reach(
     url: &RelayUrl,
     guard: &Guard,
@@ -1122,7 +1118,7 @@ async fn upgrade(
         .as_str()
         .into_client_request()
         .map_err(|_| fail(DialError::Protocol))?;
-    // Every upgrade names the installation, and nothing else does (docs/spec/security.md#outbound).
+    // Every upgrade names the installation, and nothing else does.
     request
         .headers_mut()
         .insert(tungstenite::http::header::USER_AGENT, agent.clone());
@@ -1160,7 +1156,7 @@ pub(crate) fn io_reason(e: &io::Error) -> DialError {
     }
 }
 
-/// The TLS client of `roots`, never the system store (docs/spec/collect.md#dial-guard, step 7).
+/// The TLS client of `roots`, never the system store.
 fn tls_config(roots: Arc<RootCertStore>) -> Result<Arc<ClientConfig>, DialError> {
     Ok(Arc::new(
         ClientConfig::builder_with_provider(provider())
@@ -1171,7 +1167,7 @@ fn tls_config(roots: Arc<RootCertStore>) -> Result<Arc<ClientConfig>, DialError>
     ))
 }
 
-/// ring, never aws-lc-rs (docs/spec/code.md#admission).
+/// ring, never aws-lc-rs.
 pub(crate) fn provider() -> Arc<rustls::crypto::CryptoProvider> {
     // rustls 0.23.48 deprecates it only because ring has no post-quantum key exchange.
     #[allow(deprecated)]
@@ -1239,10 +1235,9 @@ enum State {
     Done(Tcp),
 }
 
-/// The two-family dial of RFC 8305 (docs/spec/collect.md#dial-guard, step 5), a pure state machine on the clock of
-/// the caller (the time since the race started): the first IPv6 address first, the first IPv4 address
-/// `ATTEMPT_DELAY` later, or at once when the IPv6 attempt fails; the first that connects wins. It records the TCP
-/// outcome of each attempt (docs/spec/census.md#health-evidence).
+/// The two-family dial of RFC 8305, a pure state machine on the clock of the caller (the time since the race started):
+/// the first IPv6 address first, the first IPv4 address `ATTEMPT_DELAY` later, or at once when the IPv6 attempt fails;
+/// the first that connects wins. It records the TCP outcome of each attempt.
 #[derive(Clone, Debug)]
 pub struct Race {
     /// The attempts in start order: the first IPv6 answer, then the first IPv4 answer.

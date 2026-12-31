@@ -298,8 +298,8 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
     }
 
     /// With `Shared::evidence`: a message of the relay at `at` (`text`, or a pong for `None`) that counts in
-    /// `Report::Delivered`. The wait for room in the channel of collect is our own brake, not silence of the relay:
-    /// it moves `deadline` (docs/spec/collect.md#req-walk, rule 7).
+    /// `Report::Delivered`. The wait for room in the channel of collect is our own brake, not silence of the relay: it
+    /// moves `deadline`.
     async fn deliver(&mut self, text: Option<&[u8]>, at: i64, deadline: &mut Duration) {
         if !self.ctx.shared.evidence {
             return;
@@ -448,17 +448,17 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
         given
     }
 
-    /// What a page of `events` reserves: the size that events have at the relay, but no more than `page_room` for what is
-    /// above the start value (docs/spec/flow.md#permits, item 3).
+    /// What a page of `events` reserves: the size that events have at the relay, but no more than `page_room` for what
+    /// is above the start value.
     fn page_bytes(&self, events: usize) -> usize {
         let measured = events.saturating_mul(self.event_bytes);
         let least = events.saturating_mul(EVENT_BYTES);
         measured.min(self.page_room()).max(least)
     }
 
-    /// The most that one page reserves for events above the start value: 1/20 of the pool, the first step of the credit
-    /// (docs/spec/flow.md#governor), as a part of the traffic quota can end within that step. The first page of a relay and
-    /// any two messages fit in it all the same.
+    /// The most that one page reserves for events above the start value: 1/20 of the pool, the first step of the
+    /// credit, as a part of the traffic quota can end within that step. The first page of a relay and any two messages
+    /// fit in it all the same.
     fn page_room(&self) -> usize {
         let part = self.ctx.pool.size(PoolKind::History) / 20;
         usize::try_from(part)
@@ -768,9 +768,9 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
         Ok(socket)
     }
 
-    /// Whether the relay has a new connection left for history. A request that found its socket closed, and the next request
-    /// of a session whose socket ended, go out only on such a one: the wait for the next one would hold the session
-    /// and its window till then (docs/spec/collect.md#history-reach).
+    /// Whether the relay has a new connection left for history. A request that found its socket closed, and the next
+    /// request of a session whose socket ended, go out only on such a one: the wait for the next one would hold the
+    /// session and its window till then.
     fn redials(&self) -> bool {
         self.ctx.shared.table.reach(&self.ctx.url) != Reach::Wait
     }
@@ -804,8 +804,7 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
     }
 
     /// The clock time by which the answer to the request just sent must come: `Ctx::silent` from now. Frames that are
-    /// not that answer do not move it, so a relay that sends other frames cannot hold a request open
-    /// (docs/spec/collect.md#req-walk, rule 8).
+    /// not that answer do not move it, so a relay that sends other frames cannot hold a request open.
     fn deadline(&self) -> Duration {
         self.ctx.shared.clock.now() + self.ctx.silent()
     }
@@ -944,8 +943,8 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
         self.socket = Some(socket);
     }
 
-    /// The first take of a request from the bandwidth budget: `bytes`, at most the budget size, waited for in the
-    /// queue of the budget (docs/spec/flow.md#governor, "Bandwidth"). `Some(None)`: no budget. `None`: `stop`.
+    /// The first take of a request from the bandwidth budget: `bytes`, at most the budget size, waited for in the queue
+    /// of the budget. `Some(None)`: no budget. `None`: `stop`.
     async fn budget(&mut self, bytes: u64) -> Option<Option<Take>> {
         let Some(bandwidth) = self.ctx.shared.bandwidth.clone() else {
             return Some(None);

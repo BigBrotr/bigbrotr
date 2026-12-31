@@ -1,9 +1,8 @@
-//! The live part of an actor (docs/spec/collect.md#live, docs/spec/collect.md#backoff): one socket with the live
-//! subscription and its recovery, the keepalive, the brakes of the reads and the failure ladder. `subscription`
-//! keeps the live subscription as collect and the clock want it; `frames` reads each message and ends the sessions
-//! of the socket. With `Shared::auth`, a live `REQ` or a recovery that the relay refused for AUTH keeps the socket
-//! while its one `AUTH` waits for its `OK`, and goes out once more after `OK true`; every session that opens on the
-//! socket from then on reads with `access = auth` (docs/spec/collect.md#auth).
+//! The live part of an actor: one socket with the live subscription and its recovery, the keepalive, the brakes of the
+//! reads and the failure ladder. `subscription` keeps the live subscription as collect and the clock want it; `frames`
+//! reads each message and ends the sessions of the socket. With `Shared::auth`, a live `REQ` or a recovery that the
+//! relay refused for AUTH keeps the socket while its one `AUTH` waits for its `OK`, and goes out once more after `OK
+//! true`; every session that opens on the socket from then on reads with `access = auth`.
 
 mod frames;
 mod nip42;
@@ -48,11 +47,11 @@ pub(super) const EOSE_WAIT: Duration = Duration::from_secs(30);
 const NOTICE_WAIT: Duration = Duration::from_secs(5);
 /// The fixed refusals of a filter that the relay had taken, in `LATE_REFUSALS_SPAN`, after which the next connection
 /// asks it again; the next one counts as a filter that the relay does not take, or a relay that takes a `REQ` only to
-/// close it would get a new connection for each (docs/spec/collect.md#live-filter, start values).
+/// close it would get a new connection for each.
 const LATE_REFUSALS: usize = 2;
 const LATE_REFUSALS_SPAN: Duration = Duration::from_secs(86_400);
-/// The no-thrash rule (docs/spec/collect.md#live, rule 3): a relay whose live subscription passed the pause limit
-/// `THRASH_PASSES` times within `THRASH_SPAN` gets `CLOSE` for `THRASH_CLOSE` (start values).
+/// The no-thrash rule: a relay whose live subscription passed the pause limit `THRASH_PASSES` times within
+/// `THRASH_SPAN` gets `CLOSE` for `THRASH_CLOSE` (start values).
 const THRASH_PASSES: usize = 3;
 const THRASH_SPAN: Duration = Duration::from_secs(3_600);
 const THRASH_CLOSE: Duration = Duration::from_secs(3_600);
@@ -80,8 +79,8 @@ pub(super) struct Actor<R> {
     passes: VecDeque<Duration>,
     /// The end of the no-thrash hour: the live subscription stays closed until then, across sockets.
     quiet_until: Option<Duration>,
-    /// The failures of the current run, and the clock time of its first (docs/spec/collect.md#backoff). `failing_for`:
-    /// how long a run that an earlier process began had lasted at the start of this one.
+    /// The failures of the current run, and the clock time of its first. `failing_for`: how long a run that an earlier
+    /// process began had lasted at the start of this one.
     failures: u32,
     first_failure: Option<Duration>,
     failing_for: Duration,
@@ -142,13 +141,13 @@ enum Cause {
     /// The relay closed the socket: a close frame, or the end of the stream after it.
     CloseFrame,
     ReadError,
-    /// A message above the message limit (docs/spec/config.md#event-size).
+    /// A message above the message limit.
     MessageLimit,
     MissedPongs,
     SendFailed,
     /// The machine did not run for longer than a live session may go unread (`Actor::slept`).
     MachineSlept,
-    /// The probe flagged the relay `broad filters refused` (docs/spec/collect.md#class).
+    /// The probe flagged the relay `broad filters refused`.
     BroadFiltersRefused,
     /// A `CLOSED` of the live subscription, by its prefix (`Closed::label`).
     Closed(Closed),
@@ -156,7 +155,7 @@ enum Cause {
     Violation,
     /// `Stop::Removed`; the handle dropped too, with no line (`goodbye`).
     Stop,
-    /// More than 10 s unread in 60 s (docs/spec/collect.md#live, rule 1).
+    /// More than 10 s unread in 60 s.
     PauseLimit,
     /// The actor sent `CLOSE`: `Handle::live`, or the no-thrash hour.
     LiveClosed,
@@ -168,8 +167,8 @@ enum Cause {
 }
 
 impl Cause {
-    /// The reason of docs/spec/census.md#check-result of a live socket that ended by this cause; `None` for an end
-    /// that is no failure of the relay. A socket that broke or closed is `protocol`, missed pongs are `timeout`.
+    /// The reason of a live socket that ended by this cause; `None` for an end that is no failure of the relay. A
+    /// socket that broke or closed is `protocol`, missed pongs are `timeout`.
     fn reason(self) -> Option<CheckReason> {
         match self {
             Cause::CloseFrame | Cause::ReadError | Cause::MessageLimit | Cause::SendFailed => {
@@ -332,8 +331,7 @@ struct Conn {
     /// the socket ends is dropped, and counts (`settle`).
     pending: Option<(Bytes, i64)>,
     /// The bytes above the socket reserve that the frame of a text message waits for from the message pool, with the
-    /// arrival time of its `Mark::Large`: no byte of the socket is read until they come (docs/spec/flow.md#permits,
-    /// item 5).
+    /// arrival time of its `Mark::Large`: no byte of the socket is read until they come.
     wants_pool: Option<(u64, i64)>,
     /// The bytes of the message pool that the text message being read holds; they go back when its live permit is
     /// taken, or when it passes the limit and is dropped.
@@ -406,7 +404,7 @@ impl<R: Resolve + Send + Sync + 'static> Actor<R> {
                 return;
             }
             // A relay flagged `broad filters refused` gets no live subscription, so no live socket, until a probe
-            // clears the flag (docs/spec/collect.md#class); nor does one that refuses to be read.
+            // clears the flag; nor does one that refuses to be read.
             let mut no_live = self.ctx.no_live.subscribe();
             while no_live.borrow_and_update().is_some() {
                 // A probe can set the flag while the live part waits on a ladder: that wait is over now.
@@ -752,9 +750,9 @@ impl<R: Resolve + Send + Sync + 'static> Actor<R> {
         }
     }
 
-    /// The machine slept since the last look, for longer than a live session may go unread (`PAUSE_LIMIT`): its wall clock
-    /// went on and the other one stood still (docs/spec/collect.md#sleep). A wall clock that is set forward by more looks
-    /// the same, and ends the session at its last frame; one that is set back is no sleep.
+    /// The machine slept since the last look, for longer than a live session may go unread (`PAUSE_LIMIT`): its wall
+    /// clock went on and the other one stood still. A wall clock that is set forward by more looks the same, and ends
+    /// the session at its last frame; one that is set back is no sleep.
     fn slept(&self, c: &mut Conn) -> bool {
         let ahead = self.ctx.shared.clock.ahead_ms();
         let before = std::mem::replace(&mut c.ahead_ms, ahead);

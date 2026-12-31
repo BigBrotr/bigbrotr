@@ -1,6 +1,6 @@
-//! The records of a host name for the `dns` check (docs/spec/census.md#checks): A, AAAA, CNAME, NS, and the PTR of the
-//! first A record, when the dial guard lets a connection go to it, each list sorted. The five questions share one
-//! timeout, and an answer that did not come leaves the others as they are.
+//! The records of a host name for the `dns` check: A, AAAA, CNAME, NS, and the PTR of the first A record, when the dial
+//! guard lets a connection go to it, each list sorted. The five questions share one timeout, and an answer that did not
+//! come leaves the others as they are.
 //!
 //! A record is text of the owner of its zone: a name holds only the ASCII form that the DNS library prints, a list
 //! holds at most `MAX` records, and no caller logs one. An address of a record is stored and looked up in the
@@ -15,7 +15,7 @@ use tokio::time::Instant;
 
 use crate::dial::{Dns, Guard};
 
-/// The timeout of the `dns` check, all its questions together (start value, docs/spec/census.md#checks).
+/// The timeout of the `dns` check, all its questions together (start value).
 pub const TIMEOUT: Duration = Duration::from_secs(5);
 /// The records of one type that a check keeps, the first ones in the order of the list (start value).
 pub const MAX: usize = 64;

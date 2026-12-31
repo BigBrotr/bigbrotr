@@ -1,11 +1,10 @@
-//! One HTTP GET of a NIP-11 document or a directory list through the dial guard (docs/spec/census.md#dial-guard;
-//! docs/spec/census.md#checks, row `nip11`). Each connection comes from `dial::reach`: one lookup, every answer
-//! checked, TCP only to a checked address, TLS with the host name; then one HTTP/1.1 GET over it with the
-//! `User-Agent` of the guard. The client never resolves by itself. At most `MAX_REDIRECTS` redirects (step 5): each
-//! target passes the URL rules with `http` and `https` and then steps 1 to 4 at its own connection, and no redirect
-//! goes from `https` to `http`. One call makes one connection, so the caller asks the registry and the budget about the
-//! target before it follows a redirect. The body is read in chunks and dropped past the limit, so nothing past it is kept
-//! (docs/spec/security.md#input-limits). Nothing of an answer is logged.
+//! One HTTP GET of a NIP-11 document or a directory list through the dial guard. Each connection comes from
+//! `dial::reach`: one lookup, every answer checked, TCP only to a checked address, TLS with the host name; then one
+//! HTTP/1.1 GET over it with the `User-Agent` of the guard. The client never resolves by itself. At most
+//! `MAX_REDIRECTS` redirects (step 5): each target passes the URL rules with `http` and `https` and then steps 1 to 4
+//! at its own connection, and no redirect goes from `https` to `http`. One call makes one connection, so the caller
+//! asks the registry and the budget about the target before it follows a redirect. The body is read in chunks and
+//! dropped past the limit, so nothing past it is kept. Nothing of an answer is logged.
 
 use std::fmt;
 use std::pin::pin;
@@ -31,19 +30,19 @@ use crate::stream::Stream;
 
 /// The `Accept` header of a NIP-11 GET.
 pub const NIP11: &str = "application/nostr+json";
-/// The largest NIP-11 document (start value, docs/spec/security.md#input-limits): of the 1,701 that staging has met the
-/// largest has 179,120 bytes (30 December 2026).
+/// The largest NIP-11 document (start value): of the 1,701 that staging has met the largest has 179,120 bytes (30
+/// December 2026).
 pub const DOCUMENT_MAX: usize = 256 << 10;
-/// One fetch: the lookups, connections, TLS handshakes and requests of every redirect together; the waits for room
-/// in the budget and the time between two steps are not part of it (docs/spec/census.md#checks, row `nip11`).
+/// One fetch: the lookups, connections, TLS handshakes and requests of every redirect together; the waits for room in
+/// the budget and the time between two steps are not part of it.
 pub const TIMEOUT: Duration = Duration::from_secs(10);
 /// The same of a fetch that begins on Tor: the proxy takes most of it to reach the relay.
 pub const TOR_TIMEOUT: Duration = dial::TOR_OPEN_TIMEOUT;
-/// The most redirects one fetch follows (docs/spec/census.md#dial-guard, step 5).
+/// The most redirects one fetch follows.
 pub const MAX_REDIRECTS: u8 = 3;
 
-/// An `http` or `https` URL that passed the URL rules with those two schemes (docs/spec/census.md#url-rules): the
-/// URL of a NIP-11 document or of a directory list, or a redirect target.
+/// An `http` or `https` URL that passed the URL rules with those two schemes: the URL of a NIP-11 document or of a
+/// directory list, or a redirect target.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct HttpUrl {
     /// The same URL with `ws` for `http` and `wss` for `https`, in canonical form: what the guard resolves and
@@ -54,7 +53,7 @@ pub struct HttpUrl {
 }
 
 impl HttpUrl {
-    /// The NIP-11 URL of `relay`: `https` for `wss`, `http` for `ws`, the path kept (docs/spec/census.md#checks).
+    /// The NIP-11 URL of `relay`: `https` for `wss`, `http` for `ws`, the path kept.
     pub fn nip11(relay: &RelayUrl) -> Self {
         let path = relay.path();
         Self {
@@ -191,8 +190,8 @@ pub enum NotFollowed {
     Barred,
 }
 
-/// Why a fetch failed. `reason` and `http_status` give the reason and the status of its row
-/// (docs/spec/census.md#check-result); `Display` holds no byte of the answer.
+/// Why a fetch failed. `reason` and `http_status` give the reason and the status of its row; `Display` holds no byte of
+/// the answer.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Fail {
     /// The guard refused a connection, or the connection, TLS or the HTTP exchange failed.
@@ -257,8 +256,7 @@ impl core::error::Error for Fail {}
 pub struct Fetched {
     /// At most the limit of the fetch.
     pub body: Vec<u8>,
-    /// The headers of the answer: the `cors` rule of NIP-11 reads `Access-Control-Allow-Origin`
-    /// (docs/spec/census.md#nip11-rules).
+    /// The headers of the answer: the `cors` rule of NIP-11 reads `Access-Control-Allow-Origin`.
     pub headers: HeaderMap,
     /// `None`: the answer has no `Date` that reads, or it is an older one that a cache kept (`Age`).
     pub date: Option<Dated>,
@@ -337,8 +335,7 @@ impl Fetch {
     }
 
     /// One request on one new connection through the guard. It counts in the budget of the relay and the host of `url`
-    /// in `table`, as a connection of a census check (`Kind::Other`, docs/spec/collect.md#limits); a host in its
-    /// refusal pause gets none.
+    /// in `table`, as a connection of a census check (`Kind::Other`); a host in its refusal pause gets none.
     pub async fn step(
         self,
         guard: &Guard,

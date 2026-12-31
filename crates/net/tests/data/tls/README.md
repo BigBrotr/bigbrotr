@@ -2,7 +2,7 @@
 
 The TLS front of the net tests (`crates/net/tests/common/tls.rs`) serves one of the certificates below with the key
 `leaf.key.der`. Only a test that gives its guard `ca.der` as the trust roots (`Guard::with_roots`) can accept one; no
-build trusts `ca.der` (`docs/spec/census.md#dial-guard`, "How the vectors run").
+build trusts `ca.der`.
 
 | File | What it is |
 |---|---|

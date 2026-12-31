@@ -1,7 +1,6 @@
-//! The room for the lists of the running reconciliations (docs/spec/flow.md#neg-lists): the need and the have ids that
-//! each keeps until its last round and until collect has read them. One room per process, a share of the memory of
-//! collect counted in ids; who waits for it gets it in the order of the waits, so a large take is not passed by small
-//! ones for ever.
+//! The room for the lists of the running reconciliations: the need and the have ids that each keeps until its last
+//! round and until collect has read them. One room per process, a share of the memory of collect counted in ids; who
+//! waits for it gets it in the order of the waits, so a large take is not passed by small ones for ever.
 
 use std::sync::Arc;
 
@@ -9,7 +8,7 @@ use tokio::sync::{Mutex, watch};
 
 /// The bytes of one id: the id, and in the have list its `created_at`.
 const ID_BYTES: u64 = 40;
-/// The part of the rest of the collector share that the room takes (start value, docs/spec/flow.md#neg-lists).
+/// The part of the rest of the collector share that the room takes (start value).
 const PART_OF_REST: u64 = 8;
 
 /// Clones share the room.
@@ -34,8 +33,7 @@ struct Count {
 pub struct ListPermit(Option<(usize, watch::Sender<Count>)>);
 
 impl ListRoom {
-    /// The room of a collect role whose pools and open windows have `rest` bytes (docs/spec/flow.md#permits, "How the
-    /// collector share is split").
+    /// The room of a collect role whose pools and open windows have `rest` bytes.
     pub fn of_rest(rest: u64) -> Self {
         Self::new(rest / PART_OF_REST)
     }

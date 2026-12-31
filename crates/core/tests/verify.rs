@@ -1,9 +1,7 @@
-//! Properties of the verification chain (docs/spec/collect.md#verification, docs/spec/code.md#admitted): every
-//! reason of the closed list is reachable, a message that fails two steps gets the reason of the first, and only
-//! `admit` builds an `Admitted`; the check of a stored row (`stored`, `signature`) agrees with `admit`.
-//! Sources of truth: the step table of collect.md for the reasons; the `nostr` crate for the inputs where its
-//! verdict and these rules differ and for the stored checks; the BIP-340 test vectors
-//! (tests/data/bip340-test-vectors.csv, from the BIP repository); the source files for the scanner.
+//! The check of a copy: every reason to reject one is reachable, a message that fails two steps gets the reason of the
+//! first, and only `admit` builds an `Admitted`; the check of a stored row (`stored`, `signature`) agrees with `admit`.
+//! Sources of truth: the `nostr` crate for the inputs where its verdict and these rules differ and for the stored checks;
+//! the BIP-340 test vectors (tests/data/bip340-test-vectors.csv, from the BIP repository); the source files for the scanner.
 
 // clippy.toml allows unwrap in #[test] functions only; the helpers below are test code too.
 #![allow(clippy::unwrap_used, clippy::panic)]
@@ -116,7 +114,7 @@ fn every_reject_reason_is_reachable() {
 }
 
 /// An admitted copy keeps what its `Received` says of where and when it came, and its length is the bytes as
-/// received, not the canonical size (docs/spec/code.md#admitted). Source of truth: the `Received` built here.
+/// received, not the canonical size. Source of truth: the `Received` built here.
 #[test]
 fn admitted_keeps_its_receipt() {
     let s = Signer::new(2);
@@ -135,7 +133,6 @@ fn admitted_keeps_its_receipt() {
     };
     let a = admit(&r, &KindPolicy::all(Level::Lean), MAX_EVENT_SIZE, |_| None).unwrap();
     assert_eq!(a.relay(), r.relay);
-    assert_eq!(a.session(), r.session);
     assert_eq!(a.method(), r.method);
     assert_eq!(a.access(), r.access);
     assert_eq!(a.recv_ms(), r.recv_ms);
@@ -144,8 +141,7 @@ fn admitted_keeps_its_receipt() {
     assert_eq!(a.check(), Check::Full);
 }
 
-/// Where the rules of collect.md#verification and the `nostr` crate differ: the differential test does not
-/// generate these inputs.
+/// Where our rules and the `nostr` crate differ: the differential test does not generate these inputs.
 #[test]
 fn where_the_rules_differ_from_nostr() {
     let s = Signer::new(2);
@@ -251,8 +247,7 @@ fn with_sig(raw: &str, sig: &[u8; 64]) -> String {
     format!("{}{}{}", &raw[..at], hex::encode(sig), &raw[at + 128..])
 }
 
-/// Step 8 (docs/spec/collect.md#verification), the `ForgedCopy` case of docs/spec/code.md#replay: a known id served
-/// with another signature gets the full check, so an invalid one is `bad_sig` and a valid one is admitted with its
+/// A known id served with another signature gets the full check, so an invalid one is `bad_sig` and a valid one is admitted with its
 /// own fingerprint. Source of truth: `secp256k1` signs the second, valid signature; SHA-256 here gives the
 /// fingerprints.
 #[test]

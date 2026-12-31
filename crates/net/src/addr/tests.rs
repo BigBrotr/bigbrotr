@@ -41,9 +41,9 @@ fn others(n: u8) -> Vec<(RelayUrl, [SocketAddr; 1])> {
         .collect()
 }
 
-/// Property: the counts of the dials hold each turn, and the end of each race by family: a relay that refuses its
-/// port was reached, a family that the race did not try counts nothing, and neither does IPv6 with no route on this
-/// host. Source of truth: docs/spec/collect.md#learned-pace, "The counts", each case by hand.
+/// Property: the counts of the dials hold each turn, and the end of each race by family: a relay that refuses its port
+/// was reached, a family that the race did not try counts nothing, and neither does IPv6 with no route on this host.
+/// Each case by hand.
 #[test]
 fn dials_are_counted() {
     let table = Table::new(Arc::new(Hand::default()), &NetMetrics::default());
@@ -80,8 +80,7 @@ fn dials_are_counted() {
 }
 
 /// Property: on a host that reaches relays over IPv6 and never one over IPv4, a relay that has IPv4 alone counts
-/// nowhere; with no relay reached, or after one was over IPv4, the missing route is a failed dial. Source of truth:
-/// docs/spec/collect.md#learned-pace, "The counts", the cases by hand.
+/// nowhere; with no relay reached, or after one was over IPv4, the missing route is a failed dial. Each case by hand.
 #[test]
 fn a_host_with_ipv6_alone() {
     let table = Table::new(Arc::new(Hand::default()), &NetMetrics::default());
@@ -107,8 +106,7 @@ fn a_host_with_ipv6_alone() {
 
 /// Property: from a probe that finds the path broken a relay is asked on the socket that it has and on no new one,
 /// until a dial or a later probe passes; an IPv6 that passes ends no break of IPv4, a probe that was told before
-/// changes nothing, and a relay behind the proxy or at a host of the user has no part in it. Source of truth:
-/// docs/spec/collect.md#own-fault, the cases by hand.
+/// changes nothing, and a relay behind the proxy or at a host of the user has no part in it. Each case by hand.
 #[tokio::test(start_paused = true)]
 async fn a_broken_path_takes_no_new_connection() {
     let table = Table::new(Arc::new(Hand::default()), &NetMetrics::default());
@@ -170,11 +168,10 @@ async fn a_broken_path_takes_no_new_connection() {
     assert!(waits(a));
 }
 
-/// Property: at most the sockets of the pool hold a place at one time, a dial and a socket behind a proxy too; a
-/// dial over it asks the socket idle longest to close and gets its place, one socket for one dial. Work that comes
-/// to a socket which was asked keeps it, and the next idle one is asked. A lower bound closes the idle sockets over
-/// it at once. A live socket and a table with no pool have no part in it. Source of truth:
-/// docs/spec/collect.md#limits ("History sockets"), the places held here, by hand.
+/// Property: at most the sockets of the pool hold a place at one time, a dial and a socket behind a proxy too; a dial
+/// over it asks the socket idle longest to close and gets its place, one socket for one dial. Work that comes to a
+/// socket which was asked keeps it, and the next idle one is asked. A lower bound closes the idle sockets over it at
+/// once. A live socket and a table with no pool have no part in it. Source of truth: the places held here, by hand.
 #[test]
 fn pool_closes_the_idle_longest() {
     use futures_util::FutureExt;
@@ -310,7 +307,7 @@ fn made_up(n: u32) -> (RelayUrl, [SocketAddr; 1]) {
 }
 
 /// Property: hosts that were dialled and that nothing is left to remember of leave no entry in any map, however many
-/// names one stranger makes. Source of truth: docs/spec/security.md#held; the names made here, counted by hand.
+/// names one stranger makes. The names made here, counted by hand.
 #[test]
 fn names_of_a_stranger_leave_nothing() {
     const NAMES: u32 = 2_000;
@@ -407,8 +404,7 @@ fn what_decides_stays() {
 }
 
 /// Property: the table remembers the refusals of `RUNS` hosts and the way of `OVER_V6` relays, the last ones, whether a
-/// pause runs or not; the gauge and the ends of the pauses follow. Source of truth: docs/spec/security.md#held; the
-/// hosts, counted by hand.
+/// pause runs or not; the gauge and the ends of the pauses follow. The hosts, counted by hand.
 #[test]
 fn the_last_refusals_stay() {
     let clock = Arc::new(Hand::default());

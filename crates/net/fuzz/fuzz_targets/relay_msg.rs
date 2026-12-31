@@ -1,8 +1,8 @@
-//! `relay_msg` (docs/spec/code.md#fuzz): no panic on any frame, and no allocation over the message limit: the
-//! WebSocket bounds the frame, and every byte that the codec keeps is a byte of the frame. The event of an `EVENT`
-//! is a part of the frame itself, never a copy; `core::verify::admit` reads it (the core target `event_parse`).
-//! `event_sub` reads the first bytes of a message that the limit dropped: on a whole `EVENT` it names the same
-//! subscription as `parse`. `reply` reads the `AUTH` and `OK` frames that `parse` gives as `Other`.
+//! `relay_msg`: no panic on any frame, and no allocation over the message limit: the WebSocket bounds the frame, and
+//! every byte that the codec keeps is a byte of the frame. The event of an `EVENT` is a part of the frame itself, never
+//! a copy; `core::verify::admit` reads it (the core target `event_parse`). `event_sub` reads the first bytes of a
+//! message that the limit dropped: on a whole `EVENT` it names the same subscription as `parse`. `reply` reads the
+//! `AUTH` and `OK` frames that `parse` gives as `Other`.
 #![no_main]
 
 use bigbrotr_net::msg::{RelayMsg, Reply};
@@ -37,9 +37,9 @@ fuzz_target!(|data: &[u8]| {
             params,
         } => sub.len() + message.len() + params.as_ref().map_or(0, String::len),
         RelayMsg::Notice { message } => message.len(),
-        // `parse` reads no `COUNT` and no `NEG-*` (the target `neg_msg` does): each is `Other`.
+        // `parse` reads no `NEG-*` (the target `neg_msg` does): each is `Other`.
         RelayMsg::Other => 0,
-        RelayMsg::Count { .. } | RelayMsg::NegMsg { .. } | RelayMsg::NegErr { .. } => {
+        RelayMsg::NegMsg { .. } | RelayMsg::NegErr { .. } => {
             panic!("a NIP-77 frame from the NIP-01 reading")
         }
     };

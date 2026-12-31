@@ -1,6 +1,5 @@
 //! A way to many relays that this installation or its network can break: the Tor proxy, or the path of the new
-//! connections (docs/spec/collect.md#own-fault). While it is down the relays behind it wait together, and one of them at
-//! a time tries it.
+//! connections. While it is down the relays behind it wait together, and one of them at a time tries it.
 
 use std::sync::Arc;
 use std::time::Duration;

@@ -1,8 +1,7 @@
-//! NIP-42 on the live socket (docs/spec/collect.md#auth): the one `AUTH` of the socket after the relay refused the
-//! live `REQ` or the recovery with `auth-required:` or `restricted:`, and what its `OK` decides. A challenge alone sends
-//! nothing. While the `AUTH` waits, the refused requests wait with it; after `OK true` each goes out once more, as a
-//! new session with `access = auth`. A refused live `REQ` whose `AUTH` the relay did not accept ends the socket as
-//! one refused with no AUTH.
+//! NIP-42 on the live socket: the one `AUTH` of the socket after the relay refused the live `REQ` or the recovery with
+//! `auth-required:` or `restricted:`, and what its `OK` decides. A challenge alone sends nothing. While the `AUTH`
+//! waits, the refused requests wait with it; after `OK true` each goes out once more, as a new session with `access =
+//! auth`. A refused live `REQ` whose `AUTH` the relay did not accept ends the socket as one refused with no AUTH.
 
 use std::time::Duration;
 

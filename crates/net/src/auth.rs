@@ -1,8 +1,8 @@
-//! NIP-42 AUTH (docs/spec/collect.md#auth, docs/spec/census.md#keys): the signed answer to the challenge of a relay,
-//! and the one `AUTH` that a socket may send. A challenge alone is never answered: the actor answers it only after
-//! the relay refused a read with `auth-required:` or `restricted:`, and `crate::publish` only after an `EVENT` got
-//! `auth-required:`. The key is the one the caller gives. A socket sends at most one `AUTH`, and the request that it
-//! re-sends is never re-sent, so no relay can hold a client in a loop of challenges and refusals.
+//! NIP-42 AUTH: the signed answer to the challenge of a relay, and the one `AUTH` that a socket may send. A challenge
+//! alone is never answered: the actor answers it only after the relay refused a read with `auth-required:` or
+//! `restricted:`, and `crate::publish` only after an `EVENT` got `auth-required:`. The key is the one the caller gives.
+//! A socket sends at most one `AUTH`, and the request that it re-sends is never re-sent, so no relay can hold a client
+//! in a loop of challenges and refusals.
 //!
 //! The challenge is relay bytes: it is copied into the answer as it came and is never read, logged or kept past its
 //! socket. Only `Signer::sign` signs it, inside an event whose id is the hash of the whole event, so the relay chooses
@@ -22,14 +22,14 @@ use crate::msg::{ClientMsg, RelayMsg, Reply};
 pub const KIND: Kind = Kind(22242);
 
 /// The `OK` of an `AUTH` comes within this long, or the relay did not accept it: the `write` timeout of the census on
-/// clearnet, from the `EVENT` to its `OK` (docs/spec/census.md#checks), start value.
+/// clearnet, from the `EVENT` to its `OK`, start value.
 pub const OK_WAIT: Duration = Duration::from_secs(10);
 
-/// A challenge longer than this many bytes is none (docs/spec/collect.md#auth), start value: each socket keeps its
-/// challenge outside every permit, and the `AUTH` sends it back.
+/// A challenge longer than this many bytes is none, start value: each socket keeps its challenge outside every permit,
+/// and the `AUTH` sends it back.
 pub const CHALLENGE_MAX: usize = 1_024;
 
-/// Who answers the challenges of the relays that collect reads (docs/spec/collect.md#auth). `Debug` shows no key.
+/// Who answers the challenges of the relays that collect reads. `Debug` shows no key.
 #[derive(Clone, Debug)]
 pub struct Identity {
     signer: Arc<Signer>,

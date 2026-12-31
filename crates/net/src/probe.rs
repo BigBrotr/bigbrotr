@@ -1,6 +1,6 @@
-//! The class probe of a relay (docs/spec/collect.md#class): what the answers to its four requests on the real socket
-//! say about how history is fetched there. Pure: `actor` sends the requests and gives the answers to `classify`. NIP-11
-//! is never read for it, so a relay that lists NIP-77 and does not speak it is not class `nip77`.
+//! The class probe of a relay: what the answers to its four requests on the real socket say about how history is
+//! fetched there. Pure: `actor` sends the requests and gives the answers to `classify`. NIP-11 is never read for it, so
+//! a relay that lists NIP-77 and does not speak it is not class `nip77`.
 
 use bigbrotr_core::{Access, Class};
 
@@ -14,8 +14,8 @@ pub struct Probe {
     pub class: Class,
     /// Step 1 got `CLOSED auth-required:` or `restricted:` with no `AUTH`, by every filter.
     pub auth_required: bool,
-    /// The filter that the relay took, which history asks until the next probe (docs/spec/collect.md#class, "The second
-    /// filter"): the one with no kinds when it took none.
+    /// The filter that the relay took, which history asks until the next probe: the one with no kinds when it took
+    /// none.
     pub filter: ReqFilter,
     /// The largest negentropy frame of the client, in bytes before hex.
     pub frame_limit: u32,
@@ -36,9 +36,8 @@ pub enum Live {
 }
 
 /// What the probe of the actor gives: the result of step 5, and each request of steps 1 to 4 that went out, in the
-/// order it went out, with its answer and its time. `bigbrotr relay check` prints a line per step from it
-/// (docs/spec/collect.md#class). A step that did not go out (step 4 after a step 3 that was not empty, a send that
-/// failed) has no entry.
+/// order it went out, with its answer and its time. `bigbrotr relay check` prints a line per step from it. A step that
+/// did not go out (step 4 after a step 3 that was not empty, a send that failed) has no entry.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Probed {
     pub probe: Probe,
@@ -120,7 +119,7 @@ pub enum End {
     Closed { access: bool, blocked: bool },
     /// No end came: silence, the socket closed, a message above the limit.
     Lost,
-    /// Invalid events ended the request by the 1% rule (docs/spec/collect.md#verification).
+    /// Invalid events ended the request by the 1% rule.
     Violation,
 }
 
@@ -224,9 +223,9 @@ impl Answers {
     }
 }
 
-/// Step 5 (docs/spec/collect.md#class): step 2 passed → `nip77`; else step 3 passed → `paged`; else `live`. An id
-/// served at step 4, after an empty step 3, flags `broad filters refused`. The frame limit is the largest frame of
-/// step 2, held between `FRAME_MIN` (the smallest the negentropy reference takes) and `FRAME_MAX` (the strfry frame).
+/// Step 5: step 2 passed → `nip77`; else step 3 passed → `paged`; else `live`. An id served at step 4, after an empty
+/// step 3, flags `broad filters refused`. The frame limit is the largest frame of step 2, held between `FRAME_MIN` (the
+/// smallest the negentropy reference takes) and `FRAME_MAX` (the strfry frame).
 pub fn classify(answers: &Answers) -> Probe {
     let class = if answers.nip77.is_some() {
         Class::Nip77

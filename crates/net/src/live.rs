@@ -1,7 +1,7 @@
-//! The brakes of a live socket as pure state on an injected clock (docs/spec/collect.md#live): whether an answer to
-//! `limit:0` is a page of the store, the token bucket of a relay, and the spans in which the actor did not read the
-//! socket, with the pause limit and the 60 s restart. No socket, no task: the actor gives each the time of its clock
-//! (`addr::Clock::now`) and asks what to do.
+//! The brakes of a live socket as pure state on an injected clock: whether an answer to `limit:0` is a page of the
+//! store, the token bucket of a relay, and the spans in which the actor did not read the socket, with the pause limit
+//! and the 60 s restart. No socket, no task: the actor gives each the time of its clock (`addr::Clock::now`) and asks
+//! what to do.
 
 use std::collections::VecDeque;
 use std::time::Duration;
@@ -13,8 +13,8 @@ pub const STORED_AGE_S: u64 = 120;
 /// show nothing: a relay that obeys can send its `EOSE` late or never and pass on live events meanwhile, old ones too.
 pub const STORED_EVENTS: u64 = 200;
 
-/// The old events of one answer to `{"limit":0}`, which show whether the relay ignores the `limit`
-/// (docs/spec/collect.md#live). The caller gives it only the events of the first 30 s after the request.
+/// The old events of one answer to `{"limit":0}`, which show whether the relay ignores the `limit`. The caller gives it
+/// only the events of the first 30 s after the request.
 #[derive(Debug, Default)]
 pub struct Stored(u64);
 
@@ -111,8 +111,7 @@ pub struct Pass {
     pub first_ms: i64,
     /// The token bucket of the relay held the reads in some of the unread time of the window, so the relay's own rate
     /// passed the limit: the pass counts for the no-thrash rule. Without it only waits on collect's side passed it (a
-    /// permit, the message pool, a hold, the channel), which are no fault of the relay and close nothing
-    /// (docs/spec/collect.md#live, rule 3).
+    /// permit, the message pool, a hold, the channel), which are no fault of the relay and close nothing.
     pub bucket: bool,
 }
 
@@ -124,8 +123,7 @@ impl Unread {
     }
 }
 
-/// The spans in which the actor did not read one live socket, for the pause limit (docs/spec/collect.md#live, rules
-/// 1 and 2).
+/// The spans in which the actor did not read one live socket, for the pause limit.
 #[derive(Clone, Debug)]
 pub struct Pauses {
     /// Ended spans that still reach into the window, oldest first.

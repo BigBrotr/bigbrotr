@@ -1,7 +1,6 @@
-//! Whether a relay still serves one event of this installation: the read-backs of the write probe
-//! (docs/spec/census.md#write-probe, `stored` and `retained`). On a connection of its own the event is asked by its
-//! id. An answer without it is asked once more: the same request 2 s later (`Again::Id`), or its address, which also
-//! says whether another event took its place (`Again::Address`).
+//! Whether a relay still serves one event of this installation: the read-backs of the write probe. On a connection of
+//! its own the event is asked by its id. An answer without it is asked once more: the same request 2 s later
+//! (`Again::Id`), or its address, which also says whether another event took its place (`Again::Address`).
 //!
 //! The first request is anonymous. The second one is authenticated (NIP-42) when the relay sent a challenge by then: a
 //! relay may serve the event only to its author. `Ask::challenge` waits up to `AGAIN` for one. With no challenge the
@@ -28,11 +27,10 @@ use crate::publish::{Opened, authenticate, next_text};
 use crate::refused::{self, Answer};
 use crate::validate::Failure;
 
-/// The answer to a request comes within this long: the `read` timeout of the census on clearnet
-/// (docs/spec/census.md#checks), start value.
+/// The answer to a request comes within this long: the `read` timeout of the census on clearnet, start value.
 pub const READ_WAIT: Duration = Duration::from_secs(10);
-/// An event that is not there is asked once more this long after the answer, and a challenge is waited for as long
-/// (docs/spec/census.md#write-probe), start value.
+/// An event that is not there is asked once more this long after the answer, and a challenge is waited for as long,
+/// start value.
 pub const AGAIN: Duration = Duration::from_secs(2);
 
 /// The event to read back.

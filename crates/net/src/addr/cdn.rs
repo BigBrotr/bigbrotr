@@ -1,14 +1,12 @@
-//! The CDN ranges file `config/cdn-ranges.txt` (docs/spec/census.md#pace, docs/spec/census.md#seeds). Only `std`:
-//! `build.rs` compiles this file too, so the build parses the file with the same code as the binary, and a bad file
-//! fails the build in place of shipping no range.
+//! The CDN ranges file `config/cdn-ranges.txt`. Only `std`: `build.rs` compiles this file too, so the build parses the
+//! file with the same code as the binary, and a bad file fails the build in place of shipping no range.
 
 use std::fmt;
 use std::io;
 use std::net::IpAddr;
 
-/// The published address ranges of CDN providers, from the shipped file `config/cdn-ranges.txt`
-/// (docs/spec/census.md#pace, docs/spec/census.md#seeds): an address inside one is exempt from the socket caps
-/// (docs/spec/collect.md#limits). Empty by default: every address is capped.
+/// The published address ranges of CDN providers, from the shipped file `config/cdn-ranges.txt`: an address inside one
+/// is exempt from the socket caps. Empty by default: every address is capped.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct CdnRanges {
     pub(super) ranges: Vec<Range>,

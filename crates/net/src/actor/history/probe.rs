@@ -30,7 +30,7 @@ const HOUR: u64 = 3_600;
 
 /// The levels of step 4: no kind at `skip`, so admission verifies each copy in full, also one of a kind that this
 /// installation skips (a policy change since the id was stored). A served id needs a body that passes the full
-/// verification (docs/spec/collect.md#spot-checks); nothing of the step is kept.
+/// verification; nothing of the step is kept.
 static EVERY_KIND: LazyLock<Arc<KindPolicy>> =
     LazyLock::new(|| Arc::new(KindPolicy::all(Level::Full)));
 
@@ -70,7 +70,7 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
         let mut probe = probe::classify(&Answers::of(&steps));
         let live = steps.iter().rfind(|s| matches!(s, Step::Live { .. }));
         let passed = matches!(live, Some(Step::Live { end: End::Eose, .. }));
-        // A step 1 with no answer takes nothing back (docs/spec/collect.md#no-live).
+        // A step 1 with no answer takes nothing back.
         let refused = *self.ctx.no_live.borrow();
         let refused = refused.filter(|why| !passed && *why != NoLive::BroadFiltersRefused);
         probe.auth_required |= refused == Some(NoLive::AuthRequired);
@@ -144,8 +144,8 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
     }
 
     /// Steps 1 and 3 once more after the `AUTH` of the socket, when the relay refused the last step for it. Steps 2 and
-    /// 4 are for the anonymous reader: a NIP-77 session answers no challenge (docs/spec/collect.md#auth). As `live`;
-    /// `None`: the last step was not refused so, or the relay does not take the key.
+    /// 4 are for the anonymous reader: a NIP-77 session answers no challenge. As `live`; `None`: the last step was not
+    /// refused so, or the relay does not take the key.
     async fn behind_auth(
         &mut self,
         now: u64,

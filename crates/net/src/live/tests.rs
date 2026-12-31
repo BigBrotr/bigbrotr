@@ -7,7 +7,7 @@
 //! - A pass is the relay's (`Pass::bucket`) exactly when a stop that the token bucket held has unread time in its
 //!   window, against the spans written here.
 //! - An answer to `limit:0` is a page of the relay's store from its 200th event more than 120 s old, and not one event
-//!   or one second before (docs/spec/collect.md#live).
+//!   or one second before.
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
@@ -50,10 +50,9 @@ fn play(gaps: &[(u64, u64)]) -> (Pauses, Vec<(u64, u64)>, u64) {
     (p, spans, t)
 }
 
-/// `over_at` is the first instant at which the counted unread time passes the limit; `passed` is quiet one
-/// millisecond before it and answers at it with the first stop whose unread time lies inside the window. A stop that
-/// resumes at the instant it began has no unread time: it is no pause (docs/spec/collect.md#live, rule 1), so it is
-/// never that first stop.
+/// `over_at` is the first instant at which the counted unread time passes the limit; `passed` is quiet one millisecond
+/// before it and answers at it with the first stop whose unread time lies inside the window. A stop that resumes at the
+/// instant it began has no unread time: it is no pause, so it is never that first stop.
 fn first_pass(gaps: &[(u64, u64)]) -> Result<(), TestCaseError> {
     let (mut p, spans, last_stop) = play(gaps);
     let now = MS * u32::try_from(last_stop).unwrap();
@@ -190,10 +189,9 @@ fn merged_spans_only_add() {
     assert!(p.unread(now) < PAUSE_WINDOW);
 }
 
-/// A pass is the relay's only when the token bucket held some of the unread time of its window
-/// (docs/spec/collect.md#live, rule 3): a hold of collect alone is not; a stop of the bucket 30 s earlier is; one that
-/// left the window is not; a mark while reading runs, or after the pass of the stop, marks nothing; a merge past the
-/// cap keeps the mark.
+/// A pass is the relay's only when the token bucket held some of the unread time of its window: a hold of collect alone
+/// is not; a stop of the bucket 30 s earlier is; one that left the window is not; a mark while reading runs, or after
+/// the pass of the stop, marks nothing; a merge past the cap keeps the mark.
 #[test]
 fn the_bucket_marks_its_passes() {
     let s = Duration::from_secs;

@@ -1,16 +1,16 @@
-//! The verify pool (docs/spec/collect.md#role, docs/spec/flow.md#path, step 4): the checks of every copy (`admit`:
-//! the parse, the id, the signature) run here, at most `threads` at a time, never on the tasks of the actors. An actor
-//! sends one copy and waits for its verdict before it reads on, so each socket part has at most one copy in the pool,
-//! and the pool takes the copies first in, first out: a relay that floods takes one thread per part at most, and a
-//! copy waits behind at most one copy of each other part. That wait lies between the receive time of a live copy and
-//! collect's channel, so it is bounded by the parts over the threads, times one check: 4,000 parts on 4 threads at
-//! 90 µs a signature is 90 ms, well inside the 1 s by which W stays behind (docs/spec/collect.md, W).
+//! The verify pool: the checks of every copy (`admit`: the parse, the id, the signature) run here, at most `threads` at
+//! a time, never on the tasks of the actors. An actor sends one copy and waits for its verdict before it reads on, so
+//! each socket part has at most one copy in the pool, and the pool takes the copies first in, first out: a relay that
+//! floods takes one thread per part at most, and a copy waits behind at most one copy of each other part. That wait
+//! lies between the receive time of a live copy and collect's channel, so it is bounded by the parts over the threads,
+//! times one check: 4,000 parts on 4 threads at 90 µs a signature is 90 ms, well inside the 1 s by which W stays
+//! behind.
 //!
 //! The pool counts the time its threads worked (`worked`): collect reads it at its tick, over that time of every
-//! thread, as the busy share of the verify pool (docs/spec/flow.md#status, the bottleneck rule, step 2: `admission`).
-//! A thread works from the moment it takes its first copy until it finds none waiting, the take of each copy and the
-//! send of each verdict included, so a pool fed without pause is busy all the time. It is the real time of the
-//! threads, not a time of the actor's clock: a check takes CPU, and a paused test clock does not move while it runs.
+//! thread, as the busy share of the verify pool. A thread works from the moment it takes its first copy until it finds
+//! none waiting, the take of each copy and the send of each verdict included, so a pool fed without pause is busy all
+//! the time. It is the real time of the threads, not a time of the actor's clock: a check takes CPU, and a paused test
+//! clock does not move while it runs.
 //!
 //! The threads are tasks of tokio's blocking pool: a thread takes copies while some wait and leaves when none does, so
 //! an idle pool holds no thread. tokio holds a paused test clock while a blocking task runs, so a test clock never
@@ -67,8 +67,8 @@ impl Verify {
         }
     }
 
-    /// The pool of the role: 1 thread per core that the process may use (its CPU quota in a container), 1 when that
-    /// is not known (docs/spec/collect.md#role).
+    /// The pool of the role: 1 thread per core that the process may use (its CPU quota in a container), 1 when that is
+    /// not known.
     pub fn per_core() -> Self {
         Self::new(std::thread::available_parallelism().unwrap_or(NonZeroUsize::MIN))
     }

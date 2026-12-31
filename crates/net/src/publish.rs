@@ -1,10 +1,8 @@
-//! Signed events to one relay (docs/spec/code.md#workspace, `publish`). The write probe of the census sends one
-//! (docs/spec/census.md#write-probe): a fresh connection through `dial::dial`, `["EVENT", <event>]`, the relay's `OK`,
-//! then the socket closes. The own events (docs/spec/nip66.md#own-events) share one connection (`Opened::send_all`),
-//! which stays open between two batches (`Opened::ended`), with no `AUTH`. With a key, an `OK false` with
-//! `auth-required:` gets one NIP-42 `AUTH` on the same socket, when the relay sent a challenge on it by then, and
-//! after its `OK true` one retry of the event; both answers are kept (docs/spec/census.md#write-probe, "AUTH, payment,
-//! PoW"). No other `AUTH`, no other retry.
+//! Signed events to one relay. The write probe of the census sends one: a fresh connection through `dial::dial`,
+//! `["EVENT", <event>]`, the relay's `OK`, then the socket closes. The own events share one connection
+//! (`Opened::send_all`), which stays open between two batches (`Opened::ended`), with no `AUTH`. With a key, an `OK
+//! false` with `auth-required:` gets one NIP-42 `AUTH` on the same socket, when the relay sent a challenge on it by
+//! then, and after its `OK true` one retry of the event; both answers are kept. No other `AUTH`, no other retry.
 //!
 //! Every text of the relay is read for its type, its id and its prefix; the message of an `OK` is kept for the caller
 //! and never logged.
@@ -30,7 +28,7 @@ use crate::refused;
 use crate::validate::{self, CLOSE_WAIT, Failure, MESSAGE_MAX, Validation};
 
 /// The `OK` of an `EVENT` comes within this long: the `write` timeout of the census on clearnet, from the `EVENT` to
-/// its `OK` (docs/spec/census.md#checks), start value.
+/// its `OK`, start value.
 pub const ACK_WAIT: Duration = Duration::from_secs(10);
 
 /// What the relay answered to the event: the first time, and after AUTH.

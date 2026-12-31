@@ -1,7 +1,7 @@
-//! The way to a Tor relay: `CONNECT` through the SOCKS5 proxy of the network (docs/spec/collect.md#tor). The name of
-//! the relay goes to the proxy as a domain name and to nothing else: no function here gives it to a resolver, and no
-//! error holds it. The proxy is infrastructure of the installation, so the dial guard does not judge its address, and
-//! a fault of the proxy is a local fault, never evidence about a relay (docs/spec/census.md#networks).
+//! The way to a Tor relay: `CONNECT` through the SOCKS5 proxy of the network. The name of the relay goes to the proxy
+//! as a domain name and to nothing else: no function here gives it to a resolver, and no error holds it. The proxy is
+//! infrastructure of the installation, so the dial guard does not judge its address, and a fault of the proxy is a
+//! local fault, never evidence about a relay.
 
 use std::fmt;
 use std::time::Duration;
@@ -61,7 +61,7 @@ impl Proxy {
 
 impl Proxy {
     /// Whether the proxy takes a connection and answers the greeting of `connect` as SOCKS5 within `wait`. It says
-    /// nothing of the network behind it (docs/spec/collect.md#tor, "What the proxy answers").
+    /// nothing of the network behind it.
     pub async fn answers(&self, wait: Duration) -> bool {
         let greeted = async {
             let mut stream = open(self).await?;
@@ -139,8 +139,7 @@ impl fmt::Display for BadProxy {
 
 impl core::error::Error for BadProxy {}
 
-/// A connection to `host`:`port` through `proxy`, before `deadline`. The failures are those of docs/spec/collect.md#tor,
-/// "What the proxy answers".
+/// A connection to `host`:`port` through `proxy`, before `deadline`.
 // Not a parser: `host` is the host of a `RelayUrl`.
 async fn connect(
     proxy: &Proxy,

@@ -1,5 +1,5 @@
-//! The messages of the live socket (docs/spec/collect.md#live, docs/spec/collect.md#verification): each frame to
-//! its session, the marks of the message limit, `EOSE` and `CLOSED`, and the end of the sessions of the socket.
+//! The messages of the live socket: each frame to its session, the marks of the message limit, `EOSE` and `CLOSED`, and
+//! the end of the sessions of the socket.
 
 use std::sync::atomic::Ordering;
 use std::time::Duration;
@@ -207,8 +207,8 @@ impl<R: Resolve + Send + Sync + 'static> Actor<R> {
                 params,
             } => self.closed(c, &sub, &message, params.as_deref(), at).await,
             RelayMsg::Notice { message } => {
-                // A `NOTICE` of the refused class pauses the host; the live subscription stays open and is read
-                // (docs/spec/collect.md#live). It is a refusal only while a request of the socket has no other answer.
+                // A `NOTICE` of the refused class pauses the host; the live subscription stays open and is read. It is
+                // a refusal only while a request of the socket has no other answer.
                 let answer = Answer::Notice {
                     text: &message,
                     answered: c.live.refused || !c.live.waits(),
@@ -260,10 +260,9 @@ impl<R: Resolve + Send + Sync + 'static> Actor<R> {
             self.success();
             self.start_live(c, at).await;
         }
-        // The receive time is read after the last wait of the frame, its permit and the id of a session that it
-        // opens: collect moves W to 1 s before the time of a mark on its channel, so only the checks, with their
-        // turn on the verify pool (bounded: `crate::verify`), may lie between this instant and the channel
-        // (docs/spec/flow.md#live-first).
+        // The receive time is read after the last wait of the frame, its permit and the id of a session that it opens:
+        // collect moves W to 1 s before the time of a mark on its channel, so only the checks, with their turn on the
+        // verify pool (bounded: `crate::verify`), may lie between this instant and the channel.
         let recv_ms = self.ctx.shared.clock.unix_ms();
         let r = Received {
             relay: self.ctx.relay,
@@ -337,11 +336,11 @@ impl<R: Resolve + Send + Sync + 'static> Actor<R> {
         None
     }
 
-    /// A text message under the limit passes the socket reserve with its next frame: the `bytes` above the reserve
-    /// come from the message pool before its payload is read (docs/spec/flow.md#permits, item 5). Without room the
-    /// socket waits (`Next::Pooled`), and the pause rule counts the wait as any brake (`braked`). Bytes that the whole
-    /// pool can never hold beside those that the earlier frames of the message hold end the socket as a message above
-    /// the limit, as the live pool does: such a message would wait on itself.
+    /// A text message under the limit passes the socket reserve with its next frame: the `bytes` above the reserve come
+    /// from the message pool before its payload is read. Without room the socket waits (`Next::Pooled`), and the pause
+    /// rule counts the wait as any brake (`braked`). Bytes that the whole pool can never hold beside those that the
+    /// earlier frames of the message hold end the socket as a message above the limit, as the live pool does: such a
+    /// message would wait on itself.
     pub(super) async fn large(&mut self, c: &mut Conn, bytes: u64, at: i64) -> Option<After> {
         let held: u64 = c.pooled.iter().map(Permit::bytes).sum();
         if held.saturating_add(bytes) > self.ctx.pool.size(PoolKind::Message) {
@@ -421,10 +420,10 @@ impl<R: Resolve + Send + Sync + 'static> Actor<R> {
     }
 
     /// A `CLOSED` of the live subscription with `closed` ends the socket at `at`, with no AUTH or after one that the
-    /// relay did not accept: a refusal for AUTH and every `CLOSED` but `rate-limited:`. A fixed refusal does not go on the failure ladder
-    /// (docs/spec/collect.md#backoff, rule 8): `blocked:` waits for the end of the host pause, one for AUTH for a
-    /// probe, or for the clock of the host when only that kept an `AUTH` from going out. One of a filter that the relay
-    /// had taken refuses nothing yet (`refused_late`).
+    /// relay did not accept: a refusal for AUTH and every `CLOSED` but `rate-limited:`. A fixed refusal does not go on
+    /// the failure ladder: `blocked:` waits for the end of the host pause, one for AUTH for a probe, or for the clock
+    /// of the host when only that kept an `AUTH` from going out. One of a filter that the relay had taken refuses
+    /// nothing yet (`refused_late`).
     pub(super) async fn closed_socket(&mut self, c: &mut Conn, closed: Closed) -> After {
         let reason = closed.reason();
         self.ctx.note(|s| s.last_error = Some(reason.into()));
@@ -468,7 +467,7 @@ impl<R: Resolve + Send + Sync + 'static> Actor<R> {
     }
 
     /// Whether `closed`, of the last filter of the live `REQ`, refuses this reader and not the filter: `blocked:` to a
-    /// filter that lists kinds, or to the open one after the relay took no list (docs/spec/collect.md#live-filter).
+    /// filter that lists kinds, or to the open one after the relay took no list.
     fn refuses_reader(&self, c: &Conn, closed: Closed) -> bool {
         let lists = c.live.asks == ReqFilter::Kept || self.ctx.shared.live_lists.is_some();
         closed == Closed::Blocked && lists

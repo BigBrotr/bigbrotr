@@ -1,7 +1,7 @@
-//! Steps 1 to 3 of the validation of a candidate (docs/spec/census.md#candidates): what proves that a URL is a Nostr
-//! relay. One fresh connection through `dial::dial`, one `REQ` with `limit` 1, one answer read and every `EVENT`
-//! checked, then the socket closes. The census and the CLI (`relay add`) call `attempt`; the candidate rows, the
-//! attempt ladder and the budget rows of PostgreSQL are theirs. Step 4, the alias test, comes with v0.5.
+//! Steps 1 to 3 of the validation of a candidate: what proves that a URL is a Nostr relay. One fresh connection through
+//! `dial::dial`, one `REQ` with `limit` 1, one answer read and every `EVENT` checked, then the socket closes. The
+//! census and the CLI (`relay add`) call `attempt`; the candidate rows, the attempt ladder and the budget rows of
+//! PostgreSQL are theirs. Step 4, the alias test, comes with v0.5.
 //!
 //! Every text of the relay is read for its type, its subscription and its prefix, never kept or logged.
 
@@ -21,13 +21,12 @@ use crate::dial::{self, DialError, Dns, Guard, Resolve, Socket};
 use crate::msg::{ClientMsg, Filter, RelayMsg, Reply};
 use crate::refused::{self, Answer};
 
-/// The read timeout on clearnet: from the `REQ` to its answer (docs/spec/census.md#checks).
+/// The read timeout on clearnet: from the `REQ` to its answer.
 pub const READ_TIMEOUT: Duration = Duration::from_secs(10);
 /// The subscription of step 2.
 pub const SUB: &str = "validate";
-/// The largest message read: the start value of `max_event_size` and 1 KiB for the envelope
-/// (docs/spec/collect.md#verification, step 5). A larger one is read past and dropped (`limit::Limit`), so it is no
-/// answer and no `EVENT` to check.
+/// The largest message read: the start value of `max_event_size` and 1 KiB for the envelope. A larger one is read past
+/// and dropped (`limit::Limit`), so it is no answer and no `EVENT` to check.
 pub(crate) const MESSAGE_MAX: usize = 513 * 1024;
 /// The close frame at the end waits this long at most: a relay that reads nothing does not hold the caller.
 pub(crate) const CLOSE_WAIT: Duration = Duration::from_secs(1);
@@ -38,19 +37,17 @@ pub enum Validation {
     /// Steps 1 to 3 passed: the URL is a Nostr relay.
     Pass,
     Fail(Failure),
-    /// An answer of the refused class (docs/spec/census.md#refused) and the relay's own wait in it, in seconds: no
-    /// pass and no failure. The pause of the host is set in the table; the attempt does not count, and is made again
-    /// after the pause.
+    /// An answer of the refused class and the relay's own wait in it, in seconds: no pass and no failure. The pause of
+    /// the host is set in the table; the attempt does not count, and is made again after the pause.
     Refused(Refusal, Option<u32>),
     /// The pause of the host ran at the start, or began before the `REQ` went out: nothing was asked, so nothing is
     /// judged. Like `Refused`, the attempt does not count, and is made again after the pause.
     Paused(Pause),
 }
 
-/// Why an attempt failed: a reason of the closed list of docs/spec/census.md#check-result, with the status of an
-/// HTTP answer other than `101`. `not-applicable` (an overlay URL that the guard does not dial) and `monitor` (no
-/// route on this host, no proxy, no answer of its resolver) are not relay evidence: the caller does not count them as a
-/// failed attempt.
+/// Why an attempt failed: a reason of the closed list, with the status of an HTTP answer other than `101`.
+/// `not-applicable` (an overlay URL that the guard does not dial) and `monitor` (no route on this host, no proxy, no
+/// answer of its resolver) are not relay evidence: the caller does not count them as a failed attempt.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Failure {
     pub reason: CheckReason,
@@ -66,7 +63,7 @@ impl Failure {
     }
 }
 
-/// Steps 1 to 3 on `url` (docs/spec/census.md#candidates):
+/// Steps 1 to 3 on `url`:
 ///
 /// 1. the upgrade, through `dial::dial` with the guard and the per-address table, must answer `101`;
 /// 2. the `REQ` of `Filter::newest(1)` must get `EOSE`, an `EVENT` of `SUB`, `CLOSED` of `SUB` with a message, or an

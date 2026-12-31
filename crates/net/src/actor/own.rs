@@ -1,5 +1,5 @@
-//! What this installation itself puts between it and a relay (docs/spec/collect.md#own-fault): what it hides is no fact
-//! of the relay. It moves no failure ladder and gives no class, and the relay is asked again once it is over.
+//! What this installation itself puts between it and a relay: what it hides is no fact of the relay. It moves no
+//! failure ladder and gives no class, and the relay is asked again once it is over.
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};

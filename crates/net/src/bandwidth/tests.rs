@@ -28,7 +28,7 @@ async fn settle() {
     }
 }
 
-/// Property: `bandwidth = "0"` sets no budget. Source of truth: docs/spec/flow.md#governor, "Bandwidth".
+/// Property: `bandwidth = "0"` sets no budget.
 #[tokio::test]
 async fn zero_is_no_budget() {
     assert!(Bandwidth::new(0, Arc::new(TokioClock::default())).is_none());

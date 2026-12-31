@@ -1,7 +1,6 @@
-//! Which answers of a relay are refusals, and the relay's own wait in them (docs/spec/collect.md#backoff,
-//! docs/spec/census.md#refused). Pure: the caller passes the answer and, for a `Retry-After` date, the time. The class
-//! itself is `core::refusal`, one for collect and the census. Every text here is relay input: it is read for its
-//! class and its number, never kept or logged.
+//! Which answers of a relay are refusals, and the relay's own wait in them. Pure: the caller passes the answer and, for
+//! a `Retry-After` date, the time. The class itself is `core::refusal`, one for collect and the census. Every text here
+//! is relay input: it is read for its class and its number, never kept or logged.
 
 use bigbrotr_core::refusal::Refusal;
 use bigbrotr_core::time::Date;

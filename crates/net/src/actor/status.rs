@@ -1,10 +1,9 @@
-//! The status snapshot of one actor: the values of the per-relay status row that live only in the RAM of the actor
-//! (docs/spec/flow.md#status, docs/spec/data.md#postgresql, `relay_status`). The actor changes one `watch` value in
-//! place where a value changes; `Handle::status` clones it, and reads `host_wait` from the per-address table and
-//! `limit_zero_ignored` from the mark of the actor, so a reader sends no message and holds no lock past the clone, and
-//! the actor never waits for a reader. Every field is a net type: collect maps them to its row, and adds the columns
-//! that it knows itself. No field holds relay text: a reason is a name of docs/spec/census.md#check-result, a refusal
-//! its class.
+//! The status snapshot of one actor: the values of the per-relay status row that live only in the RAM of the actor. The
+//! actor changes one `watch` value in place where a value changes; `Handle::status` clones it, and reads `host_wait`
+//! from the per-address table and `limit_zero_ignored` from the mark of the actor, so a reader sends no message and
+//! holds no lock past the clone, and the actor never waits for a reader. Every field is a net type: collect maps them
+//! to its row, and adds the columns that it knows itself. No field holds relay text: a reason is a name of the closed
+//! list, a refusal its class.
 
 use std::time::Duration;
 
@@ -18,11 +17,11 @@ use crate::metrics::StateLabel;
 /// A UTC day in milliseconds: the day counters start again at 0 at its change.
 const DAY_MS: i64 = 86_400_000;
 
-/// The socket state of docs/spec/collect.md#backoff.
+/// The state of the live socket.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Socket {
     /// No live connection yet, or none until the next probe: the state of an actor at its start, and of one whose relay
-    /// refuses to be read (docs/spec/collect.md#backoff, rule 8) or was flagged `broad filters refused`.
+    /// refuses to be read or was flagged `broad filters refused`.
     Probe,
     /// The live socket is open.
     Connected,
@@ -30,10 +29,9 @@ pub enum Socket {
     Backoff,
     /// The refusal pause of the host holds the live socket or its subscription.
     Refused,
-    /// The dial of the live socket waits for a new connection of the budget of the relay or of its host
-    /// (docs/spec/collect.md#limits).
+    /// The dial of the live socket waits for a new connection of the budget of the relay or of its host.
     Spent,
-    /// No live place on the address: the address cap of docs/spec/collect.md#limits.
+    /// No live place on the address: the cap of an address.
     Revisit,
 }
 
@@ -54,17 +52,16 @@ impl Socket {
 /// Why the live part has no live socket and dials none until a probe of the relay passes: the relay refuses what live asks.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum NoLive {
-    /// It lets nobody read without a login, or not this key (docs/spec/collect.md#backoff, rule 8).
+    /// It lets nobody read without a login, or not this key.
     AuthRequired,
     /// It closed the last live `REQ` with `blocked:`, on the open filter, the only one that the kind levels ask (the same
     /// rule). One answer can be of the moment: collect stores none, so a new start asks again.
     Blocked,
-    /// The last probe flagged it `broad filters refused` (docs/spec/collect.md#class).
+    /// The last probe flagged it `broad filters refused`.
     BroadFiltersRefused,
 }
 
-/// The kinds that a `REQ` asks: of live (docs/spec/collect.md#live-filter), and of history (#class, "The second
-/// filter").
+/// The kinds that a `REQ` asks: of live, and of history (#class, "The second filter").
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ReqFilter {
     /// The kept kinds, few enough to list them all (`core::policy::Kinds::Kept`).
@@ -160,8 +157,8 @@ pub struct Status {
     pub outcome_at_ms: Option<i64>,
     /// Failed new connections in a row, either part; an answered one sets it to 0, a refused one leaves it.
     pub failed_run: u32,
-    /// The connection attempts of the live part since its last successful request (docs/spec/collect.md#backoff):
-    /// one per dial, so one per lookup of the relay's name.
+    /// The connection attempts of the live part since its last successful request: one per dial, so one per lookup of
+    /// the relay's name.
     pub attempts: u32,
     /// The time of the next connection attempt of the live part, while it waits (`Backoff`, `Refused`, `Revisit`).
     pub next_attempt_ms: Option<i64>,
@@ -183,7 +180,7 @@ pub struct Status {
     /// `None`: the live part has its socket, or goes for one.
     pub no_live: Option<NoLive>,
     /// The relay ignores `limit:0` (`Ctx::limit_zero_ignored`): each live `REQ` to it asks from now, so live misses the
-    /// events that come late (docs/spec/collect.md#live), and the daily walk brings them (#recent-walk).
+    /// events that come late, and the daily walk brings them (#recent-walk).
     pub limit_zero_ignored: bool,
     /// Since when live reads the relay with no break and no login: a live subscription with no `since` is open that the
     /// relay answered with its `EOSE`, on a socket that is not authenticated, and no recovery is left to ask. `None` in
@@ -201,11 +198,11 @@ pub struct Status {
     /// The time the live socket was not read that day (`bb_net_read_pause_seconds_total`).
     pub read_pause: Duration,
     /// A history request of the actor waits for its host: for the request ceiling of the host, or in the dial of the
-    /// history socket for a new connection of the relay or of the host (`Table::holding`). collect
-    /// counts the host in `stages.hosts.holding` (docs/spec/flow.md#status, the bottleneck rule, step 3). A wait for
-    /// credit or for the bandwidth budget is no wait for the host, nor is a live request that waits for the ceiling,
-    /// nor any wait while collect holds the relay (`Handle::hold_history`): the request waits for collect too. The
-    /// refusal pause of the host is not in it either: collect reads it from `Table::paused`.
+    /// history socket for a new connection of the relay or of the host (`Table::holding`). collect counts the host in
+    /// `stages.hosts.holding`. A wait for credit or for the bandwidth budget is no wait for the host, nor is a live
+    /// request that waits for the ceiling, nor any wait while collect holds the relay (`Handle::hold_history`): the
+    /// request waits for collect too. The refusal pause of the host is not in it either: collect reads it from
+    /// `Table::paused`.
     pub host_wait: bool,
 }
 

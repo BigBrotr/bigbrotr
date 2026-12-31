@@ -14,8 +14,8 @@ fn resize(room: &ListRoom, ids: u64) {
 }
 
 // Property: a room that gets smaller takes nothing from the permits that are out, and gives nothing until they fit in
-// it; what comes back above its size is gone; one that gets larger again gives the rest at once. Source of truth:
-// docs/spec/flow.md#neg-lists, the counts by hand.
+// it; what comes back above its size is gone; one that gets larger again gives the rest at once. Source of truth: the
+// counts by hand.
 #[test]
 fn a_smaller_room_waits_for_its_permits() {
     let room = room(100);
@@ -41,7 +41,6 @@ fn a_smaller_room_waits_for_its_permits() {
 }
 
 // Property: a wait for more than a smaller room can ever hold gets all of that room, and stops nobody behind it.
-// Source of truth: docs/spec/flow.md#neg-lists, rule 4 (one session may have the whole room).
 #[tokio::test(start_paused = true)]
 async fn a_wait_above_the_smaller_room_ends() {
     let room = room(100);

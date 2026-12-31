@@ -1,5 +1,5 @@
-//! The NIP-77 server: the responder over the records of one filter (docs/spec/api.md#archive-relay). No socket and
-//! no store: the relay gives the records and sends each answer in a `NEG-MSG`.
+//! The NIP-77 server: the responder over the records of one filter. No socket and no store: the relay gives the records
+//! and sends each answer in a `NEG-MSG`.
 
 use std::fmt;
 use std::sync::{Arc, Mutex, PoisonError};
@@ -11,7 +11,7 @@ use negentropy::{
 
 use super::{FRAME_MAX, MESSAGE_MAX, NegError};
 
-/// What the server side holds at once. `START` is the row "NIP-77 server" of docs/spec/config.md#constants.
+/// What the server side holds at once. `START` gives the start values.
 #[derive(Clone, Copy, Debug)]
 pub struct Caps {
     /// Records in the set of one session.
@@ -213,8 +213,7 @@ impl Seat {
     }
 
     /// The session over `records`, (`created_at`, id) in any order; a repeated record counts against the cap and enters
-    /// the set once. A record at 2^64 − 1 is left out, the value the protocol keeps for its open bound
-    /// (docs/spec/collect.md#req-walk, rule 10).
+    /// the set once. A record at 2^64 − 1 is left out, the value the protocol keeps for its open bound.
     pub fn open(self, mut records: Vec<(u64, EventId)>) -> Result<Session, Refused> {
         let Seat { mut slot, caps } = self;
         let cap = caps.of_one();

@@ -1,6 +1,5 @@
-//! One actor per relay (docs/spec/collect.md#live, docs/spec/collect.md#backoff, docs/spec/collect.md#verification):
-//! it keeps one socket to the relay with the live subscription, admits each event, and reports each session with
-//! its true start, end and status, so that no session claims coverage that it did not have.
+//! One actor per relay: it keeps one socket to the relay with the live subscription, admits each event, and reports
+//! each session with its true start, end and status, so that no session claims coverage that it did not have.
 //!
 //! v0.1: live, keepalive, recovery, the failure ladder and the 1% rule. v0.2: one `Report` type for everything the
 //! actor tells collect, the byte permit of each copy, `Limits`, the kind policy and the fingerprints of the dedupe
@@ -240,8 +239,8 @@ pub enum Report {
     Ended(Ended),
     /// A copy of a kind at `skip` whose id a NIP-77 set can hold: a body that a fetch asked, of any kind, and in every
     /// other session one of a kind that relays store, so no ephemeral one. Its signature and its id are not checked:
-    /// collect holds the id as skipped only when it is the SHA-256 of the content (docs/spec/collect.md#dedupe-map, fill
-    /// rule 4), so a NIP-77 session does not fetch it again.
+    /// collect holds the id as skipped only when it is the SHA-256 of the content, so a NIP-77 session does not fetch
+    /// it again.
     Skipped(Skipped),
     /// The end of a fetch of richer bodies (`Handle::fetch`); its copies came before. None comes after a stop.
     Fetched {
@@ -253,7 +252,7 @@ pub enum Report {
         broken: Option<Reason>,
         rejected: BTreeMap<String, u32>,
     },
-    /// The relay refused us (docs/spec/collect.md#backoff); `retry_after_s` is its own wait, when it gave one.
+    /// The relay refused us; `retry_after_s` is its own wait, when it gave one.
     Refused {
         relay: RelayId,
         refusal: Refusal,
@@ -263,12 +262,12 @@ pub enum Report {
     /// spot checks and the body fetches). A dial that found no live place on any address (`DialError::Revisit`), or
     /// that met the pause of the host (`DialError::Paused`), tried no connection and gives none.
     Dial(Box<Dial>),
-    /// With `Shared::evidence`: the first answer of a live `REQ` that went out at `asked_ms`, decided when its frame
-    /// is read, before it waits for its permit. `ms`: from the `REQ` to the answer on the monotonic clock, as the
-    /// phases of a dial, so never negative and not moved by a step of the system clock; `None` when reading stopped
-    /// in between (a hold of collect or another brake of ours), as the time of the answer is then not known
-    /// (docs/spec/census.md#check-result). The limit of `Silence` (`Ctx::silent`) counts only the time in which the
-    /// socket was read. A socket that ends before any answer and before the silence limit gives none.
+    /// With `Shared::evidence`: the first answer of a live `REQ` that went out at `asked_ms`, decided when its frame is
+    /// read, before it waits for its permit. `ms`: from the `REQ` to the answer on the monotonic clock, as the phases
+    /// of a dial, so never negative and not moved by a step of the system clock; `None` when reading stopped in between
+    /// (a hold of collect or another brake of ours), as the time of the answer is then not known. The limit of
+    /// `Silence` (`Ctx::silent`) counts only the time in which the socket was read. A socket that ends before any
+    /// answer and before the silence limit gives none.
     Answered {
         relay: RelayId,
         asked_ms: i64,
@@ -291,7 +290,7 @@ pub enum Report {
 pub type Sink = mpsc::Sender<Report>;
 
 /// Where the reports of an actor go: a channel for each of its two sockets, so that a full channel of history stops no
-/// live socket (docs/spec/flow.md#principles, "Live first").
+/// live socket.
 #[derive(Clone, Debug)]
 pub struct Sinks {
     /// The live socket: its `live` sessions and the recovery after a reconnection.
@@ -309,7 +308,7 @@ pub struct Skipped {
     pub permit: Permit,
 }
 
-/// One dial of the actor, for the `open` row of collect (docs/spec/census.md#check-result).
+/// One dial of the actor, for the `open` row of collect.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Dial {
     pub relay: RelayId,
@@ -344,7 +343,7 @@ pub struct Unopened {
     pub peer: Option<SocketAddr>,
 }
 
-/// The first answer of a live `REQ`, for the `read` row of collect (docs/spec/census.md#health-evidence).
+/// The first answer of a live `REQ`, for the `read` row of collect.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum FirstAnswer {
     Eose,
@@ -357,9 +356,9 @@ pub enum FirstAnswer {
     Silence,
 }
 
-/// The messages that one socket part of the actor received in one 5-min UTC bucket, for the `live` row of collect
-/// (docs/spec/census.md#check-result): each `EVENT`, `EOSE`, `OK`, `NEG-MSG` and WebSocket pong, at its receive time
-/// on the clock of the table; no `NOTICE`, `CLOSED`, `AUTH` or other message.
+/// The messages that one socket part of the actor received in one 5-min UTC bucket, for the `live` row of collect: each
+/// `EVENT`, `EOSE`, `OK`, `NEG-MSG` and WebSocket pong, at its receive time on the clock of the table; no `NOTICE`,
+/// `CLOSED`, `AUTH` or other message.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Delivered {
     pub relay: RelayId,
@@ -455,10 +454,9 @@ fn delivery(text: &[u8]) -> Option<bool> {
     }
 }
 
-/// The dedupe map lookup that collect gives its actors (docs/spec/collect.md#verification, step 8): the fingerprint of
-/// the signature of a known id that passed the full check; `None` for an id that the map does not know, or knows
-/// without a fingerprint, so its copy gets the full check. It runs in the check of each copy on the verify pool, so
-/// it answers from RAM and never waits.
+/// The dedupe map lookup that collect gives its actors: the fingerprint of the signature of a known id that passed the
+/// full check; `None` for an id that the map does not know, or knows without a fingerprint, so its copy gets the full
+/// check. It runs in the check of each copy on the verify pool, so it answers from RAM and never waits.
 pub type Fingerprints = Arc<dyn Fn(&EventId) -> Option<[u8; 8]> + Send + Sync>;
 
 /// What the actors of one process share.
@@ -468,27 +466,26 @@ pub struct Shared<R> {
     pub table: Table,
     pub clock: Arc<dyn Clock>,
     pub limits: Limits,
-    /// The room for the lists of the running reconciliations: one per process (docs/spec/flow.md#neg-lists).
+    /// The room for the lists of the running reconciliations: one per process.
     pub lists: ListRoom,
-    /// The level of each kind: a copy of a kind at `skip` is counted `skipped` before any check. Fixed for the life
-    /// of the process: a change of the file applies at a restart (docs/spec/config.md#reload).
+    /// The level of each kind: a copy of a kind at `skip` is counted `skipped` before any check. Fixed for the life of
+    /// the process: a change of the file applies at a restart.
     pub policy: Arc<KindPolicy>,
-    /// The kinds that live lists while they are known (docs/spec/collect.md#live-filter): each live `REQ` takes
-    /// the newest value, so a kind that joined is in the next one. `None`: live asks what the policy says
-    /// (`core::policy::Kinds::of`).
+    /// The kinds that live lists while they are known: each live `REQ` takes the newest value, so a kind that joined is
+    /// in the next one. `None`: live asks what the policy says (`core::policy::Kinds::of`).
     pub live_lists: Option<watch::Receiver<Arc<LiveLists>>>,
     pub fingerprints: Fingerprints,
     /// The pool that checks every copy (`verify`); collect reads its worked time for the bottleneck rule.
     pub verify: Verify,
-    /// The budget of the bytes read for history and audit (docs/spec/flow.md#governor, "Bandwidth"); `None` for
-    /// `bandwidth = "0"`. Live sockets never take from it.
+    /// The budget of the bytes read for history and audit; `None` for `bandwidth = "0"`. Live sockets never take from
+    /// it.
     pub bandwidth: Option<Bandwidth>,
-    /// Each actor reports its dials (`Report::Dial`), the first answer of each live `REQ` (`Report::Answered`) and
-    /// the deliveries of its sockets (`Report::Delivered`): collect's evidence for the census, from v0.3
-    /// (docs/spec/collect.md#backoff). `false`: none of the three.
+    /// Each actor reports its dials (`Report::Dial`), the first answer of each live `REQ` (`Report::Answered`) and the
+    /// deliveries of its sockets (`Report::Delivered`): collect's evidence for the census, from v0.3. `false`: none of
+    /// the three.
     pub evidence: bool,
     /// The requests that went out and the refusals, for the day counters of the status rows: collect writes them at its
-    /// tick (docs/spec/flow.md#status).
+    /// tick.
     pub asks: Asks,
     /// The key that answers a challenge (NIP-42) after the relay refused a read for a login; `None`: no actor ever logs in.
     pub auth: Option<Identity>,
@@ -515,7 +512,7 @@ impl<R> Clone for Shared<R> {
     }
 }
 
-/// Why collect stops an actor (docs/spec/code.md#interfaces).
+/// Why collect stops an actor.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Stop {
     /// A clean stop of collect: the live session ends `ok`.
@@ -524,8 +521,8 @@ pub enum Stop {
     Removed,
 }
 
-/// What collect asks of the live subscription (docs/spec/flow.md#governor): `Close` sends `CLOSE` and ends the live
-/// session at that instant, and the socket stays with its pings; `Open` subscribes again and asks the gap.
+/// What collect asks of the live subscription: `Close` sends `CLOSE` and ends the live session at that instant, and the
+/// socket stays with its pings; `Open` subscribes again and asks the gap.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum LiveSub {
     Open,
@@ -562,8 +559,7 @@ pub struct Handle {
 }
 
 impl Handle {
-    /// The limits that the relay states in its NIP-11 document now: the next requests hold them
-    /// (docs/spec/collect.md#stated-limits).
+    /// The limits that the relay states in its NIP-11 document now: the next requests hold them.
     pub fn stated(&self, limits: Limitation) {
         self.stated.send_replace(limits);
     }
@@ -580,13 +576,12 @@ impl Handle {
         let _ = self.work.send(Work::Fetch(ids));
     }
 
-    /// The class probe of the relay (docs/spec/collect.md#class), in the same queue, on the history socket: at most
-    /// four requests, each under the host ceiling; `ids` for step 4, of which it asks at most 500. From its result on,
-    /// the actor drives its walks and NIP-77 sessions with its `frame_limit`, and a relay flagged `broad filters
-    /// refused` gets no live subscription until a probe clears the flag. The result holds the `Probe` and each step
-    /// that went out, with its answer and its time. The receiver gets no result (`RecvError`) when the probe measured
-    /// nothing: a refusal of the relay (the host pause began), a pause of the host, no history credit, a dial that
-    /// failed, `stop`, or the end of the actor.
+    /// The class probe of the relay, in the same queue, on the history socket: at most four requests, each under the
+    /// host ceiling; `ids` for step 4, of which it asks at most 500. From its result on, the actor drives its walks and
+    /// NIP-77 sessions with its `frame_limit`, and a relay flagged `broad filters refused` gets no live subscription
+    /// until a probe clears the flag. The result holds the `Probe` and each step that went out, with its answer and its
+    /// time. The receiver gets no result (`RecvError`) when the probe measured nothing: a refusal of the relay (the
+    /// host pause began), a pause of the host, no history credit, a dial that failed, `stop`, or the end of the actor.
     pub fn probe(&self, ids: Vec<EventId>) -> oneshot::Receiver<Probed> {
         let (reply, result) = oneshot::channel();
         let _ = self.work.send(Work::Probe { ids, reply });
@@ -601,20 +596,20 @@ impl Handle {
     }
 
     /// The cold quota of the relay in the live lane is full (`true`) or has room again: while it is full the live
-    /// socket is not read, and the pause limit counts that time like any other brake (docs/spec/flow.md#epoch).
+    /// socket is not read, and the pause limit counts that time like any other brake.
     pub fn hold_reads(&self, hold: bool) {
         self.control.send_modify(|c| c.hold_reads = hold);
     }
 
     /// The cold quota of the relay in the lane of history is full (`true`) or has room again: while it is full the
-    /// history queue sends no new request, and a request that waits for its slot goes out after the hold
-    /// (docs/spec/flow.md#path, step 6). The live socket is read all the same.
+    /// history queue sends no new request, and a request that waits for its slot goes out after the hold. The live
+    /// socket is read all the same.
     pub fn hold_history(&self, hold: bool) {
         self.control.send_modify(|c| c.hold_history = hold);
     }
 
-    /// The live subscription closes or opens again: the governor state `closed`
-    /// (docs/spec/flow.md#governor). The no-thrash hour of the actor closes it too; it opens when neither holds it.
+    /// The live subscription closes or opens again: the governor state `closed`. The no-thrash hour of the actor closes
+    /// it too; it opens when neither holds it.
     pub fn live(&self, sub: LiveSub) {
         self.control
             .send_modify(|c| c.closed = sub == LiveSub::Close);
@@ -632,7 +627,7 @@ impl Handle {
     }
 
     /// The fault of this installation that holds now between it and the relay: what fails meanwhile is no failure of
-    /// the relay (docs/spec/collect.md#own-fault).
+    /// the relay.
     pub fn own_fault(&self) -> Option<OwnFault> {
         self.own.fault()
     }
@@ -668,8 +663,8 @@ impl Handle {
     }
 }
 
-/// Where the failure ladder of a relay stood when the process before ended (docs/spec/collect.md#backoff): the failures
-/// of its run and the time of its next attempt, `relay_status.attempts` and `next_attempt`. The default is no run.
+/// Where the failure ladder of a relay stood when the process before ended: the failures of its run and the time of its
+/// next attempt, `relay_status.attempts` and `next_attempt`. The default is no run.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Ladder {
     pub failures: u32,
@@ -680,8 +675,8 @@ pub struct Ladder {
 /// What collect stored of a relay, which its actor starts from.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Stored {
-    /// What the relay refuses of what live asks, by its last probe or its last actor of this run: the actor opens no live
-    /// socket until a probe takes it back (docs/spec/collect.md#no-live).
+    /// What the relay refuses of what live asks, by its last probe or its last actor of this run: the actor opens no
+    /// live socket until a probe takes it back.
     pub no_live: Option<NoLive>,
     /// `relay_status.history_filter`: the filter that the relay took at its last probe.
     pub history_filter: Option<ReqFilter>,
@@ -691,10 +686,10 @@ pub struct Stored {
 }
 
 /// Starts the actor of `relay` from what collect `stored` of it. The final row of each live session and recovery
-/// reports the gap start that it leaves (docs/spec/collect.md#live, "Recovery after a gap"). `pool`: the byte permits
-/// of the process; each message read takes one before it is parsed. With a policy that keeps no kind only the history
-/// part runs, as in `spawn_probe`: live would ask `"kinds":[]`, which some relays read as every kind, so there is no
-/// live subscription and no live socket, and the gap start stays as it came.
+/// reports the gap start that it leaves. `pool`: the byte permits of the process; each message read takes one before it
+/// is parsed. With a policy that keeps no kind only the history part runs, as in `spawn_probe`: live would ask
+/// `"kinds":[]`, which some relays read as every kind, so there is no live subscription and no live socket, and the gap
+/// start stays as it came.
 pub fn spawn<R: Resolve + Send + Sync + 'static>(
     relay: RelayId,
     url: RelayUrl,
@@ -708,9 +703,9 @@ pub fn spawn<R: Resolve + Send + Sync + 'static>(
 }
 
 /// Starts only the history part of the actor of `relay`: no live socket and no live subscription. For `bigbrotr relay
-/// check`, which runs `Handle::probe` once and stops (docs/spec/collect.md#class): the probe's requests go out on the
-/// one history socket, so a relay that allows one connection per address gives its class, where a live socket beside
-/// it could take the only place. A probe writes no session row and takes no session id.
+/// check`, which runs `Handle::probe` once and stops: the probe's requests go out on the one history socket, so a relay
+/// that allows one connection per address gives its class, where a live socket beside it could take the only place. A
+/// probe writes no session row and takes no session id.
 pub fn spawn_probe<R: Resolve + Send + Sync + 'static>(
     relay: RelayId,
     url: RelayUrl,
@@ -811,11 +806,11 @@ struct Ctx<R> {
     shared: Shared<R>,
     pool: Pool,
     sink: Sink,
-    /// What the relay refuses of what live asks (docs/spec/collect.md#no-live): the live part keeps no socket while it
-    /// holds. The live part sets it at a fixed refusal of its `REQ`, a probe sets and clears it (`refuses`).
+    /// What the relay refuses of what live asks: the live part keeps no socket while it holds. The live part sets it at
+    /// a fixed refusal of its `REQ`, a probe sets and clears it (`refuses`).
     no_live: Arc<watch::Sender<Option<NoLive>>>,
-    /// The relay answered `{"limit":0}` with a page of its store (`live::Stored`): each live `REQ` to it asks from now
-    /// (docs/spec/collect.md#live). The live part sets it from the answer to its `REQ`; a probe sets or clears it.
+    /// The relay answered `{"limit":0}` with a page of its store (`live::Stored`): each live `REQ` to it asks from now.
+    /// The live part sets it from the answer to its `REQ`; a probe sets or clears it.
     limit_zero_ignored: Arc<AtomicBool>,
     /// A probe gave a result since the last live `REQ`: the next one tries the known kinds again (`Actor::filter`).
     probed: Arc<AtomicBool>,
@@ -995,8 +990,8 @@ fn created_at(copy: Result<&Admitted, Reject>) -> Option<u64> {
 }
 
 impl<R> Ctx<R> {
-    /// The most events that one request asks: `most`, and no more than the `max_limit` that the relay states
-    /// (docs/spec/collect.md#stated-limits). 0 is no limit of a relay that serves.
+    /// The most events that one request asks: `most`, and no more than the `max_limit` that the relay states. 0 is no
+    /// limit of a relay that serves.
     fn at_most(&self, most: usize) -> usize {
         let stated = self.stated.borrow().max_limit.filter(|n| *n > 0);
         let stated = stated.and_then(|n| usize::try_from(n).ok());
@@ -1072,9 +1067,9 @@ impl<R> Ctx<R> {
         }
     }
 
-    /// `answer` of the relay, when it is a refusal (docs/spec/collect.md#backoff): the pause of the host and the
-    /// halved request rate (`Table::refused`), and `Report::Refused` to collect. Whether it was one. Its text is
-    /// relay input: it is counted, never logged.
+    /// `answer` of the relay, when it is a refusal: the pause of the host and the halved request rate
+    /// (`Table::refused`), and `Report::Refused` to collect. Whether it was one. Its text is relay input: it is
+    /// counted, never logged.
     async fn refused(&self, answer: &Answer<'_>) -> bool {
         let Some(report) = self.refusal(answer) else {
             return false;
@@ -1183,7 +1178,7 @@ impl<R> Ctx<R> {
         });
     }
 
-    /// The silence limit of a request to the relay (docs/spec/collect.md#limits).
+    /// The silence limit of a request to the relay.
     fn silent(&self) -> Duration {
         let limits = &self.shared.limits;
         Duration::from_secs(u64::from(match self.url.network() {
@@ -1281,7 +1276,7 @@ async fn stop_signal(stopped: &mut watch::Receiver<Option<Stop>>) {
     let _ = stopped.wait_for(Option::is_some).await;
 }
 
-/// A random spread in ±20% for the next wait (docs/spec/collect.md#backoff).
+/// A random spread in ±20% for the next wait.
 pub(crate) fn spread() -> i32 {
     let s = bigbrotr_core::refusal::SPREAD_PERMILLE;
     rand::random_range(-s..=s)

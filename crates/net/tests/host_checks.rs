@@ -1,5 +1,5 @@
 //! The `dns` and `ssl` checks of the census against servers of the test on 127.0.0.1: a DNS server in process, and the
-//! TLS front of the tests (docs/spec/census.md#checks).
+//! TLS front of the tests.
 
 // clippy.toml allows unwrap and panic in #[test] functions only; the helpers below are test code too.
 #![allow(clippy::unwrap_used, clippy::panic)]
@@ -153,7 +153,7 @@ async fn records_of_a_host() {
 
 /// Property: an answer that does not come is not an empty answer, and it takes nothing from the others: NXDOMAIN, a
 /// server failure, a refusal, and a question that the server never answers (the 5 s of the check). A list of a hostile
-/// zone is cut to `MAX`. Source of truth: docs/spec/census.md#check-result, the row `a`, `aaaa`, `cname`, `ns`, `ptr`.
+/// zone is cut to `MAX`. Source of truth: the answers that the server gives.
 #[tokio::test]
 async fn records_that_do_not_come() {
     let nx = |k| (k, Err(ResponseCode::NXDomain));
@@ -210,7 +210,7 @@ async fn records_that_do_not_come() {
 /// points its name into the network of the operator gets no name of it stored. The server has a name for each address
 /// here, as the resolver of an operator does. Hostile: a private A record alone and before a public one; the public
 /// address of an engine. An IPv6 address has no PTR question, private or public. Source of truth:
-/// docs/spec/census.md#checks, the row `dns`, and the addresses typed here.
+/// the addresses typed here.
 #[tokio::test]
 async fn ptr_only_of_an_address_that_the_guard_dials() {
     let engine: std::net::IpAddr = "8.8.4.4".parse().unwrap();
@@ -322,7 +322,7 @@ async fn one_handshake_for_each_certificate() {
 
 /// Property: what is no certificate fault is no verdict: a host that takes the connection and never answers ends at
 /// the open timeout, one that speaks no TLS ends the handshake, a closed port and a private address give no connection,
-/// and a `ws` relay has no handshake. Source of truth: docs/spec/census.md#checks, row `ssl`, and the guard.
+/// and a `ws` relay has no handshake. Source of truth: what each listener does.
 #[tokio::test(start_paused = true)]
 async fn handshakes_that_do_not_end() {
     let guard = Guard::default().with_roots(roots());

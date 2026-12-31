@@ -13,7 +13,7 @@ bytes.workspace = true
 futures-util.workspace = true
 hex.workspace = true
 hickory-resolver.workspace = true
-# The NIP-11 and directory GET over a connection of the dial guard (docs/spec/census.md#checks): the client of
+# The NIP-11 and directory GET over a connection of the dial guard: the client of
 # notify, at the connection level, so it never resolves or dials by itself; hyper-util adapts the tokio stream.
 http-body-util.workspace = true
 hyper.workspace = true
@@ -28,7 +28,7 @@ tokio = { workspace = true, features = ["io-util", "macros", "net", "rt", "sync"
 tokio-rustls.workspace = true
 tokio-socks.workspace = true
 # __rustls-tls: the `MaybeTlsStream::Rustls` variant that carries the handshake of tokio-rustls into the upgrade;
-# never `connect`, which resolves and dials by itself and so would bypass the guard (docs/spec/collect.md#dial-guard).
+# never `connect`, which resolves and dials by itself and so would bypass the guard.
 tokio-tungstenite = { workspace = true, features = ["__rustls-tls"] }
 tracing.workspace = true
 # Resolves the `Location` of a redirect against the URL it answers (RFC 3986, 5.2); the URL rules of core::url judge
@@ -42,12 +42,12 @@ bigbrotr-replay.workspace = true
 # dev-dependency on itself turns test-dial and testkit on in test builds only.
 bigbrotr-net = { path = ".", features = ["test-dial", "testkit"] }
 proptest.workspace = true
-# test-util: the actor tests run on a paused tokio clock (docs/spec/code.md#tests: time is injected, no sleep).
+# test-util: the actor tests run on a paused tokio clock.
 tokio = { workspace = true, features = ["test-util"] }
 
 [features]
 # Lets Guard::default() allow loopback and the Compose test network, and gives the tests Guard::with_roots; never in
-# a release build (docs/spec/code.md#replay).
+# a release build.
 test-dial = []
 # The calls of addr::Table that answer at once and never wait (try_admit, try_request, socket, ceiling): the tests
 # read each limit through them; no role calls one.

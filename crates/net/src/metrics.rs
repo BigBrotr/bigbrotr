@@ -1,5 +1,5 @@
-//! The metrics of `net` (docs/spec/code.md#metrics, docs/spec/flow.md#metrics): one `register` into the registry of
-//! the process, with the prefix `bb_net`. No metric has a relay label.
+//! The metrics of `net`: one `register` into the registry of the process, with the prefix `bb_net`. No metric has a
+//! relay label.
 
 use std::sync::atomic::AtomicU64;
 
@@ -11,8 +11,7 @@ use prometheus_client::metrics::family::Family;
 use prometheus_client::metrics::gauge::Gauge;
 use prometheus_client::registry::Registry;
 
-/// The label of `bb_net_refused_total`: the refused answer, by the names of the refusal measure
-/// (docs/spec/collect.md#limits, `Refusal::key`).
+/// The label of `bb_net_refused_total`: the refused answer, by the names of the refusal measure.
 #[derive(Clone, Debug, Hash, PartialEq, Eq, EncodeLabelSet)]
 pub struct AnswerLabel {
     pub answer: String,
@@ -27,9 +26,8 @@ impl AnswerLabel {
 }
 
 /// The label of `bb_net_received_bytes_total`: the method of the session that the bytes are read for, `live`, `req` or
-/// `neg` (docs/spec/flow.md#metrics); a request by ids is `req`. A history socket counts each request under its
-/// method; a live socket counts the bytes read up to each frame under the method of the frame's subscription, so the
-/// frames of a recovery count `req`.
+/// `neg`; a request by ids is `req`. A history socket counts each request under its method; a live socket counts the
+/// bytes read up to each frame under the method of the frame's subscription, so the frames of a recovery count `req`.
 #[derive(Clone, Debug, Hash, PartialEq, Eq, EncodeLabelSet)]
 pub struct MethodLabel {
     pub method: String,
@@ -43,15 +41,14 @@ impl MethodLabel {
     }
 }
 
-/// The label of `bb_net_sockets{state}`: the socket state of docs/spec/collect.md#backoff, `probe`, `connected`,
-/// `backoff`, `refused` or `revisit` (`actor::status::Socket::as_str`). A dial that waits for the budget (`spent`) keeps
-/// the state that it came from.
+/// The label of `bb_net_sockets{state}`: the socket state, `probe`, `connected`, `backoff`, `refused` or `revisit`
+/// (`actor::status::Socket::as_str`). A dial that waits for the budget (`spent`) keeps the state that it came from.
 #[derive(Clone, Debug, Hash, PartialEq, Eq, EncodeLabelSet)]
 pub struct StateLabel {
     pub state: String,
 }
 
-/// The counters of the politeness row of docs/spec/flow.md#metrics. A clone counts into the same series.
+/// What the installation asks of the relays. A clone counts into the same series.
 #[derive(Clone, Debug, Default)]
 pub struct NetMetrics {
     /// `bb_net_requests_total`: every request that went out under the host ceiling.
@@ -63,7 +60,7 @@ pub struct NetMetrics {
     /// `bb_net_hosts_paused`: the hosts whose refusal pause runs.
     pub hosts_paused: Gauge,
     /// `bb_net_read_pause_seconds_total`: the time live sockets were not read: no token of the bucket, no permit, the
-    /// cold quota, or a full channel to collect (docs/spec/collect.md#live).
+    /// cold quota, or a full channel to collect.
     pub read_pause_seconds: Counter<f64, AtomicU64>,
     /// `bb_net_live_pause_ends_total`: the live sessions that the pause limit ended.
     pub live_pause_ends: Counter,

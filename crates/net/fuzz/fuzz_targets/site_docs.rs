@@ -1,5 +1,5 @@
-//! `docs` (docs/spec/cli.md#rules): no panic on any version, which can be that of another server. The address is the one of
-//! the site with the start of the version up to its second dot, then the page.
+//! `docs`: no panic on any version, which can be that of another server. The address is the one of the site with the
+//! start of the version up to its second dot, then the page.
 #![no_main]
 
 use bigbrotr_net::site::{HOME, docs};

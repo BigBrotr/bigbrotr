@@ -38,10 +38,9 @@ pub use questions::{QUESTIONS_AT_ONCE, RequestSlot};
 
 /// Connection opens per address, in any second, live and other together.
 pub const OPENS_PER_SECOND: usize = 4;
-/// The default of the key `[resources] new_connections_per_second`, which `config` owns: the new connections
-/// a second of the whole host. Each process that dials relays paces its table at its part of the key, as a gap
-/// between two opens (`Table::pace`; docs/spec/config.md#resources). A start value, no limit measured on any path
-/// (`DECISIONS.md`, the row of the key).
+/// The default of the key `[resources] new_connections_per_second`, which `config` owns: the new connections a second
+/// of the whole host. Each process that dials relays paces its table at its part of the key, as a gap between two opens
+/// (`Table::pace`). A start value, no limit measured on any path (`DECISIONS.md`, the row of the key).
 pub const NEW_CONNECTIONS_PER_SECOND: u32 = 20;
 /// Live sockets of collect per address; the relays beyond get socket state `revisit`.
 pub const LIVE_SOCKETS: usize = 32;
@@ -53,7 +52,7 @@ pub const CONNECTIONS_PER_RELAY: usize = RELAY_CONNS.size;
 /// minute.
 pub const CONNECTIONS_PER_HOST: usize = HOST_CONNS.size;
 /// The part of live in the budget of a relay: a history socket of collect opens only while it leaves this many, so a
-/// live socket that drops has them (docs/spec/collect.md#limits, "The part of live").
+/// live socket that drops has them.
 pub const LIVE_PER_RELAY: usize = 6;
 /// The last connections of the budget of a relay that collect reads live: of the census only the `open` check takes one of
 /// them, once in 30 min at most, and no probe and no command does. So four starts of collect in a row find one each,
@@ -277,7 +276,7 @@ struct Open {
 }
 
 /// The history sockets of the process: at most `max` hold a place, open or in their dial, and the ones with no work
-/// give theirs when another relay needs it, the one idle longest first (docs/spec/collect.md#limits).
+/// give theirs when another relay needs it, the one idle longest first.
 #[derive(Default)]
 struct Pool {
     /// `None`: a process with no history pool, as the census and the CLI. Nothing bounds its sockets, and live has no
@@ -480,7 +479,7 @@ impl Bucket {
 }
 
 /// A new connection that the table let through, or one that comes back: for the role to write in the budgets that it
-/// shares with the other roles and the CLI (docs/spec/collect.md#limits).
+/// shares with the other roles and the CLI.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct NewConnection {
     pub relay: RelayUrl,
@@ -506,8 +505,7 @@ struct Host {
 
 impl Host {
     /// The wait that a refusal at `unix_ms`, with no pause running, doubles; 0: it starts a new run. A run ends when a
-    /// request succeeded since its last pause began and the wait of that pause has passed after it with no refusal
-    /// (docs/spec/collect.md#backoff).
+    /// request succeeded since its last pause began and the wait of that pause has passed after it with no refusal.
     fn run_wait_s(&self, unix_ms: i64) -> u32 {
         let Some(last) = self.pause else { return 0 };
         let quiet_ms = last
@@ -596,8 +594,8 @@ fn last_over<T: Ord + Copy>(values: impl Iterator<Item = T>, most: usize) -> Opt
     Some(*values.select_nth_unstable(last).1)
 }
 
-/// The new connections that can go now to a host whose budget is back at `full_ms`, beside `kept`, or the wait. A host of the
-/// user (`own`) has no budget of its own (docs/spec/collect.md#own-hosts): what goes there counts, and nobody asks.
+/// The new connections that can go now to a host whose budget is back at `full_ms`, beside `kept`, or the wait. A host
+/// of the user (`own`) has no budget of its own: what goes there counts, and nobody asks.
 fn host_room(own: bool, full_ms: i64, unix_ms: i64, kept: usize) -> Result<usize, i64> {
     match own {
         true => Ok(usize::MAX),
@@ -611,10 +609,10 @@ impl State {
         self.probed.1 == Path::BrokenV4 && self.over_v6.contains_key(&mark)
     }
 
-    /// Once a minute, with a dial: the entries that say nothing any more leave, so a stranger with a name for each of any
-    /// number of hosts fills no map (docs/spec/security.md#held). What the pace of the opens does not bound has a bound of
-    /// its own: of the runs of refusals and of the relays reached over IPv6 the oldest leave. The census reads the pause of
-    /// a host in PostgreSQL too, and a relay with no way waits for the end of the break as any other.
+    /// Once a minute, with a dial: the entries that say nothing any more leave, so a stranger with a name for each of
+    /// any number of hosts fills no map. What the pace of the opens does not bound has a bound of its own: of the runs
+    /// of refusals and of the relays reached over IPv6 the oldest leave. The census reads the pause of a host in
+    /// PostgreSQL too, and a relay with no way waits for the end of the break as any other.
     fn forget(&mut self, now: Duration, unix_ms: i64, metrics: &NetMetrics) {
         if now < self.forgotten.saturating_add(MINUTE) {
             return;
@@ -889,11 +887,11 @@ impl Table {
         }
     }
 
-    /// From now on each connection open over every address of the table starts at least `gap` after the open
-    /// before, beside the limit of each address: a start that dials thousands of relays at once opens no burst, and
-    /// a part of the key under one open a second holds. Each role passes the gap of its part of
-    /// `[resources] new_connections_per_second` (docs/spec/config.md#resources). A gap of zero, like a table never
-    /// paced, has no global pace. An open that waits for its turn holds none: a cancelled one frees it.
+    /// From now on each connection open over every address of the table starts at least `gap` after the open before,
+    /// beside the limit of each address: a start that dials thousands of relays at once opens no burst, and a part of
+    /// the key under one open a second holds. Each role passes the gap of its part of `[resources]
+    /// new_connections_per_second`. A gap of zero, like a table never paced, has no global pace. An open that waits for
+    /// its turn holds none: a cancelled one frees it.
     pub fn pace(&self, gap: Duration) {
         self.inner.state().pace = (!gap.is_zero()).then_some(gap);
     }
@@ -917,16 +915,15 @@ impl Table {
         self.inner.state().turns.order = order;
     }
 
-    /// What the dials of the process did since its start, for the pace that the census learns
-    /// (docs/spec/collect.md#learned-pace). Its `live` is 0: the table does not know which sockets are connected.
+    /// What the dials of the process did since its start, for the pace that the census learns. Its `live` is 0: the
+    /// table does not know which sockets are connected.
     pub fn opens(&self) -> Opens {
         self.inner.state().done
     }
 
     /// What the last probe of the census said of the path that the new connections take, with its time; `None`: it
-    /// passed. While the path is broken no relay is judged by a dial that fails, and one relay at a time tries it, until a
-    /// dial or a later probe passes (docs/spec/collect.md#own-fault). A probe that the table knows already changes
-    /// nothing.
+    /// passed. While the path is broken no relay is judged by a dial that fails, and one relay at a time tries it,
+    /// until a dial or a later probe passes. A probe that the table knows already changes nothing.
     pub fn path(&self, probed: Option<(i64, Path)>) {
         let mut state = self.inner.state();
         let known = state.probed;
@@ -1029,15 +1026,14 @@ impl Table {
     }
 
     /// From now on the table holds its process to `part`: the census sets `Part::CENSUS` on the table of its process
-    /// before its first dial (docs/spec/census.md#pace, rules 2 and 3). The places and the requests already given
-    /// stay: under a lower cap an address gives no new place until its sockets are under it. A higher cap wakes the
-    /// dials that wait for a place.
+    /// before its first dial. The places and the requests already given stay: under a lower cap an address gives no new
+    /// place until its sockets are under it. A higher cap wakes the dials that wait for a place.
     pub fn part(&self, part: Part) {
         self.inner.state().part = part;
         self.inner.room.notify_waiters();
     }
 
-    /// From now on the limits of a host and of its address hold for no host of `own` (docs/spec/collect.md#own-hosts).
+    /// From now on the limits of a host and of its address hold for no host of `own`.
     pub fn own_hosts(&self, own: OwnHosts) {
         self.inner.state().own = own;
         self.inner.room.notify_waiters();
@@ -1083,9 +1079,9 @@ impl Table {
         }
     }
 
-    /// How a history request to `relay` would go out now (docs/spec/collect.md#limits, "History sockets"). collect asks
-    /// this before it gives a relay work: work that would wait here holds a session, a month or a request that another
-    /// relay could use. The refusal pause is not in it: `paused` tells it.
+    /// How a history request to `relay` would go out now. collect asks this before it gives a relay work: work that
+    /// would wait here holds a session, a month or a request that another relay could use. The refusal pause is not in
+    /// it: `paused` tells it.
     pub fn reach(&self, relay: &RelayUrl) -> Reach {
         let (now, unix_ms) = (self.inner.clock.now(), self.inner.clock.unix_ms());
         let mut guard = self.inner.state();
@@ -1119,9 +1115,9 @@ impl Table {
         self.inner.state().pool.held
     }
 
-    /// The role read from PostgreSQL when every new connection of the budget of `relay` and of its host is back, in Unix
-    /// milliseconds, those of all roles and the CLI together (docs/spec/collect.md#limits). It reads after it wrote what
-    /// it calls `written`. A sooner time wakes the dials that wait for room.
+    /// The role read from PostgreSQL when every new connection of the budget of `relay` and of its host is back, in
+    /// Unix milliseconds, those of all roles and the CLI together. It reads after it wrote what it calls `written`. A
+    /// sooner time wakes the dials that wait for room.
     pub fn told(&self, relay: &RelayUrl, relay_full_ms: i64, host_full_ms: i64) {
         let unix_ms = self.inner.clock.unix_ms();
         let mut guard = self.inner.state();
@@ -1162,18 +1158,18 @@ impl Table {
 
     /// From now on each new connection that the table lets through (`admit`) goes to the returned receiver once, and
     /// once more, as one that comes `back`, when its dial ends before TCP is up; for the role to write in the budgets
-    /// that it shares with the other roles and the CLI (docs/spec/collect.md#limits). A dial that ends before the count
-    /// (the dial guard refused an address, a lookup failed, the pause of the host, no live place) gives none.
-    /// A later call replaces the receiver, whose channel then ends. The channel holds what the role has not taken
-    /// yet: at most what the budgets let through. A receiver that is dropped ends the reports; the table still counts.
+    /// that it shares with the other roles and the CLI. A dial that ends before the count (the dial guard refused an
+    /// address, a lookup failed, the pause of the host, no live place) gives none. A later call replaces the receiver,
+    /// whose channel then ends. The channel holds what the role has not taken yet: at most what the budgets let
+    /// through. A receiver that is dropped ends the reports; the table still counts.
     pub fn new_connections(&self) -> mpsc::UnboundedReceiver<NewConnection> {
         let (to, from) = mpsc::unbounded_channel();
         self.inner.state().counted = Some(to);
         from
     }
 
-    /// The open sockets of the process to relays of the host of `relay`, live and other together: the `host_sockets`
-    /// of an `open` row (docs/spec/census.md#check-result).
+    /// The open sockets of the process to relays of the host of `relay`, live and other together: the `host_sockets` of
+    /// an `open` row.
     pub fn host_sockets(&self, relay: &RelayUrl) -> usize {
         self.inner
             .state()
@@ -1182,8 +1178,7 @@ impl Table {
             .map_or(0, |open| open.sockets)
     }
 
-    /// The provider of the CDN range that holds `ip`, for the `cdn` field of an `open` row
-    /// (docs/spec/census.md#check-result); `None` outside every range.
+    /// The provider of the CDN range that holds `ip`, for the `cdn` field of an `open` row; `None` outside every range.
     pub fn cdn(&self, ip: IpAddr) -> Option<&str> {
         self.inner.cdn.provider(reached(ip))
     }
@@ -1314,14 +1309,14 @@ impl Table {
         })
     }
 
-    /// Waits until `step` gives its answer. A live connection that waits on the host count alone keeps a place of
-    /// that count from the other connections of its host: it goes before them. A live connection waits for the end
-    /// of the refusal pause of its host; any other ends with the pause (`Err`) when the pause runs at the call or
-    /// begins during the wait: its request cannot go out in the pause (docs/spec/collect.md#backoff, rule 3). A
-    /// connection that is not live (the history socket of an actor; in the census, its dials) counts its relay in
-    /// `holding` while it waits on the budget of its relay or of its host, and its relay is at `Reach::Wait` then and
-    /// while it waits for a place on an address; a live one has a time in `spent_until`. A wait for the budget ends when
-    /// a connection comes back: by itself, from a dial that reached nothing, or in what the role read (`told`).
+    /// Waits until `step` gives its answer. A live connection that waits on the host count alone keeps a place of that
+    /// count from the other connections of its host: it goes before them. A live connection waits for the end of the
+    /// refusal pause of its host; any other ends with the pause (`Err`) when the pause runs at the call or begins
+    /// during the wait: its request cannot go out in the pause. A connection that is not live (the history socket of an
+    /// actor; in the census, its dials) counts its relay in `holding` while it waits on the budget of its relay or of
+    /// its host, and its relay is at `Reach::Wait` then and while it waits for a place on an address; a live one has a
+    /// time in `spent_until`. A wait for the budget ends when a connection comes back: by itself, from a dial that
+    /// reached nothing, or in what the role read (`told`).
     pub async fn admit(
         &self,
         relay: &RelayUrl,
@@ -1332,8 +1327,7 @@ impl Table {
     }
 
     /// `admit` for a connection through a proxy: the address of the relay is not known, so no cap of an address holds
-    /// and a live connection always has a place. The counts and the pause of the host hold as for every relay
-    /// (docs/spec/collect.md#limits).
+    /// and a live connection always has a place. The counts and the pause of the host hold as for every relay.
     pub(crate) async fn admit_proxied(
         &self,
         relay: &RelayUrl,
@@ -1478,17 +1472,17 @@ impl Table {
     // The calls on a host take the `RelayUrl`, never a host text: a name in another spelling would be a second host
     // with a budget of its own, and `admit` would not see its pause.
 
-    /// A successful request to `relay` (docs/spec/collect.md#backoff): the run of refusals of its host ends once the
-    /// host has also been quiet for the wait of its last pause (`Host::run_wait_s`). A pause that runs stays.
+    /// A successful request to `relay`: the run of refusals of its host ends once the host has also been quiet for the
+    /// wait of its last pause (`Host::run_wait_s`). A pause that runs stays.
     pub fn on_success(&self, relay: &RelayUrl) {
         let unix_ms = self.inner.clock.unix_ms();
         let mut state = self.inner.state();
         state.host(relay, unix_ms, &self.inner.metrics).answered = true;
     }
 
-    /// Sets the refusal pause of the host of `relay`: nothing new goes to that host before `pause.until_ms`,
-    /// whatever budget is left. The pause comes from another role, which counts a run of refusals of its own: its wait
-    /// can raise the wait of the run here and never lowers it (docs/spec/collect.md#backoff).
+    /// Sets the refusal pause of the host of `relay`: nothing new goes to that host before `pause.until_ms`, whatever
+    /// budget is left. The pause comes from another role, which counts a run of refusals of its own: its wait can raise
+    /// the wait of the run here and never lowers it.
     pub fn pause(&self, relay: &RelayUrl, mut pause: Pause) {
         let unix_ms = self.inner.clock.unix_ms();
         let mut state = self.inner.state();
@@ -1504,8 +1498,8 @@ impl Table {
     }
 
     /// Ends the run of refusals of the host of `relay` with its pause, whatever is left of it: the next refusal of the
-    /// host waits its first wait. The one end with no quiet time: the first answer that is no 403 after the 403 rule
-    /// (docs/spec/collect.md#backoff, rule 7), which the caller knows from the rounds of the relay.
+    /// host waits its first wait. The one end with no quiet time: the first answer that is no 403 after the 403 rule,
+    /// which the caller knows from the rounds of the relay.
     pub fn end_refusals(&self, relay: &RelayUrl) {
         let unix_ms = self.inner.clock.unix_ms();
         let metrics = &self.inner.metrics;
@@ -1531,9 +1525,9 @@ impl Table {
 
     /// Whether a history request of `relay` waits for its host now: for the request ceiling of the host
     /// (`history_request`), or in the dial of its socket for a new connection of the budget of the relay or of the host
-    /// (`admit`). The input of the bottleneck rule, step 3 (docs/spec/flow.md#status); the refusal pause is not in
-    /// it: `paused` tells it. The table does not know the hold of collect, so a relay that collect holds can count here:
-    /// a reader of the bottleneck rule reads `Status::host_wait` (`Handle::status`), which is this without such relays.
+    /// (`admit`). The input of the bottleneck rule, step 3; the refusal pause is not in it: `paused` tells it. The
+    /// table does not know the hold of collect, so a relay that collect holds can count here: a reader of the
+    /// bottleneck rule reads `Status::host_wait` (`Handle::status`), which is this without such relays.
     pub fn holding(&self, relay: &RelayUrl) -> bool {
         self.inner.state().holding.contains_key(relay.as_str())
     }

@@ -51,7 +51,7 @@ impl Front {
     /// Listens on 127.0.0.1 with `cert` (`LEAF`, `EXPIRED` or `SELF_SIGNED`) and forwards the plain bytes of each
     /// TLS connection to `relay`.
     pub(crate) async fn spawn(cert: &'static [u8], relay: SocketAddr) -> io::Result<Self> {
-        // The provider of the dial, ring (docs/spec/code.md#admission).
+        // The provider of the dial, ring.
         #[allow(deprecated)]
         let provider = Arc::new(rustls::crypto::ring::default_provider());
         let config = ServerConfig::builder_with_provider(provider)

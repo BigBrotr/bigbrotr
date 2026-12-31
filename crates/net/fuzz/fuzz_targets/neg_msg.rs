@@ -1,16 +1,15 @@
-//! `neg_msg` (docs/spec/code.md#fuzz): a malformed NIP-77 message closes the session with an error, never a loop.
-//! The input is a run of relay frames, one per line, to one client. No panic; every step but `Send` ends the
-//! session, and every frame after the end is an error. The client never sends one frame twice, `NEG-OPEN` included,
-//! because its answer to a range depends on the range only: a repeat would ask the relay the same question again.
-//! The session reads at most 64 + (64 local ids + 1,000,000) / 16 relay frames, and `need` holds at most 1,000,000
-//! ids. Each line goes through the frame type and the whole codec of a NIP-77 session, `COUNT` included: no panic.
-//! A frame of another type ends the session as a malformed one does.
-//! The server side gets the payload of each `NEG-MSG` in one session, and the whole input as the first message of
-//! another. No panic; a message over 1 MiB (2 MiB in hex) or with no version byte from 0x60 to 0x6f is an error, every
-//! message after an error is one, and the ended session holds no place; an answer is a version 1 message (0x61) of at
-//! most 500,000 bytes. The size of the set does not decide what is malformed: an input that is no run of frames,
-//! read as ranges after a list whose answer fills the frame, where the `negentropy` crate stops reading, is an error on
-//! that set exactly when it is one on 64 records.
+//! `neg_msg`: a malformed NIP-77 message closes the session with an error, never a loop. The input is a run of relay
+//! frames, one per line, to one client. No panic; every step but `Send` ends the session, and every frame after the end
+//! is an error. The client never sends one frame twice, `NEG-OPEN` included, because its answer to a range depends on
+//! the range only: a repeat would ask the relay the same question again. The session reads at most 64 + (64 local ids +
+//! 1,000,000) / 16 relay frames, and `need` holds at most 1,000,000 ids. Each line goes through the frame type and the
+//! whole codec of a NIP-77 session: no panic. A frame of another type ends the session as a malformed
+//! one does. The server side gets the payload of each `NEG-MSG` in one session, and the whole input as the first
+//! message of another. No panic; a message over 1 MiB (2 MiB in hex) or with no version byte from 0x60 to 0x6f is an
+//! error, every message after an error is one, and the ended session holds no place; an answer is a version 1 message
+//! (0x61) of at most 500,000 bytes. The size of the set does not decide what is malformed: an input that is no run of
+//! frames, read as ranges after a list whose answer fills the frame, where the `negentropy` crate stops reading, is an
+//! error on that set exactly when it is one on 64 records.
 #![no_main]
 
 use std::collections::HashSet;

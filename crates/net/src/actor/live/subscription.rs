@@ -52,8 +52,8 @@ impl<R: Resolve + Send + Sync + 'static> Actor<R> {
         Ok(())
     }
 
-    /// The instant of the 60 s restart: 60 s of reading without a pause after the pause limit ended a session
-    /// (docs/spec/collect.md#live, rule 2). `None` while reading is stopped or no restart waits.
+    /// The instant of the 60 s restart: 60 s of reading without a pause after the pause limit ended a session. `None`
+    /// while reading is stopped or no restart waits.
     pub(super) fn restart_at(&self, c: &Conn) -> Option<Duration> {
         let waits = c.live.subscribed && !c.live.is_heard && c.live.unanswered == 0;
         if !waits {
@@ -67,8 +67,7 @@ impl<R: Resolve + Send + Sync + 'static> Actor<R> {
     /// when the token bucket held some of its unread time, whether it ended a session or came in the wait of the
     /// restart: a relay above the bucket never reads 60 s without a pause, so it ends one session only. A wait on this
     /// side alone (a permit, the message pool, the cold quota, the channel) is no fault of the relay: it ends the
-    /// session and counts nothing. The third count within the hour closes the subscription for the no-thrash hour
-    /// (docs/spec/collect.md#live, rules 1 to 3).
+    /// session and counts nothing. The third count within the hour closes the subscription for the no-thrash hour.
     pub(super) async fn pause_passed(&mut self, c: &mut Conn, now: Duration, pass: Pass) {
         if !c.live.subscribed {
             return;
@@ -156,9 +155,8 @@ impl<R: Resolve + Send + Sync + 'static> Actor<R> {
         c.want_live |= self.ctx.no_live.borrow().is_none() && !c.live.subscribed;
     }
 
-    /// The filter of the next live `REQ`, with its list of kinds as it is now (docs/spec/collect.md#live-filter): the
-    /// last one that the relay took, else the next one to try; the known kinds again after a probe and once the key
-    /// can sign again.
+    /// The filter of the next live `REQ`, with its list of kinds as it is now: the last one that the relay took, else
+    /// the next one to try; the known kinds again after a probe and once the key can sign again.
     fn filter(&mut self) -> (ReqFilter, Option<KindList>) {
         let Some(lists) = self.ctx.shared.live_lists.as_ref() else {
             let asks = match self.ctx.kinds.asked() {
