@@ -198,14 +198,17 @@ pub(crate) fn env(db: &TempDb, urls: &[String]) -> Vec<(&'static str, String)> {
     env_of(db, urls, false)
 }
 
-/// An earlier probe proved each relay that enters the registry, and no later one takes the proof back. A replay relay with
-/// no event cannot prove itself: its live session would start with its first event (docs/spec/collect.md#live-proof), which
-/// `live::an_empty_relay_is_no_fault` has.
+/// An earlier probe proved each relay of the registry and each that enters it, and no later one takes the proof back. A
+/// replay relay with no event cannot prove itself: its live session would start with its first event
+/// (docs/spec/collect.md#live-proof), which `live::an_empty_relay_is_no_fault` has.
 const PROVEN: &str = "CREATE OR REPLACE FUNCTION proven() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN \
        INSERT INTO relay_status (relay, at, socket, attempts, broad_filters_refused) \
          VALUES (NEW.id, now(), 'probe', 0, false) ON CONFLICT DO NOTHING; \
        RETURN NULL; END $$; \
      CREATE OR REPLACE TRIGGER proven AFTER INSERT ON relay FOR EACH ROW EXECUTE FUNCTION proven(); \
+     INSERT INTO relay_status (relay, at, socket, attempts, broad_filters_refused) \
+       SELECT id, now(), 'probe', 0, false FROM relay ON CONFLICT (relay) DO UPDATE \
+       SET broad_filters_refused = coalesce(relay_status.broad_filters_refused, EXCLUDED.broad_filters_refused); \
      CREATE OR REPLACE FUNCTION still_proven() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN \
        NEW.broad_filters_refused := coalesce(NEW.broad_filters_refused, OLD.broad_filters_refused); \
        RETURN NEW; END $$; \
