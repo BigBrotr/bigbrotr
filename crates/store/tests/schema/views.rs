@@ -899,35 +899,61 @@ async fn lookups_do_not_grow_with_the_kind() {
     );
 }
 
-// Property: the marks of a lookup read the requests of the authors of its page and no other, however many requests of the
-// record have no tags: 200,000 of them, one of each of 200,000 authors, cost less than a tenth of their rows, and make no mark
-// unknown but those of their own authors. Source of truth: the rows written here, and the read_rows of the query log.
+// Property: no stranger decides what the marks of a lookup cost. While nothing left a request with no tags, the requests of
+// the author are not read, 200,000 of them here. Once an import brought some, a lookup reads those of the authors of its page
+// and no other: 200,000, one of each of 200,000 authors, cost less than a tenth of their rows, and make no mark unknown but
+// those of their own authors. Source of truth: the rows written here, and the read_rows of the query log.
 #[tokio::test]
 async fn the_marks_of_a_lookup_read_its_authors_alone() {
     const T0: u64 = 1_734_000_000; // 2024-12-12
     let db = TempDb::new().await;
-    let (asked, other) = (bytes32("7", "author"), bytes32("number", "other"));
+    let [asked, busy] = ["7", "8"].map(|n| bytes32(n, "author"));
+    let other = bytes32("number", "other");
     let run = async |sql: &str| db.clickhouse().query_raw(sql).execute().await.unwrap();
+    let requests = async |author: &str, level: &str, ins: u16| {
+        let id = feed_id("number", ins);
+        run(&format!(
+            "INSERT INTO events (kind, pubkey, created_at, id, sig, tags, content, content_len, level, ins) \
+             SELECT 5, {author}, {T0} - 2, {id}, '', [], '', 1, '{level}', {ins} FROM numbers(200000)"
+        ))
+        .await;
+    };
+    let look = async |view: String, want: &[&str]| {
+        let sql = format!(
+            "SELECT ifNull(toString(deletion_requested), 'null') FROM {view} ORDER BY created_at DESC"
+        );
+        let phase = format!("marks{}", hex::encode(&view).replace("20", ""));
+        let (marks, read, _) = read_cost(&db, &sql, &phase).await;
+        assert_eq!(marks, want, "{view}");
+        assert!(read < 20_000, "{view} read {read} rows");
+    };
     feed_events(&db, 1, 1, &asked, &T0.to_string(), 1, 1).await;
     feed_events(&db, 1, 1, &other, &format!("{T0} - 1"), 2, 1).await;
-    run(&format!(
-        "INSERT INTO events (kind, pubkey, created_at, id, sig, tags, content, content_len, level, ins) \
-         SELECT 5, {other}, {T0} - 2, {}, '', [], '', 1, 'meta', 3 FROM numbers(200000)",
-        feed_id("number", 3)
-    ))
-    .await;
-    run("INSERT INTO by_author SELECT substring(pubkey, 1, 8), created_at, kind, substring(id, 1, 8) FROM events WHERE kind = 1").await;
+    feed_events(&db, 1, 2, &busy, &T0.to_string(), 3, 1).await;
+    run("INSERT INTO by_author SELECT substring(pubkey, 1, 8), created_at, kind, substring(id, 1, 8) FROM events").await;
     run(
         "INSERT INTO derived_state (tbl, done_ins, epoch, canon, canon_removed, kept_months, state, updated) \
-         VALUES ('deletion', 3, 1, 0, NULL, [], 'ok', now64(3))",
+         VALUES ('deletion', 5, 1, 0, NULL, [], 'ok', now64(3))",
     )
     .await;
-    let read = "SELECT lower(hex(id)), lower(hex(pubkey)) FROM events WHERE kind = 1 ORDER BY created_at DESC";
+    let read = "SELECT lower(hex(id)), lower(hex(pubkey)) FROM events ORDER BY ins";
     let events: Vec<(String, String)> = db.clickhouse().query(read).fetch_all().await.unwrap();
-    let [(known, author), (bare, of_other)] = &events[..] else {
+    let [(known, author), (bare, of_other), (of_busy, busy_key)] = &events[..] else {
         panic!("{events:?}");
     };
-    for (n, (view, want)) in [
+
+    requests(&busy, "full", 4).await;
+    for view in [
+        format!("bb.event_by_id(id = '{of_busy}')"),
+        format!("bb.events_of(author = '{busy_key}', kinds = [2])"),
+        "bb.feed(kind = 2)".to_owned(),
+    ] {
+        look(view, &["false"]).await;
+    }
+
+    run("INSERT INTO imports (id, meta_kinds) VALUES (1, [5])").await;
+    requests(&other, "meta", 5).await;
+    for (view, want) in [
         (format!("bb.event_by_id(id = '{known}')"), &["false"][..]),
         (format!("bb.event_by_id(id = '{bare}')"), &["null"]),
         (
@@ -939,16 +965,8 @@ async fn the_marks_of_a_lookup_read_its_authors_alone() {
             &["null"],
         ),
         ("bb.feed(kind = 1)".to_owned(), &["false", "null"]),
-    ]
-    .into_iter()
-    .enumerate()
-    {
-        let sql = format!(
-            "SELECT ifNull(toString(deletion_requested), 'null') FROM {view} ORDER BY created_at DESC"
-        );
-        let (marks, read, _) = read_cost(&db, &sql, &format!("marks{n}")).await;
-        assert_eq!(marks, want, "{view}");
-        assert!(read < 20_000, "{view} read {read} rows");
+    ] {
+        look(view, want).await;
     }
 }
 

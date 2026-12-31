@@ -47,7 +47,8 @@ async fn no_chart_reads_raw_events() {
         ("/relays?view=directory", 13),
         ("/relays/wss/r1.example", 34),
         ("/relays/wss/r1.example?view=checks", 20),
-        ("/relays/wss/r1.example?view=collection", 69),
+        // one of them is the levels of the periods: an absence has a number only where the requests are known
+        ("/relays/wss/r1.example?view=collection", 70),
         ("/relays/wss/r1.example?view=sessions", 21),
         ("/relays/wss/r1.example?view=docs", 21),
         ("/relays/compare", 0),

@@ -33,10 +33,15 @@ CREATE OR REPLACE VIEW requests_known AS
 SELECT max(done_ins > 0 AND state != 'rebuilding') AS known FROM bigbrotr.derived_state FINAL WHERE tbl = 'deletion';
 
 -- Not a view of bb: the author, the kind and the insert day of each request whose merged row is at meta, so without the tags
--- that say what it asks: it can be about any event of its author. A lookup gives the authors of its page: a read of all the
--- requests grows with the record.
+-- that say what it asks: it can be about any event of its author. Collect, an import or a prune leaves an event at meta, and
+-- each has said so in its row before the first one. Where none did, as with the kinds as shipped, no request is read,
+-- however many an author has. Else a lookup gives the authors of its page.
 CREATE OR REPLACE VIEW bare_requests AS
-SELECT kind, pubkey, ins FROM bigbrotr.events FINAL WHERE kind IN (5, 62) AND level = 'meta';
+SELECT kind, pubkey, ins FROM bigbrotr.events FINAL
+WHERE kind IN (5, 62) AND level = 'meta'
+  AND (SELECT count() FROM bigbrotr.config_log WHERE position(levels, '"meta"') > 0)
+    + (SELECT count() FROM bigbrotr.imports FINAL WHERE notEmpty(meta_kinds))
+    + (SELECT count() FROM bigbrotr.prune_log FINAL WHERE position(arg, 'meta') > 0) > 0;
 
 -- Not a view of bb: the rows of absence_pairs that are expected on their relay. The relay served the event, or the
 -- author declares it and keeps to the list: at least 80% of the pairs of the month with their other declared write

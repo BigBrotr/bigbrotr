@@ -857,6 +857,9 @@ async fn a_mark_is_null_while_a_request_can_be_missing() {
     let rig = Rig::new().await;
     // no merge takes the row of the raised request at `meta`
     rig.ch("SYSTEM STOP MERGES events").await;
+    // what brought the requests at `meta`
+    rig.ch("INSERT INTO imports (id, meta_kinds) VALUES (9, [5, 62])")
+        .await;
     rig.write(&events).await;
     locators(&rig).await;
     rig.run(LAST).await;
