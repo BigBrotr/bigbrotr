@@ -16,12 +16,12 @@ use bigbrotr_query::{MOST_ESTIMATED, RankAsk, ReadError};
 use super::address::Address;
 use super::blocks::{Choice, Choices, Field, Notice, Source, Title, refused};
 use super::chart::Tables;
+use super::counted;
 use super::fmt::{self, To};
 use super::head::{Share, Visit};
 use super::html::Html;
 use super::page::{Page, Place};
 use super::person::Person;
-use super::question;
 use super::state;
 use crate::http::api::authors::key;
 use crate::http::api::rank::least;
@@ -281,9 +281,9 @@ impl RankPage {
         });
         self.keys = keys.collect();
         let failed = doc.failed.as_deref();
-        let failed = failed.map(|of| question::failure(&self.page.context, of, &doc.as_of));
+        let failed = failed.map(|of| counted::failure(&self.page.context, of, &doc.as_of));
         self.notices.extend(failed);
-        self.notices.extend(question::in_doubt(
+        self.notices.extend(counted::in_doubt(
             &self.page.context,
             &doc.missing,
             &doc.as_of,

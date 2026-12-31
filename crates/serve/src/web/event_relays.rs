@@ -70,7 +70,7 @@ pub(super) async fn page(
             }],
             ..visit
                 .page(format!("Relays of event {}", fmt::cut_id(&doc.event.id)))
-                .going_on(&[Go::Question("replication"), Go::Place(Place::Coverage)])
+                .going_on(&[Go::Place(Place::Coverage)])
         },
         title: title(context, doc),
         event: &doc.event.id,

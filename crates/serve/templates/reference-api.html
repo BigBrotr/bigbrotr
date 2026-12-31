@@ -17,13 +17,12 @@
     <li>BigBrotr <span class="d">{{ version }}</span></li>
     <li>OpenAPI <span class="d">3.1</span></li>
     <li>{{ Place::Problems.link() }}</li>
-    <li>{{ Place::Methods.link() }}</li>
   </ul>
 </header>
 <details class="side aidx">
   <summary><span><b>Paths</b></span><span class="open"></span></summary>
   <nav aria-label="Paths" class="cols">
-    <div><p class="grp">Basics</p><ul><li><a class="w" href="#start">Five requests</a></li><li><a class="w" href="#basics">Address, answers, null</a></li><li><a class="w" href="{{ Place::Problems.path() }}">{{ Place::Problems.name() }}</a></li><li><a class="w" href="{{ Place::Methods.path() }}">{{ Place::Methods.name() }}</a></li></ul></div>
+    <div><p class="grp">Basics</p><ul><li><a class="w" href="#start">Four requests</a></li><li><a class="w" href="#basics">Address, answers, null</a></li><li><a class="w" href="{{ Place::Problems.path() }}">{{ Place::Problems.name() }}</a></li></ul></div>
     {%- for group in groups %}
     <div><p class="grp">{{ group.name }}</p><ul>
     {%- for entry in group.entries %}<li><a href="#{{ entry.id }}"><span class="m">{{ entry.verb }}</span><span class="p">{% for (_, piece) in entry.path %}{{ piece }}{% endfor %}</span></a></li>{% endfor -%}
@@ -33,7 +32,7 @@
 </details>
 <div class="abody">
 <section class="agroup" aria-labelledby="start">
-  <h2 id="start">Five requests</h2>
+  <h2 id="start">Four requests</h2>
   <p>Copy one into a shell. <code>URL</code> is the address of this page up to the host and the port, <code>TOKEN</code> a token of this installation; in the access mode <code>public</code> a request needs no header. The answers are examples: put an id, a key and a relay of your own in the paths.</p>
   <div class="eps">
   {%- for one in tries %}
@@ -54,7 +53,7 @@
   <dl class="facts">
     <dt>Address</dt><dd class="w">The address of this page. In the access mode <code>private</code> send <code>Authorization: Bearer &lt;token&gt;</code>. In <code>public</code> mode a request reads without a token, but not the paths marked <b>operator</b>.</dd>
     <dt>A document</dt><dd class="w">It starts with <code>format</code>, <code>bigbrotr.&lt;name&gt;/&lt;major&gt;</code>. A document changes only by adding: a rename, a removal or a new meaning makes <code>/2</code>.</dd>
-    <dt>Links</dt><dd class="w"><code>links.self</code> is the path that gives the same document again, <code>null</code> when no path does. A statistic also has <code>links.methods</code>, its block of {{ Place::Methods.link() }}.</dd>
+    <dt>Links</dt><dd class="w"><code>links.self</code> is the path that gives the same document again, <code>null</code> when no path does.</dd>
     <dt>A page</dt><dd class="w">It has <code>items</code> and <code>next</code>. Send <code>next</code> back as <code>cursor</code>, with the same filter; <code>null</code> is the end.</dd>
     <dt><code>null</code> and <code>0</code></dt><dd class="w"><code>null</code> is unknown or not measured. <code>0</code> is measured and zero. A value that is missing for a known cause is named in <code>missing</code>.</dd>
     <dt>Names</dt><dd class="w">A page of this site names a value by its field: “First seen” is <code>first_seen_ms</code>. Where its words are others, the field says <b>On a page</b>.</dd>

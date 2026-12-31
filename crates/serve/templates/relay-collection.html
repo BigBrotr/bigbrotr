@@ -1,37 +1,23 @@
 {%- if let Some(missing) = missing %}
 {{ missing }}
 {%- else %}
-{%- if let Some(unread) = unread[0] %}
-{{ unread }}
-{%- endif %}
 <section class="block" id="removals" aria-labelledby="h-removals">
   <div class="head"><h2 id="h-removals">Gone, by cause</h2><span class="aside">after an audit</span></div>
-  {%- if removals.is_empty() %}
+  {%- if removals.is_none() %}
   <p class="say">Whether the relay still has what it gave: {{ cells::not_audited() }}.</p>
   {%- else %}
   <div class="scroll-x" tabindex="0"><table class="tbl dense"><thead><tr><th>Month</th><th class="num">Retention</th><th class="num">Superseded</th><th class="num">Deleted</th><th class="num">Expired</th><th class="num">No cause</th><th class="num">Back</th><th class="num">Ids audited</th><th class="num">No cause, share</th></tr></thead><tbody>
-  {%- for r in removals -%}
+  {%- if let Some(r) = removals -%}
   <tr><td><span class="d">{{ r.month }}</span></td>{% for n in r.causes %}<td class="num">{{ n }}</td>{% endfor %}<td class="num">{{ fmt::rounded(r.audited) }}</td><td class="num">{% if let Some(share) = r.share %}{{ share }}{% else %}{{ cells::not_audited() }}{% endif %}</td></tr>
-  {%- endfor -%}
+  {%- endif -%}
   </tbody></table></div>
   {%- endif %}
   <p class="cap">{% if let Some(declared) = declared %}{{ fmt::said(declared) }} {% endif %}Each event that was not returned: the view <code>bb.transition</code>.</p>
 </section>
-{%- if !delays.is_empty() %}
-<section class="block" id="delay" aria-labelledby="h-delay">
-  <div class="head"><h2 id="h-delay">Arrival delay</h2><span class="aside">{% if let Some(vantage) = vantage %}measured from {{ fmt::said(vantage) }}{% else %}measured from this host{% endif %}</span></div>
-  <div class="scroll-x" tabindex="0"><table class="tbl dense"><thead><tr><th>Month</th><th class="num">First, under 1 ms</th><th class="num">1 ms to 1.024 s</th><th class="num">1.024 s to 65.5 s</th><th class="num">65.5 s or more</th><th class="num">Events</th></tr></thead><tbody>
-  {%- for d in delays -%}
-  <tr><td><span class="d">{{ d.month }}</span></td>{% for share in d.shares %}<td class="num">{{ share }}</td>{% endfor %}<td class="num">{{ fmt::rounded(d.events) }}</td></tr>
-  {%- endfor -%}
-  </tbody></table></div>
-  <p class="cap">How long after the first live arrival anywhere the event came live from this relay, for the authors that declare the relay. Another host sees other delays.</p>
-</section>
-{%- endif %}
 <section class="block" id="history" aria-labelledby="h-history">
   <div class="head"><h2 id="h-history">History</h2><span class="aside">by the date of the events</span></div>
-  <p class="say">The past of this relay: {{ history }}.{% if bands.is_none() && is_asked && unread[1].is_none() %} The months are drawn after the next count.{% endif %}</p>
-  {%- if let Some(unread) = unread[1] %}
+  <p class="say">The past of this relay: {{ history }}.{% if bands.is_none() && is_asked && unread.is_none() %} The months are drawn after the next count.{% endif %}</p>
+  {%- if let Some(unread) = unread %}
   {{ unread }}
   {%- endif %}
   {%- for failed in failed %}
@@ -42,10 +28,4 @@
   <p class="cap">Not asked: nobody knows here what the relay has of this time.</p>
   {%- endif %}
 </section>
-{%- for block in answered %}
-<section class="block" id="{{ block.id }}" aria-labelledby="h-{{ block.id }}">
-  <div class="head"><h2 id="h-{{ block.id }}">{{ block.head }}</h2></div>
-  {{ block.body }}
-</section>
-{%- endfor %}
 {%- endif %}

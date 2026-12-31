@@ -37,19 +37,6 @@
 {%- if is_welcome %}
 {{ summary }}
 {%- endif %}
-{%- if let Some(m) = movement %}
-<section class="block" id="movement" aria-labelledby="h-movement">
-  <div class="head"><h2 id="h-movement">Over time</h2></div>
-  {{ m.choices }}
-  <div class="moved">
-  {%- for moved in m.charts %}
-  <section id="{{ moved.id }}" aria-labelledby="h-{{ moved.id }}"><div class="title"><h3 id="h-{{ moved.id }}">{{ moved.name }}</h3>{% if let Some(info) = moved.info %}{{ info }}{% endif %}</div>{{ moved.chart.figure }}</section>
-  {%- endfor %}
-  </div>
-</section>
-{%- else %}
-<p class="say">How it went over time cannot be read now.</p>
-{%- endif %}
 <section class="group" id="parts" aria-labelledby="h-parts"><h2 id="h-parts">Every part</h2>
 <div class="parts">
 {%- if !is_welcome %}

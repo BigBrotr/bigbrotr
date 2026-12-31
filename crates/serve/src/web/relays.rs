@@ -655,8 +655,7 @@ struct ListPage {
     columns: Vec<Column>,
     unsaid: Vec<(&'static str, Vec<&'static str>)>,
     rows: Vec<Row>,
-    /// The page that puts relays side by side; `None` for a view with no form.
-    compare: Option<&'static str>,
+    is_directory: bool,
     /// The list with no filter.
     whole: String,
     sizes: Vec<Size>,
@@ -731,7 +730,7 @@ impl ListPage {
                 .iter()
                 .map(|item| row(context, item, is_directory))
                 .collect(),
-            compare: is_directory.then_some(super::compare::PATH),
+            is_directory,
             whole: PATH.to_owned(),
             sizes: SIZES.iter().map(size).collect(),
             first: (!is_first).then(|| own(&[])),

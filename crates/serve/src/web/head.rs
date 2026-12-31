@@ -78,13 +78,12 @@ impl Context {
         self.leads(path).then(|| format!("{path}{rest}"))
     }
 
-    /// The page of the kind `kind`; `None` where the pages have none.
+    /// The list of the events of the kind `kind`.
     pub fn kind(&self, kind: u16) -> Option<String> {
-        let is_there = self.leads("/kinds/{kind}");
-        is_there.then(|| format!("/kinds/{kind}"))
+        self.to("/events", &format!("?kinds={kind}"))
     }
 
-    /// The number of a kind, which leads to its page.
+    /// The number of a kind, which leads to its events.
     pub fn kind_link(&self, kind: u16) -> Html {
         #[derive(Template)]
         #[template(

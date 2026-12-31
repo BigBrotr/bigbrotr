@@ -7,7 +7,7 @@ use bigbrotr_core::url::{RelayUrl, canonical, of_relay_path, reference, relay_pa
 /// The segment between a relay and its sub-resource.
 const SEPARATOR: &str = "-";
 
-/// The link to a relay below `prefix` (`/v1/relays`, `/v1/stats/relays`, `/relays`), or to its sub-resource `sub`
+/// The link to a relay below `prefix` (`/v1/relays`, `/relays`), or to its sub-resource `sub`
 /// (`checks`). Every link to a relay is written here.
 pub fn link(prefix: &str, relay: &RelayUrl, sub: Option<&str>) -> String {
     let relay = relay_path(relay.as_str());

@@ -29,7 +29,6 @@ use super::head::{Context, Share, Visit};
 use super::html::Html;
 use super::page::{Page, Place};
 use super::person::Person;
-use super::question::{Bars, NEWEST, TWO_FORMS};
 use super::state;
 use super::{about, events, fmt, relay};
 use crate::http::api::authors::key;
@@ -45,6 +44,11 @@ const SEEDS: usize = 20;
 const LATEST: u16 = 10;
 /// The months of the chart, to the month of the data: an author can write any date.
 const MONTHS: i64 = 120;
+/// A chart with more months has one form, and its table the newest ones: the page has no bytes for more.
+const TWO_FORMS: usize = 60;
+const NEWEST: usize = 24;
+/// The first number of relays of each column of the histogram: the document has a bucket for each number.
+const FROM: [u32; 9] = [1, 2, 3, 6, 11, 21, 51, 101, 201];
 /// The bytes that the page has of a target that this installation does not store: a tag can hold any text.
 const TARGET: usize = 24;
 /// The bytes of the text of a profile that the page has.
@@ -89,7 +93,6 @@ pub(super) async fn author(
     let of_events = go_on::with("/events", "authors", &person.npub);
     let base = visit.page(format!("Author {}", person.short())).going_on(&[
         Go::Thing("/events", of_events, "All the events of this author"),
-        Go::Question("author_volume"),
         Go::Place(Place::Ranking),
     ]);
     let page = AuthorPage::new(base, &doc, latest.as_ref(), person, operator, tables);
@@ -705,8 +708,20 @@ fn on_no_declared(held: &RelaysPerEvent) -> Option<(u64, u64)> {
 
 /// The events by the number of their relays; none with no event on a relay.
 fn relays_per_event(buckets: &[RelaysBucket]) -> Option<Chart> {
-    let bars = Bars::up_to(buckets.iter().map(|b| b.relays_max).max()?, false);
-    let events = bars.events(buckets).into_iter();
+    let most = buckets.iter().map(|b| b.relays_max).max()?;
+    let from: Vec<u32> = FROM.into_iter().take_while(|from| *from <= most).collect();
+    let ends = from.iter().skip(1).map(|next| next - 1);
+    let columns: Vec<(u32, u32)> = (from.iter().copied()).zip(ends.chain([u32::MAX])).collect();
+    let names = columns.iter().map(|(from, to)| match *to {
+        u32::MAX if *from == most => from.to_string(),
+        u32::MAX => format!("{from} or more"),
+        to if to == *from => from.to_string(),
+        to => format!("{from} to {to}"),
+    });
+    let events = columns.iter().map(|(from, to)| {
+        let own = (buckets.iter()).filter(|b| b.relays_min >= *from && b.relays_max <= *to);
+        own.map(|b| b.events).sum()
+    });
     let values: Vec<Value> = events.map(|n| Value::Whole(fmt::float(n))).collect();
     let frame = Frame {
         id: "held",
@@ -715,7 +730,7 @@ fn relays_per_event(buckets: &[RelaysBucket]) -> Option<Chart> {
     };
     let plot = Plot {
         x: Axis::Buckets {
-            names: bars.names,
+            names: names.collect(),
             log: false,
             marks: Vec::new(),
         },
@@ -799,8 +814,7 @@ fn method(doc: &AuthorDoc) -> Vec<Html> {
             "Deletion requests: a relay counts as one that did not return the event when this installation asked it for \
              the event after the request, or when it holds nothing as old as the event any more. A relay may never have \
              got the request, and one that does not return an event can have dropped it for another reason. Not known: \
-             no copy came since, and no audit says that the event is gone. The question on the deletion requests also \
-             counts what a relay answers when it is asked for the event by its id.",
+             no copy came since, and no audit says that the event is gone.",
         ),
         (
             doc.profile.is_some(),

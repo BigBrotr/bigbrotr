@@ -10,13 +10,7 @@
 {%- endif %}
 {%- if page.is_cited() %}
 <details id="cite"><summary><h2>Cite, download, query</h2></summary>
-{%- if let Some(cited) = page.cited %}<p class="cite-s"><code>{% if let Some(answer) = cited.answer %}{{ answer }} · {% endif %}{{ cited.line }}</code></p>
-{%- if let Some((link, words)) = cited.later() %}
-  <p class="twin">these numbers at any later time: <a href="{{ link }}"><code>{{ words }}</code></a></p>
-{%- else %}
-  <p class="say">Only the last count is kept: a link shows the numbers of the day it is opened.{% if let Some(recipe) = cited.recipe %} {{ recipe }}{% endif %}</p>
-{%- endif %}
-{%- endif %}{% for source in page.source_lines() %}{{ source }}{% endfor %}
+{% for source in page.source_lines() %}{{ source }}{% endfor %}
 {%- for json in page.other_json() %}
   <p class="twin">as JSON: <a href="{{ json }}"><code>{{ json }}</code></a></p>
 {%- endfor %}

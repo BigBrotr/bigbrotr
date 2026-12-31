@@ -19,8 +19,8 @@
     <li><b>family</b>: kinds that belong together, such as those of a profile, a list or a payment.</li>
     <li><b>key</b>: the public key that signs an event, written as an npub. One person can have many keys, so keys are not people.</li>
   </ul>
-  {%- if page.context.leads("/coverage") || page.context.leads("/stats") %}
-  <p class="cap">{% if page.context.leads("/coverage") %}What was asked of each relay, and what was not: {{ Place::Coverage.link() }}. {% endif %}{% if page.context.leads("/stats") %}How one statistic is counted: “How it is counted” on its page ({{ Place::Statistics.link() }}).{% endif %}</p>
+  {%- if page.context.leads("/coverage") %}
+  <p class="cap">What was asked of each relay, and what was not: {{ Place::Coverage.link() }}.</p>
   {%- endif %}
 </section>
 <div class="grid">
@@ -101,7 +101,7 @@
 </section>
 <section class="block" id="reuse" aria-labelledby="h-reuse">
   <div class="head"><h2 id="h-reuse">How to cite and reuse</h2></div>
-  <dl class="facts">{% if page.context.leads("/stats") %}<dt>cite</dt><dd class="w">each statistic prints its line in “Cite, download, query”<span class="note">it names the last day in it, so the same number can be read again ({{ Place::Statistics.link() }})</span></dd>{% endif %}
+  <dl class="facts">
   {%- if page.context.leads("/docs") %}<dt>API</dt><dd class="w">{{ Place::Api.link() }}&nbsp;· <a href="/openapi.json"><code>/openapi.json</code></a><span class="note">the numbers of a page as JSON: the address is in its “Cite, download, query”</span></dd>{% endif %}
   <dt>export</dt><dd class="w">the public events as files, in Parquet or JSONL<span class="note">ask the operator of this installation</span></dd>
   <dt>licence</dt><dd class="w">the software is <code class="nowrap">{{ env!("CARGO_PKG_LICENSE") }}</code><span class="note">events belong to their authors</span></dd></dl>

@@ -17,15 +17,13 @@
 {% if is_record_away && page.context.leads("/about") %}{% call b::line() %}{{ crate::web::page::Place::About.link() }} still answers{% if page.context.reader.is_ops() && page.context.leads("/status") %}, and so do {{ crate::web::page::Place::Status.link() }} and {{ crate::web::page::Place::Configuration.link() }}{% endif %}.{% endcall %}{% endif %}
 {% if page.context.reader.is_ops() %}{% call b::line() %}On the host, <code>bigbrotr doctor</code> says why.{% endcall %}{% endif %}
 </ul>{% endcall %}
-{% else if kind == "not-found" && page.context.leads("/docs/methods") %}
+{% else if kind == "not-found" && page.context.leads("/docs/problems") %}
 {% call b::block("places", "Pages that exist") %}<ul class="marks">
 {% if page.context.leads("/relays") %}{% call b::line() %}{{ crate::web::page::Place::Relays.link() }}: every relay, with filters; a relay page is <code>/relays/wss/</code> and its host.{% endcall %}{% endif %}
 {% if page.context.leads("/events") %}{% call b::line() %}{{ crate::web::page::Place::Events.link() }}: events by filter; one event is <code>/events/</code> and any id form.{% endcall %}{% endif %}
-{% if page.context.leads("/stats") %}{% call b::line() %}{{ crate::web::page::Place::Statistics.link() }}: one page per question, with its answer now.{% endcall %}{% endif %}
 {% if page.context.leads("/about") %}{% call b::line() %}{{ crate::web::page::Place::About.link() }}: who runs this installation, and how a number is counted.{% endcall %}{% endif %}
 {% if page.places().is_empty() %}
 {% if page.context.leads("/docs") %}{% call b::line() %}{{ crate::web::page::Place::Api.link() }}: this installation answers programs, and has no pages of its record.{% endcall %}{% endif %}
-{% call b::line() %}{{ crate::web::page::Place::Methods.link() }}: how each number is counted.{% endcall %}
 {% call b::line() %}{{ crate::web::page::Place::Problems.link() }}: what each error means.{% endcall %}
 {% endif %}
 {% if page.context.leads("/go") %}{% call b::line() %}The box at the top opens an event, an author, a relay or a kind by its identifier.{% endcall %}{% endif %}

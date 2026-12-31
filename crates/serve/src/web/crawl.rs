@@ -14,15 +14,7 @@ use crate::http::{Problem, link};
 const CLOSED: [&str; 5] = ["/events", "/authors", "/go", "/rank", "/v1/"];
 
 /// The pages of the sitemap beside those of the relays, each when this serve has it.
-const PAGES: [&str; 7] = [
-    "/",
-    "/relays",
-    "/map",
-    "/kinds",
-    "/stats",
-    "/coverage",
-    "/about",
-];
+const PAGES: [&str; 4] = ["/", "/relays", "/coverage", "/about"];
 
 /// The most addresses of one sitemap (sitemaps.org).
 const MAX_ADDRESSES: usize = 50_000;

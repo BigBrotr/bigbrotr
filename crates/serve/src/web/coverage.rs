@@ -21,13 +21,12 @@ use super::chart::{
     self, Axis as Along, Band, Chart, Frame, Looks, Part, Period, Plot, Series, Share as Of,
     Tables, Value as Drawn,
 };
+use super::counted::{failure, in_doubt, last_month, month_said};
 use super::filters::Filters;
 use super::fmt;
 use super::head::{Context, Share, Visit};
-use super::home::{last_month, month_said};
 use super::html::Html;
 use super::page::{Page, Place};
-use super::question::{failure, in_doubt};
 use super::relay;
 use super::relay_cells as cells;
 use super::state::{self, Lens};

@@ -7,14 +7,13 @@ use axum::extract::State;
 use axum::response::{IntoResponse, Response};
 use bigbrotr_core::doc::{Named, RankDoc, RankEstimateDoc};
 use bigbrotr_query::filter::MAX_LIMIT;
-use bigbrotr_query::stats::insert_day;
 use bigbrotr_query::{MOST_ESTIMATED, RankAsk};
 use utoipa::IntoResponses;
 use utoipa::openapi::RefOr;
 use utoipa::openapi::response::Response as Described;
 
-use super::authors;
 use super::given::{AsOf, Ranked};
+use super::{authors, insert_day};
 use crate::http::params::{self, Params};
 use crate::http::{App, Caller, Document, Problem, Routes, openapi};
 

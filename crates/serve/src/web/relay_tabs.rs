@@ -6,14 +6,12 @@ use std::collections::BTreeSet;
 use askama::Template;
 use bigbrotr_core::Method;
 use bigbrotr_core::doc::{
-    ArrivalDelay, CheckItem, CheckStatus, CheckType, ChecksDoc, CoverageDoc, CoverageItems,
-    Missing, MissingWord, Nip11VersionDoc, Nip11VersionsDoc, OpenCheck, RelayDoc, Removals,
-    SessionItem, SessionsDoc, StatsRelayDoc,
+    CheckItem, CheckStatus, CheckType, ChecksDoc, CoverageDoc, CoverageItems, Missing, MissingWord,
+    Nip11VersionDoc, Nip11VersionsDoc, OpenCheck, RelayDoc, Removals, SessionItem, SessionsDoc,
 };
 use bigbrotr_core::session::Status;
 use bigbrotr_core::time::End;
 use bigbrotr_query::filter::{DEFAULT_LIMIT, MAX_LIMIT};
-use bigbrotr_query::stats::Range;
 use bigbrotr_query::{By, CheckFilter, CoverageFilter, ReadError, SessionFilter};
 use serde_json::{Map, Value as Json};
 
@@ -23,10 +21,9 @@ use super::coverage;
 use super::filters::Filters;
 use super::fmt::{self, To};
 use super::html::{self, Html};
-use super::question::of_relay::{self, Answered, OfRelay};
 use super::relay_cells as cells;
 use super::relay_facts as facts;
-use super::relay_page::{Of, Part, STATS, Tab, of_30_days, statistics};
+use super::relay_page::{Of, Part, Tab};
 use super::state::{self, Lens};
 use crate::http::api::{clock, relays::hash};
 use crate::http::params::{self, Page, Params};
@@ -49,8 +46,6 @@ const TYPES: [CheckType; 11] = [
 const SINCE: [(&str, &str); 3] = [("24h", "24 h"), ("7d", "7 d"), ("30d", "30 d")];
 /// The methods of a relay: an import is of none.
 const METHODS: [Method; 3] = [Method::Live, Method::Req, Method::Neg];
-/// The months of the removals and of the arrival delay; the document has them all.
-const MONTHS: usize = 12;
 /// The bytes of a NIP-11 document in the HTML, the characters of one of its values, and the fields of a difference that a
 /// page writes: the text is that of a stranger.
 const DOCUMENT: usize = 24_000;
@@ -98,14 +93,9 @@ impl List {
 
 /// What a tab reads beside the document of the relay.
 pub(super) enum Read {
-    Summary(Option<Box<StatsRelayDoc>>),
+    Summary,
     Checks(ChecksDoc),
-    /// Each block of its own read.
-    Collection(
-        Result<Option<Box<StatsRelayDoc>>, Unread>,
-        Result<CoverageDoc, Unread>,
-        Box<OfRelay>,
-    ),
+    Collection(Result<CoverageDoc, Unread>),
     /// Those of the last 7 days, and those of the list.
     Sessions(SessionsDoc, SessionsDoc),
     /// The versions, the current one and the one before it.
@@ -116,7 +106,7 @@ pub(super) async fn read(tab: Tab, of: &Of<'_>, list: &List) -> Result<Read, Rea
     let (q, budget, url) = (of.visit.query(), of.visit.budget(), of.url);
     let page = &list.page;
     Ok(match tab {
-        Tab::Summary => Read::Summary(of_30_days(of).await?.map(Box::new)),
+        Tab::Summary => Read::Summary,
         Tab::Checks => {
             let checks = q.checks(url, &list.checks, page.limit, page.after(), budget);
             Read::Checks(checks.await?)
@@ -124,17 +114,7 @@ pub(super) async fn read(tab: Tab, of: &Of<'_>, list: &List) -> Result<Read, Rea
         Tab::Collection => {
             let filter = filter_of(of);
             let coverage = q.coverage(By::Relay, &filter, DEFAULT_LIMIT, None, budget);
-            let stats = statistics(of, Range::default());
-            let yesterday = of.now_ms.div_euclid(fmt::DAY_MS) - 1;
-            let answered = of_relay::read(of.visit, url, yesterday);
-            let then = async { (coverage.await, answered.await) };
-            let (stats, (coverage, answered)) = of.visit.both(stats, then).await;
-            let stats = or_unread("The months of its removals and of its delay", stats)?;
-            Read::Collection(
-                stats.map(|stats| stats.map(Box::new)),
-                or_unread("The months of its history", coverage)?,
-                Box::new(answered),
-            )
+            Read::Collection(or_unread("The months of its history", coverage.await)?)
         }
         Tab::Sessions => {
             let week = SessionFilter {
@@ -171,12 +151,9 @@ fn filter_of(of: &Of<'_>) -> CoverageFilter {
 pub(super) fn part(of: &Of<'_>, doc: &RelayDoc, read: &Read, list: &List) -> Part {
     match read {
         // the summary is a page of its own
-        Read::Summary(_) => Part::default(),
+        Read::Summary => Part::default(),
         Read::Checks(checks) => of_checks(of, doc, checks, list),
-        Read::Collection(stats, coverage, answered) => {
-            let answered = answered.blocks(of);
-            of_collection(of, doc, stats, coverage, answered)
-        }
+        Read::Collection(coverage) => of_collection(of, doc, coverage),
         Read::Sessions(week, sessions) => of_sessions(of, doc, week, sessions, list),
         Read::Docs(versions, newest) => of_documents(of, doc, versions, newest),
     }
@@ -499,21 +476,17 @@ fn of_checks(of: &Of<'_>, doc: &RelayDoc, checks: &ChecksDoc, list: &List) -> Pa
 struct Collection {
     /// In place of every block for a relay that is not collected.
     missing: Option<Html>,
-    removals: Vec<Removed>,
+    removals: Option<Removed>,
     /// What the relay declares that it keeps; `None` while its document says no retention here.
     declared: Option<String>,
-    delays: Vec<Delay>,
-    vantage: Option<String>,
     /// The count of the bands failed, for this relay or for every one, or nothing is counted now, or nobody can say either.
     failed: Vec<Html>,
     bands: Option<Html>,
-    /// In the place of the months of its removals and of its delay, and of those of its history.
-    unread: [Option<Html>; 2],
+    /// In the place of the months of its history.
+    unread: Option<Html>,
     /// How far back it is read, in words.
     history: Html,
     is_asked: bool,
-    /// Its spot checks, the deletion requests that it gave, and the events that it was expected to hold.
-    answered: Vec<Answered>,
 }
 
 /// The events of a month that an audit did not get back, by cause.
@@ -526,25 +499,8 @@ struct Removed {
 }
 
 impl Removed {
-    /// The newest months: those of the statistics, else the last one, which the document of the relay has. Each document
-    /// says of its own months why one has no number of `deleted`.
-    fn months(doc: &RelayDoc, stats: Option<&StatsRelayDoc>) -> Vec<Removed> {
-        let of_stats = stats.and_then(|stats| Some((stats.removals.as_ref()?, &stats.missing)));
-        let (mut removals, path, missing): (Vec<&Removals>, _, _) = match of_stats {
-            Some((months, missing)) => (months.iter().collect(), "removals.deleted", missing),
-            None => {
-                let last = doc.collection.as_ref().and_then(|c| c.removals.as_ref());
-                let last = last.into_iter().collect();
-                (last, "collection.removals.deleted", &doc.missing)
-            }
-        };
-        removals.sort_by(|a, b| b.month.cmp(&a.month));
-        let newest = removals.into_iter().take(MONTHS);
-        newest.map(|r| Removed::new(r, path, missing)).collect()
-    }
-
-    /// `path`: where `missing` has the word of `deleted`.
-    fn new(r: &Removals, path: &str, missing: &Missing) -> Removed {
+    fn new(r: &Removals, missing: &Missing) -> Removed {
+        let path = "collection.removals.deleted";
         let deleted = r.deleted.map(fmt::number);
         Removed {
             month: r.month.clone(),
@@ -562,52 +518,7 @@ impl Removed {
     }
 }
 
-/// How long after the first live arrival anywhere the events of a month came from the relay.
-struct Delay {
-    month: String,
-    /// Under 1 ms, to 1.024 s, to 65.536 s, and more.
-    shares: [Html; 4],
-    events: u64,
-}
-
-/// The delays of each month, the newest first. A bucket is in the part that its start is in.
-fn delays(buckets: &[ArrivalDelay]) -> Vec<Delay> {
-    let months: BTreeSet<&str> = buckets.iter().map(|b| b.month.as_str()).collect();
-    let of = |month: &str| {
-        let mut parts = [0_u64; 4];
-        for bucket in buckets.iter().filter(|b| b.month == month) {
-            let [first, second, third, last] = &mut parts;
-            let part = match bucket.from_ms {
-                0 => first,
-                1..1_024 => second,
-                1_024..65_536 => third,
-                _ => last,
-            };
-            *part += bucket.events;
-        }
-        let events = parts.iter().sum();
-        Delay {
-            month: month.to_owned(),
-            shares: parts.map(|part| fmt::share(fmt::ratio(part, events))),
-            events,
-        }
-    };
-    months
-        .iter()
-        .rev()
-        .take(MONTHS)
-        .map(|month| of(month))
-        .collect()
-}
-
-fn of_collection(
-    of: &Of<'_>,
-    doc: &RelayDoc,
-    stats: &Result<Option<Box<StatsRelayDoc>>, Unread>,
-    coverage: &Result<CoverageDoc, Unread>,
-    mut answered: [Answered; 3],
-) -> Part {
-    let more = answered.each_mut().map(|block| block.source.take());
+fn of_collection(of: &Of<'_>, doc: &RelayDoc, coverage: &Result<CoverageDoc, Unread>) -> Part {
     let collection = doc.collection.as_ref();
     let nip11 = doc.latest.nip11.as_ref();
     let declared = nip11.and_then(|nip11| cells::retention(nip11.retention.as_deref()?));
@@ -626,28 +537,21 @@ fn of_collection(
     let (bands, reach) = coverage.as_ref().map_or((None, None), items);
     let reach = reach.or_else(|| Some(collection?.history.as_ref()?.reach));
     let reach = reach.unwrap_or_default();
-    let unread = [stats.as_ref().err(), coverage.as_ref().err()];
-    let stats = stats.as_ref().map_or(None, Option::as_deref);
     let word = MissingWord::NotCollected;
     let html = Html::of(&Collection {
         missing: (!doc.collected)
             .then(|| state::block(Some("The events of this relay"), word, &of.why(word))),
-        removals: Removed::months(doc, stats),
+        removals: collection
+            .and_then(|c| c.removals.as_ref())
+            .map(|removals| Removed::new(removals, &doc.missing)),
         declared,
-        delays: delays(
-            stats
-                .and_then(|stats| stats.arrival_delay.as_deref())
-                .unwrap_or_default(),
-        ),
-        vantage: cells::vantage(&doc.latency.vantage),
         failed: (coverage.as_ref())
             .map(|coverage| coverage::not_counted(of.visit.context(), coverage))
             .unwrap_or_default(),
         bands,
-        unread: unread.map(|unread| unread.map(|unread| unread.notice.clone())),
+        unread: coverage.as_ref().err().map(|unread| unread.notice.clone()),
         history: fmt::said(&reach.to_string()),
         is_asked: reach.t_from.is_some(),
-        answered: answered.into(),
     });
     let json = Address(vec![("relay".to_owned(), of.url.as_str().to_owned())]);
     let json = json.to("/v1/coverage", &[], &[]);
@@ -665,16 +569,9 @@ fn of_collection(
                  events and not say so.",
             ),
         ],
-        sources: stats
-            .map(|_| of.source(STATS, doc.as_of_ms, of.stats()))
+        sources: (coverage.as_ref().ok())
+            .map(|coverage| of.source("bigbrotr.coverage/1", coverage.page.as_of_ms, json))
             .into_iter()
-            .chain(
-                coverage
-                    .as_ref()
-                    .ok()
-                    .map(|coverage| of.source("bigbrotr.coverage/1", coverage.page.as_of_ms, json)),
-            )
-            .chain(more.into_iter().flatten().filter(|_| doc.collected))
             .collect(),
     }
 }

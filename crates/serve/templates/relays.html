@@ -1,8 +1,6 @@
 {% extends "base.html" %}
 {% block main %}
 {{ title }}
-{%- let tab = "list" %}
-{% include "relays-tabs.html" %}
 {{ answer }}
 {%- for notice in notices %}
 {{ notice }}
@@ -18,26 +16,23 @@
   {%- if rows.is_empty() %}
   <p class="say">No relay here has all of these filters. <a href="{{ whole }}">The list with no filter</a></p>
   {%- else %}
-  {%- if compare.is_some() %}<form class="listform" action="{{ compare.unwrap_or_default() }}" method="get">{% endif %}
   {%- let sorts = self.sorts() %}
   {%- if !sorts.is_empty() %}
   <p class="lonly ls-xl">Sort by: {% for (label, sort) in sorts %}{% if !loop.first %}, {% endif %}<a href="{{ sort.href }}"{% if sort.is_here %} aria-current="true"{% endif %}>{{ label }}</a>{% endfor %}</p>
   {%- endif %}
-  <table class="tbl rows xl dense relays{% if compare.is_some() %} dir{% endif %}"><thead><tr>{% if compare.is_some() %}<th><span class="sr">Compare</span></th>{% endif %}<th>Relay</th>
+  <table class="tbl rows xl dense relays{% if is_directory %} dir{% endif %}"><thead><tr><th>Relay</th>
   {%- for c in columns -%}
   <th{% if c.is_number() %} class="num"{% endif %}{% if let Some(sort) = c.sort %}{% if sort.is_here %} aria-sort="{% if sort.is_up %}ascending{% else %}descending{% endif %}"{% endif %}{% endif %}>{% if let Some(sort) = c.sort %}<a href="{{ sort.href }}">{{ c.head[0] }}{% if !c.head[1].is_empty() %}<br>{{ c.head[1] }}{% endif %}</a>{% if sort.is_here %} <svg class="sign ink" viewBox="0 0 12 12" width="12" height="12" aria-hidden="true" focusable="false"><use href="#s-arrow-{% if sort.is_up %}up{% else %}down{% endif %}"/></svg>{% endif %}<span class="sort-t">{{ c.head[0] }}{% if !c.head[1].is_empty() %}<br>{{ c.head[1] }}{% endif %}</span>{% else %}{% if let Some(title) = c.title %}<span title="{{ title }}">{{ c.head[0] }}</span>{% else %}{{ c.head[0] }}{% endif %}{% if !c.head[1].is_empty() %}<br>{{ c.head[1] }}{% endif %}{% endif %}</th>
   {%- endfor -%}
   </tr></thead><tbody>
   {%- for row in rows -%}
-  <tr>{% if compare.is_some() %}<td class="tickc" data-k="compare">{% if let Some(url) = row.url %}<label class="tick"><input type="checkbox" name="r" value="{{ url }}"><span class="sr">Compare {{ row.host }}</span></label>{% endif %}</td>{% endif %}<td class="lead">{{ row.relay }}</td>
+  <tr><td class="lead">{{ row.relay }}</td>
   {%- for (c, cell) in self.cells(loop.index0) -%}
   <td class="{{ c.class }}" data-k="{{ c.label }}">{% if c.is_number() %}{{ cell }}{% else %}<span class="say">{{ cell }}</span>{% endif %}</td>
   {%- endfor -%}
   </tr>
   {%- endfor -%}
   </tbody></table>
-  {%- if compare.is_some() %}
-  <p class="more"><button class="btn">Compare the ticked relays</button> <span class="muted">two to four of them, side by side</span></p></form>{% endif %}
   {%- endif %}
   {%- for (word, columns) in unsaid %}
   <p class="say">With no value here: {{ fmt::said(&columns.join("; ")) }}. {{ state::unknown(word) }}</p>

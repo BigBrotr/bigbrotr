@@ -1,8 +1,0 @@
-{% extends "base.html" %}
-{% block main %}
-{{ title }}
-{% include "relays-tabs.html" %}
-<div class="notice"><div><p><b>Compare takes two to four relays</b></p><p>{{ given }} Tick two to four of them in the <a href="{{ list }}?view=directory">list</a> and press "Compare the ticked relays", or write their addresses here.</p></div></div>
-{% include "compare-unknown.html" %}
-<form class="form" action="/relays/compare" method="get">{% for field in fields %}<div class="f wide"><label for="f-r{{ loop.index }}">Relay {{ loop.index }}</label><input class="field" id="f-r{{ loop.index }}" name="r" type="text" value="{{ field }}" placeholder="wss://relay.example.org" spellcheck="false" autocomplete="off"></div>{% endfor %}<div class="f go"><button class="btn primary">Compare</button></div></form>
-{% endblock %}

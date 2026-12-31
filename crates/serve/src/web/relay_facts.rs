@@ -1,9 +1,7 @@
 //! What is known of one relay, fact by fact, in the six groups of its fact sheet (docs/spec/web.md#relay). The page of
 //! the relay and the comparison write the same facts, so a relay has one form in both.
 
-use bigbrotr_core::doc::{
-    Asks, Limitation, MissingWord, Nip11Check, RelayAccess, RelayDoc, StatsRelayDoc,
-};
+use bigbrotr_core::doc::{Asks, Limitation, MissingWord, Nip11Check, RelayAccess, RelayDoc};
 use bigbrotr_core::relay_lines;
 use bigbrotr_core::relay_state::{BEING_CHECKED, Words, waits_for_its_check};
 
@@ -68,11 +66,7 @@ pub(super) fn waits(doc: &RelayDoc) -> Option<Html> {
 }
 
 /// The facts of a relay. `month` is the month of the shares over a month, which stands in the name of their rows.
-pub(super) fn facts(
-    doc: &RelayDoc,
-    stats: Option<&StatsRelayDoc>,
-    month: Option<&str>,
-) -> Vec<Fact> {
+pub(super) fn facts(doc: &RelayDoc, month: Option<&str>) -> Vec<Fact> {
     let mut all = Vec::new();
     let mut fact = |group, name: String, value, is_latency| {
         all.push(Fact {
@@ -94,11 +88,10 @@ pub(super) fn facts(
             None => ms,
         })
     };
-    let reach = stats.and_then(|stats| stats.reach.as_ref());
     fact(
         "Reach",
         "Reachable, 30 d".to_owned(),
-        reach.and_then(cells::measured),
+        doc.reach.as_ref().map(cells::reach),
         false,
     );
     let rounds = cells::rounds(&doc.open_success);

@@ -175,14 +175,11 @@ async fn one(visit: &Visit, at_ms: Option<i64>, view: &View) -> Result<Html, Pro
         as_of_ms,
     };
     let mut page = EventPage::new(
-        visit.page(String::new()).going_on(&[
-            Go::Thing("/authors/{pubkey}", person.path(), "Its author"),
-            Go::Thing(
-                "/kinds/{kind}",
-                format!("/kinds/{}", doc.event.kind),
-                "Its kind",
-            ),
-        ]),
+        visit.page(String::new()).going_on(&[Go::Thing(
+            "/authors/{pubkey}",
+            person.path(),
+            "Its author",
+        )]),
         &doc,
         view,
         known,

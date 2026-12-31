@@ -1,9 +1,0 @@
-<div class="only-wide"><div class="scroll-x" tabindex="0" role="region" aria-label="{{ what }}"><svg class="ch ch-mx" width="{{ width }}" height="{{ height }}" viewBox="0 0 {{ width }} {{ height }}" role="img" aria-label="{{ what }}" aria-describedby="nums-{{ id }}">
-{%- for (x, n) in columns -%}<text x="{{ x }}" y="13" class="tick" text-anchor="middle">{{ n }}</text>{%- endfor -%}
-<text x="{{ width }}" y="13" class="tick" text-anchor="end">{{ unit }}</text>
-{%- for row in rows -%}
-<text x="{{ row.name_x }}" y="{{ row.y }}" class="lab sm" text-anchor="end"><tspan class="tick">{{ row.at }} </tspan>{{ row.name }}</text>
-{%- for (class, d) in row.paths -%}<path d="{{ d }}" class="{{ class }}"/>{%- endfor -%}
-<text x="{{ width }}" y="{{ row.y }}" class="val sm" text-anchor="end">{{ row.value }}</text>
-{%- endfor -%}
-</svg></div><p class="chart-key ramp-key"><span>{{ key }}</span> <span class="q q1">0 to 19.9</span><span class="q q2">20 to 39.9</span><span class="q q3">40 to 59.9</span><span class="q q4">60 to 79.9</span><span class="q q5">80 to 100</span></p></div><p class="only-narrow cap">The matrix of these relays needs a wider screen. Its numbers are in the table of the numbers.</p>

@@ -12,9 +12,8 @@ mod author;
 pub mod avatar;
 pub mod blocks;
 pub mod chart;
-mod compare;
 mod config;
-mod country;
+mod counted;
 mod coverage;
 mod crawl;
 pub(crate) mod error;
@@ -29,12 +28,9 @@ mod head;
 mod home;
 mod html;
 mod login;
-mod map;
-mod movement;
 mod once;
 mod page;
 mod person;
-mod question;
 mod rank;
 mod reference;
 mod relay;
@@ -56,21 +52,19 @@ use crate::http::{OwnPage, Pages};
 pub(crate) use crawl::tag as robots_tag;
 pub use head::{Context, Share, Visit};
 pub use html::Html;
-pub use page::{Cited, Page, Place, Reader};
+pub use page::{Page, Place, Reader};
 
 /// The routes of the web interface.
 pub fn pages() -> Pages {
-    question::pages(base())
+    base()
         .public(login::PATH, get(login::form).post(login::log_in))
         .public("/logout", post(login::log_out))
         .public(home::PATH, get(home::home))
         .public(go::PATH, get(go::go).post(go::open))
         .public(about::PATH, get(about::about))
         .public(author::PATH, get(author::author))
-        .public(map::PATH, get(map::map))
         .public(relays::PATH, get(relays::relays))
         .public(rank::PATH, get(rank::rank))
-        .public(compare::PATH, get(compare::compare))
         .public(relay_page::PATH, get(relay_page::relay))
         .public(coverage::PATH, get(coverage::coverage))
         .public(events::PATH, get(events::events).post(events::ask))
@@ -81,13 +75,11 @@ pub fn pages() -> Pages {
         .public("/sitemap.xml", get(crawl::sitemap))
 }
 
-/// What every serve has, whatever its surfaces: the files of a page, the meaning of each error, and how each number is
-/// counted.
+/// What every serve has, whatever its surfaces: the files of a page, and the meaning of each error.
 pub fn base() -> Pages {
     Pages::default()
         .public("/static/{build}/{*file}", get(assets::file))
         .public("/docs/problems", get(reference::problems))
-        .public("/docs/methods", get(reference::methods))
 }
 
 /// `pages` and the reference of the API, for a serve that has it.

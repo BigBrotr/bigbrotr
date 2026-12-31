@@ -4,15 +4,15 @@
 use askama::Template;
 use bigbrotr_core::doc::{
     Asks, DmWithoutAuth, Health, History, HistoryReach, KindRange, MissingWord, Network,
-    OpenSuccess, Reach, RelayAccess, RelayCountsDoc, RelayKeeps, RelayReach, Removals,
-    RetentionEntry, SeenOnNoOther, Vantage, software_name,
+    OpenSuccess, Reach, RelayAccess, RelayCountsDoc, RelayKeeps, Removals, RetentionEntry,
+    SeenOnNoOther, Vantage, software_name,
 };
 use bigbrotr_core::relay_lines::Form;
 use bigbrotr_core::relay_state::Failing;
 
+use super::counted;
 use super::fmt::{self, To};
 use super::html::Html;
-use super::question;
 use super::state::{self, Lens};
 
 /// What the health word says, for a reader who has not met it.
@@ -107,13 +107,6 @@ pub(super) fn reach(reach: &Reach) -> Html {
     share_of_hours(reach.reachable_share, reach.measured_s, reach.unknown_s)
 }
 
-/// The same from the statistics of a relay; `None` when it is not measured.
-pub(super) fn measured(reach: &RelayReach) -> Option<Html> {
-    let measured_s = reach.reachable_s.saturating_add(reach.unreachable_s);
-    let share = reach.reachable_share?;
-    Some(share_of_hours(share, measured_s, reach.unknown_s))
-}
-
 fn share_of_hours(share: f64, measured_s: u64, unknown_s: u64) -> Html {
     let left_out = unknown_s > 0;
     let title = left_out.then(|| format!("{} h unknown", fmt::count((unknown_s + 1_800) / 3_600)));
@@ -147,7 +140,7 @@ pub(super) fn left_out(o: &OpenSuccess) -> Option<String> {
 pub(super) fn no_other(o: &SeenOnNoOther) -> Html {
     let split = no_other_split(o);
     let share = titled(fmt::share(o.share), split);
-    if question::is_low(o.low_coverage) {
+    if counted::is_low(o.low_coverage) {
         joined(&[share, low_coverage()])
     } else {
         share

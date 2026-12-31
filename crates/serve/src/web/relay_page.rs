@@ -9,33 +9,30 @@ use axum::extract::{RawQuery, State};
 use axum::response::{IntoResponse, Response};
 use bigbrotr_core::doc::{
     CollectionRole, DayEvents, Health, HealthDay, MissingWord, Received, RelayAlert, RelayDoc,
-    RelayState, SeenOnNoOther, StatsRelayDoc,
+    RelayState, SeenOnNoOther,
 };
 use bigbrotr_core::relay_state::NotAsked;
 use bigbrotr_core::time::Date;
 use bigbrotr_core::url::RelayUrl;
 use bigbrotr_core::{clock, relay_lines, shell_word};
-use bigbrotr_query::stats::{self, Range, RelayAsk, Since, When};
-use bigbrotr_query::{ReadError, missing};
+use bigbrotr_query::missing;
 use serde::Deserialize;
 
 use super::address::Address;
 use super::blocks::{Answer, Source, Title, or_unread};
 use super::chart::{self, Axis, Chart, Frame, Plot, Tables, Value};
-use super::go_on::{self, Go};
 use super::head::{Context, Share, Visit};
 use super::html::Html;
 use super::page::{Page, Place};
 use super::relay_cells as cells;
 use super::relay_facts::{self, Fact};
-use super::{about, events, fmt, go, question, relay, relay_tabs, state};
+use super::{about, counted, events, fmt, go, relay, relay_tabs, state};
 use crate::http::params::{self, Params};
 use crate::http::{App, Problem, Relay, link};
 
 pub(super) const PATH: &str = "/relays/{relay}";
-/// The formats of the two documents of the summary.
-pub(super) const RELAY: &str = "bigbrotr.relay/1";
-pub(super) const STATS: &str = "bigbrotr.stats.relay/1";
+/// The format of its document.
+const RELAY: &str = "bigbrotr.relay/1";
 /// The aliases that the line under the title names; the document has them all.
 const ALIASES: usize = 6;
 /// The closed UTC days of the charts.
@@ -64,7 +61,7 @@ impl Tab {
     /// What the tab reads beside the document of the relay.
     fn reads(self) -> &'static str {
         match self {
-            Tab::Summary => "The statistics of 30 days",
+            Tab::Summary => "Its summary",
             Tab::Checks => "Its checks",
             Tab::Collection => "The events of this relay",
             Tab::Sessions => "Its sessions",
@@ -121,10 +118,6 @@ impl Of<'_> {
         link("/v1/relays", self.url, sub)
     }
 
-    pub(super) fn stats(&self) -> String {
-        link("/v1/stats/relays", self.url, None)
-    }
-
     /// The source line of a document of the relay.
     pub(super) fn source(&self, format: &str, as_of_ms: i64, json: String) -> Source {
         Source {
@@ -166,28 +159,14 @@ pub(super) async fn relay(
     if doc.state == RelayState::Alias {
         return Ok(Html::of(&AliasPage::new(base, &of, &doc)).into_response());
     }
-    let compared = go_on::with(super::compare::PATH, "r", url.as_str());
-    let base = base.going_on(&[
-        Go::Thing(
-            super::compare::PATH,
-            compared,
-            "Compare it with another relay",
-        ),
-        Go::Of("overlap", "relay", url.as_str().to_owned()),
-    ]);
     let read = or_unread(tab.reads(), read)?;
     let not_collected = not_collected(&visit, &doc).await;
     let of = Of {
         not_collected: &not_collected,
         ..of
     };
-    let stats = match &read {
-        Ok(relay_tabs::Read::Summary(stats)) => stats.as_deref(),
-        _ => None,
-    };
     let (part, answer) = match (&read, tab) {
-        // the summary has more than its statistics
-        (_, Tab::Summary) => (summary(&of, &app, &doc, stats), answer(&doc, stats)),
+        (_, Tab::Summary) => (summary(&of, &app, &doc), answer(&doc)),
         (Ok(read), _) => (relay_tabs::part(&of, &doc, read, &list), None),
         (Err(_), _) => (Part::default(), None),
     };
@@ -209,7 +188,7 @@ pub(super) async fn relay(
         page: Page {
             as_of_ms: Some(doc.as_of_ms),
             share: base.share.map(|share| Share {
-                description: description(&doc, stats),
+                description: description(&doc),
                 ..share
             }),
             tables,
@@ -220,34 +199,6 @@ pub(super) async fn relay(
         },
     })
     .into_response())
-}
-
-/// The statistics of a relay that the summary reads: of the last 30 days, so that they do not count the overlap of every
-/// month. The reach has a window of its own.
-pub(super) async fn of_30_days(of: &Of<'_>) -> Result<Option<StatsRelayDoc>, ReadError> {
-    let since = When::parse(&since_30_days(of.now_ms));
-    let since = since.map_or(Since::Recent, Since::At);
-    statistics(of, Range { since, until: None }).await
-}
-
-/// The statistics of a relay in `range`; `None` before the first closed day, when no table of them has a row.
-pub(super) async fn statistics(
-    of: &Of<'_>,
-    range: Range,
-) -> Result<Option<StatsRelayDoc>, ReadError> {
-    let ask = RelayAsk {
-        url: of.url.clone(),
-        range,
-        as_of: None,
-    };
-    match stats::relay(of.visit.query(), &ask, of.visit.budget()).await {
-        Err(ReadError::NoStatistics { .. }) => Ok(None),
-        doc => doc.map(Some),
-    }
-}
-
-pub(super) fn since_30_days(now_ms: i64) -> String {
-    fmt::day_of(now_ms - 30 * fmt::DAY_MS)
 }
 
 /// The frame of every page of a relay. The address of a relay with a secret path is no page to share.
@@ -424,14 +375,11 @@ fn alert(alert: &RelayAlert) -> Html {
 }
 
 /// Does it answer, and how fast from here; a relay that nothing measured has no answer.
-fn answer(doc: &RelayDoc, stats: Option<&StatsRelayDoc>) -> Option<Html> {
-    let reach = stats.and_then(|stats| stats.reach.as_ref());
-    let measured = reach.and_then(|reach| Some((reach.reachable_share?, reach)));
-    let (value, words) = if let Some((share, reach)) = measured {
-        let hours = cells::hours(reach.reachable_s.saturating_add(reach.unreachable_s));
-        let days = fmt::counted(reach.days, "day");
-        let words = format!("reachable, of {{}} measured in {days}");
-        (fmt::share(share), cells::with(&words, hours))
+fn answer(doc: &RelayDoc) -> Option<Html> {
+    let (value, words) = if let Some(reach) = &doc.reach {
+        let hours = cells::hours(reach.measured_s);
+        let words = cells::with("reachable, of {} measured in 30 days", hours);
+        (fmt::share(reach.reachable_share), words)
     } else if let Some(rounds) = cells::rounds(&doc.open_success) {
         let words = match cells::left_out(&doc.open_success) {
             Some(left_out) => format!("answered in 7 days; left out: {left_out}"),
@@ -469,7 +417,7 @@ fn answer(doc: &RelayDoc, stats: Option<&StatsRelayDoc>) -> Option<Html> {
 }
 
 /// The sentence that another site shows: words, counts and dates only (docs/spec/web.md#share).
-fn description(doc: &RelayDoc, stats: Option<&StatsRelayDoc>) -> String {
+fn description(doc: &RelayDoc) -> String {
     let health = match doc.health {
         Some(Health::Up) => "up",
         Some(Health::Down) => "down",
@@ -477,14 +425,11 @@ fn description(doc: &RelayDoc, stats: Option<&StatsRelayDoc>) -> String {
         None => "health not measured",
     };
     let mut parts = vec![health.to_owned()];
-    let reach = stats.and_then(|stats| stats.reach.as_ref());
-    if let Some((reach, share)) = reach.and_then(|r| Some((r, r.reachable_share?))) {
-        let hours = (reach.reachable_s.saturating_add(reach.unreachable_s) + 1_800) / 3_600;
+    if let Some(reach) = &doc.reach {
         parts.push(format!(
-            "reachable {} % of {} h measured in {}",
-            fmt::percent(share).unwrap_or_default(),
-            fmt::count(hours),
-            fmt::counted(reach.days, "day")
+            "reachable {} % of {} h measured in 30 days",
+            fmt::percent(reach.reachable_share).unwrap_or_default(),
+            fmt::count((reach.measured_s + 1_800) / 3_600)
         ));
     }
     if let Some(events) = doc.collection.as_ref().and_then(|c| c.events_30d) {
@@ -521,8 +466,6 @@ fn groups(facts: Vec<Fact>) -> Vec<Group> {
 #[template(path = "relay-summary.html")]
 struct Summary<'a> {
     groups: Vec<Group>,
-    /// The row of the relay on the page of the reach, where it has one.
-    reach: Option<String>,
     vantage: Option<String>,
     no_other: Option<NoOther>,
     /// The health of the closed days, or why there is none.
@@ -567,14 +510,14 @@ impl NoOther {
             share: fmt::share(o.share),
             events: fmt::number(o.events),
             among: o.relays_covered,
-            is_low: question::is_low(o.low_coverage),
+            is_low: counted::is_low(o.low_coverage),
             declared: [d.yes, d.no, d.unknown].map(fmt::number),
             is_old: end.is_some_and(|end| now_ms / fmt::DAY_MS - end > 30),
         }
     }
 }
 
-fn summary(of: &Of<'_>, app: &App, doc: &RelayDoc, stats: Option<&StatsRelayDoc>) -> Part {
+fn summary(of: &Of<'_>, app: &App, doc: &RelayDoc) -> Part {
     let collection = doc.collection.as_ref();
     let month = month_of(doc);
     let last = of.now_ms.div_euclid(fmt::DAY_MS) - 1;
@@ -596,10 +539,7 @@ fn summary(of: &Of<'_>, app: &App, doc: &RelayDoc, stats: Option<&StatsRelayDoc>
     let agent = app.installation.user_agent();
     let contact = app.installation.about.contact.as_deref();
     let html = Html::of(&Summary {
-        groups: groups(relay_facts::facts(doc, stats, month)),
-        reach: stats
-            .filter(|stats| stats.reach.is_some())
-            .and_then(|_| question::reach_of(of.visit.context(), of.url)),
+        groups: groups(relay_facts::facts(doc, month)),
         vantage: cells::vantage(&doc.latency.vantage),
         no_other: collection
             .and_then(|c| c.seen_on_no_other.as_ref())
@@ -618,16 +558,11 @@ fn summary(of: &Of<'_>, app: &App, doc: &RelayDoc, stats: Option<&StatsRelayDoc>
         }),
         operator: Operator::new(doc, agent, contact),
     });
-    let json = format!("{}?since={}", of.stats(), since_30_days(of.now_ms));
     Part {
         body: html,
         numbers: vec![health.numbers, events.numbers],
         method: METHOD.iter().map(|line| fmt::said(line)).collect(),
-        // before the first closed day the document is a refusal
-        sources: stats
-            .map(|_| of.source(STATS, doc.as_of_ms, json))
-            .into_iter()
-            .collect(),
+        sources: Vec::new(),
     }
 }
 
@@ -644,7 +579,7 @@ const METHOD: [&str; 4] = [
 ];
 
 /// The month of the shares over a month: one for all of them.
-pub(super) fn month_of(doc: &RelayDoc) -> Option<&str> {
+fn month_of(doc: &RelayDoc) -> Option<&str> {
     let collection = doc.collection.as_ref()?;
     let no_other = collection.seen_on_no_other.as_ref().map(|o| &o.month);
     let month = no_other.or_else(|| Some(&collection.removals.as_ref()?.month));
@@ -738,7 +673,7 @@ fn say(words: &str) -> Html {
     })
 }
 
-pub(super) fn day(day: &HealthDay) -> chart::Day<'_> {
+fn day(day: &HealthDay) -> chart::Day<'_> {
     chart::Day {
         day: &day.day,
         answered: day.answered,

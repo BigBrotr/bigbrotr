@@ -79,65 +79,13 @@ sets! {
         query("until", "To", "The last day or month of `created_at`, itself included.", text()),
         month(),
     ];
-    /// The periods of a statistic.
-    Periods = [
-        query("since", "From", "The first day or month of `created_at`: `2026-11-28` or `2026-11`; `all`: from the first \
-            one. Without it: the last 30 days of a question by day, the last 12 months of one by month.", text()),
-        query("until", "To", "The last day or month of `created_at`, itself included.", text()),
-        month(),
-    ];
-    /// The same over the clock of this installation, for a question whose months are those of its requests.
-    AskedPeriods = [
-        query("since", "From", "The first day or month in which this installation asked: `2026-11-28` or `2026-11`; \
-            `all`: from the first one. Without it: the last 12 months.", text()),
-        query("until", "To", "The last day or month in which it asked, itself included.", text()),
-        month(),
-    ];
-    /// The same over the ended days of the census.
-    CensusDays = [
-        query("since", "From", "The first ended UTC day or month of the census: `2026-11-28` or `2026-11`; `all`: from \
-            the first one. Without it: the last 30 days.", text()),
-        query("until", "To", "The last day or month, itself included.", text()),
-        month(),
-    ];
     AsOf = [query("as_of", "As of", "The insert day whose numbers are asked, `2026-12-09`: the same day gives the same \
         numbers. Without it: the last complete day.",
         ObjectBuilder::new().schema_type(Type::String).pattern(Some(r"^\d{4}-\d{2}-\d{2}$")).into())];
-    Kinds = [kinds()];
-    /// The kinds of a question that counts them alone or together.
-    OfKinds = [
-        query("by", "Per", "What one item counts together. Without it: `kind`.", one_of(words::<By>())),
-        kinds(),
-        families("The families of kinds of the registry, with `by=kind` and not beside `kinds`. The question of the \
-            events takes them with `by=all` too."),
-        most_first(),
-    ];
-    /// The order of a question whose relays have a period each.
-    MostFirst = [most_first()];
     /// The lines of the kind registry.
     Registry = [kinds(), families("The families of kinds; not beside `kinds`.")];
-    Headlines = [query("name", "Headlines", "The numbers. Without it: every one.", list(one_of(words::<Headline>())))];
     HowFar = [query("last", "How far back", "The last 24 hours by hour, the last 30 days by day, or the last 392 \
         days by two weeks. Without it: `day`.", one_of(words::<Last>()))];
-    Grouped = [query("period", "Period", "The length of the period of one item.", one_of(words::<Period>()))];
-    Against = [query("compare", "Compare", "The period that each item stands against: the one before, or the same one a year \
-        before. Without it: none.", one_of(words::<Compare>()))];
-    CountedBy = [query("count_by", "Counted by", "How a relay counts as one that has the event.",
-        one_of(words::<CountBy>()))];
-    CitedBy = [
-        query("reference", "Reference", "How an event refers to another one. Without it: in any of the ways, and an \
-            author counts once.", one_of(words::<Reference>())),
-        query("only", "Only", "`stored`: the events of this record alone. Without it: also those of which only the \
-            references are here.", one_of(words::<Only>())),
-    ];
-    /// Whose receipts an item has.
-    ZappedOnes = [
-        query("target_type", "Target type", "One item a month for each target of this type: `p` the receivers, `e` the \
-            zapped events, `P` the stated senders. With neither this nor `target`: one item a month, of every receipt.",
-            one_of(words::<ZapTarget>())),
-        query("target", "Target", "One key or one event: 64 hex characters, `npub1…`, `nprofile1…`, `note1…` or `nevent1…`.",
-            text()),
-    ];
     /// Which relays, for a list and for a count.
     Matching = [
         query("scope", "Scope", "The part of the registry. Without it: the collected relays; every known one where collect \
@@ -174,51 +122,6 @@ sets! {
         query("network", "Network", "The networks.", list(one_of(words::<Network>()))),
         query("state", "State", "The states of the relay in the registry.", list(one_of(words::<RelayState>()))),
     ];
-    Overlap = [
-        query("relay", "Relay", "The URL of a relay: only its pairs.", text()),
-        query("relay_a", "First relay", "The URL of one relay of a pair; needs `relay_b`.", text()),
-        query("relay_b", "Second relay", "The URL of the other relay of the pair; needs `relay_a`.", text()),
-        query("largest", "Largest relays", "Only the pairs between so many relays, those with the most events of the month; \
-            not beside `relay`, `relay_a` or `relay_b`.", whole(2, MOST_LARGEST)),
-        query("group_containment", "Containment of a group", "The share of the events of the smaller relay that the \
-            other one has too, from which two relays are in one group: 0 to 1.", share(GROUP_CONTAINMENT)),
-        query("group_min_shared", "Shared events of a group", "The least number of shared events of two relays in one \
-            group.", from(0, json!(GROUP_MIN_SHARED))),
-    ];
-    /// One relay, of a question that takes it or every one.
-    OfRelay = [query("relay", "Relay", "The URL of a relay: only its items.", text())];
-    Answered = [
-        query("min_answers", "Fewest answers", "A share of fewer answers than this one is null.",
-            from(0, json!(MIN_ANSWERS))),
-        query("sort", "Sort", "The order: `not_served_share` or `served_share`, the largest first and a null share last, \
-            or `relay`. Without it: `not_served_share`.", one_of(words::<SpotCheckSort>())),
-    ];
-    StandingOut = [
-        query("author_share", "Share of an author", "The least missing share of an author that stands out: 0 to 1.",
-            share(AUTHOR_SHARE)),
-        query("relay_share", "Share of the relay", "An author stands out only where the missing share of the relay and \
-            kind is below this one: 0 to 1.", share(RELAY_SHARE)),
-    ];
-    Measured = [
-        query("days", "Days", "The window: this many ended UTC days, up to the last one of the census.",
-            ObjectBuilder::new().schema_type(Type::Integer).minimum(Some(1)).maximum(Some(MAX_REACH_DAYS))
-                .default(Some(json!(REACH_DAYS))).into()),
-        query("min_checks", "Fewest checks", "The share of a relay with fewer checks in the window is null.",
-            from(0, json!(MIN_CHECKS))),
-        query("network", "Network", "The relays of one network: a time over Tor compares with no other.",
-            one_of(words::<Network>())),
-    ];
-    /// The fact of the census, and of which relays.
-    Fact = [
-        query("by", "Per", "The fact that each item has one value of. Without it: `all`, one item a day.",
-            one_of(CensusFact::EVERY.map(|f| json!(f.as_str())).to_vec())),
-        query("scope", "Scope", "`answered`: the relays that answered a check on the day. `known`: every relay that this \
-            installation knew at its end. Without it: `answered`.",
-            one_of(CensusScope::EVERY.map(|s| json!(s.as_str())).to_vec())),
-    ];
-    InCommon = [query("by", "Per", "One item for each group of relays with the same value of this. Without it: one item \
-        for each of these properties, of all its groups together.",
-        one_of(Common::EVERY.map(|c| json!(c.as_str())).to_vec()))];
     Identifier = [ParameterBuilder::from(query("q", "Identifier", "An id, a key, a coordinate, a NIP-19 text or the \
         URL of a relay.", text())).required(Required::True).build()];
     /// The events of a filter (docs/spec/api.md#query-encoding).

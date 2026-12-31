@@ -1,16 +1,11 @@
 //! The reference for people (docs/spec/api.md#openapi): `/docs`, drawn from the document that `/openapi.json` serves, so
-//! the two cannot differ, `/docs/problems` from the list of the problem types, and `/docs/methods` from the list of the
-//! statistics questions.
+//! the two cannot differ, and `/docs/problems` from the list of the problem types.
 
 use std::collections::BTreeSet;
 use std::sync::LazyLock;
 
 use askama::Template;
-use bigbrotr_core::doc::{
-    Axis, Counted, EventsDoc, IndexParam, ParamValue, ProblemType, RankDoc, SUMMARY_ASKS,
-    SummaryMeaning, schema_of,
-};
-use bigbrotr_query::stats;
+use bigbrotr_core::doc::{EventsDoc, ProblemType};
 use serde_json::{Map, Value};
 
 use super::head::Context;
@@ -49,93 +44,6 @@ pub(super) async fn problems(context: Context) -> Html {
     page(Place::Problems, "/openapi.json", context, &BODY)
 }
 
-/// `/docs/methods`: how each statistics question is counted, and what stands beside the questions.
-pub(super) async fn methods(context: Context) -> Html {
-    static BODY: LazyLock<Html> = LazyLock::new(|| {
-        let questions = stats::questions().map(|(question, built)| Method {
-            asks: question.asks,
-            word: built.question.word(),
-            path: match built.question.word() {
-                "relay" => "/v1/stats/relays/{relay}".to_owned(),
-                word => format!("/v1/stats/{word}"),
-            },
-            command: match built.question.word() {
-                "relay" => "bigbrotr stats relay <url>".to_owned(),
-                word => format!("bigbrotr stats {word}"),
-            },
-            meaning: prose(question.meaning),
-            counted: match question.counted {
-                Counted::Published => {
-                    "Published events: also those that were replaced, deleted or expired later."
-                }
-                Counted::Standing => "The events that stand now: no newer version, no mark.",
-                Counted::NoEvents => "No events.",
-            },
-            axis: match built.axis {
-                Axis::CreatedAt => "The created_at of the events, which their author writes.",
-                Axis::AskedAt => "The time at which this installation asked a relay.",
-                Axis::CensusDay => "The ended days of the census.",
-                Axis::InsertDay => "The day on which the events reached this installation.",
-            },
-            against: built.denominator,
-            is_kept: built.question.per_insert_day(),
-            params: built.params.iter().map(|p| given(p.into())).collect(),
-            views: built.views,
-        });
-        let text = |value| match value {
-            Ok(Value::String(text)) => text,
-            _ => String::new(),
-        };
-        let beside = [
-            Method {
-                asks: SUMMARY_ASKS,
-                word: "summary",
-                path: "/v1/stats/summary".to_owned(),
-                command: "bigbrotr stats summary".to_owned(),
-                meaning: prose(&text(serde_json::to_value(SummaryMeaning::Sentence))),
-                counted: "The numbers that this installation showed, as it showed them.",
-                axis: "The period that the number is of.",
-                against: None,
-                is_kept: true,
-                params: Vec::new(),
-                views: &["bb.headline_log"],
-            },
-            Method {
-                asks: Place::Ranking.name(),
-                word: "rank",
-                path: "/v1/rank".to_owned(),
-                command: "bigbrotr rank".to_owned(),
-                meaning: prose(&said(&schema_of::<RankDoc>().to_value(), "description")),
-                counted: "The follows of the current follow lists.",
-                axis: "The insert day of the run.",
-                against: None,
-                is_kept: false,
-                params: Vec::new(),
-                views: &["bb.rank"],
-            },
-        ];
-        Html::of(&Methods {
-            questions: questions.collect(),
-            beside,
-        })
-    });
-    page(Place::Methods, "/v1/stats", context, &BODY)
-}
-
-/// `by=kind (kind, nip, family, all)`: a parameter with its start value and its words.
-fn given(param: IndexParam) -> (String, String) {
-    let start = param.default.map(|value| match value {
-        ParamValue::Word(word) => word,
-        ParamValue::Count(count) => count.to_string(),
-        ParamValue::Share(share) => share.to_string(),
-    });
-    let name = match start {
-        Some(start) => format!("{}={start}", param.name),
-        None => param.name,
-    };
-    (name, param.values.unwrap_or_default().join(", "))
-}
-
 fn page(place: Place, json: &str, context: Context, body: &'static Html) -> Html {
     Html::of(&Reference {
         page: Page {
@@ -171,33 +79,6 @@ struct Problems {
     answers: Vec<Kind>,
     /// The types of the commands alone.
     commands: Vec<Kind>,
-}
-
-#[derive(Template)]
-#[template(path = "reference-methods.html")]
-struct Methods {
-    questions: Vec<Method>,
-    /// What is no question and whose numbers have a block too.
-    beside: [Method; 2],
-}
-
-/// How one question is counted.
-struct Method {
-    /// The name of its page.
-    asks: &'static str,
-    /// The word of the command and the anchor of the block.
-    word: &'static str,
-    path: String,
-    command: String,
-    meaning: Html,
-    counted: &'static str,
-    axis: &'static str,
-    /// What its counts are read against.
-    against: Option<&'static str>,
-    /// Whether an answer at an earlier insert day is exact.
-    is_kept: bool,
-    params: Vec<(String, String)>,
-    views: &'static [&'static str],
 }
 
 struct Kind {
@@ -293,12 +174,10 @@ fn tries() -> Vec<Try> {
     };
     let event = "One event, with its presence on the relays and its marks.";
     let events = "The newest events of an author, two on a page.";
-    let numbers = "One statistic: the events of a kind on each day.";
     [
         of(event, "get-v1-events-id", "event"),
         of(events, "get-v1-events", "events"),
         of("One relay.", "get-v1-relays-relay", "relay"),
-        of(numbers, "get-v1-stats-events", "stats.events"),
         next_page(),
     ]
     .into_iter()
@@ -306,13 +185,12 @@ fn tries() -> Vec<Try> {
     .collect()
 }
 
-/// The groups in the order of a reader: what is here, then the record, then the numbers.
-const GROUPS: [(&str, &[&str]); 5] = [
+/// The groups in the order of a reader: what is here, then the record.
+const GROUPS: [(&str, &[&str]); 4] = [
     ("Installation", &["", "resolve", "meta", "status", "config"]),
     ("Events", &["events", "kinds"]),
     ("Authors", &["authors", "rank"]),
     ("Relays", &["relays", "coverage"]),
-    ("Statistics", &["stats"]),
 ];
 
 fn groups(document: &Value) -> Vec<Group> {

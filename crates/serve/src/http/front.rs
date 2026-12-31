@@ -46,7 +46,7 @@ pub(super) const AS_OF: HeaderName = HeaderName::from_static("x-bigbrotr-as-of-m
 pub(super) struct OfACut;
 
 /// The paths that hold a relay URL below them (docs/spec/api.md#relay-path).
-const RELAY_PREFIXES: [&str; 3] = ["/v1/relays/", "/v1/stats/relays/", "/relays/"];
+const RELAY_PREFIXES: [&str; 2] = ["/v1/relays/", "/relays/"];
 /// The one segment that stands for the relay when the router matches: `/v1/relays/{relay}/-/checks`.
 const PLACEHOLDER: &str = "relay";
 

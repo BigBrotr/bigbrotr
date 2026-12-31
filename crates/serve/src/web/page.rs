@@ -1,16 +1,13 @@
 //! The frame of every page (`templates/base.html`): the head, the bar, the context line, the footer.
 
-use askama::Template;
-use bigbrotr_core::doc::METHODS;
-
 use super::assets;
-use super::blocks::{Source, command_of};
+use super::blocks::Source;
 use super::chart::Tables;
-use super::fmt;
 use super::go_on::Next;
 use super::head::{Context, Share};
 use super::html::Html;
 use super::login;
+use askama::Template;
 
 /// Who reads a page. It decides what the bar offers: nothing that the reader cannot open (docs/spec/web.md#access).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -36,15 +33,11 @@ impl Reader {
 }
 
 /// A page with one address. Its name stands here alone: the bar, the title, the path over a title and each link take it from
-/// here, and a question of the statistics has its own in the core (docs/spec/web.md#pages, "Names").
+/// here.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Place {
     Relays,
-    Compare,
-    Map,
     Events,
-    Kinds,
-    Statistics,
     Coverage,
     Ranking,
     About,
@@ -52,17 +45,14 @@ pub enum Place {
     Configuration,
     Login,
     Api,
-    Methods,
     Problems,
 }
 
 impl Place {
     /// The places of the bar, in their order.
-    const BAR: [Place; 9] = [
+    const BAR: [Place; 7] = [
         Place::Relays,
         Place::Events,
-        Place::Kinds,
-        Place::Statistics,
         Place::Coverage,
         Place::Ranking,
         Place::About,
@@ -73,11 +63,7 @@ impl Place {
     pub fn name(self) -> &'static str {
         match self {
             Place::Relays => "Relays",
-            Place::Compare => "Compare relays",
-            Place::Map => "Relays by country and network",
             Place::Events => "Events",
-            Place::Kinds => "Kinds",
-            Place::Statistics => "Statistics",
             Place::Coverage => "Coverage",
             Place::Ranking => "Ranking",
             Place::About => "About",
@@ -85,7 +71,6 @@ impl Place {
             Place::Configuration => "Configuration",
             Place::Login => "Operator login",
             Place::Api => "HTTP API",
-            Place::Methods => "How it is counted",
             Place::Problems => "Error types",
         }
     }
@@ -93,11 +78,7 @@ impl Place {
     pub const fn path(self) -> &'static str {
         match self {
             Place::Relays => "/relays",
-            Place::Compare => "/relays/compare",
-            Place::Map => "/map",
             Place::Events => "/events",
-            Place::Kinds => "/kinds",
-            Place::Statistics => "/stats",
             Place::Coverage => "/coverage",
             Place::Ranking => "/rank",
             Place::About => "/about",
@@ -105,7 +86,6 @@ impl Place {
             Place::Configuration => "/config",
             Place::Login => "/login",
             Place::Api => "/docs",
-            Place::Methods => METHODS,
             Place::Problems => "/docs/problems",
         }
     }
@@ -114,9 +94,6 @@ impl Place {
     pub fn answers(self) -> Option<&'static str> {
         match self {
             Place::Relays => Some("which there are, and what each offers"),
-            Place::Map => Some("where they are"),
-            Place::Kinds => Some("which are in use"),
-            Place::Statistics => Some("one page per question, with its answer now"),
             Place::Coverage => Some("how much of the past was read"),
             Place::Ranking => Some("which keys the seeds trust"),
             Place::About => Some("who runs this installation, and how to read a number"),
@@ -180,36 +157,8 @@ pub struct Page {
     pub instant: Option<String>,
     /// The command that prints the same.
     pub cli: Option<String>,
-    /// Of a page of the statistics.
-    pub cited: Option<Cited>,
     /// The links at its end.
     pub go_on: Vec<Next>,
-}
-
-/// How to cite the numbers of a statistics page and how to keep them (docs/spec/web.md#stats-page).
-#[derive(Clone, Debug)]
-pub struct Cited {
-    /// The number that the page opens with, in full and with its words.
-    pub answer: Option<Html>,
-    /// The field `cite` of the document that has it, unchanged.
-    pub line: String,
-    /// The address that gives the same numbers later too; `None` for a table that keeps only its last state.
-    pub link: Option<String>,
-    /// The recipe that counts them at an earlier day, for such a table.
-    pub recipe: Option<Html>,
-}
-
-impl Cited {
-    /// The address of `link`, and its words.
-    pub fn later(&self) -> Option<(&str, String)> {
-        let link = self.link.as_deref()?;
-        Some((link, fmt::address(link)))
-    }
-
-    /// The command that gives the numbers again: the last part of the line.
-    pub(super) fn command(&self) -> Option<String> {
-        command_of(&self.line).map(str::to_owned)
-    }
 }
 
 impl Page {
@@ -240,7 +189,7 @@ impl Page {
     }
 
     pub fn is_cited(&self) -> bool {
-        let is_known = self.instant.is_some() || self.cli.is_some() || self.cited.is_some();
+        let is_known = self.instant.is_some() || self.cli.is_some();
         // a file, a statement, or a view that a reader can ask: the name of a table alone leads nowhere
         let is_view = |s: &Source| s.views.iter().any(|name| name.starts_with("bb."));
         let leads =
@@ -249,12 +198,7 @@ impl Page {
     }
 
     pub fn is_at(&self, place: &Place) -> bool {
-        // the map and the comparison are tabs of the list of relays
-        let own = match self.place {
-            Some(Place::Map | Place::Compare) => Some(Place::Relays),
-            own => own,
-        };
-        own.as_ref() == Some(place)
+        self.place.as_ref() == Some(place)
     }
 
     /// The words of the tab.
