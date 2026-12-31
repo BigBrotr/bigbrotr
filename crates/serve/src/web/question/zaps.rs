@@ -10,16 +10,17 @@ use bigbrotr_core::time::Date;
 use bigbrotr_query::ReadError;
 use bigbrotr_query::stats::{self, Zapped, ZapsAsk, insert_day};
 
-use super::over_time::{Line, MOST_DAYS, NEWEST, OverTime, csv_of, newest};
-use super::own::Own;
-use super::periods::{Periods, State};
+use super::over_time::{Line, MOST_DAYS, NEWEST, OverTime, json_of, newest};
+use super::own::{Own, whole_of};
+use super::periods::{Periods, months_failed};
 use super::table::{Cell, Head, Table};
-use super::{Asks, Block, Body, Counted, Lines, Question};
+use super::{Answered, Asks, Block, Body, Counted, Lines, Question};
 use crate::http::api::stats::range;
 use crate::http::params::{self, Params};
-use crate::web::blocks::{Answer, Choice, Choices, Notice, Source, failed};
+use crate::web::blocks::{Answer, CHART, Choice, Choices, Notice, Shown, Source, TABLE, failed};
 use crate::web::chart::Value;
 use crate::web::fmt;
+use crate::web::go_on::Go;
 use crate::web::head::{Context, Visit};
 use crate::web::home::{all, month_said};
 use crate::web::html::Html;
@@ -88,6 +89,11 @@ impl Asks for Amounts {
     const NAME: &'static str = "zaps";
     const PATH: &'static str = "/stats/zaps";
     const NUMBERS: &'static str = "The amounts of the receipts";
+    const GO_ON: [Go; 3] = [
+        Go::Question("cited"),
+        Go::Question("authors"),
+        Go::Question("events"),
+    ];
     type Read = Read;
 
     fn of(own: Own, p: &mut Params) -> Amounts {
@@ -98,14 +104,6 @@ impl Asks for Amounts {
             as_of: p.one("as_of", insert_day),
         };
         Amounts { own, ask }
-    }
-
-    fn own(&self) -> &Own {
-        &self.own
-    }
-
-    fn own_mut(&mut self) -> &mut Own {
-        &mut self.own
     }
 
     async fn read(&self, visit: &Visit) -> Result<Read, ReadError> {
@@ -121,16 +119,14 @@ impl Asks for Amounts {
             ..self.ask.clone()
         };
         let over_time = stats::zaps(q, &ask, page, budget).await?;
-        let whole = match over_time.page.next {
-            Some(_) => Some(stats::zaps(q, &ask, all(), budget).await?),
-            None => None,
-        };
+        let whole = whole_of(&over_time, stats::zaps(q, &ask, all(), budget)).await?;
         let as_of = &over_time.citation.cut.as_of;
-        let goes_on = whole.as_ref().is_some_and(|doc| doc.page.next.is_some());
-        let counted = items(&over_time).chain(whole.iter().flat_map(items));
-        let counted = counted.filter(|item| item.receipts.is_some());
-        let counted = counted.map(|item| &*item.month);
-        let month = self.own.month_of_answer(as_of, counted, goes_on);
+        let counted = |doc: &ZapsDoc| {
+            let items = items(doc).filter(|item| item.receipts.is_some());
+            items.map(|item| item.month.clone()).collect()
+        };
+        let docs = (&over_time, whole.as_ref());
+        let month = self.own.month_of_answer(as_of, docs, counted);
         let list = match (&month, listed) {
             (Some((_, range)), Some(target_type)) => {
                 let ask = ZapsAsk {
@@ -179,7 +175,7 @@ impl Asks for Amounts {
         let span = self.own.span(&doc.range, Period::Month);
         let mut question = Question {
             answer: self.answer(&periods, read),
-            nothing: Some(self.nothing(doc, periods.why_none(&self.own, None, span))),
+            nothing: Some(self.nothing(doc, &periods, span)),
             silent: state::word("items", &doc.missing),
             notices: vec![claim(doc.top10_signer_share)],
             how: HOW.map(fmt::said).into(),
@@ -197,7 +193,7 @@ impl Asks for Amounts {
         question.parts.extend(self.list(read));
         question
             .parts
-            .extend(self.months(&periods, doc, last, csv_of(&question.sources)));
+            .extend(self.months(&periods, doc, last, json_of(&question.sources)));
         (question, counted)
     }
 }
@@ -230,7 +226,8 @@ fn periods(doc: &ZapsDoc) -> Periods<'_> {
     Periods {
         period: Period::Month,
         as_of: &doc.citation.cut.as_of,
-        coverage: &[],
+        coverage: None,
+        failed: months_failed(&doc.complete),
         is_after_end: false,
         skipped: &[],
         left_out: &[],
@@ -344,8 +341,8 @@ impl Amounts {
         every.into_iter().chain(types).chain(one).collect()
     }
 
-    /// In the place of the amount where no month has one. `none`: of a time in which nobody asked for more.
-    fn nothing(&self, doc: &ZapsDoc, none: String) -> (String, String) {
+    /// In the place of the amount where no month has one.
+    fn nothing(&self, doc: &ZapsDoc, periods: &Periods<'_>, span: (i64, i64)) -> (String, String) {
         let is_known = items(doc).all(|item| item.unknown == 0);
         let names = match (self.ask.target, is_known) {
             (None, true) => "",
@@ -357,16 +354,16 @@ impl Amounts {
             (Some(Zapped::Event(_)), false) => " is known to name this event",
             (Some(Zapped::Hex(_)), false) => " is known to name this id",
         };
-        let why = match is_known {
-            true => none,
-            false => "Receipts of this time are stored without their tags: whom they name and what they state is not known."
-                .to_owned(),
-        };
-        (format!("No zap receipt that counts{names}"), why)
+        let lead = format!("No zap receipt that counts{names}");
+        if is_known {
+            return periods.nothing(lead, &self.own, None, span);
+        }
+        let why = "Receipts of this time are stored without their tags: whom they name and what they state is not known.";
+        (lead, why.to_owned())
     }
 
     /// The amount of the month of the answer. A key can be the receiver and the sender: the first of them that has a number.
-    fn answer(&self, periods: &Periods<'_>, read: &Read) -> Option<Html> {
+    fn answer(&self, periods: &Periods<'_>, read: &Read) -> Option<Answered> {
         let item = read.of_month().find(|item| item.receipts.is_some())?;
         let (receipts, msat) = item.receipts.zip(item.msat)?;
         let of = match item.target_type {
@@ -390,8 +387,8 @@ impl Amounts {
         let answer = Answer {
             // less than a sat is no 0
             value: match msat {
-                1..1_000 => fmt::said(&sats(msat)),
-                _ => fmt::rounded(msat / 1_000),
+                1..1_000 => fmt::said(&sats(msat)).into(),
+                _ => Shown::Count(msat / 1_000),
             },
             words: fmt::said(&format!(
                 "sats stated in {}{}",
@@ -447,6 +444,7 @@ impl Amounts {
                 kind: None,
                 values,
                 beside,
+                then: Vec::new(),
             }
         };
         let lines = if types.is_empty() {
@@ -462,7 +460,7 @@ impl Amounts {
             most_days: MOST_DAYS,
             lines,
             is_one_whole: false,
-            is_compared: false,
+            against: None,
             heads: vec!["receipts that count".to_owned(), "median, sats".to_owned()],
         }
     }
@@ -473,15 +471,18 @@ impl Amounts {
         periods: &Periods<'_>,
         doc: &ZapsDoc,
         last: Option<&str>,
-        csv: Option<&str>,
+        json: Option<&str>,
     ) -> Option<Block> {
         let has_types = self.ask.target.is_some();
         let own: Vec<&Zaps> = items(doc)
             .filter(|item| Some(&*item.month) != last)
             .collect();
+        if own.is_empty() {
+            return None;
+        }
         let row = |item: &&Zaps| {
             let state = match periods.state_of_month(&item.month) {
-                State::Running => State::Running.words(),
+                state if state.is_running() => state.words(),
                 _ => "",
             };
             let of = item.target_type.filter(|_| has_types);
@@ -496,11 +497,8 @@ impl Amounts {
             heads: &heads("Month"),
             rows: shown,
         });
-        let table = match own.len() {
-            0 => return None,
-            n if n > NEWEST => newest(table, (NEWEST, n, "rows", ""), csv),
-            _ => table,
-        };
+        let more = own.len().saturating_sub(NEWEST);
+        let table = newest(table, more, &["row", "rows"], json);
         Some(Block {
             id: "months",
             head: "Each month: what counts, and what stands apart".to_owned(),
@@ -520,7 +518,7 @@ impl Amounts {
             Err(e) => {
                 return Some(Block {
                     id: "targets",
-                    body: Body::Html(failed(&format!("The {many} of {month}"), e)),
+                    body: Body::Html(failed(None, e)),
                     head,
                     is_wide: true,
                 });
@@ -601,10 +599,13 @@ impl Amounts {
     }
 
     fn sources(&self, context: &Context, read: &Read, as_of_ms: i64) -> Vec<Source> {
-        let source = |json: String, sql: Option<String>| Source {
-            sql: sql.filter(|_| self.ask.as_of.is_none()),
-            ..Source::new(&["bb.zap_month", "bb.zap_signer_month"], as_of_ms)
-                .of_list(context.json(json))
+        let views = ["bb.zap_month", "bb.zap_signer_month"];
+        let source = |of, read: Option<&ZapsDoc>, json: String, sql: Option<String>| {
+            let source = Source {
+                sql: sql.filter(|_| self.ask.as_of.is_none()),
+                ..Source::new(&views, as_of_ms).of_list(context.json(json))
+            };
+            source.of_part(of, read.map(|doc| &doc.citation))
         };
         let (from, to) = self.own.span(&read.over_time.range, Period::Month);
         let months = format!(
@@ -627,12 +628,18 @@ impl Amounts {
             None => format!(
                 "SELECT month, sum(receipts) AS receipts, sum(msat) AS msat\nFROM bb.zap_month\nWHERE target_type = 'p' AND {months}\nGROUP BY month\nORDER BY month"
             ),
-            Some(target) => format!(
-                "SELECT month, target_type, receipts, msat, p50_msat\nFROM bb.zap_month\nWHERE target = '{target}' AND {months}\nORDER BY month, target_type"
-            ),
+            Some(target) => {
+                let of = self.ask.target_type.map_or(String::new(), |of| {
+                    format!(" AND target_type = '{}'", of.word())
+                });
+                format!(
+                    "SELECT month, target_type, receipts, msat, p50_msat\nFROM bb.zap_month\nWHERE target = '{target}'{of} AND {months}\nORDER BY month, target_type"
+                )
+            }
         };
-        let mut sources = vec![source(document, Some(sql))];
-        if let (Some(target_type), Some(month), Some(_)) = (listed, &read.month, &read.list) {
+        let over_time = Some(&read.over_time);
+        let mut sources = vec![source(CHART, over_time, document, Some(sql))];
+        if let (Some(target_type), Some(month), Some(list)) = (listed, &read.month, &read.list) {
             let limit = self.own.limit(TARGETS).to_string();
             let with = [("month", &**month), ("limit", &*limit)];
             let document = self.own.document(&["since", "until"], &with);
@@ -642,7 +649,8 @@ impl Amounts {
             );
             // the statement has the first page of the list
             let is_first = !self.own.address.has("cursor");
-            sources.push(source(document, is_first.then_some(sql)));
+            let sql = is_first.then_some(sql);
+            sources.push(source(TABLE, list.as_ref().ok(), document, sql));
         }
         sources
     }

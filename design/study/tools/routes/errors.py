@@ -60,30 +60,20 @@ def not_found_body():
 
 
 def error_body():
-    return (head("ClickHouse does not answer", 503, "store-unavailable", [f"route <code>/events</code>"])
+    """One page for every address that reads ClickHouse, the home too: what is away, since before when, what still answers."""
+    detail = "ClickHouse, the database of the events and of the statistics, did not answer the read"
+    return (head("ClickHouse does not answer", 503, "store-unavailable")
             + '<div class="state-page">'
-            + W.notice("warn", f"Since {d('10:36:41Z')}: this list cannot be read",
-                       "This list is read from ClickHouse, and it keeps no last value: a list of events changes with "
-                       "every write. <code>collect</code> waits: reading is paused and the live sessions end "
-                       "<code>interrupted</code>; when the engine answers, each relay asks its gap again as <code>req</code>. "
-                       "Lost: the live arrival times of the gap.", sr="Warning")
-            + W.grid(
-                W.block("still", "What still answers", W.marks([
-                    (W.mark("ok", "answers"), [W.a("/status", "Status") + ": the roles and the alerts, read from PostgreSQL."]),
-                    (W.mark("ok", "answers"), [W.a("/config", "Configuration") + ": read from PostgreSQL and the file."]),
-                    (W.mark("ok", "answers"), [W.a("/about", "About") + ": the meta document of this installation."]),
-                    (W.mark("ok", "answers"), ["The home: the last numbers <code>serve</code> keeps in memory, with their "
-                                               "<code>as_of_ms</code>."]),
-                    (W.unknown(""), ["Every other page reads ClickHouse and answers <code>503 store-unavailable</code>: the events, "
-                                     "the relays, the coverage and the statistics are <b>unknown now</b>, not zero."])]),
-                    source=W.src(["PostgreSQL: status rows"], json="/v1/status", pg=True, when=W.at("2026-12-09 10:42:10Z")),
-                    span=6),
-                W.block("next", "Ways forward", W.say(
-                    W.a("/events", "Load this page again") + " in a minute. Nothing else is needed when ClickHouse comes back.")
-                    + ways("If you run this installation, see why:", "docker compose ps clickhouse", "docker compose logs clickhouse --tail 50",
-                           "bigbrotr doctor"), span=6))
+            + W.lede(f"{detail}. Try again in {q(60, 's')}.")
+            + W.say(f"It had stopped answering before {W.at('2026-12-09 10:37Z')}.")
+            + W.block("next", "Ways forward", W.marks([
+                ("·", ["What this page shows is <b>unknown now</b>, not zero. When the store answers again, so does the page: "
+                       "nothing else is needed."]),
+                ("·", [W.a("/about", "About") + " still answers, and so do " + W.a("/status", "Status") + " and "
+                       + W.a("/config", "Configuration") + "."]),
+                ("·", ["If you run this installation, <code>bigbrotr doctor</code> says why."])]))
             + problem({"type": "/docs/problems#store-unavailable", "title": "ClickHouse does not answer", "status": 503,
-                       "detail": "ClickHouse does not answer since 2026-12-09T10:36:41Z", "fix": ["see /v1/status"]})
+                       "detail": detail, "fix": ["see bigbrotr status"], "engine": "clickhouse", "retry_after_s": 60})
             + "</div>")
 
 
@@ -146,10 +136,10 @@ def pages():
     return [
         W.Page("not-found.html", "/relay/wss/relay.damus.io", "Not found", not_found_body(), status=404,
                state="an address that is no page"),
-        W.Page("error.html", "/events", "Record unavailable", error_body(), status=503, verdict="warn",
+        W.Page("error.html", "/", "ClickHouse does not answer", error_body(), status=503, verdict="warn",
                verdict_reason="LiveLagHigh",
                as_of_words=f"last data as of {W.at('2026-12-09 10:36:39Z')}{SEP}ClickHouse does not answer",
-               state="ClickHouse does not answer on a page with no last value"),
+               state="ClickHouse does not answer: the page of every address that reads it"),
         W.Page("busy.html", "/stats/overlap", "Busy", busy_body(), status=503, state="the query queue is full",
                **anon_public),
         W.Page("rate-limited.html", "/events", "Rate limited", rate_body(), status=429,

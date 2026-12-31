@@ -136,9 +136,11 @@ async fn clickhouse_down() {
         .filter_map(|after| after.split("</dd>").next())
         .find(|row| row.contains("last sign of life"))
         .unwrap();
-    let aged = (0..600).find(|age| {
-        let age = web::fmt::quantity(&age.to_string(), "s");
-        of_collect.contains(&format!("last sign of life {} ago", age.as_str()))
+    let aged = (0..120).find(|age| {
+        let unit = if *age == 1 { "second" } else { "seconds" };
+        of_collect.contains(&format!(
+            "last sign of life <span class=\"d\">{age}</span> {unit} ago"
+        ))
     });
     let at_most = |age: i64| shown(at_ms + age * 1_000) || shown(at_ms + (age + 1) * 1_000);
     assert!(aged.is_some_and(at_most), "{aged:?}: {}", page.text());
@@ -159,9 +161,10 @@ async fn clickhouse_down() {
         let rows = numbers(id);
         assert!(rows[k].contains(words), "{id}, {k}: {rows:?}");
     };
-    assert_eq!(numbers("nums-events").len(), events.len() - 1);
+    // the hours after the first one have one reason, so one row
+    assert_eq!(numbers("nums-events").len(), 2);
     has("nums-events", 0, "5,300");
-    has("nums-events", 2, "not recorded");
+    has("nums-events", 1, "not recorded");
     has("nums-delay", 0, "1.24");
     has("nums-delay", 1, "no live event");
     has("nums-free", 0, "903.4");

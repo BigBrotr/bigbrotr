@@ -152,8 +152,9 @@ impl<'a> Filters<'a> {
     pub(super) fn named(&mut self, label: &str, name: &'a str, words: &[(&str, &str)]) {
         let on = self.given(name);
         let mut values = vec![self.all(name, on.is_empty())];
+        let is_stored = words.iter().all(|(value, text)| value == text);
         values.extend(words.iter().map(|(value, text)| Value {
-            is_word: value == text,
+            is_word: is_stored,
             ..self.word(name, text, value, on.contains(value))
         }));
         let is_other = |v: &&&str| words.iter().all(|(value, _)| *value != **v);

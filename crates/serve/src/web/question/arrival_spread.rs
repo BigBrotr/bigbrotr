@@ -14,17 +14,19 @@ use bigbrotr_query::stats::{self, ArrivalSpreadAsk, Sort, insert_day};
 use super::author_volume::rest;
 use super::delay::from_to;
 use super::kinds::Kinds;
+use super::newest::{Newest, Room, newest};
 use super::one_month::{ByMonth, with_not_recorded};
-use super::over_time::csv_of;
+use super::over_time::{Earlier, json_of};
 use super::own::Own;
-use super::periods::Periods;
+use super::periods::{Periods, months_failed};
 use super::table::{Cell, Head, Table, by_month};
-use super::{Asks, Block, Body, Counted, Question};
+use super::{Answered, Asks, Block, Body, Counted, Question};
 use crate::http::api::stats::range;
 use crate::http::params::Params;
-use crate::web::blocks::{Answer, Choices, Source, failed};
+use crate::web::blocks::{Answer, CHART, Choices, Source, TABLE, failed};
 use crate::web::chart::{self, Axis, Chart, Frame, Plot, Series, Value};
 use crate::web::fmt;
+use crate::web::go_on::Go;
 use crate::web::head::{Context, Visit};
 use crate::web::home::{all, month_said};
 use crate::web::html::Html;
@@ -55,6 +57,8 @@ pub(super) struct Spread {
 
 pub(super) struct Read {
     months: ArrivalSpreadDoc,
+    /// The months that have no room on the page.
+    earlier: Option<Earlier>,
     /// The last day whose events are counted, `2026-12-01`.
     counted_to: String,
     /// The month of the answer with every kind.
@@ -64,7 +68,12 @@ pub(super) struct Read {
 impl Asks for Spread {
     const NAME: &'static str = "arrival_spread";
     const PATH: &'static str = "/stats/arrival-spread";
-    const NUMBERS: &'static str = "The time between the arrivals";
+    const NUMBERS: &'static str = "The times between the arrivals";
+    const GO_ON: [Go; 3] = [
+        Go::Question("delay"),
+        Go::Question("replication"),
+        Go::Question("events"),
+    ];
     type Read = Read;
 
     fn of(own: Own, p: &mut Params) -> Spread {
@@ -78,23 +87,25 @@ impl Asks for Spread {
         Spread { own, ask, kinds }
     }
 
-    fn own(&self) -> &Own {
-        &self.own
-    }
-
-    fn own_mut(&mut self) -> &mut Own {
-        &mut self.own
-    }
-
     async fn read(&self, visit: &Visit) -> Result<Read, ReadError> {
         let (q, budget) = (visit.query(), visit.budget());
         let paging = self.own.paging(all().limit);
-        let months = stats::arrival_spread(q, &self.ask, paging, budget).await?;
+        let read = |range| {
+            let ask = ArrivalSpreadAsk {
+                range,
+                ..self.ask.clone()
+            };
+            async move { stats::arrival_spread(q, &ask, paging, budget).await }
+        };
+        let rows = self.ask.kinds.len() * KBand::ALL.len();
+        let Newest {
+            doc: months,
+            earlier,
+        } = newest(&self.own, self.ask.range, Room::of_months(rows), read).await?;
         let last = Date::parse_day(&months.citation.cut.as_of).map_or(0, Date::days);
         let counted_to = fmt::day(last - COUNTED_AFTER);
-        let counted = counted(&months).map(|item| &*item.month);
-        let goes_on = months.page.next.is_some();
-        let month = match self.own.month_of_answer(&counted_to, counted, goes_on) {
+        let of = |doc: &ArrivalSpreadDoc| counted(doc).map(|item| item.month.clone()).collect();
+        let month = match self.own.month_of_answer(&counted_to, (&months, None), of) {
             Some((month, range)) => {
                 let ask = ArrivalSpreadAsk {
                     range,
@@ -109,6 +120,7 @@ impl Asks for Spread {
         };
         Ok(Read {
             months,
+            earlier,
             counted_to,
             month,
         })
@@ -140,7 +152,6 @@ impl Asks for Spread {
         let periods = periods(read);
         let bands = self.bands(read);
         let span = self.own.span(&doc.range, Period::Month);
-        let why = periods.why_none(&self.own, Some(self.kinds.first()), span);
         let next = doc.page.next.as_deref();
         let silent = doc.silent();
         // in the first week no count brings a number, so the word of a month that waits is not said
@@ -155,29 +166,31 @@ impl Asks for Spread {
                         "The first ones are those of {day}, and come after the end of that day."
                     ),
                 ),
-                None => (
+                None => periods.nothing(
                     format!("No {} came live from two relays", self.kinds.things(1)),
-                    why,
+                    &self.own,
+                    Some(self.kinds.first()),
+                    span,
                 ),
             }),
             silent: silent.filter(|_| first.is_none()),
             how: HOW.map(fmt::said).into(),
             sources: self.sources(context, read, counted.as_of_ms()),
+            earlier: read.earlier.clone(),
             next: next.map(|next| self.own.to(&[], &[("cursor", next)])),
             what: Some("list of the months"),
-            chart: charts(&bands),
+            chart: chart_of(&periods, &bands),
             ..self.question()
         };
         if question.chart.is_some() {
             let line = "Live arrivals at this host only";
             question.under.push(Html::text(line));
         }
-        question.parts.extend(by_relays(&periods, &bands));
         if question.silent.is_none() {
-            let csv = csv_of(&question.sources).map(str::to_owned);
+            let json = json_of(&question.sources).map(str::to_owned);
             question
                 .parts
-                .extend(self.months(&periods, doc, csv.as_deref()));
+                .extend(self.months(&periods, doc, json.as_deref()));
         }
         if let Some((month, kinds)) = &read.month {
             question.parts.extend(self.each_kind(context, month, kinds));
@@ -194,7 +207,8 @@ fn periods(read: &Read) -> Periods<'_> {
     Periods {
         period: Period::Month,
         as_of: &read.counted_to,
-        coverage: &[],
+        coverage: None,
+        failed: months_failed(&read.months.complete),
         is_after_end: false,
         skipped: &[],
         left_out: &[],
@@ -202,15 +216,19 @@ fn periods(read: &Read) -> Periods<'_> {
     }
 }
 
-/// `2 relays`, `3 to 4 relays`, `50 relays or more`.
-fn relays(band: KBand) -> String {
-    let least = u8::from(band);
-    let next = KBand::ALL.into_iter().map(u8::from).find(|b| *b > least);
-    match next.map(|next| next - 1) {
-        None => format!("{least} relays or more"),
-        Some(most) if most == least => format!("{least} relays"),
-        Some(most) => format!("{least} to {most} relays"),
-    }
+/// The numbers of relays of the bands, in their order.
+const BANDS: [&str; 6] = [
+    "2",
+    "3 to 4",
+    "5 to 9",
+    "10 to 19",
+    "20 to 49",
+    "50 or more",
+];
+
+fn relays(band: KBand) -> &'static str {
+    let at = KBand::ALL.iter().position(|of| *of == band);
+    at.and_then(|at| BANDS.get(at)).unwrap_or(&BANDS[0])
 }
 
 /// `under 512 ms`: the end of the step.
@@ -232,9 +250,34 @@ fn step(bucket: SpreadBucket) -> String {
     }
 }
 
+/// The bands of the month of the answer, a row for each with two marks; under its numbers the events of each band by their
+/// time.
+fn chart_of(periods: &Periods<'_>, bands: &[&ArrivalSpread]) -> Option<Chart> {
+    let month = &bands.first()?.month;
+    let state = periods.state_of(month).words();
+    let what = format!("How fast the events of {}{state} spread", month_said(month));
+    let frame = Frame {
+        id: "spread",
+        what: &what,
+        is_narrow: false,
+    };
+    let row = |item: &&ArrivalSpread| chart::Spread {
+        relays: relays(item.k_band),
+        events: item.events,
+        within: [item.p50_ms, item.p95_ms, item.max_ms].map(|of| (of.to_ms, under(of))),
+    };
+    let rows: Vec<chart::Spread> = bands.iter().map(row).collect();
+    let mut chart = chart::spread(&frame, &rows);
+    let steps = histograms(month, bands).map(|steps| [steps.figure, steps.numbers]);
+    let lines = std::iter::once(chart.numbers).chain(steps.into_iter().flatten());
+    chart.numbers = Html::of(&super::Lines {
+        lines: lines.collect(),
+    });
+    Some(chart)
+}
+
 /// A small chart for each band: the events by their time, on one axis from the first step to the last one of all of them.
-fn charts(bands: &[&ArrivalSpread]) -> Option<Chart> {
-    let first = bands.first()?;
+fn histograms(month: &str, bands: &[&ArrivalSpread]) -> Option<Chart> {
     let buckets = || {
         let buckets = bands.iter().flat_map(|band| &band.buckets);
         buckets.map(|bucket| bucket.bounds.to_ms)
@@ -254,16 +297,16 @@ fn charts(bands: &[&ArrivalSpread]) -> Option<Chart> {
     };
     let what = format!(
         "Events of {} by the time between their arrivals",
-        month_said(&first.month)
+        month_said(month)
     );
     let frame = Frame {
-        id: "spread",
+        id: "spread-steps",
         what: &what,
         is_narrow: false,
     };
     let names: Vec<String> = bands
         .iter()
-        .map(|band| format!("from {}", relays(band.k_band)))
+        .map(|band| format!("{} relays", relays(band.k_band)))
         .collect();
     let series = names.iter().zip(bands).map(|(name, band)| {
         let events: BTreeMap<u64, u64> = band
@@ -279,57 +322,6 @@ fn charts(bands: &[&ArrivalSpread]) -> Option<Chart> {
         }
     });
     Some(chart::multiples(&frame, &plot, &series.collect::<Vec<_>>()))
-}
-
-/// The columns of the bands, in their order.
-const BANDS: [&str; 6] = [
-    "2 relays",
-    "3 to 4",
-    "5 to 9",
-    "10 to 19",
-    "20 to 49",
-    "50 or more",
-];
-
-const TIMES: [Head; 4] = [
-    Head::Number("Events"),
-    Head::Number("Half within"),
-    Head::Number("95 % within"),
-    Head::Number("All within"),
-];
-
-fn times(item: &ArrivalSpread) -> [Cell; 4] {
-    [
-        fmt::number(item.events).into(),
-        under(item.p50_ms).into(),
-        under(item.p95_ms).into(),
-        under(item.max_ms).into(),
-    ]
-}
-
-/// The bands of the month of the answer.
-fn by_relays(periods: &Periods<'_>, bands: &[&ArrivalSpread]) -> Option<Block> {
-    let month = &bands.first()?.month;
-    let heads: Vec<Head> = [Head::Words("Live from")]
-        .into_iter()
-        .chain(TIMES)
-        .collect();
-    let row = |item: &&ArrivalSpread| {
-        let name = Cell::name(&relays(item.k_band), None);
-        [name].into_iter().chain(times(item)).collect()
-    };
-    let table = Table {
-        what: "The time between the arrivals, by the number of relays",
-        heads: &heads,
-        rows: bands.iter().map(row).collect(),
-    };
-    let state = periods.state_of(month).words();
-    Some(Block {
-        id: "relays",
-        head: format!("By the number of relays, {}{state}", month_said(month)),
-        body: Body::Html(table.into()),
-        is_wide: true,
-    })
 }
 
 impl Spread {
@@ -355,11 +347,12 @@ impl Spread {
     }
 
     /// The time of the band with the most events.
-    fn answer(&self, periods: &Periods<'_>, bands: &[&ArrivalSpread]) -> Option<Html> {
-        let item = bands.iter().max_by_key(|item| item.events)?;
-        let relays = relays(item.k_band);
+    fn answer(&self, periods: &Periods<'_>, bands: &[&ArrivalSpread]) -> Option<Answered> {
+        // of two bands with as many the first one, as in the table
+        let item = bands.iter().rev().max_by_key(|item| item.events)?;
+        let relays = format!("{} relays", relays(item.k_band));
         let answer = Answer {
-            value: under(item.p50_ms),
+            value: under(item.p50_ms).into(),
             words: fmt::said(&format!(
                 "from the first to the last live arrival, for half of the {} of {}{} that came live from {relays}",
                 self.kinds.things(2),
@@ -371,7 +364,7 @@ impl Spread {
                 (under(item.p95_ms), "for 95 % of them".to_owned()),
                 (
                     fmt::number(item.events),
-                    format!("came live from {relays}, more than from any other number"),
+                    format!("came live from {relays}: no other number had more"),
                 ),
             ],
         };
@@ -384,7 +377,7 @@ impl Spread {
         &self,
         periods: &Periods<'_>,
         doc: &ArrivalSpreadDoc,
-        csv: Option<&str>,
+        json: Option<&str>,
     ) -> Option<Block> {
         let heads: Vec<Head> = [Head::Words("Month")]
             .into_iter()
@@ -415,7 +408,7 @@ impl Spread {
         Some(Block {
             id: "months",
             head: "Month by month: half within, by the number of relays".to_owned(),
-            body: Body::Html(by_month(name, &heads, rows, csv)),
+            body: Body::Html(by_month(name, &heads, rows, json)),
             is_wide: true,
         })
     }
@@ -442,7 +435,7 @@ impl Spread {
         };
         let doc = match kinds {
             Ok(doc) => doc,
-            Err(e) => return Some(block(failed("Each kind", e))),
+            Err(e) => return Some(block(failed(None, e))),
         };
         let mut most: BTreeMap<u16, &ArrivalSpread> = BTreeMap::new();
         for item in counted(doc) {
@@ -461,7 +454,7 @@ impl Spread {
             let href = self.own.to(&["cursor"], &[("kinds", &kind)]);
             vec![
                 Cell::kind(context, item.kind),
-                Cell::name(&relays(item.k_band), None),
+                Cell::name(&format!("{} relays", relays(item.k_band)), None),
                 Cell::counted(fmt::number(item.events), href),
                 under(item.p50_ms).into(),
                 under(item.p95_ms).into(),
@@ -480,14 +473,14 @@ impl Spread {
     }
 
     fn sources(&self, context: &Context, read: &Read, as_of_ms: i64) -> Vec<Source> {
-        let source = |json: String, sql: Option<String>| Source {
-            sql,
-            ..Source::new(&["bb.arrival_spread"], as_of_ms).of_list(context.json(json))
+        let source = |of, read: Option<&ArrivalSpreadDoc>, json: String| {
+            let source = Source::new(&["bb.arrival_spread"], as_of_ms).of_list(context.json(json));
+            source.of_part(of, read.map(|doc| &doc.citation))
         };
         let limit = self.own.limit(all().limit).to_string();
         let kinds = self.kinds.text();
-        let document = [("kinds", &*kinds), ("limit", &*limit)];
-        let document = self.own.document(&[], &document);
+        let with = [("kinds", &*kinds), ("limit", &*limit)];
+        let document = self.own.document_after(read.earlier.as_ref(), &[], &with);
         let (from, to) = self.own.span(&read.months.range, Period::Month);
         // the view has the newest numbers alone
         let sql = self.ask.as_of.is_none().then(|| {
@@ -497,9 +490,13 @@ impl Spread {
                 fmt::day(to)
             )
         });
-        let mut sources = vec![source(document, sql)];
-        if let Some((month, _)) = &read.month {
-            sources.push(source(self.own.of_month(month, &EVERY), None));
+        let mut sources = vec![Source {
+            sql,
+            ..source(CHART, Some(&read.months), document)
+        }];
+        if let Some((month, kinds)) = &read.month {
+            let document = self.own.of_month(month, &EVERY);
+            sources.push(source(TABLE, kinds.as_ref().ok(), document));
         }
         sources
     }

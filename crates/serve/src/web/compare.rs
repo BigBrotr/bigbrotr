@@ -11,7 +11,7 @@ use bigbrotr_query::ReadError;
 use bigbrotr_query::stats::{self, OverlapAsk, Paging, Range, Since, When};
 
 use super::address::Address;
-use super::blocks::{Source, Title};
+use super::blocks::{Source, Title, Unread, or_unread};
 use super::chart::{self, Frame, Tables};
 use super::go::{self, Rule};
 use super::head::Visit;
@@ -26,7 +26,7 @@ use crate::http::Problem;
 use crate::http::api::now_ms;
 use crate::http::params::{self, Params};
 
-pub(super) const PATH: &str = "/relays/compare";
+pub(super) const PATH: &str = Place::Compare.path();
 const LEAST: usize = 2;
 const MOST: usize = 4;
 /// The most steps from an alias to its relay (docs/spec/data.md#canonical).
@@ -47,9 +47,8 @@ pub(super) async fn compare(
     let address = Address(params::pairs(query.as_deref().unwrap_or_default())?);
     let given = given(address.values("r"));
     let base = Page {
-        place: Some(Place::Relays),
         tables,
-        ..visit.page("Compare relays")
+        ..visit.at(Place::Compare)
     };
     if !(LEAST..=MOST).contains(&given.len()) {
         return Ok(Html::of(&FormPage::new(base, &given, given.len())));
@@ -57,23 +56,42 @@ pub(super) async fn compare(
     let now_ms = now_ms();
     let mut columns: Vec<Known> = Vec::with_capacity(given.len());
     let mut unknown = Vec::new();
+    let mut failed = Vec::new();
     for input in &given {
-        match column(&visit, &address, input, now_ms).await? {
-            Err(next) => unknown.push(next),
+        match column(&visit, &address, input, now_ms).await {
+            Err(e) => failed.push((format!("The facts of {}", shown(input)), e)),
+            Ok(Err(next)) => unknown.push(next),
             // an alias beside its relay is that relay
-            Ok(next) if columns.iter().any(|column| column.url == next.url) => {}
-            Ok(next) => columns.push(next),
+            Ok(Ok(next)) if columns.iter().any(|column| column.url == next.url) => {}
+            Ok(Ok(next)) => columns.push(next),
         }
     }
     if columns.len() < LEAST {
+        // whether there is something to compare is not known then
+        if let Some((_, e)) = failed.pop() {
+            return Err(e.into());
+        }
         let relays = columns.len() + unknown.len();
         let form = FormPage::new(base, &given, relays);
         return Ok(Html::of(&form.without(columns.len(), unknown)));
     }
-    let overlaps = overlaps(&visit, &columns).await?;
-    Ok(Html::of(&ComparePage::new(
-        base, columns, unknown, &overlaps, now_ms,
-    )))
+    let mut unread = Vec::new();
+    for (of, e) in failed {
+        unread.extend(or_unread(&of, Err::<(), _>(e))?.err());
+    }
+    let overlaps = or_unread(
+        "The events that they share",
+        overlaps(&visit, &columns).await,
+    )?;
+    let mut page = ComparePage::new(base, columns, unknown, overlaps, now_ms);
+    let unread = unread.into_iter().map(|unread| unread.notice);
+    page.unread.splice(..0, unread);
+    Ok(Html::of(&page))
+}
+
+/// A given address as the page writes it.
+fn shown(input: &str) -> String {
+    reference(input).map_or_else(|_| cells::cut(input, 80), |url| url.shown())
 }
 
 /// The relays of the request, each once and in its order. A form sends its empty fields too.
@@ -92,7 +110,13 @@ struct Known {
     url: RelayUrl,
     doc: RelayDoc,
     /// `None` before the first closed day.
-    stats: Option<StatsRelayDoc>,
+    stats: Result<Option<StatsRelayDoc>, Unread>,
+}
+
+impl Known {
+    fn stats(&self) -> Option<&StatsRelayDoc> {
+        self.stats.as_ref().ok()?.as_ref()
+    }
 }
 
 /// A given address with no facts here: one line over the table.
@@ -110,7 +134,7 @@ async fn column(
     address: &Address,
     input: &str,
     now_ms: i64,
-) -> Result<Result<Known, Unknown>, Problem> {
+) -> Result<Result<Known, Unknown>, ReadError> {
     let unknown = |shown: String, words, why, rules| {
         Err(Unknown {
             name: relay::name(&shown),
@@ -122,10 +146,7 @@ async fn column(
     let not_here = "not known here";
     let mut url = match reference(input) {
         Ok(url) => url,
-        Err(why) => {
-            let shown = cells::cut(input, 80);
-            return Ok(unknown(shown, not_here, Some(why), Vec::new()));
-        }
+        Err(why) => return Ok(unknown(shown(input), not_here, Some(why), Vec::new())),
     };
     let (q, budget) = (visit.query(), visit.budget());
     let mut doc = match q.relay(&url, budget).await {
@@ -138,7 +159,7 @@ async fn column(
             let words = "waits for its first check";
             return Ok(unknown(url.shown(), words, None, Vec::new()));
         }
-        Err(e) => return Err(e.into()),
+        Err(e) => return Err(e),
     };
     // the facts are those of the relay that the address is another name of; a target can be an alias itself by now
     for _ in 0..ALIAS_STEPS {
@@ -154,8 +175,10 @@ async fn column(
         visit,
         address,
         now_ms,
+        not_collected: relay_page::NOT_COLLECTED,
     };
-    let stats = relay_page::of_30_days(&of).await?;
+    let of_stats = format!("The statistics of {}", url.shown());
+    let stats = or_unread(&of_stats, relay_page::of_30_days(&of).await)?;
     Ok(Ok(Known {
         name: relay::link(visit.context(), &doc.url),
         url,
@@ -174,9 +197,9 @@ struct Overlap {
 }
 
 /// The overlap of each pair in the last complete month.
-async fn overlaps(visit: &Visit, known: &[Known]) -> Result<Vec<Overlap>, Problem> {
-    let month = known.first().and_then(|known| {
-        let month = home::last_month(&known.stats.as_ref()?.complete.complete_to)?;
+async fn overlaps(visit: &Visit, known: &[Known]) -> Result<Vec<Overlap>, ReadError> {
+    let month = known.iter().find_map(|known| {
+        let month = home::last_month(&known.stats()?.complete.complete_to)?;
         Some((When::parse(&month).ok()?, month))
     });
     let Some((when, month)) = month else {
@@ -242,8 +265,7 @@ impl Pair {
         let word = state::word("items", &overlap.doc.missing);
         let none = match (overlap.doc.not_stored.first(), word) {
             (Some(month), _) => Html::of(&Recipe {
-                what: "not in the stored set, which has the 1,000 relays with the most events of the month. The record has \
-                       the pair",
+                what: "not among the 1,000 relays with the most events of the month; the record has the pair",
                 n: month.recipe,
             }),
             (None, word) => {
@@ -277,8 +299,12 @@ struct ComparePage {
     columns: Vec<Known>,
     unknown: Vec<Unknown>,
     groups: Vec<(&'static str, Vec<Row>)>,
+    /// In the place of a relay, and of the statistics of one.
+    unread: Vec<Html>,
     month: String,
     pairs: Vec<Pair>,
+    /// In the place of the pairs.
+    no_pairs: Option<Html>,
     health: Option<Html>,
 }
 
@@ -287,9 +313,13 @@ impl ComparePage {
         base: Page,
         columns: Vec<Known>,
         unknown: Vec<Unknown>,
-        overlaps: &[Overlap],
+        overlaps: Result<Vec<Overlap>, Unread>,
         now_ms: i64,
     ) -> ComparePage {
+        let (overlaps, no_pairs) = match overlaps {
+            Ok(overlaps) => (overlaps, None),
+            Err(unread) => (Vec::new(), Some(unread.notice)),
+        };
         let last = now_ms.div_euclid(fmt::DAY_MS) - 1;
         let strips: Vec<chart::Health<'_>> = columns
             .iter()
@@ -322,22 +352,22 @@ impl ComparePage {
             sources.push(source(relay_page::RELAY, of("/v1/relays")));
             let since = relay_page::since_30_days(now_ms);
             let stats = format!("{}?since={since}", of("/v1/stats/relays"));
-            sources.extend(
-                known
-                    .stats
-                    .as_ref()
-                    .map(|_| source(relay_page::STATS, stats)),
-            );
+            sources.extend(known.stats().map(|_| source(relay_page::STATS, stats)));
         }
         let pairs = overlaps.iter();
         sources.extend(pairs.map(|pair| source("bigbrotr.stats.overlap/1", pair.json.clone())));
         ComparePage {
-            title: title(),
+            title: Title::at(Place::Compare).into(),
             tab: "compare",
             list: relays::PATH,
             groups: groups(&columns),
             month: overlaps.first().map_or(String::new(), |o| o.month.clone()),
             pairs: overlaps.iter().map(Pair::new).collect(),
+            no_pairs,
+            unread: columns
+                .iter()
+                .filter_map(|known| Some(known.stats.as_ref().err()?.notice.clone()))
+                .collect(),
             health: health.as_ref().map(|chart| chart.figure.clone()),
             page: Page {
                 as_of_ms,
@@ -355,14 +385,6 @@ impl ComparePage {
     }
 }
 
-fn title() -> Html {
-    Title {
-        kind: "Relays".to_owned(),
-        ..Title::default()
-    }
-    .into()
-}
-
 /// The facts of the relays by group: a row that no relay has a value of is left out.
 fn groups(known: &[Known]) -> Vec<(&'static str, Vec<Row>)> {
     let networks: Vec<Network> = known.iter().map(|k| k.doc.network).collect();
@@ -370,11 +392,11 @@ fn groups(known: &[Known]) -> Vec<(&'static str, Vec<Row>)> {
     let month = known.iter().find_map(|k| relay_page::month_of(&k.doc));
     let mut facts: Vec<std::vec::IntoIter<relay_facts::Fact>> = known
         .iter()
-        .map(|k| relay_facts::facts(&k.doc, k.stats.as_ref(), month).into_iter())
+        .map(|k| relay_facts::facts(&k.doc, k.stats(), month).into_iter())
         .collect();
     let health = known.iter().map(|known| {
         let word = relay_facts::health(&known.doc);
-        let word = word.unwrap_or_else(|| state::unknown("not measured"));
+        let word = word.unwrap_or_else(|| state::unknown(MissingWord::NotMeasured.label()));
         Some(match relay_facts::waits(&known.doc) {
             Some(waits) => cells::based(word, waits, None),
             None => word,
@@ -434,7 +456,7 @@ impl FormPage {
         fields.resize(MOST, Html::default());
         FormPage {
             page: base,
-            title: title(),
+            title: Title::at(Place::Compare).into(),
             tab: "compare",
             list: relays::PATH,
             given: match relays {

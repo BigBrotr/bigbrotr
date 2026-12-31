@@ -13,9 +13,10 @@ use super::strips::{names, strips};
 use super::{Cell, Chart, Frame, Head, figure, key, no_rows, table};
 use crate::web::fmt::{self, To};
 use crate::web::html::Html;
+use crate::web::state;
 
 /// The words of a time that no session asked for (docs/spec/web.md#relay).
-const NEVER: &str = "never asked = unknown, not empty";
+const NEVER: &str = "not asked";
 
 /// The looks of a time, from the one that says the least on. Where sessions overlap, the last of them is what is known: a
 /// time that an `ok` session covers is covered, whatever another session of it ended with.
@@ -27,11 +28,11 @@ const LOOKS: [(Form, &str); 5] = [
         &[("cell-half", 0.5, 11.0), ("cell-halffill", 6.0, 6.0)],
         "covered up to a point",
     ),
-    (&[("cell-full", 2.0, 8.0)], "ok: covered"),
+    (&[("cell-full", 2.0, 8.0)], "covered"),
 ];
 /// The same in the title of a band, before the time of each.
 const TIMES: [&str; 5] = [
-    "never asked",
+    NEVER,
     "still running",
     "covers nothing",
     "covered up to a point",
@@ -52,7 +53,7 @@ const MARK: f64 = 2.0 / SMALLEST;
 const BESIDE: f64 = 5.0 / SMALLEST;
 const APART: f64 = 12.0 / SMALLEST;
 /// The least pixels of a piece in the smallest band: a time under one pixel gives its look to no piece of its own. Where
-/// the bands are too long for their page, one under `MOST`. Never more: a longer piece draws covered months as never asked,
+/// the bands are too long for their page, one under `MOST`. Never more: a longer piece draws covered months as not asked,
 /// and a page over its budget says nothing wrong.
 const LEAST: f64 = 1.0;
 const MOST: f64 = 2.0;
@@ -160,7 +161,7 @@ pub struct Bands {
     pub numbers: Html,
 }
 
-/// A window of a band as it is drawn and as the numbers print it, or a time that was never asked.
+/// A window of a band as it is drawn and as the numbers print it, or a time that was not asked.
 struct Span {
     from: u64,
     to: u64,
@@ -172,7 +173,7 @@ struct Span {
 pub fn bands(frame: &Frame<'_>, axis: Period, bands: &[Band<'_>]) -> Chart {
     #[derive(Template)]
     #[template(
-        source = r#"{% if let Some(relay) = relay %}<span class="id">{{ relay }}</span> {% endif %}{% if let Some(method) = method %}<code>{{ method.as_str() }}</code> {% endif %}{{ covered }} of the asked time covered"#,
+        source = r#"{% if let Some(relay) = relay %}<span class="id">{{ relay }}</span> {% endif %}{% if let Some(method) = method %}{{ state::method(**method) }} {% endif %}{{ covered }} of the asked time covered"#,
         ext = "html"
     )]
     struct Words {
@@ -236,7 +237,7 @@ fn drawn(
     let runs: Vec<Vec<Run>> = spans.iter().map(|spans| runs(axis, spans)).collect();
     let named = |band: &Band<'_>| {
         let name = band.relay.map(fmt::visible).unwrap_or_default();
-        let parts = [frame.what, &name, band.method.map_or("", Method::as_str)];
+        let parts = [frame.what, &name, band.method.map_or("", state::method)];
         let parts = parts.into_iter().filter(|part| !part.is_empty());
         parts.collect::<Vec<_>>().join(" · ")
     };
@@ -277,11 +278,11 @@ fn drawn(
                 row.push(Cell::Name(name.clone(), 1));
             }
             row.extend([
-                Cell::Text(span.method.map_or("any", Method::as_str).to_owned()),
+                Cell::Text(span.method.map_or("any", state::method).to_owned()),
                 Cell::Text(second(span.from)),
                 Cell::Text(second(span.to)),
                 match span.result {
-                    Some(status) => Cell::Text(status.as_str().to_owned()),
+                    Some(status) => Cell::Text(state::session(status).to_owned()),
                     None => Cell::Gap(1, NEVER),
                 },
             ]);
@@ -599,9 +600,9 @@ fn say(drawing: &mut Drawing, axis: Period, spans: &[Span], most: usize) {
     wide.truncate(most);
     wide.sort_by_key(|(span, _)| (span.from, span.to));
     for (span, (from, to)) in wide {
-        let result = span.result.map_or(NEVER, Status::as_str);
+        let result = span.result.map_or(NEVER, state::session);
         let said = match span.method {
-            Some(method) => format!("{} · {result}", method.as_str()),
+            Some(method) => format!("{} · {result}", state::method(method)),
             None => result.to_owned(),
         };
         let lines = [said, days_said(span.from, span.to)].map(|words| (words, String::new()));

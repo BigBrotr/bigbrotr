@@ -18,7 +18,6 @@ use super::{
     selective_absence, spot_checks, zaps,
 };
 use crate::error::date;
-use crate::failed;
 use crate::kept::Rests;
 use crate::provenance::Days;
 use crate::{Budget, Query, ReadError};
@@ -130,7 +129,7 @@ async fn read(r: Reads<'_>) -> Result<StatsIndexDoc, ReadError> {
         let why = r.uncounted((table, by), asked, state).await?;
         uncounted.extend(why.map(|why| (built.question.word(), why.word())));
     }
-    let failed = q.failed(r.rest).await.unwrap_or_default();
+    let failures = q.failed(r.rest).await;
     let log = Log::read(r, u16::MAX).await?;
     let lacking: BTreeMap<_, _> = log.missing(r).await?.into_iter().collect();
 
@@ -154,7 +153,7 @@ async fn read(r: Reads<'_>) -> Result<StatsIndexDoc, ReadError> {
         let why = match built.question {
             _ if newest.is_none() => {
                 let lacks = |table: &str| all(table) && done(table) == 0;
-                let failed = failed::of(&failed, lacks, None);
+                let (failed, _) = failures.among(lacks, None);
                 Some(failed.map_or(MissingWord::NotYet, |_| MissingWord::Failed))
             }
             Question::Cited | Question::Zaps if lacks.is_some() => lacks,

@@ -442,8 +442,8 @@ async fn collection_paused_is_critical() {
             assert_eq!(verdict.reason.as_deref(), Some("CollectionPaused"));
             assert_eq!(verdict.fix, ["bigbrotr status disk"]);
             let value = match tick {
-                1 => "13 GB free, live stops below 13 GB",
-                _ => "14 GB free, live starts again above 14 GB",
+                1 => "13.30 GB free, live stops below 13.33 GB",
+                _ => "13.9 GB free, live starts again above 14.0 GB",
             };
             assert_eq!(verdict.value.as_deref(), Some(value));
             // A restart of collect at the guard: a clean stop is no end of the pause.

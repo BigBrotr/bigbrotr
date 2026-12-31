@@ -104,7 +104,7 @@ async fn the_amounts_are_claims_of_the_document() {
     let text = words(within(&every, "main"));
     let mut from = 0;
     for part in [
-        "How much do zap receipts state?",
+        "How much money do zap receipts claim?",
         "Receipt amounts (unverified)",
         "A receipt is a claim of its publisher: it proves no payment.",
         "100.0 % of all the receipts that count in the period were signed by the 10 servers that signed the most.",
@@ -170,7 +170,7 @@ async fn the_amounts_are_claims_of_the_document() {
     assert!(
         wrong
             .text()
-            .contains("The question has a value that cannot be read")
+            .contains("The address has a value that cannot be read")
     );
 }
 
@@ -236,7 +236,7 @@ async fn an_unknown_receipt_can_be_of_each_type() {
         let row = shown.iter().find(|row| row[0] == month).unwrap();
         assert!(row.iter().any(|cell| cell == number), "{row:?}");
         let of = |words: &str| row.iter().filter(|cell| *cell == words).count();
-        assert_eq!(of("not measured by this installation"), 1, "{row:?}");
+        assert_eq!(of("not measured here"), 1, "{row:?}");
         assert_eq!(of("no receipt seen"), 0, "{row:?}");
     }
 }
@@ -301,7 +301,7 @@ async fn receipts_that_are_not_read_have_no_amount() {
         let page = page(addr, "/stats/zaps").await;
         let text = words(&page);
         assert!(
-            text.contains(&format!("The amounts of the receipts: {word}")),
+            text.contains(&format!("The amounts of the receipts are {word}")),
             "{text}"
         );
         assert!(text.contains("it proves no payment"), "{text}");

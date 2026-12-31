@@ -365,12 +365,14 @@ async fn an_unknown_address_links_what_is_there() {
                 there.push(path.to_owned());
             }
         }
-        let has_list = tags.iter().any(|t| t.get("id") == Some("places"));
-        assert_eq!(has_list, !there.is_empty());
-        if has_list {
-            assert_eq!(links(within(&tags, "places")), there);
-        }
         listed.push(there.len());
+        if there.is_empty() {
+            // the API alone: its reference
+            there = ["/docs", "/docs/methods", "/docs/problems"]
+                .map(str::to_owned)
+                .into();
+        }
+        assert_eq!(links(within(&tags, "places")), there);
     }
     assert_eq!((listed[0], listed[2]), (4, 0));
 

@@ -3,16 +3,19 @@
 use std::net::SocketAddr;
 
 use bigbrotr_core::url::escape;
+use bigbrotr_query::Budget;
+use bigbrotr_serve::http::{Limits, Trust};
 use bigbrotr_serve::{http, web};
 use serde_json::Value;
 
-use crate::common::{Answer, OPS, app, asked, get, start};
+use crate::common::{Answer, HOUR, OPS, app, asked, get, limited, start};
 use crate::markup::{Tag, said, tags, within};
-use crate::recorded::AUTHOR;
+use crate::recorded::{AUTHOR, D};
 use crate::story::{
-    ARTICLE, DELETED, FIRST, LIST, LOWERED, MESSAGE, NOTE, REACTION, REQUEST, SECRET, VERSION,
-    WRITTEN, id, story,
+    ARTICLE, DELETED, FIRST, LIST, LOWERED, MADE, MESSAGE, NOTE, REACTION, REQUEST, SECRET,
+    VERSION, WRITTEN, id, story,
 };
+use crate::world::ch;
 
 /// The words that a reader sees, one space between two of them: a cell, an item and a paragraph stand apart.
 fn words(tags: &[Tag]) -> String {
@@ -96,6 +99,141 @@ async fn no_read_is_there_twice() {
     }
 }
 
+// Property: a read of the page that the budget refuses takes its own block alone: the event stands there, the notice says what
+// was not read, and no number and no word speaks for it. The event itself is no block: with its read refused the page is an
+// error. The reader is the operator, whose budget goes with each statement: that of a visitor is in the profile of the
+// engine. And nobody keeps the page of a visitor that lacks a block, as they do one that is whole. Source of truth:
+// docs/spec/web.md#speed, "A block whose read fails"; for each read, more rows than the budget in every place that this
+// read can take them from, and for the visitor a table that only this read needs, and that is not there.
+#[tokio::test]
+async fn one_read_over_the_budget_takes_its_block() {
+    let small = Limits {
+        operator_budget: Budget {
+            max_rows_to_read: 9_000,
+            ..HOUR.operator_budget
+        },
+        ..HOUR
+    };
+    let sightings = format!(
+        "INSERT INTO sightings (created_at, id, relay, method, src, first_seen, ins, kind) \
+         SELECT {MADE}, unhex('{}'), 100 + number, 'live', 0, fromUnixTimestamp64Milli({MADE}000), {D}, 1 \
+         FROM numbers(20000)",
+        id(NOTE)
+    );
+    let bodies = |kind: u16, before: u32, tags: &str| {
+        format!(
+            "INSERT INTO events (kind, pubkey, created_at, id, sig, tags, content, content_len, level, ins) \
+             SELECT {kind}, unhex('{AUTHOR}'), {MADE} - {before} - number, SHA256(toString(number)), \
+                    toFixedString('', 64), {tags}, '', 0, 'full', {D} FROM numbers(20000)"
+        )
+    };
+    // the engine takes the versions from the one of the two that has fewer rows
+    let addresses = format!(
+        "INSERT INTO tags (name, value, created_at, kind, pk4, id4) \
+         SELECT 'd', '{ARTICLE}', {MADE} - number, 30023, substring(unhex('{AUTHOR}'), 1, 4), \
+                substring(SHA256(toString(number)), 1, 4) FROM numbers(20000)"
+    );
+    let versions = vec![
+        bodies(30_023, 0, &format!("[['d', '{ARTICLE}']]")),
+        addresses,
+    ];
+    let profiles = bodies(0, 100_000, "[]");
+    for (n, sql, says, not) in [
+        (
+            NOTE,
+            vec![sightings],
+            [
+                "The relays that had it could not be read this time.",
+                "arrivals kept over budget",
+                "Ran the numbers again.",
+                "mara",
+                "cited by notes 1",
+            ],
+            &["had it 3.1 s", "served by", "of the author’s", "recorded"][..],
+        ),
+        (
+            VERSION,
+            versions,
+            [
+                "The marks, the versions and what cites it could not be read this time.",
+                "replaced: over budget",
+                "what cites it: over budget",
+                "a second version",
+                "10 relays had it",
+            ],
+            &["marks none", "cited by notes"],
+        ),
+        (
+            NOTE,
+            vec![profiles],
+            [
+                "name not read · npub1",
+                "4 of 10 relays had it",
+                "Ran the numbers again.",
+                "marks none",
+                "cited by notes 1",
+            ],
+            &["mara"],
+        ),
+    ] {
+        let db = story("mara", "a text").await;
+        let app = limited(&db, small, Trust::default()).await;
+        let addr = start(app, http::api(), web::pages()).await;
+        let target = format!("/events/{}", id(n));
+        let page = async || {
+            let page = asked(addr, &target, OPS).await;
+            assert_eq!(page.status, 200, "{target}: {}", page.text());
+            words(&tags(page.text()))
+        };
+        let whole = page().await;
+        assert!(!whole.contains(says[0]), "{}: {whole}", says[0]);
+        for sql in sql {
+            ch(&db, &sql).await;
+        }
+        let left = page().await;
+        for says in says {
+            assert!(left.contains(says), "{says}: {left}");
+        }
+        for not in not {
+            assert!(!left.contains(not), "{not}: {left}");
+        }
+    }
+
+    let db = story("mara", "a text").await;
+    let none = Limits {
+        operator_budget: Budget {
+            max_rows_to_read: 1,
+            ..HOUR.operator_budget
+        },
+        ..HOUR
+    };
+    let poor = limited(&db, none, Trust::default()).await;
+    let addr = start(poor, http::api(), web::pages()).await;
+    let target = format!("/events/{}", id(NOTE));
+    let page = asked(addr, &target, OPS).await;
+    assert_eq!(page.status, 422, "{}", page.text());
+
+    // a visitor's page is kept by who carries it, and one that lacks a block is not
+    let addr = start(app(&db).await, http::api(), web::pages()).await;
+    let page = async || {
+        let page = get(addr, &target).await;
+        assert_eq!(page.status, 200, "{}", page.text());
+        let kept = page.header("cache-control").unwrap().to_owned();
+        (words(&tags(page.text())), kept)
+    };
+    let notice = "The marks, the versions and what cites it could not be read this time.";
+    let (whole, kept) = page().await;
+    assert!(!whole.contains(notice), "{whole}");
+    assert_eq!(kept, "public, max-age=60");
+    ch(&db, "DROP TABLE deletion SYNC").await;
+    let (left, kept) = page().await;
+    assert!(
+        left.contains(notice) && left.contains("Ran the numbers again."),
+        "{left}"
+    );
+    assert_eq!(kept, "no-store");
+}
+
 // Property: the SQL that the page of the relays shows runs as it stands for the reader, and gives every relay of the page
 // with its word. Source of truth: the document of `/v1/events/{id}/relays`.
 #[tokio::test]
@@ -164,8 +302,8 @@ async fn event_presence_line() {
     let by = |reason: &str| p["unknown_by_reason"][reason].as_u64().unwrap();
     let answer = words(within(&shown, "main"));
     let line = format!(
-        "served by {} · announced by {} · absent at the last check on {} · not asked {} · unknown: refused {} · \
-         unknown: cannot be proved {}",
+        "served by {} · announced by {} · absent at the last check on {} · not asked {} · refused {} · \
+         not provable {}",
         n("served"),
         n("announced"),
         n("absent"),
@@ -203,11 +341,13 @@ async fn event_presence_line() {
         "{seen}"
     );
     assert!(
-        seen.contains("wss://r3.example served req 2026-11-28 16:03:11.000 found by history"),
+        seen.contains("wss://r3.example served history 2026-11-28 16:03:11.000 found by history"),
         "{seen}"
     );
     assert!(
-        seen.contains("wss://r4.example announced neg 2026-11-29 14:03:11.000 listed by NIP-77"),
+        seen.contains(
+            "wss://r4.example announced comparison of ids 2026-11-29 14:03:11.000 listed by NIP-77"
+        ),
         "{seen}"
     );
     assert!(
@@ -252,11 +392,9 @@ async fn event_presence_line() {
         let text = words(list);
         let proof = match word {
             "absent" => {
-                "session 13 req anon, window 2026-11-01 00:00:00 UTC to 2026-11-30 12:00:01 UTC, ended ok"
+                "session 13 (history), window 2026-11-01 00:00:00 UTC to 2026-11-30 12:00:01 UTC, ended ok"
             }
-            "unknown" => {
-                "unknown: refused: the sessions over that time ended with a refusal of the relay"
-            }
+            "unknown" => "refused: the sessions over that time ended with a refusal of the relay",
             _ => "live 2026-11-28 14:03:11.412 UTC",
         };
         assert!(text.contains(proof), "{proof}: {text}");
@@ -290,6 +428,60 @@ async fn event_presence_line() {
     assert_eq!(
         words(within(&behind, "seen")),
         words(within(&shown, "seen"))
+    );
+}
+
+// Property (`web::had_is_not_still_has`): a relay that lost the event had it. The number of the page counts it, the line
+// beside it and the heading of the list say how many still have it, and a relay that never gave the event is in neither,
+// also when it dropped everything of that age. Source of truth: four relays gave or announced the event of the story, and
+// the rows written here take it away from two of them; docs/spec/web.md#event.
+#[tokio::test]
+async fn had_is_not_still_has() {
+    let db = story("mara", "a text").await;
+    let note = id(NOTE);
+    let addr = start(app(&db).await, http::api(), web::pages()).await;
+    let shown = async || {
+        let answer = asked(addr, &format!("/events/{note}"), OPS).await;
+        assert_eq!(answer.status, 200, "{}", answer.text());
+        tags(answer.text())
+    };
+    let before = shown().await;
+    let text = words(within(&before, "main"));
+    assert!(text.contains("4 of 10 relays had it < 2 s"), "{text}");
+    assert!(!text.contains("still"), "{text}");
+    let first_seen = "2026-12-02 15:10:00.000";
+    for sql in [
+        format!(
+            "INSERT INTO transitions (created_at, id, relay, at, ended, state, session) \
+             SELECT {MADE}, unhex('{note}'), arrayJoin([1, 3]), '{first_seen}', '{first_seen}', 'gone', 901"
+        ),
+        // the relay 9 was never asked for that time, and holds nothing so old
+        format!(
+            "INSERT INTO retention (relay, at, ended, session, access, t_from, t_min, n) \
+             VALUES (9, '{first_seen}', '{first_seen}', 902, 'anon', 0, {}, 400)",
+            MADE + 86_400
+        ),
+    ] {
+        ch(&db, &sql).await;
+    }
+    let after = shown().await;
+    let text = words(within(&after, "main"));
+    let line = "4 of 10 relays had it 1 still serves it1 still announces it< 2 s after its date";
+    assert!(text.contains(line), "{text}");
+    let seen = words(within(&after, "seen"));
+    assert!(seen.starts_with("Still on 2 relays"), "{seen}");
+    assert_eq!(leads(within(&after, "seen")).len(), 2, "{seen}");
+    let gone = words(within(&after, "gone"));
+    assert!(
+        gone.starts_with("Not returned when asked again: 2 relays"),
+        "{gone}"
+    );
+    let head = after.iter().find(|t| t.get("name") == Some("description"));
+    let head = head.and_then(|t| t.get("content")).unwrap();
+    assert!(
+        head.contains("Served by 1 and announced by 1 of 10 relays")
+            && head.contains("2 relays did not return it when asked again."),
+        "{head}"
     );
 }
 

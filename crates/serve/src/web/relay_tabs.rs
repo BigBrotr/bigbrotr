@@ -14,11 +14,11 @@ use bigbrotr_core::session::Status;
 use bigbrotr_core::time::End;
 use bigbrotr_query::filter::{DEFAULT_LIMIT, MAX_LIMIT};
 use bigbrotr_query::stats::Range;
-use bigbrotr_query::{By, CheckFilter, CoverageFilter, SessionFilter};
+use bigbrotr_query::{By, CheckFilter, CoverageFilter, ReadError, SessionFilter};
 use serde_json::{Map, Value as Json};
 
 use super::address::Address;
-use super::blocks::{First, Pager, Source};
+use super::blocks::{First, Pager, Source, Unread, or_unread};
 use super::coverage;
 use super::filters::Filters;
 use super::fmt::{self, To};
@@ -26,9 +26,8 @@ use super::html::{self, Html};
 use super::question::of_relay::{self, Answered, OfRelay};
 use super::relay_cells as cells;
 use super::relay_facts as facts;
-use super::relay_page::{Of, Part, STATS, Tab, of_30_days, statistics, why};
+use super::relay_page::{Of, Part, STATS, Tab, of_30_days, statistics};
 use super::state::{self, Lens};
-use crate::http::Problem;
 use crate::http::api::{clock, relays::hash};
 use crate::http::params::{self, Page, Params};
 
@@ -101,14 +100,19 @@ impl List {
 pub(super) enum Read {
     Summary(Option<Box<StatsRelayDoc>>),
     Checks(ChecksDoc),
-    Collection(Option<Box<StatsRelayDoc>>, CoverageDoc, Box<OfRelay>),
+    /// Each block of its own read.
+    Collection(
+        Result<Option<Box<StatsRelayDoc>>, Unread>,
+        Result<CoverageDoc, Unread>,
+        Box<OfRelay>,
+    ),
     /// Those of the last 7 days, and those of the list.
     Sessions(SessionsDoc, SessionsDoc),
     /// The versions, the current one and the one before it.
     Docs(Nip11VersionsDoc, Vec<Nip11VersionDoc>),
 }
 
-pub(super) async fn read(tab: Tab, of: &Of<'_>, list: &List) -> Result<Read, Problem> {
+pub(super) async fn read(tab: Tab, of: &Of<'_>, list: &List) -> Result<Read, ReadError> {
     let (q, budget, url) = (of.visit.query(), of.visit.budget(), of.url);
     let page = &list.page;
     Ok(match tab {
@@ -125,7 +129,12 @@ pub(super) async fn read(tab: Tab, of: &Of<'_>, list: &List) -> Result<Read, Pro
             let answered = of_relay::read(of.visit, url, yesterday);
             let then = async { (coverage.await, answered.await) };
             let (stats, (coverage, answered)) = of.visit.both(stats, then).await;
-            Read::Collection(stats?.map(Box::new), coverage?, Box::new(answered))
+            let stats = or_unread("The months of its removals and of its delay", stats)?;
+            Read::Collection(
+                stats.map(|stats| stats.map(Box::new)),
+                or_unread("The months of its history", coverage)?,
+                Box::new(answered),
+            )
         }
         Tab::Sessions => {
             let week = SessionFilter {
@@ -162,16 +171,11 @@ fn filter_of(of: &Of<'_>) -> CoverageFilter {
 pub(super) fn part(of: &Of<'_>, doc: &RelayDoc, read: &Read, list: &List) -> Part {
     match read {
         // the summary is a page of its own
-        Read::Summary(_) => Part {
-            body: Html::default(),
-            numbers: Vec::new(),
-            method: Vec::new(),
-            sources: Vec::new(),
-        },
+        Read::Summary(_) => Part::default(),
         Read::Checks(checks) => of_checks(of, doc, checks, list),
         Read::Collection(stats, coverage, answered) => {
-            let answered = answered.blocks(of.visit.context(), of.url);
-            of_collection(of, doc, (stats.as_deref(), coverage), answered)
+            let answered = answered.blocks(of);
+            of_collection(of, doc, stats, coverage, answered)
         }
         Read::Sessions(week, sessions) => of_sessions(of, doc, week, sessions, list),
         Read::Docs(versions, newest) => of_documents(of, doc, versions, newest),
@@ -471,7 +475,7 @@ fn of_checks(of: &Of<'_>, doc: &RelayDoc, checks: &ChecksDoc, list: &List) -> Pa
         none: if facts::is_measured(doc) {
             Html::text("No census round has checked this relay yet.")
         } else {
-            let word = state::unknown("not measured by this installation");
+            let word = state::unknown(MissingWord::NotMeasured.label());
             cells::with("The checks of this relay: {}.", word)
         },
         pace,
@@ -500,9 +504,11 @@ struct Collection {
     declared: Option<String>,
     delays: Vec<Delay>,
     vantage: Option<String>,
-    /// The count of the bands failed, for this relay or for every one, or nobody can say it.
-    failed: Option<Html>,
+    /// The count of the bands failed, for this relay or for every one, or nothing is counted now, or nobody can say either.
+    failed: Vec<Html>,
     bands: Option<Html>,
+    /// In the place of the months of its removals and of its delay, and of those of its history.
+    unread: [Option<Html>; 2],
     /// How far back it is read, in words.
     history: Html,
     is_asked: bool,
@@ -597,27 +603,35 @@ fn delays(buckets: &[ArrivalDelay]) -> Vec<Delay> {
 fn of_collection(
     of: &Of<'_>,
     doc: &RelayDoc,
-    (stats, coverage): (Option<&StatsRelayDoc>, &CoverageDoc),
+    stats: &Result<Option<Box<StatsRelayDoc>>, Unread>,
+    coverage: &Result<CoverageDoc, Unread>,
     mut answered: [Answered; 3],
 ) -> Part {
     let more = answered.each_mut().map(|block| block.source.take());
     let collection = doc.collection.as_ref();
-    let history = collection.and_then(|c| c.history.as_ref());
     let nip11 = doc.latest.nip11.as_ref();
     let declared = nip11.and_then(|nip11| cells::retention(nip11.retention.as_deref()?));
     let declared = declared.map(|keeps| format!("The relay declares that it keeps {keeps}."));
     let filter = filter_of(of);
-    let bands = match (&coverage.items, &coverage.complete_to) {
+    // before the first closed day there is no band, and the document of the relay has the words
+    let items = |coverage: &CoverageDoc| match (&coverage.items, &coverage.complete_to) {
         (CoverageItems::Relays(items), Some(to)) if !items.is_empty() => {
             let axis = coverage::axis(items, &filter, to);
-            Some(coverage::relays(of.visit.context(), items, axis, true))
+            let bands = coverage::relays(of.visit.context(), items, axis, true);
+            let reach = items.first().map(|item| coverage::reach(item, axis));
+            (Some(bands), reach)
         }
-        _ => None,
+        _ => (None, None),
     };
+    let (bands, reach) = coverage.as_ref().map_or((None, None), items);
+    let reach = reach.or_else(|| Some(collection?.history.as_ref()?.reach));
+    let reach = reach.unwrap_or_default();
+    let unread = [stats.as_ref().err(), coverage.as_ref().err()];
+    let stats = stats.as_ref().map_or(None, Option::as_deref);
     let word = MissingWord::NotCollected;
     let html = Html::of(&Collection {
         missing: (!doc.collected)
-            .then(|| state::block("What the record has of this relay", word, &why(word))),
+            .then(|| state::block(Some("The events of this relay"), word, &of.why(word))),
         removals: Removed::months(doc, stats),
         declared,
         delays: delays(
@@ -626,10 +640,13 @@ fn of_collection(
                 .unwrap_or_default(),
         ),
         vantage: cells::vantage(&doc.latency.vantage),
-        failed: coverage::not_counted(coverage),
+        failed: (coverage.as_ref())
+            .map(|coverage| coverage::not_counted(of.visit.context(), coverage))
+            .unwrap_or_default(),
         bands,
-        history: fmt::said(&history.map(|h| h.reach).unwrap_or_default().to_string()),
-        is_asked: history.is_some_and(|h| h.reach.t_from.is_some()),
+        unread: unread.map(|unread| unread.map(|unread| unread.notice.clone())),
+        history: fmt::said(&reach.to_string()),
+        is_asked: reach.t_from.is_some(),
         answered: answered.into(),
     });
     let json = Address(vec![("relay".to_owned(), of.url.as_str().to_owned())]);
@@ -643,15 +660,20 @@ fn of_collection(
                  Retention, a newer version, a deletion and expiry are causes that the NIPs allow.",
             ),
             Html::text(
-                "Covered: history sessions asked for that part of the past and passed their spot checks. A part that was \
-                 never asked for is unknown, and not empty. All of it is all that the relay gave: a relay can drop old \
+                "Covered: history sessions asked for that part of the past and passed their spot checks. What a \
+                 relay has of a part that was not asked for, nobody knows here. All of it is all that the relay gave: a relay can drop old \
                  events and not say so.",
             ),
         ],
         sources: stats
             .map(|_| of.source(STATS, doc.as_of_ms, of.stats()))
             .into_iter()
-            .chain([of.source("bigbrotr.coverage/1", coverage.page.as_of_ms, json)])
+            .chain(
+                coverage
+                    .as_ref()
+                    .ok()
+                    .map(|coverage| of.source("bigbrotr.coverage/1", coverage.page.as_of_ms, json)),
+            )
             .chain(more.into_iter().flatten().filter(|_| doc.collected))
             .collect(),
     }
@@ -672,7 +694,7 @@ struct Sessions {
 
 impl Sessions {
     fn methods(&self) -> [&'static str; 3] {
-        METHODS.map(Method::as_str)
+        METHODS.map(state::method)
     }
 }
 
@@ -716,7 +738,7 @@ impl Session {
         Session {
             id: s.id,
             status: coverage::status(s.status),
-            method: s.method.as_str(),
+            method: state::method(s.method),
             access: s.access.as_str(),
             window,
             ran: fmt::said(&ran),
@@ -746,15 +768,24 @@ fn of_sessions(
     });
     let path = of.path();
     let mut filters = Filters::new(of.address, &path, &["cursor"]);
-    filters.one("method", &METHODS.map(Method::as_str));
-    filters.one("status", &Status::ALL.map(Status::as_str));
+    filters.named(
+        "method",
+        "method",
+        &METHODS.map(|m| (m.as_str(), state::method(m))),
+    );
+    filters.named(
+        "status",
+        "status",
+        &Status::ALL.map(|s| (s.as_str(), state::session(s))),
+    );
     if list.sessions.until.is_none() {
         filters.named("since", "since", &SINCE);
     }
     let is_empty = week.items.is_empty() && sessions.items.is_empty();
     let word = MissingWord::NotCollected;
     let html = Html::of(&Sessions {
-        missing: (!doc.collected && is_empty).then(|| state::block("Sessions", word, &why(word))),
+        missing: (!doc.collected && is_empty)
+            .then(|| state::block(Some("Its events"), word, &of.why(word))),
         week: by_status
             .filter(|(_, counts, _)| counts.iter().any(|n| *n > 0))
             .collect(),
@@ -904,7 +935,7 @@ fn of_documents(
     let none = (versions.items.is_empty() && is_first).then(|| match nip11 {
         _ if !facts::is_measured(doc) => {
             let word = MissingWord::NotMeasured;
-            state::block("NIP-11 document", word, &why(word))
+            state::block(Some("Its NIP-11 documents"), word, &of.why(word))
         }
         Some(check) => state::unknown(&match &check.reason {
             Some(reason) => format!("no document: the last check says {}", fmt::visible(reason)),
@@ -990,8 +1021,9 @@ mod tests {
             declared: None,
             delays: delays(buckets),
             vantage: None,
-            failed: None,
+            failed: Vec::new(),
             bands: None,
+            unread: [None, None],
             history: Html::default(),
             is_asked: false,
             answered: Vec::new(),
@@ -1025,7 +1057,7 @@ mod tests {
         let found = rows(&collection(&[audited, not], &[]));
         assert_eq!(found[0], "2026-11|41|7|5|2|3|11|1,000|0.3 %|");
         assert!(found[1].starts_with("2026-10|41|7|5|2|3|0|0|"), "{found:?}");
-        assert!(found[1].ends_with("not audited|"), "{found:?}");
+        assert!(found[1].ends_with("not asked again yet|"), "{found:?}");
     }
 
     // Property: a month with no number of `deleted` has the word of the document that has the month: that of the statistics
@@ -1056,7 +1088,7 @@ mod tests {
 
         let found = rows(&page(Removed::months(&doc, Some(&stats)), &[]));
         assert!(found[0].starts_with("2026-11|0|2,611|340|"), "{found:?}");
-        let older = "2026-10|0|2,611|not measured by this installation|";
+        let older = "2026-10|0|2,611|not measured here|";
         assert!(found[1].starts_with(older), "{found:?}");
         let found = rows(&page(Removed::months(&doc, None), &[]));
         let last = "2026-11|0|2,611|not collected|";

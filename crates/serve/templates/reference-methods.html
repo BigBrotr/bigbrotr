@@ -1,7 +1,7 @@
 {%- macro blocks(list) -%}
 {%- for method in list %}
 <section class="prob" id="{{ method.word }}" aria-labelledby="h-{{ method.word }}">
-  <div class="head"><h2 id="h-{{ method.word }}">{{ method.word }}</h2></div>
+  <div class="head"><h2 id="h-{{ method.word }}">{{ method.asks }}</h2><code class="aside">{{ method.word }}</code></div>
   <p class="say">{{ method.meaning }}</p>
   <dl class="facts">
     <dt>Counts</dt><dd class="w">{{ method.counted }}</dd>
@@ -23,8 +23,8 @@
 <ul>{% for method in list %}<li><a href="#{{ method.word }}"><span class="p">{{ method.word }}</span></a></li>{% endfor %}</ul>
 {%- endmacro -%}
 <header class="ahead">
-  <ol class="crumbs" aria-label="Where this page is"><li><a href="/docs">HTTP API</a></li><li aria-current="page">How it is counted</li></ol>
-  <h1>How it is counted</h1>
+  <ol class="crumbs" aria-label="Where this page is"><li>{{ Place::Api.link() }}</li><li aria-current="page">{{ Place::Methods.name() }}</li></ol>
+  <h1>{{ Place::Methods.name() }}</h1>
   <p class="lede">What each number of the statistics counts, on which time, and what it is read against. Each answer links its block here (<code>links.methods</code>) and has the same sentence as <code>meaning</code>.</p>
 </header>
 <details class="side aidx">

@@ -17,7 +17,7 @@ A piece of a later step begins early only when it touches nothing that the step 
 | An `implementer` | One issue, or one part of the rewrite, from the first line to `dev` |
 | A `reviewer` | Reads what it did not write, repairs what it can, says yes or no |
 
-At most eight agents that compile at once: the machine is shared, and more of them make all slower. An agent with no work of the step ends.
+At most six agents, four of them that compile: the machine is shared, and more of them make all slower. The compilers write to one disk (`/work`), the databases to the other (`/data`) or to memory; a copy with much data is one at a time. An agent with no work of the step ends.
 
 ## How a change goes in
 

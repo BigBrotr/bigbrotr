@@ -1,44 +1,76 @@
-//! Columns: one per period, from 0.
+//! Columns: one per period, from 0. More periods than a page has room for as columns are a line.
 
 use super::axis::{centre, index};
 use super::draw::{
     Across, Anchor, Drawing, Hatch, Mark, OVER, Part, Path, Pc, Px, Scale, Text, block, width,
 };
 use super::hit::draw_hits;
+use super::lines::series;
 use super::{
-    Chart, Column, Frame, LOW, Plot, Value, alone, nothing, number, numbers, plotted, say_gaps,
-    shown, silent,
+    Chart, Column, Frame, LOW, Plot, Series, THEN, Then, Value, alone, nothing, number, numbers,
+    plotted, say_gaps, shown, silent,
 };
 
 /// A column is this part of its period.
 pub(super) const BAR: f64 = 0.62;
 
+/// The columns that the eye tells apart: more of them are a line.
+const MOST: usize = 100;
+
 /// Columns from 0, with the last and the largest value beside them. The smallest has no label: it would cover the
 /// columns at its sides.
 pub fn columns(frame: &Frame<'_>, plot: &Plot<'_>, values: &[Value]) -> Chart {
+    columns_against(frame, plot, values, None)
+}
+
+/// `columns` with the numbers of another period.
+pub fn columns_against(
+    frame: &Frame<'_>,
+    plot: &Plot<'_>,
+    values: &[Value],
+    then: Option<&Then<'_>>,
+) -> Chart {
+    let then = then.and_then(|then| then.column(0));
     let n = values.len();
     if n == 0 {
         return nothing(frame);
+    }
+    if n > MOST {
+        let line = Series {
+            name: plot.unit,
+            values: values.to_vec(),
+        };
+        let then = then.map(|(name, values)| (name, shown(&values, n)));
+        let then = then.as_ref().map(|(name, values)| Series {
+            name,
+            values: values.clone(),
+        });
+        let lines: Vec<Series<'_>> = std::iter::once(line).chain(then).collect();
+        return series(frame, plot, &lines);
     }
     let column = [(plot.unit.to_owned(), shown(values, n))];
     let numbers = numbers(frame, plot, n, &column);
     if let Some(alone) = alone(frame, plot, &column, &numbers) {
         return alone;
     }
-    let forms = [false, true].map(|narrow| draw(plot, &column, n, narrow));
-    plotted(frame, plot, Vec::new(), forms, numbers)
+    let forms = [false, true].map(|narrow| draw(plot, &column, then.as_ref(), n, narrow));
+    let key = then.map(|(name, _)| (THEN, name));
+    plotted(frame, plot, key.into_iter().collect(), forms, numbers)
 }
 
-fn draw(plot: &Plot<'_>, column: &[Column; 1], n: usize, narrow: bool) -> Drawing {
+fn draw(
+    plot: &Plot<'_>,
+    column: &[Column; 1],
+    then: Option<&Column>,
+    n: usize,
+    narrow: bool,
+) -> Drawing {
     let [(_, values)] = column;
     let known = known(values);
     let top = top(column, n, narrow || !plot.x.marks().is_empty());
-    let scale = Scale::over(
-        known.iter().map(|(_, v)| *v),
-        3.0,
-        top,
-        if narrow { 120.0 } else { 150.0 },
-    );
+    let height = if narrow { 120.0 } else { 150.0 };
+    let largest = known.iter().map(|(_, v)| *v).chain(numbers_of(then));
+    let scale = Scale::over(plot.unit, largest, 3.0, (top, height));
     let last = last(plot, values, n);
     let right = match &last {
         Some((k, _, label)) if !narrow && k + 1 == n => (width(label) + 12.0).max(112.0),
@@ -49,10 +81,14 @@ fn draw(plot: &Plot<'_>, column: &[Column; 1], n: usize, narrow: bool) -> Drawin
     let left = scale.room().max(if narrow { 40.0 } else { 44.0 });
     let class = if narrow { "ch-cols n" } else { "ch-cols" };
     let mut drawing = Drawing::new(narrow, class, left, right);
+    drawing.keep_to_columns(n, BAR);
     drawing.scale = scale.words();
     scale.grid(&mut drawing);
 
     bars(&mut drawing, &scale, values, BAR);
+    if let Some((_, then)) = then {
+        marks_of_then(&mut drawing, &scale, then, BAR);
+    }
     let newest = last.as_ref().map(|(_, v, _)| *v);
     if let Some(last) = last {
         label_last(&mut drawing, &scale, top, n, narrow, last);
@@ -63,8 +99,31 @@ fn draw(plot: &Plot<'_>, column: &[Column; 1], n: usize, narrow: bool) -> Drawin
     label_largest(&mut drawing, &scale, &known, newest, n);
     plot.x.draw(&mut drawing, n, scale.floor());
     let lit = lit(&scale, values, BAR);
-    draw_hits(&mut drawing, plot, (column, n), (top, scale.floor()), lit);
+    let columns: Vec<Column> = column.iter().chain(then).cloned().collect();
+    draw_hits(&mut drawing, plot, (&columns, n), (top, scale.floor()), lit);
     drawing
+}
+
+/// The numbers of a series that stands against another one.
+pub(super) fn numbers_of(then: Option<&Column>) -> impl Iterator<Item = f64> + '_ {
+    let values = then.into_iter().flat_map(|(_, values)| values);
+    values.filter_map(Value::number)
+}
+
+/// The numbers of another period: a mark over the column of each, a little wider than it, whose middle is the number.
+pub(super) fn marks_of_then(drawing: &mut Drawing, scale: &Scale, then: &[Value], wide: f64) {
+    const HALF: f64 = 1.5;
+    let (n, top) = (then.len(), scale.floor() - scale.height);
+    let half = (wide + 0.2) / 2.0 / index(n);
+    let mark = |(k, value): (usize, &Value)| {
+        let y = scale.y(value.number()?);
+        let down = |y: f64| (y - top) / scale.height;
+        let across = (centre(k, n) - half, centre(k, n) + half);
+        Some(block(across, (down(y - HALF), down(y + HALF))))
+    };
+    let marks: String = then.iter().enumerate().filter_map(mark).collect();
+    let marks = [Path::line("then".to_owned(), marks)];
+    drawing.push_paths((top, scale.height), marks);
 }
 
 /// The column of each period that has one, as `bars` draws it.

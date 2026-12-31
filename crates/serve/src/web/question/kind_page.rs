@@ -12,7 +12,7 @@ use bigbrotr_core::doc::{
 use bigbrotr_core::policy::KindClass;
 use bigbrotr_core::time::Date;
 use bigbrotr_core::{Level, unix_ms};
-use bigbrotr_query::missing::{self, Part};
+use bigbrotr_query::missing::Part;
 use bigbrotr_query::stats::{
     self, AuthorVolumeAsk, DelayAsk, EventsAsk, GIFT_WRAP, GroupsAsk, Range, ReplicationAsk, Sort,
 };
@@ -21,10 +21,11 @@ use bigbrotr_query::{KindsAsk, ReadError};
 use super::author_volume::Volume;
 use super::count::{Denominator, Then, reading, then_said};
 use super::delay::under;
-use super::kind_list::{self, kept};
+use super::events::months_with_events;
+use super::kind_list;
 use super::over_time::{Line, MOST_DAYS, OverTime};
 use super::own::Own;
-use super::periods::{Periods, State};
+use super::periods::{Periods, State, is_low, months_failed};
 use super::{Counted, behind, no_document, not_yet, unfinished, unread};
 use crate::http::Problem;
 use crate::http::params::{self, Params};
@@ -40,12 +41,14 @@ use crate::web::state;
 
 pub(super) const PATH: &str = "/kinds/{kind}";
 
-const HOW: [&str; 4] = [
+const HOW: [&str; 6] = [
     "An event counts once, however many relays had it, in the month that its author wrote in it (created_at).",
     "Keys: the keys with an event of the kind in the month. One person can hold many keys. A month is counted after its end.",
     "Relays: those that this installation saw with the event at any time, for the median event of the month.",
     "First live arrival: the time from the date of the event to the moment when a relay sent it here while this \
      installation listened, by its step.",
+    fmt::CHANGE,
+    fmt::LOW,
 ];
 
 /// The documents of the kind.
@@ -82,8 +85,8 @@ struct KindPage {
     tiles: Option<Html>,
     charts: Vec<Block>,
     denominator: Option<Html>,
-    /// The kind has numbers, so some relays hold it.
-    is_held: bool,
+    /// The page has the numbers of the kind; else its events here are those of another way in.
+    has_numbers: bool,
     /// The list of its events.
     events: Option<String>,
     kind: u16,
@@ -121,14 +124,14 @@ pub(super) async fn kind(
     };
     let base = Page {
         tables,
-        ..visit.page(titled(of))
+        ..visit.page(titled(of)).going_on(Place::Kinds.go_on())
     };
     let mut notices = Vec::new();
     let mut read = None;
     if of.level == Level::Skip {
         notices.push(
             Notice {
-                lead: format!("Kind {kind} is not collected by this installation (level skip)"),
+                lead: format!("Kind {kind} is not collected by this installation"),
                 ..Notice::default()
             }
             .into(),
@@ -138,12 +141,14 @@ pub(super) async fn kind(
             Ok(found) => match state::word("items", &found.events.missing) {
                 Some(word) => {
                     let here = visit.query().collection().await?;
-                    let why = missing::reason(word, Part::Record, &here);
-                    notices.push(state::block(NUMBERS, word, &why));
+                    let why = visit.context().why(word, Part::Record, &here);
+                    notices.push(state::block(Some(NUMBERS), word, &why));
                 }
                 None => read = Some(found),
             },
-            Err(ReadError::NoStatistics(first)) => notices.push(not_yet(NUMBERS, &first)),
+            Err(ReadError::NoStatistics(first)) => {
+                notices.push(not_yet(visit.context(), Some(NUMBERS), &first))
+            }
             Err(e) => return Err(e.into()),
         }
     }
@@ -180,14 +185,10 @@ async fn read(visit: &Visit, own: &Own, kind: u16) -> Result<Read, ReadError> {
     let keys = stats::author_volume(q, &keys, all(), budget);
     let (events, keys) = visit.both(events, keys).await;
     let events = events?;
-    let counted = events.items.iter().flatten();
-    let counted: Vec<&str> = counted
-        .map(|item| item.start.get(..7).unwrap_or(&item.start))
-        .collect();
     let as_of = &events.citation.cut.as_of;
-    let month = own.month_of_answer(as_of, counted.iter().copied(), false);
+    let month = own.month_of_answer(as_of, (&events, None), months_with_events);
     // with no event in any month there is nothing to ask of one
-    let month = match month.filter(|_| !counted.is_empty()) {
+    let month = match month.filter(|_| !months_with_events(&events).is_empty()) {
         Some((month, range)) => {
             let relays = ReplicationAsk {
                 range,
@@ -224,9 +225,9 @@ async fn read(visit: &Visit, own: &Own, kind: u16) -> Result<Read, ReadError> {
     })
 }
 
-/// `Kind 30023 · long-form content`.
+/// `Kind 30023: long-form content`.
 fn titled(of: &KindItem) -> String {
-    let name = of.name.iter().map(|name| format!(" · {name}"));
+    let name = of.name.iter().map(|name| format!(": {name}"));
     format!("Kind {}{}", of.kind_min, name.collect::<String>())
 }
 
@@ -241,36 +242,72 @@ fn facts(context: &Context, of: &KindItem) -> Vec<Html> {
         family: &'static str,
         href: Option<String>,
     }
-    let name = match &of.name {
-        Some(name) => Html::text(name),
-        None => Html::text("no name in the kind registry of this release"),
-    };
-    let family = of.family.as_str();
-    let class = of.class.map(|class| match class {
-        KindClass::Regular => "regular",
-        KindClass::Replaceable => "replaceable",
-        KindClass::Ephemeral => "ephemeral",
-        KindClass::Addressable => "addressable",
+    let family = of.family;
+    let class = of.class.and_then(|class| match class {
+        // what a reader takes for granted
+        KindClass::Regular => None,
+        KindClass::Replaceable => Some("a newer one of its author replaces it"),
+        KindClass::Ephemeral => Some("relays need not store it"),
+        KindClass::Addressable => Some("a newer one of its author with the same name replaces it"),
     });
-    let mut facts = vec![name];
+    let kept = match of.level {
+        Level::Full => Some("kept whole here"),
+        Level::Lean => Some("kept here without its content"),
+        Level::Meta => Some("kept here without its content and most of its tags"),
+        // the notice under the title says it
+        Level::Skip => None,
+    };
+    let no_name = "no name in the kind registry of this release";
+    let mut facts = Vec::new();
+    facts.extend(of.name.is_none().then(|| Html::text(no_name)));
     facts.extend(of.nip.iter().map(|nip| Html::text(&format!("NIP-{nip}"))));
     // the family of a number that nobody named says nothing
     facts.extend(of.name.as_ref().map(|_| {
         Html::of(&OfFamily {
-            family,
-            href: context.to(kind_list::PATH, &format!("?family={family}")),
+            family: family.name(),
+            href: context.to(kind_list::PATH, &format!("?family={}", family.as_str())),
         })
     }));
-    facts.extend(class.map(|class| Html::text(&format!("class {class}"))));
-    facts.push(Html::text(&format!("level {}", kept(of.level))));
+    facts.extend(class.into_iter().chain(kept).map(Html::text));
     facts
 }
+
+/// The class and the level of the kind in the words of the protocol and of the file, for who asks with them.
+fn terms(of: &KindItem) -> Html {
+    #[derive(Template)]
+    #[template(
+        source = "In the words of the protocol and of the configuration: {% if let Some(class) = class %}class <code>{{ class }}</code>, {% endif %}level <code>{{ level }}</code>.",
+        ext = "html"
+    )]
+    struct Terms {
+        class: Option<&'static str>,
+        level: &'static str,
+    }
+    Html::of(&Terms {
+        class: of.class.map(|class| match class {
+            KindClass::Regular => "regular",
+            KindClass::Replaceable => "replaceable",
+            KindClass::Ephemeral => "ephemeral",
+            KindClass::Addressable => "addressable",
+        }),
+        level: of.level.as_str(),
+    })
+}
+
+/// The relays of the kind have no bounded read, so the page names their view (docs/spec/web.md#kinds).
+#[derive(Template)]
+#[template(
+    source = r##"<span id="held">Where it is held</span>: the relays with events of the kind, by month, are in the SQL view <code>bb.relay_kind_month</code>. Its statement is under <a href="#cite">Cite, download, query</a>."##,
+    ext = "html"
+)]
+struct Held;
 
 fn events_by_month(doc: &StatsEventsDoc) -> Periods<'_> {
     Periods {
         period: Period::Month,
         as_of: &doc.citation.cut.as_of,
-        coverage: &doc.coverage,
+        coverage: Some(&doc.coverage),
+        failed: months_failed(&doc.complete),
         is_after_end: false,
         skipped: &doc.skipped_kinds,
         left_out: &[],
@@ -291,7 +328,7 @@ fn shown(
     let mut page = KindPage {
         list: context.to(kind_list::PATH, ""),
         title: Title {
-            kind: format!("Kind {kind}"),
+            kind: titled(of),
             facts: facts(context, of),
             ..Title::default()
         }
@@ -300,12 +337,13 @@ fn shown(
         tiles: None,
         charts: Vec::new(),
         denominator: None,
-        is_held: false,
+        has_numbers: false,
         events: context.to("/events", &format!("?kinds={kind}")),
         kind,
         page: Page {
-            place: Some(Place::Statistics),
+            place: Some(Place::Kinds),
             cli: Some(format!("bigbrotr kinds --kinds {kind}")),
+            method: vec![terms(of)],
             sources: vec![Source {
                 json: context.json(format!("/v1/kinds?kinds={kind}")),
                 ..Source::default()
@@ -328,19 +366,21 @@ fn shown(
         missing: &doc.missing,
     };
     let periods = events_by_month(doc);
-    notices.extend(unfinished(&doc.complete, &doc.missing));
+    notices.extend(unfinished(context, &doc.complete, &doc.missing));
     notices.extend(behind(
         &doc.complete.complete_to,
         unix_ms(SystemTime::now()),
     ));
     page.page.as_of_ms = Some(counted.as_of_ms());
-    page.page.method = HOW.map(fmt::said).into();
+    page.page.method = HOW.map(fmt::said).into_iter().chain([terms(of)]).collect();
     let span = own.span(&doc.range, Period::Month);
     let Some(month) = &read.month else {
+        let lead = format!("No event of kind {kind} seen");
+        let (lead, why) = periods.nothing(lead, own, Some(kind), span);
         notices.push(
             Notice {
-                lead: format!("No event of kind {kind} seen"),
-                lines: vec![fmt::said(&periods.why_none(own, Some(kind), span))],
+                lead,
+                lines: vec![fmt::said(&why)],
                 ..Notice::default()
             }
             .into(),
@@ -352,14 +392,15 @@ fn shown(
         ("The keys", read.keys.as_ref().err()),
         ("The relays of the events", month.relays.as_ref().err()),
         (
-            "The first live arrival",
+            "The first live arrivals",
             month.delay.as_ref().and_then(|delay| delay.as_ref().err()),
         ),
     ] {
-        notices.extend(e.map(|e| no_document(what, e)));
+        notices.extend(e.map(|e| no_document(context, what, e)));
     }
     page.notices = notices;
-    page.is_held = true;
+    page.has_numbers = true;
+    page.page.method.push(Html::of(&Held));
     let tiles = tiles(context, kind, read, month);
     page.page.share = Some(Share {
         path: format!("/kinds/{kind}"),
@@ -372,7 +413,10 @@ fn shown(
         }
         .into(),
     );
-    page.denominator = Denominator::of(&doc.coverage, &month.month).map(|of| of.line(context));
+    let mut items = doc.items.iter().flatten();
+    let has_number = items.any(|item| item.start.starts_with(&month.month));
+    let line = Denominator::of(&doc.coverage, &month.month, has_number);
+    page.denominator = line.map(|line| line.line(context));
     let mut draw = |id, head, chart: Chart| {
         page.page.numbers.push(chart.numbers);
         page.charts.push(Block {
@@ -393,7 +437,7 @@ fn shown(
             ..Line::default()
         }],
         is_one_whole: false,
-        is_compared: false,
+        against: None,
         heads: Vec::new(),
     };
     let values = doc.items.iter().flatten();
@@ -401,7 +445,7 @@ fn shown(
     let values = values.map(|point| point.drawn()).collect();
     let events = one(periods, "Events seen", "events", values);
     let last = counted.last_day();
-    let (chart, _) = events.draw_as("events", last, false, None);
+    let (chart, ..) = events.draw_as("events", last, false, None);
     draw("events-by-month", "Events by month", chart);
     if let Ok(doc) = &read.keys {
         let periods = Volume::periods(doc);
@@ -412,7 +456,7 @@ fn shown(
         // a kind that the question leaves out has a tile that says so, and no month to draw
         if !values.is_empty() {
             let keys = one(periods, "Keys that signed an event", "keys", values);
-            let (chart, _) = keys.draw_as("keys", last, false, None);
+            let (chart, ..) = keys.draw_as("keys", last, false, None);
             draw("keys-by-month", "Keys by month", chart);
         }
     }
@@ -475,7 +519,7 @@ fn tiles(context: &Context, kind: u16, read: &Read, of: &OfMonth) -> Vec<Tile> {
     };
     let change = |now: u64, then: Option<Then>, state: State| {
         // a month that runs has fewer days than the one before
-        let then = then.filter(|_| state != State::Running)?;
+        let then = then.filter(|_| !state.is_running())?;
         Some(fmt::against(now, then.value, &then.month, then.reading))
     };
 
@@ -561,7 +605,7 @@ fn tiles(context: &Context, kind: u16, read: &Read, of: &OfMonth) -> Vec<Tile> {
                 // its coverage is that of the kind
                 let of = doc.coverage.iter().find(|of| of.month == month);
                 let state = events_by_month(&read.events)
-                    .state(&start, of.is_some_and(|of| of.low_coverage));
+                    .state(&start, is_low(of.map(|of| of.low_coverage)));
                 Tile {
                     lines: vec![line],
                     ..tile(words, state, fmt::number(n.relays_p50), "replication")

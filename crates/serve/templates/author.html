@@ -21,7 +21,7 @@
 {%- endif %}
 <section class="block" id="latest" aria-labelledby="h-latest">
   <div class="head"><h2 id="h-latest">Latest events</h2><span class="aside">newest first</span></div>
-  {%- if has_latest %}
+  {%- if let Some(latest) = latest %}
   {{ latest }}
   {%- else %}
   <p class="say">No event of this key is dated up to now: an author can write any date.</p>

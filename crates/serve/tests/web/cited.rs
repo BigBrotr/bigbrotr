@@ -180,7 +180,7 @@ async fn the_ranked_authors_name_their_run() {
         assert_eq!(row[1], item["ranked"].to_string(), "{row:?}");
     }
     let text = words(&day);
-    let line = "Ranked: the authors that run 41 of the ranking, of the insert day 2026-12-09, puts closer to its seeds than a \
+    let line = "Ranked: the authors that run 41 of the ranking, counted to 2026-12-09, puts closer to its seeds than a \
                 key picked at random.";
     assert!(text.contains(line), "{text}");
     assert!(links(&day).contains(&"/rank"));
