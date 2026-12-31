@@ -12,8 +12,7 @@ pub(crate) mod sync;
 #[cfg(test)]
 mod tests;
 
-use std::time::SystemTime;
-
+use bigbrotr_core::clock;
 use bigbrotr_core::doc::{self as d, RelayState};
 use bigbrotr_core::pace::OwnHosts;
 use bigbrotr_core::relay_state::BEING_CHECKED;
@@ -335,7 +334,7 @@ pub(crate) async fn shown(
             .await
             .map_err(|e| Failure::read(&e))?;
         let (collect, now) = if relay.live.is_some() {
-            let now_ms = crate::date::now_ms();
+            let now_ms = clock::now_ms();
             let own = file.own_hosts.hold(url);
             status::relay_now(&file.postgres_url, url, own, now_ms)
                 .await
@@ -358,7 +357,7 @@ pub(crate) async fn shown(
     } else if args.checks {
         // A later page has the window of page 1, which was in order: now a span can count back to after a date.
         if cursor.is_none() {
-            let now_ms = crate::date::now_ms();
+            let now_ms = clock::now_ms();
             let [since, until] =
                 [args.since, args.until].map(|t| Some(t?.resolve(Axis::Clock, now_ms)));
             crate::read::in_order(since, until, ["since", "until"])?;
@@ -661,7 +660,7 @@ pub(crate) fn unblock(input: &str, global: &Global, out: &Out) -> u8 {
     };
     let done = with_coordination(out, |c| async move {
         let unblocked = c.relay_unblock(&url, &Wall).await?;
-        let askers = c.askers(SystemTime::now()).await?;
+        let askers = c.askers(clock::now()).await?;
         Ok((url, unblocked, askers))
     });
     let (url, unblocked, askers) = match done {

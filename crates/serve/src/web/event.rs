@@ -15,7 +15,7 @@ use bigbrotr_core::nip19::{self, Coordinate, Input};
 use bigbrotr_core::policy::KindClass;
 use bigbrotr_core::time::{Time, created_day};
 use bigbrotr_core::url::escape;
-use bigbrotr_core::{EventId, Kind, Method, PubKey};
+use bigbrotr_core::{EventId, Kind, Method, PubKey, clock};
 use bigbrotr_query::missing::{Part as Origin, Reason};
 use bigbrotr_query::{FirstRelays, ReadError};
 use serde_json::Value;
@@ -32,7 +32,7 @@ use super::relay;
 use super::state::{self, Lens};
 use crate::http::Problem;
 use crate::http::api::events::reference;
-use crate::http::api::{instant, now_ms};
+use crate::http::api::instant;
 use crate::http::params::{self, Params};
 
 pub(super) const PATH: &str = "/events/{id}";
@@ -81,7 +81,7 @@ pub(super) async fn event(
         return Ok(Redirect::permanent(&to).into_response());
     }
     let at_ms = at.map(|t| {
-        let ms = t.resolve(bigbrotr_core::time::Axis::Clock, now_ms());
+        let ms = t.resolve(bigbrotr_core::time::Axis::Clock, clock::now_ms());
         i64::try_from(ms).unwrap_or(i64::MAX)
     });
     let page = match list {

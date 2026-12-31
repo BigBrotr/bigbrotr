@@ -1335,7 +1335,6 @@ async fn a_lost_lock_holds_back_no_alert() {
 async fn on_a_new_host(a: &TempDb, kept: &S3) -> TempDb {
     let facts = Facts {
         config: Some(Box::new(checked())),
-        users: Vec::new(),
         restored: std::env::temp_dir().join(format!("{}-restored.toml", a.name())),
         ..kept.facts.clone()
     };
@@ -1356,7 +1355,6 @@ async fn on_a_new_host(a: &TempDb, kept: &S3) -> TempDb {
     }));
     Box::pin(cmd.run(b.store())).await.unwrap();
     std::fs::remove_file(&facts.restored).unwrap();
-    let b = b.with_own_users().await;
     admin(&b, 0).await;
     b
 }

@@ -1316,9 +1316,10 @@ async fn a_row_of_an_hour_says_what_the_tick_saw() {
 
 // Property: a collect of less than ten minutes gives the hour no memory and no delay, whatever it says of now, and the
 // first tick after that gives both, also in a maintain that began meanwhile; a delay that no tick had yet comes with the
-// first live event. What the first tick saw stays: the size of the tables and the count of the events, from which the hour
-// is counted, and a sample that is there. Source of truth: docs/spec/flow.md#hours, the rows written here, and the first
-// hour of an installation of 29 December 2026, which kept 3 MB for ever.
+// first live event, and the delay of the hour is the highest of its minutes. What the first tick saw stays: the size of
+// the tables and the count of the events, from which the hour is counted, and a memory that is there. Source of truth:
+// docs/spec/flow.md#hours, the rows written here, and the first hour of an installation of 29 December 2026, which kept
+// 3 MB for ever.
 #[tokio::test]
 async fn a_young_collect_does_not_speak_for_its_hour() {
     const MIN: i64 = 60_000;
@@ -1362,9 +1363,21 @@ async fn a_young_collect_does_not_speak_for_its_hour() {
         ..first
     };
     assert_eq!(sampled, with(620_000_000, None));
-    let whole = with(620_000_000, Some(1_250));
-    assert_eq!(run(&mut m, 11 * MIN, 700_000_000, 1.25).await, whole);
-    assert_eq!(run(&mut m, 12 * MIN, 800_000_000, 9.0).await, whole);
+    // live is late for some minutes: the hour has the highest, and neither a faster minute nor a restart takes it away
+    for (minute, delay_s, highest_ms) in [
+        (11, 1.25, 1_250),
+        (12, 9.0, 9_000),
+        (13, 60.0, 60_000),
+        (14, 3.64, 60_000),
+        (15, 0.0, 60_000),
+    ] {
+        let hour = run(&mut m, minute * MIN, 700_000_000, delay_s).await;
+        assert_eq!(hour, with(620_000_000, Some(highest_ms)), "minute {minute}");
+    }
+    unlock(m).await;
+    let mut m = maintain(&db, &url, courier(None, None)).await;
+    let after = run(&mut m, 16 * MIN, 800_000_000, 2.0).await;
+    assert_eq!(after, with(620_000_000, Some(60_000)));
     unlock(m).await;
 }
 

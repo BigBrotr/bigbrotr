@@ -2,6 +2,7 @@
 //! empty holds a live copy or W.
 
 use super::*;
+use bigbrotr_core::clock;
 
 /// Waits for a W at or past the receive time of the live copy `e`: no epoch has one before the copy is written.
 async fn covered(run: &mut Run, db: &TempDb, e: &Event, recv_ms: i64) {
@@ -20,7 +21,7 @@ async fn history_never_pauses_live() {
     let a = relay(&db, "wss://a.example").await;
     let gate = Arc::new(Semaphore::new(0));
     let mut run = Run::start(&db, 8, Some(Arc::clone(&gate)), Vec::new()).await;
-    let now = now_ms();
+    let now = clock::now_ms();
     let events = synthetic(80);
     let (live, history) = events.split_first().unwrap();
     let mut old = history.iter();
@@ -46,7 +47,7 @@ async fn history_never_pauses_live() {
     }
     run.send(open(2, a, Method::Live, r#"{"limit":0}"#, now))
         .await;
-    let recv_ms = now_ms();
+    let recv_ms = clock::now_ms();
     run.send(copy(live, a, 2, Method::Live, recv_ms)).await;
     covered(&mut run, &db, live, recv_ms).await;
     let seen = async || count(&db, "SELECT uniqExact(id) FROM events").await;
@@ -253,19 +254,19 @@ async fn w_moves_under_a_steady_feed() {
     let a = relay(&db, "wss://a.example").await;
     let mut run = Run::start(&db, 8, None, Vec::new()).await;
     let events = synthetic(2);
-    run.send(open(2, a, Method::Live, r#"{"limit":0}"#, now_ms()))
+    run.send(open(2, a, Method::Live, r#"{"limit":0}"#, clock::now_ms()))
         .await;
     let actor = run.actor.clone();
     let steady = events[0].clone();
     let feed = tokio::spawn(async move {
         while actor
-            .send(copy(&steady, a, 2, Method::Live, now_ms()))
+            .send(copy(&steady, a, 2, Method::Live, clock::now_ms()))
             .await
             .is_ok()
         {}
     });
     // The channel is full from here on.
-    let recv_ms = now_ms();
+    let recv_ms = clock::now_ms();
     run.send(copy(&events[1], a, 2, Method::Live, recv_ms))
         .await;
     covered(&mut run, &db, &events[1], recv_ms).await;
@@ -315,7 +316,7 @@ async fn recovery_never_holds_the_live_pool() {
     );
     let gate = Arc::new(Semaphore::new(0));
     let mut run = Run::start(&db, 8, Some(Arc::clone(&gate)), Vec::new()).await;
-    let now = now_ms();
+    let now = clock::now_ms();
     let events = synthetic(6);
     let (old, gap) = events.split_first().unwrap();
     let pool = Pool::new(5, 5, 5);

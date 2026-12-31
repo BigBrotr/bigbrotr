@@ -9,7 +9,7 @@ pub(super) mod moved;
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::{Duration, Instant, SystemTime};
 
-use bigbrotr_core::unix_ms;
+use bigbrotr_core::{clock, unix_ms};
 use bigbrotr_store::canon;
 use bigbrotr_store::governor::Turns;
 use bigbrotr_store::ops::doctor::Day;
@@ -500,7 +500,7 @@ async fn told(
     }
     let mut rows = BTreeMap::new();
     for table in &wanted {
-        let taken = job::take(&session.pg, &lock_of(table.name()), SystemTime::now()).await?;
+        let taken = job::take(&session.pg, &lock_of(table.name()), clock::now()).await?;
         rows.insert(table.name(), taken);
     }
     let held = (wanted.iter())
@@ -535,7 +535,7 @@ async fn told(
     }
     // Those of the tables in place have ended (`Rebuild::end`).
     for ids in rows.values() {
-        let ended = job::end(&session.pg, ids, false, SystemTime::now()).await;
+        let ended = job::end(&session.pg, ids, false, clock::now()).await;
         // With the session gone this write fails too, and the first error says what happened.
         if report.is_ok() {
             ended?;
@@ -580,8 +580,8 @@ pub async fn trigger(
     // A broken part of a working table asks for nothing: each pass makes these tables new.
     for name in pass::TABLES.map(lock_of) {
         if asked.contains(&name) {
-            let rows = job::take(pg, &name, SystemTime::now()).await?;
-            job::end(pg, &rows, true, SystemTime::now()).await?;
+            let rows = job::take(pg, &name, clock::now()).await?;
+            job::end(pg, &rows, true, clock::now()).await?;
         }
     }
     let mut needed = needed(job, &session, &asked, now).await?;
@@ -942,7 +942,7 @@ impl Rebuild<'_> {
 
     /// Step 1: the table is `rebuilding`. Returns its checkpoint before that; a table with none holds no row.
     async fn begin(&self, table: &str) -> Result<Derived, Error> {
-        let updated = SystemTime::now();
+        let updated = clock::now();
         let old = derived::get(&self.session.pg, table).await?;
         let old = old.unwrap_or_else(|| Derived::first(table, State::Rebuilding, updated));
         let row = Derived {

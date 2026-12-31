@@ -1,7 +1,6 @@
-//! The files of the dev Compose stack and the tracer (docs/spec/deploy.md#services): the relay
-//! lists agree, the configurations are valid, the memory limits are the shares, the dev ClickHouse has the storage
-//! policies and is healthy only on its real server, the healthcheck of collect is the release form, the image toolchain
-//! is the pinned one, and a command that a test runs in a container reads no stdin. Each file is read as text here; the
+//! The files of the dev Compose stack (docs/spec/deploy.md#compose-yaml): the relays of the live oracle are canonical, the
+//! configuration of the loopback check is valid, the dev ClickHouse has the storage policies and is healthy only on its
+//! real server, the image toolchain is the pinned one, and a command that a test runs in a container reads no stdin. Each file is read as text here; the
 //! sources of truth are the spec rules each test names. The staging installer and its restore drill: install.rs. The image and the static binary that the Dockerfile builds: image.rs; the guard of its release tests:
 //! release.rs; the system logs of the release ClickHouse: logs.rs; the health check of PostgreSQL: postgres.rs; the
 //! `cli` service of an install folder: cli.rs, `./bigbrotr` and the service `reader`: reader.rs, and the paths that `import` and `export` take in it: io.rs; the files
@@ -90,17 +89,6 @@ fn read(path: &str) -> String {
     std::fs::read_to_string(root().join(path)).unwrap_or_else(|e| panic!("{path}: {e}"))
 }
 
-/// The `[collect] relays` of config/tracer.toml.
-fn tracer_toml_relays() -> Vec<String> {
-    let table: toml::Table = read("config/tracer.toml").parse().unwrap();
-    table["collect"]["relays"]
-        .as_array()
-        .expect("[collect] relays is a list")
-        .iter()
-        .map(|v| v.as_str().expect("a URL string").to_owned())
-        .collect()
-}
-
 /// The URL lines of config/tracer-relays.txt, as the acceptance scripts count them (`^wss\?://`).
 fn tracer_lines() -> Vec<String> {
     read("config/tracer-relays.txt")
@@ -110,19 +98,13 @@ fn tracer_lines() -> Vec<String> {
         .collect()
 }
 
-// Property: config/tracer.toml collects exactly the 20 lines of config/tracer-relays.txt, in order, each already in
-// its canonical form; they span at least 5 software families, and each of the first 4 (the relays of the live oracle)
-// has one. Source of truth: the families of tests/acceptance/data/families.tsv (the test corpus, NIP-11 software) and
+// Property: config/tracer-relays.txt has 20 relays, each already in its canonical form; they span at least 5 software
+// families, and each of the first 4 (the relays of the live oracle) has one. Source of truth: the families of tests/acceptance/data/families.tsv (the test corpus, NIP-11 software) and
 // the URL rules of docs/spec/census.md#url-rules; the counts of docs/spec/code.md#acceptance.
 #[test]
-fn tracer_files_agree() {
+fn listed_relays_are_canonical() {
     let lines = tracer_lines();
     assert_eq!(lines.len(), 20, "config/tracer-relays.txt holds 20 relays");
-    assert_eq!(
-        tracer_toml_relays(),
-        lines,
-        "config/tracer.toml lists the same URLs"
-    );
     for url in &lines {
         let canon = canonical(url).unwrap_or_else(|e| panic!("{url}: refused: {e:?}"));
         assert_eq!(canon.as_str(), url, "not in its canonical form");
@@ -145,107 +127,6 @@ fn tracer_files_agree() {
         distinct.len() >= 5,
         "at least 5 families, found {distinct:?}"
     );
-}
-
-// Property: config check accepts config/tracer.toml with the seed list that the stack gives it, and the mem_limit of
-// collect in compose.yaml is the collect share of its memory. Source of truth: docs/spec/config.md#shares, the
-// formula computed here (collect_part).
-#[test]
-fn collect_limit_is_its_share() {
-    let out = Command::new(env!("CARGO_BIN_EXE_bigbrotr"))
-        .args(["config", "check", "--json"])
-        .arg(root().join("config/tracer.toml"))
-        .env("BIGBROTR_SEEDS", root().join("config/tracer-seeds.txt"))
-        .output()
-        .unwrap();
-    let doc: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
-    assert!(out.status.success(), "config check: {doc}");
-
-    let table: toml::Table = read("config/tracer.toml").parse().unwrap();
-    let share = collect_part(table["resources"]["memory"].as_str().unwrap());
-
-    let compose = read("compose.yaml");
-    let collect = compose
-        .split("\n  collect:\n")
-        .nth(1)
-        .expect("compose.yaml has a service collect");
-    let block = collect.split("\n\n").next().unwrap();
-    let limit: u64 = block
-        .lines()
-        .find_map(|l| l.trim().strip_prefix("mem_limit: "))
-        .expect("collect has a mem_limit")
-        .parse()
-        .unwrap();
-    assert_eq!(limit, share);
-}
-
-/// The `healthcheck:` line of the service `name` in a Compose text whose services are indented by two spaces.
-fn healthcheck<'a>(text: &'a str, name: &str) -> &'a str {
-    let service = text
-        .split(&format!("\n  {name}:"))
-        .nth(1)
-        .unwrap_or_else(|| panic!("no service {name}"));
-    // The lines of the service: up to the next line indented by less than four spaces.
-    let line = service
-        .lines()
-        .skip(1)
-        .take_while(|l| l.is_empty() || l.starts_with("    "))
-        .map(str::trim)
-        .find(|l| l.starts_with("healthcheck: {"))
-        .unwrap_or_else(|| panic!("{name} has no one-line healthcheck"));
-    &line[..=line.rfind('}').unwrap()]
-}
-
-// Property: the collect service of the dev compose.yaml has the healthcheck of the release form, with the times of
-// every role, and its command is one of this binary: run with engines that do not answer, it exits 1 (not ready) with
-// one line, not 2 (a usage error), so a typo in the line cannot reach Compose. Its timeout is below the interval, so a
-// check that hangs ends before the next one starts. Source of truth: the collect healthcheck of
-// docs/spec/deploy.md#compose-yaml and the exit codes of docs/spec/cli.md#short-commands (`health <role>`: 0 ready; 1
-// not ready or not reachable).
-#[test]
-fn collect_healthcheck_is_the_release_form() {
-    let compose = read("compose.yaml");
-    let dev = healthcheck(&compose, "collect");
-    let spec = read("docs/spec/deploy.md");
-    let spec = spec.split("<a id=\"compose-yaml\"></a>").nth(1).unwrap();
-    assert_eq!(dev, healthcheck(spec, "collect"));
-    let times = |text: &str| {
-        let line = text.lines().find(|l| l.starts_with("x-health: &health {"));
-        line.unwrap()
-            .split_inclusive('}')
-            .next()
-            .unwrap()
-            .to_owned()
-    };
-    let of_all = times(&compose);
-    assert_eq!(of_all, times(spec));
-
-    let field = |key: &str| -> u64 {
-        let value = of_all.split(&format!("{key}: ")).nth(1).unwrap();
-        let value = value.split([',', '}']).next().unwrap();
-        value.strip_suffix('s').unwrap().parse().unwrap()
-    };
-    assert!(field("timeout") < field("interval"), "{of_all}");
-
-    let test = dev.split('[').nth(1).unwrap().split(']').next().unwrap();
-    let args: Vec<&str> = test.split(", ").map(|a| a.trim_matches('"')).collect();
-    assert_eq!(args[..2], ["CMD", "bigbrotr"], "{dev}");
-    let out = Command::new(env!("CARGO_BIN_EXE_bigbrotr"))
-        .args(&args[2..])
-        .env(
-            "BIGBROTR_CLICKHOUSE_URL",
-            "http://collect:x@127.0.0.1:1/bigbrotr",
-        )
-        .env(
-            "BIGBROTR_POSTGRES_URL",
-            "postgres://bigbrotr:x@127.0.0.1:1/bigbrotr",
-        )
-        .output()
-        .unwrap();
-    let stderr = String::from_utf8_lossy(&out.stderr);
-    assert_eq!(out.status.code(), Some(1), "{stderr}");
-    assert!(out.stdout.is_empty());
-    assert_eq!(stderr.lines().count(), 1, "{stderr}");
 }
 
 // Property: config/ci-loopback.toml passes config check with the seed list that ci.yml gives it, and its one relay
@@ -305,14 +186,6 @@ fn image_toolchain_is_pinned() {
         from.starts_with(&format!("FROM rust:{channel}-alpine@sha256:")),
         "{from}: not rust:{channel}-alpine pinned by digest"
     );
-}
-
-/// The part of collect of docs/spec/config.md#shares for `memory = "<N>GB"` (GB = 10^9 bytes, the parser of config
-/// check), in bytes: its need and 31% of what the needs of all services leave, by the table of a file with no seeds, no
-/// Tor and the relay on.
-fn collect_part(memory: &str) -> u64 {
-    let gb: u64 = memory.strip_suffix("GB").unwrap().parse().unwrap();
-    786_114_304 + (gb * 1_000_000_000 - 2_866_489_088) * 31 / 100
 }
 
 /// The cores of this process, as the `cpuset` of a service: the containers of a test stay on them too, because the others
@@ -527,141 +400,5 @@ fn exec_gives_the_command_no_stdin() {
             "{}",
             String::from_utf8_lossy(&out.stderr)
         );
-    }
-}
-
-/// The stack of the Compose files `files` as Compose resolves it, for the uid 4242 and the gid 4343.
-fn stack(files: &[&str]) -> serde_json::Value {
-    let mut cmd = Command::new("docker");
-    cmd.arg("compose");
-    for file in files {
-        cmd.args(["-f", file]);
-    }
-    let out = cmd
-        .args(["config", "--format", "json"])
-        .current_dir(root())
-        .env("BIGBROTR_UID", "4242")
-        .env("BIGBROTR_GID", "4343")
-        .output()
-        .unwrap();
-    assert!(
-        out.status.success(),
-        "docker compose config: {}",
-        String::from_utf8_lossy(&out.stderr)
-    );
-    serde_json::from_slice(&out.stdout).unwrap()
-}
-
-/// The password of an engine URL `<scheme>://<user>:<password>@<host>...`.
-fn url_password(url: &str) -> &str {
-    url.split_once("://")
-        .and_then(|(_, rest)| rest.split_once('@'))
-        .and_then(|(auth, _)| auth.split_once(':'))
-        .map(|(_, password)| password)
-        .unwrap_or_else(|| panic!("{url}: no password"))
-}
-
-/// The password that a secret file holds: its one line, with or without the newline that ends it.
-fn secret_password(text: &str) -> Option<&str> {
-    let line = text.strip_suffix('\n').unwrap_or(text);
-    (!line.is_empty() && !line.contains('\n')).then_some(line)
-}
-
-/// A new folder with a copy of each file of config/dev-secrets under the file rules of docs/spec/security.md#secrets:
-/// owned by this uid, mode 0600. The files of a checkout have the mode of its umask, so a test reads this copy.
-fn dev_secrets() -> PathBuf {
-    use std::os::unix::fs::PermissionsExt;
-    let now = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap();
-    let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(format!(
-        "dev-secrets_{}_{}{}",
-        now.as_secs(),
-        std::process::id(),
-        now.subsec_nanos()
-    ));
-    std::fs::create_dir_all(&dir).unwrap();
-    for entry in std::fs::read_dir(root().join("config/dev-secrets")).unwrap() {
-        let entry = entry.unwrap();
-        let copy = dir.join(entry.file_name());
-        std::fs::copy(entry.path(), &copy).unwrap();
-        std::fs::set_permissions(&copy, std::fs::Permissions::from_mode(0o600)).unwrap();
-    }
-    dir
-}
-
-// Property: in the dev stack the service migrate runs as BIGBROTR_UID:BIGBROTR_GID, the uid that owns its secret files, and gets one Compose secret
-// /run/secrets/ch_<user> for each SQL user of the user step, and no other; each file holds, as its one line, the
-// password that the stack already gives that user: the one of the URL of migrate, which a migration gives a user it
-// creates, the admin password of the engine, which every test URL carries, and for collect the one of the URL of
-// collect. So the user step changes no login on the shared engine. Sources of truth: USERS of the user step, the file
-// format and the file rules of docs/spec/security.md#secrets (owned by the running uid), and the files that Compose
-// resolves.
-#[test]
-fn migrate_gets_the_secret_files() {
-    use bigbrotr_store::migrations::users::USERS;
-    // The check refuses a file of two lines and an empty one.
-    assert_eq!(secret_password("pw\n"), Some("pw"));
-    assert_eq!(secret_password("pw\n\n"), None);
-    assert_eq!(secret_password("\n"), None);
-
-    {
-        let files = &["compose.yaml"][..];
-        let doc = stack(files);
-        let services = &doc["services"];
-        let env = |service: &str, key: &str| -> String {
-            services[service]["environment"][key]
-                .as_str()
-                .unwrap_or_else(|| panic!("{files:?}: {service} has no {key}"))
-                .to_owned()
-        };
-        let migrate_url = env("migrate", "BIGBROTR_CLICKHOUSE_URL");
-        let admin = env("clickhouse", "CLICKHOUSE_PASSWORD");
-        let collect_url = env("collect", "BIGBROTR_CLICKHOUSE_URL");
-        assert_eq!(
-            services["migrate"]["user"], "4242:4343",
-            "{files:?}: migrate runs as BIGBROTR_UID:BIGBROTR_GID"
-        );
-
-        let mut got: Vec<(String, String)> = services["migrate"]["secrets"]
-            .as_array()
-            .unwrap_or_else(|| panic!("{files:?}: migrate has no secrets"))
-            .iter()
-            .map(|s| {
-                let source = s["source"].as_str().unwrap().to_owned();
-                (source, s["target"].as_str().unwrap().to_owned())
-            })
-            .collect();
-        got.sort();
-        let mut want: Vec<(String, String)> = USERS
-            .iter()
-            .map(|user| (format!("ch_{user}"), format!("/run/secrets/ch_{user}")))
-            .collect();
-        want.sort();
-        assert_eq!(got, want, "{files:?}: the secrets of migrate");
-
-        for user in USERS {
-            let name = format!("ch_{user}");
-            let file = doc["secrets"][&name]["file"]
-                .as_str()
-                .unwrap_or_else(|| panic!("{files:?}: the secret {name} is no file"));
-            let text = std::fs::read_to_string(file).unwrap_or_else(|e| panic!("{file}: {e}"));
-            let password = secret_password(&text).unwrap_or_else(|| panic!("{file}: not one line"));
-            // No value in a message: a test log shows no password.
-            assert!(
-                password == url_password(&migrate_url),
-                "{file}: not the password of the URL of migrate"
-            );
-            assert!(
-                password == admin,
-                "{file}: not the admin password of the engine"
-            );
-            if user == "collect" {
-                assert!(
-                    password == url_password(&collect_url),
-                    "{file}: not the password of the URL of collect"
-                );
-            }
-        }
     }
 }

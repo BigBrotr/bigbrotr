@@ -14,7 +14,7 @@ use bigbrotr_core::refusal::Refusal;
 use bigbrotr_core::session::Status;
 use bigbrotr_core::time::DayOrMonth;
 use bigbrotr_core::url::RelayUrl;
-use bigbrotr_core::{Class, RelayId, SessionId, Window, shell_word};
+use bigbrotr_core::{Class, RelayId, SessionId, Window, clock, shell_word};
 use bigbrotr_net::actor::{Limits, LocalSet, Next, Report, SessionEnd, Stored, Took};
 use bigbrotr_net::walk::PAGE_START as REQUEST;
 use bigbrotr_store::coordination::{Coordination, RelayLookup};
@@ -132,7 +132,7 @@ struct Known {
 /// The command: exit 0 with the window queued or planned; 4 for a relay that the registry does not hold; 2 for a window or
 /// a relay that cannot be asked; 1 when the relay cannot be asked now.
 pub(crate) fn command(args: &RelaySyncArgs, global: &Global, out: &Out) -> u8 {
-    let window = match window(args, SystemTime::now()) {
+    let window = match window(args, clock::now()) {
         Ok(window) => window,
         Err(failure) => return failure.print(out),
     };
@@ -186,10 +186,7 @@ fn window(args: &RelaySyncArgs, now: SystemTime) -> Result<Window, Failure> {
 
 /// `url` in the registry; `Err`: no relay has it.
 async fn known(c: &Coordination, url: &RelayUrl) -> Result<Result<Known, Failure>, Error> {
-    let row = c
-        .url_host(url, SystemTime::now())
-        .await?
-        .map(|(row, _)| row);
+    let row = c.url_host(url, clock::now()).await?.map(|(row, _)| row);
     let Some((relay, state)) = row.and_then(|row| Some((row.of(url)?, row.state))) else {
         return Ok(Err(Failure::no_relay(url)));
     };
@@ -310,7 +307,7 @@ fn dry_run(url: &RelayUrl, window: Window, global: &Global, out: &Out) -> Result
             .map_err(Fail::Store)?
             .pop();
         let kinds = store.record_kinds().await.map_err(Fail::Store)?;
-        let admitted = probe::admitted(&budget, url, SystemTime::now(), here).await;
+        let admitted = probe::admitted(&budget, url, clock::now(), here).await;
         let row = match admitted.map_err(Fail::Store)? {
             Ok(row) => row,
             Err(no) => return Ok(Err(probe::failure_of(url, &no, false, &again))),
@@ -351,7 +348,7 @@ fn dry_run(url: &RelayUrl, window: Window, global: &Global, out: &Out) -> Result
         let refusals: Vec<Refusal> = refused.iter().map(|(refusal, _)| *refusal).collect();
         let sent = alone.stop(refusals).await;
         if let Some(row) = row {
-            sent.count(&budget, (row, url), SystemTime::now()).await;
+            sent.count(&budget, (row, url), clock::now()).await;
         }
         Ok(match ended.map_err(Fail::Store)? {
             Ok(()) => Ok(SyncDoc {

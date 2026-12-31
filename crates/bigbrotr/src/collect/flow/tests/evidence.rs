@@ -3,6 +3,7 @@
 //! the test saw.
 
 use bigbrotr_core::Class;
+use bigbrotr_core::clock;
 use bigbrotr_net::addr::CdnRanges;
 use bigbrotr_replay::{Header, Over};
 use serde_json::Value;
@@ -83,7 +84,7 @@ fn wide() -> Governed {
 /// A start 10 s into a bucket three buckets before the wall clock: the record keeps every time of the test below the
 /// wall clock, as the watermark of the stage reads it.
 fn past_bucket() -> i64 {
-    let wall = now_ms();
+    let wall = clock::now_ms();
     wall - wall.rem_euclid(BUCKET_MS) - 3 * BUCKET_MS
 }
 

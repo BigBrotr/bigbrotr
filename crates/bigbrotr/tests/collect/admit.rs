@@ -530,7 +530,6 @@ pub(super) async fn presence(
 ) -> (String, Option<String>, String) {
     let target = Target {
         database: db.name().to_owned(),
-        reads_threads: 1,
     };
     db.clickhouse_as(&db.reader().await)
         .query(&target.statement(&format!(

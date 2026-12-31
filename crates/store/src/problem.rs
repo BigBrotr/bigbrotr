@@ -27,6 +27,7 @@ impl Error {
             Error::Postgres { .. } => 1 + u8::from(postgres_login_refused(self)),
             Error::Url { .. }
             | Error::Changed { .. }
+            | Error::OtherRights
             | Error::Newer { .. }
             | Error::NoBackupTarget
             | Error::BackupRefused { .. }
@@ -63,6 +64,11 @@ impl Error {
             Error::BackupNotFound { .. } => 4,
             Error::Interrupted { .. } => 130,
         }
+    }
+
+    /// The record is of another build: no command brings it to this one.
+    pub fn of_another_record(&self) -> bool {
+        matches!(self, Error::Changed { .. } | Error::Newer { .. })
     }
 
     /// ClickHouse refused the user or the password.
@@ -214,6 +220,7 @@ impl Error {
                 OTHER_SCHEMA,
                 "bigbrotr migrate",
             ),
+            Error::OtherRights => (ProblemType::SchemaMismatch, OTHER_SCHEMA, APPLY),
             Error::Changed { .. } | Error::Newer { .. } => (
                 ProblemType::SchemaMismatch,
                 "this release cannot use the record of this installation",
@@ -322,16 +329,16 @@ impl Error {
                 ProblemType::StoreUnavailable,
                 "ClickHouse refused the login".into(),
                 self.to_string(),
-                vec!["check the user and password in BIGBROTR_CLICKHOUSE_URL; when it names no user, the password in secrets/ch_<user>".into()],
+                vec!["check the user and password in BIGBROTR_CLICKHOUSE_URL; when it names no user: bigbrotr config env && docker compose up -d".into()],
             );
         }
-        // The user logs in but lacks a grant that a migration gives.
+        // The user logs in but lacks a grant of this build: ClickHouse has its rights from its configuration.
         if grant_missing(&text) {
             return ProblemDoc::new(
                 ProblemType::StorePrivilege,
                 format!("the ClickHouse user lacks {}", missing_grant(&text)),
                 self.to_string(),
-                vec!["bigbrotr migrate".into()],
+                vec![APPLY.into()],
             );
         }
         if clickhouse_answered(&text) {
@@ -534,7 +541,7 @@ fn login_refused(text: &str) -> bool {
 }
 
 /// The ClickHouse error name of a missing grant: `ACCESS_DENIED` (497).
-fn grant_missing(text: &str) -> bool {
+pub(crate) fn grant_missing(text: &str) -> bool {
     text.contains("(ACCESS_DENIED)")
 }
 
@@ -774,7 +781,7 @@ mod errors {
                 ("store-privilege", 403, 2),
                 "the ClickHouse user lacks the grant SELECT ON system.detached_parts",
                 own,
-                &["bigbrotr migrate"],
+                &["bigbrotr config env && docker compose up -d"],
             ),
             (
                 answered(
@@ -784,7 +791,7 @@ mod errors {
                 "ClickHouse refused the login",
                 own,
                 &[
-                    "check the user and password in BIGBROTR_CLICKHOUSE_URL; when it names no user, the password in secrets/ch_<user>",
+                    "check the user and password in BIGBROTR_CLICKHOUSE_URL; when it names no user: bigbrotr config env && docker compose up -d",
                 ],
             ),
             (
@@ -918,6 +925,13 @@ mod errors {
                     "put back the compose.yaml that ran before, which upgrade keeps as compose.yaml.<version>, then: \
                     bigbrotr config env && docker compose up -d",
                 ],
+            ),
+            (
+                Error::OtherRights,
+                ("schema-mismatch", 409, 2),
+                "the schema is not the one of this binary",
+                own,
+                &["bigbrotr config env && docker compose up -d"],
             ),
             (
                 Error::Newer {
@@ -1129,7 +1143,8 @@ mod errors {
             assert_eq!(p.engine.is_some(), silent, "{e:?}");
             let nowhere = matches!(e, Error::Unreachable(_));
             assert_eq!(p.address.as_deref(), nowhere.then_some("somewhere:1"));
-            if kind == "store-refused" || kind == "store-privilege" {
+            // An engine that refuses a statement does so after its next start too.
+            if kind == "store-refused" {
                 assert!(!fix.iter().any(|f| f.contains("docker")), "{e:?}");
             }
         }
@@ -1163,7 +1178,7 @@ mod errors {
                 "store-unavailable",
                 "ClickHouse refused the login",
                 2,
-                "check the user and password in BIGBROTR_CLICKHOUSE_URL; when it names no user, the password in secrets/ch_<user>",
+                "check the user and password in BIGBROTR_CLICKHOUSE_URL; when it names no user: bigbrotr config env && docker compose up -d",
             ),
             (
                 refused_pg.map(|_| ()).unwrap_err(),
@@ -1177,7 +1192,7 @@ mod errors {
                 "store-privilege",
                 "the ClickHouse user lacks the grant ",
                 2,
-                "bigbrotr migrate",
+                "bigbrotr config env && docker compose up -d",
             ),
             (
                 gone.unwrap_err(),

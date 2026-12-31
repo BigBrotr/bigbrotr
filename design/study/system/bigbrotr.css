@@ -1437,7 +1437,7 @@ details.fold.others > .filters { margin: 0; }
 /* ---------- whole-page states: empty, error, not found ---------- */
 /* A state page uses the page grid. Its notice is as wide as the half block under it, so the two share an edge;
    the words in a notice keep the measure. */
-.notice p { max-width: var(--measure); }
+.notice p { max-width: var(--measure); overflow-wrap: anywhere; }   /* a value in it, a hash or an address, is as long as it likes */
 main > .notice, .state-page > .notice { max-width: min(calc((100% - var(--s-6)) / 2), calc(var(--measure) + var(--s-5) + 2 * var(--s-4))); }
 main > .notice + .ubox { max-width: min(calc((100% - var(--s-6)) / 2), calc(var(--measure) + var(--s-5) + 2 * var(--s-4))); }   /* the search under a notice ends where it ends */
 @media (max-width: 900px) { main > .notice, .state-page > .notice, main > .notice + .ubox { max-width: none; } }
@@ -2449,6 +2449,8 @@ ul.inline.sub2 { margin-top: var(--s-1); font-size: var(--text-sm); line-height:
 .docs .ep-body .tbl th { white-space: normal; }
 @media (max-width: 900px) { .docs .ep-body .tbl { --c1: 160px; --c2: 100px; --c3: 148px; } }
 .docs .tbl.params td.ty, .docs .tbl.fields td.ty { color: var(--ink-2); font-size: var(--text-sm); white-space: normal; }
+/* a value that a field always has can be a sentence */
+.docs .tbl td.w code { white-space: normal; }
 .docs .tbl.fields td.u { font-family: var(--font-text); color: var(--ink-2); font-size: var(--text-sm); line-height: var(--lh-md); white-space: normal; }
 .docs .tbl.fields td.u .d, .docs .tbl.fields td.u code { font-family: var(--font-mono); }
 .docs .tbl.fields td.u code { color: var(--ink); }

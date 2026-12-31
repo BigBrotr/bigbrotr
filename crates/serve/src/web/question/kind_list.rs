@@ -2,17 +2,16 @@
 //! Each row is an item of `bigbrotr.stats.events/1`, with what the registry says of the kind, its keys and its months.
 
 use std::collections::BTreeMap;
-use std::time::SystemTime;
 
 use askama::Template;
 use axum::extract::RawQuery;
 use bigbrotr_core::Kind;
+use bigbrotr_core::clock;
 use bigbrotr_core::doc::{
     AuthorVolumeDoc, By, Compare, EventsPerPeriod, KindCount, KindItem, MissingWord, MonthCoverage,
     Period, StatsEventsDoc,
 };
 use bigbrotr_core::kinds::Family;
-use bigbrotr_core::unix_ms;
 use bigbrotr_query::missing::{Part, Reason};
 use bigbrotr_query::stats::{
     self, AuthorVolumeAsk, EventsAsk, GroupsAsk, Paging, Range, Since, Sort, When,
@@ -101,7 +100,7 @@ pub(super) async fn kinds(
     let own = Own {
         path: PATH,
         address: Address::of(&params::pairs(query.as_deref().unwrap_or_default())?),
-        today: unix_ms(SystemTime::now()).div_euclid(DAY_MS),
+        today: clock::now_ms().div_euclid(DAY_MS),
         page,
     };
     let base = Page {
@@ -173,7 +172,7 @@ async fn so_far(
         kinds: found.iter().map(|of| of.kind).collect(),
         families: Vec::new(),
     };
-    let registry = q.kinds(&asks, unix_ms(SystemTime::now()))?.items;
+    let registry = q.kinds(&asks, clock::now_ms())?.items;
     let rows = found.iter().filter_map(|found| {
         let of = registry.iter().find(|of| of.kind_min == found.kind)?;
         let mut row = facts(own, of);
@@ -278,7 +277,7 @@ async fn read(visit: &Visit, own: &Own, families: &[Family]) -> Result<Option<Re
         kinds,
         families: Vec::new(),
     };
-    let registry = q.kinds(&asks, unix_ms(SystemTime::now()))?.items;
+    let registry = q.kinds(&asks, clock::now_ms())?.items;
     Ok(Some(Read {
         month,
         of_month,
@@ -334,7 +333,7 @@ fn shown(
             page.notices.push(notice);
             page.head = "The largest kinds so far".to_owned();
             if so_far.is_some() {
-                let now_ms = unix_ms(SystemTime::now());
+                let now_ms = clock::now_ms();
                 page.page.as_of_ms = Some(now_ms);
                 page.page.sources = vec![Source::new(&["bb.event"], now_ms)];
             }
@@ -363,10 +362,8 @@ fn shown(
     page.head = format!("The kinds of {month}{state}");
     page.notices
         .extend(super::unfinished(context, &doc.complete, &doc.missing));
-    page.notices.extend(behind(
-        &doc.complete.complete_to,
-        unix_ms(SystemTime::now()),
-    ));
+    page.notices
+        .extend(behind(&doc.complete.complete_to, clock::now_ms()));
     if doc.items.as_ref().is_some_and(Vec::is_empty) {
         let of = match families {
             [] => String::new(),

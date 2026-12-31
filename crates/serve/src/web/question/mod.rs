@@ -34,19 +34,17 @@ mod summary;
 mod table;
 mod zaps;
 
-use std::time::SystemTime;
-
 use askama::Template;
 use axum::extract::RawQuery;
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Redirect, Response};
 use axum::routing::get;
+use bigbrotr_core::clock;
 use bigbrotr_core::doc::{
     self, Citation, Complete, FailedTable, Instead, METHODS, Missing, MissingWord, QUESTIONS,
     Rebuilding, StatsQuestion, Theme,
 };
 use bigbrotr_core::time::Date;
-use bigbrotr_core::unix_ms;
 use bigbrotr_core::url::{RelayUrl, escape};
 use bigbrotr_net::site;
 use bigbrotr_query::ReadError;
@@ -340,7 +338,7 @@ async fn answer<Q: Asks>(
     let mut own = Own {
         path: Q::PATH,
         address,
-        today: unix_ms(SystemTime::now()).div_euclid(DAY_MS),
+        today: clock::now_ms().div_euclid(DAY_MS),
         page: rows,
     };
     let asked = Q::of(own.clone(), &mut p);
@@ -533,7 +531,7 @@ fn page<Q: Asks>(
     let context = visit.context();
     let (token, theme) = words(theme);
     let asked_at = own.given("as_of");
-    let now_ms = unix_ms(SystemTime::now());
+    let now_ms = clock::now_ms();
     let mut notices = Vec::new();
     let mut facts = question.facts;
     let mut how = question.how;
@@ -786,7 +784,7 @@ pub(in crate::web) fn failure(context: &Context, of: &FailedTable, complete_to: 
         "The cause: {}. {}; {}.",
         of.reason,
         of.tried(),
-        of.next_try(unix_ms(SystemTime::now()))
+        of.next_try(clock::now_ms())
     ))];
     lines.push(fmt::said(&numbers));
     lines.extend((context.reader.is_ops()).then(|| fmt::said(&format!("{}.", of.says()))));

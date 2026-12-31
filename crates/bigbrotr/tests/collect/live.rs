@@ -116,7 +116,6 @@ async fn new_kind_joins_the_list() {
     assert_eq!(*lists.lock().unwrap(), [of_first.clone()]);
     let target = Target {
         database: db.name().to_owned(),
-        reads_threads: 1,
     };
     let named: Vec<Vec<u16>> = db
         .clickhouse_as(&db.reader().await)

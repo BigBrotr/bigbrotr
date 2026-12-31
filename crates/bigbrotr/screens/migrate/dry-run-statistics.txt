@@ -2,5 +2,6 @@ $ bigbrotr migrate --dry-run
   ch statistics  online  4 tables are counted again
      counted again: active_authors, author_cohort, author_day, relay_list_stats
   ch views       online  no row changes
+  ch access      online  ClickHouse starts again
 config  new keys: none · removed keys: none
 at start: online migrations

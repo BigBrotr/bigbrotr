@@ -30,7 +30,7 @@ use bigbrotr_core::permit::Permit;
 use bigbrotr_core::session::Status;
 use bigbrotr_core::verify::Admitted;
 use bigbrotr_core::{
-    Access, Event, EventId, Kind, Level, Method, PubKey, RelayId, SessionId, unix_ms,
+    Access, Event, EventId, Kind, Level, Method, PubKey, RelayId, SessionId, clock,
 };
 use serde::de::IntoDeserializer;
 use serde::{Deserialize, Serialize, Serializer};
@@ -1784,7 +1784,7 @@ impl Writer {
             .bind(relays)
             .bind(times)
             .bind(w.live.max(w.bulk))
-            .bind(day(unix_ms(SystemTime::now())))
+            .bind(day(clock::now_ms()))
             .execute()
             .await
             .map_err(ch_error("close the open sessions"))?;

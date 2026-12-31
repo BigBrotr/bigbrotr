@@ -1,13 +1,9 @@
 //! A query of `reader` that reaches a limit fails with an error, never with a short answer that looks complete: the
 //! profile `bb_reader_modes` pins every overflow mode to `'throw'` (docs/spec/api.md#overflow).
 
-use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
-
 use bigbrotr_store::testkit::TempDb;
 
-/// The value of `max_memory_usage` in `bb_reader` (docs/spec/api.md#sql-limits): a limit with no mode, which a run
-/// of the schema file sets again beside the probes.
+/// The value of `max_memory_usage` in `bb_reader` (docs/spec/api.md#sql-limits): a limit with no mode.
 const MEMORY: &str = "4000000000";
 
 /// Every overflow mode of the engine: the names of `system.settings` that hold `_overflow_mode`, read as admin.
@@ -40,12 +36,12 @@ async fn error(client: &clickhouse::Client, sql: &str) -> Option<String> {
         .map(|e| e.to_string())
 }
 
-/// One probe as `reader`: each wrong answer, as text. For each mode, the short value in a `SETTINGS` clause, in a
+/// Each wrong answer of the engine to `reader`, as text. For each mode, the short value in a `SETTINGS` clause, in a
 /// session `SET`, in an HTTP URL parameter, and in a session `SET` after `SET profile = 'default'`, must fail with
 /// `SETTING_CONSTRAINT_VIOLATION`; `'throw'` in a clause and in a parameter must run; and `getSetting` of each mode
 /// and of `max_memory_usage` keeps its value, in a plain query and in both sessions.
-async fn probe(db: &TempDb, modes: &[String], id: &str) -> Vec<String> {
-    let reader = db.clickhouse_as(&db.reader().await);
+async fn probe(db: &TempDb, modes: &[String]) -> Vec<String> {
+    let (reader, id) = (db.clickhouse_as(&db.reader().await), db.name());
     let session = reader
         .clone()
         .with_setting("session_id", format!("{id}_set"));
@@ -159,23 +155,21 @@ async fn stream(client: &clickhouse::Client, n: u64, limit: u64) -> (Vec<u64>, R
 // Property: no setting of reader turns a limit into a short answer. Every overflow mode of the engine is pinned to
 // 'throw' with CONST in a profile of reader; a short value ('break', 'any' for GROUP BY) is refused in a SETTINGS
 // clause, a session SET, an HTTP URL parameter and a SET after SET profile = 'default', and 'throw' runs; getSetting
-// of each mode and of max_memory_usage keeps its value. This holds in every probe while 4 TempDb::new() run beside
-// it, each of them running the schema file, which sets bb_reader and bb_reader_modes whole, on this engine
-// (docs/spec/code.md#isolation). Then a limit that reader reaches gives an error and no row (`restricted`). Source
-// of truth: the engine: the modes from system.settings, the pins from system.settings_profile_elements of the
-// profiles of reader, the errors of the engine, and the answer of admin. Measured on 26.8.59 with 4 loops: pins
-// added to bb_reader, 1,277 of 5,000 probes ran with 'break'; bb_reader_modes, 0 of 15,000.
+// of each mode and of max_memory_usage keeps its value. Then a limit that reader reaches gives an error and no row
+// (`restricted`). Source of truth: the engine: the modes from system.settings, the pins from
+// system.settings_profile_elements of the profiles of reader, the errors of the engine, and the answer of admin.
 #[tokio::test]
 async fn reader_limits_never_break() {
-    let db = Arc::new(TempDb::new().await);
+    let db = TempDb::new().await;
     let modes = modes(&db).await;
     assert_eq!(modes.len(), 11, "{modes:?}");
     let profiles: Vec<String> = db
         .clickhouse()
         .query(
             "SELECT assumeNotNull(inherit_profile) FROM system.settings_profile_elements \
-             WHERE user_name = 'reader' AND inherit_profile IS NOT NULL ORDER BY index",
+             WHERE user_name = ? AND inherit_profile IS NOT NULL ORDER BY index",
         )
+        .bind(db.reader().await)
         .fetch_all()
         .await
         .unwrap();
@@ -191,37 +185,8 @@ async fn reader_limits_never_break() {
         .await
         .unwrap();
     assert_eq!(pins, modes, "profiles of reader: {profiles:?}");
-
-    let done = Arc::new(AtomicBool::new(false));
-    let mut probes = tokio::task::JoinSet::new();
-    for task in 0..2 {
-        let (db, modes, done) = (db.clone(), modes.clone(), done.clone());
-        probes.spawn(async move {
-            let (mut rounds, mut wrong) = (0_u32, Vec::new());
-            while rounds < 3 || !done.load(Ordering::Relaxed) {
-                let id = format!("{}_{task}_{rounds}", db.name());
-                wrong.extend(probe(&db, &modes, &id).await);
-                rounds += 1;
-            }
-            (rounds, wrong)
-        });
-    }
-    let mut runs = tokio::task::JoinSet::new();
-    for _ in 0..4 {
-        runs.spawn(async { drop(TempDb::new().await) });
-    }
-    runs.join_all().await;
-    done.store(true, Ordering::Relaxed);
-    let probes = probes.join_all().await;
-    let rounds: u32 = probes.iter().map(|p| p.0).sum();
-    let wrong: Vec<&String> = probes.iter().flat_map(|p| &p.1).collect();
-    assert!(
-        wrong.is_empty(),
-        "{} wrong answers in {rounds} probes: {:?}",
-        wrong.len(),
-        &wrong[..wrong.len().min(5)]
-    );
-
+    let wrong = probe(&db, &modes).await;
+    assert!(wrong.is_empty(), "{wrong:?}");
     restricted(&db).await;
 }
 

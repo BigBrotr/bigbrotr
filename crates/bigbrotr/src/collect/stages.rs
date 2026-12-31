@@ -895,7 +895,7 @@ impl Tally {
 impl Default for Tally {
     fn default() -> Tally {
         Tally::new(
-            crate::date::now_ms(),
+            bigbrotr_core::clock::now_ms(),
             "all",
             (0, Duration::ZERO),
             String::new(),

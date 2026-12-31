@@ -223,7 +223,7 @@ async fn statistics(db: &TempDb) {
         ),
         (
             "delay_first (month, kind, b, late, ins, n)",
-            format!("(202611, 1, 0, 'no', {D}, 6), (202611, 1, 3, 'no', {D}, 1)"),
+            "(202611, 1, 0, 'no', 20758, 6), (202611, 1, 3, 'no', 20758, 1)".to_owned(),
         ),
         (
             "relay_lag (relay, month, b, ins, n)",

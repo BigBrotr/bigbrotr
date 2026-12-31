@@ -37,7 +37,7 @@ use bigbrotr_core::policy::LiveLists;
 use bigbrotr_core::refusal::Refusal;
 use bigbrotr_core::time::created;
 use bigbrotr_core::url::{Network, RelayUrl};
-use bigbrotr_core::{Access, Class, EventId, KindPolicy, RelayId, SessionId, shell_word};
+use bigbrotr_core::{Access, Class, EventId, KindPolicy, RelayId, SessionId, clock, shell_word};
 use bigbrotr_net::actor::status::ReqFilter;
 use bigbrotr_net::actor::{self, Ids, Limits, OwnFault, Report, Shared, Stop, Stored};
 use bigbrotr_net::addr::{Clock, LIVE_ONLY, NewConnection, Table, TokioClock};
@@ -436,7 +436,7 @@ pub(crate) fn command(input: &str, global: &Global, out: &Out) -> u8 {
             own: config.own_hosts.hold(&url),
             collects: config.collects(),
         };
-        let now = SystemTime::now();
+        let now = clock::now();
         let counts = match room(&budget, &url, now, here).await.map_err(Fail::Store)? {
             Ok(counts) => counts,
             Err(no) => return Ok(Err((no, false))),
@@ -487,7 +487,7 @@ pub(crate) fn command(input: &str, global: &Global, out: &Out) -> u8 {
         if let Some(no) = of.no_probe.take() {
             return Ok(Ok(without_class(&url, of, &no, counts.is_some())));
         }
-        let row_of = match admitted(&budget, &url, SystemTime::now(), here)
+        let row_of = match admitted(&budget, &url, clock::now(), here)
             .await
             .map_err(Fail::Store)?
         {
@@ -496,7 +496,7 @@ pub(crate) fn command(input: &str, global: &Global, out: &Out) -> u8 {
         };
         let asked = (url.clone(), asks);
         let (probed, sent) = probe(asked, guard, resolver, ids, DEADLINE, interrupted).await;
-        let at = SystemTime::now();
+        let at = clock::now();
         if let Some(row) = row_of {
             sent.count(&budget, (row, &url), at).await;
         }

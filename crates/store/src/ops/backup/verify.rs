@@ -10,7 +10,7 @@ use std::fmt::{self, Write as _};
 use std::future::{Future, pending};
 use std::time::{Duration, Instant, SystemTime};
 
-use bigbrotr_core::unix_ms;
+use bigbrotr_core::{clock, unix_ms};
 use futures_util::SinkExt;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -386,7 +386,7 @@ async fn act(
     let mut waits = None;
     let work = async {
         // What is known of every backup at the target, with the proofs of this run, for the file beside the backup.
-        let mut known = Proofs::read(target, &found.folders(), unix_ms(SystemTime::now())).await?;
+        let mut known = Proofs::read(target, &found.folders(), clock::now_ms()).await?;
         // Under the lock (`Target::write_collection`). A failed write proves nothing about a chain: no proof row, no
         // mark.
         target.write_collection(store.clickhouse()).await?;
@@ -403,7 +403,7 @@ async fn act(
                 ok: row.ok,
                 detail: row.detail.clone(),
             };
-            known.add(row, unix_ms(SystemTime::now()));
+            known.add(row, clock::now_ms());
         }
         'queues: for (queue, least) in queues(&m.tables, &before, scope) {
             let mut proven = 0;
@@ -414,8 +414,7 @@ async fn act(
                 // `--all` restores each one, or names it as one with no room.
                 let came_back = scope == Scope::Next
                     && last.is_some_and(|p| p.restored.as_ref() == Some(&restored));
-                let waits =
-                    last.is_some_and(|p| proven_lately(p, (all, m), unix_ms(SystemTime::now())));
+                let waits = last.is_some_and(|p| proven_lately(p, (all, m), clock::now_ms()));
                 if proven >= least && (started.elapsed() >= v.time || waits) {
                     break;
                 }
@@ -464,7 +463,7 @@ async fn act(
                     backup: m.id.clone(),
                     piece: e.piece.clone(),
                     cycle: i32::try_from(cycle_now).unwrap_or(i32::MAX),
-                    proven_at: SystemTime::now(),
+                    proven_at: clock::now(),
                     result: if proof.ok { Outcome::Ok } else { Outcome::Fail },
                     detail: proof.detail.clone(),
                     record_bad,
@@ -472,7 +471,7 @@ async fn act(
                     restored: (way == Way::Restore).then_some(restored),
                 };
                 backup_proof::put(lock.pg(), &row).await?;
-                known.add(beside(&row), unix_ms(SystemTime::now()));
+                known.add(beside(&row), clock::now_ms());
                 // The row stands, so a target that takes no file now does not end the proofs of the others.
                 doc.unwritten = write(&own, &known, target, m).await?;
                 doc.ok &= proof.ok;
@@ -590,9 +589,9 @@ type LastProofs = BTreeMap<Name, LastProof>;
 async fn proofs(pg: &tokio_postgres::Client) -> Result<LastProofs, Error> {
     let rows = pg
         .query(
-            "SELECT tbl, partition, piece, CASE WHEN proven_at <= now() THEN proven_at ELSE to_timestamp(0) END, cycle, \
+            "SELECT tbl, partition, piece, CASE WHEN proven_at <= $1 THEN proven_at ELSE to_timestamp(0) END, cycle, \
                result = 'ok', detail, ok_backup, restored, restored_at FROM backup_proof",
-            &[],
+            &[&clock::now()],
         )
         .await
         .map_err(pg_error("read backup_proof"))?;
@@ -745,11 +744,7 @@ pub(crate) async fn cycle_of(
     pg: &tokio_postgres::Client,
     all: &[Manifest],
 ) -> Result<Option<Cycle>, Error> {
-    Ok(standing(
-        all,
-        &proofs(pg).await?,
-        unix_ms(SystemTime::now()),
-    ))
+    Ok(standing(all, &proofs(pg).await?, clock::now_ms()))
 }
 
 /// `cycle_of` on `proofs`. The cycle is the newest one of the proofs of record partitions (0 with none), and `done` the
@@ -1018,7 +1013,7 @@ async fn postgres(
             backup: m.id.clone(),
             piece: m.path_of(f),
             cycle: 0,
-            proven_at: SystemTime::now(),
+            proven_at: clock::now(),
             result: if ok { Outcome::Ok } else { Outcome::Fail },
             detail: detail.clone(),
             record_bad: false,
@@ -1026,7 +1021,7 @@ async fn postgres(
             restored: None,
         };
         backup_proof::put(pg, &row).await?;
-        known.add(beside(&row), unix_ms(SystemTime::now()));
+        known.add(beside(&row), clock::now_ms());
         out.push(PostgresProof {
             table: f.table.clone(),
             rows: f.rows,

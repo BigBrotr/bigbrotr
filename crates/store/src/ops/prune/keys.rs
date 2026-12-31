@@ -238,7 +238,6 @@ async fn is_hidden(
     let of = format!("id8 = unhex('{}')", hex::encode(&id.0[..8]));
     let target = Target {
         database: store.database().await?.to_owned(),
-        reads_threads: 1,
     };
     let found: bool = store
         .clickhouse()

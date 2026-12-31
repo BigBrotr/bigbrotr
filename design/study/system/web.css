@@ -471,7 +471,7 @@ details.fold.others > .filters { margin: 0; }
 /* ---------- whole-page states: empty, error, not found ---------- */
 /* A state page uses the page grid. Its notice is as wide as the half block under it, so the two share an edge;
    the words in a notice keep the measure. */
-.notice p { max-width: var(--measure); }
+.notice p { max-width: var(--measure); overflow-wrap: anywhere; }   /* a value in it, a hash or an address, is as long as it likes */
 main > .notice, .state-page > .notice { max-width: min(calc((100% - var(--s-6)) / 2), calc(var(--measure) + var(--s-5) + 2 * var(--s-4))); }
 main > .notice + .ubox { max-width: min(calc((100% - var(--s-6)) / 2), calc(var(--measure) + var(--s-5) + 2 * var(--s-4))); }   /* the search under a notice ends where it ends */
 @media (max-width: 900px) { main > .notice, .state-page > .notice, main > .notice + .ubox { max-width: none; } }

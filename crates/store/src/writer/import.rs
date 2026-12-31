@@ -11,7 +11,7 @@ use std::time::{Duration, Instant, SystemTime};
 
 use bigbrotr_core::doc::Provenance;
 use bigbrotr_core::verify::Admitted;
-use bigbrotr_core::{Access, Event, EventId, Kind, Level, Method, RelayId};
+use bigbrotr_core::{Access, Event, EventId, Kind, Level, Method, RelayId, clock};
 use serde_json::{Map, Value};
 use tokio_postgres::{Client, GenericClient};
 
@@ -217,10 +217,10 @@ async fn start_job(
             "WITH old AS (UPDATE job SET state = 'running', ended = NULL, \
                  checkpoint = coalesce(CASE WHEN state = 'running' THEN checkpoint END, $2::text::jsonb) \
                WHERE name = $1 RETURNING id, checkpoint), \
-             new AS (INSERT INTO job (name, state, started, checkpoint) SELECT $1, 'running', now(), $2::text::jsonb \
+             new AS (INSERT INTO job (name, state, started, checkpoint) SELECT $1, 'running', $3::timestamptz, $2::text::jsonb \
                WHERE NOT EXISTS (SELECT 1 FROM job WHERE name = $1) RETURNING id, checkpoint) \
              SELECT id, checkpoint::text FROM old UNION ALL SELECT id, checkpoint::text FROM new",
-            &[&name, &first],
+            &[&name, &first, &clock::now()],
         )
         .await
         .map_err(pg_error(at))?;
@@ -426,7 +426,9 @@ impl ImportWriter {
         let (job, key) = (self.job, lock::Key::import(self.run));
         let lock = self.take()?;
         let sql = format!(
-            "UPDATE job SET state = 'done', ended = now() WHERE id = {job}; SELECT pg_advisory_unlock({})",
+            "UPDATE job SET state = 'done', ended = to_timestamp({} / 1000.0) WHERE id = {job}; \
+             SELECT pg_advisory_unlock({})",
+            clock::now_ms(),
             key.sql()
         );
         let done = async {
@@ -548,7 +550,7 @@ impl ImportWriter {
         waited: &mut Option<SystemTime>,
         waits: &mut impl FnMut(SystemTime),
     ) -> Result<(), Error> {
-        let began = *waited.get_or_insert_with(SystemTime::now);
+        let began = *waited.get_or_insert_with(clock::now);
         let mut synced = pin!(self.disk.sync(since));
         loop {
             waits(began);

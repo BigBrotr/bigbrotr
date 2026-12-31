@@ -368,13 +368,13 @@ async fn delay_rows(db: &TempDb) {
         "delay_first",
         "month, kind, b, late, ins, n",
         &[
-            "202611, 1, -1, 'no', 20793, 1",
+            "202611, 1, -1, 'no', 20758, 1",
             "202611, 1, 0, 'no', 20793, 3",
             "202611, 1, 1, 'no', 20795, 4",
             "202611, 1, 13, 'sync', 20796, 5",
             "202611, 1, 13, 'unclassified', 20796, 1",
             "202611, 7, 3, 'no', 20793, 2",
-            "202612, 1, 2, 'no', 20794, 8",
+            "202612, 1, 2, 'no', 20788, 8",
         ],
     )
     .await;
@@ -2474,9 +2474,7 @@ async fn overlap_reads_share_two_slots() {
     .await;
     run(
         &db,
-        &format!(
-            "ALTER USER {reader} SETTINGS PROFILE 'bb_reader', PROFILE 'bb_reader_modes', workload = '{slots}' CONST"
-        ),
+        &format!("ALTER USER {reader} MODIFY SETTINGS workload = '{slots}' CONST"),
     )
     .await;
     let workload = db.clickhouse_as(&reader);

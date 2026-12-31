@@ -2747,7 +2747,7 @@ async fn six_months(db: &bigbrotr_store::testkit::TempDb) {
     let relay = db.store().relay_id(&relay, "operator").await.unwrap();
     let mut writer = db.writer().await;
     let mut epoch = epoch(1);
-    let w = crate::date::now_ms() - 60_000;
+    let w = bigbrotr_core::clock::now_ms() - 60_000;
     for back in 0..6 {
         let month = crate::date::today().months_ago(back).month_start();
         let start = u64::try_from(month.start_ms() / 1_000).unwrap();
@@ -2878,7 +2878,7 @@ fn search_cost_of_the_archive() {
 fn keep_lines() {
     use bigbrotr_store::testkit::TempDb;
 
-    use crate::date::{Date, now_ms};
+    use crate::date::Date;
 
     let runtime = tokio::runtime::Runtime::new().unwrap();
     let month = |back: u32| crate::date::today().months_ago(back).month_start();
@@ -2970,7 +2970,7 @@ fn keep_lines() {
         (keep.first_kept.clone(), &next.month),
         (Some(name(month(6))), &name(month(5)))
     );
-    assert!(next.at_ms > now_ms(), "{keep:?}");
+    assert!(next.at_ms > bigbrotr_core::clock::now_ms(), "{keep:?}");
 
     let doc = check("1KB", live);
     let keep = doc.keep.as_ref().unwrap();

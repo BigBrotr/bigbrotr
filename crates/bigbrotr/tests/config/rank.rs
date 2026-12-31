@@ -199,7 +199,7 @@ fn rank_publish_errors() {
     let refused =
         |service| for_role(&path, service, today(), Some(Ok(fixture(3_000_000)))).is_err();
     assert!(refused(Service::Maintain));
-    assert!(!refused(Service::Census) && !refused(Service::Collect) && !refused(Service::Migrate));
+    assert!(!refused(Service::Census) && !refused(Service::Collect));
     let (path, _) = installation("roles-need", &publishing(&[SEED], relays), &[]);
     let start = |service| for_role(&path, service, today(), Some(Ok(fixture(3_000_000)))).unwrap();
     let none = |_: &str| Some("/nonexistent".to_owned());
@@ -446,7 +446,6 @@ fn shares_with_rank_bound() {
     assert_eq!(split(Service::Maintain).maintain, m.bytes("maintain"));
     assert_eq!(split(Service::Serve).serve, m.bytes("serve"));
     assert_eq!(split(Service::Maintain), split(Service::Collect));
-    assert_eq!(split(Service::Maintain), split(Service::Migrate));
 
     let (path, folder) = installation("no-bound", "", &[]);
     let (plain, _) = checked(&path, &folder, None);
@@ -475,7 +474,7 @@ fn place_databases_have_their_memory() {
         let census = doc.memory.as_ref().unwrap().bytes("census");
         assert!(census >= 2 * 125_263_009 + (64 << 20), "{key}: {census}");
         assert_eq!(need(&doc) - need(&plain), census - (128 << 20), "{key}");
-        for service in [Service::Collect, Service::Maintain, Service::Migrate] {
+        for service in [Service::Collect, Service::Maintain] {
             let start = for_role(&path, service, today(), Some(Ok(fixture(3_000_000)))).unwrap();
             assert_eq!(start.keys.unwrap().split.census, census, "{key}");
         }

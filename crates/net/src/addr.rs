@@ -27,12 +27,12 @@ use std::net::{IpAddr, SocketAddr};
 use std::pin::{Pin, pin};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
-use std::time::{Duration, SystemTime};
+use std::time::Duration;
 
+use bigbrotr_core::clock;
 use bigbrotr_core::pace::{Conns, HOST_CONNS, OwnHosts, Pace, RELAY_CONNS};
 use bigbrotr_core::path::{Opens, Path};
 use bigbrotr_core::refusal::{Pause, Refusal};
-use bigbrotr_core::unix_ms;
 use bigbrotr_core::url::{Network, RelayUrl, reached};
 use tokio::sync::{Notify, mpsc};
 
@@ -118,7 +118,13 @@ impl Clock for TokioClock {
     }
 
     fn unix_ms(&self) -> i64 {
-        unix_ms(SystemTime::now())
+        clock::now_ms()
+    }
+
+    /// By the clock of the host: a test that tells the time puts no machine to sleep.
+    fn ahead_ms(&self) -> i64 {
+        let now = i64::try_from(self.now().as_millis()).unwrap_or(i64::MAX);
+        clock::host_ms().saturating_sub(now)
     }
 
     fn sleep(&self, wait: Duration) -> Pin<Box<dyn Future<Output = ()> + Send>> {

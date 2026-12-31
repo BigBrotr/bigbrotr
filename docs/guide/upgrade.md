@@ -37,6 +37,7 @@ With no [backup target](setup.md#backup) there is no way back, and `upgrade` ask
 | `migrate --dry-run` shows | Your data |
 |---|---|
 | nothing, or `ch views` | everything stays |
+| `ch access` | everything stays; ClickHouse starts again, with the users and the rights of this version |
 | `ch statistics` | everything stays; the numbers of the tables that it names are counted again from your events, and their pages say so until it is done |
 | an error that names another build | nothing goes to the new version: see below |
 
@@ -49,6 +50,8 @@ With no [backup target](setup.md#backup) there is no way back, and `upgrade` ask
   by itself.
 - `status` says `SchemaBehind`: `migrate` did not run, or it stopped in the middle. Type `docker compose up -d` again; no event
   is lost.
+- A command or a role ends with `clickhouse started without the users and rights of this build`: `config env` or the start after it
+  did not run. Type `./bigbrotr config env && docker compose up -d`; nothing was changed.
 - `migrate` is refused with `other columns in tables of the statistics`: you removed old months with `prune` or `keep`, and
   their numbers do not fit this version. Nothing was changed. Go on with the old version, or give these numbers up with the
   command that `migrate` prints and upgrade again.

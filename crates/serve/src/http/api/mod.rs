@@ -11,10 +11,8 @@ pub(crate) mod rank;
 pub(crate) mod relays;
 pub(crate) mod stats;
 
-use std::time::SystemTime;
-
+use bigbrotr_core::clock;
 use bigbrotr_core::time::{self, Axis, End, Time};
-use bigbrotr_core::unix_ms;
 
 use super::{Document, List, Problem, Routes};
 
@@ -44,8 +42,4 @@ pub(crate) fn clock(text: &str, end: End) -> Result<Time, String> {
 /// The parameter `at`: one instant.
 pub(crate) fn instant(text: &str) -> Result<Time, String> {
     clock(text, End::First)
-}
-
-pub(crate) fn now_ms() -> i64 {
-    unix_ms(SystemTime::now())
 }

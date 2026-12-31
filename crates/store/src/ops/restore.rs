@@ -1,10 +1,9 @@
 //! `bigbrotr restore <id>` (docs/spec/deploy.md#restore, docs/spec/cli.md#backup): one backup written into empty
 //! engines, under the job lock `backup`. It never merges into a running record: engines that hold a row are refused
 //! with exit 2 and nothing changed. The order: the confirmation, the empty check, the schema check,
-//! `bigbrotr.toml.restored`, the migrations up to the backup's schema (tables, users, grants, profiles and views that
-//! no backup holds), the user step (the passwords of the secret files), the ClickHouse tables with no month, the
-//! PostgreSQL files, each month from its piece and chain, what a damaged month costs (`lost`), `reconcile`, the sample
-//! check, and the removal of the events without a restored sighting and the marks of their insert days. Each partition
+//! `bigbrotr.toml.restored`, the migrations up to the backup's schema, the ClickHouse tables with no month, the PostgreSQL
+//! files, each month from its piece and chain, what a damaged month costs (`lost`), `reconcile`, the sample check, and the
+//! removal of the events without a restored sighting and the marks of their insert days. Each partition
 //! is proven as it comes back, by the way of `backup verify` (`Bring`). No backup holds a locator: each is `rebuilding`
 //! from the first row on, until its whole rebuild ends. A restore does not continue: the table `restore_mark` names one
 //! that stopped.
@@ -15,8 +14,9 @@ use std::collections::BTreeMap;
 use std::future::{Future, pending};
 use std::io::ErrorKind;
 use std::path::Path;
-use std::time::{Duration, SystemTime};
+use std::time::Duration;
 
+use bigbrotr_core::clock;
 use bigbrotr_core::shell_word;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -43,7 +43,6 @@ use super::{
 use crate::canon;
 use crate::disk::{self, DiskFreeMin, PartitionSize, Volume};
 use crate::disk_sync;
-use crate::migrations::users::{UserError, set_users};
 use crate::migrations::{self, Files, Options};
 use crate::pg::lock::{self, Key};
 use crate::pg::rows::derived::Derived;
@@ -79,8 +78,8 @@ fn name(s: &str) -> Result<String, String> {
 }
 
 impl Args {
-    /// The command of the binary: the target of `--from`, else of `Facts`; the secret files, the users and the path of
-    /// `bigbrotr.toml.restored` of `Facts`. Ctrl-C stops it.
+    /// The command of the binary: the target of `--from`, else of `Facts`; the path of `bigbrotr.toml.restored` of
+    /// `Facts`. Ctrl-C stops it.
     pub async fn run(self, store: &Store, begin: Begin<'_>) -> Result<OpsReport, Error> {
         let Args {
             id,
@@ -95,13 +94,10 @@ impl Args {
                 .await
                 .map(|d| OpsReport::RestorePlan(Box::new(d)));
         }
-        let users: Vec<&str> = facts.users.iter().map(String::as_str).collect();
         let r = Restore {
             id: &id,
             from: from.as_deref(),
             confirm: confirm.as_deref(),
-            secrets: &facts.secrets,
-            users: &users,
             config_out: &facts.restored,
             lock_wait: LOCK_WAIT,
             s3_tries: BACKUP_TRIES,
@@ -165,10 +161,6 @@ pub struct Restore<'a> {
     pub from: Option<&'a str>,
     /// `--confirm`: the id of the backup that `id` names, never its tag (docs/spec/cli.md#backup).
     pub confirm: Option<&'a str>,
-    /// The folder of the secret files `ch_<user>` of the user step.
-    pub secrets: &'a Path,
-    /// The SQL users of the user step (`migrations::users::USERS` in the binary).
-    pub users: &'a [&'a str],
     /// Where the `bigbrotr.toml` of the backup goes: `bigbrotr.toml.restored` of the install folder.
     pub config_out: &'a Path,
     pub lock_wait: Duration,
@@ -495,11 +487,11 @@ async fn ended(pg: &tokio_postgres::Client, doc: &RestoreDoc, more: i64) -> Resu
     pg.batch_execute("BEGIN").await.map_err(at())?;
     if doc.scrub.ok {
         let args = serde_json::json!({ "id": doc.id });
-        job::done(pg, job::RESTORE, &args, SystemTime::now()).await?;
+        job::done(pg, job::RESTORE, &args, clock::now()).await?;
     }
     if more != 0 {
         let args = serde_json::json!({ "events": more });
-        job::done(pg, job::RECOUNT, &args, SystemTime::now()).await?;
+        job::done(pg, job::RECOUNT, &args, clock::now()).await?;
     }
     job::backup_is_due(pg).await?;
     pg.batch_execute("DROP TABLE restore_mark; COMMIT")
@@ -627,17 +619,6 @@ async fn restore(
     )
     .await?;
     let since = store.disk().since();
-    set_users(store, r.secrets, r.users, None)
-        .await
-        .map_err(|e| match e {
-            UserError::Secret { .. } => Error::RestoreRefused {
-                reason: format!("{e}; the engines hold the schema of the backup and no data"),
-                fix: "write the secret file (one line, the password; owned by the user that runs bigbrotr, mode \
-                      0600), then run restore again"
-                    .to_owned(),
-            },
-            UserError::Engine(e) => e,
-        })?;
     let mut record = Record::of(store, target, of, r).await?;
     mark(lock.pg(), &m.id).await?;
     let first = async {
@@ -660,7 +641,7 @@ async fn restore(
     record.months().await?;
     let (tables, damaged) = (record.done, record.damaged);
     settle(store, lock.pg(), m, &damaged).await?;
-    view_tables::fill(store.clickhouse(), SystemTime::now()).await?;
+    view_tables::fill(store.clickhouse(), clock::now()).await?;
     let reconcile = reconcile::run(store).await?;
     let scrub = scrub::check(
         store,
@@ -929,11 +910,11 @@ const NO_NIP66: &str = "DELETE FROM own_events WHERE publication = 'nip66'";
 /// The NIP-85 events of the backup stay, as the keys that a later run deletes. Their relays can hold newer ones, so the
 /// signing of maintain (`jobs::nip85`) dates every event after this time (docs/spec/nip85.md#signing).
 const NIP85_AFTER: &str = "\
-WITH said AS (SELECT jsonb_build_object('after', ceil(extract(epoch FROM now()))::bigint) AS after),
+WITH said AS (SELECT jsonb_build_object('after', ceil(extract(epoch FROM $1::timestamptz))::bigint) AS after),
 up AS (UPDATE job SET checkpoint = coalesce(checkpoint, '{}') || said.after FROM said
        WHERE id = (SELECT max(id) FROM job WHERE name = 'nip85') RETURNING id)
 INSERT INTO job (name, state, started, ended, checkpoint)
-SELECT 'nip85', 'done', now(), now(), said.after FROM said WHERE NOT EXISTS (SELECT FROM up)";
+SELECT 'nip85', 'done', $1, $1, said.after FROM said WHERE NOT EXISTS (SELECT FROM up)";
 
 /// Every PostgreSQL file of the backup, checked by its BLAKE3 and loaded in one transaction with the state of the
 /// locators (`rebuild::lost`) and the jobs and the state of the statistics tables (`rebuild::queue_statistics`,
@@ -962,7 +943,7 @@ async fn load_postgres(
         pg.batch_execute(NO_NIP66)
             .await
             .map_err(pg_error("remove the NIP-66 events of the backup"))?;
-        pg.batch_execute(NIP85_AFTER)
+        pg.execute(NIP85_AFTER, &[&clock::now()])
             .await
             .map_err(pg_error("date the NIP-85 events after the restore"))?;
         role_status::without_statistics(pg).await?;
@@ -1246,10 +1227,10 @@ async fn unmark(pg: &tokio_postgres::Client) -> Result<(), Error> {
 /// docs/spec/data.md#write-chain, "After a restore": the events from the insert day `cut` on that `doctor` would count as
 /// events with no sighting are removed, a part of its check at a time. Returns how many.
 async fn orphans(store: &Store, cut: i32) -> Result<u64, Error> {
-    let ch = store.clickhouse();
+    let ch = bulk::limited(store.clickhouse());
     let at = || ch_error("remove the events without a restored sighting");
     let mut removed = 0;
-    for filter in doctor::unsighted_from(ch, cut).await? {
+    for filter in doctor::unsighted_from(&ch, cut).await? {
         let n: u64 = ch
             // The events, not their copies: an unmerged repeat row is one event (docs/spec/data.md#exact-counts).
             .query(&format!(

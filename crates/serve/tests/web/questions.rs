@@ -12,7 +12,7 @@ use bigbrotr_serve::{http, web};
 use bigbrotr_store::pg::rows::governor;
 use bigbrotr_store::testkit::TempDb;
 use futures_util::{StreamExt, stream};
-use serde_json::Value;
+use serde_json::{Value, json};
 
 use crate::analytics::{fill, more_relays};
 use crate::common::{OPS, app, asked, keeping, private, query_storing, start, tick};
@@ -67,7 +67,7 @@ pub(crate) async fn a_year() -> TempDb {
         ),
         format!(
             "INSERT INTO delay_first (month, kind, b, late, ins, n) \
-             SELECT {month}, kind, b, 'no', {D}, 4000 / (1 + b) FROM numbers(13) \
+             SELECT {month}, kind, b, 'no', {first}, 4000 / (1 + b) FROM numbers(13) \
              ARRAY JOIN [1, 7] AS kind ARRAY JOIN range(12) AS b"
         ),
         format!(
@@ -1352,7 +1352,7 @@ pub(crate) async fn ten_years() -> TempDb {
         ),
         format!(
             "INSERT INTO delay_first (month, kind, b, late, ins, n) \
-             SELECT {month}, kind, b, 'no', {D}, 123456 / (1 + b) FROM numbers(121) {kinds} ARRAY JOIN range(24) AS b"
+             SELECT {month}, kind, b, 'no', {first}, 123456 / (1 + b) FROM numbers(121) {kinds} ARRAY JOIN range(24) AS b"
         ),
         format!(
             "INSERT INTO relay_kind_month (relay, month, kind, ins, n) \
@@ -1610,9 +1610,7 @@ async fn the_first_month_has_its_answer() {
         format!(
             "INSERT INTO replication (month, kind, k, ins, delta) VALUES (202612, 1, 1, {D}, 1000), (202612, 1, 4, {D}, 3000)"
         ),
-        format!(
-            "INSERT INTO delay_first (month, kind, b, late, ins, n) VALUES (202612, 1, 3, 'no', {D}, 3200)"
-        ),
+        "INSERT INTO delay_first (month, kind, b, late, ins, n) VALUES (202612, 1, 3, 'no', 20788, 3200)".to_owned(),
     ] {
         ch(&db, &sql).await;
     }
@@ -1702,6 +1700,100 @@ async fn the_first_month_has_its_answer() {
             "{target}: {text}"
         );
     }
+}
+
+// Property: a month has a delay when an event came live on its first day; else its notes came late, whatever their number,
+// and the page says from when live ran in the place of the number, in the answer, in the list of the months and on the page
+// of the kind; with no live arrival at all it says that. Source of truth: the rows written here,
+// docs/spec/statistics.md#summary-views.
+#[tokio::test]
+async fn a_month_that_live_did_not_hear_has_no_delay() {
+    let db = world_with(&[]).await;
+    for table in ["kind_day", "delay_first"] {
+        ch(&db, &format!("TRUNCATE TABLE {table}")).await;
+    }
+    let notes = "INSERT INTO kind_day (day, kind, ins, n, bytes, readded) \
+                 VALUES ('2026-11-03', 1, 20788, 8600, 100, 0), ('2026-11-03', 7, 20788, 40, 100, 0)";
+    ch(&db, notes).await;
+    let first = json!({"from_s": 4, "to_s": 8});
+    // the kind and the insert day of a live arrival, in the order of the days
+    let cases = [
+        (vec![(1, "2026-11-20")], json!("2026-11-20"), Value::Null),
+        // a day is of every kind
+        (
+            vec![(7, "2026-11-01"), (1, "2026-11-20")],
+            json!("2026-11-01"),
+            first,
+        ),
+        (vec![], Value::Null, Value::Null),
+    ];
+    for (arrivals, live_from, half) in cases {
+        ch(&db, "TRUNCATE TABLE delay_first").await;
+        for (kind, day) in &arrivals {
+            let row = format!("(202611, {kind}, 3, 'no', toUInt16(toDate('{day}')), 30)");
+            ch(
+                &db,
+                &format!("INSERT INTO delay_first (month, kind, b, late, ins, n) VALUES {row}"),
+            )
+            .await;
+        }
+        let addr = open(&db).await;
+        let delay = page(addr, "/stats/delay").await;
+        let item = document(addr, &delay, 0).await["items"][0].clone();
+        assert_eq!((&item["kind"], &item["live_from"]), (&json!(1), &live_from));
+        assert_eq!(
+            (&item["p50_s"], &item["p95_s"]),
+            (&half, &half),
+            "{live_from}"
+        );
+        let is_live = arrivals.iter().any(|(kind, _)| *kind == 1);
+        assert_eq!(item["events_live"], if is_live { 30 } else { 0 });
+        let text = words(&delay);
+        let of_kind = words(&page(addr, "/kinds/1").await);
+        let (answer, cell) = match (is_live, half.is_null()) {
+            (true, false) => (
+                "half of the notes of November 2026 that came live",
+                "under 8 s",
+            ),
+            (true, true) => (
+                "No delay of the notes of November 2026",
+                "live from 20 November 2026",
+            ),
+            (false, _) => ("No live arrival of the notes", "no live arrival"),
+        };
+        assert!(text.contains(answer), "{live_from}: {text}");
+        assert_eq!(
+            text.contains(" after its date, half of"),
+            !half.is_null(),
+            "{text}"
+        );
+        assert_eq!(rows(&delay, "months")[0][3..], [cell, cell]);
+        // a month with no arrival has no number whose coverage could be low
+        let coverage = if is_live { " (low coverage)" } else { "" };
+        let tile = format!("First live arrival, November 2026{coverage}{cell}");
+        assert!(of_kind.contains(&tile), "{tile}: {of_kind}");
+    }
+
+    // an installation of this month has its notes of November from history, those of its own month from live, and one that
+    // is dated in the month to come
+    let live = "INSERT INTO delay_first (month, kind, b, late, ins, n) \
+                VALUES (202612, 1, 3, 'no', 20795, 30), (202701, 1, -1, 'no', 20795, 1)";
+    let notes = "INSERT INTO kind_day (day, kind, ins, n, bytes, readded) \
+                 VALUES ('2026-12-08', 1, 20795, 40, 100, 0), ('2027-01-05', 1, 20795, 1, 100, 0)";
+    for sql in [live, notes] {
+        ch(&db, sql).await;
+    }
+    let delay = page(open(&db).await, "/stats/delay?until=2027-01").await;
+    let last = rows(&delay, "months").pop().unwrap();
+    assert_eq!(last[2..], ["1", "not known", "not known"], "{last:?}");
+    let text = words(&delay);
+    for part in [
+        "No delay of the notes of December 2026",
+        "the next one came on 8 December 2026",
+    ] {
+        assert!(text.contains(part), "{part}: {text}");
+    }
+    assert!(!text.contains("No live arrival of the notes"), "{text}");
 }
 
 // Property (`web::a_month_that_waits_is_no_failure`): while the last closed month waits for its count and an older one was
@@ -1907,7 +1999,7 @@ async fn the_answer_goes_past_the_page() {
         "INSERT INTO kind_day (day, kind, ins, n, bytes, readded) \
          SELECT toDate('2025-09-01'), 8, 20796, 70, 100, 0",
         "INSERT INTO replication (month, kind, k, ins, delta) VALUES (202508, 6, 1, 20796, 5), (202509, 6, 1, 20796, 5)",
-        "INSERT INTO delay_first (month, kind, b, late, ins, n) VALUES (202509, 8, 3, 'no', 20796, 60)",
+        "INSERT INTO delay_first (month, kind, b, late, ins, n) VALUES (202509, 8, 3, 'no', 20332, 60)",
         "INSERT INTO author_volume_month (month, scope, kind, label, b, authors, events, in_no_other, top, as_of) \
          VALUES ('2025-08-01', 'kind', 6, '', 0, 11, 40, 1, [9], 20796), \
                 ('2025-09-01', 'kind', 6, '', 0, 12, 40, 1, [9], 20796)",

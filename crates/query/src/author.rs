@@ -32,6 +32,7 @@ use crate::doors::{Rest, USE_SQL, refused};
 use crate::error::date;
 use crate::presence::{DELETION, VANISH};
 use crate::provenance::{Days, is_in};
+use crate::walk::now_s;
 use crate::{Budget, Query, ReadError};
 
 const PROFILE: u16 = 0;
@@ -640,7 +641,8 @@ impl<'a> Author<'a> {
             .replace("{OFF_TO}", &off_to.to_string())
             .replace("{FROM}", &from.to_string())
             .replace("{OLDEST}", &format!("({from}, {kind}, unhex('{id}'))"))
-            .replace("{RESTRICTED}", &restricted());
+            .replace("{RESTRICTED}", &restricted())
+            .replace("{NOW}", &now_s().to_string());
         let rows: Vec<Checked> = self
             .q
             .read(&sql, "outbox check of the author", self.rest)
@@ -721,7 +723,8 @@ impl<'a> Author<'a> {
             .replace("{REQUESTS}", &written.with_deletions())
             .replace("{P}", &self.key)
             .replace("{T}", &day.to_string())
-            .replace("{W}", if one_time_key { "1" } else { "0" });
+            .replace("{W}", if one_time_key { "1" } else { "0" })
+            .replace("{NOW}", &now_s().to_string());
         let reads = self.rest.extra(async |rest| -> Result<_, LookupError> {
             let rows: Vec<(u64, u64, u64, u64)> =
                 self.q.read(&sql, "marks of the author", rest).await?;

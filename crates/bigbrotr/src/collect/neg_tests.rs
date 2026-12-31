@@ -16,7 +16,7 @@ use bigbrotr_core::session::Status;
 use bigbrotr_core::url::{RelayUrl, canonical};
 use bigbrotr_core::verify::admit;
 use bigbrotr_core::{
-    Class, Event, EventId, KindPolicy, Level, Method, Received, RelayId, SessionId,
+    Class, Event, EventId, KindPolicy, Level, Method, Received, RelayId, SessionId, clock,
 };
 use bigbrotr_net::actor::{self, Ids, Limits, Report, SessionEnd, Shared, Stop};
 use bigbrotr_net::addr::{Clock, Table, TokioClock};
@@ -43,7 +43,6 @@ use super::scheduler::plan::{self, Inputs};
 use super::scheduler::range::Range;
 use super::scheduler::samples;
 use super::scheduler::ways::Ways;
-use crate::date::now_ms;
 
 /// The UTC months of the test, from the calendar: 2023-10-01, 2023-11-01 and 2023-12-01 at 00:00.
 const OCT_1: u64 = 1_696_118_400;
@@ -121,7 +120,7 @@ fn copy(e: &Event, relay: RelayId, session: SessionId, pool: &Pool) -> Report {
         method: Method::Req,
         access: bigbrotr_core::Access::Anon,
         raw: e.to_json().into(),
-        recv_ms: now_ms(),
+        recv_ms: clock::now_ms(),
         permit: pool.try_take(PoolKind::History, 1).unwrap(),
     };
     let copy = admit(&r, &KindPolicy::all(Level::Full), 512 << 10, |_| None).unwrap();
@@ -432,7 +431,7 @@ async fn unserved_id_covers_window() {
             access: bigbrotr_core::Access::Anon,
             method: Method::Req,
             filter: "{}".into(),
-            started_ms: now_ms(),
+            started_ms: clock::now_ms(),
             retries: None,
             asked: true,
             resumes: false,

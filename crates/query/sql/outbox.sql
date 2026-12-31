@@ -69,7 +69,7 @@ WITH
     SELECT created_at, id, kind, d, ins > {OFF_TO} AS is_recorded,
            kind IN (0, 3) OR kind BETWEEN 10000 AND 19999 OR kind BETWEEN 30000 AND 39999 AS is_version,
            -- as bb.event: a number of more than 19 digits is never in the past, and 0 is no expiration
-           match(expiration, '^0*[1-9][0-9]{0,18}$') AND toUInt64OrZero(expiration) <= toUnixTimestamp(now())
+           match(expiration, '^0*[1-9][0-9]{0,18}$') AND toUInt64OrZero(expiration) <= {NOW}
              AS is_expired,
            toYYYYMM(toDateTime(created_at, 'UTC')) AS month,
            month NOT IN (SELECT arrayJoin(JSONExtract(arg, 'Array(UInt32)')) FROM prunes

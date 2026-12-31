@@ -154,9 +154,9 @@ async fn a_build_goes_back_in_time() {
     }
 }
 
-// Property: in an installation the index goes by the setting of `collect`, also beside a user of the operator whose name
+// Property: the index goes by the setting of the `collect` of its database, also beside a user of the operator whose name
 // ends in `_collect` and who may read the record: that one excludes the index from its inserts. Source of truth: the
-// setting of `collect`, as the engine lists it.
+// setting of that `collect`, as the engine lists it.
 #[tokio::test]
 async fn a_user_of_the_operator_is_not_collect() {
     const SETTING: &str = "exclude_materialize_skip_indexes_on_insert";
@@ -170,8 +170,9 @@ async fn a_user_of_the_operator_is_not_collect() {
         .clickhouse()
         .query(
             "SELECT count() > 0 FROM system.settings_profile_elements \
-             WHERE user_name = 'collect' AND setting_name = ? AND value = 'search_text'",
+             WHERE user_name = ? AND setting_name = ? AND value = 'search_text'",
         )
+        .bind(db.user("collect"))
         .bind(SETTING)
         .fetch_one()
         .await

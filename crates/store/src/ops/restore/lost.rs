@@ -4,8 +4,8 @@
 //! (`hopeless`).
 
 use std::collections::BTreeSet;
-use std::time::SystemTime;
 
+use bigbrotr_core::clock;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
@@ -208,7 +208,7 @@ pub(super) async fn settle(
             backup: m.id.clone(),
             piece: piece.map_or_else(String::new, |e| e.piece.clone()),
             cycle: 0,
-            proven_at: SystemTime::now(),
+            proven_at: clock::now(),
             result: Outcome::Fail,
             detail: Some(d.detail.clone()),
             record_bad: false,

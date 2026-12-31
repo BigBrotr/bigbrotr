@@ -84,8 +84,10 @@ pub(crate) use loaded::{loaded, shown, why};
 pub(crate) use phase_two::{OF_THE_RELAYS, connections_short, live_above_the_cap, sized_values};
 pub(crate) use rank::Rank;
 pub(crate) use reference::{ConfigKey, ConfigKeysDoc};
+#[cfg(test)]
+pub(crate) use role::for_role;
 pub(crate) use role::{
-    BACKUP_URL, Given, INSTANCE, Start, for_role, refused, role_file, role_hash, shown_file, start,
+    BACKUP_URL, Given, INSTANCE, Start, refused, role_file, role_hash, shown_file, start,
 };
 use seeds::Seeds;
 pub(crate) use size::GB;
@@ -1026,7 +1028,7 @@ impl File {
         self.outward(config);
         self.ranking(config);
         self.memory_parts(config);
-        if let Some(Service::Migrate | Service::Maintain | Service::Serve) = self.service {
+        if let Some(Service::Maintain | Service::Serve) = self.service {
             return None;
         }
         let seeds = seeds.unwrap_or_else(|| match config.relays {
