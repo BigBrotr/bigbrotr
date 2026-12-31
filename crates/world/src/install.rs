@@ -10,7 +10,7 @@ use std::process::{Child, Command, Stdio};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use bigbrotr_store::migrations::users::USERS;
+use bigbrotr_store::migrations::access::USERS;
 use bigbrotr_store::ops::backup::target::Target;
 use bigbrotr_store::testkit::TempDb;
 use serde_json::Value;
@@ -207,10 +207,9 @@ impl Installation {
         }
     }
 
-    /// Runs `args`, which make the tables, and gives the databases users of their own.
-    pub(crate) async fn made_by(mut self, args: &[&str]) -> Installation {
+    /// Runs `args`, which make the tables.
+    pub(crate) async fn made_by(self, args: &[&str]) -> Installation {
         self.runs("migrate", args).await;
-        self.db = self.db.with_own_users().await;
         self
     }
 

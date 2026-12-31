@@ -112,7 +112,7 @@ async fn a_page_shows_the_answer_of_its_request(addr: SocketAddr) {
 
 /// Whatever a page has room for, its links lead to every row: page after page, and in one file.
 async fn every_row_is_a_link_away(addr: SocketAddr) {
-    let first = page(addr, &format!("{PAGE}?limit=100&since=all")).await;
+    let first = page(addr, &format!("{PAGE}?limit=500&since=all")).await;
     let file = links(within(&first, "cite"))
         .into_iter()
         .find(|href| href.contains("format=csv"));

@@ -172,9 +172,14 @@ mod tests {
             cores: 4,
         });
         let access = limits.fill(ACCESS);
-        let all = [CLICKHOUSE[0].sql, STATISTICS.as_str(), VIEWS.as_str(), &access]
-            .map(statements)
-            .concat();
+        let all = [
+            CLICKHOUSE[0].sql,
+            STATISTICS.as_str(),
+            VIEWS.as_str(),
+            &access,
+        ]
+        .map(statements)
+        .concat();
         assert!(all.len() > 200, "{}", all.len());
         for statement in all {
             let statement = &target.statement(statement);

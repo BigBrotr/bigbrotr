@@ -30,8 +30,12 @@ use crate::http::{Pages, Problem, params};
 
 /// The rows of the list where the reader asks for no other number.
 const ROWS: u16 = 25;
-/// The most rows that a page of the API has: some years of one kind.
-const MONTHS: u16 = 500;
+/// The most rows of the list that a page has room for.
+const MOST_ROWS: u16 = 75;
+/// The most months that a page has room for.
+const MOST_MONTHS: usize = 24;
+/// The most rows that a page of the API has: more of one kind than those months have.
+const OF_KIND: u16 = 500;
 /// The parameters of the list, which the form has not.
 const OF_THE_LIST: [&str; 4] = ["sort", "limit", "cursor", "format"];
 
@@ -136,9 +140,11 @@ impl Shown<'_> {
             let errors = vec![ProblemField::new("format", why)];
             return Err(ReadError::InvalidFilter { errors });
         }
-        if !self.address.has("limit") {
-            asked.limit = ROWS;
-        }
+        asked.limit = if self.address.has("limit") {
+            asked.limit.min(MOST_ROWS)
+        } else {
+            ROWS
+        };
         let list = self.ask(visit, asked).await?;
         let first = list
             .table
@@ -151,7 +157,7 @@ impl Shown<'_> {
         let asked = Asked {
             kinds: kind_of(first).map_or(list.asked.kinds.clone(), |kind| vec![kind]),
             order: self.question.orders[0],
-            limit: MONTHS,
+            limit: OF_KIND,
             ..list.asked.clone()
         };
         let of_kind = self.ask(visit, asked).await?;
@@ -339,7 +345,7 @@ impl Shown<'_> {
         ))
     }
 
-    /// Every month from the first one with a number to the last one, the newest first.
+    /// Every month from the last one with a number back to the first one, as far as there is room.
     fn months(&self, read: &Read) -> Option<Block> {
         let mut months: BTreeMap<&str, BTreeMap<&Cell, &Cell>> = BTreeMap::new();
         for (month, of, number) in &read.table.by_month {
@@ -354,6 +360,8 @@ impl Shown<'_> {
             .map(questions::month_of)
             .collect();
         all.reverse();
+        let has_more = all.len() > MOST_MONTHS || read.answer.next.is_some();
+        all.truncate(MOST_MONTHS);
         let kinds: Vec<String> = read.asked.kinds.iter().map(u16::to_string).collect();
         let kinds = kinds.join(",");
         let rows = all.iter().map(|month| {
@@ -385,7 +393,7 @@ impl Shown<'_> {
             .iter()
             .map(|kind| format!("{}, ", kind_said(*kind)));
         let head = format!("{}month by month", of.collect::<String>());
-        let rest = read.answer.next.as_ref().and_then(|_| {
+        let rest = has_more.then_some(()).and_then(|()| {
             let csv = self.file(&[("kinds", &*kinds)])?;
             Some(with(
                 "The months before are in {}.",
@@ -523,18 +531,22 @@ impl Shown<'_> {
         given.map_or("", |(_, value)| value)
     }
 
-    /// A cell of the list: the month leads to this page for it alone, and the number of the events to that of `kind`.
+    /// A cell of the list: the month leads to the page whose picture is of this row, the kind to its own page.
     fn cell(&self, answer: &Answer, kind: Option<u16>, cell: &Cell) -> Html {
-        match (cell, kind) {
-            (Cell::Month(month), _) => {
-                let href = self.to(&["since", "until", "cursor"], &[("month", month)]);
-                link(href, month_of(answer, month))
+        match cell {
+            Cell::Month(month) => {
+                let kind = kind.map(|kind| kind.to_string());
+                let kind = kind.iter().map(|kind| ("kinds", kind.as_str()));
+                let with: Vec<_> = [("month", month.as_str())]
+                    .into_iter()
+                    .chain(kind)
+                    .collect();
+                link(
+                    self.to(&["since", "until", "cursor"], &with),
+                    month_of(answer, month),
+                )
             }
-            (Cell::Kind(kind), _) => self.kind(*kind),
-            (Cell::Events(_), Some(kind)) => {
-                let href = self.to(&["cursor"], &[("kinds", &kind.to_string())]);
-                link(href, value(cell))
-            }
+            Cell::Kind(kind) => self.kind(*kind),
             _ => value(cell),
         }
     }

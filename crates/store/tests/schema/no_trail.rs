@@ -10,7 +10,7 @@ use bigbrotr_replay::cases::Cases;
 use bigbrotr_store::migrations::statements;
 use regex::Regex;
 
-use super::BESIDE;
+use super::beside;
 
 /// The folders and the file that the checks read, from the root of the repository: the paths of the product. A test
 /// file, a study of `gates/` and a tool hold relay paths and test inputs that are no mark of the product.
@@ -251,7 +251,7 @@ fn findings(files: &[(String, String)]) -> Vec<String> {
         }
         for f in &found {
             let file = format!("{engine}/{f}");
-            let beside = engine == "clickhouse" && BESIDE.iter().any(|(beside, _)| f == beside);
+            let beside = engine == "clickhouse" && beside().iter().any(|(beside, _)| f == beside);
             let listed = beside || AFTER_THE_TAG.contains(&file.as_str());
             if *f != "0001_record.sql" && !listed {
                 out.push(format!(
@@ -261,7 +261,7 @@ fn findings(files: &[(String, String)]) -> Vec<String> {
         }
     }
     for (path, text) in files.iter().filter(|(p, _)| {
-        let mut names = BESIDE.iter().map(|(name, _)| *name);
+        let mut names = beside().into_iter().map(|(name, _)| name);
         let file = p
             .strip_prefix("migrations/")
             .and_then(|p| p.split_once('/'));
