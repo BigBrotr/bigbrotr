@@ -9,12 +9,12 @@ use std::collections::HashSet;
 use bigbrotr_core::doc::EventBody;
 use bigbrotr_core::policy::KindClass;
 use bigbrotr_core::{EventId, Kind};
-use bigbrotr_store::lookup::{Asked, d_of, latest, versioned};
+use bigbrotr_store::lookup::{Keys, d_of, latest, versioned};
 use serde::Deserialize;
 
 use super::estimate::sum;
 use super::marks::Versioned;
-use super::{Body, FINAL, Item, Reads, SET, Source, between, of_kinds, tagged};
+use super::{AUTHORS, Body, FINAL, Item, Reads, SET, Source, between, of_kinds, tagged};
 use crate::cursor::Key;
 use crate::doors::USE_SQL;
 use crate::filter::Filter;
@@ -322,7 +322,7 @@ impl Reads<'_> {
             return Ok(None);
         }
         // a few versions, each by its key
-        if self.named(f).is_some() {
+        if self.is_named(f) {
             return Ok(None);
         }
         // the key of `events` has no `p` tag: a scan would read the events of others
@@ -332,9 +332,7 @@ impl Reads<'_> {
         let range = between(f.since.unwrap_or(0), f.until);
         let mut key: Vec<String> = of_kinds("kind", f).into_iter().collect();
         if !f.authors.is_empty() {
-            // once for all the reads of the statement: as literals 1,000 of them pass the longest text of one
-            let authors = "SELECT toFixedString(unhex(arrayJoin({authors:Array(String)})), 32)";
-            key.push(format!("pubkey IN ({authors})"));
+            key.push(AUTHORS.to_owned());
         }
         let key: String = key.iter().map(|c| format!(" AND {c}")).collect();
         let has_versions = |kind: &u16| Kind(*kind).has_versions();
@@ -353,7 +351,7 @@ impl Reads<'_> {
             // only then the tags are read
             let has_d = f.kinds.is_empty() || f.kinds.iter().any(is_addressable);
             let d = |of: &str| if has_d { d_of(of) } else { "''".to_owned() };
-            let asked = Asked {
+            let asked = Keys {
                 closed: &all,
                 stored: &all,
                 d: &d(""),

@@ -152,11 +152,10 @@ fn times(locator: Locator, of: &[&Coordinate]) -> String {
 }
 
 /// The versions `from` to `from + take` of each of `of`, the newest first, at equal `created_at` the lowest id first: all, or
-/// with the look `before` at a locator those at its times. It can lack the rows of the epochs that are not acknowledged:
-/// their times come from `by_arrival`, which names each body before it is stored.
+/// those at the times of the condition `times`.
 fn newest(
     of: &[&Coordinate],
-    (by, before): (By, Option<&Look>),
+    (by, times): (By, Option<&str>),
     until: Option<u64>,
     (from, take): (usize, usize),
 ) -> String {
@@ -169,15 +168,8 @@ fn newest(
         By::Key => "toFixedString('', 32)",
         By::Address => "BLAKE3(arrayFirst(t -> t[1] = 'd', tags)[2])",
     };
-    if let Some(before) = before {
-        let author = |c: &Coordinate| format!("({}, {})", c.kind.0, unhex(&c.pubkey.0[..4]));
-        let _ = write!(
-            stored,
-            " AND created_at IN ({} UNION ALL SELECT created_at FROM bigbrotr.by_arrival WHERE {} AND (kind, pk4) IN ({}))",
-            times(before.locator, of),
-            before.epochs(),
-            list(of, author)
-        );
+    if let Some(times) = times {
+        let _ = write!(stored, " AND {times}");
     }
     if by == By::Address {
         let of = list(of, |c| {
@@ -257,29 +249,57 @@ impl Reads<'_> {
         (by, locator): (By, Locator),
         until: Option<u64>,
     ) -> Result<(Option<HashMap<Key, Versions>>, u64), LookupError> {
-        let before = self.door.store.look(locator).await?;
-        if before.complete().is_err() || !self.is_least(of, locator).await? {
+        let Some((before, times)) = self.times_of(of, locator, &of_authors(of)).await? else {
             return Ok((None, 0));
+        };
+        let (found, read) = self.newest(of, (by, Some(&times)), until).await?;
+        Ok((self.is_whole(&before).await?.then_some(found), read))
+    }
+
+    /// The condition on `events` with the times that `locator` has for `of`, and the look before; none where it can lack one
+    /// or costs more than the rows of `stored`, a condition on `events`. The locator can lack the rows of the epochs that are
+    /// not acknowledged: their times come from `by_arrival`, which names each body before it is stored.
+    pub(super) async fn times_of(
+        &self,
+        of: &[&Coordinate],
+        locator: Locator,
+        stored: &str,
+    ) -> Result<Option<(Look, String)>, LookupError> {
+        let before = self.door.store.look(locator).await?;
+        if before.complete().is_err() || !self.is_least(of, locator, stored).await? {
+            return Ok(None);
         }
-        let (found, read) = self.newest(of, (by, Some(&before)), until).await?;
-        let later = self.door.store.look_again(locator).await?;
-        let is_whole = before.proves_absence(&later, false).is_ok();
-        Ok((is_whole.then_some(found), read))
+        let author = |c: &Coordinate| format!("({}, {})", c.kind.0, unhex(&c.pubkey.0[..4]));
+        let times = format!(
+            "created_at IN ({} UNION ALL SELECT created_at FROM bigbrotr.by_arrival WHERE {} AND (kind, pk4) IN ({}))",
+            times(locator, of),
+            before.epochs(),
+            list(of, author)
+        );
+        Ok(Some((before, times)))
+    }
+
+    /// Whether the times that were read since the look `before` are all.
+    pub(super) async fn is_whole(&self, before: &Look) -> Result<bool, LookupError> {
+        let later = self.door.store.look_again(before.locator).await?;
+        Ok(before.proves_absence(&later, false).is_ok())
     }
 
     /// Whether the times of `locator` are the cheaper way to `of`. A row of `by_author` is two small columns, so all of an
     /// author with two million events take a third of the time of `events` (measured), if the user may read so many.
     /// In `tags` anybody can write events with the `d` of another author, and many share one, as `general` of NIP-38: those
     /// events never make the address of an author dearer than what the author wrote.
-    async fn is_least(&self, of: &[&Coordinate], locator: Locator) -> Result<bool, LookupError> {
+    async fn is_least(
+        &self,
+        of: &[&Coordinate],
+        locator: Locator,
+        stored: &str,
+    ) -> Result<bool, LookupError> {
         let times = self.estimate(&times(locator, of)).await?;
         if locator == Locator::ByAuthor {
             return Ok(times < u64::MAX);
         }
-        let events = format!(
-            "SELECT created_at FROM bigbrotr.events WHERE {}",
-            of_authors(of)
-        );
+        let events = format!("SELECT created_at FROM bigbrotr.events WHERE {stored}");
         Ok(times < self.estimate(&events).await?)
     }
 
@@ -302,7 +322,7 @@ impl Reads<'_> {
     async fn newest(
         &self,
         of: &[&Coordinate],
-        by: (By, Option<&Look>),
+        by: (By, Option<&str>),
         until: Option<u64>,
     ) -> Result<Found, LookupError> {
         let (mut found, mut read) = (HashMap::<Key, Versions>::new(), 0);

@@ -950,21 +950,20 @@ async fn limits_run() {
     // The address reads ran under the budget, on the path of `coordinates` and on the path of `ids` with `coordinates`:
     // each statement has the time left of the budget as its time limit (over the 600 s that the profile of the reader sets
     // by itself), and a row limit, that of the budget or what the versions may take of it. Their number does not follow the
-    // number of coordinates: the versions of 1,000 addresses are read 200 at a time, and once more for the 10 whose newest
-    // one is from the future, each time with their arrivals, so 12 reads for each of 12 requests (for each of the two
-    // filters page 1 and page 2 in `walk`, twice, and the count; and the page and the count of the ids). A page has 2 reads
+    // number of coordinates: the current versions of 1,000 addresses are read 200 at a time, those from the future with
+    // them, so 5 reads for each of 12 requests (for each of the two filters page 1 and page 2 in `walk`, twice, and the
+    // count; and the page and the count of the ids), after one of the last closed day. A page has 2 reads
     // of its bodies and 2 of the marks of its 500 items, a count 2 of the bodies. These need no estimate: one granule of
     // 8,192 rows and three of 1,024 for each item are 5.6 M rows in one part and 90 M in 16, which the row limit of the
     // budget holds.
     let reader = db.reader().await;
     let of_address = "startsWith(log_comment, 'query address ')";
     let of_ids = "startsWith(log_comment, 'query id_index ')";
-    let of_versions = "(query LIKE '%PARTITION BY kind, pubkey, address%' OR query LIKE '%min(first_seen)%') \
-                       AND query NOT LIKE '%query_log%'";
+    let of_versions = "query LIKE '%WITH since AS (%' AND query NOT LIKE '%query_log%'";
     for (cond, n, is_all) in [
-        (of_address, 8 * 4 + 2 * 2, true),
+        (of_address, 8 * 5 + 2 * 3, true),
         (of_ids, 2, false),
-        (of_versions, 12 * 12, true),
+        (of_versions, 12 * 5, true),
     ] {
         let log: Vec<(String, String, String)> = db
             .query_log(

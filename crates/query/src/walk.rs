@@ -36,7 +36,7 @@ use bigbrotr_core::time::Partition;
 use bigbrotr_core::url::RelayUrl;
 use bigbrotr_core::{EventId, Kind};
 use bigbrotr_store::locator::{Locator, Look};
-use bigbrotr_store::lookup::{AT_ONCE, LAST_DAY, Limit, Version};
+use bigbrotr_store::lookup::{AT_ONCE, Keys, Limit, Version, latest};
 use serde::Deserialize;
 
 use self::estimate::{Cost, of_keys};
@@ -372,6 +372,9 @@ const SET: u64 = 1_000_000;
 /// and holds each in memory for its `DISTINCT`, about 200 bytes (measured on 26.8.73): a quarter of the budget of the
 /// operator, 50 million, would be 10 GB.
 const SORTED: u64 = 2_000_000;
+/// The condition on `pubkey` that it is one of the authors of the filter: once in the text, whatever their number.
+const AUTHORS: &str =
+    "pubkey IN (SELECT toFixedString(unhex(arrayJoin({authors:Array(String)})), 32))";
 /// The most current versions that a filter of a relay names by its authors and kinds (start value): all authors that it can
 /// have, each with a few kinds.
 const NAMED: usize = 5_000;
@@ -819,6 +822,8 @@ pub(crate) struct Reads<'q> {
     relay: Vec<u32>,
     /// What `current_versions` found, read once.
     current: Option<Vec<Option<Loc>>>,
+    /// What `last_day` found.
+    day: Option<u16>,
     /// What is known of the requests about the items so far.
     marked: Option<Asked>,
     /// The search of the filter.
@@ -933,6 +938,7 @@ impl<'q> Reads<'q> {
             full: None,
             relay: Vec::new(),
             current: None,
+            day: None,
             marked: None,
             question,
             is_served: false,
@@ -1107,9 +1113,7 @@ impl<'q> Reads<'q> {
             Some(Plan::Address) => take(self.by_coordinates(f, page).await?),
             // `by_arrival` reads it
             Some(_) => return Err(self.too_broad(TooBroad::NoPath, fix(f))),
-            None if let Some(of) = self.named(f) => {
-                self.by_name(f, page, &of, want, take).await?;
-            }
+            None if self.is_named(f) => self.by_name(f, page, want, take).await?,
             None => {
                 let paths = path.map_or_else(|| self.paths(f), |path| vec![path]);
                 match self.newest_first(f, page, paths, want, &mut take).await {
@@ -1129,56 +1133,56 @@ impl<'q> Reads<'q> {
         Ok(())
     }
 
-    /// The replaceable events that `f` names by its authors and kinds, where it asks a relay for no others: each has one
-    /// version to serve, and `current` leads to it.
-    fn named(&self, f: &Filter) -> Option<Vec<Coordinate>> {
+    /// Whether `f` asks a relay for the replaceable events of its authors and kinds and for no others: each has one version to
+    /// serve, and `current` leads to it.
+    fn is_named(&self, f: &Filter) -> bool {
         let is_replaceable = |kind: &u16| Kind(*kind).class() == Some(KindClass::Replaceable);
-        let is_named = self.is_served
+        self.is_served
             && self.share == Share::Open
             && f.search.is_none()
             && f.relay.is_none()
             && !f.kinds.is_empty()
             && f.kinds.iter().all(is_replaceable)
-            && (1..=NAMED).contains(&(f.authors.len() * f.kinds.len()));
-        is_named.then(|| {
-            let of_kind = |kind: &u16| {
-                let kind = Kind(*kind);
-                f.authors.iter().map(move |pubkey| Coordinate {
-                    kind,
-                    pubkey: *pubkey,
-                    d: String::new(),
-                })
-            };
-            f.kinds.iter().flat_map(of_kind).collect()
-        })
+            && (1..=NAMED).contains(&(f.authors.len() * f.kinds.len()))
     }
 
-    /// `named`: the current version of each of `of`, then the bodies of the newest ones, as many as the page lacks at a time.
+    /// The events of `is_named`: the current versions, in one statement for all the authors, then the bodies of the newest
+    /// ones, first as many as the page lacks.
     async fn by_name<T: Item>(
         &mut self,
         f: &Filter,
         page: Option<Key>,
-        of: &[Coordinate],
         want: Option<usize>,
         mut take: impl FnMut(Vec<T>),
     ) -> Result<(), ReadError> {
         self.plan = Plan::Address;
         self.first.get_or_insert(self.plan);
-        let current = self.current(f, of).await?;
-        let place = |loc: &Loc| (Reverse(loc.created_at), loc.idp.clone());
-        let after = page.map(|page| (Reverse(page.at), hex::encode(page.id.0)));
-        let is_asked = |loc: &Loc| {
-            f.since.is_none_or(|since| loc.created_at >= since)
-                && f.until.is_none_or(|until| loc.created_at <= until)
-                && after.as_ref().is_none_or(|after| place(loc) > *after)
+        let key = format!("{} AND {AUTHORS}", one_of("kind", &f.kinds));
+        let of = Keys {
+            closed: &key,
+            stored: &key,
+            d: "''",
         };
-        let mut locs: Vec<Loc> = current.into_iter().flatten().filter(is_asked).collect();
-        locs.sort_by_cached_key(place);
-        let mut have = 0;
-        let mut rest = locs.as_slice();
+        let after = page.map(|page| {
+            let id = unhex(&page.id.0);
+            format!(
+                " AND (created_at < {at} OR created_at = {at} AND id > {id})",
+                at = page.at
+            )
+        });
+        let sql = format!(
+            "SELECT kind, created_at, lower(hex(substring(pubkey, 1, 8))) AS pk, lower(hex(id)) AS idp \
+             FROM (SELECT kind, pubkey, w.1 AS created_at, bitNot(w.2) AS id FROM ({})) \
+             WHERE 1{}{} ORDER BY created_at DESC, id",
+            latest(self.last_day(f).await?, &of),
+            window(f, "created_at"),
+            after.unwrap_or_default()
+        );
+        let locs: Vec<Loc> = self.read(&sql, f).await?;
+        let (mut rest, mut have) = (locs.as_slice(), 0);
+        let mut n = want.unwrap_or(usize::MAX);
         while !rest.is_empty() && self.full.is_none() && want.is_none_or(|want| have < want) {
-            let lacks = want.map_or(TERMS.into(), |want| want - have);
-            let (part, others) = rest.split_at(lacks.min(TERMS.into()).min(rest.len()));
+            let (part, others) = rest.split_at(n.min(TERMS.into()).min(rest.len()));
             let ids: Vec<String> = part.iter().map(|loc| loc.idp.clone()).collect();
             let rows: Vec<T> = self.bodies(f, page, part, &Member::Ids(&ids)).await?;
             have += rows.len();
@@ -1186,15 +1190,22 @@ impl<'q> Reads<'q> {
             take(rows);
             let last = part.last().map(|loc| (loc.created_at, loc.idp.clone()));
             self.at = self.full.or(last.as_ref().map(end_of)).or(self.at);
-            rest = others;
+            // the versions that the page lacks now are of bodies without their content
+            (rest, n) = (others, usize::MAX);
         }
         Ok(())
     }
 
-    /// The last closed day of the table `current` (`LAST_DAY`).
+    /// The last closed insert day of the table `current`, 0 before the first one, read once for a request: a later day only
+    /// spares rows.
     async fn last_day(&mut self, f: &Filter) -> Result<u16, ReadError> {
-        let days = self.read::<u16>(LAST_DAY, f).await?;
-        Ok(days.first().copied().unwrap_or(0))
+        if let Some(day) = self.day {
+            return Ok(day);
+        }
+        let sql = "SELECT max(done_ins) FROM bigbrotr.derived_state FINAL WHERE tbl = 'current'";
+        let day = self.read::<u16>(sql, f).await?.first().copied();
+        self.day = day;
+        Ok(day.unwrap_or(0))
     }
 
     /// The paths of a walk of `f`. A party reads by its keys alone, and the words of a search on the bodies that they lead
@@ -1813,6 +1824,10 @@ impl<'q> Reads<'q> {
         of: &[Coordinate],
     ) -> Result<Vec<Option<Loc>>, ReadError> {
         let mut current = Vec::with_capacity(of.len());
+        if of.is_empty() {
+            return Ok(current);
+        }
+        let day = self.last_day(f).await?;
         for part in of.chunks(AT_ONCE) {
             // the engine takes 0 for no limit
             let room = (self.budget.max_rows_to_read - self.kept.0).saturating_sub(self.spent);
@@ -1824,7 +1839,7 @@ impl<'q> Reads<'q> {
                 max_time: self.remaining(f)?,
             });
             // on the heap: every read of the walk holds this one
-            let read = Box::pin(self.q.door(rest).current(part)).await;
+            let read = Box::pin(self.q.door(rest).current(day, part)).await;
             let (versions, read) = read.map_err(|e| {
                 let of = Some(self.rows(self.spent));
                 match e.limit() {

@@ -14,6 +14,7 @@ use super::current::{FUTURE_MS, Key, Version, WHOLE_TEXT, is_text, key, list, of
 use super::evidence::DAY_MS;
 use super::{Door, LookupError, Reads};
 use crate::ch_error;
+use crate::locator::Locator;
 
 /// The longest time from the arrival of an event to the end of its epoch (start value), which gives it its insert day.
 const LATE_S: u64 = 3_600;
@@ -28,11 +29,6 @@ struct Latest {
     id: [u8; 32],
 }
 
-/// The read of the last closed insert day of the table `current`, 0 before the first one. The job puts the rows of a day in
-/// place before it writes the day here, so a reader takes the day first and then the rows (`latest`).
-pub const LAST_DAY: &str =
-    "SELECT max(done_ins) FROM bigbrotr.derived_state FINAL WHERE tbl = 'current'";
-
 /// The condition on the column `kind` that it has versions, as `Kind::has_versions`.
 pub fn versioned(kind: &str) -> String {
     format!(
@@ -46,7 +42,7 @@ pub fn d_of(of: &str) -> String {
 }
 
 /// What `latest` reads: conditions on the columns of a key.
-pub struct Asked<'a> {
+pub struct Keys<'a> {
     /// On the kind, the author and the `d` of a row of the table `current`.
     pub closed: &'a str,
     /// The same of a row of `events`.
@@ -56,103 +52,137 @@ pub struct Asked<'a> {
 }
 
 /// The SQL of the current version now of each coordinate of `of`: `kind`, `pubkey`, `d`, and `w`, its `created_at` and the
-/// bits of its id turned. `day`: the last closed day of the table `current` (`LAST_DAY`).
+/// bits of its id turned. `day`: the last closed insert day of the table `current`, read before this: the job puts the rows
+/// of a day in place and then writes the day.
 ///
-/// The engine knows the insert days of each part of `events`, so the parts up to `day` are not opened. A version arrived at
-/// most `LATE_S` before its insert day, so its arrival matters only for a `created_at` near the end of that day or after it.
+/// The index `ins_mm` of `events` says which granules hold a later day, so no other is read. A version arrived at most `LATE_S` before its insert day, so its arrival matters only for a `created_at` near the end of that day or after it.
 /// One that arrived long before it was stored, by an import or by a start after a crash that stored its body again, can
 /// compete until its insert day is closed.
-pub fn latest(day: u16, of: &Asked<'_>) -> String {
-    let Asked { closed, stored, d } = of;
-    let since = format!(
-        "FROM bigbrotr.events WHERE {stored} AND ins > {day} AND {}",
-        versioned("kind")
-    );
-    let ahead = format!("{since} AND created_at > (toUInt64(ins) + 1) * 86400 - {LATE_S}");
+pub fn latest(day: u16, of: &Keys<'_>) -> String {
+    let Keys { closed, stored, d } = of;
     format!(
-        "SELECT kind, pubkey, d, max(w) AS w FROM (\
+        "WITH since AS (\
+           SELECT kind, pubkey, {d} AS d, created_at, id, ins FROM bigbrotr.events \
+           WHERE {stored} AND ins > {day} AND {}\
+         ), ahead AS (\
+           SELECT created_at, id, ins FROM since WHERE created_at > (toUInt64(ins) + 1) * 86400 - {LATE_S}\
+         ) \
+         SELECT kind, pubkey, d, max(w) AS w FROM (\
            SELECT kind, pubkey, d, w FROM bigbrotr.current WHERE {closed} \
            UNION ALL \
-           SELECT kind, pubkey, {d} AS d, (created_at, bitNot(id)) {since} AND (created_at, id) NOT IN (\
+           SELECT kind, pubkey, d, (created_at, bitNot(id)) FROM since WHERE (created_at, id) NOT IN (\
              SELECT created_at, id FROM (\
-               SELECT created_at, id, NULL AS seen, (toInt64(ins) + 1) * {DAY_MS} AS stored {ahead} \
+               SELECT created_at, id, NULL AS seen, (toInt64(ins) + 1) * {DAY_MS} AS stored FROM ahead \
                UNION ALL \
                SELECT created_at, id, toUnixTimestamp64Milli(first_seen), NULL FROM bigbrotr.sightings \
-               WHERE (created_at, id) IN (SELECT created_at, id {ahead})) \
+               WHERE (created_at, id) IN (SELECT created_at, id FROM ahead)) \
              GROUP BY created_at, id \
              HAVING created_at > intDiv(coalesce(min(seen), min(stored)) + {FUTURE_MS}, 1000))) \
-         GROUP BY kind, pubkey, d"
+         GROUP BY kind, pubkey, d",
+        versioned("kind")
     )
 }
 
 impl Door<'_> {
     /// The current version of each of `of`, at most `AT_ONCE`, in their order, and the rows that the engine read for them:
-    /// that of `versions`, in one read that does not grow with what the authors wrote before the last closed day.
+    /// that of `versions`, in one read that does not grow with what the authors wrote up to `day` (`latest`).
     pub async fn current(
         self,
+        day: u16,
         of: &[Coordinate],
     ) -> Result<(Vec<Option<Version>>, u64), LookupError> {
-        self.within(async { Reads::of(self).await?.latest(of).await })
+        self.within(async { Reads::of(self).await?.current_since(day, of).await })
             .await
     }
 }
 
 impl Reads<'_> {
-    async fn latest(&self, of: &[Coordinate]) -> Result<(Vec<Option<Version>>, u64), LookupError> {
-        if of.is_empty() {
-            return Ok((Vec::new(), 0));
+    /// `Door::current`. Many can write the addresses of one author and kind, as a key that signs an assertion for each user
+    /// each day, so `tags` leads to those that are asked. An event with no `d` tag has the empty `d` and no row there.
+    async fn current_since(
+        &self,
+        day: u16,
+        of: &[Coordinate],
+    ) -> Result<(Vec<Option<Version>>, u64), LookupError> {
+        let is_named =
+            |c: &&Coordinate| c.kind.class() == Some(KindClass::Addressable) && !c.d.is_empty();
+        let (named, others): (Vec<_>, Vec<_>) = of.iter().partition(is_named);
+        let (mut found, mut read) = self.since(day, &others, None).await?;
+        if !named.is_empty() {
+            let stored = format!("{} AND ins > {day}", of_authors(&named));
+            let times = Box::pin(self.times_of(&named, Locator::Tags, &stored)).await?;
+            let at_times = times.as_ref().map(|(_, times)| times.as_str());
+            let (mut versions, rows) = self.since(day, &named, at_times).await?;
+            read += rows;
+            if let Some((before, _)) = &times
+                && !self.is_whole(before).await?
+            {
+                let (all, rows) = self.since(day, &named, None).await?;
+                versions = all;
+                read += rows;
+            }
+            found.extend(versions);
         }
-        let at = "read the current versions";
-        let (day, read) = self
-            .query(LAST_DAY)
-            .fetch_counted::<u16>()
-            .await
-            .map_err(ch_error(at))?;
-        let (mut keys, mut long) = (Vec::new(), Vec::new());
+        let current = of.iter().map(|c| found.get(&key(c)).copied());
+        Ok((current.collect(), read))
+    }
+
+    /// The current version of each of `of` that has one, with those of `events` at the `times` alone, a condition.
+    async fn since(
+        &self,
+        day: u16,
+        of: &[&Coordinate],
+        times: Option<&str>,
+    ) -> Result<(HashMap<Key, Version>, u64), LookupError> {
+        if of.is_empty() {
+            return Ok((HashMap::new(), 0));
+        }
+        let (mut keys, mut terms) = (Vec::new(), Vec::new());
         for c in of {
             let (kind, pubkey) = (c.kind.0, unhex(&c.pubkey.0));
             match c.d.len() <= WHOLE_TEXT {
                 true => keys.push(format!("({kind}, {pubkey}, {})", unhex(c.d.as_bytes()))),
-                false => long.push(format!(
+                false => terms.push(format!(
                     "(kind = {kind} AND pubkey = {pubkey} AND {})",
                     is_text("d", &c.d, 0)
                 )),
             }
         }
         if !keys.is_empty() {
-            long.push(format!("(kind, pubkey, d) IN ({})", keys.join(", ")));
+            terms.push(format!("(kind, pubkey, d) IN ({})", keys.join(", ")));
         }
-        let closed = format!("({})", long.join(" OR "));
-        let of_all: Vec<&Coordinate> = of.iter().collect();
-        let mut stored = of_authors(&of_all);
+        let mut stored = of_authors(of);
+        if let Some(times) = times {
+            let _ = write!(stored, " AND {times}");
+        }
         let mut d = "''".to_owned();
         if of
             .iter()
             .any(|c| c.kind.class() == Some(KindClass::Addressable))
         {
             d = d_of("");
-            let addresses = list(&of_all, |c| {
+            let addresses = list(of, |c| {
                 let (kind, pubkey, _) = key(c);
                 let address = unhex(blake3::hash(c.d.as_bytes()).as_bytes());
                 format!("({kind}, {}, {address})", unhex(&pubkey))
             });
             let _ = write!(stored, " AND (kind, pubkey, BLAKE3({d})) IN ({addresses})");
         }
-        let asked = Asked {
-            closed: &closed,
+        let asked = Keys {
+            closed: &format!("({})", terms.join(" OR ")),
             stored: &stored,
             d: &d,
         };
         let sql = format!(
             "SELECT kind, pubkey, if(kind < 30000, toFixedString('', 32), BLAKE3(d)) AS address, \
                     w.1 AS created_at, bitNot(w.2) AS id FROM ({})",
-            latest(day.first().copied().unwrap_or(0), &asked)
+            latest(day, &asked)
         );
-        let (rows, of_versions) = self
+        let (rows, read) = self
             .query(&sql)
             .fetch_counted::<Latest>()
             .await
-            .map_err(ch_error(at))?;
+            .map_err(ch_error("read the current versions"))?;
         let version = |v: Latest| {
             let version = Version {
                 created_at: v.created_at,
@@ -160,8 +190,6 @@ impl Reads<'_> {
             };
             ((v.kind, v.pubkey, v.address), version)
         };
-        let found: HashMap<Key, Version> = rows.into_iter().map(version).collect();
-        let current = of.iter().map(|c| found.get(&key(c)).copied());
-        Ok((current.collect(), read + of_versions))
+        Ok((rows.into_iter().map(version).collect(), read))
     }
 }

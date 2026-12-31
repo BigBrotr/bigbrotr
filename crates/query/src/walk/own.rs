@@ -9,7 +9,7 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 
 use bigbrotr_core::doc::EventBody;
 use bigbrotr_core::{EventId, PubKey};
-use bigbrotr_store::lookup::{Asked, d_of, latest};
+use bigbrotr_store::lookup::{Keys, d_of, latest};
 use bigbrotr_store::pg::rows::own_events::{Stored, Wanted};
 
 use super::marks::Versioned;
@@ -352,7 +352,7 @@ impl Reads<'_> {
             join(kinds),
             join(pubkeys.iter().map(|key| unhex(key)))
         );
-        let asked = Asked {
+        let asked = Keys {
             closed: &key,
             stored: &key,
             d: &d_of(""),

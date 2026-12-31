@@ -451,7 +451,7 @@ async fn versions_of_many() {
     assert_eq!(got.collect::<Vec<_>>(), want);
     assert!(read > 0);
     // before the first closed day all of them are read from `events`
-    let (current, _) = door.current(&coordinates).await.unwrap();
+    let (current, _) = door.current(0, &coordinates).await.unwrap();
     let got = current.iter().map(|v| v.map(|v| hex::encode(v.id.0)));
     let want = asked.map(|(.., n)| n.map(|n| hex_of(1, n)));
     assert_eq!(got.collect::<Vec<_>>(), want);
@@ -515,10 +515,6 @@ async fn current_since_the_last_closed_day() {
             old(author)
         ));
     }
-    sql.push(format!(
-        "INSERT INTO derived_state (tbl, done_ins, updated) VALUES ('current', {}, now64(3))",
-        fixture::INS - 1
-    ));
     for sql in &sql {
         db.clickhouse().query(sql).execute().await.unwrap();
     }
@@ -543,7 +539,7 @@ async fn current_since_the_last_closed_day() {
         d: d.to_owned(),
     });
     let (current, read) = lookup::Door::from(&store)
-        .current(&coordinates)
+        .current(fixture::INS - 1, &coordinates)
         .await
         .unwrap();
     let got = current.iter().map(|v| v.map(|v| hex::encode(v.id.0)));

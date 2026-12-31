@@ -10,7 +10,7 @@ use serde_json::{Value, json};
 use super::sync::set_of;
 use super::{Client, common, start, trust};
 use crate::record::fixture::{id_of, quote};
-use crate::record::{ALL, INS, acknowledge, database, done, rebuild_day, run};
+use crate::record::{ALL, INS, acknowledge, database, done, rebuild, rebuild_day, run};
 
 /// The last closed day, and the first second of the day after it.
 const CLOSED: i32 = INS;
@@ -370,4 +370,70 @@ async fn a_version_that_is_being_stored_replaces_the_old_one() {
         rebuild_day(&db, &ALL, CLOSED + 1).await;
         acknowledge(&db, &[EPOCH]).await;
     }
+}
+
+// Property: the profiles of the people that somebody follows cost as many statements for 100 of them as for one, whether
+// they changed today or years ago. Source of truth: the log of the engine, and the versions of this test, whose last one of
+// each author is the newest.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_list_of_people_takes_the_statements_of_one() {
+    const PEOPLE: usize = 100;
+    const MONTHS: usize = 24;
+    let db = database().await;
+    let of = |rows: usize, at: &str, ins: i32| {
+        format!(
+            "INSERT INTO events (kind, pubkey, created_at, id, sig, tags, content, content_len, level, ins) \
+             SELECT 0, unhex(repeat(hex(toUInt8(number % {PEOPLE} + 1)), 32)), {at}, \
+                    SHA256(concat('{ins} ', toString(number))), unhex(repeat('00', 64)), [], '{{}}', 2, 'full', {ins} \
+             FROM numbers({rows})"
+        )
+    };
+    let months = format!("{TODAY} - 3600 - intDiv(number, {PEOPLE}) * 2592000");
+    run(&db, &of(PEOPLE * MONTHS, &months, CLOSED)).await;
+    run(
+        &db,
+        "INSERT INTO current SELECT kind, pubkey, '', max((created_at, bitNot(id))), count() FROM events \
+         GROUP BY kind, pubkey",
+    )
+    .await;
+    done(&db, "current", CLOSED, "ok").await;
+    run(
+        &db,
+        &of(PEOPLE / 3, &format!("{TODAY} + number"), CLOSED + 1),
+    )
+    .await;
+    rebuild(&db, &ALL).await;
+    let newest: HashMap<String, String> = db
+        .clickhouse()
+        .query("SELECT lower(hex(pubkey)), lower(hex(argMax(id, created_at))) FROM events GROUP BY pubkey")
+        .fetch_all::<(String, String)>()
+        .await
+        .unwrap()
+        .into_iter()
+        .collect();
+
+    let mut client = Client::open(start(common::app(&db).await).await).await;
+    let reader = db.reader().await;
+    let of_reader = format!(
+        "SELECT query FROM system.query_log WHERE current_database = ? AND user = '{reader}' AND type = 'QueryFinish'"
+    );
+    let mut statements = Vec::new();
+    // the first one is for what a new serve reads once
+    for n in [1, 1, 10, PEOPLE] {
+        let before = db.query_log::<String>(&of_reader, 0).await.len();
+        let people: Vec<String> = (1..=n).map(|n| format!("{n:02x}").repeat(32)).collect();
+        let filter = json!({ "authors": people, "kinds": [0], "limit": 500 });
+        let (mut got, _) = client.req(&[filter]).await;
+        let mut want: Vec<String> = people.iter().map(|key| newest[key].clone()).collect();
+        got.sort();
+        want.sort();
+        assert_eq!(got, want);
+        statements.push(
+            db.query_log::<String>(&of_reader, 0)
+                .await
+                .split_off(before),
+        );
+    }
+    let n: Vec<usize> = statements[1..].iter().map(Vec::len).collect();
+    assert_eq!(n, [n[0]; 3], "{statements:#?}");
 }

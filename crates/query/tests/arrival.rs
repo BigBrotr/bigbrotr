@@ -23,8 +23,8 @@ use bigbrotr_store::testkit::{self, TempDb};
 use bigbrotr_store::writer::Lane;
 use common::{
     A1, ALL, ANSWER, INS, Reads, T0, acknowledge, acknowledge_of, anonymous, arrive, bodies,
-    budget, database, direct, filter, ids_of, merge, next_of, query, rebuild, relay_month, rows,
-    run, too_broad,
+    budget, database, direct, done, filter, ids_of, merge, next_of, query, rebuild, relay_month,
+    rows, run, too_broad,
 };
 use serde_json::{Value, json};
 
@@ -1749,6 +1749,7 @@ async fn the_tail_gives_what_a_merge_keeps() {
         ),
     )
     .await;
+    done(&db, "current", INS, "ok").await;
     let epoch = format!("{E0} + cityHash64(id, 'epoch') % 5 * {STEP}");
     arrive(&db, &epoch, "1").await;
 
