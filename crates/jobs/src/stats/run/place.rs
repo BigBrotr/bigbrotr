@@ -131,8 +131,13 @@ pub(super) async fn add_slice(
     let (table, name) = (target.table(), target.name());
     let add = format!("ALTER TABLE {name} ATTACH PARTITION ALL FROM {table}_slice");
     run(store, &add, table, "add_slice").await?;
-    session.free_slice(table, name);
+    leave_slice(session, target);
     Ok(())
+}
+
+/// Leaves `<table>_slice`, whose statement ended well, to the next statement: nobody needs its rows any more.
+pub(super) fn leave_slice(session: &Session, target: Target) {
+    session.free_slice(target.table(), target.name());
 }
 
 /// The step of an insert day: adds the rows of `<table>_next` to the table, all at once. An empty `<table>_next` changes
