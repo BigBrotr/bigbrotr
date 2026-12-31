@@ -1,18 +1,18 @@
 $ bigbrotr stats
 events          How many events were published?
-replication     How many notes are on one relay?
+cited           Which events were cited the most?
 authors         How many keys published?
-author-volume   How many keys published a note?
-cited           Which events do the most authors cite?
-delay           How late does an event arrive here?
-deletions       How many deletions do authors ask for?
-overlap         Which relays hold the same events?
+author-volume   Who writes the most: a few keys or many?
 relay           What was seen on one relay?
-arrival-spread  How long until an event is on more relays?
+replication     How many notes are on one relay only?
+overlap         Which relays hold the same events?
+delay           How fast do events arrive here?
+deletions       How many deletions do authors ask for?
+arrival-spread  How fast does an event spread to other relays?
 
 missing    arrival-spread: not yet: an event has 7 days to arrive, so the first
            rows are those of insert day 2026-11-22
-           the number of author-volume, authors, events, replication: not yet:
-           after the next count
+           the number of author-volume, authors, events, replication: not
+           counted yet
 complete   to 2026-11-14
 more       bigbrotr stats <question>

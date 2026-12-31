@@ -421,7 +421,7 @@ async fn an_undone_import_counts_what_went() {
     let run_2 = NonZeroU16::new(2).unwrap();
     let mut brought = synthetic_at(4, NOV + 300_000);
     brought.extend(synthetic_at(6, DEC + 300_000));
-    let writer = import(&a, a.store(), run_2).await;
+    let mut writer = import(&a, a.store(), run_2).await;
     let block = import_block(&brought, relay);
     let ack = Box::pin(writer.block(block, counted)).await.unwrap();
     assert_eq!(ack.new, 10);
@@ -458,7 +458,7 @@ async fn an_undone_import_counts_what_went() {
         confirmed(db.store(), action()).await;
         assert_eq!(counts(db).await, (Some(left), left, rows.clone()));
         let run_3 = NonZeroU16::new(3).unwrap();
-        let writer = import(db, db.store(), run_3).await;
+        let mut writer = import(db, db.store(), run_3).await;
         let block = import_block(&brought, relay);
         let ack = Box::pin(writer.block(block, counted)).await.unwrap();
         writer.finish().await.unwrap();
@@ -478,7 +478,7 @@ async fn an_undone_import_that_stops_counts_once() {
         let run_2 = NonZeroU16::new(2).unwrap();
         let mut brought = synthetic_at(4, NOV + 300_000);
         brought.extend(synthetic_at(6, DEC + 300_000));
-        let writer = import(&db, db.store(), run_2).await;
+        let mut writer = import(&db, db.store(), run_2).await;
         let block = import_block(&brought, RelayId(1));
         Box::pin(writer.block(block, counted)).await.unwrap();
         writer.finish().await.unwrap();

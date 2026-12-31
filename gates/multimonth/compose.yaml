@@ -20,7 +20,7 @@ services:
     tmpfs: !override []
     volumes:
       - {type: bind, source: "${ENGINE_DATA:?}/clickhouse", target: /var/lib/clickhouse, bind: {create_host_path: false}}
-      - ${MULTIMONTH_CORPUS:-/work/archive/bigbrotr-python-2026}/events:/corpus:ro
+      - ${MULTIMONTH_CORPUS:?a copy of the test corpus, never the archive itself}/events:/corpus:ro
     configs:
       - {source: multimonth-files, target: /etc/clickhouse-server/config.d/multimonth-files.xml}
       - {source: multimonth-logs, target: /etc/clickhouse-server/config.d/logs.xml}

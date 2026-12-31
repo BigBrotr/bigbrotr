@@ -6,7 +6,7 @@
 <div id="{{ id }}">
   {% if !aside.is_empty() %}<p class="cap"><code class="nowrap">{{ aside }}</code> prints the same</p>{% endif %}
   {% if let Some(since) = tick.silent() %}<p class="say">{{ crate::web::state::lens(Lens::Down, "stale") }} no sign of life since {{ since }}: these are the last values.</p>{% endif %}
-  {% if tick.prunes %}<p class="say">{{ crate::web::state::lens(Lens::Part, "paused") }} collect waits for a prune: no relay is read until it ends, and these are the last values.</p>{% endif %}
+  {% if tick.prunes %}<p class="say">{{ crate::web::state::lens(Lens::Part, "paused") }} for a prune: these are the last values.</p>{% endif %}
   {{ caller() }}
 </div></details>
 {%- endmacro -%}
@@ -62,7 +62,8 @@
 <tr><td class="w lead"><span class="say">{{ stage }}</span></td><td class="num r">{{ self.seconds(seconds, none) }}</td></tr>
 {%- endfor -%}
 </tbody></table><p class="cap">When receive → queryable grows, the stage at fault is the one that grows.</p>
-<dl class="facts"><dt>limits now</dt><dd class="w"><code>{{ fmt::visible(c.bottleneck) }}</code></dd>
+<dl class="facts">
+{%- if !tick.prunes %}<dt>limits now</dt><dd class="w"><code>{{ fmt::visible(c.bottleneck) }}</code></dd>{% endif %}
 <dt>new events</dt><dd class="w">{{ self.rate(c.ingest.events_per_s) }} per second<span class="note">{{ self.rate(c.ingest.received_per_s) }} received per second</span></dd>
 <dt>dedupe map</dt><dd class="w">{{ self.share(c.ingest.dedupe_hit_share) }} of the received events of a known id</dd>
 <dt>repeated bodies</dt><dd class="w">{{ self.share(c.ingest.repeated_bodies_share) }}<span class="note">a richer body written over a stored one</span></dd>
@@ -75,7 +76,7 @@
 <dt>merge pool</dt><dd class="w">{% if let Some(share) = c.governor.merge_pool_share %}{{ self.share(share) }} in use{% else %}{{ self.dash() }}{% endif %}</dd>
 <dt>delayed inserts</dt><dd class="w">{% if let Some(n) = c.governor.delayed_inserts %}{{ fmt::number(n) }} in the last tick{% else %}{{ self.dash() }}{% endif %}</dd>
 <dt>ids waiting for a body</dt><dd class="w">{{ fmt::number(c.governor.wanted) }}</dd>
-<dt>time left</dt><dd class="w">{% if let Some(days) = c.history.days_left %}{% if self.shared_limit(c).is_some() %}at least {% if *days == 0 %}some hours{% else %}{{ fmt::number_of(days, "day") }}{% endif %}{% else if *days == 0 %}less than a day{% else %}about {{ fmt::number_of(days, "day") }}{% endif %} <span class="muted">est</span>{% if let Some(limit) = self.shared_limit(c) %}<span class="note">set by {{ limit }}</span>{% else if let Some(end) = c.history.end %}<span class="note">set by <code>{{ fmt::visible(end) }}</code></span>{% endif %}{% if let Some(p) = c.history.present %}<span class="note">then the newest profiles and lists from before {{ fmt::visible(p.before) }}, which {{ fmt::number_of(p.relays, "relay") }} already {% if p.relays == 1 %}gives{% else %}give{% endif %}</span>{% endif %}{% else if let Some(p) = c.history.present %}{% if p.alone %}the notes since {{ fmt::visible(p.before) }} are done<span class="note">the newest profiles and lists from before still come from {{ fmt::number_of(p.relays, "relay") }}</span>{% else %}{{ self.dash() }}{% endif %}{% else %}{{ self.dash() }}{% endif %}</dd>
+<dt>time left</dt><dd class="w">{% if let Some(days) = c.history.days_left %}{% if self.shared_limit(c).is_some() %}at least {% if *days == 0 %}some hours{% else %}{{ fmt::number_of(days, "day") }}{% endif %}{% else if *days == 0 %}less than a day{% else %}about {{ fmt::number_of(days, "day") }}{% endif %} <span class="muted">est</span>{% if let Some(limit) = self.shared_limit(c) %}<span class="note">set by {{ limit }}</span>{% else if let Some(end) = c.history.end %}<span class="note">set by <code>{{ fmt::visible(end) }}</code></span>{% endif %}{% if let Some(p) = c.history.present %}<span class="note">then the profiles and lists from before {{ fmt::visible(p.before) }}: {{ fmt::number_of(p.relays, "relay") }} {% if p.relays == 1 %}gives{% else %}give{% endif %} them already</span>{% endif %}{% else if let Some(p) = c.history.present %}{% if p.alone %}the notes since {{ fmt::visible(p.before) }} are done<span class="note">the newest profiles and lists from before still come from {{ fmt::number_of(p.relays, "relay") }}</span>{% else %}{{ self.dash() }}{% endif %}{% else %}{{ self.dash() }}{% endif %}</dd>
 {%- if let Some(d) = doc.disk %}
 <dt>history guard</dt><dd class="w">history stops below {{ self.size(d.history_guard_bytes) }} free<span class="note">{{ self.size(d.free_bytes) }} free now</span></dd>
 {%- endif %}</dl>
@@ -138,7 +139,7 @@
 <dt>keep</dt><dd class="w">removes <span class="d nowrap">{{ keep.month }}</span> at {{ self.at(keep.at_ms) }}<span class="note"><code>keep = "{{ keep.keep }}"</code></span></dd>
 {%- endif -%}
 {%- if let Some(g) = m.migration -%}
-<dt>migration</dt><dd class="w"><code>{{ fmt::visible(g.name) }}</code> {{ self.word(g.state) }}&nbsp;· {{ fmt::number(g.partitions_done) }} of {{ fmt::number(g.partitions) }} {{ fmt::things(g.partitions, "partition") }}&nbsp;· {{ self.size(g.bytes) }}{% if let Some(more) = g.missing_free_bytes %}<span class="note">needs {{ self.size(more) }} more free space</span>{% endif %}{% if self.asks(g.state) %}<span class="note">fix: <code class="sel">bigbrotr migrate --confirm={{ fmt::visible(g.name) }}</code></span>{% endif %}</dd>
+<dt>migration</dt><dd class="w"><code>{{ fmt::visible(g.name) }}</code> {{ self.word(g.state) }}&nbsp;· {{ fmt::number(g.partitions_done) }} of {{ fmt::number(g.partitions) }} {{ fmt::things(g.partitions, "partition") }}&nbsp;· {{ self.size(g.bytes) }}{% if let Some(more) = g.missing_free_bytes %}<span class="note">{% if self.asks(g.state) %}first {% endif %}{{ self.size(more) }} more free space: nothing is rewritten with less</span>{% endif %}{% if self.asks(g.state) %}<span class="note">{% if g.missing_free_bytes.is_some() %}then{% else %}fix{% endif %}: <code class="sel">bigbrotr migrate --confirm={{ fmt::visible(g.name) }}</code></span>{% endif %}</dd>
 {%- endif -%}
 {%- for w in m.waiting -%}
 <dt>waits</dt><dd class="w"><code>{{ fmt::visible(w.job) }}</code> for {% if w.of == "live" %}live, which is late{% else %}the end of <code>{{ fmt::visible(w.of) }}</code>{% endif %}</dd>
@@ -147,7 +148,7 @@
 <dt>waits for space</dt><dd class="w"><code>{{ fmt::visible(w.table) }}</code> {{ self.size(w.need_bytes) }}<span class="note">needs {{ self.size(w.missing_free_bytes) }} more free space</span></dd>
 {%- endif -%}
 {%- for f in m.failed.iter().flatten() -%}
-<dt>{% if f.waits_for.is_some() %}waits{% else %}failed{% endif %}</dt><dd class="w">{{ fmt::visible(f.says().as_str()) }}<span class="note">{{ f.tried() }}{% if let Some(next) = f.next_ms %}&nbsp;· next try {{ self.at(next) }}{% else %}&nbsp;· the next try runs or follows this run{% endif %}</span></dd>
+<dt>{% if f.waits_for.is_some() %}waits{% else %}failed{% endif %}</dt><dd class="w">{{ fmt::visible(f.says().as_str()) }}<span class="note">{{ f.tried() }}{% if let Some(next) = f.next_ms %}&nbsp;· next try {{ self.at(next) }}{% else %}&nbsp;· the next try runs now, or after this run{% endif %}</span></dd>
 {%- endfor -%}
 {%- if m.statistics_held_by.is_some() -%}
 <dt>daily statistics</dt><dd class="w">wait for a prune</dd>
@@ -160,7 +161,7 @@
 {%- if let Some(over) = rank.over -%}
 not computed: the graph of <span class="d nowrap">{{ over.as_of }}</span> needs {{ self.size(over.need_bytes) }}, more than the bound of {{ self.size(over.bound_bytes) }}<span class="note">{{ fmt::number(over.nodes) }} nodes&nbsp;· {{ fmt::number(over.edges) }} edges</span>
 {%- else if let Some(run) = rank.last -%}
-run {{ fmt::number(run.run) }} of <span class="d nowrap">{{ run.as_of }}</span>&nbsp;· {% if run.converged %}converged{% else %}not converged{% endif %} after {{ fmt::number(run.passes) }} passes
+run {{ fmt::number(run.run) }} of <span class="d nowrap">{{ run.as_of }}</span>&nbsp;· {% if run.converged %}the scores stopped changing{% else %}the scores still changed{% endif %} after {{ fmt::number(run.passes) }} passes
 {%- else -%}
 no run yet
 {%- endif -%}
@@ -189,10 +190,8 @@ no run yet
   {%- endif %}
 </div></details>
 <details class="part"><summary><h3>Alerts that ended, and their delivery</h3></summary><div id="alerts">
-  {%- if doc.alerts.is_none() %}<p class="say">{{ self.dash() }} <code>maintain</code> has evaluated no rule yet.</p>
-  {%- endif %}
+  {%- if let Some(ended) = doc.alerts_ended %}
   <h4 class="minor">Ended in the last 24 h</h4>
-  {%- if let Some(ended) = doc.alerts_ended -%}
   {%- if ended.is_empty() %}<p class="say">None.</p>
   {%- else %}<table class="tbl rows mid alerts"><thead><tr><th>Alert</th><th>Severity</th><th>From (UTC)</th><th>To (UTC)</th></tr></thead><tbody>
   {%- for alert in ended -%}
@@ -200,7 +199,8 @@ no run yet
   {%- endfor -%}
   </tbody></table>
   {%- endif -%}
-  {%- else %}<p class="say">{{ self.dash() }}</p>
+  {%- else %}
+  <p class="say">No alert was checked yet.</p>
   {%- endif %}
   <dl class="facts setup">
   {%- for (name, delivery) in self.deliveries() -%}

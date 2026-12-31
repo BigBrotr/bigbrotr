@@ -25,8 +25,8 @@ use lock::Key;
 use rows::endpoint::{self, Endpoint, Random, Scheme, Step1};
 use rows::open_epoch::BodyWriter;
 use rows::{
-    batch, collect_fence, collect_stop, epoch_journal, level_raise, live_journal, open_epoch,
-    refetch, relay_status, repeats, seen, text_enum,
+    batch, collect_fence, collect_stop, epoch_journal, live_journal, open_epoch, refetch,
+    relay_status, repeats, richer, seen, text_enum,
 };
 
 /// The session ids of one `nextval('session_id')` (docs/spec/collect.md#sessions).
@@ -1136,7 +1136,7 @@ pub(crate) struct Sent {
 
 /// The transaction of an epoch, with `limit` as the `statement_timeout` of each statement, the limit of the writer's
 /// wait for the whole (docs/spec/flow.md#commit-limit): its `batch` row with W, then the cursor positions and `pinned`
-/// times that moved (docs/spec/flow.md#epoch, step 5), the counts of `seen`, the `richer` rows of stored ids that a rebuilt table has not read, and
+/// times that moved (docs/spec/flow.md#epoch, step 5), the counts of `seen`, the richer rows of stored ids by kind, `raised`, and
 /// the deletes of the `epoch_journal` and `open_epoch` rows of the epoch. The rows of the epoch in `live_journal`,
 /// under the number `kept`, stay until a call covers it; those of the epochs `on_disk` go. `sent` is the last
 /// transaction sent before this one. When that transaction is of this epoch and committed, its answer was lost (or the epoch is sent again after
@@ -1157,7 +1157,7 @@ pub(crate) async fn commit_epoch(
     on_disk: &[u64],
     repeated: &[(repeats::Table, i32, u64)],
     added: &seen::Added,
-    richer: &BTreeMap<u16, u64>,
+    raised: &BTreeMap<u16, u64>,
     sent: &mut Option<Sent>,
 ) -> Result<(), Error> {
     let at = "epoch transaction";
@@ -1233,12 +1233,12 @@ pub(crate) async fn commit_epoch(
     live_journal::delete(pg, on_disk).await?;
     open_epoch::acknowledged(pg, ack.epoch).await?;
     // In the transaction of W: the rows count once, with the epoch that wrote them (docs/spec/data.md#compaction,
-    // docs/spec/statistics.md#level-raise, rule 4). Last, as the other lane writes these rows too: it waits for one of them
+    // docs/spec/statistics.md#richer-rows). Last, as the other lane writes these rows too: it waits for one of them
     // no longer than this COMMIT takes.
     for &(tbl, part, rows) in repeated {
         repeats::add(pg, tbl, part, rows).await?;
     }
-    level_raise::add_late(pg, richer).await?;
+    richer::add(pg, raised).await?;
     pg.batch_execute("COMMIT").await.map_err(pg_error(at))?;
     Ok(())
 }

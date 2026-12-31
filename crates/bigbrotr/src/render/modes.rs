@@ -130,7 +130,7 @@ fn pipe_is_tab_separated_words() {
     );
     // A state without its mark, a value past its threshold with the word of its mark, and each way forward a record.
     for line in [
-        "verdict\tfail\tCollectionPaused: 41 GB free, live stops below 41 GB\tsince 09:12 UTC",
+        "verdict\tfail\tCollectionPaused: 41.0 GB free, live stops below 41.3 GB\tsince 09:12 UTC",
         "more\tbigbrotr status disk",
         "collect\tpaused\tlive subscriptions closed\twhat live misses now is fetched again when it goes on",
         "stored\t859347126 events\t857204118 from 1702 relays\ttoday 401220\tyesterday 1104871\t8301557004 sightings up to 2027-05-17",

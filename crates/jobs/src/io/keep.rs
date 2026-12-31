@@ -21,6 +21,7 @@ use bigbrotr_store::{Store, disk};
 use clickhouse::{RowOwned, RowRead};
 
 use crate::Error;
+use crate::stats::day;
 use crate::stats::run::{self, FROM_EVENTS, Job, Session, pg_failed};
 
 /// The job row of the announcement, and the job lock of a round.
@@ -64,7 +65,7 @@ pub enum Limit {
     Off,
     /// A duration; a year is 12 months.
     Months(u32),
-    /// Bytes on disk of all ClickHouse data of the installation.
+    /// Bytes on disk of all ClickHouse data that stays (`disk::table_bytes`).
     Size(u64),
 }
 
@@ -97,17 +98,26 @@ pub struct Plan {
     pub newest_bytes: Option<u64>,
 }
 
+/// What a round came to.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Round {
+    /// Another process runs one.
+    Taken,
+    /// The announced month is due and stays for now, because the statistics do not hold all of it yet: the tables that
+    /// wait for their rebuild or for an insert day, or none of them when a day of the day job or a rebuild runs now.
+    Waits(Vec<&'static str>),
+    Done(Done),
+}
+
 /// What a round did.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Round {
+pub struct Done {
     /// The `prune_log` ids of the actions that had stopped in the middle and that the round finished first.
     pub finished: Vec<u64>,
     pub removed: Option<(Month, Kept)>,
-    /// The tables that never count the removed month: under a disk guard it went before they were built.
+    /// The tables that never count all of the removed month: under a disk guard it went before they were built, or had
+    /// each insert day.
     pub not_counted_by: Vec<&'static str>,
-    /// A month is due and stays for now, because the statistics do not hold all of it yet: the tables that wait for their
-    /// rebuild, or none of them when a day of the day job or a rebuild runs now.
-    pub waits: Option<Vec<&'static str>>,
     /// The plan after the removal; its `next` is announced when it is `asked`.
     pub plan: Plan,
 }
@@ -205,52 +215,59 @@ fn first_kept(end: u32, newest: u32, n: u32) -> u32 {
 
 /// The round of a day. `now` is the time at which it was due, so the round of the next day finds the 24 h of its
 /// announcement over. It finishes a prune that stopped in the middle, removes the announced month when its time has
-/// come and `keep` still asks for it, and announces the next one, or takes the announcement back. `None`: another
-/// process runs a round. After an error the announcement stands, and the next round tries again.
-pub async fn round(job: Job<'_>, keep: &Keep, now: SystemTime) -> Result<Option<Round>, Error> {
+/// come and `keep` still asks for it, and announces the next one, or takes the announcement back. After an error the
+/// announcement stands, and the next round tries again.
+pub async fn round(job: Job<'_>, keep: &Keep, now: SystemTime) -> Result<Round, Error> {
     let session = Session::open(job).await?;
     if !session.try_lock(JOB).await? {
-        return Ok(None);
+        return Ok(Round::Taken);
     }
     let finished = prune::finish_running(job.store).await?;
-    let mut plan = read(job, &session, keep, now).await?;
-    if plan.due(now).is_some() {
-        may_drop(job).await?;
-        // The wait can take hours, in which a person can free the space by hand.
-        plan = read(job, &session, keep, now).await?;
+    let announced = announcement(&session).await?;
+    if announced.is_some_and(|next| next.keep != keep.written) {
+        let plan = read(job, &session, keep, now).await?;
+        announce(&session, keep, &plan).await?;
     }
-    let (mut removed, mut not_counted_by, mut waits) = (None, Vec::new(), None);
-    if let Some(month) = plan.due(now) {
+    // A plan reads the whole record, and a month that waits is asked for again each minute: what it waits for comes first.
+    let announced = near(announcement(&session).await?, now);
+    let held = if announced.is_some_and(|(_, at_ms)| at_ms <= unix_ms(now)) {
+        may_drop(job).await?;
         // With the lock no day of the day job and no rebuild changes the rows that the removal copies.
-        let alone = statistics::try_alone(job.store).await?;
-        let not_built = statistics::not_whole(job.store).await?;
-        // A disk guard holds a rebuild back, and only a removal ends it.
-        let (goes, alone) = if alone.is_some() {
-            let guarded = governor::disk_guarded(job.store, job.disk_free_min);
-            (not_built.is_empty() || guarded.await?, alone)
-        } else {
-            let beside = statistics::beside(job.store, job.disk_free_min).await?;
-            (beside.is_some(), beside)
+        let own = statistics::try_alone(job.store).await?;
+        let lacking = statistics::lacking(job.store, now).await?;
+        let alone = match own {
+            Some(own) if lacking.is_empty() || stand_still(job, now, &lacking).await? => Some(own),
+            Some(own) => {
+                own.release().await?;
+                None
+            }
+            None => statistics::beside(job.store, job.disk_free_min).await?,
         };
-        if goes {
+        let Some(alone) = alone else {
+            session.unlock(JOB).await?;
+            return Ok(Round::Waits(lacking));
+        };
+        Some((alone, lacking))
+    } else {
+        None
+    };
+    let mut plan = read(job, &session, keep, now).await?;
+    let (mut removed, mut not_counted_by) = (None, Vec::new());
+    if let Some((alone, lacking)) = held {
+        if let Some(month) = plan.due(now) {
             removed = Some((month, prune::keep(job.store, month).await?));
-            not_counted_by = not_built;
+            not_counted_by = lacking;
             end(&session).await?;
             plan = read(job, &session, keep, now).await?;
-        } else {
-            waits = Some(not_built);
         }
-        if let Some(alone) = alone {
-            alone.release().await?;
-        }
+        alone.release().await?;
     }
     announce(&session, keep, &plan).await?;
     session.unlock(JOB).await?;
-    Ok(Some(Round {
+    Ok(Round::Done(Done {
         finished,
         removed,
         not_counted_by,
-        waits,
         plan,
     }))
 }
@@ -262,6 +279,19 @@ impl Plan {
             .filter(|next| self.asked && next.at_ms <= unix_ms(now))
             .map(|next| next.month)
     }
+}
+
+/// Whether the tables `lacking` get nothing more until a removal frees space: a disk guard holds a rebuild back, and the day
+/// job too once its next run does not fit (docs/spec/flow.md#days). A day that failed holds no month there: it can fail each
+/// time, and the next guard stops live.
+async fn stand_still(job: Job<'_>, now: SystemTime, lacking: &[&str]) -> Result<bool, Error> {
+    if !governor::disk_guarded(job.store, job.disk_free_min).await? {
+        return Ok(false);
+    }
+    let days_come = statistics::days_go_on(job.store).await?
+        && day::brings(job, now, lacking).await?
+        && day::no_room(job).await?.is_none();
+    Ok(!days_come)
 }
 
 /// Waits for the go-ahead of the governor, but not while a disk guard holds it back: a drop of whole partitions is the
@@ -326,7 +356,7 @@ struct Record {
     /// the clock is later than that. A record that no longer grows keeps what it has, and a clock that is years ahead
     /// does not empty it.
     end: u32,
-    /// The bytes on disk of all tables.
+    /// `disk::table_bytes`: a run that fills its tables now takes no month away.
     bytes: u64,
     /// The bytes on disk of the months that never go.
     newest_bytes: u64,
@@ -356,7 +386,7 @@ impl Record {
             held,
             newest,
             end,
-            bytes: partitions.iter().map(|p| p.bytes).sum(),
+            bytes: disk::table_bytes(&partitions),
             newest_bytes: (prune::month_bytes(store).await?.into_iter())
                 .filter(|(m, _)| number(m.value()) >= newest)
                 .map(|(_, bytes)| bytes)
@@ -588,6 +618,13 @@ pub async fn announcement(session: &Session) -> Result<Option<KeepNext>, Error> 
         .await
         .map_err(Error::Store)?;
     Ok(announcement_of(args))
+}
+
+/// The announced month, as a partition value of the record.
+pub(crate) async fn goes_next(session: &Session) -> Result<Option<u32>, Error> {
+    let next = announcement(session).await?;
+    let month = next.and_then(|next| Month::parse(&next.month).ok());
+    Ok(month.map(|month| month.value()))
 }
 
 fn announcement_of(args: Option<serde_json::Value>) -> Option<KeepNext> {

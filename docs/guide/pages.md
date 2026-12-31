@@ -49,9 +49,9 @@ A number that is missing has a word that says why, and is never 0:
 | Word | It means |
 |---|---|
 | `not collected` | the installation does not ask for this: it only checks relays, only holds an import, or leaves the kind out |
-| `not measured by this installation` | nothing here measures it: the census is off, or the tags that it needs are not stored |
+| `not measured here` | nothing here measures it: the census is off, or the tags that it needs are not stored |
 | `not recorded` | which relay had an event was not written down then (`provenance = "off"`) |
-| `not audited`, `not tested` | the check that would tell has not run |
-| `not yet: after the next count` | the day or the month is not counted yet |
+| `not asked again yet`, `not tested` | the check that would tell has not run |
+| `not counted yet` | a day is counted after midnight UTC, by 00:30, and some months after their end |
 
 What stays unknown in every installation: [What one installation cannot know](not-known.md).

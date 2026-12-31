@@ -434,6 +434,10 @@ dl.facts > dd.w { font-family: var(--font-text); }
 .tbl td.wrap { white-space: normal; overflow-wrap: anywhere; min-width: calc(14ch + var(--s-4)); }   /* a long stored value (a tag value, a URL) breaks anywhere, in a column that holds 14 letters at least */
 .tbl th:last-child, .tbl td:last-child { padding-right: 0; }
 .tbl th.num, .tbl td.num { text-align: right; }
+/* a state in the place of a number is one line, as a number is; on a phone a long one has two in a table that scrolls, so
+   that its column can be seen whole beside the first one */
+.tbl td.num .state.w { white-space: nowrap; }
+@media (max-width: 560px) { .scroll-x > .tbl td.num .state.w { display: inline-block; width: max-content; max-width: 20ch; white-space: normal; } }
 .tbl > tbody:last-child > tr:last-child > td { border-bottom: 0; }
 /* The row that the URL names (#anchor, :target) is selected; .sel is the same row in a picture.
    The sign is the soft ground and a violet edge of 2 px. Its text stays in the columns of the other rows: the
@@ -475,9 +479,10 @@ pre.term::before { color: var(--term-dim); }
     .scroll-x:has(> .tbl:not(:has(tr > :nth-child(4)))) { --scrolls: 0; }   /* a table of two or three columns fits */
   }
 }
-.scroll-x > .tbl { min-width: 640px; }
-/* a table of two or three columns needs no such width: it fits a phone as it is, and nothing is out of sight */
-.scroll-x > .tbl:not(:has(tr > :nth-child(4))) { min-width: 0; }
+/* A table of numbers is as wide as its content, so that a number stands beside its date and not at the other edge of the
+   page; a column of words keeps 14 letters, and the box scrolls when that is wider than the page. */
+.scroll-x > .tbl { width: auto; }
+.scroll-x > .tbl td.w:not(:first-child) { min-width: calc(14ch + var(--s-4)); }
 
 /* ---------- code ---------- */
 /* Code has two tones and no syntax colours: ink for the code, muted for a comment. Colour means a state, and
@@ -750,10 +755,11 @@ details.fold > :not(summary) { margin: 0 0 var(--s-3) calc(1ch + var(--s-2)); }
 /* The cells are numbers but for the first one, the words and a gap: a cell without a class is a number, and a page with
    some thousand of them keeps its bytes. */
 .chart-nums td { text-align: right; }
-.chart-nums td:first-child, .chart-nums td:is(.t, .w, .wrap, .hatch) { text-align: left; }
+.chart-nums td:first-child, .chart-nums td:is(.t, .muted, .wrap, .hatch) { text-align: left; }
+@media (min-width: 561px) { .chart-nums .tbl td.unk { white-space: nowrap; min-width: 0; } }   /* a state is one line, as a number is */
 
 /* ---------- the SVG: the plot is the content box; labels live in its padding ---------- */
-.ch { display: block; overflow: visible; font-family: var(--font-mono); font-size: var(--text-xs);
+.ch { display: block; max-width: 100%; overflow: visible; font-family: var(--font-mono); font-size: var(--text-xs);
   font-variant-ligatures: none; font-feature-settings: "liga" 0, "calt" 0; }
 /* The padding is a class, in steps of 4 px (charts.py, up4()): a page holds no style attribute. Left up to 320 px,
    right up to 240 px; charts.py fails on a padding that has no class here. */
@@ -847,6 +853,7 @@ details.fold > :not(summary) { margin: 0 0 var(--s-3) calc(1ch + var(--s-2)); }
 .ch .band { fill: var(--c, var(--ink)); }
 .ch .bar { fill: var(--c, var(--ink-2)); }
 .ch .bar-part { fill: none; stroke: var(--ink-2); stroke-width: 1; }
+.ch .then { fill: var(--d2); stroke: var(--ch-ground); stroke-width: 1; paint-order: stroke; vector-effect: non-scaling-stroke; }   /* the number of another period, over a column */
 
 /* the value under a pointer: a target over the whole height of a period, the lit mark, and the words on the night of the
    bar in both themes. A tap on a phone is a hover too, so nothing here needs a script or a stop of the keyboard. */
@@ -1018,7 +1025,7 @@ input[type="radio"]:focus-visible { outline: 2px solid var(--accent); outline-of
 .ctx a.verdict:hover { color: var(--accent); text-decoration: underline; }
 .ctx a.verdict .state { font-size: var(--text-xs); }
 .ctx form.out { display: inline; margin: 0; }
-.ctx form.out button { font: inherit; color: var(--accent); background: none; border: 0; padding: 0; cursor: pointer; text-decoration: underline; text-underline-offset: 0.18em; }
+.ctx form.out button { font: inherit; color: var(--accent); background: none; border: 0; padding: 4px 0; margin: -4px 0; cursor: pointer; text-decoration: underline; text-underline-offset: 0.18em; }
 .ctx form.out button:hover { color: var(--accent-strong); }
 
 /* ---------- the universal box: any identifier goes to its page ---------- */
@@ -1088,6 +1095,10 @@ main.wrap { padding-top: var(--s-6); padding-bottom: var(--s-8); }
   border: var(--hair) solid var(--line-strong); border-radius: 50%; background: none; color: var(--ink-2); cursor: pointer;
   font: 650 var(--text-xs)/1 var(--font-text); vertical-align: 2px; }
 .info::after { content: ""; position: absolute; inset: -3px; }
+/* it stands behind the last word of a title, on its line */
+.title:has(> .info) { display: block; }
+.title:has(> .info) > :is(h1, h2, h3) { display: inline; }
+.title:has(> .info) > :is(h1, h2, h3)::after { content: "\00A0"; }
 .info:hover, .info.is-hover { color: var(--accent); border-color: var(--accent); }
 .pop { max-width: min(340px, calc(100vw - 2 * var(--s-4))); padding: var(--s-3) var(--s-4); border: var(--hair) solid var(--line-strong);
   border-radius: var(--radius); background: var(--surface); color: var(--ink); font: 400 var(--text-md)/var(--lh-md) var(--font-text); }
@@ -1120,11 +1131,20 @@ main.wrap { padding-top: var(--s-6); padding-bottom: var(--s-8); }
 .folds + .folds { margin-top: 0; }   /* the closed part of a page, over those of every page */
 .folds + .folds > details:first-child { border-top: 0; }
 .folds > details { border-top: var(--hair) solid var(--line); padding: var(--s-3) 0; }
+/* a control that stands beside no words of a sentence is 24 px high at least (docs/spec/web.md#accessibility) */
+.folds > details > summary, details.filters > summary, .part > summary, .partnav > a, .themes > a { padding-block: 2px; }
+.back a { padding-block: 4px; }
+.facts li > a, .qs td.lead > a { display: inline-block; padding-block: 3px; }
 .folds > details > summary { cursor: pointer; width: max-content; }
 .folds > details > summary:hover { color: var(--accent); }
 .folds > details > summary > h2 { display: inline; font: inherit; margin: 0; }
 .folds > details[open] > summary { margin-bottom: var(--s-3); font-weight: 650; }
 .folds .chart-nums + .chart-nums { margin-top: var(--s-5); }
+/* the text on a wide screen has two columns, each no wider than a line that reads well; a paragraph stays whole */
+@media (min-width: 900px) {
+  .folds > details > .prose { max-width: calc(2 * var(--measure) + var(--s-7)); columns: 2; column-gap: var(--s-7); }
+  .folds > details > .prose > p { break-inside: avoid; }
+}
 .folds .src:first-of-type { border-top: 0; padding-top: 0; margin-top: 0; }
 .folds .src > pre { flex-basis: 100%; margin: var(--s-2) 0 0; padding: var(--s-2) var(--s-3); background: var(--well); color: var(--ink); border-radius: var(--radius); font-size: var(--text-xs); line-height: var(--lh-xs); white-space: pre-wrap; overflow-wrap: anywhere; }
 .folds .twin { max-width: 100%; margin-top: var(--s-2); font-size: var(--text-sm); line-height: var(--lh-sm); overflow-wrap: anywhere; }
@@ -1152,6 +1172,9 @@ main.wrap { padding-top: var(--s-6); padding-bottom: var(--s-8); }
 .nowrap > .state.w, .nowrap > a > .state.w { white-space: nowrap; }   /* a part that must stay whole stays whole */   /* a value, a date or a number with its unit never breaks */
 .inline > li + li::before { content: "\00B7"; position: absolute; left: -0.72em; color: var(--muted); }
 .inline .d { color: var(--ink); }
+/* the words that every row of a table has, once above it */
+.once { margin-bottom: var(--s-2); font-size: var(--text-sm); line-height: var(--lh-sm); }
+.once b { color: var(--ink); font-weight: 650; }
 .inline a .d, a .state { color: inherit; }   /* a value inside a link takes the link colour */
 .d { font-family: var(--font-mono); }
 
@@ -1183,9 +1206,6 @@ main.wrap { padding-top: var(--s-6); padding-bottom: var(--s-8); }
 .block .figs + * { margin-top: var(--s-3); }
 /* a figure that links to its page: violet is the sign of a link, the line comes under the pointer */
 .fig-num a { text-decoration: none; }
-/* last known values, not current: the figures lose the accent and keep their ink */
-.last-known { display: contents; }
-.last-known .fig-num, .last-known .fig-num a { color: var(--ink-2); }
 .fig-num a:hover { text-decoration: underline; text-decoration-thickness: 2px; }
 /* the overview of the home: a heading over its blocks */
 .ov-h { margin-top: var(--s-7); }
@@ -1465,8 +1485,6 @@ main > .notice + .ubox { max-width: min(calc((100% - var(--s-6)) / 2), calc(var(
   .only-narrow { display: none; } .only-wide { display: block; }
 }
 
-/* On a narrow screen an inline list of facts is one fact per line. */
-@media (max-width: 560px) { .inline { display: block; clip-path: none; } .inline > li { display: block; margin-right: 0; } .inline > li + li { margin-top: var(--s-1); } .inline > li + li::before { content: none; } }
 
 /* ====================================================================================================
    The pages of the routes. Each group of pages adds its own rules under its own heading; the shared rules
@@ -1681,7 +1699,8 @@ form.form[method="post"] { max-width: var(--measure); }
 .ubox + .lede, .ubox + .notice { margin-top: var(--s-5); }
 .notice + .lede { margin-top: var(--s-4); }
 .block > .lede + .tbl, .block > .lede + .scroll-x { margin-top: var(--s-4); }   /* a table under its lede: apart from it */
-main > .cap { margin-top: var(--s-4); }
+main > .cap { margin-top: var(--s-4); max-width: var(--measure); }
+main > .cap + .cap { margin-top: var(--s-1); }
 
 
 /* ---------- pages: statistics ---------- */
@@ -1864,7 +1883,7 @@ dd ul.seeds { margin-top: var(--s-1); list-style: none; padding: 0; }
 }
 /* the ranked list: the position before the name, a bar of the share; the bar leaves in the list form */
 .tbl.ranked .pos { display: inline-block; min-width: 2ch; margin-right: var(--s-2); color: var(--muted); text-align: right; }
-.tbl.ranked td.barc { width: 30%; min-width: 72px; vertical-align: middle; }
+.tbl td.barc { width: 30%; min-width: 72px; vertical-align: middle; }
 .ch-rankbar { display: block; }
 /* the fact sheet: groups of facts; the name of a group is the key, its lines are the value (dl.facts) */
 dl.facts.sheet { --facts-label: 96px; }
@@ -1895,7 +1914,6 @@ dl.facts.sheet li .d, dl.facts.sheet li .q { color: var(--ink); }
 /* preset links: a row of links above the filters; on a phone one row that scrolls */
 .presets { display: flex; flex-wrap: wrap; gap: var(--s-1) var(--s-5); margin-top: var(--s-4); font-size: var(--text-md); line-height: var(--lh-md); }
 .presets > a { padding: var(--s-1) 0; white-space: nowrap; }
-@media (max-width: 560px) { .presets { flex-wrap: nowrap; overflow-x: auto; } }
 .presets + .filters { margin-top: var(--s-3); }
 /* the filters of a list in two columns of rows on a wide page: the list starts higher */
 .filters.two { grid-template-columns: max-content minmax(0, 1fr) max-content minmax(0, 1fr); }
@@ -1912,12 +1930,12 @@ details.fold.fl > .fold-b { margin-left: 0; }
 /* "How it is counted", "What the columns count": a disclosure with reading text */
 details.fold.how { margin-top: var(--s-5); }
 .block details.fold.how { margin-top: var(--s-3); }
-details.fold > .fold-b > p, details.fold > .fold-b > dl > dd { max-width: var(--measure); color: var(--ink-2); }
+details.fold > .fold-b > p, details.fold > .fold-b > dl:not(.facts) > dd { max-width: var(--measure); color: var(--ink-2); }
 details.fold > .fold-b > p + p { margin-top: var(--s-2); }
-details.fold > .fold-b > dl { margin: 0; display: grid; grid-template-columns: minmax(0, 1fr); }
-details.fold > .fold-b > dl > dt { font-weight: 650; margin-top: var(--s-2); }
-details.fold > .fold-b > dl > dt:first-child { margin-top: 0; }
-details.fold > .fold-b > dl > dd { margin: 0; }
+details.fold > .fold-b > dl:not(.facts) { margin: 0; display: grid; grid-template-columns: minmax(0, 1fr); }
+details.fold > .fold-b > dl:not(.facts) > dt { font-weight: 650; margin-top: var(--s-2); }
+details.fold > .fold-b > dl:not(.facts) > dt:first-child { margin-top: 0; }
+details.fold > .fold-b > dl:not(.facts) > dd { margin: 0; }
 details.fold > .fold-b .more { margin-top: var(--s-3); }
 main > details.fold.how { border-top: var(--rule) solid var(--rule-ink); margin-top: var(--s-7); }
 main > details.fold.how > summary { font: 650 var(--text-lg)/var(--lh-lg) var(--font-text); padding: var(--s-3) 0; }
@@ -2152,7 +2170,9 @@ ul.inline.sub2 { margin-top: var(--s-1); font-size: var(--text-sm); line-height:
 /* the sentences of a pair of relays keep the measure in two columns, as the lines of "What changed" */
 .block .changes { margin-top: var(--s-1); }
 /* the list of kinds: the small series of 13 months in its cell */
-@container (max-width: 1079px) { .tbl.rows.xl td.spark { width: auto; } }   /* in the list form the label stands before the line */
+/* in the list form the label stands before the line */
+@container (max-width: 1079px) { .tbl.rows.xl td.spark { width: auto; } }
+@container (max-width: 959px) { .tbl.rows.wide td.spark { width: auto; } }
 .tbl.kinds td .chg { white-space: nowrap; }
 /* end of group new */
 
@@ -2358,6 +2378,7 @@ ul.inline.sub2 { margin-top: var(--s-1); font-size: var(--text-sm); line-height:
 .docs .aidx li a { display: grid; grid-template-columns: 3.4em minmax(0, 1fr); padding: 3px var(--s-2) 3px var(--s-3); border-left: 2px solid transparent; color: var(--ink-2); text-decoration: none; font: 400 var(--text-sm)/var(--lh-sm) var(--font-mono); }
 .docs .aidx li a .m { color: var(--muted); font-size: var(--text-xs); line-height: var(--lh-sm); }
 .docs .aidx li a .p { overflow-wrap: anywhere; }
+.docs .aidx li a > .p:only-child { grid-column: 1 / -1; }   /* a row with no method: the word has the whole line */
 .docs .aidx li a.w { display: block; font-family: var(--font-text); }
 .docs .aidx li a:hover { color: var(--accent); }
 .docs .aidx li a[aria-current] { color: var(--ink); border-left-color: var(--accent); background: var(--accent-soft); }   /* the entry the URL names */
@@ -2422,9 +2443,12 @@ ul.inline.sub2 { margin-top: var(--s-1); font-size: var(--text-sm); line-height:
 .docs .ep-body .tbl.g4 th:nth-child(2) { width: var(--c2); }
 .docs .ep-body .tbl.g4 th:nth-child(3) { width: var(--c3); }
 .docs .ep-body .tbl.g3 th:nth-child(2) { width: calc(var(--c2) + var(--c3)); }
+/* the fields of a document have no default: its room goes to the name, a path that breaks after a dot or a low line */
+.docs .ep-body .tbl.fields.g3 th:nth-child(1) { width: calc(var(--c1) + var(--c3) - 40px); }
+.docs .ep-body .tbl.fields.g3 th:nth-child(2) { width: calc(var(--c2) + 40px); }
 .docs .ep-body .tbl th { white-space: normal; }
 @media (max-width: 900px) { .docs .ep-body .tbl { --c1: 160px; --c2: 100px; --c3: 148px; } }
-.docs .tbl.params td.ty, .docs .tbl.fields td.ty { color: var(--ink-2); font-size: var(--text-sm); }
+.docs .tbl.params td.ty, .docs .tbl.fields td.ty { color: var(--ink-2); font-size: var(--text-sm); white-space: normal; }
 .docs .tbl.fields td.u { font-family: var(--font-text); color: var(--ink-2); font-size: var(--text-sm); line-height: var(--lh-md); white-space: normal; }
 .docs .tbl.fields td.u .d, .docs .tbl.fields td.u code { font-family: var(--font-mono); }
 .docs .tbl.fields td.u code { color: var(--ink); }
@@ -2446,7 +2470,13 @@ ul.inline.sub2 { margin-top: var(--s-1); font-size: var(--text-sm); line-height:
 /* ---------- /docs/problems: one entry per type id ---------- */
 .docs .prob { border-top: var(--rule) solid var(--rule-ink); padding-top: var(--s-3); margin-top: var(--s-7); scroll-margin-top: var(--s-4); }
 .docs .prob > .head { display: flex; flex-wrap: wrap; align-items: baseline; gap: var(--s-1) var(--s-4); }
-.docs .prob > .head h2 { font: 600 var(--text-h2)/var(--lh-h2) var(--font-mono); letter-spacing: 0; overflow-wrap: anywhere; }
+.docs .prob > .head :is(h2, h3) { font: 600 var(--text-h2)/var(--lh-h2) var(--font-mono); letter-spacing: 0; overflow-wrap: anywhere; }
+/* a part of a long list: its name over the first entry, or the line that opens it */
+.docs .abody > .part { margin-top: var(--s-7); }
+.docs .abody > .part + .prob { margin-top: var(--s-4); }
+.docs .abody > details.part > summary { cursor: pointer; width: max-content; }
+.docs .abody > details.part > summary > h2 { display: inline; }
+.docs .abody > details.part > .say { margin-top: var(--s-3); max-width: var(--measure); color: var(--ink-2); }
 .docs .prob > .head .st { font: 400 var(--text-md)/var(--lh-md) var(--font-mono); color: var(--ink-2); }
 .docs .prob > .head .st .w { font-family: var(--font-text); }
 .docs .prob > .say { font-size: var(--text-lg); line-height: var(--lh-read); max-width: var(--measure); margin-top: var(--s-2); }
@@ -2469,4 +2499,4 @@ ul.inline.sub2 { margin-top: var(--s-1); font-size: var(--text-sm); line-height:
 /* on paper base.css gives a heading a part that holds the page under it; a heading that is a flex row has none: the part would be one more thing in the row */
 @media print { .docs .agroup > h2::after, .docs .ep-body > h3::after { content: none; } }
 /* the head of a problem entry holds the sheet under it as the head of a card does (base.css) */
-@media print { .docs .prob > .head { break-inside: avoid; break-after: avoid; padding-bottom: 240px; margin-bottom: -240px; } .docs .prob > .head h2::after { content: none; } .docs .prob > .head + * { break-before: avoid; } }
+@media print { .docs .prob > .head { break-inside: avoid; break-after: avoid; padding-bottom: 240px; margin-bottom: -240px; } .docs .prob > .head :is(h2, h3)::after { content: none; } .docs .prob > .head + * { break-before: avoid; } }

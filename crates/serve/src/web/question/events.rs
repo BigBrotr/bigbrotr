@@ -7,21 +7,26 @@ use bigbrotr_core::time::Date;
 use bigbrotr_query::ReadError;
 use bigbrotr_query::stats::{self, EventsAsk, GroupsAsk, Sort, insert_day};
 
+use super::author_volume::rest;
 use super::count::{
-    AnswerMonth, Denominator, Said, Then, against, heads, kind_said, of_which, reading, then_said,
+    AnswerMonth, Denominator, Said, Then, against, heads, kind_said, of_which, reading, then_drawn,
+    then_name, then_said,
 };
-use super::over_time::{Line, MOST_DAYS, OverTime, is_long, most_days};
-use super::own::{Own, word};
-use super::periods::{Periods, Point, State};
-use super::{Asks, Block, Body, Counted, Question};
+use super::newest::{Newest, Room, newest};
+use super::over_time::{Earlier, Line, MOST_DAYS, OverTime, is_long, most_days};
+use super::own::{Own, whole_of, word};
+use super::periods::{Periods, Point, State, months_failed};
+use super::{Answered, Asks, Block, Body, Counted, Question};
 use crate::http::api::stats::range;
 use crate::http::params::{self, Params};
-use crate::web::blocks::{Choice, Choices, Source, failed};
+use crate::web::blocks::{ANSWER, CHART, Choice, Choices, Source, TABLE, failed};
 use crate::web::chart::{self, Compared, Frame, Rank, Ranking, Whole};
 use crate::web::fmt;
+use crate::web::go_on::Go;
 use crate::web::head::{Context, Visit};
 use crate::web::home::{all, month_said};
 use crate::web::html::Html;
+use crate::web::page::Place;
 use crate::web::state;
 
 /// The rows of the list of what the answer is made of; the document has them all.
@@ -29,14 +34,14 @@ const PARTS: usize = 8;
 /// The kinds of a request that have a chart each; the sum of more has one.
 const SIDE_BY_SIDE: std::ops::RangeInclusive<usize> = 2..=6;
 
-const HOW: [&str; 4] = [
+const HOW: [&str; 5] = [
     "An event counts once, however many relays had it, in the day and the month that its author wrote in it \
      (created_at). An author can write any date, and history is still read, so a month of the past can grow.",
     "Seen: this installation received it from a relay or from an import. An event that was deleted or removed later \
      stays in the count. A kind that the configuration skips has none.",
-    "Low coverage: fewer than 0.8 of the collected relays gave the month, by their number or weighted by their events. \
-     Its columns are hatched: they can be low because this installation read less.",
-    "A change is between two closed months. It has no percent when the two were read from different parts of the relays.",
+    fmt::LOW,
+    "A chart hatches a month with low coverage.",
+    fmt::CHANGE,
 ];
 
 /// What the page asks: the parameters of the document as the reader gave them.
@@ -52,6 +57,8 @@ pub(super) struct Events {
 /// The documents of the page.
 pub(super) struct Read {
     over_time: StatsEventsDoc,
+    /// The days or months that have no room on the page.
+    earlier: Option<Earlier>,
     month: Option<OfMonth>,
 }
 
@@ -65,10 +72,22 @@ struct OfMonth {
     parts: Result<StatsEventsDoc, ReadError>,
 }
 
+/// The months of the periods that have an event.
+pub(super) fn months_with_events(doc: &StatsEventsDoc) -> Vec<String> {
+    let items = doc.items.iter().flatten();
+    let month = |start: &str| start.get(..7).unwrap_or(start).to_owned();
+    items.map(|item| month(&item.start)).collect()
+}
+
 impl Asks for Events {
     const NAME: &'static str = "events";
     const PATH: &'static str = "/stats/events";
     const NUMBERS: &'static str = "The events by day and by month";
+    const GO_ON: [Go; 3] = [
+        Go::Question("authors"),
+        Go::Place(Place::Kinds),
+        Go::Place(Place::Coverage),
+    ];
     type Read = Read;
 
     fn of(own: Own, p: &mut Params) -> Events {
@@ -114,37 +133,40 @@ impl Asks for Events {
         }
     }
 
-    fn own(&self) -> &Own {
-        &self.own
-    }
-
-    fn own_mut(&mut self) -> &mut Own {
-        &mut self.own
-    }
-
     async fn read(&self, visit: &Visit) -> Result<Read, ReadError> {
         let (q, budget) = (visit.query(), visit.budget());
         let paging = self.own.paging(self.rows());
-        let ask = self.with(self.split());
-        let over_time = stats::events(q, &ask, paging, budget).await?;
-        let months = if over_time.page.next.is_some() {
+        let read = |range| {
             let ask = EventsAsk {
-                period: Some(Period::Month),
-                compare: None,
-                ..self.ask.clone()
+                range,
+                ..self.with(self.split())
             };
-            Some(stats::events(q, &ask, all(), budget).await?)
-        } else {
-            None
+            async move { stats::events(q, &ask, paging, budget).await }
         };
-        let counted = [Some(&over_time), months.as_ref()].into_iter().flatten();
-        let counted = counted.flat_map(|doc| doc.items.iter().flatten());
-        let counted = counted.map(|item| item.start.get(..7).unwrap_or(&item.start));
-        let goes_on = months.as_ref().is_some_and(|doc| doc.page.next.is_some());
+        let room = Room {
+            period: self.period(),
+            rows: match self.split() {
+                By::Kind => self.ask.groups.kinds.len(),
+                _ => 1,
+            },
+            page: self.rows(),
+        };
+        let Newest {
+            doc: over_time,
+            earlier,
+        } = newest(&self.own, self.ask.range, room, read).await?;
+        let ask = EventsAsk {
+            period: Some(Period::Month),
+            compare: None,
+            ..self.ask.clone()
+        };
+        let whole = whole_of(&over_time, stats::events(q, &ask, all(), budget)).await?;
         let as_of = &over_time.citation.cut.as_of;
-        let Some((month, range)) = self.own.month_of_answer(as_of, counted, goes_on) else {
+        let docs = (&over_time, whole.as_ref());
+        let Some((month, range)) = self.own.month_of_answer(as_of, docs, months_with_events) else {
             return Ok(Read {
                 over_time,
+                earlier,
                 month: None,
             });
         };
@@ -166,6 +188,7 @@ impl Asks for Events {
         let (total, parts) = visit.both(total, parts).await;
         Ok(Read {
             over_time,
+            earlier,
             month: Some(OfMonth {
                 month,
                 total,
@@ -205,13 +228,16 @@ impl Asks for Events {
         let month = read.month.as_ref();
         let mut question = Question {
             answer: self.answer(&points, month),
-            nothing: Some((
+            nothing: Some(periods.nothing(
                 format!("No {} seen", self.what(0)),
-                periods.why_none(&self.own, one, span),
+                &self.own,
+                one,
+                span,
             )),
             silent: state::word("items", &doc.missing),
             how: HOW.map(fmt::said).into(),
             sources: self.sources(context, read, span, counted.as_of_ms()),
+            earlier: read.earlier.clone(),
             ..self.question()
         };
         if question.silent.is_none() {
@@ -223,7 +249,10 @@ impl Asks for Events {
         }
         if let Some(of) = month {
             let total = of.total.as_ref().ok();
-            let line = total.and_then(|doc| Denominator::of(&doc.coverage, &of.month));
+            let line = total.and_then(|doc| {
+                let has_number = doc.items.iter().flatten().next().is_some();
+                Denominator::of(&doc.coverage, &of.month, has_number)
+            });
             question.under = line.map(|line| line.line(context)).into_iter().collect();
             question.parts = self.parts(context, of).into_iter().collect();
         }
@@ -308,7 +337,8 @@ impl Events {
         Periods {
             period: self.period(),
             as_of: &doc.citation.cut.as_of,
-            coverage: &doc.coverage,
+            coverage: Some(&doc.coverage),
+            failed: months_failed(&doc.complete),
             is_after_end: false,
             skipped: &doc.skipped_kinds,
             left_out: &[],
@@ -344,6 +374,11 @@ impl Events {
             let cells = against(item.against.as_ref(), events);
             Some((Date::parse_day(&item.start)?.days(), cells))
         };
+        let then = |item: &EventsPerPeriod| {
+            let events = |then: &EventsThen| fmt::float(then.numbers.events);
+            let then = then_drawn(item.against.as_ref(), events)?;
+            Some((Date::parse_day(&item.start)?.days(), then))
+        };
         let mut over_time = OverTime {
             periods,
             what: "Events seen",
@@ -352,7 +387,7 @@ impl Events {
             most_days: self.days,
             lines: Vec::new(),
             is_one_whole: false,
-            is_compared: self.ask.compare.is_some(),
+            against: self.ask.compare.map(then_name),
             heads: heads(self.ask.compare),
         };
         if !self.is_side_by_side() {
@@ -364,6 +399,7 @@ impl Events {
                 },
                 values: points.iter().map(Point::drawn).collect(),
                 beside: items().filter_map(cells).collect(),
+                then: items().filter_map(then).collect(),
             }];
             let next = next.map(|next| self.own.to(&[], &[("cursor", next)]));
             return (over_time, next);
@@ -378,6 +414,7 @@ impl Events {
                 kind: Some(*kind),
                 values: points.map(|point| point.drawn()).collect(),
                 beside: own().filter_map(cells).collect(),
+                then: own().filter_map(then).collect(),
             }
         };
         over_time.lines = self.ask.groups.kinds.iter().map(of_kind).collect();
@@ -385,7 +422,7 @@ impl Events {
     }
 
     /// The events of the month of the answer.
-    fn answer(&self, points: &[Point], month: Option<&OfMonth>) -> Option<Html> {
+    fn answer(&self, points: &[Point], month: Option<&OfMonth>) -> Option<Answered> {
         let month = month.map(|of| AnswerMonth {
             month: &of.month,
             now: of.total.as_ref().map(|total| self.now(total)),
@@ -419,6 +456,21 @@ impl Events {
         Some((item.numbers.events, then))
     }
 
+    /// What makes the document of `parts` out of the request.
+    fn of_parts(&self) -> [(&'static str, &'static str); 4] {
+        let split = match self.parts {
+            By::Nip => "nip",
+            By::Family => "family",
+            By::Kind | By::All => "kind",
+        };
+        [
+            ("by", split),
+            ("period", "month"),
+            ("compare", ""),
+            ("sort", "events"),
+        ]
+    }
+
     /// The families or NIPs of the month, or the kinds, each with its share; nothing for one alone.
     fn parts(&self, context: &Context, of: &OfMonth) -> Option<Block> {
         let block = |body| Block {
@@ -429,7 +481,7 @@ impl Events {
         };
         let parts = match &of.parts {
             Ok(parts) => parts,
-            Err(e) => return Some(block(Body::Html(failed("What they were", e)))),
+            Err(e) => return Some(block(Body::Html(failed(None, e)))),
         };
         let items = parts.items.as_ref().filter(|items| items.len() > 1)?;
         struct Part {
@@ -450,9 +502,9 @@ impl Events {
                         (kind_said(*kind), context.kind(*kind), Some(own))
                     }
                     (None, Some(family), _) => {
-                        let family = family.as_str();
-                        let own = self.own.to(&["by", "cursor"], &[("family", family)]);
-                        (family.to_owned(), Some(own.clone()), Some(own))
+                        let with = [("family", family.as_str())];
+                        let own = self.own.to(&["by", "cursor"], &with);
+                        (family.name().to_owned(), Some(own.clone()), Some(own))
                     }
                     (None, None, Some(Some(nip))) => (format!("NIP-{nip}"), None, None),
                     (None, None, _) => ("defined by no NIP".to_owned(), None, None),
@@ -481,18 +533,31 @@ impl Events {
             what: "What the events are",
             is_narrow: false,
         };
+        let (things, more) = match self.parts {
+            By::Nip => ("NIP that defines the kind", ["NIP", "NIPs"]),
+            By::Family => ("Family of kinds", ["family", "families"]),
+            By::Kind | By::All => ("Kind", ["kind", "kinds"]),
+        };
+        // the document has the largest ones; where it goes on, its rows are not the whole month
+        let goes_on = parts.page.next.is_some();
+        let whole = match &of.total {
+            _ if !goes_on => Whole::Parts(more),
+            Ok(total) => Whole::Overlap(self.now(total).map_or(0, |(events, _)| events)),
+            Err(e) => return Some(block(Body::Html(failed(None, e)))),
+        };
         let ranking = Ranking {
-            things: match self.parts {
-                By::Nip => "NIP that defines the kind",
-                By::Family => "Family of kinds",
-                By::Kind | By::All => "Kind",
-            },
+            things,
             unit: "Events",
-            whole: Whole::Parts(rows.iter().map(|row| row.value).sum()),
+            whole,
             rows: PARTS,
             compared: Compared::Nothing,
         };
         let mut chart = chart::ranked(&frame, &ranking, &rows);
+        if goes_on {
+            let document = self.own.of_month(&of.month, &self.of_parts());
+            let lines = vec![chart.figure, rest(context.json(document))];
+            chart.figure = Html::of(&super::Lines { lines });
+        }
         if !self.is_part() {
             let by = [("by family", ""), ("by NIP", "nip"), ("by kind", "kind")];
             let here = self.own.given("by").unwrap_or_default();
@@ -516,37 +581,29 @@ impl Events {
         as_of_ms: i64,
     ) -> Vec<Source> {
         let views = ["bb.kind_day", "bb.coverage_month"];
-        let source = |json: String, sql: Option<String>| Source {
-            sql,
-            ..Source::new(&views, as_of_ms).of_list(context.json(json))
+        let source = |of, read: Option<&StatsEventsDoc>, json: String| {
+            let source = Source::new(&views, as_of_ms).of_list(context.json(json));
+            source.of_part(of, read.map(|doc| &doc.citation))
         };
-        let mut sources = vec![source(self.document(), self.sql(span))];
+        let document = self.document(read.earlier.as_ref());
+        let mut sources = vec![Source {
+            sql: self.sql(span),
+            ..source(CHART, Some(&read.over_time), document)
+        }];
         // a long filter is not written once more for each of the others
         if let Some(of) = read.month.as_ref().filter(|_| !is_long(&self.own.address)) {
             let compare = self.ask.compare.unwrap_or(Compare::Previous).as_str();
-            let of_month = |by, last| {
-                let with = [("by", by), ("period", "month"), last];
-                source(self.own.of_month(&of.month, &with), None)
-            };
-            let split = match self.parts {
-                By::Nip => "nip",
-                By::Family => "family",
-                By::Kind | By::All => "kind",
-            };
-            sources.push(of_month("all", ("compare", compare)));
-            let parts = [
-                ("by", split),
-                ("period", "month"),
-                ("compare", ""),
-                ("sort", "events"),
-            ];
-            sources.push(source(self.own.of_month(&of.month, &parts), None));
+            let total = [("by", "all"), ("period", "month"), ("compare", compare)];
+            let total = self.own.of_month(&of.month, &total);
+            sources.push(source(ANSWER, of.total.as_ref().ok(), total));
+            let parts = self.own.of_month(&of.month, &self.of_parts());
+            sources.push(source(TABLE, of.parts.as_ref().ok(), parts));
         }
         sources
     }
 
     /// The address of the document of the chart.
-    fn document(&self) -> String {
+    fn document(&self, earlier: Option<&Earlier>) -> String {
         let by = if self.is_side_by_side() {
             "kind"
         } else {
@@ -556,10 +613,9 @@ impl Events {
         let with = [
             ("by", by),
             ("period", word(self.period())),
-            ("since", self.own.given("since").unwrap_or_default()),
             ("limit", &*limit),
         ];
-        self.own.document(&[], &with)
+        self.own.document_after(earlier, &[], &with)
     }
 
     /// The statement over the documented view that gives the periods of the document. It names their end: the view has the
@@ -589,8 +645,9 @@ impl Events {
         } else {
             ("day", "day")
         };
+        let kind = if self.is_side_by_side() { ", kind" } else { "" };
         Some(format!(
-            "SELECT {start}, sum(events) AS events\nFROM bb.kind_day\nWHERE {}\nGROUP BY {name}\nORDER BY {name}",
+            "SELECT {start}{kind}, sum(events) AS events\nFROM bb.kind_day\nWHERE {}\nGROUP BY {name}{kind}\nORDER BY {name}{kind}",
             parts.join(" AND ")
         ))
     }
@@ -633,9 +690,9 @@ mod tests {
             state: State::Whole,
         };
         let answer = asked.answer(&[day], Some(&of)).unwrap();
-        let answer = answer.as_str();
+        let answer = answer.shown.as_str();
         assert!(
-            answer.contains("The events of November 2026: not read this time"),
+            answer.contains("The events of November 2026 could not be read this time."),
             "{answer}"
         );
         assert!(!answer.contains("9 December"), "{answer}");
@@ -644,11 +701,6 @@ mod tests {
         let Body::Html(parts) = block.body else {
             panic!("a chart of a read that failed");
         };
-        assert!(
-            parts
-                .as_str()
-                .contains("What they were: not read this time"),
-            "{parts}"
-        );
+        assert!(parts.as_str().contains("Not read this time."), "{parts}");
     }
 }

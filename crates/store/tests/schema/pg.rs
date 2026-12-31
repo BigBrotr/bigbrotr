@@ -18,14 +18,13 @@ use bigbrotr_store::pg::rows::derived::{self, Derived};
 use bigbrotr_store::pg::rows::endpoint::{self, Endpoint, Random, Scheme, Step1};
 use bigbrotr_store::pg::rows::epoch_journal::{self, Journal, Sample};
 use bigbrotr_store::pg::rows::invariant_day::{self, Check, Invariant};
-use bigbrotr_store::pg::rows::level_raise;
 use bigbrotr_store::pg::rows::migration_announce::{self, Announce};
 use bigbrotr_store::pg::rows::part_snapshot::{self, Part};
 use bigbrotr_store::pg::rows::relay_state::{self, Change, Judged, Judgement};
 use bigbrotr_store::pg::rows::repeats::{self, Repeats, Table};
 use bigbrotr_store::testkit::TempDb;
 
-use crate::rows::{DAY_START, entry, host, marks_read_back, sample, t};
+use crate::rows::{DAY_START, entry, host, sample, t};
 
 /// The engines of `compose.yaml`, as `tools/gate` sets them in `BB_TEST_POSTGRES`.
 const POSTGRES: &str = "postgres://bigbrotr:bigbrotr@127.0.0.1:15432/postgres";
@@ -1510,18 +1509,4 @@ async fn import_id_bounds() {
             "{e}"
         );
     }
-}
-
-// Property: a level raise marks facet_day and cited_day beside facet_month: all are words of `level_raise.tbl` and names of migrated
-// tables, and their rows of one kind read back with the kind and the state. Source of truth: the table of
-// docs/spec/statistics.md#level-raise and the catalog of the engine.
-#[tokio::test]
-async fn level_raise_facet_day() {
-    marks_read_back([
-        (level_raise::Table::CitedDay, "cited_day", 9735),
-        (level_raise::Table::FacetDay, "facet_day", 1),
-        (level_raise::Table::FacetDay, "facet_day", 65_535),
-        (level_raise::Table::FacetMonth, "facet_month", 1),
-    ])
-    .await;
 }

@@ -177,7 +177,7 @@ impl Range {
             (Some(since), Some(until)) if since.first() > until.last() => {
                 Err(invalid(vec![ProblemField::new(
                     "since",
-                    "after until".to_owned(),
+                    "it is after until".to_owned(),
                 )]))
             }
             _ => Ok(()),
@@ -229,7 +229,7 @@ pub(super) fn kinds(asked: &[u16]) -> Result<Vec<u16>, ReadError> {
     kinds.sort_unstable();
     kinds.dedup();
     if kinds.len() > MAX_VALUES {
-        let reason = format!("more than {MAX_VALUES} values");
+        let reason = format!("it has more than {MAX_VALUES} values");
         return Err(invalid(vec![ProblemField::new("kinds", reason)]));
     }
     Ok(kinds)

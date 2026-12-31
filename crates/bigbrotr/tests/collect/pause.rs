@@ -26,6 +26,7 @@ use super::common::role::{
     Collect, DEADLINE, RELAYS_AT, clickhouse_admin_url, count, epochs, live_open, postgres_url,
     replay, urls, wait_until,
 };
+use super::start::ago;
 use super::{
     COLLECT, LANES, assert_doctor_zero, assert_invariants_zero, end_sessions, env, holders,
     invariants, live_only, live_only_ticking, lock_free, lock_sessions,
@@ -639,6 +640,32 @@ async fn neg_sessions(db: &TempDb, relay: u32) -> Vec<(String, u64, u64)> {
         .fetch_all()
         .await
         .unwrap()
+}
+
+// collect::a_full_disk_is_freed_beside_collect. Property: on a disk so full that the engine refuses the epoch that collect
+// holds, `prune --before` frees the month beside it: that epoch is written once the prune took the refusal off, the pause
+// ends, and collect goes on with the event stored. Source of truth: docs/spec/flow.md#disk ("The guards must not block the
+// way out"), the record by SQL.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_full_disk_is_freed_beside_collect() {
+    let db = TempDb::new().await;
+    let net = replay(1, Vec::new(), Rate::off()).await;
+    let list = urls(&net);
+    let a = relay_of(&db, &list[0]).await;
+    let old = event_at(NOV_2024, "of the month that goes");
+    plant(&db, &old, a).await;
+    let c = live_only_ticking(&db, &list);
+    live_open(&db, &c, 1).await;
+    db.refuse_inserts_under(u64::MAX / 2).await;
+    let new = ago(1, 5).remove(0);
+    net.publish(0, new.clone());
+    logged(&c, "epoch not acknowledged", 1).await;
+    assert_eq!(bodies(&db, &new).await, 0);
+
+    done(&db, prune_before(&db, "2025-01")).await;
+    assert_eq!((bodies(&db, &old).await, bodies(&db, &new).await), (0, 1));
+    live_open(&db, &c, 1).await;
+    stop_clean(&db, c).await;
 }
 
 // collect::start_waits_for_the_pause. Property: a start while a session holds `prune_pause` frees the collect lock and

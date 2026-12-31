@@ -9,7 +9,7 @@ use bigbrotr_core::doc::{
     CensusFact, CollectionRole, CollectionScope, MissingWord, Network, RelayCensus, RelayCensusDoc,
     RelayCount, RelayCountsDoc, RelayScope, RelaysBy, ScopeCounts,
 };
-use bigbrotr_query::missing::{self, Part, Reason};
+use bigbrotr_query::missing::{self, Part};
 use bigbrotr_query::stats::{self, RelayCensusAsk};
 use bigbrotr_query::{ReadError, RelayFilter};
 
@@ -18,8 +18,9 @@ use super::blocks::{Answer, Choice, Choices, Source, Title, failed};
 use super::chart::{
     self, Axis, Chart, Compared, Frame, Plot, Rank, Ranking, Series, Tables, Under, Value, Whole,
 };
+use super::country;
 use super::fmt;
-use super::head::{Share, Visit};
+use super::head::{Context, Share, Visit};
 use super::home::all;
 use super::html::Html;
 use super::page::{Page, Place};
@@ -27,14 +28,13 @@ use super::state;
 use crate::http::params::{self, Params};
 use crate::http::{App, Problem};
 
-pub(super) const PATH: &str = "/map";
+pub(super) const PATH: &str = Place::Map.path();
 const JSON: &str = "/v1/relays/count";
 const PER_DAY: &str = "/v1/stats/relay-census?by=network";
-const TITLE: &str = "Relays by country and network";
 /// How the page counts.
 const METHOD: [&str; 5] = [
-    "A place is that of the address on which the relay answered, seen from this installation: the ISO 3166 code of \
-     its country in the geo database that the operator gave.",
+    "A place is that of the address on which the relay answered, seen from this installation: the country whose ISO \
+     3166 code the geo database of the operator gives.",
     "The addresses are distinct: two relays on one server count once.",
     "An address in the shipped CDN ranges is the edge of the CDN, not the relay: its country would be the country of \
      the edge. So these relays are one group outside the countries, and their addresses are counted apart.",
@@ -82,8 +82,12 @@ pub(super) async fn map(
         runs: here.roles.contains(&CollectionRole::Census),
         has_geo: app.installation.about.geo,
     };
-    let per_day = PerDay::new(&here, stats::relay_census(q, &ask, all(), budget).await);
-    let base = visit.page(TITLE);
+    let per_day = PerDay::new(
+        visit.context(),
+        &here,
+        stats::relay_census(q, &ask, all(), budget).await,
+    );
+    let base = visit.at(Place::Map);
     let page = MapPage::new(
         base,
         &address,
@@ -112,22 +116,25 @@ struct PerDay {
 }
 
 impl PerDay {
-    fn new(here: &CollectionScope, read: Result<RelayCensusDoc, ReadError>) -> PerDay {
+    fn new(
+        context: &Context,
+        here: &CollectionScope,
+        read: Result<RelayCensusDoc, ReadError>,
+    ) -> PerDay {
         let (word, why) = match read {
             Ok(RelayCensusDoc {
                 items: Some(items), ..
             }) if !items.is_empty() => return PerDay::of(&items),
             Ok(doc) => {
                 let word = state::word("items", &doc.missing).unwrap_or(MissingWord::NotYet);
-                (word, missing::reason(word, Part::Census, here))
+                (word, context.why(word, Part::Census, here))
             }
             Err(ReadError::NoStatistics(first)) => {
-                let (text, fix) = (first.when(), None);
-                (first.word(), Reason { text, fix })
+                (first.word(), context.for_reader(missing::first(&first)))
             }
-            Err(e) => return PerDay::missing(failed(ANSWERED, &e)),
+            Err(e) => return PerDay::missing(failed(None, &e)),
         };
-        PerDay::missing(state::block(ANSWERED, word, &why))
+        PerDay::missing(state::block(None, word, &why))
     }
 
     /// `words` in the place of the chart.
@@ -257,7 +264,6 @@ impl<'a> MapPage<'a> {
         MapPage {
             page: Page {
                 as_of_ms: Some(networks.as_of_ms),
-                place: Some(Place::Relays),
                 tables,
                 numbers: numbers.chain(of_days).collect(),
                 method: METHOD.iter().map(|line| fmt::said(line)).collect(),
@@ -270,11 +276,7 @@ impl<'a> MapPage<'a> {
                 }),
                 ..base
             },
-            title: Title {
-                kind: TITLE.to_owned(),
-                ..Title::default()
-            }
-            .into(),
+            title: Title::at(Place::Map).into(),
             answer: answer(
                 networks,
                 shown.then_some(&placed[..]),
@@ -296,7 +298,9 @@ impl<'a> MapPage<'a> {
                     unplaced: unplaced.map_or(0, |i| i.relays),
                 }
             }),
-            failed: countries.err().map(|e| failed("By country", e)),
+            failed: countries
+                .err()
+                .map(|e| failed(Some("The countries of the relays"), e)),
             per_day: per_day.chart.figure,
             has_geo: census.has_geo,
             networks,
@@ -343,7 +347,7 @@ fn answer(
             let code = first.value.as_deref().unwrap_or_default();
             let most = (
                 fmt::share(fmt::ratio(first.relays, all)),
-                format!("of the relays with a place are in {code}"),
+                format!("of the relays with a place: {}", country::said(code)),
             );
             (
                 countries,
@@ -371,10 +375,10 @@ fn answer(
         ),
     };
     let answer = Answer {
-        value: fmt::number(value),
+        value: fmt::number(value).into(),
         words: Html::text(&words),
-        change: None,
         also: beside,
+        ..Answer::default()
     };
     answer.into()
 }
@@ -394,22 +398,22 @@ pub(super) fn placed(items: &[RelayCount]) -> Vec<&RelayCount> {
 }
 
 fn ranked(countries: &[&RelayCount], scope: &str) -> Chart {
-    let named: Vec<(&str, Option<String>, u64)> = countries
+    let named: Vec<(String, String, &RelayCount)> = countries
         .iter()
-        .filter_map(|country| {
-            let code = country.value.as_deref()?;
+        .filter_map(|of| {
+            let code = of.value.as_deref()?;
             let link = Address(vec![("country".to_owned(), code.to_owned())]);
             let link = link.to("/relays", &[], &[("scope", scope)]);
-            Some((code, Some(link), country.relays))
+            Some((country::said(code), link, *of))
         })
         .collect();
     let rows: Vec<Rank<'_>> = named
         .iter()
-        .map(|(name, link, value)| Rank {
+        .map(|(name, link, of)| Rank {
             counted: None,
             name,
-            link: link.as_deref(),
-            value: *value,
+            link: Some(link),
+            value: of.relays,
             before: None,
         })
         .collect();
@@ -421,20 +425,15 @@ fn ranked(countries: &[&RelayCount], scope: &str) -> Chart {
     let ranking = Ranking {
         things: "Country",
         unit: "Relays",
-        whole: Whole::Parts(rows.iter().map(|row| row.value).sum()),
+        whole: Whole::Parts(["country", "countries"]),
         rows: COUNTRIES,
         compared: Compared::Nothing,
     };
     let numbers = Under {
         heads: &["Relays", "Addresses"],
-        rows: countries
+        rows: named
             .iter()
-            .filter_map(|c| {
-                Some((
-                    c.value.as_deref()?,
-                    vec![c.relays, c.addresses.unwrap_or(0)],
-                ))
-            })
+            .map(|(name, _, of)| (name.as_str(), vec![of.relays, of.addresses.unwrap_or(0)]))
             .collect(),
     };
     chart::ranked_over(&frame, &ranking, &rows, &numbers)
@@ -507,14 +506,14 @@ mod tests {
         items.extend(more.map(|code| (Some(code), 20, 11, 0)));
         items.push((None, 33, 30, 0));
         let text = text(Ok(&counts("country", &items)), true);
-        // 402 + 291 + 10 × 20 = 893, and the last two of them are the others
+        // 402 + 291 + 10 × 20 = 893, and the last two of them share one row
         for words in [
-            "1 US 402 45.0 % 2 DE 291 32.6 %",
-            "10 CH 20 2.2 % others 40 4.5 %",
-            "US 402 340",
-            "AT 20 11",
+            "1 United States (US) 402 45.0 % 2 Germany (DE) 291 32.6 %",
+            "10 Switzerland (CH) 20 2.2 % 2 more countries 40 4.5 %",
+            "United States (US) 402 340",
+            "Austria (AT) 20 11",
             "33 relays have no place",
-            "12 countries have a collected relay 45.0 % of the relays with a place are in US",
+            "12 countries have a collected relay 45.0 % of the relays with a place: United States (US)",
             "118 behind a CDN, on 58 addresses, in no country",
             "clearnet 1,388 1,009 58",
             "tor 89 89 –",
@@ -576,7 +575,7 @@ mod tests {
             "clearnet, relays tor, relays",
             "2026-12-05 900 40",
             "2026-12-06 910 0",
-            "2026-12-07 not measured by this installation 2026-12-08",
+            "2026-12-07 not measured here 2026-12-08",
             "2026-12-08 920 41",
         ] {
             assert!(numbers.contains(row), "{row}: {numbers}");
@@ -595,7 +594,7 @@ mod tests {
         };
         let text = text(Err(&e), true);
         for words in [
-            "By country: not read this time",
+            "The countries of the relays could not be read this time.",
             "1,477 collected relays",
             "clearnet 1,388",
         ] {

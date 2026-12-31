@@ -1,16 +1,19 @@
-//! The fingerprint of a file of tables (docs/spec/data.md#fingerprint): the SHA-256 of its tokens, so white space, a
-//! comment or the `COMMENT` of a column makes no other schema.
+//! The fingerprint of a file of tables (docs/spec/data.md#fingerprint): the SHA-256 of its tokens, with the hidden kinds of
+//! this build in it, so another list of them makes another schema, and white space, a comment or the `COMMENT` of a column
+//! makes none.
 
 use sha2::{Digest, Sha256};
 
+use super::filled;
+
 /// The fingerprint of `sql`, lower-case hex.
 pub(super) fn of(sql: &str) -> String {
-    hex::encode(Sha256::digest(tokens(sql.as_bytes()).join(&b' ')))
+    hex::encode(Sha256::digest(tokens(filled(sql).as_bytes()).join(&b' ')))
 }
 
 /// The tokens of `sql`: a quoted text, a word, or any other byte that is no white space. No comment, and no `COMMENT`
 /// with the text behind it.
-fn tokens(sql: &[u8]) -> Vec<&[u8]> {
+pub(super) fn tokens(sql: &[u8]) -> Vec<&[u8]> {
     let (mut tokens, mut rest) = (Vec::new(), sql);
     while let Some(first) = rest.first() {
         let left_out = comment(rest).max(words_of_a_column(rest));
@@ -73,7 +76,7 @@ pub(super) fn quoted(sql: &[u8]) -> Option<usize> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::migrations::{CLICKHOUSE, Target, VIEWS, statements};
+    use crate::migrations::{CLICKHOUSE, STATISTICS, Target, VIEWS, statements};
     use crate::testkit::TempDb;
 
     fn line(sql: &str) -> String {
@@ -158,7 +161,9 @@ mod tests {
             line(&form.unwrap_or_else(|e| panic!("{e}: {sql}")))
         };
         let target = Target::of(db.store().clickhouse()).await.unwrap();
-        let all = [CLICKHOUSE[0].sql, VIEWS].map(statements).concat();
+        let all = [CLICKHOUSE[0].sql, STATISTICS, VIEWS]
+            .map(statements)
+            .concat();
         assert!(all.len() > 250, "{}", all.len());
         for statement in all {
             let statement = &target.statement(statement);

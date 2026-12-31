@@ -182,8 +182,8 @@ SPREAD_MEANING = ("For one event, the time between its first and its last local 
                   "days of the first one.")
 SPREAD_HOW = [
     "Only live arrivals count, at this host, on the relays it holds live sockets to: a <code>req</code>, "
-    "<code>neg</code> or import time is never an arrival. Relays do not pass events to each other: clients send to "
-    "several relays, and other clients send again.",
+    "<code>neg</code> or import time is never an arrival. Clients send to several relays, other clients send "
+    "again, and some relays copy from others.",
     "An event is in the band of the number of relays with a live arrival of it. The spread grows with the number of "
     "relays, so two bands are never pooled: there is no line for all events.",
     "Each value is a bucket of the table, <code>[from, to)</code> in milliseconds; the buckets double. The last "

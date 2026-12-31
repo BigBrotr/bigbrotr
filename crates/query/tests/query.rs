@@ -389,7 +389,7 @@ async fn relay_door_errors() {
     ] {
         let (status, kind, detail, exit) = refusal(&e);
         assert_eq!((status, kind.as_str(), exit), (400, "invalid-filter", 2));
-        assert_eq!(detail, "cursor: not a cursor of a page");
+        assert_eq!(detail, "cursor: it is not a cursor of a page");
     }
 
     for limit in [0, 501, u16::MAX] {
@@ -400,7 +400,7 @@ async fn relay_door_errors() {
         ] {
             let (status, kind, detail, exit) = refusal(&e);
             assert_eq!((status, kind.as_str(), exit), (400, "invalid-filter", 2));
-            assert_eq!(detail, "limit: not a number from 1 to 500");
+            assert_eq!(detail, "limit: it is not a number from 1 to 500");
             let fields: Vec<String> = e.problem().errors.into_iter().map(|e| e.field).collect();
             assert_eq!(fields, ["limit"]);
         }
@@ -714,8 +714,8 @@ async fn doors_have_the_budget() {
     }
 }
 
-// Property: a read that a limit of its ClickHouse user stops, by rows, by time or by the memory of one query, is
-// `422 query-too-broad`, exit 2. The scan names the limits of SQL, has no `budget`, and asks for a later `since`; a
+// Property: a read that a limit of its ClickHouse user stops, by rows, by time, by the memory of one query or by the bytes of
+// its answer, is `422 query-too-broad`, exit 2. The scan names the limits of SQL, has no `budget`, and asks for a later `since`; a
 // door with a budget, a lookup or a page of events, gives its budget. Over the memory of all the queries of the user
 // together the read is no broader than before: `503 store-refused`, exit 1, and the document has no text of the engine.
 // Source of truth: docs/spec/api.md#budget and docs/spec/cli.md#errors; the limits are settings of this reader, set
@@ -737,7 +737,8 @@ async fn read_over_a_limit_of_its_user() {
         )
         .await;
     };
-    let memory = "one read took more memory than ClickHouse gives one query of this user";
+    let memory =
+        "one read, or its answer, took more memory than ClickHouse gives one query of this user";
     for (settings, cause) in [
         (
             "max_rows_to_read = 1000",
@@ -787,7 +788,14 @@ async fn read_over_a_limit_of_its_user() {
         );
     }
 
-    limit("max_memory_usage = 0, max_memory_usage_for_user = 100000").await;
+    limit("max_memory_usage = 0, max_result_bytes = 10").await;
+    let relay = q.relay(&url("wss://k.example.com"), ANSWER).await;
+    let e = relay.unwrap_err();
+    too_broad(&e);
+    let why = format!("{memory}; the budget is 200,000,000 rows or 3600 s");
+    assert_eq!((e.to_string(), e.exit_code()), (why, 2));
+
+    limit("max_result_bytes = 0, max_memory_usage_for_user = 100000").await;
     let e = q.event_scan(&id, T0).await.unwrap_err();
     let (status, kind, detail, exit) = refusal(&e);
     assert_eq!(

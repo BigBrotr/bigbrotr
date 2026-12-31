@@ -19,7 +19,7 @@ services:
     tmpfs: !override []
     volumes:
       - {type: bind, source: "${ENGINE_DATA:?}/clickhouse", target: /var/lib/clickhouse, bind: {create_host_path: false}}
-      - ${DENSITY_CORPUS:-/work/archive/bigbrotr-python-2026}/events:/corpus:ro
+      - ${DENSITY_CORPUS:?a copy of the test corpus, never the archive itself}/events:/corpus:ro
     configs:
       - {source: density-files, target: /etc/clickhouse-server/config.d/density-files.xml}
       - {source: density-logs, target: /etc/clickhouse-server/config.d/logs.xml}

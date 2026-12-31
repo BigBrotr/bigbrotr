@@ -1,7 +1,6 @@
-//! Property: the verification chain gives the held-out verdict for every message of
-//! tests/acceptance/data/v0.1-events.jsonl: "admit", or the reason of the rejection.
+//! Property: the verification chain gives the listed verdict for every message of
+//! tests/acceptance/data/events.jsonl: "admit", or the reason of the rejection.
 //! Source of truth: that file, written apart from the code and signed with a test key used nowhere else.
-//! Prints "vectors: <checked> checked, <wrong> wrong" for tests/acceptance/v0.1-verify.sh.
 
 mod common;
 
@@ -12,7 +11,7 @@ use bigbrotr_core::{KindPolicy, Level};
 fn vectors() {
     let path = concat!(
         env!("CARGO_MANIFEST_DIR"),
-        "/../../tests/acceptance/data/v0.1-events.jsonl"
+        "/../../tests/acceptance/data/events.jsonl"
     );
     let text = std::fs::read_to_string(path).unwrap();
     let (mut checked, mut wrong) = (0, 0);
@@ -36,6 +35,5 @@ fn vectors() {
             eprintln!("vector {name:?}: want {want}, got {got}");
         }
     }
-    eprintln!("vectors: {checked} checked, {wrong} wrong");
-    assert_eq!(wrong, 0);
+    assert_eq!((checked, wrong), (38, 0), "(vectors, wrong verdicts)");
 }

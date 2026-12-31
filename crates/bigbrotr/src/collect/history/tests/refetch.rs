@@ -195,9 +195,6 @@ async fn raise_then_refetch() {
         plans,
         [(LONG, Some(13), Some(1)), (30_078, Some(0), Some(0))]
     );
-    let done = "INSERT INTO level_raise (tbl, kind, raised, state, rebuilt_at) \
-                SELECT 'facet_month', kind, now(), 'done', now() FROM unnest(ARRAY[1, 30023]) AS kind";
-    db.postgres().execute(done, &[]).await.unwrap();
     // The marked event and the other kind have no row: collect asks none for them.
     assert_eq!(step(&db).await, Step::Runs(Kind(LONG)));
     let rows = "SELECT encode(id, 'hex') FROM refetch";
@@ -223,10 +220,10 @@ async fn raise_then_refetch() {
         db.clickhouse().query(new).fetch_one::<u64>().await.unwrap(),
         0
     );
-    let late = "SELECT kind, late FROM level_raise ORDER BY kind";
-    let late = db.postgres().query(late, &[]).await.unwrap();
-    let late: Vec<(i32, i64)> = late.iter().map(|row| (row.get(0), row.get(1))).collect();
-    assert_eq!(late, [(1, 0), (30_023, 10)]);
+    let richer = "SELECT kind, rows FROM richer_rows";
+    let richer = db.postgres().query(richer, &[]).await.unwrap();
+    let richer: Vec<(i32, i64)> = richer.iter().map(|r| (r.get(0), r.get(1))).collect();
+    assert_eq!(richer, [(30_023, 10)]);
     let missing = "SELECT sum(missing) FROM sessions FINAL";
     assert_eq!(
         db.clickhouse()

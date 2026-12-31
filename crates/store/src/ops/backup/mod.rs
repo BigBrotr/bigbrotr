@@ -44,7 +44,7 @@ use crate::migrations::secret::{O_NONBLOCK, read_secret};
 use crate::pg::lock::{self, JobLock, Key};
 use crate::pg::rows::job::{BackupEnd, BackupError, TargetRoom};
 use crate::pg::rows::{backup_proof, job, live_journal, repeats};
-use crate::{Error, Store, ch_error, disk, interrupt, pg_error};
+use crate::{Error, Store, ch_error, disk, interrupt, migrations, pg_error};
 
 /// A command waits this long for the job lock `backup`, then exits 1 and names the holder (start value).
 pub const LOCK_WAIT: Duration = Duration::from_secs(60);
@@ -1178,6 +1178,7 @@ async fn backup(
         .fetch_all()
         .await
         .map_err(ch_error("read the ClickHouse ledger"))?;
+    let statistics = migrations::kept_columns(ch).await?;
     let named: BTreeSet<&str> = entries.iter().map(|e| e.piece.as_str()).collect();
     let pieces_shared = entries
         .iter()
@@ -1200,6 +1201,7 @@ async fn backup(
         schema_files: manifest::SchemaFiles {
             clickhouse: ch_files,
             postgres: pg_files,
+            statistics,
         },
         epoch: cut,
         tables: entries.clone(),

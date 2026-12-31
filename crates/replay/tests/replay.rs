@@ -2195,3 +2195,91 @@ fn no_eose_in_the_served_log() {
     assert_eq!(lines, want);
     assert_eq!(handle.counters(0).served_log_failures, 0);
 }
+
+/// `bigbrotr-replay serve` (docs/spec/code.md#replay-serve).
+mod serve {
+    use bigbrotr_replay::serve::{Args, start};
+
+    use super::*;
+
+    /// A file `name` with a line for each of `lines`.
+    fn file(name: &str, lines: &[Vec<u8>]) -> std::path::PathBuf {
+        let path = log_path(name);
+        std::fs::write(&path, lines.join(&b'\n')).unwrap();
+        path
+    }
+
+    /// Property: each relay of a file of events gives every one of them to a paged `REQ`, to a NIP-77 session, to
+    /// `COUNT` and to a subscription that stays open, and the served log lists each copy that left. Source of truth:
+    /// the events signed here, and the messages that the client reads.
+    #[test]
+    fn events_file() {
+        let events = fixtures::synthetic(3);
+        let served_log = log_path("replay-serve-events.log");
+        let args = Args {
+            events: file(
+                "replay-serve-events.jsonl",
+                &events.iter().map(Event::to_json).collect::<Vec<_>>(),
+            ),
+            relays: 2,
+            listen: (std::net::Ipv4Addr::LOCALHOST, 0).into(),
+            served_log: Some(served_log.clone()),
+        };
+        let rt = runtime();
+        let handle = rt.block_on(start(&args)).unwrap();
+        let all = sorted(events.iter().map(|e| e.id).collect());
+        let oldest_of_two = events.iter().map(|e| e.created_at).max().unwrap() - 1;
+        let mut want = Vec::new();
+        for relay in 0..2 {
+            let url = handle.url(relay);
+            assert_eq!(url, format!("ws://{}/r{relay}", handle.addr(0)));
+            let mut ws = connect(&handle, relay);
+            let mut page = req(&mut ws, "page", &[json!({"limit": 2})]);
+            page.extend(req(
+                &mut ws,
+                "next",
+                &[json!({"until": oldest_of_two - 1, "limit": 2})],
+            ));
+            assert_eq!(sorted(page), all);
+            assert_eq!(sorted(req(&mut ws, "stays", &[json!({})])), all);
+            assert_eq!(
+                sorted(reconcile(&mut ws, "neg", &json!({}), &[]).unwrap().need),
+                all
+            );
+            // Its answer comes after the log lines of each frame before it.
+            send(&mut ws, &json!(["COUNT", "count", {}]));
+            assert_eq!(recv(&mut ws)[2]["count"], 3);
+            for method in ["req", "req", "neg"] {
+                want.extend(all.iter().map(|id| (url.clone(), *id, method.to_owned())));
+            }
+        }
+        let mut got = served_lines(&served_log);
+        got.sort();
+        want.sort();
+        assert_eq!(got, want);
+    }
+
+    /// Property: a line that is no event, or whose event has another signature, ends the command with exit 2 and the
+    /// number of the line, and no relay starts. Source of truth: the lines made here.
+    #[test]
+    fn bad_line() {
+        let events = fixtures::synthetic(2);
+        let mut other = events[1].clone();
+        other.sig = events[0].sig;
+        for (name, line, why) in [
+            ("sig", other.to_json(), "bad_sig"),
+            ("text", b"no event".to_vec(), "bad_json"),
+        ] {
+            let lines = [events[0].to_json(), line];
+            let out = Command::new(env!("CARGO_BIN_EXE_bigbrotr-replay"))
+                .args(["serve", "--listen", "127.0.0.1:0", "--events"])
+                .arg(file(&format!("replay-serve-{name}.jsonl"), &lines))
+                .output()
+                .unwrap();
+            assert_eq!(out.status.code(), Some(2));
+            let said = String::from_utf8(out.stderr).unwrap();
+            assert!(said.ends_with(&format!(", line 2: {why}\n")), "{said}");
+            assert_eq!(said.lines().count(), 1, "{said}");
+        }
+    }
+}

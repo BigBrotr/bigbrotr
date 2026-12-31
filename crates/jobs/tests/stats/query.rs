@@ -448,7 +448,7 @@ const KEPT: [&str; 5] = [
     "relay_removal_month",
 ];
 
-// Property (`stats::analytics_as_of`, `stats_as_of_after_rebuild` for the second statistics set): the arrival spread,
+// Property (`stats::analytics_as_of`): the arrival spread,
 // the spot checks, the delays of the first arrivals, and the arrival delay and the removals of a relay at the end of an
 // insert day are the same answer again after one more insert day and a rebuild of their tables; only the newest closed
 // day in it moves. Source of truth: the answers that were saved before.

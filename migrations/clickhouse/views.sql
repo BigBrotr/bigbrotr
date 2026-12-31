@@ -2499,17 +2499,18 @@ LEFT JOIN by_id ON by_id.target = substring(ev.id, 1, 32) AND by_id.author = ev.
 LEFT JOIN by_coord ON by_coord.target = ev.coord AND by_coord.author = ev.pubkey;
 
 -- Not a view of bb: the relays that the requests to vanish name, one row for each of them that this installation knows, and
--- the relay 0 for a request that names every one. A scope that names any address of a relay names the relay. It can be as
--- long as an event, so nothing holds it: not a relay that it names, and not a group. A reader names its `target`s, the
--- authors, which are the key of `deletion`.
+-- the relay 0 for a request that names every one. A scope that names any address of a relay names the relay. A reader names
+-- its `target`s, the authors, which are the key of `deletion`. A scope can be as long as an event, and an author can write
+-- any number of them, so its names are a stream: a clause splits them into blocks, and nothing holds more than one of these.
 CREATE OR REPLACE VIEW vanish_relays AS
-SELECT s.target AS target, s.author AS author, s.del_ca AS del_ca,
-       if(s.every, 0, dictGetOrDefault('bigbrotr.canon', 'canonical', toUInt64(r.id), r.id)) AS relay
-FROM (SELECT target, author, del_ca, scope = '' AS every, arrayJoin(splitByChar(' ', scope)) AS url FROM bigbrotr.deletion
-      WHERE tk = 'v' AND scope != 'none') AS s
-LEFT JOIN (SELECT DISTINCT id, url FROM bigbrotr.relays) AS r ON r.url = s.url
-WHERE s.every OR r.id != 0
-SETTINGS join_use_nulls = 0;
+SELECT target, author, del_ca, toUInt32(0) AS relay FROM bigbrotr.deletion WHERE tk = 'v' AND scope = ''
+UNION ALL
+SELECT s.target, s.author, s.del_ca, dictGetOrDefault('bigbrotr.canon', 'canonical', toUInt64(r.id), r.id)
+FROM (SELECT target, author, del_ca, url
+      FROM (SELECT target, author, del_ca, splitByChar(' ', scope) AS urls FROM bigbrotr.deletion
+            WHERE tk = 'v' AND scope NOT IN ('', 'none'))
+      ARRAY JOIN urls AS url) AS s
+INNER JOIN (SELECT DISTINCT id, url FROM bigbrotr.relays) AS r ON r.url = s.url;
 
 -- Not a view of bb: what the jobs of the removals share. The `gone` rows of a range of the key of `transitions` and of the
 -- insert days {d1} to {d2}, each on the canonical relay with its removal cause, the first that holds in event_causes:

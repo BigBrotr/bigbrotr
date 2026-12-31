@@ -296,7 +296,8 @@ async fn prune_alone_stops_at_the_collection_guard() {
     }
     assert!(log(&db).await.is_empty());
 
-    disk::apply_engine_setting(db.store(), DiskFreeMin::Bytes(0))
+    // Not 0: for a refusal that is off the value of the row stands.
+    disk::apply_engine_setting(db.store(), DiskFreeMin::Bytes(1))
         .await
         .unwrap();
     let e = prune::apply_with(db.store(), author, Hooks::awaiting(2, fill()))

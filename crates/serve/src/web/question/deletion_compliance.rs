@@ -7,15 +7,17 @@ use bigbrotr_query::stats::{self, DeletionComplianceAsk, Sort};
 
 use super::kinds::Kinds;
 use super::one_month::{ByMonth, Found, RELAYS, found, months_of, with_not_recorded};
-use super::over_time::csv_of;
-use super::own::Own;
-use super::periods::Periods;
+use super::over_time::json_of;
+use super::own::{Own, relay_is};
+use super::periods::{Periods, months_failed};
 use super::table::{Cell, Head, Table, by_month};
-use super::{Asks, Block, Body, Counted, Question};
+use super::{Answered, Asks, Block, Body, Counted, Question};
 use crate::http::api::stats::deletion_compliance_of;
 use crate::http::params::Params;
-use crate::web::blocks::{Answer, Choices, Source};
+use crate::web::blocks::{Answer, Choices, Shown, Source};
+use crate::web::chart::{self, Part, Share};
 use crate::web::fmt;
+use crate::web::go_on::Go;
 use crate::web::head::{Context, Visit};
 use crate::web::home::{all, month_said};
 use crate::web::html::Html;
@@ -31,8 +33,9 @@ const HOW: [&str; 4] = [
      its numbers move.",
 ];
 
-const WHAT: [Head; 5] = [
+const WHAT: [Head; 6] = [
     Head::Number("Told"),
+    Head::Bar,
     Head::Number("Still served"),
     Head::Number("Still announced"),
     Head::Number("Removed"),
@@ -48,7 +51,12 @@ pub(super) struct Targets {
 impl Asks for Targets {
     const NAME: &'static str = "deletion_compliance";
     const PATH: &'static str = "/stats/deletion-compliance";
-    const NUMBERS: &'static str = "What the relays did with the deletion requests";
+    const NUMBERS: &'static str = "The answers of the relays to the deletion requests";
+    const GO_ON: [Go; 3] = [
+        Go::Question("deletions"),
+        Go::Question("spot_checks"),
+        Go::Question("no_holder_left"),
+    ];
     type Read = Found<DeletionComplianceDoc>;
 
     fn rows(&self) -> u16 {
@@ -65,14 +73,6 @@ impl Asks for Targets {
             ..deletion_compliance_of(p)
         };
         Targets { own, ask, kinds }
-    }
-
-    fn own(&self) -> &Own {
-        &self.own
-    }
-
-    fn own_mut(&mut self) -> &mut Own {
-        &mut self.own
     }
 
     async fn read(&self, visit: &Visit) -> Result<Self::Read, ReadError> {
@@ -93,7 +93,10 @@ impl Asks for Targets {
             async move { stats::deletion_compliance(q, &ask, paging, budget).await }
         };
         match self.ask.relay {
-            Some(_) => months_of(&self.own, self.ask.range, read).await,
+            Some(_) => {
+                let rows = self.ask.kinds.len();
+                months_of(&self.own, self.ask.range, rows, read).await
+            }
             None => found(visit, &self.own, self.ask.range, read).await,
         }
     }
@@ -110,9 +113,8 @@ impl Asks for Targets {
             missing: &doc.missing,
         };
         let span = self.own.span(&doc.range, Period::Month);
-        let why = periods(doc).why_none(&self.own, Some(self.kinds.first()), span);
         let mut question = Question {
-            nothing: Some((
+            nothing: Some(periods(doc).nothing(
                 format!(
                     "{} {} as the deletion request for it came",
                     match self.ask.relay {
@@ -121,11 +123,14 @@ impl Asks for Targets {
                     },
                     self.kinds.things(1)
                 ),
-                why,
+                &self.own,
+                Some(self.kinds.first()),
+                span,
             )),
             silent: doc.silent(),
             how: HOW.map(fmt::said).into(),
             sources: self.sources(context, read, counted.as_of_ms()),
+            earlier: read.earlier.clone(),
             ..self.question_of(month)
         };
         let has_kinds = self.ask.kinds.len() > 1;
@@ -133,9 +138,9 @@ impl Asks for Targets {
             question.next = self.own.next_of(None, doc.page.next.as_deref());
             question.what = Some("list of the months");
             question.answer = self.answer(items(read.of_answer()), month);
-            let csv = csv_of(&question.sources).map(str::to_owned);
+            let json = json_of(&question.sources).map(str::to_owned);
             let to = |month: &str| self.own.month_cell(month, periods(doc).state_of(month));
-            let table = months(doc, has_kinds.then_some(context), to, csv.as_deref());
+            let table = months(doc, has_kinds.then_some(context), to, json.as_deref());
             question.parts.extend(table.map(|table| Block {
                 id: "months",
                 head: "Month by month".to_owned(),
@@ -167,7 +172,7 @@ impl Asks for Targets {
             question.parts.push(Block {
                 id: "relays",
                 head: format!("Each relay, {}", month_said(month)),
-                body: Body::Html(table.into()),
+                body: Body::Html(with_key(table.into())),
                 is_wide: true,
             });
         }
@@ -183,7 +188,8 @@ fn periods(doc: &DeletionComplianceDoc) -> Periods<'_> {
     Periods {
         period: Period::Month,
         as_of: &doc.citation.cut.as_of,
-        coverage: &[],
+        coverage: None,
+        failed: months_failed(&doc.complete),
         is_after_end: true,
         skipped: &[],
         left_out: &[],
@@ -196,16 +202,43 @@ fn is_unknown(item: &DeletionCompliance) -> bool {
     item.unknown == item.told
 }
 
-fn what(item: &DeletionCompliance) -> [Cell; 5] {
+/// What a relay did with the events that it was told of, as the parts of a line: the forms of the page of an event.
+const PARTS: [(Share, &str); 4] = [
+    (Share::Yes, "still served"),
+    (Share::Partly, "still announced"),
+    (Share::No, "removed"),
+    (Share::Unknown, "not known"),
+];
+
+fn parts(item: &DeletionCompliance) -> Html {
+    let counts = [
+        item.still_served.unwrap_or_default(),
+        item.still_announced,
+        item.removed,
+        item.unknown,
+    ];
+    let of = |((share, name), count)| Part { share, name, count };
+    let parts = PARTS.into_iter().zip(counts).map(of).collect::<Vec<_>>();
+    chart::meter_bar("What the relay did", &parts)
+}
+
+/// `table` under the key of its lines.
+fn with_key(table: Html) -> Html {
+    let lines = vec![chart::meter_key(&PARTS), table];
+    Html::of(&super::Lines { lines })
+}
+
+fn what(item: &DeletionCompliance) -> [Cell; 6] {
     let known = |n: u64| match is_unknown(item) {
         true => state::unknown(MissingWord::NotAudited.label()),
         false => fmt::number(n),
     };
     // no spot check asked the relay for one of them
     let served = item.still_served.map(known);
-    let served = served.unwrap_or_else(|| state::unknown("not measured"));
+    let served = served.unwrap_or_else(|| state::unknown(MissingWord::NotMeasured.label()));
     [
         fmt::number(item.told).into(),
+        parts(item).into(),
         served.into(),
         known(item.still_announced).into(),
         known(item.removed).into(),
@@ -219,7 +252,7 @@ pub(super) fn months(
     doc: &DeletionComplianceDoc,
     kinds: Option<&Context>,
     to: impl Fn(&str) -> Cell,
-    csv: Option<&str>,
+    json: Option<&str>,
 ) -> Option<Html> {
     let kind = kinds.map(|_| Head::Words("Kind"));
     let heads: Vec<Head> = [Head::Words("Month")]
@@ -235,7 +268,7 @@ pub(super) fn months(
     let rows = items(doc).map(row).collect();
     let rows = with_not_recorded(rows, &doc.not_recorded, doc.goes_on(), heads.len());
     let name = "What the relay did, month by month";
-    (!rows.is_empty()).then(|| by_month(name, &heads, rows, csv))
+    (!rows.is_empty()).then(|| with_key(by_month(name, &heads, rows, json)))
 }
 
 impl Targets {
@@ -258,7 +291,7 @@ impl Targets {
         &self,
         mut items: impl Iterator<Item = &'a DeletionCompliance>,
         month: Option<&str>,
-    ) -> Option<Html> {
+    ) -> Option<Answered> {
         let kind = self.kinds.first();
         let item = items.find(|item| item.kind == kind && Some(&*item.month) == month)?;
         let told = format!(
@@ -269,13 +302,13 @@ impl Targets {
         );
         let answer = if is_unknown(item) {
             Answer {
-                value: state::unknown(MissingWord::NotAudited.label()),
+                value: Shown::Words(state::unknown(MissingWord::NotAudited.label())),
                 words: fmt::said(&format!("nothing looked at any {told}")),
                 ..Answer::default()
             }
         } else {
             Answer {
-                value: fmt::rounded(item.removed),
+                value: Shown::Count(item.removed),
                 words: fmt::said(&format!("removed by the relay, {told}")),
                 change: None,
                 also: vec![
@@ -304,11 +337,13 @@ impl Targets {
                 let with: Vec<(&str, &str)> = with.into_iter().chain(own).collect();
                 self.own.document(&["since", "until"], &with)
             }
-            None => self.own.document(&["sort"], &own),
+            None => self
+                .own
+                .document_after(read.earlier.as_ref(), &["sort"], &own),
         };
         let (from, to) = self.own.span(&read.doc.range, Period::Month);
-        let of = self.ask.relay.as_ref();
-        let of = of.map(|url| format!(" AND relay = {}", fmt::sql_text(url.as_str())));
+        let found = items(&read.doc).next().map(|item| &*item.relay);
+        let of = relay_is(self.ask.relay.as_ref(), found).map(|of| format!(" AND {of}"));
         let sql = format!(
             "SELECT month, relay, kind, told, still_served, still_announced, removed, unknown\nFROM bb.deletion_compliance\nWHERE kind IN ({kinds}) AND month >= '{}' AND month <= '{}'{}\nORDER BY month, told DESC",
             fmt::day(from),

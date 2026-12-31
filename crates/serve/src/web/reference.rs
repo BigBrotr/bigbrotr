@@ -7,15 +7,15 @@ use std::sync::LazyLock;
 
 use askama::Template;
 use bigbrotr_core::doc::{
-    Axis, Counted, EventsDoc, IndexParam, ParamValue, ProblemType, RankDoc, SummaryMeaning,
-    schema_of,
+    Axis, Counted, EventsDoc, IndexParam, ParamValue, ProblemType, RankDoc, SUMMARY_ASKS,
+    SummaryMeaning, schema_of,
 };
 use bigbrotr_query::stats;
 use serde_json::{Map, Value};
 
 use super::head::Context;
 use super::html::Html;
-use super::page::Page;
+use super::page::{Page, Place};
 use crate::http::{Unread, api, example};
 
 /// `/docs`: every route of the API. Its body is the same for each reader, so it is drawn once.
@@ -28,7 +28,7 @@ pub(super) async fn docs(_: Unread, context: Context) -> Html {
             version: env!("CARGO_PKG_VERSION"),
         })
     });
-    page("API reference", "/openapi.json", context, &BODY)
+    page(Place::Api, "/openapi.json", context, &BODY)
 }
 
 /// `/docs/problems`: every type of a problem.
@@ -46,13 +46,14 @@ pub(super) async fn problems(context: Context) -> Html {
             .partition(|kind| kind.of_commands);
         Html::of(&Problems { answers, commands })
     });
-    page("Error types", "/openapi.json", context, &BODY)
+    page(Place::Problems, "/openapi.json", context, &BODY)
 }
 
 /// `/docs/methods`: how each statistics question is counted, and what stands beside the questions.
 pub(super) async fn methods(context: Context) -> Html {
     static BODY: LazyLock<Html> = LazyLock::new(|| {
         let questions = stats::questions().map(|(question, built)| Method {
+            asks: question.asks,
             word: built.question.word(),
             path: match built.question.word() {
                 "relay" => "/v1/stats/relays/{relay}".to_owned(),
@@ -62,7 +63,7 @@ pub(super) async fn methods(context: Context) -> Html {
                 "relay" => "bigbrotr stats relay <url>".to_owned(),
                 word => format!("bigbrotr stats {word}"),
             },
-            meaning: question.meaning.to_owned(),
+            meaning: prose(question.meaning),
             counted: match question.counted {
                 Counted::Published => {
                     "Published events: also those that were replaced, deleted or expired later."
@@ -87,10 +88,11 @@ pub(super) async fn methods(context: Context) -> Html {
         };
         let beside = [
             Method {
+                asks: SUMMARY_ASKS,
                 word: "summary",
                 path: "/v1/stats/summary".to_owned(),
                 command: "bigbrotr stats summary".to_owned(),
-                meaning: text(serde_json::to_value(SummaryMeaning::Sentence)),
+                meaning: prose(&text(serde_json::to_value(SummaryMeaning::Sentence))),
                 counted: "The numbers that this installation showed, as it showed them.",
                 axis: "The period that the number is of.",
                 against: None,
@@ -99,10 +101,11 @@ pub(super) async fn methods(context: Context) -> Html {
                 views: &["bb.headline_log"],
             },
             Method {
+                asks: Place::Ranking.name(),
                 word: "rank",
                 path: "/v1/rank".to_owned(),
                 command: "bigbrotr rank".to_owned(),
-                meaning: said(&schema_of::<RankDoc>().to_value(), "description"),
+                meaning: prose(&said(&schema_of::<RankDoc>().to_value(), "description")),
                 counted: "The follows of the current follow lists.",
                 axis: "The insert day of the run.",
                 against: None,
@@ -116,7 +119,7 @@ pub(super) async fn methods(context: Context) -> Html {
             beside,
         })
     });
-    page("How it is counted", "/v1/stats", context, &BODY)
+    page(Place::Methods, "/v1/stats", context, &BODY)
 }
 
 /// `by=kind (kind, nip, family, all)`: a parameter with its start value and its words.
@@ -133,10 +136,10 @@ fn given(param: IndexParam) -> (String, String) {
     (name, param.values.unwrap_or_default().join(", "))
 }
 
-fn page(title: &str, json: &str, context: Context, body: &'static Html) -> Html {
+fn page(place: Place, json: &str, context: Context, body: &'static Html) -> Html {
     Html::of(&Reference {
         page: Page {
-            title: title.to_owned(),
+            title: place.name().to_owned(),
             context,
             json: vec![json.to_owned()],
             cli: Some("bigbrotr schema openapi".to_owned()),
@@ -180,11 +183,13 @@ struct Methods {
 
 /// How one question is counted.
 struct Method {
+    /// The name of its page.
+    asks: &'static str,
     /// The word of the command and the anchor of the block.
     word: &'static str,
     path: String,
     command: String,
-    meaning: String,
+    meaning: Html,
     counted: &'static str,
     axis: &'static str,
     /// What its counts are read against.
@@ -233,15 +238,17 @@ struct Entry {
 /// One parameter, or one field of a document.
 struct Row {
     /// Where the field is in its document: `items[].`.
-    under: String,
-    name: String,
+    under: Html,
+    name: Html,
     /// `in the path` or `query`, for a parameter.
     place: &'static str,
     /// `integer | null`.
     kind: String,
-    /// The words of a closed list, or the pattern of a text.
-    form: Vec<String>,
-    /// The label for people.
+    /// The words of a closed list.
+    words: Vec<String>,
+    /// The pattern of a text.
+    pattern: String,
+    /// What a page calls the value, where that is not its name.
     label: String,
     default: String,
     meaning: Html,
@@ -249,7 +256,7 @@ struct Row {
 
 /// One request that a person can copy, with its answer.
 struct Try {
-    asks: &'static str,
+    asks: Html,
     /// The block of its route.
     id: &'static str,
     /// The path with its query, as the answer names itself.
@@ -264,7 +271,7 @@ fn tries() -> Vec<Try> {
         let answer = example(name)?;
         let doc: Value = serde_json::from_str(answer).ok()?;
         Some(Try {
-            asks,
+            asks: prose(asks),
             id,
             path: doc["links"]["self"].as_str()?.to_owned(),
             answer: answer.to_owned(),
@@ -276,7 +283,9 @@ fn tries() -> Vec<Try> {
         doc.page.links.self_ = Some(path.clone());
         (doc.items, doc.read_to) = (Some(Vec::new()), None);
         Some(Try {
-            asks: "The next page: the `next` of the page before as `cursor`. This one is the last, so its own `next` is null.",
+            asks: prose(
+                "The next page: the `next` of the page before as `cursor`. This one is the last, so its own `next` is null.",
+            ),
             id: "get-v1-events",
             path,
             answer: serde_json::to_string_pretty(&doc).ok()?,
@@ -468,18 +477,24 @@ fn target<'a>(document: &'a Value, reference: &str) -> &'a Value {
 
 fn row(document: &Value, under: &str, name: &str, schema: &Value) -> Row {
     let mut kinds = Vec::new();
-    let mut form = Vec::new();
+    let mut form = Form::default();
     let meaning = words(document, schema, &mut kinds, &mut form);
     // "null" at the end, as a reader says it
     kinds.sort_by_key(|kind| kind == "null");
     kinds.dedup();
+    let label = said(schema, "title");
     Row {
-        under: under.to_owned(),
-        name: name.to_owned(),
+        under: breaking(under),
+        name: breaking(name),
         place: "",
         kind: kinds.join(" | "),
-        form,
-        label: said(schema, "title"),
+        words: form.words,
+        pattern: form.pattern,
+        label: if is_of_name(&label, name) {
+            String::new()
+        } else {
+            label
+        },
         default: match &schema["default"] {
             Value::Null => String::new(),
             value => value.to_string(),
@@ -488,13 +503,39 @@ fn row(document: &Value, under: &str, name: &str, schema: &Value) -> Row {
     }
 }
 
+/// What the text of a value can be.
+#[derive(Default)]
+struct Form {
+    /// Those of a closed list.
+    words: Vec<String>,
+    pattern: String,
+}
+
+/// Whether a label is the words of the name itself, with or without the unit that ends it: "First seen" of
+/// `first_seen_ms`.
+fn is_of_name(label: &str, name: &str) -> bool {
+    let label = label.to_lowercase().replace([' ', '-'], "_");
+    let unit = |unit: &&str| name.strip_suffix(unit) == Some(label.as_str());
+    label == name || ["_ms", "_s", "_bytes"].iter().any(unit)
+}
+
+/// A name that can go on on the next line after each `.` and `_`, and in the middle of no word.
+fn breaking(name: &str) -> Html {
+    #[derive(Template)]
+    #[template(
+        source = "{% for piece in pieces %}{% if !loop.first %}<wbr>{% endif %}{{ piece }}{% endfor %}",
+        ext = "html"
+    )]
+    struct Breaking<'a> {
+        pieces: Vec<&'a str>,
+    }
+    Html::of(&Breaking {
+        pieces: name.split_inclusive(['.', '_']).collect(),
+    })
+}
+
 /// Adds the types of `schema` and its closed words, and gives its description, or else that of the type it refers to.
-fn words(
-    document: &Value,
-    schema: &Value,
-    kinds: &mut Vec<String>,
-    form: &mut Vec<String>,
-) -> String {
+fn words(document: &Value, schema: &Value, kinds: &mut Vec<String>, form: &mut Form) -> String {
     let mut says = said(schema, "description");
     let named = schema["$ref"].as_str().map(|at| target(document, at));
     let forms = ["anyOf", "oneOf", "allOf"]
@@ -527,12 +568,14 @@ fn words(
     }
     let closed = schema["enum"].as_array().into_iter().flatten();
     let one = Some(&schema["const"]).filter(|word| !word.is_null());
-    let pattern = Some(&schema["pattern"]).filter(|word| !word.is_null());
     let text = |word: &Value| {
         word.as_str()
             .map_or_else(|| word.to_string(), str::to_owned)
     };
-    form.extend(closed.chain(one).chain(pattern).map(text));
+    form.words.extend(closed.chain(one).map(text));
+    if let Some(pattern) = schema["pattern"].as_str() {
+        form.pattern = pattern.to_owned();
+    }
     says
 }
 

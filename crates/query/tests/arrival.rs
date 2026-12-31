@@ -859,7 +859,7 @@ async fn too_many_addresses() {
         let without = "fewer coordinates, without the cursor";
         assert_eq!(too_broad(&refused).1, [without, sql]);
     }
-    // a list between the half that addresses may take and the whole budget: the answer says why, with the rows of its read
+    // a list between the half that addresses may take and the whole budget: the answer says why
     let pks: Vec<String> = newest[..20]
         .iter()
         .map(|(pk, _)| format!("unhex('{pk}')"))
@@ -879,13 +879,12 @@ async fn too_many_addresses() {
         .events(&f, Newest::OfAnyDate, None, budget(max))
         .await
         .unwrap_err();
-    assert_eq!(too_broad(&refused).0, Some(rows));
+    assert_eq!(too_broad(&refused).0, None);
     assert_eq!(
         refused.problem().detail,
         format!(
-            "the next read, of the events in the order of their arrival, takes about {} rows, more than this request has \
-             left for it (all the reads of a request share its budget); the budget is {} rows or {} s",
-            thousands(rows),
+            "to tell which version of each address is current takes more rows than this request has left for it (all the \
+             reads of a request share its budget); the budget is {} rows or {} s",
             thousands(max),
             ANSWER.max_time.as_secs()
         )

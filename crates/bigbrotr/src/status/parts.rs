@@ -272,6 +272,9 @@ pub(crate) struct DiskDoc {
     pub(crate) collection_guard_bytes: u64,
     /// The free space under which ClickHouse refuses inserts, in bytes.
     pub(crate) refuse_bytes: u64,
+    /// The free space is under `refuse_bytes`, and ClickHouse refuses nothing: a removal of whole months takes the refusal
+    /// off, and it comes on once there is room.
+    pub(crate) refusal_off: bool,
     /// What the governor stopped: `none`, `history` or `collection` (history too).
     pub(crate) guard: String,
     /// The whole months that `prune --before` drops at once; null when the row does not hold them.
@@ -491,6 +494,7 @@ impl Parts for View {
             history_guard_bytes: guards.history,
             collection_guard_bytes: guards.collection,
             refuse_bytes: guards.refuse,
+            refusal_off: g.refusal_off && disk.free_bytes < guards.refuse,
             guard: g.guard.clone(),
             months: g.months.as_ref().map(Months::of),
             tables: g.tables.as_ref().map(|tables| {

@@ -45,7 +45,7 @@
 //! up to the last W.
 //!
 //! The drill exits 1 when a cycle does not pass, after the report: the `tools/longrun` job `crash` then opens its
-//! issue. The held-out script `tests/acceptance/v0.2-crash.sh` judges the values of the report itself.
+//! issue. The script `tests/acceptance/crash.sh` judges the values of the report itself.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
@@ -369,7 +369,7 @@ pub struct Cycle {
 }
 
 impl Cycle {
-    /// The values of v0.2 row 3 of docs/EXIT.md for one cycle, for the marks of report.md. The pinned relays pass
+    /// The values of the crash drill for one cycle, for the marks of report.md. The pinned relays pass
     /// over all cycles (`all_pass`).
     fn passes(&self) -> bool {
         self.lost_unsynced_bytes > 0
@@ -390,7 +390,7 @@ impl Cycle {
             "cold_bytes_max": self.cold_bytes_max,
             "pinned_relays": self.pinned_relays,
             "locator_gaps": self.locator_gaps,
-            // v0.4 (by_arrival, the statistics): null before its stage.
+            // The drill does not measure these yet.
             "by_arrival_gaps": null,
             "statistics_differences": null,
             "invariants": self.invariants,
@@ -475,7 +475,7 @@ pub fn render(build: &str, cycles_asked: u32, cycles: &[Cycle]) -> String {
     md
 }
 
-/// The relays with a `pinned` time at the kills, over the cycles: v0.2 row 3 of docs/EXIT.md asks above 0, so the
+/// The relays with a `pinned` time at the kills, over the cycles: docs/EXIT.md asks above 0, so the
 /// `pinned` rule judged no cycle on its rows alone.
 fn pinned(cycles: &[Cycle]) -> u64 {
     cycles.iter().map(|c| c.pinned_relays).sum()
@@ -490,7 +490,7 @@ fn megabytes(bytes: u64) -> String {
     format!("{:.1} MB", float(bytes) / 1e6)
 }
 
-/// The flags of the run as the report keeps them, so a held-out script finds the report of its test: `--cycles`
+/// The flags of the run as the report keeps them, so `crash.sh` finds the report of its test: `--cycles`
 /// with its value, given or not, then every other argument after `crash-drill` but those that name places.
 fn flags(cycles: u32) -> String {
     let args: Vec<String> = std::env::args()
@@ -855,7 +855,7 @@ mod tests {
     }
 
     // Property: a cycle object of report.json has the fields of `crash-drill/1` in docs/spec/code.md#load-report,
-    // no other, and the later stages' fields are null. Source of truth: the field list of the spec, read here by
+    // no other, and those that it does not measure yet are null. Source of truth: the field list of the spec, read here by
     // a parser of its own: the names in backticks at the top level of the parentheses after "one object per cycle".
     #[test]
     fn cycle_fields_match_code_md() {

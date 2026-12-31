@@ -1838,7 +1838,7 @@ fn same(left: &BTreeMap<String, BTreeSet<String>>, right: &BTreeMap<String, BTre
     }
 }
 
-// Property (EXIT v0.4 row 5): an installation that imported B as an alias of A, and built every statistics table, answers
+// Property: an installation that imported B as an alias of A, and built every statistics table, answers
 // after `relay alias B --none` and `rebuild relay_day` as one whose import had B as a relay of its own; `relay alias B
 // --of A` on the second takes it to the first the same way. The tables beside `relay_day` are the ones that maintain
 // rebuilds. No row of `sightings` changes, and `relay_canon` keeps the version before. Source of truth:
@@ -1995,7 +1995,7 @@ async fn statistics_second_runner_exits() {
     shown.read_line(&mut line).unwrap();
     assert_eq!(
         line,
-        "waits: the daily job, a removal of months or another rebuild runs now\n"
+        "waits: the daily job, a removal of months, another rebuild or migrate runs now\n"
     );
     assert_eq!((relay_day(&db).await, traces(&db).await), before);
     record::pg(&db, "SELECT pg_advisory_unlock(hashtext('day_pass'))").await;

@@ -18,23 +18,24 @@ Between the steps come `0.1.1`, `0.2.0` and on, as often as there is something w
 
 ## The parts of the rewrite
 
-First the shape of the whole, on paper (#2640); it may cut the parts in another way. Then the part with the most to win first: the number is a name, not an order.
+The shape of the whole is the design in #2640, and each part is a piece of it. This is the order of the work: what does not touch another part goes beside it.
 
 | Part | Issue | Holds |
 |---|---|---|
-| 1 | #2655 | A session, from its order to its row; the live subscription as one state |
-| 2 | #3066 | What writes: the epoch, an import, prune, the start after a stop |
-| 3 | #2947 | Reads: one current version, one cursor, one time for a request; the walk of a query |
-| 4 | #3063 | Statistics: what a step says once; what is counted again, and when |
-| 5 | #3055 | The census: aliases, one budget of connections, one verdict |
-| 6 | #3064 | The documents of the API, the settings |
-| 7 | #3067 | Export and import, doctor, backup and restore |
-| 8 | #3068 | The pages: one skeleton, one name for each thing, one table, the charts |
-| 9 | #3098 | The tests: one kit, one place for a property, in proportion to what can break |
-| 10 | #2752 | The texts: the specification, the decisions, the guide |
-| 11 | #3099 | The repository as a stranger finds it: only what a finished product needs |
+| The test world | #3098 | Made relays with a known truth, one clock, a proxy that cuts at every statement; the first stories, written before anything is taken away |
+| The model | #3102 | The arrival spread, from the count to the page: the style of all the others |
+| The epoch | #3066 | One way in for every writer, one line of numbers for epochs and removals |
+| The session | #2655 | A relay and a session, each one value with one owner |
+| Statistics and questions | #3063 | One runner for every count; a question described once |
+| The pages | #3068 | One skeleton, one name for each thing, one table, the charts; the terminal from the same documents |
+| Upkeep | #3067 | Prune, backup and restore, doctor, export and import |
+| The census | #3055 | Aliases, one budget of connections, one verdict |
+| Reads | #2947 | One account and one end for each read, one current version |
+| Settings and documents | #3064 | One place for each key, one form for each fact |
+| The texts | #2752 | No specification beside the code: each part takes its chapter away; one article on how the product works; the guide |
+| The repository | #3099 | Only what somebody needs who installs, uses or changes the product; this file goes too; last |
 
-The whole of it is #2640. The tests and the texts of a part are written with it; parts 9 and 10 are what crosses them, and part 11 is last. #2899 (the crates), #3023 (what each piece of work costs) and #2751 (a table of the statistics that changed is counted again, with the record kept) go beside the parts that they touch.
+A part takes its tests and its texts with it. #2899 (the crates) is cut with the parts; #3023 (what each piece of work costs) and #2751 (a table of the statistics that changed is counted again, with the record kept) go beside the parts that they touch.
 
 ## Later, each with its trigger
 

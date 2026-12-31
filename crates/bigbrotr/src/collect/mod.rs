@@ -1251,10 +1251,7 @@ async fn migrated(store: &Store) -> Result<(), Error> {
             return Ok(());
         }
         if !said {
-            tracing::warn!(
-                why = "the schema is older than this binary",
-                "collect waits for migrate"
-            );
+            tracing::warn!(why = migrations::OTHER_SCHEMA, "collect waits for migrate");
             said = true;
         }
         tokio::time::sleep(SCHEMA_WAIT).await;
@@ -1275,7 +1272,7 @@ pub(crate) async fn schema(store: &Store, role: &str) -> Result<SchemaLock, Erro
                     return Ok(lock);
                 }
                 lock.release().await?;
-                "the schema is older than this binary"
+                migrations::OTHER_SCHEMA
             }
         };
         if said != Some(why) {

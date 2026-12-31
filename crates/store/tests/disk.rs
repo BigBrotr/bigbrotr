@@ -283,9 +283,9 @@ fn partition(table: &str, bytes: u64, record: bool) -> PartitionSize {
     }
 }
 
-// Property: the size of the tables counts each table of the record and each derived one, and none that a step of a run
-// fills and then drops: a run of 20 GB at the reading of a day is no growth. Source of truth: docs/spec/flow.md#growth, the
-// names of docs/spec/statistics.md (#in-place, #parts, #slice-cut, #moved).
+// Property: the size of the tables counts each table of the record and each derived one, and none that a run fills and
+// then drops or makes new at its next start: a run of 20 GB at the reading of a day is no growth. Source of truth:
+// docs/spec/flow.md#growth, the names of docs/spec/statistics.md (#in-place, #parts, #slice-cut, #moved, #working-new).
 #[test]
 fn tables_of_a_step_are_no_growth() {
     let of = |table: &str| partition(table, 20 * GB, false);
@@ -298,6 +298,9 @@ fn tables_of_a_step_are_no_growth() {
         "relay_day_was",
         "relay_day_now",
         "relay_day_whole",
+        "day_pairs",
+        "month_events",
+        "rank_nodes",
     ];
     let step = step.map(of);
     assert_eq!(disk::table_bytes(&step), 0);
@@ -486,8 +489,9 @@ async fn shows(ch: &clickhouse::Client, tables: &[String], bytes: u64, ratio: &s
 }
 
 // Property: `apply_engine_setting` writes the engine refusal of `disk_free_min` into every record table: `"auto"` its
-// value, a size that grows the new size, a percent the ratio with the bytes at 0; a second call with the same value
-// changes no table; the engine refuses an insert below the size written and takes it again after `"auto"`.
+// value, a percent the ratio with the bytes at 0; a second call with the same value changes no table. A value above the
+// free space changes none, and the engine goes on to take what comes: refused, a removal could not begin. A refusal that
+// the free space fell under stays, and goes with a lower value.
 // Source of truth: the tables of the `record` policy in `system.tables`, read before the first call (the migrations
 // make them, so a new record table changes no line here), and the test's own record table; the largest record
 // partition of a new test database is far below 10 GB / 1.2, so `"auto"` is the 10 GB floor; the free space of the
@@ -538,20 +542,28 @@ async fn engine_setting_follows_auto() {
         .await
         .unwrap();
 
-    // The value grows past the free space: every record table refuses.
     let grown = free.saturating_mul(2);
-    let changed = disk::apply_engine_setting(db.store(), DiskFreeMin::Bytes(grown))
-        .await
-        .unwrap();
-    assert_eq!(changed, tables);
-    shows(ch, &tables, grown, "0").await;
-    let refused = ch.query("INSERT INTO grow VALUES (2, 'a')").execute().await;
+    let too_high = [DiskFreeMin::Bytes(grown), DiskFreeMin::Percent(100)];
+    for min in too_high {
+        let changed = disk::apply_engine_setting(db.store(), min).await.unwrap();
+        assert!(changed.is_empty(), "{min:?}: {changed:?}");
+    }
+    shows(ch, &tables, disk::AUTO_FLOOR, "0").await;
+    let insert = "INSERT INTO grow VALUES (2, 'a')";
+    ch.query(insert).execute().await.unwrap();
+
+    db.refuse_inserts_under(grown).await;
+    for min in too_high {
+        let changed = disk::apply_engine_setting(db.store(), min).await.unwrap();
+        assert!(changed.is_empty(), "{min:?}: {changed:?}");
+    }
+    let refused = ch.query(insert).execute().await;
     assert!(refused.is_err(), "an insert below the setting went in");
 
-    disk::apply_engine_setting(db.store(), DiskFreeMin::Percent(20))
+    disk::apply_engine_setting(db.store(), DiskFreeMin::Percent(1))
         .await
         .unwrap();
-    shows(ch, &tables, 0, "0.2").await;
+    shows(ch, &tables, 0, "0.01").await;
 
     disk::apply_engine_setting(db.store(), DiskFreeMin::Auto)
         .await

@@ -1,20 +1,24 @@
 //! `/stats/relay-reach`: how much of the time each relay could be reached from this installation, and how fast it answered
 //! (`bigbrotr.stats.relay_reach/1`): two measures side by side, never one score.
 
-use bigbrotr_core::doc::{CollectionScope, Network, RelayReach, RelayReachDoc};
+use bigbrotr_core::doc::{
+    CollectionScope, MIN_CHECKS, MissingWord, Network, RelayReach, RelayReachDoc,
+};
 use bigbrotr_query::ReadError;
 use bigbrotr_query::missing::Part;
 use bigbrotr_query::stats::{self, RelayReachAsk};
 
 use super::one_month::{RELAYS, of_list};
-use super::own::Own;
+use super::own::{Own, relay_is};
 use super::table::{Cell, Head, Table};
 use super::{Asks, Block, Body, Counted, Question};
 use crate::http::api::stats::relay_reach_of;
 use crate::http::params::Params;
 use crate::web::blocks::{Choice, Choices, Source};
 use crate::web::fmt;
+use crate::web::go_on::Go;
 use crate::web::head::{Context, Visit};
+use crate::web::page::Place;
 use crate::web::{relay, relay_cells as cells, state};
 
 const HOW: [&str; 5] = [
@@ -42,7 +46,12 @@ pub(super) struct Read {
 impl Asks for Reached {
     const NAME: &'static str = "relay_reach";
     const PATH: &'static str = "/stats/relay-reach";
-    const NUMBERS: &'static str = "The time in which a relay could be reached";
+    const NUMBERS: &'static str = "The hours in which each relay could be reached";
+    const GO_ON: [Go; 3] = [
+        Go::Place(Place::Relays),
+        Go::Place(Place::Map),
+        Go::Question("relay_census"),
+    ];
     const PART: Part = Part::Census;
     type Read = Read;
 
@@ -53,14 +62,6 @@ impl Asks for Reached {
     fn of(own: Own, p: &mut Params) -> Reached {
         let ask = relay_reach_of(p);
         Reached { own, ask }
-    }
-
-    fn own(&self) -> &Own {
-        &self.own
-    }
-
-    fn own_mut(&mut self) -> &mut Own {
-        &mut self.own
     }
 
     async fn read(&self, visit: &Visit) -> Result<Read, ReadError> {
@@ -141,7 +142,7 @@ impl Asks for Reached {
             facts: vec![fmt::said(&format!("the {days} to {to}"))],
             silent: state::word("items", &doc.missing),
             how: HOW.map(fmt::said).into(),
-            sources: self.sources(context, counted.as_of_ms()),
+            sources: self.sources(context, items, counted.as_of_ms()),
             next: self.own.next_of(None, doc.page.next.as_deref()),
             what: Some("list of the relays"),
             ..self.question()
@@ -186,7 +187,7 @@ fn row(context: &Context, item: &RelayReach) -> Vec<Cell> {
         relay::link(context, &item.relay).into(),
         Cell::name(item.network.as_str(), None),
         share
-            .unwrap_or_else(|| state::unknown("not measured"))
+            .unwrap_or_else(|| state::unknown(MissingWord::NotMeasured.label()))
             .into(),
         cells::hours(measured_s).into(),
         cells::hours(item.unknown_s).into(),
@@ -198,15 +199,28 @@ fn row(context: &Context, item: &RelayReach) -> Vec<Cell> {
 }
 
 impl Reached {
-    fn sources(&self, context: &Context, as_of_ms: i64) -> Vec<Source> {
+    fn sources(&self, context: &Context, items: &[RelayReach], as_of_ms: i64) -> Vec<Source> {
         let limit = self.own.limit(RELAYS).to_string();
         let document = self.own.document(&[], &[("limit", &*limit)]);
         let network = self.ask.network.map(Network::as_str);
-        let network = network.map(|network| format!("\nWHERE network = '{network}'"));
+        let network = network.map(|network| format!("network = '{network}'"));
+        let found = items.first().map(|item| &*item.relay);
+        let relay = relay_is(self.ask.relay.as_ref(), found);
+        let of: Vec<String> = network.into_iter().chain(relay).collect();
+        let of = match &of[..] {
+            [] => String::new(),
+            of => format!("\nWHERE {}", of.join(" AND ")),
+        };
+        // the view holds a share back under the checks that a question has with no parameter
+        let share = match self.ask.min_checks {
+            MIN_CHECKS => "reachable_share".to_owned(),
+            least => format!(
+                "if(checks < {least}, NULL, reachable_s / nullIf(reachable_s + unreachable_s, 0)) AS reachable_share"
+            ),
+        };
         let sql = format!(
-            "SELECT relay, network, reachable_share, reachable_s, unreachable_s, unknown_s, refused_s, checks, open_p50_ms, read_p50_ms\nFROM bb.relay_reach(days = {}){}\nORDER BY reachable_share DESC NULLS LAST, relay",
-            self.ask.days,
-            network.unwrap_or_default()
+            "SELECT relay, network, {share}, reachable_s, unreachable_s, unknown_s, refused_s, checks, open_p50_ms, read_p50_ms\nFROM bb.relay_reach(days = {}){of}\nORDER BY reachable_share DESC NULLS LAST, relay",
+            self.ask.days
         );
         let source = Source::new(&["bb.relay_reach"], as_of_ms).of_list(context.json(document));
         vec![Source {

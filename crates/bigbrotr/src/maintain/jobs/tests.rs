@@ -185,7 +185,7 @@ async fn import(db: &TempDb, blocks: impl IntoIterator<Item = Block>) {
 async fn import_at(db: &TempDb, at_ms: i64, blocks: impl IntoIterator<Item = Block>) {
     let first = Checkpoint::new();
     let writer = db.store().import(NonZeroU16::MIN, &first).await.unwrap();
-    let writer = writer.with_clock(Arc::new(Manual::new(at_ms)));
+    let mut writer = writer.with_clock(Arc::new(Manual::new(at_ms)));
     for block in blocks {
         writer.block(block, |_| Checkpoint::new()).await.unwrap();
     }
@@ -2232,7 +2232,7 @@ async fn statistics_jobs() {
     // An import that writes on 2027-06-02 and ends on the next day, at 00:22.
     let start = Checkpoint::new();
     let writer = db.store().import(NonZeroU16::MIN, &start).await.unwrap();
-    let writer = writer.with_clock(Arc::new(Manual::new(day(1) + 23 * HOUR_MS)));
+    let mut writer = writer.with_clock(Arc::new(Manual::new(day(1) + 23 * HOUR_MS)));
     let late = seen(&synthetic_at(5, may + 200), relay);
     Box::pin(writer.block(late, |_| Checkpoint::new()))
         .await
@@ -3291,7 +3291,8 @@ async fn keep_rows(db: &TempDb) -> Vec<String> {
 
 // Property: a round of `keep` that starts seconds after 03:00 UTC announces the oldest month, and the first tick at
 // 03:00 of the next day removes it, though that tick is a little less than 24 h after the round before. It announces the
-// next one: one month goes a day, also with a collect that gives no go-ahead to start. The three newest months stay.
+// next one: one month goes a day, also with a collect that gives no go-ahead to start, once the statistics have the day that
+// ended before, which they get after midnight. The three newest months stay.
 // Source of truth: docs/spec/config.md#keep, the months planted here, `system.parts`.
 #[tokio::test]
 async fn keep_removes_a_month_a_day() {
@@ -3312,6 +3313,13 @@ async fn keep_removes_a_month_a_day() {
         (hour + 2 * DAY_MS + 3_000, &all[2..]),
         (hour + 3 * DAY_MS, &all[2..]),
     ] {
+        if now >= hour + DAY_MS {
+            let (night, _) = until_idle(&mut m, now - now.rem_euclid(DAY_MS) + HOUR_MS).await;
+            assert!(
+                night.contains(&"statistics") && !night.contains(&"keep"),
+                "{night:?}"
+            );
+        }
         let (started, _) = until_idle(&mut m, now).await;
         assert_eq!(started.iter().filter(|n| **n == "keep").count(), 1);
         assert_eq!(held().await, left, "{:?}", keep_rows(&db).await);

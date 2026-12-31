@@ -273,8 +273,14 @@ impl Source {
         }
     }
 
+    /// Whether a folder of `form` has only the rows at `full`: JSONL holds signed events, and only a full row is one.
+    pub(super) fn is_full_only(&self, form: Form) -> bool {
+        form == Form::Jsonl && self.table.jsonl.is_some() && self.stored() == "events"
+    }
+
     /// The statement that gives the rows of `file` in the order of the key, `None`: no row, only the columns; and its
-    /// parameters.
+    /// parameters. An event that came to `full` after the cut into files can be outside its `created_at`: it is left out,
+    /// as it was then.
     pub(super) fn file(
         &self,
         select: &Select,
@@ -282,7 +288,14 @@ impl Source {
         file: Option<&Rows>,
     ) -> (String, Vec<(&'static str, Value)>) {
         let columns: Vec<&str> = self.table.columns(form).1.iter().map(|c| c.name).collect();
-        let range = file.map_or_else(|| "0".to_owned(), |f| self.range(&f.first, &f.last));
+        let mut range = file.map_or_else(|| "0".to_owned(), |f| self.range(&f.first, &f.last));
+        if let Some(f) = file.filter(|_| self.is_full_only(form)) {
+            // By the name of the key: the table of the requests has no other.
+            range.push_str(&format!(
+                " AND k3 BETWEEN {} AND {}",
+                f.created_from, f.created_to
+            ));
+        }
         let sql = self
             .fill(include_str!("sql/file.sql"), select, form, &range)
             .replace("{{columns}}", &columns.join(", "));
@@ -428,14 +441,12 @@ impl Source {
 
     /// `range`: the rows of one file, which `rows` can name too.
     fn fill(&self, sql: &str, select: &Select, form: Form, range: &str) -> String {
-        // JSONL holds signed events, and only a full row is one.
         let own = match self.table.name {
             // With no session no table holds a request, and the only file has no row.
             REQUESTS if select.session.is_some() => include_str!("sql/requests_own.sql"),
             _ => include_str!("sql/events_own.sql"),
         };
-        let only = if form == Form::Jsonl && self.table.jsonl.is_some() && self.stored() == "events"
-        {
+        let only = if self.is_full_only(form) {
             "level = 'full'"
         } else {
             "1"

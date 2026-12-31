@@ -264,8 +264,8 @@ impl Filter {
         for (key, value) in &entries.0 {
             let reason = match seen.get(key.as_str()) {
                 Some(true) => continue,
-                Some(false) => Some("given twice".to_owned()),
-                None if !fields.has(key) => Some("no field of a Nostr filter".to_owned()),
+                Some(false) => Some("it is given twice".to_owned()),
+                None if !fields.has(key) => Some("it is no field of a Nostr filter".to_owned()),
                 None if fields == Fields::Nostr && key == "limit" => {
                     let largest = u64::from(MAX_LIMIT);
                     let cut = value.as_u64().map(|n| n.min(largest).into());
@@ -276,10 +276,9 @@ impl Filter {
             seen.insert(key, reason.is_some());
             if let Some(reason) = reason {
                 let of_value = reason.starts_with("not ").then(|| shown(value)).flatten();
-                errors.push(match of_value {
-                    Some(value) => ProblemField::new(key, format!("{value} is {reason}")),
-                    None => ProblemField::new(key, reason),
-                });
+                let reason =
+                    of_value.map_or(reason.clone(), |value| format!("{value} is {reason}"));
+                errors.push(ProblemField::new(key, reason));
             }
         }
         let is_given = |key: &str| seen.contains_key(key);
@@ -287,7 +286,7 @@ impl Filter {
         if seen.get("month") == Some(&false) && (is_given("since") || is_given("until")) {
             errors.push(ProblemField::new(
                 "month",
-                "not beside since or until: it is short for both".to_owned(),
+                "it cannot stand beside since or until: it is short for both".to_owned(),
             ));
         } else {
             // A span moves against a date: a later page has the bounds of the first one in its cursor, so `check` judges
@@ -476,7 +475,7 @@ impl Filter {
         [CREATED, ARRIVED]
             .into_iter()
             .filter(|range| of(*range) && is_reversed(range))
-            .map(|[s, u]| ProblemField::new(s.as_str(), format!("after {}", u.as_str())))
+            .map(|[s, u]| ProblemField::new(s.as_str(), format!("it is after {}", u.as_str())))
             .collect()
     }
 
@@ -561,10 +560,9 @@ impl Filter {
         if self.sort != EventSort::ArrivedMs {
             let is_given = |b: &Bound| self.instant(*b).is_some() || self.written.contains_key(b);
             let given = ARRIVED.into_iter().filter(is_given);
-            errors
-                .extend(given.map(|b| {
-                    ProblemField::new(b.as_str(), "only with sort=arrived_ms".to_owned())
-                }));
+            errors.extend(
+                given.map(|b| ProblemField::new(b.as_str(), "it needs sort=arrived_ms".to_owned())),
+            );
         }
         if errors.is_empty() {
             Ok(())
@@ -669,16 +667,18 @@ pub(crate) fn invalid(errors: Vec<ProblemField>) -> ReadError {
 }
 
 fn too_many() -> String {
-    "more than 1,000 values".to_owned()
+    "it has more than 1,000 values".to_owned()
 }
 
 /// Why `key` is no field: the field that it is near to, else the form of a tag. A client cuts a URL at a plain `#`, so
 /// the filter of a tag never arrives.
 fn unknown(key: &str) -> String {
     match near(key, Fields::NAMES) {
-        Some(name) => format!("an unknown field; did you mean {name}?"),
-        None => "an unknown field; a tag is # and one letter, written %23 in a URL: %23t=bitcoin"
-            .to_owned(),
+        Some(name) => format!("there is no such field; did you mean {name}?"),
+        None => {
+            "there is no such field; a tag is # and one letter, written %23 in a URL: %23t=bitcoin"
+                .to_owned()
+        }
     }
 }
 

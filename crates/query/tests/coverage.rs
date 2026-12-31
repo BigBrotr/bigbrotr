@@ -827,7 +827,7 @@ async fn a_failed_count_is_said() {
 }
 
 // Property: while maintain has not read the state of its jobs, no list says that no count failed: `failed` is null with the
-// word `not_read`. Source of truth: docs/spec/api.md#res-coverage, docs/spec/statistics.md#failed.
+// word `not_yet`. Source of truth: docs/spec/api.md#res-coverage, docs/spec/statistics.md#failed.
 #[tokio::test]
 async fn an_unknown_failure_is_said() {
     let db = database().await;
@@ -841,8 +841,8 @@ async fn an_unknown_failure_is_said() {
         assert!(doc.complete_to.is_some() && doc.failed.is_none(), "{by:?}");
         doc.missing.0
     };
-    let not_read = [("failed".to_owned(), MissingWord::NotRead)];
-    for (fields, words) in [(r#"{"failed": []}"#, &[][..]), ("{}", &not_read[..])] {
+    let not_yet = [("failed".to_owned(), MissingWord::NotYet)];
+    for (fields, words) in [(r#"{"failed": []}"#, &[][..]), ("{}", &not_yet[..])] {
         let sql = format!(
             "INSERT INTO role_status (role, at, state, since, fields) VALUES \
              ('maintain', now(), 'running', now(), '{fields}') \

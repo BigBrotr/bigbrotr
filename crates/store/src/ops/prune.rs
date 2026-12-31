@@ -55,7 +55,7 @@ use crate::pg::rows::repeats::{self, Table};
 use crate::pg::rows::{epoch_journal, job};
 use crate::writer::doubt::{self, DOUBT};
 use crate::writer::{Lowering, RemovalDoor, Rewrite, Runs};
-use crate::{Error, Store, ch_error, pg_error, postgres_client};
+use crate::{Error, Store, ch_error, disk, pg_error, postgres_client};
 
 pub use self::import::ImportDoc;
 use self::import::Undo;
@@ -458,8 +458,9 @@ pub struct PruneDoc {
     pub bytes: u64,
     /// The backup that still holds what goes; `null` with no complete backup: it is gone for good.
     pub held: Option<HeldDoc>,
-    /// The statistics tables that are not built, as before their first rebuild and after a restore, when the plan removes
-    /// whole months: they never count what goes now. Empty for another form.
+    /// The statistics tables that never count some of what goes now, when the plan removes whole months: they are not
+    /// built, as before their first rebuild and after a restore, or lack an insert day that has ended. Empty for another
+    /// form.
     pub not_counted_by: Vec<String>,
     /// The `prune_log` id of this action; `null` in a dry run, with nothing to do, with no `created_at` month to
     /// drop (a drop of `samples` alone needs no marker), and for `--kinds`, where each kind has an id of its own.
@@ -638,6 +639,7 @@ async fn act(
     }
     can_drop(store).await?;
     let lock = Lock::take(store, hooks.bound).await?;
+    super::unmigrated(store).await?;
     let is_of_months = matches!(action, Action::Before { .. } | Action::Provenance { .. });
     let alone = match is_of_months {
         true => Some(statistics::alone(store).await?),
@@ -657,13 +659,13 @@ async fn act(
     let free = if plans.iter().all(Plan::is_empty) {
         None
     } else {
-        Some(crate::disk::volume(store).await?.free)
+        Some(disk::volume(store).await?.free)
     };
     let held = HeldDoc::read(store).await?;
     Ok(action.doc(plans, held, not_counted_by, false, finished, free))
 }
 
-/// The statistics tables that lose what `plans` remove, because they are not built.
+/// The statistics tables that never count some of what `plans` remove.
 async fn not_counted_by(store: &Store, plans: &[Plan]) -> Result<Vec<String>, Error> {
     let of: Vec<_> = plans
         .iter()
@@ -672,13 +674,13 @@ async fn not_counted_by(store: &Store, plans: &[Plan]) -> Result<Vec<String>, Er
     if of.is_empty() {
         return Ok(Vec::new());
     }
-    let mut waiting = statistics::not_whole(store).await?;
-    waiting.retain(|name| {
+    let mut lacking = statistics::lacking(store, SystemTime::now()).await?;
+    lacking.retain(|name| {
         statistics::TABLES
             .iter()
             .any(|t| t.table == *name && of.contains(&t.of))
     });
-    Ok(waiting.into_iter().map(str::to_owned).collect())
+    Ok(lacking.into_iter().map(str::to_owned).collect())
 }
 
 /// What `keep` removed.
@@ -831,6 +833,9 @@ async fn carry_out(
     let mut changed = false;
     for (at, plan) in plans.iter_mut().enumerate() {
         let statistics = plan.statistics();
+        if !statistics.removed().is_empty() {
+            disk::take_refusal_off(store).await?;
+        }
         let Some(mut form) = plan.form.clone() else {
             // Nothing found, or only `samples` months: a drop of `samples` needs no row, and a run that stops before
             // it is done again whole by the next prune.
@@ -1492,7 +1497,10 @@ impl Lock {
             }
         }
         if !runs {
-            named.insert(0, "another process holds the prune lock".to_owned());
+            named.insert(
+                0,
+                "another process, which can be migrate, holds the prune lock".to_owned(),
+            );
         }
         Err(Error::PruneRunning {
             detail: named.join("; "),
@@ -1615,6 +1623,9 @@ async fn finish_locked(
             );
             continue;
         };
+        // A rewrite that comes here has room, or no partition left: then its end, which writes its row, must not hold up the
+        // removal that frees the disk.
+        disk::take_refusal_off(store).await?;
         if matches!(run.form, Form::Marked(_)) && run.step == 0 {
             // Its selection is not made again: the run ends with the keys that it has (docs/spec/data.md#marked-level), and
             // the call of the log puts them onto the disk.

@@ -22,7 +22,6 @@ use crate::cursor::{self, Fields};
 use crate::denominator::{Denominator, month_kindless, month_of};
 use crate::doors::{Rest, USE_SQL, of_relay, refused, rows};
 use crate::error::date;
-use crate::failed;
 use crate::filter::invalid;
 use crate::kept::Rests;
 use crate::stats::reaches;
@@ -103,7 +102,7 @@ impl CoverageFilter {
         if let (Some(since), Some(until)) = (self.since, self.until)
             && since > until
         {
-            refuse("since", "after until");
+            refuse("since", "it is after until");
         }
         if errors.is_empty() {
             Ok(())
@@ -236,18 +235,12 @@ impl Query {
                 By::Relay => &["coverage_span"],
                 By::Month => &["coverage_month", "kind_day", "relay_day"],
             };
-            let failed = self.failed(rest).await;
-            let missing = Missing(failed::not_read(failed.as_ref()).into_iter().collect());
-            let failed = failed::of(
-                &failed.unwrap_or_default(),
-                |table| tables.contains(&table),
-                None,
-            )
-            .cloned();
+            let failures = self.failed(rest).await;
+            let (failed, unknown) = failures.among(|table| tables.contains(&table), None);
             Ok(CoverageDoc {
                 format: CoverageFormat::V1,
                 items,
-                missing,
+                missing: Missing(unknown.into_iter().collect()),
                 complete_to,
                 failed,
                 first_count,

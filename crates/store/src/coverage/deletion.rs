@@ -138,31 +138,45 @@ pub(super) struct Addresses {
     pub(super) urls: HashSet<String>,
 }
 
-/// The events that the requests of the first parameter name and that the relay held at their first sighting there.
+/// The events that one read of targets looks for on the relay: each author of its requests has an equal share, once for each
+/// of the three ways in which a request names an event. A stranger decides how many events a request names, and so takes
+/// only the share of its author.
+const DRAWN: usize = 20_000;
+
+/// The value of an `a` tag that names a version of an event, hashed: it can be as long as an event.
+const ADDRESS: &str = "sipHash128(concat(toString(kind), ':', lower(hex(pubkey)), ':', \
+                       if(kind >= 30000, arrayFirst(t -> t[1] = 'd', tags)[2], '')))";
+
+/// The events that the requests of the first parameter name and that the relay held when it first gave one that names them.
 ///
-/// Each read is by a key: a request by its kind and the start of its author (`by_author`); an `e` target through `id_index`
-/// and the whole key of `events`, with the author of the request; the versions of an `a` target by the kind and the
-/// author; the events of the author of a kind 62 through `by_author`; the sightings and the transitions of a target by
-/// `(created_at, id)`. `requests` and `targets` are arrays, so that the engine reads each once: it runs a subquery with
-/// a name again at each use. `marks` and the last two conditions of `HAVING` are the removal in force of
-/// docs/spec/data.md#presence at the first sighting `at` of the request: of two marks at one time, a sighting is after
-/// a removal and a removal after a `back`. A removal has its place at the start of its session, a `back` at the end, and
-/// neither is `known` before the end (docs/spec/data.md#two-times): the relay can have dropped the target for a request
-/// that came while the audit ran. Mark 3 is a sighting behind AUTH: an anonymous horizon takes no event that has no other
-/// one. The statement needs about 12 MB for each thread, and is not faster with one for each core of a
-/// host of 28 (measured: 1 M events, 10 M sightings), so it takes 4.
+/// `drawn` goes through everything that the requests name, each way by a key: an `e` tag by `id_index`, the versions of an
+/// `a` tag by their kind and author, the events of the author of a kind 62 by `by_author`. It keeps of each way and
+/// author a share of `DRAWN`, those with the lowest hash of the start of the id under `seed`, so the memory of all that
+/// comes after it follows `DRAWN`. The share counts whole authors: many can begin with the 4 bytes that `id_index` holds.
+/// `found` reads the drawn events by the key of `events`, and `marks` what the relay did with each. The pairs of a request
+/// and an event only pass through: an author can have as many as he has requests times events.
+///
+/// `requests`, `drawn` and `found` are arrays, so that the engine reads each once: it runs a subquery with a name again at
+/// each use. A mark is its time in ms times 4 and its kind, and when it is known. With the last two conditions it is the
+/// removal in force of docs/spec/data.md#presence at the first sighting `at` of the request: of two marks at one time, a
+/// sighting (2) is after a removal (1) and a removal after a `back` (0). A removal has its place at the start of its
+/// session, a `back` at the end, and neither is known before the end (docs/spec/data.md#two-times): the relay can have
+/// dropped the target for a request that came while the audit ran. 3 is a sighting behind AUTH: an anonymous horizon takes
+/// no event that has no other one.
 const TARGETS: &str = "
 WITH
   ? AS asked,
   ? AS addresses,
   ? AS restricted,
   ? AS closed,
-  (SELECT groupArray((author, until, at, vanish, ids, coordinates)) FROM (
+  toUInt64(?) AS seed,
+  (SELECT groupArray((author, until, at, vanish, ids, versions)) FROM (
      SELECT e.pubkey AS author, e.created_at AS until, any(q.at) AS at, e.kind = 62 AS vanish,
             if(vanish, [], argMax(e.tags, e.ver)) AS its_tags,
             arrayMap(t -> toFixedString(unhex(t[2]), 32),
                      arrayFilter(t -> t[1] = 'e' AND match(t[2], '^[0-9a-f]{64}$'), its_tags)) AS ids,
-            arrayMap(t -> t[2], arrayFilter(t -> t[1] = 'a', its_tags)) AS coordinates
+            arrayMap(t -> (toUInt16OrZero(substringIndex(t[2], ':', 1)), sipHash128(t[2])),
+                     arrayFilter(t -> t[1] = 'a', its_tags)) AS versions
      FROM events AS e
      INNER JOIN (SELECT a.1 AS created_at, toFixedString(unhex(a.2), 32) AS id, a.3 AS at
                  FROM (SELECT arrayJoin(asked) AS a)) AS q ON q.created_at = e.created_at AND q.id = e.id
@@ -174,71 +188,74 @@ WITH
   by_id AS (
     SELECT DISTINCT r.1 AS author, r.3 AS at, arrayJoin(r.5) AS id, toFixedString(substring(id, 1, 8), 8) AS id8
     FROM (SELECT arrayJoin(requests) AS r)),
-  named_ids AS (
-    SELECT i.kind AS kind, n.author AS pubkey, i.created_at AS created_at, n.id AS id, n.at AS at
-    FROM by_id AS n
-    INNER JOIN (SELECT DISTINCT id8, kind, created_at FROM id_index WHERE id8 IN (SELECT id8 FROM by_id)) AS i
-            ON i.id8 = n.id8
-    WHERE i.kind NOT IN (5, 62)),
-  by_coordinate AS (
-    SELECT DISTINCT r.1 AS author, r.2 AS until, r.3 AS at, arrayJoin(r.6) AS coordinate,
-           toUInt16OrNull(substringIndex(coordinate, ':', 1)) AS kind
-    FROM (SELECT arrayJoin(requests) AS r)),
+  by_version AS (
+    SELECT DISTINCT r.1 AS author, r.2 AS until, r.3 AS at, arrayJoin(r.6) AS version, version.1 AS kind, version.2 AS address
+    FROM (SELECT arrayJoin(requests) AS r)
+    WHERE kind IN (0, 3) OR kind BETWEEN 10000 AND 19999 OR kind BETWEEN 30000 AND 39999),
   by_vanish AS (
-    SELECT DISTINCT r.1 AS author, r.2 AS until, r.3 AS at, toFixedString(substring(author, 1, 8), 8) AS pk8
+    SELECT r.1 AS author, r.2 AS until, r.3 AS at, toFixedString(substring(author, 1, 8), 8) AS pk8
     FROM (SELECT arrayJoin(requests) AS r) WHERE r.4),
-  named AS (
-    SELECT kind, created_at, id, at FROM named_ids
-    WHERE (kind, pubkey, created_at, id) IN (
-      SELECT kind, pubkey, created_at, id FROM events
-      WHERE (kind, pubkey, created_at, id) IN (SELECT kind, pubkey, created_at, id FROM named_ids))
-    UNION DISTINCT
-    SELECT e.kind, e.created_at, e.id, c.at
-    FROM (SELECT DISTINCT kind, pubkey, created_at, id,
-                 concat(toString(kind), ':', lower(hex(pubkey)), ':',
-                        if(kind >= 30000, arrayFirst(t -> t[1] = 'd', tags)[2], '')) AS coordinate
-          FROM events
-          WHERE (kind, pubkey) IN (
-            SELECT assumeNotNull(kind), author FROM by_coordinate
-            WHERE kind IN (0, 3) OR kind BETWEEN 10000 AND 19999 OR kind BETWEEN 30000 AND 39999)) AS e
-    INNER JOIN by_coordinate AS c ON c.author = e.pubkey AND c.coordinate = e.coordinate
-    WHERE e.created_at <= c.until
-    UNION DISTINCT
-    SELECT e.kind, e.created_at, e.id, v.at
-    FROM (SELECT DISTINCT kind, pubkey, created_at, id FROM events
-          WHERE (kind, pubkey, created_at) IN (
-            SELECT a.kind, v.author, a.created_at
-            FROM (SELECT pk8, created_at, kind FROM by_author WHERE pk8 IN (SELECT pk8 FROM by_vanish)) AS a
-            INNER JOIN by_vanish AS v ON v.pk8 = a.pk8
-            WHERE a.created_at <= v.until)) AS e
-    INNER JOIN by_vanish AS v ON v.author = e.pubkey
-    WHERE e.created_at <= v.until),
-  (SELECT groupArray((created_at, id, kind, at)) FROM named WHERE kind NOT IN restricted) AS targets,
+  (SELECT groupArray((author, d.2, d.3, d.4)) FROM (
+     SELECT author, arrayJoin(groupArraySorted(greatest(1, intDivOrZero({drawn}, length(arrayDistinct(requests.1)))))(
+              (sipHash64(id8, seed), kind, created_at, id8))) AS d
+     FROM (
+       SELECT 'id' AS way, n.author AS author, i.kind AS kind, i.created_at AS created_at, i.id8 AS id8
+       FROM (SELECT id8, kind, created_at, pk4 FROM id_index WHERE id8 IN (SELECT id8 FROM by_id)) AS i
+       INNER JOIN (SELECT DISTINCT author, id8 FROM by_id) AS n ON n.id8 = i.id8
+       WHERE i.kind NOT IN (5, 62) AND startsWith(n.author, i.pk4)
+       UNION ALL
+       SELECT 'version', e.pubkey, e.kind, e.created_at, toFixedString(substring(e.id, 1, 8), 8)
+       FROM (SELECT kind, pubkey, created_at, id, {address} AS address
+             FROM events WHERE (kind, pubkey) IN (SELECT kind, author FROM by_version)) AS e
+       INNER JOIN (SELECT author, address, max(until) AS until FROM by_version GROUP BY author, address) AS v
+               ON v.author = e.pubkey AND v.address = e.address
+       WHERE e.created_at <= v.until
+       UNION ALL
+       SELECT 'vanish', v.author, a.kind, a.created_at, a.id8
+       FROM (SELECT pk8, kind, created_at, id8 FROM by_author WHERE pk8 IN (SELECT pk8 FROM by_vanish)) AS a
+       INNER JOIN (SELECT author, pk8, max(until) AS until FROM by_vanish GROUP BY author, pk8) AS v ON v.pk8 = a.pk8
+       WHERE a.created_at <= v.until)
+     WHERE kind NOT IN restricted
+     GROUP BY way, author)) AS drawn,
+  (SELECT groupArray((created_at, id, kind, pubkey, address)) FROM (
+     SELECT DISTINCT kind, pubkey, created_at, id, {address} AS address FROM events
+     WHERE (kind, pubkey, created_at) IN (SELECT d.2, d.1, d.3 FROM (SELECT arrayJoin(drawn) AS d))
+       AND toFixedString(substring(id, 1, 8), 8) IN (SELECT d.4 FROM (SELECT arrayJoin(drawn) AS d)))) AS found,
   marks AS (
-    SELECT created_at, id, toUnixTimestamp64Milli(min(first_seen)) AS at, at AS known,
-           if(endsWith(toString(method), '_auth'), 3, 2) AS mark
-    FROM sightings
-    WHERE (created_at, id) IN (SELECT t.1, t.2 FROM (SELECT arrayJoin(targets) AS t))
-      AND relay IN addresses AND src = 0 AND NOT has(closed, toInt8(method))
-    GROUP BY created_at, id, relay, method
+    SELECT created_at, id, groupArray((at * 4 + mark, known)) AS marks FROM (
+      SELECT created_at, id, toUnixTimestamp64Milli(min(first_seen)) AS at, at AS known,
+             if(endsWith(toString(method), '_auth'), 3, 2) AS mark
+      FROM sightings
+      WHERE (created_at, id) IN (SELECT f.1, f.2 FROM (SELECT arrayJoin(found) AS f))
+        AND relay IN addresses AND src = 0 AND NOT has(closed, toInt8(method))
+      GROUP BY created_at, id, relay, method
+      UNION ALL
+      SELECT created_at, id, toUnixTimestamp64Milli(if(state = 'gone', t.at, ended)), toUnixTimestamp64Milli(ended),
+             if(state = 'gone', 1, 0) FROM transitions AS t
+      WHERE (created_at, id) IN (SELECT f.1, f.2 FROM (SELECT arrayJoin(found) AS f)) AND relay IN addresses)
+    GROUP BY created_at, id),
+  named AS (
+    SELECT f.4 AS author, f.1 AS created_at, f.2 AS id, f.3 AS kind, n.at AS at FROM (SELECT arrayJoin(found) AS f) AS e
+    INNER JOIN by_id AS n ON n.author = f.4 AND n.id = f.2 WHERE f.3 NOT IN (5, 62)
     UNION ALL
-    SELECT created_at, id, toUnixTimestamp64Milli(if(state = 'gone', t.at, ended)), toUnixTimestamp64Milli(ended),
-           if(state = 'gone', 1, 0) FROM transitions AS t
-    WHERE (created_at, id) IN (SELECT t.1, t.2 FROM (SELECT arrayJoin(targets) AS t)) AND relay IN addresses)
-SELECT id, any(kind) AS target_kind, created_at
+    SELECT f.4, f.1, f.2, f.3, v.at FROM (SELECT arrayJoin(found) AS f) AS e
+    INNER JOIN by_version AS v ON v.author = f.4 AND v.address = f.5 WHERE f.1 <= v.until
+    UNION ALL
+    SELECT f.4, f.1, f.2, f.3, v.at FROM (SELECT arrayJoin(found) AS f) AS e
+    INNER JOIN by_vanish AS v ON v.author = f.4 WHERE f.1 <= v.until)
+SELECT id, kind AS target_kind, created_at
 FROM (
-  SELECT t.created_at AS created_at, t.id AS id, t.at AS asked_at, t.kind AS kind, max((m.at, m.mark)) AS last,
-         countIf(m.mark = 2) > 0 AS open,
-         arrayMax(h -> if(h.6 <= asked_at AND h.2 <= created_at AND created_at < h.3 AND (h.5 OR open)
-                          AND NOT arrayExists(k -> k.1 <= t.kind AND t.kind <= k.2, h.4), h.1, 0), horizons) AS horizon
-  FROM (SELECT x.1 AS created_at, x.2 AS id, x.3 AS kind, x.4 AS at FROM (SELECT arrayJoin(targets) AS x)) AS t
-  INNER JOIN marks AS m ON m.created_at = t.created_at AND m.id = t.id
-  WHERE m.known <= t.at
-  GROUP BY t.created_at, t.id, t.at, t.kind
-  HAVING countIf(m.mark >= 2 AND m.at < asked_at) > 0 AND last.2 != 1 AND (horizon, 1) < last)
-GROUP BY created_at, id
-ORDER BY sipHash64(id, toUInt64(?)), id LIMIT ?
-SETTINGS max_threads = 4";
+  SELECT n.author AS author, n.created_at AS created_at, n.id AS id, n.kind AS kind, n.at AS asked_at,
+         arrayMap(k -> k.1, arrayFilter(k -> k.2 <= asked_at, m.marks)) AS before, arrayMax(before) AS last
+  FROM named AS n INNER JOIN marks AS m ON m.created_at = n.created_at AND m.id = n.id
+  WHERE arrayExists(k -> k % 4 >= 2 AND k < asked_at * 4, before) AND last % 4 != 1)
+WHERE arrayMax(h -> if(h.6 <= asked_at AND h.2 <= created_at AND created_at < h.3
+                       AND (h.5 OR arrayExists(k -> k % 4 = 2, before))
+                       AND NOT arrayExists(k -> k.1 <= kind AND kind <= k.2, h.4), h.1, 0), horizons) * 4 + 1 < last
+GROUP BY author, id, kind, created_at
+ORDER BY row_number() OVER (PARTITION BY author ORDER BY sipHash64(id, seed), id), sipHash64(author, seed), author
+LIMIT ?
+SETTINGS max_threads = 4, max_block_size = 8192, max_joined_block_size_rows = 8192";
 
 impl Store {
     /// The deletion requests (kinds 5 and 62) that every relay gave since `oldest`, for a process that starts: of each relay
@@ -315,10 +332,10 @@ impl Store {
     /// The events that the deletion requests `given` (kinds 5 and 62, by `created_at` and id) name, and that `relay` held
     /// when it first gave the request: a sighting of the event there before it, and no removal in force then
     /// (docs/spec/data.md#presence). A request that `relay` first gave at or before `from` is a repeat, and names nothing.
-    /// At most `limit`, in the order of a hash of the id under `seed`, so the cut is one that the relay cannot guess, as
-    /// in `held_elsewhere`. The sightings are those that this installation made (`src = 0`) on every address that the relay
-    /// map counts as the relay, and that a session of `access` sees: one with no key would take what the relay gave
-    /// behind AUTH alone for deleted.
+    /// At most `limit`: the authors in turn, they and the events of each in the order of a hash under `seed`, so the cut is
+    /// one that the relay cannot guess, as in `held_elsewhere`, and no author takes the places of another. The sightings are
+    /// those that this installation made (`src = 0`) on every address that the relay map counts as the relay, and that a
+    /// session of `access` sees: one with no key would take what the relay gave behind AUTH alone for deleted.
     ///
     /// Only events of the author of the request: the event of an `e` tag, the versions of an `a` coordinate at or
     /// before the request, and, for a kind 62 that names an address of the relay or `ALL_RELAYS`, the events of the
@@ -348,9 +365,13 @@ impl Store {
         if requests.is_empty() {
             return Ok(Vec::new());
         }
+        let sql = TARGETS
+            .replace("{requests}", &by_author(&requests))
+            .replace("{address}", ADDRESS)
+            .replace("{drawn}", &DRAWN.to_string());
         let rows: Vec<TargetRow> = self
             .clickhouse()
-            .query(&TARGETS.replace("{requests}", &by_author(&requests)))
+            .query(&sql)
             .bind(requests.iter().map(Request::asked).collect::<Vec<Asked>>())
             .bind(&addresses.ids)
             .bind(RESTRICTED.map(|k| k.0))

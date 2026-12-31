@@ -48,6 +48,26 @@ pub fn disk_size(bytes: u64) -> String {
     }
 }
 
+/// Two sizes that a text compares, each as `disk_size` has it; where both would read the same, in GB with the decimals that
+/// tell one from the other: `40.8 GB` and `41.2 GB`.
+pub fn disk_sizes(a: u64, b: u64) -> [String; 2] {
+    let sizes = [a, b];
+    let [short_a, short_b] = sizes.map(disk_size);
+    if a == b || short_a != short_b {
+        return [short_a, short_b];
+    }
+    let in_gb = |bytes: u64, decimals: u32| {
+        let (one, last) = (10_u64.pow(decimals), 10_u64.pow(9 - decimals));
+        let rounded = bytes.saturating_add(last / 2) / last;
+        let width = usize::try_from(decimals).unwrap_or(0);
+        format!("{}.{:0width$} GB", rounded / one, rounded % one)
+    };
+    (1..=9)
+        .map(|decimals| sizes.map(|bytes| in_gb(bytes, decimals)))
+        .find(|[a, b]| a != b)
+        .unwrap_or([short_a, short_b])
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -74,6 +94,31 @@ mod tests {
                 !matches!(text, "100.0" | "150.0"),
                 "{ratio}"
             );
+        }
+    }
+
+    // Property: two sizes that differ never read the same, and two that read apart stay as short as one alone. Source of
+    // truth: the bytes, by hand.
+    #[test]
+    fn two_sizes_read_apart() {
+        for (a, b, texts) in [
+            (40_800_000_000, 41_200_000_000, ["40.8 GB", "41.2 GB"]),
+            (4_100_000_000, 41_000_000_000, ["4.1 GB", "41 GB"]),
+            (41_000_000_000, 41_000_000_000, ["41 GB", "41 GB"]),
+            (4_110_000_000, 4_120_000_000, ["4.11 GB", "4.12 GB"]),
+            (
+                3_190_100_000_000,
+                3_190_400_000_000,
+                ["3190.1 GB", "3190.4 GB"],
+            ),
+            (41_200_000, 41_300_000, ["0.0412 GB", "0.0413 GB"]),
+            (
+                20_000_000_000 - 1,
+                20_000_000_000,
+                ["19.999999999 GB", "20.000000000 GB"],
+            ),
+        ] {
+            assert_eq!(disk_sizes(a, b), texts, "{a} {b}");
         }
     }
 }

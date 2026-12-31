@@ -3,18 +3,22 @@
 <div class="title">
   <h1>{{ page.title }}</h1>
 </div>
+<p class="sub">{{ does }}</p>
 {{ field }}
 <p class="hint">Never paste a secret key (<code>nsec</code>).</p>
 {%- if let Some(tiles) = tiles %}
 {{ tiles }}
 {%- endif %}
+{%- for line in beside %}
+<p class="cap">{{ line }}</p>
+{%- endfor %}
 {%- for notice in notices %}
 {{ notice }}
 {%- endfor %}
 {%- if let Some(s) = so_far %}
 <div class="home-lines">
-{%- if !s.kinds.is_empty() %}<p class="say">The largest kinds{% if let Some(since) = s.since %} {{ since }}{% endif %}{% if s.is_about %}, about{% endif %}: {% for k in s.kinds %}{% if !loop.first %}&nbsp;· {% endif %}<span class="nowrap"><a href="{{ k.href }}">kind <span class="d">{{ k.kind }}</span></a>{% if !k.name.is_empty() %} ({{ k.name }}){% endif %} {{ k.events }}</span>{% endfor %}</p>{% endif -%}
-{%- if let Some(history) = s.history %}<p class="say">The past: {{ fmt::said(history) }}{% if page.context.leads("/coverage") %}&nbsp;· <a href="/coverage">Coverage</a>{% endif %}</p>{% endif -%}
+{%- if !s.kinds.is_empty() %}<p class="say">The largest kinds{% if s.is_stored %} of the events stored here{% endif %}{% if let Some(since) = s.since %} {{ since }}{% endif %}{% if s.is_about %}, about{% endif %}: {% for k in s.kinds %}{% if !loop.first %}&nbsp;· {% endif %}<span class="nowrap"><a href="{{ k.href }}">kind <span class="d">{{ k.kind }}</span></a>{% if !k.name.is_empty() %} ({{ k.name }}){% endif %} {{ k.events }}</span>{% endfor %}</p>{% endif -%}
+{%- if let Some(history) = s.history %}<p class="say">The past: {{ fmt::said(history) }}{% if page.context.leads("/coverage") %}&nbsp;· {{ crate::web::page::Place::Coverage.link() }}{% endif %}</p>{% endif -%}
 </div>
 {%- endif %}
 {%- if let Some((head, hours)) = hours %}
@@ -35,14 +39,8 @@
 <ul class="changes">{% for change in changes %}<li>{{ change }}</li>{% endfor %}</ul></section>
 {%- endif %}
 <div class="home-more"><nav class="entries" aria-label="Where to go">
-{%- for (href, name, what) in [
-  ("/relays", "Relays", ": find and compare"),
-  ("/stats", "Statistics", ": one page per question, by theme"),
-  ("/coverage", "Coverage", ": what was asked, and what was not"),
-  ("/map", "Relays by country and network", ""),
-  ("/about", "About and method", ""),
-] if page.context.leads(href) -%}
-<a href="{{ href }}"><b>{{ name }}</b>{{ what }} <svg class="sign" viewBox="0 0 12 12" width="12" height="12" aria-hidden="true" focusable="false"><use href="#s-arrow-right"/></svg></a>
+{%- for place in WAYS if page.context.leads(place.path()) -%}
+<a href="{{ place.path() }}"><b>{{ place.name() }}</b>{% if let Some(answers) = place.answers() %}: {{ answers }}{% endif %} <svg class="sign" viewBox="0 0 12 12" width="12" height="12" aria-hidden="true" focusable="false"><use href="#s-arrow-right"/></svg></a>
 {%- endfor -%}
 </nav></div>
 {% endblock %}

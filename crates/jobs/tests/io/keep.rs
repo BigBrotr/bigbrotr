@@ -12,8 +12,9 @@ use bigbrotr_core::verify::{Admitted, admit};
 use bigbrotr_core::{Access, Event, Kind, KindPolicy, Level, Method, Received, RelayId, SessionId};
 use bigbrotr_jobs::io::export::ExportCmd;
 use bigbrotr_jobs::io::folder::Manifest;
-use bigbrotr_jobs::io::keep::{self, Keep, Limit, Plan, Removal, Round, Stays};
-use bigbrotr_jobs::stats::run::Job;
+use bigbrotr_jobs::io::keep::{self, Done, Keep, Limit, Plan, Removal, Round, Stays};
+use bigbrotr_jobs::stats::monthly;
+use bigbrotr_jobs::stats::run::{Job, Session};
 use bigbrotr_replay::fixtures::{keys, signed, synthetic_at};
 use bigbrotr_store::dedupe::fallback::{Key, resolve};
 use bigbrotr_store::dedupe::{Recent, Seen};
@@ -22,7 +23,8 @@ use bigbrotr_store::governor::{self as go, Bulk};
 use bigbrotr_store::migrations::Target;
 use bigbrotr_store::ops::compact::snapshot;
 use bigbrotr_store::ops::doctor::{self, DoctorDoc};
-use bigbrotr_store::ops::prune::{self, Month, statistics};
+use bigbrotr_store::ops::prune::statistics::{self, By};
+use bigbrotr_store::ops::prune::{self, Month};
 use bigbrotr_store::ops::{Hooks, LOCATORS, OpsReport, rebuild};
 use bigbrotr_store::testkit::{self, TempDb};
 use bigbrotr_store::writer::{SessionMethod, SessionRow};
@@ -180,18 +182,29 @@ impl Rig {
         self.audited().await;
     }
 
-    /// Merges every table, so that no merge of the engine changes the bytes between a read of the test and a round.
+    /// Merges every table and takes out its parts with no row, so that nothing that the engine does later changes the
+    /// bytes between a read of the test and a round. A removal of a partition can leave such a part; the engine takes it
+    /// out within a minute, and at once with the next removal from that table, also of a partition that is not there.
     async fn merged(&self) {
-        let tables: Vec<String> = self
-            .db
-            .clickhouse()
-            .query("SELECT name FROM system.tables WHERE database = currentDatabase() AND engine LIKE '%MergeTree'")
-            .fetch_all()
-            .await
-            .unwrap();
-        for table in tables {
+        const EMPTY: &str = "SELECT DISTINCT table FROM system.parts \
+                             WHERE active AND database = currentDatabase() AND rows = 0";
+        let tables = "SELECT name FROM system.tables WHERE database = currentDatabase() AND engine LIKE '%MergeTree'";
+        for table in self.names(tables).await {
             self.ch(&format!("OPTIMIZE TABLE `{table}` FINAL")).await;
         }
+        let mut empty = self.names(EMPTY).await;
+        while !empty.is_empty() {
+            for table in empty {
+                self.ch(&format!("ALTER TABLE `{table}` DROP PARTITION ID 'none'"))
+                    .await;
+            }
+            empty = self.names(EMPTY).await;
+        }
+    }
+
+    async fn names(&self, sql: &str) -> Vec<String> {
+        let ch = self.db.clickhouse();
+        ch.query(sql).fetch_all().await.unwrap()
     }
 
     /// Builds the four locators again, as maintain does for the rows that a removal queues, and merges.
@@ -263,9 +276,8 @@ impl Rig {
         keep::plan(self.job(), keep, at(now)).await.unwrap()
     }
 
-    async fn round(&self, keep: &Keep, now: u64) -> Round {
-        let round = keep::round(self.job(), keep, at(now)).await.unwrap();
-        round.unwrap_or_else(|| panic!("another round holds the lock"))
+    async fn round(&self, keep: &Keep, now: u64) -> Done {
+        done(self.job(), keep, now).await
     }
 
     /// The round at `now` removes nothing.
@@ -275,6 +287,12 @@ impl Rig {
         assert_eq!((round.finished, round.removed), (vec![], None));
         assert_eq!(self.partitions().await, before);
         round.plan
+    }
+
+    /// The round at `now` waits for the statistics tables `tables`.
+    async fn waits(&self, keep: &Keep, now: u64, tables: &[&'static str]) {
+        let round = keep::round(self.job(), keep, at(now)).await.unwrap();
+        assert_eq!(round, Round::Waits(tables.to_vec()));
     }
 
     /// The round at `now` removes the month `name`, `YYYY-MM`.
@@ -337,10 +355,14 @@ impl Rig {
         assert_eq!(samples, want);
     }
 
-    /// The bytes on disk of all ClickHouse data of the installation.
+    /// The bytes on disk of all ClickHouse data that stays: not those of a working table, which hold one run
+    /// (docs/spec/statistics.md#working-new).
     async fn bytes(&self) -> u64 {
         self.number(
-            "SELECT sum(bytes_on_disk) FROM system.parts WHERE active AND database = currentDatabase()",
+            "SELECT sum(bytes_on_disk) FROM system.parts WHERE active AND database = currentDatabase() \
+             AND NOT match(table, '^(day_(bodies|pairs|events|new|tags|faults)|list_versions|month_(bodies|events)|\
+                                     author_month_work|holder_groups|absence_pairs|\
+                                     rank_(seeds|targets|follows|nodes|scores))$')",
         )
         .await
     }
@@ -428,27 +450,31 @@ impl Rig {
     /// deleted row, which the engine takes as 0 or 1 alone.
     async fn fill_others(&self) {
         for (table, (rows, _)) in self.others().await {
-            if rows > 0 {
-                continue;
+            if rows == 0 {
+                self.fill(&table, 3).await;
             }
-            let columns: String = self
-                .db
-                .clickhouse()
-                .query(
-                    "SELECT arrayStringConcat(groupArray(concat('`', name, '` ', if(name = 'gone', 'Bool', type))), ', ') \
-                     FROM system.columns \
-                     WHERE database = currentDatabase() AND table = ? AND default_kind NOT IN ('MATERIALIZED', 'ALIAS')",
-                )
-                .bind(&table)
-                .fetch_one()
-                .await
-                .unwrap();
-            let columns = columns.replace('\'', "\\'");
-            self.ch(&format!(
-                "INSERT INTO `{table}` SELECT * FROM generateRandom('{columns}', 1991, 8, 2) LIMIT 3"
-            ))
-            .await;
         }
+    }
+
+    /// `rows` rows with fixed random values in `table`.
+    async fn fill(&self, table: &str, rows: u64) {
+        let columns: String = self
+            .db
+            .clickhouse()
+            .query(
+                "SELECT arrayStringConcat(groupArray(concat('`', name, '` ', if(name = 'gone', 'Bool', type))), ', ') \
+                 FROM system.columns \
+                 WHERE database = currentDatabase() AND table = ? AND default_kind NOT IN ('MATERIALIZED', 'ALIAS')",
+            )
+            .bind(table)
+            .fetch_one()
+            .await
+            .unwrap();
+        let columns = columns.replace('\'', "\\'");
+        self.ch(&format!(
+            "INSERT INTO `{table}` SELECT * FROM generateRandom('{columns}', 1991, 8, 2) LIMIT {rows}"
+        ))
+        .await;
     }
 
     /// The answer of each relay for `e`, from `bb.presence_of`: the relay that served it, then the relay whose session
@@ -493,6 +519,15 @@ impl Rig {
         let doc = self.doctor().await;
         let code = OpsReport::Doctor(Box::new(doc.clone())).exit_code();
         assert_eq!(code, 0, "{doc:?}");
+    }
+}
+
+/// The round of `job` at `now`, which neither waits nor meets another one.
+async fn done(job: Job<'_>, keep: &Keep, now: u64) -> Done {
+    // Boxed: it is part of the future of a test, which another helper takes by value.
+    match Box::pin(keep::round(job, keep, at(now))).await.unwrap() {
+        Round::Done(done) => done,
+        other => panic!("{other:?}"),
     }
 }
 
@@ -556,7 +591,7 @@ fn copy(e: &Event, relay: RelayId) -> Admitted {
     admit(&received, &KindPolicy::all(Level::Full), 1 << 20, |_| None).unwrap()
 }
 
-// Property (docs/EXIT.md#v0.4, row 11): with `keep = "4 months"` just after six whole months, two rounds remove the two
+// Property (docs/spec/config.md#keep): with `keep = "4 months"` just after six whole months, two rounds remove the two
 // oldest, one each, and a third removes none; the first second that a month is older than the duration is the first
 // second of a month in UTC. With a size below all ClickHouse data and above that data without the oldest month, one
 // round removes the oldest month and the next one none. After each case the record holds the planted events of every
@@ -846,7 +881,7 @@ async fn short_and_small() {
         ..empty.job()
     };
     for keep in [months(4), size(0)] {
-        let round = keep::round(job, &keep, at(JULY)).await.unwrap().unwrap();
+        let round = done(job, &keep, JULY).await;
         assert_eq!((round.removed, round.plan.next), (None, None));
     }
 }
@@ -1026,6 +1061,32 @@ async fn a_month_of_the_present_state_is_no_removal() {
     assert_eq!(rig.announced().await, row);
     rig.removes(&keep, JULY + 2 * DAY, "2025-03").await;
     rig.holds_all_but(&["once"]).await;
+}
+
+// Property: what a run fills and then drops, or makes new at its next start, takes no month away: a `<table>_next` that a
+// killed run left, a slice and a working table, each larger than a month, with the data at the size of `keep`. A size one
+// byte smaller does ask for a month. Source of truth: the bytes that SQL of the test reads before and after.
+#[tokio::test]
+async fn a_run_takes_no_month() {
+    let rig = Rig::new().await;
+    rig.merged().await;
+    let (stays, a_month) = (rig.bytes().await, rig.bytes_of(&["202601"]).await);
+    for (table, like) in [
+        ("relay_day_next", "relay_day"),
+        ("month_events_slice", "month_events"),
+        ("month_events", "month_events"),
+    ] {
+        if table != like {
+            rig.ch(&format!("CREATE TABLE {table} AS {like}")).await;
+        }
+        rig.fill(table, 20_000).await;
+        let of_run = "SELECT sum(bytes_on_disk) FROM system.parts WHERE active AND database = currentDatabase()";
+        let of_run = rig.number(&format!("{of_run} AND table = '{table}'")).await;
+        assert!(of_run > a_month, "{table}");
+        let plan = rig.quiet(&size(stays), JULY).await;
+        assert_eq!((plan.asked, plan.next, plan.above), (false, None, None));
+    }
+    assert!(rig.plan(&size(stays - 1), JULY).await.asked);
 }
 
 // Property: with a size, a month below a tenth of a month stays and counts as not freed, whether a round removed it before
@@ -1208,7 +1269,7 @@ async fn a_disk_guard_counts_the_locators() {
     let bytes = rig.bytes().await - rig.bytes_of(&["202601"]).await - part / 2;
     let keep = size(bytes);
     let round = async |now| {
-        let round = keep::round(guarded, &keep, at(now)).await.unwrap().unwrap();
+        let round = done(guarded, &keep, now).await;
         (round.removed.map(|(month, _)| month), round.plan)
     };
     let (removed, plan) = round(JULY).await;
@@ -1253,6 +1314,9 @@ async fn stopped_record() {
     for (name, at) in ahead {
         rig.arrive(name, synthetic_at(1, at), SEAL_MS).await;
     }
+    // The last day before the removals: a removal waits for no day here.
+    let days = "UPDATE derived SET done_ins = 21001";
+    rig.db.postgres().batch_execute(days).await.unwrap();
     let keep = months(4);
     let plan = rig.quiet(&keep, NOW).await;
     assert_eq!(plan.first_kept, Some(month("2026-03")));
@@ -1400,7 +1464,7 @@ async fn stopped_removal() {
         .await
         .unwrap();
     let beside = keep::round(rig.job(), &keep, at(JULY + DAY)).await.unwrap();
-    assert_eq!(beside, None);
+    assert_eq!(beside, Round::Taken);
     assert_eq!(rig.log().await[0].2, "running");
     pg.execute("SELECT pg_advisory_unlock(hashtext('keep'))", &[])
         .await
@@ -1457,22 +1521,22 @@ async fn waits_for_the_go_ahead() {
 }
 
 // Property: a month that is due stays while a statistics table waits for its rebuild, as each one before its first and after
-// a restore, and while a day of the day job or a rebuild runs: the announcement stands, and the same round removes the month
-// once both are over. Past the history guard, where no rebuild goes on but the day job does, the round waits for a day
-// alone: else the month goes, and the round names the table that never counts it. Source of truth:
+// a restore, while one lacks the insert day that ended last, and while a day of the day job or a rebuild runs: the
+// announcement stands, and the same round removes the month once all are over. The last run of a monthly table is always
+// older, and nothing waits for it. Past the history guard, where no rebuild goes on but the day job does, the round waits
+// for a day alone: else the month goes, and the round names the table that never counts it. Source of truth:
 // docs/spec/data.md#prune-stats, the rows of `derived` and the locks written here.
 #[tokio::test]
 async fn waits_for_the_statistics() {
     let rig = Rig::new().await;
     let keep = months(4);
+    built(&rig.db, "overlap", "20000, 1, 0, 0, 'ok'").await;
     rig.quiet(&keep, JULY).await;
     let announced = rig.announced().await;
     let pg = rig.db.postgres();
     let built = async |sql: &str| built(&rig.db, "relay_day", sql).await;
-    let waits = async |tables: &[&str]| {
-        let round = rig.round(&keep, JULY + DAY).await;
-        assert_eq!(round.waits.as_deref(), Some(tables));
-        assert_eq!(round.removed, None);
+    let waits = async |tables: &[&'static str]| {
+        rig.waits(&keep, JULY + DAY, tables).await;
         assert_eq!(rig.announced().await, announced);
         rig.holds_all_but(&[]).await;
     };
@@ -1480,11 +1544,25 @@ async fn waits_for_the_statistics() {
         .await
         .unwrap();
     waits(&["relay_day"]).await;
+    // A wait asks again each minute, so it reads nothing of the record.
+    let reads = async || {
+        let sql = "SELECT query FROM system.query_log WHERE type = 'QueryFinish' AND current_database = ? \
+                   AND hasAny(tables, [current_database || '.events', current_database || '.sightings']) \
+                   ORDER BY event_time_microseconds";
+        rig.db.query_log::<String>(sql, 0).await
+    };
+    let before = reads().await;
+    assert!(!before.is_empty());
+    rig.waits(&keep, JULY + DAY, &["relay_day"]).await;
+    assert_eq!(reads().await, before);
     built("0, 1, 0, 0, 'rebuilding'").await;
     waits(&["relay_day"]).await;
     built("20795, 1, 0, 0, 'failed'").await;
     waits(&["relay_day"]).await;
-    built("20795, 1, 0, 0, 'ok'").await;
+    // The day before 2026-07-01, which ended last.
+    built("20634, 1, 0, 0, 'ok'").await;
+    waits(&["relay_day"]).await;
+    built("20635, 1, 0, 0, 'ok'").await;
     pg.batch_execute("SELECT pg_advisory_lock(hashtext('day_pass')::bigint)")
         .await
         .unwrap();
@@ -1502,7 +1580,7 @@ async fn waits_for_the_statistics() {
     };
     let round = async || {
         let round = keep::round(guarded, &keep, at(JULY + 2 * DAY)).await;
-        round.unwrap().unwrap()
+        round.unwrap()
     };
     // The day job goes on past the history guard, and ends by itself.
     pg.batch_execute(
@@ -1510,16 +1588,136 @@ async fn waits_for_the_statistics() {
     )
     .await
     .unwrap();
-    let waits = round().await;
-    assert_eq!(waits.waits.as_deref(), Some(&["relay_day"][..]));
-    assert_eq!(waits.removed, None);
+    assert_eq!(round().await, Round::Waits(vec!["relay_day"]));
     // A rebuild has that lock alone, and stands still.
     pg.batch_execute("SELECT pg_advisory_unlock(hashtext('day_job')::bigint)")
         .await
         .unwrap();
-    let round = round().await;
+    let Round::Done(round) = round().await else {
+        panic!("the round waits for a rebuild that stands still")
+    };
     assert_eq!(round.removed.unwrap().0, month("2026-02"));
     assert_eq!(round.not_counted_by, ["relay_day"]);
+}
+
+// Property: the month that a round announces is due in the monthly tables once it has 1% more than at its last run, though
+// that was days ago, so what came since is counted before the next round takes the month; a month that no round announced
+// waits its 30 days. Source of truth: docs/spec/statistics.md#monthly-hold, and the counts written here.
+#[tokio::test]
+async fn an_announced_month_is_counted_once_more() {
+    let rig = Rig::new().await;
+    let keep = months(4);
+    let counted = async |ins: u32, n: u32| {
+        let days =
+            ["2026-01-05", "2026-02-05"].map(|day| format!("('{day}', 1, {ins}, {n}, 0, 0)"));
+        rig.ch(&format!("INSERT INTO kind_day VALUES {}", days.join(", ")))
+            .await;
+        built(&rig.db, "kind_day", &format!("{ins}, 1, 0, 0, 'ok'")).await;
+    };
+    // The runs that the monthly job of maintain makes now.
+    let runs = async || {
+        let session = Session::open(rig.job()).await.unwrap();
+        let mut months = Vec::new();
+        for (month, tables) in monthly::waiting(rig.job(), &session).await.unwrap() {
+            let names: Vec<&str> = tables.iter().map(|table| table.name).collect();
+            assert_eq!(names, ["author_volume_month"]);
+            let ran = Box::pin(monthly::run(rig.job(), &session, &tables, month, 1_000)).await;
+            assert_eq!(ran.unwrap().failed.len(), 0);
+            months.push(month);
+        }
+        months
+    };
+    counted(20_795, 100).await;
+    assert_eq!(runs().await, [202_601, 202_602]);
+    counted(20_800, 1).await;
+    assert!(runs().await.is_empty());
+    rig.quiet(&keep, JULY).await;
+    assert_eq!(
+        rig.announced().await,
+        announced("2026-01", JULY + DAY, &keep)
+    );
+    assert_eq!(runs().await, [202_601]);
+    assert!(runs().await.is_empty());
+    // Before a month that has waited for longer: that one stays.
+    counted(20_826, 2).await;
+    assert_eq!(runs().await, [202_601, 202_602]);
+    rig.removes(&keep, JULY + DAY, "2026-01").await;
+}
+
+// Property (restricted: a full disk): past the history guard, where the day job goes on, a removal waits for the insert day
+// that the job brings next; under the collection guard, where the job stands still until space is free, the month goes, and
+// the round names the tables that lack the day. Source of truth: docs/spec/flow.md#days and #disk, the day of the record and
+// the rows of `derived`.
+#[tokio::test]
+async fn waits_for_a_day_past_the_history_guard() {
+    let rig = Rig::new().await;
+    let keep = months(4);
+    // No writer runs, so the insert day of the record, 20796, is closed once it has ended.
+    let stopped = "UPDATE collect_stop SET clean = true";
+    rig.db.postgres().batch_execute(stopped).await.unwrap();
+    let now = 20_797 * DAY + DAY / 2;
+    rig.quiet(&keep, now - DAY).await;
+    let free = rig.number("SELECT min(free_space) FROM system.disks").await;
+    let round = async |disk_free_min: u64| {
+        let job = Job {
+            disk_free_min: DiskFreeMin::Bytes(disk_free_min),
+            ..rig.job()
+        };
+        keep::round(job, &keep, at(now)).await.unwrap()
+    };
+    let behind: Vec<&str> = (statistics::TABLES.iter())
+        .filter(|table| table.by != By::Month)
+        .map(|table| table.table)
+        .collect();
+    let waits = Round::Waits(behind.clone());
+    assert_eq!(round(free / 3 * 2).await, waits);
+    let Round::Done(goes) = round(u64::MAX / 4).await else {
+        panic!("the round waits for a day that stands still")
+    };
+    assert_eq!(goes.removed.unwrap().0, month("2026-01"));
+    assert_eq!(goes.not_counted_by, behind);
+}
+
+// Property (restricted: a full disk): past the history guard a removal waits for no table whose last run failed, nor for one
+// that reads it: such a day may never come, and live stops at the next guard. Only a day that comes holds the month. Source
+// of truth: docs/spec/flow.md#disk ("live stops" at the collection guard), the failures written here as the day job writes
+// them, and what each step reads (docs/spec/statistics.md#day-job).
+#[tokio::test]
+async fn waits_for_no_day_that_fails() {
+    let rig = Rig::new().await;
+    let keep = months(4);
+    let pg = rig.db.postgres();
+    let stopped = "UPDATE collect_stop SET clean = true";
+    pg.batch_execute(stopped).await.unwrap();
+    let now = 20_797 * DAY + DAY / 2;
+    rig.quiet(&keep, now - DAY).await;
+    // Every table has the day but these: `relay_lag` and `relay_first` read `write_relay_span`.
+    pg.batch_execute(
+        "UPDATE derived SET done_ins = 20796 WHERE tbl NOT IN ('write_relay_span', 'relay_lag', 'relay_first')",
+    )
+    .await
+    .unwrap();
+    let free = rig.number("SELECT min(free_space) FROM system.disks").await;
+    let round = async || {
+        let job = Job {
+            disk_free_min: DiskFreeMin::Bytes(free / 3 * 2),
+            ..rig.job()
+        };
+        keep::round(job, &keep, at(now)).await.unwrap()
+    };
+    let behind = vec!["write_relay_span", "relay_lag", "relay_first"];
+    assert_eq!(round().await, Round::Waits(behind.clone()));
+    pg.batch_execute(
+        "INSERT INTO job (name, state, checkpoint) VALUES ('failed:write_relay_span', 'done', \
+         '{\"day\": {\"since_ms\": 1, \"tries\": 3, \"tried_ms\": 1, \"why\": \"memory\", \"reason\": \"r\"}}')",
+    )
+    .await
+    .unwrap();
+    let Round::Done(goes) = round().await else {
+        panic!("the round waits for a day that fails each time")
+    };
+    assert_eq!(goes.removed.unwrap().0, month("2026-01"));
+    assert_eq!(goes.not_counted_by, behind);
 }
 
 /// Returns once a session waits for the table `governor`, which `pg` holds.
@@ -1547,8 +1745,9 @@ async fn asked(pg: &tokio_postgres::Client) {
 }
 
 // Property: a removal waits for the go-ahead of the governor, but a disk guard, which holds that back too, does not hold
-// the removal: on a disk below every guard the month goes. Source of truth: docs/spec/flow.md#disk ("Dropping whole
-// partitions … runs under every guard, also the collection guard"), and `prune_log`.
+// the removal: on a disk below every guard, whose engine refuses what comes, the month goes. Source of truth:
+// docs/spec/flow.md#disk ("Dropping whole partitions … runs under every guard, also the collection guard"), and
+// `prune_log`.
 #[tokio::test]
 async fn runs_under_the_disk_guards() {
     let rig = Rig::new().await;
@@ -1558,9 +1757,10 @@ async fn runs_under_the_disk_guards() {
         disk_free_min: DiskFreeMin::Bytes(u64::MAX / 4),
         ..rig.job()
     };
+    rig.db.refuse_inserts_under(u64::MAX / 4).await;
     let held = go::go_ahead(full.store, full.disk_free_min).await;
     assert_eq!(held, Bulk::Stop);
-    let round = keep::round(full, &keep, at(JULY + DAY)).await.unwrap();
-    assert_eq!(round.unwrap().removed.unwrap().0, month("2026-01"));
+    let round = done(full, &keep, JULY + DAY).await;
+    assert_eq!(round.removed.unwrap().0, month("2026-01"));
     rig.holds_all_but(&["202601"]).await;
 }
