@@ -1,7 +1,7 @@
 //! The key reads of v0.3 behind `bigbrotr event` and `bigbrotr relay` (docs/spec/code.md#interfaces,
 //! docs/spec/api.md#query-core): one event, its sightings and its presence words, read from the `bb.*` lookup views
 //! and the keys of the record as the ClickHouse user of the store, `reader` for the CLI; one relay, the relay list,
-//! and the checks and sessions of a relay, from the registry and the census rows. From v0.4 `query` calls the same
+//! and the checks and readings of a relay, from the registry and the census rows. From v0.4 `query` calls the same
 //! functions, with the limits of its request (`Door`). The views give the words and their proofs (`bb.presence_of`)
 //! and the sightings (`bb.sightings_of`); this module counts them and fills the documents of `core::doc`, and adds no
 //! rule of presence of its own. Beside them, the addresses of the relay counts (`address_counts`).
@@ -32,7 +32,7 @@ use bigbrotr_core::EventId;
 pub use bigbrotr_core::doc::RelayScope as Scope;
 use bigbrotr_core::doc::{
     ChecksDoc, EventRelaysDoc, MissingWord, Nip11VersionDoc, Nip11VersionsDoc, PresenceWord,
-    Provenance, RelayCountsDoc, RelayDoc, RelayState, RelaysBy, RelaysDoc, SessionsDoc,
+    Provenance, ReadingsDoc, RelayCountsDoc, RelayDoc, RelayState, RelaysBy, RelaysDoc,
 };
 use bigbrotr_core::nip19::{Coordinate, Input};
 use bigbrotr_core::time::Time;
@@ -58,7 +58,7 @@ pub use event::{Found, Head, Plan, Seen};
 pub use evidence::{LimitedCount, limited_rounds};
 pub use latest::{Keys, at_once, d_of, latest, versioned};
 pub use page::{EventRelayFilter, FirstRelays};
-pub use pages::{CheckFilter, SessionFilter};
+pub use pages::{CheckFilter, ReadingFilter};
 pub use registry::{Collect, Relays, silent};
 pub use relay::{
     LISTED_DOWN_HOLD_S, SEEN_ON_NO_OTHER_HIGH, SEEN_ON_NO_OTHER_OF, place, silent_word,
@@ -494,17 +494,17 @@ pub async fn nip11_version(
     door.within(nip11::one(door, url, sha256)).await
 }
 
-/// The page of the sessions of the address of `url` (`-/sessions`), newest first, with the window rule of `checks`.
-pub async fn sessions(
+/// The page of the readings of the address of `url` (`-/readings`), newest first, with the window rule of `checks`.
+pub async fn readings(
     door: impl Into<Door<'_>>,
     url: &RelayUrl,
-    filter: &SessionFilter,
+    filter: &ReadingFilter,
     limit: usize,
     after: Option<&str>,
     now_ms: i64,
-) -> Result<SessionsDoc, LookupError> {
+) -> Result<ReadingsDoc, LookupError> {
     let door = door.into();
-    door.within(pages::sessions(door, url, filter, limit, after, now_ms))
+    door.within(pages::readings(door, url, filter, limit, after, now_ms))
         .await
 }
 

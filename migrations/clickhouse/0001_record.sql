@@ -133,13 +133,6 @@ CREATE TABLE IF NOT EXISTS config_log (
 ) ENGINE = MergeTree ORDER BY at
 SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, min_rows_to_fsync_after_merge = 1, storage_policy = 'record';
 
--- The kinds that a live subscription names, once per list: sessions.filter names the row (collect.md#sessions)
-CREATE TABLE IF NOT EXISTS kind_lists (
-  name  String CODEC(LZ4),                 -- the first 16 hex of the sha256 of the kinds, in decimal, ascending, joined by commas
-  kinds Array(UInt16) CODEC(ZSTD(3))       -- ascending
-) ENGINE = ReplacingMergeTree ORDER BY name
-SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, min_rows_to_fsync_after_merge = 1, storage_policy = 'record';
-
 CREATE TABLE IF NOT EXISTS id_index (
   id8        FixedString(8) CODEC(ZSTD(3)),
   created_at UInt64         CODEC(ZSTD(3)),

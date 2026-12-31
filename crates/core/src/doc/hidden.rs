@@ -3,8 +3,8 @@
 
 use super::{
     AuthorDoc, ChecksDoc, CoverageItems, DeletionComplianceDoc, EventRelay, EventRelaysDoc,
-    EventsDoc, Nip11VersionDoc, Nip11VersionsDoc, OneGroupDoc, OverlapDoc, RelayDoc, RelayReachDoc,
-    RelaysDoc, SelectiveAbsenceDoc, SessionsDoc, SpotChecksDoc, StatsRelayDoc,
+    EventsDoc, Nip11VersionDoc, Nip11VersionsDoc, OneGroupDoc, OverlapDoc, ReadingsDoc, RelayDoc,
+    RelayReachDoc, RelaysDoc, SelectiveAbsenceDoc, SpotChecksDoc, StatsRelayDoc,
 };
 use crate::url::canonical;
 
@@ -61,7 +61,7 @@ impl NamesRelays for ChecksDoc {
     }
 }
 
-impl NamesRelays for SessionsDoc {
+impl NamesRelays for ReadingsDoc {
     fn hide_paths(&mut self) {
         if hide(&mut self.relay) {
             self.links.self_ = None;

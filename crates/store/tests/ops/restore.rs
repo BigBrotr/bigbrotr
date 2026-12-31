@@ -52,7 +52,7 @@ use super::{COPY, W_MS, clean_stop, copy, random_rows, record};
 
 /// The record tables that `record` does not fill, given 3 rows each by `generateRandom` with a fixed seed: no check
 /// of the record reads them, and a restore must bring them back like the others.
-const RANDOM: [&str; 10] = [
+const RANDOM: [&str; 9] = [
     "checks",
     "rounds",
     "relay_state_log",
@@ -60,7 +60,6 @@ const RANDOM: [&str; 10] = [
     "hosts",
     "headline_log",
     "deletion_log",
-    "kind_lists",
     "prune_kept",
     "prune_stats",
 ];
@@ -417,7 +416,6 @@ async fn backup_verify_restores_counts() {
         "imports",
         "headline_log",
         "deletion_log",
-        "kind_lists",
         "schema_migrations",
     ] {
         assert!(

@@ -457,14 +457,11 @@ async fn status_row(db: &TempDb, relay: RelayId) -> serde_json::Map<String, serd
     }
 }
 
-/// The probe columns and the depth limit of `relay`, by SQL.
+/// The probe columns of `relay`, by SQL.
 type ProbeColumns = (
-    Option<String>,
     Option<SystemTime>,
-    Option<i32>,
     Option<bool>,
     Option<bool>,
-    Option<i64>,
     Option<String>,
 );
 
@@ -472,31 +469,19 @@ async fn probed(db: &TempDb, relay: RelayId) -> ProbeColumns {
     let row = db
         .postgres()
         .query_one(
-            "SELECT class, probed_at, page, auth_required, broad_filters_refused, depth_limit, \
-               history_filter \
+            "SELECT probed_at, auth_required, broad_filters_refused, history_filter \
              FROM relay_status WHERE relay = $1",
             &[&key(relay)],
         )
         .await
         .unwrap();
-    (
-        row.get(0),
-        row.get(1),
-        row.get(2),
-        row.get(3),
-        row.get(4),
-        row.get(5),
-        row.get(6),
-    )
+    (row.get(0), row.get(1), row.get(2), row.get(3))
 }
 
-const PROBE_COLUMNS: [&str; 7] = [
-    "class",
+const PROBE_COLUMNS: [&str; 4] = [
     "probed_at",
-    "page",
     "auth_required",
     "broad_filters_refused",
-    "depth_limit",
     "history_filter",
 ];
 
@@ -509,15 +494,12 @@ fn without_probe(
     row
 }
 
-// Property: one call reads the probe fields, the page and the depth limit of given relays as stored, also extreme
-// values, with the wait of a socket on the failure ladder, and leaves out a relay with no row; one call writes the
-// fields of one relay, clears its page and its depth limit and keeps every other column (the whole row by SQL before
+// Property: one call reads the probe fields of given relays as stored, also extreme values, with the wait of a socket on the failure ladder, and leaves out a relay with no row; one call writes the
+// fields of one relay and keeps every other column (the whole row by SQL before
 // and after), also while another connection counts on the same row; a relay with no row gets the row of `Tick::new`
-// with them. Source of truth: the rows by SQL, and `Tick::new` with the meaning of docs/spec/collect.md#class ("A new
-// probe clears the depth limit") and #page.
+// with them. Source of truth: the rows by SQL, and `Tick::new` with the meaning of docs/spec/collect.md#class.
 #[tokio::test]
 async fn probe_fields_read_and_write() {
-    use bigbrotr_core::Class;
     use bigbrotr_store::pg::rows::relay_status::{self, ReqFilter, Tick};
     use bigbrotr_store::pg::{Backoff, Probe};
 
@@ -527,17 +509,16 @@ async fn probe_fields_read_and_write() {
     // Every column set, the probe fields at the ends of their types.
     db.postgres()
         .execute(
-            "INSERT INTO relay_status (relay, at, socket, class, probed_at, page, depth_limit, auth_required, \
+            "INSERT INTO relay_status (relay, at, socket, probed_at, auth_required, \
                refused_until, refused_wait, refused_daily, refused_since, outcome, outcome_reason, outcome_at, failed_run, \
                conns_full, day, conns_day, requests_day, refusals_day, \
-               spot_checks_day, broad_filters_refused, attempts, next_attempt, last_error, live_rate, live_event_at, \
-               bucket, read_pause_ms, credit_bytes, served_today, cold_bytes, pinned, wanted, invalid, \
+               broad_filters_refused, attempts, next_attempt, last_error, live_rate, live_event_at, \
+               bucket, read_pause_ms, credit_bytes, served_today, cold_bytes, wanted, invalid, \
                silence_closes, seen_on_no_other, history_filter) \
-             VALUES ($1, '2026-12-01 00:00:00+00', 'connected', 'live', '1900-01-01 00:00:00+00', 300, \
-               9223372036854775807, true, '2026-12-02 00:00:00+00', 60, true, '2026-12-01 00:00:00+00', 'refused', \
+             VALUES ($1, '2026-12-01 00:00:00+00', 'connected', '1900-01-01 00:00:00+00', true, '2026-12-02 00:00:00+00', 60, true, '2026-12-01 00:00:00+00', 'refused', \
                'rate-limited: slow down', '2026-12-01 00:00:01+00', 7, '2026-12-01 00:25:00+00', \
-               '2026-12-01', 9, 11, '{\"429\": 2}', '{\"absence\": {\"pass\": 3}}', false, 4, \
-               '2026-12-03 00:00:00+00', 'boom', 1.5, '2026-12-01 00:00:02+00', 0.25, 12, 13, 14, 15, 16, 17, \
+               '2026-12-01', 9, 11, '{\"429\": 2}', false, 4, \
+               '2026-12-03 00:00:00+00', 'boom', 1.5, '2026-12-01 00:00:02+00', 0.25, 12, 13, 14, 15, 17, \
                '{\"sig\": 1}', 18, 0.5, 'public')",
             &[&key(full)],
         )
@@ -550,7 +531,6 @@ async fn probe_fields_read_and_write() {
     assert_eq!(
         read[0].probe,
         Probe {
-            class: Some(Class::Live),
             probed_at: Some(UNIX_EPOCH - Duration::from_secs(2_208_988_800)),
             auth_required: Some(true),
             broad_filters_refused: Some(false),
@@ -559,13 +539,8 @@ async fn probe_fields_read_and_write() {
     );
     // A row with counts of a ladder that waits no more.
     assert_eq!(read[0].backoff, None);
-    assert_eq!(
-        (read[0].page, read[0].depth_limit),
-        (Some(300), Some(i64::MAX))
-    );
 
     let probe = Probe {
-        class: Some(Class::Nip77),
         probed_at: Some(t(DAY_START + 1)),
         auth_required: Some(false),
         broad_filters_refused: Some(true),
@@ -578,12 +553,9 @@ async fn probe_fields_read_and_write() {
         .unwrap();
     assert_eq!(without_probe(status_row(&db, full).await), before);
     let written = (
-        Some("nip77".to_owned()),
         probe.probed_at,
-        None,
         Some(false),
         Some(true),
-        None,
         Some("known".to_owned()),
     );
     assert_eq!(probed(&db, full).await, written);
@@ -611,10 +583,7 @@ async fn probe_fields_read_and_write() {
     let after = status_row(&db, full).await;
     assert_eq!(&after["conns_day"], &serde_json::json!(50));
     let read = collect.probes(&[full]).await.unwrap();
-    assert_eq!(
-        (read[0].probe.clone(), read[0].page, read[0].depth_limit),
-        (probe.clone(), None, None)
-    );
+    assert_eq!(read[0].probe, probe);
 
     // A relay with no row gets the row of `Tick::new` with the probe fields, at the time of the write.
     collect
@@ -629,7 +598,6 @@ async fn probe_fields_read_and_write() {
     assert_eq!(
         row.tick,
         Tick {
-            class: Some(relay_status::Class::Nip77),
             probed_at: probe.probed_at,
             auth_required: Some(false),
             broad_filters_refused: Some(true),
@@ -652,7 +620,6 @@ async fn probe_fields_read_and_write() {
 
     // A probe that knows nothing writes NULLs; a relay outside the registry or above the ids of PostgreSQL is refused.
     let unknown = Probe {
-        class: None,
         probed_at: None,
         auth_required: None,
         broad_filters_refused: None,
@@ -847,7 +814,6 @@ async fn reopens_after_terminate() {
         db.store().relays().await.unwrap()
     );
     let probe = Probe {
-        class: None,
         probed_at: Some(at),
         auth_required: Some(false),
         broad_filters_refused: None,
@@ -965,7 +931,6 @@ async fn calls_in_flight_share_one_new_connection() {
                         .map(|r| u64::try_from(r.len()).unwrap())
                 } else {
                     let probe = Probe {
-                        class: None,
                         probed_at: Some(t(DAY_START + u64::from(round * 32 + i))),
                         auth_required: Some(false),
                         broad_filters_refused: None,
@@ -1167,7 +1132,7 @@ async fn pipe(client: TcpStream, target: (String, u16), fault: Arc<Mutex<Fault>>
 /// connection, the requests and refusals of a role, and those of the tick of collect.
 const COUNT_CONNECTION: &[u8] = b"attempts, conns_full, day";
 const COUNT_ASKED: &[u8] = b"attempts, day, requests_day";
-const COUNT_TICK: &[u8] = b"history, open_found, day, requests_day";
+const COUNT_TICK: &[u8] = b"no_live, history, day, requests_day";
 
 /// `requests_day` and the `429` refusals of `refusals_day` of the row of `relay`, by SQL.
 async fn requests_refusals(db: &TempDb, relay: RelayId) -> (i32, i32) {
@@ -1184,7 +1149,7 @@ async fn requests_refusals(db: &TempDb, relay: RelayId) -> (i32, i32) {
 
 // Property: a count whose answer is lost after PostgreSQL committed it is not sent again: the call returns its error,
 // the row counted it once, and the next call counts on a new connection; so for each door that counts, a connection,
-// the requests and refusals of a role, and those of the tick of collect, whose copies of the open sessions are those of
+// the requests and refusals of a role, and those of the tick of collect, whose own values are those of
 // the last tick that PostgreSQL has, never a sum. Source of truth: a TCP proxy between the
 // `Coordination` and PostgreSQL that passes the count and closes both sockets once PostgreSQL has answered it whole
 // (`ReadyForQuery`: committed), and the counts by SQL.
@@ -1224,21 +1189,23 @@ async fn no_second_count() {
     c.add_asked(t(DAY_START + 5), &asked(5)).await.unwrap();
     assert_eq!(requests_refusals(&db, a).await, (3, 3));
 
-    // The open session 9 has a copy more at each tick.
-    let tick = |copies: u64| {
-        let open_found = Some(serde_json::json!({ "9": copies }));
+    // The bytes of the day, one more at each tick.
+    let tick = |bytes: i64| {
         let new = Tick::new(key(a));
-        [Tick { open_found, ..new }]
+        [Tick {
+            served_today: Some(bytes),
+            ..new
+        }]
     };
-    let copies = async || -> i64 {
-        let sql = "SELECT (open_found ->> '9')::bigint FROM relay_status WHERE relay = $1";
+    let bytes = async || -> i64 {
+        let sql = "SELECT served_today FROM relay_status WHERE relay = $1";
         let row = db.postgres().query_one(sql, &[&key(a)]).await.unwrap();
         row.get(0)
     };
     c.tick_relay_status(t(DAY_START + 6), &tick(1), &[], &asked(6))
         .await
         .unwrap();
-    assert_eq!(copies().await, 1);
+    assert_eq!(bytes().await, 1);
     proxy.set(Fault::DropAnswer(COUNT_TICK));
     lost(
         c.tick_relay_status(t(DAY_START + 7), &tick(2), &[], &asked(7))
@@ -1246,12 +1213,12 @@ async fn no_second_count() {
             .unwrap_err(),
     );
     assert_eq!(requests_refusals(&db, a).await, (5, 5), "counted once");
-    assert_eq!(copies().await, 2, "the tick whose answer was lost");
+    assert_eq!(bytes().await, 2, "the tick whose answer was lost");
     c.tick_relay_status(t(DAY_START + 8), &tick(3), &[], &asked(8))
         .await
         .unwrap();
     assert_eq!(requests_refusals(&db, a).await, (6, 6));
-    assert_eq!(copies().await, 3);
+    assert_eq!(bytes().await, 3);
     assert_eq!(
         conns(&db, a).await,
         (3, 3),

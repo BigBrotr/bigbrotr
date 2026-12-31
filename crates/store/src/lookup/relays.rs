@@ -339,6 +339,7 @@ async fn matching(
         .into_iter()
         .map(|f| (f.relay, f))
         .collect();
+    let comparing = evidence::comparing(&reads, None, now_ms).await?;
     let countries = match has_countries {
         true => evidence::countries(&reads).await?,
         false => HashMap::new(),
@@ -350,7 +351,7 @@ async fn matching(
         .iter()
         .map(|r| {
             let facts = facts.get(&r.id);
-            let mut i = item(r, facts, collect, collections)?;
+            let mut i = item(r, facts, collect, collections, comparing.contains(&r.id))?;
             let address = facts.and_then(|f| f.address.0).filter(|_| i.cdn.is_none());
             i.country = address.and_then(|ip| countries.get(&ip).cloned());
             let matches = filter.matches(r, &i, door.hides_paths);
@@ -559,12 +560,13 @@ fn socket(r: &Registered, collected: bool) -> Option<Socket> {
 
 /// The item of one relay. The fields of the statistics are those of `collections`, `null` with none of them; those of the
 /// record are `null` with `not_collected` in `missing` for a relay that is not collected. `country` is for the caller to
-/// fill.
+/// fill. `compares`: it is one of `evidence::comparing`.
 fn item(
     r: &Registered,
     facts: Option<&Facts>,
     collect: &Collect,
     collections: Option<&Collections>,
+    compares: bool,
 ) -> Result<RelayItem, LookupError> {
     let collected = r.is_collected(collect);
     let choice = Choice::of(r, facts, collected, collections)?;
@@ -602,11 +604,10 @@ fn item(
             last_error: r.last_error.clone(),
             refused_since_ms: r.refused_since_ms,
         }),
-        class: r.class,
         software: stated.as_ref().and_then(|s| s.software.clone()),
         version: stated.as_ref().and_then(|s| s.version.clone()),
         declared_nips: stated.and_then(|s| s.declared_nips),
-        tested_nips: evidence::tested_nips(facts, r.class),
+        tested_nips: evidence::tested_nips(facts, compares),
         access: choice.access,
         writes: choice.writes,
         keeps: choice.keeps,

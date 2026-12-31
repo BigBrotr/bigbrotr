@@ -441,10 +441,8 @@ impl Kinds {
     }
 }
 
-/// The kinds of a live `REQ` that are too many for the `filter` of each session row: the row names the list, and the
-/// table `kind_lists` of the record holds its kinds under that name (docs/spec/data.md#small-record). The name is the
-/// first 16 lowercase hex digits of the sha256 of the kinds in ascending order, joined by commas, so one set of kinds
-/// has one name.
+/// The kinds of a live `REQ`. Its name is the first 16 lowercase hex digits of the sha256 of the kinds in ascending order,
+/// joined by commas, so one set of kinds has one name.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct KindList {
     name: Arc<str>,

@@ -216,14 +216,6 @@ LEFT JOIN (SELECT id, argMax(url, discovered_at) AS url FROM bigbrotr.relays GRO
 SETTINGS do_not_merge_across_partitions_select_final = 1, join_use_nulls = 0
 COMMENT 'One row per reading of a relay: what was asked, how far it got, and why it ended. A time that no reading reached says nothing of what the relay has. Slow: give a relay_id. Exact: rows merged with FINAL.';
 
-CREATE OR REPLACE VIEW bb.kind_list (
-  kind_list String        COMMENT 'The name of the list: the name that a live reading asked by.',
-  kinds     Array(UInt16) COMMENT 'The kinds, ascending.'
-) AS
-SELECT k.name AS kind_list, k.kinds AS kinds
-FROM bigbrotr.kind_lists AS k FINAL
-COMMENT 'One row per list of kinds that a live subscription named. A live reading with a list says nothing of a kind outside it.';
-
 CREATE OR REPLACE VIEW bb.relay_check_latest (
   relay      String        COMMENT 'The canonical relay (relay map).',
   type       Enum8('open' = 1, 'read' = 2, 'write' = 3, 'nip11' = 4, 'http' = 5, 'dns' = 6, 'ssl' = 7, 'net' = 8,
@@ -2655,10 +2647,6 @@ SELECT view, family, parameters, answers, cost, example FROM values(
    'What did collect ask of a relay, how far did it get, and why did it end?',
    'slow: always with a relay_id',
    'SELECT method, outcome, reason, count() AS readings FROM bb.reading WHERE relay_id = 1 GROUP BY ALL ORDER BY readings DESC'),
-  ('bb.kind_list', 'scan', NULL,
-   'Which kinds did a live reading ask for?',
-   'ms: one row per list',
-   'SELECT kind_list, length(kinds) AS kinds_n, has(kinds, 1) AS notes FROM bb.kind_list ORDER BY kind_list'),
   ('bb.derived_state', 'scan', NULL,
    'Up to which insert day is each derived table built?',
    'ms: one row per derived table',

@@ -40,7 +40,6 @@ const OTHER_TYPES: &[(&str, &str)] = &[
     ("headline_log", "value"),
     ("holder_month", "notes"),
     ("holder_month", "position"),
-    ("kind_list", "kinds"),
     ("kind_day", "received_bytes"),
     ("kind_day", "family"),
     ("rank", "first_created_at"),

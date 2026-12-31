@@ -114,10 +114,7 @@ CREATE TABLE relay_status (              -- one row per relay, upserted at the 1
   relay          integer PRIMARY KEY REFERENCES relay(id),
   at             timestamptz NOT NULL,
   socket         text NOT NULL,          -- socket state of collect.md
-  class          text CHECK (class IN ('nip77', 'paged', 'live')),  -- history class from the probe; NULL = not probed
   probed_at      timestamptz,
-  page           integer,                -- the count at which the relay cut an answer (collect.md#req-walk, rule 4); NULL = no answer was cut since the last probe
-  depth_limit    bigint,                 -- created_at top of the deepest window the relay refuses (collect.md#spot-checks); NULL = none; a probe clears it
   auth_required  boolean,                -- the relay refused an anonymous read
   refused_until  timestamptz,            -- end of the host pause, written into every relay row of the host (collect.md#backoff)
   refused_wait   integer,                -- current pause in seconds; doubles at each refusal in a row, up to 6 h
@@ -132,7 +129,6 @@ CREATE TABLE relay_status (              -- one row per relay, upserted at the 1
   conns_day      integer NOT NULL DEFAULT 0,   -- new connection attempts of all roles and the CLI that day, refused and failed ones included
   requests_day   integer NOT NULL DEFAULT 0,   -- REQ, COUNT, NEG-OPEN, requests by ids, all roles
   refusals_day   jsonb,                  -- refusals by answer: the HTTP status, rate-limited, blocked, notice_rate, notice_limit, notice_slow
-  spot_checks_day jsonb,                 -- spot checks by claim and result (collect.md#spot-checks)
   broad_filters_refused boolean,         -- the probe flag of collect.md#class; NULL = not probed
   history_filter text CHECK (history_filter IN ('kept', 'known', 'public', 'all')),  -- the kinds of the history requests that the relay took at its last probe (collect.md#class); NULL = not probed
   attempts       integer NOT NULL,
@@ -141,20 +137,17 @@ CREATE TABLE relay_status (              -- one row per relay, upserted at the 1
   live_rate      real,                   -- events/s
   live_event_at  timestamptz,            -- last event received on the live socket; a counter for status (the census evidence is the live rows of checks)
   live_filter    text CHECK (live_filter IN ('kept', 'known', 'public', 'all')),  -- the kinds of the last live subscription that the relay took (collect.md#live-filter); NULL = none yet
-  given_at       bigint,                 -- created_at of an event that the relay gave to a reader with no login more than an hour ago, by which the probe finds an id to ask (collect.md#class, step 4); NULL = none yet
   bucket         real,                   -- live token bucket level
   read_pause_ms  bigint,
   credit_bytes   bigint,                 -- history credit in flight
   served_today   bigint,                 -- bytes served today (history and audit)
   cold_bytes     bigint,
-  pinned         bigint,                 -- oldest receive time not acknowledged of a cold partition
   wanted         integer,
   invalid        jsonb,                  -- counts by reject reason today
   silence_closes integer,
   seen_on_no_other real,                 -- share of the bodies that live made new and that no other relay gave, last 24 h
   no_live        text CHECK (no_live IN ('live_budget', 'address_cap', 'traffic_limit', 'auth_required', 'blocked', 'broad_filters_refused')),  -- why no live connection is kept, by rule: a limit (collect.md#relays, rule 3), or what the relay refuses until a probe says otherwise (collect.md#no-live); NULL when neither holds it
-  history        text CHECK (history IN ('asking', 'done', 'refused_age', 'refused_auth', 'refused_size', 'depth_limit', 'not_asked')),  -- whether history goes on (collect.md#history-asks); NULL = not looked at yet, or collect does not read the relay now
-  open_found     jsonb                   -- the copies so far of each session that is open, by its id: sessions.found of a row that is not written yet; NULL with none
+  history        text CHECK (history IN ('asking', 'done', 'refused_age', 'refused_auth', 'refused_size', 'depth_limit', 'not_asked'))   -- whether history goes on (collect.md#history-asks); NULL = not looked at yet, or collect does not read the relay now
 );
 
 CREATE TABLE endpoint (                  -- one row per (host, scheme, port, parent path): the scope of step 1 of the path test (the pair test writes no row)

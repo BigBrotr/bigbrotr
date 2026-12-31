@@ -15,7 +15,7 @@ use std::sync::Arc;
 use std::time::SystemTime;
 
 use bigbrotr_core::url::{RelayUrl, canonical};
-use bigbrotr_core::{Class, EventId, RelayId, clock};
+use bigbrotr_core::{EventId, RelayId, clock};
 use tokio::sync::Mutex;
 use tokio_postgres::{Client, GenericClient, Row};
 
@@ -193,7 +193,7 @@ impl Store {
     }
 
     /// What collect stored of each relay of `relays` that has a `relay_status` row, in relay order: the probe fields
-    /// and the depth limit (docs/spec/collect.md#class), and where its failure ladder stands
+    /// (docs/spec/collect.md#class), and where its failure ladder stands
     /// (docs/spec/collect.md#backoff). A relay with no row has never been probed.
     pub async fn probes(&self, relays: &[RelayId]) -> Result<Vec<Probed>, Error> {
         let at = "read the probe fields";
@@ -204,8 +204,8 @@ impl Store {
         let rows = self
             .postgres_run(Again::Always, |pg| async move {
                 pg.query(
-                    "SELECT relay, class, probed_at, page, auth_required, broad_filters_refused, depth_limit, \
-                       history_filter, socket, attempts, next_attempt, last_error \
+                    "SELECT relay, probed_at, auth_required, broad_filters_refused, history_filter, socket, attempts, \
+                       next_attempt, last_error \
                      FROM relay_status WHERE relay = ANY($1) ORDER BY relay",
                     &[&keys],
                 )
@@ -217,36 +217,28 @@ impl Store {
             .map(|r| {
                 let get = |e| pg_error(at)(e);
                 let relay: i32 = r.try_get(0).map_err(get)?;
-                let class: Option<relay_status::Class> = r.try_get(1).map_err(get)?;
-                let waits = r.try_get::<_, relay_status::Socket>(8).map_err(get)?
+                let waits = r.try_get::<_, relay_status::Socket>(5).map_err(get)?
                     == relay_status::Socket::Backoff;
-                let attempts: i32 = r.try_get(9).map_err(get)?;
+                let attempts: i32 = r.try_get(6).map_err(get)?;
                 Ok(Probed {
                     relay: RelayId(u32::try_from(relay).unwrap_or(0)),
                     probe: Probe {
-                        class: class.map(Class::from),
-                        probed_at: r.try_get(2).map_err(get)?,
-                        auth_required: r.try_get(4).map_err(get)?,
-                        broad_filters_refused: r.try_get(5).map_err(get)?,
-                        history_filter: r.try_get(7).map_err(get)?,
+                        probed_at: r.try_get(1).map_err(get)?,
+                        auth_required: r.try_get(2).map_err(get)?,
+                        broad_filters_refused: r.try_get(3).map_err(get)?,
+                        history_filter: r.try_get(4).map_err(get)?,
                     },
-                    page: r
-                        .try_get::<_, Option<i32>>(3)
-                        .map_err(get)?
-                        .map(i32::unsigned_abs),
-                    depth_limit: r.try_get(6).map_err(get)?,
                     backoff: waits.then_some(Backoff {
                         attempts: u32::try_from(attempts).unwrap_or(0),
-                        next: r.try_get(10).map_err(get)?,
-                        error: r.try_get(11).map_err(get)?,
+                        next: r.try_get(7).map_err(get)?,
+                        error: r.try_get(8).map_err(get)?,
                     }),
                 })
             })
             .collect()
     }
 
-    /// Writes the result of a probe of `relay` into its `relay_status` row and clears its depth limit and its page: a new
-    /// probe lets history ask below the one, and more than the other, again (docs/spec/collect.md#class). Every other
+    /// Writes the result of a probe of `relay` into its `relay_status` row (docs/spec/collect.md#class). Every other
     /// column keeps its value; a relay with no row gets the row of `Tick::new`, at `at`, with the probe fields. One
     /// statement: a count or a pause of another role at the same time keeps its own columns.
     pub async fn write_probe(
@@ -256,28 +248,22 @@ impl Store {
         probe: &Probe,
     ) -> Result<(), Error> {
         let new = relay_status::Tick::new(relay_key(relay)?);
-        let class = probe.class.map(|c| match c {
-            Class::Nip77 => relay_status::Class::Nip77.as_str(),
-            Class::Paged => relay_status::Class::Paged.as_str(),
-            Class::Live => relay_status::Class::Live.as_str(),
-        });
         // The row gets the same values again: the write runs again after an end of its connection.
         self.postgres_run(Again::Always, |pg| async move {
             pg.execute(
-                "INSERT INTO relay_status AS s (relay, at, socket, attempts, failed_run, class, probed_at, \
-                   auth_required, broad_filters_refused, history_filter, depth_limit) \
-                 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, NULL) \
-                 ON CONFLICT (relay) DO UPDATE SET class = EXCLUDED.class, probed_at = EXCLUDED.probed_at, \
-                   page = NULL, auth_required = EXCLUDED.auth_required, \
+                "INSERT INTO relay_status AS s (relay, at, socket, attempts, failed_run, probed_at, \
+                   auth_required, broad_filters_refused, history_filter) \
+                 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9) \
+                 ON CONFLICT (relay) DO UPDATE SET probed_at = EXCLUDED.probed_at, \
+                   auth_required = EXCLUDED.auth_required, \
                    broad_filters_refused = EXCLUDED.broad_filters_refused, \
-                   history_filter = EXCLUDED.history_filter, depth_limit = NULL",
+                   history_filter = EXCLUDED.history_filter",
                 &[
                     &new.relay,
                     &at,
                     &new.socket.as_str(),
                     &new.attempts,
                     &new.failed_run,
-                    &class,
                     &probe.probed_at,
                     &probe.auth_required,
                     &probe.broad_filters_refused,
@@ -611,7 +597,6 @@ text_enum! {
 /// The result of a probe in `relay_status` (docs/spec/collect.md#class): `None` is a NULL, a field not known.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Probe {
-    pub class: Option<Class>,
     pub probed_at: Option<SystemTime>,
     pub auth_required: Option<bool>,
     pub broad_filters_refused: Option<bool>,
@@ -628,15 +613,11 @@ pub struct Backoff {
     pub error: Option<String>,
 }
 
-/// The probe fields of one relay as stored, with its depth limit, the `created_at` below which history asks nothing
-/// until the next probe.
+/// The probe fields of one relay as stored.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Probed {
     pub relay: RelayId,
     pub probe: Probe,
-    /// The count at which the relay cut an answer (`relay_status.page`).
-    pub page: Option<u32>,
-    pub depth_limit: Option<i64>,
     /// `None`: no wait of the ladder runs.
     pub backoff: Option<Backoff>,
 }

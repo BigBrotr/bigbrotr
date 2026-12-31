@@ -15,9 +15,7 @@ use bigbrotr_store::pg::rows::own_events::{
 };
 use bigbrotr_store::pg::rows::rank_run;
 use bigbrotr_store::pg::rows::refetch;
-use bigbrotr_store::pg::rows::relay_status::{
-    self, Class, NoLive, Outcome, ReqFilter, Socket, Tick,
-};
+use bigbrotr_store::pg::rows::relay_status::{self, NoLive, Outcome, ReqFilter, Socket, Tick};
 use bigbrotr_store::testkit::TempDb;
 use serde_json::json;
 
@@ -342,16 +340,12 @@ pub(crate) fn full_tick(relay: i32) -> Tick {
     Tick {
         relay,
         socket: Socket::Connected,
-        class: Some(Class::Nip77),
         probed_at: Some(t(DAY_START - 3600)),
-        page: Some(500),
-        depth_limit: Some(1_600_000_000),
         auth_required: Some(false),
         outcome: Some(Outcome::Answered),
         outcome_reason: Some("ok".to_owned()),
         outcome_at: Some(t(DAY_START - 1)),
         failed_run: 2,
-        spot_checks_day: Some(json!({"have": {"pass": 3}})),
         broad_filters_refused: Some(true),
         attempts: 4,
         next_attempt: Some(t(DAY_START + 300)),
@@ -359,20 +353,17 @@ pub(crate) fn full_tick(relay: i32) -> Tick {
         live_rate: Some(12.5),
         live_event_at: Some(t(DAY_START - 2)),
         live_filter: Some(ReqFilter::Known),
-        given_at: Some(1_796_767_200),
         bucket: Some(0.5),
         read_pause_ms: Some(250),
         credit_bytes: Some(1 << 20),
         served_today: Some(1 << 24),
         cold_bytes: Some(1 << 10),
-        pinned: Some(1_796_000_000),
         wanted: Some(3634),
         invalid: Some(json!({"bad_sig": 1})),
         silence_closes: Some(1),
         seen_on_no_other: Some(0.125),
         no_live: Some(NoLive::AddressCap),
         history: Some(HistoryState::RefusedAuth),
-        open_found: Some(json!({"4118022": 5})),
     }
 }
 
@@ -483,12 +474,7 @@ async fn tick_adds_its_counts() {
         .await
         .unwrap();
 
-    // A new day starts the spot checks again too: with none, the tick says the same on both days.
-    let full = Tick {
-        spot_checks_day: None,
-        ..full_tick(r[0])
-    };
-    let ticks = [full, Tick::new(r[1])];
+    let ticks = [full_tick(r[0]), Tick::new(r[1])];
     let write = async |after_s: u64, counts: &[(i32, Asked)]| {
         let counts: HashMap<RelayId, Asked> =
             counts.iter().map(|(r, a)| (id_of(*r), a.clone())).collect();

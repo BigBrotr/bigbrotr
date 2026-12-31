@@ -1,5 +1,5 @@
 //! The relay documents (docs/spec/api.md#res-relays, docs/spec/api.md#res-relay): the relay list with the registry
-//! counts, one relay, and the pages of its sessions and its checks. A field whose source comes in a later stage is
+//! counts, one relay, and the pages of its readings and its checks. A field whose source comes in a later stage is
 //! `null` until then; the census defines the check fields (docs/spec/census.md#reading).
 
 use std::collections::BTreeMap;
@@ -16,17 +16,17 @@ use super::{
 use crate::num::float;
 use crate::relay_state::{CheckReason, Failing, NotAsked, Words};
 use crate::session::Status;
-use crate::{Access, Class, Method};
+use crate::{Access, Method};
 
 use super::page::costed;
 format_word!(RelaysFormat, "bigbrotr.relays/1");
 format_word!(RelayFormat, "bigbrotr.relay/1");
-format_word!(SessionsFormat, "bigbrotr.sessions/1");
+format_word!(ReadingsFormat, "bigbrotr.readings/1");
 format_word!(ChecksFormat, "bigbrotr.checks/1");
 format_word!(RelayCountsFormat, "bigbrotr.relay_counts/1");
 format_word!(Nip11Format, "bigbrotr.nip11/1");
 format_word!(Nip11DocFormat, "bigbrotr.nip11_doc/1");
-costed!(RelaysDoc: cost, SessionsDoc: cost, ChecksDoc: cost, Nip11VersionsDoc: cost);
+costed!(RelaysDoc: cost, ReadingsDoc: cost, ChecksDoc: cost, Nip11VersionsDoc: cost);
 
 /// A page of the relays that match a filter, with the registry totals whatever the filter.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -162,8 +162,6 @@ pub struct RelayItem {
     pub collected: bool,
     /// What collect asked the relay for; null for a relay that is not collected.
     pub live: Option<LiveSocket>,
-    /// Null before the probe.
-    pub class: Option<Class>,
     /// The software that the relay names; null when it names none.
     pub software: Option<String>,
     /// The version of the software that the relay names; null when it names none.
@@ -375,10 +373,6 @@ pub struct RelayDoc {
     pub seen_up_by: Option<u64>,
     /// This installation collects events from the relay.
     pub collected: bool,
-    pub class: Option<Class>,
-    /// The most events that the relay gives in one answer, found from its answers to this installation; null when it cut
-    /// none. `latest.nip11.limitation.max_limit` is what the relay declares.
-    pub page: Option<u32>,
     /// The addresses that the relay map counts under this relay.
     pub aliases: Vec<String>,
     /// The URL that differs only in the scheme, when it is a relay of the registry that is not an alias.
@@ -451,7 +445,7 @@ pub struct Asked {
     pub connections: u64,
     /// The requests that this installation sent to the relay.
     pub requests: u64,
-    /// The bytes that the relay served to history sessions.
+    /// The bytes that the relay served when its past was read.
     pub history_bytes: u64,
     /// The refusals by answer: the HTTP status (`401`, `402`, `403`, `429`, `451`, `503`), `rate-limited`, `blocked`,
     /// `notice_rate`, `notice_limit`, `notice_slow`; an answer with no refusal has no key.
@@ -481,7 +475,7 @@ pub struct Refused {
     pub answer: Option<RefusedAnswer>,
 }
 
-/// What the relay said no to in the span, by word: in the checks of the census and in the sessions of collect.
+/// What the relay said no to in the span, by word: in the checks of the census and in the readings of collect.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct RefusedBy {
     /// It asks for a login: HTTP 401, `auth-required:`, `restricted:`.
@@ -604,10 +598,7 @@ pub struct Live {
     /// Why collect keeps no live connection to it, by rule: a limit, `live_budget`, `address_cap` or `traffic_limit`; or what
     /// it refuses, until a probe says otherwise, `auth_required`, `blocked` or `broad_filters_refused`; else null.
     pub no_live: Option<String>,
-    pub sockets: Sockets,
-    /// The open live session; null when none is open.
-    pub session: Option<u64>,
-    /// The start of the open live session, in Unix milliseconds; null when none is open.
+    /// Since when collect hears it, in Unix milliseconds; null when it does not now.
     pub since_ms: Option<i64>,
 }
 
@@ -630,37 +621,17 @@ pub fn refuses_live(no_live: Option<&str>) -> Option<&'static str> {
     }
 }
 
-/// The live and history subscriptions open to the relay, at most one of each.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-pub struct Sockets {
-    /// The connections with a live subscription that are open.
-    pub live: u8,
-    /// The connections for history that are open.
-    pub history: u8,
-}
-
-/// The copies the relay sent. A session that is open counts with its number of the last status row of collect.
+/// What the relay sent to the readings of collect.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct Received {
-    /// `found` of its sessions that ended in the last 24 h or are open.
+    /// The events of the readings that went on in the last 24 h, whole: an event that two readings got counts twice.
     pub last_24h: u64,
-    /// The copies since the first session.
+    /// The events of all readings.
     pub total: u64,
-    /// The copies that were not admitted.
+    /// Those that were not stored.
     pub rejected: u64,
-    /// `remote_ids` of its `neg` sessions: the ids that its lists held, which are no copies. An id that two sessions
-    /// compared counts twice.
-    pub announced: Announced,
-    /// The open sessions with no number yet: what they bring is in no other count here.
-    pub open_sessions: u64,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-pub struct Announced {
-    /// The ids listed in the last 24 hours.
-    pub last_24h: u64,
-    /// The ids listed since the first session.
-    pub total: u64,
+    /// The ids that it announced by NIP-77 and did not serve when they were asked for.
+    pub unserved: u64,
 }
 
 /// A firing alert whose subject is this relay.
@@ -1124,7 +1095,7 @@ pub struct OpenSuccess {
     pub unknown: u64,
 }
 
-/// What the record has of the relay: the statistics tables and, for `history`, the sessions.
+/// What the record has of the relay: the statistics tables and, for `history`, the readings.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct Collection {
     /// The events of the last 30 days that this installation saw on the relay; null, as `days`, without provenance and
@@ -1167,16 +1138,16 @@ pub struct RelayLinks {
     pub checks: String,
     /// The path of the versions of its information document.
     pub nip11: String,
-    /// The path of the sessions with the relay.
-    pub sessions: String,
+    /// The path of the readings of the relay.
+    pub readings: String,
 }
 
-/// A page of the sessions of one relay, by time descending.
+/// A page of the readings of one relay, by the time they began, the newest first.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-pub struct SessionsDoc {
-    pub format: SessionsFormat,
+pub struct ReadingsDoc {
+    pub format: ReadingsFormat,
     pub relay: String,
-    pub items: Vec<SessionItem>,
+    pub items: Vec<ReadingItem>,
     pub next: Option<String>,
     pub plan: String,
     pub cost: Cost,
@@ -1184,27 +1155,45 @@ pub struct SessionsDoc {
     pub links: Links,
 }
 
-// docs/spec/data.md#sessions.
-/// One `sessions` row.
+/// How a reading ended.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "lowercase")]
+pub enum ReadingOutcome {
+    /// It got to its end. One of live that goes on has this word too.
+    Complete,
+    Interrupted,
+    /// The relay said no.
+    Refused,
+}
+
+/// One reading of a relay: what was asked, how far it got, and why it ended.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-pub struct SessionItem {
-    /// The number of the session.
-    #[schemars(title = "Session")]
-    pub id: u64,
+pub struct ReadingItem {
+    /// `live`: it heard what came from `started_ms` to `ended_ms`; `req`: the past in pages; `neg`: the past, its ids
+    /// compared by NIP-77.
     pub method: Method,
     pub access: Access,
-    /// The window of `created_at` that the session asked for, `t_to` outside it, in Unix seconds; both null for a live
-    /// session, which has none.
+    /// The kinds that were asked, as runs of the first and the last one.
+    pub kinds: Vec<(u16, u16)>,
+    /// The window of `created_at` that was asked, `t_to` outside it, in Unix seconds; both null for a live one.
     pub t_from: Option<u64>,
     pub t_to: Option<u64>,
+    /// All from here up to `t_to` was read, and nothing below it; null for a live one.
+    pub reached: Option<u64>,
+    /// The seconds of that part with more events than the relay shows in an answer, of which the reading says nothing.
+    pub unread: Vec<u64>,
     pub started_ms: i64,
-    /// Null while the session is open.
-    pub ended_ms: Option<i64>,
-    /// The events or the ids that the relay gave in the session.
-    pub found: u64,
-    /// Ids the relay announced and did not serve.
-    pub missing: u64,
-    pub status: Status,
+    /// Of one that goes on: up to when the record has it.
+    pub ended_ms: i64,
+    pub outcome: ReadingOutcome,
+    /// Why it is not complete; null when it is.
+    pub reason: Option<String>,
+    /// The events of the answers.
+    pub received: u64,
+    /// The copies known before that it judged: still there, or vanished.
+    pub compared: u64,
+    /// The ids that the relay announced and did not serve.
+    pub unserved: u64,
 }
 
 /// A page of the checks of one relay, by time descending.

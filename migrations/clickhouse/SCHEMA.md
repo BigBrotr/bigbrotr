@@ -883,25 +883,6 @@ SELECT day, sum(events) AS events FROM bb.kind_day WHERE day >= today() - 30 GRO
 | received_bytes | UInt64 | Bytes of their content as received. |
 | as_of | Nullable(Date) | The last insert day in the count, UTC. |
 
-## bb.kind_list
-
-Scan view.
-
-One row per list of kinds that a live subscription named. A live reading with a list says nothing of a kind outside it.
-
-Answers: Which kinds did a live reading ask for?
-
-Cost: ms: one row per list.
-
-```sql
-SELECT kind_list, length(kinds) AS kinds_n, has(kinds, 1) AS notes FROM bb.kind_list ORDER BY kind_list
-```
-
-| Column | Type | Comment |
-|---|---|---|
-| kind_list | String | The name of the list: the name that a live reading asked by. |
-| kinds | Array(UInt16) | The kinds, ascending. |
-
 ## bb.mutes
 
 Statistics view.

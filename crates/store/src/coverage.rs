@@ -9,7 +9,7 @@ use std::collections::{HashMap, HashSet};
 
 use bigbrotr_core::policy::Removed;
 pub(crate) use bigbrotr_core::unix_ms;
-use bigbrotr_core::{RelayId, clock};
+use bigbrotr_core::{Kind, RelayId, clock};
 
 use crate::ops::prune::Select;
 use crate::{Error, Store, ch_error};
@@ -18,6 +18,17 @@ pub use denominators::{Count, Denominators, denominators, weighed};
 pub use window::{CoverageAt, Covered};
 
 impl Store {
+    /// The kinds with an event in the record, the one with the most rows first.
+    pub async fn record_kinds(&self) -> Result<Vec<Kind>, Error> {
+        let kinds: Vec<u16> = self
+            .clickhouse()
+            .query("SELECT kind FROM events GROUP BY kind ORDER BY count() DESC, kind")
+            .fetch_all()
+            .await
+            .map_err(ch_error("read the kinds of the record"))?;
+        Ok(kinds.into_iter().map(Kind).collect())
+    }
+
     /// The events that each relay gave on the last closed day and that are dated that day, so a history that came on
     /// it does not count (docs/spec/collect.md#limits, "The order of the turns"). Empty before the first closed day and
     /// with provenance off; a relay that gave none is not here.

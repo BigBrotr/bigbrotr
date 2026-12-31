@@ -1,14 +1,14 @@
 //! One relay (docs/spec/api.md#res-relay): the registry row and the status row of collect from PostgreSQL, the
-//! aliases from the relay map, the sessions from `bb.session`, and the census evidence of `evidence`.
+//! aliases from the relay map, the readings from `bb.reading`, and the census evidence of `evidence`.
 //! An alias address has no measurements: it is never contacted.
 
 use std::collections::BTreeMap;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use bigbrotr_core::doc::{
-    Announced, Asked, Discovered, Health, HealthDay, Latency, Latest, Limited, Live, Missing,
-    MissingWord, OpenSuccess, Pace, Received, Refused, RefusedBy, RelayAlert, RelayDoc,
-    RelayFormat, RelayLinks, RelayState, Sockets, Vantage,
+    Asked, Discovered, Health, HealthDay, Latency, Latest, Limited, Live, Missing, MissingWord,
+    OpenSuccess, Pace, Received, Refused, RefusedBy, RelayAlert, RelayDoc, RelayFormat, RelayLinks,
+    RelayState, Vantage,
 };
 use bigbrotr_core::pace::{LIVE_OPEN_READ_S, OPEN_READ_S, host_part};
 use bigbrotr_core::relay_state::{LIMITED_503_MS, Words};
@@ -62,7 +62,7 @@ pub(super) async fn relay(
         .ok_or(LookupError::NoRelay)?;
     let as_of_ms = reads.as_of().await?;
     let collected = r.is_collected(collect);
-    let sessions = Sessions::read(&reads, r.id, now_ms).await?;
+    let readings = Readings::read(&reads, r.id, now_ms).await?;
     let vantage = vantage(Store::newest_round(&door.clickhouse()).await?);
     let host_active = registry::active_on(store, r.host.0).await?;
     let mut missing = Vec::new();
@@ -84,7 +84,7 @@ pub(super) async fn relay(
             (url.port(), host_active),
             collect,
             vantage,
-            &sessions,
+            &readings,
             now_ms,
         )
         .await?
@@ -121,8 +121,6 @@ pub(super) async fn relay(
             .filter(|_| r.health == Some(Health::Up)),
         seen_up_by,
         collected,
-        class: r.class,
-        page: r.page,
         aliases: aliases(&reads, &r.url).await?,
         twin: twin(store, &r.url).await?,
         alias_of: r.alias_of.clone(),
@@ -134,8 +132,8 @@ pub(super) async fn relay(
         refused: measured.refused,
         limited: measured.limited,
         pace: measured.pace,
-        live: collected.then(|| sessions.live(&r)),
-        received: sessions.received(&r.open_found),
+        live: collected.then(|| readings.live(&r)),
+        received: readings.received(),
         alerts,
         latest: measured.latest,
         tested_nips: measured.tested_nips,
@@ -156,7 +154,7 @@ pub(super) async fn relay(
             self_: relay_path(&r.url),
             checks: format!("{}/-/checks", relay_path(&r.url)),
             nip11: format!("{}/-/nip11", relay_path(&r.url)),
-            sessions: format!("{}/-/sessions", relay_path(&r.url)),
+            readings: format!("{}/-/readings", relay_path(&r.url)),
         },
     })
 }
@@ -227,12 +225,14 @@ impl Measured {
         host: (u16, u64),
         collect: &Collect,
         vantage: Vantage,
-        sessions: &Sessions,
+        readings: &Readings,
         now_ms: i64,
     ) -> Result<Measured, LookupError> {
         let key = (r.id, r.host.0);
         let facts = evidence::facts(reads, Some(r.id), now_ms).await?.pop();
         let latest = check::latest(reads, key, host.0).await?;
+        let compares = evidence::comparing(reads, Some(r.id), now_ms).await?;
+        let compares = compares.contains(&r.id);
         // the rows from the last answered round that the 503 rule reads in the 7 days, and from the run of refusals
         let from = (now_ms - WEEK_MS - LIMITED_503_MS).min(r.refused_since_ms.unwrap_or(i64::MAX));
         let lines: Vec<evidence::Line> = evidence::lines(reads, &[key], from, now_ms)
@@ -257,8 +257,8 @@ impl Measured {
                 last_ms,
                 paused_until_ms: r.refused_until_ms.filter(|u| *u > now_ms),
                 since_ms: r.refused_since_ms,
-                by: evidence::refused_by(&lines, sessions.refused_7d(), now_ms),
-                login_ms: sessions.login_ms(evidence::last_read(&lines)),
+                by: evidence::refused_by(&lines, readings.refused_7d(), now_ms),
+                login_ms: readings.login_ms(r.socket, evidence::last_read(&lines)),
                 words,
                 answer,
             },
@@ -267,7 +267,7 @@ impl Measured {
             health_days: Some(health_days(reads, &r.url, now_ms).await?),
             alerts: census_alerts(reads, key, &latest, now_ms).await?,
             latest,
-            tested_nips: evidence::tested_nips(facts.as_ref(), r.class),
+            tested_nips: evidence::tested_nips(facts.as_ref(), compares),
             latency: latency(facts.as_ref(), vantage),
             open_success: judged.open_success,
             facts,
@@ -574,115 +574,100 @@ async fn twin(store: &Store, url: &str) -> Result<Option<String>, Error> {
         .map(|t| t.url))
 }
 
-/// The sessions of one address, summed: the open ones for `live`, the closed ones for `received`.
+/// The readings of one address, summed.
 #[derive(Debug, clickhouse::Row, Deserialize)]
-struct Sessions {
-    live: u64,
-    history: u64,
-    session: u64,
-    since_ms: i64,
+struct Readings {
     last_24h: u64,
     total: u64,
     rejected: u64,
-    announced_24h: u64,
-    announced_total: u64,
+    unserved: u64,
     login_7d: u64,
     rate_7d: u64,
-    /// The end of the last session in which the relay asked for a login, and of the last one that brought something or
-    /// ended well; 0 with none.
+    payment_7d: u64,
+    blocked_7d: u64,
+    /// The start of the newest reading of live, 0 with none.
+    live_ms: i64,
+    /// It is one with a login: the relay lets the identity key read.
+    admitted: bool,
+    /// The end of the last one in which the relay asked for a login, and of the last one that brought something or got
+    /// to its end; 0 with none.
     login_ms: i64,
     gave_ms: i64,
-    /// The open sessions that the relay serves behind a login: it lets the identity key read.
-    admitted: u64,
-    /// The ids of the open sessions.
-    open: Vec<u64>,
 }
 
-impl Sessions {
-    async fn read(reads: &Reads<'_>, relay: u32, now_ms: i64) -> Result<Sessions, Error> {
-        let open = "status = 'open'";
-        // no time for an open session: `ended` is NULL
-        let day = format!("ended >= fromUnixTimestamp64Milli({})", now_ms - DAY_MS);
-        let week = format!("ended >= fromUnixTimestamp64Milli({})", now_ms - WEEK_MS);
+impl Readings {
+    async fn read(reads: &Reads<'_>, relay: u32, now_ms: i64) -> Result<Readings, Error> {
+        let since = |ms: i64| format!("ended_at >= fromUnixTimestamp64Milli({ms})");
+        let day = since(now_ms - DAY_MS);
+        let refused = |words: &str| {
+            format!(
+                "countIf({} AND outcome = 'refused' AND reason IN ({words}))",
+                since(now_ms - WEEK_MS)
+            )
+        };
+        let login = "'auth-required', 'restricted', 'http-401'";
         reads
             .query(&format!(
-                "SELECT countIf({open} AND method = 'live') AS live, countIf({open} AND method != 'live') AS history, \
-                   argMaxIf(id, started, {open} AND method = 'live') AS session, \
-                   toUnixTimestamp64Milli(maxIf(started, {open} AND method = 'live')) AS since_ms, \
-                   sumIf(found, {day}) AS last_24h, sumIf(found, status != 'open') AS total, \
-                   sumIf(arraySum(mapValues(rejected)), status != 'open') AS rejected, \
-                   sumIf(ifNull(remote_ids, 0), {day}) AS announced_24h, \
-                   sumIf(ifNull(remote_ids, 0), status != 'open') AS announced_total, \
-                   countIf({week} AND status = 'refused_auth') AS login_7d, \
-                   countIf({week} AND status = 'refused') AS rate_7d, \
-                   toUnixTimestamp64Milli(maxIf(assumeNotNull(ended), status = 'refused_auth')) AS login_ms, \
-                   toUnixTimestamp64Milli(maxIf(assumeNotNull(ended), \
-                     status = 'ok' OR status NOT IN ('open', 'refused_auth') AND found > 0)) AS gave_ms, \
-                   countIf({open} AND access = 'auth') AS admitted, groupArrayIf(id, {open}) AS open \
-                 FROM bb.session WHERE relay_id = ?"
+                "SELECT sumIf(received, {day}) AS last_24h, sum(received) AS total, \
+                   sum(arraySum(mapValues(rejected))) AS rejected, sum(unserved) AS unserved, \
+                   {} AS login_7d, {} AS rate_7d, {} AS payment_7d, {} AS blocked_7d, \
+                   toUnixTimestamp64Milli(maxIf(started_at, method = 'live')) AS live_ms, \
+                   argMaxIf(access = 'auth', started_at, method = 'live') AS admitted, \
+                   toUnixTimestamp64Milli(maxIf(ended_at, outcome = 'refused' AND reason IN ({login}))) AS login_ms, \
+                   toUnixTimestamp64Milli(maxIf(ended_at, received > 0 OR outcome = 'complete')) AS gave_ms \
+                 FROM bb.reading WHERE relay_id = ?",
+                refused(login),
+                refused("'rate-limited', 'http-429', 'http-503'"),
+                refused("'payment-required', 'http-402'"),
+                refused("'blocked', 'http-403', 'http-451'"),
             ))
             .bind(relay)
             .fetch_one()
             .await
-            .map_err(ch_error("read the sessions of a relay"))
+            .map_err(ch_error("read the readings of a relay"))
     }
 
-    /// The collect side of a collected relay: its socket state (`probe` before collect wrote its status row), and
-    /// its open sessions.
+    /// The collect side of a collected relay: its socket state, `probe` before collect wrote its status row.
     fn live(&self, r: &Registered) -> Live {
-        let open = self.live > 0;
+        let socket = r.socket.unwrap_or(Socket::Probe);
         Live {
-            socket: r.socket.unwrap_or(Socket::Probe).as_str().to_owned(),
+            socket: socket.as_str().to_owned(),
             no_live: r.no_live.map(|r| r.as_str().to_owned()),
-            sockets: Sockets {
-                live: u8::try_from(self.live).unwrap_or(u8::MAX),
-                history: u8::try_from(self.history).unwrap_or(u8::MAX),
-            },
-            session: open.then_some(self.session),
-            since_ms: open.then_some(self.since_ms),
+            since_ms: (socket == Socket::Connected && self.live_ms > 0).then_some(self.live_ms),
         }
     }
 
-    /// The sessions of 7 days that ended with a refusal.
+    /// Those of 7 days that ended with a refusal.
     fn refused_7d(&self) -> RefusedBy {
         RefusedBy {
             login: self.login_7d,
             rate: self.rate_7d,
-            ..RefusedBy::default()
+            payment: self.payment_7d,
+            blocked: self.blocked_7d,
         }
     }
 
-    /// When the relay last asked for a login, if it gave nothing since: no session, no `read` of the census (`read`:
-    /// the newest, and whether it asked too), and no live session that it has let open. `None` too while a session
-    /// behind a login is open: the census has no key, so each of its reads is asked for one.
-    fn login_ms(&self, read: Option<(i64, bool)>) -> Option<i64> {
-        if self.admitted > 0 {
+    /// When the relay last asked for a login, if it gave nothing since: no reading and no `read` of the census (`read`: the
+    /// newest, and whether it asked too). `None` too while it is `connected` with a login: the census has no key, so each of
+    /// its reads is asked for one.
+    fn login_ms(&self, socket: Option<Socket>, read: Option<(i64, bool)>) -> Option<i64> {
+        let is_connected = socket == Some(Socket::Connected);
+        if is_connected && self.admitted {
             return None;
         }
         let (at, asked) = read.unwrap_or_default();
         let login = self.login_ms.max(if asked { at } else { 0 });
-        let gave = self.gave_ms.max(if asked { 0 } else { at });
-        (login > gave.max(self.since_ms)).then_some(login)
+        let live = if is_connected { self.live_ms } else { 0 };
+        let gave = self.gave_ms.max(if asked { 0 } else { at }).max(live);
+        (login > gave).then_some(login)
     }
 
-    /// `found`: `Registered::open_found`. The number of a session that ended meanwhile is in its row, so its last one
-    /// here counts nothing.
-    fn received(&self, found: &BTreeMap<u64, u64>) -> Received {
-        let counted: Vec<u64> = self
-            .open
-            .iter()
-            .filter_map(|id| found.get(id).copied())
-            .collect();
-        let open: u64 = counted.iter().sum();
+    fn received(&self) -> Received {
         Received {
-            open_sessions: u64::try_from(self.open.len() - counted.len()).unwrap_or(u64::MAX),
-            last_24h: self.last_24h + open,
-            total: self.total + open,
+            last_24h: self.last_24h,
+            total: self.total,
             rejected: self.rejected,
-            announced: Announced {
-                last_24h: self.announced_24h,
-                total: self.announced_total,
-            },
+            unserved: self.unserved,
         }
     }
 }

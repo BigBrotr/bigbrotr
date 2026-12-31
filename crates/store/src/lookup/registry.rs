@@ -2,15 +2,14 @@
 //! of collect (docs/spec/data.md#relays, docs/spec/cli.md#relay), ClickHouse only copies of them. One statement gives
 //! every row, so the counts and the items of a list come from one state of the registry.
 
-use std::collections::BTreeMap;
 use std::time::SystemTime;
 
+use bigbrotr_core::RelayId;
 use bigbrotr_core::doc::{Health, Network, RelayState};
 use bigbrotr_core::pace::{HostPlan, OwnHosts, host_part};
 use bigbrotr_core::relay_state::{self, NotAsked, Relay, Words, is_imported};
 use bigbrotr_core::unix_ms;
 use bigbrotr_core::url::{self, RelayUrl};
-use bigbrotr_core::{Class, RelayId};
 use tokio_postgres::Row as PgRow;
 use tokio_postgres::types::ToSql;
 
@@ -112,11 +111,6 @@ pub(super) struct Registered {
     /// The status row of collect: none before collect wrote one.
     pub(super) socket: Option<Socket>,
     pub(super) no_live: Option<NoLive>,
-    /// The copies so far of each open session, by its id, as collect counted them at its last tick.
-    pub(super) open_found: BTreeMap<u64, u64>,
-    pub(super) class: Option<Class>,
-    /// The count at which the relay cut an answer to a page of collect.
-    pub(super) page: Option<u32>,
     pub(super) refused_until_ms: Option<i64>,
     pub(super) refused_since_ms: Option<i64>,
     pub(super) attempts: i32,
@@ -205,8 +199,8 @@ fn select(log: Log) -> String {
     };
     format!(
         "SELECT r.id, r.url, r.network, r.state, {}, {reason}, a.url, h.id, h.name, \
-           r.discovered_at, r.discovered_source, s.socket, s.class, coalesce(s.open_found, '{{}}')::text, s.refused_until, s.refused_since, \
-           s.seen_on_no_other, s.auth_required, r.health, coalesce(s.attempts, 0), s.next_attempt, s.last_error, {silent}, s.no_live, s.page, r.alias_at \
+           r.discovered_at, r.discovered_source, s.socket, s.refused_until, s.refused_since, \
+           s.seen_on_no_other, s.auth_required, r.health, coalesce(s.attempts, 0), s.next_attempt, s.last_error, {silent}, s.no_live, r.alias_at \
          FROM relay r \
          JOIN host h ON h.id = r.host \
          LEFT JOIN relay a ON a.id = r.alias_of AND r.state = 'alias' {} {of_log}",
@@ -349,24 +343,21 @@ fn registered(r: &PgRow, at: &str) -> Result<Registered, Error> {
         not_asked: None,
         state_reason: get(r, 5, at)?,
         alias_of: get(r, 6, at)?,
-        alias_at_ms: ms(25)?,
+        alias_at_ms: ms(22)?,
         host: (u32::try_from(host).unwrap_or_default(), get(r, 8, at)?),
         discovered_ms: unix_ms(get(r, 9, at)?),
         discovered_source: get(r, 10, at)?,
         socket: get(r, 11, at)?,
-        class: get::<Option<Word<Class>>>(r, 12, at)?.map(|w| w.0),
-        refused_until_ms: ms(14)?,
-        refused_since_ms: ms(15)?,
-        seen_on_no_other: get(r, 16, at)?,
-        auth_required: get::<Option<bool>>(r, 17, at)? == Some(true),
-        judged: get::<Word<Health>>(r, 18, at)?.0,
-        attempts: get(r, 19, at)?,
-        next_attempt_ms: ms(20)?,
-        last_error: get(r, 21, at)?,
-        silent_since_ms: ms(22)?,
-        no_live: get(r, 23, at)?,
-        open_found: serde_json::from_str(&get::<String>(r, 13, at)?).unwrap_or_default(),
-        page: get::<Option<i32>>(r, 24, at)?.map(i32::unsigned_abs),
+        refused_until_ms: ms(12)?,
+        refused_since_ms: ms(13)?,
+        seen_on_no_other: get(r, 14, at)?,
+        auth_required: get::<Option<bool>>(r, 15, at)? == Some(true),
+        judged: get::<Word<Health>>(r, 16, at)?.0,
+        attempts: get(r, 17, at)?,
+        next_attempt_ms: ms(18)?,
+        last_error: get(r, 19, at)?,
+        silent_since_ms: ms(20)?,
+        no_live: get(r, 21, at)?,
     })
 }
 

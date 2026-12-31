@@ -12,7 +12,7 @@
 //!
 //! The counts of a day are per host by sum: each row counts its own relay (`read_host`). The budget of new connections
 //! has a time of the relay here and one of the host in `host`: a sum would come back faster with each relay of a
-//! host. Day counters: `conns_day`, `requests_day`, `refusals_day` and `spot_checks_day` start again at 0 when the UTC
+//! host. Day counters: `conns_day`, `requests_day` and `refusals_day` start again at 0 when the UTC
 //! day changes (docs/spec/data.md#postgresql).
 
 use std::collections::{HashMap, HashSet};
@@ -71,31 +71,12 @@ text_enum! {
     }
 }
 
-text_enum! {
-    /// The history class from the probe (docs/spec/collect.md#class).
-    Class {
-        Nip77 = "nip77",
-        Paged = "paged",
-        Live = "live",
-    }
-}
-
 impl NoLive {
     /// Whether the relay refuses what live asks, so that a live place is of no use to it.
     pub fn refuses(self) -> bool {
         match self {
             NoLive::AuthRequired | NoLive::Blocked | NoLive::BroadFiltersRefused => true,
             NoLive::LiveBudget | NoLive::AddressCap | NoLive::TrafficLimit => false,
-        }
-    }
-}
-
-impl From<Class> for bigbrotr_core::Class {
-    fn from(class: Class) -> Self {
-        match class {
-            Class::Nip77 => Self::Nip77,
-            Class::Paged => Self::Paged,
-            Class::Live => Self::Live,
         }
     }
 }
@@ -129,18 +110,14 @@ text_enum! {
 const NEW_SOCKET: Socket = Socket::Probe;
 
 /// The columns of the tick with their types, in the order of `Tick`. `jsonb` columns bind as text (`super::Json`).
-const TICK: [(&str, &str); 32] = [
+const TICK: [(&str, &str); 25] = [
     ("socket", "text"),
-    ("class", "text"),
     ("probed_at", "timestamptz"),
-    ("page", "integer"),
-    ("depth_limit", "bigint"),
     ("auth_required", "boolean"),
     ("outcome", "text"),
     ("outcome_reason", "text"),
     ("outcome_at", "timestamptz"),
     ("failed_run", "smallint"),
-    ("spot_checks_day", "jsonb"),
     ("broad_filters_refused", "boolean"),
     ("attempts", "integer"),
     ("next_attempt", "timestamptz"),
@@ -148,20 +125,17 @@ const TICK: [(&str, &str); 32] = [
     ("live_rate", "real"),
     ("live_event_at", "timestamptz"),
     ("live_filter", "text"),
-    ("given_at", "bigint"),
     ("bucket", "real"),
     ("read_pause_ms", "bigint"),
     ("credit_bytes", "bigint"),
     ("served_today", "bigint"),
     ("cold_bytes", "bigint"),
-    ("pinned", "bigint"),
     ("wanted", "integer"),
     ("invalid", "jsonb"),
     ("silence_closes", "integer"),
     ("seen_on_no_other", "real"),
     ("no_live", "text"),
     ("history", "text"),
-    ("open_found", "jsonb"),
 ];
 
 /// The columns that the 10 s tick of collect writes. Meanings: docs/spec/data.md#postgresql.
@@ -169,16 +143,12 @@ const TICK: [(&str, &str); 32] = [
 pub struct Tick {
     pub relay: i32,
     pub socket: Socket,
-    pub class: Option<Class>,
     pub probed_at: Option<SystemTime>,
-    pub page: Option<i32>,
-    pub depth_limit: Option<i64>,
     pub auth_required: Option<bool>,
     pub outcome: Option<Outcome>,
     pub outcome_reason: Option<String>,
     pub outcome_at: Option<SystemTime>,
     pub failed_run: i16,
-    pub spot_checks_day: Option<serde_json::Value>,
     pub broad_filters_refused: Option<bool>,
     pub attempts: i32,
     pub next_attempt: Option<SystemTime>,
@@ -186,21 +156,17 @@ pub struct Tick {
     pub live_rate: Option<f32>,
     pub live_event_at: Option<SystemTime>,
     pub live_filter: Option<ReqFilter>,
-    pub given_at: Option<i64>,
     pub bucket: Option<f32>,
     pub read_pause_ms: Option<i64>,
     pub credit_bytes: Option<i64>,
     pub served_today: Option<i64>,
     pub cold_bytes: Option<i64>,
-    pub pinned: Option<i64>,
     pub wanted: Option<i32>,
     pub invalid: Option<serde_json::Value>,
     pub silence_closes: Option<i32>,
     pub seen_on_no_other: Option<f32>,
     pub no_live: Option<NoLive>,
     pub history: Option<HistoryState>,
-    /// The copies so far of each open session, by its id.
-    pub open_found: Option<serde_json::Value>,
 }
 
 impl Tick {
@@ -209,16 +175,12 @@ impl Tick {
         Tick {
             relay,
             socket: NEW_SOCKET,
-            class: None,
             probed_at: None,
-            page: None,
-            depth_limit: None,
             auth_required: None,
             outcome: None,
             outcome_reason: None,
             outcome_at: None,
             failed_run: 0,
-            spot_checks_day: None,
             broad_filters_refused: None,
             attempts: 0,
             next_attempt: None,
@@ -226,20 +188,17 @@ impl Tick {
             live_rate: None,
             live_event_at: None,
             live_filter: None,
-            given_at: None,
             bucket: None,
             read_pause_ms: None,
             credit_bytes: None,
             served_today: None,
             cold_bytes: None,
-            pinned: None,
             wanted: None,
             invalid: None,
             silence_closes: None,
             seen_on_no_other: None,
             no_live: None,
             history: None,
-            open_found: None,
         }
     }
 }
@@ -370,20 +329,16 @@ pub async fn upsert_counted(
         let a = asked.get(&RelayId(u32::try_from(t.relay).ok()?));
         a.filter(today(at))
     };
-    let params: [&(dyn ToSql + Sync); 37] = [
+    let params: [&(dyn ToSql + Sync); 30] = [
         &rows.iter().map(|(at, _)| *at).collect::<Vec<_>>(),
         &column(&rows, |t| t.relay),
         &column(&rows, |t| t.socket.as_str()),
-        &column(&rows, |t| t.class.map(Class::as_str)),
         &column(&rows, |t| t.probed_at),
-        &column(&rows, |t| t.page),
-        &column(&rows, |t| t.depth_limit),
         &column(&rows, |t| t.auth_required),
         &column(&rows, |t| t.outcome.map(Outcome::as_str)),
         &column(&rows, |t| t.outcome_reason.as_deref()),
         &column(&rows, |t| t.outcome_at),
         &column(&rows, |t| t.failed_run),
-        &column(&rows, |t| json_text(t.spot_checks_day.as_ref())),
         &column(&rows, |t| t.broad_filters_refused),
         &column(&rows, |t| t.attempts),
         &column(&rows, |t| t.next_attempt),
@@ -391,20 +346,17 @@ pub async fn upsert_counted(
         &column(&rows, |t| t.live_rate),
         &column(&rows, |t| t.live_event_at),
         &column(&rows, |t| t.live_filter.map(ReqFilter::as_str)),
-        &column(&rows, |t| t.given_at),
         &column(&rows, |t| t.bucket),
         &column(&rows, |t| t.read_pause_ms),
         &column(&rows, |t| t.credit_bytes),
         &column(&rows, |t| t.served_today),
         &column(&rows, |t| t.cold_bytes),
-        &column(&rows, |t| t.pinned),
         &column(&rows, |t| t.wanted),
         &column(&rows, |t| json_text(t.invalid.as_ref())),
         &column(&rows, |t| t.silence_closes),
         &column(&rows, |t| t.seen_on_no_other),
         &column(&rows, |t| t.no_live.map(NoLive::as_str)),
         &column(&rows, |t| t.history.map(HistoryState::as_str)),
-        &column(&rows, |t| json_text(t.open_found.as_ref())),
         &column(&rows, |t| asked(t).map(day)),
         &column(&rows, |t| asked(t).map(requests)),
         &column(&rows, |t| asked(t).and_then(refusals)),
@@ -413,7 +365,7 @@ pub async fn upsert_counted(
 }
 
 /// Adds the counts of `asked` at `at` on top of the day counters of the rows of the relays (`today`), in one statement.
-/// A relay with no row gets one; a new day starts the spot checks of collect again too. Returns the rows written.
+/// A relay with no row gets one. Returns the rows written.
 pub async fn add_asked(
     c: &impl GenericClient,
     at: SystemTime,
@@ -435,8 +387,7 @@ pub async fn add_asked(
              SELECT relay, $1, $2, 0, DATE '1970-01-01' + day, requests, refusals::jsonb \
              FROM unnest($3::bigint[], $4::integer[], $5::integer[], $6::text[]) \
                AS t (relay, day, requests, refusals) ORDER BY relay \
-             ON CONFLICT (relay) DO UPDATE SET \
-               spot_checks_day = CASE WHEN s.day >= EXCLUDED.day THEN s.spot_checks_day END, {ADD_DAY}"
+             ON CONFLICT (relay) DO UPDATE SET {ADD_DAY}"
         ),
         &[&at, &NEW_SOCKET.as_str(), &relays, &days, &sent, &refused],
     )
@@ -502,37 +453,30 @@ fn decode(r: &Row, at: &str) -> Result<Listed, Error> {
     let tick = Tick {
         relay: get(r, 0, at)?,
         socket: get(r, t(0), at)?,
-        class: get(r, t(1), at)?,
-        probed_at: get(r, t(2), at)?,
-        page: get(r, t(3), at)?,
-        depth_limit: get(r, t(4), at)?,
-        auth_required: get(r, t(5), at)?,
-        outcome: get(r, t(6), at)?,
-        outcome_reason: get(r, t(7), at)?,
-        outcome_at: get(r, t(8), at)?,
-        failed_run: get(r, t(9), at)?,
-        spot_checks_day: json(r, t(10), at)?,
-        broad_filters_refused: get(r, t(11), at)?,
-        attempts: get(r, t(12), at)?,
-        next_attempt: get(r, t(13), at)?,
-        last_error: get(r, t(14), at)?,
-        live_rate: get(r, t(15), at)?,
-        live_event_at: get(r, t(16), at)?,
-        live_filter: get(r, t(17), at)?,
-        given_at: get(r, t(18), at)?,
-        bucket: get(r, t(19), at)?,
-        read_pause_ms: get(r, t(20), at)?,
-        credit_bytes: get(r, t(21), at)?,
-        served_today: get(r, t(22), at)?,
-        cold_bytes: get(r, t(23), at)?,
-        pinned: get(r, t(24), at)?,
-        wanted: get(r, t(25), at)?,
-        invalid: json(r, t(26), at)?,
-        silence_closes: get(r, t(27), at)?,
-        seen_on_no_other: get(r, t(28), at)?,
-        no_live: get(r, t(29), at)?,
-        history: history(get(r, t(30), at)?),
-        open_found: json(r, t(31), at)?,
+        probed_at: get(r, t(1), at)?,
+        auth_required: get(r, t(2), at)?,
+        outcome: get(r, t(3), at)?,
+        outcome_reason: get(r, t(4), at)?,
+        outcome_at: get(r, t(5), at)?,
+        failed_run: get(r, t(6), at)?,
+        broad_filters_refused: get(r, t(7), at)?,
+        attempts: get(r, t(8), at)?,
+        next_attempt: get(r, t(9), at)?,
+        last_error: get(r, t(10), at)?,
+        live_rate: get(r, t(11), at)?,
+        live_event_at: get(r, t(12), at)?,
+        live_filter: get(r, t(13), at)?,
+        bucket: get(r, t(14), at)?,
+        read_pause_ms: get(r, t(15), at)?,
+        credit_bytes: get(r, t(16), at)?,
+        served_today: get(r, t(17), at)?,
+        cold_bytes: get(r, t(18), at)?,
+        wanted: get(r, t(19), at)?,
+        invalid: json(r, t(20), at)?,
+        silence_closes: get(r, t(21), at)?,
+        seen_on_no_other: get(r, t(22), at)?,
+        no_live: get(r, t(23), at)?,
+        history: history(get(r, t(24), at)?),
     };
     Ok(Listed {
         url: get(r, 1, at)?,
@@ -686,16 +630,6 @@ pub async fn list(c: &impl GenericClient) -> Result<Vec<Listed>, Error> {
         .await
         .map_err(pg_error(at))?;
     rows.iter().map(|r| decode(r, at)).collect()
-}
-
-/// The `given_at` of `relay`.
-pub async fn given_at(c: &impl GenericClient, relay: RelayId) -> Result<Option<u64>, Error> {
-    let at = "read when a relay gave an event";
-    let sql = "SELECT given_at FROM relay_status WHERE relay = $1 AND given_at >= 0";
-    let relay = i32::try_from(relay.0).unwrap_or(i32::MAX);
-    let row = c.query_opt(sql, &[&relay]).await.map_err(pg_error(at))?;
-    let given: Option<i64> = row.map(|r| get(&r, 0, at)).transpose()?;
-    Ok(given.and_then(|at| u64::try_from(at).ok()))
 }
 
 /// The relays whose row has the socket state `connected`.
@@ -888,8 +822,7 @@ fn taken(conns: Conns, full: &str, at: &str) -> String {
 }
 
 /// Counts one new connection attempt to `relay` at `at`: it takes one of the budgets of the relay and of its host, and
-/// counts in the day of the relay, also when it is refused or fails. The day is that of `ADD_DAY`, and a new one starts
-/// the spot checks of collect again too. The row of the relay is taken before that of the host, as `give_back` takes
+/// counts in the day of the relay, also when it is refused or fails. The day is that of `ADD_DAY`. The row of the relay is taken before that of the host, as `give_back` takes
 /// them, so two counts at once never deadlock.
 pub async fn count_connection(
     c: &impl GenericClient,
@@ -905,9 +838,7 @@ pub async fn count_connection(
                WHERE id = (SELECT host FROM relay WHERE id = $1)) \
              INSERT INTO relay_status AS s (relay, at, socket, attempts, conns_full, day, conns_day) \
              VALUES ($1, $2, $3, 0, {first}, ($2::timestamptz AT TIME ZONE 'UTC')::date, 1) \
-             ON CONFLICT (relay) DO UPDATE SET conns_full = {of_relay}, \
-               spot_checks_day = CASE WHEN s.day >= EXCLUDED.day THEN s.spot_checks_day END, \
-               {ADD_DAY}"
+             ON CONFLICT (relay) DO UPDATE SET conns_full = {of_relay}, {ADD_DAY}"
         ),
         &[&relay, &at, &NEW_SOCKET.as_str()],
     )

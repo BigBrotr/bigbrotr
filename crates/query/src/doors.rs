@@ -1,5 +1,5 @@
 //! The reads of one resource (docs/spec/api.md#query-core): the scan for one event, one relay, the relay list, and the
-//! checks and the sessions of a relay. Each is a lookup of the store, which holds its statements and its cursor: a
+//! checks and the readings of a relay. Each is a lookup of the store, which holds its statements and its cursor: a
 //! method here gives it the limits of the request and turns its refusal into an error of the core.
 
 use std::time::{Duration, Instant};
@@ -7,14 +7,14 @@ use std::time::{Duration, Instant};
 use bigbrotr_core::EventId;
 use bigbrotr_core::doc::{
     CheckItem, ChecksDoc, EventDoc, MissingWord, Nip11VersionDoc, Nip11VersionsDoc, ProblemField,
-    RelayCountsDoc, RelayDoc, RelaysBy, RelaysDoc, SessionsDoc, Sought,
+    ReadingsDoc, RelayCountsDoc, RelayDoc, RelaysBy, RelaysDoc, Sought,
 };
 use bigbrotr_core::time::{Axis, Time};
 use bigbrotr_core::url::RelayUrl;
 use bigbrotr_store::chain::{Clock, Wall};
 use bigbrotr_store::lookup::{
-    self, Candidates, CheckFilter, Collections, Door, Limit, Limits, LookupError, RelayFilter,
-    SessionFilter, Sort,
+    self, Candidates, CheckFilter, Collections, Door, Limit, Limits, LookupError, ReadingFilter,
+    RelayFilter, Sort,
 };
 use bigbrotr_store::writer::{CertRow, CheckRow, DocRow, IpInfoRow};
 
@@ -221,27 +221,25 @@ impl Query {
         .await
     }
 
-    /// The page of the sessions of the address `url`, newest first (`-/sessions`, docs/spec/api.md#res-relay).
-    pub async fn sessions(
+    /// The page of the readings of the address `url`, newest first (`-/readings`, docs/spec/api.md#res-relay).
+    pub async fn readings(
         &self,
         url: &RelayUrl,
-        filter: &SessionFilter,
+        filter: &ReadingFilter,
         limit: u16,
         after: Option<&str>,
         budget: Budget,
-    ) -> Result<SessionsDoc, ReadError> {
+    ) -> Result<ReadingsDoc, ReadError> {
         costed(self, budget, async {
             let limit = rows(limit)?;
             in_order(filter.since, filter.until, after)?;
             let door = self.door(Rest::of(budget));
-            let doc = lookup::sessions(door, url, filter, limit, after, Wall.now_ms())
+            let doc = lookup::readings(door, url, filter, limit, after, Wall.now_ms())
                 .await
                 .map(|doc| self.give(doc))
                 .map_err(|e| {
-                    // `started` is no column of the key of `sessions`
-                    let add = filter.method.is_none().then_some("add method");
-                    let fix = add.into_iter().chain([USE_SQL]);
-                    of_relay(e, url, budget, fix.map(str::to_owned).collect())
+                    let fix = ["narrow since/until", USE_SQL].map(str::to_owned);
+                    of_relay(e, url, budget, fix.into())
                 });
             self.known(doc).await
         })

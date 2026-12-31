@@ -8,6 +8,7 @@
 use std::collections::{HashMap, HashSet};
 use std::time::Duration;
 
+use bigbrotr_core::RelayId;
 use bigbrotr_core::doc::{
     Asks, CheckStatus, Limitation, Limited, LimitedAnswer, OpenSuccess, ProbeRead, ProbeWrite,
     RefusedAnswer, RefusedBy, RelayAccess, RelayWrites, RetentionEntry,
@@ -17,7 +18,6 @@ use bigbrotr_core::relay_state::{
     self, Attempt, CheckReason, Failing, LIMITED_503_MS, Open, Outcome, Read, Relay, Round, Slice,
     Writer,
 };
-use bigbrotr_core::{Class, RelayId};
 use serde::Deserialize;
 
 use super::relay::system_time;
@@ -265,9 +265,9 @@ pub(super) fn access(
 }
 
 /// The NIPs that this installation saw work (docs/spec/census.md#checks): 11 for a newest `nip11` check that is `ok`, 42
-/// for an `AUTH` challenge in a `read` row of either writer in 30 days or a write taken after AUTH, 77 for the class
-/// `nip77` of the probe.
-pub(super) fn tested_nips(facts: Option<&Facts>, class: Option<Class>) -> Vec<u16> {
+/// for an `AUTH` challenge in a `read` row of either writer in 30 days or a write taken after AUTH, 77 for a reading of
+/// collect that compared ids in 30 days (`compares`).
+pub(super) fn tested_nips(facts: Option<&Facts>, compares: bool) -> Vec<u16> {
     let mut out = Vec::new();
     if facts.is_some_and(|f| f.nip11.0 == "ok") {
         out.push(11);
@@ -275,10 +275,29 @@ pub(super) fn tested_nips(facts: Option<&Facts>, class: Option<Class>) -> Vec<u1
     if facts.is_some_and(|f| f.auth == 1 || f.write.2 == "after-auth") {
         out.push(42);
     }
-    if class == Some(Class::Nip77) {
+    if compares {
         out.push(77);
     }
     out
+}
+
+/// The relays that answered a reading of ids by NIP-77 in `MONTH_MS` before `now_ms`: `of`, or every one.
+pub(super) async fn comparing(
+    reads: &Reads<'_>,
+    of: Option<u32>,
+    now_ms: i64,
+) -> Result<HashSet<u32>, Error> {
+    let of = of.map_or(String::new(), |relay| format!(" AND relay = {relay}"));
+    let from_ms = now_ms - MONTH_MS;
+    let relays: Vec<u32> = reads
+        .query(&format!(
+            "SELECT DISTINCT relay FROM readings WHERE method = 'neg' AND (outcome = 'complete' OR received > 0) \
+             AND started_at >= fromUnixTimestamp64Milli({from_ms}){of}"
+        ))
+        .fetch_all()
+        .await
+        .map_err(ch_error("read the relays that compare ids"))?;
+    Ok(relays.into_iter().collect())
 }
 
 /// The `Facts` of the relay `of`, or of every relay, at `now_ms`, from the days of `check_day` in `MONTH_MS`: the document
@@ -720,9 +739,9 @@ pub(super) fn refused(lines: &[Line], now_ms: i64) -> (u64, Option<i64>, Option<
     (n, newest.map(|l| l.at_ms), answer)
 }
 
-/// What the relay said no to in the checks of 7 days, by word; `sessions` has the closed ones of collect that ended so.
-pub(super) fn refused_by(lines: &[Line], sessions: RefusedBy, now_ms: i64) -> RefusedBy {
-    let mut by = sessions;
+/// What the relay said no to in the checks of 7 days, by word; `readings` has those of collect that ended so.
+pub(super) fn refused_by(lines: &[Line], readings: RefusedBy, now_ms: i64) -> RefusedBy {
+    let mut by = readings;
     let is_of_week = |l: &&Line| l.at_ms >= now_ms - WEEK_MS && l.at_ms <= now_ms;
     for l in lines
         .iter()

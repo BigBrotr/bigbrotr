@@ -1,14 +1,13 @@
-//! The pages under one relay (docs/spec/api.md#res-relay): its checks (`-/checks`) and its sessions (`-/sessions`),
+//! The pages under one relay (docs/spec/api.md#res-relay): its checks (`-/checks`) and its readings (`-/readings`),
 //! newest first. Each page reads the rows after its cursor from ClickHouse, in the order of its key, so a walk gives
 //! every row once whatever the size of the history.
 
 use std::net::Ipv6Addr;
 
 use bigbrotr_core::doc::{
-    CheckItem, CheckType, ChecksDoc, ChecksFormat, Cost, Link, SessionItem, SessionsDoc,
-    SessionsFormat,
+    CheckItem, CheckType, ChecksDoc, ChecksFormat, Cost, Link, ReadingItem, ReadingOutcome,
+    ReadingsDoc, ReadingsFormat,
 };
-use bigbrotr_core::session::Status;
 use bigbrotr_core::time::{End, Time};
 use bigbrotr_core::url::RelayUrl;
 use bigbrotr_core::{Access, Method};
@@ -30,11 +29,11 @@ pub struct CheckFilter {
     pub until: Option<Time>,
 }
 
-/// The filters of `-/sessions`: the method, the status, and the window of `started`, both ends included.
+/// The filters of `-/readings`: the method, the outcome, and the window of `started_at`, both ends included.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct SessionFilter {
+pub struct ReadingFilter {
     pub method: Option<Method>,
-    pub status: Option<Status>,
+    pub outcome: Option<ReadingOutcome>,
     pub since: Option<Time>,
     pub until: Option<Time>,
 }
@@ -190,101 +189,110 @@ fn serde_word<T: Serialize>(v: &T) -> String {
         .unwrap_or_default()
 }
 
-/// One row of `bb.session`, the words as text.
+/// One row of `bb.reading`, the words as text.
 #[derive(clickhouse::Row, Deserialize)]
-struct SessionRow {
-    id: u64,
+struct ReadingRow {
     method: String,
     access: String,
-    t_from: u64,
-    t_to: u64,
+    kinds: Vec<(u16, u16)>,
+    t_from: Option<u64>,
+    t_to: Option<u64>,
+    reached: Option<u64>,
+    unread: Vec<u64>,
     started_ms: i64,
-    ended_ms: Option<i64>,
-    found: u64,
-    missing: u64,
-    status: String,
+    ended_ms: i64,
+    outcome: String,
+    reason: Option<String>,
+    received: u64,
+    compared: u64,
+    unserved: u32,
 }
 
-/// The sessions of the address of `url`, open ones included, by `started` and then by id, newest first.
-pub(super) async fn sessions(
+/// The readings of the address of `url`, by `started_at` and then by method, the newest first.
+pub(super) async fn readings(
     door: Door<'_>,
     url: &RelayUrl,
-    filter: &SessionFilter,
+    filter: &ReadingFilter,
     limit: usize,
     after: Option<&str>,
     now_ms: i64,
-) -> Result<SessionsDoc, LookupError> {
+) -> Result<ReadingsDoc, LookupError> {
+    let at = "read a page of readings";
     let limit = limit.max(1);
     let mut fields = cursor::Fields::new();
     if let Some(m) = filter.method {
         fields.insert("method", m.as_str().into());
     }
-    if let Some(s) = filter.status {
-        fields.insert("status", serde_word(&s).into());
+    if let Some(o) = filter.outcome {
+        fields.insert("outcome", serde_word(&o).into());
     }
     let r = subject(door, url, &mut fields).await?;
     let times = [("since", filter.since), ("until", filter.until)];
-    let link = link((&r.url, "sessions"), &fields, times).page(limit, after);
-    let place = Place::<(i64, u64), 2>::of(fields, times, after, now_ms)?;
+    let link = link((&r.url, "readings"), &fields, times).page(limit, after);
+    let place = Place::<(i64, String), 2>::of(fields, times, after, now_ms)?;
     let reads = Reads::of(door).await?;
-    let mut cond = window("started", place.at);
+    let mut cond = window("started_at", place.at);
     if let Some(m) = filter.method {
         cond.push_str(&format!(" AND method = '{}'", m.as_str()));
     }
-    if let Some(s) = filter.status {
-        cond.push_str(&format!(" AND status = '{}'", serde_word(&s)));
+    if let Some(o) = filter.outcome {
+        cond.push_str(&format!(" AND outcome = '{}'", serde_word(&o)));
     }
-    if let Some((started, id)) = place.after {
+    if let Some((started, method)) = &place.after {
+        // the method of a cursor is a word of the enum, never text of the client in the statement
+        let method: Method = word(method, at).map_err(|_| LookupError::Cursor)?;
         cond.push_str(&format!(
-            " AND (toUnixTimestamp64Milli(started), id) < ({started}, {id})"
+            " AND (toUnixTimestamp64Milli(started_at), method) < ({started}, '{}')",
+            method.as_str()
         ));
     }
-    let rows: Vec<SessionRow> = reads
+    let rows: Vec<ReadingRow> = reads
         .query(&format!(
-            "SELECT id, toString(method) AS method, toString(access) AS access, t_from, t_to, \
-               toUnixTimestamp64Milli(started) AS started_ms, toUnixTimestamp64Milli(ended) AS ended_ms, found, \
-               missing, toString(status) AS status \
-             FROM bb.session WHERE relay_id = ?{cond} \
-             ORDER BY started DESC, id DESC LIMIT ?"
+            "SELECT method, access, CAST(kinds, 'Array(Tuple(UInt16, UInt16))') AS kinds, t_from, t_to, reached, unread, \
+               toUnixTimestamp64Milli(started_at) AS started_ms, toUnixTimestamp64Milli(ended_at) AS ended_ms, \
+               toString(outcome) AS outcome, reason, received, compared, unserved \
+             FROM bb.reading WHERE relay_id = ?{cond} \
+             ORDER BY started_at DESC, method DESC LIMIT ?"
         ))
         .bind(r.id)
         .bind(limit.saturating_add(1))
         .fetch_all()
         .await
-        .map_err(ch_error("read a page of sessions"))?;
+        .map_err(ch_error(at))?;
     let next = (rows.len() > limit)
         .then(|| {
             rows.get(limit - 1)
-                .map(|s| place.next((s.started_ms, s.id)))
+                .map(|s| place.next((s.started_ms, s.method.clone())))
         })
         .flatten();
-    let at = "read a page of sessions";
     let items = rows
-        .iter()
+        .into_iter()
         .take(limit)
         .map(|s| {
-            let method = word(&s.method, at)?;
-            let is_of_past = method != Method::Live;
-            Ok(SessionItem {
-                id: s.id,
-                method,
+            Ok(ReadingItem {
+                method: word(&s.method, at)?,
                 access: word::<Access>(&s.access, at)?,
-                t_from: is_of_past.then_some(s.t_from),
-                t_to: is_of_past.then_some(s.t_to),
+                kinds: s.kinds,
+                t_from: s.t_from,
+                t_to: s.t_to,
+                reached: s.reached,
+                unread: s.unread,
                 started_ms: s.started_ms,
                 ended_ms: s.ended_ms,
-                found: s.found,
-                missing: s.missing,
-                status: word(&s.status, at)?,
+                outcome: word(&s.outcome, at)?,
+                reason: s.reason,
+                received: s.received,
+                compared: s.compared,
+                unserved: u64::from(s.unserved),
             })
         })
         .collect::<Result<_, crate::Error>>()?;
-    Ok(SessionsDoc {
-        format: SessionsFormat::V1,
+    Ok(ReadingsDoc {
+        format: ReadingsFormat::V1,
         relay: r.url,
         items,
         next,
-        plan: "sessions".to_owned(),
+        plan: "readings".to_owned(),
         cost: Cost::default(),
         as_of_ms: reads.as_of().await?,
         links: link.into(),
