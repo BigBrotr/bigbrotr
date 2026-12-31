@@ -309,7 +309,7 @@ async fn walk_missing_known_id_served_is_inconsistent() {
     let (status, t_from, t_to, ..) = asked_november(&db, w, "req").await.remove(0);
     assert_eq!(status, "inconsistent");
     assert_eq!(t_from, t_to, "covers nothing");
-    // The probe can ask the newest known id of W by id too: that is one of the missing ids.
+    // The probe can ask an id that W gave by id too: that is one of the missing ids.
     let asked = asked_by_id(&net, 0);
     assert!(asked.contains(&missing), "{asked:?}");
     assert!(asked.iter().all(|r| r.is_subset(&missing)), "{asked:?}");

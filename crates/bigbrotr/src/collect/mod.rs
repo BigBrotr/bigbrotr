@@ -53,7 +53,7 @@ use bigbrotr_core::path::collect_gap;
 use bigbrotr_core::permit::Pool;
 use bigbrotr_core::url::RelayUrl;
 use bigbrotr_core::{KindPolicy, RelayId, SessionId};
-use bigbrotr_net::actor::{self, Fingerprints, Ids, Limits, Shared, status as net_status};
+use bigbrotr_net::actor::{self, Fingerprints, Ids, Limits, Shared, UNHEARD, status as net_status};
 use bigbrotr_net::addr::{Clock, Part, Table, TokioClock};
 use bigbrotr_net::auth::Identity;
 use bigbrotr_net::bandwidth::Bandwidth;
@@ -1110,7 +1110,7 @@ async fn start(
         .filter(|r| r.state == State::Active && setup.reads(&r.url).is_some())
         .map(|r| r.id)
         .collect();
-    let from: HashMap<RelayId, i64> = writer.live_gaps(&active).await?.into_iter().collect();
+    let from = writer.live_gaps(&active, UNHEARD).await?;
     let gaps = active
         .into_iter()
         .map(|relay| (relay, from.get(&relay).copied()))

@@ -19,8 +19,8 @@ use bigbrotr_store::coordination::Coordination;
 use bigbrotr_store::locator::Locator;
 use bigbrotr_store::testkit::{self, TempDb};
 
-/// The insert day of every body: 2026-11-28.
-pub(crate) const INS: i32 = 20_785;
+/// The insert day of every body, 2026-11-30: that of `T0`, so none is dated ahead of its arrival.
+pub(crate) const INS: i32 = 20_787;
 /// `created_at` of the first body of the fixture.
 pub(crate) const T0: u64 = 1_796_000_000;
 pub(crate) const A1: &str = "1111111111111111111111111111111111111111111111111111111111111111";

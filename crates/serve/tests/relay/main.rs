@@ -19,6 +19,7 @@ mod party;
 mod req;
 mod sync;
 mod tail;
+mod versions;
 
 use std::net::SocketAddr;
 use std::sync::Arc;

@@ -504,7 +504,7 @@ async fn known_again_after_a_refetch() {
 
     let db = database().await;
     events(&db, &[(1, 1, A1, AT, "[]".to_owned())]).await;
-    done(&db, "deletion", 20_786, "ok").await;
+    done(&db, "deletion", INS, "ok").await;
     let q = query(&db).await;
     let full = r#"INSERT INTO config_log (at, provenance, levels) VALUES
         (toDateTime64(100, 3), 'all', '{"default":"full"}')"#;

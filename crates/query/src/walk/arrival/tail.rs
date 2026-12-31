@@ -6,10 +6,7 @@ use std::iter;
 use std::time::Instant;
 
 use super::super::estimate::PARTS;
-use super::super::marks::winners;
-use super::super::{
-    Body, IN_ORDER, Item, OF_BODY, Reads, bodies_of, by_month, join, of_keys, one_of,
-};
+use super::super::{Body, IN_ORDER, OF_BODY, Reads, bodies_of, by_month, join, of_keys, one_of};
 use super::{Arrival, At, Conditions, decided, is_one, whole_groups};
 use crate::coverage::DAY_S;
 use crate::filter::Filter;
@@ -142,6 +139,7 @@ impl Reads<'_> {
         epochs: &[u64],
         after: Position,
     ) -> Result<(Vec<Body>, Position), ReadError> {
+        self.is_served = true;
         let (before, _) = self.kept_arrivals(Some(after.key.at)).await?;
         let (Some(from), Some(last)) = (At::after(after.key), epochs.last()) else {
             return Ok((Vec::new(), after));
@@ -171,7 +169,7 @@ impl Reads<'_> {
         let budget = self.budget;
         // No estimate: it would plan the read a second time. The engine refuses a statement over its rows before it reads,
         // and ends one over its time or the memory of its user.
-        let mut bodies: Vec<Body> = loop {
+        let bodies: Vec<Body> = loop {
             self.deadline = Instant::now() + budget.max_time;
             if let Some(new_s) = new_s {
                 let old = rows[..n].iter().filter(|r| !is_new(r, new_s));
@@ -205,10 +203,7 @@ impl Reads<'_> {
             }
         };
 
-        let versions = winners(bodies.iter().filter_map(|b| b.version()));
-        let winners = self.winners(f, &versions).await?;
-        bodies.retain(|b| b.version().is_none_or(|v| !v.is_replaced(&winners)));
-        Ok((bodies, at))
+        Ok((self.standing(f, bodies).await?, at))
     }
 }
 

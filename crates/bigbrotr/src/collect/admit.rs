@@ -27,6 +27,7 @@ use std::sync::{Arc, Mutex, PoisonError, RwLock, RwLockReadGuard, RwLockWriteGua
 use std::time::{Duration, SystemTime};
 
 use bigbrotr_core::doc::Provenance;
+use bigbrotr_core::kinds::RESTRICTED;
 use bigbrotr_core::permit::{Permit, PoolKind};
 use bigbrotr_core::session::Status;
 use bigbrotr_core::time::Partition;
@@ -74,6 +75,8 @@ const WATERMARK_EVERY: Duration = Duration::from_millis(500);
 /// for 4,000 parts on 4 threads, `bigbrotr_net::verify`, well under this) and sends the copy. So a copy that asked for
 /// its place on the channel after the mark has a receive time after W.
 const GRACE_MS: i64 = 1_000;
+/// The probe asks for an event that its relay gave at least this long ago (`Stage::given`).
+const GIVEN_AFTER_MS: i64 = 3_600_000;
 /// A failed read of the record is sent again after this wait, doubled at each failure up to `READ_RETRY_MAX`: the
 /// copies wait, as the epochs do while ClickHouse does not answer.
 const READ_RETRY_FIRST: Duration = Duration::from_millis(100);
@@ -1205,6 +1208,8 @@ struct Stage {
     excuses: Excuses,
     /// The relays whose last session of history, revisit or audit left too many ids unserved (`Toward::End`).
     warned: HashSet<(RelayId, Option<Note>)>,
+    /// Of each relay the first event since the last one that `Board::gave` took, with its receive time (`given`).
+    gives: HashMap<RelayId, (u64, i64)>,
     metrics: AdmitMetrics,
     queue_max: usize,
     /// Copies for the next known read.
@@ -1252,6 +1257,7 @@ impl Stage {
             flies: HashMap::new(),
             excuses: Excuses::default(),
             warned: HashSet::new(),
+            gives: HashMap::new(),
             metrics: admission.metrics,
             queue_max: admission.queue_max,
             queue: Vec::new(),
@@ -1605,6 +1611,16 @@ impl Stage {
         }
         if copy.method() == Method::Live {
             self.tally.live(copy.recv_ms());
+        }
+        // The probe asks no id behind a login and none of a restricted kind; the clock of an event can be ahead.
+        let (kind, at, recv_ms) = (copy.event().kind, copy.event().created_at, copy.recv_ms());
+        if self.provenance
+            && copy.access() == Access::Anon
+            && !RESTRICTED.contains(&kind)
+            && i128::from(at) * 1_000 <= i128::from(recv_ms)
+        {
+            let relay = copy.relay();
+            self.gives.entry(relay).or_insert((at, recv_ms));
         }
         let id = copy.event().id;
         let seen = read_map(&self.map).lookup(&id);
@@ -2456,9 +2472,19 @@ impl Stage {
 
     async fn tick(&mut self, now: i64) -> Result<(), Closed> {
         self.count_open();
+        self.given(now);
         let due = self.evidence.as_mut().map(Evidence::due);
         self.checks(due).await?;
         self.advance(now - GRACE_MS).await
+    }
+
+    /// The events that came `GIVEN_AFTER_MS` ago go to the board: the record holds them, and the relay had them for more than
+    /// the hour of which its probe may show nothing (docs/spec/collect.md#class, step 4).
+    fn given(&mut self, now: i64) {
+        let old = |_: &RelayId, (_, recv_ms): &mut (u64, i64)| *recv_ms <= now - GIVEN_AFTER_MS;
+        for (relay, (created_at, _)) in self.gives.extract_if(old) {
+            self.board.gave(relay, created_at);
+        }
     }
 
     /// What the open sessions hold, by relay, for the board: their copies so far, the ids that wait for a body, and since
