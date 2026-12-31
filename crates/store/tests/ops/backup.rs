@@ -764,7 +764,7 @@ async fn new_base_after_compaction() {
     let chain = &entry(&m5, "events", "202412").chain;
     assert_eq!(chain, std::slice::from_ref(&base.piece));
 
-    let last = run(db.store(), &target, plan(t0 + 36 * 86_400))
+    let last = run(db.store(), &target, today_alone(t0 + 36 * 86_400))
         .await
         .unwrap();
     let kept = entry(&manifest(&target, &last.id).await, "events", "202412")
@@ -899,10 +899,10 @@ async fn backup_after_killed_piece() {
     clean(&target).await;
 }
 
-// Property (test `backup::failed_run_keeps_the_newest`, #2162; docs/spec/deploy.md#backup, retention step 1): the
-// newest complete backup stays at the target until a newer one is complete. One backup 36 days old with no tag; the
-// next run expires first, then a piece of it is refused (its collection gets a wrong secret after the copy of
-// `sightings`, so the `BACKUP` of `events` gets 403): the run fails, exit 1, and the old backup is at the target as it
+// Property (test `backup::failed_run_keeps_the_newest`; docs/spec/deploy.md#backup, retention step 1): the newest
+// complete backup stays at the target until a newer one is complete. One backup 36 days old with no tag; the next run,
+// which keeps no day before its own, expires first, then a piece of it is refused (its collection gets a wrong secret
+// after the copy of `sightings`, so the `BACKUP` of `events` gets 403): the run fails, exit 1, and the old backup is at the target as it
 // was, each file byte for byte, and each of its pieces restores to its rows. The run after it passes: its increment of
 // the changed month chains on the old piece, and its expiry then removes the old backup, the folder of the failed run
 // and its piece, and keeps each piece that the new manifest names, which restores to its rows. Source of truth: the
@@ -924,7 +924,7 @@ async fn failed_run_keeps_the_newest() {
     let e = run_with(
         db.store(),
         &refused,
-        plan(t0 + 36 * day),
+        today_alone(t0 + 36 * day),
         Hooks::awaiting(
             Point::Listed("events"),
             own.set("secret_access_key = 'wrong'"),
@@ -963,9 +963,8 @@ async fn failed_run_keeps_the_newest() {
         "{error}"
     );
 
-    let next = run(db.store(), &shared, plan(t0 + 36 * day + 60))
-        .await
-        .unwrap();
+    let next = run(db.store(), &shared, today_alone(t0 + 36 * day + 60));
+    let next = next.await.unwrap();
     assert_eq!(next.expiry_before.backups, 0, "{next:?}");
     assert_eq!(next.expiry_before.incomplete, 1, "{next:?}");
     assert_eq!(next.expiry_after.backups, 1, "{next:?}");
@@ -1175,8 +1174,7 @@ async fn last_job(db: &TempDb) -> (String, Option<String>) {
 }
 
 // Property (docs/spec/cli.md#backup): a run that finds a backup of its minute at the target waits for the next minute
-// and makes its backup with that id and the dates of that minute: here the day after, so the backup of 35 days before
-// goes. While it waits it holds the job lock and has touched nothing at the target, and another run is told which
+// and makes its backup with that id: here of the day after. While it waits it holds the job lock and has touched nothing at the target, and another run is told which
 // backup it waits for. The backup of the minute before stays as it was. Source of truth: the clock given here, one
 // minute before the end of a day, and the files of the target.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -1186,11 +1184,7 @@ async fn a_second_backup_in_one_minute() {
     insert(&db, DEC, 2, 0).await;
     let midnight = (start() / 86_400 + 1) * 86_400;
     let t0 = midnight - 60;
-    let old = run(db.store(), &target, plan(t0 - 35 * 86_400))
-        .await
-        .unwrap();
     let first = run(db.store(), &target, plan(t0)).await.unwrap();
-    assert_eq!(ids_at(&target).await, [&*old.id, &*first.id]);
     let before = files(&target).await;
     let next = id_of(&db, midnight).await;
 
@@ -1209,7 +1203,7 @@ async fn a_second_backup_in_one_minute() {
     let second = run_with(db.store(), &target, second, no_wait(waits))
         .await
         .unwrap();
-    assert_eq!((&second.id, second.expiry_before.backups), (&next, 1));
+    assert_eq!(second.id, next);
     assert_eq!(ids_at(&target).await, [&*first.id, &*next]);
     let m = manifest(&target, &next).await;
     assert_eq!(m.tag.as_deref(), Some("before-change"));
@@ -1489,11 +1483,19 @@ async fn backup_has_no_keys() {
     clean(&target).await;
 }
 
+/// A run whose expiry leaves the backups of its own day alone, but those that stay for another reason than their age.
+pub(crate) fn today_alone(at: i64) -> Run {
+    Run {
+        keep_days: Some(0),
+        ..plan(at)
+    }
+}
+
 // Property (hostile; docs/spec/deploy.md#unreadable-backup): a manifest that names a piece the target lost makes that
 // partition a new base, so the backup passes. So does the next one when the newest BACKUP.json is cut: its document names
 // that backup, `backup verify` proves the newest that reads and refuses the other by its name, and the expiry deletes no
-// piece of its time or older, which it can name, but a newer one that no backup names. 36 days later that backup is old
-// as any: its folder and the pieces go. Source of truth: the rows inserted here, RESTORE, and the listing of the target.
+// piece of its time or older, which it can name, but a newer one that no backup names. Once its days are over that backup
+// goes as any: its folder and the pieces. Source of truth: the rows inserted here, RESTORE, and the listing of the target.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn damaged_target() {
     let db = TempDb::new().await;
@@ -1549,9 +1551,10 @@ async fn damaged_target() {
     let said = e.to_string();
     assert!(said.contains("is not a bigbrotr.backup/1 manifest"), "{e}");
 
-    let last = run(db.store(), &target, plan(t0 + 36 * 86_400)).await;
+    let last = run(db.store(), &target, today_alone(t0 + 86_400)).await;
     let last = last.unwrap();
-    assert_eq!(last.expiry_before.backups, 2, "{last:?}");
+    let gone = last.expiry_before.backups + last.expiry_after.backups;
+    assert_eq!(gone, 3, "{last:?}");
     assert_eq!(last.unreadable, []);
     let left = there().await;
     let of_old = |path: &&String| path.contains(&second.id) || **path == older;
@@ -1560,8 +1563,8 @@ async fn damaged_target() {
 }
 
 // Property (docs/spec/deploy.md#unreadable-backup): at a target where no manifest reads, because another build made every
-// backup there, the last one stays at any age until a new one is complete. Two backups 36 days old whose manifests have
-// no `number`: a run that fails after its expiry leaves the folder of the last one and each piece as they were, and the
+// backup there, the last one stays until a new one is complete. Two backups of two days, 36 days old, whose manifests have
+// no `number`: a run that keeps no day before its own and fails after its expiry leaves the folder of the last one and each piece as they were, and the
 // one before it goes. The run that passes then copies the month whole and removes the rest. Source of truth: the bytes of
 // each file at the target before and after the runs.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -1572,7 +1575,7 @@ async fn a_failed_run_keeps_the_last_that_does_not_read() {
     let refused = own.target(&db, SECRET).await;
     let t0 = start();
     let mut ids = Vec::new();
-    for (n, at) in [(0, t0), (100, t0 + 60)] {
+    for (n, at) in [(0, t0), (100, t0 + 86_400)] {
         insert(&db, DEC, 5, n).await;
         ids.push(run(db.store(), &shared, plan(at)).await.unwrap().id);
     }
@@ -1592,7 +1595,7 @@ async fn a_failed_run_keeps_the_last_that_does_not_read() {
         Point::Listed("events"),
         own.set("secret_access_key = 'wrong'"),
     );
-    let e = run_with(db.store(), &refused, plan(later), wrong).await;
+    let e = run_with(db.store(), &refused, today_alone(later), wrong).await;
     assert!(e.unwrap_err().to_string().contains("ACCESS_DENIED"));
     let after: BTreeMap<String, Vec<u8>> = files(&shared).await.into_iter().collect();
     for (path, bytes) in &before {
@@ -1600,7 +1603,8 @@ async fn a_failed_run_keeps_the_last_that_does_not_read() {
         assert_eq!(there, !path.starts_with(&first), "{path}");
     }
 
-    let next = run(db.store(), &shared, plan(later + 60)).await.unwrap();
+    let next = run(db.store(), &shared, today_alone(later + 60)).await;
+    let next = next.unwrap();
     assert_eq!(
         (next.expiry_before.backups, next.expiry_after.backups),
         (0, 1)
@@ -2118,8 +2122,8 @@ async fn restored_marker(db: &TempDb, piece: &str, name: &str) -> Vec<(String, u
 // Property (docs/spec/deploy.md#backup: "A partition that `prune` or `keep` dropped has no active part, so it leaves
 // the next manifest, and its pieces expire with the last kept manifest that names them"): after `prune --before`, the
 // next backup names no dropped partition, keeps the unchanged ones on their old piece and holds the `removed` marker
-// (`prune_log`); the backup from before the prune still restores its month while it is kept; 36 days later no file of
-// a dropped partition is left. Race: a run killed between a piece and its manifest left a piece of a month that the
+// (`prune_log`); the backup from before the prune still restores its month while it is kept; once it goes no file of a
+// dropped partition is left. Race: a run killed between a piece and its manifest left a piece of a month that the
 // prune then dropped; expiry removes it. Source of truth: the record of `prune::setup` (5 events at second 1,000 of
 // 2024-11), the partitions that `prune --before 2025-01` drops, and the listing of the target.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -2169,15 +2173,10 @@ async fn pruned_partition_leaves_the_manifest() {
     // The first backup is in the kept set, so its piece of the dropped month is still there and restores.
     assert_eq!(restored(&db, &nov, "r_nov").await, 5);
 
-    let third = run(db.store(), &target, plan(t0 + 36 * 86_400))
-        .await
-        .unwrap();
-    // The first goes before the run; the second, the newest complete one, only once the third is complete (#2162).
-    assert_eq!(
-        (third.expiry_before.backups, third.expiry_after.backups),
-        (1, 1),
-        "{third:?}"
-    );
+    let third = run(db.store(), &target, today_alone(t0 + 86_400)).await;
+    let third = third.unwrap();
+    let gone = third.expiry_before.backups + third.expiry_after.backups;
+    assert_eq!(gone, 2, "{third:?}");
     let m3 = manifest(&target, &third.id).await;
     assert!(pruned_entries(&m3).is_empty(), "{m3:?}");
     assert_eq!(pruned_pieces(&target).await, Vec::<String>::new());
@@ -3242,8 +3241,8 @@ async fn every_kept_backup_restores(db: &TempDb, target: &Target, n: &mut u32) -
 // backup a day, with rows each day into 2025-01, the month 2025-02 unchanged since day 0, and `prune --before 2025-01`
 // on day 20, which drops 2024-11 and 2024-12. On day 36 and day 40 the target holds the backups of the last 35 days
 // and each of them restores, partition by partition, to the rows of its manifest; the unchanged month keeps its one
-// base piece of day 0 though the backup of day 0 is gone; no manifest after day 20 names a dropped partition. On day
-// 55, once no kept manifest names the dropped partitions, no file of their pieces is left. Source of truth: the
+// base piece of day 0 though the backup of day 0 is gone; no manifest after day 20 names a dropped partition. Once no
+// kept manifest names the dropped partitions, after a run that keeps 20 days, no file of their pieces is left. Source of truth: the
 // record of `prune::setup`, the days written here, ClickHouse's RESTORE of each piece with its chain, and the listing
 // of the target.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -3298,50 +3297,60 @@ async fn backup_expiry_keeps_bases() {
         !pruned_pieces(&target).await.is_empty(),
         "the kept backups of days 5 to 19 still name them"
     );
-    let last = run(db.store(), &target, plan(t0 + 55 * 86_400))
-        .await
-        .unwrap();
+    let short = Run {
+        keep_days: Some(20),
+        ..plan(t0 + 41 * 86_400)
+    };
+    let last = run(db.store(), &target, short).await.unwrap();
     assert!(pruned_entries(&manifest(&target, &last.id).await).is_empty());
     assert_eq!(pruned_pieces(&target).await, Vec::<String>::new());
     every_kept_backup_restores(&db, &target, &mut restores).await;
     clean(&target).await;
 }
 
-// Property (docs/spec/config.md#backups): a backup goes when it is older than the days of the key, and not on the last of
-// them; a run that did not read the configuration removes none for its age. Each run says what it kept to, and the plan
-// of a prune says until when the newest backup stays. Source of truth: the days written here and the listing of the
-// target.
+// Property (docs/spec/config.md#backups): a backup goes when backups of more later days than the key says are there,
+// whatever the clock says. A clock that is ten years ahead for two days takes two backups away as two days do, and so
+// does the one that is right again; a pause of the host takes one. A run that did not read the configuration removes
+// none. Each run says what it kept to, and the plan of a prune until when the newest backup stays at least. Failing
+// input: the clock ahead, which left the newest backup alone. Source of truth: the days written here and the listing of
+// the target.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn kept_by_the_key() {
+    const AHEAD: i64 = 3_650;
     let db = TempDb::new().await;
     let target = target(&db).await;
     insert(&db, DEC, 2, 0).await;
     let t0 = start();
-    let of = async |days: i64, keep_days: Option<u32>| {
+    let run_on = async |day: i64, keep_days: Option<u32>| {
         let run_of = Run {
             keep_days,
-            ..plan(t0 + days * 86_400)
+            ..plan(t0 + day * 86_400)
         };
         let doc = run(db.store(), &target, run_of).await.unwrap();
         assert_eq!(doc.room.kept_days, keep_days);
         (doc.id, ids_at(&target).await)
     };
-    let (first, _) = of(0, Some(60)).await;
-    let (second, _) = of(1, Some(60)).await;
-    let (third, there) = of(60, Some(60)).await;
-    assert_eq!(there, [first.clone(), second.clone(), third.clone()]);
-    let (fourth, there) = of(200, None).await;
-    assert_eq!(there, [first, second, third.clone(), fourth.clone()]);
+    let mut ids = Vec::new();
+    for day in [0, 1, 2, 3, AHEAD, AHEAD + 1, 4, 60] {
+        let (id, there) = run_on(day, Some(3)).await;
+        ids.push(id);
+        // The newest four days, by the order in which they were made.
+        let mut last = ids[ids.len().saturating_sub(4)..].to_vec();
+        last.sort_unstable();
+        assert_eq!(there, last, "day {day}");
+    }
+    let (last, there) = run_on(200, None).await;
+    assert_eq!(there.len(), 5);
 
-    let (fifth, there) = of(201, Some(141)).await;
-    assert_eq!(there, [third, fourth, fifth.clone()]);
     let action = Action::Before {
         month: Month::parse("2024-01").unwrap(),
         since: History::LiveOnly,
     };
+    let (newest, _) = run_on(201, Some(141)).await;
+    assert_ne!(newest, last);
     let plan = prune::apply(db.store(), action, None, true).await.unwrap();
     let held = plan.held.unwrap();
-    assert_eq!((held.id, held.kept_days), (fifth, 141));
+    assert_eq!((held.id, held.kept_days), (newest, 141));
     let at = t0 + 201 * 86_400;
     assert_eq!(held.until_ms, (at - at % 60 + 141 * 86_400) * 1_000);
     clean(&target).await;

@@ -1,12 +1,13 @@
 //! The alias test (docs/spec/census.md#alias-test): whether an address is a copy of another relay of its endpoint, or
 //! of the `wss` relay of its host. Here the decision over measured answers; `plan` says which test of a host is due,
-//! `run` makes the tests and writes their verdicts, `dial` asks the relays, `catch_all` holds step 1.
+//! `run` makes the tests and writes their verdicts, `dial` asks the relays, `catch_all` holds the made-up path.
 //!
 //! Hostile relays: a relay can only make an address of its own host an alias, so a forged answer costs nobody else a
 //! relay. An answer keeps at most `LIMIT` ids whatever comes, and no relay text enters a row or a log: an access answer
 //! is `""`, `"auth"` or the word of a `CLOSED` prefix of `core::refusal::Closed`.
 
 mod dial;
+mod kept;
 pub mod plan;
 mod run;
 
@@ -16,17 +17,16 @@ use std::time::SystemTime;
 use bigbrotr_core::RelayId;
 use bigbrotr_core::url::{Network, RelayUrl};
 use bigbrotr_store::alias::{Step, Verdict};
-use bigbrotr_store::pg::rows::endpoint::{Random, Step1};
 
 use crate::part::{Unit, Use};
 use crate::validate::Outcome;
 
-pub(crate) use run::{Entry, First};
+pub(crate) use run::Tested;
 pub use run::{PASS_MS, Tester};
 
-/// The events that a `REQ` of step 3 asks for, and the ids that its answer keeps.
+/// The events that a `REQ` of a comparison asks for, and the ids that its answer keeps.
 pub const LIMIT: u32 = 50;
-/// The `until` of step 3 is this far before the test, so new events stay out of the window.
+/// The `until` of a comparison is this far before it, so new events stay out of the window.
 pub const UNTIL_S: i64 = 300;
 /// Each side must give this many events for their overlap to say something.
 pub const EVENTS: usize = 10;
@@ -39,16 +39,36 @@ pub struct Answer {
     pub ids: BTreeSet<[u8; 32]>,
 }
 
+/// What a path that cannot exist answered (docs/spec/census.md#alias-test, the made-up path).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Path {
+    /// The host refuses it, so it routes by path there.
+    ByPath,
+    NoResult,
+    CatchAll(Answer),
+}
+
+/// What the `GET` of the NIP-11 document of a URL gave.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Document {
+    /// A document, by its `doc_norm`.
+    Of([u8; 32]),
+    /// An answer of the host with none.
+    None,
+    /// No answer, or that of a fault: it says nothing of the URL.
+    Unknown,
+}
+
 /// Why a test ends without a verdict: it runs again, and the attempt of a candidate does not count.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Held {
-    /// A `refused` answer, or a pause of the host, which runs to this time.
+    /// To this time: a `refused` answer, a pause of the host, or no room in the budget before it.
     Later(SystemTime),
-    /// The budget let no connection go.
+    /// The budget was not read, or did not count the connection.
     Late,
 }
 
-/// One side of a comparison: its URL, and its id when it is a relay of the registry.
+/// A URL that a comparison asks, and its id when it is a relay of the registry.
 #[derive(Clone, Copy, Debug)]
 pub struct Side<'a> {
     pub url: &'a RelayUrl,
@@ -63,21 +83,25 @@ pub trait Asks: Sync {
     /// Steps 1 to 3 of the validation of `url` (`validate::attempt`).
     fn attempt(&self, url: &RelayUrl, at_ms: i64) -> impl Future<Output = Outcome> + Send;
 
-    /// Whether a test against the reference `url` may start: it leaves the live sockets of the host their part of the
-    /// hour, as a host with many candidates asks its one reference again and again. A test that started ends.
+    /// Whether a test on the host of the relay `url` may start, or go on where it stopped: the live sockets there keep
+    /// their part of the hour, as beside an attempt on a candidate.
     fn room(&self, url: &RelayUrl) -> impl Future<Output = Result<(), Held>> + Send;
 
-    /// Step 1 on the random path `url`, with its NIP-11 GET after a valid answer.
-    fn random(&self, url: &RelayUrl) -> impl Future<Output = Result<Step1, Held>> + Send;
+    /// The `REQ` of a comparison with `until` to the made-up path `url`.
+    fn random(&self, url: &RelayUrl, until: i64)
+    -> impl Future<Output = Result<Path, Held>> + Send;
 
-    /// The `doc_norm` of the NIP-11 document of `url`; `None` with no document.
-    fn document(
+    fn document(&self, url: &RelayUrl) -> impl Future<Output = Result<Document, Held>> + Send;
+
+    /// The `REQ` of a comparison with `until` to `side`; `None`: no valid NIP-01 answer.
+    fn answer(
         &self,
-        url: &RelayUrl,
-    ) -> impl Future<Output = Result<Option<[u8; 32]>, Held>> + Send;
+        side: Side<'_>,
+        until: i64,
+    ) -> impl Future<Output = Result<Option<Answer>, Held>> + Send;
 
-    /// One comparison: the `REQ` of step 3 with `until` to both `sides`, of one host, at the same moment. `None`: a side
-    /// gave no valid NIP-01 answer, so there is nothing to compare.
+    /// As `answer`, of both `sides`, of one host, at the same moment. `None`: a side gave no valid answer, so there is
+    /// nothing to compare.
     fn content(
         &self,
         sides: [Side<'_>; 2],
@@ -98,142 +122,71 @@ pub trait Asks: Sync {
     fn changed(&self) -> HashSet<u32>;
 }
 
-/// What the document rule reads beside the two answers of a comparison (docs/spec/census.md#document-rule).
-#[derive(Clone, Copy, Debug)]
-pub struct Rule<'a> {
-    /// The answers of the random path of step 1; `None` when the tested URL is that path itself.
-    pub random: Option<&'a Random>,
-    /// The `doc_norm` of the tested URL, then of the reference.
-    pub doc_norms: [Option<[u8; 32]>; 2],
-}
-
-impl Rule<'_> {
-    /// Whether `url` gives an anonymous reader nothing that a path that cannot exist does not give. `reference` has the
-    /// same access answer.
-    fn says_alias(&self, url: &Answer, reference: &Answer) -> bool {
-        let [doc, of_reference] = self.doc_norms;
-        url.ids == reference.ids
-            && doc.is_some()
-            && doc == of_reference
-            && self.random.is_none_or(|r| {
-                r.access == url.access && r.event != url.ids.is_empty() && r.doc_norm == doc
-            })
-    }
-}
-
 /// One comparison of two answers, the tested URL first.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Comparison {
     pub verdict: Verdict,
-    /// `Document` for a verdict by the document rule, else `Content`.
+    /// `Document` for an alias by the access and the document, else `Content`.
     pub step: Step,
     pub events: [u16; 2],
     /// The Jaccard overlap of the two sets of ids; 0 for two empty ones.
     pub overlap: f32,
     pub access: [String; 2],
+    /// It does not say alias, and another look can: the two sides gave other answers.
+    pub again: bool,
+    /// A document that decides did not come: it says nothing.
+    pub open: bool,
 }
 
-/// Compares the answers of a URL and of its reference: other access answers are separate; with fewer than `EVENTS`
-/// events on a side it is an alias by the document rule, in a test that has one, else inconclusive; else an overlap of
-/// 0.9 or more is an alias, one below 0.5 separate, and one between them inconclusive.
-pub fn compare(url: &Answer, reference: &Answer, rule: Option<&Rule<'_>>) -> Comparison {
+/// Whether the events of the two answers prove nothing, so that the documents decide: the same few on both sides, with
+/// the same access answer (docs/spec/census.md#document-rule).
+pub fn by_document(url: &Answer, reference: &Answer) -> bool {
+    url.access == reference.access && few(url, reference) && url.ids == reference.ids
+}
+
+fn few(url: &Answer, reference: &Answer) -> bool {
+    url.ids.len().min(reference.ids.len()) < EVENTS
+}
+
+/// Compares the answers of a URL and of its reference (docs/spec/census.md#alias-test, the comparison). `same_document`:
+/// what the documents say, asked only where they decide (`by_document`); `None`: one of them did not come.
+pub fn compare(url: &Answer, reference: &Answer, same_document: Option<bool>) -> Comparison {
     let both = url.ids.intersection(&reference.ids).count();
     let all = url.ids.union(&reference.ids).count();
-    let few = url.ids.len().min(reference.ids.len()) < EVENTS;
-    let by_document = url.access == reference.access
-        && few
-        && rule.is_some_and(|rule| rule.says_alias(url, reference));
-    let verdict = if by_document {
-        Verdict::Alias
-    } else if url.access != reference.access {
-        Verdict::Separate
-    } else if few {
-        Verdict::Inconclusive
+    let by_document = by_document(url, reference);
+    let (step, verdict) = if url.access != reference.access {
+        (Step::Content, Verdict::Separate)
+    } else if by_document {
+        match same_document {
+            Some(true) => (Step::Document, Verdict::Alias),
+            _ => (Step::Content, Verdict::Inconclusive),
+        }
+    } else if few(url, reference) {
+        (Step::Content, Verdict::Inconclusive)
     } else if both * 10 >= all * 9 {
-        Verdict::Alias
+        (Step::Content, Verdict::Alias)
     } else if both * 2 < all {
-        Verdict::Separate
+        (Step::Content, Verdict::Separate)
     } else {
-        Verdict::Inconclusive
+        (Step::Content, Verdict::Inconclusive)
     };
     let n = |n: usize| u16::try_from(n).unwrap_or(u16::MAX);
     Comparison {
         verdict,
-        step: if by_document {
-            Step::Document
-        } else {
-            Step::Content
-        },
+        step,
         events: [n(url.ids.len()), n(reference.ids.len())],
         overlap: match n(all) {
             0 => 0.0,
             all => f32::from(n(both)) / f32::from(all),
         },
         access: [url.access.clone(), reference.access.clone()],
+        again: verdict != Verdict::Alias && !by_document,
+        open: by_document && same_document.is_none(),
     }
-}
-
-impl Comparison {
-    /// Whether the test asks the same two `REQ`s once more: it does not say alias, and it had something to compare.
-    fn again(&self) -> bool {
-        let least = usize::from(self.events[0].min(self.events[1]));
-        self.verdict != Verdict::Alias && (self.access[0] != self.access[1] || least >= EVENTS)
-    }
-}
-
-/// Step 3 as a whole.
-#[derive(Clone, Debug, PartialEq)]
-pub struct Measured {
-    /// Alias when a comparison says alias, separate when both say separate, else inconclusive.
-    pub verdict: Verdict,
-    /// The last comparison; `None`: a side gave no answer to the first one.
-    pub comparison: Option<Comparison>,
-}
-
-/// Step 3 of a test at `at_ms`: one comparison of `sides`, and a second one when the first asks for it. One comparison
-/// decides only an alias, as a relay does not always give one answer twice. `rule` is of a path test alone: a pair test
-/// has no random path.
-pub async fn measure(
-    asks: &impl Asks,
-    sides: [Side<'_>; 2],
-    rule: Option<&Rule<'_>>,
-    at_ms: i64,
-) -> Result<Measured, Held> {
-    let until = at_ms.div_euclid(1_000) - UNTIL_S;
-    let Some([url, reference]) = asks.content(sides, until).await? else {
-        return Ok(Measured {
-            verdict: Verdict::Inconclusive,
-            comparison: None,
-        });
-    };
-    let first = compare(&url, &reference, rule);
-    if !first.again() {
-        return Ok(Measured {
-            verdict: first.verdict,
-            comparison: Some(first),
-        });
-    }
-    Ok(match asks.content(sides, until).await? {
-        Some([url, reference]) => {
-            let second = compare(&url, &reference, rule);
-            Measured {
-                verdict: match (first.verdict, second.verdict) {
-                    (_, Verdict::Alias) => Verdict::Alias,
-                    (Verdict::Separate, Verdict::Separate) => Verdict::Separate,
-                    _ => Verdict::Inconclusive,
-                },
-                comparison: Some(second),
-            }
-        }
-        None => Measured {
-            verdict: Verdict::Inconclusive,
-            comparison: Some(first),
-        },
-    })
 }
 
 /// The words that bots build paths of: the 52 that are a path word on 373 or more endpoints of the test corpus
-/// (docs/spec/census.md#relay-identity). A hint, not a rule: a URL of them is tested first in a pass.
+/// (docs/spec/census.md#relay-identity). A hint, not a rule: a URL of them is tested last in a pass.
 const BOT_WORDS: [&str; 52] = [
     "alpha", "anchor", "beacon", "bravo", "charlie", "cipher", "delta", "dynamo", "echo", "ember",
     "flint", "foxtrot", "glyph", "golf", "haven", "hotel", "india", "ivory", "jade", "juliet",
@@ -256,16 +209,16 @@ fn bot(url: &str) -> bool {
     words.len() <= 3 && words.iter().all(|w| BOT_WORDS.contains(w))
 }
 
-/// The place of `url` in the order of a pass on its host: the root of an endpoint first, so that a path is compared
-/// with it and not it with a path; then the URLs of bot words.
+/// The place of `url` in the order of a pass on its host: the root of an endpoint first, as it gives the name when a
+/// made-up path reaches it; the URLs of bot words last, as nobody waits for them.
 pub(crate) fn turn_of(url: &str) -> u8 {
     let root = url
         .split_once("://")
         .is_some_and(|(_, rest)| !rest.contains('/'));
     match (root, bot(url)) {
         (true, _) => 0,
-        (false, true) => 1,
-        (false, false) => 2,
+        (false, false) => 1,
+        (false, true) => 2,
     }
 }
 
@@ -274,7 +227,7 @@ mod tests {
     use super::*;
 
     // Property: a URL is of bot words when its last segment is one to three words of the list joined by `-`, at any
-    // depth; the root comes first in a pass, then those URLs, then the rest. Source of truth: the example words and
+    // depth; the root comes first in a pass, those URLs last. Source of truth: the example words and
     // the row "last path segment is 1-3 words" of docs/spec/census.md#relay-identity; the cases written out here.
     #[test]
     fn bot_words() {
@@ -283,7 +236,7 @@ mod tests {
             "wss://h.example/v1/xenon",
             "ws://h.example:7777/alpha-alpha",
         ] {
-            assert_eq!(turn_of(url), 1, "{url}");
+            assert_eq!(turn_of(url), 2, "{url}");
         }
         for url in [
             "wss://h.example/inbox",
@@ -292,7 +245,7 @@ mod tests {
             "wss://h.example/alpha-",
             "wss://h.example/Alpha",
         ] {
-            assert_eq!(turn_of(url), 2, "{url}");
+            assert_eq!(turn_of(url), 1, "{url}");
         }
         assert_eq!(turn_of("wss://alpha.example"), 0);
         assert_eq!(turn_of("wss://h.example:7777"), 0);

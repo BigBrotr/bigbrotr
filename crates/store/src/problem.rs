@@ -51,6 +51,7 @@ impl Error {
             | Error::PruneIndexIncomplete { .. }
             | Error::CollectNotStopped { .. }
             | Error::ChainHeld { .. }
+            | Error::NotDeleted { .. }
             | Error::SchemaHeld { .. }
             | Error::NoOkFinalRow { .. }
             | Error::ProvenanceOffRow { .. }
@@ -129,6 +130,18 @@ impl Error {
                         ),
                         "when it does not end: docker compose restart clickhouse".into(),
                         "run the same command again when that query has ended".into(),
+                    ],
+                );
+            }
+            // The engine numbers its changes right from its start on.
+            Error::NotDeleted { .. } => {
+                return ProblemDoc::new(
+                    ProblemType::StoreUnavailable,
+                    "ClickHouse did not delete the rows".into(),
+                    self.to_string(),
+                    vec![
+                        "docker compose restart clickhouse".into(),
+                        "run the same command again: the prune goes on where it stopped".into(),
                     ],
                 );
             }
@@ -787,6 +800,16 @@ mod errors {
                      elapsed, query_kind FROM system.processes WHERE startsWith(query_id, 'chain:')\"",
                     "when it does not end: docker compose restart clickhouse",
                     "run the same command again when that query has ended",
+                ],
+            ),
+            (
+                Error::NotDeleted { table: "events" },
+                ("store-unavailable", 503, 1),
+                "ClickHouse did not delete the rows",
+                own,
+                &[
+                    "docker compose restart clickhouse",
+                    "run the same command again: the prune goes on where it stopped",
                 ],
             ),
             (

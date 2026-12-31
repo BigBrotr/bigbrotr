@@ -100,7 +100,7 @@ pub const TOR_PARALLEL: usize = 20;
 /// of the round, which are late once it ends.
 pub const GETS: usize = 20;
 /// Between two connection starts of the census on one host (start value, docs/spec/census.md#pace, rule 2), whatever
-/// starts them: a check of a round, a probe of the canary, a validation attempt or a test of step 1 of the alias test,
+/// starts them: a check of a round, a probe of the canary, a validation attempt or a made-up path of the alias test,
 /// in one pass or in two. Each takes the turn of its host (`Net::turn`), which counts the gap from the end of the open
 /// before: the start of a connection is inside its open, after the waits of the table.
 pub const HOST_GAP: Duration = Duration::from_secs(20);
@@ -1814,7 +1814,7 @@ impl<R: Resolve + Sync> Net<R> {
     }
 
     /// The `open` on a fresh connection to `url`, in the `turn` of its host, and, when it opened, the `read` on its
-    /// socket: the check of a relay, and the random path of step 1 of the alias test (`alias`). `of`: the URL, and the
+    /// socket: the check of a relay, and the made-up path of the alias test (`alias`). `of`: the URL, and the
     /// relay whose day counts the `REQ`, at that time; it counts as it goes out, so also when the read has no end here (a
     /// stop). The turn ends with the open: the read holds no other open back. `host_sockets` goes into the `open` row
     /// only. `None`: no connection, as the dial would wait for one (`Turn::open`).
