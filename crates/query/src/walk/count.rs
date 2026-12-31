@@ -505,7 +505,7 @@ fn needs(n: u64, took: Duration, rows: u64) -> Duration {
 }
 
 /// The rows that a read which took `took` for `rows` reads in `time`.
-fn in_time(rows: u64, took: Duration, time: Duration) -> u64 {
+pub(super) fn in_time(rows: u64, took: Duration, time: Duration) -> u64 {
     let rows = u128::from(rows) * time.as_micros() / took.as_micros().max(1);
     u64::try_from(rows).unwrap_or(u64::MAX)
 }

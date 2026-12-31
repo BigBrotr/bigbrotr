@@ -558,17 +558,17 @@ async fn act(
     }
     let whole = sent_again(store.postgres()).await;
     refused(store, job::BACKUP_RUN, whole).await?;
-    let mut dates = Dates::of(store, run.at, run.keep_days).await?;
+    let mut id = id_at(store, run.at).await?;
     let lock = Lock::take(
         store,
         run.lock_wait,
         job::BACKUP_RUN,
         run.daily,
-        &dates.id,
+        &id,
         run.tag.as_deref(),
     )
     .await?;
-    // Before that a failure says nothing of the backup `dates.id`: another run may have made it, whole.
+    // Before that a failure says nothing of the backup `id`: another run may have made it, whole.
     let mut begun = false;
     let result = async {
         // Before the wait for a minute: a target of another installation is refused at once.
@@ -576,8 +576,8 @@ async fn act(
         own.claim(target, run.take_over).await?;
         // It is the right one, and a run that ends starts again from zero.
         let target = &target.patient(run.s3_tries);
-        if taken(target, &dates.id).await? {
-            dates = later(
+        if taken(target, &id).await? {
+            id = later(
                 store,
                 target,
                 (&run, started),
@@ -596,10 +596,9 @@ async fn act(
             read: 0,
             waited: false,
         };
-        backup(store, target, &run, &dates, &own, &mut going).await
+        backup(store, target, &run, &id, &own, &mut going).await
     }
     .await;
-    let id = dates.id;
     let done = result.as_ref();
     let ended = lock
         .end(
@@ -672,43 +671,15 @@ async fn refuse_same_file_system(store: &Store) -> Result<(), Error> {
     Ok(())
 }
 
-/// The ids of the times that a run works with, by the clock of the caller.
-struct Dates {
-    /// The backup id of the start.
-    id: String,
-    /// `Run::keep_days` before it: expiry keeps each backup since. Empty, so before each id, with no such days.
-    cutoff: String,
-    /// The `cutoff` of a run 30 days later.
-    cutoff_later: String,
+/// The id of a backup that starts at `at`.
+async fn id_at(store: &Store, at: i64) -> Result<String, Error> {
+    let sql = format!("SELECT formatDateTime(toDateTime({at}, 'UTC'), '%Y-%m-%dT%H%iZ', 'UTC')");
+    let id = store.clickhouse().query(&sql).fetch_one().await;
+    id.map_err(ch_error("the backup id"))
 }
 
-/// How far ahead the room of the target is shown.
-const ROOM_DAYS: i64 = 30;
-
-impl Dates {
-    async fn of(store: &Store, at: i64, keep_days: Option<u32>) -> Result<Dates, Error> {
-        let cutoff = at - i64::from(keep_days.unwrap_or(0)) * 86_400;
-        let later = cutoff + ROOM_DAYS * 86_400;
-        let id =
-            |at: i64| format!("formatDateTime(toDateTime({at}, 'UTC'), '%Y-%m-%dT%H%iZ', 'UTC')");
-        let sql = format!("SELECT {}, {}, {}", id(at), id(cutoff), id(later));
-        let (id, cutoff, cutoff_later) = store
-            .clickhouse()
-            .query(&sql)
-            .fetch_one::<(String, String, String)>()
-            .await
-            .map_err(ch_error("the backup id"))?;
-        let known = |cutoff: String| keep_days.map_or_else(String::new, |_| cutoff);
-        Ok(Dates {
-            id,
-            cutoff: known(cutoff),
-            cutoff_later: known(cutoff_later),
-        })
-    }
-}
-
-/// The dates of a run that found a complete backup of its minute: those of the time now, and when that minute has one
-/// too, those of the next minute, which it waits for. It waits once, and holds the job lock: no other run of this
+/// The id of a run that found a complete backup of its minute: that of the time now, and when that minute has one
+/// too, that of the next minute, which it waits for. It waits once, and holds the job lock: no other run of this
 /// installation takes that minute. `started`: the `Instant` of the `at` of `run`.
 async fn later(
     store: &Store,
@@ -717,26 +688,26 @@ async fn later(
     lock: &Lock,
     begin: Begin<'_>,
     hooks: &mut Hooks<'_, Point>,
-) -> Result<Dates, Error> {
+) -> Result<String, Error> {
     let now = run.at + i64::try_from(started.elapsed().as_secs()).unwrap_or(0);
-    let dates = Dates::of(store, now, run.keep_days).await?;
-    if !taken(target, &dates.id).await? {
-        lock.works_on(&dates.id).await?;
-        return Ok(dates);
+    let id = id_at(store, now).await?;
+    if !taken(target, &id).await? {
+        lock.works_on(&id).await?;
+        return Ok(id);
     }
     let next = (now.div_euclid(60) + 1) * 60;
-    let dates = Dates::of(store, next, run.keep_days).await?;
-    lock.works_on(&dates.id).await?;
+    let id = id_at(store, next).await?;
+    lock.works_on(&id).await?;
     begin(&Plan::NextMinute(next));
     tracing::info!(
-        backup = dates.id,
+        backup = id,
         "a backup of this minute exists: the next one starts with the next minute"
     );
     hooks.reached(|p| *p == Point::NextMinute).await;
     let wait = Duration::from_secs(u64::try_from(next - run.at).unwrap_or(0));
     let wait = wait.saturating_sub(started.elapsed());
     tokio::time::sleep(hooks.bound.unwrap_or(wait)).await;
-    Ok(dates)
+    Ok(id)
 }
 
 /// The job lock `backup` on a session of its own, and the `job` row of the command that holds it: `backup run`,
@@ -1012,26 +983,26 @@ async fn drain(store: &Store, target: &Target) -> Result<(), Error> {
 /// never wrote their manifest, then every piece that no kept manifest names. A backup of the kept time whose manifest does
 /// not read holds each piece that it can name.
 /// A run whose target went to another installation removes nothing more: the file of the owner is read again before each
-/// delete.
+/// delete. With what it removed, the ids of the backups that do not read and stay.
 async fn expire(
     target: &Target,
     own: &Own,
-    cutoff: &str,
+    days: Option<u32>,
     lock: &Lock,
     hooks: &mut Hooks<'_, Point>,
-) -> Result<Expired, Error> {
+) -> Result<(Expired, BTreeSet<String>), Error> {
     let found = Backups::read(target).await?;
-    let kept = manifest::kept(&found.all, cutoff, &verify::passed(lock.pg()).await?);
+    let kept = manifest::kept(&found.all, days, &verify::passed(lock.pg()).await?);
     let (stay, go): (Vec<&Manifest>, Vec<&Manifest>) =
         found.all.iter().partition(|m| kept.contains(&m.id));
-    // Of a backup that does not read only the time is known, by its id. With none that reads, the last of them stays at any
-    // age, as the newest complete one does (`manifest::kept`): the run in hand has no manifest yet, and can fail.
-    let last = found.unreadable.keys().last();
-    let last = last.filter(|_| found.all.is_empty());
-    let (held, old): (Vec<&String>, Vec<&String>) = found
-        .unreadable
-        .keys()
-        .partition(|id| id.as_str() >= cutoff || Some(*id) == last);
+    // Of a backup that does not read only the time is known, by its id: it stands among the others by that.
+    let read = found.all.iter().map(|m| &m.id);
+    let ids: BTreeSet<&str> = (read.chain(found.unreadable.keys()))
+        .map(String::as_str)
+        .collect();
+    let recent = manifest::recent(ids.into_iter().rev(), days);
+    let (held, old): (Vec<&String>, Vec<&String>) =
+        (found.unreadable.keys()).partition(|id| recent.contains(id.as_str()));
     let go: Vec<&String> = go.iter().map(|m| &m.id).chain(old).collect();
     let mut done = Expired::default();
     if !go.is_empty() {
@@ -1069,7 +1040,7 @@ async fn expire(
             }
         }
     }
-    Ok(done)
+    Ok((done, held.into_iter().cloned().collect()))
 }
 
 /// Writes beside each backup that stays (`stay`) what is known of its pieces, before the backups that hold a part of that
@@ -1103,11 +1074,7 @@ async fn backup(
     store: &Store,
     target: &Target,
     run: &Run,
-    Dates {
-        id,
-        cutoff,
-        cutoff_later,
-    }: &Dates,
+    id: &str,
     own: &Own,
     going: &mut Going<'_, '_>,
 ) -> Result<(RunDoc, Vec<Manifest>), Error> {
@@ -1120,8 +1087,8 @@ async fn backup(
         .fetch_one()
         .await
         .map_err(ch_error("read the name of the database"))?;
-    let expiry_before = expire(target, own, cutoff, lock, going.hooks).await?;
-    let found = Backups::read(target).await?;
+    let (expiry_before, _) = expire(target, own, run.keep_days, lock, going.hooks).await?;
+    let mut found = Backups::read(target).await?;
     found.warn();
     if taken(target, id).await? {
         return Err(Error::BackupFailed {
@@ -1223,12 +1190,12 @@ async fn backup(
         .unzip();
     backup_proof::end_marks(lock.pg(), (&names, &partitions)).await?;
     going.moved().await;
-    let expiry_after = expire(target, own, cutoff, lock, going.hooks).await?;
+    let (expiry_after, held) = expire(target, own, run.keep_days, lock, going.hooks).await?;
+    found.unreadable.retain(|id, _| held.contains(id));
     let mut existing = found.all;
     existing.push(manifest.clone());
     let proven = verify::passed(lock.pg()).await?;
-    let times = (cutoff_later.as_str(), run.keep_days);
-    let room = room::of(store, target, &existing, times, &proven).await?;
+    let room = room::of(store, target, &existing, run.keep_days, &proven).await?;
     let doc = RunDoc {
         format: RunFormat::V1,
         ok: true,

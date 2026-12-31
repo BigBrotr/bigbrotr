@@ -3,7 +3,8 @@ CREATE OR REPLACE VIEW folder.session_row AS SELECT s.* FROM read_parquet(folder
 CREATE OR REPLACE VIEW bb.session AS
 SELECT s.* FROM folder.session_row AS s WHERE folder.one()
 UNION ALL
-SELECT DISTINCT ON (s.relay_id, s.method, s.id) s.* FROM folder.session_row AS s WHERE NOT folder.one();
+SELECT DISTINCT ON (s.relay_id, s.method, s.id) s.* FROM folder.session_row AS s
+WHERE (SELECT NOT folder.one() AND c.as_of IS NOT NULL FROM folder.cut AS c);
 
 -- One row per event that a session found gone from inside the retained range of a relay, or back on it.
 CREATE OR REPLACE VIEW bb.transition AS

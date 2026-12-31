@@ -51,9 +51,9 @@ install -m 600 secrets/identity_key /mnt/stick/
 
 ## How long backups stay
 
-35 days, or as `backups` in `bigbrotr.toml` says (`backups = "90 days"` in `[resources]`, 33 days at least). Three stay
-longer: the newest one at any age, the newest that an upgrade made, and the newest with a tag of yours. An `unreadable` one
-goes after its days, also with a tag; only when none reads, the last one stays. Before a risky change, make one with a tag:
+35 days on which one was made, or as `backups` in `bigbrotr.toml` says (`backups = "90 days"` in `[resources]`, 33 days at
+least). Two stay longer: the newest that an upgrade made, and the newest with a tag of yours. An `unreadable` one goes after
+its days, also with a tag. Before a risky change, make one with a tag:
 
 <!-- test: run:install -->
 ```sh

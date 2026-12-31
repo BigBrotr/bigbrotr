@@ -9,7 +9,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use super::keys::PARTITION;
-use super::{Copied, Form, Lock, Plan, Poorer, Stop, freed, keys, room};
+use super::{Copied, Form, Lock, Plan, Poorer, Stop, freed, keys, room, window};
 use crate::calendar::date;
 use crate::ops::{PER_PARTITION, bulk};
 use crate::pg::rows::repeats::{self, Table};
@@ -17,8 +17,17 @@ use crate::pg::rows::{derived, job, own_events};
 use crate::writer::{Lowering, REQUESTS};
 use crate::{Error, Store, ch_error};
 
-/// The rows of `deletion` that one statement of the selection holds in memory: 2 M took 0.3 GB.
+/// The rows of `deletion` that one statement of the selection holds in memory: 2 M took 0.3 GB. The authors of one first
+/// byte can have more.
 const MOST_REQUESTS: u64 = 2_000_000;
+
+/// The share of the memory of a statement from which a join of the selection goes on over the disk, so no author decides
+/// what it needs. It has three of them. Only a join can do that: an `IN` holds its whole set.
+const JOIN_SHARE: &str = "0.2";
+
+/// The keys that one statement of the copy holds in memory: 0.25 M took 0.07 GB. An author can mark each event of a month
+/// with one request.
+const MOST_KEYS: u64 = 250_000;
 
 /// The marked events that `--marked` lowers.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -128,19 +137,20 @@ impl Marks {
         }
         format!(
             "SELECT e.kind AS kind, e.pubkey AS pubkey, e.created_at AS created_at, e.id AS id, e.level AS level, \
-               multiIf(e.is_named OR a.target != '' AND a.until >= e.created_at, 'deleted', e.is_expired, 'expired', \
+               multiIf(n.is_named OR a.target != '' AND a.until >= e.created_at, 'deleted', e.is_expired, 'expired', \
                        v.is_asked AND v.until >= e.created_at, 'vanished', '') AS reason \
              FROM ( \
                SELECT kind, pubkey, created_at, id, level, \
                  if(kind IN (0, 3) OR kind BETWEEN 10000 AND 19999 OR kind BETWEEN 30000 AND 39999, \
                     concat(toString(kind), ':', lower(hex(pubkey)), ':', \
                            if(kind >= 30000, arrayFirst(t -> t[1] = 'd', tags)[2], '')), '') AS coordinate, \
-                 (substring(id, 1, 32), pubkey) IN \
-                   (SELECT target, author FROM deletion WHERE tk = 'e' AND {author}) AS is_named, \
+                 substring(id, 1, 32) AS target, \
                  arrayFirst(t -> t[1] = 'expiration', tags)[2] AS expiration, \
                  match(expiration, '^0*[1-9][0-9]{{0,18}}$') AND toUInt64OrZero(expiration) < {end} AS is_expired \
                FROM events FINAL \
                WHERE {pubkey} AND kind NOT IN {REQUESTS} AND ins <= {day} AND NOT (lowered = 1 AND level <= '{to}')) AS e \
+             LEFT ANY JOIN (SELECT target, author, true AS is_named FROM deletion WHERE tk = 'e' AND {author}) AS n \
+               ON n.target = e.target AND n.author = e.pubkey \
              LEFT ANY JOIN (SELECT target, author, max(del_ca) AS until FROM deletion \
                             WHERE tk = 'a' AND target != '' AND {author} GROUP BY target, author) AS a \
                ON a.target = e.coordinate AND a.author = e.pubkey \
@@ -202,6 +212,7 @@ pub(super) async fn plan(store: &Store, to: Poorer) -> Result<Plan, Error> {
                 to.as_str(),
                 marks.select(slice, to)
             ))
+            .with_setting("max_bytes_ratio_before_external_join", JOIN_SHARE)
             .fetch_all()
             .await
             .map_err(ch_error("read the marked events"))?;
@@ -250,11 +261,42 @@ pub(super) async fn write(store: &Store, lock: &Lock, id: u64, to: Poorer) -> Re
                  SELECT {id}, kind, pubkey, created_at, id FROM ({}) {PER_PARTITION}",
                 marks.select(slice, to)
             ))
+            .with_setting("max_bytes_ratio_before_external_join", JOIN_SHARE)
             .execute()
             .await
             .map_err(ch_error("write the keys of the marked events"))?;
     }
     Ok(())
+}
+
+/// The keys of the prune `run` in the partition `p`, in windows of at most `MOST_KEYS`, as filters on `created_at` and
+/// `id`, by which `prune_keys` is sorted.
+async fn windows(store: &Store, run: u64, p: u32) -> Result<Vec<String>, Error> {
+    let mut windows = Vec::new();
+    let mut from = window(p);
+    loop {
+        let last: Option<(u64, String)> = bulk::limited(store.clickhouse())
+            .query(&format!(
+                "SELECT created_at, hex(id) FROM prune_keys FINAL WHERE run = {run} AND {from} \
+                 ORDER BY created_at, id LIMIT 1 OFFSET {}",
+                MOST_KEYS - 1
+            ))
+            .fetch_optional()
+            .await
+            .map_err(ch_error("read the keys of the marked events"))?;
+        let Some((at, id)) = last else {
+            windows.push(from);
+            return Ok(windows);
+        };
+        // The index of the engine takes `created_at` alone, no pair.
+        windows.push(format!(
+            "{from} AND created_at <= {at} AND (created_at, id) <= ({at}, unhex('{id}'))"
+        ));
+        from = format!(
+            "{} AND created_at >= {at} AND (created_at, id) > ({at}, unhex('{id}'))",
+            window(p)
+        );
+    }
 }
 
 /// The partitions with a key that has no lowered row yet, each with the number of these keys, the smallest partition
@@ -267,14 +309,17 @@ async fn left(
     let mut left = Vec::new();
     let partitions = keys::months(store, lowering.run).await?;
     for p in room::smallest_first(store, "events", partitions).await? {
-        let rows: u64 = bulk::limited(store.clickhouse())
-            .query(&format!(
-                "SELECT count() FROM events FINAL WHERE {} {PER_PARTITION}",
-                lowering.missing(p, copied.has(p))
-            ))
-            .fetch_one()
-            .await
-            .map_err(ch_error("read the events to lower"))?;
+        let mut rows = 0;
+        for window in windows(store, lowering.run, p).await? {
+            rows += bulk::limited(store.clickhouse())
+                .query(&format!(
+                    "SELECT count() FROM events FINAL WHERE {} {PER_PARTITION}",
+                    lowering.missing(&window, copied.has(p))
+                ))
+                .fetch_one::<u64>()
+                .await
+                .map_err(ch_error("read the events to lower"))?;
+        }
         if rows > 0 {
             left.push((p, rows));
         }
@@ -295,8 +340,8 @@ pub(super) async fn next(
     Ok(left(store, lowering, copied).await?.first().copied())
 }
 
-/// Step 2: the lowered row of each key, one partition at a time, each under a check of the room of its rows and a proof
-/// of the lock. A step that runs again writes only the rows still missing, by `copied`.
+/// Step 2: the lowered row of each key, one partition at a time, each under a check of the room of its rows, and each
+/// window of its keys under a proof of the lock. A step that runs again writes only the rows still missing, by `copied`.
 pub(super) async fn lower(
     store: &Store,
     lock: &Lock,
@@ -305,8 +350,10 @@ pub(super) async fn lower(
 ) -> Result<(), Stop> {
     for (p, rows) in left(store, lowering, copied).await? {
         room::check(store, "events", p, Some(rows)).await?;
-        lock.prove().await?;
-        lowering.copy(store, p, copied.has(p)).await?;
+        for window in windows(store, lowering.run, p).await? {
+            lock.prove().await?;
+            lowering.copy(store, &window, copied.has(p)).await?;
+        }
         copied.add(p);
         if let Ok(part) = i32::try_from(p) {
             repeats::add(store.postgres(), Table::Events, part, rows).await?;

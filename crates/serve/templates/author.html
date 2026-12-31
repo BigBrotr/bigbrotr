@@ -86,7 +86,7 @@
   <div class="head"><h2 id="h-found">Where the events are</h2><span class="aside">the most events first</span></div>
   <table class="tbl rows mid"><thead><tr><th>Relay</th><th class="num">Events</th><th>Declared</th><th class="num">By authors who declare it</th><th>First day</th></tr></thead><tbody>
   {%- for (item, relay, events) in found.rows -%}
-  <tr><td class="lead">{{ relay }}</td><td class="num r" data-k="events">{% if let Some(events) = events %}<a href="{{ events }}">{{ fmt::number(item.events) }}</a>{% else %}{{ fmt::number(item.events) }}{% endif %}</td><td data-k="declared"><span class="words">{% if item.declared %}yes{% else %}no{% endif %}</span></td><td class="num" data-k="by authors who declare it">{{ self.declared_share(item) }}</td><td data-k="first day"><span class="d nowrap">{{ item.first_insert_day }}</span></td></tr>
+  <tr><td class="lead">{{ relay }}</td><td class="num r" data-k="events">{% if let Some(events) = events %}<a href="{{ events }}">{{ fmt::number(item.events) }}</a>{% else %}{{ fmt::number(item.events) }}{% endif %}</td><td data-k="declared"><span class="words">{% match item.declared %}{% when Some(true) %}yes{% when Some(false) %}no{% when None %}not known{% endmatch %}</span></td><td class="num" data-k="by authors who declare it">{{ self.declared_share(item) }}</td><td data-k="first day"><span class="d nowrap">{{ item.first_insert_day }}</span></td></tr>
   {%- endfor -%}
   </tbody></table>
   {{ found.line(["relay", "relays"], json.as_deref()) }}

@@ -788,7 +788,7 @@ fn method(doc: &AuthorDoc) -> Vec<Html> {
         ),
         (
             doc.relays_per_event.is_some(),
-            "Relays per event: the events of the last 90 days, the newest 2,000 of them, by how many relays this \
+            "Relays per event: the events of the last 90 days, the newest 1,000 of them, by how many relays this \
              installation saw holding each. On no relay that it declared: the author named relays for its events at \
              that time, and the event was seen on none of them.",
         ),
@@ -1342,7 +1342,7 @@ mod tests {
         // more events than the check takes: it says of which, and no number of the block is of the 90 days
         doc.checked_from = Some(1_796_083_200);
         let of_these = [
-            "its newest 10,000 events since 2026-12-01 · to 2026-12-09",
+            "its newest 1,000 events since 2026-12-01 · to 2026-12-09",
             "54 of 61",
         ];
         says(&doc, "declared", &of_these);

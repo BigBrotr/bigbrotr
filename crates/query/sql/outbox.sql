@@ -54,7 +54,17 @@ WITH
   (SELECT groupArray((JSONExtract(arg, 'kinds', 'Array(UInt16)'),
                       if(JSONHas(arg, 'before'), JSONExtractUInt(arg, 'before'), 0), at))
    FROM prunes WHERE what = 'kind') AS kinds_removed,
-  -- the events by the full key, so none of a key with the same first 8 bytes. A relay may drop a request to vanish.
+  -- the events by the full key, so none of a key with the same first 8 bytes. A relay may drop a request to vanish. One
+  -- value, read once: each use of a subquery of `events` would open the parts of these months again.
+  (SELECT groupArray((created_at, id, kind, ins, d, expiration)) FROM (
+     SELECT e.created_at AS created_at, e.id AS id, any(e.kind) AS kind, min(e.ins) AS ins,
+            any(if(e.kind >= 30000, arrayFirst(t -> t[1] = 'd', e.tags)[2], '')) AS d,
+            any(arrayFirst(t -> t[1] = 'expiration', e.tags)[2]) AS expiration
+     FROM bigbrotr.events AS e
+     WHERE e.kind IN (SELECT kind FROM bigbrotr.author_kind WHERE pubkey = {P}) AND e.kind NOT IN {RESTRICTED}
+       AND e.kind != 62 AND e.pubkey = {P} AND e.created_at >= e_from AND e.created_at < w_to
+       AND (e.created_at, e.kind, substring(e.id, 1, 8)) >= {OLDEST} AND e.ins <= {T}
+     GROUP BY created_at, id)) AS newest,
   ev AS (
     SELECT created_at, id, kind, d, ins > {OFF_TO} AS is_recorded,
            kind IN (0, 3) OR kind BETWEEN 10000 AND 19999 OR kind BETWEEN 30000 AND 39999 AS is_version,
@@ -69,15 +79,8 @@ WITH
                                            WHERE what = 'author' AND startsWith(arg, concat('"', lower(hex({P}))))))
            AND NOT arrayExists(p -> has(p.1, kind) AND if(p.2 > 0, month < p.2, created_at <= p.3), kinds_removed)
              AS is_kept
-    FROM (
-      SELECT e.created_at AS created_at, e.id AS id, any(e.kind) AS kind, min(e.ins) AS ins,
-             any(if(e.kind >= 30000, arrayFirst(t -> t[1] = 'd', e.tags)[2], '')) AS d,
-             any(arrayFirst(t -> t[1] = 'expiration', e.tags)[2]) AS expiration
-      FROM bigbrotr.events AS e
-      WHERE e.kind IN (SELECT kind FROM bigbrotr.author_kind WHERE pubkey = {P}) AND e.kind NOT IN {RESTRICTED}
-        AND e.kind != 62 AND e.pubkey = {P} AND e.created_at >= e_from AND e.created_at < w_to
-        AND (e.created_at, e.kind, substring(e.id, 1, 8)) >= {OLDEST} AND e.ins <= {T}
-      GROUP BY created_at, id)),
+    FROM (SELECT arrayJoin(newest) AS e, e.1 AS created_at, e.2 AS id, e.3 AS kind, e.4 AS ins, e.5 AS d,
+                 e.6 AS expiration)),
   -- the current version of each coordinate of the window
   winners AS (
     SELECT w.1 AS created_at, bitNot(w.2) AS id FROM (
@@ -143,7 +146,7 @@ WITH
     FROM bigbrotr.sightings AS s INNER JOIN addr AS a ON a.id = s.relay
     WHERE (s.created_at, s.id) IN (SELECT created_at, id FROM ev)),
   -- those that the relay still has to hold. `current` can lack the coordinate of a removed event, which the test of the
-  -- prunes takes out. The filter is here and not in `ev`: each use of `ev` would read its tables again.
+  -- prunes takes out. The filter is here and not in `ev`: each use of `ev` would read those tables again.
   passed AS (
     SELECT d.name AS name, d.is_recorded AS is_recorded, d.is_kept AS is_kept,
            (d.created_at, d.id, d.name) IN (SELECT created_at, event, name FROM covered) AS is_covered,

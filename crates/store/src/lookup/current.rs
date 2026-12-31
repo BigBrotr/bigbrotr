@@ -41,16 +41,17 @@ pub struct Version {
     pub id: EventId,
 }
 
-/// The way to the versions of a coordinate.
+/// What tells the versions of a coordinate.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum By {
     /// The key of `events`, for a kind without addresses.
     Key,
     /// The same, and the `d` of each event there.
     Address,
-    /// The same at the times that the locator `tags` has for the `d`.
-    Times,
 }
+
+/// The versions that a read found, and the rows that the engine read for them.
+type Found = (HashMap<Key, Versions>, u64);
 
 /// Kind, pubkey, and the hash of the `d`; zeros for a kind without addresses.
 type Key = (u16, [u8; 32], [u8; 32]);
@@ -128,8 +129,15 @@ fn of_authors(of: &[&Coordinate]) -> String {
     format!("(kind, pubkey) IN ({})", list(of, author))
 }
 
-/// The read of the times that `tags` has for the `d` of each of `of`.
-fn times(of: &[&Coordinate]) -> String {
+/// The read of the times that `locator` has for each of `of`: `by_author` for the kind, `tags` for the `d`.
+fn times(locator: Locator, of: &[&Coordinate]) -> String {
+    if locator == Locator::ByAuthor {
+        return format!(
+            "SELECT created_at FROM bigbrotr.by_author WHERE pk8 IN ({}) AND kind IN ({})",
+            list(of, |c| unhex(&c.pubkey.0[..8])),
+            list(of, |c| c.kind.0.to_string())
+        );
+    }
     let rows: Vec<String> = of
         .iter()
         .map(|c| {
@@ -143,8 +151,15 @@ fn times(of: &[&Coordinate]) -> String {
     )
 }
 
-/// The versions `from` to `from + take` of each of `of`, the newest first, at equal `created_at` the lowest id first.
-fn newest(of: &[&Coordinate], by: By, until: Option<u64>, (from, take): (usize, usize)) -> String {
+/// The versions `from` to `from + take` of each of `of`, the newest first, at equal `created_at` the lowest id first: all, or
+/// with the look `before` at a locator those at its times. It can lack the rows of the epochs that are not acknowledged:
+/// their times come from `by_arrival`, which names each body before it is stored.
+fn newest(
+    of: &[&Coordinate],
+    (by, before): (By, Option<&Look>),
+    until: Option<u64>,
+    (from, take): (usize, usize),
+) -> String {
     // the short columns first: they leave few rows whose tags are read
     let mut stored = of_authors(of);
     if let Some(until) = until {
@@ -152,12 +167,19 @@ fn newest(of: &[&Coordinate], by: By, until: Option<u64>, (from, take): (usize, 
     }
     let address = match by {
         By::Key => "toFixedString('', 32)",
-        By::Address | By::Times => "BLAKE3(arrayFirst(t -> t[1] = 'd', tags)[2])",
+        By::Address => "BLAKE3(arrayFirst(t -> t[1] = 'd', tags)[2])",
     };
-    if by == By::Times {
-        let _ = write!(stored, " AND created_at IN ({})", times(of));
+    if let Some(before) = before {
+        let author = |c: &Coordinate| format!("({}, {})", c.kind.0, unhex(&c.pubkey.0[..4]));
+        let _ = write!(
+            stored,
+            " AND created_at IN ({} UNION ALL SELECT created_at FROM bigbrotr.by_arrival WHERE {} AND (kind, pk4) IN ({}))",
+            times(before.locator, of),
+            before.epochs(),
+            list(of, author)
+        );
     }
-    if by != By::Key {
+    if by == By::Address {
         let of = list(of, |c| {
             let (kind, pubkey, address) = key(c);
             format!("({kind}, {}, {})", unhex(&pubkey), unhex(&address))
@@ -183,15 +205,12 @@ impl Door<'_> {
 impl Reads<'_> {
     /// `Door::versions`; with `until` of the versions up to this `created_at` alone.
     ///
-    /// One author can have millions of `d` tags of one kind, as a key that signs an assertion for each user: the locator
-    /// `tags` finds the times of the asked ones, where that takes fewer rows. It can lack a row (`is_whole`), and an event
-    /// with no `d` tag has the empty `d` and no row there: then the engine reads all events of the key and the kind.
+    /// An event with no `d` tag has the empty `d` and no row in `tags`, so no locator leads to it.
     pub(super) async fn versions(
         &self,
         of: &[Coordinate],
         until: Option<u64>,
     ) -> Result<(Vec<Versions>, u64), LookupError> {
-        let (mut found, mut read) = (HashMap::new(), 0);
         let (mut keys, mut empty, mut named) = (Vec::new(), Vec::new(), Vec::new());
         for c in of {
             match c.kind.class() {
@@ -200,46 +219,68 @@ impl Reads<'_> {
                 _ => keys.push(c),
             }
         }
-        if !named.is_empty() {
-            let before = self.door.store.look(Locator::Tags).await?;
-            let is_found = before.complete().is_ok() && self.is_least_by_times(&named).await? && {
-                read += self.newest(&named, By::Times, until, &mut found).await?;
-                let is_absent = |c: &&Coordinate| !found.contains_key(&key(c));
-                let absent: Vec<_> = named.iter().copied().filter(is_absent).collect();
-                self.is_whole(&before, &absent).await?
-            };
-            if !is_found {
-                found.clear();
-                empty.append(&mut named);
+        let (mut found, mut read) = (HashMap::new(), 0);
+        for (by, locator, of) in [
+            (By::Key, Some(Locator::ByAuthor), keys),
+            (By::Address, Some(Locator::Tags), named),
+            (By::Address, None, empty),
+        ] {
+            if of.is_empty() {
+                continue;
             }
+            if let Some(locator) = locator {
+                let found_at = Box::pin(self.by_times(&of, (by, locator), until));
+                let (versions, rows) = found_at.await?;
+                read += rows;
+                if let Some(versions) = versions {
+                    found.extend(versions);
+                    continue;
+                }
+            }
+            let (versions, rows) = self.newest(&of, (by, None), until).await?;
+            read += rows;
+            found.extend(versions);
         }
-        read += self.newest(&keys, By::Key, until, &mut found).await?;
-        read += self.newest(&empty, By::Address, until, &mut found).await?;
         let of = of.iter().map(|c| found.get(&key(c)).cloned());
         Ok((of.map(Option::unwrap_or_default).collect(), read))
     }
 
-    /// Whether a read through `tags` since the look `before` missed nothing. It found nothing of `absent`: the record has none
-    /// of them only where no epoch that is not acknowledged has a body of the author and the kind.
-    async fn is_whole(&self, before: &Look, absent: &[&Coordinate]) -> Result<bool, LookupError> {
-        if absent.is_empty() {
-            let later = self.door.store.look(before.locator).await?;
-            return Ok(before.proves_miss(&later).is_ok());
+    /// The versions of `of` at the times that `locator` has, with the rows that were read; none where it can lack one or
+    /// costs more.
+    ///
+    /// `events` has the time after the author, so a read that names none opens the parts of every month: 126 of them for
+    /// the relay list of an author, and 16 at the times of its versions (measured). And one author can have millions of `d`
+    /// tags of one kind, as a key that signs an assertion for each user.
+    async fn by_times(
+        &self,
+        of: &[&Coordinate],
+        (by, locator): (By, Locator),
+        until: Option<u64>,
+    ) -> Result<(Option<HashMap<Key, Versions>>, u64), LookupError> {
+        let before = self.door.store.look(locator).await?;
+        if before.complete().is_err() || !self.is_least(of, locator).await? {
+            return Ok((None, 0));
         }
-        let author = |c: &Coordinate| format!("({}, {})", c.kind.0, unhex(&c.pubkey.0[..4]));
-        let of = format!("(kind, pk4) IN ({})", list(absent, author));
-        Ok(self.lacks(before, &of).await?.is_ok())
+        let (found, read) = self.newest(of, (by, Some(&before)), until).await?;
+        let later = self.door.store.look_again(locator).await?;
+        let is_whole = before.proves_absence(&later, false).is_ok();
+        Ok((is_whole.then_some(found), read))
     }
 
-    /// Whether `tags` has fewer rows for the `d` of `of` than their authors have events of the kind. Anybody can write
-    /// events with the `d` of another author, and many share one, as `general` of NIP-38: those events never make the
-    /// address of an author dearer than what the author wrote.
-    async fn is_least_by_times(&self, of: &[&Coordinate]) -> Result<bool, LookupError> {
+    /// Whether the times of `locator` are the cheaper way to `of`. A row of `by_author` is two small columns, so all of an
+    /// author with two million events take a third of the time of `events` (measured), if the user may read so many.
+    /// In `tags` anybody can write events with the `d` of another author, and many share one, as `general` of NIP-38: those
+    /// events never make the address of an author dearer than what the author wrote.
+    async fn is_least(&self, of: &[&Coordinate], locator: Locator) -> Result<bool, LookupError> {
+        let times = self.estimate(&times(locator, of)).await?;
+        if locator == Locator::ByAuthor {
+            return Ok(times < u64::MAX);
+        }
         let events = format!(
             "SELECT created_at FROM bigbrotr.events WHERE {}",
             of_authors(of)
         );
-        Ok(self.estimate(&times(of)).await? < self.estimate(&events).await?)
+        Ok(times < self.estimate(&events).await?)
     }
 
     /// The rows that the engine takes for `sql`, `u64::MAX` where they are more than its user may read.
@@ -256,17 +297,16 @@ impl Reads<'_> {
         }
     }
 
-    /// Puts the versions of each of `of` into `found`, and gives the rows that the engine read. The newest version is the
-    /// current one but where it is dated ahead, which an author can do any number of times: then the next ones are read,
-    /// each time more of them.
+    /// The versions of each of `of`. The newest version is the current one but where it is dated ahead, which an author can do
+    /// any number of times: then the next ones are read, each time more of them.
     async fn newest(
         &self,
         of: &[&Coordinate],
-        by: By,
+        by: (By, Option<&Look>),
         until: Option<u64>,
-        found: &mut HashMap<Key, Versions>,
-    ) -> Result<u64, LookupError> {
-        let (mut open, mut read) = (of.to_vec(), 0);
+    ) -> Result<Found, LookupError> {
+        let (mut found, mut read) = (HashMap::<Key, Versions>::new(), 0);
+        let mut open = of.to_vec();
         let (mut from, mut take) = (0, 1);
         while !open.is_empty() {
             let (page, rows) = self
@@ -313,6 +353,6 @@ impl Reads<'_> {
             open.retain(|c| found.get(&key(c)).is_some_and(has_more));
             take = (take * 16).min(PAGE / open.len().max(1)).max(1);
         }
-        Ok(read)
+        Ok((found, read))
     }
 }

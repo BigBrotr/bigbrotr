@@ -8,15 +8,30 @@ Who are you? Started as an agent (`.claude/agents/`): your file and this one. To
 
 ## The best form of today
 
-The product keeps no trace of the way it was made: only the lines that it needs, in the best form that is known now.
+The product keeps no trace of the way it was made: only what it needs, in the best form that is known now.
 
-- Write it as new, in the fewest lines that say it clearly, then change every caller, table, test and text that follows, in any lane. That a thing is there is no reason to keep it. A property that a test holds today is held after, and a format, a key or a decision changes with its row in `DECISIONS.md`.
+- Write it as new, in the best form ("What good is", below), then change every caller, table, test and text that follows, in any lane. That a thing is there is no reason to keep it. A property that a test holds today is held after, and a format, a key or a decision changes with its row in `DECISIONS.md`.
 - One fact has one place, in code and in texts: a change of what is true deletes the old sentence and writes no story beside the new one. The state of one thing is one value, which ends with it. A text does not repeat what the code, the schema or the help says; for a part with no code it says "not built yet" with its open issue.
 - No old form beside the new, no mechanism beside one that does its job, no dead code, one-user layer, no path in the product that only a test takes (but the features `test-dial` and `test-clock`).
-- No repair over a repair: a rule that was repaired and fails again is written again as the smallest rule that is never wrong, and the old code goes whole.
+- No repair over a repair: a rule that was repaired and fails again is written again as the simplest rule that is never wrong, and the old code goes whole.
 - A length is judged by reading: as long as the matter needs, and no longer. No count of words or lines is a goal.
 
-What the product promises, before any detail:
+### What good is
+
+The best production code that can be written for this project. All of these hold together; when two pull apart, right comes first, then clear, then the rest. After each one, its red flags: a finding names the flag and shows the better form.
+
+- **Right**: it does what it promises, also at the edge, after a kill and with a hostile input, and a test shows it. *An error dropped; a wrong state that a type could forbid.*
+- **Simple**: the plainest design that solves the whole problem. *A layer, state or option with one user; a special case that a better rule would not need.*
+- **Short**: nothing stands there that could go. Short comes from a better design, never from tight code or from a check that is left out. *The same knowledge in two places; code that nothing reaches.*
+- **Clear**: a stranger finds the place in one try and understands it in one read. *A vague name; a function that must be read together with another one.*
+- **In order**: one thing has one place, parts meet at few and narrow points, and the next change touches one place. *One decision known to two modules; a function that only passes on.*
+- **Efficient**: no read, write, wait or copy that the answer does not need. *A read for each row; a cost that grows with the whole record.*
+- **Sturdy**: an error is handled where something can be done about it, and a failure shows where it is and what to do. *A queue, a wait, a retry or memory without a bound.*
+- **Even**: the same kind of thing has the same form everywhere. *Two forms for one thing; a `bool` whose meaning the call does not show.*
+
+The yardsticks: Beck's four rules of simple design, "A Philosophy of Software Design" (Ousterhout), Google's guide for code review, the Rust API Guidelines, ISO/IEC 25010; for tests Beck's Test Desiderata. Not taken from "Clean Code": functions of a few lines as a goal, a comment as a failure. A function is as long as its one idea.
+
+### What the product promises, before any detail
 
 - The record never claims more than it saw: unknown is not zero, and nothing is lost in silence.
 - Live never waits for history, for a job or for upkeep.
@@ -75,6 +90,7 @@ Few and good: together they cover all that the product does, and each one would 
 - **Deep where it is dangerous**: what can lose or falsify data, what a stranger can send, what a stop can cut in half, what is counted. There every edge has its case: empty, one, the largest, twice, late, out of order, cut, refused, the turn of a day, a month and a year.
 - **A test of one function alone** only where the function is hard by itself (a parser, a cut, a count) and the cases are too many to go through the product.
 - None for what the compiler or another test holds, for a constant, or for the words of a text.
+- It is red when what the product does changes, and only then; what is red says what is broken; the same result in any order, on any machine, at any hour.
 - A test names its property and an independent source of truth; a sentence of our own specification is none. One property has one test.
 - **Where a test stands**: in `tests/`, named by what the user asks and not by the file that answers. Rust lets only code of the same crate see what is private, so the test of a private piece that is hard by itself stands beside it, in a file of its own (`cut.rs`, `cut/tests.rs`). No test stands inside a file of the product.
 - One kit of events, relays and engines for all, one form for every file. Real engines of `compose.yaml`, never a mock; one database `t_UNIXSECONDS_RANDOM` per test; no sleep and no verdict by the wall clock.
@@ -86,7 +102,7 @@ In what your pull request writes or touches: repair it there. Any other find has
 | The find | Its home |
 |---|---|
 | Lost or false data, a stop, a hole for a stranger, a wrong answer in normal use | an issue of the milestone `0.1.0`, label `correctness`; after the release, of the step that runs |
-| Anything that could be shorter, clearer or cheaper | one line on the issue of its part in the milestone `The rewrite` |
+| Anything that could be clearer, simpler or cheaper | one line on the issue of its part in the milestone `The rewrite` |
 | An idea for more product | a `later` issue of one sentence |
 
 One cause, one issue: search the open ones first.
