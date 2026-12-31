@@ -175,8 +175,8 @@ fn delay(doc: &StatusHoursDoc, collects: bool) -> Moved {
         id: "delay",
         of: frame.what.to_owned(),
         text: "The time from the receipt of a live event to its row in the database, which every page reads: 95 of \
-               100 events were faster. It is measured over one minute of each hour, and not in the first ten minutes after a start; a day and \
-               two weeks show the highest one. History that is read later is not in it."
+               100 events of a minute were faster. Each minute is measured, but for the first ten after a start, and an hour, a day \
+               and two weeks show the slowest one. History that is read later is not in it."
             .to_owned(),
     };
     Moved {

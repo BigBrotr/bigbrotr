@@ -49,21 +49,17 @@ fn files_in(engine: &str) -> Vec<(u32, String, String)> {
     let mut out: Vec<_> = std::fs::read_dir(dir)
         .unwrap()
         .map(|e| e.unwrap().path())
-        .filter(|p| {
-            p.extension().is_some_and(|x| x == "sql")
-                && !p.ends_with("statistics.sql")
-                && !p.ends_with("views.sql")
-        })
-        .map(|p| {
+        .filter(|p| p.extension().is_some_and(|x| x == "sql"))
+        .filter_map(|p| {
             let stem = p.file_stem().unwrap().to_str().unwrap().to_owned();
-            let (n, name) = stem.split_once('_').unwrap();
-            (
+            let (n, name) = stem.split_once('_')?;
+            Some((
                 n.parse().unwrap(),
                 name.to_owned(),
                 fingerprint(
                     &(std::fs::read_to_string(&p).unwrap()).replace("{restricted_kinds}", HIDDEN),
                 ),
-            )
+            ))
         })
         .collect();
     out.sort();
@@ -395,29 +391,23 @@ async fn newer_schema_refused() {
 }
 
 /// The ClickHouse schema of a pair: each table with its `CREATE` text without the mark of a table of the statistics, the
-/// database name taken out, also where a view has it as the argument of `merge`, and each grant on the database, sorted here: an `ORDER BY` after a `UNION ALL`
-/// sorts only its last `SELECT`, and the server returns the two parts in either order.
+/// database name taken out, also where a view has it as the argument of `merge`.
 async fn ch_schema(db: &TempDb) -> Vec<(String, String)> {
     let rows: Vec<(String, String)> = db
         .clickhouse()
         .query(
             "SELECT name, replaceRegexpOne(create_table_query, ' COMMENT \\'statistics.sql \\\\w+ \\\\w+\\'$', '') \
-             FROM system.tables WHERE database = currentDatabase() \
-             UNION ALL SELECT concat('grant to ', assumeNotNull(user_name)), toString(access_type) \
-             FROM system.grants WHERE database = currentDatabase() AND user_name IS NOT NULL",
+             FROM system.tables WHERE database = currentDatabase() ORDER BY name",
         )
         .fetch_all()
         .await
         .unwrap();
-    let mut rows: Vec<_> = rows
-        .into_iter()
+    rows.into_iter()
         .map(|(n, q)| {
             let q = q.replace(&format!("{}.", db.name()), "");
             (n, q.replace(&format!("'{}'", db.name()), "''"))
         })
-        .collect();
-    rows.sort();
-    rows
+        .collect()
 }
 
 /// The cases of `stopped_file_finishes` that run at once, each on a pair of its own. 4: the cores of a hosted runner;
@@ -432,18 +422,13 @@ const CASES_AT_ONCE: usize = 4;
 // tables. `migrate` itself, with the mark of a real run, finishes a stop after the first, the middle and the last
 // statement (`stopped_at`).
 // Source of truth: the files of migrations/, hashed here, the ledger DDL of docs/spec/data.md#migrations, and a
-// pair that the test migrated in one run, whose grants are of the same users.
+// pair that the test migrated in one run.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)] // a worker per case: Drop of a TempDb blocks its thread
 async fn stopped_file_finishes() {
     let once = TempDb::unmigrated().await;
     migrate(once.store(), Mode::Apply).await.unwrap();
     let whole = Arc::new(ch_schema(&once).await);
     drop(once);
-    assert!(
-        whole
-            .iter()
-            .any(|(n, g)| n == "grant to collect" && g == "INSERT")
-    );
     let ledger = Arc::new(files_in("clickhouse"));
     let mut running = JoinSet::new();
     for share in 0..CASES_AT_ONCE {

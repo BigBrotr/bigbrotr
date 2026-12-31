@@ -50,13 +50,6 @@ pub const REGISTRY: &str =
 pub const GOVERNOR: &str =
     "postgresql('postgres:5432', 'bigbrotr', 'governor', 'bigbrotr', 'bigbrotr')";
 
-/// The SQL users of the user step of `migrate` (docs/spec/deploy.md#secrets): the `secrets` of `migrate` in
-/// tests/load/compose.yaml, one file `ch_<user>` each.
-const SECRET_USERS: [&str; 4] = ["collect", "census", "reader", "reader_public"];
-/// The password of the engine URLs of the stack. Each secret file holds it, so the user step changes no login:
-/// `collect` and `reader` log in with it.
-const PASSWORD: &str = "bigbrotr";
-
 /// The `bandwidth` of the `bigbrotr.toml` of the stack, in bytes a second (`20MB/s`).
 pub const BANDWIDTH_BYTES_S: u64 = 20_000_000;
 
@@ -157,45 +150,6 @@ fn take_ports(
     Ok(claims)
 }
 
-/// Writes `<secrets>/ch_<user>` for each user of `SECRET_USERS`: the line `PASSWORD`, mode 0600, owned by this
-/// process (the file rules of docs/spec/security.md#secrets); returns `<uid>:<gid>` of the files, as which `migrate`
-/// runs. Each file is written in full under a name of its own, then renamed over the name of the user, so a reader
-/// never sees a part of it and a link at that name is replaced, not followed. `secrets` must be a folder, not a link.
-fn write_secrets(secrets: &Path) -> io::Result<String> {
-    use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt};
-    std::fs::DirBuilder::new()
-        .recursive(true)
-        .mode(0o700)
-        .create(secrets)?;
-    if !std::fs::symlink_metadata(secrets)?.is_dir() {
-        return Err(failed(
-            "the secrets folder of the stack",
-            format!("{} is not a folder", secrets.display()),
-        ));
-    }
-    let mut owner = String::new();
-    for user in SECRET_USERS {
-        let part = secrets.join(format!(".ch_{user}.part"));
-        match std::fs::remove_file(&part) {
-            Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(e),
-            _ => {}
-        }
-        let mut file = std::fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .mode(0o600)
-            .open(&part)?;
-        // The umask can take bits off the mode of `open`.
-        file.set_permissions(std::fs::Permissions::from_mode(0o600))?;
-        writeln!(file, "{PASSWORD}")?;
-        file.sync_all()?;
-        let meta = file.metadata()?;
-        owner = format!("{}:{}", meta.uid(), meta.gid());
-        std::fs::rename(&part, secrets.join(format!("ch_{user}")))?;
-    }
-    Ok(owner)
-}
-
 /// The shape of the stack that `config check` derived from `memory`.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Shape {
@@ -214,8 +168,7 @@ fn failed(what: &str, detail: impl std::fmt::Display) -> io::Error {
 }
 
 impl Stack {
-    /// Writes `bigbrotr.toml`, `seeds.txt`, `collect.env` and the secret files of `migrate` (`write_secrets`) into
-    /// `dir` for the relays `urls` (the names of `relay_url`), whose names `BB_TEST_HOSTS` gives the addresses `ips`.
+    /// Writes `bigbrotr.toml`, `seeds.txt` and `collect.env` into `dir` for the relays `urls` (the names of `relay_url`), whose names `BB_TEST_HOSTS` gives the addresses `ips`.
     /// `share` is the share of the network events of each relay, for the seed lines.
     pub fn prepare(
         compose: &Path,
@@ -263,7 +216,6 @@ impl Stack {
             hosts.join(",")
         );
         std::fs::write(dir.join("collect.env"), env)?;
-        let owner = write_secrets(&dir.join("secrets"))?;
         Ok(Stack {
             compose: vec![compose.to_owned()],
             project: run_project(),
@@ -272,7 +224,6 @@ impl Stack {
                 ("BB_LOAD_DIR", dir.display().to_string()),
                 ("BB_LOAD_CH_PORT", ch_port.to_string()),
                 ("BB_LOAD_PG_PORT", pg_port.to_string()),
-                ("BB_LOAD_USER", owner),
                 ("BB_LOAD_CHECK_SECS", CHECK_SECS.to_string()),
                 (
                     "BB_LOAD_START_RETRIES",
@@ -489,10 +440,37 @@ impl Stack {
         })
     }
 
+    /// Writes the users of ClickHouse, with the limits that `bigbrotr.toml` gives on the cores of the stack, by the image
+    /// that `shape` built (gates/access-file).
+    fn access_file(&self) -> io::Result<()> {
+        use std::os::unix::fs::MetadataExt;
+        let dir = std::path::absolute(self.dir.join("access"))?;
+        std::fs::create_dir_all(&dir)?;
+        let owner = std::fs::metadata(&dir)?;
+        let owner = format!("{}:{}", owner.uid(), owner.gid());
+        let mount = format!("{}:/run/bigbrotr", dir.display());
+        let image = format!("bigbrotr-loadtest/bigbrotr:{}", self.project);
+        let cpus = std::env::var("BB_LOAD_CPUS").unwrap_or_default();
+        let root = super::git(&["rev-parse", "--show-toplevel"])?;
+        let out = Command::new(Path::new(&root).join("gates/access-file"))
+            .arg(&dir)
+            .arg(self.dir.join("bigbrotr.toml"))
+            .args(["docker", "run", "--rm", "--cpuset-cpus", &cpus])
+            .args(["--user", &owner, "-v", &mount, "-w", "/run/bigbrotr"])
+            .args(["-e", "BIGBROTR_SECRETS_DIR=/run/bigbrotr/secrets", &image])
+            .output()?;
+        if !out.status.success() {
+            let err = String::from_utf8_lossy(&out.stderr);
+            return Err(failed("gates/access-file", err.trim()));
+        }
+        Ok(())
+    }
+
     /// Removes any stack of an earlier run with its volumes, then starts this one with the memory limits of `shape`
     /// and waits until collect is healthy: its first epoch is acknowledged.
     pub fn up(&mut self, shape: &Shape) -> io::Result<()> {
         self.down()?;
+        self.access_file()?;
         self.env
             .push(("BB_LOAD_CH_MEM", shape.clickhouse_bytes.to_string()));
         self.env
@@ -585,8 +563,7 @@ impl Stack {
         format!("http://bigbrotr:bigbrotr@127.0.0.1:{}", self.ch_port)
     }
 
-    /// The ClickHouse of the stack as `reader`, whose password migrate sets to the one of its engine URL when no
-    /// secret file names another (migrations/clickhouse/views.sql).
+    /// The ClickHouse of the stack as `reader`, whose password `gates/access-file` gives.
     pub fn reader_url(&self) -> String {
         format!("http://reader:bigbrotr@127.0.0.1:{}", self.ch_port)
     }

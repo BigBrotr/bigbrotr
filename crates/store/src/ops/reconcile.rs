@@ -4,6 +4,7 @@
 
 use std::collections::HashSet;
 
+use bigbrotr_core::clock;
 use bigbrotr_core::url::canonical;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -150,7 +151,7 @@ pub async fn relays(store: &Store) -> Result<Copied, Error> {
             .execute(
                 "INSERT INTO relay (id, url, norm_version, host, network, state, state_at, secret_path, \
                                     discovered_at, discovered_source) OVERRIDING SYSTEM VALUE \
-                 VALUES ($1, $2, $3, $4, $5, 'active', now(), $6, \
+                 VALUES ($1, $2, $3, $4, $5, 'active', $9, $6, \
                          timestamptz 'epoch' + $7::bigint * interval '1 millisecond', $8) \
                  ON CONFLICT DO NOTHING",
                 &[
@@ -162,6 +163,7 @@ pub async fn relays(store: &Store) -> Result<Copied, Error> {
                     &(c.secret_path != 0),
                     &c.discovered_at,
                     &c.discovered_source,
+                    &clock::now(),
                 ],
             )
             .await

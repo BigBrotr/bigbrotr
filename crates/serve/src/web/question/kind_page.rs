@@ -1,8 +1,6 @@
 //! `/kinds/{kind}`: one kind (docs/spec/web.md#kinds): what it is, how much of it there is, who signs it and where it is
 //! held. Its numbers are those of the documents of the questions with `kinds` of this one.
 
-use std::time::SystemTime;
-
 use askama::Template;
 use axum::extract::{Path, RawQuery};
 use bigbrotr_core::doc::{
@@ -11,7 +9,7 @@ use bigbrotr_core::doc::{
 };
 use bigbrotr_core::policy::KindClass;
 use bigbrotr_core::time::Date;
-use bigbrotr_core::{Level, unix_ms};
+use bigbrotr_core::{Level, clock};
 use bigbrotr_query::missing::Part;
 use bigbrotr_query::stats::{
     self, AuthorVolumeAsk, DelayAsk, EventsAsk, GIFT_WRAP, GroupsAsk, Range, ReplicationAsk, Sort,
@@ -20,7 +18,7 @@ use bigbrotr_query::{KindsAsk, ReadError};
 
 use super::author_volume::Volume;
 use super::count::{Denominator, Then, reading, then_said};
-use super::delay::under;
+use super::delay::of_month;
 use super::events::months_with_events;
 use super::kind_list;
 use super::over_time::{Line, MOST_DAYS, OverTime};
@@ -107,7 +105,7 @@ pub(super) async fn kind(
     let Some(kind) = number.filter(|number| number.to_string() == kind) else {
         return Err(Problem::no_route("a kind is a number from 0 to 65535"));
     };
-    let now_ms = unix_ms(SystemTime::now());
+    let now_ms = clock::now_ms();
     let asks = KindsAsk {
         kinds: vec![kind],
         families: Vec::new(),
@@ -369,10 +367,7 @@ fn shown(
     };
     let periods = events_by_month(doc);
     notices.extend(unfinished(context, &doc.complete, &doc.missing));
-    notices.extend(behind(
-        &doc.complete.complete_to,
-        unix_ms(SystemTime::now()),
-    ));
+    notices.extend(behind(&doc.complete.complete_to, clock::now_ms()));
     page.page.as_of_ms = Some(counted.as_of_ms());
     page.page.method = HOW.map(fmt::said).into_iter().chain([terms(of)]).collect();
     let span = own.span(&doc.range, Period::Month);
@@ -638,13 +633,15 @@ fn tiles(context: &Context, kind: u16, read: &Read, of: &OfMonth) -> Vec<Tile> {
             let mut items = doc.items.iter().flatten();
             match items.find(|item| item.events_live > 0) {
                 Some(item) => {
-                    let line = format!(
-                        "after its date, for half of the {} that came live",
-                        fmt::counted(item.events_live, "event")
-                    );
+                    let live = fmt::counted(item.events_live, "event");
+                    let line = item.p50_s.map(|_| {
+                        fmt::said(&format!(
+                            "after its date, for half of the {live} that came live"
+                        ))
+                    });
                     Tile {
-                        lines: vec![fmt::said(&line)],
-                        ..tile(words, state, under(item.p50_s), "delay")
+                        lines: line.into_iter().collect(),
+                        ..tile(words, state, of_month(item, item.p50_s), "delay")
                     }
                 }
                 None => {

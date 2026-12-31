@@ -1,6 +1,7 @@
 //! The events (docs/spec/api.md#res-event, #res-event-relays, #res-events, #counts).
 
 use axum::extract::Path;
+use bigbrotr_core::clock;
 use bigbrotr_core::doc::{CountDoc, EventDoc, EventRelaysDoc, EventsDoc, Links};
 use bigbrotr_core::nip19::{EVENT_FORMS, Input, decode};
 use bigbrotr_core::time::Axis;
@@ -10,7 +11,7 @@ use super::given::{
     At, CountGroups, Cursor, EventFilter, EventId, EventOrder, EventPage, FilterBody, Holders,
     NoPage, Paged,
 };
-use super::{Answer, instant, now_ms};
+use super::{Answer, instant};
 use crate::http::params::{self, Asked, Counted, Params};
 use crate::http::{Caller, Document, Routes};
 
@@ -29,7 +30,8 @@ async fn event(caller: Caller, Path(id): Path<String>, mut p: Params) -> Answer<
     let at = p.one("at", instant);
     p.done()?;
     let id = params::part("id", &id, reference)?;
-    let at_ms = at.map(|t| i64::try_from(t.resolve(Axis::Clock, now_ms())).unwrap_or(i64::MAX));
+    let at_ms =
+        at.map(|t| i64::try_from(t.resolve(Axis::Clock, clock::now_ms())).unwrap_or(i64::MAX));
     let core = caller.query();
     let found = core.event_found(&id, at_ms, caller.budget()).await?;
     let (seen, marked) = caller
@@ -70,7 +72,7 @@ async fn relays(caller: Caller, Path(id): Path<String>, mut p: Params) -> Answer
 async fn events(caller: Caller, asked: Asked) -> Answer<EventsDoc> {
     let Asked { filter, cursor } = asked;
     let (core, budget) = (caller.query(), caller.budget());
-    let newest = Newest::ToNow(now_ms());
+    let newest = Newest::ToNow(clock::now_ms());
     let wait = Wait::of(budget);
     let rows = core.rows(&filter, newest, cursor.as_ref(), None, budget, &wait);
     let both = async {

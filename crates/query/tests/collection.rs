@@ -1377,7 +1377,6 @@ async fn facts_of_a_choice() {
     let view = "SELECT relay, kind, horizon_s FROM bb.retention_horizon ORDER BY access LIMIT 1 BY relay, kind";
     let target = Target {
         database: db.name().to_owned(),
-        reads_threads: 1,
     };
     let view = db.clickhouse().query(&target.statement(view));
     let mut view: Vec<(String, Option<u16>, i64)> = view.fetch_all().await.unwrap();

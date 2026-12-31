@@ -738,7 +738,6 @@ pub(crate) async fn again(db: &TempDb) {
 pub(crate) fn views(db: &TempDb, sql: &str) -> String {
     Target {
         database: db.name().to_owned(),
-        reads_threads: 1,
     }
     .statement(sql)
 }

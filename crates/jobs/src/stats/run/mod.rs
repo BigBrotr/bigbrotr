@@ -14,6 +14,7 @@ mod slices;
 
 use std::time::{Duration, Instant};
 
+use bigbrotr_core::clock;
 use bigbrotr_store::Store;
 use bigbrotr_store::client::{Query, RowStream};
 use bigbrotr_store::disk::DiskFreeMin;
@@ -107,7 +108,7 @@ pub async fn statement(
     params: Params<'_>,
     kind: &str,
 ) -> Result<(), Error> {
-    send(job, session, open(job.store, sql, params, kind)?, kind).await?;
+    send(job, session, || open(job.store, sql, params, kind), kind).await?;
     Ok(())
 }
 
@@ -122,15 +123,17 @@ pub(crate) async fn settled(
     place::settle(job.store, next).await
 }
 
-/// Sends `query`, a block that fills a table (`statement`), and says how long the engine worked on it.
+/// Sends the query of `open`, a block that fills a table (`statement`), and says how long the engine worked on it. It is
+/// opened after the wait, which can take hours, for it has its time in it.
 async fn send(
     job: Job<'_>,
     session: &Session,
-    query: Query,
+    open: impl FnOnce() -> Result<Query, bigbrotr_store::Error>,
     kind: &str,
 ) -> Result<Duration, Error> {
     let _turn = may_start(job).await?;
     session.prove().await?;
+    let query = open()?;
     let start = Instant::now();
     query.execute().await.map_err(failed(kind))?;
     Ok(start.elapsed())
@@ -198,14 +201,18 @@ pub(crate) async fn removed(job: Job<'_>, what: &[&str]) -> Result<Vec<(u32, u64
 }
 
 /// `sql` on the bulk door with its parameters, not sent yet. A `?` of the SQL stays a `?`: the values of a job
-/// statement have names.
+/// statement have names. `{sent_ms:Int64}` is the time of this call, Unix ms.
 pub(crate) fn open(
     store: &Store,
     sql: &str,
     params: Params<'_>,
     kind: &str,
 ) -> Result<Query, bigbrotr_store::Error> {
-    let query = store.job_query(&sql.replace('?', "??"), kind)?;
+    let mut query = store.job_query(&sql.replace('?', "??"), kind)?;
+    // Only where it is named: a statement with a parameter is a form, and the engine cuts the SQL in one at 128 KiB.
+    if sql.contains("{sent_ms:") {
+        query = query.param("sent_ms", clock::now_ms());
+    }
     Ok(params
         .iter()
         .fold(query, |query, (name, value)| match value {

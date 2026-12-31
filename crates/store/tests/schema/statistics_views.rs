@@ -363,9 +363,9 @@ async fn v05_question_views_exact() {
 // Property: bb.delay_summary gives the events of a month and kind from kind_day, those with a live arrival from
 // delay_first, both up to the last insert day that the two tables hold, and the bounds of the buckets of the nearest-rank
 // median and 95th percentile of the second number: an arrival before created_at has no lower bound, a month with no live
-// arrival has NULL bounds, a rank on the edge of a bucket stays in it, kind 1059 has no row. bb.relay_lag_summary gives
-// the same two buckets of relay_lag. Source of truth: the rows written here, ranked by hand;
-// docs/spec/statistics.md#summary-views.
+// arrival, or with none on its first day, has NULL bounds, a rank on the edge of a bucket stays in it, kind 1059 has no
+// row. bb.relay_lag_summary gives the same two buckets of relay_lag. Source of truth: the rows written here, ranked by
+// hand; docs/spec/statistics.md#summary-views.
 #[tokio::test]
 async fn delay_summary_denominator() {
     let db = database().await;
@@ -373,20 +373,22 @@ async fn delay_summary_denominator() {
         run(&db, &format!("SYSTEM STOP MERGES {table}")).await;
     }
     // Kind 1: 10 events; ranks 3 and 6 of the 6 delays 1 x (-1), 3 x 3, 2 x 10. Kind 7: rank 19 of 20 is the last of
-    // bucket 1. Kind 6: its one arrival came before created_at. Kind 0 has none.
+    // bucket 1. Kind 6: its one arrival came before created_at. Kind 0 has none. The first live arrival of all is of
+    // 2026-11-01, so nothing heard the whole of October.
+    const FIRST: u16 = 20_758;
     let twice = format!("INSERT INTO delay_first VALUES (202611, 1, 10, 'sync', {D2}, 1)");
     for sql in [
         &format!(
             "INSERT INTO kind_day (day, kind, ins, n, bytes) VALUES ('2026-11-01', 1, {D1}, 4, 0), \
              ('2026-11-30', 1, {D1}, 3, 0), ('2026-11-30', 1, {D2}, 3, 0), ('2026-11-30', 1, {D3}, 90, 0), \
              ('2026-11-02', 7, {D1}, 20, 0), ('2026-11-02', 6, {D1}, 1, 0), ('2026-11-02', 0, {D1}, 2, 0), \
-             ('2026-11-02', 1059, {D1}, 8, 0), ('2026-12-01', 1, {D1}, 1, 0)"
+             ('2026-11-02', 1059, {D1}, 8, 0), ('2026-12-01', 1, {D1}, 1, 0), ('2026-10-31', 7, {FIRST}, 9, 0)"
         ),
         &format!(
-            "INSERT INTO delay_first VALUES (202611, 1, -1, 'no', {D1}, 1), (202611, 1, 3, 'no', {D1}, 2), \
+            "INSERT INTO delay_first VALUES (202611, 1, -1, 'no', {FIRST}, 1), (202611, 1, 3, 'no', {D1}, 2), \
              (202611, 1, 3, 'no', {D2}, 1), (202611, 1, 10, 'unclassified', {D1}, 1), \
              (202611, 7, 1, 'no', {D1}, 19), (202611, 7, 2, 'no', {D1}, 1), (202611, 6, -1, 'no', {D1}, 1), \
-             (202612, 1, 0, 'no', {D3}, 1)"
+             (202610, 7, 1, 'no', {FIRST}, 4), (202612, 1, 0, 'no', {D3}, 1)"
         ),
         &twice,
         &twice,
@@ -399,6 +401,7 @@ async fn delay_summary_denominator() {
     assert_eq!(
         read(&db, "delay_summary").await,
         [
+            "2026-10-01 7 9 4 \\N \\N \\N \\N 2026-11-04",
             "2026-11-01 0 2 0 \\N \\N \\N \\N 2026-11-04",
             "2026-11-01 1 10 6 4 8 512 1024 2026-11-04",
             "2026-11-01 6 1 1 \\N 0 \\N 0 2026-11-04",
@@ -773,7 +776,7 @@ async fn v08_month_views_latest_state() {
             "2026-10-01 wss://a.example 4 0 0 0 0 \\N 2026-11-04",
             // none audited: whether one was removed is not known, and a refusal is the least of what is missing
             "2026-10-01 wss://a.example 5 10 4 \\N 0 0.4 2026-11-04",
-            "2026-10-01 wss://a.example 7 9 0 \\N 0 \\N 2026-11-04",
+            "2026-10-01 wss://a.example 7 9 \\N \\N 0 \\N 2026-11-04",
         ]
     );
     assert_eq!(

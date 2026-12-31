@@ -358,7 +358,7 @@ fn changes_of_other_keys() {
             json!([a, b]),
             json!([b, c, d]),
             "bigbrotr.toml:5",
-            &["collect", "census", "maintain", "migrate", "serve"],
+            every,
             &[
                 &format!("added 2 items: {c}, {d}"),
                 &format!("removed 1 item: {a}"),
@@ -370,7 +370,7 @@ fn changes_of_other_keys() {
             json!(["clearnet", "tor"]),
             json!(["tor", "clearnet"]),
             "bigbrotr.toml:6",
-            &["collect", "census", "maintain", "migrate", "serve"],
+            every,
             &["the same items in another order"],
         ),
         row(

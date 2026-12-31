@@ -3,6 +3,7 @@
 //! before it reaches an engine.
 
 use bigbrotr_core::PubKey;
+use bigbrotr_core::clock;
 use bigbrotr_core::doc::{
     AccessMode, EventsDoc, FirstCount, Instead, ProblemDoc, ProblemField, ProblemType, QUESTIONS,
     Question, RankEstimateDoc, Software, Sought,
@@ -33,7 +34,7 @@ use crate::cli::read::{
 };
 use crate::cli::{self, Class, Failure, Global, Out, Style, relay_named};
 use crate::config::Config;
-use crate::date::{Date, now_ms};
+use crate::date::Date;
 use crate::login::User;
 use crate::render;
 
@@ -243,7 +244,7 @@ fn on_core(global: &Global, out: &Out, ask: impl AsyncFnOnce(Query) -> Result<u8
 /// `query`: the pages of `bigbrotr.events/1`, or with `--count` one `bigbrotr.count/1`, as `reader` when
 /// `BIGBROTR_CLICKHOUSE_URL` names no user, under the budget of the operator.
 pub(crate) fn query(args: &QueryArgs, global: &Global, out: &Out) -> u8 {
-    let now_ms = now_ms();
+    let now_ms = clock::now_ms();
     let filter = match asked(args, now_ms) {
         Ok(filter) => filter,
         Err(failure) => return failure.print(out),
@@ -451,7 +452,7 @@ pub(crate) fn kinds(args: &KindsArgs, global: &Global, out: &Out) -> u8 {
         kinds: args.kinds.kinds.clone(),
         families: args.families.family.clone(),
     };
-    match bigbrotr_query::kinds(&ask, config.kinds.policy(), now_ms()) {
+    match bigbrotr_query::kinds(&ask, config.kinds.policy(), clock::now_ms()) {
         Ok(doc) => out.document(&doc, |style| render::kinds::kinds(&doc, style)),
         Err(e) => Failure::read(&e).print(out),
     }

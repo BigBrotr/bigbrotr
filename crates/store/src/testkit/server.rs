@@ -21,12 +21,26 @@ pub struct OwnClickHouse {
 impl OwnClickHouse {
     /// Starts the server and waits until it answers. `dir` takes a file that the container reads.
     pub fn start(dir: &Path) -> OwnClickHouse {
-        Self::start_with(dir, &[])
+        Self::run(dir, &[], false)
     }
 
-    /// `start`, with the policy `derived` on a disk of its own when `derived`, arguments of `docker run`, mounts one at
+    /// `start`, with the policy `derived` on a disk of its own, which `mount`, arguments of `docker run`, mounts at
     /// `/derived`.
-    pub fn start_with(dir: &Path, derived: &[&str]) -> OwnClickHouse {
+    pub fn start_with(dir: &Path, mount: &[&str]) -> OwnClickHouse {
+        Self::run(dir, mount, true)
+    }
+
+    /// `start`, and the server reads the files `*.xml` of `configuration` too, at each of its starts. As in an installation
+    /// nothing else makes the database `bigbrotr`: the entrypoint has no server of its own before this one.
+    pub fn start_configured(dir: &Path, configuration: &Path) -> OwnClickHouse {
+        let mount = format!(
+            "{}:/etc/clickhouse-server/conf.d:ro",
+            configuration.display()
+        );
+        Self::run(dir, &["-v", &mount, "-e", "CLICKHOUSE_DB="], false)
+    }
+
+    fn run(dir: &Path, more: &[&str], has_derived: bool) -> OwnClickHouse {
         let compose = std::fs::read_to_string(
             Path::new(env!("CARGO_MANIFEST_DIR")).join("../../compose.yaml"),
         )
@@ -64,7 +78,7 @@ impl OwnClickHouse {
         let name = format!("{}_clickhouse", fresh_name());
         let storage = dir.join(format!("{name}_storage.xml"));
         let mut policies = policies.join("\n");
-        if !derived.is_empty() {
+        if has_derived {
             for (one, two) in [
                 (
                     "<policies>",
@@ -114,7 +128,7 @@ impl OwnClickHouse {
         ] {
             args.extend(env(kv));
         }
-        args.extend(derived.iter().map(|&arg| arg.to_owned()));
+        args.extend(more.iter().map(|&arg| arg.to_owned()));
         args.extend(["-v".to_owned(), mount, own.image.clone()]);
         own.docker(&args.iter().map(String::as_str).collect::<Vec<_>>());
         own.ready();

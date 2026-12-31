@@ -9,6 +9,7 @@
 use std::io::Write;
 use std::time::SystemTime;
 
+use bigbrotr_core::clock;
 use serde::Serializer;
 use serde_json::Value;
 use tracing::field::{Field, Visit};
@@ -133,7 +134,7 @@ where
         }
         let meta = event.metadata();
         let fixed = [
-            Value::from(ts(SystemTime::now())),
+            Value::from(ts(clock::now())),
             Value::from(meta.level().as_str().to_ascii_lowercase()),
             msg,
             Value::from(meta.target()),

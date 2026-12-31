@@ -128,8 +128,7 @@ pub(crate) async fn public_over(db: &TempDb, operator: Query, anonymous: Query) 
 /// on the shared server is no property of an answer.
 pub(crate) async fn visitor(db: &TempDb) -> String {
     let visitor = db.reader_public().await;
-    let time =
-        format!("ALTER USER {visitor} SETTINGS PROFILE 'bb_public', max_execution_time = 3600");
+    let time = format!("ALTER USER {visitor} MODIFY SETTINGS max_execution_time = 3600");
     db.clickhouse().query(&time).execute().await.unwrap();
     visitor
 }

@@ -7,6 +7,7 @@
 use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
+use bigbrotr_core::clock;
 use bigbrotr_store::applied::LOADED;
 use bigbrotr_store::coordination::Coordination;
 use bigbrotr_store::engines::LastLook;
@@ -74,7 +75,7 @@ impl<F: Fn() -> Map<String, Value>> Heartbeat<F> {
                 biased;
                 told = &mut stop => {
                     if told.is_ok() {
-                        let _ = self.write(&self.last, SystemTime::now(), State::Stopped).await;
+                        let _ = self.write(&self.last, clock::now(), State::Stopped).await;
                     }
                     return;
                 }

@@ -1,7 +1,7 @@
 //! The service s3 of compose.yaml (docs/spec/deploy.md#test-s3): its bucket for the tests, a target in it, and a record
 //! that goes there and comes back.
 
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::process::Command;
 use std::time::Duration;
 
@@ -74,8 +74,6 @@ pub(crate) async fn restored(target: &Target, id: &str) -> (TempDb, RestoreDoc) 
         id,
         from: None,
         confirm: Some(id),
-        secrets: Path::new("/nonexistent"),
-        users: &[],
         config_out: &out,
         lock_wait: Duration::from_secs(5),
         s3_tries: 12,

@@ -6,7 +6,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use super::{BackupTarget, Done, Files, Kind, Migration, Options, TargetOf, rewrite};
+use super::{BackupTarget, Done, Files, Kind, Migration, Options, TargetOf, access, rewrite};
 use crate::disk;
 use crate::ops::backup::manifest::{Manifest, ManifestFormat};
 use crate::pg::rows::{governor, job};
@@ -55,7 +55,7 @@ impl MigrateCmd {
             tracing::info!(counted_again = %doc.counted_again.join(", "), "statistics.sql applied");
         }
         if doc.views == FileState::Applied {
-            tracing::info!("views.sql applied: the views, the rights and the limits of ClickHouse");
+            tracing::info!("views.sql applied: the views of ClickHouse");
         }
         Ok(doc)
     }
@@ -78,8 +78,12 @@ pub struct MigrateDoc {
     /// The statistics tables whose numbers are counted again for that: those made new, and those made from them.
     pub counted_again: Vec<String>,
     // docs/spec/data.md#views-file.
-    /// The views, the rights and the limits of ClickHouse, which hold no row.
+    /// The views of ClickHouse, which hold no row.
     pub views: FileState,
+    // docs/spec/data.md#access-file.
+    /// The users, rights and limits with which ClickHouse started. `pending`, only with `--dry-run`: they are of another
+    /// build, and it starts again with those of this one before `migrate` runs. `null`: a ClickHouse that no `config env` configured.
+    pub access: Option<FileState>,
     /// The check of the backup before the migrations.
     pub backup: BackupCheck,
     /// Each heavy migration in the ledger after the run, with the state of its rewrite.
@@ -190,13 +194,18 @@ pub struct Rewrite {
     pub state: String,
 }
 
+async fn rights(store: &Store) -> Result<Option<FileState>, Error> {
+    let is_of_this_build = access::is_of_this_build(store.clickhouse()).await?;
+    Ok(is_of_this_build.map(|yes| state(!yes, FileState::Pending)))
+}
+
 fn state(waited: bool, now: FileState) -> FileState {
     if waited { now } else { FileState::Current }
 }
 
 /// `--dry-run`: reads the ledgers, the backup and the size of each rewrite; writes nothing and takes no lock.
 pub(super) async fn plan(store: &Store, o: &Options<'_>) -> Result<MigrateDoc, Error> {
-    let mut pending = super::pending(store, o.files, super::On::Any).await?;
+    let mut pending = super::waiting(store, o.files, super::On::Any).await?;
     pending.todo.check(store, o.reads).await?;
     let backup = backup_check(store, o, &pending.todo.files).await?;
     // Before the first PostgreSQL file there is no `governor` table.
@@ -217,6 +226,7 @@ pub(super) async fn plan(store: &Store, o: &Options<'_>) -> Result<MigrateDoc, E
         statistics: state(pending.todo.statistics.is_some(), FileState::Pending),
         counted_again: pending.todo.counted_again,
         views: state(pending.todo.views.is_some(), FileState::Pending),
+        access: rights(store).await?,
         backup,
         rewrites: rewrites(store, o.files, &pending.clickhouse).await?,
         schema: SchemaAfter {
@@ -250,6 +260,7 @@ pub(super) async fn doc(
         statistics: state(done.applied.statistics.is_some(), FileState::Applied),
         counted_again: done.applied.counted_again.clone(),
         views: state(done.applied.views.is_some(), FileState::Applied),
+        access: rights(store).await?,
         backup: done.backup.clone(),
         rewrites: rewrites(store, o.files, &in_ledger).await?,
         schema: SchemaAfter {

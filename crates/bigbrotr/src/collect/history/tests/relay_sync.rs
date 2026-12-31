@@ -1,6 +1,7 @@
 //! The windows that the operator asks with `relay sync` through the role (docs/spec/collect.md#relay-sync). The rows of
 //! `job` and `sessions` are read with SQL of this file.
 
+use bigbrotr_core::clock;
 use bigbrotr_net::socks::Proxy;
 
 use super::asks::{
@@ -175,7 +176,7 @@ async fn job_waits() {
         ["queued", "queued"]
     );
     let pause = Pause {
-        until_ms: crate::date::now_ms() + 3_600_000,
+        until_ms: clock::now_ms() + 3_600_000,
         wait_s: 3_600,
     };
     role.table.pause(&relays[0].1, pause);

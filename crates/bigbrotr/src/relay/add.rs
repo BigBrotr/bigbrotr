@@ -17,6 +17,7 @@ use std::time::Duration;
 
 use bigbrotr_census::checks::{CLI_GAP, Net, PARALLEL};
 use bigbrotr_census::validate::{self, Outcome};
+use bigbrotr_core::clock;
 use bigbrotr_core::doc::RelayState;
 use bigbrotr_core::path::census_gap;
 use bigbrotr_core::url::{Network, RelayUrl, reference};
@@ -37,7 +38,7 @@ use tokio::task::JoinSet;
 use super::normalize::rejection;
 use crate::cli::{COPY_OR_GIVE, Failure, Global, Out, RelayAddArgs, Style, out_of_sight};
 use crate::config::Relays;
-use crate::date::{now_ms, unix_ms};
+use crate::date::unix_ms;
 use crate::host::{Resolver, engine_addresses, no_address, tor_proxy};
 use crate::login::User;
 use crate::render::form::{count, first_width, second, word};
@@ -173,7 +174,7 @@ pub(crate) fn command(args: &RelayAddArgs, global: &Global, out: &Out) -> u8 {
         };
         let coordination = connect(pg.clone()).await?;
         // The path carries both roles and this command.
-        let kept = coordination.path(now_ms()).await;
+        let kept = coordination.path(clock::now_ms()).await;
         let pace = kept
             .map_err(|e| Failure::store(&e))?
             .pace(derived.new_connections_per_second);

@@ -6,13 +6,13 @@ use std::sync::Arc;
 
 use askama::Template;
 use axum::extract::State;
+use bigbrotr_core::clock;
 use bigbrotr_core::doc::{
     By, Change, CollectionRole, FirstCount, Headline, Last, MissingWord, Moved, Period,
     RelayCountsDoc, RelayScope, RelaysBy, RoleState, Seen, Sightings, StatsEventsDoc,
     StatsSummaryDoc, StatusDoc, StatusHour, StatusHoursDoc, SummaryItem,
 };
 use bigbrotr_core::time::{Axis as Along, Date, End, Time, created_day, parse};
-use bigbrotr_core::unix_ms;
 use bigbrotr_query::stats::{
     self, EventsAsk, GroupsAsk, Paging, Range, Since, Sort, SummaryAsk, When,
 };
@@ -63,7 +63,7 @@ pub(super) async fn home(
     p.one("tables", params::word::<String>);
     p.done()?;
     let (q, budget) = (visit.query(), visit.budget());
-    let now_ms = unix_ms(std::time::SystemTime::now());
+    let now_ms = clock::now_ms();
     let roles = q.collection().await?.roles;
     let collects = roles.contains(&CollectionRole::Collect);
     let only_checks = !collects && roles.contains(&CollectionRole::Census);

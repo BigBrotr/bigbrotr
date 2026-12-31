@@ -12,7 +12,7 @@ WITH
   [cut, cut - 1] AS days,
   toDate('1970-01-01') AS of_all_time
 SELECT cut, h.name, h.start, assumeNotNull(h.value), ifNull(c.covered, 0), ifNull(c.collected, 0), ifNull(c.low, 0),
-       now64(3)
+       fromUnixTimestamp64Milli({sent_ms:Int64})
 FROM (
   SELECT 'events_total' AS name, of_all_time AS start, toNullable(toFloat64(sum(events))) AS value, of_all_time AS month
   FROM bb.seen_day HAVING count() > 0

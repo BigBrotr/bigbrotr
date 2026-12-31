@@ -2,16 +2,16 @@
 //! query core: `Filter::of_parameters` for a `GET`, `Filter::parse` for the JSON body of a `POST`. A route that asks no
 //! filter takes `Params`.
 
-use std::time::{Duration, SystemTime};
+use std::time::Duration;
 
 use axum::body::{Body, Bytes, to_bytes};
 use axum::extract::{FromRequest, FromRequestParts, Request};
 use axum::http::request::Parts;
 use axum::http::{HeaderMap, Method, StatusCode, header};
+use bigbrotr_core::clock;
 use bigbrotr_core::doc::{GroupBy, ProblemField};
 use bigbrotr_core::near::near;
 use bigbrotr_core::time::{Date, End};
-use bigbrotr_core::unix_ms;
 use bigbrotr_core::url::{RelayUrl, reference};
 use bigbrotr_query::filter::{DEFAULT_LIMIT, MAX_LIMIT};
 use bigbrotr_query::meta::MAX_BODY;
@@ -62,7 +62,7 @@ impl<S: Send + Sync> FromRequest<S> for Asked {
     async fn from_request(request: Request, _: &S) -> Result<Asked, Problem> {
         let (parts, body) = request.into_parts();
         let mut pairs = pairs(parts.uri.query().unwrap_or_default())?;
-        let now_ms = unix_ms(SystemTime::now());
+        let now_ms = clock::now_ms();
         if parts.method != Method::POST {
             return Ok(Asked::of_parameters(pairs, now_ms)?);
         }
@@ -106,7 +106,7 @@ impl<S: Sync> FromRequestParts<S> for Counted {
         if !p.errors.is_empty() {
             return Err(ReadError::InvalidFilter { errors: p.errors }.into());
         }
-        let now_ms = unix_ms(SystemTime::now());
+        let now_ms = clock::now_ms();
         let filter = Filter::of_parameters(&p.pairs, now_ms)?;
         Ok(Counted { filter, by })
     }

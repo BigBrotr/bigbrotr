@@ -13,7 +13,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use bigbrotr_core::permit::{Pool, PoolKind};
 use bigbrotr_core::session::Status;
 use bigbrotr_core::url::{RelayUrl, canonical};
-use bigbrotr_core::{EventId, KindPolicy, Level, Method, RelayId, SessionId};
+use bigbrotr_core::{EventId, KindPolicy, Level, Method, RelayId, SessionId, clock};
 use bigbrotr_net::actor::{self, Ids, Limits, Report, Shared, Stop, status as net_status};
 use bigbrotr_net::addr::{Clock, Table, TokioClock};
 use bigbrotr_net::dial::{Dns, Guard, Resolve};
@@ -46,7 +46,6 @@ use super::super::metrics;
 use super::super::rows::{Board, Rows};
 use super::*;
 use crate::config;
-use crate::date::now_ms;
 
 /// A wait on the engines or the relays that passes this is a failure, never a pass.
 const DEADLINE: Duration = Duration::from_secs(60);
@@ -281,7 +280,7 @@ async fn guard_closes_subscriptions() {
             live_open.insert(s.relay);
         }
     }
-    let before_close_s = now_ms() / 1_000;
+    let before_close_s = clock::now_ms() / 1_000;
     steer.live(Live::Closed);
     let live_end = |s: &Saw| s.method == Method::Live && s.status != Status::Open;
     let mut closed = HashSet::new();
@@ -290,7 +289,7 @@ async fn guard_closes_subscriptions() {
         assert_eq!(s.status, Status::Interrupted, "{s:?}");
         assert!(closed.insert(s.relay), "closed twice: {s:?}");
     }
-    let after_close_s = now_ms() / 1_000 + 1;
+    let after_close_s = clock::now_ms() / 1_000 + 1;
 
     // `reading`: each relay asks its gap as `req` and opens a new live session.
     steer.live(Live::Reading);
@@ -1021,7 +1020,7 @@ impl Role {
                 Hot::Every => wall(),
                 // An epoch of history takes cold rows also before they are due (docs/spec/flow.md#epoch, "Hot and cold
                 // months"), so under a clock that runs they can be gone at each look.
-                Hot::Recent => history_on(&Manual::new(now_ms())),
+                Hot::Recent => history_on(&Manual::new(clock::now_ms())),
             },
             stage: Arc::new(store_chain::Wall),
             checks: false,
@@ -1338,7 +1337,7 @@ fn calm() -> Governed {
 }
 
 fn wall_s() -> u64 {
-    u64::try_from(now_ms() / 1_000).unwrap()
+    u64::try_from(clock::now_ms() / 1_000).unwrap()
 }
 
 fn row_of(rows: &[relay_status::Listed], relay: RelayId) -> relay_status::RelayStatus {
@@ -1836,7 +1835,7 @@ async fn due(clock: &Manual) -> i64 {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn lost_schema_lock_seen_at_once() {
     let (db, other) = (TempDb::new().await, TempDb::postgres_only().await);
-    let clock = Manual::new(now_ms());
+    let clock = Manual::new(clock::now_ms());
     let wiring = Wiring {
         hot: Hot::Every,
         cold_quota: store_chain::COLD_QUOTA_MAX,
@@ -2413,7 +2412,7 @@ async fn status_rows_pinned_and_invalid() {
     .unwrap();
     let relays = relays(&db, &net, 2).await;
     let (quiet, bad) = (relays[0].0, relays[1].0);
-    let clock = Manual::new(now_ms());
+    let clock = Manual::new(clock::now_ms());
     let wiring = || Wiring {
         hot: Hot::Recent,
         cold_quota: store_chain::COLD_QUOTA_MAX,
@@ -2434,7 +2433,7 @@ async fn status_rows_pinned_and_invalid() {
     // Calm ticks raise the governor's credit by 1/20 of the cap each, rounded down, up to the cap: 21 calm ticks reach
     // it. The delayed inserts are read on the whole server, and the chain time follows the load of the host, so a tick beside another test can keep the credit (the dead band) or halve it
     // (docs/spec/flow.md#governor; 20 raises give 1048560, #1927): the ticks go on until the credit is at the cap.
-    let start_ms = now_ms();
+    let start_ms = clock::now_ms();
     let first = tokio::time::Instant::now();
     let mut climb = 0;
     while role.pool.credit().get() < calm().cap {
@@ -2790,7 +2789,7 @@ async fn live_permits_wait_for_their_epoch() {
     .await
     .unwrap();
     let relays = relays(&db, &net, 1).await;
-    let clock = Manual::new(now_ms());
+    let clock = Manual::new(clock::now_ms());
     let wiring = Wiring {
         hot: Hot::Every,
         cold_quota: store_chain::COLD_QUOTA_MAX,
@@ -2868,7 +2867,7 @@ async fn governor_sees_a_stalled_chain() {
     .await
     .unwrap();
     let relays = relays(&db, &net, 1).await;
-    let clock = Manual::new(now_ms());
+    let clock = Manual::new(clock::now_ms());
     let wiring = Wiring {
         hot: Hot::Every,
         cold_quota: store_chain::COLD_QUOTA_MAX,

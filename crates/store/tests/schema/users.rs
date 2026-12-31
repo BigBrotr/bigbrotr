@@ -1,23 +1,16 @@
-//! The SQL users and their grants (docs/spec/code.md#roles, docs/spec/security.md), and the user step of `migrate`
-//! (docs/spec/deploy.md#secrets).
+//! The SQL users and their grants (docs/spec/code.md#roles, docs/spec/security.md).
 
-use std::os::unix::fs::PermissionsExt;
-use std::path::{Path, PathBuf};
-use std::process::Command;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use bigbrotr_core::permit::Pool;
-use bigbrotr_replay::cases::Cases;
 use bigbrotr_store::Store;
 use bigbrotr_store::disk::{self, DiskFreeMin};
 use bigbrotr_store::governor::{ChainTimes, Governor, Limits};
 use bigbrotr_store::metrics::StoreMetrics;
-use bigbrotr_store::migrations::users::{USERS, UserError, set_users};
-use bigbrotr_store::migrations::{self, Machine};
 use bigbrotr_store::ops::{OpsCmd, OpsReport};
 use bigbrotr_store::pg::rows::governor as row;
 use bigbrotr_store::pg::rows::part_snapshot::{self, Part};
-use bigbrotr_store::testkit::{OwnClickHouse, TempDb};
+use bigbrotr_store::testkit::TempDb;
 use bigbrotr_store::transfer::Received;
 use tokio::sync::watch;
 
@@ -92,8 +85,8 @@ async fn insert(db: &TempDb, user: &str, table: &str) -> Option<String> {
     }
 }
 
-/// Asserts that `user` may insert into each table of `allowed` and that the engine refuses each table of `denied`
-/// with `ACCESS_DENIED`.
+/// Asserts that `user` may insert into each table of `allowed` and that the engine refuses each table of `denied`, and a
+/// new user, with `ACCESS_DENIED`.
 async fn grants(user: &str, denied: &[&str], allowed: &[&str]) {
     let db = TempDb::new().await;
     for table in denied {
@@ -105,6 +98,10 @@ async fn grants(user: &str, denied: &[&str], allowed: &[&str]) {
             "{user} into {table}: {error:?}"
         );
     }
+    let another = format!("CREATE USER {}", db.own("another"));
+    let error = db.clickhouse_as(user).query(&another).execute().await;
+    let error = error.unwrap_err().to_string();
+    assert!(error.contains("ACCESS_DENIED"), "{user}: {error}");
     for table in allowed {
         assert_eq!(insert(&db, user, table).await, None, "{user} into {table}");
     }
@@ -344,164 +341,6 @@ async fn coordination_tables_only_bigbrotr() {
     }
 }
 
-/// A folder of its own for the secret files of one test.
-fn secrets(db: &TempDb) -> PathBuf {
-    let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(format!("secrets_{}", db.name()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
-    dir
-}
-
-/// Writes `bytes` as the secret file `name` of `dir` with `mode`. A file of this uid with mode 0600 or 0400 keeps the
-/// file rules of docs/spec/security.md#secrets.
-fn secret_file(dir: &Path, name: &str, bytes: &[u8], mode: u32) -> PathBuf {
-    let file = dir.join(name);
-    std::fs::write(&file, bytes).unwrap();
-    std::fs::set_permissions(&file, std::fs::Permissions::from_mode(mode)).unwrap();
-    file
-}
-
-/// The error of `SELECT 1` as the user of that very name, which the user step sets, with `password`, or `None` when it
-/// logs in.
-async fn login(db: &TempDb, user: &str, password: &str) -> Option<String> {
-    db.clickhouse()
-        .clone()
-        .with_user(user)
-        .with_password(password)
-        .query("SELECT 1")
-        .execute()
-        .await
-        .err()
-        .map(|e| e.to_string())
-}
-
-// Property: the user step creates a missing user, sets its password from the file ch_<user> at every run, so a new
-// file replaces the old password; a missing file changes no user, exits 2 and names the file. Source of truth:
-// docs/spec/deploy.md#secrets (the user step) and the logins that the engine accepts or refuses. Users are global on
-// the shared engine (docs/spec/code.md#isolation), so the new password goes to a user of this test's own name: a
-// change of the password of census would refuse the logins of every other test at that moment.
-#[tokio::test]
-async fn user_step_sets_passwords() {
-    let db = TempDb::new().await;
-    let dir = secrets(&db);
-
-    // Every file but ch_census: the step stops before any change, so collect keeps the password of the engine URL.
-    secret_file(
-        &dir,
-        "ch_collect",
-        format!("{}\n", db.clickhouse_password()).as_bytes(),
-        0o600,
-    );
-    let error = set_users(db.store(), &dir, &USERS, None).await.unwrap_err();
-    assert_eq!(error.exit_code(), 2);
-    assert_eq!(
-        error.to_string(),
-        format!("secret file {}: missing", dir.join("ch_census").display())
-    );
-    assert_eq!(login(&db, "collect", db.clickhouse_password()).await, None);
-
-    let user = db.own("step");
-    let name = format!("ch_{user}");
-    secret_file(&dir, &name, b"first-password\n", 0o600);
-    set_users(db.store(), &dir, &[&user], None).await.unwrap();
-    assert_eq!(login(&db, &user, "first-password").await, None);
-
-    secret_file(&dir, &name, b"second-password\n", 0o600);
-    set_users(db.store(), &dir, &[&user], None).await.unwrap();
-    let old = login(&db, &user, "first-password").await;
-    let new = login(&db, &user, "second-password").await;
-    db.clickhouse()
-        .query(&format!("DROP USER `{user}`"))
-        .execute()
-        .await
-        .unwrap();
-    std::fs::remove_dir_all(&dir).unwrap();
-    assert!(
-        old.as_deref()
-            .is_some_and(|e| e.contains("AUTHENTICATION_FAILED")),
-        "{old:?}"
-    );
-    assert_eq!(new, None);
-}
-
-/// How many of `users` the engine knows.
-async fn known(db: &TempDb, users: &[&str]) -> u64 {
-    db.clickhouse()
-        .query("SELECT count() FROM system.users WHERE has(?, name)")
-        .bind(users)
-        .fetch_one()
-        .await
-        .unwrap()
-}
-
-/// Asserts that the user step over `users` stops at `file` with `rule`, exit 2, before any change: the engine knows
-/// none of `users`. The text names the path and the rule, never a byte of the file.
-async fn refused_at(db: &TempDb, dir: &Path, users: &[&str], file: &Path, rule: &str) {
-    let error = set_users(db.store(), dir, users, None).await.unwrap_err();
-    assert!(matches!(error, UserError::Secret { .. }), "{error:?}");
-    assert_eq!(error.exit_code(), 2);
-    let text = error.to_string();
-    assert!(
-        text.starts_with(&format!("secret file {}: {rule}", file.display())),
-        "{text}"
-    );
-    assert!(!text.contains("s3cret"), "{text}");
-    assert_eq!(known(db, users).await, 0, "{rule}: a user changed");
-}
-
-// Property: the user step reads each ch_<user> under the file rules (key_file_rules for the engine secrets): a file
-// that is group-readable (0640), a FIFO (hostile: never opened, so the step never blocks; with no writer, an open
-// would never return), a file of 4097 bytes, or no file stops the step with exit 2 and `secret file <path>: <rule>`
-// before any change, so the user of the valid file beside it is not created either; the same file with mode 0600 sets
-// the password. Source of truth: docs/spec/security.md#secrets ("File rules"), system.users and the logins that the
-// engine accepts. The users have this test's own names: users are global on the shared engine.
-#[tokio::test]
-async fn key_file_rules() {
-    let db = TempDb::new().await;
-    let dir = secrets(&db);
-    let (good, census) = (db.own("good"), db.own("other"));
-    let users = [good.as_str(), census.as_str()];
-    secret_file(&dir, &format!("ch_{good}"), b"good-password\n", 0o600);
-    let name = format!("ch_{census}");
-    let file = dir.join(&name);
-
-    refused_at(&db, &dir, &users, &file, "missing").await;
-    secret_file(&dir, &name, b"s3cret-marker\n", 0o640);
-    refused_at(&db, &dir, &users, &file, "mode 0640: ").await;
-    std::fs::remove_file(&file).unwrap();
-    assert!(
-        Command::new("mkfifo")
-            .arg(&file)
-            .status()
-            .unwrap()
-            .success()
-    );
-    std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o600)).unwrap();
-    refused_at(&db, &dir, &users, &file, "a FIFO, not a regular file").await;
-    std::fs::remove_file(&file).unwrap();
-    let mut large = b"s3cret-marker".to_vec();
-    large.resize(4097, b'x');
-    secret_file(&dir, &name, &large, 0o600);
-    refused_at(&db, &dir, &users, &file, "more than 4096 bytes").await;
-
-    secret_file(&dir, &name, b"s3cret-marker\n", 0o640);
-    std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o600)).unwrap();
-    set_users(db.store(), &dir, &users, None).await.unwrap();
-    let logins = [
-        login(&db, &good, "good-password").await,
-        login(&db, &census, "s3cret-marker").await,
-    ];
-    for user in users {
-        db.clickhouse()
-            .query(&format!("DROP USER `{user}`"))
-            .execute()
-            .await
-            .unwrap();
-    }
-    std::fs::remove_dir_all(&dir).unwrap();
-    assert_eq!(logins, [None, None]);
-}
-
 /// A store of the test pair as `TempDb::user(user)`, with the password of the engine URL, as a role connects with its
 /// own URL.
 async fn store_as(db: &TempDb, user: &str) -> Store {
@@ -724,12 +563,11 @@ const NOT_ENOUGH_SPACE: &str =
 
 // Property: collect reads the count of each error code in system.errors, and of that table only the columns name, value
 // and remote; no other user reads it (#1946, #1936). Hostile: `SELECT *`, `last_error_message` and `query_id` as
-// collect, which can hold the text or the id of a query of another user. Race: the GRANT of the file runs again while
-// collect reads, as the user step of an installation runs it at each start. Restricted: census and the
+// collect, which can hold the text or the id of a query of another user. Restricted: census and the
 // reader of the test (the grants of reader) get code 497. Sources of truth: an insert that the engine refuses with
 // code 243 (NOT_ENOUGH_SPACE) under `min_free_disk_bytes_to_perform_insert` above the free disk, which the count of
-// collect follows; the count of the admin user after it; system.grants as the admin user, of every user but those of
-// other tests.
+// collect follows; the count of the admin user after it; system.grants as the admin user, of every user of this
+// test.
 #[tokio::test]
 async fn collect_reads_error_counts() {
     let db = TempDb::new().await;
@@ -756,24 +594,6 @@ async fn collect_reads_error_counts() {
     assert!(after >= before + 3, "{before} then {after}");
     let admin: u64 = ch.query(NOT_ENOUGH_SPACE).fetch_one().await.unwrap();
     assert!(admin >= after, "admin {admin}, collect {after}");
-
-    let grant = bigbrotr_store::migrations::statements(bigbrotr_store::migrations::VIEWS)
-        .into_iter()
-        .find(|s| s.contains(" ON system.errors TO collect"))
-        .unwrap()
-        .replace(" TO collect", &format!(" TO {}", db.user("collect")));
-    let again = async {
-        for _ in 0..20 {
-            ch.query_raw(&grant).execute().await.unwrap();
-        }
-    };
-    let reads = async {
-        for _ in 0..20 {
-            let n: u64 = collect.query(NOT_ENOUGH_SPACE).fetch_one().await.unwrap();
-            assert!(n >= after);
-        }
-    };
-    tokio::join!(again, reads);
 
     let refused = |user: String, sql: &'static str| {
         let db = &db;
@@ -807,461 +627,12 @@ async fn collect_reads_error_counts() {
     let granted: Vec<(String, String)> = ch
         .query(
             "SELECT ifNull(user_name, '') AS user, ifNull(column, '') FROM system.grants \
-             WHERE database = 'system' AND table = 'errors' AND (startsWith(user, ?) OR NOT startsWith(user, 't_')) \
-             ORDER BY user, column",
+             WHERE database = 'system' AND table = 'errors' AND startsWith(user, ?) ORDER BY user, column",
         )
         .bind(db.own(""))
         .fetch_all()
         .await
         .unwrap();
-    let want: Vec<(String, String)> = ["collect".to_owned(), db.user("collect")]
-        .iter()
-        .flat_map(|user| ["name", "remote", "value"].map(|c| (user.clone(), c.to_owned())))
-        .collect();
+    let want = ["name", "remote", "value"].map(|c| (db.user("collect"), c.to_owned()));
     assert_eq!(granted, want);
-}
-
-/// Runs `script` in a shell on the data volume of the stopped server, as root.
-fn on_data(own: &OwnClickHouse, script: &str) {
-    own.docker(&[
-        "run",
-        "--rm",
-        "--volumes-from",
-        own.name(),
-        "--entrypoint",
-        "sh",
-        own.image(),
-        "-c",
-        script,
-    ]);
-}
-
-/// Kills the server, as a power loss ends it with no clean stop, runs `damage` on its data and starts it again. The
-/// lists of its users, profiles and roles are written before: the server writes them up to a minute after a change,
-/// and one that is killed before makes them again at its start from the files that it can read. The user of an
-/// emptied file is then gone, where a server that has run for longer keeps it as broken (code 515).
-async fn lose_power(own: &OwnClickHouse, damage: &str) {
-    let written = admin(&own.url()).query("SYSTEM RELOAD USERS").execute();
-    written.await.unwrap();
-    own.docker(&["kill", own.name()]);
-    on_data(own, damage);
-    own.docker(&["start", own.name()]);
-    own.ready();
-}
-
-/// The names of the objects of one kind that SQL made on the server (`users`, `settings_profiles`), not those of its
-/// configuration files.
-async fn made_by_sql(ch: &clickhouse::Client, table: &str) -> Vec<String> {
-    ch.query(&format!(
-        "SELECT name FROM system.{table} WHERE storage = 'local_directory' ORDER BY name"
-    ))
-    .fetch_all()
-    .await
-    .unwrap_or_else(|e| panic!("system.{table}: {e}"))
-}
-
-/// What the schema file and the user step give the whole server, as the admin user reads it: each SQL user with its
-/// profile list and its grants, each settings profile, the CPU resource and the workloads. The names come from the
-/// system tables, so an object that an edit of the file adds is in the answer.
-async fn access_state(ch: &clickhouse::Client) -> Vec<String> {
-    let mut sqls = Vec::new();
-    for user in made_by_sql(ch, "users").await {
-        sqls.push(format!("SHOW CREATE USER `{user}`"));
-        sqls.push(format!("SHOW GRANTS FOR `{user}`"));
-    }
-    for profile in made_by_sql(ch, "settings_profiles").await {
-        sqls.push(format!("SHOW CREATE SETTINGS PROFILE `{profile}`"));
-    }
-    sqls.push(
-        "SELECT concat(name, ' ', assumeNotNull(select_filter), ' ', toString(apply_to_list)) \
-         FROM system.row_policies WHERE database = 'bigbrotr' ORDER BY name"
-            .to_owned(),
-    );
-    for table in ["resources", "workloads"] {
-        sqls.push(format!(
-            "SELECT create_query FROM system.{table} ORDER BY name"
-        ));
-    }
-    let mut out = Vec::new();
-    for sql in sqls {
-        let rows: Vec<String> = ch
-            .query(&sql)
-            .fetch_all()
-            .await
-            .unwrap_or_else(|e| panic!("{sql}: {e}"));
-        out.extend(rows);
-    }
-    out
-}
-
-/// The admin user of the server at `url`, as the entrypoint of the image makes it.
-pub(crate) fn admin(url: &str) -> clickhouse::Client {
-    clickhouse::Client::default()
-        .with_url(url)
-        .with_user("bigbrotr")
-        .with_password("bigbrotr")
-}
-
-/// The error of `SELECT 1` as `user` with `password` on the server at `url`, or `None` when it logs in.
-async fn login_at(url: &str, user: &str, password: &str) -> Option<String> {
-    clickhouse::Client::default()
-        .with_url(url)
-        .with_user(user)
-        .with_password(password)
-        .query("SELECT 1")
-        .execute()
-        .await
-        .err()
-        .map(|e| e.to_string())
-}
-
-/// `migrate` and its user step, as `bigbrotr migrate` runs them at a start: the store of the admin user of the server
-/// at `url`, its database `bigbrotr`.
-async fn migrate_and_users(url: &str, db: &TempDb, dir: &Path) {
-    start_on(url, db, dir, None).await;
-}
-
-/// `migrate_and_users` on `machine`; with none, no share comes from the binary.
-async fn start_on(url: &str, db: &TempDb, dir: &Path, machine: Option<Machine>) {
-    let ch = url.replace("http://", "http://bigbrotr:bigbrotr@") + "/bigbrotr";
-    let store = Store::connect(&ch, &db.postgres_url()).await.unwrap();
-    migrations::run(&store, &migrations::Options::new())
-        .await
-        .unwrap();
-    set_users(&store, dir, &USERS, machine).await.unwrap();
-}
-
-/// `migrate` of a new database `second` on the server at `url`, as a test database comes to the shared engines.
-async fn migrate_second(url: &str) {
-    let ch = admin(url);
-    ch.query("CREATE DATABASE second").execute().await.unwrap();
-    let pair = TempDb::unmigrated().await;
-    let store = Store::connect(
-        &(url.replace("http://", "http://bigbrotr:bigbrotr@") + "/second"),
-        &pair.postgres_url(),
-    )
-    .await
-    .unwrap();
-    migrations::migrate(&store, migrations::Mode::Apply)
-        .await
-        .unwrap();
-}
-
-/// Takes the database `second` and the grants on it away again.
-async fn drop_second(url: &str) {
-    for sql in [
-        "DROP DATABASE IF EXISTS second SYNC",
-        "REVOKE ALL ON second.* FROM collect, census, reader, reader_public",
-    ] {
-        admin(url).query(sql).execute().await.unwrap();
-    }
-}
-
-/// The statements that made or replaced the CPU resource or a workload since the start of the server, by their start:
-/// ClickHouse writes that row before it answers, and the row of the end after it.
-async fn replaces(url: &str) -> usize {
-    let ch = admin(url);
-    ch.query("SYSTEM FLUSH LOGS query_log")
-        .execute()
-        .await
-        .unwrap();
-    let ran: u64 = ch
-        .query(
-            "SELECT count() FROM system.query_log WHERE type = 'QueryStart' AND query_kind = 'Create' \
-             AND match(query, 'CREATE OR REPLACE (RESOURCE|WORKLOAD)')",
-        )
-        .fetch_one()
-        .await
-        .unwrap();
-    usize::try_from(ran).unwrap()
-}
-
-// Property: a server that holds the CPU resource and the workloads of a start keeps them as they are: a second start
-// and the `migrate` of another database send no statement that replaces one, because a replace and the reads in flight
-// wait for each other, also when nothing changes (docs/spec/data.md#global-objects). A machine with other cores replaces
-// the three workloads that follow them, once: its next start replaces none. Source of truth: the statements of the
-// schema file, each run once by the first start, and `system.query_log`.
-async fn same_definitions_are_not_replaced(url: &str, db: &TempDb, dir: &Path) {
-    let made = migrations::statements(migrations::VIEWS)
-        .iter()
-        .filter(|s| {
-            ["CREATE OR REPLACE RESOURCE", "CREATE OR REPLACE WORKLOAD"]
-                .iter()
-                .any(|r| s.contains(r))
-        })
-        .count();
-    assert_eq!((replaces(url).await, made), (6, 6), "the first start");
-    migrate_and_users(url, db, dir).await;
-    assert_eq!(replaces(url).await, made, "the second start");
-    migrate_second(url).await;
-    assert_eq!(replaces(url).await, made, "the second database");
-    drop_second(url).await;
-
-    let machine = Some(Machine {
-        clickhouse_share: 8_000_000_000,
-        cores: 1_000,
-    });
-    for start in ["the first start", "the second start"] {
-        start_on(url, db, dir, machine).await;
-        assert_eq!(replaces(url).await, made + 3, "{start} on 1,000 cores");
-    }
-    migrate_and_users(url, db, dir).await;
-}
-
-/// Gives each object of the whole server another definition, as an earlier content of the schema file could have:
-/// each settings profile one other setting, each resource the master thread alone, each workload another weight
-/// under its parent, each reader that `state` shows with a profile list the list `default`, and each writer the other value
-/// of its setting.
-async fn other_definitions(ch: &clickhouse::Client, state: &[String]) {
-    let mut sqls = Vec::new();
-    for profile in made_by_sql(ch, "settings_profiles").await {
-        sqls.push(format!(
-            "ALTER SETTINGS PROFILE `{profile}` SETTINGS max_result_rows = 1"
-        ));
-    }
-    let resources: Vec<String> = ch
-        .query("SELECT name FROM system.resources ORDER BY name")
-        .fetch_all()
-        .await
-        .unwrap();
-    for resource in resources {
-        sqls.push(format!(
-            "CREATE OR REPLACE RESOURCE `{resource}` (MASTER THREAD)"
-        ));
-    }
-    let workloads: Vec<(String, String)> = ch
-        .query("SELECT name, parent FROM system.workloads ORDER BY name")
-        .fetch_all()
-        .await
-        .unwrap();
-    for (name, parent) in workloads {
-        let within = if parent.is_empty() {
-            String::new()
-        } else {
-            format!(" IN `{parent}`")
-        };
-        sqls.push(format!(
-            "CREATE OR REPLACE WORKLOAD `{name}`{within} SETTINGS weight = 3"
-        ));
-    }
-    let policies: Vec<(String, String)> = ch
-        .query("SELECT short_name, table FROM system.row_policies WHERE database = 'bigbrotr'")
-        .fetch_all()
-        .await
-        .unwrap();
-    for (policy, table) in policies {
-        sqls.push(format!(
-            "ALTER ROW POLICY `{policy}` ON bigbrotr.`{table}` USING 1"
-        ));
-    }
-    for user in made_by_sql(ch, "users").await {
-        let listed = state
-            .iter()
-            .any(|l| l.starts_with(&format!("CREATE USER {user} ")) && l.contains(" SETTINGS "));
-        // the file sets one setting of a writer, whose list holds what maintain set too, and the whole list of a reader
-        if ["collect", "census"].contains(&user.as_str()) {
-            sqls.push(format!(
-                "ALTER USER `{user}` MODIFY SETTINGS use_statistics = 1"
-            ));
-        } else if listed {
-            sqls.push(format!("ALTER USER `{user}` SETTINGS PROFILE 'default'"));
-        }
-    }
-    for sql in sqls {
-        ch.query(&sql)
-            .execute()
-            .await
-            .unwrap_or_else(|e| panic!("{sql}: {e}"));
-    }
-}
-
-// Property: a server that holds another definition of an object of the whole server holds the one of the schema file
-// after `migrate`, by both ways that run the statements of the file: the user step of a start with nothing pending,
-// and a new database on that server, as each test database on the shared engines
-// (docs/spec/data.md#global-objects); a restore runs the same user step. So an edit of the file reaches a server that an earlier content of it made.
-// Hostile: each settings profile set to one other setting, each resource and each workload replaced with another
-// definition, each row policy opened to every row, the profile list of each reader set to `default`, the setting of each writer to another value. Source of truth: the users, profiles, resource, workloads and
-// grants that the file gave the new server, as the admin user read them before the change (`file`).
-async fn other_definitions_take_the_file(url: &str, first: &TempDb, dir: &Path, file: &[String]) {
-    let ch = admin(url);
-    for kind in [
-        "CREATE SETTINGS PROFILE ",
-        "CREATE RESOURCE ",
-        "CREATE WORKLOAD ",
-        " SETTINGS PROFILE ",
-        "restricted ON ",
-    ] {
-        assert!(
-            file.iter().any(|l| l.contains(kind)),
-            "the file makes no {kind}: {file:?}"
-        );
-    }
-
-    other_definitions(&ch, file).await;
-    let changed = access_state(&ch).await;
-    assert_eq!(changed.len(), file.len());
-    let same: Vec<&String> = changed
-        .iter()
-        .zip(file)
-        .filter(|(c, f)| {
-            c == f
-                && (f.contains(" PROFILE ")
-                    || f.starts_with("CREATE RESOURCE ")
-                    || f.starts_with("CREATE WORKLOAD ")
-                    || f.starts_with("restricted ON "))
-        })
-        .map(|(c, _)| c)
-        .collect();
-    assert!(same.is_empty(), "not changed: {same:?}");
-    migrate_and_users(url, first, dir).await;
-    assert_eq!(access_state(&ch).await, file, "after the user step");
-
-    other_definitions(&ch, file).await;
-    migrate_second(url).await;
-    // The grants on the second database come beside those of the first. A row policy belongs to its table, so those of
-    // the first database stay as they are.
-    let is_policy = |l: &String| l.starts_with("restricted ON ");
-    let after = access_state(&ch).await;
-    let after = after.into_iter().filter(|l| !l.contains(" ON second."));
-    let (policies, after): (Vec<String>, Vec<String>) = after.partition(is_policy);
-    let (of_file, file): (Vec<String>, Vec<String>) = file.iter().cloned().partition(is_policy);
-    assert_eq!(after, file, "after the migrate of a second database");
-    assert_eq!(policies.len(), of_file.len());
-    assert!(
-        policies.iter().all(|l| !of_file.contains(l)),
-        "{policies:?}"
-    );
-}
-
-// Property: after a power loss at any point of `migrate`, the next start leaves each user of `USERS` with its
-// password, grants and profiles, with nothing to type, and a start with nothing to repair changes none of them
-// (docs/spec/deploy.md#power-loss, #1969). Hostile, on the stopped server: the file of reader emptied (0 bytes), as
-// ClickHouse 26.8 leaves a user that it rewrote with no fsync: every statement on reader then fails with code 515;
-// census, collect's grants and the profile bb_reader_modes gone (by SQL before the kill, as a list or a file taken
-// back to its state before them); the file of the workload reads_operator gone. Restricted: a new password of census
-// and of reader_public in its file at the same start; the old one is refused after it. Sources of truth: the users,
-// grants, profiles, resource and workloads as the admin user read them after the first start (`before`), and the logins
-// that the engine accepts or refuses.
-async fn user_step_repairs_after_a_power_loss(
-    own: &OwnClickHouse,
-    db: &TempDb,
-    dir: &Path,
-    before: &[String],
-) {
-    let url = own.url();
-    migrate_and_users(&url, db, dir).await;
-    assert_eq!(
-        access_state(&admin(&url)).await,
-        before,
-        "a start with nothing to repair"
-    );
-    for user in USERS {
-        assert_eq!(
-            login_at(&url, user, &format!("{user}-1")).await,
-            None,
-            "{user}"
-        );
-    }
-
-    for sql in [
-        "DROP USER census",
-        "REVOKE ALL ON *.* FROM collect",
-        "DROP SETTINGS PROFILE bb_reader_modes",
-    ] {
-        admin(&url).query(sql).execute().await.unwrap();
-    }
-    lose_power(
-        own,
-        "cd /var/lib/clickhouse && : > \"$(grep -l '^ATTACH USER reader ' access/*.sql)\" \
-         && rm workload/workload_reads_operator.sql",
-    )
-    .await;
-    secret_file(dir, "ch_census", b"census-2\n", 0o600);
-    secret_file(dir, "ch_reader_public", b"reader_public-2\n", 0o600);
-    let url = own.url();
-    let damaged = login_at(&url, "reader", "reader-1").await;
-    assert!(
-        damaged.as_ref().is_some_and(|e| e.contains("Code: 515.")),
-        "the damage of reader: {damaged:?}"
-    );
-    migrate_and_users(&url, db, dir).await;
-    assert_eq!(access_state(&admin(&url)).await, before);
-    for (user, password) in [
-        ("collect", "collect-1"),
-        ("census", "census-2"),
-        ("reader", "reader-1"),
-        ("reader_public", "reader_public-2"),
-    ] {
-        assert_eq!(login_at(&url, user, password).await, None, "{user}");
-    }
-    for user in ["census", "reader_public"] {
-        let old = login_at(&url, user, &format!("{user}-1")).await;
-        assert!(
-            old.as_ref()
-                .is_some_and(|e| e.contains("AUTHENTICATION_FAILED")),
-            "the old password of {user}: {old:?}"
-        );
-    }
-
-    // The same user broken beside a `views.sql` that has to run: a loss in the middle of its run, or before an upgrade.
-    // Beside it the user of a person, whose file no run can read or repair: it stops none.
-    let of_a_person = "CREATE USER of_a_person IDENTIFIED WITH no_password";
-    admin(&url).query(of_a_person).execute().await.unwrap();
-    lose_power(
-        own,
-        "cd /var/lib/clickhouse && for user in reader of_a_person; do \
-         : > \"$(grep -l \"^ATTACH USER $user \" access/*.sql)\"; done",
-    )
-    .await;
-    let url = own.url();
-    let open = "INSERT INTO bigbrotr.schema_views \
-                SELECT max(applied) + INTERVAL 1 MICROSECOND, '', [] FROM bigbrotr.schema_views";
-    admin(&url).query(open).execute().await.unwrap();
-    let damaged = login_at(&url, "reader", "reader-1").await;
-    assert!(damaged.is_some_and(|e| e.contains("Code: 515.")));
-    migrate_and_users(&url, db, dir).await;
-    let gone = admin(&url).query("DROP USER of_a_person").execute().await;
-    gone.unwrap();
-    assert_eq!(access_state(&admin(&url)).await, before);
-    assert_eq!(login_at(&url, "reader", "reader-1").await, None);
-}
-
-// Property: the cases below, each on the objects of the whole server (users, settings profiles, the CPU resource,
-// the workloads), which every test of the shared server reads through. They share one server of their own
-// (docs/spec/code.md#own-engine, case 1). Each leaves it as the first start made it but the power loss, which comes
-// last: it changes a password.
-#[tokio::test]
-async fn earlier_objects_take_the_file() {
-    let own = OwnClickHouse::start(Path::new(env!("CARGO_TARGET_TMPDIR")));
-    let db = TempDb::unmigrated().await;
-    let dir = secrets(&db);
-    for user in USERS {
-        secret_file(
-            &dir,
-            &format!("ch_{user}"),
-            format!("{user}-1\n").as_bytes(),
-            0o600,
-        );
-    }
-    let url = own.url();
-    migrate_and_users(&url, &db, &dir).await;
-    let file = access_state(&admin(&url)).await;
-
-    let mut cases = Cases::default();
-    let same = same_definitions_are_not_replaced(&url, &db, &dir);
-    // Boxed: a future of this size is not held by value (clippy::large_futures).
-    cases
-        .wait("same_definitions_are_not_replaced", Box::pin(same))
-        .await;
-    let other = other_definitions_take_the_file(&url, &db, &dir, &file);
-    cases
-        .wait("other_definitions_take_the_file", Box::pin(other))
-        .await;
-    drop_second(&url).await;
-    let limits = crate::reader::limits_follow_the_machine(&url, &db, &dir);
-    cases.wait("limits_follow_the_machine", limits).await;
-    let loss = user_step_repairs_after_a_power_loss(&own, &db, &dir, &file);
-    cases
-        .wait("user_step_repairs_after_a_power_loss", loss)
-        .await;
 }

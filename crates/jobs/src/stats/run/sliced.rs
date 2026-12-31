@@ -391,11 +391,14 @@ async fn into_slice(
     session.prove().await?;
     place::slice(job.store, session, statement.target).await?;
     let params = [statement.params, bounds].concat();
-    let query = BLOCKS.iter().fold(
-        open(job.store, statement.sql, &params, kind)?,
-        |query, (name, value)| query.with_setting(*name, *value),
-    );
-    send(job, session, query, kind).await
+    let opened = || {
+        let query = open(job.store, statement.sql, &params, kind)?;
+        let sizes = BLOCKS.iter();
+        Ok(sizes.fold(query, |query, (name, value)| {
+            query.with_setting(*name, *value)
+        }))
+    };
+    send(job, session, opened, kind).await
 }
 
 /// The parts of `slice`, in order, which hold each counted row of it once: the range packed again with half of its rows

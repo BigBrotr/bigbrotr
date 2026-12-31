@@ -5,12 +5,13 @@ use std::collections::VecDeque;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
 use std::time::Duration;
 
+use bigbrotr_core::clock;
 use bigbrotr_query::live::{Arrived, Lane, Lanes, Position};
 use tokio::sync::{broadcast, watch};
 use tokio::time::{Interval, MissedTickBehavior, interval, timeout};
 
 use super::frame::Reason;
-use super::session::{now_ms, now_s};
+use super::session::now_s;
 use crate::http::{App, Problem};
 use crate::metrics::ServeMetrics;
 
@@ -215,7 +216,7 @@ async fn follow(app: &App, lane: Lane) {
 }
 
 fn clock_ms() -> u64 {
-    u64::try_from(now_ms()).unwrap_or(0)
+    u64::try_from(clock::now_ms()).unwrap_or(0)
 }
 
 /// How far the walk of a lane is behind it.

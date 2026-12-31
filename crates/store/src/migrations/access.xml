@@ -1,0 +1,16 @@
+<clickhouse>
+  <!-- The users that SQL makes, with their rights, are in memory and not in the data folder: ClickHouse writes them there
+       with no fsync, and does not start on one that a power loss emptied. -->
+  <user_directories replace="replace">
+    <users_xml><path>users.xml</path></users_xml>
+    <!-- The name says which rights these are: ClickHouse reads this section at its start alone, as it runs the statements
+         below. A program with others does not use them. -->
+    <memory><name>{fingerprint}</name></memory>
+  </user_directories>
+  <resources_and_workloads>
+{workloads}  </resources_and_workloads>
+  <!-- Before ClickHouse answers anybody. One that fails ends the server. -->
+  <startup_scripts>
+    <throw_on_error>true</throw_on_error>
+{scripts}  </startup_scripts>
+</clickhouse>

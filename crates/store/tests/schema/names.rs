@@ -209,7 +209,7 @@ const TYPES: &[(&str, &str)] = &[
     ("receiver_signed_msat", "UInt64"),
     ("reference", "Enum8"),
     ("refused", "UInt16"),
-    ("refused_or_never", "UInt64"),
+    ("refused_or_never", "Nullable(UInt64)"),
     ("refused_s", "UInt64"),
     ("relay", "String"),
     ("relay_a", "String"),

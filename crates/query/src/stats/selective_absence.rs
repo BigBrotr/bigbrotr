@@ -98,6 +98,11 @@ impl Expected {
     fn missing_share(&self) -> Option<f64> {
         known_share(self.expected, self.refused_or_never, self.removed())
     }
+
+    /// Whether what is missing is known, also where nothing was expected.
+    fn is_known(&self) -> bool {
+        self.expected == 0 || self.missing_share().is_some()
+    }
 }
 
 /// The month, the relay and the kind of an item.
@@ -184,18 +189,20 @@ pub async fn selective_absence(
         let item = |e: Expected| {
             let (stated_limit, word) = limits.of(e.relay);
             let (removed, missing_share) = (e.removed(), e.missing_share());
-            let words = not_audited(e.expected, removed, missing_share).into_iter();
+            let refused_or_never = e.is_known().then_some(e.refused_or_never);
+            let stand_out = standing_out.get(&e.key()).copied().unwrap_or_default();
+            let words = not_audited(removed, refused_or_never);
             let words = words.chain(word.map(|word| ("stated_limit", word)));
             let words = words.map(|(field, word)| (field.to_owned(), word));
             SelectiveAbsence {
                 month: month_name(e.month),
                 as_of: date(e.run.into()),
                 missing_share,
-                authors_standing_out: standing_out.get(&e.key()).copied().unwrap_or_default(),
+                authors_standing_out: refused_or_never.map(|_| stand_out),
                 relay: e.url,
                 kind: e.kind,
                 expected: e.expected,
-                refused_or_never: e.refused_or_never,
+                refused_or_never,
                 removed,
                 audited: e.audited,
                 stated_limit,

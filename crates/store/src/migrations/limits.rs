@@ -1,17 +1,9 @@
 //! The limits of the reads (docs/spec/flow.md#reader-limits) and of the jobs (docs/spec/flow.md#jobs-limits): the
 //! memory of one query, the memory of all queries of one reader user, the reader concurrency, the spill of a job and
-//! the CPU shares follow the ClickHouse share of `memory` and the cores. The user step of `migrate` writes them into
-//! the profiles `bb_reader`, `bb_public` and `bb_jobs` at each start, after it made the users again
-//! (`users::set_users`), and gives the statements of the workloads `reads`, `reads_public` and `jobs` the threads of
-//! this machine. So a resize or a restore takes the new values at the next start.
-//!
-//! The profiles and the workloads are global on the engine. A start with no share from the binary writes no limit: they
-//! are those of the schema file again. `TempDb` runs no user step, so
-//! the test databases that migrate at once on the shared engine never write other values
-//! (docs/spec/code.md#isolation).
+//! the CPU shares follow the ClickHouse share of `memory` and the cores. `config env` writes them into the statements of
+//! `access.sql`, which ClickHouse runs at each start (`access::xml`), so a resize takes the new values with that start.
 
-use crate::client::{Client, Places};
-use crate::{Error, ch_error};
+use crate::client::Places;
 
 /// The least threads of one query of `reader`: a read waits for the disk too, so on few cores one thread for each core
 /// reads too little at a time.
@@ -21,7 +13,7 @@ const QUERY_THREADS: u64 = 4;
 /// than the memory of the query.
 const RESULT: u64 = 1_000_000_000;
 
-/// The memory cap of one query of `reader_public`, the start value of the schema file.
+/// The most memory of one query of `reader_public` (start value).
 const PUBLIC_QUERY_CAP: u64 = 1_000_000_000;
 
 /// The memory of one small read, 256 MiB (start value): the least memory of one query, and the memory of all reader
@@ -31,13 +23,13 @@ const SMALL_READ: u64 = 256 * 1024 * 1024;
 /// The least memory of one statement of a job, 256 MiB (start value).
 const MIN_JOB: u64 = SMALL_READ;
 
-/// The bounds of the reader concurrency: the 16 of the schema file, and 4 so that the operator and serve each keep
-/// a query on the smallest machine (start values).
+/// The bounds of the reader concurrency: 4 so that the operator and serve each keep a query on the smallest machine
+/// (start values).
 const MIN_QUERIES: u64 = 4;
 const MAX_QUERIES: u64 = 16;
 
 /// The memory of one anonymous read at one time with the others, 128 MiB (start value), and the bounds of their number:
-/// the 8 of the schema file, and 2 so that a visitor waits for no other one on the smallest machine.
+/// 2 so that a visitor waits for no other one on the smallest machine.
 const PUBLIC_READ: u64 = SMALL_READ / 2;
 const MIN_PUBLIC_QUERIES: u64 = 2;
 const MAX_PUBLIC_QUERIES: u64 = 8;
@@ -51,9 +43,9 @@ pub struct Machine {
     pub cores: u64,
 }
 
-/// The values that the user step writes.
+/// The values that `access.sql` leaves open, each under the name of its field.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) struct Limits {
+pub(crate) struct Limits {
     /// `max_memory_usage` of `bb_reader`: one query.
     query_bytes: u64,
     /// `max_memory_usage_for_user` of `bb_reader`: all queries of one reader user at once.
@@ -64,9 +56,9 @@ pub(super) struct Limits {
     result_bytes: u64,
     /// `max_concurrent_queries_for_user` of `bb_reader`.
     queries: u64,
-    /// `max_concurrent_threads` of the workload `reads`; the statements of `reads_public` and `jobs` follow it
-    /// (`Target::statement`).
-    pub(super) threads: u64,
+    /// `max_concurrent_threads` of the workload `reads`; those of `reads_public` and of `jobs` are half of it, so a quarter
+    /// of the cores.
+    pub(crate) reads_threads: u64,
     /// `max_memory_usage` of `bb_public`: one anonymous query.
     public_query_bytes: u64,
     /// `max_memory_usage_for_user` of `bb_public`: all anonymous queries at once.
@@ -84,19 +76,19 @@ impl Limits {
     /// threads of all cores / 2, at least 1. Per anonymous query min(1 GB, share / 8), at least 256 MiB; all of
     /// them share / 8, at least one query; their number all of them / 128 MiB, from 2 to 8. Per statement of
     /// a job share / 3, at least 256 MiB.
-    pub(super) fn of(m: Machine) -> Limits {
+    pub(crate) fn of(m: Machine) -> Limits {
         let query_bytes = (m.clickhouse_share / 4).max(SMALL_READ);
-        let threads = (m.cores / 2).max(1);
+        let reads_threads = (m.cores / 2).max(1);
         let user_bytes = (m.clickhouse_share / 2).max(query_bytes);
         let public_query_bytes = (m.clickhouse_share / 8).clamp(SMALL_READ, PUBLIC_QUERY_CAP);
         let public_bytes = (m.clickhouse_share / 8).max(public_query_bytes);
         Limits {
             query_bytes,
             user_bytes,
-            query_threads: threads.max(QUERY_THREADS),
+            query_threads: reads_threads.max(QUERY_THREADS),
             result_bytes: query_bytes.max(RESULT),
             queries: (user_bytes / SMALL_READ).clamp(MIN_QUERIES, MAX_QUERIES),
-            threads,
+            reads_threads,
             public_query_bytes,
             public_bytes,
             public_queries: (public_bytes / PUBLIC_READ)
@@ -105,43 +97,26 @@ impl Limits {
         }
     }
 
-    /// The profile `bb_reader` with these values: the settings of the statement of the schema file that sets it
-    /// whole, in its order, and `max_memory_usage_for_user`. A file never adds settings to a profile that another
-    /// statement sets whole (docs/spec/code.md#isolation), so this statement is that file's with the values of this
-    /// machine; the test `statements_are_the_file_with_the_derived_values` holds the two together.
-    fn profile(&self) -> String {
-        format!(
-            "ALTER SETTINGS PROFILE bb_reader SETTINGS readonly = 2, max_execution_time = 600 MIN 1 MAX 3600, \
-             max_memory_usage = {} CONST, max_memory_usage_for_user = {} CONST, \
-             max_threads = {threads} MIN 1 MAX {threads}, max_concurrent_queries_for_user = {} CONST, \
-             use_concurrency_control = 1 CONST, max_result_bytes = {} CONST, use_statistics = 0, \
-             workload = 'reads_operator' CONST",
-            self.query_bytes,
-            self.user_bytes,
-            self.queries,
-            self.result_bytes,
-            threads = self.query_threads
-        )
-    }
-
-    /// The limits of `bb_public` that follow the share; every other setting stays as the file has just set it.
-    fn public_profile(&self) -> String {
-        format!(
-            "ALTER SETTINGS PROFILE bb_public MODIFY SETTINGS max_memory_usage = {} CONST, \
-             max_memory_usage_for_user = {} CONST, max_concurrent_queries_for_user = {}",
-            self.public_query_bytes, self.public_bytes, self.public_queries
-        )
-    }
-
-    /// The profile `bb_jobs` with these values: the statement of the schema file that sets it whole.
-    fn job_profile(&self) -> String {
-        let spill = self.job_bytes / 2;
-        format!(
-            "ALTER SETTINGS PROFILE bb_jobs SETTINGS max_memory_usage = {}, \
-             max_bytes_before_external_group_by = {spill}, max_bytes_before_external_sort = {spill}, \
-             workload = 'jobs'",
-            self.job_bytes
-        )
+    /// `sql`, the text of `access.sql`, with these values in it: the engine takes no query parameter in `SETTINGS`.
+    pub(super) fn fill(&self, sql: &str) -> String {
+        [
+            ("query_bytes", self.query_bytes),
+            ("user_bytes", self.user_bytes),
+            ("query_threads", self.query_threads),
+            ("result_bytes", self.result_bytes),
+            ("queries", self.queries),
+            ("reads_threads", self.reads_threads),
+            ("quarter_threads", (self.reads_threads / 2).max(1)),
+            ("public_query_bytes", self.public_query_bytes),
+            ("public_bytes", self.public_bytes),
+            ("public_queries", self.public_queries),
+            ("job_bytes", self.job_bytes),
+            ("job_spill", self.job_bytes / 2),
+        ]
+        .into_iter()
+        .fold(sql.to_owned(), |sql, (name, value)| {
+            sql.replace(&format!("{{{name}}}"), &value.to_string())
+        })
     }
 }
 
@@ -153,33 +128,17 @@ pub fn most_statements(m: Machine) -> u64 {
     limits.queries + limits.public_queries + u64::try_from(fixed).unwrap_or(u64::MAX)
 }
 
-/// Writes `limits` into the profiles, at each start: the user step has just set those of the file again.
-pub(super) async fn set(ch: &Client, limits: &Limits) -> Result<(), Error> {
-    for statement in [
-        limits.profile(),
-        limits.public_profile(),
-        limits.job_profile(),
-    ] {
-        ch.query(&statement)
-            .execute()
-            .await
-            .map_err(ch_error("write the limits of the reads and the jobs"))?;
-    }
-    Ok(())
-}
-
 #[cfg(test)]
 mod tests {
     use super::{Limits, Machine};
 
-    /// A share at which every limit is at its cap: the values of the schema file, and 8 GB for all queries.
+    /// A share at which every limit is at its cap, but for the memory and the result of one query of `reader`.
     const START_SHARE: u64 = 16_000_000_000;
 
     // Property: each limit follows the share and the cores by the formulas of docs/spec/flow.md#reader-limits, with its
     // bounds: the shares of `memory = "3GB"` (1.43 GB, the table of docs/spec/config.md#shares) and `"24GB"`, at 4 and 28
     // cores; a share so small that share / 4 is below one small read (256 MiB) keeps 256 MiB per query and all queries at
-    // least one query; one core keeps one thread for all reads and four for one; the start share gives the values of the
-    // schema file, but for the result, whose least value stands there. The anonymous queries take an eighth of the share, one of them at most 1 GB, and at least 256 MiB each
+    // least one query; one core keeps one thread for all reads and four for one; the anonymous queries take an eighth of the share, one of them at most 1 GB, and at least 256 MiB each
     // and together, on every machine. Source of truth: the formulas worked by hand.
     #[test]
     fn limits_follow_the_share_and_the_cores() {
@@ -256,7 +215,7 @@ mod tests {
         for (
             (clickhouse_share, cores),
             (query_bytes, user_bytes, queries),
-            (query_threads, result_bytes, threads),
+            (query_threads, result_bytes, reads_threads),
             (public_query_bytes, public_bytes, public_queries),
             job_bytes,
         ) in cases
@@ -272,7 +231,7 @@ mod tests {
                     query_threads,
                     result_bytes,
                     queries,
-                    threads,
+                    reads_threads,
                     public_query_bytes,
                     public_bytes,
                     public_queries,
@@ -281,48 +240,5 @@ mod tests {
                 "share {clickhouse_share}, cores {cores}"
             );
         }
-    }
-
-    // Property: the profile that the user step writes at each start is the statement of `views.sql` that sets
-    // `bb_reader` whole, with the derived values in place of its memory, threads, result and concurrency and the
-    // memory of all queries after the memory of one, so a start sets no setting of the file to another value and drops
-    // none; and the memory of one anonymous query at the start share is the one of the file. Source of truth: the text
-    // of the file.
-    #[test]
-    fn statements_are_the_file_with_the_derived_values() {
-        let statements = crate::migrations::statements(crate::migrations::VIEWS);
-        let find = |head: &str| *statements.iter().find(|s| s.contains(head)).unwrap();
-        let statement = find("ALTER SETTINGS PROFILE bb_reader SETTINGS");
-        let words = |s: &str| -> Vec<String> {
-            s.lines()
-                .map(|l| l.split_once("--").map_or(l, |(code, _)| code))
-                .flat_map(str::split_whitespace)
-                .filter(|w| !w.starts_with("--"))
-                .map(str::to_owned)
-                .collect()
-        };
-        let start = Limits::of(Machine {
-            clickhouse_share: START_SHARE,
-            cores: 2,
-        });
-        let file = words(statement).join(" ");
-        let written = words(&start.profile())
-            .join(" ")
-            .replace(" max_memory_usage_for_user = 8000000000 CONST,", "")
-            .replace(
-                "max_result_bytes = 4000000000",
-                "max_result_bytes = 1000000000",
-            );
-        assert_eq!(written, file);
-        assert_eq!(
-            words(&start.job_profile()).join(" "),
-            words(find("ALTER SETTINGS PROFILE bb_jobs SETTINGS")).join(" ")
-        );
-        assert!(
-            find("ALTER SETTINGS PROFILE bb_public SETTINGS").contains(&format!(
-                "max_memory_usage = {} CONST",
-                start.public_query_bytes
-            ))
-        );
     }
 }

@@ -5,6 +5,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant, SystemTime};
 
 use bigbrotr_core::KindRuns;
+use bigbrotr_core::clock;
 use bigbrotr_core::doc::{SearchSurface, TextIndex as Doc, TextIndexStop};
 use bigbrotr_store::disk::DiskFreeMin;
 use bigbrotr_store::governor::{self, Bulk};
@@ -54,7 +55,7 @@ impl Search {
     pub(super) fn new(kinds: Option<KindRuns>) -> Search {
         Search {
             kinds,
-            since: SystemTime::now(),
+            since: clock::now(),
             walk: Arc::default(),
         }
     }

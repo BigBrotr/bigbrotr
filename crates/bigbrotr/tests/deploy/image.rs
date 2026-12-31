@@ -11,7 +11,7 @@ use bigbrotr_core::url::canonical;
 use bigbrotr_store::testkit::fresh_name;
 
 use super::release::{BINARY, IMAGE, var};
-use super::{collect_part, read, root};
+use super::{read, root};
 
 fn run(cmd: &mut Command) -> Output {
     let out = cmd.output().unwrap();
@@ -306,6 +306,14 @@ fn static_binary() {
     assert_eq!(String::from_utf8(out.stdout).unwrap(), version_line(&image));
 }
 
+/// The part of collect of docs/spec/config.md#shares for `memory = "<N>GB"` (GB = 10^9 bytes, the parser of config
+/// check), in bytes: its need and 31% of what the needs of all services leave, by the table of a file with no seeds, no
+/// Tor and the relay on.
+fn collect_part(memory: &str) -> u64 {
+    let gb: u64 = memory.strip_suffix("GB").unwrap().parse().unwrap();
+    786_114_304 + (gb * 1_000_000_000 - 2_866_489_088) * 31 / 100
+}
+
 // Property: the static binary is the CLI outside Compose, with no engine and an empty environment: `relay normalize`
 // prints the canonical form of a URL, `schema json doctor` prints the committed schema, and `config check` passes the
 // first file, whose estimates read the seed list that the binary holds, with the collect share of its memory. Sources of truth: the URL rules as bigbrotr_core::url::canonical applies them
@@ -411,14 +419,14 @@ fn pinned(image: &str, stages: &[String]) -> bool {
 /// What in a Dockerfile can change the build without a change of this repository: a base, a `COPY --from` or a
 /// `RUN --mount` source that is not a stage or pinned by digest, a cache mount with no private id (the default id
 /// is its target, which every build on the host shares), a download outside cargo --locked, a cargo build without
-/// --locked, the feature test-dial.
+/// --locked, a feature of the test builds.
 fn unpinned(dockerfile: &str) -> Vec<String> {
     let joined = dockerfile.replace("\\\n", " ");
     let mut stages = vec!["scratch".to_owned()];
     let mut found = Vec::new();
     for line in joined.lines().map(str::trim) {
         let words: Vec<&str> = line.split_whitespace().collect();
-        if !line.starts_with('#') && line.contains("test-dial") {
+        if !line.starts_with('#') && ["test-dial", "test-clock"].iter().any(|f| line.contains(f)) {
             found.push(line.to_owned());
             continue;
         }
@@ -470,7 +478,8 @@ fn unpinned(dockerfile: &str) -> Vec<String> {
 // Property: every input of the image is pinned by this repository: the base by digest, the crates by Cargo.lock;
 // no package manager or download runs in the build, and no test feature. The hostile Dockerfiles below each add one
 // unpinned input, and each is found. Source of truth: docs/spec/security.md#supply-chain (exact versions, images
-// pinned by digest) and docs/spec/collect.md#dial-guard (no test-dial in a release build).
+// pinned by digest), docs/spec/collect.md#dial-guard and docs/spec/code.md#one-clock (no feature of a test build in a
+// release).
 #[test]
 fn image_inputs_are_pinned() {
     let dockerfile = read("Dockerfile");
@@ -518,7 +527,7 @@ fn image_inputs_are_pinned() {
         (
             "the test feature as the default of the argument",
             "ARG FEATURES=\n",
-            "ARG FEATURES=bigbrotr-net/test-dial\n",
+            "ARG FEATURES=bigbrotr-core/test-clock\n",
         ),
     ] {
         assert!(dockerfile.contains(from), "{hostile}: {from}");

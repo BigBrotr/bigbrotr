@@ -2,7 +2,7 @@
 //! of the API and the exit code of the CLI (docs/spec/cli.md#exit-codes).
 
 use std::fmt;
-use std::time::{Duration, SystemTime};
+use std::time::Duration;
 
 use bigbrotr_core::doc::{
     self, AvailableDays, FailedTable, FirstCount, Instead, ProblemDoc, ProblemField, ProblemType,
@@ -11,7 +11,7 @@ use bigbrotr_core::doc::{
 use bigbrotr_core::service::Service;
 use bigbrotr_core::time::age;
 use bigbrotr_core::url::RelayUrl;
-use bigbrotr_core::{KindRuns, unix_ms};
+use bigbrotr_core::{KindRuns, clock};
 use bigbrotr_store::locator::Incomplete;
 
 use crate::failed::wait_s;
@@ -527,8 +527,8 @@ impl ReadError {
             ReadError::Store(e) if e.problem().is(ProblemType::StorePrivilege) => ProblemDoc::new(
                 ProblemType::StorePrivilege,
                 "The store does not allow the read".to_owned(),
-                "the ClickHouse user of the read lacks a grant that a migration gives".to_owned(),
-                vec!["bigbrotr migrate".to_owned()],
+                "the ClickHouse user of the read lacks a grant that this build reads with".to_owned(),
+                vec!["bigbrotr config env && docker compose up -d".to_owned()],
             ),
             ReadError::Row { .. } | ReadError::Store(_) => {
                 let engine = match self {
@@ -625,7 +625,7 @@ impl std::error::Error for ReadError {
 
 /// `503 rank-unavailable` while no run has its keys and the last try failed.
 fn rank_failed(last: Option<RankRun>, failed: &FailedTable) -> ProblemDoc {
-    let now_ms = unix_ms(SystemTime::now());
+    let now_ms = clock::now_ms();
     let wait_s = wait_s(failed, now_ms);
     ProblemDoc {
         state: Some(RankSurface::Failed),

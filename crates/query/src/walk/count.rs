@@ -11,7 +11,7 @@ use bigbrotr_core::kinds::RESTRICTED;
 use bigbrotr_store::locator::Locator;
 
 use super::estimate::sum;
-use super::{FINAL, Id, Reads, SET, Source, Start, between, fix, now, one_of};
+use super::{FINAL, Id, Reads, SET, Source, Start, between, fix, now_s, one_of};
 use crate::error::{date, first_of_month};
 use crate::filter::Filter;
 use crate::plan::{self, Path, Table};
@@ -178,9 +178,9 @@ impl Reads<'_> {
         let by_words = path.main == Table::Text;
         let most = self.budget.max_rows_to_read;
         let (mut slicer, times) = if by_words {
-            (Slicer::of_months(f.since, now(), most), 2)
+            (Slicer::of_months(f.since, now_s(), most), 2)
         } else {
-            (Slicer::of_count(f.since, now(), most), 1)
+            (Slicer::of_count(f.since, now_s(), most), 1)
         };
         let cost = |rows: &[Option<u64>]| sum(rows).map(|rows| rows.saturating_mul(times));
         // The most rows of an estimate whose cost is inside the budget and at most `cost`.
@@ -311,7 +311,7 @@ impl Reads<'_> {
             let paths = ways.into_iter().map(|way| way.path).collect();
             let path = self.cheapest(f, paths).await?;
             let source = Source::of(&path, f, &self.relay);
-            let slicer = Slicer::of_count(f.since, now(), self.budget.max_rows_to_read);
+            let slicer = Slicer::of_count(f.since, now_s(), self.budget.max_rows_to_read);
             let whole = slicer.whole(f.until);
             let rows = self.rows_of(&source, f, &whole).await?;
             let mut sets = rows.iter().skip(1);
@@ -455,7 +455,7 @@ impl Reads<'_> {
         };
         // the number of an epoch is the millisecond of its seal, and its insert day that of the seal
         let from = (u64::from(day) + 1) * 86_400_000;
-        let to = seen.last.max(now().saturating_sub(ACKNOWLEDGED) * 1_000);
+        let to = seen.last.max(now_s().saturating_sub(ACKNOWLEDGED) * 1_000);
         let open: Vec<String> = seen.open.iter().map(u64::to_string).collect();
         let without = match open.is_empty() {
             true => String::new(),

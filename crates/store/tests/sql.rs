@@ -35,8 +35,9 @@ fn secret_folder(text: &str, mode: u32) -> PathBuf {
     dir
 }
 
-/// The secret folder of the reader of the test engines: a migration gives `reader` the password of the engine URL.
-fn reader_secrets(db: &TempDb) -> PathBuf {
+/// Gives `reader` its rights on `db`, and gives the folder with its password, the one of the engine URL.
+async fn reader_secrets(db: &TempDb) -> PathBuf {
+    db.real_user("reader").await;
     secret_folder(&format!("{}\n", db.clickhouse_password()), 0o600)
 }
 
@@ -181,7 +182,7 @@ fn exit_and_text(e: &Error) -> (u8, String) {
 #[tokio::test]
 async fn reader_limits_hold() {
     let db = TempDb::new().await;
-    let secrets = reader_secrets(&db);
+    let secrets = reader_secrets(&db).await;
 
     assert_eq!(
         items(&db, &secrets, &["SELECT currentUser() AS u"]).await,
@@ -293,6 +294,11 @@ async fn reader_limits_hold() {
         assert!(text.contains(rule), "{rule}: {text}");
         assert!(!text.contains(marker), "{text}");
     }
+    // ClickHouse gets the password of the file at its next start, from what `config env` writes.
+    let refused = secret_folder(&format!("{marker}\n"), 0o600);
+    let refused = sql(&db, &refused, &["SELECT 1"]).await.unwrap_err();
+    let fix = "bigbrotr config env && docker compose up -d";
+    assert_eq!(refused.problem().fix, [fix]);
 }
 
 // Property: `--json` of a 3-row statement is the document {"format":"bigbrotr.sql/1","ok":true,"items":[3 objects],
@@ -305,7 +311,7 @@ async fn reader_limits_hold() {
 #[tokio::test]
 async fn document_form() {
     let db = TempDb::new().await;
-    let secrets = reader_secrets(&db);
+    let secrets = reader_secrets(&db).await;
     let hostile = "say \"hi\"\\\n\u{7}é?";
     events(
         &db,
@@ -489,7 +495,7 @@ fn schema_holds_the_read_keys() {
 #[tokio::test]
 async fn document_keys_are_the_schema() {
     let db = TempDb::new().await;
-    let secrets = reader_secrets(&db);
+    let secrets = reader_secrets(&db).await;
     let schema = committed_schema();
     let three = "SELECT number AS n, toString(number) AS s FROM numbers(3)";
     let none = "SELECT number AS n FROM numbers(3) WHERE n > 5";
@@ -569,7 +575,7 @@ async fn document_keys_are_the_schema() {
 #[tokio::test]
 async fn values_keep_digits_and_bytes() {
     let db = TempDb::new().await;
-    let secrets = reader_secrets(&db);
+    let secrets = reader_secrets(&db).await;
     events(&db, &[(0x01, 1, 1_797_000_000, "full", "x")]).await;
     let mut wide = rows_of(
         sql(
@@ -626,7 +632,7 @@ async fn values_keep_digits_and_bytes() {
 #[tokio::test]
 async fn rows_stream_in_parts() {
     let db = TempDb::new().await;
-    let secrets = reader_secrets(&db);
+    let secrets = reader_secrets(&db).await;
     let mut rows = rows_of(
         sql(&db, &secrets, &["SELECT number AS n FROM numbers(1000000)"])
             .await
@@ -673,7 +679,7 @@ async fn rows_stream_in_parts() {
 #[tokio::test]
 async fn two_settings_and_the_error_first() {
     let db = TempDb::new().await;
-    let secrets = reader_secrets(&db);
+    let secrets = reader_secrets(&db).await;
     let marker = fresh_name();
     items(&db, &secrets, &[&format!("SELECT 1 AS x /* {marker} */")]).await;
     let settings: Vec<(String, String)> = db
@@ -719,7 +725,7 @@ async fn two_settings_and_the_error_first() {
 #[tokio::test]
 async fn answer_file_is_not_bounded_by_result_bytes() {
     let db = TempDb::new().await;
-    let secrets = reader_secrets(&db);
+    let secrets = reader_secrets(&db).await;
     let marker = fresh_name();
     let statement = format!(
         "WITH (SELECT groupArray(randomPrintableASCII(1008)) FROM numbers(256)) AS a \
@@ -786,7 +792,7 @@ async fn describe(db: &TempDb, statement: &str) -> Vec<(String, String)> {
 #[tokio::test]
 async fn parquet_out_equals_rows() {
     let db = TempDb::new().await;
-    let secrets = reader_secrets(&db);
+    let secrets = reader_secrets(&db).await;
     db.clickhouse()
         .query(
             "INSERT INTO events (kind, pubkey, created_at, id, sig, tags, content, content_len, level, ins) \
@@ -936,7 +942,7 @@ async fn parquet_out_equals_rows() {
 #[tokio::test]
 async fn csv_cells_are_not_formulas() {
     let db = TempDb::new().await;
-    let secrets = reader_secrets(&db);
+    let secrets = reader_secrets(&db).await;
     let dir = folder();
     let path = dir.join("x.CSV");
     let out = written(
@@ -1028,7 +1034,7 @@ fn literal(text: &str) -> String {
 #[tokio::test]
 async fn csv_reads_back_as_written() {
     let db = TempDb::new().await;
-    let secrets = reader_secrets(&db);
+    let secrets = reader_secrets(&db).await;
     let texts = [
         Some(""),
         Some(" "),
@@ -1116,7 +1122,7 @@ async fn csv_reads_back_as_written() {
 #[tokio::test]
 async fn format_clause_is_refused() {
     let db = TempDb::new().await;
-    let secrets = reader_secrets(&db);
+    let secrets = reader_secrets(&db).await;
     let dir = folder();
     // In front of every statement: what ClickHouse ran is found in its log by this.
     let marker = format!("/* {} */ ", fresh_name());
@@ -1346,7 +1352,7 @@ async fn format_clause_is_refused() {
 #[tokio::test]
 async fn form_setting_is_refused() {
     let db = TempDb::new().await;
-    let secrets = reader_secrets(&db);
+    let secrets = reader_secrets(&db).await;
     let dir = folder();
     // In front of every statement: what ClickHouse ran is found in its log by this.
     let marker = format!("/* {} */ ", fresh_name());
@@ -1690,7 +1696,7 @@ async fn running(db: &TempDb, marker: &str) -> u64 {
 #[tokio::test]
 async fn ctrl_c_leaves_no_file() {
     let db = TempDb::new().await;
-    let secrets = reader_secrets(&db);
+    let secrets = reader_secrets(&db).await;
     for name in ["x.csv", "x.parquet"] {
         let marker = fresh_name();
         // 60 s of rows in blocks of 1 s: the server runs it until the test stops it.
@@ -1766,7 +1772,7 @@ async fn logged(db: &TempDb, n: usize) -> Vec<Logged> {
 #[tokio::test]
 async fn dry_run_reads_no_row() {
     let db = TempDb::new().await;
-    let secrets = reader_secrets(&db);
+    let secrets = reader_secrets(&db).await;
     scanned(&db, 20_000).await;
     let whole = "SELECT count() FROM bb_event";
     let narrow = "SELECT count() FROM bb_event WHERE kind = 1 AND created_at BETWEEN 1798761600 AND 1799000000";
@@ -1826,7 +1832,7 @@ async fn dry_run_reads_no_row() {
 async fn dry_run_marks_a_scan() {
     let db = TempDb::new().await;
     canon_loader(&db).await;
-    let secrets = reader_secrets(&db);
+    let secrets = reader_secrets(&db).await;
     assert_eq!(
         dry_run(&db, &secrets, "SELECT count() FROM bb_event")
             .await

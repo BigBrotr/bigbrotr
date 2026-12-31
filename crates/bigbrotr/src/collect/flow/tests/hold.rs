@@ -2,6 +2,7 @@
 //! role reaches the PostgreSQL of the tests through an `Outage`, which ends its connections and answers new ones as a
 //! server that stops and starts.
 
+use bigbrotr_core::clock;
 use bigbrotr_replay::outage::{Answer, Outage};
 
 use super::*;
@@ -98,7 +99,7 @@ async fn lock_taken_again_after_refused_connections() {
     .unwrap();
     let (relay, url) = relays(&db, &net, 1).await.remove(0);
     let (front, pg) = fronted(&db).await;
-    let clock = Manual::new(now_ms());
+    let clock = Manual::new(clock::now_ms());
     let mut role = Role::start_on(&db, &pg, DEADLINE, Counter::from(0), calm(), on(&clock)).await;
     role.spawn(relay, &url);
     role.live(relay, Status::Open).await;
@@ -161,7 +162,7 @@ async fn lock_taken_again_after_refused_connections() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn no_hold_in_time_exits() {
     let db = TempDb::new().await;
-    let clock = Manual::new(now_ms());
+    let clock = Manual::new(clock::now_ms());
     let away = Duration::from_secs(3);
     let mut role = Role::start_on(
         &db,
@@ -232,7 +233,7 @@ async fn lock_taken_again_beside_a_stuck_tick() {
     let db = TempDb::new().await;
     let (front, url) = fronted(&db).await;
     let away = Duration::from_secs(4);
-    let clock = Manual::new(now_ms());
+    let clock = Manual::new(clock::now_ms());
     let mut role = Role::start_on(&db, &url, away, Counter::from(0), calm(), on(&clock)).await;
     let at = UNIX_EPOCH + Duration::from_secs(wall_s());
     role.tick(at).await;

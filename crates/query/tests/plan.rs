@@ -446,9 +446,7 @@ async fn cheapest_path() {
         // the engine remembers the granules with no match, so the same read a second time counts fewer rows
         run(
             &db,
-            &format!(
-                "ALTER USER {reader} SETTINGS PROFILE 'bb_reader', PROFILE 'bb_reader_modes', use_query_condition_cache = 0"
-            ),
+            &format!("ALTER USER {reader} MODIFY SETTINGS use_query_condition_cache = 0"),
         )
         .await;
         let q = query_on(&db, db.store_as(&reader).await).await;

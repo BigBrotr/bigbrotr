@@ -5,6 +5,7 @@
 use std::io::BufRead;
 use std::sync::atomic::AtomicUsize;
 
+use bigbrotr_core::clock;
 use bigbrotr_core::doc::{CollectRelays, NoLiveRelays};
 use bigbrotr_core::pace::OwnHosts;
 use bigbrotr_net::addr::LIVE_SOCKETS;
@@ -347,7 +348,7 @@ async fn live_lag_is_the_oldest_wait() {
         }
         net.publish(i, e.clone());
         reached("the copy waits", || async {
-            tally.live_lag_s(now_ms() + 1_000) > 0.0
+            tally.live_lag_s(clock::now_ms() + 1_000) > 0.0
         })
         .await;
         at = at.max(SystemTime::now()) + Duration::from_secs(100);
@@ -390,9 +391,9 @@ async fn in_the_row() {
     .await
     .unwrap();
     let relays = relays(&db, &net, 1).await;
-    let before = now_ms();
+    let before = clock::now_ms();
     let mut role = Role::start(&db, Counter::from(0), calm(), Hot::Every).await;
-    let started = now_ms();
+    let started = clock::now_ms();
     let (relay, url) = &relays[0];
     role.spawn(*relay, url);
     role.live(*relay, Status::Open).await;
@@ -510,7 +511,7 @@ async fn copies_against_replay() {
     let log = std::env::temp_dir().join(format!(
         "bigbrotr-copies-{}-{}.log",
         std::process::id(),
-        now_ms()
+        clock::now_ms()
     ));
     let net = bigbrotr_replay::Server::spawn(Config {
         corpus: Vec::new(),
@@ -563,7 +564,7 @@ impl Clock for Standing {
     }
 
     fn unix_ms(&self) -> i64 {
-        now_ms()
+        clock::now_ms()
     }
 
     fn sleep(&self, wait: Duration) -> Pin<Box<dyn Future<Output = ()> + Send>> {
@@ -762,7 +763,7 @@ async fn a_dial_that_waits_is_no_pace_of_its_host() {
     role.pool.credit().set(64 << 20);
 
     // No new connection for an hour; no request of this minute is taken.
-    table.told(&url, now_ms() + 3_600_000, 0);
+    table.told(&url, clock::now_ms() + 3_600_000, 0);
     assert_eq!(table.reach(&url), bigbrotr_net::addr::Reach::Wait);
     let window = bigbrotr_core::Window {
         t_from: SYNTHETIC_BASE,

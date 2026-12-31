@@ -1,7 +1,6 @@
 //! `/login` and `/logout` (docs/spec/web.md#access): a token becomes a session cookie, so it leaves the address bar.
 
 use std::sync::Arc;
-use std::time::SystemTime;
 
 use askama::Template;
 use axum::Extension;
@@ -9,7 +8,7 @@ use axum::body::Bytes;
 use axum::extract::{RawQuery, State};
 use axum::http::{HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
-use bigbrotr_core::unix_ms;
+use bigbrotr_core::clock;
 
 use super::blocks::Title;
 use super::fmt;
@@ -94,7 +93,7 @@ fn open(app: &App, context: Context, client: Client, secret: &str) -> Result<Res
             .insert(header::WWW_AUTHENTICATE, HeaderValue::from_static("Bearer"));
         return Ok(response);
     };
-    let now_s = u64::try_from(unix_ms(SystemTime::now()) / 1000).unwrap_or_default();
+    let now_s = u64::try_from(clock::now_ms() / 1000).unwrap_or_default();
     let mut response = home();
     let session = app.access.open_session(&token, now_s, client.is_https);
     response.headers_mut().insert(header::SET_COOKIE, session);

@@ -1,5 +1,5 @@
-# Development stack on the development VM: the two engines that the tests, the full gate and the v0.1 tracer use, and
-# the roles of v0.1 from one image (Dockerfile). The release compose.yaml is built from deploy/ (docs/spec/deploy.md).
+# Development stack on the development VM: the two engines that the tests and the full gate use. The release compose.yaml
+# is built from deploy/ (docs/spec/deploy.md); an installation of a checkout: docs/guide/source.md.
 # Ports bind to 127.0.0.1 only. A fixed project name, so that a gate in a clean checkout finds the running engines
 # instead of starting a second pair.
 #   docker compose up -d --wait --no-recreate clickhouse postgres
@@ -8,24 +8,7 @@
 # Without --force-recreate, Compose does not see a new content of the configs below. After clickhouse, also s3 (below).
 # ClickHouse recreated without the storage policies (DDL fails with code 478, or the server exits 222), after git fetch:
 #   git show origin/dev:compose.yaml | docker compose -f - up -d --wait clickhouse
-# The tracer: migrate both engines, then collect from the 20 relays of config/tracer-relays.txt into the databases
-# bigbrotr:
-#   chmod 600 config/dev-secrets/ch_*      # the file rules of the secret files of migrate (below)
-#   docker compose up -d --wait migrate collect
-#   docker compose exec -T collect bigbrotr doctor --json
-# migrate refuses a tracer database that an earlier content of the schema files made (exit 2). Then drop the databases:
-# the two commands of docs/spec/data.md#earlier-database.
 name: bigbrotr-dev
-
-# The one health check of every role, as the release has it (docs/spec/deploy.md#ready).
-x-health: &health {interval: 30s, timeout: 10s, start_period: 2m, start_interval: 2s}
-# What every role shares: the image, built here, and the container settings.
-x-bigbrotr: &bigbrotr
-  build: .
-  image: bigbrotr-dev/bigbrotr:0.1.0
-  read_only: true
-  cap_drop: [ALL]
-  security_opt: ["no-new-privileges:true"]
 
 services:
   clickhouse:
@@ -36,7 +19,7 @@ services:
       CLICKHOUSE_USER: bigbrotr
       CLICKHOUSE_PASSWORD: bigbrotr   # a development value: never used outside this VM
       CLICKHOUSE_DEFAULT_ACCESS_MANAGEMENT: "1"
-      CLICKHOUSE_DB: bigbrotr         # the database of the tracer
+      CLICKHOUSE_DB: bigbrotr         # the name in an installation
     # In memory, as PostgreSQL: the databases of tests live for minutes, and the disk was most of the time of a test.
     # A stop of the container empties it; every test makes its own database.
     # The size is a ceiling, no memory is set aside: the product stops collection below 13.3 GB free, so the ceiling is
@@ -52,7 +35,7 @@ services:
     # 10 GB: under nextest many tests migrate at once, and on 2026-12-19 the server hit its limit of 6.3 GB
     # (MEMORY_LIMIT_EXCEEDED in the migrations of TempDb) twice, which made dev red. 10 GB is what the memory check of tools/profile allows beside the largest long run.
     mem_limit: 10g
-    # Healthy when the server answers on the address of the container, as migrate and collect reach it. On an
+    # Healthy when the server answers on the address of the container, as a program reaches it. On an
     # empty data folder the entrypoint first runs a server on 127.0.0.1 only (CLICKHOUSE_DB), stops it, then starts the real
     # one; a check on localhost passes on that first server and up --wait returns before the real one listens.
     healthcheck:
@@ -68,13 +51,13 @@ services:
       POSTGRES_PASSWORD: bigbrotr     # a development value: never used outside this VM
     tmpfs: ["/var/lib/postgresql:size=3g"]
     # Every worktree and gate shares this server: 500 connections, test pools of at most 2 (docs/spec/code.md#isolation).
-    # No fsync on this test server: its data is test data only, and every agent, gate and the tracer write here at once,
+    # No fsync on this test server: its data is test data only, and every agent and gate write here at once,
     # so each commit waited on one shared disk (fsync about 100 ms, the disk 100% busy, 2026-12-18) and slow commits
     # failed tests at the 5 s epoch transaction limit. The durability of PostgreSQL is proven on staging and in the
     # crash drill, which run the release settings (deploy/), never this file.
     command: ["postgres", "-c", "max_connections=500", "-c", "fsync=off", "-c", "synchronous_commit=off", "-c", "full_page_writes=off"]
     mem_limit: 2g
-    # Healthy when the server takes TCP connections, as migrate and collect reach it. On a new volume the entrypoint
+    # Healthy when the server takes TCP connections, as a program reaches it. On a new volume the entrypoint
     # first runs a server on its socket only, stops it, then starts the real one; a check on the socket passes on that
     # first server, so up --wait could return before the real one listens. As bigbrotr: a check as root logs a failed
     # login at each try. pg_isready sends no password. The release form: docs/spec/deploy.md#postgres-health.
@@ -150,71 +133,9 @@ services:
     security_opt: ["no-new-privileges:true"]
     mem_limit: 256m
 
-  # The roles of v0.1 (docs/spec/deploy.md#services). One image; settings of docs/spec/security.md, container settings.
-  migrate:
-    <<: *bigbrotr
-    command: migrate
-    environment:
-      BIGBROTR_CLICKHOUSE_URL: http://bigbrotr:bigbrotr@clickhouse:8123/bigbrotr
-      BIGBROTR_POSTGRES_URL: postgres://bigbrotr:bigbrotr@postgres:5432/bigbrotr
-    # The user step of migrate sets the password of each SQL user from /run/secrets/ch_<user>
-    # (docs/spec/deploy.md#secrets). migrate runs as the uid that owns those files: 1000, the owner of the checkouts on
-    # this VM, unless the environment sets another.
-    user: "${BIGBROTR_UID:-1000}:${BIGBROTR_GID:-1000}"
-    secrets: [ch_collect, ch_census, ch_reader, ch_reader_public]
-    configs: [{source: migrate-config, target: /etc/bigbrotr/bigbrotr.toml}]
-    restart: "no"
-    depends_on:
-      clickhouse: {condition: service_healthy}
-      postgres: {condition: service_healthy}
-
-  collect:
-    <<: *bigbrotr
-    command: collect
-    environment:
-      # The writer user that migrate creates, with the password of the URL of migrate (docs/spec/code.md#isolation).
-      BIGBROTR_CLICKHOUSE_URL: http://collect:bigbrotr@clickhouse:8123/bigbrotr
-      BIGBROTR_POSTGRES_URL: postgres://bigbrotr:bigbrotr@postgres:5432/bigbrotr
-      BIGBROTR_SEEDS: /etc/bigbrotr/seeds.txt
-    volumes:
-      - ./config/tracer.toml:/etc/bigbrotr/bigbrotr.toml:ro
-      - ./config/tracer-seeds.txt:/etc/bigbrotr/seeds.txt:ro
-    # The part of collect at memory = "4GB" of config/tracer.toml, in bytes (bigbrotr config check --json: memory.parts).
-    mem_limit: 1137502686
-    ulimits: {nofile: {soft: 65536, hard: 65536}}
-    # The clean stop ends within 30 s (docs/spec/collect.md#start-stop-crash); Compose kills after this.
-    stop_grace_period: 35s
-    healthcheck: {<<: *health, test: ["CMD", "bigbrotr", "health", "collect"]}
-    restart: unless-stopped
-    depends_on:
-      migrate: {condition: service_completed_successfully}
-      clickhouse: {condition: service_healthy}
-      postgres: {condition: service_healthy}
-
-
-# The secret files of the user step of migrate. Each holds the development password that the engine URLs of this file
-# give the SQL users, so the step changes no login: the users are global on the shared engine, and every test and
-# worktree logs in with that password (docs/spec/code.md#isolation). Compose bind-mounts each file with its host owner
-# and mode, and the file rules of docs/spec/security.md#secrets hold as in an installation: migrate runs as the uid
-# that owns the files (above), and their mode is 0600. Git keeps no mode but the executable bit, so the tracer lines
-# at the top and the CI loopback step of .github/workflows/ci.yml each set it; that step gives the folder to migrate as
-# BIGBROTR_SECRETS_DIR.
-secrets:
-  ch_collect: {file: ./config/dev-secrets/ch_collect}
-  ch_census: {file: ./config/dev-secrets/ch_census}
-  ch_reader: {file: ./config/dev-secrets/ch_reader}
-  ch_reader_public: {file: ./config/dev-secrets/ch_reader_public}
-
 # The storage policies that every table of docs/spec/data.md#conventions names. On this one disk each is one volume
 # on the disk default; an installation defines its own disks (v0.3). Inline, so no path of a checkout is bound.
 configs:
-  # The file of migrate, which sets the reader limits of the engine from its memory (docs/spec/flow.md#reader-limits).
-  # Every test shares this engine, so not the memory of collect in config/tracer.toml: with this one the limits of a
-  # query are those of the schema file.
-  migrate-config:
-    content: |
-      [resources]
-      memory = "200GB"
   clickhouse-storage:
     content: |
       <clickhouse>

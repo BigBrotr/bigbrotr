@@ -457,7 +457,7 @@ async def check_in(page, path, faces):
                         fails.append(f"{tag}: characters that the {face} face does not hold: " + " ".join(f"{ch} U+{ord(ch):04X}" for ch in miss[:16]))
     # a line must not start with a separating dot
     await page.emulate_media(color_scheme="light")
-    for w in CENSUS_WIDTHS + [320]:
+    for w in CENSUS_WIDTHS + [1280, 320]:
         await page.set_viewport_size({"width": w, "height": 900})
         dots = await page.evaluate(DOTS)
         if dots:
