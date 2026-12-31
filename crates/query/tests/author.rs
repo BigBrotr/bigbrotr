@@ -2796,7 +2796,10 @@ async fn hidden_events_cost_a_visitor_nothing() {
     let (few, many) = (A, [0xbb; 32]);
     let db = database().await;
     relays(&db, [1]).await;
-    run(&db, "SYSTEM STOP MERGES by_author").await;
+    // a merge between the two pages takes copies away, and with them rows of the reads
+    for table in ["by_author", "events"] {
+        run(&db, &format!("SYSTEM STOP MERGES {table}")).await;
+    }
     event(&db, 1, few, 0, ago(40), TAGS).await;
     event(&db, 2, few, 1, ago(3), TAGS).await;
     event(&db, 3, few, 1, ago(3), TAGS).await;
