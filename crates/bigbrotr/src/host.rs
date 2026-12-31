@@ -5,12 +5,14 @@ use std::collections::HashMap;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::time::{Duration, SystemTime};
 
+use bigbrotr_core::clock;
 use bigbrotr_core::doc::ProblemType;
 use bigbrotr_net::dial::{Dns, Guard, HostResolver, Resolve};
 use bigbrotr_net::records::Records;
 use bigbrotr_net::socks::Proxy;
 use bigbrotr_store::Error;
 use bigbrotr_store::coordination::Coordination;
+use bigbrotr_store::governor;
 use bigbrotr_store::pg::rows::role_status::Role;
 use tokio::signal::unix::{Signal, SignalKind, signal};
 use tokio::time::Instant;
@@ -48,7 +50,7 @@ impl Stopped {
 /// leaves a row that grows old. With no PostgreSQL to write into, the start goes on: it ends with the words of that
 /// failure.
 pub(crate) fn starts(role: Role) -> SystemTime {
-    let since = SystemTime::now();
+    let since = clock::now();
     // What the last run evaluated and loaded says nothing of this one.
     const PAST: [&str; 2] = [crate::status::EVALUATED, bigbrotr_store::applied::LOADED];
     let user = match role {
@@ -65,7 +67,7 @@ pub(crate) fn starts(role: Role) -> SystemTime {
 
 /// The start of collect, before it reads its file: `starts` for its part of the `governor` row.
 pub(crate) fn collect_starts() {
-    let now_ms = crate::date::now_ms();
+    let now_ms = clock::now_ms();
     noted(async |c: Coordination| {
         let counts = engine_answers(User::Collect).await;
         c.start_collect(now_ms, counts).await
@@ -145,6 +147,22 @@ pub(crate) fn test_build() -> bool {
     Guard::default()
         .check(SocketAddr::from((Ipv4Addr::LOCALHOST, 1)))
         .is_ok()
+}
+
+/// The tick of a role: `governor::TICK`, or the `BB_TEST_TICK` of a test build.
+pub(crate) fn tick() -> Duration {
+    tick_of(test_build(), std::env::var("BB_TEST_TICK").ok().as_deref())
+}
+
+/// `seconds` in a test build, so a process test does not wait 10 s for each tick; in every other build, and with no
+/// whole number above 0, `governor::TICK`. A short tick is also a short wait after the free of the collect lock
+/// (`gone_after_free`): a test that sets it ends a pause only once `pg_locks` shows that lock free.
+fn tick_of(test_build: bool, seconds: Option<&str>) -> Duration {
+    seconds
+        .filter(|_| test_build)
+        .and_then(|s| s.parse().ok())
+        .filter(|s| *s > 0)
+        .map_or(governor::TICK, Duration::from_secs)
 }
 
 /// The resolver of the host's. A test build (`test_build`) also answers the names of `BB_TEST_HOSTS`,
@@ -265,6 +283,26 @@ mod tests {
     #![allow(clippy::unwrap_used, clippy::panic)]
 
     use super::*;
+
+    // Property: `BB_TEST_TICK` sets the tick only in a test build, and a text that is no whole number of seconds above
+    // 0 sets none. Source of truth: docs/spec/flow.md#governor (every 10 s) and docs/spec/code.md#replay (the release
+    // binary has no switch).
+    #[test]
+    fn test_tick_only_in_a_test_build() {
+        let ten = Duration::from_secs(10);
+        assert_eq!(tick_of(false, Some("2")), ten);
+        assert_eq!(tick_of(true, Some("2")), Duration::from_secs(2));
+        for text in [
+            None,
+            Some(""),
+            Some("0"),
+            Some("-2"),
+            Some("0.5"),
+            Some("2 s"),
+        ] {
+            assert_eq!(tick_of(true, text), ten, "{text:?}");
+        }
+    }
 
     // Property: an engine host has the addresses that its client reaches, also in the forms that only getaddrinfo
     // reads. Source of truth, by hand: inet_aton(3) (one number is the whole 32-bit address, 2130706433 = 0x7f000001;

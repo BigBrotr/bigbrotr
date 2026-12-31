@@ -6,8 +6,8 @@
 //! every version until step 3.
 
 use std::collections::BTreeMap;
-use std::time::SystemTime;
 
+use bigbrotr_core::clock;
 use bigbrotr_core::policy::{BELOW_SINCE, PRESENT};
 use serde::Deserialize;
 
@@ -196,7 +196,7 @@ async fn mark(store: &Store, table: Table, p: u32) -> Result<(), Error> {
     let Ok(part) = i32::try_from(p) else {
         return Ok(());
     };
-    repeats::reset(store.postgres(), table, part, 0, None, SystemTime::now()).await
+    repeats::reset(store.postgres(), table, part, 0, None, clock::now()).await
 }
 
 /// `leave` for the partition `p` of `rows` rows; returns those that stay.

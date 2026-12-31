@@ -37,7 +37,7 @@ use bigbrotr_core::refusal::Pause;
 use bigbrotr_core::relay_state::CheckReason;
 use bigbrotr_core::url::{RelayUrl, canonical};
 use bigbrotr_core::verify::Reject;
-use bigbrotr_core::{Class, RelayId};
+use bigbrotr_core::{Class, RelayId, clock};
 use bigbrotr_net::actor::status::{self as net_status, Fault, Outcome, Socket, Status};
 use bigbrotr_net::addr::Table;
 use bigbrotr_net::dial::DialError;
@@ -561,7 +561,7 @@ impl Rows {
             daily: Mutex::default(),
         };
         match rows.coordination.relay_statuses().await {
-            Ok(listed) => rows.read_pauses(&listed, SystemTime::now()),
+            Ok(listed) => rows.read_pauses(&listed, clock::now()),
             Err(e) => {
                 tracing::warn!(error = %e, "host pauses not read at the start; the first tick reads them")
             }
@@ -573,7 +573,7 @@ impl Rows {
     /// host. A write that fails is written again at the next tick. `tally` counts the hosts whose pause runs, before the
     /// write: a PostgreSQL that is slow holds up no count.
     async fn refused(&self, relays: impl IntoIterator<Item = RelayId>, tally: &Tally) {
-        let at = SystemTime::now();
+        let at = clock::now();
         let mut hosts = HashSet::new();
         for relay in relays {
             let Some(url) = self.board.url(relay) else {

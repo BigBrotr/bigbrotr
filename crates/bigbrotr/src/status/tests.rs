@@ -2,6 +2,7 @@
 
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use bigbrotr_core::clock;
 use bigbrotr_core::path::{self, Kept, Learned};
 use bigbrotr_core::url::canonical;
 use bigbrotr_query::Query;
@@ -1142,7 +1143,7 @@ async fn an_own_host_shows_no_limit() {
 async fn one_builder() {
     let db = TempDb::new().await;
     let url = db.postgres_url();
-    let now = crate::date::now_ms();
+    let now = clock::now_ms();
     role_status::upsert(db.postgres(), &maintain(Some(json!([]))))
         .await
         .unwrap();

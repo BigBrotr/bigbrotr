@@ -2,8 +2,8 @@
 //! PostgreSQL, over a connection of its own, and the configuration as the last `bigbrotr config env` read it.
 
 use std::sync::{Arc, PoisonError, RwLock};
-use std::time::SystemTime;
 
+use bigbrotr_core::clock;
 use bigbrotr_core::doc::{Last, StatusDoc, StatusHoursDoc};
 use bigbrotr_store::coordination::Coordination;
 use tokio::sync::Mutex;
@@ -84,18 +84,18 @@ impl Installation {
     /// `bigbrotr.status/1` of now.
     pub async fn status(&self) -> Result<StatusDoc, ReadError> {
         let (shown, mut coordination) = (self.shown(), self.coordination.lock().await);
-        Query::status(&mut coordination, &shown.limits, SystemTime::now()).await
+        Query::status(&mut coordination, &shown.limits, clock::now()).await
     }
 
     /// `bigbrotr.status.hours/1` of now.
     pub async fn hours(&self, last: Last) -> Result<StatusHoursDoc, ReadError> {
         let mut coordination = self.coordination.lock().await;
-        Query::status_hours(&mut coordination, last, SystemTime::now()).await
+        Query::status_hours(&mut coordination, last, clock::now()).await
     }
 
     /// `bigbrotr.config/1` of now.
     pub async fn config(&self) -> Result<ConfigDoc, ReadError> {
         let (shown, mut coordination) = (self.shown(), self.coordination.lock().await);
-        Query::config(&mut coordination, &shown.loaded, SystemTime::now()).await
+        Query::config(&mut coordination, &shown.loaded, clock::now()).await
     }
 }

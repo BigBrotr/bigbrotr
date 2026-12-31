@@ -3,8 +3,9 @@
 //! tick; `migrate` writes the announcement, then waits for the lock in exclusive mode, which it gets only when every
 //! role has released its hold.
 
-use std::time::{Duration, SystemTime};
+use std::time::Duration;
 
+use bigbrotr_core::clock;
 use tokio_postgres::Client;
 
 use super::{Files, LOCK, On, Step};
@@ -152,7 +153,7 @@ pub(super) async fn announce(pg: &Client, last: String) -> Result<bool, Error> {
     if table {
         let a = Announce {
             version: last,
-            at: SystemTime::now(),
+            at: clock::now(),
         };
         migration_announce::write(pg, &a).await?;
     }

@@ -24,6 +24,7 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use bigbrotr_census::canary::Pools;
+use bigbrotr_core::clock;
 use bigbrotr_core::doc::{
     DISCOVERY, FailedTable, FailedWhy, MissingWord, OpenPrune, Sightings, StatusDoc, Verdict,
     VerdictState, every_key_required,
@@ -367,7 +368,7 @@ pub(crate) fn health(global: &Global, out: &Out) -> u8 {
         &engines,
         &keys,
         &global.config,
-        crate::date::now_ms(),
+        clock::now_ms(),
     )) {
         Ok(()) => 0,
         Err(why) => {
@@ -394,7 +395,7 @@ pub(crate) async fn judged(
         return (None, None, Vec::new(), None);
     };
     let engines = Engines::of_postgres(postgres);
-    let (limits, now_ms) = (keys.limits(), crate::date::now_ms());
+    let (limits, now_ms) = (keys.limits(), clock::now_ms());
     let verdict = view(&engines, &limits, &global.config, now_ms).await;
     let rows = async {
         let mut c = Coordination::connect_now(&engines.postgres).await.ok()?;
@@ -533,7 +534,7 @@ impl Source {
         if self.no_bandwidth {
             limits.bandwidth = None;
         }
-        let view = view(&self.engines, &limits, &self.path, crate::date::now_ms());
+        let view = view(&self.engines, &limits, &self.path, clock::now_ms());
         if self.part == Some(StatusPart::Census) {
             let clickhouse = self.engines.clickhouse.as_deref().unwrap_or_default();
             let outward = crate::census::outward(config);

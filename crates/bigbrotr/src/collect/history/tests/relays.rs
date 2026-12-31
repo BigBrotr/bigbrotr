@@ -5,6 +5,7 @@
 use std::net::SocketAddr;
 use std::sync::atomic::AtomicBool;
 
+use bigbrotr_core::clock;
 use bigbrotr_net::addr::OTHER_SOCKETS;
 use bigbrotr_replay::fixtures;
 
@@ -467,7 +468,7 @@ async fn spent_budgets_leave_the_refetch_to_the_others() {
     let spend = || {
         for (_, url) in spent {
             // All are back in an hour: none is left now.
-            table.told(url, now_ms() + 3_600_000, 0);
+            table.told(url, clock::now_ms() + 3_600_000, 0);
         }
     };
     spend();
@@ -734,7 +735,7 @@ async fn stored_events_sent_again_have_no_share() {
     let net = replay(3, Vec::new(), ReplayClass::Paged).await;
     let relays = relays(&db, &net).await;
     let [again, alone] = [relays[0].0, relays[1].0];
-    let now = u64::try_from(now_ms() / 1_000).unwrap();
+    let now = u64::try_from(clock::now_ms() / 1_000).unwrap();
     let since = now + 86_400;
     // A live subscription takes events of now: 21 times 50, each time from another second.
     let mut stored: Vec<Event> = (0..21).flat_map(|k| synthetic_at(50, now + k)).collect();
@@ -771,7 +772,7 @@ async fn stored_events_sent_again_have_no_share() {
     })
     .await;
     let of = |relay| {
-        [shares.of(now_ms()), shares.week(now_ms())]
+        [shares.of(clock::now_ms()), shares.week(clock::now_ms())]
             .map(|s| s.unwrap_or_default().get(&relay).copied().unwrap_or(0.0))
     };
     role.until("the shares", || async {

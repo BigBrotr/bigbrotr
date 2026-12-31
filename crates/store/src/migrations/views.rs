@@ -10,6 +10,7 @@
 use std::collections::{BTreeSet, HashMap};
 use std::sync::LazyLock;
 
+use bigbrotr_core::clock;
 use sha2::{Digest, Sha256};
 
 use super::users::{USERS, drop_unreadable};
@@ -108,8 +109,9 @@ async fn write(
     let names: Vec<&String> = names.into_iter().collect();
     // Behind the newest row also when the clock was set back since: the newest one counts.
     let sql = "INSERT INTO schema_views \
-               SELECT greatest(now64(6), max(applied) + INTERVAL 1 MICROSECOND), ?, ? FROM schema_views";
+               SELECT greatest(fromUnixTimestamp64Milli(toInt64(?), 'UTC'), max(applied) + INTERVAL 1 MICROSECOND), ?, ? FROM schema_views";
     ch.query(sql)
+        .bind(clock::now_ms())
         .bind(sha256)
         .bind(names)
         .execute()

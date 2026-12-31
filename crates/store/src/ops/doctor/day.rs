@@ -17,6 +17,7 @@ use crate::pg::rows::invariant_day::{self, Check, Invariant};
 use crate::pg::rows::job;
 use crate::pg::rows::open_epoch::BodyWriter;
 use crate::{Error, Store, ch_error, pg_error};
+use bigbrotr_core::clock;
 
 /// The most memory of a check of insert days (docs/spec/data.md#write-chain): above the 4 GB of a reader; a part of the
 /// keys has at most this / `KEY_BYTES` rows.
@@ -120,7 +121,7 @@ pub(super) const CHECKS: [Invariant; 2] = [
 
 /// The insert day of now, UTC.
 pub(super) fn today() -> Day {
-    let days = SystemTime::now()
+    let days = clock::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |d| d.as_secs() / 86_400);
     Day::try_from(days).unwrap_or(Day::MAX)

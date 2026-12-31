@@ -13,6 +13,7 @@ use bigbrotr_store::periods::{Of, Periods};
 use crate::Query;
 use crate::doors::Rest;
 use crate::presence::{DELETION, VANISH};
+use crate::walk::now_s;
 
 /// The most times of requests that one statement takes: their text is far under the 256 KiB of `max_query_size`. An event
 /// has more only when a stranger made keys that begin alike.
@@ -68,7 +69,7 @@ fn stored(event: &EventBody) -> String {
         "WITH {coordinate} AS coordinate \
          SELECT 'expired', '', toUInt64(match(arrayFirst(t -> t[1] = 'expiration', tags)[2] AS expiration, \
                                               '^0*[1-9][0-9]{{0,18}}$') \
-                                        AND toUInt64OrZero(expiration) <= toUnixTimestamp(now())) \
+                                        AND toUInt64OrZero(expiration) <= {now}) \
          FROM bigbrotr.events WHERE {key} LIMIT 1 \
          UNION ALL SELECT if(tk = 'v', 'vanish', 'deletion'), '', max(del_ca) FROM bigbrotr.deletion \
          WHERE author = unhex('{author}') AND scope = '' \
@@ -80,6 +81,7 @@ fn stored(event: &EventBody) -> String {
            ORDER BY created_at DESC, id LIMIT 1)",
         coordinate = coordinate(event),
         key = key(event),
+        now = now_s(),
     )
 }
 

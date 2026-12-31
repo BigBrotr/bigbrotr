@@ -2,6 +2,7 @@
 //! (docs/spec/flow.md#history-start). `every` is an hour here, longer than any wait of a test, so each step after the
 //! first one is a step that the credit gave.
 
+use bigbrotr_core::clock;
 use bigbrotr_net::actor::status::ReqFilter;
 
 use super::asks::{covered_from, runner_alone, write_class};
@@ -63,7 +64,7 @@ async fn starts_at_its_first_credit() {
     .expect("the first step did not read the plan");
     assert_eq!((steps(), opened()), (1, Vec::new()));
     let reading = crate::collect::stages::Reading::default();
-    let waits = role.tally.collect(now_ms(), &reading).history.waits;
+    let waits = role.tally.collect(clock::now_ms(), &reading).history.waits;
     assert_eq!((waits.credit, waits.sockets), (2, 0), "{waits:?}");
 
     steer.wanted.set(CREDIT);

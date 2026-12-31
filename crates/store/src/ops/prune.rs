@@ -32,11 +32,11 @@ use std::fmt::Write;
 use std::num::NonZeroU16;
 use std::pin::Pin;
 use std::sync::PoisonError;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::Duration;
 
 use bigbrotr_core::nip19::{self, AUTHOR_FORMS, Input};
 use bigbrotr_core::service::Service;
-use bigbrotr_core::{EventId, Level, PubKey};
+use bigbrotr_core::{EventId, Level, PubKey, clock};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
@@ -494,7 +494,7 @@ pub struct HeldDoc {
 
 impl HeldDoc {
     async fn read(store: &Store) -> Result<Option<HeldDoc>, Error> {
-        let of = job::backup_status(store.postgres(), SystemTime::now()).await?;
+        let of = job::backup_status(store.postgres(), clock::now()).await?;
         Ok(of.last_ok.and_then(|(_, id)| {
             let id = id?;
             let kept_days = of.room.and_then(|room| room.kept_days);
@@ -674,7 +674,7 @@ async fn not_counted_by(store: &Store, plans: &[Plan]) -> Result<Vec<String>, Er
     if of.is_empty() {
         return Ok(Vec::new());
     }
-    let mut lacking = statistics::lacking(store, SystemTime::now()).await?;
+    let mut lacking = statistics::lacking(store, clock::now()).await?;
     lacking.retain(|name| {
         statistics::TABLES
             .iter()
@@ -715,7 +715,7 @@ pub async fn keep_with(store: &Store, month: Month, hooks: Hooks<'_, u8>) -> Res
 }
 
 async fn keep_hooked(store: &Store, month: Month, mut hooks: Hooks<'_, u8>) -> Result<Kept, Error> {
-    let today = Month::of_day(u64::try_from(now_ms()).unwrap_or(0) / 86_400_000);
+    let today = Month::of_day(u64::try_from(clock::now_ms()).unwrap_or(0) / 86_400_000);
     let stored = parts(store, &["events", "sightings"]).await?;
     let first = first_kept(today, stored.iter().map(|p| p.value));
     if month < FIRST || month >= first {
@@ -2154,7 +2154,7 @@ impl Run {
             .fetch_one()
             .await
             .map_err(ch_error("read the last prune id"))?;
-        let now = now_ms();
+        let now = clock::now_ms();
         let mut run = Run {
             id: last + 1,
             at_ms: now,
@@ -2175,7 +2175,7 @@ impl Run {
     async fn log(&mut self, store: &Store, lock: &Lock, state: &str) -> Result<(), Error> {
         store.disk().sync(self.since).await?;
         lock.prove().await?;
-        self.updated_ms = now_ms().max(self.updated_ms + 1);
+        self.updated_ms = clock::now_ms().max(self.updated_ms + 1);
         store
             .clickhouse()
             .query(
@@ -2217,12 +2217,6 @@ impl Run {
             self.step
         )
     }
-}
-
-fn now_ms() -> i64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |d| i64::try_from(d.as_millis()).unwrap_or(i64::MAX))
 }
 
 /// The steps after the last one logged, each idempotent: it names its rows by the arguments of the row and by
@@ -2516,7 +2510,7 @@ async fn delete_marked(
     }
     // A lightweight delete frees its space when maintain compacts the partition. The marks follow their delete with
     // no proof of their own: they name only the partitions that this delete touched.
-    let at = SystemTime::now();
+    let at = clock::now();
     for (partition, _) in &per_partition {
         if let Ok(part) = partition.parse::<i32>() {
             repeats::mark_pruned(store.postgres(), table, part, at).await?;

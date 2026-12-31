@@ -11,7 +11,7 @@ use std::cmp::Reverse;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use bigbrotr_core::doc::{IndexStep, SearchSurface, StopReason, TextIndexStop};
-use bigbrotr_core::{Kind, KindRuns};
+use bigbrotr_core::{Kind, KindRuns, clock};
 
 use crate::ops::compact;
 use crate::{Error, Store, calendar, ch_error, disk};
@@ -273,7 +273,7 @@ impl<'a> TextIndex<'a> {
     async fn failed_in_the_logs(&self, since: SystemTime) -> Result<Option<TextIndexStop>, Error> {
         // The logs are written some seconds late, and a new server has no table of a log before its first flush.
         self.run("SYSTEM FLUSH LOGS query_log, part_log").await?;
-        let from = since.max(SystemTime::now() - LOOK_BACK);
+        let from = since.max(clock::now() - LOOK_BACK);
         let from = from.duration_since(UNIX_EPOCH).unwrap_or_default();
         // To the microsecond: a failure in the second of `since`, but before it, is one of the time before a restart.
         let window = format!(

@@ -1,6 +1,7 @@
 //! The 403 rule on the actors (docs/spec/collect.md#backoff, rule 7), through the runner and the rows of the role. The
 //! pauses are written as the census writes them, and the sessions are read with the SQL of this file.
 
+use bigbrotr_core::clock;
 use bigbrotr_store::coordination::Coordination;
 
 use super::relays::sockets;
@@ -104,7 +105,7 @@ async fn blocked_403_drops_actor() {
         (2, 1),
         "a relay with no actor still counts: {seen:?}"
     );
-    let e = synthetic_at(1, u64::try_from(crate::date::now_ms() / 1_000).unwrap()).remove(0);
+    let e = synthetic_at(1, u64::try_from(clock::now_ms() / 1_000).unwrap()).remove(0);
     net.publish(1, e.clone());
     role.until("the event of the paused host", || async {
         sighted(&db, relays[1].0)

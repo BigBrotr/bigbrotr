@@ -15,8 +15,9 @@ use std::collections::BTreeMap;
 use std::future::{Future, pending};
 use std::io::ErrorKind;
 use std::path::Path;
-use std::time::{Duration, SystemTime};
+use std::time::Duration;
 
+use bigbrotr_core::clock;
 use bigbrotr_core::shell_word;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -495,11 +496,11 @@ async fn ended(pg: &tokio_postgres::Client, doc: &RestoreDoc, more: i64) -> Resu
     pg.batch_execute("BEGIN").await.map_err(at())?;
     if doc.scrub.ok {
         let args = serde_json::json!({ "id": doc.id });
-        job::done(pg, job::RESTORE, &args, SystemTime::now()).await?;
+        job::done(pg, job::RESTORE, &args, clock::now()).await?;
     }
     if more != 0 {
         let args = serde_json::json!({ "events": more });
-        job::done(pg, job::RECOUNT, &args, SystemTime::now()).await?;
+        job::done(pg, job::RECOUNT, &args, clock::now()).await?;
     }
     job::backup_is_due(pg).await?;
     pg.batch_execute("DROP TABLE restore_mark; COMMIT")
@@ -660,7 +661,7 @@ async fn restore(
     record.months().await?;
     let (tables, damaged) = (record.done, record.damaged);
     settle(store, lock.pg(), m, &damaged).await?;
-    view_tables::fill(store.clickhouse(), SystemTime::now()).await?;
+    view_tables::fill(store.clickhouse(), clock::now()).await?;
     let reconcile = reconcile::run(store).await?;
     let scrub = scrub::check(
         store,
@@ -929,11 +930,11 @@ const NO_NIP66: &str = "DELETE FROM own_events WHERE publication = 'nip66'";
 /// The NIP-85 events of the backup stay, as the keys that a later run deletes. Their relays can hold newer ones, so the
 /// signing of maintain (`jobs::nip85`) dates every event after this time (docs/spec/nip85.md#signing).
 const NIP85_AFTER: &str = "\
-WITH said AS (SELECT jsonb_build_object('after', ceil(extract(epoch FROM now()))::bigint) AS after),
+WITH said AS (SELECT jsonb_build_object('after', ceil(extract(epoch FROM $1::timestamptz))::bigint) AS after),
 up AS (UPDATE job SET checkpoint = coalesce(checkpoint, '{}') || said.after FROM said
        WHERE id = (SELECT max(id) FROM job WHERE name = 'nip85') RETURNING id)
 INSERT INTO job (name, state, started, ended, checkpoint)
-SELECT 'nip85', 'done', now(), now(), said.after FROM said WHERE NOT EXISTS (SELECT FROM up)";
+SELECT 'nip85', 'done', $1, $1, said.after FROM said WHERE NOT EXISTS (SELECT FROM up)";
 
 /// Every PostgreSQL file of the backup, checked by its BLAKE3 and loaded in one transaction with the state of the
 /// locators (`rebuild::lost`) and the jobs and the state of the statistics tables (`rebuild::queue_statistics`,
@@ -962,7 +963,7 @@ async fn load_postgres(
         pg.batch_execute(NO_NIP66)
             .await
             .map_err(pg_error("remove the NIP-66 events of the backup"))?;
-        pg.batch_execute(NIP85_AFTER)
+        pg.execute(NIP85_AFTER, &[&clock::now()])
             .await
             .map_err(pg_error("date the NIP-85 events after the restore"))?;
         role_status::without_statistics(pg).await?;

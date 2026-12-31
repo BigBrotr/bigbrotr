@@ -5,6 +5,7 @@
 //! quota, never by its age. The 10 s and the 60 s of the live pause limit pass on a clock of the actors that the test
 //! moves (`Moved`).
 
+use bigbrotr_core::clock;
 use bigbrotr_replay::ServedLog;
 
 use super::*;
@@ -147,7 +148,7 @@ async fn slow_chain_keeps_reading() {
     .await
     .unwrap();
     let relays = relays(&db, &net, 1).await;
-    let actors = Moved::new((now_ms() / 86_400_000 - 1) * 86_400_000 + 43_200_000);
+    let actors = Moved::new((clock::now_ms() / 86_400_000 - 1) * 86_400_000 + 43_200_000);
     let clock = Manual::new(actors.unix_ms());
     let wiring = Wiring {
         hot: Hot::Every,
@@ -268,7 +269,7 @@ async fn cold_total_holds_history() {
             n.publish(0, e);
         }
     }
-    let clock = Manual::new(now_ms());
+    let clock = Manual::new(clock::now_ms());
     let start_ms = clock.now();
     let max = 64 << 20;
     let limits = Governed {
@@ -480,7 +481,7 @@ async fn heavy_relay(share: config::Collect) {
     let log = std::env::temp_dir().join(format!(
         "bigbrotr-cold-relay-{}-{}.log",
         std::process::id(),
-        now_ms()
+        clock::now_ms()
     ));
     let net = bigbrotr_replay::Server::spawn(Config {
         corpus: Vec::new(),
@@ -494,7 +495,7 @@ async fn heavy_relay(share: config::Collect) {
     .unwrap();
     let relays = relays(&db, &net, 4).await;
     let hostile = relays[0].0;
-    let actors = Moved::new((now_ms() / 86_400_000 - 1) * 86_400_000 + 43_200_000);
+    let actors = Moved::new((clock::now_ms() / 86_400_000 - 1) * 86_400_000 + 43_200_000);
     let clock = Manual::new(actors.unix_ms());
     let wiring = Wiring {
         hot: Hot::Recent,

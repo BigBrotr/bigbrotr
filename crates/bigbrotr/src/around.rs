@@ -3,14 +3,14 @@
 
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
-use std::time::{Duration, SystemTime};
+use std::time::Duration;
 
 use bigbrotr_census::places::gives_places;
 use bigbrotr_core::doc::KeepNext;
 use bigbrotr_core::nip19::{Input, decode};
 use bigbrotr_core::sign::RANK_ALGORITHM;
 use bigbrotr_core::url::{RelayUrl, canonical};
-use bigbrotr_core::{Kind, Level, PubKey, RelayId};
+use bigbrotr_core::{Kind, Level, PubKey, RelayId, clock};
 use bigbrotr_jobs::io::keep::{self, Limit, NEWEST};
 use bigbrotr_jobs::stats::run::Job;
 use bigbrotr_serve::settings::Surface;
@@ -31,7 +31,6 @@ use crate::config::{
     Checked, Config, DiskFreeMin, Finding, IndexRow, OF_THE_RELAYS, Relays, connections_short,
     kinds, live_above_the_cap, size, sized_values, whole_gb,
 };
-use crate::date::now_ms;
 use crate::doc::{KeepPlan, LargePlan, PublishPlan, RankPlan, RankPublishPlan, SearchPlan, Source};
 use crate::host::tor_proxy;
 use crate::key::{KeyFile, file_mode, identity, npub_text};
@@ -305,7 +304,7 @@ pub(crate) fn applied(
         rows.await.map_err(|e| e.to_string())
     });
     match rows {
-        Ok(rows) => Applied::of(now, rows.governor.as_ref(), &rows.roles, now_ms()),
+        Ok(rows) => Applied::of(now, rows.governor.as_ref(), &rows.roles, clock::now_ms()),
         Err(_) => {
             notes.push("the status rows are not read, so no role is compared".to_owned());
             Applied::default()
@@ -322,7 +321,7 @@ fn relays(checked: &mut Checked, postgres_url: &str) -> Option<(u64, u64)> {
         let coordination = Coordination::connect_once(postgres_url).await;
         let relays = async {
             let coordination = coordination?;
-            let not_live = coordination.out_of_live(SystemTime::now()).await?;
+            let not_live = coordination.out_of_live(clock::now()).await?;
             Ok::<_, bigbrotr_store::Error>((coordination.relays().await?, not_live))
         };
         relays.await.map_err(|e| e.problem().title)
@@ -486,7 +485,7 @@ fn keep(checked: &mut Checked, urls: Result<Option<(String, String)>, String>) -
                 disk_free_min,
                 turns: None,
             };
-            let plan = keep::plan(job, &config.keep, SystemTime::now()).await;
+            let plan = keep::plan(job, &config.keep, clock::now()).await;
             let plan = plan.map_err(|e| match e {
                 bigbrotr_jobs::Error::Store(e) => e.problem().title,
                 other => other.to_string(),
