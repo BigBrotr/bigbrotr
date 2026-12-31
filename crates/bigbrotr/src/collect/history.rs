@@ -535,6 +535,8 @@ impl Runner {
         if known.is_some() {
             asks.window.t_from = asks.window.t_from.max(from);
         }
+        // What is below was not asked: the end of this reading says nothing of it.
+        course.began(asks, unix_s(self.now));
         self.orders(relay, asks, known);
     }
 
