@@ -39,14 +39,11 @@ CREATE OR REPLACE VIEW one_time_kinds AS SELECT kind FROM bigbrotr.kinds WHERE h
 CREATE OR REPLACE VIEW requests_known AS
 SELECT max(done_ins > 0 AND state != 'rebuilding') AS known FROM bigbrotr.derived_state FINAL WHERE tbl = 'deletion';
 
--- Not a view of bb: the author, the kind and the insert day of each request that is stored at meta, so without the tags that
--- say what it asks: it can be about any event of its author. A copy at a richer level brings them back, and both rows can be there. Of
--- the kinds 5 and 62 the outer read takes only the ids that the inner one finds, on most installations none.
+-- Not a view of bb: the author, the kind and the insert day of each request whose merged row is at meta, so without the tags
+-- that say what it asks: it can be about any event of its author. A lookup gives the authors of its page: a read of all the
+-- requests grows with the record.
 CREATE OR REPLACE VIEW bare_requests AS
-SELECT e.kind AS kind, e.pubkey AS pubkey, min(e.ins) AS ins FROM bigbrotr.events AS e
-WHERE e.kind IN (5, 62) AND (e.kind, e.pubkey, e.created_at, e.id) IN (
-  SELECT kind, pubkey, created_at, id FROM bigbrotr.events WHERE kind IN (5, 62) AND level = 'meta')
-GROUP BY e.kind, e.pubkey, e.created_at, e.id HAVING countIf(e.level != 'meta') = 0;
+SELECT kind, pubkey, ins FROM bigbrotr.events FINAL WHERE kind IN (5, 62) AND level = 'meta';
 
 -- Not a view of bb: the rows of absence_pairs that are expected on their relay. The relay served the event, or the
 -- author declares it and keeps to the list: at least 80% of the pairs of the month with their other declared write
@@ -2097,11 +2094,13 @@ SELECT lower(hex(e.id)) AS id, lower(hex(e.pubkey)) AS pubkey, e.kind AS kind, e
        if(e.level = 'meta', NULL, lower(hex(e.sig))) AS sig, e.level AS level, e.content_len AS received_bytes,
        toDate(e.ins) AS insert_day,
        toBool(multiIf(e.id IN (SELECT id FROM requests WHERE tk != 'v'), true,
-                      is_known AND e.pubkey NOT IN (SELECT pubkey FROM bigbrotr.bare_requests WHERE kind = 5), false, NULL)) AS deletion_requested,
+                      is_known AND e.pubkey NOT IN (SELECT pubkey FROM bigbrotr.bare_requests
+                                                      WHERE kind = 5 AND pubkey IN (SELECT pubkey FROM page)), false, NULL)) AS deletion_requested,
        toBool(match(arrayFirst(t -> t[1] = 'expiration', e.tags)[2] AS expiration, '^0*[1-9][0-9]{0,18}$')
               AND toUInt64OrZero(expiration) <= toUnixTimestamp(now())) AS expired,
        toBool(multiIf(e.id IN (SELECT id FROM requests WHERE tk = 'v'), true,
-                      is_known AND e.pubkey NOT IN (SELECT pubkey FROM bigbrotr.bare_requests WHERE kind = 62), false, NULL)) AS vanish_requested
+                      is_known AND e.pubkey NOT IN (SELECT pubkey FROM bigbrotr.bare_requests
+                                                      WHERE kind = 62 AND pubkey IN (SELECT pubkey FROM page)), false, NULL)) AS vanish_requested
 FROM page AS e
 SETTINGS do_not_merge_across_partitions_select_final = 1
 COMMENT 'The event {id}, as bb.event: through id_index, then the events key. No row: not stored, or its insert day is not indexed yet.';
@@ -2174,11 +2173,13 @@ SELECT lower(hex(e.id)) AS id, lower(hex(e.pubkey)) AS pubkey, e.kind AS kind, e
        if(e.level = 'meta', NULL, lower(hex(e.sig))) AS sig, e.level AS level, e.content_len AS received_bytes,
        toDate(e.ins) AS insert_day,
        toBool(multiIf(e.id IN (SELECT id FROM requests WHERE tk != 'v'), true,
-                      is_known AND e.pubkey NOT IN (SELECT pubkey FROM bigbrotr.bare_requests WHERE kind = 5), false, NULL)) AS deletion_requested,
+                      is_known AND e.pubkey NOT IN (SELECT pubkey FROM bigbrotr.bare_requests
+                                                      WHERE kind = 5 AND pubkey = unhex({author:String})), false, NULL)) AS deletion_requested,
        toBool(match(arrayFirst(t -> t[1] = 'expiration', e.tags)[2] AS expiration, '^0*[1-9][0-9]{0,18}$')
               AND toUInt64OrZero(expiration) <= toUnixTimestamp(now())) AS expired,
        toBool(multiIf(e.id IN (SELECT id FROM requests WHERE tk = 'v'), true,
-                      is_known AND e.pubkey NOT IN (SELECT pubkey FROM bigbrotr.bare_requests WHERE kind = 62), false, NULL)) AS vanish_requested
+                      is_known AND e.pubkey NOT IN (SELECT pubkey FROM bigbrotr.bare_requests
+                                                      WHERE kind = 62 AND pubkey = unhex({author:String})), false, NULL)) AS vanish_requested
 FROM page AS e
 ORDER BY created_at DESC, id
 SETTINGS do_not_merge_across_partitions_select_final = 1
@@ -2276,11 +2277,13 @@ SELECT lower(hex(e.id)) AS id, lower(hex(e.pubkey)) AS pubkey, e.kind AS kind, e
        if(e.level = 'meta', NULL, lower(hex(e.sig))) AS sig, e.level AS level, e.content_len AS received_bytes,
        toDate(e.ins) AS insert_day,
        toBool(multiIf(e.id IN (SELECT id FROM requests WHERE tk != 'v'), true,
-                      is_known AND e.pubkey NOT IN (SELECT pubkey FROM bigbrotr.bare_requests WHERE kind = 5), false, NULL)) AS deletion_requested,
+                      is_known AND e.pubkey NOT IN (SELECT pubkey FROM bigbrotr.bare_requests
+                                                      WHERE kind = 5 AND pubkey IN (SELECT pubkey FROM page)), false, NULL)) AS deletion_requested,
        toBool(match(arrayFirst(t -> t[1] = 'expiration', e.tags)[2] AS expiration, '^0*[1-9][0-9]{0,18}$')
               AND toUInt64OrZero(expiration) <= toUnixTimestamp(now())) AS expired,
        toBool(multiIf(e.id IN (SELECT id FROM requests WHERE tk = 'v'), true,
-                      is_known AND e.pubkey NOT IN (SELECT pubkey FROM bigbrotr.bare_requests WHERE kind = 62), false, NULL)) AS vanish_requested
+                      is_known AND e.pubkey NOT IN (SELECT pubkey FROM bigbrotr.bare_requests
+                                                      WHERE kind = 62 AND pubkey IN (SELECT pubkey FROM page)), false, NULL)) AS vanish_requested
 FROM page AS e
 ORDER BY created_at DESC, id
 SETTINGS do_not_merge_across_partitions_select_final = 1

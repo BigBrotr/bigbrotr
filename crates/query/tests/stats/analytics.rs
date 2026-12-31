@@ -847,7 +847,11 @@ async fn analytics_empty_says_why() {
     assert_eq!(kept["items"].as_array().unwrap().len(), 4);
     // an event that its author asked to delete has no cause then, so what is missing by itself is not known
     for question in ["no-holder-left", "selective-absence"] {
-        empty(&q, &format!("{question} --month 2026-11"), not).await;
+        let command = format!("{question} --month 2026-11");
+        empty(&q, &command, not).await;
+        // and no cursor goes on in a list that is not shown
+        let one = ask(&db, &q, &command, page(1, None)).await.unwrap();
+        assert_eq!((&one["items"], &one["next"]), (&Value::Null, &Value::Null));
     }
 }
 

@@ -126,7 +126,7 @@ pub async fn no_holder_left(
     };
     let params = NoParams {};
     let complete = frame.complete(&mut missing);
-    let page = frame.page(next);
+    let page = frame.page(next.filter(|_| items.is_some()));
     Ok(NoHolderLeftDoc {
         format: NoHolderLeftFormat::V1,
         meaning: NoHolderLeftMeaning::Sentence,

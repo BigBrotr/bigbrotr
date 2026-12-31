@@ -225,7 +225,7 @@ pub async fn selective_absence(
             relay_share: ask.relay_share,
         };
         let complete = frame.complete(&mut missing);
-        let page = frame.page(next);
+        let page = frame.page(next.filter(|_| items.is_some()));
         Ok(q.give(SelectiveAbsenceDoc {
             format: SelectiveAbsenceFormat::V1,
             meaning: SelectiveAbsenceMeaning::Sentence,
