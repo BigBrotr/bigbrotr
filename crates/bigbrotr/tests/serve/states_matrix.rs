@@ -733,9 +733,11 @@ async fn statistics(db: &TempDb, at_ms: i64) -> BTreeMap<String, String> {
             "SELECT engine FROM system.tables WHERE database = currentDatabase() AND name = '{table}'"
         );
         let engine: String = db.clickhouse().query(&engine).fetch_one().await.unwrap();
+        // A row of a table with the number of its statement counts once `counted` names it, which its view knows.
+        let of = if table == "arrival_spread" { "bb_" } else { "" };
         let merged = if engine == "MergeTree" { "" } else { "FINAL" };
         let rows = format!(
-            "SELECT toValidUTF8(toString(tuple(*))) AS row FROM {table} {merged} ORDER BY row"
+            "SELECT toValidUTF8(toString(tuple(*))) AS row FROM {of}{table} {merged} ORDER BY row"
         );
         let rows: Vec<String> = db.clickhouse().query(&rows).fetch_all().await.unwrap();
         assert!(!rows.is_empty(), "{table} has no row to compare");

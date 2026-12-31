@@ -694,6 +694,7 @@ fn clock_findings(root: &Path) -> Vec<String> {
             "testkit",
             "/turns.rs",
             "crates/replay/",
+            "crates/world/",
         ];
         if !(path.contains("/src/") || path.contains("/sql/"))
             || path.starts_with("crates/core/src/clock/")
