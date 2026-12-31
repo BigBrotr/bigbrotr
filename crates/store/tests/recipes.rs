@@ -505,6 +505,7 @@ fn admitted(e: &Event, relay: bigbrotr_core::RelayId, method: Method, recv_ms: i
 /// installation; the shared test engine has none, so the test makes it, with its one grant on this database.
 async fn database(f: &Fixture) -> TempDb {
     let db = TempDb::without_fsync().await;
+    db.make_views().await;
     for sql in [
         "CREATE USER IF NOT EXISTS canon_loader IDENTIFIED WITH no_password HOST IP '127.0.0.1', IP '::1'".to_owned(),
         format!("GRANT SELECT ON {}.relay_canon TO canon_loader", db.name()),

@@ -98,6 +98,7 @@ fn facts_of(of: &Value) -> Value {
 #[tokio::test]
 async fn nip11_facts() {
     let db = fixture::database().await;
+    db.make_views().await;
     registry(&db, &[1, 2, 3, 4, 5, 6].map(relay)).await;
     let none = json!({"software": null, "version": null, "declared_nips": null, "limitation": null, "retention": null});
     let of = |facts: &str| {
@@ -163,6 +164,7 @@ async fn nip11_facts() {
 #[tokio::test]
 async fn relay_list_nip11() {
     let db = fixture::database().await;
+    db.make_views().await;
     registry(&db, &[1, 2, 3, 4].map(relay)).await;
     document(&db, 1, EVERY, 1).await;
     for id in [1, 2, 3] {
@@ -279,6 +281,7 @@ async fn software_by_its_name() {
 #[tokio::test]
 async fn nip11_facts_refused() {
     let db = fixture::database().await;
+    db.make_views().await;
     registry(&db, &[1, 2, 3].map(relay)).await;
     document(&db, 1, r#"["strfry"]"#, 1).await;
     document(
@@ -332,6 +335,7 @@ async fn write_probe_words() {
     const MISSING: (&str, &str) = ("fail", "missing");
     const SKIPPED: (&str, &str) = ("skip", "dependency");
     let db = fixture::database().await;
+    db.make_views().await;
     registry(&db, &(1..=14).map(relay).collect::<Vec<_>>()).await;
     let (first, second) = (NOW - DAY - HOUR, NOW - HOUR);
     // The two probes of a relay: the event 1 a day ago, and the event 2, whose write reads the event 1 again.
@@ -517,6 +521,7 @@ async fn access_states_and_asks() {
     const AUTH: &str = r#"{"limitation":{"auth_required":true}}"#;
     const OPEN: &str = r#"{"limitation":{"auth_required":false,"payment_required":false}}"#;
     let db = fixture::database().await;
+    db.make_views().await;
     registry(&db, &(1..=12).map(relay).collect::<Vec<_>>()).await;
     document(&db, 1, AUTH, 1).await;
     document(&db, 2, OPEN, 1).await;

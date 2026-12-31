@@ -779,6 +779,7 @@ mod ram {
     #[tokio::test]
     async fn ram_equals_sessions() {
         let db = TempDb::without_fsync().await;
+        db.make_views().await;
         let relays = super::chain_common::relays(&db, RELAYS + 1).await;
         let starts = month_starts(&db, &MONTHS).await;
         let base = synthetic(1).remove(0);

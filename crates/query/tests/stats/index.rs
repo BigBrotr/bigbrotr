@@ -125,6 +125,7 @@ async fn as_the_documents(db: &TempDb, q: &Query, index: &Value) -> Value {
 #[tokio::test]
 async fn now_is_the_newest_item() {
     let db = world().await;
+    db.make_views().await;
     log(&db, D).await;
     // what the day before showed, of the same month and of the one before
     insert(
@@ -416,6 +417,7 @@ async fn available_as_the_documents() {
 #[tokio::test]
 async fn available_without_provenance() {
     let db = world().await;
+    db.make_views().await;
     log(&db, D).await;
     provenance_off(&db).await;
     let q = query(&db).await;
@@ -442,6 +444,7 @@ async fn available_without_provenance() {
 #[tokio::test]
 async fn same_without_a_token() {
     let db = world().await;
+    db.make_views().await;
     log(&db, D).await;
     let (operator, visitor) = (query(&db).await, anonymous(&db).await);
     assert_eq!(index(&visitor).await, index(&operator).await);
@@ -474,6 +477,7 @@ async fn levels_from_the_start(db: &TempDb, of: &[(u16, Level)]) {
 #[tokio::test]
 async fn available_with_no_month_recorded() {
     let db = world().await;
+    db.make_views().await;
     log(&db, D).await;
     run(&db, "TRUNCATE TABLE config_log").await;
     insert(
@@ -511,6 +515,7 @@ async fn starts(db: &TempDb, of: [(u16, &str); 2]) {
 #[tokio::test]
 async fn waits_with_provenance_off_since_today() {
     let db = world().await;
+    db.make_views().await;
     log(&db, D).await;
     starts(&db, [(D - 3, "all"), (D + 1, "off")]).await;
     run(&db, "TRUNCATE TABLE arrival_spread").await;
@@ -530,6 +535,7 @@ async fn waits_with_provenance_off_since_today() {
 #[tokio::test]
 async fn not_available_by_an_older_month() {
     let db = world().await;
+    db.make_views().await;
     log(&db, D).await;
     starts(&db, [(FIRST - 30, "all"), (FIRST - 10, "off")]).await;
     let old = format!("202501, 1, 2, 6, {}, 9", FIRST - 20);

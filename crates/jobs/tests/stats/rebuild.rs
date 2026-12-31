@@ -788,6 +788,7 @@ pub(crate) async fn asked(
     drop: &[u32],
     day: i32,
 ) -> ((Ended, u64), Vec<Said>) {
+    rig.db.make_views().await;
     let said = Mutex::new(Vec::new());
     let tell = |mut what: Said| {
         if let Said::Month { took, .. } = &mut what {
@@ -1791,6 +1792,7 @@ const LOGS: &str = "SELECT * FROM ( \
 /// A person asks for the rebuild of `table`: the day after `D` closes after its first month, and the next one after the
 /// second. Returns the last days of the tables `watched` at each month.
 async fn two_days_beside(rig: &Rig, table: &str, watched: [&str; 3]) -> Vec<[i32; 3]> {
+    rig.db.make_views().await;
     // Collect runs, and the last epoch of each lane is of the day after D.
     rig.pg("UPDATE collect_stop SET clean = false").await;
     rig.epoch(D + 1, 1).await;
@@ -1899,6 +1901,7 @@ async fn a_headline_waits_for_a_rebuild() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn no_day_beside_a_removal() {
     let rig = rig().await;
+    rig.db.make_views().await;
     every_table(&rig).await;
     rig.run(D).await;
     rig.pg("UPDATE collect_stop SET clean = false").await;
@@ -2007,6 +2010,7 @@ async fn a_day_that_meets_the_history_guard_fails_no_table() {
 #[tokio::test]
 async fn waits_or_changes_nothing() {
     let rig = rig().await;
+    rig.db.make_views().await;
     rig.write(&[Ev::new(1, &hex32(1, 1), T, &hex32(1, 1), D)])
         .await;
     let start = checkpoints(&rig).await;

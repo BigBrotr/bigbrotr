@@ -216,7 +216,7 @@ async fn v04_run() {
 // keys sign again, nor one with too few keys. Source of truth: the keys written here, 40 of each kind and one of kind 8.
 #[tokio::test]
 async fn one_time_kinds_are_seen() {
-    let rig = Rig::new().await;
+    let rig = Rig::with_views().await;
     let mut events = Vec::new();
     let mut n = 0;
     let mut add = |kind: u16, key: u64| {

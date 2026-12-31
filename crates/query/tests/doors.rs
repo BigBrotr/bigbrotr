@@ -94,6 +94,7 @@ async fn relays_by_country() {
 #[tokio::test]
 async fn relay_census_fields() {
     let db = database().await;
+    db.make_views().await;
     let now = now_ms();
     world::placed(&db, now - HOUR).await;
     let challenged = |mut check: Chk| {

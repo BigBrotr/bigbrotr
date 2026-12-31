@@ -997,6 +997,7 @@ mod events {
     #[tokio::test]
     async fn with_relays_equals_sightings() {
         let db = database().await;
+        db.make_views().await;
         let author = format!("unhex('{A1}')");
         bodies(
             &db,

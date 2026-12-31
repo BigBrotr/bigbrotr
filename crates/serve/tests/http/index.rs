@@ -217,6 +217,7 @@ async fn resolve_over_http() {
 #[tokio::test]
 async fn relays_by_url() {
     let db = crate::record::database().await;
+    db.make_views().await;
     let key = "f1e2d3c4b5a6f7e8d9c0b1a2f3e4d5c6b7a8f9e0d1c2b3a4f5e6d7c8b9a0f1e2";
     let secret = format!("wss://paid.example.com/{key}");
     let open = [
@@ -274,6 +275,7 @@ async fn relays_by_url() {
 #[tokio::test]
 async fn resolve_knows_candidates() {
     let db = crate::record::database().await;
+    db.make_views().await;
     let key = "f1e2d3c4b5a6f7e8d9c0b1a2f3e4d5c6b7a8f9e0d1c2b3a4f5e6d7c8b9a0f1e2";
     let secret = format!("wss://paid.example.com/{key}");
     registry(&db, &[R::active(1, "wss://a.example.com", 1, "up")]).await;

@@ -634,6 +634,7 @@ mod chain {
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_prune_waits_for_the_insert_of_a_dead_start() {
         let db = TempDb::without_fsync().await;
+        db.make_views().await;
         let relays = relays(&db, 1).await;
         refuse(&db, "batch").await;
         let epoch = walk(1, &synthetic(4), &relays, 1);
@@ -1291,6 +1292,7 @@ mod chain {
         let month = Month::parse("2023-12").unwrap();
         for between in [true, false] {
             let db = TempDb::without_fsync().await;
+            db.make_views().await;
             let relays = relays(&db, 2).await;
             let events = synthetic(20);
             refuse(&db, "sightings").await;

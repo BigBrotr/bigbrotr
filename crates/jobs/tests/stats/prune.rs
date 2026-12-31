@@ -581,7 +581,7 @@ async fn a_removal_beside_a_job() {
             &key[..16]
         );
         let built = rebuild::run(job, &["author_day"], Removed::Keep, after(D + 1), ONE);
-        let built = beside(&rig, &turns, built, DAY_READ, (&key, &named), first).await;
+        let built = Box::pin(beside(&rig, &turns, built, DAY_READ, (&key, &named), first)).await;
         all_but_deletion_log(&built.unwrap().unwrap().failed);
         assert_eq!(left_of(&rig, &key[..16]).await, Vec::<String>::new());
 

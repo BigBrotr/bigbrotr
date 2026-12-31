@@ -3606,6 +3606,7 @@ async fn private_plan_names_public() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn requests_of_its_marks() {
     let db = fixture::empty().await;
+    db.make_views().await;
     let dir = Dir::new(&db);
     let later = OCT + 62 * 86_400;
     let address = |key: u8, d: &str| {

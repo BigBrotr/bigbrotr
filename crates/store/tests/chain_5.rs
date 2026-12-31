@@ -2164,6 +2164,7 @@ mod one_sync {
     async fn rows_with_the_number_of_a_dropped_part_are_in_doubt() {
         use bigbrotr_store::ops::prune::{self, History, Month};
         let (mut db, disk, relays) = setup().await;
+        db.make_views().await;
         let ch = db.clickhouse().clone();
         let run = async |sql: &str| ch.query(sql).execute().await.unwrap();
         run(

@@ -50,6 +50,7 @@ fn ids(set: &[u32]) -> Vec<RelayId> {
 #[tokio::test]
 async fn relay_asked() {
     let db = fixture::database().await;
+    db.make_views().await;
     let relays: Vec<R> = (1..=6)
         .map(|i| {
             let r = R::active(i, &format!("wss://asked-{i}.example"), i, "up");
@@ -120,6 +121,7 @@ const FAR_MS: u64 = 9_223_372_036_854_775_807;
 #[tokio::test]
 async fn relay_twin_and_counts() {
     let db = fixture::database().await;
+    db.make_views().await;
     registry(
         &db,
         &[
@@ -300,6 +302,7 @@ async fn relay_twin_and_counts() {
 #[tokio::test]
 async fn relay_list_shows_thirty_days() {
     let db = fixture::database().await;
+    db.make_views().await;
     registry(
         &db,
         &[
@@ -418,6 +421,7 @@ fn is_refused(c: &Chk) -> bool {
 #[tokio::test]
 async fn refusal_words() {
     let db = fixture::database().await;
+    db.make_views().await;
     registry(
         &db,
         &[
@@ -628,6 +632,7 @@ async fn refusal_words() {
 #[tokio::test]
 async fn open_success_counts() {
     let db = fixture::database().await;
+    db.make_views().await;
     registry(
         &db,
         &[
@@ -728,6 +733,7 @@ async fn open_success_counts() {
 async fn the_word_holds_until_its_time() {
     use Health::{Down, Unknown, Up};
     let db = fixture::database().await;
+    db.make_views().await;
     let week = NOW - 7 * DAY;
     let now = UNIX_EPOCH + Duration::from_millis(NOW.unsigned_abs());
     let cases = [
@@ -855,6 +861,7 @@ async fn the_word_holds_until_its_time() {
 #[tokio::test]
 async fn no_health_without_a_census() {
     let db = fixture::database().await;
+    db.make_views().await;
     registry(
         &db,
         &[
@@ -1171,6 +1178,7 @@ async fn checks_in_any_order_and_twice() {
     let mut said = Vec::new();
     for is_mixed in [false, true] {
         let db = fixture::database().await;
+        db.make_views().await;
         registry(&db, &relays).await;
         if is_mixed {
             let mut late = rows.clone();
@@ -1841,6 +1849,7 @@ async fn checks_page() {
 #[tokio::test]
 async fn sessions_page() {
     let db = fixture::database().await;
+    db.make_views().await;
     registry(
         &db,
         &[
@@ -2021,6 +2030,7 @@ async fn sessions_page() {
 #[tokio::test]
 async fn relay_pace_and_alerts() {
     let db = fixture::database().await;
+    db.make_views().await;
     let mut relays = vec![
         R::active(1, "wss://big.example", 1, "up"),
         R::active(2, "wss://down.example", 2, "down"),
@@ -2185,6 +2195,7 @@ async fn relay_pace_and_alerts() {
 #[tokio::test]
 async fn relay_links_follow_the_relay_path() {
     let db = fixture::database().await;
+    db.make_views().await;
     let cases = [
         ("wss://example.com", "/v1/relays/wss/example.com"),
         (
@@ -2242,6 +2253,7 @@ async fn relay_links_follow_the_relay_path() {
 #[tokio::test]
 async fn relays_that_nothing_asks() {
     let db = fixture::database().await;
+    db.make_views().await;
     let onion = format!("ws://{}.onion", "a".repeat(56));
     let relays = [
         R::active(1, "wss://up.example", 1, "up"),
@@ -2327,6 +2339,7 @@ async fn relays_that_nothing_asks() {
 #[tokio::test]
 async fn failed_checks_and_silence() {
     let db = fixture::database().await;
+    db.make_views().await;
     let up = |id, name: &str| R::active(id, &format!("wss://{name}.example"), id, "up");
     let relays = [
         up(1, "some"),
@@ -2427,6 +2440,7 @@ async fn failed_checks_and_silence() {
 #[tokio::test]
 async fn monitors_that_see_it_up() {
     let db = fixture::database().await;
+    db.make_views().await;
     let down = |id, name: &str| R::active(id, &format!("wss://{name}.example"), id, "down");
     let relays = [
         down(1, "seen"),

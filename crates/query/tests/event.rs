@@ -127,6 +127,7 @@ async fn get(q: &Query, n: u8) -> EventDoc {
 #[tokio::test]
 async fn marks_and_references() {
     let db = database().await;
+    db.make_views().await;
     let none = "[]".to_owned();
     let cites = |n: u8| format!("[['e', '{}']]", id(n));
     let d = "[['d', 'a']]".to_owned();
@@ -264,6 +265,7 @@ async fn marks_and_references() {
 #[tokio::test]
 async fn not_known_is_null() {
     let db = database().await;
+    db.make_views().await;
     let none = "[]".to_owned();
     events(
         &db,
@@ -839,6 +841,7 @@ mod lookup {
     #[tokio::test]
     async fn marked_event_names_its_request() {
         let db = database().await;
+        db.make_views().await;
         let e = |n: u8| format!("['e', '{}']", id(n));
         let list = |tags: &[String]| format!("[{}]", tags.join(", "));
         let none = "[]".to_owned();

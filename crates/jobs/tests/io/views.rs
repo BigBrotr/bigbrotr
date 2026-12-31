@@ -161,7 +161,7 @@ pub(crate) async fn record() -> Rig {
 /// The record with these events and the sessions of A and B, written three times as a replayed epoch is, with the job run
 /// up to `LAST`.
 pub(crate) async fn record_of(events: &[Ev]) -> Rig {
-    let rig = Rig::new().await;
+    let rig = Rig::with_views().await;
     rig.ch(&format!(
         "INSERT INTO relays (id, url, network, host) VALUES (5, '{C}', 'clearnet', 5)"
     ))
@@ -1054,7 +1054,7 @@ fn spread(n: u64) -> String {
 // and every relay with an empty one. Source of truth: the events written here.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn lookup_views_same_on_both() {
-    let rig = Rig::new().await;
+    let rig = Rig::with_views().await;
     let note = |at: u64, n: u64| {
         Ev::new(
             1,
@@ -1264,7 +1264,7 @@ SELECT min(a), max(b), uniqExact(id), toDate(toDateTime({cut} - 1, 'UTC')) FROM 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn coverage_view_from_spans() {
     const HOUR: u64 = 3_600;
-    let rig = Rig::new().await;
+    let rig = Rig::with_views().await;
     let october = NOV - 31 * DAY;
     // each session: relay, access, method, what it asked, what it covered, the rest of its filter, status, insert day
     let mut n = 0;

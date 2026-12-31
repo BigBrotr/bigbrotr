@@ -70,6 +70,7 @@ async fn folder(events: Vec<Stored>) -> (Dir, PathBuf) {
 /// An installation whose collect started once, with every kind at `full`.
 async fn at_full() -> Here {
     let here = Here::new().await;
+    here.db.make_views().await;
     let start = "INSERT INTO config_log (at, provenance, levels) VALUES (now64(3), 'all', '{\"default\":\"full\"}')";
     exec(&here.db, start).await;
     here

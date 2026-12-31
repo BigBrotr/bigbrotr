@@ -487,7 +487,7 @@ static MARKS: AtomicU64 = AtomicU64::new(0);
 // truth: docs/spec/flow.md#give-up-order (step 3) and #governor (a row older than 30 s), `system.query_log` of the engine.
 #[tokio::test]
 async fn no_heavy_step_without_go_ahead() {
-    let db = TempDb::new().await;
+    let db = TempDb::with_views().await;
     let s3 = s3(&db).await;
     admin(&db, 0).await;
     let relay = relay(&db, "a").await;
@@ -669,7 +669,7 @@ async fn a_verify_comes_back_soon_after_a_late_live() {
             ..daily("backup_verify", Work::BackupVerify)
         },
     ];
-    let db = TempDb::new().await;
+    let db = TempDb::with_views().await;
     let s3 = s3(&db).await;
     admin(&db, 0).await;
     events(&db, JANUARY, 20).await;
@@ -734,7 +734,7 @@ fn how_long_a_backup_waits() {
 // docs/spec/code.md#maintain-jobs, the bandwidth of the user made here, `system.processes`, the rows read here.
 #[tokio::test]
 async fn tick_never_waits_for_a_job() {
-    let db = TempDb::new().await;
+    let db = TempDb::with_views().await;
     let s3 = s3(&db).await;
     admin(&db, BANDWIDTH).await;
     slow_record(&db).await;
@@ -842,7 +842,7 @@ async fn backup_between_months() {
         (REBUILDS, filled_next, of_next),
     ] {
         let long = table[0].name;
-        let db = TempDb::new().await;
+        let db = TempDb::with_views().await;
         let s3 = s3(&db).await;
         admin(&db, 0).await;
         let relay = relay(&db, "a").await;
@@ -924,7 +924,7 @@ async fn backup_under_a_disk_guard() {
         daily("backup_verify", Work::BackupVerify),
         daily("scrub", Work::Scrub),
     ];
-    let db = TempDb::new().await;
+    let db = TempDb::with_views().await;
     let s3 = s3(&db).await;
     admin(&db, 0).await;
     events(&db, JANUARY, 20).await;
@@ -1060,7 +1060,7 @@ async fn a_disk_guard_in_a_pass_holds_back_no_backup() {
     ];
     assert_eq!(in_turns.collect::<Vec<_>>(), waits);
 
-    let db = TempDb::new().await;
+    let db = TempDb::with_views().await;
     let s3 = s3(&db).await;
     admin(&db, 0).await;
     let relay = relay(&db, "a").await;
@@ -1215,7 +1215,7 @@ async fn a_backup_does_not_wait_for_a_job_that_stands_still() {
 #[tokio::test]
 async fn nightly_copies_the_install_files() {
     const TABLE: &[Job] = &[daily("backup", Work::Backup)];
-    let db = TempDb::new().await;
+    let db = TempDb::with_views().await;
     let s3 = s3(&db).await;
     admin(&db, 0).await;
     let mut m = with_table(&db, &s3.facts, TABLE, 1).await;
@@ -1258,7 +1258,7 @@ async fn nightly_copies_the_install_files() {
 // truth: docs/spec/deploy.md#upgrade (step 2), `system.processes`, a take of the schema lock as a `migrate` takes it.
 #[tokio::test]
 async fn announce_cancels_bulk() {
-    let db = TempDb::new().await;
+    let db = TempDb::with_views().await;
     let pg = db.postgres();
     let s3 = s3(&db).await;
     admin(&db, BANDWIDTH).await;
@@ -1369,7 +1369,7 @@ async fn on_a_new_host(a: &TempDb, kept: &S3) -> TempDb {
 // events written here, the rows of `derived`.
 #[tokio::test]
 async fn locators_after_a_restore() {
-    let a = TempDb::new().await;
+    let a = TempDb::with_views().await;
     let kept = s3(&a).await;
     let old = synthetic_at(1, JANUARY);
     // 2026-12-10, before the insert day on which the backup starts.
@@ -1449,7 +1449,7 @@ async fn locators_after_a_restore() {
 // `prune_log`, `events` and `author_kind`.
 #[tokio::test]
 async fn a_stopped_prune_ends_at_a_tick() {
-    let db = TempDb::new().await;
+    let db = TempDb::with_views().await;
     admin(&db, 0).await;
     let stored = synthetic_at(5, JANUARY);
     Box::pin(import(&db, [block(&stored)])).await;
@@ -1700,7 +1700,7 @@ async fn a_rebuild_goes_on_once_a_damaged_part_is_out() {
 // `part_snapshot`, `invariant_day`, the `SYSTEM RELOAD DICTIONARY` statements of `system.query_log`.
 #[tokio::test]
 async fn daily_jobs() {
-    let db = TempDb::new().await;
+    let db = TempDb::with_views().await;
     admin(&db, 0).await;
     let mut relays = Vec::new();
     for name in ["a", "b"] {
@@ -2254,7 +2254,7 @@ async fn statistics_jobs() {
 // failed with a try in an hour. Source of truth: docs/spec/statistics.md#monthly, the constraint and the months here.
 #[tokio::test]
 async fn a_failed_month_holds_back_no_other() {
-    let db = TempDb::new().await;
+    let db = TempDb::with_views().await;
     admin(&db, 0).await;
     let relay = relay(&db, "a").await;
     let day = |n: i64| JUNE + n * DAY_MS;
@@ -2563,7 +2563,7 @@ async fn backup_between_steps_of_the_ranking() {
         },
         daily("backup", Work::Backup),
     ];
-    let db = TempDb::new().await;
+    let db = TempDb::with_views().await;
     let s3 = s3(&db).await;
     admin(&db, 0).await;
     let relay = relay(&db, "a").await;

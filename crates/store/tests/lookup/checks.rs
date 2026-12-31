@@ -193,6 +193,7 @@ fn written(text: &str) -> Option<Time> {
 #[tokio::test]
 async fn one_window_of_a_span() {
     let (db, store) = database().await;
+    db.make_views().await;
     let hours = [1, 3, 5, 23, 25];
     let rows: Vec<Chk> = hours
         .iter()
@@ -375,6 +376,7 @@ fn v4(mapped: &str) -> String {
 #[tokio::test]
 async fn latest_every_type() {
     let (db, store) = database().await;
+    db.make_views().await;
     certificate(&db, CERT, "Example CA", "E1", 1_801_180_799).await;
     certificate(&db, NEXT_CERT, "Other CA", "O1", 1_809_000_000).await;
     address(&db, FIRST, 64500, "First Net", "DE", "").await;
@@ -603,6 +605,7 @@ async fn checks_every_type() {
 #[tokio::test]
 async fn latest_skips_and_cdn() {
     let (db, store) = database().await;
+    db.make_views().await;
     address(&db, FIRST, 64500, "Edge Net", "US", "cloudflare").await;
     let (old, failed, paused) = (NOW - 5 * HOUR, NOW - 3 * HOUR, NOW - HOUR);
     let skip = |c, reason| not_ok(c, CheckStatus::Skip, reason);
@@ -774,6 +777,7 @@ async fn alerts(store: &Store, relay: &str, collect: &Collect) -> Vec<(String, i
 #[tokio::test]
 async fn certificate_expiring() {
     let (db, store) = database().await;
+    db.make_views().await;
     let status_row = Status {
         socket: "connected",
         at: NOW - 3 * HOUR,
@@ -840,6 +844,7 @@ type Changes = (&'static str, &'static [(i64, char)], Option<i64>);
 #[tokio::test]
 async fn nip11_changed() {
     let db = fixture::database().await;
+    db.make_views().await;
     let cases: [Changes; 8] = [
         (
             "one change",
@@ -911,6 +916,7 @@ async fn nip11_changed() {
 #[tokio::test]
 async fn health_days() {
     let db = fixture::database().await;
+    db.make_views().await;
     registry(
         &db,
         &[

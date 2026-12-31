@@ -748,6 +748,7 @@ fn hidden(doc: Value) -> Value {
 #[tokio::test]
 async fn public_hides_secret_paths() {
     let db = paid_relays().await;
+    db.make_views().await;
     let api = Routes::default()
         .public(__path_read, read)
         .public(__path_find, find);

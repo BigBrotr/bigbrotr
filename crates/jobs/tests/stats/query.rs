@@ -188,7 +188,7 @@ pub(crate) async fn query(rig: &Rig) -> Query {
 // wrote them, the denominators by hand, and the wall clock before and after the answer.
 #[tokio::test]
 async fn relay_collection() {
-    let rig = Rig::new().await;
+    let rig = Rig::with_views().await;
     registry(&rig).await;
     let mut all = sessions(&rig).await;
     // November has a relay that covered it: 2, with one of the four events of October
@@ -314,7 +314,7 @@ async fn history_equals_coverage() {
     const OCTOBER: u64 = NOVEMBER - 31 * DAY;
     const DECEMBER: u64 = NOVEMBER + 30 * DAY;
     const REVISIT: &str = r#""revisit":true"#;
-    let rig = Rig::new().await;
+    let rig = Rig::with_views().await;
     registry(&rig).await;
     config(&rig, T - DAY, OCTOBER, r#"{"default":"full"}"#).await;
     let early = OCTOBER - 10 * DAY;

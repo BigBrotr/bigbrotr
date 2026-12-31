@@ -386,6 +386,7 @@ fn w1() -> bigbrotr_core::url::RelayUrl {
 #[tokio::test]
 async fn event_scan() {
     let db = fixture::database().await;
+    db.make_views().await;
     let late = Ev::new(&hex_of(1, 1), &hex_of(2, 1), 1, C0);
     // 2026-10-04: a month before the partition of `late`
     let early = Ev::new(&hex_of(1, 2), &hex_of(2, 1), 1, 1_791_100_000);

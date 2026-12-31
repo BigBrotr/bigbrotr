@@ -587,6 +587,7 @@ async fn an_id_tells_nothing() {
 #[tokio::test(flavor = "multi_thread")]
 async fn no_restricted_event_without_a_token_by_sql() {
     let db = &record(true).await;
+    db.make_views().await;
     let names: Vec<String> = db
         .clickhouse()
         .query(

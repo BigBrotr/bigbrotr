@@ -145,8 +145,8 @@ enum Holds {
 }
 
 impl TempDb {
-    /// A pair with every migration of this binary applied, and with no view of `bb`: a read of one fails with code 60. A
-    /// role waits there for `migrate` and a command refuses it, so their tests take `with_views`.
+    /// A pair with every migration of this binary applied, and with no view of `bb`: a read of one fails. A role waits
+    /// there for `migrate` and a command refuses it, so their tests take `with_views`.
     pub async fn new() -> TempDb {
         TempDb::reading("").await
     }
@@ -202,7 +202,8 @@ impl TempDb {
     /// the product, on a pair that a helper of many tests makes with `new`.
     pub async fn make_views(&self) {
         if self.lacks_views.load(Ordering::Relaxed) {
-            self.apply(VIEWS).await;
+            // Boxed: this future is part of the future of a test.
+            Box::pin(self.apply(VIEWS)).await;
         }
     }
 

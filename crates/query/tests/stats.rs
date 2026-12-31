@@ -2112,6 +2112,7 @@ mod stats_by {
     #[tokio::test]
     async fn author_volume_counts_once() {
         let db = world().await;
+        db.make_views().await;
         let q = query(&db).await;
         let of = [
             "authors",
@@ -4047,6 +4048,7 @@ async fn hostile_requests() {
 #[tokio::test]
 async fn cut_after_an_import_went() {
     let db = world().await;
+    db.make_views().await;
     let started = u64::from(FIRST) * DAY;
     insert(
         &db,

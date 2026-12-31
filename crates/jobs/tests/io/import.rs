@@ -2141,6 +2141,7 @@ async fn a_folder_from_a_stranger() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_folder_proves_what_it_marks() {
     let here = Here::new().await;
+    here.db.make_views().await;
     let notes = [0, 1, 2].map(|n| stored(1, NOV + n, 1, &[], "it stays", CUT));
     put_events(&here.db, &notes).await;
     let ask = |n: usize, at| stored(1, at, 5, &[&["e", &notes[n].id()]], "", CUT);

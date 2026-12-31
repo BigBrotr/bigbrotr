@@ -237,6 +237,7 @@ async fn nip11() {
 #[tokio::test]
 async fn relay_shows_page() {
     let db = fixture::database().await;
+    db.make_views().await;
     let relays = [
         R::active(1, "wss://cuts.example", 1, "up"),
         R::active(2, "wss://whole.example", 2, "up"),

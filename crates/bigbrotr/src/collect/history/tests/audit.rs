@@ -1194,7 +1194,7 @@ async fn what_auth_alone_gave_is_not_gone() {
 // read with SQL of this test.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_pruned_author_stays_removed() {
-    let db = TempDb::new().await;
+    let db = TempDb::with_views().await;
     let at = |i: u64| DEC_1 + DAY_S + 60 * i;
     let author = &fixtures::keys()[1];
     let of = |i: u64| fixtures::signed(author, at(i), Kind(1), Vec::new(), format!("bad {i}"));

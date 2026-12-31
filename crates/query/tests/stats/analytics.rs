@@ -510,6 +510,7 @@ async fn analytics_read_parameters() {
 #[tokio::test]
 async fn an_author_whose_months_went_is_removed() {
     let db = world().await;
+    db.make_views().await;
     let q = query(&db).await;
     let gone = "aa".repeat(32);
     let of = |byte: &str| format!("unhex(repeat('{byte}', 32))");

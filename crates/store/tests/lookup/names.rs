@@ -41,6 +41,7 @@ async fn numbers(db: &TempDb, select: &str) -> Vec<u64> {
 #[tokio::test]
 async fn documents_with_vocabulary_names() {
     let db = fixture::database().await;
+    db.make_views().await;
     let relays: Vec<R> = (1..=5u32)
         .map(|n| R::active(n, &format!("wss://n{n}.example"), n, "up"))
         .chain([R::active(6, "wss://n6.example", 6, "up").state("dormant")])

@@ -141,6 +141,7 @@ async fn six(db: &TempDb) -> (Vec<RelayUrl>, Collect) {
 #[tokio::test]
 async fn relay_doors_equal_lookup() {
     let db = database().await;
+    db.make_views().await;
     let (urls, collect) = six(&db).await;
     let q = query_of(&db, collect.clone()).await;
     let store: Store = db.store_as(&db.reader().await).await;
@@ -326,6 +327,7 @@ async fn relay_doors_equal_lookup() {
 #[tokio::test]
 async fn relay_door_errors() {
     let db = database().await;
+    db.make_views().await;
     let (urls, collect) = six(&db).await;
     let q = query_of(&db, collect).await;
     let (a, b) = (&urls[0], &urls[3]);
@@ -725,6 +727,7 @@ async fn doors_have_the_budget() {
 #[tokio::test]
 async fn read_over_a_limit_of_its_user() {
     let db = database().await;
+    db.make_views().await;
     let author = format!("unhex('{A1}')");
     let at = format!("{T0} + number");
     bodies(&db, "", 20_000, ["1", &author, &at, "[]"]).await;
@@ -830,6 +833,7 @@ async fn many(db: &TempDb, kind: &str, relay: u32, newest: i64, n: u64, method: 
 #[tokio::test]
 async fn relay_list_reads_a_window() {
     let db = database().await;
+    db.make_views().await;
     let now = now_ms();
     let relays = [
         R::active(1, "wss://checked.example.com", 1, "up"),

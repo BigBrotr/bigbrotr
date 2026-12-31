@@ -1696,7 +1696,7 @@ mod tests {
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_finished_relay_under_keep_is_covered() {
         const KEEP: &str = "[collect]\nrelays = [\"wss://relay.damus.io\"]\nsince = \"2024-12-27\"\nkeep = \"4 months\"\n\n[resources]\nmemory = \"8GB\"\n";
-        let db = TempDb::new().await;
+        let db = TempDb::with_views().await;
         let (config, derived) = checked_of("under-keep", KEEP);
         let ch = std::env::var("BB_TEST_CLICKHOUSE")
             .unwrap_or_else(|_| "http://bigbrotr:bigbrotr@127.0.0.1:18123".into());
@@ -1757,7 +1757,7 @@ mod tests {
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn run_after_a_pause_starts_a_new_tally() {
         const LIVE_ONLY: &str = "[collect]\nrelays = [\"wss://relay.damus.io\"]\nsince = \"none\"\n\n[resources]\nmemory = \"8GB\"\n";
-        let db = TempDb::new().await;
+        let db = TempDb::with_views().await;
         let (config, derived) = checked_of("next-run", LIVE_ONLY);
         let (_, handles) = crate::metrics::registry();
         let tally = stages::Tally::new(

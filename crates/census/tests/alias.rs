@@ -1736,6 +1736,7 @@ async fn pair_rules() {
 #[tokio::test]
 async fn pair_retests() {
     let c = Census::new().await;
+    c.db.make_views().await;
     let asks = Recorded::new(&c.db);
     let tester = Tester::new(&asks);
     let now = T0 + DAY;

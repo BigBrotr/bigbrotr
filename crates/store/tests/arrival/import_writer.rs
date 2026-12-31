@@ -1800,6 +1800,7 @@ async fn no_removed_event_comes_back_with_a_cut_block() {
     };
     for by_kind in [false, true] {
         let db = cut().await;
+        db.make_views().await;
         let hold = hold_landing(&db, "events", "kind").await;
         let release = held_release(&db).await;
         let bounded = Hooks::bounded(Duration::ZERO);
@@ -1836,6 +1837,7 @@ async fn no_removed_event_comes_back_with_a_cut_block() {
 async fn a_prune_waits_for_the_insert_of_a_dead_release() {
     for state in ["running", "failed", "done"] {
         let db = Arc::new(TempDb::without_fsync().await);
+        db.make_views().await;
         cut_after_its_bodies(&db, &synthetic(4)).await;
         let set = format!("UPDATE job SET state = '{state}' WHERE name = 'import:7'");
         let hold = hold_landing(&db, "events", "kind").await;
@@ -1915,6 +1917,7 @@ fn to_lean() -> Action {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn no_richer_row_comes_back_with_a_cut_block() {
     let db = Arc::new(TempDb::without_fsync().await);
+    db.make_views().await;
     cut_after_its_bodies(&db, &synthetic(4)).await;
     let mut release = None;
     let begins = async { release = Some(release_beside(&db).await) };
@@ -1931,6 +1934,7 @@ async fn no_richer_row_comes_back_with_a_cut_block() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_merge_between_the_steps_keeps_no_richer_row() {
     let db = Arc::new(TempDb::without_fsync().await);
+    db.make_views().await;
     cut_after_its_bodies(&db, &synthetic(4)).await;
     let merge = async {
         let sql = "OPTIMIZE TABLE events FINAL";
@@ -1972,6 +1976,7 @@ async fn copy_of_a_dead_prune(db: &Arc<TempDb>) -> tokio::sync::oneshot::Sender<
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_prune_waits_for_the_copy_of_a_dead_one() {
     let db = Arc::new(TempDb::without_fsync().await);
+    db.make_views().await;
     cut_after_its_bodies(&db, &synthetic(4)).await;
     let hold = copy_of_a_dead_prune(&db).await;
     let beside = prune::apply_with(db.store(), prune_all(false), Hooks::bounded(Duration::ZERO));
@@ -1989,6 +1994,7 @@ async fn a_prune_waits_for_the_copy_of_a_dead_one() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_start_waits_for_no_copy() {
     let db = Arc::new(TempDb::without_fsync().await);
+    db.make_views().await;
     cut_after_its_bodies(&db, &synthetic(4)).await;
     let hold = copy_of_a_dead_prune(&db).await;
     let pg = session(&db).await;

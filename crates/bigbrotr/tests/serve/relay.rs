@@ -160,6 +160,7 @@ impl Archive {
     /// The record, served with the lines `serve` of `[serve]` and `more` in the environment.
     async fn new(serve: &str, more: &[(&'static str, &str)], tokens: &str) -> Archive {
         let db = database().await;
+        db.make_views().await;
         let (start, since) = days_of_last_month(&db).await;
         let record = record(start);
         for part in record.chunks(500) {
