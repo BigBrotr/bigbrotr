@@ -1,0 +1,9 @@
+[package]
+name = "form"
+version = "0.0.0"
+edition = "2024"
+
+[dependencies]
+serde_json = { version = "1", features = ["raw_value"] }
+
+[workspace]
