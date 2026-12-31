@@ -6,7 +6,7 @@
 
 use serde::{Deserialize, Serialize};
 
-use super::{Copied, Lock, Month, Plan, Poorer, Stop, delete_marked, freed, room, window};
+use super::{Beside, Copied, Lock, Month, Plan, Poorer, Stop, delete_marked, freed, room, window};
 use crate::ops::{PER_PARTITION, bulk};
 use crate::pg::rows::repeats::Table;
 use crate::writer::Rewrite;
@@ -209,6 +209,7 @@ async fn delete_copied(store: &Store, lock: &Lock, rewrite: Rewrite) -> Result<u
             Table::Events,
             &rewrite.copied(&window(p)),
             "id",
+            Beside::Collect,
         )
         .await?;
     }

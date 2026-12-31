@@ -1106,6 +1106,8 @@ impl<'a> Record<'a> {
         }
         let ch = self.store.clickhouse();
         if self.tables.iter().any(|(table, _)| *table == LEDGER) {
+            // Before it is in place: a role that starts now reads the ledger.
+            self.load(LEDGER_RESTORED).await?;
             ch.query(&format!("EXCHANGE TABLES {LEDGER} AND {LEDGER_RESTORED}"))
                 .execute()
                 .await
@@ -1143,7 +1145,10 @@ impl<'a> Record<'a> {
                 }
                 self.damaged.push(Damaged::of(e, detail, instead));
             }
-            self.merges(self.tables[i].0).await?;
+            let table = self.tables[i].0;
+            if table != LEDGER {
+                self.load(table).await?;
+            }
         }
         if let Some(bar) = self.bar.take() {
             bar.finish();
@@ -1192,17 +1197,19 @@ impl<'a> Record<'a> {
         if brought.bad.is_some() && !make {
             empty_partition(ch, into, &e.partition).await?;
         }
-        if e.partition == WHOLE && !make {
-            self.merges(into).await?;
-        }
         Ok(brought.bad)
     }
 
-    /// Starts the merges of `table` again, which `Bring::prove` stopped for its count.
-    async fn merges(&self, table: &str) -> Result<(), Error> {
-        let sql = format!("SYSTEM START MERGES `{}`.`{table}`", self.database);
-        let started = self.store.clickhouse().query(&sql).execute().await;
-        started.map_err(ch_error(format!("start the merges of {table}")))
+    /// Makes the engine load `table` anew, once its parts are in and before a row of it changes. The parts keep the numbers
+    /// of the changes of the old table, and the engine takes a change with a lower number for made; only at a load does it
+    /// go on from the highest one. It ends the stop of the merges by `Bring::prove` too.
+    async fn load(&self, table: &str) -> Result<(), Error> {
+        for (word, end) in [("DETACH", " SYNC"), ("ATTACH", "")] {
+            let sql = format!("{word} TABLE `{}`.`{table}`{end}", self.database);
+            let sent = self.store.clickhouse().query(&sql).execute().await;
+            sent.map_err(ch_error(format!("load the restored {table}")))?;
+        }
+        Ok(())
     }
 }
 

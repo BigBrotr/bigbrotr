@@ -234,7 +234,8 @@ impl Bring<'_> {
     /// file that the `RESTORE` reads, at the target (`files::damage`): ClickHouse gets no byte of a damaged piece. Then
     /// the `RESTORE`, the count of its rows, and the checksum of every file of the parts (`CHECK TABLE`). The merges of the
     /// table are stopped first, so the count is the rows of the piece: a merge of repeat rows (`events`, `sightings`)
-    /// would lower it; the caller starts them again, or drops the table. With `make` the table is made from the piece.
+    /// would lower it; the caller loads the table anew, which starts them again, or drops it. With `make` the table is
+    /// made from the piece.
     /// Only an answer about the data of the piece is `bad`: a cancel, and a target that does not answer, are an error,
     /// since every other partition would fare the same.
     pub(crate) async fn prove(

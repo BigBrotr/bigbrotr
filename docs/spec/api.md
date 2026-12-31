@@ -1746,7 +1746,7 @@ The CLI prints `bigbrotr.problem/1` with the types above where they apply (`not-
 | `relay-url`, `engine-url` | 400 | 2 | a relay URL that the URL rules refuse; an engine URL that is missing or does not parse |
 | `not-applicable` | 400 | 2 | a relay of a network that this installation does not dial: Tor without `"tor"` in `networks`, I2P or Lokinet |
 | `blocked-address` | 400 | 2 | a host whose address the dial guard refuses |
-| `store-unavailable` | 503 | 1; 2 for a refused login | ClickHouse or PostgreSQL does not answer, or refuses the login; the field `engine` names the one that does not answer (`clickhouse`, `postgres`), and `address` says where its URL looks for it, with no user and no password |
+| `store-unavailable` | 503 | 1; 2 for a refused login | ClickHouse or PostgreSQL does not answer, or refuses the login; the field `engine` names the one that does not answer (`clickhouse`, `postgres`), and `address` says where its URL looks for it, with no user and no password. Or ClickHouse said that it deleted rows that are still there ([deploy.md#first-change](deploy.md#first-change)) |
 | `store-refused` | 503 | 1 | ClickHouse or PostgreSQL answered a statement with an error of its own ([cli.md#errors](cli.md#errors)) |
 | `store-privilege` | 403 | 2 | ClickHouse refuses for a missing grant |
 | `collect-locked`, `census-locked`, `collect-fenced`, `epoch-in-flight` | 503 | 1 | another process holds the lock of the role, or the fence or an unacknowledged epoch stops the write |

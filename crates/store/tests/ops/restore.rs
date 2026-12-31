@@ -26,6 +26,7 @@ use bigbrotr_store::ops::backup::manifest::Manifest;
 use bigbrotr_store::ops::backup::target::Target;
 use bigbrotr_store::ops::backup::verify::{self, Scope, Verify};
 use bigbrotr_store::ops::backup::{self, Point, list, run, run_with};
+use bigbrotr_store::ops::prune::{self, Action};
 use bigbrotr_store::ops::restore::{self, Restore, RestoreDoc, SAMPLE};
 use bigbrotr_store::ops::{
     Facts, Halt, Hooks, LOCATORS, OpsCmd, OpsReport, Plan, REBUILT, doctor, rebuild, reconcile,
@@ -45,7 +46,7 @@ use super::backup::{
 };
 use super::compact::ROOM;
 use super::governor::with_go_ahead;
-use super::prune::canon_loader;
+use super::prune::{canon_loader, confirmed};
 use super::rebuild::{actual, commit, expected, ok, states};
 use super::{W_MS, clean_stop, copy, random_rows, record};
 
@@ -176,6 +177,17 @@ pub(crate) async fn seeded() -> TempDb {
     }
     super::backup::ranking_run(&a, 1, true).await;
     a
+}
+
+/// Gives the parts of `db` the number of a tenth change, more than any table of a restore here has blocks: the deletes of
+/// `prune` and the change of `sessions` by an earlier restore write such parts.
+pub(crate) async fn changed(db: &TempDb) {
+    for table in ["events", "sightings", "transitions", "sessions"] {
+        for _ in 0..9 {
+            let none = format!("DELETE FROM {table} WHERE 0");
+            db.clickhouse().query(&none).execute().await.unwrap();
+        }
+    }
 }
 
 /// The rows of `table` on `db`; 0 while it is not there yet.
@@ -2610,6 +2622,57 @@ async fn empty_backup_waits_for_the_rebuild() {
     assert_eq!(answer(&b, &unknown).await, "incomplete");
     rebuilt(&b, Locator::IdIndex).await;
     assert_eq!(answer(&b, &unknown).await, "not found");
+    clean(&target).await;
+}
+
+// Property (docs/spec/deploy.md#first-change): the first prune of a restored installation removes what it says, though the
+// parts have the number of a later change of A. Of one that an earlier build restored, it says that ClickHouse did not
+// delete the rows, and it is not done; a start of ClickHouse, which loads each table, cures it, and the prune goes on.
+// Source of truth: the rows under the id of each event.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_first_prune_after_a_restore() {
+    let a = seeded().await;
+    changed(&a).await;
+    let target = target(&a).await;
+    let id = run(a.store(), &target, plan(start())).await.unwrap().id;
+    let b = TempDb::unmigrated().await;
+    onto(&b, &target, &id).await.unwrap();
+    rebuilt(&b, Locator::IdIndex).await;
+    let ch = b.clickhouse();
+    let rows = async |table: &str, e: &Event| -> u64 {
+        let sql = format!("SELECT count() FROM {table} WHERE id = unhex(?)");
+        let rows = ch.query(&sql).bind(hex::encode(e.id.0)).fetch_one();
+        rows.await.unwrap()
+    };
+    let of_a = synthetic_at(20, NOV + 1_000);
+    let (first, second) = (&of_a[0], &of_a[1]);
+    assert!(rows("events", first).await > 0 && rows("sightings", first).await > 0);
+    confirmed(b.store(), Action::Id(first.id)).await;
+    for table in ["events", "sightings"] {
+        assert_eq!(rows(table, first).await, 0, "{table}");
+    }
+
+    // The new table of a `RESTORE`, as it was before `restore` made the engine load it.
+    let session = ch.clone().with_setting("session_id", b.name());
+    for sql in [
+        "BACKUP TABLE events TO Memory('events')",
+        "DROP TABLE events SYNC",
+        "RESTORE TABLE events FROM Memory('events')",
+    ] {
+        session.query(sql).execute().await.unwrap();
+    }
+    let action = Action::Id(second.id);
+    let name = action.name();
+    let e = prune::apply(b.store(), action, Some(&name), false)
+        .await
+        .unwrap_err();
+    assert!(matches!(e, Error::NotDeleted { table: "events" }), "{e}");
+    assert!(rows("events", second).await > 0);
+    for sql in ["DETACH TABLE events SYNC", "ATTACH TABLE events"] {
+        ch.query(sql).execute().await.unwrap();
+    }
+    assert_eq!(prune::finish_running(b.store()).await.unwrap().len(), 1);
+    assert_eq!(rows("events", second).await, 0);
     clean(&target).await;
 }
 
