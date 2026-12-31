@@ -1,0 +1,65 @@
+issue	what a person saw	kind	subject	where the new form excludes it, or its test
+1405	After one kill of collect 2,304 events stood with no relay for good, and doctor said "broken record" with no repair	order	1	a writer that stops leaves an open number; the next start completes it (N.23). Test: stop kit, step after events, all four forms; doctor --full counts both ways
+1494	An insert of a killed collect went on in the engine and wrote rows after the next start had looked	order	1	the start ends the queries of the open number and waits until none runs (2.8). Test: stop kit, third form (done later, after the next start)
+1500	PostgreSQL away over midnight: a day was closed while a living collect still held rows for it	order	1	no lock says "stopped": a day closes only when no number of it is open. Test: stop kit, fourth form (the writer sleeps and comes back)
+1571	A collect that lived without its lock looked like one that had stopped cleanly	order	1	the same as #1500; status judges a role by its row and its session (6.29). Test: decision table of the four words, and the fourth form
+1406	One batch with events of more than 100 months was never accepted, and all relays stood still	size	1	months of one insert are bounded by the writer (T3). Test: one statement, 101 months
+1404	doctor said "events without a relay: 3,169" beside a healthy collect	order	9	doctor counts only numbers that are closed. Test: one statement with an open number beside closed ones
+1499	doctor warned of a broken batch for rows that a stopped collect would still write	order	9	an open number is the fact "not finished", judgement look. Test: the same table as #1404
+1408	A check on a database with no record said "ok, 0, 0, 0" and exit 0	wrong word	9	a fact with nothing to look at is "not known", never good; doctor on no record exits 1. Test: state fresh, and a database before the first schema
+1410	config check said that a rule holds, and collect stored 202,656 events against it	wiring	9	collect and config check call one resolver (9.5) on one Config; no table "not applied in this build". Test: decision, each key read by its role
+1509	config check marked a rule as applied that collect ignored	wiring	9	as #1410: a rule on kinds that are never stored is an error with its line
+2155	config check said of every key "not applied" when collect did apply it	wrong word	9	as #1410: no list by hand of what is applied
+1545	status of a relay that was added a moment ago: "no such relay"	wrong word	4	"known, not read yet" and "no such relay" are two values. Test: state fresh
+2156	A hidden character in a text of a stranger reached the terminal through --json	wrong word	7	a text of a stranger is a type of its own (7.45); JSON and text go through it. Test: decision, one table of characters
+2158	Metrics said lag 0, because the counters were on a registry that nobody serves	wiring	9	one registry, made in one place and handed to all. Test: the general look after each story: no served number is 0 for ever
+2154	Every session said "0 pages, 0 ids listed"	wiring	0	the general look after each story: no column of a final row is 0 or empty in all rows
+2213	The disk alert took 10 GB as the limit, the collector stopped at 240 GB: collection stood and nobody was told	wrong word	9	the limits stand in one function that the guard writes into its row; alert and screen read the row. Test: decision, partition of 150 GB
+2242	Every relay read "unknown", because the census never wrote its row	wiring	9	one tick function writes the row of every role; a role has no code of its own for it. Test: story install, each role has a fresh row
+2313	No alert while a batch stood still for ever: the delay was read from finished batches only	order	9	the delay is the age of the oldest event that is not stored. Test: decision with a batch that never ends
+2663	doctor made live late: the credit of history went to 0 while it ran	size	9	doctor reads facts and at most the newest numbers under the limits of the reader; the whole count only with --full. Test: cost of doctor on the smallest machine, T15
+2714	status said "down, start collect" while collect stored 100 to 400 events a second	wrong word	9	four words from two signs: row and open session (6.29). Test: decision table
+2735-1	Verdict "nothing is live", and the next screen "Every relay is read live. Nothing to do."	wrong word	9	no screen judges: all draw the list of facts (N.20). Test: each state through every screen gives one verdict
+2735-2	No relay up, and "a new event is stored 0 ms after it arrives"	wrong word	9	no event in the last 5 minutes gives "not known", not 0. Test: decision
+2735-3	ClickHouse stopped, and the reason given was "memory is full"	wrong word	9	the last full stage on the path is the cause (6.30). Test: decision, ClickHouse away, disk slow
+2735-4	doctor: "Nothing to do" at 0 bytes free, and with all roles stopped	wiring	9	the first line of doctor is the verdict of the same facts. Test: decision, and the stories full disk and stopped role
+2735-5	The printed repair for collect also made ClickHouse again	wiring	9	start(service) is "docker compose up -d --no-deps <service>". Test: 9.35 runs each repair and looks which containers changed
+2735-6	An engine is stopped; the repair shows an empty table and nothing says how to start it	wiring	9	repair of "engine" is start(engine), then log_of(engine). Test: 9.35
+2735-7	Full disk: first message after 4 minutes, "resolved" three times while it was full	order	9	the disk is measured by maintain itself with statvfs and kept in memory when no row can be written; one fact with three depths. Test: story full disk
+2735-8	"collect restarted 4 times" after the own stop and start of the person	wrong word	9	a clean stop is no restart; the fact counts only ends with no clean stop. Test: decision
+2735-9	"resolved: 0 of 5 relays live" 20 s after a restart	wrong word	9	a value that was not read changes nothing (9.25); no relay asked yet is "not known". Test: decision over ticks
+2735-10	One wrong letter in the settings file, not applied: status answered only "error"	wiring	9	status reads the applied copy; the edited file gives one fact "file not applied" or "file has an error". Test: story install
+2735-11	Tables that this build refuses: the repair offered gave the same error for ever	wrong word	9	the engine fact carries the schema: cause "tables of another build", repair from the guide line. Test: decision
+2735-12	151,891, 139,290 and 130,976 "sightings" on three screens	wrong word	5	one name for each count, in the catalogue of questions; doctor counts none of them
+2735-13	Five different numbers of relays that are up	wrong word	4	one ready row for each relay (N.21), one function reads it
+2774	PostgreSQL killed 26 times in 8 minutes with 100 relays: its share was 110 MiB	size	9	fixed limit of 256 MiB, no percentage (9.4). Test: T15 at 3 and 4 GB
+2270	collect at its memory limit, 16 starts in a day	size	3	live places at 160 KiB and rooms with a bound (9.13). Test: T15, then next-live
+2823	New small installation: the census took every place of ClickHouse and collect ended	size	9	the engine keeps places for the writer of each role. Test: story install with 200 relays on 4 cores
+2852	A new installation said "fail, collect is down" in its first minutes	wrong word	9	"starting" is a value of the fact for 2 minutes after the tables were made. Test: story install, the first minute is judged (9.51)
+2640-59/60	docker compose up --wait ended with "census is unhealthy" on each new installation	order	9	ready asks for no work: lock taken and both engines answered (9.26). Test: story install
+3018	A statistic failed for a day, status said "ok, nothing to do"	wiring	9	each failed count is a fact with since, error and next try (4.12). Test: decision, and one statement
+3094	A disk full to its end could not be freed: the removal needed to write first	size	2	the removal writes its row in PostgreSQL, whose room the first guard keeps. Test: story full disk
+3109	The first removal after a restore did nothing and said "done"	engine	2	each removal counts what is left before it says done. Test: state restored
+3114	A user of the engine was gone after a power loss, and collect stayed out	engine	1	users stand in the configuration of ClickHouse, written by config env (3.33). Test: power cut at night
+1180	The check failed for want of a right, only on a real installation	wiring	9	tests ask as the engine user of the role, never as administrator. Test: the engine helper of the kit gives role users only
+1889	A password file that everybody can read was taken, and a pipe in its place stopped the program	wiring	9	one reader of secret files: owner and mode (3.33). Test: decision table on real files
+1702	The first start failed: the health check answered before the server took connections	engine	9	the checks ask over TCP; config env writes them. Test: story install on new folders
+1941	The day check of doctor asked 8 GB on a machine that gives ClickHouse 2.4 GB	size	9	the check of the numbers around a stop runs under the limits of its user. Test: T15
+2710	A second installation on one backup target removed pieces of the first	wiring	2	the number of the installation stands in the target (2.51). Test: story backup
+2730	A target that went away held the backup for 83 minutes	engine	2	12 tries; the fact "backup late" says why
+2844	A token that was removed went on working	order	6	the list is read again within 10 s (9.40). Test: decision with the clock
+3130	1,024 half requests of one address shut everybody out	size	6	two deadlines, and the longest waiter leaves when all places are taken (6.35)
+2519	"Not found" for an event that the record holds, while an index was built again	wiring	0	state rebuilding, asked by every question that finds by id or tag
+2744	After a restore the statistics called empty tables complete	wiring	0	state restored, asked by every question over a statistics table
+3132	A number changed when each row stood twice	wiring	0	state "every row twice": the answer is equal (A.4)
+1411	The proof that the released image refuses private addresses passed for a build that does not	wiring	9	the check on the image wants the refusal by name in the log, and is seen red once with the test build
+3023-a	config check just after init took 72 s, because the engines were not started	engine	9	one connection with 2 s for all reads; without engines the answer is "not known until it runs". Test: story install, config check before the start
+3023-b	init with a relay on Tor said "write it in the file", and there was no file	wrong word	9	init adds "tor" to networks when a named relay needs it, and says so. Test: decision
+3023-c	A backup target on the disk of the data was refused only at the first night	wiring	9	config env and config check compare the file systems. Test: story install
+3023-d	An export to a path inside the install folder was refused as outside	wrong word	8	the command turns a path under the folder into the path in the container. Test: repair and path table of ./bigbrotr
+3023-e	Backup check: "free space on the disk" at 3.58 TB free	wrong word	2	the wait names its cause from the guard: disk, parts or live
+3023-f	Alert "12 of 92 hosts refuse us" for relays on Tor that only do not answer one kind	relay	9	a refused question is no refused host; relays that refuse are a look on the relays page
+3064-32	A removal trusted a file that was edited and not applied	wiring	8	every role and command reads the applied copy (9.14); no command reads the edited file but config check and config env
+3082-h	security.md names tests and fuzz programs that do not exist	wiring	9	the table of threats names a test path; quick looks that each path exists
+565-c1	The page says "There is no release yet" after a release	wrong word	9	the sentence is made from the tag when the site is built
+N.13	500 GB in 10 hours were written only to be deleted, and no screen said it (#3063)	wiring	9	fact "bytes written for each byte kept"; looked at on next-live each day

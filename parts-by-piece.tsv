@@ -1,0 +1,462 @@
+piece	name	id	final	part
+1	history	1.1	simpler	The collector: one process, one actor for each relay, one stage that writes
+1	history	1.2	simpler	Which relays are read, and which of them hold a live socket
+1	history	1.5	joined	The question for what was missed while a live socket was down
+1	history	1.6	simpler	Honest live time when we do not read: brakes, pause limit, restart, one hour closed
+1	history	1.7	simpler	What a relay can do: the class probe, and the class it loses after failures
+1	history	1.8	stays	History page by page (NIP-01)
+1	history	1.9	other way	A walk or a comparison may claim nothing before a check by ids
+1	history	1.10	simpler	A second with more events than one page
+1	history	1.11	stays	History by comparing sets (NIP-77)
+1	history	1.12	simpler	The size of each piece of a comparison, by counts and by speed
+1	history	1.13	joined	An unfinished piece is kept when a session is stopped
+1	history	1.14	simpler	Ids that a relay lists and does not serve: the verdict
+1	history	1.15	joined	Questions for ids that only other relays gave
+1	history	1.16	other way	Is a deleted event really gone from each relay?
+1	history	1.17	stays	Kinds of which "not there" is never said
+1	history	1.18	stays	Every event is checked: form, id, signature
+1	history	1.19	joined	Is this id there already?
+1	history	1.20	stays	What is asked next, and what was read
+1	history	1.21	joined	How long a relay rests after a failed session
+1	history	1.22	stays	One address of a server walks its history
+1	history	1.23	stays	Profiles and lists of people from before "since
+1	history	1.24	simpler	Each NIP-77 relay is asked again each hour
+1	history	1.25	joined	The daily walk of a relay with no live socket
+1	history	1.26	simpler	What did a relay delete or lose? The audit
+1	history	1.32	simpler	Credit: history waits when the database is behind
+1	history	1.33	simpler	How many connections one relay and one server get in an hour
+1	history	1.34	simpler	How fast we ask: pace of a server, and the order of the first connections
+1	history	1.35	simpler	The places for history sockets and the turn of a relay
+1	history	1.36	simpler	A server that says no is left alone
+1	history	1.37	simpler	When the fault is ours: no line, no proxy
+1	history	1.38	stays	The guard before each connection, and our name
+1	history	1.39	stays	Relays behind Tor
+1	history	1.40	stays	Login to relays that ask for it
+1	history	1.42	simpler	Collect tells the census what it saw of a relay
+1	history	2.17	simpler	History slows down when the database is busy (governor)
+1	history	2.18	goes	Jobs wait while live is late
+1	history	2.26	simpler	What was asked of each relay, as a proof of coverage
+1	history	2.27	simpler	Does this relay have this event, now or then? (presence, removals)
+1	history	2.28	simpler	Random checks whether a relay still has what it had
+1	history	2.37	simpler	Small tables for each day of sessions and checks
+1	history	4.31	joined	How much of each relay and month we have read
+1	history	4.32	goes	A relay that is too large for the coverage count is left out, not the whole table
+1	history	6.18	stays	On which relays an event was seen, with a proof when it was not
+1	history	9.41	stays	Check of each event: strict parser, id and signature
+1	history	9.43	joined	Politeness to relays: pace for each host, pauses after a refusal, connections that come back slowly, a pace that learns the line
+1	history	N.14	added	How far the past is, in plain words
+1	history	N.22	added	One ready row for each month: relays read, relays covered
+2	disk	1.31	simpler	Start, stop and crash: nothing false after a kill
+2	disk	2.1	stays	Live and history are written side by side (two lanes)
+2	disk	2.2	simpler	Rows go out in batches with a fixed order and one confirmation
+2	disk	2.3	goes	A copy of each live batch in PostgreSQL until the disk has it (live_journal)
+2	disk	2.4	goes	A copy of the keys of each history batch in PostgreSQL (epoch_journal)
+2	disk	2.5	goes	Rows in doubt are written again at each start
+2	disk	2.6	simpler	One disk sync for all rows (syncfs) before a batch is confirmed
+2	disk	2.7	simpler	A second way to sync, where the disk cannot be proven
+2	disk	2.8	other way	Named inserts and a secret token, to stop what a killed process left running
+2	disk	2.9	joined	No removed row comes back through a copy (lock copies)
+2	disk	2.10	simpler	Only one collect writes, and a start after a kill closes what was open
+2	disk	2.11	simpler	Each batch has a number, and open numbers hold the end of the arrival list
+2	disk	2.12	stays	The list of events by arrival, kept 35 days (by_arrival)
+2	disk	2.13	simpler	Rows of old months wait in memory (cold months)
+2	disk	2.14	stays	Ask the record before writing an event (dedupe)
+2	disk	2.21	simpler	Readers and jobs cannot take the machine from the writer
+2	disk	2.24	stays	Events and sightings, the record itself
+2	disk	2.25	simpler	Store less of some kinds, and store more of them later
+2	disk	2.29	simpler	Addresses of one relay count as one (relay map)
+2	disk	2.33	stays	Find an event by its id or by a tag (id_index, tags)
+2	disk	2.34	stays	Newest events of a kind or of a person (by_time, by_author)
+2	disk	2.39	simpler	The list of jobs and their progress
+2	disk	2.40	joined	Checks that the record is whole, each day and after a crash
+2	disk	2.41	joined	Doubles are merged away and counts are exact (compaction)
+2	disk	2.42	simpler	Tables for people who write SQL (bb.*)
+2	disk	2.47	stays	Tables are made from one file, and a wrong version is refused
+2	disk	2.52	stays	Small lists: what was collected when, what the page said
+2	disk	2.53	simpler	The tables of the statistics and the ranking
+2	disk	3.12	simpler	Merge old months into few parts
+2	disk	3.22	simpler	doctor counts the whole record: no sighting without event, no event without sighting
+2	disk	3.23	goes	A daily list of the parts, to find a part that vanished
+2	disk	3.25	simpler	After a power cut the record heals itself
+2	disk	3.26	simpler	Compute the places in PostgreSQL again from the record (reconcile)
+2	disk	3.27	joined	Build a derived table again (rebuild)
+2	disk	3.30	goes	Rewrite of a large table by a migration, month by month, with consent
+2	disk	3.31	stays	Statistics tables, views and kinds follow the program at each start
+2	disk	3.33	simpler	One user of each engine for each role, with rights, limits and passwords
+2	disk	4.1	simpler	Count each day of arrival once, at night
+2	disk	4.2	goes	Working copies of the day: five tables filled first, all counts read them
+2	disk	4.3	joined	Look each night for an event with no sighting, or a sighting with no event
+2	disk	4.4	simpler	Count in pieces, and cut a piece in two when it does not fit the memory
+2	disk	4.5	goes	Pieces sized to take 15 seconds, and bodies copied in measured blocks
+2	disk	4.6	simpler	A count appears whole or not at all
+2	disk	4.7	simpler	One job at a time, which remembers where it stopped
+2	disk	4.8	simpler	Build a statistics table again from the record
+2	disk	4.10	other way	Repair the counts when two addresses turn out to be one relay
+2	disk	4.11	goes	Count again when stored events get their missing tags
+2	disk	4.12	simpler	Say which count failed, why, and what waits for it
+2	disk	4.13	joined	A monthly count, made again when more of the month has come
+2	disk	4.15	simpler	The heart beat of maintain: look every 10 seconds, raise alerts, write the state
+2	disk	4.16	simpler	The table of 16 jobs and when each is due
+2	disk	4.17	simpler	A backup runs beside a long job, and a job gives way when live needs the machine
+2	disk	4.19	stays	How many events, by day and kind
+2	disk	4.20	simpler	What each relay has: events, kinds, first and last, the numbers of its page
+2	disk	4.21	simpler	How many relays have an event, and which events only one relay has
+2	disk	4.22	simpler	Which relays hold the same events
+2	disk	4.23	simpler	Events whose every copy is on one host, network, country
+2	disk	4.26	simpler	What the page of one author needs: kinds, relays, followers, replies
+2	disk	4.27	stays	The newest version of a profile or a list, and what is deleted
+2	disk	4.28	other way	How many deletion requests, and how many of them name an event that we have
+2	disk	4.29	simpler	Who follows, mutes and names which relay, from when to when
+2	disk	4.30	other way	For each relay, the authors that name it, by age, size, activity and known
+2	disk	4.33	simpler	How late events arrive, how fast they spread, and which relay has them first
+2	disk	4.34	simpler	What audits and spot checks found on each relay: gone, back, not served
+2	disk	4.35	other way	Does a relay delete what its author asked to delete
+2	disk	4.38	stays	The events that others answer, repost and like most
+2	disk	4.39	simpler	Zaps: how much is said to be paid, by whom, to whom
+2	disk	4.40	stays	A rank of the authors by who follows them
+2	disk	4.42	simpler	How many relays exist, what they say of themselves, how long they can be reached
+2	disk	4.43	simpler	The first number of each question, day by day, and against the time before
+2	disk	4.44	simpler	The rules and lists of the statistics in words
+2	disk	9.5	joined	Four storage levels and rules by kind number, range, class and group
+2	disk	9.44	stays	The mathematics of the ranking: PageRank from chosen keys, and random walks for one key
+2	disk	N.13	added	Bytes written for each byte kept
+2	disk	N.16	added	Check of the open numbers around a hard stop
+2	disk	N.23	added	The open number and complete(n)
+2	disk	N.24	added	Spill settings of the jobs
+2	disk	N.25	added	Small commits that need not wait for the disk
+3	live	1.3	simpler	Live relays chosen by a traffic limit for the month
+3	live	1.4	simpler	Live subscription that names the kinds
+3	live	1.41	simpler	Bounds: message size, memory, bandwidth
+3	live	1.43	joined	What status shows of the collector
+3	live	1.46	simpler	IPv6 and IPv4 are tried against each other, and the result of both is written
+3	live	2.16	joined	Every byte in memory has a permit
+3	live	2.19	joined	A limit of bytes for each month (transfer_per_month)
+3	live	9.4	simpler	Division of memory: a computed need for each service, weights 69 and 31, six keys by hand
+3	live	9.8	joined	Which relays stay live under a monthly traffic limit
+3	live	9.13	other way	Live places by memory: 464 KiB are set aside for each connection
+3	live	9.42	joined	Byte permits: every byte on its way holds a place in a pool
+3	live	N.17	added	A long stall: close the subscriptions, and come back in turns
+3	live	N.18	added	Large receive buffers for the few relays that fill them
+3	live	N.26	added	A bound for one relay in the pool of large messages
+4	removal	1.30	joined	Collect stops while events are removed
+4	removal	2.20	simpler	Collect stops before the disk is full
+4	removal	2.44	other way	Remove events and keep them removed (prune, keep, lower)
+4	removal	3.1	joined	Remove old months by hand (prune --before)
+4	removal	3.2	simpler	Remove old months by itself (keep by a period or a size)
+4	removal	3.3	stays	Profile, follow list and relay list of a person survive the removal of a month
+4	removal	3.4	stays	Counts of a removed month are kept for good (prune_stats)
+4	removal	3.7	simpler	Remove a kind, an author or an event, and keep it away
+4	removal	3.9	simpler	A removal that was cut goes on at the next start
+4	removal	3.10	joined	Live stops while a prune removes events
+4	removal	3.11	goes	A removal checks that the disk has room to rewrite
+4	removal	4.9	joined	Numbers of removed months stay
+5	people	4.24	simpler	How many authors are active, new, back or gone
+5	people	4.25	simpler	How the events are spread over the authors, and eleven other distributions of authors
+5	people	N.1	added	The bit "did something" for each author and day
+5	people	N.2	added	A second sign for known keys
+5	people	N.11	added	Who is new, who stayed, who left
+6	screens	2.22	simpler	What the installation is doing now (status rows and metrics)
+6	screens	2.23	stays	Alerts and messages
+6	screens	2.48	simpler	The pages of one event and one relay
+6	screens	3.21	simpler	A check of the installation on demand (doctor)
+6	screens	5.38	joined	Hide paths that look like a secret (R11)
+6	screens	5.43	joined	Status and metrics of the census
+6	screens	6.16	simpler	What an answer leaves out, and why, also on the first day
+6	screens	6.17	simpler	Marks beside each event: deleted, vanished, expired, replaced
+6	screens	6.19	simpler	The page of an author
+6	screens	6.20	simpler	The outbox check: did the relays that an author names keep the author's events
+6	screens	6.21	goes	What relays did after the deletion requests of an author, and relays per event of an author
+6	screens	6.29	simpler	The status of the installation: what each role does, one verdict, alerts, last hours
+6	screens	6.30	simpler	The rule that names the bottleneck of history
+6	screens	7.5	simpler	Stylesheet, letters, signs and logo
+6	screens	7.6	simpler	Frame of every page
+6	screens	7.7	simpler	Forms of numbers, times, sizes and ids on the pages
+6	screens	7.8	simpler	Words for a number that is not there
+6	screens	7.9	simpler	Ceiling of 100 KB for a page
+6	screens	7.10	simpler	Closed part "Cite, download, query" with the citation, the JSON, the file, the SQL and a link to this very moment
+6	screens	7.11	simpler	Notes: "How it is counted", the small i, and the three "Go on" links
+6	screens	7.12	simpler	Reference pages /docs: resources, methods, errors
+6	screens	7.13	stays	What other sites see: link preview, robots.txt, site map
+6	screens	7.14	simpler	Who may read: public or private, tokens, login page, settings of the pages
+6	screens	7.15	simpler	The one box for everything
+6	screens	7.16	simpler	Home page, with its first day
+6	screens	7.17	joined	Status page of the operator
+6	screens	7.18	stays	Four charts of the status over time
+6	screens	7.20	simpler	About page
+6	screens	7.21	simpler	List of the relays, in two views with filters, presets and download
+6	screens	7.22	joined	Page of one relay: summary
+6	screens	7.23	simpler	Four further tabs of a relay: collection, sessions, checks, documents
+6	screens	7.24	simpler	Comparison of two to four relays
+6	screens	7.25	joined	Relays by country and network
+6	screens	7.26	simpler	Page of the coverage, with bars of time for each relay
+6	screens	7.27	joined	Page of one event and the list of its relays
+6	screens	7.28	simpler	List of the events, with the form of its filter and the count beside it
+6	screens	7.29	joined	Page of one author
+6	screens	7.30	joined	List of the kinds and page of one kind
+6	screens	7.31	joined	Catalogue of the questions, /stats, with an answer beside each
+6	screens	7.33	simpler	Skeleton of a question page
+6	screens	7.34	joined	The 17 question pages
+6	screens	7.35	simpler	Page of the ranking
+6	screens	7.36	stays	Ranking from any key, worked out while you wait
+6	screens	7.37	simpler	The drawn charts: 11 forms and the bars of coverage
+6	screens	7.38	goes	Chart forms that no page asks for
+6	screens	7.39	simpler	Each chart drawn twice, with places to point at
+6	screens	7.40	joined	Terminal texts of everything that also has a page
+6	screens	7.41	joined	Terminal text of status and its six parts
+6	screens	7.42	simpler	Terminal texts of operations: backup, restore, prune, migrate, doctor, sql, upgrade
+6	screens	7.43	simpler	The long answer of config check: what a file will cost and do
+6	screens	7.44	simpler	Drawing in the terminal
+6	screens	7.45	stays	Texts of strangers can do no harm
+6	screens	7.46	simpler	The documents: one typed form for each answer of page, API and terminal
+6	screens	7.47	simpler	Counts that must add up, checked when a document is made or read
+6	screens	7.48	simpler	Secret addresses of relays stay secret
+6	screens	7.50	other way	The specification of the pages (web.md)
+6	screens	9.19	stays	status: one screen that says if all is well
+6	screens	9.20	simpler	Six more screens of status (collect, history, relays, disk, backup, census) and --watch
+6	screens	9.21	joined	doctor: a check of the record itself
+6	screens	9.23	simpler	Alerts on which a person must act: 19 rules
+6	screens	9.24	joined	Alerts that nobody has to act on: 12 rules
+6	screens	9.25	simpler	Rules of evaluation: causes that hide other alerts, values that could not be read, hold times, restart of the evaluator
+6	screens	9.27	simpler	Messages to a chat or webhook, with retries in order, and one heartbeat request each 5 minutes
+6	screens	N.12	added	One line of freshness for visitors
+6	screens	N.15	added	What changed since yesterday, for the operator
+6	screens	N.20	added	One list of facts for every screen
+6	screens	N.21	added	One ready row for each relay
+7	questions	4.37	simpler	Hashtags, apps, bridges, media hosts, report types, size, hour of the week
+7	questions	6.27	other way	The routes and commands of the statistics: 20 questions, each wired three times
+7	questions	N.3	added	Page: with which apps, and what bridges bring
+7	questions	N.4	added	Page: posts, replies and quotes
+7	questions	N.5	added	Page: hours of the week, sizes, hosts of pictures, reasons of reports
+7	questions	N.6	added	Page: what people talk about
+7	questions	N.7	added	How many relays one needs to see 50, 90 and 99 % of the events
+7	questions	N.8	added	How the events are spread over the relays
+7	questions	N.9	added	Relays that send wrong signatures or refuse, by reason
+7	questions	N.10	added	Which relays came and which went
+7	questions	N.29	added	A count of relays that give private messages to anybody
+8	finding	2.35	other way	Hidden kinds stand apart, so that the cost of a read tells nothing
+8	finding	2.36	joined	A search says when its index is not complete
+8	finding	2.43	other way	The SQL command with forms of its own
+8	finding	2.54	stays	The record by SQL: events, sightings, relays, sessions (4 views, and a list of kinds)
+8	finding	2.55	simpler	One event, one person, one kind, one tag by SQL (5 views with a parameter)
+8	finding	2.56	simpler	What relays stopped having, and what the checks found, by SQL (7 views)
+8	finding	2.57	simpler	Health of the relays by SQL (4 views and 2 helpers)
+8	finding	2.58	simpler	How complete the history is, by SQL (3 views and 2 helpers)
+8	finding	2.59	stays	Counts of events, relays and authors by SQL (13 views)
+8	finding	2.60	simpler	On how many relays an event is, by SQL (5 views)
+8	finding	2.61	simpler	Authors, lists and follows by SQL (16 views and 5 helpers)
+8	finding	2.62	simpler	How late events arrive, by SQL (7 views)
+8	finding	2.64	simpler	Topics, most answered events, zaps and rank by SQL (7 views)
+8	finding	3.28	other way	The search index is built, kept and removed by itself
+8	finding	4.18	simpler	Build the index for text search
+8	finding	5.45	simpler	Who may read: private or public, tokens with roles, proxies
+8	finding	6.1	simpler	One query core: one filter, one page of events, the same document on every surface
+8	finding	6.2	simpler	Many ways to write one question: 4 forms of a filter, 6 of a time, 8 of an id, 2 of a relay in a path
+8	finding	6.3	other way	The engine is asked for the price of each way before a read
+8	finding	6.4	other way	Slices of time that grow by 16 and are cut in halves
+8	finding	6.5	simpler	The budget of one request, and the refusal that says how to ask for less
+8	finding	6.6	simpler	Not found is said only when it is proven
+8	finding	6.7	simpler	Exact paging: a cursor tied to its filter, one window for all pages
+8	finding	6.8	joined	Following new events by arrival over HTTP (sort=arrived_ms)
+8	finding	6.9	simpler	New events reach an open subscription of the relay
+8	finding	6.10	simpler	The exact number of the events of any filter (count, NIP-45 COUNT, by day, month or kind)
+8	finding	6.11	goes	A count of whole days made exact with what arrived since the last job
+8	finding	6.12	goes	A number beside a page that waits for it a little
+8	finding	6.13	goes	serve keeps answers and gives them again
+8	finding	6.15	joined	How complete the history is: its own list, and a denominator beside each number
+8	finding	6.22	simpler	The list of keys by rank
+8	finding	6.23	stays	The ranking from one key (rank?from=)
+8	finding	6.24	simpler	Relays: list, numbers, one relay, its checks, its sessions, its NIP-11 versions
+8	finding	6.25	simpler	Lists as a CSV file
+8	finding	6.26	simpler	The box that takes anything: id, key, address, relay, short id
+8	finding	6.28	simpler	Small documents: what this installation is, the kinds, the configuration, the list of routes
+8	finding	6.31	simpler	Every error has its own type, text, cause and way on
+8	finding	6.32	stays	Private or public, and tokens with two rights
+8	finding	6.33	simpler	Fair turns: no visitor waits behind the second request of another
+8	finding	6.36	stays	Private messages and app data: nobody without a right learns that a person has some
+8	finding	6.37	stays	A person proves a key and gets their own private messages from the relay (NIP-42)
+8	finding	6.38	simpler	What each answer over HTTP carries: request id, compression, etag, open to other pages, times
+8	finding	6.39	stays	Bulk doors: read-only SQL with documented views, recipes, export files, MCP
+8	finding	6.40	joined	The description of the API made from the code (OpenAPI, schemas of each document)
+8	finding	6.42	stays	The archive is a Nostr relay (REQ, CLOSE, NIP-11, NIP-67)
+8	finding	6.43	simpler	Two relays compare what they have (NIP-77) with us as the server
+8	finding	6.45	stays	Search for words in the texts (NIP-50)
+8	finding	9.9	simpler	Settings of the text search: which kinds, what it costs, and the guard that switches it off for lack of memory
+8	finding	9.36	stays	A relay by number, address or unique part; an author or event in each form that people paste
+9	census	1.44	simpler	Commands for relays: list, show, add, block, unblock, alias, discover, normalize
+9	census	1.45	simpler	Parts of the network code for others: census checks, write test, archive relay
+9	census	2.30	simpler	The results of the relay checks (census record)
+9	census	2.31	simpler	The proof of each alias decision, with a journal of its own
+9	census	2.38	other way	The list of relays, how new ones are found, and its copies
+9	census	5.1	simpler	Regular check of each relay (open + read) and its timetable
+9	census	5.2	simpler	One health rule and the life of a relay
+9	census	5.3	other way	Rounds: 5-minute pieces that close all together
+9	census	5.4	other way	Canary: is it our own network that fails?
+9	census	5.5	goes	The canary for IPv4 and IPv6 apart
+9	census	5.6	stays	Guard: more than half fail together
+9	census	5.7	simpler	Tor relays, and a canary for Tor
+9	census	5.8	simpler	Alias test: many paths, one relay
+9	census	5.9	other way	Alias test between ws:// and wss:// of one host
+9	census	5.10	joined	The evidence of each alias verdict, kept for ever
+9	census	5.11	goes	Answers of a made-up path kept for 2 hours
+9	census	5.12	goes	Healing of verdicts of the alias rule before
+9	census	5.13	other way	New relays from stored events, each hour
+9	census	5.14	joined	New relays from links in every kind of event
+9	census	5.15	goes	Discovery: cuts, refused reads and places that are left
+9	census	5.16	stays	One sentence that says how a relay stands
+9	census	5.19	stays	The seed list, chosen by measurement
+9	census	5.20	simpler	The queue of new addresses: attempts and caps
+9	census	5.21	simpler	The document of a relay (NIP-11)
+9	census	5.22	simpler	Does the document follow NIP-11? Codes and rule versions
+9	census	5.23	joined	A bound for documents and certificates that wait
+9	census	5.24	simpler	DNS check of each host
+9	census	5.25	other way	Certificate check of each host
+9	census	5.26	simpler	Country and network of an address, and where we measure from
+9	census	5.27	stays	List of the address ranges of CDNs
+9	census	5.36	stays	Dial guard: never connect to private addresses
+9	census	5.37	stays	One written form for each address of a relay
+9	census	5.39	simpler	Politeness: budget, part of the census, turns and lines for each host
+9	census	5.40	simpler	The program learns how many connections a line carries
+9	census	5.41	stays	Is the clock of this machine right?
+9	census	5.42	joined	A relay that refuses us: the 7 and 30 day rules
+9	census	5.44	joined	relay check by hand, and an unblocked relay checked within 30 s
+9	census	9.39	other way	relay check: a full test of one relay by hand, with its class
+9	census	N.32	stays	Relay operators: the page for them, and the list of relays that asked to leave
+10	backup	2.51	goes	Committed copies of the written form of the backup and doctor documents, and the rows about backups
+10	backup	3.13	simpler	Daily backup of what cannot be asked again
+10	backup	3.14	goes	A backup counts the rows of each part that it copied
+10	backup	3.15	simpler	Backup to a folder or to S3
+10	backup	3.16	simpler	A backup folder has one owner, enough room and another disk
+10	backup	3.17	stays	Every file is compared with its checksum before ClickHouse reads it
+10	backup	3.18	simpler	Every piece of the backup is proven again every 30 days (backup verify, PROOF.json)
+10	backup	3.19	stays	Restore into empty engines
+10	backup	3.20	simpler	A damaged month of a backup is replaced by an older copy
+11	files	2.45	simpler	Bring in events from files while collect runs
+11	files	2.46	joined	Take the record out as files (export)
+11	files	3.8	goes	Undo one import (prune --import)
+11	files	3.34	simpler	Export of the archive as Parquet or JSONL
+11	files	3.35	simpler	An export folder that explains itself: README, signature, views, statistics, graph, removed months, evidence, deltas, a public form
+11	files	3.36	simpler	Import of an export folder
+11	files	3.37	goes	A foreign Parquet file cannot stop ClickHouse
+11	files	3.38	simpler	Import of a file of events from any other tool (JSONL)
+11	files	4.45	goes	A machine that throws broken Parquet files at the import
+11	files	N.33	simpler	The reference analyses of the guide
+12	installing	2.49	simpler	Each fault has a clear text, a cause and a fix
+12	installing	3.32	other way	The program prints its own schema as a document
+12	installing	3.40	simpler	The files of an installation are made by the program (config env, install line)
+12	installing	3.41	simpler	A short command ./bigbrotr with a warm container, and the care for root
+12	installing	3.45	simpler	Common parts of the long commands: progress, stop, pages, bulk statements, places, dates
+12	installing	3.46	simpler	The guide for a person who runs it: sizes, disks, alerts, going public, what to do when
+12	installing	5.35	stays	Secrets, containers, supply chain, input limits (rules of security.md)
+12	installing	6.35	simpler	The door: which address is the client, how long a connection may wait
+12	installing	9.1	simpler	Settings file bigbrotr.toml: one table of keys, a parser that names line, column and the likely word
+12	installing	9.2	simpler	Keys for numbers that the program finds by itself: connections, requests_per_minute, page_max, disk_free_min, cores, new_connections_per_second
+12	installing	9.3	simpler	14 keys that hardly anybody changes: arrivals, backups, quiet_hour, canary, directories, geo_database, asn_database, key_file, extended, vantage, surfaces, allowed_origins, trusted_proxies, alerts.notify
+12	installing	9.7	simpler	Who runs it: name, contact, nip05, licence with the whole SPDX list
+12	installing	9.10	simpler	Forecast of disk, traffic and memory from the seed list
+12	installing	9.11	simpler	config check: says what a changed file would do, before it is applied
+12	installing	9.12	stays	Switches of whole features: login to relays, write probe, publishing, ranking, public or private access, own hosts
+12	installing	9.14	simpler	One settings file for each role, with a hash, so that a change starts only the roles that read the key
+12	installing	9.15	goes	Commands that run inside the container of one role and miss keys there
+12	installing	9.16	simpler	init: four questions with a forecast after each answer
+12	installing	9.17	simpler	init writes a settings file with every key as a comment with its reason, for each combination of flags
+12	installing	9.18	simpler	Speed test of the host: disk, processor, memory
+12	installing	9.30	joined	The command tree: 32 groups, about 60 commands, and the arguments of the reads
+12	installing	9.31	simpler	Own help pages with groups and examples, and shell completions
+12	installing	9.32	simpler	One output for people, pipes and programs: text, JSON, CSV, widths of 80, 96 and 120, ASCII signs, quiet and verbose
+12	installing	9.37	stays	The wrapper ./bigbrotr and a container that stays up for quick reads
+12	installing	9.38	stays	Ask before removing, restoring, importing: plan, then the name typed back
+12	installing	9.40	simpler	Login: tokens for readers, the link of open, passwords of the engines from files, key files
+12	installing	9.46	stays	Common types and small helpers: ids, kinds, days, one reader of time values, numbers as text
+12	installing	9.47	simpler	Start and end of the program: roles, signals, name lookups, logs, exit codes
+12	installing	N.31	stays	Address of a public installation over HTTPS (profile proxy)
+12	installing	N.34	simpler	Small commands: notify test, completions, status --watch, status census
+13	later	2.32	later	The events that this installation signs and sends
+13	later	2.63	later	What is missing on relays although it should be there, by SQL (4 views and 5 helpers)
+13	later	4.36	later	Events that no relay has any more, and relays that leave out one author
+13	later	4.41	later	Publish the rank as signed events (NIP-85)
+13	later	5.28	later	Write test: does a relay take and keep an event?
+13	later	5.29	later	Publishing what the census saw (NIP-66)
+13	later	5.30	goes	Extra tags of our own format in NIP-66
+13	later	5.31	goes	Reports that shrink to the limits of a target relay
+13	later	5.32	later	Delivery of own events with retries
+13	later	5.33	later	Publishing the ranking (NIP-85) under a key for each view
+13	later	5.34	simpler	Key files and the key commands
+13	later	6.44	later	The events that we sign ourselves (NIP-66, NIP-85) are joined to the archive as it answers
+13	later	9.45	simpler	Signing: identity key, probe key, and service keys derived for each view of the ranking
+14	leaving	1.27	goes	relay sync: ask one relay for one time now
+14	leaving	1.28	goes	refetch: make stored events richer
+14	leaving	1.29	goes	Storage without "who holds what" (provenance off)
+14	leaving	2.15	goes	A mode that stores no sightings (provenance off)
+14	leaving	3.5	goes	Remove only where events were seen (--provenance) and store events poorer (--kinds --to)
+14	leaving	3.6	goes	Store the already deleted or expired events poorer (--marked)
+14	leaving	3.24	goes	Recompute id and signature of every stored event (scrub)
+14	leaving	3.39	goes	Ask stored events again to make them full (refetch)
+14	leaving	4.14	simpler	Each answer can be cited and read again as it was on that day
+14	leaving	5.17	goes	Lists of relays from web sites
+14	leaving	5.18	goes	Discovery and scope of an installation that does not store relay lists
+14	leaving	6.14	joined	Each number can be cited and asked again as it was (cut, as_of, cite)
+14	leaving	6.34	goes	Rows for each minute: a quota for a site and for a token, with headers
+14	leaving	7.19	goes	Page of the configuration
+14	leaving	7.32	goes	Page and log of the headline numbers as first and as last shown
+14	leaving	9.6	simpler	Three more storage switches: content_max, max_event_size, provenance = "off
+14	leaving	9.22	goes	doctor --report: a bug report with every private thing taken out
+15	repository	7.1	goes	Drawn drafts of every page (design/study/product and the Python that makes them)
+15	repository	7.2	goes	Specimen of the design: rules, vocabulary, terminal pictures, screenshots
+15	repository	7.3	goes	The charts drawn a second time in Python
+15	repository	8.5	goes	Planner of work: chooses the next issue by lanes and locks, publishes issues in series, a status screen of the loop, early signs (tools/next, publish-issues, status, signs)
+15	repository	8.6	goes	Keeper of the coordinator session, table of models and workers, move of dev to main (tools/tick, profile, promote, project.json)
+15	repository	8.7	goes	Queue of long jobs on the development machine (tools/longrun)
+15	repository	8.18	goes	Studies that ran once for a decision: density, six months, write path, session bytes, first seen (gates/)
+15	repository	8.20	simpler	Texts for the agents: rules, roles, the loop, the plan (AGENTS.md, CLAUDE.md, LOOP.md, ROADMAP.md, .claude/agents, chapters of code.md)
+15	repository	8.21	simpler	Memory of decisions and the map of the crates (DECISIONS.md, ARCHITECTURE.md, chapters of code.md)
+15	repository	8.22	simpler	Tests about the repository: which crate may use which, no old names in texts, paths of the map exist (layers, texts, codemap)
+15	repository	8.24	stays	What a stranger sees first: README, licences, form for a fault
+15	repository	8.25	simpler	What the product is and is not (docs/spec/product.md)
+15	repository	8.26	joined	Reading rules and dictionary of the specification (docs/spec/README.md)
+15	repository	9.35	stays	Each error says what happened and the command that repairs it, and a test proves that this command exists
+15	repository	9.48	simpler	Aids for tests inside the product: a clock that tests move, and fuzz programs
+15	repository	9.49	stays	The guide: 40 pages
+15	repository	9.50	simpler	The site builder: pages of no version, a book for each version, references from the program, checks of each command
+15	repository	9.51	simpler	The guide is typed on a real installation in CI
+15	repository	9.52	stays	Two articles with their data and scripts, and pictures of the pages
+16	release	3.29	later	A ledger of schema versions, an announcement and a wait before each change of the schema
+16	release	3.42	simpler	Signed releases for two machines, with a list of parts (SBOM)
+16	release	3.43	stays	The large installation of the owner: install and restore drill
+16	release	6.41	later	API changes from release to release, names that change later, what arrives when
+16	release	8.4	simpler	Builds of each merged commit that can be installed, and two test builds of it (candidate, arm64, "-next", "test-dial")
+16	release	8.13	simpler	Acceptance scripts: one shell script for each promise of the release, on a real installation (tests/acceptance/*.sh, docs/EXIT.md)
+16	release	8.23	stays	Dependencies pinned, one version of the compiler, licences and known faults looked at (Cargo.toml, lock, toolchain, policy)
+16	release	9.26	simpler	Is it alive: /healthz, /readyz, health, and the row that each role writes each 10 s
+16	release	9.28	simpler	Metrics for Prometheus, with a generated file of alert rules
+16	release	9.29	later	upgrade: fetches a release from GitHub, checks it, makes a backup, swaps compose.yaml; and the consent for heavy migrations
+16	release	9.34	later	Contract of the JSON documents: committed schemas and commands that print schemas, metrics, alerts, keys and OpenAPI
+T	tests	2.50	simpler	The tools of the tests and small helpers
+T	tests	3.44	stays	Engines for the tests on the machine of a developer (compose.yaml)
+T	tests	7.4	other way	Check of the look in a browser
+T	tests	7.49	other way	Tests of the texts: reference screens and the table of installation shapes
+T	tests	8.1	other way	Merge train: joins the ready PRs, runs CI once on them, finds the bad one, merges in order (tools/merge-train)
+T	tests	8.2	simpler	One script that starts the engines, splits the tests in shares and runs format, lint and tests (tools/gate, nextest.toml, pre-push)
+T	tests	8.3	simpler	All tests on every change, on the machines of GitHub (ci.yml: 8 shares and the checks)
+T	tests	8.8	other way	Mutation tests: change a line of the critical code and see if a test fails
+T	tests	8.9	stays	Guard of the agents: 77 forbidden actions, a hook that reads each shell command, rules of the branches
+T	tests	8.10	simpler	A false relay that behaves well or badly on purpose (crates/replay without the load test)
+T	tests	8.11	simpler	Load test: 8 rows with limits, on the smallest machine, at ten times the traffic, with readers (replay/src/loadtest, tests/load)
+T	tests	8.12	simpler	Crash drill: kill everything 20 times under load, forget what is not on disk, look for each acknowledged piece
+T	tests	8.14	simpler	Independent witness: a small client with no code of ours that listens to real relays and compares (oracle.py, families.tsv, tracer files)
+T	tests	8.15	simpler	Power cut in a small virtual machine, on two file systems, at each point of the write (tests/load/power-cut)
+T	tests	8.16	stays	Tests against true relay programs: strfry, and nak as a client
+T	tests	8.17	other way	Kits of the tests: a filled record, a running role, the S3 server, recorded answers (tests/common)
+T	tests	8.19	stays	Random bytes against the parsers once a week, 25 minutes each (fuzz jobs of ci.yml)
+T	tests	9.33	joined	356 stored pictures of terminal screens, compared line by line
+T	tests	A.1	stays	Tools of the network tests: a relay that lies on demand, a proxy, certificates
+T	tests	A.2	joined	Each test program makes its own small record
+T	tests	A.3	simpler	Test world of the census
+T	tests	A.4	other way	A test that reads our SQL and refuses a count of rows that can stand twice
+T	tests	A.5	stays	Every job ends on the smallest machine, also when a stranger sends the worst events
+T	tests	A.6	goes	A test that the repository shows no trace of how it was built
+T	tests	A.7	other way	Tests that search our code for forbidden forms (layers, parsers without a fuzz target)
+T	tests	N.19	added	The independent witness runs each week
+T	tests	N.27	added	Shapes of a hostile or very large record in the shared test world
+T	tests	N.28	added	Two lists beside the rewrite
+T	tests	N.30	added	One path that runs before the rest is written
+T	tests	N.35	added	The night run and the week run of the tests

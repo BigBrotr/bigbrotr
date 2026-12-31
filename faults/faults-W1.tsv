@@ -1,0 +1,97 @@
+issue	what a person saw	kind	subject	where the new form excludes it, or its test
+1405	After one kill 2,304 events had no relay for good, and doctor was red for ever	order	1	claims come after both syncs, so the relay is asked again; the event gets its relay when it comes again; `written.unsure` tells doctor how many. Test: kit::stops, live and history, step 1
+2027	Staging had sightings whose event was missing	order	1	sightings go only after the sync of their events. Test: kit::stops and power cut, 0 such rows
+1404	doctor was red beside a healthy collect, for the batch that was being written	order	1	doctor reads the open numbers and leaves their rows out. Test: doctor in the middle of each step
+1494	Rows of a killed writer landed up to 47.5 s after the kill, over the new start	engine	1	complete(n): KILL QUERY by number, wait until none runs. Test: form "late" at each statement; T1 part 2
+1454	A cut batch could neither be deleted nor completed at the start	order	1	complete(n) writes the locators; nothing is deleted. Test: kit::stops
+1834	A test of the start was red because an insert of the dead process still ran	engine	1	as #1494
+1912	A census started again and used a round number twice	order	1	the number comes from PostgreSQL. Test: kit::stops, census
+1500	A collect that lost its lock looked stopped, and the day closed under it	order	1	a day closes only when no open number has it; the lock decides nothing. Test: form "sleeps"
+1511	A writer that lost its lock wrote on after a removal	order	1	the last step deletes its own number; gone: the writer ends. Test: form "sleeps"
+1890	collect wrote for up to 10 s after its lock had ended	order	1	as #1511
+1571	A live collect without its lock session looked cleanly stopped	order	1	its mechanism is gone: no clean-stop mark, the open number says it
+1577	A closed day got rows from a cut batch	order	1	insert day of a number is after the last closed day; day closes under the same lock. Test: place 1 and kit::stops over midnight
+1580	Statistics of a day missed the rows of a collect that had not stopped cleanly	order	1	as #1577
+1575	A writer that stood still was not seen	wiring	1	an open number older than 10 minutes is a fact with its writer
+1407	After a restart of PostgreSQL collect ran without its lock and opened no session	wiring	1	the lock is asked in the take of each number; lost: exit, compose starts it. Test: story engine away
+1493	After a removal a copy that came again was stored without its event	order	8	the rule stands at the door; below a floor the record is asked and not the memory. Test: T2, kit::stops
+1513	A known id had no body after a removal, and nobody asked for it	order	8	as #1493
+1512	A copy that was judged before the drop landed after it	order	1	the version of the rules is compared when the number is taken. Test: T2, hole 1
+1514	A removal whose session ended never said that it was done	order	8	its mechanism is gone: no pause; a cut removal runs again from its first piece
+3052	Seven ways in which a removed row came back through a copy	order	8	one door, and a removal waits for lower numbers. Test: T2, all orders
+3066	A rebuild of by_arrival took a living collect for a stopped one, and an event lost its place in the list	order	1	by_arrival is written first in each batch and never rebuilt beside a writer but by number. Test: kit::stops
+3066	A removed person was still named in tables of samples and of found relays	wiring	8	a test looks for the bytes of the person in every table; `discovered_from` is gone
+3066	While a removal ran, no live socket was read	order	8	a removal stops nobody. Test: T2, time between two confirmations of live
+3066	Two reads of one lookup met a rebuild in between: "not found"	order	2	a locator is filled beside and exchanged; the flag "index incomplete" is read before and after. Test: state rebuilding
+3066	Tables that grow without an end (`batch`, `served`)	size	1	one row for a day and writer; `number` has only open rows. Test: row counts after 10,000 batches
+3066	PostgreSQL wrote about 225 GB in 44 hours for a database of 183 MB	size	1	its mechanism is gone: no copies of batches. Test: gate, bytes for each event
+3066	After an undo of an import and a cut repeat, events had no relay	order	8	its mechanism is gone: no undo; a block is whole with its sightings
+3066	The clock went back over midnight in an import, and a removal left its events	order	8	insert day = later of today and closed + 1; no removal goes by insert day
+2403	A reader of new events passed a place where a row landed later	order	1	followers end below the lowest number that is not told. Test: place 1 and form "late"
+2499	Two writers gave the same number	order	1	one line of numbers in PostgreSQL. Test: place 1
+2604	A cut import block left events that no search found	order	8	complete(n) writes the locators from by_arrival. Test: kit::stops, import
+3037	Days were marked and made again because a locator insert was left out	engine	1	a refused locator insert is sent again; no commit without it. Test: form "refused"
+1775	Events without a row in the list of ids	order	1	as #3037. Test: every event of the script is found by id
+1779	Samples without their final session row	order	1	samples are step 2, the session row is step 3. Test: kit::stops
+1842	A cut session lost its samples	order	1	as #1779
+1601	A cursor moved before the rows it spoke for	order	1	cursors move in step 3 alone
+1310	An earlier answer cleared a later gap	order	1	batches end in the order of their numbers for each lane; one gap for each relay, owned by its task. Test: place 1
+1682	A final row overtook an earlier one of its relay	order	1	as #1310
+1315	A live event was received before the mark and stored after it	order	1	`w` counts what is in this batch or before. Test: `live_to`, place 1
+3104	A laptop slept, and the record said that the relay was read all that time	order	3	two clocks (subject 3); a start closes live at `w`
+1409	A stop left sessions that cover time that nobody read	order	1	a start closes history with nothing claimed and live at `w`. Test: kit::stops
+1406	An event for each of 101 months stopped every relay	engine	1	at most 100 months in one insert, cut before it is sent. Test: 101 and 300 months
+1663	Memory for old months passed its bound	size	1	a row keeps its place in the room until step 1 ends. Test: room, place 1
+2748	Live was 13 to 15 s late behind history	size	1	two lanes. Test: T3 and story, p95 of live beside history
+2936	Live waited 16 to 36 s for the disk	size	1	an event is told after step 1; no wait for a sync. Test: disk held for 40 s
+2959	About 100 waits for the disk in each batch	size	1	one syncfs for all. Test: gate
+1908	A fixed limit of 5 s confirmed nothing on a slow disk	size	1	60 s for the commit, none for the disk. Test: slow disk in the power-cut machine
+1801	As #1908, with an alert that nobody could act on	size	1	as #1908
+2632	A richer copy moved an old event to today	order	1	the older insert day wins in the merge. Test: place 2, both orders
+2154	A column was 0 in every session row	wiring	1	kit::whole after each story
+2161	doctor was red for events that were stored without relays on purpose	wrong word	1	its mechanism is gone: sightings are always stored
+1709	The crash test called rows lost that a start had written	order	1	its mechanism is gone: no journal; the test compares with the script
+3009	A census batch that went twice counted twice	order	1	every table merges equal rows. Test: state twice
+1962	After a power cut the database users were gone	engine	1	users come from a file at each start. Test: power cut after a fresh install
+1969	As #1962: a user without its rights	engine	1	as #1962
+2584	A short restart of PostgreSQL ended the roles	wiring	1	one repeat with `wait`; numbers stay open meanwhile. Test: story engine away
+3094	A full disk could not be freed: the removal was refused at its own log row	order	8	the rule is in PostgreSQL, the kept rows go to tables without the limit. Test: full disk image
+2213	status and the program had two limits for the disk	wrong word	2	one function `disk::step`. Test: place 1
+1936	An insert refused for lack of disk was not counted	wrong word	2	the error itself is counted in `ch::Client`, by code. Test: full disk image
+1946	collect could not read the error counts of the engine	engine	2	as #1936
+1773	An alert of refused inserts never ended	wrong word	2	a fact is worked out anew each 10 s
+1613	"Delayed inserts" was always 0	wiring	2	its mechanism is gone: parts and disk are the only causes
+2519	A search said "not found" while its index was being built	wrong word	2	flag "index incomplete" before every miss. Test: state rebuilding, every door
+2553	After a restore an old event was "not found"	wrong word	2	as #2519. Test: state restored
+2579	A locator that lacked rows stayed so until a person came	order	2	the list of pieces fills it alone
+1941	A check asked for more memory than the machine had	size	2	`doctor --full` reads by pieces of seconds. Test: smallest machine
+2663	doctor on the open day read too much	size	2	as #1941
+1226	The recount of signatures ended for lack of memory	size	2	its mechanism is gone: CHECK TABLE in its place
+3006	A proof with the time of its request was older than what it proved	wrong word	2	two times in each proof; one function `presence::of`. Test: place 1
+2177	Times that were removed read as "not there"	wrong word	8	the floor gives one word for all months. Test: state removed
+2628	A relay that serves an old version was called dishonest	relay	2	a replaced version is Unknown. Test: presence, place 1
+2633	As #2628: silence about a replaced version read as absence	relay	2	as #2628
+2571	A restored installation gave a number of a ranking twice	order	2	`reconcile` raises every line of numbers. Test: state restored
+2732	One changed byte, and the restore said "every id and signature is right"	wrong word	2	files are compared before RESTORE, parts checked after it. Test: one byte changed in each kind of file
+2710	Two machines deleted each other's copies	order	2	the number of the installation is in the path; a restore takes a new one. Test: two installations, one target
+2162	The last good backup was deleted before the new one was whole	order	2	old ones go after the manifest is written. Test: kit::stops, backup
+3109	After a restore the first delete did nothing and said "done"	engine	2	each table is loaded anew; every removal looks at the rows. Test: restore, then remove
+2744	After a restore empty tables were called complete, and wrong numbers were kept for ever	order	2	a count stands only by its row in `counted`; the restore asks for all months. Test: state restored
+3067	One failed request of the store ended the backup	wiring	2	one repeat with `wait`. Test: refused and late answers of the target
+3067	A copy of PostgreSQL failed and the run went on	order	2	the first error ends the run; no manifest. Test: kit::stops, backup
+3067	A backup beside live made it 40 to 60 s late	size	2	`max_backup_bandwidth`, workload of the jobs. Test: load on next-live
+3067	A restore on an installation with other options gave other numbers	order	2	counts are made again there; kept months come as fills. Test: restore with other levels
+2178	Losses of a relay stayed after the removal of the event	wiring	8	`transitions` and `samples` are in the list of tables of the cleaning
+2560	A folder with a manifest had the events of a month and none of its sightings	order	8	the export compares the version of the rules before the manifest. Test: a removal at each file
+2598	After an import of poor rows an event showed 0 references	wrong word	8	no level without tags any more. Test: import of a lean row, `content` unknown
+2736	A stopped import ended the finding of relays	order	8	the finding reads no record; new relays of an import are checked in their turn
+2797	The live list left out events that history stored first	order	1	every new event has a row in by_arrival, whatever its lane. Test: walker, place 4
+1498	Two places closed a day by two rules	order	1	one function `day::closed`
+2007	Relay names of an import met other numbers	wrong word	8	the address decides, never the number of the folder. Test: export, import, export
+2947	After the removal of a newest version the author had no profile for days	order	8	the piece for keys writes the version before it into `current`. Test: remove the newest profile
+2606	New events were asked of the store one by one	size	1	the map of the last 48 h answers. Test: T10
+2513	Each session read the sightings of all relays again	size	1	one read for a page, by time. Test: T10
+2252	The list of known ids took minutes for a month	size	2	`local_set` reads in the order of the key, by pieces of 250,000
+2070	The map of known ids held every copy of history	size	1	only the last 48 h of live and what is on its way. Test: memory of the map with history at full speed
+2774	With 100 relays on the smallest machine PostgreSQL was killed every 20 s	size	1	no bodies in PostgreSQL. Test: smallest machine
+1782	PostgreSQL was killed for its memory	size	1	as #2774

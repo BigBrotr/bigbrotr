@@ -1,0 +1,110 @@
+issue	what a person saw	kind	subject	where the new form excludes it, or its test
+3063-16	A power cut while a month was exchanged counted that month twice until the next run	order	5	no partition is exchanged; rows count when `counted` names their fill. Test: stop kit on the runner, four forms at each step
+3063-17	Active authors of a day came from a set that had lost a part; the answer said nothing	order	5	the table sums to less than `counted.total`: all months again; until then the word "not whole". Test: state restored
+3063-20	For a moment an answer held one day of arrival more than its text said	order	5	fills and day are one row, read in the statement of the rows. Test: one statement, a fill named between two reads
+3063-22	A mark said "not deleted" because the table of requests was made again between two reads of a page	order	6	`current` and `deletion` are sets that are never emptied; the mark reads its state in the same statement. Test: state rebuilding
+3063-26	A removal of an author that waited for days took newer events of the author out of the numbers	order	5	the removal has a floor in time (subject 8); the author's sets are made again from what the record still has. Test: one statement
+3063-41	A count was refused each night: one author with 2 M addresses, one event named by 3 M keys, 4 M keys in a month	size	5	the cut by the thing that counts once. Test: one hostile input for each read at 454 MiB
+3063-42	An author with millions of versions of a list stopped the counts of lists	size	5	`follow` keeps the newest list and its first and last day; ranges only for relay lists, cut by author and list. Test: hostile input
+3063-43	The most answered events were not counted when one event was named by 5 M keys	size	5	`in_value` is cut by (hash of the event, author). Test: hostile input
+3063-44	Hashtags of a day were refused with millions of made names	size	5	`in_value` cut by (hash, author), first 1,000 of each piece by all and by known keys. Test: hostile input
+3063-45	The middle amount of a receiver held every receipt in memory	size	5	the middle is kept as a step. Test: one statement, a receiver with 1 M receipts
+3063-47	The list of authors who name a relay read the whole table for one relay	size	5	`named_relays` is one group; for one relay the view asks for the relay first. Test: one statement under the visitor's limits
+3063-49	A table that failed at its last month began again from nothing each hour	size	5	each month is named when it is done; `Pieces` goes on after the last mark. Test: stop kit
+3063-50	One event that did not fit lost the whole month	size	5	the smallest piece always fits (one event on 100,000 addresses: 6 MiB); if not, the table fails with the plain error and no other. Test: hostile input
+3063-58	After a removal beside the end of a ranking a key stood twice	order	5	the rows of a run count when the run is named; ranking and removal need `upkeep`. Test: stop kit
+3063-71	One piece that failed held back the pieces after it	order	5	`next` goes on with the next table; the failed one comes at the end of the night. Test: decision
+3063-73	A relay with 14,000 windows stopped the coverage of all relays	size	5	`session_span` has one row for each relay, month and session. Test: hostile input
+3063-92	A crowded second was shown as read	wrong word	5	`short` holds the holes; one rule `core::claim::reads`. Test: decision table of the rule
+3063-a	"3.66 million active authors" for October: 3.54 million had only signed a relay list	wrong word	5	bit "did something"; three numbers; headline is the second (N.1). Test: decision table of kinds, one statement
+3063-b	The first hashtag of a day had 130,377 keys, the next 5,200: a flood looked like people	wrong word	5	order by known keys, all keys beside it (N.2). Test: one statement with 1,000 new keys
+3063-c	The most cited note had 1,386 reactions, of no known key	wrong word	5	`cited` is ordered by known keys. Test: one statement
+3063-d	Pairs of relays that share under 10 events filled the list, in the order of the alphabet	wrong word	5	pairs with 10 or more; asked from one relay, largest share first. Test: one statement
+3063-e	Every "delay" of January was a year: events that somebody sent again	wrong word	5	`arrival` begins with the first month that was heard live. Test: one statement with old events sent again
+3063-f	Nearly the whole first screen said "not asked again yet"	wrong word	7	rows with an answer come first; under 20 cases no share. Test: decision of the table
+3063-g	142 GB of temporary files in 10 hours for one number that a page shows	engine	5	a group never spills (N.24); `named_relays` is one group. Test: T4, no byte in the temporary folder
+3063-h	A made value with the same short hash could stand for another value	wrong word	5	a hash cuts and never names; cursors take the value. Test: one statement with two values of one hash
+2603	A statement without memory answered with code 734 and was not cut	engine	5	one function reads the code of a refusal: 241 and 734. Test: decision on real answers
+2569	A refusal with a code and no text was not understood, so nothing was cut	engine	5	the same function reads the code from the header. Test: decision on real answers
+2744	After a restore a day was written into empty tables, and they were called complete	order	5	the table sums to less than `counted.total`, or no `counted`: all months again; the headline writes a word. Test: state restored
+2571	After a restore the ranking gave a number of a run that had been given before	order	5	a fill number is larger than each number seen; the runs are in the backup. Test: state restored
+2671	Two readers of the overlap blocked each other on 4 cores until the time was over	engine	5	groups of relays are made once in the night; a page reads rows. Its mechanism is gone: no recursive statement
+2805	A visitor could read a table that a job had made for itself	wiring	6	rights are given by a list of tables, `Null` tables to nobody. Test: `policy_on_each_table`, as the visitor's engine user
+2801	A hidden event cost a visitor one block more than an unknown id	size	6	`restricted` leads the sort key (T6). Test: `hidden_rows_move_no_granule`
+2797	An open subscription missed events that history stored first	order	6	`Walker` follows told numbers of both lanes. Test: story of a client
+2644	One count took deleted events, another did not, and no text said it	wrong word	5	the sentence of each question says "also deleted ones"; the column of marks stands beside. Test: words of each question read by a reader
+2633	"Absent" for an event of a relay that was not asked for its kind, or only for a replaced version	wrong word	6	absent needs a proof: `core::claim::reads`, and no open `relay_mark`. Test: decision table, one row for each reason
+1706	A rule that skips a kind made "absent" out of "not asked"	wrong word	6	a claim names its list of kinds; not in it: unknown, kind not asked. Test: the same table
+2177	"Absent" for months that this site had removed	wrong word	6	"removed here" is a reason of unknown, from the rules of removal. Test: state pruned
+2631	The outbox check said "40 of 45" because it counted old versions and deleted events	wrong word	6	the 500 newest events that stand; three numbers: has it, asked and not there, not asked. Test: one statement
+2598	References 0 and "not deleted" for events that were stored without tags	wrong word	6	`null` with the word "stored without content". Test: decision for each level
+2519	"Not found" for a stored event while an index was made again	order	6	flag "index incomplete", read once in the ground. Test: state rebuilding, every door
+2553	"Not found" for old events after a restore	order	6	the restore sets the flag until the index is whole. Test: state restored, every door
+2558	An index with a gap stayed incomplete until a person gave a command	order	6	maintain finishes open numbers and rebuilds with no command (2579 too). Test: state rebuilding ends by itself
+3037	One late insert of 239 events made every search "index incomplete" for 485 s	order	6	a number that is open names its rows; only a rebuild sets the flag. Test: stop kit, then ask
+2240	The page of an event failed for an author with 3,000 versions of it	size	6	versions are read from the key of `events` in pages of 500. Test: hostile input
+2317	The newest page of a large kind was refused	size	6	a limit ends a page, it does not refuse the list. Test: 1,000 filters
+2672-a	A relay with a kind gave no page in 12 s	size	6	two ways, each with a limit of rows; case of T8
+2672-b	500 authors with one tag read 4 million rows and 1.9 GB	size	6	authors and kind are tested in `tags`; case of T8
+2672-c	A page that ran out of its budget threw its rows away, and the same request failed for ever	size	6	the page ends as cut, with a next that moves. Test: decision of `Road`, random cases
+2947-75	A list did not get past a second with more events than the budget	size	6	cut by (second, id). Test: decision, and one second with 5 M rows in T8
+2947-61	An own event signed while a client read the list came twice or not at all	order	6	later: own events are answered from their own table alone (6.44)
+2947-a	The follow lists of 500 people were refused while the newest versions were counted again	size	6	`current` is never emptied. Test: state rebuilding
+2947-b	After a removal of the newest version of a list nobody had the version before it	order	6	the cleaning writes the row of `current` again (subject 8). Test: state pruned
+2947-c	The first answer to "newest events" read 637,000 rows for 51	size	6	the range is cut by the limit of rows, not by hours. Case of T8
+2947-F3	A PostgreSQL that did not answer held a list for ever, and the next ones behind it	engine	6	`Account` gives each statement its end, for both engines. Test: a closed port, a silent port
+2947-F2	A limit of the engine on the bytes of an answer came out as "server error"	engine	6	`Account` turns each refusal of the engine into too much, too slow or not now. Test: decision on real answers
+2114-358	The newest version was called "replaced", because one version was newer in one table and not in the other	order	6	one reader of the newest version: `current` to its day, `events` since, in one statement. Test: one statement
+2118-a	An exact count over kinds that are not stored said 0	wrong word	6	`left_out` names the kinds, the number is null when all are left out. Test: decision
+2111-a	An answer grew with the number of wrong fields that a stranger sent	size	6	at most 20 wrong fields are named, each cut at 65 letters. Test: decision
+2263	A refusal said "the filter is wrong" and not which field	wiring	6	`errors[]` from the parser, one entry a field. Test: decision, each field
+2211	One wrong address gave two kinds of error in two commands	wrong word	6	one parser of a relay, one `Fault`. Test: decision
+2028	The page of a relay failed when a check found 256 events or more	size	6	numbers of documents are u64; documents are made from the row types. Test: decision with the largest value of each column
+1722	The terminal printed facts that no document had	wiring	7	both drawers take the sheet of the document. Test: values of the document in both drawings
+3107	In a month with over 500 kinds a large kind was missing, under the words "most events first"	wrong word	6	the order is in the statement, before the limit. Test: 501 kinds, the largest has the highest number
+3097-a	The page of an author took its whole budget of 10 s and then failed	size	6	the document is parts with a share of the time; a part over it is a word. Test: largest author in the hostile record
+3097-b	The page of the most cited events failed whole, because the texts beside it were slow	size	6	what is counted stands; what is looked up beside it has a share of its own. Test: decision, slow second read
+3097-c	A refusal said "fewer ids", which nobody had chosen	wrong word	6	a way on names only fields of the request. Test: decision, each cause and each form
+3097-d	The followers of a person, the most common COUNT of Nostr, were refused after 10 s	size	6	answered from `follow`, marked approximate, with its day. Test: one statement
+3097-e	Four pages opened at once: two of them failed	size	6	`Room`: they wait in order, none fails for a place. Test: decision, 4 at once
+2844	A token that was removed went on working	order	6	the file is read again within 10 s. Test: decision with the clock
+3130	1,024 half requests of one address shut everybody out, the operator too	size	6	two deadlines and `Room`; the one that waits longest for its client leaves. Test: 1,100 half requests, one honest one
+3082-a	Ten visitors could keep out the eleventh	size	6	a site gets more than its first place only while enough stay free. Test: decision, 1 to 300 sites
+3132	A number changed when each row stood twice	order	5	sets merge or are read with FINAL; counts have one fill. Test: state "every row twice"
+3138	The list of sessions said "0 events" of a session that was open	wrong word	7	an open session has no number yet: null, "still open". Test: decision, each status
+3068-34	"0 events received" after a kill	wrong word	7	the repair at the start writes null (subject 1); `Known`. Test: stop kit, then the sheet
+3068-35	"Not measured by this installation" while the index of tags was only being made again	wrong word	7	the cause comes with the part, from the document. Test: each cause on each field
+3068-36	The box offered words while the search was off	wrong word	7	the text of the box is made from what is on in `meta`. Test: decision
+3125-a	0 under "never asked again" for a relay and kind that nobody asked	wrong word	7	`Known` has no number to print. Test: every field with every cause, both drawings
+3125-b	A hash wider than the screen; the reference 2,000 pixels too wide	wiring	7	one cell for ids, which may break; the browser check reads the product's pages at 320 px with folds open
+3125-c	The chart of the delay looked at one minute of each hour	wrong word	7	`Picture` must say which point of its period it shows. Test: value of the picture against the row
+2848	0 for what could not be known, also in what the site signed	wrong word	7	`Known` in every document; the type has no default. Test: as 3125-a
+3018-a	A statistic failed for a day and its page showed yesterday's number without a word	wiring	5	the day stands beside each number; `counted.day` behind the closed day gives "the last count failed". Test: decision
+2735-13	Five different numbers of "relays that are up"	wrong word	7	one ready row `relay_now`, one count of it, one word each. Test: one state through every screen
+2745	One question got different answers by command, page, API and SQL	wiring	6	one core, one `Question`, one sheet. Test: `relay_equals_http`; page, CSV, SQL and JSON of every question
+2156	A hidden character of a stranger reached the terminal through --json	wrong word	7	`Stranger` is opened only by the drawers; JSON escapes controls. Test: decision, one table of characters
+2345	Example pages named real relays beside invented numbers	wrong word	7	examples use `relay.example.com`. Test: a word list over the examples
+2749-1	The cite line and the command of a page left out the choice (`by=country`), so they gave other numbers	wiring	7	both are made from the values of the request. Test: every question, every parameter
+2749-2	The SQL beside a page gave the pairs of all relays, not of the one chosen	wiring	7	the SQL is that of the question with its values. Test: the same
+2749-3	A chart of all years kept the oldest months and left out the newest	order	7	newest first in the statement, then the limit. Test: 30 months, limit 24
+2749-4	"Not asked" beside a band that was green from 2020 to 2026	wrong word	7	both come from one read of the coverage. Test: one document, both drawings
+2749-5	The hatch of a missing day covered the bar of the next day	wiring	7	a place is worked out once, in percent. Test: `picture.rs`, by hand
+2749-6	Four possible causes for "not collected", on a relay that was collected	wrong word	7	one cause, chosen by the document. Test: decision
+2749-7	"No events of kind 1059" on a page that never counts that kind	wrong word	7	the question says which kinds it leaves out. Test: decision for each question
+2749-8	The title said "note" after another kind was chosen	wrong word	7	the title is made from the values of the request. Test: every parameter
+2749-9	A pasted secret key: "not stored", and below "words are kept for 14 days"	wrong word	7	the box refuses it before any address or log is written; one sentence. Test: decision, and the log after it
+2749-10	"Census stopped" for 29 days before the installation existed	wrong word	5	a period before the first day of the source is not in the answer. Test: state fresh
+2749-11	"The months come at 00:30", at 14:03 of the same day	wrong word	7	a page says what is, and "after the next night". Test: decision with the clock
+2749-12	57,293 events of an author above, 69 versions of 687,270 below: two moments on one page	wrong word	6	one day for a document, or the part says its own day. Test: decision
+2749-13	A bar of 33 % was as long as the whole width	wrong word	7	the full width of a share is 100 %. Test: `picture.rs`, by hand
+2749-14	"Fewer than 20 answers 7 answers"	wrong word	7	a `Cell` brings its noun; sentences are read by a reader
+2749-15	A 404 with no way on; advice for the operator shown to a visitor	wrong word	7	a `Repair` is drawn only for an operator; a fault has a `Place` to go to. Test: each fault, two readers
+2749-16	Rows 550 px high on a phone, by one long text that a relay states	size	7	`Stranger` is cut at 65 letters in a cell. Test: texts of attackers
+2749-17	A name with a joined emoji showed `\u{200d}`	wrong word	7	one table says which characters are shown, joined emoji among them. Test: decision, table of characters
+3068-a	"288 of 288 answered" and "19 of 19 answered" on one page, for two things	wrong word	7	`words.rs`: one word, one meaning: "rounds with an answer", "own checks answered". Read by a reader
+3068-b	An alert was "Nip11Changed" and a hash of 64 digits	wrong word	7	a fact is a sentence (`Fact`). Test: every alert kind drawn
+3068-c	11 of 22 questions answered "a list of relays" in the list of questions	wrong word	7	each `Question` must give one number or one name (`says`). Test: names in the sentence exist
+3068-d	"On 3 of 4 write relays" on the page, "on 4 of 4" in the terminal	wrong word	7	one sheet. Test: values in both drawings
+3068-e	`/coverage` was 527 px wide on a phone of 390 px	wiring	7	the browser check on the filled test record, 320 px
+2749-18	A relay with a secret path could be named in a new document	wiring	7	`RelayName` can be drawn only for a `Reader`. Test: every document with one such relay, as visitor
+3068-f	"Deleted" or "0 relays" for an event that is only not stored here	wrong word	6	three words: not stored here, not known yet, removed here. Test: decision

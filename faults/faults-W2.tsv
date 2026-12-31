@@ -1,0 +1,86 @@
+issue	what a person saw	kind	subject	where the new form excludes it, or its test
+3104	A laptop slept 8 hours with open sockets; the record says that the relay was read all that time	order	3	live ends at the last moment at which both clocks agreed; claims end at the last `live_to`. Test: `Live` table, place 1, also with a kill right after the wake
+3121	Live time was claimed in nine cases in which nobody read: sleep, dead socket, cut frame and six more	order	3	one function ends live (`Away{gap}`). Test: the nine cases as one table, place 1
+1409	A closed live subscription, a stop or a replaced question left a session that covers time that was not read, or lost the start of a gap	order	3	gap and session are one value, `Live`; no second session waits. Test: `Live` table, place 1
+1315	A live event waited for memory after its time was taken, and the claim passed it	order	3	an event has its place in the room before its time is stamped. Test: full room and a slow relay, place 1 on a paused clock
+1310	Two moves of the start of a gap were written in the wrong order, and a gap was lost at a stop	order	3	its mechanism is gone: the gap is read from the session rows, no position is moved
+1405	After a kill events stood with no relay for good	order	3	excluded by the writer of subject 1 (three steps, open number). Here: a session claims only what its batch holds. Test: stop kit during live, pages and comparison, place 4
+1582	A CLOSED that answered our own close of the old subscription ended the new one	wiring	3	each question has a new subscription name; an answer to an unknown name is dropped. Test: replay relay that answers late, place 1
+1555	The end of an old question was taken as the end of the one that replaced it, so a gap counted as read	wiring	3	each question has a new subscription name. Test: as #1582
+1666	A relay sent new events between two pages, and the walk ended as a violation	relay	3	`net::walk` counts events of a closed question apart; each page has its own name. Test: replay relay that pushes between pages, place 1
+2153	After a restart a relay that refuses open questions had no live, or live that claimed and received nothing	wiring	3	`Facts` is read at the start; live claims only from `Reads`, after an answer. Test: start with stored facts, place 1
+2265	A relay that ignores limit 0 sent its stored page at each new connection; a refusal after each success never made the wait longer	relay	3	`Facts` knows it and asks `since` = now; a run of refusals ends after 10 minutes with none (connections part). Test: ladder table and replay relay, place 1
+1274	A relay that sends events and never an end-of-stored was read 2 of 8 hours	relay	3	an event is an answer: it ends the run of failures. Test: ladder table, place 1
+1227	Live of a large relay broke every 4 minutes, and the record had 69 % of its events	size	3	a message over the limit is dropped as it arrives and the socket stays (`net::limit`, moved). Test: message over the limit against strfry, place 4
+1230	One message over the limit cost a new connection each time	size	3	as #1227
+2507	One relay with a large list stopped live for all relays for minutes	wiring	3	no table of wanted ids; each task waits alone, live has its own room and lane. Test: one relay with 3 M ids beside 40 live ones, place 4
+2655	Restart after a refusal: live stood for 43 minutes because the waits that relays had told were lost	relay	3	`host.wait_until` is kept (connections part). Test: restart in the middle of a wait, place 1
+3023	A relay gave its newest 30 to 1,000 ids of a month and no error, and the month counted as read	relay	3	one page below the oldest id of each set (`net::proof`). Test: replay relays that cut at 30, 100, 500, 1,000, place 1
+3023	A relay with two stores behind it lacked 1.2 % of its events in its list	relay	3	the daily test finds it, asks the hour again and sets the mark. Test: replay relay with two stores, place 1; one below 1 % is found only in weeks (said on the page)
+3023	"blocked: total filter cost" counted our own live subscription, and the window was cut to one hour	relay	3	three refusals in a row: by pages until the next probe. Test: replay relay with that answer, place 1
+3023	A session wrote its kinds as 1,085 pieces in each row, and the coverage of all stopped	size	3	`sessions.kinds` is a name in `kind_lists`. Test: relay that takes only lists, place 3
+2513	A relay with a bad end was asked for the same window 110 times an hour, each time with a read of all relays	relay	3	one ladder for a relay that fails; the failed window goes last. Test: `next` table, place 1
+2628	An old version of a profile, served by id and not listed, stopped the past of two of the largest relays	relay	3	its mechanism is gone: no check by ids before a claim. The daily test and the audit leave out replaced versions. Test: sample rule, place 2
+2633	"The relay does not have it" was said where the relay only left out a replaced version	wrong word	3	the sample leaves out private, deleted, expired and replaced events; presence (subject 6) reads the same rule and `relay_mark`. Test: place 2
+2635	21 relays waited 15 minutes at each start because we dropped a kind that they had served	relay	3	an event that was served and that we do not keep is not in `listed_not_served`. Test: ids of a skipped kind, place 1
+2150	An id of a kind that we do not store was asked again and counted as not served	relay	3	as #2635; `Facts` remembers ids that were refused, at most 1,000 for a relay
+1784	A page whose oldest events were of a kind that we skip ended the walk; the window was asked every 30 s	relay	3	the oldest time comes from every event of the page, kept or not (`Came::oldest`). Test: walk table, place 1
+1792	A relay was called live-only because its newest event was of a kind that we skip	relay	3	the probe counts every valid event. Test: probe table, place 1
+1706	A kind that we skip gave "absent"	wrong word	3	the row names its list of kinds; a kind that is not in it is not read. Test: ledger table, place 1
+2639	A relay that closes its socket every minute never had one window read	relay	3	each stored page and each piece claims. Test: replay relay that closes after 60 s, place 4
+2602	With little memory a comparison never came to its end	size	3	pieces are halved by our ids and by theirs, each claimed alone. Test: smallest machine, 3 M ids, place 4
+2658	216 of 1,298 sessions had asked nothing and stood in the record	wrong word	3	a session opens its row with its first question. Test: a pause before the first question, place 1
+2264	A question by ids over the limit of the relay counted the rest as not served	relay	3	at most 500 ids and never over the stated or seen limit; what did not come in a full answer is asked again once. Test: replay relay with limit 100, place 1
+2253	Collect was killed when it read a dense month	size	3	no month is a unit; a piece has at most 250,000 of our ids. Test: as #2602
+2556	The ids of a running comparison were counted by no limit: 325 MB	size	3	they are taken from the room `history`; over 250,000 the piece is halved. Test: 3 M ids, then 6 M, same peak, place 4
+3038	A relay with 2.67 M ids in one list killed collect	size	3	as #2556
+3038	5 M events of one relay kill collect (the check by ids and our own list are held whole)	size	3	our list is read page by page, the sample is 20 ids. Test: 5 M events of one relay, night, place 4
+2555	The past of all relays stood still behind three slow ones	wiring	3	its mechanism is gone: no shared queue of wanted bodies, each task asks its own relay
+1886	Ids of a failed session were deleted under the next session	order	3	its mechanism is gone: no table of wanted ids
+2152	A stopped relay left ids that nobody asked any more	wiring	3	its mechanism is gone: no table of wanted ids
+1860	Memory of history was never given back after its sessions ended	wiring	3	`Room::take` gives back when dropped (connections part). Test: random takes end at zero, place 1
+1861	Relays that waited for a connection held the memory of history	wiring	3	`NotNow` holds nothing; memory is taken after the socket is open (connections part). Test: place 1
+2277	The bytes of live sessions were 26.8 KB for each copy: other traffic was counted in them	wrong word	3	a socket counts its bytes into the question that is open. Test: sum of the rows against the bytes of the replay, place 4
+2154	The end row of a comparison had 0 listed ids and 0 pages	wiring	3	one `Session` record, `end` makes the row. Test: after each story no column of a final row is 0 in all rows
+2046	Bad events in answers by ids were counted nowhere	wrong word	3	one place checks events, whatever brought them. Test: hostile relay BadSigs, place 4
+2149	Bytes of live and of handshakes were not in the monthly traffic	wrong word	3	`net::stream` counts every byte of a socket below TLS. Test: place 1
+2655	A relay closes every question for 500 events with no stated limit and is never read	relay	3	a broken answer: half the events, less time (`net::walk`). Test: replay relay, place 4
+2655	A step of the probe was lost when the socket closed, and the relay counted as one that answers	relay	3	a lost step proves nothing and is asked an hour later. Test: probe table, place 1
+2655	One slow relay made `status` say "266 years"	wrong word	3	each task gives its own estimate; the slow ones are counted apart. Test: facts of `status`, place 1
+2655	Relay 883 was asked for one window 97 times, 26 MB each, and nothing was kept	relay	3	as #2639
+2655	6,428 walks, 83 GB, were lost because our own brake ended the session	wiring	3	while history waits, the answer on its way is stored and claimed, and the session goes on. Test: pause in each step, place 1
+- (theme-b.md)	Removed ids left in our list for a comparison: `gone` again at each audit, and an event that came back stayed absent for ever	order	3	our list leaves out ids whose last row is `gone` and what is below a horizon, also of one kind. Test: gone, back, gone, place 2
+1493	After a removal the next copy of the event was stored as "seen" with no event	order	3	excluded by the rule at the door (subjects 1 and 8); collect keeps no map of known ids. Test: removal beside live, place 4
+2160	The census held more sockets and requests on one server than it may	relay	3	one door with the parts of each role (connections part). Test: 10,000 random dials, place 1
+2215	Two passes of the census started to one host 200 ms apart	relay	3	as #2160: the last start stands with the counter of the host
+2226	A failed connection had no address in its row	wiring	3	`Failed` carries the facts of `open`. Test: place 1
+2702	Collect asked a DNS question outside its network	wiring	3	one resolver, set in one place, for every dial (connections part). Test: security test with a closed network, place 4
+1271	After a restart of an engine the guard still knew its old address	wiring	3	the guard asks the names of the engines again each minute (connections part). Test: place 1
+2751	A home line broke at 320 connections and at 20 and 5 new ones a second: 593 of 1,000 relays	relay	3	the pace of the line, T7 (connections part). Test: the cases of T7, place 1
+- (theme-d.md)	After a stall all relays send their gap at once, about 2.3 GB	size	3	20 at a time. Test: T15
+- (theme-d.md)	A few hostile relays hold the pool of large messages	size	3	one relay holds an eighth of the room at most (connections part). Test: hostile relay with large messages, place 4
+592	One bad relay harms the others: floods, forged events, false lists, silence	relay	3	40 normal relays beside each mode of `replay::hostile`: 0 missing, 0 extra. Place 4
+- (old product, theme-b.md)	70,203 rows said that relays were down while our own network was gone	relay	4	the round judges itself by new connections. Test: network taken away for 30 minutes, place 4; table of rounds, place 1
+3055	The root of a host was called a copy of its own `/inbox`, and nobody collected it	relay	4	the target is the relay whose content the made-up path gives; the root is asked first. Test: two relays on one endpoint, place 1
+3055	194 relays stood with a path that a bot had made	relay	4	no document on both sides counts as the same; unclear is asked again after a day. Test: document at the root only, 404 elsewhere, login wanted, place 1
+3055	57 relays carried the name of a bot in every page	wrong word	4	the root is tried first when a path is the first address. Test: `/echo` named first, place 1
+3055	A comparison with no events at a relay that holds 800,000 left a double for 30 days	relay	4	unclear: again after a day. Test: place 1
+3055	A day in which this machine lost IPv6 counted against relays	relay	4	no relay of a kind of network is judged when all of that kind were silent. Test: table of rounds, place 1
+3055	A document that changes at each read was kept for ever: 4 GB a day with 1,000 names	size	4	one version a day for a relay, 16 MiB a day for a group. Test: place 1
+3055	One relay filled the list of 50,000 heard addresses and hid new relays	size	4	its mechanism is gone: no list of heard addresses; the queue has turns and a bound for each group. Test: 50 honest relays beside 10,000 names, place 1
+3038	679 names of one domain waited, and names that expired stayed for ever	size	4	10,000 for a group, 100,000 in all, expired rows go after 30 days. Test: as #3055g
+3038	Documents that were held until the end of the round killed the census	size	4	nothing is held: each check is written when it ends; one document has at most 256 KiB. Test: 1,000 relays with the largest document, place 4
+3038	The table of hosts in memory was never emptied	size	4	a counter that is full again is dropped. Test: 10,000 random hosts, place 1
+3042	One author with 6.3 M events stopped the finding of relays for days	size	4	its mechanism is gone: addresses are taken when the event is in the hand
+2736	An import that was stopped by hand ended every finding of relays	wiring	4	its mechanism is gone: nothing reads the record again
+1912	A round number was used twice after a crash	order	4	a round is numbered by its start in PostgreSQL, under the lock of the census; rows of a dead census belong to an open number (N.23). Test: stop kit in the round, place 4
+2064	Two tries of one address at the same time counted one failure	order	4	only the census tries; the statement adds one to the row. Test: place 2
+2159	With a list of relays in the settings the census asked all others too	wiring	4	the due list reads the same choice as collect. Test: place 2
+2190	Relays in the settings were not known to a census that ran alone	wiring	4	both roles enter the list at their start by one function. Test: place 2
+2212	Each round said that it had checked 0 relays	wiring	4	the row is made from what the judge counted. Test: no column of a final row is 0 in all rows, place 4
+2234	A relay that refuses us stood as down	wrong word	4	`refused_since` stands apart from health; one sentence by `core::stands`. Test: table of sentences, place 1
+2735	Five screens gave five counts of "up"	wrong word	4	all read `relay_now` and `core::stands`. Test: one sheet for page and terminal, place 1 (subject 7)
+- (census.md, alias test)	Real relays with one document but another policy for each path could become copies	relay	4	a document of its own makes a relay of its own; known separate pairs (132 and 56) as recorded answers. Test: place 1
+3009	A test of copies was written twice after a kill, or a verdict had no proof	order	4	proof first, sync, then the verdict; equal rows merge. Test: stop kit between the two, place 4
+3023	A login step or one refused kind was read as "this server refuses us"	wrong word	4	`blocked` for one relay holds for that relay while another of its host answers; `auth-required` is a fact, no refusal. Test: ladder table, place 1
+3023	`init` could not name an onion relay	wiring	9	for the author of subject 9: `init` with an onion address turns Tor on
