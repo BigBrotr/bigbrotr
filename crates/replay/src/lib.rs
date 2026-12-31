@@ -611,6 +611,21 @@ impl Handle {
             .sum()
     }
 
+    /// Pings every connection of the relay, after all that it has sent there: a client that has answered (`answered`) has
+    /// read what came before.
+    pub fn ping(&self, relay: usize) {
+        for conn in lock(&self.shared.relays[relay]).conns.values_mut() {
+            conn.pinged += 1;
+            let _ = conn.tx.send(Out::Frame(wire::ping_frame()));
+        }
+    }
+
+    /// Every open connection of the relay has answered each `ping`.
+    pub fn answered(&self, relay: usize) -> bool {
+        let r = lock(&self.shared.relays[relay]);
+        r.conns.values().all(|conn| conn.pinged == 0)
+    }
+
     /// Sends `NOTICE` with the text on every connection of the relay.
     pub fn notice(&self, relay: usize, text: &str) {
         let r = lock(&self.shared.relays[relay]);
@@ -1031,6 +1046,8 @@ struct Conn {
     tx: mpsc::UnboundedSender<Out>,
     /// Live events queued and not yet taken by the writer.
     queued: Arc<AtomicUsize>,
+    /// The pings of `Handle::ping` with no pong yet.
+    pinged: usize,
     subs: HashMap<String, Vec<Filter>>,
     negs: HashMap<String, neg::Session>,
     /// The NIP-42 challenge of the connection, whether it was sent, and the keys that answered it.
@@ -1700,6 +1717,7 @@ async fn serve(shared: Arc<Shared>, to: To, mut tcp: TcpStream) {
             challenged,
             authed: Vec::new(),
             bodies: 0,
+            pinged: 0,
             port,
         };
         r.conns.insert(id, conn);
@@ -1748,6 +1766,11 @@ async fn serve(shared: Arc<Shared>, to: To, mut tcp: TcpStream) {
                     lock(&shared.relays[relay]).counters.pings += 1;
                     if mode != Some(Hostile::NoPong) {
                         let _ = tx.send(Out::Frame(wire::pong_frame(&payload)));
+                    }
+                }
+                Ok(Incoming::Pong) => {
+                    if let Some(conn) = lock(&shared.relays[relay]).conns.get_mut(&id) {
+                        conn.pinged = conn.pinged.saturating_sub(1);
                     }
                 }
                 Ok(Incoming::Close) | Err(_) => break,

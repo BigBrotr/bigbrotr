@@ -1,0 +1,356 @@
+//! The words in which a story is written, and how they are played.
+
+use std::net::Ipv4Addr;
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
+
+use bigbrotr_core::{Event, EventId, Kind, PubKey};
+use bigbrotr_replay::{Config, Handle, Rate, Server};
+use secp256k1::Keypair;
+use serde_json::Value;
+use tokio::sync::OnceCell;
+
+use crate::install::{Host, Installation, until};
+use crate::proxy::{Shared, lock};
+use crate::script::{Away, DAY_MS, DAY_ONE_MS, Got, Moment, Note, Script, note};
+use crate::truth::{self, Known, Record, Truth};
+
+/// Where the relays listen: the dial guard of collect refuses the address of the engines, 127.0.0.1.
+const RELAYS_AT: Ipv4Addr = Ipv4Addr::new(127, 0, 0, 2);
+/// The longest jump of the clock with nothing heard: a session that hears nothing for longer has slept, and is over.
+const STEP_MS: i64 = 120_000;
+const HOUR_MS: i64 = 3_600_000;
+
+pub struct World {
+    program: PathBuf,
+    script: Mutex<Script>,
+    /// The time of the product: it stands while the story is played, and runs from the end of each `until`.
+    now: Mutex<Moment>,
+    installation: OnceCell<Installation>,
+    relays: Mutex<Vec<Arc<Handle>>>,
+    authors: Mutex<u8>,
+    seen: Shared,
+    /// What the story asked and what is true, for the checks at its end.
+    asked: Mutex<Vec<Asked>>,
+}
+
+/// A question of the story: the arguments of the command, what the script knows, and the words of a person.
+#[derive(Clone)]
+pub(crate) struct Asked {
+    pub(crate) args: Vec<String>,
+    pub(crate) known: Known,
+    pub(crate) says: &'static str,
+}
+
+/// A relay of the world.
+#[derive(Clone, Copy)]
+pub struct Relay<'w> {
+    world: &'w World,
+    pub index: usize,
+}
+
+/// One who writes events.
+pub struct Author(Keypair);
+
+impl World {
+    pub(crate) fn new(program: &str, start: &str) -> World {
+        World {
+            program: program.into(),
+            script: Mutex::new(Script {
+                start: start.into(),
+                relays: Vec::new(),
+                got: Vec::new(),
+                away: Vec::new(),
+            }),
+            now: Mutex::new(start.into()),
+            installation: OnceCell::new(),
+            relays: Mutex::default(),
+            authors: Mutex::new(0),
+            seen: Shared::default(),
+            asked: Mutex::default(),
+        }
+    }
+
+    /// A new relay, which the installation collects. All come before the first event.
+    pub async fn relay(&self, name: &str) -> Relay<'_> {
+        assert!(
+            !self.installation.initialized(),
+            "{name}: the relays come before the events"
+        );
+        let config = Config {
+            corpus: Vec::new(),
+            relays: 1,
+            rate: Rate::off(),
+            hostile: Vec::new(),
+            classes: Vec::new(),
+            served_log: None,
+        };
+        let relay = Server::spawn_on(RELAYS_AT, config).await;
+        let relay = relay.unwrap_or_else(|e| panic!("the relay {name}: {e}"));
+        let url = format!("ws://{name}.relay.test:{}", relay.addr(0).port());
+        let mut relays = lock(&self.relays);
+        relays.push(Arc::new(relay));
+        lock(&self.script).relays.push(url);
+        Relay {
+            world: self,
+            index: relays.len() - 1,
+        }
+    }
+
+    pub fn author(&self) -> Author {
+        let mut made = lock(&self.authors);
+        *made += 1;
+        let key = Keypair::from_secret_bytes([*made; 32]);
+        Author(key.unwrap_or_else(|e| panic!("author {made}: {e}")))
+    }
+
+    /// The installation, made at the first event of the story.
+    pub(crate) async fn installation(&self) -> &Installation {
+        self.installation
+            .get_or_init(async || {
+                let (urls, at) = (self.script().relays, *lock(&self.now));
+                let (address, seen) = (RELAYS_AT.to_string(), Arc::clone(&self.seen));
+                let host = Host::new(&self.program, urls.clone(), address, at, seen);
+                let made = Installation::empty(&Arc::new(host)).await;
+                let made = made.made_by(&["migrate"]).await;
+                made.start("collect").await;
+                made.start("serve").await;
+                for relay in 0..urls.len() {
+                    self.connected(relay).await;
+                }
+                made
+            })
+            .await
+    }
+
+    /// A copy, so that no lock is held while the story waits.
+    fn script(&self) -> Script {
+        lock(&self.script).clone()
+    }
+
+    fn handle(&self, relay: usize) -> Arc<Handle> {
+        Arc::clone(&lock(&self.relays)[relay])
+    }
+
+    async fn connected(&self, relay: usize) {
+        let handle = self.handle(relay);
+        let url = lock(&self.script).relays[relay].clone();
+        until(&format!("a live subscription at {url}"), async || {
+            handle.live_subscriptions(0) > 0
+        })
+        .await;
+    }
+
+    /// The time stands at `at`, and every relay that can be reached has been heard there.
+    async fn step(&self, installation: &Installation, at: Moment) {
+        installation.host.clock.stand(at);
+        *lock(&self.now) = at;
+        let script = self.script();
+        for relay in 0..script.relays.len() {
+            if script.away_at(relay, at).is_none() {
+                self.heard(relay).await;
+            }
+        }
+    }
+
+    /// Collect has read all that the relay sent.
+    async fn heard(&self, relay: usize) {
+        let handle = self.handle(relay);
+        handle.ping(0);
+        until("the answer to a ping", async || handle.answered(0)).await;
+    }
+
+    /// Plays the time up to `to`: each relay goes and comes back at its moment.
+    async fn go(&self, to: Moment) {
+        let installation = self.installation().await;
+        installation.stop("maintain").await;
+        loop {
+            let now = *lock(&self.now);
+            let changes: Vec<Moment> = lock(&self.script)
+                .away
+                .iter()
+                .flat_map(|a| [a.from, a.to])
+                .collect();
+            let change = changes
+                .into_iter()
+                .filter(|at| *at > now && *at <= to)
+                .min();
+            let next = change.unwrap_or(to).min(Moment(now.0 + STEP_MS));
+            if next <= now {
+                return;
+            }
+            self.step(installation, next).await;
+            for away in self.script().away {
+                if away.from == next {
+                    // The end of a session is the moment in which collect sees it: the time waits for that.
+                    let closed = || installation.logged("collect", "\"socket closed\"");
+                    let before = closed();
+                    self.handle(away.relay).kill(0).await;
+                    until("collect sees that a relay is gone", async || {
+                        closed() > before
+                    })
+                    .await;
+                }
+                if away.to == next {
+                    let back = self.handle(away.relay).restart(0).await;
+                    back.unwrap_or_else(|e| panic!("a relay does not come back: {e}"));
+                    self.connected(away.relay).await;
+                }
+            }
+        }
+    }
+
+    /// Plays the story up to `at`, and waits until the product has stored what it could get and has counted the days that
+    /// are over. From here on the time runs.
+    pub async fn until(&self, at: &str) {
+        let at = Moment::from(at);
+        self.go(at).await;
+        let installation = self.installation().await;
+        installation.host.clock.run(at);
+        let got = self.script().got;
+        for of in &got {
+            let id = of.note.event.id.to_bytes();
+            let holders = got.iter().filter(|g| g.note.id == of.note.id).count();
+            let stored = async || {
+                lock(&self.seen)
+                    .sighted
+                    .get(&id)
+                    .is_some_and(|n| *n >= holders)
+            };
+            until(
+                &format!("{} from {holders} relays in the record", of.note.id),
+                stored,
+            )
+            .await;
+        }
+        installation.start("maintain").await;
+        let over = Moment(at.0 - DAY_MS).date();
+        if at.0 >= DAY_ONE_MS + DAY_MS {
+            until(&format!("the statistics of {over}"), async || {
+                let meta = installation.get("/v1/meta").await;
+                let meta: Value = serde_json::from_str(&meta).unwrap_or_default();
+                meta["statistics"]["complete_to"] == over.as_str()
+            })
+            .await;
+        }
+    }
+
+    /// What the script says is true. The time runs from the last `until` on, for an hour at most.
+    pub(crate) fn truth(&self) -> Truth {
+        Truth::new(self.script(), Moment(lock(&self.now).0 + HOUR_MS))
+    }
+
+    /// The product answers `args` in the terminal and in its document. The document says what the script knows, and the
+    /// terminal has `says`: values that a person worked out, a tab between two, against a mistake that the oracle and the
+    /// product share. At the end of the story the question is asked again, in every other way.
+    pub async fn asks<const N: usize>(&self, args: [&str; N], known: Known, says: &'static str) {
+        let asked = Asked {
+            args: args.map(str::to_owned).to_vec(),
+            known,
+            says,
+        };
+        self.answered(self.installation().await, &asked, Record::Collected)
+            .await;
+        lock(&self.asked).push(asked);
+    }
+
+    pub(crate) fn asked(&self) -> Vec<Asked> {
+        lock(&self.asked).clone()
+    }
+
+    /// Asks `of` one installation, and holds the answer against the script. The document of the answer.
+    pub(crate) async fn answered(&self, of: &Installation, asked: &Asked, record: Record) -> Value {
+        let args: Vec<&str> = asked.args.iter().map(String::as_str).collect();
+        let (text, doc) = (of.runs("read", &args).await, of.doc("read", &args).await);
+        let command = format!("bigbrotr {} ({record:?})", args.join(" "));
+        let wrong = truth::wrong(&self.truth().of(&asked.known, record), &doc);
+        assert!(
+            wrong.is_empty(),
+            "{command}:\n{}\n{doc:#}",
+            wrong.join("\n")
+        );
+        for value in asked.says.split('\t') {
+            assert!(
+                text.contains(value),
+                "{command} does not say {value:?}:\n{text}"
+            );
+        }
+        doc
+    }
+
+    /// What a person needs to see of a story that failed.
+    pub(crate) fn tell(&self) {
+        if let Some(installation) = self.installation.get() {
+            installation.tell();
+        }
+    }
+
+    /// Removes what the story left outside of its processes, folders and databases.
+    pub(crate) async fn clear(&self) {
+        if let Some(installation) = self.installation.get() {
+            installation.host.clear().await;
+        }
+        if let Some(file) = std::env::var_os("BB_WORLD_STATEMENTS") {
+            let written = lock(&self.seen).write(file.as_ref());
+            written.unwrap_or_else(|e| panic!("{}: {e}", file.display()));
+        }
+    }
+}
+
+impl Author {
+    /// Writes a note at `at`; a relay has it once it gets it.
+    pub fn note(&self, at: &str, text: &str) -> Note {
+        note(&self.0, at.into(), text)
+    }
+}
+
+impl Relay<'_> {
+    pub fn url(&self) -> String {
+        lock(&self.world.script).relays[self.index].clone()
+    }
+
+    /// Nobody of ours reaches the relay from `from` to `to`; its own clients do.
+    pub fn away(&self, from: &str, to: &str) {
+        let away = Away {
+            relay: self.index,
+            from: from.into(),
+            to: to.into(),
+        };
+        lock(&self.world.script).away.push(away);
+    }
+
+    /// The relay gets `note` at `at`, and hands it on to who listens.
+    pub async fn gets(&self, note: &Note, at: &str) {
+        let (world, at) = (self.world, Moment::from(at));
+        world.go(at).await;
+        let event = sent(&note.event);
+        lock(&world.seen).sighted.entry(event.id.0).or_default();
+        let got = Got {
+            relay: self.index,
+            note: note.clone(),
+            at,
+        };
+        lock(&world.script).got.push(got);
+        world.handle(self.index).publish(0, event);
+        if lock(&world.script).away_at(self.index, at).is_none() {
+            world.heard(self.index).await;
+        }
+    }
+}
+
+/// `event` as the relays send it.
+fn sent(event: &nostr::prelude::Event) -> Event {
+    Event {
+        id: EventId(event.id.to_bytes()),
+        pubkey: PubKey(event.pubkey.to_bytes()),
+        created_at: event.created_at.as_secs(),
+        kind: Kind(event.kind.as_u16()),
+        tags: event
+            .tags
+            .iter()
+            .map(|tag| tag.as_slice().to_vec())
+            .collect(),
+        content: event.content.clone(),
+        sig: event.sig.to_bytes(),
+    }
+}

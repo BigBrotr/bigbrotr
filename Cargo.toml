@@ -1,7 +1,7 @@
 [workspace]
 resolver = "3"
 # Dependencies point down only; crates/bigbrotr/tests/layers.rs holds the allowed edges (lane `app`).
-members = ["crates/core", "crates/net", "crates/store", "crates/query", "crates/census", "crates/serve", "crates/jobs", "crates/replay", "crates/bigbrotr"]
+members = ["crates/core", "crates/net", "crates/store", "crates/query", "crates/census", "crates/serve", "crates/jobs", "crates/replay", "crates/world", "crates/bigbrotr"]
 exclude = ["crates/core/fuzz", "crates/net/fuzz"]
 
 [workspace.package]
@@ -22,6 +22,7 @@ bigbrotr-query = { path = "crates/query" }
 bigbrotr-replay = { path = "crates/replay" }
 bigbrotr-serve = { path = "crates/serve" }
 bigbrotr-store = { path = "crates/store" }
+bigbrotr-world = { path = "crates/world" }
 # The pages of serve: templates checked at compile time, each value escaped (DECISIONS.md, "Template engine").
 askama = { version = "=0.16.1", default-features = false, features = ["derive", "std"] }
 # The HTTP router of serve on the hyper below (DECISIONS.md, "HTTP server"). matched-path: the route template of the

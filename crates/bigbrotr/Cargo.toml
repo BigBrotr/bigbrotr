@@ -43,6 +43,7 @@ bigbrotr-core = { workspace = true, features = ["test-clock"] }
 # Test builds only: the loopback allow list of the dial guard and TempDb (docs/spec/code.md#replay, #integration).
 bigbrotr-net = { workspace = true, features = ["test-dial", "testkit"] }
 bigbrotr-replay.workspace = true
+bigbrotr-world.workspace = true
 bigbrotr-store = { workspace = true, features = ["testkit"] }
 # A client of the archive relay.
 futures-util.workspace = true

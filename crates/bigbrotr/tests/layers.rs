@@ -32,6 +32,10 @@ const ALLOWED: &[(&str, &[&str])] = &[
     ),
     ("bigbrotr-replay", &["bigbrotr-core"]),
     (
+        "bigbrotr-world",
+        &["bigbrotr-core", "bigbrotr-replay", "bigbrotr-store"],
+    ),
+    (
         "bigbrotr",
         &[
             "bigbrotr-core",

@@ -1,0 +1,36 @@
+//! The test world: a story of relays and authors with a known truth, played against the real binary and the real engines
+//! (docs/spec/code.md#world). The stories are in `crates/bigbrotr/tests/world.rs`, where Cargo gives the path of the binary.
+#![allow(clippy::panic, reason = "a failure of the world ends the story")]
+
+use std::panic::{AssertUnwindSafe, resume_unwind};
+
+use futures_util::FutureExt;
+
+mod close;
+mod install;
+mod proxy;
+mod script;
+mod truth;
+mod world;
+
+pub use script::{Moment, Note};
+pub use truth::Known;
+pub use world::{Author, Relay, World};
+
+/// Plays the story `play` from the moment `start` against the binary `program`, then checks what holds at the end of every
+/// story. Whatever it made goes, also when it fails.
+pub async fn story(program: &str, start: &str, play: impl AsyncFnOnce(&World)) {
+    let world = World::new(program, start);
+    let played = async {
+        play(&world).await;
+        close::close(&world).await;
+    };
+    let played = AssertUnwindSafe(played).catch_unwind().await;
+    if played.is_err() {
+        world.tell();
+    }
+    world.clear().await;
+    if let Err(failure) = played {
+        resume_unwind(failure);
+    }
+}
