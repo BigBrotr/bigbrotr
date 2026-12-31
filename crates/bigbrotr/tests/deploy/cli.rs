@@ -245,7 +245,7 @@ fn restore_sets_each_user_from_its_file() {
     let old = new_passwords(&dir);
     // The S3 key, which the `cli` of the specification reads from the install folder, as each password.
     secret(&dir, "backup_credentials", &format!("{KEY} {SECRET}\n"));
-    let toml = read("config/tracer.toml");
+    let toml = read("config/example.toml");
     std::fs::write(dir.join("bigbrotr.toml"), &toml).unwrap();
     // The copies that `config env` makes: backup run puts them into the backup, and restore writes them back.
     std::fs::create_dir_all(dir.join("deploy/config")).unwrap();
@@ -274,8 +274,8 @@ fn restore_sets_each_user_from_its_file() {
         json!(format!("s3://{BUCKET}/install?endpoint=http://s3:18333")),
     );
     // The seed list that the check of bigbrotr.toml reads (docs/spec/census.md#seeds). The release binary ships one;
-    // this build has none, so the cli gets the list of the tracer file, as collect of compose.yaml does. Without a
-    // checked file, backup verify has no disk_free_min and refuses.
+    // this build has none, so the cli gets that of the tests. Without a checked file, backup verify has no
+    // disk_free_min and refuses.
     env.insert("BIGBROTR_SEEDS".into(), json!(SEEDS));
     cli["volumes"].as_array_mut().unwrap().push(json!({
         "type": "bind", "source": root().join("config/tracer-seeds.txt"), "target": SEEDS, "read_only": true

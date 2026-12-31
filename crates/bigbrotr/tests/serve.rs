@@ -399,7 +399,8 @@ async fn installed(db: &TempDb, serve: &str) -> (Folder, Vec<(&'static str, Stri
         "secrets/serve_cookie_key",
         &format!("{}\n", SECRETS[1].repeat(8)),
     );
-    // The shared engine gives every user the password of its URL.
+    // The role logs in with this name, and the test engine gives every user the password of its URL.
+    db.real_user("reader_public").await;
     folder.write(
         "secrets/ch_reader_public",
         &format!("{}\n", db.clickhouse_password()),

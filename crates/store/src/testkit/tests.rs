@@ -64,7 +64,7 @@ impl Admin {
     }
 
     /// Makes what a killed test of the pair `name` leaves: the pair, the companions with a table, and grants of the
-    /// shared user `reader` on each database.
+    /// shared user `reader` (`TempDb::real_user`) on each database.
     async fn leave(&self, name: &str) {
         self.pg(&format!("CREATE DATABASE {name}")).await;
         for database in ["", "_verify", "_seeds"].map(|s| format!("{name}{s}")) {
@@ -187,6 +187,7 @@ fn only_a_whole_name_has_a_pair() {
 #[tokio::test]
 async fn left_pairs_go() {
     let db = TempDb::unmigrated().await;
+    db.real_user("reader").await;
     let (a, b) = (Admin::of(&db).await, Admin::of(&db).await);
     let (left, gone, at_work, new) = (a.old_name(), a.old_name(), a.old_name(), a.new_name());
     let near = format!("{left}_keep");
@@ -249,6 +250,7 @@ async fn left_pairs_go() {
 #[tokio::test]
 async fn refused_leftover_fails_nothing() {
     let db = TempDb::unmigrated().await;
+    db.real_user("reader").await;
     let admin = Admin::of(&db).await;
     let (refused, other) = (admin.old_name(), admin.old_name());
     let both = [&*refused, &other];
@@ -572,6 +574,7 @@ async fn left_users_go() {
 #[tokio::test]
 async fn each_test_removes_leftovers() {
     let db = TempDb::unmigrated().await;
+    db.real_user("reader").await;
     let admin = Admin::of(&db).await;
     // This one is old for every process: under the lock none removes it before it is whole.
     let left = name_at(1_000_000_001);
@@ -607,6 +610,7 @@ async fn each_test_removes_leftovers() {
 #[tokio::test]
 async fn own_postgres_goes_first() {
     let probe = TempDb::unmigrated().await;
+    probe.real_user("reader").await;
     let admin = Admin::of(&probe).await;
     let mut db = TempDb::unmigrated_on(probe.ch_admin.clone(), probe.pg_url.clone()).await;
     let name = db.name().to_owned();

@@ -702,12 +702,12 @@ pub async fn run() -> Result<String, String> {
     }
     grows(ch, &hold, window, staging, &exclude, now).await?;
 
-    // The reader user, with its real grants (migrations/clickhouse/0001_record.sql): it reads the record but may
+    // The reader user, with its real grants (migrations/clickhouse/access.sql): it reads the record but may
     // not create the scratch database, so the run fails and an old file stays whole.
     let dir = file::scratch("build")?;
     let out = dir.join("seeds.txt");
     file::replace_text(&out, &text)?;
-    let reader = db.clickhouse_as("reader");
+    let reader = db.clickhouse_as(&db.reader().await);
     match build::build(&reader, &hold, window, staging, &exclude, now).await {
         Err(e) if e.contains("scratch database") => {}
         other => {
@@ -1265,7 +1265,7 @@ pub async fn pass() -> Result<String, String> {
     put("relays.json", &relays)?;
     put("calls", "")?;
     // A login that may not build the list, and a disk with no room for the copies: known before a relay is asked.
-    let reader = db.clickhouse_as("reader");
+    let reader = db.clickhouse_as(&db.reader().await);
     let of_reader = Pass {
         ch: &reader,
         ..of_pass("reader", &folder)

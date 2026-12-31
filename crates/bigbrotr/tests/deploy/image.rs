@@ -11,7 +11,7 @@ use bigbrotr_core::url::canonical;
 use bigbrotr_store::testkit::fresh_name;
 
 use super::release::{BINARY, IMAGE, var};
-use super::{collect_part, read, root};
+use super::{read, root};
 
 fn run(cmd: &mut Command) -> Output {
     let out = cmd.output().unwrap();
@@ -304,6 +304,14 @@ fn static_binary() {
 
     let out = run(Command::new(&path).arg("--version").env_clear());
     assert_eq!(String::from_utf8(out.stdout).unwrap(), version_line(&image));
+}
+
+/// The part of collect of docs/spec/config.md#shares for `memory = "<N>GB"` (GB = 10^9 bytes, the parser of config
+/// check), in bytes: its need and 31% of what the needs of all services leave, by the table of a file with no seeds, no
+/// Tor and the relay on.
+fn collect_part(memory: &str) -> u64 {
+    let gb: u64 = memory.strip_suffix("GB").unwrap().parse().unwrap();
+    786_114_304 + (gb * 1_000_000_000 - 2_866_489_088) * 31 / 100
 }
 
 // Property: the static binary is the CLI outside Compose, with no engine and an empty environment: `relay normalize`

@@ -551,12 +551,15 @@ impl TempDb {
         self.make_user("reader", &format!("reader_{n}")).await
     }
 
-    /// Gives the user `reader` itself its rights on this database, for a test of `bigbrotr sql`, whose code has that name.
-    /// The whole server has this one user with its query slots and its profiles, so no other test reads as it; the drop of
-    /// the pair takes the grants away again.
-    pub async fn sql_reader(&self) {
-        for sql in self.rights_of("reader") {
-            let sql = sql.replacen("CREATE USER ", "CREATE USER IF NOT EXISTS ", 1);
+    /// Gives the user `role` itself its rights on this database, for a test of a program whose code has that name:
+    /// `reader` in `bigbrotr sql`, `reader_public` in the role serve. The whole server has this one user with its query
+    /// slots and its profiles, so no other test reads as it; the drop of the pair takes the rights away again.
+    pub async fn real_user(&self, role: &str) {
+        for sql in self.rights_of(role) {
+            // A second call finds all of it, and the pair can have the policies of its own `reader_public` beside.
+            let sql = sql
+                .replacen("CREATE USER ", "CREATE USER IF NOT EXISTS ", 1)
+                .replacen("ROW POLICY ", "ROW POLICY IF NOT EXISTS real_", 1);
             self.run(&sql).await;
         }
     }

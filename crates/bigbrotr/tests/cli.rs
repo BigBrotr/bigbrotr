@@ -3198,7 +3198,7 @@ async fn maintain_finishes_a_stopped_prune() {
 async fn sql_through_the_binary() {
     use std::os::unix::fs::PermissionsExt;
     let db = TempDb::new().await;
-    db.sql_reader().await;
+    db.real_user("reader").await;
     let (ch, pg) = urls(&db);
     let secrets = format!(
         "{}/{}",

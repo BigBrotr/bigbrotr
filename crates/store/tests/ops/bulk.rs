@@ -775,8 +775,8 @@ async fn discovery_limits_of_its_login() {
     let db = TempDb::new().await;
     let mut want = Vec::new();
     for (user, profile, workload) in [
-        ("census".to_owned(), "bb_jobs", "jobs"),
-        (db.reader().await, "bb_reader", "reads_operator"),
+        ("census".to_owned(), "bb_jobs".to_owned(), "jobs"),
+        (db.reader().await, db.own("bb_reader"), "reads_operator"),
     ] {
         let store = db.store_as(&user).await;
         assert_eq!(store.first_day(&[Events::Links]).await.unwrap(), None);

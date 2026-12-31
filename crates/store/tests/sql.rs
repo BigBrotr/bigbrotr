@@ -37,7 +37,7 @@ fn secret_folder(text: &str, mode: u32) -> PathBuf {
 
 /// Gives `reader` its rights on `db`, and gives the folder with its password, the one of the engine URL.
 async fn reader_secrets(db: &TempDb) -> PathBuf {
-    db.sql_reader().await;
+    db.real_user("reader").await;
     secret_folder(&format!("{}\n", db.clickhouse_password()), 0o600)
 }
 

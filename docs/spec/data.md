@@ -2696,7 +2696,7 @@ No installation has data to keep before the release `1.0.0`, so only the current
 | Hosted CI | new engines in every job |
 | Staging | `deploy/staging/install --fresh` drops the data of the stack; without it the install stops when `migrate` says that another build made the database ([deploy.md#staging](deploy.md#staging)) |
 | The stacks of the load test, the crash drill, the deploy tests and the jobs of `tools/longrun` | a Compose project of their own, whose volumes go at each run |
-| The databases `bigbrotr` and `bb` of the shared development pair (the tracer of `compose.yaml`) | by hand, the two commands below: only these databases go |
+| The databases `bigbrotr` and `bb` of the shared development pair (`crates/bigbrotr/tests/deploy/loopback-check`) | by hand, the two commands below: only these databases go |
 | An installation of a build before `1.0.0`, a `0.x` release too | the data folder is deleted, as the message says; [export](cli.md#export) before it and [import](cli.md#import) after it keep the events |
 | A backup | it is not: its manifest holds the fingerprint of each schema file of its database, and `restore` and `backup verify` refuse a backup of other schema files before they write anything; only the build that made it restores it, and the next backup is one of this build ([deploy.md#restore](deploy.md#restore), step 6) |
 

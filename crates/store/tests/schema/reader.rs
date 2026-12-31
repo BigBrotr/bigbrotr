@@ -74,13 +74,12 @@ async fn reader_cannot_write() {
             "SYSTEM RELOAD DICTIONARY bigbrotr.canon",
         ]
         .map(|sql| (u, sql.to_owned()))
-        // The password that the user has: a run that the engine wrongly allowed would change nothing for other tests.
         .into_iter()
         .chain([(
             u,
             format!(
                 "ALTER USER {} IDENTIFIED WITH sha256_password BY '{}'",
-                u.0,
+                u.1,
                 db.clickhouse_password()
             ),
         )])
@@ -136,7 +135,7 @@ async fn reader_cannot_write() {
             "SELECT count() FROM system.processes".to_owned(),
             "SELECT count() FROM system.query_log".to_owned(),
             "SELECT count() FROM file('x.csv', 'CSV', 'a String')".to_owned(),
-            "SHOW GRANTS FOR collect".to_owned(),
+            format!("SHOW GRANTS FOR {}", db.user("collect")),
         ] {
             let e = run_as(&db, user, &sql).await;
             assert!(

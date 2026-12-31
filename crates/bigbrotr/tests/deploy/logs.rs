@@ -461,7 +461,9 @@ fn release_roles_read_no_system_log() {
         String::from_utf8_lossy(&migrate.stderr)
     );
 
-    let made_by_sql = "user_name IN (SELECT name FROM system.users WHERE storage = 'memory')";
+    // The storage of these users has the fingerprint of their rights as its name (docs/spec/data.md#access-file).
+    let made_by_sql = "user_name IN (SELECT name FROM system.users WHERE storage IN \
+         (SELECT name FROM system.user_directories WHERE type = 'memory'))";
     let on_system = project.query(&format!(
         "SELECT count() FROM system.grants WHERE {made_by_sql} AND user_name = 'collect' AND database = 'system'"
     ));
