@@ -710,6 +710,22 @@ covered() {
   rm -f "$built"
 }
 
+# The databases that the tests of questions read (docs/spec/code.md#filled): the test "fill" of the test binary
+# "questions" makes each copy that is not there. $@: the selectors of a share, of which one alone has that binary. A
+# step of its own, because the fill takes minutes: in a test it would meet HARD, and the tests beside it would wait and
+# count its seconds. Red, or longer than FILL_TIME seconds, it ends the share with no test run. What it prints stands
+# behind "    | ", so nothing of it reads as a line of a test. full does not need it: with no hard limit on the
+# development host the first test that asks for a copy makes it.
+FILL_TIME=900
+filled() {
+  case " $* " in *" --test questions "*) ;; *) return 0 ;; esac
+  said=$(mktemp); red=0; began=$(date +%s)
+  timeout "$FILL_TIME" cargo test --workspace --locked --test questions -- --exact fill --nocapture > "$said" 2>&1 || red=$?
+  sed 's/^/    | /' "$said"; rm -f "$said"
+  echo "the filled databases: $(( $(date +%s) - began )) s"
+  [ "$red" = 0 ] || { echo "tools/gate: the filled databases are not made (exit $red): no test of this share runs" >&2; return 1; }
+}
+
 # Share I/N ($1) of the test units: its build while the engines start, then its tests under nextest, as full runs
 # them. The build and nextest run on the whole workspace, as the build of full does, so every crate has the same
 # features; only the target selectors and the filter of a cut unit differ. --no-fail-fast: a red test stops no share. Every test of the share
@@ -727,6 +743,8 @@ share() {
   # shellcheck disable=SC2086 # the selectors split into words
   if [ -n "$targets" ]; then cargo test --workspace --locked --no-run $targets; fi
   engines
+  # shellcheck disable=SC2086
+  filled $targets
   red=0
   # shellcheck disable=SC2086
   if [ -n "$targets" ]; then nextest --no-fail-fast $targets ${only:+-E "$only"} || red=$?; fi
@@ -915,6 +933,23 @@ out of b" ] && [ -e "$ws/ran-a" ] && [ -e "$ws/ran-c" ] || fail "17. the self-te
     cargo() { echo "$*" >> "$ws/calls"; [ "$*" = "nextest --version" ]; }; share 1/1 > /dev/null ) 2> /dev/null &
   if wait $!; then fail "12. a share whose build failed passed"; fi
   [ "$(tail -n 1 "$ws/calls")" = "test --workspace --locked --no-run $sel" ] || fail "12. a share ran tests after its build failed: $(cat "$ws/calls")"
+  # The filled databases: made after the build and before the tests of the share that has the binary "questions", and of
+  # no other; red, no test and no doc test runs, and no line of it reads as one of a test.
+  fill="test --workspace --locked --test questions -- --exact fill --nocapture"
+  for ends in 0 101; do
+    : > "$ws/calls"
+    ( filled --lib --test both; filled --test questions_b
+      timeout() { shift; "$@"; }
+      cargo() { echo "$*" >> "$ws/calls"; echo "test result: ok. 1 passed; 0 failed"; return "$ends"; }; filled --lib --test questions ) > "$ws/log" 2>&1 &
+    if wait $!; then got=0; else got=1; fi
+    [ "$got" = "$(( ends > 0 ))" ] && [ "$(cat "$ws/calls")" = "$fill" ] || fail "12. the fill ended with $got for $ends: $(cat "$ws/calls" "$ws/log")"
+    [ "$(passed "$ws/log")" = 0 ] && [ -z "$(units failed "$ws/log")" ] || fail "12. a line of the fill reads as one of a test: $(cat "$ws/log")"
+  done
+  : > "$ws/calls"
+  ( cd "$ws"; unset GITHUB_ACTIONS; start_engines() { :; }; engines() { :; }; filled() { return 1; }
+    cargo() { echo "$*" >> "$ws/calls"; }; share 1/1 > /dev/null ) 2> /dev/null &
+  if wait $!; then fail "12. a share whose fill failed passed"; fi
+  [ "$(tail -n 1 "$ws/calls")" = "test --workspace --locked --no-run $sel" ] || fail "12. a share ran tests after its fill failed: $(cat "$ws/calls")"
   # The hard limit of one test: on hosted CI the gate gives nextest a file of its own with it, 30 s x 8; on this
   # host none. nextest 0.9.154 reads that file (by hand, 2026-12-20: a test of 30 s under a limit of 4 s printed
   # "TRY 1 TMT [   4.008s]", ran once more, and the summary counted "1 timed out").
@@ -1029,7 +1064,7 @@ out of b" ] && [ -e "$ws/ran-a" ] && [ -e "$ws/ran-c" ] || fail "17. the self-te
     # A failed check of tools/profile stops fast before the compiler.
     if said=$(python3() { return 1; }; fast "$(tree)" 2>&1); then exit 15; fi; [ -z "$said" ] || exit 16 ) || fail "18. fast and a change of texts: case $?"
   rm -rf "$ws"
-  echo "self-test ok: 2 slots and a refusal, the slot of a killed gate is free, TERM and HUP remove the checkout, a dead checkout is removed, the hosted-only variables, each test unit in exactly one share, a test target in no unit fails, full fails on it, a target that opts out or an example or bench with test = true fails, a share and full run nextest with one retry and no default filter and then the doc tests, hosted CI gives nextest the hard limit of one test, the test count, the flaky tests and the test time of a log, the seconds of each unit, a nextest file with more than test groups fails, nice +10 but for the train and hosted CI, the self-tests at once with the output of a red one, the log on stdout only on hosted CI with the exit status kept, fast without clippy for a change of texts and tools alone"
+  echo "self-test ok: 2 slots and a refusal, the slot of a killed gate is free, TERM and HUP remove the checkout, a dead checkout is removed, the hosted-only variables, each test unit in exactly one share, a test target in no unit fails, full fails on it, a target that opts out or an example or bench with test = true fails, the fill before the share that needs it and no test after a red one, a share and full run nextest with one retry and no default filter and then the doc tests, hosted CI gives nextest the hard limit of one test, the test count, the flaky tests and the test time of a log, the seconds of each unit, a nextest file with more than test groups fails, nice +10 but for the train and hosted CI, the self-tests at once with the output of a red one, the log on stdout only on hosted CI with the exit status kept, fast without clippy for a change of texts and tools alone"
 }
 
 mode=${1:-}
