@@ -5,7 +5,6 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use bigbrotr_core::permit::{Pool, PoolKind};
-use bigbrotr_core::policy::RESTRICTED;
 use bigbrotr_core::reading::{End, Reason};
 use bigbrotr_core::refusal::Closed;
 use bigbrotr_core::url::canonical;
@@ -91,7 +90,7 @@ fn reading(relay: RelayId, window: Window, end: End, started_ms: i64) -> Reading
         started_ms,
         ended_ms: started_ms + 60_000,
         of: What::Past {
-            by_neg: false,
+            listed: None,
             window,
             end,
             judged: Judged::default(),
@@ -219,8 +218,8 @@ async fn a_kill_at_each_write_leaves_nothing_that_is_not_true() {
 }
 
 // Property: a copy that vanished where the reading did not look is refused: below where it got to, at the edge of its
-// window, in a second that the relay did not show whole, of a kind that it did not ask or that relays hide, and by one that heard live. What is there again needs no
-// proof. Source of truth: the cases by hand.
+// window, in a second that the relay did not show whole, of a kind that it did not ask, and by one that heard live. What is
+// there again needs no proof. Source of truth: the cases by hand.
 #[test]
 fn only_a_reading_that_looked_says_that_a_copy_vanished() {
     let e = &synthetic(1)[0];
@@ -262,11 +261,6 @@ fn only_a_reading_that_looked_says_that_a_copy_vanished() {
         let again = PresenceChange { seq: 2, ..gone };
         assert!(ReadingRows::new(&reading, &[again]).is_ok(), "{case}");
     }
-    let hidden = PresenceChange {
-        kind: RESTRICTED[0],
-        ..gone
-    };
-    assert!(ReadingRows::new(&of(window(at, at + 1), End::Complete), &[hidden]).is_err());
 }
 
 fn live() -> Reading {

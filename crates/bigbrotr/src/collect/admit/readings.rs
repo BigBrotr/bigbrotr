@@ -4,15 +4,17 @@
 
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 
-use bigbrotr_core::reading::{End, Reason};
-use bigbrotr_core::{EventId, Kind, KindRuns, Method, RelayId, Window};
+use bigbrotr_core::reading::{End, LooksAt, Reason};
+use bigbrotr_core::{EventId, Kind, KindRuns, RelayId, Window};
 use bigbrotr_net::actor::{Began, Ended, Verdict};
 use bigbrotr_net::neg::ListPermit;
 use bigbrotr_net::reading::Settled;
 use bigbrotr_store::chain::Item;
 use bigbrotr_store::dedupe::KnownId;
 use bigbrotr_store::presence::{Copy, Place};
-use bigbrotr_store::writer::{Looked, LookedAt, PresenceChange, Reading, ReadingRows, What};
+use bigbrotr_store::writer::{
+    Judged, Looked, LookedAt, PresenceChange, Reading, ReadingRows, What,
+};
 use tokio::sync::oneshot;
 
 use crate::collect::reading::{Asked, How, Next, Past, Read, Step};
@@ -66,7 +68,7 @@ struct Open {
     waits: usize,
     /// The room of the ids that the relay announced, down to the second until which each has to stay.
     rooms: Vec<(u64, ListPermit)>,
-    /// What the actor asks: down to where all is to be judged, and what came of the ids that it asked last.
+    /// What the actor asks: down to where all is to be judged, and which of the ids that it asked last the relay did not give.
     judge: Option<(u64, Option<HashSet<EventId>>)>,
     reply: Option<oneshot::Sender<Verdict>>,
     /// All from this second up is judged.
@@ -128,7 +130,7 @@ impl Readings {
     }
 
     pub(super) fn began(&mut self, b: Began) {
-        if b.method == Method::Live {
+        if b.looks_at == LooksAt::Live {
             self.out
                 .told
                 .push(Told::Hears(b.relay, b.started_ms, kinds(&b)));
@@ -183,22 +185,22 @@ impl Readings {
 
     pub(super) fn settled(&mut self, relay: RelayId, s: Settled) {
         let open = self.now.get(&relay).and_then(|of| self.open.get_mut(of));
-        if let Some(open) = open.filter(|_| !s.is_read) {
-            open.past.is_unread(s.window.t_from);
+        if let Some(open) = open {
+            s.unread.into_iter().for_each(|at| open.past.is_unread(at));
         }
     }
 
-    /// The relay announced `known`, whose bodies are stored, and `lacks`, which it is asked for now.
+    /// The relay announced `known`, whose bodies are stored, and no more those of `gone`.
     pub(super) fn announced(
         &mut self,
         (of, window): (u64, Window),
-        (known, gone, lacks): (Vec<KnownId>, Vec<EventId>, &[EventId]),
+        (known, gone): (Vec<KnownId>, Vec<EventId>),
         room: ListPermit,
         at_ms: i64,
     ) {
         if let Some(open) = self.open.get_mut(&of).filter(|_| !self.is_bare) {
-            let (gone, lacks) = (gone.into_iter().collect(), lacks.iter().copied().collect());
-            open.past.announced(window, gone, lacks, at_ms);
+            let gone = gone.into_iter().collect();
+            open.past.announced(window, gone, at_ms);
             open.rooms.push((window.t_from, room));
         }
         for k in known {
@@ -207,12 +209,13 @@ impl Readings {
         }
     }
 
-    /// The actor waits for the verdict on all from second `from` up. `given`: what came of the ids of the one before.
+    /// The actor waits for the verdict on all from second `from` up. `not_given`: which ids of the one before the relay did not
+    /// give.
     pub(super) fn judge(
         &mut self,
         so_far: Ended,
         from: u64,
-        given: Option<HashSet<EventId>>,
+        not_given: Option<HashSet<EventId>>,
         reply: oneshot::Sender<Verdict>,
     ) {
         let Some(of) = self.of(so_far.relay) else {
@@ -220,7 +223,7 @@ impl Readings {
         };
         if let Some(open) = self.open.get_mut(&of) {
             open.so_far = Some(so_far);
-            (open.judge, open.reply) = (Some((from, given)), Some(reply));
+            (open.judge, open.reply) = (Some((from, not_given)), Some(reply));
         }
         self.goes_on(of);
     }
@@ -233,7 +236,7 @@ impl Readings {
     }
 
     pub(super) fn ended(&mut self, e: Ended) {
-        if e.method == Method::Live {
+        if e.looks_at == LooksAt::Live {
             let Some(b) = self.live.remove(&e.relay) else {
                 return;
             };
@@ -283,7 +286,7 @@ impl Readings {
         let now_ms = open.so_far.as_ref().map_or(0, |e| e.ended_ms);
         let judge = open.judge.take();
         let step = match (judge, self.is_bare) {
-            (Some((from, given)), false) => open.past.judge(from, given.as_ref(), now_ms),
+            (Some((from, not_given)), false) => open.past.judge(from, not_given.as_ref(), now_ms),
             (Some((from, _)), true) => Step {
                 there: Vec::new(),
                 judged: Some((from, Vec::new())),
@@ -396,10 +399,13 @@ impl Open {
             started_ms: began.started_ms,
             ended_ms: self.row_ms,
             of: What::Past {
-                by_neg: began.method == Method::Neg,
+                listed: e.and_then(|e| e.listed),
                 window: began.window,
                 end,
-                judged: self.past.found(),
+                judged: Judged {
+                    unserved: e.map_or(0, |e| e.unserved),
+                    ..self.past.found()
+                },
             },
             access: began.access,
             kinds: self.past.asked().kinds.clone(),

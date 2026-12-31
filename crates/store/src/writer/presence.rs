@@ -44,8 +44,8 @@ pub enum What {
     /// What came from the start to the end; `None`: it goes on, or ended with the program as it should.
     Live(Option<Reason>),
     Past {
-        /// The ids were compared by NIP-77, not asked for in pages.
-        by_neg: bool,
+        /// The ids that the relay listed by NIP-77; `None`: it gave no list.
+        listed: Option<u32>,
         /// The `created_at` that was asked.
         window: Window,
         end: End,
@@ -64,6 +64,8 @@ pub struct Judged {
     pub unserved: u32,
     /// Not in the answers, and served when asked by id.
     pub served_by_id: u32,
+    /// Known before, not in the answers, and without an answer by id: nothing changes for them.
+    pub unanswered: u32,
 }
 
 impl Reading {
@@ -105,7 +107,7 @@ impl ReadingRows {
     }
 
     pub(crate) fn is_live(&self) -> bool {
-        self.reading.method == method_value(Method::Live)
+        self.reading.looks_at == LIVE
     }
 
     pub(crate) fn changes(&self) -> u64 {
@@ -198,11 +200,15 @@ impl ChangeRow {
     }
 }
 
+/// The values of `looks_at` in the record.
+const LIVE: i8 = 1;
+const PAST: i8 = 2;
+
 #[derive(Clone, Debug, PartialEq, Eq, clickhouse::Row, Serialize, Deserialize)]
 pub(super) struct ReadingRow {
     pub(super) relay: u32,
     started_at: i64,
-    method: i8,
+    looks_at: i8,
     access: i8,
     kinds: KindRuns,
     t_from: u64,
@@ -215,18 +221,20 @@ pub(super) struct ReadingRow {
     received: u64,
     compared: u64,
     rejected: Vec<(String, u32)>,
+    listed: Option<u32>,
     unserved: u32,
     served_by_id: u32,
+    unanswered: u32,
     bytes: u64,
     pub(super) insert_day: u16,
 }
 
 impl From<&Reading> for ReadingRow {
     fn from(r: &Reading) -> ReadingRow {
-        let (method, asked, reached, why, judged) = match r.of.clone() {
-            What::Live(why) => (Method::Live, Window::EMPTY, 0, why, Judged::default()),
+        let (looks_at, listed, asked, reached, why, judged) = match r.of.clone() {
+            What::Live(why) => (LIVE, None, Window::EMPTY, 0, why, Judged::default()),
             What::Past {
-                by_neg,
+                listed,
                 window,
                 end,
                 judged,
@@ -237,14 +245,13 @@ impl From<&Reading> for ReadingRow {
                     End::Short { reason, .. } if reached > window.t_from => Some(reason),
                     _ => None,
                 };
-                let method = if by_neg { Method::Neg } else { Method::Req };
-                (method, window, reached, why, judged)
+                (PAST, listed, window, reached, why, judged)
             }
         };
         ReadingRow {
             relay: r.relay.0,
             started_at: r.started_ms,
-            method: method_value(method),
+            looks_at,
             access: access_value(r.access),
             kinds: r.kinds.clone(),
             t_from: asked.t_from,
@@ -261,8 +268,10 @@ impl From<&Reading> for ReadingRow {
             received: r.received,
             compared: judged.compared,
             rejected: r.rejected.clone(),
+            listed,
             unserved: judged.unserved,
             served_by_id: judged.served_by_id,
+            unanswered: judged.unanswered,
             bytes: r.bytes,
             insert_day: day(r.ended_ms),
         }
@@ -293,7 +302,7 @@ impl ReadingRow {
             relay: RelayId(self.relay),
             access: access_of(self.access),
             kinds: self.kinds.clone(),
-            at: if self.method == method_value(Method::Live) {
+            at: if self.looks_at == LIVE {
                 LookedAt::Heard {
                     from_ms: self.started_at,
                     until_ms: self.ended_at,

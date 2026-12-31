@@ -1,19 +1,20 @@
 //! What a reading of the past of one relay changes in the record. It holds what came until the record was asked for the same
 //! time, piece by piece from new to old: then a copy is new there, back again, or known. A known one that did not come is
-//! asked once by its id before it counts as vanished, as some relays leave single events out of their answers; where a relay
-//! shows nothing at all under some second, a few of the ids speak for the others. No I/O and no clock.
+//! asked by its id. The relay does not give it any more only when the actor says that it was asked for that very id and gave
+//! another event in the same answer; without an answer nothing changes for the copy. No I/O and no clock.
 
 #[cfg(test)]
 mod tests;
 
-use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 
 use bigbrotr_core::{Access, EventId, Kind, KindRuns, Method, Window, reading};
 use bigbrotr_store::presence::{Copy, Place};
 use bigbrotr_store::writer::{Judged, PresenceChange};
 
-/// The ids of one question.
-const IDS: usize = 500;
+/// The ids that are asked before the time above the next one counts as judged: one question, with the event that shows that the
+/// relay answers.
+const IDS: usize = 499;
 
 /// The lowest place of a second.
 fn bottom(second: u64) -> Place {
@@ -60,8 +61,6 @@ struct List {
     window: Window,
     /// Known there, and announced no more. The other known ones are there.
     gone: HashSet<EventId>,
-    /// Asked for, and not served until now.
-    lacks: HashSet<EventId>,
     at_ms: i64,
 }
 
@@ -76,7 +75,7 @@ pub(crate) enum Read {
 pub(crate) enum Next {
     /// What the record has: `Past::known` takes it.
     Read(Read),
-    /// These are asked by id: the next `Past::judge` takes what came.
+    /// These are asked by id: the next `Past::judge` takes what the relay did not give.
     Ask(Vec<EventId>),
     Done,
 }
@@ -110,7 +109,10 @@ pub(crate) struct Past {
 #[derive(Debug)]
 struct Piece {
     bottom: Place,
-    missing: Missing,
+    /// Known there, and they did not come: the newest first. The first `IDS` of them are asked now.
+    missing: Vec<Copy>,
+    /// Asked for, and not given.
+    gone: Vec<Copy>,
 }
 
 impl Past {
@@ -140,28 +142,15 @@ impl Past {
     }
 
     pub(crate) fn came(&mut self, (created_at, id): Place, kind: Kind, how: How, at_ms: i64) {
-        for list in &mut self.lists {
-            if how != How::Announced {
-                list.lacks.remove(&id);
-            }
-        }
         let came = Came { kind, how, at_ms };
         self.came.entry((created_at, id)).or_insert(came);
     }
 
-    /// The relay announced a time: `gone` are known there and it announces them no more; `lacks` have no body here, and are
-    /// asked for now. Those whose body is stored come by `came`.
-    pub(crate) fn announced(
-        &mut self,
-        window: Window,
-        gone: HashSet<EventId>,
-        lacks: HashSet<EventId>,
-        at_ms: i64,
-    ) {
+    /// The relay announced a time: `gone` are known there and it announces them no more. Those that are new come by `came`.
+    pub(crate) fn announced(&mut self, window: Window, gone: HashSet<EventId>, at_ms: i64) {
         self.lists.push(List {
             window,
             gone,
-            lacks,
             at_ms,
         });
     }
@@ -171,30 +160,38 @@ impl Past {
         self.unread.insert(second);
     }
 
-    /// The relay was read down to the second `from`. `given`: what came of the ids that were asked last.
+    /// The relay was read down to the second `from`. `not_given`: those of the ids that were asked last that the relay did not
+    /// give; `None`: none were. `now_ms`: when its last answer came, which is when that was noticed.
     pub(crate) fn judge(
         &mut self,
         from: u64,
-        given: Option<&HashSet<EventId>>,
+        not_given: Option<&HashSet<EventId>>,
         now_ms: i64,
     ) -> Step {
         self.from = self.from.min(from);
         let mut there = Vec::new();
-        if let (Some(piece), Some(given)) = (&mut self.piece, given) {
-            for k in piece.missing.answered(given) {
-                self.counts.served_by_id += 1;
-                let came = self.came.remove(&(k.created_at, k.id));
-                there.extend(came.and_then(|came| self.asked.is_there(&k, came)));
+        if let (Some(piece), Some(not_given)) = (&mut self.piece, not_given) {
+            let rest = piece.missing.split_off(IDS.min(piece.missing.len()));
+            for k in std::mem::replace(&mut piece.missing, rest) {
+                if let Some(came) = self.came.remove(&(k.created_at, k.id)) {
+                    self.counts.compared += 1;
+                    self.counts.served_by_id += 1;
+                    there.extend(self.asked.is_there(&k, came));
+                } else if not_given.contains(&k.id) {
+                    self.counts.compared += 1;
+                    piece.gone.push(k);
+                } else {
+                    self.counts.unanswered = self.counts.unanswered.saturating_add(1);
+                }
             }
         }
         self.step(there, now_ms)
     }
 
-    /// No answer comes any more. What came and is not compared yet is there, and nothing more vanishes.
+    /// No answer comes any more. What came and is not compared yet is there, and nothing else changes.
     pub(crate) fn ends(&mut self) -> Step {
         (self.is_over, self.piece) = (true, None);
-        let lacks = self.lists.drain(..).map(|l| count(l.lacks.len())).sum();
-        self.counts.unserved = self.counts.unserved.saturating_add(lacks);
+        self.lists.clear();
         self.step(Vec::new(), 0)
     }
 
@@ -202,9 +199,6 @@ impl Past {
     pub(crate) fn known(&mut self, known: &[Copy], is_cut: bool) -> Step {
         let (known, lowest) = self.whole_seconds(known, is_cut);
         let mut came = self.came.split_off(&lowest);
-        let mut oldest = Oldest::default();
-        came.iter()
-            .for_each(|((at, _), came)| oldest.shows(*at, came.kind));
         let (mut there, mut missing) = (Vec::new(), Vec::new());
         for k in known {
             let came = came.remove(&(k.created_at, k.id)).or_else(|| {
@@ -217,17 +211,16 @@ impl Past {
             });
             if let Some(came) = came {
                 self.counts.compared += u64::from(k.is_there());
-                oldest.shows(k.created_at, k.kind);
                 there.extend(self.asked.is_there(k, came));
             } else if self.is_missing(k) {
-                self.counts.compared += 1;
                 missing.push(*k);
             }
         }
-        there.extend(self.asked.are_new(came));
+        there.extend(Self::are_new(came));
         self.piece = Some(Piece {
             bottom: lowest,
-            missing: Missing::new(missing, &oldest),
+            missing,
+            gone: Vec::new(),
         });
         self.step(there, 0)
     }
@@ -249,38 +242,48 @@ impl Past {
         (&known[..above], bottom(last.created_at + 1))
     }
 
-    /// `now_ms`: when the last answer by id came, which is when what vanished was noticed.
+    /// Those that the relay never had as far as the record knows.
+    fn are_new(came: BTreeMap<Place, Came>) -> impl Iterator<Item = PresenceChange> {
+        let came = came.into_iter().filter(|(_, came)| came.how != How::New);
+        came.map(|((created_at, id), came)| PresenceChange {
+            created_at,
+            id,
+            kind: came.kind,
+            seq: 0,
+            method: came.method(),
+            noticed_ms: came.at_ms,
+        })
+    }
+
+    /// The next thing to do, and what is judged by now: down to the next copy that has to be asked, or to the end of the piece.
     fn step(&mut self, mut there: Vec<PresenceChange>, now_ms: i64) -> Step {
         let mut judged = None;
-        if let Some(piece) = self.piece.take() {
-            if let Some(ids) = piece.missing.ask() {
-                self.piece = Some(piece);
-                return Step {
-                    there,
-                    judged: None,
-                    next: Next::Ask(ids),
-                };
+        let mut ask = Vec::new();
+        if let Some(mut piece) = self.piece.take() {
+            let next = piece.missing.first();
+            let done = next.map_or(piece.bottom, |k| bottom(k.created_at + 1));
+            if next.is_none() || !piece.gone.is_empty() {
+                self.done = self.done.min(done);
+                there.extend(Self::are_new(self.came.split_off(&self.done)));
+                self.lists.retain(|l| bottom(l.window.t_from) < self.done);
+                let rest = piece.gone.partition_point(|k| k.created_at >= done.0);
+                let rest = piece.gone.split_off(rest);
+                let gone = std::mem::replace(&mut piece.gone, rest).into_iter();
+                let gone = gone.filter_map(|k| {
+                    Some(PresenceChange {
+                        seq: k.seq.checked_add(1)?,
+                        method: Method::Req,
+                        noticed_ms: now_ms,
+                        ..change(&k)
+                    })
+                });
+                judged = (!self.is_over).then(|| (done.0, gone.collect()));
             }
-            self.done = piece.bottom;
-            there.extend(self.asked.are_new(self.came.split_off(&self.done)));
-            let from = self.done.0;
-            let is_done = |l: &mut List| bottom(l.window.t_from) >= self.done;
-            for list in self.lists.extract_if(.., is_done) {
-                let lacks = count(list.lacks.len());
-                self.counts.unserved = self.counts.unserved.saturating_add(lacks);
-            }
-            let gone = piece.missing.gone.iter();
-            let gone = gone.filter_map(|k| {
-                Some(PresenceChange {
-                    seq: k.seq.checked_add(1)?,
-                    method: Method::Req,
-                    noticed_ms: now_ms,
-                    ..change(k)
-                })
-            });
-            judged = (!self.is_over).then(|| (from, gone.collect()));
+            ask = piece.missing.iter().take(IDS).map(|k| k.id).collect();
+            self.piece = (!ask.is_empty()).then_some(piece);
         }
         let next = match self.is_over {
+            _ if !ask.is_empty() => Next::Ask(ask),
             true if self.came.is_empty() => Next::Done,
             true => Next::Read(Read::These(self.came.keys().copied().collect())),
             false if self.done <= bottom(self.from) => Next::Done,
@@ -302,7 +305,7 @@ impl Past {
         lists.find(|l| is_asked && l.window.contains(k.created_at))
     }
 
-    /// The reading would have shown it, and did not.
+    /// The reading looked for it, and it did not come.
     fn is_missing(&self, k: &Copy) -> bool {
         let Asked {
             window,
@@ -314,7 +317,6 @@ impl Past {
             && k.is_there()
             && reading::proves(*window, kinds, k.created_at, k.kind)
             && (*access == Access::Auth || k.access == Access::Anon)
-            && (!k.is_only_announced || self.list(k).is_some())
             && k.noticed_ms < *started_ms
             && !self.unread.contains(&k.created_at)
     }
@@ -330,19 +332,6 @@ impl Asked {
             ..change(k)
         })
     }
-
-    /// Those that the relay never had as far as the record knows.
-    fn are_new(&self, came: BTreeMap<Place, Came>) -> impl Iterator<Item = PresenceChange> {
-        let came = came.into_iter().filter(|(_, came)| came.how != How::New);
-        came.map(|((created_at, id), came)| PresenceChange {
-            created_at,
-            id,
-            kind: came.kind,
-            seq: 0,
-            method: came.method(),
-            noticed_ms: came.at_ms,
-        })
-    }
 }
 
 /// The last change of `k`.
@@ -354,94 +343,5 @@ fn change(k: &Copy) -> PresenceChange {
         seq: k.seq,
         method: Method::Req,
         noticed_ms: k.noticed_ms,
-    }
-}
-
-fn count(n: usize) -> u32 {
-    u32::try_from(n).unwrap_or(u32::MAX)
-}
-
-/// The oldest event that the relay showed, of all kinds and of each.
-#[derive(Debug, Default)]
-struct Oldest {
-    of_all: Option<u64>,
-    of_kind: HashMap<Kind, u64>,
-}
-
-impl Oldest {
-    fn shows(&mut self, at: u64, kind: Kind) {
-        self.of_all = Some(self.of_all.map_or(at, |oldest| oldest.min(at)));
-        let of_kind = self.of_kind.entry(kind).or_insert(at);
-        *of_kind = (*of_kind).min(at);
-    }
-}
-
-/// What did not come, until all of it is asked by id.
-#[derive(Debug)]
-struct Missing {
-    /// Copies under every event that came, of all kinds or of one: `IDS` of each run are asked for all of it.
-    runs: Vec<Vec<Copy>>,
-    single: Vec<Copy>,
-    /// Asked by id, and not given.
-    gone: Vec<Copy>,
-}
-
-impl Missing {
-    fn new(missing: Vec<Copy>, oldest: &Oldest) -> Missing {
-        let mut runs = BTreeMap::<Option<Kind>, Vec<Copy>>::new();
-        let mut single = Vec::new();
-        for k in missing {
-            let is_under = |oldest: Option<u64>| oldest.is_none_or(|oldest| k.created_at < oldest);
-            let of = match k.kind {
-                _ if is_under(oldest.of_all) => runs.entry(None).or_default(),
-                kind if is_under(oldest.of_kind.get(&kind).copied()) => {
-                    runs.entry(Some(kind)).or_default()
-                }
-                _ => &mut single,
-            };
-            of.push(k);
-        }
-        Missing {
-            runs: runs.into_values().collect(),
-            single,
-            gone: Vec::new(),
-        }
-    }
-
-    /// The next question by id; `None`: all is known.
-    fn ask(&self) -> Option<Vec<EventId>> {
-        let ids: Vec<EventId> = match self.runs.last() {
-            // Some from its whole length.
-            Some(run) => {
-                let step = run.len().div_ceil(IDS).max(1);
-                run.iter().step_by(step).map(|k| k.id).collect()
-            }
-            None => self.single.iter().take(IDS).map(|k| k.id).collect(),
-        };
-        (!ids.is_empty()).then_some(ids)
-    }
-
-    /// The whole answer to `ask`, the ids that the relay gave: those of them that were asked.
-    fn answered(&mut self, given: &HashSet<EventId>) -> Vec<Copy> {
-        let came = |k: &Copy| given.contains(&k.id);
-        let asked = match self.runs.pop() {
-            Some(run) if !run.iter().any(came) => {
-                self.gone.extend(run);
-                return Vec::new();
-            }
-            // It holds some of them, so each one is asked.
-            Some(run) => {
-                let (came, rest) = run.into_iter().partition(came);
-                self.single.extend::<Vec<Copy>>(rest);
-                return came;
-            }
-            None => {
-                let rest = self.single.split_off(self.single.len().min(IDS));
-                std::mem::replace(&mut self.single, rest)
-            }
-        };
-        let (came, gone): (Vec<Copy>, Vec<Copy>) = asked.into_iter().partition(came);
-        self.gone.extend(gone);
-        came
     }
 }

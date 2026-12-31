@@ -25,7 +25,7 @@ const EVENTS: usize = 1_500;
 fn window() -> Window {
     Window {
         t_from: SYNTHETIC_BASE,
-        t_to: SYNTHETIC_BASE + EVENTS as u64,
+        t_to: SYNTHETIC_BASE + u64::try_from(EVENTS).unwrap(),
     }
 }
 

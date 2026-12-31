@@ -456,7 +456,6 @@ impl Compare<'_> {
                 window: part,
                 part: Part::All,
                 events: EVENTS,
-                proof: 0,
                 known: Some(known.into()),
                 turn: Duration::MAX,
             });

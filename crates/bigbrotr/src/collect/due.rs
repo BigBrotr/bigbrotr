@@ -231,10 +231,3 @@ pub(crate) fn rest(spent: u64, share: u64) -> u64 {
 pub(crate) fn wait(since: u64, now: u64) -> u64 {
     now.saturating_sub(since).clamp(60, DAY)
 }
-
-/// The second up to which a relay proves that it answers. Its newest hour can still be filling; and in a trouble that
-/// lasts, one bad event at the top must not hide all that is below, so the proof goes back with it.
-pub(crate) fn proof(trouble_since: Option<u64>, now: u64) -> u64 {
-    let lasts = trouble_since.map_or(0, |since| now.saturating_sub(since));
-    now.saturating_sub(lasts.max(HOUR))
-}

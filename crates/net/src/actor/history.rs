@@ -12,7 +12,8 @@ use std::task::Poll;
 use std::time::Duration;
 
 use bigbrotr_core::permit::{Permit, PoolKind};
-use bigbrotr_core::reading::Reason;
+use bigbrotr_core::policy::KindClass;
+use bigbrotr_core::reading::{LooksAt, Reason};
 use bigbrotr_core::refusal::{Closed, Pause};
 use bigbrotr_core::url::RelayUrl;
 use bigbrotr_core::verify::{Admitted, Reject};
@@ -29,10 +30,11 @@ use super::{
 use crate::addr::{Kind, Reach, RequestSlot, Table};
 use crate::auth::{self, Nip42};
 use crate::bandwidth::Take;
+use crate::by_id::{self, ById, Found};
 use crate::dial::{DialError, Resolve, Socket};
 use crate::limit::Mark;
-use crate::msg::{ClientMsg, RelayMsg};
-use crate::reading::Fate;
+use crate::msg::{ClientMsg, Filter, RelayMsg};
+use crate::reading::{FEW, Fate, WRONG};
 use crate::refused;
 
 /// The history socket closes after this long without work.
@@ -74,6 +76,8 @@ pub(super) struct History<R> {
     begun_ms: i64,
     /// The seconds that a piece can have whose lists this relay compares (`listing::Listing`).
     length: u64,
+    /// The questions by id in a row that this relay did not answer (`by_id::Found`).
+    broke: u32,
     /// What the socket received in the bucket that runs, shared with `report_ends`.
     delivered: Arc<watch::Sender<Deliveries>>,
     /// New with each dial.
@@ -157,14 +161,49 @@ enum Login {
     Untold,
 }
 
-/// What came of ids that were asked for.
-#[derive(Default)]
+/// What came of ids that were asked for (`by_id`).
 struct Given {
-    ids: HashSet<EventId>,
-    /// The oldest second of them.
+    found: Found,
+    /// It gave these, and we do not take them.
+    bad: HashSet<EventId>,
+    /// The oldest second of those that came.
     oldest: Option<u64>,
-    /// Why the others are not known: no answer said that the relay lacks them.
+    /// Why the last question had no answer.
     broken: Option<Reason>,
+    /// Why no question goes out now.
+    stopped: Option<Reason>,
+}
+
+/// A valid event of an answer, also one that this installation does not keep.
+struct Seen {
+    id: EventId,
+    created_at: u64,
+    /// `None`: its kind is not kept.
+    kind: Option<bigbrotr_core::Kind>,
+}
+
+impl Seen {
+    fn of(copy: Result<&Admitted, Reject>) -> Option<Seen> {
+        match copy {
+            Ok(copy) => Some(Seen {
+                id: copy.event().id,
+                created_at: copy.event().created_at,
+                kind: Some(copy.event().kind),
+            }),
+            Err(Reject::Skipped { id, created_at }) => Some(Seen {
+                id,
+                created_at,
+                kind: None,
+            }),
+            Err(_) => None,
+        }
+    }
+
+    /// Its id, when the relay keeps such an event.
+    fn sign(&self) -> Option<EventId> {
+        let is_kept = |k: &bigbrotr_core::Kind| k.class() != Some(KindClass::Ephemeral);
+        self.kind.filter(is_kept).map(|_| self.id)
+    }
 }
 
 impl<R: Resolve + Send + Sync + 'static> History<R> {
@@ -184,6 +223,7 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
             frame_limit: FRAME_START,
             begun_ms: 0,
             length: u64::MAX,
+            broke: 0,
             delivered: Arc::default(),
             nip42: Nip42::default(),
             stood: false,
@@ -370,82 +410,108 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
 
     /// The richer bodies of `ids`, then one `Report::Fetched`; none after a stop.
     async fn fetch(&mut self, ids: Vec<EventId>) {
-        let mut s = self.ctx.running(Access::Anon, Method::Req);
+        let mut s = self.ctx.running(Access::Anon, LooksAt::Past);
         let mut sub = self.sub();
-        let Given {
-            ids: given, broken, ..
-        } = self.by_ids(&ids, &mut sub, &mut s).await;
-        let mut once = HashSet::with_capacity(ids.len());
-        let left = ids.into_iter();
-        let left = left.filter(|id| !given.contains(id) && once.insert(*id));
-        let (missed, unsent) = match broken {
-            None => (left.collect(), Vec::new()),
-            Some(_) => (Vec::new(), left.collect()),
-        };
+        let answer = self
+            .by_ids(ids.clone(), None, Duration::MAX, &mut sub, &mut s)
+            .await;
         self.unsubscribe(&sub).await;
         if self.stopping() {
             return;
         }
+        let Found {
+            given, not_given, ..
+        } = answer.found;
+        let unsent = ids.into_iter().collect::<HashSet<EventId>>();
+        let unsent = unsent.into_iter().filter(|id| !given.contains(id));
+        let unsent: Vec<EventId> = unsent.filter(|id| !not_given.contains(id)).collect();
         let fetched = Report::Fetched {
             relay: self.ctx.relay,
-            missed,
+            missed: not_given.into_iter().collect(),
+            broken: answer
+                .stopped
+                .or(answer.broken)
+                .filter(|_| !unsent.is_empty()),
             unsent,
-            broken,
             rejected: s.rejected,
         };
         self.ctx.report(fetched).await;
     }
 
-    /// `ids` asked for, as many a question as the relay takes. An answer with some of them and not all can be cut, so the
-    /// others are asked again until one brings nothing.
-    async fn by_ids(&mut self, ids: &[EventId], sub: &mut Sub, s: &mut Running) -> Given {
-        let mut given = Given::default();
+    /// Asks for `ids` as `by_id` says; what comes goes to collect. `sign`: an event that the relay gave just now. No question
+    /// goes out from the clock time `until` on.
+    async fn by_ids(
+        &mut self,
+        ids: Vec<EventId>,
+        sign: Option<EventId>,
+        until: Duration,
+        sub: &mut Sub,
+        s: &mut Running,
+    ) -> Given {
         // A cut answer leaves an id whose body is bad, and asking again brings the same body: it counts once.
         s.bad = Some(HashMap::new());
-        let mut parts = ids.chunks(self.ctx.ids_per_request());
-        let mut left: HashSet<EventId> = HashSet::new();
-        while given.broken.is_none() {
-            if left.is_empty() {
-                let Some(part) = parts.next() else { break };
-                let new = part.iter().filter(|id| !given.ids.contains(id));
-                left = new.copied().collect();
-                continue;
-            }
-            let asked: Vec<EventId> = left.iter().copied().collect();
-            let before = left.len();
+        let mut rule = ById::new(ids, self.ctx.ids_per_request(), sign, self.broke);
+        let (mut oldest, mut broken) = (None, None);
+        let stopped = loop {
+            let now = self.ctx.shared.clock.now();
+            let next = rule.next();
+            let (most, ids) = match next {
+                by_id::Next::Done => break None,
+                by_id::Next::Trouble => break Some(broken.unwrap_or(Reason::GaveNothing)),
+                _ if now >= until => break Some(Reason::TurnOver),
+                by_id::Next::Ask(ids) => (ids.len(), Some(ids)),
+                by_id::Next::Newest => (FEW, None),
+            };
+            let now_s = self.now_s();
+            let msg = |sub| match ids {
+                Some(ids) => ClientMsg::ReqIds { sub, ids },
+                None => {
+                    let filter = Filter {
+                        kinds: None,
+                        since: None,
+                        until: Some(now_s),
+                        limit: u32::try_from(most).ok(),
+                    };
+                    ClientMsg::Req { sub, filter }
+                }
+            };
             let answer = self
-                .ask(
-                    |sub| ClientMsg::ReqIds { sub, ids: asked },
-                    before,
-                    sub,
-                    s,
-                    |copy| {
-                        let (id, at) = match copy {
-                            Ok(copy) => (copy.event().id, copy.event().created_at),
-                            Err(Reject::Skipped { id, created_at }) => (id, created_at),
-                            Err(_) => return Fate::Wrong,
-                        };
-                        if !left.remove(&id) {
-                            return match given.ids.contains(&id) {
-                                true => Fate::Again,
-                                false => Fate::Wrong,
-                            };
-                        }
-                        given.ids.insert(id);
-                        given.oldest = given.oldest.into_iter().chain([at]).min();
-                        Fate::New
-                    },
-                )
+                .ask(msg, most, sub, s, |copy| {
+                    let Some(seen) = Seen::of(copy) else {
+                        return Fate::Wrong;
+                    };
+                    let fate = rule.event(seen.id);
+                    if fate == Fate::New {
+                        oldest = oldest.into_iter().chain([seen.created_at]).min();
+                    }
+                    fate
+                })
                 .await;
             match answer {
-                // The relay lacks these.
-                Answer::Whole if left.len() == before => left.clear(),
-                Answer::Whole => {}
-                Answer::Broken(reason) | Answer::Halt(reason) => given.broken = Some(reason),
+                Answer::Whole => {
+                    broken = None;
+                    rule.answered();
+                }
+                Answer::Halt(reason) if !reason.wants_login() => break Some(reason),
+                Answer::Broken(reason) | Answer::Halt(reason) => {
+                    broken = Some(reason);
+                    rule.broken();
+                }
             }
+        };
+        let found = rule.found();
+        self.broke = found.broke;
+        Given {
+            found,
+            bad: s.bad.take().unwrap_or_default().into_keys().collect(),
+            oldest,
+            broken,
+            stopped,
         }
-        s.bad = None;
-        given
+    }
+
+    fn now_s(&self) -> u64 {
+        u64::try_from(self.ctx.shared.clock.unix_ms() / 1_000).unwrap_or(0)
     }
 
     /// What a page of `events` reserves: the size that events have at the relay, but no more than `page_room` for what
@@ -564,7 +630,9 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
         let (bytes, received) = (s.bytes, s.received);
         s.past = events;
         let text = msg(sub.id.clone()).encode();
-        let answer = self.exchange(text, sub, s, &mut reserve, fate).await;
+        let answer = self
+            .exchange(text, events, sub, s, &mut reserve, fate)
+            .await;
         drop(reserve);
         self.credit(&None);
         let came = usize::try_from(s.received.saturating_sub(received)).unwrap_or(0);
@@ -582,9 +650,11 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
         }
     }
 
+    /// `events`: an answer has so many, and a few that are not of it; one that goes on is over there.
     async fn exchange(
         &mut self,
         text: String,
+        events: usize,
         sub: &mut Sub,
         s: &mut Running,
         reserve: &mut Option<Permit>,
@@ -604,6 +674,7 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
         self.waited = Duration::ZERO;
         // A frame of the answer came: a `NOTICE` after it refuses nothing.
         let mut is_answered = false;
+        let mut left = events.saturating_add(WRONG);
         let is_over = |s: &Running| s.until().is_some_and(|end| clock.now() >= end);
         loop {
             let (text, permit, at) = match self
@@ -630,6 +701,12 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
                         return Answer::Whole;
                     }
                     is_answered = true;
+                    let Some(fewer) = left.checked_sub(1) else {
+                        s.rejects("over_limit");
+                        self.keep(socket);
+                        return Answer::Whole;
+                    };
+                    left = fewer;
                     if self.waited > ANSWER_TIME {
                         self.ctx.silence();
                         return Answer::Broken(Reason::NoAnswer);

@@ -106,28 +106,24 @@ async fn an_answer_that_is_cut() {
     assert!(came.len() > 200, "{}", came.len());
 }
 
-// Property: when an answer breaks, what did not come was not asked to its end, and none of it counts as lacking. Source of
-// truth: how many bodies the relay gives before it closes, or that it gives none.
+// Property: an answer that breaks brings what it had, and the rest is asked again; none of what a relay does not answer
+// counts as lacking. Source of truth: the events of the relay, and that it refuses each question by id.
 #[tokio::test(start_paused = true)]
 async fn an_answer_that_breaks() {
     let corpus = synthetic(900);
     for (mode, given, broken) in [
-        (
-            Hostile::CloseAfter { bodies: 120 },
-            120,
-            Reason::ConnectionLost,
-        ),
+        (Hostile::CloseAfter { bodies: 120 }, corpus.len(), None),
         (
             Hostile::AuthIds { hide: false },
             0,
-            Reason::Said(Closed::AuthRequired),
+            Some(Reason::Said(Closed::AuthRequired)),
         ),
-        (Hostile::NoEose, 500, Reason::NoAnswer),
+        (Hostile::NoEose, corpus.len(), None),
     ] {
         let net = replay(config(corpus.clone(), 0, vec![mode])).await;
         let mut run = Spawn::of(&net, 0).history().start();
         let got = fetch(&mut run, corpus.iter().map(|e| e.id).collect()).await;
-        assert_eq!((got.copies.len(), got.broken), (given, Some(broken)));
+        assert_eq!((got.copies.len(), got.broken), (given, broken));
         assert!(got.missed.is_empty(), "{broken:?}");
         assert_eq!(got.unsent.len(), corpus.len() - given, "{broken:?}");
     }

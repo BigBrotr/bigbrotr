@@ -402,6 +402,7 @@ impl Run {
         };
         let mut judged = read.began.window.t_to;
         let mut asked = Vec::new();
+        let mut judged_by_id = HashSet::new();
         // An id whose body the relay does not serve is there all the same.
         let mut announced = HashSet::new();
         loop {
@@ -430,22 +431,26 @@ impl Run {
                 }
                 Report::Judge {
                     from,
-                    given,
+                    not_given,
                     so_far,
                     reply,
                     ..
                 } => {
                     read.so_far.push((so_far, read.came.clone()));
-                    if let Some(given) = given {
-                        let lacks = asked.drain(..).filter(|id| !given.contains(id));
-                        record.gone.extend(lacks);
-                        read.came.extend(given);
+                    if let Some(not_given) = not_given {
+                        // Of the others the relay said nothing, but of those that came.
+                        judged_by_id.extend(asked.drain(..));
+                        record.gone.extend(not_given);
                     }
                     let window = Window {
                         t_from: from,
                         t_to: judged,
                     };
-                    let missing = |id: &EventId| !read.came.contains(id) && !announced.contains(id);
+                    let missing = |id: &EventId| {
+                        !read.came.contains(id)
+                            && !announced.contains(id)
+                            && !judged_by_id.contains(id)
+                    };
                     asked = record.there(window).filter(missing).take(500).collect();
                     if asked.is_empty() {
                         judged = from;
@@ -512,7 +517,6 @@ impl Record {
             window,
             part: Part::All,
             events: 500,
-            proof: window.t_to,
             known: lists.then(|| known.copied().collect::<Vec<_>>().into()),
             turn: Duration::from_secs(900),
         }

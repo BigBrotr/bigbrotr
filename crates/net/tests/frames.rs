@@ -9,9 +9,10 @@ mod common;
 
 use std::time::Duration;
 
+use bigbrotr_core::Event;
 use bigbrotr_core::permit::{Pool, PoolKind};
+use bigbrotr_core::reading::LooksAt;
 use bigbrotr_core::reading::{End, Reason};
-use bigbrotr_core::{Event, Method};
 use bigbrotr_net::actor::{Began, Ended, Report, Stop};
 use bigbrotr_net::dial::Guard;
 use bigbrotr_replay::fixtures::{SYNTHETIC_BASE, sized_at, synthetic};
@@ -142,7 +143,7 @@ async fn a_payload_with_no_end() {
             assert!(ended.ended_ms <= from);
             let mut again = raw.accept().await;
             again.subscribe().await;
-            assert_eq!(run.began().await.method, Method::Live);
+            assert_eq!(run.began().await.looks_at, LooksAt::Live);
             drop(held);
         }
     }

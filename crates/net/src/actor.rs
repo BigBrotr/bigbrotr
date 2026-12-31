@@ -32,13 +32,11 @@ use bigbrotr_core::asks::Asks;
 use bigbrotr_core::doc::Limitation;
 use bigbrotr_core::permit::{Permit, Pool, PoolKind};
 use bigbrotr_core::policy::{KindClass, Kinds, LiveLists};
-use bigbrotr_core::reading::{End, Reason};
+use bigbrotr_core::reading::{End, LooksAt, Reason};
 use bigbrotr_core::refusal::Refusal;
 use bigbrotr_core::url::{Network, RelayUrl};
 use bigbrotr_core::verify::{Admitted, Reject, admit};
-use bigbrotr_core::{
-    Access, Event, EventId, Kind, KindPolicy, Method, Received, RelayId, Window, parse,
-};
+use bigbrotr_core::{Access, Event, EventId, Kind, KindPolicy, Received, RelayId, Window, parse};
 use futures_util::SinkExt;
 use tokio::sync::{mpsc, oneshot, watch};
 use tokio::task::JoinHandle;
@@ -134,8 +132,6 @@ pub struct Order {
     pub part: Part,
     /// The events of one question.
     pub events: usize,
-    /// A second at or below which the relay has an event, so that it can show that it answers.
-    pub proof: u64,
     /// The copies that are known there: the relay is read by its lists. `None`: by pages.
     pub known: Option<Local>,
     /// The longest time that the relay keeps its place while others wait.
@@ -155,11 +151,10 @@ pub enum Part {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Began {
     pub relay: RelayId,
-    /// Unix milliseconds. With the relay and the method it names the reading.
+    /// Unix milliseconds. With the relay and `looks_at` it names the reading.
     pub started_ms: i64,
     pub access: Access,
-    /// `Neg`: by the lists of the relay.
-    pub method: Method,
+    pub looks_at: LooksAt,
     /// The `created_at` that is asked; empty for a live one.
     pub window: Window,
     /// `None`: every kind.
@@ -182,7 +177,7 @@ pub struct Ended {
     pub started_ms: i64,
     pub ended_ms: i64,
     pub access: Access,
-    pub method: Method,
+    pub looks_at: LooksAt,
     /// A reading of the past reached the second from which all is settled and judged. `reached` says nothing for a live one:
     /// it heard what came between its start and its end.
     pub end: End,
@@ -191,6 +186,10 @@ pub struct Ended {
     /// Those that are not stored, by reason.
     pub rejected: BTreeMap<String, u32>,
     pub bytes: u64,
+    /// The ids of the lists of the relay (NIP-77), of one that stopped half way those that came; `None`: it gave no list.
+    pub listed: Option<u32>,
+    /// Those of them that were asked for by id, and not given.
+    pub unserved: u32,
     /// Whether the relay compares lists (NIP-77), when the reading showed it.
     pub has_lists: Option<bool>,
     /// The work of the `Order` is done. False only for a reading of the past without a login that another one, with it, goes
@@ -225,12 +224,13 @@ pub enum Report {
         reply: oneshot::Sender<Vec<EventId>>,
     },
     /// All from second `from` up is settled, and the known copies there that did not come are judged now: collect names those
-    /// that are asked once by id, until it names none. `given`: what came of those that it named before; `None`, the first
-    /// time. `so_far`: what the reading counts until now, so that its row is true also when a kill ends it here.
+    /// that are asked once by id, until it names none. `not_given`: those of the ones before that the relay did not give, as
+    /// `by_id` says it; `None`, the first time. `so_far`: what the reading counts until now, so that its row is true also when
+    /// a kill ends it here.
     Judge {
         relay: RelayId,
         from: u64,
-        given: Option<HashSet<EventId>>,
+        not_given: Option<HashSet<EventId>>,
         so_far: Ended,
         reply: oneshot::Sender<Verdict>,
     },
@@ -849,7 +849,7 @@ impl<R> Clone for Ctx<R> {
     }
 }
 
-/// The start of a reading that begins at `at`, Unix milliseconds. With the relay and the method it names the reading in the
+/// The start of a reading that begins at `at`, Unix milliseconds. With the relay and `looks_at` it names the reading in the
 /// record, so two that begin in one millisecond, as at a login on a relay that is near, have two.
 fn begins(last: &mut i64, at: i64) -> i64 {
     let is_taken = (0..1_000).contains(&last.saturating_sub(at));
@@ -861,7 +861,7 @@ fn begins(last: &mut i64, at: i64) -> i64 {
 struct Running {
     started_ms: i64,
     access: Access,
-    method: Method,
+    looks_at: LooksAt,
     /// `Shared::policy`, but in a check of the probe, whose copies pass the full verification whatever their kind.
     policy: Arc<KindPolicy>,
     bytes: u64,
@@ -886,6 +886,11 @@ struct Running {
     past: usize,
     /// The relay compared a list, or showed that it does not.
     has_lists: Option<bool>,
+    /// The ids of the lists that came whole; `None`: no list did.
+    listed: Option<u32>,
+    /// Those of the largest list that stopped half way. The next list can have them again, so they are not added.
+    cut_list: Option<u32>,
+    unserved: u32,
 }
 
 impl Running {
@@ -1014,11 +1019,11 @@ impl<R> Ctx<R> {
     }
 
     /// Counts from now on, and has told collect nothing yet.
-    fn running(&self, access: Access, method: Method) -> Running {
+    fn running(&self, access: Access, looks_at: LooksAt) -> Running {
         Running {
             started_ms: self.shared.clock.unix_ms(),
             access,
-            method,
+            looks_at,
             policy: Arc::clone(&self.shared.policy),
             bytes: 0,
             answers: 0,
@@ -1032,6 +1037,9 @@ impl<R> Ctx<R> {
             within: None,
             past: 0,
             has_lists: None,
+            listed: None,
+            cut_list: None,
+            unserved: 0,
         }
     }
 
@@ -1043,11 +1051,13 @@ impl<R> Ctx<R> {
             // One that got no frame ends at its start when the socket ends at an earlier last frame.
             ended_ms: at.max(s.started_ms),
             access: s.access,
-            method: s.method,
+            looks_at: s.looks_at,
             end,
             received: s.received,
             rejected: s.rejected.clone(),
             bytes: s.bytes,
+            listed: s.listed.max(s.cut_list),
+            unserved: s.unserved,
             has_lists: s.has_lists,
             is_last: true,
         }

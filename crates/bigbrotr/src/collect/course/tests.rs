@@ -87,10 +87,6 @@ fn a_relay_that_refuses_old_events_gives_the_new_ones() {
     let (mut old, mut new) = (0, 0);
     while r.now < NOW + 40 * DAY {
         while let Some(asks) = r.turn() {
-            assert!(
-                asks.proof >= floor || asks.window.t_from < floor,
-                "{asks:?}"
-            );
             match asks.window.t_from < floor {
                 true => old += 1,
                 false => new += u64::from(asks.of == Of::Due(Why::New)),

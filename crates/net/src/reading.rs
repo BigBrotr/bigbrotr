@@ -2,9 +2,9 @@
 //! answer proves. No socket and no clock is here: the actor sends what `next` names, gives back each event as it comes,
 //! and says how the answer ended.
 //!
-//! Every relay gives the newest events first and cuts an answer where it likes, so an answer is true above its oldest
-//! event and says nothing below it. No limit of a relay is learned. Where nothing came, the next event below says how far
-//! down that is true; where the relay has none, it has to show that it answers at all.
+//! A relay cuts an answer where it likes, so one that gives the newest events first is true above its oldest event and says
+//! nothing below it, and a cut one in another order says nothing at all. No limit of a relay is learned. Where nothing came, the next event below says how far down that is
+//! true; where the relay has none, it has to show that it answers at all, by an event of any age.
 
 #[cfg(test)]
 mod tests;
@@ -23,9 +23,9 @@ const MORE: usize = 20;
 /// The lowest limit of a relay that was seen is 30: fewer events than this are no cut answer.
 pub(crate) const FEW: usize = 20;
 /// Events that are not of the question, or not valid, end the reading from this many on, when they are over 1 %.
-const WRONG: usize = 20;
-/// Seconds in a row that a relay does not answer, though it answers the proof, before it is in trouble.
-const HOLES: u32 = 3;
+pub(crate) const WRONG: usize = 20;
+/// Seconds in a row that a relay does not answer, though it gives other events, before the reading ends there.
+const HOLES: usize = 3;
 /// The seconds that the first empty answer proves; each next one in a row proves twice as many.
 const DAY: u64 = 86_400;
 
@@ -43,16 +43,19 @@ pub enum Next {
     Ask(Question),
     /// All of the time is read, but for the seconds that were named.
     Done,
-    /// The relay does not give an event that it must have, or gives what was not asked. What was proven stays.
+    /// The relay gives nothing now, wherever it is asked, or not what was asked. What was proven stays.
     Trouble,
+    /// It gives other events, but the questions of the seconds under what is settled have no end.
+    Stuck,
 }
 
 /// What an answer settled: the time under the one that was settled before.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Settled {
+    /// Every event that the relay shows of this time came, but for those of `unread`.
     pub window: Window,
-    /// Every event that the relay shows of this time came. `false`: it is one second that the relay does not show whole.
-    pub is_read: bool,
+    /// The seconds that the relay does not show whole, the newest first.
+    pub unread: Vec<u64>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -70,12 +73,13 @@ pub struct Reading {
     top: Option<u64>,
     kinds: Option<Arc<[Kind]>>,
     limit: usize,
-    /// The proof asks for the newest event up to this second.
-    proof: u64,
+    /// The newest event up to this second shows that the relay answers.
+    now: u64,
     ask: Ask,
     /// What `ask` sends.
     next: Next,
     came: Came,
+    order: Order,
     /// The ids of the second `top` that came already.
     again: HashSet<EventId>,
     /// The seconds below `top` that the next page asks, after a broken answer; `None`: all that are left.
@@ -84,7 +88,11 @@ pub struct Reading {
     empty: u64,
     /// The seconds that the next empty answer proves.
     step: u64,
-    holes: u32,
+    /// The seconds between what was told as settled and `top`: questions of them had no end. They count as seconds that the
+    /// relay does not show once something under them is read.
+    holes: Vec<u64>,
+    /// All from this second up was told as settled.
+    told: u64,
     /// The events of the largest answer: a shorter one was not cut by the limit of the relay.
     largest: usize,
     events: usize,
@@ -106,19 +114,31 @@ enum Ask {
     },
     /// The second `top` has more events than one answer: some of its kinds at a time.
     Kinds(ByKind),
-    /// The newest event of the relay but for the last hours: the answer before was none, or empty.
-    Proof(Then),
+    /// Any event of the relay, as the answer before was none, or empty.
+    Proof(Then, Sign),
     Trouble,
+    Stuck,
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 enum Then {
     /// The empty answer is true.
     Empty,
+    /// The second `top` came whole, and the question of what is below it had no end.
+    Whole,
     /// The question was too large: half the time.
     Half,
     /// The second cannot be read.
     Hole,
+}
+
+/// The event that shows that the relay answers.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Sign {
+    /// Its newest one.
+    Newest,
+    /// The newest under the seconds whose question had no end: what the relay cannot give can be its newest event.
+    Below,
 }
 
 struct ByKind {
@@ -137,25 +157,58 @@ struct Came {
     kinds: BTreeSet<Kind>,
 }
 
+/// In which order a relay gives its events.
+#[derive(Clone, Copy, Default)]
+pub(crate) struct Order {
+    last: Option<u64>,
+    /// How many came after an older one, and how many after a newer one.
+    up: usize,
+    down: usize,
+}
+
+impl Order {
+    pub(crate) fn next(&mut self, created_at: u64) {
+        let last = self.last.replace(created_at).unwrap_or(created_at);
+        self.up += usize::from(created_at > last);
+        self.down += usize::from(created_at < last);
+    }
+
+    /// The next event is of another answer.
+    fn starts(&mut self) {
+        self.last = None;
+    }
+
+    /// The newest come first, so what the relay cut is older than all that came. Events of one second do not show that, and a
+    /// new event that comes between the others changes nothing.
+    pub(crate) fn falls(self) -> bool {
+        self.down > self.up
+    }
+
+    fn rises(self) -> bool {
+        self.up > self.down
+    }
+}
+
 impl Reading {
-    /// `kinds: None` reads every kind; `limit` is what each question asks; `proof` is a second of which the relay has an
-    /// event at or below.
-    pub fn new(window: Window, kinds: Option<Arc<[Kind]>>, limit: usize, proof: u64) -> Self {
+    /// `kinds: None` reads every kind; `limit` is what each question asks; `now` in Unix seconds.
+    pub fn new(window: Window, kinds: Option<Arc<[Kind]>>, limit: usize, now: u64) -> Self {
         let asks_nothing = window.is_empty() || kinds.as_ref().is_some_and(|k| k.is_empty());
         let mut reading = Self {
             from: window.t_from,
             top: window.t_to.checked_sub(1).filter(|_| !asks_nothing),
             kinds,
             limit: limit.max(1),
-            proof,
+            now,
             ask: Ask::Page,
             next: Next::Done,
             came: Came::default(),
+            order: Order::default(),
             again: HashSet::new(),
             span: None,
             empty: u64::MAX,
             step: DAY,
-            holes: 0,
+            holes: Vec::new(),
+            told: window.t_to,
             largest: 0,
             events: 0,
             wrong: 0,
@@ -192,8 +245,17 @@ impl Reading {
                 kinds: Some(k.ask.as_slice().into()),
                 limit: self.limit,
             }),
-            Ask::Proof(_) => question(None, self.proof, 1),
+            Ask::Proof(_, Sign::Newest) => question(None, self.now, 1),
+            Ask::Proof(then, Sign::Below) => {
+                let from = if *then == Then::Half {
+                    self.since(top)
+                } else {
+                    top
+                };
+                question(None, from.saturating_sub(1), 1)
+            }
             Ask::Trouble => Next::Trouble,
+            Ask::Stuck => Next::Stuck,
         }
     }
 
@@ -220,8 +282,7 @@ impl Reading {
         }
         self.events += 1;
         self.came.events += 1;
-        // A relay that keeps the last minutes alone has no older event to prove itself by.
-        self.proof = self.proof.max(created_at);
+        self.order.next(created_at);
         if self.came.oldest.is_none_or(|oldest| created_at < oldest) {
             self.came.oldest = Some(created_at);
             self.came.at_oldest.clear();
@@ -234,7 +295,7 @@ impl Reading {
                 .extend(kind.filter(|k| k.class() != Some(KindClass::Ephemeral)));
         }
         // The proof shows that the relay answers; its event is one of the newest, which came before or comes in its turn.
-        match matches!(self.ask, Ask::Proof(_)) || self.again.contains(&id) {
+        match matches!(self.ask, Ask::Proof(..)) || self.again.contains(&id) {
             true => Fate::Again,
             false => Fate::New,
         }
@@ -253,6 +314,7 @@ impl Reading {
     /// The answer came to its end (`EOSE`).
     pub fn answered(&mut self) -> Option<Settled> {
         let came = mem::take(&mut self.came);
+        self.order.starts();
         let settled = self.reads(came);
         self.next = self.names();
         settled
@@ -260,15 +322,30 @@ impl Reading {
 
     fn reads(&mut self, came: Came) -> Option<Settled> {
         let top = self.top?;
+        let asked = match &self.next {
+            Next::Ask(question) => question.limit,
+            _ => 0,
+        };
         if self.is_wrong() {
             self.ask = Ask::Trouble;
             return None;
         }
-        let is_short = came.events < FEW || came.events < self.largest;
+        let is_whole = came.events < asked && self.is_whole(came.events);
+        // All above its oldest event is in it.
+        let is_true = is_whole || self.order.falls();
         self.largest = self.largest.max(came.events);
         match mem::replace(&mut self.ask, Ask::Trouble) {
             Ask::Page => match came.oldest {
-                Some(oldest) if oldest < top => return Some(self.goes_on(came, oldest)),
+                Some(oldest) if oldest < top && is_true => {
+                    return Some(self.goes_on(came, oldest));
+                }
+                // It can lack events of any age.
+                Some(oldest) if oldest < top && self.order.rises() => self.halves(top),
+                // Events above these would show the order.
+                Some(oldest) if oldest < top => {
+                    self.span = Some(top - oldest - 1);
+                    self.ask = Ask::Page;
+                }
                 Some(_) => {
                     self.again = came.at_oldest;
                     if came.events >= self.limit {
@@ -282,7 +359,15 @@ impl Reading {
                 }
             },
             Ask::Below { held, limit } => match came.oldest {
-                Some(oldest) if oldest < top => return Some(self.goes_on(came, oldest)),
+                Some(oldest) if oldest < top && is_true => {
+                    return Some(self.goes_on(came, oldest));
+                }
+                // The relay answers, and that says nothing of the second `top`.
+                Some(oldest) if oldest < top => match held {
+                    0 => return self.proven(Then::Empty, top),
+                    _ if self.is_whole(held) => return self.proven(Then::Whole, top),
+                    _ => return self.by_kind(&BTreeSet::new()),
+                },
                 Some(_) if came.events >= self.limit => return self.by_kind(&came.kinds),
                 Some(_) if came.events >= limit => self.below(self.limit),
                 Some(_) => {
@@ -293,84 +378,109 @@ impl Reading {
                 }
                 None if held == 0 => {
                     self.empty = 0;
-                    self.ask = Ask::Proof(Then::Empty);
+                    self.ask = Ask::Proof(Then::Empty, Sign::Newest);
                 }
                 // The page before had an event there.
-                None => self.ask = Ask::Proof(Then::Hole),
+                None => self.ask = Ask::Proof(Then::Hole, Sign::Newest),
             },
             Ask::Under { held, kinds } => {
-                let is_whole = held < FEW || held < self.largest;
-                if came.oldest.is_some() && top > 0 || !is_whole {
+                if came.oldest.is_some() && top > 0 || !self.is_whole(held) {
                     return self.by_kind(&kinds);
                 }
                 self.empty = 0;
-                self.ask = Ask::Proof(Then::Empty);
-                return Some(self.settle(top, true));
+                self.ask = Ask::Proof(Then::Empty, Sign::Newest);
+                return Some(self.settle(top));
             }
             Ask::Kinds(mut k) => {
-                let is_whole = came.oldest.is_none_or(|oldest| oldest < top) || is_short;
-                if !is_whole {
+                if !(is_whole || is_true && came.oldest < Some(top)) {
                     k.split(&came.kinds);
                 }
                 return self.next_kinds(k);
             }
-            Ask::Proof(_) if came.oldest.is_none() => {}
-            Ask::Proof(then) => return self.proven(then, top),
-            Ask::Trouble => {}
+            Ask::Proof(then, sign) if came.oldest.is_none() => self.asks_below(then, sign, top),
+            Ask::Proof(then, _) => return self.proven(then, top),
+            Ask::Trouble | Ask::Stuck => {}
         }
         None
+    }
+
+    /// An answer of so many events was not cut by the limit of the relay.
+    fn is_whole(&self, events: usize) -> bool {
+        events < FEW || events < self.largest
     }
 
     /// The answer had no end: the relay closed it, or the connection, or fell silent.
     pub fn broken(&mut self) {
         self.came = Came::default();
+        self.order.starts();
         let Some(top) = self.top else { return };
-        self.ask = match self.ask {
-            Ask::Proof(_) | Ask::Trouble => Ask::Trouble,
-            Ask::Page if self.since(top) < top => Ask::Proof(Then::Half),
-            Ask::Below { held: 0, .. } => Ask::Proof(Then::Empty),
-            Ask::Page | Ask::Below { .. } | Ask::Under { .. } | Ask::Kinds(_) => {
-                Ask::Proof(Then::Hole)
+        let proof = |then| Ask::Proof(then, Sign::Newest);
+        match self.ask {
+            Ask::Trouble | Ask::Stuck => {}
+            Ask::Proof(then, sign) => self.asks_below(then, sign, top),
+            Ask::Page if self.since(top) < top => self.ask = proof(Then::Half),
+            Ask::Below { held: 0, .. } => self.ask = proof(Then::Empty),
+            Ask::Below { held, .. } | Ask::Under { held, .. } if self.is_whole(held) => {
+                self.ask = proof(Then::Whole);
             }
-        };
+            Ask::Page | Ask::Below { .. } | Ask::Under { .. } | Ask::Kinds(_) => {
+                self.ask = proof(Then::Hole);
+            }
+        }
         self.next = self.names();
+    }
+
+    /// The relay did not give the event `sign`. An answer that was empty down to the first event of all has nothing below it.
+    fn asks_below(&mut self, then: Then, sign: Sign, top: u64) {
+        let has_below = then != Then::Empty && sign == Sign::Newest && top > 0;
+        self.ask = match has_below {
+            true => Ask::Proof(then, Sign::Below),
+            false => Ask::Trouble,
+        };
     }
 
     /// The relay answers, so the answer before says what it says.
     fn proven(&mut self, then: Then, top: u64) -> Option<Settled> {
+        self.ask = Ask::Page;
         match then {
             Then::Empty => {
                 let from = (top + 1).saturating_sub(self.step).max(self.empty);
                 self.step = self.step.saturating_mul(2);
-                let settled = self.settle(from, true);
+                let settled = self.settle(from);
                 if self.top.is_some_and(|top| top >= self.empty) {
                     self.below(0);
-                } else {
-                    self.ask = Ask::Page;
                 }
                 Some(settled)
             }
+            Then::Whole => Some(self.settle(top)),
             Then::Half => {
-                self.span = Some((top - self.since(top)) / 2);
-                self.ask = Ask::Page;
+                self.halves(top);
                 None
             }
             Then::Hole => {
-                self.holes += 1;
-                let settled = self.settle(top, false);
-                self.ask = if self.holes < HOLES {
-                    Ask::Page
-                } else {
-                    Ask::Trouble
-                };
-                Some(settled)
+                self.holes.push(top);
+                self.top = top.checked_sub(1).filter(|top| *top >= self.from);
+                self.again.clear();
+                if self.top.is_none() {
+                    return Some(self.tells(top));
+                }
+                if self.holes.len() >= HOLES {
+                    self.ask = Ask::Stuck;
+                }
+                None
             }
         }
     }
 
+    /// The next page asks half the time.
+    fn halves(&mut self, top: u64) {
+        self.span = Some((top - self.since(top)) / 2);
+        self.ask = Ask::Page;
+    }
+
     /// The answer has an event below `top`, the oldest of `oldest`: all above that second is read.
     fn goes_on(&mut self, came: Came, oldest: u64) -> Settled {
-        let settled = self.settle(oldest.saturating_add(1), true);
+        let settled = self.settle(oldest.saturating_add(1));
         self.again = came.at_oldest;
         self.step = DAY;
         self.ask = Ask::Page;
@@ -382,18 +492,22 @@ impl Reading {
         self.ask = Ask::Below { held, limit };
     }
 
-    /// The seconds from `from` to `top` are settled.
-    fn settle(&mut self, from: u64, is_read: bool) -> Settled {
+    /// The seconds from `from` to `top` are read.
+    fn settle(&mut self, from: u64) -> Settled {
         let from = from.max(self.from);
-        let t_to = self.top.map_or(from, |top| top.saturating_add(1));
         self.top = from.checked_sub(1).filter(|top| *top >= self.from);
         self.again.clear();
-        if is_read {
-            self.holes = 0;
-            self.span = self.span.map(|span| span.max(1).saturating_mul(2));
+        self.span = self.span.map(|span| span.max(1).saturating_mul(2));
+        self.tells(from)
+    }
+
+    /// All from `from` up is settled, with the seconds above it that had no answer.
+    fn tells(&mut self, from: u64) -> Settled {
+        let t_to = mem::replace(&mut self.told, from);
+        Settled {
+            window: Window { t_from: from, t_to },
+            unread: mem::take(&mut self.holes),
         }
-        let window = Window { t_from: from, t_to };
-        Settled { window, is_read }
     }
 
     /// `present`: the kinds that the full answer had of the second.
@@ -417,9 +531,12 @@ impl Reading {
             self.ask = Ask::Kinds(ByKind { ask, ..k });
             return None;
         }
-        let settled = self.settle(self.top?, !k.is_open);
+        let top = self.top?;
         self.ask = Ask::Page;
-        Some(settled)
+        if k.is_open {
+            self.holes.push(top);
+        }
+        Some(self.settle(top))
     }
 }
 

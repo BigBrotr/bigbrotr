@@ -14,11 +14,10 @@ pub static LINES: [Line; lines(TEXT)] = match read(TEXT) {
 };
 
 /// The kinds whose content is ciphertext by their NIP (docs/spec/config.md#encrypted): a storage group only. It decides
-/// how much of an event is stored, never what a session proves: that is `RESTRICTED`, which this group leaves as it is.
+/// how much of an event is stored.
 pub const ENCRYPTED: [Kind; count(Mark::Encrypted)] = set(Mark::Encrypted);
 
-/// The kinds that relays serve only to a party of the event, so absence is never claimed for them
-/// (docs/spec/collect.md#restricted). Part of the logical model (docs/spec/data.md#freeze).
+/// The kinds that relays serve only to a party of the event.
 pub const RESTRICTED: [Kind; count(Mark::Restricted)] = set(Mark::Restricted);
 
 /// The kinds whose content a person writes to be read (docs/spec/config.md#search-kinds): what the text index of the

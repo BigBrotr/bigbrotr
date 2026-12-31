@@ -1,7 +1,7 @@
 //! How a reading of a relay ended, whole or before its end and why, and what it proves. One list of reasons for net, which
 //! meets them, the store, which writes them, and the pages, which show them.
 
-use crate::policy::{KindRuns, RESTRICTED};
+use crate::policy::KindRuns;
 use crate::refusal::Closed;
 use crate::{Kind, Window};
 
@@ -17,8 +17,10 @@ pub enum Reason {
     TooLarge,
     /// The connection broke.
     ConnectionLost,
-    /// No answer in time, or none with an event that the relay must have.
+    /// No answer in time.
     NoAnswer,
+    /// It answered, wherever it was asked, and gave no event at all.
+    GaveNothing,
     /// Too many of its events are not valid, or not what was asked.
     BadEvents,
     /// We stopped: the turn of the relay was over, the program ended, or a limit of ours held reading back.
@@ -37,6 +39,7 @@ impl Reason {
             Reason::Http(_) | Reason::TooOld | Reason::TooLarge => true,
             Reason::ConnectionLost
             | Reason::NoAnswer
+            | Reason::GaveNothing
             | Reason::BadEvents
             | Reason::TurnOver
             | Reason::Stopped
@@ -68,6 +71,7 @@ impl Reason {
             Reason::TooLarge => "too-large",
             Reason::ConnectionLost => "connection-lost",
             Reason::NoAnswer => "no-answer",
+            Reason::GaveNothing => "gave-nothing",
             Reason::BadEvents => "bad-events",
             Reason::TurnOver => "turn-over",
             Reason::Stopped => "stopped",
@@ -76,6 +80,15 @@ impl Reason {
         };
         word.to_owned()
     }
+}
+
+/// What a reading of a relay looks at.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LooksAt {
+    /// What comes between its start and its end.
+    Live,
+    /// The events of a `created_at` that it asks.
+    Past,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -101,8 +114,7 @@ impl End {
     }
 }
 
-/// Whether a relay that was read in `read` with a question of `kinds`, and did not give an event of `kind` at `created_at`,
-/// has it no more. Relays give the kinds of `RESTRICTED` only to those who take part, so nothing proves one of them gone.
+/// Whether a reading of `read` with a question of `kinds` looked for an event of `kind` at `created_at`.
 pub fn proves(read: Window, kinds: &KindRuns, created_at: u64, kind: Kind) -> bool {
-    read.contains(created_at) && kinds.contains(kind) && !RESTRICTED.contains(&kind)
+    read.contains(created_at) && kinds.contains(kind)
 }

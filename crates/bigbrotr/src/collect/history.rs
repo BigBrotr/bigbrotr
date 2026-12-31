@@ -10,7 +10,7 @@ use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use bigbrotr_core::permit::Credit;
-use bigbrotr_core::reading::{End, Reason};
+use bigbrotr_core::reading::{End, LooksAt, Reason};
 use bigbrotr_core::{EventId, KindRuns, RelayId, Window};
 use bigbrotr_jobs::io::keep::{self, Keep};
 use bigbrotr_net::actor::{Ended, Order, OwnFault};
@@ -359,7 +359,7 @@ impl Runner {
 
     /// A reading of the past ended, and what it read came before.
     fn ended(&mut self, e: &Ended) {
-        if e.method == bigbrotr_core::Method::Live {
+        if e.looks_at == LooksAt::Live {
             return;
         }
         let now = self.now_s();
@@ -547,7 +547,6 @@ impl Runner {
                 window: asks.window,
                 part: asks.part,
                 events: EVENTS,
-                proof: asks.proof,
                 known: known.map(Into::into),
                 turn: TURN,
             });

@@ -58,22 +58,6 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
         known: &Local,
         s: &mut Running,
     ) -> Result<Listed, Reason> {
-        let listed = self.rounds(piece, kinds, known, s).await?;
-        s.has_lists = match listed {
-            Listed::Is { .. } => Some(true),
-            Listed::Not(Compared::Unknown) => Some(false),
-            Listed::Not(_) => s.has_lists,
-        };
-        Ok(listed)
-    }
-
-    async fn rounds(
-        &mut self,
-        piece: Window,
-        kinds: Option<Arc<[Kind]>>,
-        known: &Local,
-        s: &mut Running,
-    ) -> Result<Listed, Reason> {
         let limits = self.ctx.shared.limits;
         let kept = limits.neg_kept_max.min(self.ctx.shared.lists.ids());
         // Held to the end, whatever ends it.
@@ -84,8 +68,33 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
         let Ok(mut client) = client else {
             return Ok(Listed::Not(Compared::Unknown));
         };
+        let listed = self.rounds(&mut client, kinds, room, s).await;
+        let count = |ids: usize| u32::try_from(ids).unwrap_or(u32::MAX);
+        match &listed {
+            Ok(Listed::Is { need, have, .. }) => {
+                let ids = (known.ids_of(piece).len() + need.len()).saturating_sub(have.len());
+                s.listed = Some(s.listed.unwrap_or(0).saturating_add(count(ids)));
+            }
+            _ => s.cut_list = s.cut_list.max(client.came().map(count)),
+        }
+        let listed = listed?;
+        s.has_lists = match listed {
+            Listed::Is { .. } => Some(true),
+            Listed::Not(Compared::Unknown) => Some(false),
+            Listed::Not(_) => s.has_lists,
+        };
+        Ok(listed)
+    }
+
+    async fn rounds(
+        &mut self,
+        client: &mut Client,
+        kinds: Option<Arc<[Kind]>>,
+        room: ListPermit,
+        s: &mut Running,
+    ) -> Result<Listed, Reason> {
         let sub = client.sub().to_owned();
-        let most = limits.neg_message_max;
+        let most = self.ctx.shared.limits.neg_message_max;
         let mut reserve = Some(self.reserve(most).await?);
         let open = Request {
             text: client.open(kinds).encode(),

@@ -13,7 +13,7 @@ use std::time::Duration;
 
 use bigbrotr_core::permit::{Permit, PoolKind};
 use bigbrotr_core::policy::KindList;
-use bigbrotr_core::reading::{End, Reason};
+use bigbrotr_core::reading::{End, LooksAt, Reason};
 use bigbrotr_core::refusal::Closed;
 use bigbrotr_core::relay_state::CheckReason;
 use bigbrotr_core::retry;
@@ -575,7 +575,7 @@ impl<R: Resolve + Send + Sync + 'static> Actor<R> {
                 closed: false,
                 old_sub: None,
             },
-            s: self.ctx.running(Access::Anon, Method::Live),
+            s: self.ctx.running(Access::Anon, LooksAt::Live),
             so_far_at: None,
             ping: Keepalive {
                 next: now + PING_EVERY,

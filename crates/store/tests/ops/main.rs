@@ -112,7 +112,7 @@ pub fn read(relay: RelayId, window: Window, until_ms: i64) -> ReadingRows {
         started_ms: until_ms - 60_000,
         ended_ms: until_ms,
         of: What::Past {
-            by_neg: false,
+            listed: None,
             window,
             end: End::Complete,
             judged: Judged::default(),

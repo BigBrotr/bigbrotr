@@ -83,11 +83,10 @@ SETTINGS index_granularity = 2048,           -- collect asks for the relays of s
 CREATE TABLE IF NOT EXISTS readings (
   relay      UInt32 CODEC(Delta, ZSTD(1)),              -- registry id of the address that was read
   started_at DateTime64(3) CODEC(Delta, ZSTD(1)),
-  method     Enum8('live' = 1, 'req' = 2, 'neg' = 3) CODEC(ZSTD(1)),
+  looks_at   Enum8('live' = 1, 'past' = 2) CODEC(ZSTD(1)), -- what comes from started_at to ended_at, or a created_at that is asked
   access     Enum8('anon' = 1, 'auth' = 2) CODEC(ZSTD(1)),
   kinds      Array(Tuple(UInt16, UInt16)) CODEC(ZSTD(1)), -- the kinds that were asked, as runs [first, last]
-  -- req and neg: the created_at that was asked, [t_from, t_to), and down to where all was read; 0 in a live one, which
-  -- hears what comes from started_at to ended_at
+  -- past: the created_at that was asked, [t_from, t_to), and down to where all was read; 0 in a live one
   t_from     UInt64 CODEC(ZSTD(1)),
   t_to       UInt64 CODEC(ZSTD(1)),
   reached    UInt64 CODEC(ZSTD(1)),
@@ -98,16 +97,18 @@ CREATE TABLE IF NOT EXISTS readings (
   received   UInt64 CODEC(ZSTD(1)),                     -- the events of the answers
   compared   UInt64 CODEC(ZSTD(1)),                     -- the copies known before that it judged: still there, or vanished
   rejected   Map(LowCardinality(String), UInt32) CODEC(ZSTD(1)), -- those that are not stored, by reason
-  unserved   UInt32 CODEC(ZSTD(1)),                     -- announced by NIP-77, asked for, and not served
+  listed     Nullable(UInt32) CODEC(ZSTD(1)),           -- the ids that the relay listed by NIP-77; NULL: it gave no list
+  unserved   UInt32 CODEC(ZSTD(1)),                     -- listed, asked for, and not served
   served_by_id UInt32 CODEC(ZSTD(1)),                   -- not in the answers, and served when asked by id
+  unanswered UInt32 CODEC(ZSTD(1)),                     -- known before, not in the answers, and no answer when asked by id
   bytes      UInt64 CODEC(ZSTD(1)),
   insert_day UInt16 CODEC(ZSTD(1)),
   INDEX insert_day_mm insert_day TYPE minmax GRANULARITY 1,
-  CONSTRAINT complete_is_whole CHECK method = 'live' OR (outcome = 'complete') = (reached <= t_from),
+  CONSTRAINT complete_is_whole CHECK looks_at = 'live' OR (outcome = 'complete') = (reached <= t_from),
   CONSTRAINT complete_has_no_reason CHECK (outcome = 'complete') = (reason = '')
 ) ENGINE = ReplacingMergeTree(ended_at)
 PARTITION BY toYYYYMM(started_at, 'UTC')
-ORDER BY (relay, started_at, method)
+ORDER BY (relay, started_at, looks_at)
 SETTINGS index_granularity = 1024, fsync_after_insert = 1, fsync_part_directory = 1, min_rows_to_fsync_after_merge = 1, storage_policy = 'record';
 
 CREATE TABLE IF NOT EXISTS relays (

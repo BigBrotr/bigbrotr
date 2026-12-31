@@ -9,7 +9,7 @@ use std::sync::Arc;
 
 use bigbrotr_core::{Kind, Window};
 
-use crate::reading::{FEW, Question, Settled};
+use crate::reading::{FEW, Order, Question, Settled};
 
 /// A piece of so many seconds that is still too large is read by pages.
 const SHORT: u64 = 60;
@@ -63,9 +63,9 @@ pub struct Listing {
 #[derive(Default)]
 struct Came {
     events: usize,
-    oldest: Option<u64>,
     /// It has an event that the list lacks.
     is_more: bool,
+    order: Order,
 }
 
 #[derive(Clone, Copy)]
@@ -76,7 +76,7 @@ enum Ask {
     /// The newest events of the piece.
     Top,
     Pages,
-    /// The rest of the time by pages: the relay has no lists.
+    /// The rest of the time by pages: the lists of the relay are of no use.
     Rest,
 }
 
@@ -160,23 +160,22 @@ impl Listing {
 
     /// A valid event of the answer to `Next::Ask`, of its time and its kinds.
     pub fn event(&mut self, created_at: u64, is_announced: bool) {
-        let oldest = self.came.oldest.unwrap_or(created_at);
-        self.came = Came {
-            events: self.came.events + 1,
-            oldest: Some(oldest.min(created_at)),
-            is_more: self.came.is_more || !is_announced,
-        };
+        let came = &mut self.came;
+        came.events += 1;
+        came.is_more |= !is_announced;
+        came.order.next(created_at);
     }
 
     /// The answer to `Next::Ask` came to its end (`EOSE`). `Some`: the list proved the piece.
     pub fn answered(&mut self) -> Option<Settled> {
         let came = std::mem::take(&mut self.came);
-        // The list has events there, so an answer with none proves nothing.
-        let is_same = came.events > 0 && !came.is_more;
+        // The list has events there, so an answer with none proves nothing. One with many can be cut: it has to show that it
+        // gives the newest first.
+        let is_true = came.events < FEW || came.order.falls();
+        let is_proof = came.events > 0 && !came.is_more && is_true;
         self.ask = match self.ask {
-            // Many events of the one second and none older: the relay can have cut its answer there.
-            Ask::Below(at) if is_same && (came.events < FEW || came.oldest < Some(at)) => Ask::Top,
-            Ask::Top if is_same => return Some(self.settle()),
+            Ask::Below(_) if is_proof => Ask::Top,
+            Ask::Top if is_proof => return Some(self.settle()),
             Ask::Below(_) | Ask::Top => Ask::Pages,
             ask => ask,
         };
@@ -187,6 +186,11 @@ impl Listing {
     pub fn broken(&mut self) {
         self.came = Came::default();
         self.ask = Ask::Pages;
+    }
+
+    /// The relay does not give by their ids the events that it lists: the rest goes by pages.
+    pub fn gives_up(&mut self) {
+        self.ask = Ask::Rest;
     }
 
     /// The time of `Next::Pages` was read to its end.
@@ -206,7 +210,7 @@ impl Listing {
         self.length = self.length.saturating_add(more);
         Settled {
             window,
-            is_read: true,
+            unread: Vec::new(),
         }
     }
 }

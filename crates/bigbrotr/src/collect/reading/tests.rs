@@ -8,8 +8,7 @@ use super::{Asked, How, IDS, Next, Past, Read, Step, bottom};
 
 const NOTE: Kind = Kind(1);
 const PROFILE: Kind = Kind(0);
-/// Relays give it only to those who take part.
-const PRIVATE: Kind = Kind(4);
+const LETTER: Kind = Kind(4);
 const START: i64 = 1_000_000;
 const NOW: i64 = START + 500;
 
@@ -177,7 +176,7 @@ fn made(r: &mut Rng) -> Vec<Made> {
     (0..events)
         .map(|n| {
             let place = place(r.below(SECONDS), n);
-            let kind = r.of(&[NOTE, NOTE, PROFILE, PRIVATE]);
+            let kind = r.of(&[NOTE, NOTE, PROFILE, LETTER]);
             let is_there = !r.one_in(3);
             let known = (!r.one_in(3)).then(|| Copy {
                 seq: u16::try_from(r.below(4)).unwrap(),
@@ -202,8 +201,9 @@ fn made(r: &mut Rng) -> Vec<Made> {
 /// Made relays against a plain model. When a reading ends, whole or broken off, the record says of each event under these
 /// rules what is true, with one row for each change and none for what it said already:
 /// - what came, or was announced, is there;
-/// - what did not come, and does not come when it is asked by its id, vanished: only where all was judged, and only if the
-///   reading would have shown it, so not in a second with more copies than a piece has room for;
+/// - what did not come vanished when the relay did not give it either as it was asked by its id: only where all was judged, and
+///   not in a second with more copies than a piece has room for;
+/// - where the relay gave no answer to that question, nothing changed;
 /// - of all else the record says what it said before.
 #[test]
 fn the_record_says_what_the_reading_saw() {
@@ -215,7 +215,7 @@ fn the_record_says_what_the_reading_saw() {
         let by_lists = r.one_in(2);
         let asked = Asked {
             kinds: r
-                .of(&[&[NOTE, PROFILE, PRIVATE][..], &[NOTE]])
+                .of(&[&[NOTE, PROFILE, LETTER][..], &[NOTE]])
                 .iter()
                 .copied()
                 .collect(),
@@ -240,6 +240,7 @@ fn the_record_says_what_the_reading_saw() {
         let before = record.clone();
         let mut past = Past::new(asked.clone());
         let mut came: BTreeMap<Place, Method> = BTreeMap::new();
+        let mut unanswered = HashSet::new();
         let mut judged = window.t_to;
         let serves = |past: &mut Past, record: &mut Record, e: &Made| {
             let how = if e.is_stored { How::Served } else { How::New };
@@ -276,12 +277,7 @@ fn the_record_says_what_the_reading_saw() {
                 let gone = here.iter().filter(|e| is_known(e) && !listed(e));
                 let need = here.iter().filter(listed).filter(|e| !is_known(e));
                 let (stored, lacks): (Vec<&&Made>, Vec<&&Made>) = need.partition(|e| e.is_stored);
-                past.announced(
-                    stretch,
-                    gone.map(|e| e.place.1).collect(),
-                    lacks.iter().map(|e| e.place.1).collect(),
-                    NOW,
-                );
+                past.announced(stretch, gone.map(|e| e.place.1).collect(), NOW);
                 for e in stored {
                     past.came(e.place, e.kind, How::Announced, NOW);
                 }
@@ -308,9 +304,9 @@ fn the_record_says_what_the_reading_saw() {
                 break true;
             }
             from = stretch.t_from;
-            let mut given = None;
+            let mut not_given = None;
             loop {
-                let step = past.judge(from, given.as_ref(), NOW);
+                let step = past.judge(from, not_given.as_ref(), NOW);
                 let (ids, down) = settles(&mut past, step, &mut record, most);
                 judged = judged.min(down);
                 if ids.is_empty() {
@@ -319,13 +315,19 @@ fn the_record_says_what_the_reading_saw() {
                 if r.one_in(12) {
                     break 'read true;
                 }
+                if r.one_in(4) {
+                    unanswered.extend(ids);
+                    not_given = Some(HashSet::new());
+                    continue;
+                }
                 let gives = |e: &&Made| e.is_there && ids.contains(&e.place.1);
                 let of: Vec<&Made> = events.iter().filter(gives).collect();
                 for e in &of {
                     serves(&mut past, &mut record, e);
                     came.insert(e.place, Method::Req);
                 }
-                given = Some(of.iter().map(|e| e.place.1).collect::<HashSet<_>>());
+                let lacks = |id: &EventId| of.iter().all(|e| e.place.1 != *id);
+                not_given = Some(ids.into_iter().filter(lacks).collect::<HashSet<_>>());
             }
             assert_eq!(judged, from, "{seed}");
             if from == window.t_from {
@@ -353,9 +355,8 @@ fn the_record_says_what_the_reading_saw() {
             };
             let now = now.unwrap();
             let shows = (access == Access::Auth || k.access == Access::Anon)
-                && (by_lists || !k.is_only_announced)
                 && k.noticed_ms < START
-                && e.kind != PRIVATE
+                && !unanswered.contains(&e.place.1)
                 && !found.unread.contains(&e.place.0);
             let want = match came.get(&e.place) {
                 // A list that was announced and not compared before the end says nothing.
@@ -385,97 +386,7 @@ fn the_record_says_what_the_reading_saw() {
         );
         if !is_broken {
             assert_eq!(record.rows, rows, "{seed}");
-            let lacks = |e: &&Made| {
-                let is_known = e
-                    .known
-                    .is_some_and(|k| k.is_there() && k.noticed_ms < START);
-                is_asked(e)
-                    && e.is_there
-                    && e.is_announced
-                    && !e.is_shown
-                    && !(is_known || e.is_stored)
-            };
-            let unserved = if by_lists {
-                events.iter().filter(lacks).count()
-            } else {
-                0
-            };
-            assert_eq!(
-                past.found().unserved,
-                u32::try_from(unserved).unwrap(),
-                "{seed}"
-            );
         }
     }
     assert!(vanished > 10_000 && kept > 10_000, "{vanished} {kept}");
-}
-
-/// The relay is read whole at once, and gives of what is asked by id those of `holds`. Returns the record and how many ids
-/// were asked.
-fn read(
-    asked: Asked,
-    known: &[Copy],
-    came: &[&Copy],
-    holds: &HashSet<EventId>,
-) -> (Record, usize, u32) {
-    let mut record = Record::of(known.iter().copied());
-    let mut past = Past::new(asked);
-    for k in came {
-        past.came((k.created_at, k.id), k.kind, How::Served, NOW);
-    }
-    let (mut ids, mut given) = (0, None);
-    loop {
-        let step = past.judge(0, given.as_ref(), NOW);
-        let (ask, _) = settles(&mut past, step, &mut record, 1_000_000);
-        if ask.is_empty() {
-            return (record, ids, past.found().served_by_id);
-        }
-        ids += ask.len();
-        let gives: HashSet<EventId> = ask.into_iter().filter(|id| holds.contains(id)).collect();
-        for k in known.iter().filter(|k| gives.contains(&k.id)) {
-            past.came((k.created_at, k.id), k.kind, How::Served, NOW);
-        }
-        given = Some(gives);
-    }
-}
-
-fn gone(record: &Record) -> Vec<&Copy> {
-    record.copies.values().filter(|k| !k.is_there()).collect()
-}
-
-/// 500 of them speak for all, as nothing that is older came.
-#[test]
-fn a_relay_that_dropped_what_is_old_is_not_asked_for_each_event() {
-    let all: Vec<Copy> = (0..5_000).map(|n| copy(place(n, n), NOTE)).collect();
-    let left: Vec<&Copy> = all[4_000..].iter().collect();
-    let (record, ids, _) = read(asked(5_000), &all, &left, &HashSet::new());
-    assert_eq!((gone(&record).len(), ids), (4_000, IDS));
-
-    // It gives one of those that are asked for all of them: then each one is asked.
-    let one = HashSet::from([all[3_999].id]);
-    let (record, ids, by_id) = read(asked(5_000), &all, &left, &one);
-    assert_eq!((gone(&record).len(), by_id), (3_999, 1));
-    assert_eq!(ids, IDS + 3_999);
-}
-
-/// It keeps the profiles of all times and the notes of the last days.
-#[test]
-fn a_relay_that_drops_one_kind_is_asked_for_some_of_the_kind() {
-    let kind = |n| if n % 10 == 0 { PROFILE } else { NOTE };
-    let all: Vec<Copy> = (0..10_000).map(|n| copy(place(n, n), kind(n))).collect();
-    let left = all
-        .iter()
-        .filter(|k| k.kind == PROFILE || k.created_at > 8_000);
-    let left: Vec<&Copy> = left.collect();
-    let (record, ids, _) = read(asked(10_000), &all, &left, &HashSet::new());
-    let gone = gone(&record);
-    assert_eq!(gone.len(), 7_200);
-    assert!(ids <= IDS && gone.iter().all(|k| k.kind == NOTE));
-}
-
-#[test]
-fn a_relay_that_shows_nothing_has_lost_all() {
-    let all = [copy(place(1, 1), NOTE), copy(place(2, 2), PROFILE)];
-    let (record, ids, _) = read(asked(10), &all, &[], &HashSet::new());
-    assert_eq!((gone(&record).len(), ids), (2, 2));
 }

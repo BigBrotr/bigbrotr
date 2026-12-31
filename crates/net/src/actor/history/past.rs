@@ -1,20 +1,20 @@
 //! One reading of the past of a relay: the events of a time, the newest first, by the lists of the relay where it has some
 //! and by pages where not. The questions come from `listing` and `reading`; this file sends them, gives collect what comes,
 //! and says how far down all is read. A time counts as read only once it is judged too: collect names the known copies of it
-//! that did not come, and each is asked once by id. That goes stretch by stretch, however the reading ends, so a relay that
-//! breaks off after every few answers is read on from where it was.
+//! that did not come, and each is asked by its id (`by_id`); of a relay that does not answer such questions the time counts as
+//! read all the same, and nothing is said of those copies. That goes stretch by stretch, however the reading ends, so a relay
+//! that breaks off after every few answers is read on from where it was.
 
 use std::collections::HashSet;
 use std::sync::Arc;
 use std::time::Duration;
 
-use bigbrotr_core::reading::{End, Reason};
-use bigbrotr_core::verify::{Admitted, Reject};
-use bigbrotr_core::{Access, EventId, Kind, Method, Window};
+use bigbrotr_core::reading::{End, LooksAt, Reason};
+use bigbrotr_core::{Access, EventId, Kind, Window};
 use tokio::sync::oneshot;
 
 use super::lists::Listed;
-use super::{Answer, Given, History, Login, Sub};
+use super::{Answer, Given, History, Login, Seen, Sub};
 use crate::actor::{Began, Ended, Order, Report, Running, Verdict, begins, stop_signal};
 use crate::dial::Resolve;
 use crate::listing::{self, Compared, Listing};
@@ -29,7 +29,6 @@ struct Past {
     kinds: Option<Arc<[Kind]>>,
     /// The events of one question.
     events: usize,
-    proof: u64,
     /// The clock time at which the turn of the relay is over.
     until: Duration,
     /// All from this second up is settled.
@@ -38,38 +37,24 @@ struct Past {
     judged: u64,
     /// The events that collect holds from the lists alone: announced, and not given as a body.
     announced: u64,
+    /// The ids that the list of this piece has, and that the relay did not give.
+    unserved: HashSet<EventId>,
+    /// An event that the relay gave just now.
+    sign: Option<EventId>,
+    /// The relay answers questions by id, as far as this reading knows.
+    asks_ids: bool,
     /// The events that came, or were announced, before the stretch that runs, and those at which it is judged. The first
     /// one is a single answer, and each is twice as long as the one before, up to `Limits::stretch`: a relay that gives one
     /// answer a time still gets on.
     before: u64,
     stretch: u64,
-    /// Why the last answer was broken: the reason of a reading that ends in trouble.
-    broken: Option<Reason>,
 }
 
-/// A valid event of an answer, also one that this installation does not keep.
-struct Seen {
-    id: EventId,
-    created_at: u64,
-    /// `None`: its kind is not kept.
-    kind: Option<Kind>,
-}
-
-impl Seen {
-    fn of(copy: Result<&Admitted, Reject>) -> Option<Seen> {
-        match copy {
-            Ok(copy) => Some(Seen {
-                id: copy.event().id,
-                created_at: copy.event().created_at,
-                kind: Some(copy.event().kind),
-            }),
-            Err(Reject::Skipped { id, created_at }) => Some(Seen {
-                id,
-                created_at,
-                kind: None,
-            }),
-            Err(_) => None,
-        }
+impl Past {
+    /// The piece of a list is over.
+    fn counts(&mut self) {
+        let unserved = u32::try_from(self.unserved.drain().count()).unwrap_or(u32::MAX);
+        self.s.unserved = self.s.unserved.saturating_add(unserved);
     }
 }
 
@@ -95,30 +80,27 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
     async fn reads(&mut self, order: &Order, access: Access) -> Ended {
         // A login is for a socket and its subscriptions; the lists are read without one.
         let known = order.known.clone().filter(|_| access == Access::Anon);
-        let method = match known {
-            Some(_) => Method::Neg,
-            None => Method::Req,
-        };
         let mut p = Past {
-            s: self.ctx.running(access, method),
+            s: self.ctx.running(access, LooksAt::Past),
             sub: self.sub(),
             kinds: self.ctx.history.part(order.part),
             events: self.ctx.at_most(order.events),
-            proof: order.proof,
             until: self.ctx.shared.clock.now() + order.turn,
             settled: order.window.t_to,
             judged: order.window.t_to,
             announced: 0,
+            unserved: HashSet::new(),
+            sign: None,
+            asks_ids: true,
             before: 0,
             stretch: 1,
-            broken: None,
         };
         p.s.started_ms = begins(&mut self.begun_ms, p.s.started_ms);
         let began = Began {
             relay: self.ctx.relay,
             started_ms: p.s.started_ms,
             access,
-            method,
+            looks_at: LooksAt::Past,
             window: order.window,
             kinds: p.kinds.clone(),
         };
@@ -144,13 +126,16 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
 
     /// `window` by pages, down to its first second or as far as the relay lets us.
     async fn by_pages(&mut self, window: Window, p: &mut Past) -> Result<(), Reason> {
-        let mut reading = Reading::new(window, p.kinds.clone(), p.events, p.proof);
+        let mut reading = Reading::new(window, p.kinds.clone(), p.events, self.now_s());
+        // Why the last answer broke, and why the last one that did.
+        let (mut now, mut last) = (None, None);
         loop {
             let question = match reading.next() {
                 reading::Next::Ask(question) => question.clone(),
                 reading::Next::Done => return Ok(()),
                 reading::Next::Trouble if reading.is_wrong() => return Err(Reason::BadEvents),
-                reading::Next::Trouble => return Err(p.broken.unwrap_or(Reason::NoAnswer)),
+                reading::Next::Trouble => return Err(now.unwrap_or(Reason::GaveNothing)),
+                reading::Next::Stuck => return Err(last.unwrap_or(Reason::NoAnswer)),
             };
             let answer = self
                 .question(question, p, |seen| match seen {
@@ -163,13 +148,13 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
                 .await?;
             match answer {
                 Ok(()) => {
-                    p.broken = None;
+                    now = None;
                     if let Some(settled) = reading.answered() {
                         self.settled(settled, p).await?;
                     }
                 }
                 Err(reason) => {
-                    p.broken = Some(reason);
+                    (now, last) = (Some(reason), Some(reason));
                     reading.broken();
                 }
             }
@@ -210,15 +195,12 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
                     let held = there.len() + need.len();
                     gone.iter().for_each(|id| _ = listed.remove(id));
                     listed.extend(there.iter().map(|(_, id)| *id));
-                    let came = match self.announced(piece, need, gone, room, p).await {
-                        // The pages ask for the login, and get as far as the relay lets anyone read.
-                        Err(reason) if reason.wants_login() => {
-                            listing.broken();
-                            continue;
-                        }
-                        came => came?,
+                    let Some(came) = self.announced(piece, need, gone, room, p).await? else {
+                        // A list of ids that nobody can ask for.
+                        listing.gives_up();
+                        continue;
                     };
-                    served = came.ids;
+                    served = came.found.given;
                     // Those that came count with the answers.
                     let lists = held.saturating_sub(served.len());
                     p.announced += u64::try_from(lists).unwrap_or(u64::MAX);
@@ -248,6 +230,7 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
                         Err(reason) if !reason.wants_login() => return Err(reason),
                         Ok(Ok(())) => {
                             if let Some(settled) = listing.answered() {
+                                p.counts();
                                 self.settled(settled, p).await?;
                             }
                         }
@@ -256,14 +239,15 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
                 }
                 listing::Next::Pages(piece) => {
                     self.by_pages(piece, p).await?;
+                    p.counts();
                     listing.paged();
                 }
             }
         }
     }
 
-    /// What the relay announces goes to collect, which names the ids whose body it lacks; they are asked here. What
-    /// came of them. An id that the relay does not serve stays announced, which collect counts.
+    /// What the relay announces goes to collect, which names the ids whose body it lacks; they are asked here. What came of
+    /// them; `None`: the relay does not answer such questions.
     async fn announced(
         &mut self,
         window: Window,
@@ -271,7 +255,7 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
         gone: Vec<EventId>,
         room: ListPermit,
         p: &mut Past,
-    ) -> Result<Given, Reason> {
+    ) -> Result<Option<Given>, Reason> {
         let (reply, lacks) = oneshot::channel();
         let announced = Report::Announced {
             relay: self.ctx.relay,
@@ -283,17 +267,29 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
         };
         self.ctx.report(announced).await;
         let lacks = self.reply(lacks).await?;
-        if lacks.is_empty() {
-            return Ok(Given::default());
+        let given = self.gives(lacks, p).await?;
+        p.unserved.extend(&given.found.not_given);
+        Ok(p.asks_ids.then_some(given))
+    }
+
+    /// Asks for `ids`, when the relay answers such questions.
+    async fn gives(&mut self, mut ids: Vec<EventId>, p: &mut Past) -> Result<Given, Reason> {
+        if !p.asks_ids {
+            ids.clear();
         }
-        self.may_go_on(p)?;
-        let given = self.by_ids(&lacks, &mut p.sub, &mut p.s).await;
-        given.broken.map_or(Ok(given), Err)
+        let mut given = self
+            .by_ids(ids, p.sign, p.until, &mut p.sub, &mut p.s)
+            .await;
+        let bad = std::mem::take(&mut given.bad);
+        given.found.not_given.retain(|id| !bad.contains(id));
+        p.sign = given.found.sign;
+        p.asks_ids &= given.found.is_answered();
+        given.stopped.map_or(Ok(given), Err)
     }
 
     /// The settled time that is not judged yet: what collect names is asked by id, a question at a time, until it names none.
     async fn judge(&mut self, p: &mut Past) -> Result<(), Reason> {
-        let mut given = None;
+        let mut not_given = None;
         while p.settled < p.judged {
             let (reply, verdict) = oneshot::channel();
             let end = End::Short {
@@ -304,7 +300,7 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
             let judge = Report::Judge {
                 relay: self.ctx.relay,
                 from: p.settled,
-                given: given.take(),
+                not_given: not_given.take(),
                 so_far: self.ctx.so_far(&p.s, end, now_ms),
                 reply,
             };
@@ -315,11 +311,7 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
                 break;
             }
             p.judged = judged.clamp(p.settled, p.judged);
-            self.may_go_on(p)?;
-            let answer = self.by_ids(&ask, &mut p.sub, &mut p.s).await;
-            // An answer that broke does not say that the relay lacks the others.
-            answer.broken.map_or(Ok(()), Err)?;
-            given = Some(answer.ids);
+            not_given = Some(self.gives(ask, p).await?.found.not_given);
         }
         Ok(())
     }
@@ -340,13 +332,21 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
             until: Some(q.until),
             limit: u32::try_from(limit).ok(),
         };
+        let (sign, unserved) = (&mut p.sign, &mut p.unserved);
         let answer = self
             .ask(
                 |sub| ClientMsg::Req { sub, filter },
                 limit,
                 &mut p.sub,
                 &mut p.s,
-                |copy| event(Seen::of(copy)),
+                |copy| {
+                    let seen = Seen::of(copy);
+                    if let Some(seen) = &seen {
+                        *sign = seen.sign().or(*sign);
+                        unserved.remove(&seen.id);
+                    }
+                    event(seen)
+                },
             )
             .await;
         match answer {

@@ -635,12 +635,13 @@ SELECT method, outcome, reason, count() AS readings FROM bb.reading WHERE relay_
 | reached | Nullable(UInt64) | req, neg: all from here up to t_to was read but the seconds of unread, and nothing below it. |
 | unread | Array(UInt64) | Seconds with more events than the relay shows in an answer: of these the reading says nothing. |
 | outcome | Enum8('complete' = 1, 'interrupted' = 2, 'refused' = 3) | complete: it got to its end; refused: the relay said no. |
-| reason | Nullable(String) | Why it is not complete: a word of NIP-01 that the relay sent, or one of ours (connection-lost, no-answer, too-old, too-large, bad-events, turn-over, stopped, paused). |
+| reason | Nullable(String) | Why it is not complete: a word of NIP-01 that the relay sent, or one of ours (connection-lost, no-answer, gave-nothing, too-old, too-large, bad-events, turn-over, stopped, paused). |
 | received | UInt64 | Events of the answers. |
 | compared | UInt64 | Copies known before that it judged: still there, or vanished. |
 | rejected | Map(String, UInt32) | Events that were not stored, by reason. |
 | unserved | UInt32 | Announced by NIP-77, asked for, and not served. |
 | served_by_id | UInt32 | Not in the answers, and served when asked by id. |
+| unanswered | UInt32 | Copies known before that did not come, and the relay gave no answer when it was asked for them by id: nothing changes for them. |
 | bytes | UInt64 | Bytes received. |
 
 ## bb.relay

@@ -203,6 +203,11 @@ impl Client {
         }
     }
 
+    /// The ids that came by now and are not in the local set; `None`: no frame of a list came.
+    pub fn came(&self) -> Option<usize> {
+        (self.rounds > 0).then_some(self.need.len())
+    }
+
     /// The step after a `NEG-MSG` or a `NEG-ERR` of the relay.
     pub fn on_msg(&mut self, msg: &RelayMsg<'_>) -> Step {
         if self.ended {

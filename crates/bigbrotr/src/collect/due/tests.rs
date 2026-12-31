@@ -3,7 +3,7 @@ use std::collections::HashMap;
 use bigbrotr_core::Window;
 use proptest::prelude::*;
 
-use super::{DAY, HOUR, LATE, LONGEST, Now, Times, Why, proof, rest, wait};
+use super::{DAY, HOUR, LATE, LONGEST, Now, Times, Why, rest, wait};
 
 /// Noon of a day that is long after the oldest second wanted.
 const NOW: u64 = 1_000 * DAY + 12 * HOUR;
@@ -161,9 +161,6 @@ fn how_long_a_relay_waits() {
     assert_eq!(rest(10, 25), 30, "a quarter of its time");
     assert_eq!((rest(10, 100), rest(0, 25)), (0, 0));
     assert_eq!([0, 90, 9 * DAY].map(|t| wait(NOW - t, NOW)), [60, 90, DAY]);
-    assert_eq!(proof(None, NOW), NOW - HOUR);
-    assert_eq!(proof(Some(NOW - 60), NOW), NOW - HOUR);
-    assert_eq!(proof(Some(NOW - 3 * DAY), NOW), NOW - 3 * DAY);
 }
 
 /// A reading says nothing of what is dated after its start, as a clock that stepped back can make it.

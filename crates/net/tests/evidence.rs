@@ -160,6 +160,6 @@ async fn what_each_five_minutes_brought() {
         .filter(|f| !f.out && f.head().0 == "EVENT");
     assert_eq!(
         told.iter().map(|d| d.events).sum::<u64>(),
-        wire.count() as u64
+        u64::try_from(wire.count()).unwrap()
     );
 }

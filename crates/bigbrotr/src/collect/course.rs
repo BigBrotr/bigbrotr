@@ -43,8 +43,6 @@ pub(super) struct Job {
 pub(super) struct Asks {
     pub(super) part: Part,
     pub(super) window: Window,
-    /// A second at or below which the relay has an event, as far as that can be known.
-    pub(super) proof: u64,
     pub(super) of: Of,
 }
 
@@ -132,7 +130,6 @@ impl Course {
             Some(job) => Asks {
                 part: Part::All,
                 window: job.window,
-                proof: self.proof(job.window, now),
                 of: Of::Job(job.id),
             },
             None => self.due(wants, now)?,
@@ -169,7 +166,6 @@ impl Course {
                     t_to: window.t_to + ahead,
                     ..window
                 },
-                proof: self.proof(window, now),
                 of: Of::Due(why),
             });
         }
@@ -178,15 +174,8 @@ impl Course {
         Some(Asks {
             part: Part::Present,
             window,
-            proof: self.proof(window, now),
             of: Of::Due(why),
         })
-    }
-
-    /// The relay has to show that it answers with an event from before it got stuck, where it is asked to pass that.
-    fn proof(&self, window: Window, now: u64) -> u64 {
-        let stuck = self.stuck.filter(|s| window.t_from < s.at);
-        due::proof(stuck.map(|s| s.since), now)
     }
 
     pub(super) fn has_lists(&self, now: u64) -> bool {

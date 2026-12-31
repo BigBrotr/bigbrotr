@@ -10,7 +10,7 @@ use std::collections::HashSet;
 use std::time::Duration;
 
 use bigbrotr_core::reading::{End, Reason};
-use bigbrotr_core::{Event, EventId, Method, RelayId, Window};
+use bigbrotr_core::{Event, EventId, RelayId, Window};
 use bigbrotr_net::actor::{Report, Stop};
 use bigbrotr_net::neg::ListRoom;
 use bigbrotr_replay::fixtures::{SYNTHETIC_BASE, synthetic_at};
@@ -24,7 +24,7 @@ const ID_BYTES: u64 = 40;
 
 /// The last `n` seconds, with one event each.
 fn window(n: usize) -> (Window, Vec<Event>) {
-    let from = SYNTHETIC_BASE - n as u64;
+    let from = SYNTHETIC_BASE - u64::try_from(n).unwrap();
     let window = Window {
         t_from: from,
         t_to: SYNTHETIC_BASE,
@@ -46,7 +46,7 @@ fn why(read: &Read) -> Option<Reason> {
 }
 
 /// A set above what the relay compares, or above what we keep, is cut into pieces that cover all of it: what the relay has
-/// is there, and what it lost is gone.
+/// is there, what it lost is gone, and no id counts twice.
 #[tokio::test(start_paused = true)]
 async fn a_set_too_large_is_cut() {
     let (window, corpus) = window(1_700);
@@ -64,7 +64,7 @@ async fn a_set_too_large_is_cut() {
         let mut record = Record::of(&half);
         let read = run.read(record.order(window, true), &mut record).await;
         assert_eq!((why(&read), read.read()), (None, window));
-        assert_eq!(read.began.method, Method::Neg);
+        assert_eq!(read.ended().listed, u32::try_from(kept.len()).ok());
         let there: HashSet<EventId> = record.there(window).collect();
         assert_eq!(there, kept.iter().map(|e| e.id).collect());
         assert_eq!(record.gone.len(), lost.len() / 2);
@@ -168,7 +168,7 @@ async fn a_long_list_is_judged_in_parts() {
     };
     let net = relay_of(&corpus, nip77).await;
     let mut spawn = Spawn::of(&net, 0).history();
-    spawn.limits.stretch = STRETCH as u64;
+    spawn.limits.stretch = u64::try_from(STRETCH).unwrap();
     let mut run = spawn.start();
     let mut record = Record {
         bodies: corpus.iter().map(|e| e.id).collect(),

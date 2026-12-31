@@ -170,12 +170,13 @@ CREATE OR REPLACE VIEW bb.reading (
   reached      Nullable(UInt64)              COMMENT 'req, neg: all from here up to t_to was read but the seconds of unread, and nothing below it.',
   unread       Array(UInt64)                 COMMENT 'Seconds with more events than the relay shows in an answer: of these the reading says nothing.',
   outcome      Enum8('complete' = 1, 'interrupted' = 2, 'refused' = 3) COMMENT 'complete: it got to its end; refused: the relay said no.',
-  reason       Nullable(String)              COMMENT 'Why it is not complete: a word of NIP-01 that the relay sent, or one of ours (connection-lost, no-answer, too-old, too-large, bad-events, turn-over, stopped, paused).',
+  reason       Nullable(String)              COMMENT 'Why it is not complete: a word of NIP-01 that the relay sent, or one of ours (connection-lost, no-answer, gave-nothing, too-old, too-large, bad-events, turn-over, stopped, paused).',
   received     UInt64                        COMMENT 'Events of the answers.',
   compared     UInt64                        COMMENT 'Copies known before that it judged: still there, or vanished.',
   rejected     Map(String, UInt32)           COMMENT 'Events that were not stored, by reason.',
   unserved     UInt32                        COMMENT 'Announced by NIP-77, asked for, and not served.',
   served_by_id UInt32                        COMMENT 'Not in the answers, and served when asked by id.',
+  unanswered   UInt32                        COMMENT 'Copies known before that did not come, and the relay gave no answer when it was asked for them by id: nothing changes for them.',
   bytes        UInt64                        COMMENT 'Bytes received.'
 ) AS
 SELECT r.url AS url, s.relay AS relay_id, s.started_at AS started_at, s.ended_at AS ended_at, toString(s.method) AS method, toString(s.access) AS access,
@@ -183,7 +184,7 @@ SELECT r.url AS url, s.relay AS relay_id, s.started_at AS started_at, s.ended_at
        if(s.method = 'live', NULL, s.t_from) AS t_from, if(s.method = 'live', NULL, s.t_to) AS t_to,
        if(s.method = 'live', NULL, s.reached) AS reached, s.unread AS unread, s.outcome AS outcome, nullIf(toString(s.reason), '') AS reason,
        s.received AS received, s.compared AS compared, CAST(s.rejected, 'Map(String, UInt32)') AS rejected,
-       s.unserved AS unserved, s.served_by_id AS served_by_id, s.bytes AS bytes
+       s.unserved AS unserved, s.served_by_id AS served_by_id, s.unanswered AS unanswered, s.bytes AS bytes
 FROM bigbrotr.readings AS s FINAL
 LEFT JOIN (SELECT id, argMax(url, discovered_at) AS url FROM bigbrotr.relays GROUP BY id) AS r ON r.id = s.relay
 SETTINGS do_not_merge_across_partitions_select_final = 1, join_use_nulls = 0

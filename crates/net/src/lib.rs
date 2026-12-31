@@ -6,6 +6,7 @@ pub mod actor;
 pub mod addr;
 pub mod auth;
 pub mod bandwidth;
+pub mod by_id;
 pub mod dial;
 pub mod fetch;
 pub mod limit;

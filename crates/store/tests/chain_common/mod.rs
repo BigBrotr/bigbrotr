@@ -171,7 +171,7 @@ pub(crate) fn reading(relay: RelayId, window: Window, nth: i64) -> Reading {
         started_ms: STARTED_MS + nth,
         ended_ms: STARTED_MS + nth + LASTED_MS,
         of: What::Past {
-            by_neg: false,
+            listed: None,
             window,
             end: End::Complete,
             judged: Judged::default(),

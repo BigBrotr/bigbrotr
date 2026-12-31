@@ -16,7 +16,7 @@ use std::time::Duration;
 
 use bigbrotr_core::doc::Provenance;
 use bigbrotr_core::permit::{Permit, PoolKind};
-use bigbrotr_core::reading::Reason;
+use bigbrotr_core::reading::{LooksAt, Reason};
 use bigbrotr_core::verify::Admitted;
 use bigbrotr_core::{EventId, Method, RelayId, Window};
 use bigbrotr_net::actor::{Fingerprints, Report, Sinks, Skipped};
@@ -541,7 +541,7 @@ impl Stage {
             Report::Skipped(k) => self.skipped(&k),
             Report::Began(b) => {
                 self.rejected
-                    .insert((b.relay, b.method == Method::Live), BTreeMap::new());
+                    .insert((b.relay, b.looks_at == LooksAt::Live), BTreeMap::new());
                 self.readings.began(b);
             }
             Report::Settled { relay, settled } => self.readings.settled(relay, settled),
@@ -567,20 +567,20 @@ impl Stage {
             }
             Report::Judge {
                 from,
-                given,
+                not_given,
                 so_far,
                 reply,
                 ..
             } => {
                 self.rejects(so_far.relay, false, &so_far.rejected, so_far.ended_ms);
-                self.readings.judge(so_far, from, given, reply);
+                self.readings.judge(so_far, from, not_given, reply);
             }
             Report::SoFar(e) => {
                 self.rejects(e.relay, true, &e.rejected, e.ended_ms);
                 self.readings.so_far(&e);
             }
             Report::Ended(e) => {
-                let is_live = e.method == Method::Live;
+                let is_live = e.looks_at == LooksAt::Live;
                 self.rejects(e.relay, is_live, &e.rejected, e.ended_ms);
                 self.rejected.remove(&(e.relay, is_live));
                 if is_live {
@@ -727,7 +727,7 @@ impl Stage {
         }
         drop(map);
         let at_ms = self.clock.now_ms();
-        let announced = (known, list.gone, &lacks[..]);
+        let announced = (known, list.gone);
         self.readings
             .announced((list.of, list.window), announced, list.room, at_ms);
         if let Some(relay) = self.readings.relay(list.of) {

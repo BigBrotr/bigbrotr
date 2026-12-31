@@ -17,7 +17,7 @@ use bigbrotr_core::policy::Selector;
 use bigbrotr_core::reading::{End, Reason};
 use bigbrotr_core::refusal::Closed;
 use bigbrotr_core::sign::Signer;
-use bigbrotr_core::{Access, Event, EventId, Kind, KindPolicy, Level, Method, Window};
+use bigbrotr_core::{Access, Event, EventId, Kind, KindPolicy, Level, Window};
 use bigbrotr_net::actor::{Handle, Report, Stop};
 use bigbrotr_net::addr::Clock;
 use bigbrotr_replay::fixtures::{SYNTHETIC_BASE, synthetic_at};
@@ -38,7 +38,7 @@ fn day() -> Window {
 
 /// `n` events in the last `n` seconds of `day`, some of them in the same second.
 fn corpus(n: usize) -> Vec<Event> {
-    synthetic_at(n, SYNTHETIC_BASE - n as u64)
+    synthetic_at(n, SYNTHETIC_BASE - u64::try_from(n).unwrap())
 }
 
 async fn relay_of(corpus: Vec<Event>) -> (Arc<bigbrotr_replay::Handle>, Run) {
@@ -62,7 +62,7 @@ fn ids<'a>(of: impl IntoIterator<Item = &'a Event>) -> HashSet<EventId> {
 fn holds<'a>(read: &Read, has: impl Iterator<Item = &'a Event> + Clone, name: &str) {
     let named = |at: u64| {
         let mut of = read.settled.iter();
-        of.any(|s| !s.is_read && s.window.contains(at))
+        of.any(|s| s.unread.contains(&at))
     };
     let missing = |claimed: Window, came: &HashSet<EventId>| {
         let of = has.clone().filter(|e| claimed.contains(e.created_at));
@@ -95,8 +95,8 @@ async fn a_reading_brings_all_of_its_time() {
         let mut record = Record::default();
         let read = run.read(record.order(day(), lists), &mut record).await;
         assert_eq!(read.ended().end, End::Complete, "lists {lists}");
-        let method = if lists { Method::Neg } else { Method::Req };
-        assert_eq!((read.began.method, read.read()), (method, day()));
+        let listed = lists.then_some(u32::try_from(corpus.len()).unwrap());
+        assert_eq!((read.ended().listed, read.read()), (listed, day()));
         assert_eq!(read.ended().has_lists, lists.then_some(true));
         holds(&read, corpus.iter(), "honest");
         assert!(read.ids().values().all(|n| *n == 1), "lists {lists}");
@@ -176,12 +176,12 @@ fn bad_relays(corpus: &[Event]) -> Vec<Bad> {
         },
         bad("forged", Hostile::ForgedCopy, Some(Reason::BadEvents)),
         bad("no end", Hostile::NoEose, Some(Reason::NoAnswer)),
-        bad("empty", Hostile::EmptyAnswer, Some(Reason::NoAnswer)),
-        bad(
-            "ignores until",
-            Hostile::IgnoreUntil,
-            Some(Reason::BadEvents),
-        ),
+        bad("empty", Hostile::EmptyAnswer, Some(Reason::GaveNothing)),
+        Bad {
+            // Its lists are good, and the events come by their ids.
+            ends: [Some(Reason::BadEvents), None],
+            ..bad("ignores until", Hostile::IgnoreUntil, None)
+        },
         bad(
             "blocks",
             Hostile::RefuseOpen,
@@ -275,12 +275,8 @@ async fn a_second_that_is_too_large() {
         let came = ids(of_second.map(|c| c.event()));
         let here = corpus.iter().filter(|e| e.created_at == at).count();
         assert_eq!(came.len() == events + here, is_read, "{events}");
-        let named = read.settled.iter().find(|s| !s.is_read);
-        let second = Window {
-            t_from: at,
-            t_to: at + 1,
-        };
-        assert_eq!(named.map(|s| s.window), Some(second), "{events}");
+        let named: Vec<u64> = read.settled.iter().flat_map(|s| s.unread.clone()).collect();
+        assert_eq!(named, [at], "{events}");
         holds(&read, corpus.iter(), "one second");
     }
 }
@@ -685,4 +681,24 @@ async fn a_hold_stops_the_questions() {
     run.actor.hold_history(false);
     let read = run.reading(&mut record, |_, _| ()).await;
     assert_eq!((why(&read), read.copies.len()), (None, 1_200));
+}
+
+// Property: an answer that goes on past what was asked ends there, and the reading brings all the same what the relay has.
+// Source of truth: the relay's events, and that no question reaches it with its limit.
+#[tokio::test(start_paused = true)]
+async fn a_relay_that_ignores_the_limit_floods_nothing() {
+    let corpus = corpus(1_700);
+    let net = replay(config(corpus.clone(), 1, Vec::new())).await;
+    let ignores = Play {
+        up: Box::new(|text| Up::Pass(text.replace(r#""limit":500"#, r#""limit":5000"#))),
+        ..Play::pass()
+    };
+    let tap = Tap::play(net.addr(0), ignores).await.addr;
+    let mut run = Spawn::at(tap).history().start();
+    let mut record = Record::default();
+    let read = run.read(record.order(day(), false), &mut record).await;
+    assert_eq!(read.ended().end, End::Complete);
+    holds(&read, corpus.iter(), "ignores the limit");
+    // Three answers of 1,700, 1,180 and 660 events, cut at 520.
+    assert_eq!(read.ended().rejected.get("over_limit"), Some(&3));
 }

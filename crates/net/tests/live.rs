@@ -11,7 +11,7 @@ use std::time::Duration;
 
 use bigbrotr_core::path::Path;
 use bigbrotr_core::policy::LiveLists;
-use bigbrotr_core::reading::{End, Reason};
+use bigbrotr_core::reading::{End, LooksAt, Reason};
 use bigbrotr_core::refusal::{Closed, Refusal as Refused};
 use bigbrotr_core::sign::Signer;
 use bigbrotr_core::{Access, Event, KindPolicy, Level, Method, Window};
@@ -62,8 +62,8 @@ async fn a_live_reading() {
         let net = relay(None).await;
         let mut run = Spawn::of(&net, 0).start();
         let began = run.began().await;
-        let of = (began.method, began.access, began.window);
-        assert_eq!(of, (Method::Live, Access::Anon, Window::EMPTY));
+        let of = (began.looks_at, began.access, began.window);
+        assert_eq!(of, (LooksAt::Live, Access::Anon, Window::EMPTY));
         let sent = events(1).remove(0);
         net.publish(0, sent.clone());
         let copy = run.copy().await;

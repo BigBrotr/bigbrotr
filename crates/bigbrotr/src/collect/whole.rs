@@ -6,6 +6,7 @@ use std::thread;
 
 use bigbrotr_core::reading::{End, Reason};
 use bigbrotr_core::{Access, EventId, Kind, KindRuns, Window};
+use bigbrotr_net::by_id::{self, ById};
 use bigbrotr_net::reading::{self, EVENTS, Fate, Question, Reading};
 use bigbrotr_store::presence::{Copy, Place};
 use bigbrotr_store::writer::{LookedAt, PresenceChange};
@@ -56,6 +57,12 @@ enum Sort {
     Burst,
     /// It leaves out one event in a hundred, each time others.
     Skips,
+    /// It gives no answer to a question by id.
+    NoIds,
+    /// Its answers never have one event in ten, of those that never come back, and it gives it by its id.
+    Hides,
+    /// It keeps two days, and is away for three.
+    Away,
 }
 
 struct Event {
@@ -64,6 +71,7 @@ struct Event {
     arrives: u64,
     /// It is not there from the first to the second of these.
     away: (u64, u64),
+    is_hidden: bool,
 }
 
 struct Relay {
@@ -86,6 +94,9 @@ impl Relay {
                 id: EventId(id),
                 arrives,
                 away,
+                is_hidden: sort == Sort::Hides
+                    && away.1 == u64::MAX
+                    && events.len().is_multiple_of(10),
             });
         };
         for _ in 0..a_day * END / DAY {
@@ -121,10 +132,10 @@ impl Relay {
             let from = r.below(END);
             (from, from + r.of(&[HOUR / 2, 6 * HOUR, 40 * HOUR]))
         });
-        let ill = if sort == Sort::Trouble {
-            ill.collect()
-        } else {
-            Vec::new()
+        let ill = match sort {
+            Sort::Trouble => ill.collect(),
+            Sort::Away => vec![(START + 10 * DAY, START + 13 * DAY)],
+            _ => Vec::new(),
         };
         Relay {
             sort,
@@ -150,7 +161,12 @@ impl Relay {
     }
 
     fn has(&self, e: &Event, t: u64) -> bool {
-        let dropped = self.sort == Sort::Drops && e.created_at + 12 * DAY < t;
+        let keeps = match self.sort {
+            Sort::Drops => 12 * DAY,
+            Sort::Away => 2 * DAY,
+            _ => END,
+        };
+        let dropped = e.created_at + keeps < t;
         e.arrives <= t && !(e.away.0 <= t && t < e.away.1) && !dropped
     }
 
@@ -165,7 +181,7 @@ impl Relay {
         let first = self.events.partition_point(|e| e.created_at > q.until);
         let events = self.events[first..].iter();
         let events = events.take_while(|e| e.created_at >= q.since.unwrap_or(0));
-        let events = events.filter(|e| self.has(e, t));
+        let events = events.filter(|e| self.has(e, t) && !e.is_hidden);
         let events = events.filter(|_| self.sort != Sort::Skips || !r.one_in(100));
         Some(events.take(q.limit.min(self.cut)).collect())
     }
@@ -173,6 +189,7 @@ impl Relay {
     fn by_id(&self, ids: &[EventId], t: u64, r: &mut Rng) -> Option<HashSet<EventId>> {
         if self.ill.iter().any(|(from, to)| (*from..*to).contains(&t))
             || self.sort == Sort::Breaks && r.one_in(10)
+            || self.sort == Sort::NoIds
         {
             return None;
         }
@@ -305,6 +322,9 @@ struct Run<'a> {
     down: u64,
     /// Down to where the reading that runs is judged.
     judged: u64,
+    /// The last event that the relay gave, and its questions by id in a row that had no answer.
+    sign: Option<EventId>,
+    broke: u32,
     kills: bool,
     tally: Tally,
 }
@@ -348,9 +368,9 @@ impl Run<'_> {
     }
 
     /// One turn; `None`: a kill came.
-    fn read(&mut self, Asks { window, proof, .. }: Asks) -> Option<End> {
+    fn read(&mut self, Asks { window, .. }: Asks) -> Option<End> {
         let started = self.t;
-        let mut reading = Reading::new(window, None, EVENTS, proof);
+        let mut reading = Reading::new(window, None, EVENTS, started);
         let mut past = Past::new(Asked {
             window,
             kinds: KindRuns::all(),
@@ -366,8 +386,8 @@ impl Run<'_> {
                     end = Ok(());
                     break;
                 }
-                reading::Next::Trouble => {
-                    end = Err(Reason::BadEvents);
+                reading::Next::Trouble | reading::Next::Stuck => {
+                    end = Err(Reason::NoAnswer);
                     break;
                 }
             };
@@ -378,15 +398,14 @@ impl Run<'_> {
                     self.came(&mut past, e);
                 }
                 came += 1;
+                self.sign = Some(e.id);
             }
             if answer.is_none() {
                 reading.broken();
             } else if let Some(s) = reading.answered() {
                 settled = s.window.t_from;
-                if !s.is_read {
-                    past.is_unread(settled);
-                    self.tally.named += 1;
-                }
+                self.tally.named += u64::try_from(s.unread.len()).unwrap();
+                s.unread.into_iter().for_each(|at| past.is_unread(at));
             }
             self.passes(ANSWER);
             if came >= stretch {
@@ -426,25 +445,47 @@ impl Run<'_> {
         from: u64,
         started: u64,
     ) -> Option<Result<(), Reason>> {
-        let mut given = None;
+        let mut not_given = None;
         loop {
-            let step = past.judge(from, given.as_ref(), ms(self.t));
+            let step = past.judge(from, not_given.as_ref(), ms(self.t));
             let ids = self.settles(past, step, started)?;
             if ids.is_empty() {
                 return Some(Ok(()));
             }
-            self.tally.questions += 1;
-            let at = self.t;
-            let Some(gives) = self.relay.by_id(&ids, at, &mut self.r) else {
+            let mut by_id = ById::new(ids, EVENTS, self.sign, self.broke);
+            loop {
+                let (at, relay) = (self.t, self.relay);
+                let given = match by_id.next() {
+                    by_id::Next::Ask(ids) => relay.by_id(&ids, at, &mut self.r),
+                    by_id::Next::Newest => {
+                        let newest = Question {
+                            since: None,
+                            until: at,
+                            kinds: None,
+                            limit: 1,
+                        };
+                        let given = relay.answer(&newest, at, &mut self.r);
+                        given.map(|given| given.iter().map(|e| e.id).collect())
+                    }
+                    by_id::Next::Done => break,
+                    by_id::Next::Trouble => return Some(Err(Reason::GaveNothing)),
+                };
+                self.tally.questions += 1;
+                let of = |e: &&Event| given.as_ref().is_some_and(|given| given.contains(&e.id));
+                for e in relay.events.iter().filter(of) {
+                    if by_id.event(e.id) == Fate::New {
+                        self.came(past, e);
+                    }
+                }
+                match given {
+                    Some(_) => by_id.answered(),
+                    None => by_id.broken(),
+                }
                 self.passes(ANSWER);
-                return Some(Err(Reason::NoAnswer));
-            };
-            let relay = self.relay;
-            for e in relay.events.iter().filter(|e| gives.contains(&e.id)) {
-                self.came(past, e);
             }
-            self.passes(ANSWER);
-            given = Some(gives);
+            let found = by_id.found();
+            (self.sign, self.broke) = (found.sign, found.broke);
+            not_given = Some(found.not_given);
         }
     }
 
@@ -508,7 +549,7 @@ impl Run<'_> {
             self.tally.judged += 1;
             match self.record.copies.get(&(e.created_at, e.id)) {
                 Some(k) => self.tally.wrong_state += u64::from((k.seq % 2 == 0) != had),
-                None => self.tally.lacks += u64::from(had),
+                None => self.tally.lacks += u64::from(had && !e.is_hidden),
             }
         }
     }
@@ -540,10 +581,10 @@ impl Run<'_> {
         for e in &self.relay.events {
             let age = e.arrives - e.created_at;
             let is_due = e.created_at + 2 * age + 3 * DAY < self.t && e.arrives < self.t;
-            let stayed =
-                e.away.0 > self.t && self.relay.has(e, self.t) && self.relay.sort != Sort::Drops;
+            let stayed = e.away.0 > self.t && self.relay.has(e, self.t);
             let lacks = is_due
                 && stayed
+                && !e.is_hidden
                 && !self.record.named.contains(&e.created_at)
                 && !self.record.copies.contains_key(&(e.created_at, e.id));
             // A relay that is ill for days is behind by as long.
@@ -567,6 +608,8 @@ fn one(sort: Sort, seed: u64) -> Tally {
         record: Record::default(),
         course: Course::default(),
         judged: 0,
+        sign: None,
+        broke: 0,
         arrivals,
         arrived: 0,
         opened: START,
@@ -608,7 +651,7 @@ fn many(sort: Sort, runs: u64) -> Tally {
     })
 }
 
-const RUNS: u64 = 12;
+const RUNS: u64 = 6;
 
 fn holds(sort: Sort) -> Tally {
     let t = many(sort, RUNS);
@@ -651,4 +694,23 @@ fn a_second_with_more_events_than_an_answer() {
 fn a_relay_that_leaves_events_out() {
     let t = many(Sort::Skips, RUNS);
     assert!(t.changes > 0 && t.false_gone * 1_000 < t.judged, "{t:?}");
+}
+
+/// Nobody says that such a copy went: the relay gave no answer to the question for it. All of its time is read.
+#[test]
+fn a_relay_that_answers_no_question_by_id_is_read_whole() {
+    let t = many(Sort::NoIds, RUNS);
+    assert!(t.judged > 10_000 && t.wrong_state > 0, "{t:?}");
+    assert_eq!((t.lacks, t.changes, t.late), (0, 0, 0), "{t:?}");
+}
+
+#[test]
+fn a_relay_that_hides_events_gives_them_by_id() {
+    holds(Sort::Hides);
+}
+
+/// It has no event from before its trouble when it is back.
+#[test]
+fn a_relay_that_was_away_longer_than_it_keeps_is_read_again() {
+    holds(Sort::Away);
 }

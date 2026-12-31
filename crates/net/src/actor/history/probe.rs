@@ -7,10 +7,10 @@ use std::sync::atomic::Ordering;
 use std::sync::{Arc, LazyLock};
 use std::time::Duration;
 
-use bigbrotr_core::reading::Reason;
+use bigbrotr_core::reading::{LooksAt, Reason};
 use bigbrotr_core::refusal::Closed;
 use bigbrotr_core::verify::{Admitted, Reject};
-use bigbrotr_core::{Access, EventId, Kind, KindPolicy, Level, Method, Window};
+use bigbrotr_core::{Access, EventId, Kind, KindPolicy, Level, Window};
 use tokio::sync::oneshot;
 
 use super::lists::Listed;
@@ -311,7 +311,7 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
     ) -> Result<Option<(End, u64)>, NoResult> {
         self.may_go()?;
         let mut sub = self.sub();
-        let mut s = self.ctx.running(Access::Anon, Method::Req);
+        let mut s = self.ctx.running(Access::Anon, LooksAt::Past);
         s.within = within;
         if spot {
             s.policy = Arc::clone(&EVERY_KIND);
@@ -352,7 +352,7 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
             t_from: now.saturating_sub(HOUR),
             t_to: now,
         };
-        let mut s = self.ctx.running(Access::Anon, Method::Neg);
+        let mut s = self.ctx.running(Access::Anon, LooksAt::Past);
         let asks = form(tries, Access::Anon);
         let kinds = self.ctx.history.of(asks.filter);
         let listed = self.compare(hour, kinds, &Local::default(), &mut s).await;

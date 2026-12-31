@@ -22,6 +22,8 @@ struct Relay {
     breaks: usize,
     /// One event of another time goes with each answer.
     foreign: bool,
+    /// It gives the oldest events first.
+    rises: bool,
     asked: usize,
 }
 
@@ -36,6 +38,7 @@ impl Relay {
             empties: usize::MAX,
             breaks: usize::MAX,
             foreign: false,
+            rises: false,
             asked: 0,
         }
     }
@@ -49,7 +52,11 @@ impl Relay {
             return (Vec::new(), true);
         }
         let mut came = Vec::new();
-        for (n, e) in self.events.iter().enumerate() {
+        let mut events: Vec<_> = self.events.iter().enumerate().collect();
+        if self.rises {
+            events.reverse();
+        }
+        for (n, e) in events {
             let of_kind = q.kinds.as_ref().is_none_or(|k| k.contains(&Kind(e.1)));
             if e.0 > q.until || e.0 < q.since.unwrap_or(0) || !of_kind {
                 continue;
@@ -76,7 +83,7 @@ fn kinds(of: &[u16]) -> Option<std::sync::Arc<[Kind]>> {
     Some(of.iter().map(|k| Kind(*k)).collect())
 }
 
-/// What a reading came to: the seconds read, the seconds named, what came, and whether it ended in trouble.
+/// What a reading came to: the times read, the seconds of them that were named, what came, and whether it ended in trouble.
 struct Got {
     read: Vec<Window>,
     named: Vec<u64>,
@@ -86,7 +93,7 @@ struct Got {
 }
 
 fn read(r: &mut Relay, w: Window, of: Option<&[u16]>) -> Got {
-    let mut reading = Reading::new(w, of.and_then(kinds), EVENTS, TOP - 3_600);
+    let mut reading = Reading::new(w, of.and_then(kinds), EVENTS, TOP);
     let mut got = Got {
         read: Vec::new(),
         named: Vec::new(),
@@ -99,13 +106,13 @@ fn read(r: &mut Relay, w: Window, of: Option<&[u16]>) -> Got {
         let q = match reading.next() {
             Next::Ask(q) => q.clone(),
             Next::Done => break,
-            Next::Trouble => {
+            Next::Trouble | Next::Stuck => {
                 got.trouble = true;
                 break;
             }
         };
         got.questions += 1;
-        assert!(got.questions < 60_000, "the reading does not end: {r:?}");
+        assert!(got.questions < 6_000, "the reading does not end: {r:?}");
         let (came, ends) = r.answer(&q);
         if r.foreign {
             assert_eq!(
@@ -129,13 +136,10 @@ fn read(r: &mut Relay, w: Window, of: Option<&[u16]>) -> Got {
                 "each settled time goes on under the last"
             );
             assert!(s.window.t_from < top && s.window.t_from >= w.t_from);
+            assert!(s.unread.iter().all(|at| s.window.contains(*at)));
             top = s.window.t_from;
-            if s.is_read {
-                got.read.push(s.window);
-            } else {
-                assert_eq!(s.window.t_to, s.window.t_from + 1, "one second is named");
-                got.named.push(s.window.t_from);
-            }
+            got.read.push(s.window);
+            got.named.extend(s.unread);
         }
     }
     assert!(
@@ -147,7 +151,7 @@ fn read(r: &mut Relay, w: Window, of: Option<&[u16]>) -> Got {
 
 /// The events of `r` in the time that the reading says it read, and that did not come.
 fn lacks(r: &Relay, got: &Got, of: Option<&[u16]>) -> Vec<(u64, u16, u32)> {
-    let is_read = |at: u64| got.read.iter().any(|w| w.contains(at));
+    let is_read = |at: u64| got.read.iter().any(|w| w.contains(at)) && !got.named.contains(&at);
     let events = r
         .events
         .iter()
@@ -246,8 +250,8 @@ fn an_empty_answer_counts_only_from_a_relay_that_answers() {
     assert!(got.trouble && got.read.is_empty());
     assert_eq!(got.questions, 3, "the time, below it, and the proof");
 
-    // It has events of the last days alone: each empty answer proves twice the time of the one before.
-    let mut r = Relay::of(vec![(TOP - DAY, 1, 1)], 500);
+    // It has an event of a minute ago alone: each empty answer proves twice the time of the one before.
+    let mut r = Relay::of(vec![(TOP - 60, 1, 1)], 500);
     let got = read(&mut r, w(0, TOP - 2 * DAY), None);
     let days: Vec<u64> = got.read.iter().map(|w| (w.t_to - w.t_from) / DAY).collect();
     assert_eq!(days, [1, 2, 4, 8, 16, 32, 64, 128, 143]);
@@ -282,11 +286,7 @@ fn a_question_that_breaks_is_halved_down_to_the_second() {
     let time = w(TOP - 200_000, TOP);
     let got = read(&mut r, time, None);
     let lost = r.events[1_700].0;
-    assert!(
-        got.named.contains(&lost) && got.named.len() < 5,
-        "{:?}",
-        got.named
-    );
+    assert_eq!(got.named, [lost]);
     assert!(!got.trouble);
     assert!(got.came.len() >= 2_999 && lacks(&r, &got, None).is_empty());
     assert!(got.questions < 200, "{} questions", got.questions);
@@ -295,7 +295,7 @@ fn a_question_that_breaks_is_halved_down_to_the_second() {
 #[test]
 fn a_relay_that_answers_only_the_proof_is_left_soon() {
     let mut r = Relay::of(vec![(TOP - DAY, 1, 1)], 500);
-    let mut reading = Reading::new(w(0, TOP), None, EVENTS, TOP - 3_600);
+    let mut reading = Reading::new(w(0, TOP), None, EVENTS, TOP);
     let mut questions = 0;
     while let Next::Ask(q) = reading.next().clone() {
         questions += 1;
@@ -307,7 +307,7 @@ fn a_relay_that_answers_only_the_proof_is_left_soon() {
             reading.broken();
         }
     }
-    assert_eq!(*reading.next(), Next::Trouble);
+    assert_eq!(*reading.next(), Next::Stuck);
     assert!(questions < 70, "{questions}");
 }
 
@@ -328,8 +328,8 @@ fn nothing_is_asked_of_no_time_and_of_no_kind() {
     );
 }
 
-/// `sorts`: 0 breaks off now and then, 1 has an event that it cannot give, 2 adds foreign events, 3 and 4 are good, 5 has
-/// answers that are empty and false.
+/// `sorts`: 0 breaks off now and then, 1 has an event that it cannot give, 2 adds foreign events, 3 is good, 4 gives the
+/// oldest events first, 5 has answers that are empty and false.
 fn relays(sorts: Range<u8>) -> impl Strategy<Value = (Relay, Window, Option<Vec<u16>>)> {
     let bulk = prop::collection::vec((0..3_000_u64, 0..4_u16, 0..40_u32), 0..60);
     let of = prop::option::of(Just(vec![0, 1, 2, 3]));
@@ -349,6 +349,7 @@ fn relays(sorts: Range<u8>) -> impl Strategy<Value = (Relay, Window, Option<Vec<
                 0 => r.breaks = every + 1,
                 1 if n > 0 => r.corrupt = Some(place.index(r.events.len())),
                 2 => r.foreign = true,
+                4 => r.rises = true,
                 5 => r.empties = every + 1,
                 _ => {}
             }

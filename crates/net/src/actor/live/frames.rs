@@ -5,7 +5,7 @@ use std::sync::atomic::Ordering;
 use std::time::Duration;
 
 use bigbrotr_core::permit::{Permit, PoolKind};
-use bigbrotr_core::reading::End;
+use bigbrotr_core::reading::{End, LooksAt};
 use bigbrotr_core::refusal::{Closed, Refusal};
 use bigbrotr_core::relay_state::CheckReason;
 use bigbrotr_core::verify::Reject;
@@ -50,7 +50,7 @@ impl<R: Resolve + Send + Sync + 'static> Actor<R> {
             relay: self.ctx.relay,
             started_ms: c.s.started_ms,
             access: c.s.access,
-            method: Method::Live,
+            looks_at: LooksAt::Live,
             window: Window::EMPTY,
             kinds: c.live.filter.kinds.clone(),
         };
@@ -69,7 +69,7 @@ impl<R: Resolve + Send + Sync + 'static> Actor<R> {
             self.violations = 0;
         }
         tracing::debug!(relay_id = self.ctx.relay.0, cause = %cause, "live reading ended");
-        let next = self.ctx.running(c.access, Method::Live);
+        let next = self.ctx.running(c.access, LooksAt::Live);
         let s = std::mem::replace(&mut c.s, next);
         let end = match cause.why() {
             None => End::Complete,
