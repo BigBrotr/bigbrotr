@@ -2692,7 +2692,7 @@ An edit cannot take a user, a profile, a resource or a workload back from a serv
 
 | Database | How it is made new |
 |---|---|
-| A test database `t_<unix>_<random>` | new for each test ([code.md#isolation](code.md#isolation)) |
+| A test database `t_<unix>_<random>` | new for each test that writes ([code.md#isolation](code.md#isolation)) |
 | Hosted CI | new engines in every job |
 | Staging | `deploy/staging/install --fresh` drops the data of the stack; without it the install stops when `migrate` says that another build made the database ([deploy.md#staging](deploy.md#staging)) |
 | The stacks of the load test, the crash drill, the deploy tests and the jobs of `tools/longrun` | a Compose project of their own, whose volumes go at each run |
