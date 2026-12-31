@@ -764,7 +764,7 @@ async fn new_base_after_compaction() {
     let chain = &entry(&m5, "events", "202412").chain;
     assert_eq!(chain, std::slice::from_ref(&base.piece));
 
-    let last = run(db.store(), &target, plan(t0 + 36 * 86_400))
+    let last = run(db.store(), &target, today_alone(t0 + 36 * 86_400))
         .await
         .unwrap();
     let kept = entry(&manifest(&target, &last.id).await, "events", "202412")
