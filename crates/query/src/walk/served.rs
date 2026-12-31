@@ -9,11 +9,12 @@ use std::collections::HashSet;
 use bigbrotr_core::doc::EventBody;
 use bigbrotr_core::policy::KindClass;
 use bigbrotr_core::{EventId, Kind};
+use bigbrotr_store::lookup::{Asked, d_of, latest, versioned};
 use serde::Deserialize;
 
 use super::estimate::sum;
 use super::marks::Versioned;
-use super::{Body, FINAL, Item, Reads, SET, Source, between, of_kinds, one_of, tagged, unhex};
+use super::{Body, FINAL, Item, Reads, SET, Source, between, of_kinds, tagged};
 use crate::cursor::Key;
 use crate::doors::USE_SQL;
 use crate::filter::Filter;
@@ -21,11 +22,6 @@ use crate::party::{Part, Share};
 use crate::plan;
 use crate::slice::Slicer;
 use crate::{ReadError, ServedEvent};
-
-/// The value of the first `d` tag of an addressable event `e`, as `marks` reads it. The other kinds have the `d` of a
-/// replaceable one, and no row of `current` when they have no versions.
-const D: &str =
-    "if(e.kind >= 30000 AND e.kind < 40000, arrayFirst(t -> t[1] = 'd', e.tags)[2], '')";
 
 /// The key of an event, and what says which version it is.
 #[derive(Clone, Debug, clickhouse::Row, Deserialize)]
@@ -325,6 +321,10 @@ impl Reads<'_> {
         if plan::fixed(f).is_some() || f.search.is_some() || f.relay.is_some() {
             return Ok(None);
         }
+        // a few versions, each by its key
+        if self.named(f).is_some() {
+            return Ok(None);
+        }
         // the key of `events` has no `p` tag: a scan would read the events of others
         if matches!(self.share, Share::Addressed { .. }) {
             return Ok(None);
@@ -332,33 +332,43 @@ impl Reads<'_> {
         let range = between(f.since.unwrap_or(0), f.until);
         let mut key: Vec<String> = of_kinds("kind", f).into_iter().collect();
         if !f.authors.is_empty() {
-            let authors: Vec<String> = f.authors.iter().map(|a| unhex(&a.0)).collect();
-            key.push(one_of("pubkey", &authors));
+            // once for all the reads of the statement: as literals 1,000 of them pass the longest text of one
+            let authors = "SELECT toFixedString(unhex(arrayJoin({authors:Array(String)})), 32)";
+            key.push(format!("pubkey IN ({authors})"));
         }
         let key: String = key.iter().map(|c| format!(" AND {c}")).collect();
-        // the version that stands is as new as the one that it replaced
-        let current = format!("FROM bigbrotr.current WHERE 1{key}");
         let has_versions = |kind: &u16| Kind(*kind).has_versions();
         let mut costs = vec![format!(
             "SELECT created_at FROM bigbrotr.events WHERE 1{key}{range}"
         )];
         let mut from = "FROM bigbrotr.events AS e FINAL".to_owned();
-        let mut stands = "";
+        let mut stands = String::new();
         if f.kinds.is_empty() || f.kinds.iter().any(has_versions) {
-            costs.push(format!("SELECT kind {current}"));
+            let (day, all) = (self.last_day(f).await?, format!("1{key}"));
+            costs.push(format!("SELECT kind FROM bigbrotr.current WHERE 1{key}"));
+            costs.push(format!(
+                "SELECT created_at FROM bigbrotr.events WHERE 1{key} AND ins > {day}"
+            ));
             let is_addressable = |kind: &u16| Kind(*kind).class() == Some(KindClass::Addressable);
             // only then the tags are read
-            let d = if f.kinds.is_empty() || f.kinds.iter().any(is_addressable) {
-                D
-            } else {
-                "''"
+            let has_d = f.kinds.is_empty() || f.kinds.iter().any(is_addressable);
+            let d = |of: &str| if has_d { d_of(of) } else { "''".to_owned() };
+            let asked = Asked {
+                closed: &all,
+                stored: &all,
+                d: &d(""),
             };
             from.push_str(&format!(
-                " LEFT JOIN (SELECT kind, pubkey, d, max(w) AS w {current} GROUP BY kind, pubkey, d \
-                 HAVING w.1 >= {}) AS c ON c.kind = e.kind AND c.pubkey = e.pubkey AND c.d = {d}",
-                f.since.unwrap_or(0)
+                " LEFT JOIN (SELECT * FROM ({}) WHERE w.1 >= {}) AS c \
+                 ON c.kind = e.kind AND c.pubkey = e.pubkey AND c.d = {}",
+                latest(day, &asked),
+                f.since.unwrap_or(0),
+                d("e.")
             ));
-            stands = " AND c.w <= (e.created_at, bitNot(e.id))";
+            stands = format!(
+                " AND (c.w = (e.created_at, bitNot(e.id)) OR NOT {})",
+                versioned("e.kind")
+            );
         }
         let mut rows = Vec::new();
         for sql in &costs {

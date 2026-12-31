@@ -450,6 +450,105 @@ async fn versions_of_many() {
     let want = asked.map(|(.., stored, n)| (stored, n.map(|n| hex_of(1, n))));
     assert_eq!(got.collect::<Vec<_>>(), want);
     assert!(read > 0);
+    // before the first closed day all of them are read from `events`
+    let (current, _) = door.current(&coordinates).await.unwrap();
+    let got = current.iter().map(|v| v.map(|v| hex::encode(v.id.0)));
+    let want = asked.map(|(.., n)| n.map(|n| hex_of(1, n)));
+    assert_eq!(got.collect::<Vec<_>>(), want);
+}
+
+// Property: after a closed day the current version is the winner of the table `current` and of what is stored since: a
+// version that came later and is dated later, one of the same second with the lower id, one dated ahead that does not
+// compete, one dated ahead whose arrival lets it compete, a version of an address that is new, and an older one that came
+// late. The 20,000 versions of the closed days are not read. Source of truth: the table of
+// docs/spec/data.md#current-state, applied by hand to the versions below, and `read_rows` of the engine.
+#[tokio::test]
+async fn current_since_the_last_closed_day() {
+    let db = fixture::database().await;
+    let today = u64::from(fixture::INS) * 86_400;
+    let (yesterday, end) = (today - 10, today + 86_400);
+    let of = |n: u64, author: u64, kind: u16, created_at: u64, d: &str| {
+        let mut e = Ev::new(&hex_of(1, n), &hex_of(2, author), kind, created_at);
+        e.tags = vec![vec!["d".to_owned(), d.to_owned()]];
+        e
+    };
+    let long = "k".repeat(300);
+    let events = [
+        of(1, 1, 0, today + 5, ""),
+        // 9e… and 3c…: the second is the lower id
+        of(2, 2, 0, yesterday, ""),
+        // no sighting, a second more than a day after the end of its insert day
+        of(3, 3, 0, end + 86_401, ""),
+        // a day after its first sighting, and a second more
+        of(4, 4, 0, end + 80_000, ""),
+        of(5, 5, 0, end + 80_001, ""),
+        of(6, 6, 30_023, today + 1, "a"),
+        of(7, 6, 30_023, today + 2, &long),
+        of(8, 7, 0, yesterday - 5, ""),
+        of(9, 8, 1, today + 3, ""),
+    ];
+    let seen =
+        |n: usize, s: u64| Sg::of(&events[n - 1], 1, "live", i64::try_from(s).unwrap() * 1_000);
+    let rec = Rec {
+        relays: vec![super::relay(1)],
+        sightings: vec![seen(4, end - 6_400), seen(5, end - 6_400)],
+        events: events.to_vec(),
+        ..Rec::default()
+    };
+    rec.write(&db).await;
+    // the version of the closed days of each author, and 20,000 older ones of the first
+    let old = |author: u64| hex_of(5, author);
+    let mut sql = vec![format!(
+        "INSERT INTO events (kind, pubkey, created_at, id, sig, tags, content, content_len, level, ins) \
+         SELECT 0, unhex('{}'), {yesterday} - number, SHA256(toString(number)), toFixedString('', 64), [], '', 0, \
+                'full', {} FROM numbers(1, 20000)",
+        hex_of(2, 1),
+        fixture::INS - 1
+    )];
+    for (author, kind, d) in [(1, 0, ""), (2, 0, ""), (3, 0, ""), (4, 0, ""), (5, 0, "")]
+        .into_iter()
+        .chain([(6, 30_023, "a"), (6, 30_023, "b"), (7, 0, "")])
+    {
+        sql.push(format!(
+            "INSERT INTO current SELECT {kind}, unhex('{}'), '{d}', ({yesterday}, bitNot(unhex('{}'))), 1",
+            hex_of(2, author),
+            old(author)
+        ));
+    }
+    sql.push(format!(
+        "INSERT INTO derived_state (tbl, done_ins, updated) VALUES ('current', {}, now64(3))",
+        fixture::INS - 1
+    ));
+    for sql in &sql {
+        db.clickhouse().query(sql).execute().await.unwrap();
+    }
+    let store = db.store_as(&db.reader().await).await;
+    let low = hex_of(1, 2).min(old(2));
+    let asked = [
+        (1, 0, "", Some(hex_of(1, 1))),
+        (2, 0, "", Some(low)),
+        (3, 0, "", Some(old(3))),
+        (4, 0, "", Some(hex_of(1, 4))),
+        (5, 0, "", Some(old(5))),
+        (6, 30_023, "a", Some(hex_of(1, 6))),
+        (6, 30_023, "b", Some(old(6))),
+        (6, 30_023, long.as_str(), Some(hex_of(1, 7))),
+        (6, 30_023, "none", None),
+        (7, 0, "", Some(old(7))),
+        (8, 0, "", None),
+    ];
+    let coordinates = asked.clone().map(|(author, kind, d, _)| Coordinate {
+        kind: Kind(kind),
+        pubkey: key(&hex_of(2, author)),
+        d: d.to_owned(),
+    });
+    let (current, read) = lookup::Door::from(&store)
+        .current(&coordinates)
+        .await
+        .unwrap();
+    let got = current.iter().map(|v| v.map(|v| hex::encode(v.id.0)));
+    assert_eq!(got.collect::<Vec<_>>(), asked.map(|(.., want)| want));
+    assert!(read < 5_000, "{read}");
 }
 
 // Property: for an author with 3,000 relay lists, the write relays of an event are those of the list that held at its

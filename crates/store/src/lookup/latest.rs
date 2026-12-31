@@ -10,9 +10,7 @@ use bigbrotr_core::nip19::Coordinate;
 use bigbrotr_core::policy::KindClass;
 use serde::Deserialize;
 
-use super::current::{
-    FUTURE_MS, Key, Version, WHOLE_TEXT, is_text, key, list, of_authors, unhex,
-};
+use super::current::{FUTURE_MS, Key, Version, WHOLE_TEXT, is_text, key, list, of_authors, unhex};
 use super::evidence::DAY_MS;
 use super::{Door, LookupError, Reads};
 use crate::ch_error;
@@ -44,15 +42,11 @@ pub fn versioned(kind: &str) -> String {
 
 /// The `d` of a row of `events`, whose columns come after `of`, an alias with its point.
 pub fn d_of(of: &str) -> String {
-    format!(
-        "if({of}kind BETWEEN 30000 AND 39999, arrayFirst(t -> t[1] = 'd', {of}tags)[2], '')"
-    )
+    format!("if({of}kind BETWEEN 30000 AND 39999, arrayFirst(t -> t[1] = 'd', {of}tags)[2], '')")
 }
 
 /// What `latest` reads: conditions on the columns of a key.
 pub struct Asked<'a> {
-    /// On the kind.
-    pub kinds: &'a str,
     /// On the kind, the author and the `d` of a row of the table `current`.
     pub closed: &'a str,
     /// The same of a row of `events`.
@@ -64,31 +58,28 @@ pub struct Asked<'a> {
 /// The SQL of the current version now of each coordinate of `of`: `kind`, `pubkey`, `d`, and `w`, its `created_at` and the
 /// bits of its id turned. `day`: the last closed day of the table `current` (`LAST_DAY`).
 ///
-/// The engine knows the insert days of each part of `events`, so the parts of before `day` are not opened. A version that
-/// was stored since arrived at most `LATE_S` before the end of `day`: the arrival is asked for later dates alone. One of an
-/// import can have arrived long before: it competes until its own day is closed.
+/// The engine knows the insert days of each part of `events`, so the parts up to `day` are not opened. A version arrived at
+/// most `LATE_S` before its insert day, so its arrival matters only for a `created_at` near the end of that day or after it.
+/// One of an import can have arrived long before: it competes until its own day is closed.
 pub fn latest(day: u16, of: &Asked<'_>) -> String {
-    let Asked {
-        kinds,
-        closed,
-        stored,
-        d,
-    } = of;
-    let since = format!("ins > {day} AND {}", versioned("kind"));
-    let ahead = (u64::from(day) + 2) * 86_400 - LATE_S;
+    let Asked { closed, stored, d } = of;
+    let since = format!(
+        "FROM bigbrotr.events WHERE {stored} AND ins > {day} AND {}",
+        versioned("kind")
+    );
+    let sure = |of: &str| format!("(toUInt64({of}ins) + 1) * 86400 - {LATE_S}");
+    let (sure, sure_of) = (sure(""), sure("e."));
     format!(
         "SELECT kind, pubkey, d, max(w) AS w FROM (\
            SELECT kind, pubkey, d, w FROM bigbrotr.current WHERE {closed} \
            UNION ALL \
            SELECT e.kind, e.pubkey, e.d, (e.created_at, bitNot(e.id)) \
-           FROM (SELECT kind, pubkey, {d} AS d, created_at, id, ins FROM bigbrotr.events \
-                 WHERE {stored} AND {since}) AS e \
+           FROM (SELECT kind, pubkey, {d} AS d, created_at, id, ins {since}) AS e \
            LEFT JOIN (\
              SELECT created_at, id, toUnixTimestamp64Milli(min(first_seen)) AS ms FROM bigbrotr.sightings \
-             WHERE (created_at, id) IN (\
-               SELECT created_at, id FROM bigbrotr.events WHERE {kinds} AND {since} AND created_at > {ahead}) \
+             WHERE (created_at, id) IN (SELECT created_at, id {since} AND created_at > {sure}) \
              GROUP BY created_at, id) AS a ON a.created_at = e.created_at AND a.id = e.id \
-           WHERE e.created_at <= {ahead} \
+           WHERE e.created_at <= {sure_of} \
               OR e.created_at <= intDiv(if(a.ms = 0, (toInt64(e.ins) + 1) * {DAY_MS}, a.ms) + {FUTURE_MS}, 1000)) \
          GROUP BY kind, pubkey, d"
     )
@@ -101,16 +92,13 @@ impl Door<'_> {
         self,
         of: &[Coordinate],
     ) -> Result<(Vec<Option<Version>>, u64), LookupError> {
-        self.within(async { Reads::of(self).await?.current(of).await })
+        self.within(async { Reads::of(self).await?.latest(of).await })
             .await
     }
 }
 
 impl Reads<'_> {
-    async fn current(
-        &self,
-        of: &[Coordinate],
-    ) -> Result<(Vec<Option<Version>>, u64), LookupError> {
+    async fn latest(&self, of: &[Coordinate]) -> Result<(Vec<Option<Version>>, u64), LookupError> {
         if of.is_empty() {
             return Ok((Vec::new(), 0));
         }
@@ -138,7 +126,10 @@ impl Reads<'_> {
         let of_all: Vec<&Coordinate> = of.iter().collect();
         let mut stored = of_authors(&of_all);
         let mut d = "''".to_owned();
-        if of.iter().any(|c| c.kind.class() == Some(KindClass::Addressable)) {
+        if of
+            .iter()
+            .any(|c| c.kind.class() == Some(KindClass::Addressable))
+        {
             d = d_of("");
             let addresses = list(&of_all, |c| {
                 let (kind, pubkey, _) = key(c);
@@ -147,9 +138,7 @@ impl Reads<'_> {
             });
             let _ = write!(stored, " AND (kind, pubkey, BLAKE3({d})) IN ({addresses})");
         }
-        let kinds = format!("kind IN ({})", list(&of_all, |c| c.kind.0.to_string()));
         let asked = Asked {
-            kinds: &kinds,
             closed: &closed,
             stored: &stored,
             d: &d,
