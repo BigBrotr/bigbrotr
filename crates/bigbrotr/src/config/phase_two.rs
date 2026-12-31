@@ -4,7 +4,6 @@
 use bigbrotr_core::Level;
 use bigbrotr_core::policy::EPHEMERAL;
 use bigbrotr_core::url::RelayUrl;
-use bigbrotr_net::walk::page_max;
 use bigbrotr_store::disk::AUTO_FLOOR;
 use serde_json::{Value, json};
 
@@ -171,20 +170,11 @@ pub(crate) fn live_above_the_cap(derived: &Derived) -> Option<Warning> {
 /// The rules of the two: their numbers follow the relays (`Derived::for_relays`).
 pub(crate) const OF_THE_RELAYS: [&str; 3] = ["out-of-live", "history-pool", "transfer"];
 
-/// The values in force that follow the relays: what `config check` prints of the connections and of the page.
-pub(crate) fn sized_values(config: &Config, derived: &Derived) -> [(&'static str, Value); 2] {
+/// The value in force that follows the relays: what `config check` prints of the connections.
+pub(crate) fn sized_value(derived: &Derived) -> (&'static str, Value) {
     let c = &derived.collect;
-    let page = page_max(c.history_cap, config.page_max);
-    [
-        (
-            "resources.connections",
-            json!({"sockets": c.sockets(), "live": c.live, "history": c.history_pool}),
-        ),
-        (
-            "resources.page_max",
-            json!({"events": config.page_max, "at_this_memory": page}),
-        ),
-    ]
+    let value = json!({"sockets": c.sockets(), "live": c.live, "history": c.history_pool});
+    ("resources.connections", value)
 }
 
 impl File {
@@ -534,7 +524,7 @@ impl File {
                 level(rule),
             ));
         }
-        let [(of_connections, connections_value), (of_page, page)] = sized_values(config, derived);
+        let (of_connections, connections_value) = sized_value(derived);
         let disk = match config.disk_free_min {
             DiskFreeMin::Auto => (
                 json!(AUTO_FLOOR),
@@ -627,10 +617,13 @@ impl File {
                 }),
             ),
             plain(
-                "resources.requests_per_minute",
-                json!(config.requests_per_minute),
+                "resources.questions_at_once",
+                json!(config.questions_at_once),
             ),
-            plain(of_page, page),
+            plain(
+                "resources.read_again_percent",
+                json!(config.read_again_percent),
+            ),
             plain(
                 "resources.own_hosts",
                 json!(config.own_hosts.names().collect::<Vec<_>>()),

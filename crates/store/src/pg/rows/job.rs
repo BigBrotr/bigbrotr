@@ -11,7 +11,6 @@ use std::num::NonZeroU16;
 use std::time::SystemTime;
 
 use bigbrotr_core::doc::{FailedWhy, every_key_required};
-use bigbrotr_core::session::Status;
 use bigbrotr_core::{RelayId, Window, clock, unix_ms};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};

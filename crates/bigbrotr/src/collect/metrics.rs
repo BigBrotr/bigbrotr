@@ -9,7 +9,8 @@ use prometheus_client::metrics::family::Family;
 use prometheus_client::metrics::gauge::Gauge;
 use prometheus_client::registry::Registry;
 
-use super::admit::OUT_OF_FILTER;
+/// Of `Verdict::result`: the relay gave an event that the question did not ask.
+pub(super) const OUT_OF_FILTER: &str = "out_of_filter";
 
 /// The `result` of `bb_collect_admitted_total`: `new`, `known`, `skipped`, `out_of_filter`, `extra_key`, or a
 /// reject reason of docs/spec/collect.md#verification (`too_large` without its kind).

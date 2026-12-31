@@ -256,17 +256,10 @@ pub(super) fn why_no_faster(
                 wait(w.sockets)
             )
         }
-        Some("host_pace") => {
-            let key = if w.host_pace_at_key > w.host_pace / 2 {
-                "A higher requests_per_minute in bigbrotr.toml can make it faster."
-            } else {
-                NO_KEY
-            };
-            format!(
-                "History is as fast as the hosts let it ask: {} for the pace of a host. {key}",
-                wait(w.host_pace)
-            )
-        }
+        Some("host_pace") => format!(
+            "History is as fast as the hosts let it ask: {} for the pace of a host. {NO_KEY}",
+            wait(w.host_pace)
+        ),
         Some("hourly_connections") => format!(
             "History is as fast as the relays let it connect: {} for a new connection. {NO_KEY}",
             wait(w.hourly_connections)

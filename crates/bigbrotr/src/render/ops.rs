@@ -504,10 +504,10 @@ pub(crate) fn restore(doc: &RestoreDoc, style: &Style) -> String {
     checked.extend(sample.bad_ids.iter().map(|id| vec![inert(id)]));
     s.row("sample", &checked);
     let orphans = match doc.orphans_removed {
-        0 => vec!["none: each event has a sighting in the backup".to_owned()],
+        0 => vec!["none: each event has a copy in the backup".to_owned()],
         n => vec![
             format!(
-                "{} with no sighting in the backup removed",
+                "{} with no copy in the backup removed",
                 counted(style, n, "event", "events")
             ),
             "collect fetches them again, and an import that had not ended".to_owned(),
@@ -583,7 +583,7 @@ fn damaged(all: &[Damaged], style: &Style) -> Vec<Vec<String>> {
     }
     if all
         .iter()
-        .any(|d| matches!(d.table.as_str(), "events" | "sightings"))
+        .any(|d| matches!(d.table.as_str(), "events" | "presence_changes"))
     {
         lines.push(vec![
             "an answer on such a month is \"unknown\", never \"not seen\"".to_owned(),
@@ -599,8 +599,7 @@ fn damaged(all: &[Damaged], style: &Style) -> Vec<Vec<String>> {
 pub(crate) fn reconcile(doc: &ReconcileDoc, style: &Style) -> String {
     let mut s = Screen::new(style, AT);
     let r = &doc.relays;
-    let nothing = doc.cursors.moved_back == 0
-        && r.to_clickhouse == 0
+    let nothing = r.to_clickhouse == 0
         && r.to_postgres == 0
         && r.conflicts.is_empty()
         && doc.sequences.is_empty();
@@ -619,15 +618,6 @@ pub(crate) fn reconcile(doc: &ReconcileDoc, style: &Style) -> String {
 }
 
 fn repaired(s: &mut Screen<'_>, doc: &ReconcileDoc, style: &Style) {
-    let c = &doc.cursors;
-    s.row(
-        "cursors",
-        &[vec![format!(
-            "{} of {} moved back to the last live moment that is stored",
-            count(style, c.moved_back),
-            count(style, c.checked)
-        )]],
-    );
     let r = &doc.relays;
     let mut relays = Vec::new();
     if r.to_clickhouse > 0 || r.to_postgres > 0 || !style.tty {

@@ -331,10 +331,8 @@ pub struct PresentLeft {
 pub struct HistoryWaits {
     /// It is asked now.
     pub asked: u32,
-    /// Its host had its requests of this minute, or asked for a pause.
+    /// Its host asked for a pause.
     pub host_pace: u32,
-    /// Of `host_pace`, the relays whose host showed no limit below `requests_per_minute`, while that key can be higher.
-    pub host_pace_at_key: u32,
     /// It, or its host, had its new connections of this time.
     pub hourly_connections: u32,
     /// Its last session or connection failed, and it is asked again later.

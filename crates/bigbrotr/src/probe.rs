@@ -17,10 +17,10 @@
 
 use std::future::Future;
 use std::hash::{BuildHasher, RandomState};
+use std::hash::{DefaultHasher, Hash, Hasher};
 use std::net::IpAddr;
-use std::pin::{Pin, pin};
+use std::pin::pin;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, SystemTime};
 
 use bigbrotr_census::by_hand::{ByHand, Counts, Named, OnTor};
@@ -37,9 +37,9 @@ use bigbrotr_core::policy::LiveLists;
 use bigbrotr_core::refusal::Refusal;
 use bigbrotr_core::time::created;
 use bigbrotr_core::url::{Network, RelayUrl};
-use bigbrotr_core::{Access, Class, EventId, KindPolicy, RelayId, SessionId, clock, shell_word};
+use bigbrotr_core::{Access, Class, EventId, KindPolicy, RelayId, Window, clock, shell_word};
 use bigbrotr_net::actor::status::ReqFilter;
-use bigbrotr_net::actor::{self, Ids, Limits, OwnFault, Report, Shared, Stop, Stored};
+use bigbrotr_net::actor::{self, Limits, OwnFault, Report, Shared, Stop, Stored};
 use bigbrotr_net::addr::{Clock, LIVE_ONLY, NewConnection, Table, TokioClock};
 use bigbrotr_net::auth::Identity;
 use bigbrotr_net::dial::{DialError, Guard, Resolve};
@@ -53,7 +53,7 @@ use bigbrotr_store::coordination::{Coordination, RelayLookup, UrlRow};
 use bigbrotr_store::pg::Probe;
 use bigbrotr_store::pg::rows::relay_status;
 use bigbrotr_store::writer::CheckKind;
-use bigbrotr_store::{Error, Store, engine_hosts};
+use bigbrotr_store::{Error, Store, engine_hosts, presence};
 use schemars::JsonSchema;
 use serde::Serialize;
 use tokio::sync::{mpsc, watch};
@@ -61,7 +61,6 @@ use tokio::sync::{mpsc, watch};
 use crate::census;
 use crate::cli::{Class as Exit, Failure, Global, Out, Style};
 use crate::collect::reach::offset_of;
-use crate::collect::samples;
 use crate::config::{self, MESSAGE_POOL, Relays};
 use crate::date::{unix_ms, unix_s};
 use crate::host::{Resolver, engine_addresses, no_address, tor_proxy};
@@ -81,8 +80,12 @@ const AGAIN_NO_IDS: Duration = Duration::from_secs(3_600);
 /// The ids of `Popular` have a `created_at` at most this far before now: step 3 asked nothing newer
 /// (docs/spec/collect.md#class).
 const BEFORE_S: u64 = 3_600;
+/// The seconds of `created_at` that they come from.
+const DAY_S: u64 = 86_400;
 /// The ids of `Popular` (start value): five samples, so that a relay cannot know the ones that it is asked.
 const POPULAR: usize = 100;
+/// Those of them that one relay is asked (start value).
+const SAMPLE: usize = 20;
 /// The time that the first read of them that found some holds, and each one before it (start value).
 const POPULAR_FIRST: Duration = Duration::from_secs(5);
 /// The longest one (start value).
@@ -651,7 +654,7 @@ async fn in_use(store: &Store, global: &Global, url: &RelayUrl) -> Result<bool, 
 pub(crate) struct Popular(tokio::sync::Mutex<Option<PopularRead>>);
 
 struct PopularRead {
-    ids: Vec<samples::Known>,
+    ids: Vec<EventId>,
     until: SystemTime,
     kept: Duration,
 }
@@ -673,17 +676,25 @@ impl Popular {
             let found = read.as_ref().filter(|r| !r.ids.is_empty());
             let kept = found.map_or(POPULAR_FIRST, |r| r.kept * 2);
             let kept = kept.min(POPULAR_KEPT);
-            let window = samples::probe_window(unix_s(now).saturating_sub(BEFORE_S));
-            let held = store.most_held(window, (POPULAR, u64::MAX), seed).await?;
+            let until = unix_s(now).saturating_sub(BEFORE_S);
+            let window = Window {
+                t_from: until.saturating_sub(DAY_S),
+                t_to: until,
+            };
             *read = Some(PopularRead {
-                ids: samples::elsewhere(&held, window, seed),
+                ids: presence::most_held(store, window, POPULAR).await?,
                 until: now + kept,
                 kept,
             });
         }
-        let ids = read.as_ref().map_or(&[][..], |r| &r.ids);
-        let sample = samples::random(ids, seed).into_iter();
-        Ok(sample.map(|k| k.id).collect())
+        let mut ids = read.as_ref().map_or_else(Vec::new, |r| r.ids.clone());
+        ids.sort_by_cached_key(|id| {
+            let mut place = DefaultHasher::new();
+            (seed, id).hash(&mut place);
+            place.finish()
+        });
+        ids.truncate(SAMPLE);
+        Ok(ids)
     }
 }
 
@@ -699,7 +710,7 @@ pub(crate) async fn step_ids(
 ) -> Result<Vec<EventId>, Error> {
     let mut ids = popular.sample(store, now, seed).await?;
     if let Some(relay) = relay
-        && let Some(id) = store.given_id(relay).await?
+        && let Some(id) = presence::given_id(store, relay, now).await?
     {
         ids.retain(|other| *other != id);
         ids.insert(0, id);
@@ -1079,7 +1090,6 @@ impl Alone {
             resolver: Arc::new(resolver),
             table,
             clock,
-            ids: Arc::new(LocalIds::default()),
             limits,
             // Room for the largest set of a window (`neg::SET_MAX`): this is the one reconciliation of the process.
             lists: ListRoom::of_rest(1 << 30),
@@ -1088,7 +1098,6 @@ impl Alone {
             fingerprints: Arc::new(|_| None),
             verify: bigbrotr_net::verify::Verify::per_core(),
             bandwidth: None,
-            samples: false,
             evidence: false,
             asks: Default::default(),
             auth: asks.auth,
@@ -1202,17 +1211,6 @@ pub(crate) fn note(refused: &mut Vec<(Refusal, Option<u32>)>, report: Report) {
     } = report
     {
         refused.push((refusal, retry_after_s));
-    }
-}
-
-/// Session ids that no row ever holds: `Shared` takes a source of ids, and the history part of a probe takes none.
-#[derive(Default)]
-struct LocalIds(AtomicU64);
-
-impl Ids for LocalIds {
-    fn next(&self) -> Pin<Box<dyn Future<Output = SessionId> + Send + '_>> {
-        let id = self.0.fetch_add(1, Ordering::Relaxed) + 1;
-        Box::pin(async move { SessionId(id) })
     }
 }
 

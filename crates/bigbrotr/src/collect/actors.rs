@@ -11,7 +11,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use bigbrotr_core::doc::Limitation;
 use bigbrotr_core::url::{Network, RelayUrl, canonical};
 use bigbrotr_core::{Class, RelayId};
-use bigbrotr_net::actor::status::{NoLive, Outcome, Socket};
+use bigbrotr_net::actor::status::{NoLive, Socket};
 use bigbrotr_net::actor::{self, OwnFault, Stop, Stored};
 use bigbrotr_net::addr::{LIVE_SOCKETS, Reach, Table};
 use bigbrotr_net::dial::DialError;
@@ -302,13 +302,6 @@ impl Crew {
         };
     }
 
-    fn class(&self, relay: RelayId) -> Class {
-        match self.lists.contains(&relay) {
-            true => Class::Nip77,
-            false => Class::Paged,
-        }
-    }
-
     fn is_connected(&self, relay: RelayId) -> bool {
         let actors = read_actors(&self.parts.actors);
         let actor = actors.get(&relay);
@@ -338,8 +331,8 @@ impl Crew {
                 tracing::debug!(relay_id = relay.0, live, "relay active: its actor starts");
             }
             let actor = (self.parts.spawn)(relay, url, stored, live);
-            let mut actors = self.parts.actors.write();
-            let actors = actors.as_mut().unwrap_or_else(PoisonError::into_inner);
+            let actors = self.parts.actors.write();
+            let mut actors = actors.unwrap_or_else(PoisonError::into_inner);
             actors.insert(relay, actor);
         }
         Ok(())
@@ -358,8 +351,8 @@ impl Crew {
 
     /// Stops the actor of `relay`, and waits for its end on a task of its own.
     fn stop(&mut self, relay: RelayId) {
-        let mut actors = self.parts.actors.write();
-        let actors = actors.as_mut().unwrap_or_else(PoisonError::into_inner);
+        let actors = self.parts.actors.write();
+        let mut actors = actors.unwrap_or_else(PoisonError::into_inner);
         let Some(actor) = actors.remove(&relay) else {
             return;
         };
@@ -508,7 +501,7 @@ impl Crew {
                 relay: *relay,
                 day,
                 is_measured,
-                class: Some(self.class(*relay)),
+                class: Some(class_of(&self.lists, *relay)),
                 alone: shares.get(relay).copied().unwrap_or(0.0),
                 seed: seed(url),
             })
@@ -611,9 +604,9 @@ impl Crew {
             return;
         }
         f.looking = true;
-        let (lookup, tx) = ((self.parts.lookup)(url.clone()), self.looked_tx.clone());
+        let (lookup, tx) = ((self.parts.lookup)(url.clone()), self.done_tx.clone());
         tokio::spawn(async move {
-            let _ = tx.send((relay, lookup.await));
+            let _ = tx.send(Done::Looked(relay, lookup.await));
         });
     }
 
@@ -750,5 +743,13 @@ fn ladder_of(waits: &pg::Backoff) -> actor::Ladder {
     actor::Ladder {
         failures: waits.attempts,
         next_attempt_ms: waits.next.map(unix_ms),
+    }
+}
+
+/// `lists`: the relays that compare lists.
+fn class_of(lists: &HashSet<RelayId>, relay: RelayId) -> Class {
+    match lists.contains(&relay) {
+        true => Class::Nip77,
+        false => Class::Paged,
     }
 }

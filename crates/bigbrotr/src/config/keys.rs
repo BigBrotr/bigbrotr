@@ -7,14 +7,13 @@ use std::collections::HashMap;
 
 use bigbrotr_core::Level;
 use bigbrotr_core::url::RelayUrl;
-use bigbrotr_net::walk::PAGE_START;
 use bigbrotr_store::ops::backup::verify::LATE_DAYS;
 use serde_json::Value;
 
 use super::kinds::{self, Rule};
 use super::{
-    Config, Connections, Cores, Directory, DiskFreeMin, File, Item, NEW_CONNECTIONS_MAX, PAGE_MOST,
-    Part, Quantity, REQUESTS_MAX, Relays, size,
+    Config, Connections, Cores, Directory, DiskFreeMin, File, Item, NEW_CONNECTIONS_MAX, Part,
+    QUESTIONS_MAX, Quantity, Relays, size,
 };
 use bigbrotr_core::service::Service;
 
@@ -404,34 +403,34 @@ pub(crate) const KEYS: &[Key] = &[
     },
     Key {
         table: "resources",
-        name: "requests_per_minute",
+        name: "questions_at_once",
         release: "v0.3",
-        takes: "a whole number from 1 to 120",
-        unit: Some("requests per minute"),
+        takes: "a whole number from 1 to 16",
+        unit: Some("questions"),
         readers: &[Collect],
         read: |file, item, config| {
-            let key = "resources.requests_per_minute";
-            let what = "requests a minute to one host";
-            if let Some(n) = file.count(key, item, what, 1..=REQUESTS_MAX) {
-                config.requests_per_minute = n;
+            let key = "resources.questions_at_once";
+            let what = "questions at once to one server";
+            if let Some(n) = file.count(key, item, what, 1..=QUESTIONS_MAX) {
+                config.questions_at_once = n;
             }
         },
-        write: |c| Some(c.requests_per_minute.to_string()),
+        write: |c| Some(c.questions_at_once.to_string()),
     },
     Key {
         table: "resources",
-        name: "page_max",
+        name: "read_again_percent",
         release: "v0.3",
-        takes: "a whole number from 500 to 10,000",
-        unit: Some("events"),
+        takes: "a whole number from 0 to 100",
+        unit: Some("percent"),
         readers: &[Collect],
         read: |file, item, config| {
-            let key = "resources.page_max";
-            if let Some(n) = file.count(key, item, "events", PAGE_START..=PAGE_MOST) {
-                config.page_max = n;
+            let key = "resources.read_again_percent";
+            if let Some(n) = file.count(key, item, "percent", 0..=100) {
+                config.read_again_percent = n;
             }
         },
-        write: |c| Some(c.page_max.to_string()),
+        write: |c| Some(c.read_again_percent.to_string()),
     },
     Key {
         table: "resources",

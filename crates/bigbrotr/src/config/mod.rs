@@ -81,7 +81,7 @@ pub(crate) use keys::INSTALLED;
 use kinds::{Kinds, Left, Rule, Search, SearchKinds};
 use live_cap::LiveTraffic;
 pub(crate) use loaded::{loaded, shown, why};
-pub(crate) use phase_two::{OF_THE_RELAYS, connections_short, live_above_the_cap, sized_values};
+pub(crate) use phase_two::{OF_THE_RELAYS, connections_short, live_above_the_cap, sized_value};
 pub(crate) use rank::Rank;
 pub(crate) use reference::{ConfigKey, ConfigKeysDoc};
 #[cfg(test)]
@@ -145,10 +145,10 @@ pub(crate) struct Config {
     pub(crate) connections: Connections,
     /// New connections a second over every address: the global pace of `Table::pace`.
     pub(crate) new_connections_per_second: u32,
-    /// The most that the pace of a host grows to (`Part::requests_per_minute_max`).
-    pub(crate) requests_per_minute: u32,
-    /// The most events that a page of a walk asks for; the memory can lower it (`net::walk::page_max`).
-    pub(crate) page_max: usize,
+    /// The questions of history that wait for an answer at one server.
+    pub(crate) questions_at_once: usize,
+    /// The part of the time and of the connections of history that goes into reading again what was read, in percent; 0: none.
+    pub(crate) read_again_percent: u64,
     /// The hosts of the user, where no limit of a host or of its address holds.
     pub(crate) own_hosts: OwnHosts,
     pub(crate) search: Search,
@@ -204,8 +204,8 @@ impl Default for Config {
             transfer_per_month: None,
             connections: Connections::Auto,
             new_connections_per_second: bigbrotr_net::addr::NEW_CONNECTIONS_PER_SECOND,
-            requests_per_minute: bigbrotr_net::addr::REQUESTS_PER_MINUTE_MAX,
-            page_max: bigbrotr_net::walk::PAGE_MAX,
+            questions_at_once: bigbrotr_net::addr::QUESTIONS_AT_ONCE,
+            read_again_percent: READ_AGAIN,
             own_hosts: OwnHosts::default(),
             search: Search::default(),
             quiet_hour: QuietHour::default(),
@@ -889,10 +889,10 @@ const TOP_LEVEL: &str = "the top level";
 /// The most of `new_connections_per_second`: at it collect opens the 2,212 sockets of the example file in about 6 s,
 /// so a larger value paces nothing.
 const NEW_CONNECTIONS_MAX: u32 = 1000;
-/// The most of `requests_per_minute`: two a second to one host.
-pub(crate) const REQUESTS_MAX: u32 = 120;
-/// The most of `page_max`: an answer of 25 MB at the start size of an event.
-const PAGE_MOST: usize = 10_000;
+/// The most of `questions_at_once`: a server that takes more gives no more for it.
+const QUESTIONS_MAX: usize = 16;
+/// The default of `read_again_percent`: a quarter.
+const READ_AGAIN: u64 = 25;
 /// The most of `cores`: above every machine.
 const CORES_MAX: u64 = 1024;
 /// Alert targets are credentials: secret files, never keys (docs/spec/deploy.md#monitoring).

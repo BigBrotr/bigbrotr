@@ -5,7 +5,7 @@
 
 mod progress;
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -14,7 +14,6 @@ use bigbrotr_core::reading::{End, Reason};
 use bigbrotr_core::{EventId, KindRuns, RelayId, Window};
 use bigbrotr_jobs::io::keep::{self, Keep};
 use bigbrotr_net::actor::{Ended, Order, OwnFault};
-use bigbrotr_net::addr::Reach;
 use bigbrotr_net::reading::EVENTS;
 use bigbrotr_store::config_log::ConfigStart;
 use bigbrotr_store::pg::rows::job;

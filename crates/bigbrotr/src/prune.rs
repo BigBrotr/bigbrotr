@@ -69,11 +69,11 @@ pub(crate) fn command(mut args: Args, global: &Global, out: &Out) -> u8 {
 }
 
 /// The facts of the file that the store reads for its refusals, set on `args` for every form: what history `asks`
-/// for, whether collect writes sightings, and the level of each kind of `--kinds` by the precedence of
+/// for, whether collect writes copies, and the level of each kind of `--kinds` by the precedence of
 /// docs/spec/config.md#kinds.
 fn file_facts(args: &mut Args, config: &Config, asks: Window) {
     args.since = Some(history(asks));
-    args.sightings = Some(config.provenance);
+    args.copies = Some(config.provenance);
     args.stores = args.kinds.as_ref().map(|list| {
         list.kinds()
             .iter()

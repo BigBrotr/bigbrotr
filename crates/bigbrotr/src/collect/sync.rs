@@ -70,10 +70,6 @@ impl Syncs {
         })
     }
 
-    pub(super) fn is_empty(&self) -> bool {
-        !self.0.values().any(Asked::is_open)
-    }
-
     /// Each window of a relay that collect does not read ends `failed`.
     pub(super) fn fail(&mut self, reads: impl Fn(RelayId) -> bool) {
         for a in self.0.values_mut().filter(|a| !reads(a.relay)) {
@@ -185,7 +181,7 @@ mod tests {
         s.fail(|relay| relay == A);
         assert_eq!(s.ends(), [(9, Some(None))]);
         s.read(Vec::new());
-        assert!(s.is_empty());
+        assert_eq!((next(&s, A), s.ends()), (None, vec![]));
     }
 
     /// Two days without anything of it end a window; each part that came begins them again.

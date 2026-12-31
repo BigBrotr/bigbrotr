@@ -1,6 +1,6 @@
-//! `bigbrotr relay sync <relay>` (docs/spec/collect.md#relay-sync): one window of `created_at` of one relay, before all
+//! `bigbrotr relay sync <relay>`: one window of `created_at` of one relay, before all
 //! that history asks it by itself. The command queues a job row and collect asks the window. With `--dry-run` it asks the
-//! relay itself, by one NIP-77 comparison through an actor of its own, what the window would bring, and asks no body: it
+//! relay itself, by its lists (NIP-77) through an actor of its own, what the window would bring, and asks no body: it
 //! counts its connection and its requests in the shared budget, as `relay check`, and writes no other row.
 
 use std::collections::BTreeSet;
@@ -10,13 +10,13 @@ use std::time::{Duration, Instant, SystemTime};
 
 use bigbrotr_core::doc::{ProblemType, Provenance, RelayState};
 use bigbrotr_core::policy::LiveLists;
+use bigbrotr_core::reading::{End, Reason};
 use bigbrotr_core::refusal::Refusal;
-use bigbrotr_core::session::Status;
 use bigbrotr_core::time::DayOrMonth;
 use bigbrotr_core::url::RelayUrl;
-use bigbrotr_core::{Class, RelayId, SessionId, Window, clock, shell_word};
-use bigbrotr_net::actor::{Limits, LocalSet, Report, SessionEnd, Stored, Took};
-use bigbrotr_net::walk::PAGE_START as REQUEST;
+use bigbrotr_core::{Class, KindRuns, RelayId, Window, clock, shell_word};
+use bigbrotr_net::actor::{Ended, Limits, Order, Part, Report, Stored, Verdict};
+use bigbrotr_net::reading::EVENTS;
 use bigbrotr_store::coordination::{Coordination, RelayLookup};
 use bigbrotr_store::dedupe::known::known_ids;
 use bigbrotr_store::{Error, Store};
@@ -25,8 +25,7 @@ use serde::Serialize;
 
 use super::with_coordination;
 use crate::cli::{Class as Exit, Failure, Global, Out, RelaySyncArgs, Style, relay_reference};
-use crate::collect::history::newest_set;
-
+use crate::collect::known_copies;
 use crate::date::unix_s;
 use crate::login::User;
 use crate::probe::{self, Alone, Asking, Dialler, Fail, Host, NoClass};
@@ -37,7 +36,6 @@ use crate::render::screen::Screen;
 /// The most ids of the local set that one comparison holds; a window with more is compared in parts, the newest first.
 const SET_MOST: usize = bigbrotr_net::neg::SET_MAX;
 
-// docs/spec/collect.md#relay-sync.
 /// `bigbrotr.relay.sync/1`: the window that `relay sync` queued, or with `dry_run` what it would bring.
 #[cfg_attr(test, derive(serde::Deserialize))]
 #[derive(Clone, Debug, Serialize, JsonSchema)]
@@ -70,7 +68,6 @@ pub(crate) enum SyncFormat {
     V1,
 }
 
-// docs/spec/collect.md#nip77.
 /// A comparison of the window by NIP-77.
 #[cfg_attr(test, derive(serde::Deserialize))]
 #[derive(Clone, Debug, Default, Serialize, JsonSchema)]
@@ -103,8 +100,6 @@ pub(crate) struct SyncPlan {
 pub(crate) struct SyncWindow {
     pub(crate) t_from: u64,
     pub(crate) t_to: u64,
-    /// The `COUNT` of the relay; null for a relay that gives none.
-    pub(crate) count: Option<u64>,
     /// The ids of the relay in the part.
     pub(crate) remote: u64,
     /// The ids that this installation saw there in the part.
@@ -316,7 +311,7 @@ fn dry_run(url: &RelayUrl, window: Window, global: &Global, out: &Out) -> Result
         let asks = Asking {
             policy: Arc::new(policy.clone()),
             lists: LiveLists::of(policy, kinds),
-            // A NIP-77 session answers no challenge.
+            // A reading by lists answers no challenge.
             auth: None,
         };
         let stored = Stored {
@@ -325,12 +320,7 @@ fn dry_run(url: &RelayUrl, window: Window, global: &Global, out: &Out) -> Result
                 .map(probe::filter_of),
             ..Stored::default()
         };
-        // The relay's own `COUNT` and limits alone cut the window: no body is asked, so no pace is to be held.
-        let limits = Limits {
-            visit: Duration::MAX,
-            piece_first: u64::MAX,
-            ..Limits::start(probe::MAX_EVENT_SIZE)
-        };
+        let limits = Limits::start(probe::MAX_EVENT_SIZE);
         let mut alone = Alone::start((url.clone(), stored), asks, (guard, resolver), limits);
         let mut compare = Compare {
             store: &store,
@@ -357,9 +347,9 @@ fn dry_run(url: &RelayUrl, window: Window, global: &Global, out: &Out) -> Result
                 ..known.doc(url, window)
             }),
             Err(None) => Err(stopped(url)),
-            Err(Some(status)) => Err(no_plan(
+            Err(Some(why)) => Err(no_plan(
                 url,
-                status,
+                why,
                 probe::no_answer(refused.first(), ours),
                 &again,
             )),
@@ -405,24 +395,24 @@ fn stopped(url: &RelayUrl) -> Failure {
     )
 }
 
-/// The comparison ended with `status`, and `no` says why the relay gave no answer.
-fn no_plan(url: &RelayUrl, status: Status, no: NoClass, again: &str) -> Failure {
+/// The comparison ended for `why`, and `no` says why the relay gave no answer.
+fn no_plan(url: &RelayUrl, why: Reason, no: NoClass, again: &str) -> Failure {
     let kept = "nothing was written but its connection, requests and refusals";
-    let (kind, title, why) = match (status, no) {
-        (Status::RefusedAge, _) => (
+    let (kind, title, why) = match (why, no) {
+        (Reason::TooOld, _) => (
             ProblemType::RelayRefused,
             format!("{url} does not compare a window of this age"),
             "it answered NEG-ERR for the age of the window".to_owned(),
         ),
-        (Status::RefusedAuth, _) => (
+        (why, _) if why.wants_login() => (
             ProblemType::RelayRefused,
             format!("{url} asks for a login"),
-            "a NIP-77 session answers no challenge".to_owned(),
+            "a dry run answers no challenge".to_owned(),
         ),
-        (Status::RefusedSize, _) => (
+        (Reason::TooLarge, _) => (
             ProblemType::RelayRefused,
             format!("{url} does not compare a set of this size"),
-            "it refused one hour of the window too".to_owned(),
+            "it refused the smallest part of the window too".to_owned(),
         ),
         (_, NoClass::Refused { retry_after_s, .. }) => (
             ProblemType::RelayRefused,
@@ -461,108 +451,99 @@ struct Compare<'a> {
 }
 
 impl Compare<'_> {
-    /// Compares `window`, in parts when the local set is large. `Ok(Err)`: the end that is no `ok`.
+    /// Compares `window`, in parts when it has more known ids than one comparison holds. `Ok(Err)`: why it did not get to
+    /// its bottom; `None`: the actor ended.
     async fn window(
         &mut self,
         alone: &mut Alone,
         window: Window,
-    ) -> Result<Result<(), Option<Status>>, Error> {
+    ) -> Result<Result<(), Option<Reason>>, Error> {
+        let kinds = KindRuns::asked(alone.handle.asks(Part::All).as_deref());
         let mut left = window;
-        let mut sessions = 1..;
         while !left.is_empty() {
-            let asks = alone.handle.asks();
-            let (first, kinds) = (Instant::now(), asks.kinds());
-            let set = newest_set(
-                self.store,
-                left,
-                self.relay,
-                self.provenance,
-                kinds,
-                SET_MOST,
-            )
-            .await?;
+            let first = Instant::now();
+            let (known, from) = match self.provenance {
+                true => known_copies(self.store, self.relay, left, &kinds, SET_MOST).await?,
+                // Nothing says what the relay gave.
+                false => (Vec::new(), left.t_from),
+            };
             self.plan.local_ms = self.plan.local_ms.saturating_add(ms(first));
             let part = Window {
-                t_from: left.t_from.max(set.from),
+                t_from: from,
                 ..left
             };
-            let local = LocalSet {
-                asks: Some(asks),
-                ..LocalSet::from(set.ids)
-            };
-            let session = SessionId(sessions.next().unwrap_or(0));
-            alone.handle.audit(part, session, local);
-            let Some(end) = self.reports(alone).await? else {
-                return Ok(Err(Some(Status::Interrupted)));
-            };
-            self.plan.bytes = self.plan.bytes.saturating_add(end.bytes);
-            if end.status != Status::Ok {
-                return Ok(Err(Some(end.status)));
+            if part.is_empty() {
+                return Ok(Err(Some(Reason::TooLarge)));
             }
-            // `ok` stops above an hour that the relay refuses for its size: the next session begins there and says so.
-            let below = end.window.t_from.max(part.t_from);
-            if end.window.is_empty() || below >= left.t_to {
-                return Ok(Err(Some(Status::Interrupted)));
+            let seconds = known.iter().map(|(at, _)| *at).collect::<Vec<_>>();
+            alone.handle.read(Order {
+                window: part,
+                part: Part::All,
+                events: EVENTS,
+                proof: 0,
+                known: Some(known.into()),
+                turn: Duration::MAX,
+            });
+            let Some(ended) = self.reports(alone, &seconds).await? else {
+                return Ok(Err(None));
+            };
+            self.plan.bytes = self.plan.bytes.saturating_add(ended.bytes);
+            if let End::Short { reason, .. } = ended.end {
+                return Ok(Err(Some(reason)));
             }
-            left.t_to = below;
+            left.t_to = part.t_from;
         }
         self.plan.sums();
         Ok(Ok(()))
     }
 
-    /// The reports of one session, to its end; `None`: the actor ended.
-    async fn reports(&mut self, alone: &mut Alone) -> Result<Option<SessionEnd>, Error> {
+    /// The reports of one reading, to its end; `None`: the actor ended. `seconds`: those of the known copies.
+    async fn reports(
+        &mut self,
+        alone: &mut Alone,
+        seconds: &[u64],
+    ) -> Result<Option<Ended>, Error> {
         let provenance = match self.provenance {
             true => Provenance::All,
             false => Provenance::Off,
         };
         let mut first = Instant::now();
-        let mut sizes = (0, 0, 0);
         while let Some(report) = alone.reports.recv().await {
             match report {
-                Report::Need {
+                Report::Announced {
                     window,
-                    remote_ids,
-                    local,
                     ids,
+                    gone,
                     reply,
                     ..
                 } => {
+                    let took = ms(first);
                     let known = known_ids(self.store, provenance, window, &ids).await?;
                     let known: BTreeSet<_> = known.iter().map(|k| k.id()).collect();
-                    sizes = (remote_ids, local, of(known.len()));
-                    // No body is asked, so the piece is done with its lists.
-                    let _ = reply.send(Took {
-                        taken: true,
-                        wanted: 0,
-                        room: u64::MAX,
-                        full: false,
-                    });
-                }
-                Report::Piece {
-                    window,
-                    count,
-                    need,
-                    have,
-                    ..
-                } => {
-                    let (remote, local, known) = sizes;
+                    let local = of(seconds.iter().filter(|at| window.contains(**at)).count());
+                    let (need, have, known) = (of(ids.len()), of(gone.len()), of(known.len()));
                     self.plan.windows.push(SyncWindow {
                         t_from: window.t_from,
                         t_to: window.t_to,
-                        count,
-                        remote,
+                        remote: local.saturating_sub(have) + need,
                         local,
                         need,
                         known,
                         to_ask: need.saturating_sub(known),
-                        // Without sightings, what the relay does not have was never seen there.
-                        have: if self.provenance { have } else { 0 },
-                        ms: ms(first),
+                        have,
+                        ms: took,
                     });
                     first = Instant::now();
+                    // No body is asked.
+                    let _ = reply.send(Vec::new());
                 }
-                Report::SessionEnd(end) => return Ok(Some(end)),
+                Report::Judge { from, reply, .. } => {
+                    let _ = reply.send(Verdict {
+                        ask: Vec::new(),
+                        judged: from,
+                    });
+                }
+                Report::Ended(ended) => return Ok(Some(ended)),
                 report => probe::note(&mut self.refused, report),
             }
         }
@@ -579,7 +560,7 @@ impl SyncPlan {
         let (to_ask, have) = (sum(|w| w.to_ask), sum(|w| w.have));
         (self.remote, self.need, self.known) = (remote, need, known);
         (self.to_ask, self.have) = (to_ask, have);
-        self.requests = to_ask.div_ceil(of(REQUEST));
+        self.requests = to_ask.div_ceil(of(EVENTS));
     }
 }
 
@@ -654,7 +635,6 @@ fn text(doc: &SyncDoc, style: &Style) -> String {
     s.row("here", &[vec![ids(plan.local), read]]);
     for (n, w) in (1..).zip(plan.windows.iter().take(PARTS)) {
         let mut sizes = vec![range(w.t_from, w.t_to)];
-        sizes.extend(w.count.map(|n| format!("COUNT {}", count(style, n))));
         sizes.push(format!("{} there", ids(w.remote)));
         sizes.push(format!("{} here", count(style, w.local)));
         sizes.push(span(w.ms));
@@ -712,7 +692,6 @@ pub(crate) mod tests {
         let part = |(t_from, t_to), remote, local, need, to_ask, have| SyncWindow {
             t_from,
             t_to,
-            count: Some(remote),
             remote,
             local,
             need,

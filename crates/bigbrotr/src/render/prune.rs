@@ -141,7 +141,7 @@ fn result(doc: &PruneDoc, style: &Style) -> String {
 /// Whether the plan found a row to remove or to rewrite, or an author to keep out.
 fn found(doc: &PruneDoc) -> bool {
     let run = doc.import.as_ref().is_some_and(|i| i.source.is_some());
-    run || !doc.months.is_empty() || !doc.samples_months.is_empty() || keeps_out(doc)
+    run || !doc.months.is_empty() || keeps_out(doc)
 }
 
 /// Whether the removal is that of an author with no stored event, for what comes later.
@@ -179,7 +179,7 @@ fn nothing(doc: &PruneDoc) -> String {
     }
     match (doc.what.as_str(), &doc.to, &doc.author, &doc.event) {
         ("months", ..) => format!("nothing to drop before {before}"),
-        ("provenance", ..) => format!("no sightings and no transitions to drop before {before}"),
+        ("provenance", ..) => format!("no copies to drop before {before}"),
         ("id", _, _, Some(id)) => format!("nothing to remove: no stored event {}", inert(id)),
         (_, Some(to), ..) => format!(
             "nothing to rewrite: no row of {} above {}",
@@ -193,31 +193,16 @@ fn nothing(doc: &PruneDoc) -> String {
 /// `--before` and `--provenance`: whole months go, and their space comes back at once.
 fn drop_plan(s: &mut Screen<'_>, doc: &PruneDoc, style: &Style) {
     let tables = match doc.what.as_str() {
-        "provenance" => "their sightings and transitions; the events stay",
-        _ => "their events, sightings, transitions, samples and indexes",
+        "provenance" => "their copies; the events stay",
+        _ => "their events, copies and indexes",
     };
-    if doc.months.is_empty() {
-        // Samples have the month in which they were asked, so they can be all that is left before the month.
-        let before = inert(doc.before.as_deref().unwrap_or_default());
-        s.row(
-            "plan",
-            &[
-                vec![format!(
-                    "drop the samples asked in {}",
-                    month_runs(&doc.samples_months)
-                )],
-                vec![format!("no other row before {before} is left to drop")],
-            ],
-        );
-    } else {
-        s.row(
-            "plan",
-            &[
-                vec![format!("drop {}", months(doc, style))],
-                vec![tables.to_owned()],
-            ],
-        );
-    }
+    s.row(
+        "plan",
+        &[
+            vec![format!("drop {}", months(doc, style))],
+            vec![tables.to_owned()],
+        ],
+    );
     // What stays of a month is counted, and its bytes are not.
     let about = match doc.what == "months" && !doc.months.is_empty() {
         true => "about ",
@@ -291,7 +276,7 @@ fn dropped(s: &mut Screen<'_>, doc: &PruneDoc, free: u64, style: &Style) {
     let what = if doc.months.is_empty() {
         "the samples".to_owned()
     } else if doc.what == "provenance" {
-        format!("the sightings and transitions of {}", months(doc, style))
+        format!("the copies of {}", months(doc, style))
     } else {
         months(doc, style)
     };
@@ -313,7 +298,7 @@ fn import_plan(s: &mut Screen<'_>, doc: &PruneDoc, style: &Style) {
     let Some(import) = &doc.import else { return };
     let ImportDoc {
         import_id: run,
-        sightings,
+        copies,
         events_kept: kept,
         start_over,
         ..
@@ -327,11 +312,11 @@ fn import_plan(s: &mut Screen<'_>, doc: &PruneDoc, style: &Style) {
             _ => format!("import {run}, and no row says what it read"),
         }],
         vec![format!(
-            "{} go: each one with src = {run}",
-            counted(style, *sightings, "sighting", "sightings")
+            "{} go: each one with import_id = {run}",
+            counted(style, *copies, "copy", "copies")
         )],
         vec![format!(
-            "{} go: no other source has a sighting of them",
+            "{} go: no other source has a copy of them",
             counted(style, events, "event", "events")
         )],
     ];
@@ -372,7 +357,7 @@ fn undone(s: &mut Screen<'_>, doc: &PruneDoc, style: &Style) {
         &format!(
             "removed import {}: {}, {}",
             import.import_id,
-            counted(style, import.sightings, "sighting", "sightings"),
+            counted(style, import.copies, "copy", "copies"),
             counted(style, doc.events.unwrap_or_default(), "event", "events")
         ),
     );
@@ -420,13 +405,9 @@ fn rewrite_plan(s: &mut Screen<'_>, doc: &PruneDoc, style: &Style) {
             "id, author, kind and time stay",
         ],
         Some(_) => &["content goes; id, author, time, tags and signature stay"],
-        None if doc.event.is_some() => {
-            &["the event goes, with its sightings, transitions and spot checks"]
-        }
-        None if doc.author.is_some() => {
-            &["the events go, with their sightings, transitions and spot checks;"]
-        }
-        None => &["the events go, with their sightings, transitions and spot checks"],
+        None if doc.event.is_some() => &["the event goes, with its copies"],
+        None if doc.author.is_some() => &["the events go, with their copies;"],
+        None => &["the events go, with their copies"],
     };
     lines.extend(what.iter().map(|&line| vec![line.to_owned()]));
     if doc.author.is_some() {
@@ -494,11 +475,11 @@ fn marked_plan(s: &mut Screen<'_>, doc: &PruneDoc, marked: &MarkedDoc, style: &S
     let what: &[&str] = match to {
         "meta" => &[
             "content, signature and the tags but d and expiration go;",
-            "id, author, kind, time, marks and sightings stay",
+            "id, author, kind, time, marks and copies stay",
         ],
         _ => &[
             "content goes; id, author, time, tags, signature, marks and",
-            "sightings stay",
+            "copies stay",
         ],
     };
     let mut lines = vec![

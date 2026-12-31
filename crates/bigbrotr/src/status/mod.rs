@@ -32,7 +32,6 @@ use bigbrotr_core::doc::{
 use bigbrotr_core::pace::{Conns, HOST_CONNS, RELAY_CONNS};
 use bigbrotr_core::service::Service;
 use bigbrotr_core::url::{RelayUrl, canonical};
-use bigbrotr_net::addr::Part as Budget;
 use bigbrotr_query::ReadError;
 pub(crate) use bigbrotr_query::status::*;
 use bigbrotr_store::coordination::{Coordination, RelayLookup};
@@ -110,10 +109,6 @@ pub(crate) struct RelayNow {
 pub(crate) struct HostDoc {
     /// The requests to the host on this UTC day, and the most in any minute.
     pub(crate) requests_today: i64,
-    /// The most requests to the host in a minute: those of collect, at the pace that it found from the answers of the host,
-    /// and those of the census. Null on a host of the user, where that limit holds only for the 24 h after a refusal
-    /// (docs/spec/collect.md#own-hosts).
-    pub(crate) requests_per_minute_max: Option<u32>,
     /// The new connections that the relay has left now, and the most it can have: one comes back each 5 min.
     pub(crate) relay_connections_left: usize,
     /// The most new connections that the relay can have left.
@@ -139,13 +134,6 @@ impl HostDoc {
         let of_host = (!own).then(|| room(HOST_CONNS, host.conns_full));
         HostDoc {
             requests_today: host.requests_day,
-            requests_per_minute_max: (!own || host.pace.is_some_and(|p| p.is_held(now_ms))).then(
-                || {
-                    host.pace
-                        .map_or(Budget::default().requests_per_minute, |p| p.per_minute)
-                        + Budget::CENSUS.requests_per_minute
-                },
-            ),
             relay_connections_left: of_relay.unwrap_or(0),
             relay_connections_max: RELAY_CONNS.size,
             host_connections_left: of_host.map(|room| room.unwrap_or(0)),

@@ -924,13 +924,7 @@ fn sockets_now(s: &mut Screen<'_>, now: &RelayNow, style: &Style) {
         "host",
         &[
             vec![
-                h.requests_per_minute_max.map_or_else(
-                    || format!("requests today {}", n(h.requests_today)),
-                    |max| {
-                        let today = n(h.requests_today);
-                        format!("requests today {today} (at most {max} a minute)")
-                    },
-                ),
+                format!("requests today {}", n(h.requests_today)),
                 format!("refusals today {}", n(h.refusals_today)),
                 h.paused_until_ms.map_or_else(
                     || "no pause".to_owned(),

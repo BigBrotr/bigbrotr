@@ -2,7 +2,9 @@
 //! answers flow row by row along the order of their table, so a long one costs memory neither here nor in ClickHouse.
 
 use std::collections::HashMap;
+use std::time::{SystemTime, UNIX_EPOCH};
 
+use bigbrotr_core::policy::RESTRICTED;
 use bigbrotr_core::{Access, EventId, Kind, KindRuns, Method, RelayId, Window};
 use clickhouse::{RowOwned, RowRead};
 use futures_util::stream::{self, Stream};
@@ -121,6 +123,54 @@ pub async fn newest(
         copies.pop();
     }
     Ok((copies, is_cut))
+}
+
+/// The `most` events of `window` that most relays gave this installation without a login. None is of a kind that must not be
+/// asked, or of one with versions: a relay can lack an old one and hide nothing.
+pub async fn most_held(store: &Store, window: Window, most: usize) -> Result<Vec<EventId>, Error> {
+    let sql = format!(
+        "SELECT id FROM presence_changes WHERE created_at >= ? AND created_at < ? AND import_id = 0 AND seq = 0 \
+           AND access = 'anon' AND method != 'neg' AND kind NOT IN ? \
+           AND NOT (kind IN (0, 3) OR kind >= 10000 AND kind < 20000 OR kind >= 30000 AND kind < 40000) \
+         GROUP BY created_at, id ORDER BY uniqExact(relay) DESC, id LIMIT {most} \
+         SETTINGS optimize_aggregation_in_order = 1, aggregation_in_order_max_block_bytes = 1000000"
+    );
+    let rows = store.clickhouse().query(&sql);
+    let rows: Vec<Id> = (rows.bind(window.t_from).bind(window.t_to))
+        .bind(RESTRICTED.map(|k| k.0))
+        .fetch_all()
+        .await
+        .map_err(ch_error("read the events that most relays have"))?;
+    Ok(rows.into_iter().map(|r| EventId(r.id)).collect())
+}
+
+/// An event that `relay` gives to everyone, as this installation saw it: one of the newest of the last `GIVEN_S` before `now`.
+pub async fn given_id(
+    store: &Store,
+    relay: RelayId,
+    now: SystemTime,
+) -> Result<Option<EventId>, Error> {
+    let now = now.duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs());
+    let time = (now.saturating_sub(GIVEN_S), (now, EventId([0; 32])));
+    let (copies, _) = newest(store, relay, time, &KindRuns::asked(None), GIVEN).await?;
+    let is_given = |c: &&Copy| {
+        c.is_there()
+            && !c.is_only_announced
+            && c.access == Access::Anon
+            && !c.kind.is_restricted()
+            && !c.kind.has_versions()
+    };
+    Ok(copies.iter().find(is_given).map(|c| c.id))
+}
+
+/// The copies of a relay in which `given_id` looks for one that everyone gets.
+const GIVEN: usize = 200;
+/// And how old one is at most, 30 days: for a relay with none the read would go through the whole record.
+const GIVEN_S: u64 = 30 * 86_400;
+
+#[derive(clickhouse::Row, Deserialize)]
+struct Id {
+    id: [u8; 32],
 }
 
 /// Those of `places` that the record has of `relay`, a few thousand at most.

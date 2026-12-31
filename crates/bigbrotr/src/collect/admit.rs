@@ -387,7 +387,7 @@ pub(super) async fn stage(
     // The `live` row of each bucket in progress: every actor reported its own at its end.
     let last = s.last_end_ms;
     let rest = s.evidence.as_mut().map(Evidence::rest);
-    if s.checks(rest).is_ok() {
+    if s.checks(rest.into_iter().flatten()).is_ok() {
         let _ = s.advance(last);
     }
     if let Some(readings) = s.tally.readings(s.clock.now_ms(), true) {
@@ -514,10 +514,7 @@ impl Stage {
         Stage {
             chains,
             w_ms: 0,
-            readings: Readings {
-                is_bare: !admission.provenance,
-                ..Readings::default()
-            },
+            readings: Readings::new(admission.provenance),
             last_end_ms: 0,
             map: admission.map,
             tags: BTreeMap::new(),

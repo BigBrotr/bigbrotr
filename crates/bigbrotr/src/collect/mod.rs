@@ -32,7 +32,6 @@ use std::fmt;
 use std::future::Future;
 use std::net::{IpAddr, SocketAddr};
 use std::path::Path;
-use std::pin::Pin;
 use std::sync::{Arc, PoisonError};
 use std::time::{Duration, SystemTime};
 
@@ -44,7 +43,7 @@ use bigbrotr_core::policy::BELOW_SINCE;
 use bigbrotr_core::url::RelayUrl;
 use bigbrotr_core::{Kind, KindPolicy, KindRuns, Level, RelayId, clock};
 use bigbrotr_net::actor::{self, Fingerprints, Limits, Shared, status as net_status};
-use bigbrotr_net::addr::{Clock, Table, TokioClock};
+use bigbrotr_net::addr::{Clock, Part, Table, TokioClock};
 use bigbrotr_net::auth::Identity;
 use bigbrotr_net::bandwidth::Bandwidth;
 use bigbrotr_net::dial::Guard;
@@ -82,10 +81,8 @@ use crate::metrics::Handles;
 
 use actors::{Crew, Listed};
 use course::Wants;
+pub(crate) use history::known_copies;
 use reach::Reach;
-
-/// The part of its time in which a relay is read again, in percent (the owner: a quarter at most).
-const AGAIN: u64 = 25;
 
 /// The live reports, the history reports and the rows of the chain wait in channels of this many messages; a full
 /// channel stops the reads of the sockets that send on it. The byte permits bound the bytes from v0.2
@@ -224,7 +221,7 @@ pub(crate) fn role(path: &Path, out: &Out, handles: Handles) -> u8 {
             since,
             all: KindRuns::wanted(config.kinds.policy()),
             present: (!present.is_empty()).then(|| present.into_iter().collect()),
-            again: AGAIN,
+            again: config.read_again_percent,
         },
         logged: logged(&config, since),
         every: history::READ_EVERY,
@@ -471,6 +468,10 @@ impl Inputs<'_> {
             (Arc::new(TokioClock::default()), &handles.net),
         );
         shared.table.own_hosts(self.reach.config.own_hosts.clone());
+        shared.table.part(Part {
+            questions: self.reach.config.questions_at_once,
+            ..Part::default()
+        });
         let verify = shared.verify.clone();
 
         let (sinks, inbox) = admit::Inbox::new(QUEUE);
@@ -1061,7 +1062,7 @@ async fn start(
 }
 
 /// The addresses that a dial of a relay would try, by the checks of the dial.
-fn lookup(guard: Guard, resolver: Arc<Resolver>) -> history::Lookup {
+fn lookup(guard: Guard, resolver: Arc<Resolver>) -> actors::Lookup {
     Arc::new(move |url| {
         let (guard, resolver) = (guard.clone(), Arc::clone(&resolver));
         Box::pin(async move {
@@ -1112,9 +1113,9 @@ async fn repair(writer: &mut Writer) -> Result<(), Error> {
     for done in writer.complete_journal().await? {
         tracing::warn!(
             epoch = done.epoch,
-            sightings = done.sightings,
+            copies = done.copies,
             not_found = done.not_found,
-            "start repair: cut epoch completed, the journaled sightings of its stored bodies written"
+            "start repair: cut epoch completed, the journaled copies of its stored bodies written"
         );
     }
     Ok(())

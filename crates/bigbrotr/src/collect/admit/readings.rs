@@ -47,7 +47,7 @@ pub(super) struct Out {
 #[derive(Default)]
 pub(super) struct Readings {
     /// Copies of the past give no row that says where they were (`provenance = "off"`), so no reading compares anything.
-    pub(super) is_bare: bool,
+    is_bare: bool,
     is_stopping: bool,
     open: BTreeMap<u64, Open>,
     /// The reading of the past of each relay whose copies come now.
@@ -86,6 +86,14 @@ fn kinds(b: &Began) -> KindRuns {
 }
 
 impl Readings {
+    /// `provenance`: the record says which relay gave what.
+    pub(super) fn new(provenance: bool) -> Readings {
+        Readings {
+            is_bare: !provenance,
+            ..Readings::default()
+        }
+    }
+
     pub(super) fn take(&mut self) -> Out {
         std::mem::take(&mut self.out)
     }

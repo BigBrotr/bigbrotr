@@ -29,7 +29,7 @@ use crate::config::edit::{Change, Lowered, Stored, changes, indexed};
 use crate::config::seeds::LARGE;
 use crate::config::{
     Checked, Config, DiskFreeMin, Finding, IndexRow, OF_THE_RELAYS, Relays, connections_short,
-    kinds, live_above_the_cap, size, sized_values, whole_gb,
+    kinds, live_above_the_cap, size, sized_value, whole_gb,
 };
 use crate::doc::{KeepPlan, LargePlan, PublishPlan, RankPlan, RankPublishPlan, SearchPlan, Source};
 use crate::host::tor_proxy;
@@ -364,7 +364,7 @@ fn of_the_registry(checked: &mut Checked, relays: u64, refuse: u64) {
         connections_short(config, derived),
         live_above_the_cap(derived),
     ];
-    for (key, value) in sized_values(config, derived) {
+    for (key, value) in [sized_value(derived)] {
         for row in checked.values.iter_mut().filter(|row| row.key == key) {
             row.value = value.clone();
         }

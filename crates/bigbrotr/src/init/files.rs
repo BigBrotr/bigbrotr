@@ -91,8 +91,8 @@ pub(super) const ADVANCED: &[(&str, &[&str])] = &[
         &[
             "connections",
             "new_connections_per_second",
-            "requests_per_minute",
-            "page_max",
+            "questions_at_once",
+            "read_again_percent",
             "own_hosts",
             "arrivals",
             "backups",
@@ -467,11 +467,11 @@ fn reason(path: &str, answers: &Answers, draft: &Draft, host: &Host<'_>) -> Stri
             derived.collect_gap.as_millis(),
             derived.census_gap.as_millis()
         ),
-        "resources.requests_per_minute" => {
-            of_default("the most to one relay host; collect finds what each host takes, from 18 up")
-        }
-        "resources.page_max" => of_default(
-            "the most events of one request; less when the relay or the memory gives less",
+        "resources.questions_at_once" => of_default(
+            "to one server; one that says \"slow down\" gets them one by one, further apart",
+        ),
+        "resources.read_again_percent" => of_default(
+            "of the time of history: reads again what was read, to see what a relay removed; 0: never",
         ),
         "resources.quiet_hour" if host.quiet_hour == QuietHour::default() => of_default(
             "start of the heavy daily jobs; UTC, or \"03:00+09:00\"; the statistics at 00:15 UTC",

@@ -1,4 +1,4 @@
-//! Which relays history can give work to now (docs/spec/collect.md#limits, "History sockets"): one value for one choice
+//! Which relays history can give work to now: one value for one choice
 //! of the plan, of the probes or of a refetch, from what the per-address table says of each relay (`Table::reach`). A
 //! relay whose work would only wait for a connection has no way, so nothing that another relay could use is held for it:
 //! no place of the pool, no month of the plan, no id of a refetch. No I/O and no clock.
@@ -6,7 +6,7 @@
 //! A place of the pool is free while no work uses it, also under an idle socket, which closes for the next dial. So a
 //! choice that takes at most the free places never closes the socket of a relay with work left.
 
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, HashMap};
 
 use bigbrotr_core::RelayId;
 use bigbrotr_net::addr::Reach;
@@ -18,8 +18,6 @@ pub(crate) struct Ways {
     places: usize,
     /// The relays with a way. Not in it: a relay with no actor, and one at `Reach::Wait`.
     relays: BTreeMap<RelayId, Way>,
-    /// The relays whose history socket is in its visit.
-    visits: BTreeSet<RelayId>,
     /// The new connections that each host has left for history.
     hosts: HashMap<String, usize>,
 }
@@ -74,20 +72,7 @@ impl Ways {
                 Way::Dial(host.to_owned())
             }
         };
-        if reach == Reach::Visit {
-            self.visits.insert(relay);
-        }
         self.relays.insert(relay, way);
-    }
-
-    /// The places that no work uses.
-    pub(crate) fn places(&self) -> usize {
-        self.places
-    }
-
-    /// Whether the history socket of `relay` is in its visit.
-    pub(crate) fn visits(&self, relay: RelayId) -> bool {
-        self.visits.contains(&relay)
     }
 
     /// Whether work for `relay` can go out now or once a place is free: it does not wait for a connection.
@@ -158,17 +143,16 @@ mod tests {
         ways.add(A, Reach::Visit, "a");
         ways.add(B, Reach::Open, "b");
         ways.add(C, Reach::Dial(5), "c");
-        assert_eq!(ways.places(), 1);
-        assert!(ways.visits(A) && !ways.visits(B));
+        assert_eq!(ways.places, 1);
         assert!(ways.take(B));
-        assert_eq!(ways.places(), 0);
+        assert_eq!(ways.places, 0);
         assert!(!ways.take(C) && ways.can(C), "it only waits for a place");
         assert!(ways.take(A) && ways.take(B), "at work already");
 
         let mut ways = Ways::new(1);
         ways.works(A, Reach::Open, "a");
         ways.works(B, Reach::Open, "b");
-        assert_eq!(ways.places(), 0);
+        assert_eq!(ways.places, 0);
         assert!(ways.take(A) && ways.take(B));
     }
 
@@ -182,7 +166,7 @@ mod tests {
         for relay in [A, B, C] {
             assert!(!ways.can(relay) && !ways.fits(relay) && !ways.take(relay));
         }
-        assert_eq!(ways.places(), 1);
+        assert_eq!(ways.places, 1);
     }
 
     // Property: a host gives as many relays a new connection as it has left, less the dials that are on their way; a relay
